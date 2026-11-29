@@ -1,0 +1,623 @@
+use super::{
+    external,
+    model::{self, Config, FileChange, Workflow},
+};
+use crate::task_process::{self, ProcessSpec};
+use std::{
+    collections::BTreeSet,
+    ffi::OsString,
+    fs::{self, File, OpenOptions},
+    io::Write,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+const MAX_FILE: u64 = 192 * 1024;
+const GIT_TIMEOUT: Duration = Duration::from_secs(90);
+
+fn git(cwd: &Path, args: &[&str], input: Vec<u8>, index: Option<&Path>) -> Result<Vec<u8>, String> {
+    let program = external::executable("git")?;
+    let mut flags = external::strings(&[
+        "--no-optional-locks",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "commit.gpgSign=false",
+        "-c",
+        "protocol.file.allow=never",
+    ]);
+    flags.extend(external::strings(args));
+    let mut env = vec![("GIT_TERMINAL_PROMPT".into(), OsString::from("0"))];
+    if let Some(path) = index {
+        env.push(("GIT_INDEX_FILE".into(), path.as_os_str().into()));
+    }
+    let output = task_process::run_tracked(
+        ProcessSpec {
+            binary: program,
+            args: flags,
+            cwd: cwd.into(),
+            input,
+            env,
+        },
+        GIT_TIMEOUT,
+        || false,
+        |_| true,
+        || true,
+    )
+    .map_err(|error| format!("Git {} 回执不明（{error:?}）", args[0]))?;
+    if output.exit_code != 0 {
+        return Err(format!("Git {} 返回退出码 {}", args[0], output.exit_code));
+    }
+    Ok(output.output)
+}
+
+fn utf8(bytes: Vec<u8>) -> Result<String, String> {
+    String::from_utf8(bytes).map_err(|_| "Git 工作区返回了非 UTF-8 路径或属性".into())
+}
+
+fn commit(cwd: &Path, rev: &str) -> Result<String, String> {
+    let rev = format!("{rev}^{{commit}}");
+    let result = utf8(git(cwd, &["rev-parse", "--verify", &rev], vec![], None)?)?
+        .trim()
+        .to_owned();
+    if !model::sha(&result) {
+        return Err("交付工作区需要使用 SHA-1 Git 仓库".into());
+    }
+    Ok(result)
+}
+
+pub(super) fn project(config: &Config) -> Result<PathBuf, String> {
+    let root = config
+        .project_dir
+        .canonicalize()
+        .map_err(|_| "配置的 Git 项目目录不可用")?;
+    let inside = utf8(git(&root, &["rev-parse", "--show-prefix"], vec![], None)?)?;
+    let origin = utf8(git(&root, &["remote", "get-url", "origin"], vec![], None)?)?;
+    let paths = [
+        format!("https://github.com/{}", config.github_repo),
+        format!("git@github.com:{}", config.github_repo),
+        format!("ssh://git@github.com/{}", config.github_repo),
+    ];
+    if !inside.trim().is_empty()
+        || !paths.iter().any(|candidate| {
+            origin
+                .trim()
+                .trim_end_matches('/')
+                .trim_end_matches(".git")
+                .eq_ignore_ascii_case(candidate)
+        })
+    {
+        return Err("接单项目必须是指定 GitHub 仓库的根目录，且 origin 与配置相符".into());
+    }
+    Ok(root)
+}
+
+pub(super) fn base(project: &Path, config: &Config) -> Result<String, String> {
+    commit(project, &config.base_ref)
+}
+
+pub(super) fn branch(task: &str) -> String {
+    format!("agentterm/{task}")
+}
+
+pub(super) fn prepare(project: &Path, task: &str, flow: &Workflow) -> Result<(), String> {
+    if !flow.worktree.exists() {
+        let directory = flow.worktree.parent().ok_or("交付工作树目录无效")?;
+        fs::create_dir_all(directory).map_err(|_| "无法创建专用交付工作树目录")?;
+        let path = flow.worktree.to_str().ok_or("交付工作树路径必须是 UTF-8")?;
+        git(
+            project,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                &branch(task),
+                "--",
+                path,
+                &flow.base,
+            ],
+            vec![],
+            None,
+        )?;
+    }
+    verify(flow, task, true)
+}
+
+pub(super) fn symbolic_head(flow: &Workflow, task: &str) -> Result<(), String> {
+    let worktree = flow
+        .worktree
+        .canonicalize()
+        .map_err(|_| "交付工作树不存在")?;
+    let root = crate::projects::normalize_project_dir(&flow.project_id)?;
+    let config_dir = flow.worktree.parent().ok_or("交付工作树目录无效")?;
+    if worktree.parent()
+        != Some(
+            config_dir
+                .canonicalize()
+                .map_err(|_| "工作树父目录不明")?
+                .as_path(),
+        )
+        || !flow.worktree.join(".git").is_file()
+    {
+        return Err("交付工作树不在原登记位置".into());
+    }
+    let common = utf8(git(
+        &worktree,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        vec![],
+        None,
+    )?)?;
+    let expected = utf8(git(
+        &root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        vec![],
+        None,
+    )?)?;
+    let actual = PathBuf::from(common.trim())
+        .canonicalize()
+        .map_err(|_| "Git 公共目录不可核实")?;
+    if actual
+        != PathBuf::from(expected.trim())
+            .canonicalize()
+            .map_err(|_| "Git 项目目录不可核实")?
+    {
+        return Err("工作树已切换到其他 Git 仓库".into());
+    }
+    let active = utf8(git(&worktree, &["symbolic-ref", "HEAD"], vec![], None)?)?;
+    if active.trim() != format!("refs/heads/{}", branch(task)) {
+        return Err("工作树分支与本任务不匹配".into());
+    }
+    Ok(())
+}
+
+pub(super) fn head(flow: &Workflow) -> Result<String, String> {
+    commit(&flow.worktree, "HEAD")
+}
+
+pub(super) fn verify(flow: &Workflow, task: &str, clean: bool) -> Result<(), String> {
+    symbolic_head(flow, task)?;
+    if head(flow)? != flow.head || (clean && !changes(flow)?.is_empty()) {
+        return Err("工作树 SHA 或内容已变化，交付暂停以核实原执行".into());
+    }
+    Ok(())
+}
+
+fn changes(flow: &Workflow) -> Result<BTreeSet<String>, String> {
+    let index = git(
+        &flow.worktree,
+        &["diff", "--cached", "--name-only", "-z", "--"],
+        vec![],
+        None,
+    )?;
+    if !index.is_empty() {
+        return Err("交付工作树含未知的暂存改动".into());
+    }
+    let paths = utf8(git(
+        &flow.worktree,
+        &[
+            "ls-files",
+            "-z",
+            "--modified",
+            "--deleted",
+            "--others",
+            "--exclude-standard",
+        ],
+        vec![],
+        None,
+    )?)?;
+    Ok(paths.split_terminator('\0').map(str::to_owned).collect())
+}
+
+fn regular_path(root: &Path, path: &str) -> Result<PathBuf, String> {
+    if !model::safe_path(path) {
+        return Err("工作项文件路径无效".into());
+    }
+    let mut file = root.to_path_buf();
+    let mut parts = path.split('/').peekable();
+    while let Some(part) = parts.next() {
+        file.push(part);
+        let leaf = parts.peek().is_none();
+        match fs::symlink_metadata(&file) {
+            Ok(meta) => {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    if meta.file_attributes() & 0x400 != 0 {
+                        return Err("工作项文件不得经过重解析点".into());
+                    }
+                }
+                if meta.file_type().is_symlink()
+                    || (leaf && !meta.is_file())
+                    || (!leaf && !meta.is_dir())
+                {
+                    return Err("工作项只允许普通文件及目录".into());
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err("无法核实工作项文件路径".into()),
+        }
+    }
+    Ok(file)
+}
+
+pub(super) fn read_text(root: &Path, path: &str) -> Result<Option<String>, String> {
+    let file = regular_path(root, path)?;
+    if !file.exists() {
+        return Ok(None);
+    }
+    let text =
+        utf8(crate::journal::read_bytes(&file, MAX_FILE).map_err(|_| "工作项文件过大或不可读")?)?;
+    if text.contains('\0') {
+        return Err("工作项文件须为 UTF-8 文本".into());
+    }
+    Ok(Some(text))
+}
+
+pub(super) fn inventory(flow: &Workflow, paths: &[String]) -> Result<String, String> {
+    let mut context = String::new();
+    for path in paths {
+        let text = read_text(&flow.worktree, path)?.unwrap_or_else(|| "<尚未创建>".into());
+        context.push_str(&format!("\n文件 {path}:\n{text}\n"));
+    }
+    if context.len() > 128 * 1024 {
+        return Err("工作项涉及的文件过多，请拆成更小的工作项".into());
+    }
+    Ok(context)
+}
+
+pub(super) fn file_list(flow: &Workflow, config: &Config) -> Result<String, String> {
+    let files = utf8(git(&flow.worktree, &["ls-files", "-z"], vec![], None)?)?;
+    Ok(files
+        .split_terminator('\0')
+        .filter(|path| config.allows(path))
+        .take(300)
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct FileEdit {
+    pub path: String,
+    pub content: String,
+}
+
+pub(super) fn validate_edits(
+    flow: &Workflow,
+    allowed: &[String],
+    edits: &[FileEdit],
+) -> Result<Vec<FileChange>, String> {
+    let mut seen = BTreeSet::new();
+    if edits.is_empty()
+        || edits.len() > allowed.len()
+        || edits.iter().any(|edit| {
+            !allowed.contains(&edit.path)
+                || edit.content.len() as u64 > MAX_FILE
+                || edit.content.contains('\0')
+                || !seen.insert(edit.path.to_lowercase())
+        })
+    {
+        return Err("开发结果缺少变更或包含方案范围外的文件".into());
+    }
+    let mut changes = Vec::new();
+    for edit in edits {
+        if read_text(&flow.worktree, &edit.path)?.as_deref() != Some(&edit.content) {
+            changes.push(FileChange {
+                path: edit.path.clone(),
+                digest: model::digest(edit.content.as_bytes()),
+            });
+        }
+    }
+    if changes.is_empty() {
+        return Err("开发结果未产生实际文件变更".into());
+    }
+    Ok(changes)
+}
+
+fn install_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().ok_or("变更文件目录无效")?;
+    let previous_mode = fs::metadata(path).ok().map(|meta| meta.permissions());
+    fs::create_dir_all(parent).map_err(|_| "无法创建变更目录")?;
+    let mut pending = tempfile::NamedTempFile::new_in(parent).map_err(|_| "无法创建变更文件")?;
+    pending.write_all(bytes).map_err(|_| "无法写入变更文件")?;
+    if let Some(mode) = previous_mode {
+        pending
+            .as_file()
+            .set_permissions(mode)
+            .map_err(|_| "无法保留文件权限")?;
+    }
+    pending
+        .as_file()
+        .sync_all()
+        .map_err(|_| "无法保存变更文件")?;
+    pending.persist(path).map_err(|_| "变更文件回执不明")?;
+    crate::journal::sync_parent(path).map_err(|_| "变更目录回执不明")?;
+    Ok(())
+}
+
+pub(super) fn save_patch(
+    path: &Path,
+    edits: &[FileEdit],
+    changes: &[FileChange],
+) -> Result<(), String> {
+    use serde_json::json;
+    let values: Vec<_> = changes
+        .iter()
+        .filter_map(|change| edits.iter().find(|edit| edit.path == change.path))
+        .map(|edit| json!({"path":edit.path,"content":edit.content}))
+        .collect();
+    let mut bytes = serde_json::to_vec(&values).map_err(|_| "无法保存已核实的改动")?;
+    bytes.push(b'\n');
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|_| "已有同一尝试的改动回执，需核实")?;
+    file.write_all(&bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|_| "无法保存改动回执")?;
+    crate::journal::sync_parent(path).map_err(|_| "无法确认改动回执已保存")?;
+    Ok(())
+}
+
+pub(super) fn patch_receipt(path: &Path, changes: &[FileChange]) -> Result<Vec<FileEdit>, String> {
+    let edits: Vec<FileEdit> = model::read_json(path, task_process::OUTPUT_LIMIT as u64 * 2)?
+        .ok_or("缺少上一执行的改动回执")?;
+    if edits.len() != changes.len()
+        || edits.iter().zip(changes).any(|(edit, change)| {
+            edit.path != change.path || model::digest(edit.content.as_bytes()) != change.digest
+        })
+    {
+        return Err("改动回执与持久化摘要不匹配".into());
+    }
+    Ok(edits)
+}
+
+fn changed_paths(flow: &Workflow, before: &str, after: &str) -> Result<BTreeSet<String>, String> {
+    let output = utf8(git(
+        &flow.worktree,
+        &[
+            "diff-tree",
+            "--no-commit-id",
+            "--name-only",
+            "-r",
+            "-z",
+            before,
+            after,
+            "--",
+        ],
+        vec![],
+        None,
+    )?)?;
+    Ok(output.split_terminator('\0').map(str::to_owned).collect())
+}
+
+fn check_commit(
+    flow: &Workflow,
+    commit_id: &str,
+    changes: &[FileChange],
+    parent: &str,
+    marker: &str,
+) -> Result<(), String> {
+    let info = utf8(git(
+        &flow.worktree,
+        &["show", "-s", "--format=%P%n%s", commit_id, "--"],
+        vec![],
+        None,
+    )?)?;
+    let expected: BTreeSet<_> = changes.iter().map(|change| change.path.clone()).collect();
+    if info.trim_end() != format!("{parent}\n{marker}")
+        || changed_paths(flow, parent, commit_id)? != expected
+    {
+        return Err("已存在提交的父提交、尝试标识或文件集合不匹配".into());
+    }
+    for change in changes {
+        let key = format!("{commit_id}:{}", change.path);
+        let bytes = git(&flow.worktree, &["cat-file", "blob", &key], vec![], None)?;
+        if model::digest(&bytes) != change.digest {
+            return Err("Git 提交中的文件与开发回执摘要不一致".into());
+        }
+    }
+    Ok(())
+}
+
+/// Reconcile a known patch without invoking the Agent again. The attempt owns
+/// its external index and only touches the explicit file list on the task worktree.
+pub(super) fn apply_or_recover(
+    flow: &Workflow,
+    task: &str,
+    receipt: &Path,
+    expected: &[FileChange],
+    marker: &str,
+) -> Result<String, String> {
+    symbolic_head(flow, task)?;
+    let edits = patch_receipt(receipt, expected)?;
+    let ref_head = head(flow)?;
+    if ref_head != flow.head {
+        check_commit(flow, &ref_head, expected, &flow.head, marker)?;
+        // A crash after updating HEAD and before syncing the working index
+        // can leave the index at the recorded parent. Accept only that index.
+        sync_index(flow, &ref_head)?;
+        if !changes(flow)?.is_empty() {
+            return Err("已存在提交，工作树仍有其他改动，需核实".into());
+        }
+        return Ok(ref_head);
+    }
+    let dirty = changes(flow)?;
+    for path in &dirty {
+        let actual = read_text(&flow.worktree, path)?.ok_or("工作树文件被删除，需核实")?;
+        if !expected
+            .iter()
+            .any(|change| &change.path == path && change.digest == model::digest(actual.as_bytes()))
+        {
+            return Err("工作树中已有不属于原尝试的改动，需核实".into());
+        }
+    }
+    let index = tempfile::tempdir_in(receipt.parent().ok_or("改动回执目录无效")?)
+        .map_err(|_| "不能创建交付索引")?;
+    let index_path = index.path().join("index");
+    git(
+        &flow.worktree,
+        &["read-tree", &flow.head],
+        vec![],
+        Some(&index_path),
+    )?;
+    for edit in &edits {
+        let file = regular_path(&flow.worktree, &edit.path)?;
+        install_file(&file, edit.content.as_bytes())?;
+        let old = utf8(git(
+            &flow.worktree,
+            &[
+                "ls-tree",
+                &flow.head,
+                "--",
+                &format!(":(literal){}", edit.path),
+            ],
+            vec![],
+            None,
+        )?)?;
+        let mode = old.split_whitespace().next().unwrap_or("100644");
+        if !matches!(mode, "100644" | "100755") {
+            return Err("禁止修改 Git 链接或特殊文件".into());
+        }
+        let blob = utf8(git(
+            &flow.worktree,
+            &["hash-object", "-w", "--stdin"],
+            edit.content.as_bytes().to_vec(),
+            None,
+        )?)?;
+        let entry = format!("{mode},{},{}", blob.trim(), edit.path);
+        git(
+            &flow.worktree,
+            &["update-index", "--add", "--cacheinfo", &entry],
+            vec![],
+            Some(&index_path),
+        )?;
+    }
+    let tree = utf8(git(
+        &flow.worktree,
+        &["write-tree"],
+        vec![],
+        Some(&index_path),
+    )?)?;
+    let id = utf8(git(
+        &flow.worktree,
+        &[
+            "-c",
+            "user.name=AgentTerm",
+            "-c",
+            "user.email=agentterm@users.noreply.github.com",
+            "commit-tree",
+            tree.trim(),
+            "-p",
+            &flow.head,
+            "-m",
+            marker,
+        ],
+        vec![],
+        None,
+    )?)?;
+    let id = id.trim().to_owned();
+    if !model::sha(&id) {
+        return Err("Git 未回传有效的产物 SHA".into());
+    }
+    check_commit(flow, &id, expected, &flow.head, marker)?;
+    git(
+        &flow.worktree,
+        &["update-ref", "HEAD", &id, &flow.head],
+        vec![],
+        None,
+    )?;
+    sync_index(flow, &id)?;
+    if !changes(flow)?.is_empty() {
+        return Err("提交后仍有工作树改动，需核实".into());
+    }
+    Ok(id)
+}
+
+fn sync_index(flow: &Workflow, new_head: &str) -> Result<(), String> {
+    let index_tree = utf8(git(&flow.worktree, &["write-tree"], vec![], None)?)?;
+    let new_tree = utf8(git(
+        &flow.worktree,
+        &["rev-parse", &format!("{new_head}^{{tree}}")],
+        vec![],
+        None,
+    )?)?;
+    if index_tree.trim() == new_tree.trim() {
+        return Ok(());
+    }
+    let old_tree = utf8(git(
+        &flow.worktree,
+        &["rev-parse", &format!("{}^{{tree}}", flow.head)],
+        vec![],
+        None,
+    )?)?;
+    if index_tree.trim() != old_tree.trim() {
+        return Err("Git 暂存区已有其他改动，需核实".into());
+    }
+    git(&flow.worktree, &["read-tree", new_head], vec![], None)?;
+    Ok(())
+}
+
+pub(super) fn diff(flow: &Workflow) -> Result<String, String> {
+    utf8(git(
+        &flow.worktree,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            &flow.base,
+            &flow.head,
+            "--",
+        ],
+        vec![],
+        None,
+    )?)
+}
+
+/// Keep test-generated and ignored files away from the canonical worktree.
+/// The fresh detached checkout runs the exact commit and remains inspectable.
+pub(super) fn check_dir(flow: &Workflow, path: &Path) -> Result<PathBuf, String> {
+    let root =
+        fs::canonicalize(path.parent().ok_or("测试目录无效")?).map_err(|_| "测试目录不可用")?;
+    let path = root.join(path.file_name().ok_or("测试目录无效")?);
+    let target = path.to_str().ok_or("测试目录路径必须为 UTF-8")?;
+    git(
+        &flow.worktree,
+        &["worktree", "add", "--detach", "--", target, &flow.head],
+        vec![],
+        None,
+    )?;
+    if commit(&path, "HEAD")? != flow.head {
+        return Err("测试目录与待验收 SHA 不一致".into());
+    }
+    Ok(path)
+}
+
+pub(super) fn verify_test(flow: &Workflow, checkout: &Path) -> Result<(), String> {
+    if commit(checkout, "HEAD")? != flow.head
+        || !git(
+            checkout,
+            &["diff", "HEAD", "--name-only", "--"],
+            vec![],
+            None,
+        )?
+        .is_empty()
+    {
+        return Err("测试执行期间修改了被验收的提交或跟踪文件".into());
+    }
+    Ok(())
+}
+
+pub(super) fn persist_receipt(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut file = File::options()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|_| "执行回执已存在，需核实")?;
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|_| "执行回执未完整保存")?;
+    crate::journal::sync_parent(path).map_err(|_| "执行回执未完整保存")?;
+    Ok(())
+}

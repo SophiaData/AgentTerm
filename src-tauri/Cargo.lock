@@ -27,6 +27,8 @@ dependencies = [
  "tauri-plugin-clipboard-manager",
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
+ "tempfile",
+ "windows",
 ]
 
 [[package]]

@@ -1070,7 +1070,7 @@ export default function TaskWorkbench({
           </button>
         </section>
       )}
-      {view && (
+      {view && !active?.taskId.startsWith("teambition-") && (
         <TaskCard
           key={active?.taskId ?? "idle"}
           view={view}

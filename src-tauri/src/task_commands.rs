@@ -133,6 +133,7 @@ impl TaskLedgerState {
         task_id: &str,
         project_id: &str,
     ) -> Result<TaskLedgerView, String> {
+        crate::delivery::require_manual(task_id)?;
         if !projects
             .list()?
             .iter()
@@ -165,6 +166,18 @@ impl TaskLedgerState {
     pub(crate) fn workbench(&self) -> Result<WorkbenchView, String> {
         let ledger = self.ledger()?;
         let snapshot = ledger.snapshot().map_err(|error| error.to_string())?;
+        if snapshot
+            .active
+            .as_ref()
+            .is_some_and(|active| crate::delivery::is_managed(&active.task_id))
+        {
+            return Ok(WorkbenchView {
+                ledger: self.view(snapshot),
+                document: None,
+                recovery: None,
+                dispatch_active: false,
+            });
+        }
         let document = if let Some(task) = &snapshot.active {
             let store = self.document_store(&task.task_id, snapshot.generation)?;
             if store.exists() {
@@ -465,6 +478,7 @@ impl TaskLedgerState {
         revision: u64,
         require_owner: bool,
     ) -> Result<(Snapshot, DocumentStore), String> {
+        crate::delivery::require_manual(task_id)?;
         let snapshot = self
             .ledger()?
             .snapshot()
@@ -799,6 +813,7 @@ pub fn cancel_main_task_reservation(
     generation: u64,
     expected_revision: u64,
 ) -> Result<TaskLedgerView, String> {
+    crate::delivery::require_manual(&task_id)?;
     state
         .ledger()?
         .cancel_reservation(&state.owner_id, &task_id, generation, expected_revision)

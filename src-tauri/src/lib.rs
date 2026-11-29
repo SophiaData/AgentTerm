@@ -1,4 +1,5 @@
 mod acp;
+mod delivery;
 mod journal;
 mod project_files;
 mod projects;
@@ -51,6 +52,7 @@ pub fn run() {
         .manage(projects::ProjectStore::default())
         .manage(sessions::SessionManager::default())
         .manage(task_commands::TaskLedgerState::default())
+        .manage(delivery::Delivery::default())
         .manage(scheduled_tasks::Scheduler::default())
         .manage(schedule_mcp::ScheduleMcp::default())
         .manage(updates::UpdateManager::default())
@@ -94,6 +96,9 @@ pub fn run() {
             task_commands::dispatch_controlled_task,
             task_commands::request_stop_controlled_task,
             task_commands::preview_task_artifact,
+            delivery::delivery_view,
+            delivery::delivery_action,
+            delivery::open_delivery_link,
             scheduled_tasks::list_scheduled_tasks,
             scheduled_tasks::scheduled_tasks_snapshot,
             scheduled_tasks::set_scheduled_task_enabled,
@@ -121,6 +126,9 @@ pub fn run() {
             app.state::<task_commands::TaskLedgerState>()
                 .configure(directory.join("agentterm-main-task-ledger.log"))
                 .map_err(std::io::Error::other)?;
+            app.state::<delivery::Delivery>()
+                .configure(directory.clone())
+                .map_err(std::io::Error::other)?;
             app.state::<sessions::SessionManager>()
                 .configure_history(directory.join("agentterm-session-history.json"))
                 .map_err(std::io::Error::other)?;
@@ -136,6 +144,8 @@ pub fn run() {
                 .map_err(std::io::Error::other)?;
             let ticker_stop = SchedulerTickerStop::new();
             let ticker_signal = Arc::clone(&ticker_stop.0);
+            let delivery_signal = Arc::clone(&ticker_stop.0);
+            let delivery_app = app.handle().clone();
             app.manage(ticker_stop);
             std::thread::spawn(move || {
                 let (lock, cvar) = &*ticker_signal;
@@ -155,6 +165,30 @@ pub fn run() {
                         break;
                     };
                     if *guard {
+                        break;
+                    }
+                }
+            });
+            std::thread::spawn(move || {
+                let (lock, wake) = &*delivery_signal;
+                loop {
+                    delivery_app
+                        .state::<delivery::Delivery>()
+                        .tick(&delivery_app);
+                    let Ok(stopped) = lock.lock() else { break };
+                    if *stopped {
+                        break;
+                    }
+                    // Target the next ten-second boundary, including every
+                    // whole hour, after jobs finish or Windows resumes.
+                    let now = chrono::Utc::now().timestamp_millis();
+                    let ms = 10_000 - now.rem_euclid(10_000);
+                    let Ok((stopped, _)) =
+                        wake.wait_timeout(stopped, std::time::Duration::from_millis(ms as u64))
+                    else {
+                        break;
+                    };
+                    if *stopped {
                         break;
                     }
                 }
@@ -197,6 +231,14 @@ pub fn run() {
                 // the run record.
                 if let Err(error) = app
                     .state::<scheduled_tasks::Scheduler>()
+                    .shutdown(std::time::Duration::from_secs(10))
+                {
+                    api.prevent_exit();
+                    tray::report_shutdown_error(app, &error);
+                    return;
+                }
+                if let Err(error) = app
+                    .state::<delivery::Delivery>()
                     .shutdown(std::time::Duration::from_secs(10))
                 {
                     api.prevent_exit();

@@ -68,6 +68,7 @@ impl Cli {
         ProcessSpec {
             binary: binary.to_path_buf(),
             args,
+            env: vec![],
             cwd: cwd.to_path_buf(),
             input,
         }

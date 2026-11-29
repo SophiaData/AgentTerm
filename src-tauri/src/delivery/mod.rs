@@ -1,0 +1,656 @@
+//! Windows Teambition intake and serial delivery with two local human gates.
+mod agents;
+mod engine;
+mod external;
+mod intake;
+mod model;
+#[cfg(test)]
+mod tests;
+mod workspace;
+
+use crate::{
+    projects::ProjectStore,
+    task_commands::TaskLedgerState,
+    task_process::{ProcessObservation, observe_process},
+};
+use chrono::Utc;
+use engine::Engine;
+use model::{
+    Approval, CONFIG_FILE, Config, Db, Outcome, Registration, STATE_FILE, Stage, Task, load_db,
+    read_json, scan_slot, transact,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    path::PathBuf,
+    sync::{
+        Mutex, OnceLock, TryLockError,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tauri::{Emitter, Manager};
+
+pub(crate) fn is_managed(task: &str) -> bool {
+    task.starts_with(model::PREFIX)
+}
+
+pub(crate) fn require_manual(task: &str) -> Result<(), String> {
+    if is_managed(task) {
+        Err("接单任务请在 Teambition 交付卡片中操作".into())
+    } else {
+        Ok(())
+    }
+}
+
+fn worker_lock(root: &std::path::Path) -> Result<crate::journal::JournalLock, String> {
+    crate::journal::lock(&root.join("agentterm-delivery-worker.lock"), true)
+        .map_err(|_| "另一 AgentTerm 正在更新同一接单队列".into())
+}
+
+#[derive(Default)]
+pub(crate) struct Delivery {
+    root: OnceLock<PathBuf>,
+    gate: Mutex<()>,
+    stopping: AtomicBool,
+    error: Mutex<Option<String>>,
+    notice: Mutex<String>,
+    scan_backoff: Mutex<Option<(i64, Instant)>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DeliveryView {
+    supported: bool,
+    enabled: bool,
+    config_path: PathBuf,
+    paused: bool,
+    last_scan_slot: Option<i64>,
+    error: Option<String>,
+    active: Option<TaskView>,
+    entries: Vec<TaskView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskView {
+    id: String,
+    task: Task,
+    plan_version: Option<String>,
+}
+
+impl TaskView {
+    fn new(id: String, task: Task) -> Self {
+        let plan_version = task
+            .flow
+            .as_ref()
+            .and_then(|flow| flow.plan_version(&task.source).ok());
+        Self {
+            id,
+            task,
+            plan_version,
+        }
+    }
+}
+
+impl Delivery {
+    pub(crate) fn configure(&self, root: PathBuf) -> Result<(), String> {
+        self.root
+            .set(root)
+            .map_err(|_| "交付工作台目录已绑定".into())
+    }
+
+    fn root(&self) -> Result<&std::path::Path, String> {
+        self.root
+            .get()
+            .map(PathBuf::as_path)
+            .ok_or_else(|| "交付工作台本机数据目录不可用".into())
+    }
+
+    fn config(&self) -> Result<Option<Config>, String> {
+        let config: Option<Config> = read_json(&self.root()?.join(CONFIG_FILE), 64 * 1024)?;
+        if let Some(config) = &config {
+            config.validate()?;
+        }
+        Ok(config)
+    }
+
+    fn engine<'a>(
+        &'a self,
+        path: &'a std::path::Path,
+        config: &'a Config,
+        project: &'a std::path::Path,
+        app: &'a tauri::AppHandle,
+    ) -> Result<Engine<'a>, String> {
+        Ok(Engine {
+            root: self.root()?,
+            path,
+            config,
+            project,
+            projects: app.state::<ProjectStore>().inner(),
+            state: app.state::<TaskLedgerState>().inner(),
+            now: &Utc::now,
+            stopping: &|| false,
+        })
+    }
+
+    pub(crate) fn tick(&self, app: &tauri::AppHandle) {
+        if !cfg!(windows) || self.stopping.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(slot) = scan_slot(Utc::now()) else {
+            return;
+        };
+        let Ok(_guard) = self.gate.try_lock() else {
+            return;
+        };
+        let mut deferred_scan = false;
+        let result = (|| {
+            if self.stopping.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let Some(config) = self.config()?.filter(|config| config.enabled) else {
+                return Ok(());
+            };
+            let _worker = worker_lock(self.root()?)?;
+            let project = workspace::project(&config)?;
+            external::verify_checks(&config)?;
+            let path = self.root()?.join(STATE_FILE);
+            let stopping = || self.stopping.load(Ordering::Acquire);
+            let engine = Engine {
+                stopping: &stopping,
+                ..self.engine(&path, &config, &project, app)?
+            };
+            let mut backoff = self.scan_backoff.lock().map_err(|_| "接单调度状态不可用")?;
+            let scan_due =
+                backoff.is_none_or(|(previous, retry)| previous != slot || Instant::now() >= retry);
+            deferred_scan = !scan_due;
+            let result = engine.cycle(slot, scan_due);
+            if scan_due {
+                let scope = config.intake_scope()?;
+                let needs_scan =
+                    load_db(&path).is_ok_and(|db| db.needs_scan(slot) || db.intake_scope != scope);
+                *backoff = needs_scan.then(|| (slot, Instant::now() + Duration::from_secs(60)));
+            }
+            result
+        })();
+        if (!deferred_scan || result.is_err())
+            && let Ok(mut last) = self.error.lock()
+        {
+            *last = result.err();
+        }
+        self.update(app);
+    }
+
+    fn update(&self, app: &tauri::AppHandle) {
+        let _ = app.emit("teambition-delivery-changed", ());
+        let view = self.view(app.state::<TaskLedgerState>().inner());
+        let Ok(view) = view else {
+            return;
+        };
+        if !view.enabled {
+            return;
+        }
+        let active = view.active.as_ref().and_then(|item| {
+            let flow = item.task.flow.as_ref()?;
+            if let Some(reason) = &flow.hold {
+                Some(format!("{} · {reason}", item.task.source.title))
+            } else if !item.task.eligible || item.task.issue().is_err() {
+                Some(format!("{} · 来源或 Issue 需核实", item.task.source.title))
+            } else if matches!(flow.stage, Stage::PlanApproval | Stage::ReleaseApproval) {
+                Some(format!(
+                    "{} · 等待{}审批",
+                    item.task.source.title,
+                    if flow.stage == Stage::PlanApproval {
+                        "开工"
+                    } else {
+                        "上线"
+                    }
+                ))
+            } else {
+                None
+            }
+        });
+        let ambiguous = view
+            .entries
+            .iter()
+            .find(|entry| matches!(entry.task.registration, Registration::Ambiguous))
+            .map(|entry| format!("{} · Issue 登记待核实", entry.task.source.title));
+        let text = active.or(ambiguous).or(view.error).unwrap_or_default();
+        if let Ok(mut last) = self.notice.lock()
+            && *last != text
+        {
+            *last = text.clone();
+            if !text.is_empty()
+                && let Some(window) = app.get_webview_window("main")
+            {
+                let _ = window.show();
+                let _ =
+                    window.request_user_attention(Some(tauri::UserAttentionType::Informational));
+            }
+        }
+    }
+
+    fn view(&self, ledger: &TaskLedgerState) -> Result<DeliveryView, String> {
+        let root = self.root()?;
+        let config = self.config();
+        let supported = cfg!(windows);
+        let enabled = supported
+            && config
+                .as_ref()
+                .ok()
+                .and_then(Option::as_ref)
+                .is_some_and(|config| config.enabled);
+        let error = config
+            .err()
+            .or_else(|| self.error.lock().ok().and_then(|value| value.clone()));
+        let db = load_db(&root.join(STATE_FILE))?;
+        let mut ledger_error = None;
+        let active_id = match ledger.ledger().and_then(|ledger| match ledger.snapshot() {
+            Ok(snapshot) => Ok(snapshot.active),
+            Err(crate::task_ledger::LedgerError::NotInitialized) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }) {
+            Ok(active) => active,
+            Err(error) => {
+                ledger_error = Some(error);
+                None
+            }
+        }
+        .and_then(|active| {
+            active
+                .task_id
+                .strip_prefix(model::PREFIX)
+                .map(str::to_owned)
+        });
+        let last_scan_slot = db.scanned_slot;
+        let mut active = None;
+        let mut entries = Vec::new();
+        for (id, task) in db.tasks {
+            if active_id.as_ref() == Some(&id) {
+                active = Some(TaskView::new(id, task));
+            } else if task.eligible || task.flow.is_some() {
+                entries.push(TaskView::new(id, task));
+            }
+        }
+        Ok(DeliveryView {
+            supported,
+            enabled,
+            config_path: root.join(CONFIG_FILE),
+            paused: scan_slot(Utc::now()).is_none(),
+            last_scan_slot,
+            error: error.or(ledger_error),
+            active,
+            entries,
+        })
+    }
+
+    pub(crate) fn shutdown(&self, timeout: Duration) -> Result<(), String> {
+        self.stopping.store(true, Ordering::Release);
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self.gate.try_lock() {
+                Ok(_) => return Ok(()),
+                Err(TryLockError::Poisoned(_)) => break,
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(30))
+                }
+                Err(_) => break,
+            }
+        }
+        self.stopping.store(false, Ordering::Release);
+        Err("AgentTerm 接单仍在保存回执，请稍后重试退出".into())
+    }
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Action {
+    ConfirmPlan,
+    ApproveRelease,
+    RecordPublication,
+    Recheck,
+    RetryExited,
+    Abandon,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Request {
+    id: String,
+    revision: u64,
+    target: String,
+    action: Action,
+    #[serde(default)]
+    detail: String,
+}
+
+fn validate_request(db: &Db, request: &Request) -> Result<Task, String> {
+    let task = db.tasks.get(&request.id).ok_or("接单任务已变化，请刷新")?;
+    let flow = task.flow.as_ref().ok_or("任务尚未领取")?;
+    if flow.revision != request.revision {
+        return Err("交付记录已变化，请刷新后再确认".into());
+    }
+    let healthy = task.eligible
+        && task.issue().is_ok()
+        && flow.hold.is_none()
+        && flow
+            .attempts
+            .last()
+            .is_none_or(|attempt| !attempt.outcome.unresolved());
+    let valid = match request.action {
+        Action::ConfirmPlan => {
+            healthy
+                && flow.stage == Stage::PlanApproval
+                && flow.plan_version(&task.source)? == request.target
+        }
+        Action::ApproveRelease => {
+            healthy
+                && flow.stage == Stage::ReleaseApproval
+                && flow.plan_is_approved(&task.source)
+                && flow.tested()
+                && flow.reported.as_ref() == Some(&flow.head)
+                && flow.head == request.target
+        }
+        Action::RecordPublication => {
+            flow.hold.is_none()
+                && flow.publication_is_approved()
+                && flow.head == request.target
+                && model::text(&request.detail, 512)
+        }
+        Action::Recheck => flow.hold.is_some() && flow.head == request.target,
+        Action::RetryExited => {
+            flow.hold.is_some()
+                && flow.head == request.target
+                && flow.attempts.last().is_some_and(|attempt| {
+                    attempt.outcome == Outcome::Uncertain
+                        && flow.tries(&attempt.step) < model::TRIES
+                })
+        }
+        Action::Abandon => {
+            !matches!(flow.stage, Stage::Released | Stage::Abandoned)
+                && flow.head == request.target
+                && model::text(&request.detail, 512)
+        }
+    };
+    if !valid {
+        return Err("任务状态、方案版本或提交 SHA 不满足本次操作，请刷新核实".into());
+    }
+    Ok(task.clone())
+}
+
+fn verify_absence(task: &Task) -> Result<(), String> {
+    let flow = task.flow.as_ref().ok_or("任务尚未领取")?;
+    if let Some(attempt) = flow
+        .attempts
+        .last()
+        .filter(|attempt| attempt.outcome.unresolved())
+        && attempt.process.as_ref().map(observe_process) != Some(ProcessObservation::Exited)
+    {
+        return Err("旧执行进程未核实退出，保留原占用".into());
+    }
+    Ok(())
+}
+
+impl Delivery {
+    fn action(
+        &self,
+        app: &tauri::AppHandle,
+        window: &tauri::WebviewWindow,
+        request: &Request,
+    ) -> Result<(), String> {
+        if !cfg!(windows) || window.label() != "main" || self.stopping.load(Ordering::Acquire) {
+            return Err("接单审批只在 Windows 本机主窗口可用".into());
+        }
+        let _guard = self
+            .gate
+            .try_lock()
+            .map_err(|_| "交付正在更新，稍后刷新再操作")?;
+        let _worker = worker_lock(self.root()?)?;
+        let config = self
+            .config()?
+            .filter(|config| config.enabled)
+            .ok_or("请先启用 Teambition 接单")?;
+        let path = self.root()?.join(STATE_FILE);
+        let state = app.state::<TaskLedgerState>();
+        let ledger = state.ledger()?;
+        let snapshot = ledger.snapshot().map_err(|error| error.to_string())?;
+        let active = snapshot.active.as_ref().ok_or("当前没有接单任务")?;
+        let db = load_db(&path)?;
+        let task = validate_request(&db, request)?;
+        let flow = task.flow.as_ref().ok_or("任务尚未领取")?;
+        if active.task_id != task.id()
+            || snapshot.generation != flow.generation
+            || db.binding != config.identity()?
+            || flow.contract != config.contract()?
+        {
+            return Err("账本、配置与当前任务不一致".into());
+        }
+        if matches!(
+            request.action,
+            Action::Recheck | Action::RetryExited | Action::Abandon
+        ) {
+            verify_absence(&task)?;
+        }
+        let action = match request.action {
+            Action::ConfirmPlan => "确认开工方案",
+            Action::ApproveRelease => "批准上线",
+            Action::RecordPublication => "记录已手动发布并释放任务",
+            Action::Recheck => "核实旧执行并接回",
+            Action::RetryExited => "放弃缺失的旧回执并重试原步骤",
+            Action::Abandon => "结束任务并释放占用",
+        };
+        let message = format!(
+            "AgentTerm 感知到你的操作：{action}\n任务：{}\n版本：{}",
+            task.source.title.chars().take(60).collect::<String>(),
+            request.target
+        );
+        confirm_in_native_dialog(window, &message)?;
+        let current_config = self.config()?.ok_or("接单配置已变化，请重新核实")?;
+        if model::json_digest(&current_config)? != model::json_digest(&config)? {
+            return Err("接单配置已变化，请重新核实".into());
+        }
+        let project = workspace::project(&config)?;
+        let engine = self.engine(&path, &config, &project, app)?;
+        let approval = Approval {
+            target: request.target.clone(),
+            at: Utc::now(),
+            method: "nativeWindowsDialog".into(),
+        };
+        if matches!(request.action, Action::ConfirmPlan | Action::ApproveRelease)
+            || matches!(request.action, Action::RetryExited)
+        {
+            workspace::verify(flow, &task.id(), true)?;
+            let stopped = || self.stopping.load(Ordering::Acquire);
+            let api = engine.api(&stopped);
+            let identity = api.identity()?;
+            if db.executor_id.as_ref() != Some(&identity.user_id) {
+                return Err("登录身份已变化，无法确认任务版本".into());
+            }
+            if api
+                .source(&task.source.id, &identity)?
+                .as_ref()
+                .map(model::json_digest)
+                .transpose()?
+                != Some(model::json_digest(&task.source)?)
+            {
+                return Err("Teambition 任务已改动、改派或完结，请刷新后审批".into());
+            }
+            api.verify_issue(&task)?;
+            workspace::verify(flow, &task.id(), true)?;
+        }
+        if matches!(request.action, Action::RecordPublication) {
+            workspace::verify(flow, &task.id(), true)?;
+        }
+        if matches!(
+            request.action,
+            Action::Recheck | Action::RetryExited | Action::Abandon
+        ) {
+            verify_absence(&task)?;
+        }
+        transact(&path, |db| apply_verified_action(db, request, approval))?;
+        if matches!(request.action, Action::RecordPublication | Action::Abandon) {
+            let db = load_db(&path)?;
+            let task = db.tasks.get(&request.id).ok_or("交付终态记录缺失")?;
+            engine.release(&ledger, snapshot, task)?;
+        }
+        Ok(())
+    }
+}
+
+fn apply_verified_action(db: &mut Db, request: &Request, approval: Approval) -> Result<(), String> {
+    let mut task = validate_request(db, request)?;
+    let flow = task.flow.as_mut().ok_or("任务尚未领取")?;
+    match request.action {
+        Action::ConfirmPlan => {
+            flow.plan_approval = Some(approval);
+            flow.next_item()?;
+        }
+        Action::ApproveRelease => {
+            flow.release_approval = Some(approval);
+            flow.stage = Stage::Approved;
+        }
+        Action::RecordPublication => {
+            flow.stage = Stage::Released;
+            flow.disposition = Some(request.detail.clone());
+        }
+        Action::Recheck => {
+            if let Some(attempt) = flow.attempts.last_mut()
+                && attempt.outcome == Outcome::Uncertain
+            {
+                attempt.outcome = Outcome::Running;
+            }
+            flow.hold = None;
+        }
+        Action::RetryExited => {
+            let attempt = flow.attempts.last_mut().ok_or("缺少待核实的执行尝试")?;
+            attempt.outcome = Outcome::Failed;
+            attempt.summary = "已核实旧进程退出。用户选择在同一基线上重试原步骤".into();
+            flow.hold = None;
+            if flow.stage != Stage::Plan && !flow.plan_is_approved(&task.source) {
+                intake::restart_plan(flow);
+            }
+        }
+        Action::Abandon => {
+            if let Some(attempt) = flow
+                .attempts
+                .last_mut()
+                .filter(|attempt| attempt.outcome.unresolved())
+            {
+                attempt.outcome = Outcome::Interrupted;
+                attempt.summary = "已核实旧进程退出；用户结束任务".into();
+            }
+            flow.stage = Stage::Abandoned;
+            flow.hold = None;
+            flow.disposition = Some(request.detail.clone());
+        }
+    }
+    flow.revision += 1;
+    db.tasks.insert(request.id.clone(), task);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn confirm_in_native_dialog(window: &tauri::WebviewWindow, message: &str) -> Result<(), String> {
+    use windows::{
+        Win32::UI::WindowsAndMessaging::{
+            IDOK, MB_DEFBUTTON2, MB_ICONWARNING, MB_OKCANCEL, MB_SETFOREGROUND, MessageBoxW,
+        },
+        core::{HSTRING, PCWSTR, w},
+    };
+    let hwnd = window.hwnd().map_err(|_| "无法取得当前审批窗口")?;
+    let message = HSTRING::from(message);
+    let result = unsafe {
+        MessageBoxW(
+            Some(hwnd),
+            PCWSTR(message.as_ptr()),
+            w!("AgentTerm 人工审批"),
+            MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+        )
+    };
+    if result == IDOK {
+        Ok(())
+    } else {
+        Err("本次人工操作已取消".into())
+    }
+}
+
+#[cfg(not(windows))]
+fn confirm_in_native_dialog(_: &tauri::WebviewWindow, _: &str) -> Result<(), String> {
+    Err("本机人工审批需要 Windows".into())
+}
+
+#[tauri::command(async)]
+pub(crate) fn delivery_view(
+    delivery: tauri::State<'_, Delivery>,
+    ledger: tauri::State<'_, TaskLedgerState>,
+) -> Result<DeliveryView, String> {
+    delivery.view(&ledger)
+}
+
+#[tauri::command(async)]
+pub(crate) fn delivery_action(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    delivery: tauri::State<'_, Delivery>,
+    request: Request,
+) -> Result<DeliveryView, String> {
+    delivery.action(&app, &window, &request)?;
+    delivery.update(&app);
+    delivery.view(app.state::<TaskLedgerState>().inner())
+}
+
+#[tauri::command(async)]
+pub(crate) fn open_delivery_link(
+    delivery: tauri::State<'_, Delivery>,
+    id: String,
+    issue: bool,
+) -> Result<(), String> {
+    let config = delivery.config()?.ok_or("接单配置不可用")?;
+    let db = load_db(&delivery.root()?.join(STATE_FILE))?;
+    if !model::tb_id(&id) || db.binding != config.identity()? {
+        return Err("接单链接与当前配置不一致".into());
+    }
+    let task = db.tasks.get(&id).ok_or("找不到接单任务")?;
+    let url = if issue {
+        format!(
+            "https://github.com/{}/issues/{}",
+            config.github_repo,
+            task.issue()?.number
+        )
+    } else {
+        format!(
+            "https://www.teambition.com/project/{}/tasks/scrum/task/{id}",
+            config.source_project
+        )
+    };
+    open_https(&url)
+}
+
+#[cfg(windows)]
+fn open_https(url: &str) -> Result<(), String> {
+    use windows::{
+        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        core::{HSTRING, PCWSTR, w},
+    };
+    let url = HSTRING::from(url);
+    let code = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(url.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if code.0 as isize <= 32 {
+        Err("系统无法打开任务链接".into())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn open_https(_: &str) -> Result<(), String> {
+    Err("Teambition 接单链接在 Windows 工作台打开".into())
+}

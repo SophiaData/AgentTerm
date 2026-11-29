@@ -1,0 +1,514 @@
+use super::{
+    Action, Request, agents, apply_verified_action, engine::Engine, intake, model::*,
+    validate_request, workspace,
+};
+use crate::{
+    projects::ProjectStore,
+    task_commands::TaskLedgerState,
+    task_document::ProcessIdentity,
+    task_ledger::{LedgerError, Phase},
+    task_process,
+};
+use chrono::{DateTime, Utc};
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
+
+const ID: &str = "012345678901234567890123";
+const SECOND: &str = "012345678901234567890124";
+const BASE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+fn time(value: &str) -> DateTime<Utc> {
+    value.parse().unwrap()
+}
+
+fn config(dir: &Path) -> Config {
+    let check = Check {
+        program: std::env::current_exe().unwrap(),
+        args: vec!["--version".into()],
+    };
+    Config {
+        enabled: true,
+        source_project: ID.into(),
+        source_executor: "Fixture".into(),
+        github_repo: "example/fixture".into(),
+        project_dir: dir.into(),
+        data_dir: None,
+        base_ref: "refs/heads/main".into(),
+        writable_roots: vec!["src".into()],
+        agents: Agents {
+            planner: Agent::Claude,
+            frontend: Agent::Codex,
+            backend: Agent::Codex,
+            reviewer: Agent::Dsh,
+        },
+        unit: check.clone(),
+        integration: check,
+        only_task_ids: vec![],
+        timeout_seconds: 30,
+    }
+}
+
+fn issue(number: u64, closed: bool) -> Issue {
+    Issue {
+        number,
+        url: format!("https://github.com/example/fixture/issues/{number}"),
+        closed,
+    }
+}
+
+fn task(flow: Option<Workflow>) -> Task {
+    Task {
+        source: Source {
+            id: ID.into(),
+            title: "合成测试".into(),
+            note: "合成要求".into(),
+            url: format!("https://www.teambition.com/task/{ID}"),
+        },
+        eligible: true,
+        known_issue_number: Some(17),
+        registration: Registration::Linked {
+            issue: issue(17, false),
+        },
+        flow,
+    }
+}
+
+fn plan() -> Plan {
+    Plan {
+        interface_contract: "UTF-8 text".into(),
+        items: vec![
+            Item {
+                id: "api".into(),
+                role: Role::Backend,
+                instruction: "Backend".into(),
+                paths: vec!["src/backend.txt".into()],
+                acceptance: vec!["one".into()],
+            },
+            Item {
+                id: "ui".into(),
+                role: Role::Frontend,
+                instruction: "Frontend".into(),
+                paths: vec!["src/frontend.txt".into()],
+                acceptance: vec!["two".into()],
+            },
+        ],
+        acceptance: vec!["three".into()],
+    }
+}
+
+fn flow(config: &Config, dir: &Path, base: &str) -> Workflow {
+    Workflow::new(
+        config,
+        config.project_dir.display().to_string(),
+        base.into(),
+        dir.join("checkout"),
+    )
+    .unwrap()
+}
+
+fn request(head: &str, action: Action, revision: u64) -> Request {
+    Request {
+        id: ID.into(),
+        revision,
+        target: head.into(),
+        action,
+        detail: String::new(),
+    }
+}
+
+fn approval(target: &str) -> Approval {
+    Approval {
+        target: target.into(),
+        at: time("2026-11-30T08:00:00+08:00"),
+        method: "test-fixture".into(),
+    }
+}
+
+fn attempt(step: &str, number: usize, outcome: Outcome) -> Attempt {
+    Attempt {
+        step: step.into(),
+        number,
+        runner: "Fixture".into(),
+        timestamp: Utc::now(),
+        base: BASE.into(),
+        process: None,
+        outcome,
+        summary: String::new(),
+        exit_code: None,
+        output_digest: None,
+        commit: None,
+        patch: None,
+        acceptance: Vec::new(),
+    }
+}
+
+#[test]
+fn beijing_slots_cross_midnight_and_make_up_missed_appointments() {
+    assert_eq!(scan_slot(time("2026-11-30T07:59:59+08:00")), None);
+    let first = scan_slot(time("2026-11-30T08:00:00+08:00")).unwrap();
+    assert_eq!(scan_slot(time("2026-11-30T08:59:59+08:00")), Some(first));
+    assert_eq!(
+        scan_slot(time("2026-11-30T11:48:00+08:00")),
+        Some(first + 3)
+    );
+    assert_eq!(
+        scan_slot(time("2026-11-30T22:59:59+08:00")),
+        Some(first + 14)
+    );
+    assert_eq!(scan_slot(time("2026-11-30T23:00:00+08:00")), None);
+    assert_eq!(scan_slot(time("2026-12-01T00:20:00+08:00")), None);
+    assert_eq!(
+        scan_slot(time("2026-12-01T08:00:00+08:00")),
+        Some(first + 24)
+    );
+}
+
+#[test]
+fn issue_creation_intent_survives_restart_and_reuses_closed_issue() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("state.json");
+    transact(&path, |db| {
+        let mut entry = task(None);
+        entry.registration = Registration::Pending;
+        assert!(intake::reconcile_issue(&mut entry, &[]).is_some());
+        assert!(matches!(entry.registration, Registration::Posting));
+        db.tasks.insert(ID.into(), entry);
+        Ok(())
+    })
+    .unwrap();
+    let mut saved = load_db(&path).unwrap().tasks.remove(ID).unwrap();
+    assert!(intake::reconcile_issue(&mut saved, &[]).is_none());
+    assert!(matches!(saved.registration, Registration::Ambiguous));
+    assert!(intake::reconcile_issue(&mut saved, &[issue(17, true)]).is_none());
+    assert!(saved.issue().unwrap().closed);
+    assert!(intake::reconcile_issue(&mut saved, &[issue(17, true), issue(18, false)]).is_none());
+    assert!(saved.issue().is_err());
+}
+
+#[test]
+fn plan_and_release_approvals_require_the_present_version_and_verified_test_sha() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = config(temp.path());
+    let mut entry = task(Some(flow(&config, temp.path(), BASE)));
+    let workflow = entry.flow.as_mut().unwrap();
+    workflow.plan = Some(plan());
+    workflow.plan_base = Some(BASE.into());
+    workflow.stage = Stage::PlanApproval;
+    let version = workflow.plan_version(&entry.source).unwrap();
+    let revision = workflow.revision;
+    let mut db = Db::default();
+    db.tasks.insert(ID.into(), entry);
+    assert!(validate_request(&db, &request(BASE, Action::ConfirmPlan, revision)).is_err());
+    let confirm = request(&version, Action::ConfirmPlan, revision);
+    apply_verified_action(&mut db, &confirm, approval(&version)).unwrap();
+    assert!(validate_request(&db, &confirm).is_err());
+    let entry = db.tasks.get_mut(ID).unwrap();
+    let flow = entry.flow.as_mut().unwrap();
+    assert_eq!(flow.stage, Stage::Build);
+    assert_eq!(flow.item.as_deref(), Some("api"));
+    flow.head = HEAD.into();
+    flow.stage = Stage::ReleaseApproval;
+    flow.reported = Some(HEAD.into());
+    let release = request(HEAD, Action::ApproveRelease, flow.revision);
+    assert!(validate_request(&db, &release).is_err());
+    let flow = db.tasks.get_mut(ID).unwrap().flow.as_mut().unwrap();
+    let evidence = CheckEvidence {
+        commit: HEAD.into(),
+        command: config.unit,
+        exit_code: 0,
+        output_digest: digest(b"ok"),
+    };
+    flow.unit = Some(evidence.clone());
+    flow.integration = Some(evidence);
+    flow.review = Some(HEAD.into());
+    assert!(
+        validate_request(
+            &db,
+            &request(BASE, Action::ApproveRelease, release.revision)
+        )
+        .is_err()
+    );
+    apply_verified_action(&mut db, &release, approval(HEAD)).unwrap();
+    let finished = db.tasks.get_mut(ID).unwrap();
+    assert_eq!(finished.flow.as_ref().unwrap().stage, Stage::Approved);
+    let mut publish = request(
+        HEAD,
+        Action::RecordPublication,
+        finished.flow.as_ref().unwrap().revision,
+    );
+    publish.detail = "fixture recorded".into();
+    assert!(validate_request(&db, &publish).is_ok());
+    let edited = db.tasks.get_mut(ID).unwrap();
+    edited.source.note.push_str(" changed");
+    intake::restart_plan(edited.flow.as_mut().unwrap());
+    assert!(validate_request(&db, &publish).is_err());
+}
+
+#[test]
+fn three_failures_are_persisted_and_a_second_task_holds_no_slot() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = TaskLedgerState::default();
+    state.configure(temp.path().join("ledger")).unwrap();
+    let ledger = state.ledger().unwrap();
+    ledger.initialize().unwrap();
+    let config = config(temp.path());
+    let path = temp.path().join("delivery.json");
+    let projects = ProjectStore::default();
+    let engine = Engine {
+        root: temp.path(),
+        path: &path,
+        config: &config,
+        project: temp.path(),
+        projects: &projects,
+        state: &state,
+        now: &|| time("2026-11-30T08:00:00+08:00"),
+        stopping: &|| false,
+    };
+    let mut entry = task(Some(flow(&config, temp.path(), BASE)));
+    let snap = ledger
+        .claim(&entry.id(), "fixture", &state.owner_id)
+        .unwrap();
+    for n in 1..=TRIES {
+        entry
+            .flow
+            .as_mut()
+            .unwrap()
+            .attempts
+            .push(attempt("build-api", n, Outcome::Running));
+        engine.fail(&mut entry, "fixture failed".into()).unwrap();
+        assert!(matches!(
+            ledger.claim(SECOND, "fixture", &state.owner_id),
+            Err(LedgerError::Occupied)
+        ));
+        let saved = load_db(&path)
+            .unwrap()
+            .tasks
+            .remove(ID)
+            .unwrap()
+            .flow
+            .unwrap();
+        assert_eq!(saved.tries("build-api"), n);
+        assert_eq!(saved.hold.is_some(), n == TRIES);
+    }
+    assert_eq!(
+        ledger.snapshot().unwrap().active.unwrap().phase,
+        Phase::Reserved
+    );
+    assert_eq!(ledger.snapshot().unwrap().generation, snap.generation);
+}
+
+#[test]
+fn missing_or_live_process_identity_holds_existing_attempt() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = config(temp.path());
+    let path = temp.path().join("delivery.json");
+    let projects = ProjectStore::default();
+    let state = TaskLedgerState::default();
+    let engine = Engine {
+        root: temp.path(),
+        path: &path,
+        config: &config,
+        project: temp.path(),
+        projects: &projects,
+        state: &state,
+        now: &Utc::now,
+        stopping: &|| false,
+    };
+    let mut entry = task(Some(flow(&config, temp.path(), BASE)));
+    let running = attempt("plan", 1, Outcome::Running);
+    entry.flow.as_mut().unwrap().attempts.push(running);
+    engine.recover_running(&mut entry).unwrap();
+    assert!(super::verify_absence(&entry).is_err());
+    let pid = std::process::id();
+    entry.flow.as_mut().unwrap().attempts[0].process = Some(ProcessIdentity {
+        pid,
+        executable: std::env::current_exe().unwrap().display().to_string(),
+        start_token: task_process::process_start_token(pid),
+    });
+    assert!(super::verify_absence(&entry).is_err());
+    assert_eq!(
+        load_db(&path).unwrap().tasks[ID]
+            .flow
+            .as_ref()
+            .unwrap()
+            .attempts[0]
+            .outcome,
+        Outcome::Uncertain
+    );
+}
+
+#[test]
+fn build_repair_invalidates_same_sha_checks_and_keeps_other_items() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut flow = flow(&config(temp.path()), temp.path(), BASE);
+    flow.plan = Some(plan());
+    flow.done_items.extend(["api".into(), "ui".into()]);
+    flow.review = Some(BASE.into());
+    flow.release_approval = Some(approval(BASE));
+    flow.attempts.push(attempt("build-api", 1, Outcome::Passed));
+    flow.attempts
+        .push(attempt("build-api", 2, Outcome::Interrupted));
+    flow.repair("api", "contract did not match".into()).unwrap();
+    assert!(flow.done_items.contains("ui"));
+    assert!(!flow.done_items.contains("api"));
+    assert_eq!(flow.item.as_deref(), Some("api"));
+    assert_eq!(flow.tries("build-api"), 1);
+    assert!(!flow.tested());
+    assert!(flow.release_approval.is_none());
+}
+
+#[test]
+fn agent_transports_require_real_terminal_and_structured_payload() {
+    let payload = json!({"payload":"{\"key\":7}"});
+    let claude =
+        json!({"type":"result","subtype":"success","is_error":false,"structured_output":payload});
+    assert_eq!(
+        agents::payload::<Value>(Agent::Claude, claude.to_string().as_bytes()).unwrap()["key"],
+        7
+    );
+    let mut bad = claude;
+    bad["is_error"] = json!(true);
+    assert!(agents::payload::<Value>(Agent::Claude, bad.to_string().as_bytes()).is_err());
+    let line =
+        json!({"type":"item.completed","item":{"type":"agent_message","text":payload.to_string()}});
+    let short = line.to_string();
+    assert!(agents::payload::<Value>(Agent::Codex, short.as_bytes()).is_err());
+    let valid = format!("{line}\n{{\"type\":\"turn.completed\"}}\n");
+    assert_eq!(
+        agents::payload::<Value>(Agent::Codex, valid.as_bytes()).unwrap()["key"],
+        7
+    );
+    let dsh = format!("```json\n{payload}\n```");
+    assert_eq!(
+        agents::payload::<Value>(Agent::Dsh, dsh.as_bytes()).unwrap()["key"],
+        7
+    );
+}
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().into()
+}
+
+#[test]
+fn installed_patch_and_ref_reconcile_after_lost_receipt_and_keep_original_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-b", "main"]);
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/backend.txt"), "old\n").unwrap();
+    git(&root, &["add", "src/backend.txt"]);
+    git(
+        &root,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-m",
+            "base",
+        ],
+    );
+    let base = git(&root, &["rev-parse", "HEAD"]);
+    let config = config(&root);
+    let flow = flow(&config, temp.path(), &base);
+    let task = task(None).id();
+    workspace::prepare(&root, &task, &flow).unwrap();
+    let edit = workspace::FileEdit {
+        path: "src/backend.txt".into(),
+        content: "new\n".into(),
+    };
+    let changes =
+        workspace::validate_edits(&flow, &[edit.path.clone()], std::slice::from_ref(&edit))
+            .unwrap();
+    let receipt = temp.path().join("patch.json");
+    workspace::save_patch(&receipt, &[edit], &changes).unwrap();
+    let sha = workspace::apply_or_recover(
+        &flow,
+        &task,
+        &receipt,
+        &changes,
+        "AgentTerm fixture build-api 1",
+    )
+    .unwrap();
+    let recovered = workspace::apply_or_recover(
+        &flow,
+        &task,
+        &receipt,
+        &changes,
+        "AgentTerm fixture build-api 1",
+    )
+    .unwrap();
+    assert_eq!(sha, recovered);
+    assert_eq!(base, git(&root, &["rev-parse", "HEAD"]));
+    assert_eq!(
+        fs::read_to_string(root.join("src/backend.txt")).unwrap(),
+        "old\n"
+    );
+    assert_eq!(
+        fs::read_to_string(flow.worktree.join("src/backend.txt")).unwrap(),
+        "new\n"
+    );
+    assert!(
+        workspace::apply_or_recover(&flow, &task, &receipt, &changes, "other attempt").is_err()
+    );
+}
+
+#[test]
+fn repository_aliases_and_sensitive_paths_are_rejected() {
+    for bad in [
+        "../src/file",
+        ".git/config",
+        "src/a:stream",
+        "src/NUL.txt",
+        "src/COM¹.txt",
+        "src/key.pem",
+        "src/.env",
+        "src/a./b",
+        "src\\other",
+    ] {
+        assert!(!safe_path(bad), "{bad}");
+    }
+    assert!(safe_path("src/接口 约定.md"));
+}
+
+// Live opt-in probe uses only synthetic task text. It exercises the exact
+// binary resolution, Windows Job Object, stdin and transport implementation.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires locally authorized Agent CLI accounts"]
+fn windows_live_agent_contract() {
+    let temp = tempfile::tempdir().unwrap();
+    for agent in [Agent::Codex, Agent::Dsh] {
+        let command = agents::command(agent, temp.path()).unwrap();
+        let result = super::external::tracked(
+            command,
+            temp.path(),
+            br#"Return the JSON envelope {"payload":"{\"probe\":\"AT-NATIVE-CLI\"}"}. Use no tools."#.to_vec(),
+            std::time::Duration::from_secs(180),
+            &|| false,
+            |identity| identity.start_token.is_some(),
+        ).unwrap_or_else(|error| panic!("{} process error: {error:?}", agent.label()));
+        assert_eq!(
+            result.exit_code,
+            0,
+            "{} exited unsuccessfully",
+            agent.label()
+        );
+        let value: Value = agents::payload(agent, &result.output).unwrap();
+        assert_eq!(value["probe"], "AT-NATIVE-CLI");
+        println!("{} exit=0 envelope=validated", agent.label());
+    }
+}

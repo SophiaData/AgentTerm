@@ -18,6 +18,7 @@ import {
   type ThemeId,
 } from "./theme";
 import TaskWorkbench from "./TaskWorkbench";
+import TeambitionDelivery from "./TeambitionDelivery";
 import ProjectFiles from "./files/ProjectFiles";
 import ScheduledTasks from "./schedule/ScheduledTasks";
 import { displayPath } from "./projects/displayPath";
@@ -1752,6 +1753,18 @@ export default function App() {
             手动 CLI
             需先明确关联到任务记录；受控执行入口会继续校验会话和任务版本。
           </p>
+          <TeambitionDelivery
+            projects={projects.projects}
+            onChooseProject={(project) => {
+              setProjectId(project.id);
+              setRecordsOpen(false);
+              const recent = launcher.sessions.find(
+                (session) => session.info.projectPath === project.path,
+              );
+              if (recent) launcher.select(recent.info.id);
+              else launcher.showLauncher();
+            }}
+          />
           <TaskWorkbench
             projects={projects.projects}
             projectBusy={projects.busy || projects.loading}

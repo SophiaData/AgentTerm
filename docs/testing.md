@@ -1,5 +1,12 @@
 # Testing policy
 
+## 2026-11-30 · Teambition 接单交付候选
+
+- 实际 Windows Teambition CLI `0.3.3` 在指定项目返回正确的当前执行人标识，并核对了分页、父任务 ID、未完成和归档状态字段。实际 GitHub CLI 查到目标私有仓库的已关闭 Issue，写入语义由联测验证。
+- Codex `0.172.0` 的真实无工具调用取得 `turn.completed` 和结构化终态。DSH `0.2.2-rc.5` 真实只读无审批探针退出 0 并返回预期载荷。Claude Code `2.1.332` 退出 1 并返回鉴权错误，待登录恢复后复验。
+- Windows Hello 可用性回执为 `DeviceNotPresent`。版本审批改用 AgentTerm 的原生 Windows 确认框，默认取消，依赖实际交互桌面。完整的接受、取消和过时版本场景按候选包另行验收。
+- 已跑的本地定向 Rust 早期回归覆盖北京时间、丢 Issue 回执、已关闭 Issue、两单争占、方案与提交审批、三轮挂起、进程身份、协议校验和真实临时 Git 仓库复用提交。最终分支 CI 与实机验收另记。
+
 ## 2026-11-29 · DSH 第三轮 Windows 专项验收与窗口配置补修
 
 - 初始产品28d7a6d通过三端CI46258442546，Windows构建46261177353的两份artifact摘要匹配。

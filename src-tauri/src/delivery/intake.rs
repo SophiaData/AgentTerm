@@ -1,0 +1,181 @@
+use super::{
+    external::Sources,
+    model::{self, Issue, Registration, Source, Stage, Task, Workflow, transact},
+    workspace,
+};
+use std::{collections::BTreeSet, path::Path};
+
+pub(super) fn scan(path: &Path, api: &Sources<'_>, slot: i64) -> Result<(), String> {
+    let identity = api.identity()?;
+    if model::load_db(path)?
+        .executor_id
+        .as_ref()
+        .is_some_and(|id| id != &identity.user_id)
+    {
+        return Err("Teambition 账户 ID 已变化，暂停接单并保留历史记录".into());
+    }
+    let ids = api.eligible_ids(&identity)?;
+    let previous = model::load_db(path)?;
+    let mut entries = Vec::new();
+    let mut detail_error = None;
+    for id in &ids {
+        if let Some(source) = previous
+            .tasks
+            .get(id)
+            .filter(|task| {
+                task.flow
+                    .as_ref()
+                    .is_some_and(|flow| matches!(flow.stage, Stage::Released | Stage::Abandoned))
+            })
+            .map(|task| task.source.clone())
+        {
+            entries.push(source);
+        } else {
+            match api.source(id, &identity) {
+                Ok(Some(source)) => entries.push(source),
+                Ok(None) => {}
+                Err(error) if detail_error.is_none() => detail_error = Some(error),
+                Err(_) => {}
+            }
+        }
+    }
+    let actual_ids: BTreeSet<_> = entries.iter().map(|source| source.id.clone()).collect();
+    transact(path, |db| {
+        db.executor_id = Some(identity.user_id.clone());
+        for task in db.tasks.values_mut() {
+            task.eligible = actual_ids.contains(&task.source.id);
+        }
+        for source in entries {
+            let id = source.id.clone();
+            let task = db.tasks.entry(id).or_insert_with(|| Task {
+                source: source.clone(),
+                eligible: true,
+                known_issue_number: None,
+                registration: Registration::Pending,
+                flow: None,
+            });
+            if model::json_digest(&task.source)? != model::json_digest(&source)? {
+                if let Some(flow) = &mut task.flow
+                    && !matches!(
+                        flow.stage,
+                        Stage::Approved | Stage::Released | Stage::Abandoned
+                    )
+                {
+                    restart_plan(flow);
+                }
+                task.source = source;
+            }
+        }
+        Ok(())
+    })?;
+    let matched = api.issues(&actual_ids)?;
+    for id in &actual_ids {
+        if (api.cancelled)() {
+            return Err("已进入暂停时段，未登记的任务保留待办".into());
+        }
+        let found = matched.get(id).map(Vec::as_slice).unwrap_or_default();
+        let to_create = transact(path, |db| {
+            let task = db.tasks.get_mut(id).ok_or("接单记录不存在")?;
+            Ok(reconcile_issue(task, found))
+        })?;
+        if let Some(source) = to_create {
+            let result = api.create(&source);
+            transact(path, |db| {
+                let task = db.tasks.get_mut(id).ok_or("接单记录不存在")?;
+                task.registration = match &result {
+                    Ok(issue) => {
+                        task.known_issue_number = Some(issue.number);
+                        Registration::Linked {
+                            issue: issue.clone(),
+                        }
+                    }
+                    Err(_) => Registration::Ambiguous,
+                };
+                Ok(())
+            })?;
+        }
+    }
+    transact(path, |db| {
+        if detail_error.is_none() {
+            db.scanned_slot = Some(slot);
+            db.intake_scope = api.config.intake_scope()?;
+        }
+        Ok(())
+    })?;
+    detail_error.map_or(Ok(()), Err)
+}
+
+pub(super) fn reconcile_issue(task: &mut Task, found: &[Issue]) -> Option<Source> {
+    match found {
+        [issue] => {
+            if task
+                .known_issue_number
+                .is_some_and(|number| number != issue.number)
+            {
+                task.registration = Registration::Ambiguous;
+            } else {
+                task.known_issue_number = Some(issue.number);
+                task.registration = Registration::Linked {
+                    issue: issue.clone(),
+                };
+            }
+        }
+        [] if matches!(task.registration, Registration::Pending) => {
+            task.registration = Registration::Posting;
+            return Some(task.source.clone());
+        }
+        _ => task.registration = Registration::Ambiguous,
+    }
+    None
+}
+
+pub(super) fn restart_plan(flow: &mut Workflow) {
+    // Evidence for an unresolved process must be reconciled against the plan
+    // it actually used before another stage can start.
+    if flow
+        .attempts
+        .last()
+        .is_some_and(|attempt| attempt.outcome.unresolved())
+    {
+        flow.hold = Some("需求已变更且旧执行结果待核实，已暂停原单".into());
+    } else {
+        flow.plan = None;
+        flow.plan_base = None;
+        flow.stage = Stage::Plan;
+        flow.done_items.clear();
+        flow.item = None;
+        flow.feedback = Some("原任务需求已变更，请根据当前工作树重新制定方案".into());
+    }
+    flow.plan_approval = None;
+    flow.invalidate_checks();
+    flow.revision += 1;
+}
+
+pub(super) fn verify_link(api: &Sources<'_>, task: &Task) -> Result<(), String> {
+    let ids = BTreeSet::from([task.source.id.clone()]);
+    let matches = api.issues(&ids)?;
+    let issue = task.issue()?;
+    if !matches
+        .get(&task.source.id)
+        .is_some_and(|found| found.len() == 1 && found[0].number == issue.number)
+    {
+        return Err("关联 Issue 缺失、存在重复或已更换，需先核实".into());
+    }
+    Ok(())
+}
+
+pub(super) fn worktree_path(root: &Path, id: &str) -> std::path::PathBuf {
+    root.join("agentterm-delivery-worktrees").join(id)
+}
+
+pub(super) fn initialize_task(
+    root: &Path,
+    config: &model::Config,
+    project: &Path,
+    project_id: String,
+    task: &Task,
+) -> Result<Workflow, String> {
+    let base = workspace::base(project, config)?;
+    let path = worktree_path(root, &task.id());
+    Workflow::new(config, project_id, base, path)
+}

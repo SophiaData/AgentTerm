@@ -487,6 +487,24 @@ h1 {
   border-radius: 12px;
   background: var(--color-surface);
 }
+.delivery-card,
+.delivery-entry {
+  display: grid;
+  gap: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.delivery-entry {
+  border-top: 1px solid currentColor;
+  padding-top: 0.75rem;
+}
+
+.delivery-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
 .task-card h3 {
   margin: 0 0 10px;
   font-size: 14px;
