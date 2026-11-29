@@ -1,5 +1,28 @@
 # Testing policy
 
+## 2026-11-29 · 三项修复合并与 Windows 安装
+
+- 用户在确认“依次合并、更新本机、继续会话稳定性”的下一步后要求继续。
+  PR #108、#109、#110 依次合并为 `12f4ce4`、`04bf7a7`、`90f74a4`；后两项转向 main 后核对范围没有扩大。
+  最终 main `90f74a429d3eb2fae42432bcd818129f79a80ef3` 的
+  [三端质量门 46224314591](https://github.com/SophiaData/AgentTerm/actions/runs/46224314591) 全部通过。
+- 最终 main 与已验构建 `70f05fe` 仅三份验收文档不同，产品代码与构建配置完全一致；
+  安装沿用 [构建 46213481375](https://github.com/SophiaData/AgentTerm/actions/runs/46213481375) 的已验 NSIS 包，没有冒称另行重建主线应用。
+- 安装前核对旧实例路径和启动时间、标签数 0、所有子进程只有 WebView、定时任务面板为空、主任务账本 idle。
+  程序与两处快捷方式先备份到 `backups/windows-install-20261129`，再结束已核实空闲的旧实例。
+- 安装器 SHA-256 匹配既有记录，使用 `/S /UPDATE /D=E:\AgentTerm\app-70f05fe`，退出码 0。
+  安装登记版本为 `0.2.0-rc.18`；安装 EXE 与已验便携 EXE 只有包类型标记 `UNK`→`NSS` 三字节不同，其余字节一致。
+  安装 EXE SHA-256：`4b1db2eecbe624c8d942270cea7fec2aad8182a4b6928f0f756d693121076949`。
+- 桌面与开始菜单快捷方式均更新并回读确认指向新目录；实际从桌面快捷方式启动，只有一个应用实例，响应正常。
+  原生 UI Automation 精确核对“DSH 协调”入口不存在，“添加项目”“定时任务”“检查更新”入口存在。
+  项目、会话历史、定时任务文件在本次安装前后 SHA-256 全一致，账本仍 idle；没有读取对话正文。
+- 旧安装 `E:/AgentTerm/app-e62b99a/agentterm.exe` 保留且摘要未变，可以回退。
+  本轮完成手动安装与启动验收，没有执行应用内自动更新、长时间运行、签名或 macOS 实机验收；没有发布 GitHub Release。
+  上轮粘贴/重载/明确 ID 接续结果仍绑定 `70f05fe`，本轮未重复运行真实模型对话。
+
+证据入口：`E:/AgentTerm-packages/20261129-70f05fe/installation/install-evidence.json`。
+本段是安装后的记录，不改变应用构建提交；独立只读收尾结果保存在同目录 `independent-review.json`。
+
 ## 2026-11-29 · Windows 原生粘贴、重载与明确对话接续验收
 
 应用构建固定为 `70f05fe8c85c887a7ead5c07ce741d4348461054`，版本仍为 `0.2.0-rc.18`。
