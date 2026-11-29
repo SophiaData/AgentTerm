@@ -472,6 +472,7 @@ export default function AcpSessionView({
 
   const handleSendPrompt = useCallback(
     async (text: string, images: AcpImageAttachment[]): Promise<boolean> => {
+      const epoch = sessionEpochRef.current;
       followBottomRef.current = true;
       setAtBottom(true);
       setActionError(null);
@@ -481,6 +482,7 @@ export default function AcpSessionView({
       }
       try {
         const { invoke } = await import("@tauri-apps/api/core");
+        if (sessionEpochRef.current !== epoch) return false;
         if (images.length > 0) {
           await invoke("acp_send_prompt", {
             sessionId: session.id,
@@ -490,9 +492,11 @@ export default function AcpSessionView({
         } else {
           await invoke("acp_send_prompt", { sessionId: session.id, text });
         }
+        if (sessionEpochRef.current !== epoch) return false;
         scrollToBottom(true);
         return true;
       } catch (error) {
+        if (sessionEpochRef.current !== epoch) return false;
         setActionError(error instanceof Error ? error.message : String(error));
         return false;
       }
