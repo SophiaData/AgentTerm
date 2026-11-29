@@ -1,5 +1,33 @@
 # Testing policy
 
+## 2026-11-29 · Windows 原生粘贴、重载与明确对话接续验收
+
+应用构建固定为 `70f05fe8c85c887a7ead5c07ce741d4348461054`，版本仍为 `0.2.0-rc.18`。
+本段为后补验收记录，不改变已测应用提交；下方两项修复的“尚未实机验收”是当时状态。
+
+- [三端完整质量门 46212429129](https://github.com/SophiaData/AgentTerm/actions/runs/46212429129) 已通过；
+  [Windows 构建 46213481375](https://github.com/SophiaData/AgentTerm/actions/runs/46213481375) 成功，TUI 本轮未构建。
+  两份下载归档与 GitHub SHA-256 匹配，便携 EXE 与 NSIS 包保存在 `E:/AgentTerm-packages/20261129-70f05fe`。
+- 在真实 Tauri/WebView/ConPTY 和系统剪贴板上验收。合成 CLI 收到正常粘贴；延迟渲染剪贴板返回前，
+  焦点移到改名框，返回后焦点仍在改名框、旧文本没有进入 CLI，随后主动新粘贴正常。
+  采用 `acceptance/paste-round-3/result.json` 与 `paste-summary.json`；前两次未满足前台/焦点取证条件，不计通过。
+- WebView 重载后仍使用同一合成 CLI PID 9196，启动记录仅一条；重载后输入送达，Ctrl+C 正常退出。
+  以 `native-reload-final.json` 为最终证据；早期读取过快得到的中间快照不作为失败或通过结论。
+- 合成更新恢复记录包含一个明确 ID 和两个未知 ID：仅明确记录启动，未知记录保留且接续按钮禁用，新开按钮可用。
+  新开按钮本轮只核对可用状态，没有再次启动；对应行为已有自动化回归。
+- 创建两条仅含测试标记的真实 Codex 对话，退出测试桌面后重新启动并恢复两条明确 ID。
+  ALPHA/BETA 各绑定一个 `resume <ID>` 进程，均未使用 `--last`；分别在桌面继续提问，各自回复原标记。
+  命令身份与终端截图见 `real-resume-result.json`、`real-ALPHA.png`、`real-BETA.png`。
+  通过桌面“关闭→确认结束”退出两条真实 CLI，最终标签数 0。
+- 核对身份和空闲后关闭测试应用；本轮合成恢复文件、锁、测试 WebView 缓存与编译夹具移回收站。
+  旧安装 `E:/AgentTerm/app-e62b99a/agentterm.exe` 已按普通环境恢复，只有一个应用实例；项目和定时任务文件摘要未变。
+  会话历史新增本轮合成记录，未重写用户历史。测试脚本、合成结果和截图作为验收证据保留。
+- 边界：恢复记录由测试脚本构造，没有执行安装更新流程、覆盖安装或签名验收；未测 macOS 实机、TUI、长时间运行及所有恢复竞态。
+  没有替换快捷方式、发布或合并 PR #108/#109/#110。独立只读复核与最终文档检查以 PR #110 记录为准。
+
+本机证据入口：`E:/AgentTerm-packages/20261129-70f05fe/acceptance/acceptance-evidence.json`；
+安装包 SHA-256：`b0cc4592eb983684e849231ebfec9aab47843a0c3b7b0f59f4d8b3a82332fbb9`。
+
 ## 2026-11-29 · 更新恢复必须绑定明确对话
 
 - 用户确认优先检查会话恢复。本轮定位到更新恢复入口允许缺少 `cliSessionId` 的记录传入 `resume: true`，
