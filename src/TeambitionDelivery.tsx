@@ -15,6 +15,7 @@ type Action =
   | "recordPublication"
   | "recheck"
   | "retryExited"
+  | "republishPlan"
   | "abandon";
 
 type Stage = keyof typeof stages;
@@ -282,14 +283,28 @@ export default function TeambitionDelivery({
           </p>
           <div className="delivery-links">
             {flow.stage === "planApproval" && healthy && entry.planVersion && (
-              <button
-                type="button"
-                className="primary-button"
-                disabled={disabled}
-                onClick={() => void act("confirmPlan", entry.planVersion ?? "")}
-              >
-                确认这版方案
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="primary-button"
+                  disabled={disabled}
+                  onClick={() =>
+                    void act("confirmPlan", entry.planVersion ?? "")
+                  }
+                >
+                  确认这版方案
+                </button>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={disabled}
+                  onClick={() =>
+                    void act("republishPlan", entry.planVersion ?? "")
+                  }
+                >
+                  退回方案
+                </button>
+              </>
             )}
             {flow.stage === "releaseApproval" && healthy && (
               <button

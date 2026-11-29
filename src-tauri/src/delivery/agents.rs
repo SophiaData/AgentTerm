@@ -148,11 +148,12 @@ pub(super) fn plan_prompt(
 ) -> Result<String, String> {
     let listing = workspace::file_list(flow, config)?;
     Ok(format!(
-        "{PROTOCOL}\nYou are the planner. Return a JSON envelope with a string `payload` containing a JSON object shaped exactly like {}. Use one or more work items in dependency order. Create frontend/backend items only where required. Each item must list exact UTF-8 text files the developer may change. Paths must be under these allowed paths: {}. The available tracked files follow. You can propose new files under the allowed paths. Include actionable acceptance conditions.\nBase SHA: {}\nTask: {}\nFiles:\n{listing}",
+        "{PROTOCOL}\nYou are the planner. Return a JSON envelope with a string `payload` containing a JSON object shaped exactly like {}. Use one or more work items in dependency order. Create frontend/backend items only where required. Each item must list exact UTF-8 text files the developer may change. Paths must be under these allowed paths: {}. The available tracked files follow. You can propose new files under the allowed paths. Include actionable acceptance conditions.\nBase SHA: {}\nTask: {}\nPrevious feedback: {}\nFiles:\n{listing}",
         json!({"interfaceContract":"text","items":[{"id":"api","role":"backend or frontend","instruction":"text","paths":["src/file.ts"],"acceptance":["text"]}],"acceptance":["text"]}),
         json_text(&config.writable_roots)?,
         flow.head,
         json_text(source)?,
+        flow.feedback.as_deref().unwrap_or("无"),
     ))
 }
 
@@ -176,12 +177,13 @@ pub(super) fn build_prompt(
 pub(super) fn review_prompt(flow: &Workflow, source: &Source) -> Result<String, String> {
     let diff = workspace::diff(flow)?;
     Ok(format!(
-        "{PROTOCOL}\nYou are the independent integration reviewer. Check all modules against the approved interfaces and acceptance checklist, including mismatched contracts. Evaluate the actual diff and recorded automated test evidence. Return an envelope with a string `payload` containing JSON shaped like {}. Use repairItem only for an item ID from the approved plan; write a specific reason and instructions for the original developer. Use null for repairItem if the entire change passes. Return the actual SHA and a verdict for each acceptance condition in order.\nGit SHA: {}\nTask: {}\nPlan: {}\nTest evidence: {}\nActual diff:\n{diff}",
-        json!({"status":"pass or repair","commit":"40 hex SHA","summary":"text","acceptance":["text"],"repairItem":null}),
+        "{PROTOCOL}\nYou are the independent integration reviewer. Check all modules against the approved interfaces and the TOP-LEVEL acceptance checklist, including mismatched contracts. Provide exactly one non-empty review note per top-level `acceptance` array entry, in order. Exclude separate per-item notes from your array. Evaluate the actual diff and recorded automated test evidence. Return an envelope with a string `payload` containing JSON shaped like {}. Use repairItem only for an item ID from the approved plan; write a specific reason and instructions for the original developer. Use null for repairItem if the entire change passes. Copy the Git SHA exactly.\nGit SHA: {}\nTask: {}\nPlan: {}\nTest evidence: {}\nPrevious feedback: {}\nActual diff:\n{diff}",
+        json!({"status":"pass or repair","commit":flow.head,"summary":"text","acceptance":["text"],"repairItem":null}),
         flow.head,
         json_text(source)?,
         json_text(&flow.plan)?,
         json_text(&flow.unit)?,
+        flow.feedback.as_deref().unwrap_or("无"),
     ))
 }
 
@@ -221,11 +223,16 @@ pub(super) struct ReviewReport {
 
 impl ReviewReport {
     pub(super) fn check(&self, plan: &Plan, head: &str) -> Result<(), String> {
-        if self.commit != head
-            || !model::text(&self.summary, 4096)
-            || !checklist(&self.acceptance, plan.acceptance.len())
+        if self.commit != head {
+            return Err("复核回执的 SHA 与当前提交不一致".into());
+        }
+        if !model::text(&self.summary, 4096) || !checklist(&self.acceptance, plan.acceptance.len())
         {
-            return Err("复核结果未绑定当前提交或缺少逐项验收".into());
+            return Err(format!(
+                "复核回执须有摘要及 {} 条顶层验收意见，实收 {} 条",
+                plan.acceptance.len(),
+                self.acceptance.len()
+            ));
         }
         match (self.status.as_str(), &self.repair_item) {
             ("pass", None) => Ok(()),

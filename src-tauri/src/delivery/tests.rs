@@ -464,6 +464,11 @@ fn installed_patch_and_ref_reconcile_after_lost_receipt_and_keep_original_projec
     assert!(
         workspace::apply_or_recover(&flow, &task, &receipt, &changes, "other attempt").is_err()
     );
+    let mut verified = flow;
+    verified.head = sha;
+    let check = workspace::check_dir(&verified, &temp.path().join("test-checkout")).unwrap();
+    workspace::verify_test(&verified, &check).unwrap();
+    assert_eq!(fs::read(check.join("src/backend.txt")).unwrap(), b"new\n");
 }
 
 #[test]
@@ -572,11 +577,13 @@ fn windows_live_teambition_intake_and_recovery() {
         db.tasks[a].id()
     );
     assert!(db.tasks[b].flow.is_none());
+    let prior_issue_number = db.tasks[b].issue().unwrap().number;
     // Re-scan on the next slot to exercise full matched-issue reconciliation.
     now.set(day + chrono::Duration::hours(1));
     coordinator.cycle(slot + 1, true).unwrap();
     let planned = load_db(&path).unwrap();
     assert_eq!(planned.tasks[a].issue().unwrap().number, issue_a);
+    assert_eq!(planned.tasks[b].issue().unwrap().number, prior_issue_number);
     let flow = planned.tasks[a].flow.as_ref().unwrap();
     assert_eq!(
         flow.stage,
@@ -639,6 +646,40 @@ fn windows_live_development_and_integration() {
     );
     let original_generation = flow.generation;
     let issue = before.tasks[a].issue().unwrap().number;
+    if flow.stage == Stage::Unit && flow.hold.is_some() {
+        assert!(
+            flow.attempts
+                .iter()
+                .filter(|attempt| attempt.step == "unit")
+                .all(|attempt| {
+                    matches!(attempt.outcome, Outcome::Failed | Outcome::Interrupted)
+                        && attempt.process.is_none()
+                        && attempt.exit_code.is_none()
+                        && attempt.summary == "Git worktree 返回退出码 128"
+                })
+        );
+        workspace::verify(flow, &before.tasks[a].id(), true).unwrap();
+        // Preserve the older build's preflight failure history. Those checks
+        // never started Python and cannot count as three failed test processes.
+        fs::copy(&path, root.join("preflight-win32-path-failure.json")).unwrap();
+        transact(&path, |db| {
+            let flow = db.tasks.get_mut(a).unwrap().flow.as_mut().unwrap();
+            for attempt in flow
+                .attempts
+                .iter_mut()
+                .filter(|attempt| attempt.step == "unit")
+            {
+                attempt.outcome = Outcome::Interrupted;
+            }
+            flow.hold = None;
+            flow.revision += 1;
+            Ok(())
+        })
+        .unwrap();
+        println!(
+            "recorded fixture carry-over: restored unchanged SHA; three old preflight failures retained as unstarted"
+        );
+    }
     let retries = 14;
     for _ in 0..retries {
         let db = load_db(&path).unwrap();
@@ -675,4 +716,85 @@ fn windows_live_development_and_integration() {
         engine.cycle(scan_slot(clock()).unwrap(), true).unwrap();
     }
     panic!("pipeline did not reach the release gate");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires recorded publication of fixture A and native plan approval of fixture B before testing failures"]
+fn windows_live_three_attempt_hold() {
+    let root = std::env::var_os("AGENTTERM_ACCEPTANCE_ROOT")
+        .map(std::path::PathBuf::from)
+        .unwrap();
+    let config: Config = read_json(&root.join(CONFIG_FILE), 64 * 1024)
+        .unwrap()
+        .unwrap();
+    assert_eq!(config.only_task_ids.len(), 2);
+    let project = workspace::project(&config).unwrap();
+    let path = root.join(STATE_FILE);
+    let projects = ProjectStore::default();
+    projects.add(project.to_str().unwrap()).unwrap();
+    let state = TaskLedgerState::default();
+    state
+        .configure(root.join("agentterm-main-task-ledger.log"))
+        .unwrap();
+    let clock = || time("2026-11-30T09:30:00+08:00");
+    let engine = Engine {
+        root: &root,
+        path: &path,
+        config: &config,
+        project: &project,
+        projects: &projects,
+        state: &state,
+        now: &clock,
+        stopping: &|| false,
+    };
+    let a = &config.only_task_ids[0];
+    let b = &config.only_task_ids[1];
+    let starting_stage = load_db(&path).unwrap().tasks[b]
+        .flow
+        .as_ref()
+        .map(|flow| flow.stage);
+    let expect_plan = starting_stage.is_none() || starting_stage == Some(Stage::Plan);
+    for _ in 0..15 {
+        let db = load_db(&path).unwrap();
+        let a_flow = db.tasks[a].flow.as_ref().unwrap();
+        assert_eq!(a_flow.stage, Stage::Released);
+        if let Some(b_flow) = &db.tasks[b].flow {
+            assert!(b_flow.generation > a_flow.generation);
+            if b_flow.stage == Stage::PlanApproval {
+                assert!(expect_plan, "fixture B needs the native plan confirmation");
+                println!("second queued task reached its own plan gate, issue stays closed");
+                assert!(db.tasks[b].issue().unwrap().closed);
+                return;
+            }
+            if let Some(reason) = &b_flow.hold {
+                let count = b_flow.tries("unit");
+                assert!(!expect_plan);
+                assert_eq!(count, TRIES, "hold: {reason}");
+                assert!(b_flow.release_approval.is_none());
+                assert_eq!(
+                    state
+                        .ledger()
+                        .unwrap()
+                        .snapshot()
+                        .unwrap()
+                        .active
+                        .unwrap()
+                        .task_id,
+                    db.tasks[b].id()
+                );
+                let evidence = json!({"stage":b_flow.stage,"unitAttempts":count,"hold":reason,"issue":db.tasks[b].issue().unwrap().number,
+                    "exitCodes":b_flow.attempts.iter().filter(|attempt| attempt.step == "unit").map(|attempt| attempt.exit_code).collect::<Vec<_>>()});
+                fs::write(
+                    root.join("three-attempt-evidence.json"),
+                    serde_json::to_vec_pretty(&evidence).unwrap(),
+                )
+                .unwrap();
+                println!("second task held after exactly three failed checks");
+                return;
+            }
+        }
+        engine.cycle(scan_slot(clock()).unwrap(), true).unwrap();
+    }
+    panic!("second task did not reach its next gate");
 }

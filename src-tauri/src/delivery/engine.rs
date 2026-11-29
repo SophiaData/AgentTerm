@@ -37,6 +37,17 @@ impl Engine<'_> {
         !(self.stopping)() && scan_slot((self.now)()).is_some()
     }
 
+    fn verify_reservation(&self, snapshot: &Snapshot, task: &Task) -> Result<(), String> {
+        let flow = task.flow.as_ref().ok_or("缺少接单流程")?;
+        if snapshot.active.as_ref().is_none_or(|active| {
+            active.task_id != task.id() || active.project_id != flow.project_id
+        }) || (flow.generation != 0 && snapshot.generation != flow.generation)
+        {
+            return Err("任务与占用账本不一致，保留原执行状态".into());
+        }
+        Ok(())
+    }
+
     fn save(&self, task: &mut Task) -> Result<(), String> {
         if let Some(flow) = &mut task.flow {
             flow.revision += 1;
@@ -181,11 +192,18 @@ impl Engine<'_> {
         }
     }
 
-    pub(super) fn reown(
+    fn reown(&self, ledger: &Ledger, snapshot: Snapshot, task: &Task) -> Result<Snapshot, String> {
+        let cancelled = || !self.active_window();
+        let api = self.api(&cancelled);
+        self.reown_with(ledger, snapshot, task, &api)
+    }
+
+    pub(super) fn reown_with(
         &self,
         ledger: &Ledger,
         snapshot: Snapshot,
         task: &Task,
+        api: &Sources<'_>,
     ) -> Result<Snapshot, String> {
         let active = snapshot.active.as_ref().ok_or("主任务占用不存在")?;
         let flow = task.flow.as_ref().ok_or("缺少接单流程")?;
@@ -197,9 +215,7 @@ impl Engine<'_> {
         if active.owner_id == self.state.owner_id {
             return Ok(snapshot);
         }
-        let cancelled = || !self.active_window();
-        let api = self.api(&cancelled);
-        intake::verify_link(&api, task)?;
+        intake::verify_link(api, task)?;
         if flow.worktree.exists() {
             workspace::symbolic_head(flow, &task.id())?;
         }
@@ -231,6 +247,7 @@ impl Engine<'_> {
         mut snapshot: Snapshot,
         task: &mut Task,
     ) -> Result<(), String> {
+        self.verify_reservation(&snapshot, task)?;
         let flow = task.flow.as_ref().ok_or("缺少接单流程")?;
         if matches!(flow.stage, Stage::Released | Stage::Abandoned) {
             return self.release(ledger, snapshot, task);
@@ -446,7 +463,10 @@ impl Engine<'_> {
             let flow = task.flow.as_ref().ok_or("缺少接单流程")?;
             match workspace::check_dir(flow, &test_dir) {
                 Ok(path) => path,
-                Err(error) => return self.fail(task, error),
+                Err(error) => {
+                    self.interrupt(task, &format!("测试进程尚未启动：{error}"))?;
+                    return self.hold(task, error);
+                }
             }
         };
         if !self.active_window() {
@@ -493,6 +513,10 @@ impl Engine<'_> {
                     }
                     ProcessError::Start if !self.active_window() => {
                         self.interrupt(task, "进入暂停时段前未启动执行程序")
+                    }
+                    ProcessError::Start if agent.is_none() && last(task)?.process.is_none() => {
+                        self.interrupt(task, "测试程序未能启动")?;
+                        self.hold(task, "测试程序未能启动，需核对本机命令".into())
                     }
                     ProcessError::Start | ProcessError::Timeout | ProcessError::OutputLimit => {
                         self.fail(task, format!("步骤 {step} 执行失败（{error:?}）"))
@@ -808,11 +832,9 @@ impl Engine<'_> {
         mut snapshot: Snapshot,
         task: &Task,
     ) -> Result<(), String> {
+        self.verify_reservation(&snapshot, task)?;
         let flow = task.flow.as_ref().ok_or("缺少接单流程")?;
-        if snapshot.active.as_ref().is_none_or(|active| {
-            active.task_id != task.id() || active.project_id != flow.project_id
-        }) || (flow.generation != 0 && flow.generation != snapshot.generation)
-            || !matches!(flow.stage, Stage::Released | Stage::Abandoned)
+        if !matches!(flow.stage, Stage::Released | Stage::Abandoned)
             || flow
                 .attempts
                 .last()

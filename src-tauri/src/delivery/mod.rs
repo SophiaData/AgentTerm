@@ -310,6 +310,7 @@ pub(crate) enum Action {
     RecordPublication,
     Recheck,
     RetryExited,
+    RepublishPlan,
     Abandon,
 }
 
@@ -365,6 +366,11 @@ fn validate_request(db: &Db, request: &Request) -> Result<Task, String> {
                     attempt.outcome == Outcome::Uncertain
                         && flow.tries(&attempt.step) < model::TRIES
                 })
+        }
+        Action::RepublishPlan => {
+            healthy
+                && flow.stage == Stage::PlanApproval
+                && flow.plan_version(&task.source)? == request.target
         }
         Action::Abandon => {
             !matches!(flow.stage, Stage::Released | Stage::Abandoned)
@@ -437,6 +443,7 @@ impl Delivery {
             Action::RecordPublication => "记录已手动发布并释放任务",
             Action::Recheck => "核实旧执行并接回",
             Action::RetryExited => "放弃缺失的旧回执并重试原步骤",
+            Action::RepublishPlan => "退回当前方案，要求重新制定",
             Action::Abandon => "结束任务并释放占用",
         };
         let message = format!(
@@ -487,8 +494,10 @@ impl Delivery {
         ) {
             verify_absence(&task)?;
         }
-        if matches!(request.action, Action::Abandon | Action::RecordPublication) {
-            snapshot = engine.reown(&ledger, snapshot, &task)?;
+        if !matches!(request.action, Action::Recheck) {
+            let stopped = || self.stopping.load(Ordering::Acquire);
+            let api = engine.api(&stopped);
+            snapshot = engine.reown_with(&ledger, snapshot, &task, &api)?;
         }
         transact(&path, |db| apply_verified_action(db, request, approval))?;
         if matches!(request.action, Action::RecordPublication | Action::Abandon) {
@@ -532,6 +541,10 @@ fn apply_verified_action(db: &mut Db, request: &Request, approval: Approval) -> 
             if flow.stage != Stage::Plan && !flow.plan_is_approved(&task.source) {
                 intake::restart_plan(flow);
             }
+        }
+        Action::RepublishPlan => {
+            intake::restart_plan(flow);
+            flow.feedback = Some("用户退回了原方案，请修订接口、任务项或验收清单".into());
         }
         Action::Abandon => {
             if let Some(attempt) = flow

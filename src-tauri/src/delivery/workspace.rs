@@ -15,6 +15,34 @@ use std::{
 const MAX_FILE: u64 = 192 * 1024;
 const GIT_TIMEOUT: Duration = Duration::from_secs(90);
 
+fn git_path(path: &Path) -> Result<String, String> {
+    let path = path.to_str().ok_or("Git 工作树路径须为 UTF-8")?;
+    #[cfg(windows)]
+    {
+        if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+            return Ok(format!(r"\\{unc}"));
+        }
+        // Git for Windows normalizes backslashes before opening .git. It
+        // interprets a verbatim prefix as an invalid //?/ drive path.
+        Ok(path.strip_prefix(r"\\?\").unwrap_or(path).into())
+    }
+    #[cfg(not(windows))]
+    Ok(path.into())
+}
+
+fn verify_installed_files(flow: &Workflow, paths: &[FileChange]) -> Result<(), String> {
+    for change in paths {
+        let actual = read_text(&flow.worktree, &change.path)?;
+        if actual
+            .as_deref()
+            .is_none_or(|value| model::digest(value.as_bytes()) != change.digest)
+        {
+            return Err("工作树中的产物与该执行的已核实回执不一致".into());
+        }
+    }
+    Ok(())
+}
+
 fn git(cwd: &Path, args: &[&str], input: Vec<u8>, index: Option<&Path>) -> Result<Vec<u8>, String> {
     let program = external::executable("git")?;
     let mut flags = external::strings(&[
@@ -25,6 +53,8 @@ fn git(cwd: &Path, args: &[&str], input: Vec<u8>, index: Option<&Path>) -> Resul
         "commit.gpgSign=false",
         "-c",
         "protocol.file.allow=never",
+        "-c",
+        "core.autocrlf=false",
     ]);
     flags.extend(external::strings(args));
     let mut env = vec![("GIT_TERMINAL_PROMPT".into(), OsString::from("0"))];
@@ -105,7 +135,7 @@ pub(super) fn prepare(project: &Path, task: &str, flow: &Workflow) -> Result<(),
     if !flow.worktree.exists() {
         let directory = flow.worktree.parent().ok_or("交付工作树目录无效")?;
         fs::create_dir_all(directory).map_err(|_| "无法创建专用交付工作树目录")?;
-        let path = flow.worktree.to_str().ok_or("交付工作树路径必须是 UTF-8")?;
+        let path = git_path(&flow.worktree)?;
         git(
             project,
             &[
@@ -114,7 +144,7 @@ pub(super) fn prepare(project: &Path, task: &str, flow: &Workflow) -> Result<(),
                 "-b",
                 &branch(task),
                 "--",
-                path,
+                &path,
                 &flow.base,
             ],
             vec![],
@@ -206,7 +236,25 @@ fn changes(flow: &Workflow) -> Result<BTreeSet<String>, String> {
         vec![],
         None,
     )?)?;
-    Ok(paths.split_terminator('\0').map(str::to_owned).collect())
+    let mut changed = BTreeSet::new();
+    for path in paths.split_terminator('\0') {
+        let key = format!("HEAD:{path}");
+        let actual = read_text(&flow.worktree, path).ok().flatten();
+        if let (Some(actual), Ok(expected)) = (
+            actual,
+            git(&flow.worktree, &["cat-file", "blob", &key], vec![], None),
+        ) {
+            // Earlier worktrees can contain checkout-converted CRLF bytes.
+            // Files previously installed from an Agent receipt still match
+            // the blob exactly. Accept the ordinary checkout representation.
+            if actual.as_bytes() == expected || actual.replace("\r\n", "\n").as_bytes() == expected
+            {
+                continue;
+            }
+        }
+        changed.insert(path.into());
+    }
+    Ok(changed)
 }
 
 fn regular_path(root: &Path, path: &str) -> Result<PathBuf, String> {
@@ -436,6 +484,7 @@ pub(super) fn apply_or_recover(
     let ref_head = head(flow)?;
     if ref_head != flow.head {
         check_commit(flow, &ref_head, expected, &flow.head, marker)?;
+        verify_installed_files(flow, expected)?;
         // A crash after updating HEAD and before syncing the working index
         // can leave the index at the recorded parent. Accept only that index.
         sync_index(flow, &ref_head)?;
@@ -582,10 +631,10 @@ pub(super) fn check_dir(flow: &Workflow, path: &Path) -> Result<PathBuf, String>
     let root =
         fs::canonicalize(path.parent().ok_or("测试目录无效")?).map_err(|_| "测试目录不可用")?;
     let path = root.join(path.file_name().ok_or("测试目录无效")?);
-    let target = path.to_str().ok_or("测试目录路径必须为 UTF-8")?;
+    let target = git_path(&path)?;
     git(
         &flow.worktree,
-        &["worktree", "add", "--detach", "--", target, &flow.head],
+        &["worktree", "add", "--detach", "--", &target, &flow.head],
         vec![],
         None,
     )?;
