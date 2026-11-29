@@ -107,24 +107,35 @@ function resolveFeedEntries(snapshot: AcpSnapshot): FeedEntry[] {
 }
 
 const AcpToolCard = memo(function AcpToolCard({ call }: { call: AcpToolCall }) {
+  const [expanded, setExpanded] = useState(false);
   const toolDiff = useMemo(
     () => extractToolDiff(call.title, call.input, call.detail),
     [call.title, call.input, call.detail],
   );
+  const failed = call.status === "failed" || call.status === "error";
+  const resultPreview = useMemo(() => {
+    const text = call.detail?.replace(/\s+/g, " ").trim();
+    if (!text) {
+      if (failed) return "未提供失败详情";
+      if (toolDiff) return "代码变更，展开查看对比";
+      return call.status === "completed" ? "未返回文字结果" : "等待工具结果";
+    }
+    const chars = Array.from(text);
+    return `${failed ? "失败详情" : "结果"}：${chars.slice(0, 160).join("")}${chars.length > 160 ? "…" : ""}`;
+  }, [call.detail, call.status, failed, toolDiff]);
   return (
     <details
       className="acp-tool-card"
-      open={
-        call.status === "in_progress" ||
-        call.status === "running" ||
-        call.status === "failed" ||
-        Boolean(toolDiff)
-      }
+      open={expanded}
+      onToggle={(event) => setExpanded(event.currentTarget.open)}
     >
       <summary className="acp-tool-summary">
         <span className="acp-tool-title">{call.title}</span>
         <span className={`acp-tool-status is-${call.status}`}>
           {toolStatusLabel(call.status)}
+        </span>
+        <span className={`acp-tool-preview${failed ? " is-failed" : ""}`}>
+          {resultPreview}
         </span>
       </summary>
       {toolDiff || call.input || call.detail ? (
@@ -139,13 +150,19 @@ const AcpToolCard = memo(function AcpToolCard({ call }: { call: AcpToolCall }) {
           ) : null}
           {call.input ? (
             <div className="acp-tool-section">
-              <div className="acp-tool-section-label">输入</div>
+              <div className="acp-tool-section-heading">
+                <span className="acp-tool-section-label">输入</span>
+                <AcpCopyButton text={call.input} label="复制输入" />
+              </div>
               <pre className="acp-tool-detail">{call.input}</pre>
             </div>
           ) : null}
           {call.detail ? (
             <div className="acp-tool-section">
-              <div className="acp-tool-section-label">输出</div>
+              <div className="acp-tool-section-heading">
+                <span className="acp-tool-section-label">输出</span>
+                <AcpCopyButton text={call.detail} label="复制输出" />
+              </div>
               <pre className="acp-tool-detail">{call.detail}</pre>
             </div>
           ) : null}
@@ -164,9 +181,14 @@ const AcpMessageRow = memo(function AcpMessageRow({
   toolName: string;
   isActiveThought: boolean;
 }) {
+  const [expanded, setExpanded] = useState(false);
   if (message.role === "thought") {
     return (
-      <details className="acp-thought-card" open={isActiveThought}>
+      <details
+        className="acp-thought-card"
+        open={expanded}
+        onToggle={(event) => setExpanded(event.currentTarget.open)}
+      >
         <summary className="acp-thought-summary">
           <span>{isActiveThought ? "正在思考…" : "思考过程"}</span>
         </summary>
