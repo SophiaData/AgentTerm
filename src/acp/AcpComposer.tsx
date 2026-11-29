@@ -23,6 +23,7 @@ const AT_SEARCH_DEBOUNCE_MS = 100;
 type PendingImage = AcpImageAttachment & {
   id: string;
   previewUrl: string;
+  reading: boolean;
 };
 
 type AtMentionMatch = {
@@ -55,17 +56,19 @@ function detectAtMention(text: string, caret: number): AtMentionMatch | null {
   return { query, start: atIndex, end: caret };
 }
 
-function readImageDataUrl(file: File): Promise<{
+function readImageDataUrl(
+  file: File,
+  reader: FileReader,
+): Promise<{
   mimeType: string;
   data: string;
   previewUrl: string;
 }> {
   return new Promise((resolve, reject) => {
-    const reader = new FileReader();
     reader.onload = () => {
       const result = typeof reader.result === "string" ? reader.result : "";
       const comma = result.indexOf(",");
-      if (comma < 0) {
+      if (comma < 0 || !result.slice(comma + 1).trim()) {
         reject(new Error("无法读取图片内容"));
         return;
       }
@@ -73,6 +76,7 @@ function readImageDataUrl(file: File): Promise<{
       resolve({ mimeType: file.type, data, previewUrl: result });
     };
     reader.onerror = () => reject(new Error("读取图片文件失败"));
+    reader.onabort = () => reject(new Error("图片读取已取消"));
     reader.readAsDataURL(file);
   });
 }
@@ -132,6 +136,27 @@ const AcpComposer = memo(function AcpComposer({
   const draftRevisionRef = useRef(0);
   const sessionEpochRef = useRef(0);
   const sendingRef = useRef(false);
+  const composingRef = useRef(false);
+  const pendingImagesRef = useRef<PendingImage[]>([]);
+  const imageReadersRef = useRef(new Map<string, FileReader>());
+
+  function updateImages(images: PendingImage[]) {
+    pendingImagesRef.current = images;
+    setPendingImages(images);
+  }
+
+  function abortImageReads() {
+    const readers = [...imageReadersRef.current.values()];
+    imageReadersRef.current.clear();
+    for (const reader of readers) reader.abort();
+  }
+
+  function removeImage(id: string) {
+    updateImages(pendingImagesRef.current.filter((image) => image.id !== id));
+    const reader = imageReadersRef.current.get(id);
+    imageReadersRef.current.delete(id);
+    reader?.abort();
+  }
 
   function updateDraft(value: string) {
     draftRevisionRef.current += 1;
@@ -147,10 +172,17 @@ const AcpComposer = memo(function AcpComposer({
     savedDraftRef.current = "";
     setDraft("");
     setCaretPos(0);
-    setPendingImages([]);
+    updateImages([]);
+    composingRef.current = false;
+    setDragOver(false);
     setFileMatches([]);
     setPopupDismissedKey(null);
     setSending(false);
+    return () => {
+      sessionEpochRef.current += 1;
+      pendingImagesRef.current = [];
+      abortImageReads();
+    };
   }, [sessionId]);
 
   useEffect(() => {
@@ -232,19 +264,22 @@ const AcpComposer = memo(function AcpComposer({
     fileMatches.length > 0 &&
     popupDismissedKey !== activePopupKey;
 
+  const readingImages = pendingImages.filter((image) => image.reading).length;
   const canSend =
     running &&
     !busy &&
     !sending &&
     phase === "ready" &&
     !modelBusy &&
+    readingImages === 0 &&
     (draft.trim().length > 0 || pendingImages.length > 0);
 
-  async function addImageFiles(files: FileList | File[]) {
+  function addImageFiles(files: FileList | File[]) {
+    if (!running || phase !== "ready" || busy) return;
     const incoming = Array.from(files);
     if (incoming.length === 0) return;
     onActionError(null);
-    const added: PendingImage[] = [];
+    const epoch = sessionEpochRef.current;
     for (const file of incoming) {
       if (!ALLOWED_IMAGE_MIMES.has(file.type)) {
         onActionError("仅支持 PNG、JPEG、WebP 或 GIF 图片附件");
@@ -254,27 +289,48 @@ const AcpComposer = memo(function AcpComposer({
         onActionError("单张图片大小不能超过 6 MB");
         continue;
       }
-      if (pendingImages.length + added.length >= MAX_PENDING_IMAGES) {
+      if (pendingImagesRef.current.length >= MAX_PENDING_IMAGES) {
         onActionError(`单次最多附带 ${MAX_PENDING_IMAGES} 张图片`);
         break;
       }
-      try {
-        const encoded = await readImageDataUrl(file);
-        added.push({
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      const id = crypto.randomUUID();
+      const reader = new FileReader();
+      imageReadersRef.current.set(id, reader);
+      updateImages([
+        ...pendingImagesRef.current,
+        {
+          id,
           name: file.name || "pasted-image",
-          mimeType: encoded.mimeType,
-          data: encoded.data,
-          previewUrl: encoded.previewUrl,
+          mimeType: file.type,
+          data: "",
+          previewUrl: "",
+          reading: true,
+        },
+      ]);
+      const isCurrent = () =>
+        sessionEpochRef.current === epoch &&
+        imageReadersRef.current.get(id) === reader;
+      void readImageDataUrl(file, reader)
+        .then((encoded) => {
+          if (!isCurrent()) return;
+          updateImages(
+            pendingImagesRef.current.map((image) =>
+              image.id === id
+                ? { ...image, ...encoded, reading: false }
+                : image,
+            ),
+          );
+        })
+        .catch((error: unknown) => {
+          if (!isCurrent()) return;
+          updateImages(
+            pendingImagesRef.current.filter((image) => image.id !== id),
+          );
+          onActionError(error instanceof Error ? error.message : String(error));
+        })
+        .finally(() => {
+          if (isCurrent()) imageReadersRef.current.delete(id);
         });
-      } catch (error) {
-        onActionError(error instanceof Error ? error.message : String(error));
-      }
-    }
-    if (added.length > 0) {
-      setPendingImages((prev) =>
-        [...prev, ...added].slice(0, MAX_PENDING_IMAGES),
-      );
     }
   }
 
@@ -283,7 +339,8 @@ const AcpComposer = memo(function AcpComposer({
     if (item.local === "clear") {
       updateDraft("");
       setCaretPos(0);
-      setPendingImages([]);
+      abortImageReads();
+      updateImages([]);
       onActionError(null);
       return;
     }
@@ -339,12 +396,19 @@ const AcpComposer = memo(function AcpComposer({
 
   async function submitPrompt() {
     const text = draft.trim();
-    if ((!text && pendingImages.length === 0) || !canSend || sendingRef.current)
+    const images = pendingImagesRef.current;
+    if (
+      (!text && images.length === 0) ||
+      !canSend ||
+      sendingRef.current ||
+      composingRef.current ||
+      images.some((image) => image.reading)
+    )
       return;
     sendingRef.current = true;
     const submittedRevision = draftRevisionRef.current;
     const submittedEpoch = sessionEpochRef.current;
-    const submittedImageIds = new Set(pendingImages.map((image) => image.id));
+    const submittedImageIds = new Set(images.map((image) => image.id));
     if (text) {
       const history = promptHistoryRef.current;
       if (history[history.length - 1] !== text) {
@@ -353,7 +417,7 @@ const AcpComposer = memo(function AcpComposer({
     }
     historyIndexRef.current = -1;
     savedDraftRef.current = "";
-    const imagesToSend = pendingImages.map(({ mimeType, data, name }) => ({
+    const imagesToSend = images.map(({ mimeType, data, name }) => ({
       mimeType,
       data,
       name,
@@ -368,9 +432,15 @@ const AcpComposer = memo(function AcpComposer({
           setFileMatches([]);
           setPopupDismissedKey(null);
         }
-        setPendingImages((images) =>
-          images.filter((image) => !submittedImageIds.has(image.id)),
+        updateImages(
+          pendingImagesRef.current.filter(
+            (image) => !submittedImageIds.has(image.id),
+          ),
         );
+      }
+    } catch (error) {
+      if (sessionEpochRef.current === submittedEpoch) {
+        onActionError(error instanceof Error ? error.message : String(error));
       }
     } finally {
       if (sessionEpochRef.current === submittedEpoch) {
@@ -406,6 +476,14 @@ const AcpComposer = memo(function AcpComposer({
   }
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
+    if (
+      composingRef.current ||
+      event.nativeEvent.isComposing ||
+      event.nativeEvent.keyCode === 229
+    ) {
+      event.stopPropagation();
+      return;
+    }
     if (showSlashPopup || showAtPopup) {
       const count = showSlashPopup ? slashItems.length : fileMatches.length;
       if (event.key === "ArrowDown") {
@@ -546,27 +624,31 @@ const AcpComposer = memo(function AcpComposer({
         <div className="acp-attachment-strip" aria-label="待发送图片">
           {pendingImages.map((img) => (
             <div key={img.id} className="acp-attachment-chip">
-              <img
-                src={img.previewUrl}
-                alt={img.name ?? "附件图片"}
-                className="acp-attachment-thumb"
-              />
+              {img.reading ? (
+                <span>读取中…</span>
+              ) : (
+                <img
+                  src={img.previewUrl}
+                  alt={img.name ?? "附件图片"}
+                  className="acp-attachment-thumb"
+                />
+              )}
               <span className="acp-attachment-name">{img.name ?? "图片"}</span>
               <button
                 type="button"
                 className="acp-attachment-remove"
                 aria-label={`移除 ${img.name ?? "图片"}`}
-                onClick={() =>
-                  setPendingImages((prev) =>
-                    prev.filter((item) => item.id !== img.id),
-                  )
-                }
+                onClick={() => removeImage(img.id)}
               >
                 ×
               </button>
             </div>
           ))}
         </div>
+      ) : null}
+
+      {readingImages > 0 ? (
+        <div role="status">正在读取图片（{readingImages}）…</div>
       ) : null}
 
       <form
@@ -627,6 +709,12 @@ const AcpComposer = memo(function AcpComposer({
           }
           onPaste={handlePaste}
           onKeyDown={handleKeyDown}
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            composingRef.current = false;
+          }}
         />
         <div className="acp-composer-actions">
           <button

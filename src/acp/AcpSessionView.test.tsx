@@ -60,6 +60,70 @@ afterEach(() => {
 });
 
 describe("AcpSessionView", () => {
+  it.each([false, true])(
+    "ignores old send receipts after changing session (failed=%s)",
+    async (failed) => {
+      let failSend!: (error: Error) => void;
+      let finishSend!: () => void;
+      const receipt = new Promise<void>((resolve, reject) => {
+        finishSend = resolve;
+        failSend = reject;
+      });
+      mocks.invoke.mockImplementation((command: string) => {
+        if (command === "acp_snapshot")
+          return Promise.resolve({
+            phase: "ready",
+            busy: false,
+            messages: [],
+            toolCalls: [],
+            version: 1,
+          });
+        if (command === "acp_send_prompt") return receipt;
+        return Promise.resolve();
+      });
+      const view = render(<AcpSessionView {...baseProps} />);
+      const input = screen.getByLabelText(
+        "发送消息给 DeepSeek Harness",
+      ) as HTMLTextAreaElement;
+      await waitFor(() => expect(input.disabled).toBe(false));
+      fireEvent.change(input, { target: { value: "旧会话请求" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      await waitFor(() =>
+        expect(mocks.invoke).toHaveBeenCalledWith("acp_send_prompt", {
+          sessionId: "acp-session-1",
+          text: "旧会话请求",
+        }),
+      );
+      view.rerender(
+        <AcpSessionView
+          {...baseProps}
+          session={{ ...baseProps.session, id: "acp-session-2" }}
+        />,
+      );
+      await waitFor(() => expect(input.disabled).toBe(false));
+      fireEvent.change(input, { target: { value: "新会话草稿" } });
+      const feed = document.querySelector(".acp-feed") as HTMLDivElement;
+      Object.defineProperty(feed, "scrollHeight", {
+        value: 500,
+        configurable: true,
+      });
+      Object.defineProperty(feed, "clientHeight", {
+        value: 200,
+        configurable: true,
+      });
+      feed.scrollTop = 100;
+      fireEvent.scroll(feed);
+      await act(async () => {
+        if (failed) failSend(new Error("old session rejected"));
+        else finishSend();
+        await receipt.catch(() => undefined);
+      });
+      expect(screen.queryByText("old session rejected")).toBeNull();
+      expect(input.value).toBe("新会话草稿");
+      expect(feed.scrollTop).toBe(100);
+    },
+  );
+
   it("preserves edits and newly attached images while a send receipt is pending", async () => {
     let finishSend!: () => void;
     const receipt = new Promise<void>((resolve) => {
@@ -90,7 +154,7 @@ describe("AcpSessionView", () => {
       { type: "image/png" },
     );
     fireEvent.change(upload, { target: { files: [firstImage] } });
-    await screen.findByLabelText("移除 first.png");
+    await screen.findByAltText("first.png");
     fireEvent.change(input, { target: { value: "第一条请求" } });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() =>
@@ -106,7 +170,7 @@ describe("AcpSessionView", () => {
       { type: "image/png" },
     );
     fireEvent.change(upload, { target: { files: [nextImage] } });
-    await screen.findByLabelText("移除 next.png");
+    await screen.findByAltText("next.png");
     await act(async () => {
       finishSend();
       await receipt;
@@ -559,7 +623,7 @@ describe("AcpSessionView", () => {
     const pngBytes = new Uint8Array([137, 80, 78, 71]);
     const file = new File([pngBytes], "screen.png", { type: "image/png" });
     fireEvent.change(fileInput, { target: { files: [file] } });
-    await screen.findByLabelText("待发送图片");
+    await screen.findByAltText("screen.png");
 
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     await waitFor(() =>
