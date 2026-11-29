@@ -397,7 +397,7 @@ describe("App interactions", () => {
     expect(banner.textContent).toContain("受控任务正在执行");
     expect(banner.textContent).toContain("daily-check");
 
-    await user.click(screen.getByRole("button", { name: "全部恢复并继续" }));
+    await user.click(screen.getByRole("button", { name: "恢复可接续会话" }));
     expect(start).toHaveBeenCalledWith(
       { id: "project-1", name: "AgentTerm", path: "E:\\AgentTerm" },
       expect.objectContaining({ id: "claude" }),

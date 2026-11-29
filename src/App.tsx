@@ -443,6 +443,7 @@ export default function App() {
     item: RecoverableSession,
     resume: boolean,
   ): Promise<boolean> => {
+    if (resume && !item.cliSessionId?.trim()) return false;
     const tool = tools.tools.find(
       (candidate) =>
         candidate.id === item.toolId && candidate.state.kind === "installed",
@@ -1101,7 +1102,7 @@ export default function App() {
                       ，发现更新前未结束的工作
                     </strong>
                     <span>
-                      可恢复更新前正在执行的 CLI 会话（保留标题与项目目录）
+                      可接续已确认的原对话；其余会话可按原项目新开终端
                     </span>
                   </div>
                   <div className="workspace-recovery-header-actions">
@@ -1113,17 +1114,19 @@ export default function App() {
                           restoringUpdates ||
                           launcher.busy ||
                           tools.loading ||
-                          !updateRecovery.recovery.sessions.some((item) =>
-                            tools.tools.some(
-                              (tool) =>
-                                tool.id === item.toolId &&
-                                tool.state.kind === "installed",
-                            ),
+                          !updateRecovery.recovery.sessions.some(
+                            (item) =>
+                              !!item.cliSessionId?.trim() &&
+                              tools.tools.some(
+                                (tool) =>
+                                  tool.id === item.toolId &&
+                                  tool.state.kind === "installed",
+                              ),
                           )
                         }
                         onClick={() => void restoreAllSessions()}
                       >
-                        {restoringUpdates ? "正在恢复…" : "全部恢复并继续"}
+                        {restoringUpdates ? "正在恢复…" : "恢复可接续会话"}
                       </button>
                     ) : null}
                     <button
@@ -1147,6 +1150,7 @@ export default function App() {
                       const label =
                         item.title?.trim() ||
                         `${item.toolName} · ${displayPath(item.projectPath)}`;
+                      const hasConversationId = !!item.cliSessionId?.trim();
                       return (
                         <li key={item.id} className="workspace-recovery-item">
                           <div className="workspace-recovery-meta">
@@ -1154,6 +1158,9 @@ export default function App() {
                             <span title={displayPath(item.projectPath)}>
                               {item.toolName} · {displayPath(item.projectPath)}
                             </span>
+                            {!hasConversationId ? (
+                              <span>无法确认原对话，请选择「新开终端」。</span>
+                            ) : null}
                           </div>
                           <div className="workspace-recovery-item-actions">
                             <button
@@ -1163,7 +1170,8 @@ export default function App() {
                                 restoringUpdates ||
                                 launcher.busy ||
                                 tools.loading ||
-                                !availableTool
+                                !availableTool ||
+                                !hasConversationId
                               }
                               onClick={() => void restoreOneSession(item, true)}
                             >
