@@ -1,5 +1,17 @@
 # Testing policy
 
+## 2026-11-29 · 终端失焦后取消延迟粘贴
+
+- 用户选择优先优化终端与会话稳定性，本轮先收敛到同一会话内移开输入焦点的竞态。
+- 复现：发起系统剪贴板读取，在读取返回前点击会话名称输入框；原实现仍向终端粘贴并调用 focus。
+  两条 jsdom 回归分别覆盖停留在名称框、离开后又回到终端，修复前均失败在旧文本被粘贴的断言。
+- `TerminalView` 在终端 host 失去焦点时使当前剪贴板请求失效，复用原有 revision 机制。
+  测试确认旧内容不送出、不抢焦点、不重连，之后主动发起的新粘贴正常。
+- 本机 `pnpm exec vitest run src/terminal/TerminalView.test.tsx src/terminal/terminalClipboard.test.ts src/terminal/useLauncher.test.ts src/terminal/SessionWorkspace.test.tsx --maxWorkers=1 --no-file-parallelism`：4 文件、61/61 通过。
+- 本轮不更改进程停止、会话恢复或调度逻辑；尚未执行真实 WebView/系统剪贴板验收，不声称覆盖所有输入问题。
+  完整质量门、类型/静态检查与顺序只读复核以本轮 PR 最新提交证据为准。
+- 基于撤回协调功能的 PR #108 提交 `92f5c17`，采用后续分支；不自动合并两项改动，也未替换已安装程序。
+
 ## 2026-11-28 · 从 AgentTerm 撤下 DSH 协调功能
 
 本次仅撤下 #105/#106 的协调功能；应用与构建配置恢复到引入前的 `26bb5486` 基线，

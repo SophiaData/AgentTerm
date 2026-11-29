@@ -150,6 +150,58 @@ describe("terminal clipboard wiring", () => {
     );
   });
 
+  it.each([false, true])(
+    "cancels a pending paste when focus leaves the terminal, even after returning: %s",
+    async (returnBeforeClipboardResolves) => {
+      let finishRead!: (text: string) => void;
+      mocks.readText.mockImplementationOnce(
+        () => new Promise<string>((resolve) => (finishRead = resolve)),
+      );
+      const { container } = render(
+        <>
+          <TerminalView {...props} />
+          <input aria-label="会话名称" />
+        </>,
+      );
+      await waitFor(() =>
+        expect(
+          mocks.terminal.attachCustomKeyEventHandler,
+        ).toHaveBeenCalledOnce(),
+      );
+      const terminalInput = document.createElement("textarea");
+      container.querySelector(".terminal-host")!.appendChild(terminalInput);
+      terminalInput.focus();
+      const handler = mocks.terminal.attachCustomKeyEventHandler.mock
+        .calls[0][0] as (event: KeyboardEvent) => boolean;
+      sendKey(handler, "v", { ctrlKey: true });
+      expect(mocks.readText).toHaveBeenCalledOnce();
+
+      const nameInput = screen.getByRole("textbox", { name: "会话名称" });
+      act(() => {
+        nameInput.focus();
+        if (returnBeforeClipboardResolves) terminalInput.focus();
+      });
+      mocks.terminal.focus.mockClear();
+      await act(async () => finishRead("不可延迟发送的旧输入"));
+
+      expect(mocks.terminal.paste).not.toHaveBeenCalled();
+      expect(mocks.terminal.focus).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(
+        returnBeforeClipboardResolves ? terminalInput : nameInput,
+      );
+      expect(connectSession).toHaveBeenCalledOnce();
+
+      terminalInput.focus();
+      mocks.readText.mockResolvedValueOnce("重新聚焦后主动粘贴");
+      sendKey(handler, "v", { ctrlKey: true });
+      await waitFor(() =>
+        expect(mocks.terminal.paste).toHaveBeenCalledExactlyOnceWith(
+          "重新聚焦后主动粘贴",
+        ),
+      );
+    },
+  );
+
   it("keeps copy available after exit while ignoring paste", async () => {
     vi.mocked(connectSession).mockImplementation((_id, _bridge, callbacks) => {
       callbacks.phase("exited", null);
