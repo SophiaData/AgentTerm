@@ -839,7 +839,9 @@ export default function AcpSessionView({
       ) : null}
 
       {retention &&
-      (retention.droppedMessages > 0 ||
+      (snapshot.messages.length >= retention.messageLimit ||
+        snapshot.toolCalls.length >= retention.toolCallLimit ||
+        retention.droppedMessages > 0 ||
         retention.droppedToolCalls > 0 ||
         retention.textTruncated) ? (
         <p className="terminal-problem" aria-label="对话显示范围">

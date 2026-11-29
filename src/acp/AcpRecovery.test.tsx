@@ -346,6 +346,43 @@ describe("ACP recovery and bounded history", () => {
     expect(note.textContent).toContain("过长内容");
   });
 
+  it.each(["messages", "tools"])(
+    "shows the exact %s limit before the first eviction",
+    async (kind) => {
+      const snapshot = ready({
+        messages:
+          kind === "messages"
+            ? Array.from({ length: 400 }, (_, i) => ({
+                id: `m${i}`,
+                role: "assistant" as const,
+                text: `消息${i}`,
+              }))
+            : [],
+        toolCalls:
+          kind === "tools"
+            ? Array.from({ length: 200 }, (_, i) => ({
+                id: `t${i}`,
+                title: `工具${i}`,
+                status: "completed",
+              }))
+            : [],
+        historyRetention: {
+          messageLimit: 400,
+          toolCallLimit: 200,
+          droppedMessages: 0,
+          droppedToolCalls: 0,
+          textTruncated: false,
+        },
+      });
+      mocks.invoke.mockResolvedValue(snapshot);
+      render(<AcpSessionView {...props} />);
+      const note = await screen.findByLabelText("对话显示范围");
+      expect(note.textContent).toContain("400 条消息");
+      expect(note.textContent).toContain("200 个工具记录");
+      expect(note.textContent).toContain("已省略 0 条消息、0 个工具记录");
+    },
+  );
+
   it("accepts older snapshots without retention metadata", async () => {
     mocks.invoke.mockResolvedValue(ready());
     render(<AcpSessionView {...props} />);
