@@ -225,6 +225,7 @@ describe("AcpSessionView", () => {
           phase: "ready",
           busy: true,
           cliSessionId: "sess_123",
+          activeTurnId: 10,
           messages: [
             { id: "m1", role: "user", text: "检查构建脚本" },
             { id: "m2", role: "assistant", text: "正在查看 package.json…" },
@@ -274,6 +275,7 @@ describe("AcpSessionView", () => {
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("acp_cancel_turn", {
         sessionId: "acp-session-1",
+        turnId: 10,
       }),
     );
 
@@ -463,6 +465,7 @@ describe("AcpSessionView", () => {
         payload: {
           ...richSnapshot,
           busy: true,
+          activeTurnId: 11,
           version: 2,
         },
       });
@@ -471,6 +474,7 @@ describe("AcpSessionView", () => {
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("acp_cancel_turn", {
         sessionId: "acp-session-1",
+        turnId: 11,
       }),
     );
   });

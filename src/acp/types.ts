@@ -70,6 +70,8 @@ export type AcpImageAttachment = {
 export type AcpSnapshot = {
   phase: AcpPhase;
   busy: boolean;
+  activeTurnId?: number | null;
+  cancelRequestedAtMs?: number | null;
   cliSessionId?: string | null;
   error?: string | null;
   exitReason?: string | null;

@@ -144,6 +144,10 @@ pub struct AcpSnapshot {
     pub phase: AcpPhase,
     pub busy: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_turn_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_requested_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -269,6 +273,8 @@ impl AcpState {
             snapshot: AcpSnapshot {
                 phase: AcpPhase::Connecting,
                 busy: false,
+                active_turn_id: None,
+                cancel_requested_at_ms: None,
                 cli_session_id: resume_id,
                 error: None,
                 exit_reason: None,
@@ -443,12 +449,47 @@ impl AcpState {
         }
     }
 
+    fn cancel_turn(&mut self, writer: &AcpWriter, turn_id: u64) -> Result<(), String> {
+        if self.snapshot.phase != AcpPhase::Ready
+            || !self.snapshot.busy
+            || self.active_prompt_id != Some(turn_id)
+        {
+            return Err("当前轮次已变化，请核对会话状态".to_string());
+        }
+        if self.snapshot.cancel_requested_at_ms.is_some() {
+            return Ok(());
+        }
+        let cli_id = self
+            .snapshot
+            .cli_session_id
+            .as_ref()
+            .ok_or_else(|| "ACP 会话尚未就绪".to_string())?;
+        // Queue under the turn lock: the next prompt cannot overtake this cancel.
+        // Success means queued, not delivered or stopped. Queue rejection is retryable.
+        writer.send_json(&json!({
+            "jsonrpc": "2.0", "method": "session/cancel",
+            "params": {"sessionId": cli_id}
+        }))?;
+        self.snapshot.cancel_requested_at_ms = Some(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+                .min(u64::MAX as u128) as u64,
+        );
+        self.bump();
+        Ok(())
+    }
+
     fn respond_permission(
         &mut self,
         writer: &AcpWriter,
         request_id: &str,
         option_id: Option<&str>,
     ) -> Result<(), String> {
+        if self.snapshot.cancel_requested_at_ms.is_some() {
+            return Err("正在等待本轮停止，不能再处理权限确认".to_string());
+        }
         let Some((expected_id, raw_id)) = self.pending_permission_raw_id.as_ref() else {
             return Err("当前没有待处理的权限确认".to_string());
         };
@@ -567,6 +608,8 @@ impl AcpSessionHandle {
             let id = guard.next_request_id;
             guard.next_request_id = guard.next_request_id.saturating_add(1);
             guard.active_prompt_id = Some(id);
+            guard.snapshot.active_turn_id = Some(id);
+            guard.snapshot.cancel_requested_at_ms = None;
             guard.snapshot.busy = true;
             guard.snapshot.error = None;
             guard.push_message("user", display_text);
@@ -585,6 +628,8 @@ impl AcpSessionHandle {
             if let Ok(mut guard) = self.state.lock() {
                 guard.snapshot.busy = false;
                 guard.active_prompt_id = None;
+                guard.snapshot.active_turn_id = None;
+                guard.snapshot.cancel_requested_at_ms = None;
                 guard.snapshot.error = Some(error.clone());
                 guard.bump();
             }
@@ -593,26 +638,13 @@ impl AcpSessionHandle {
         Ok(())
     }
 
-    pub fn cancel_turn(&self) -> Result<(), String> {
-        let cli_session_id = {
-            let guard = self
-                .state
-                .lock()
-                .map_err(|_| "ACP 会话状态不可用".to_string())?;
-            guard
-                .snapshot
-                .cli_session_id
-                .clone()
-                .ok_or_else(|| "ACP 会话尚未就绪".to_string())?
-        };
-        let payload = json!({
-            "jsonrpc": "2.0",
-            "method": "session/cancel",
-            "params": {
-                "sessionId": cli_session_id,
-            }
-        });
-        self.writer.send_json(&payload)
+    pub fn cancel_turn(&self, turn_id: u64) -> Result<AcpSnapshot, String> {
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| "ACP 会话状态不可用".to_string())?;
+        guard.cancel_turn(&self.writer, turn_id)?;
+        Ok(guard.snapshot.clone())
     }
 
     pub fn respond_permission(
@@ -756,9 +788,11 @@ pub fn acp_search_project_files(
 #[tauri::command(async)]
 pub fn acp_cancel_turn(
     state: tauri::State<'_, SessionManager>,
+    app: AppHandle,
     session_id: String,
-) -> Result<(), String> {
-    state.acp_cancel_turn(&session_id)
+    turn_id: u64,
+) -> Result<AcpSnapshot, String> {
+    state.acp_cancel_turn(&app, &session_id, turn_id)
 }
 
 #[tauri::command(async)]
@@ -988,6 +1022,8 @@ pub(crate) fn spawn_acp_with_command(
             let was_connecting = guard.snapshot.phase == AcpPhase::Connecting;
             guard.snapshot.busy = false;
             guard.active_prompt_id = None;
+            guard.snapshot.active_turn_id = None;
+            guard.snapshot.cancel_requested_at_ms = None;
             let _ = guard.clear_permissions();
             if was_connecting && !reader_closed.load(Ordering::SeqCst) {
                 guard.snapshot.phase = AcpPhase::Error;
@@ -1122,6 +1158,8 @@ pub(crate) fn apply_server_message(state: &mut AcpState, value: &Value) -> Apply
                 outgoing.extend(state.clear_permissions());
                 state.snapshot.busy = false;
                 state.active_prompt_id = None;
+                state.snapshot.active_turn_id = None;
+                state.snapshot.cancel_requested_at_ms = None;
                 state.active_stream = None;
                 if let Some(err) = err_msg {
                     state.snapshot.error = Some(err.clone());
@@ -1791,6 +1829,86 @@ mod tests {
     fn permission_request(id: serde_json::Value) -> serde_json::Value {
         json!({"jsonrpc":"2.0", "id":id, "method":"session/request_permission",
             "params":{"options":[{"optionId":"allow", "name":"允许一次", "kind":"allow_once"}]}})
+    }
+
+    #[test]
+    fn cancellation_is_bound_to_the_active_turn_and_survives_snapshot_reload() {
+        let mut state = AcpState::new("dsh", "/project", Some("sess_cancel".into()), None);
+        state.snapshot.phase = AcpPhase::Ready;
+        state.snapshot.busy = true;
+        state.active_prompt_id = Some(10);
+        state.snapshot.active_turn_id = Some(10);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let writer = super::AcpWriter {
+            tx,
+            closed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        // A stale request cannot cancel the current turn, even before any cancel.
+        assert!(state.cancel_turn(&writer, 9).is_err());
+        assert!(rx.try_recv().is_err());
+        writer.send_json(&json!({"occupied":true})).unwrap();
+        assert!(state.cancel_turn(&writer, 10).is_err());
+        assert!(state.snapshot.cancel_requested_at_ms.is_none());
+        assert!(state.snapshot.busy);
+        rx.recv().unwrap();
+        state.cancel_turn(&writer, 10).unwrap();
+        let cancelled_at = state.snapshot.cancel_requested_at_ms.unwrap();
+        let version = state.snapshot.version;
+        state.cancel_turn(&writer, 10).unwrap();
+        assert_eq!(state.snapshot.version, version);
+        assert_eq!(state.snapshot.cancel_requested_at_ms, Some(cancelled_at));
+        let message: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
+        assert_eq!(
+            message,
+            json!({"jsonrpc":"2.0", "method":"session/cancel", "params":{"sessionId":"sess_cancel"}})
+        );
+        assert!(rx.try_recv().is_err());
+        let serialized = serde_json::to_value(&state.snapshot).unwrap();
+        assert_eq!(serialized["activeTurnId"], 10);
+        assert_eq!(serialized["cancelRequestedAtMs"], cancelled_at);
+        assert_eq!(serialized["busy"], true);
+
+        apply_server_message(&mut state, &permission_request(json!(20)));
+        assert!(
+            state
+                .respond_permission(&writer, "20", Some("allow"))
+                .is_err()
+        );
+        assert!(rx.try_recv().is_err());
+        let completed = apply_server_message(
+            &mut state,
+            &json!({"id":10,"result":{"stopReason":"cancelled"}}),
+        );
+        assert_eq!(
+            completed.outgoing,
+            vec![super::permission_cancelled(json!(20))]
+        );
+        assert!(!state.snapshot.busy);
+        assert!(state.snapshot.active_turn_id.is_none());
+        assert!(state.snapshot.cancel_requested_at_ms.is_none());
+        assert!(state.cancel_turn(&writer, 10).is_err());
+
+        state.active_prompt_id = Some(11);
+        state.snapshot.active_turn_id = Some(11);
+        state.snapshot.busy = true;
+        assert!(state.cancel_turn(&writer, 10).is_err());
+        apply_server_message(
+            &mut state,
+            &json!({"id":10,"error":{"message":"late old error"}}),
+        );
+        assert!(state.snapshot.busy);
+        assert_eq!(state.snapshot.active_turn_id, Some(11));
+        assert!(state.snapshot.error.is_none());
+        state.cancel_turn(&writer, 11).unwrap();
+        rx.recv().unwrap();
+        apply_server_message(
+            &mut state,
+            &json!({"id":11,"error":{"message":"current failure"}}),
+        );
+        assert!(!state.snapshot.busy);
+        assert!(state.snapshot.cancel_requested_at_ms.is_none());
+        assert!(state.snapshot.active_turn_id.is_none());
+        assert!(state.snapshot.error.is_some());
     }
 
     #[test]

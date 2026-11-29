@@ -441,6 +441,7 @@ const AcpComposer = memo(function AcpComposer({
     }
     if (event.key === "Escape" && modelBusy && running) {
       event.preventDefault();
+      event.stopPropagation();
       void onCancelTurn();
       return;
     }
