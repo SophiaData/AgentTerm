@@ -596,3 +596,83 @@ fn windows_live_teambition_intake_and_recovery() {
         "claudeUsed": config.agents.planner == Agent::Claude, "actualClock": Utc::now().to_rfc3339(), "clockMode": "injected-test"
     })).unwrap()).unwrap();
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires the completed live intake probe and native approval of fixture A"]
+fn windows_live_development_and_integration() {
+    let root = std::env::var_os("AGENTTERM_ACCEPTANCE_ROOT")
+        .map(std::path::PathBuf::from)
+        .expect("set AGENTTERM_ACCEPTANCE_ROOT");
+    let config: Config = read_json(&root.join(CONFIG_FILE), 64 * 1024)
+        .unwrap()
+        .unwrap();
+    config.validate().unwrap();
+    assert_eq!(config.only_task_ids.len(), 2);
+    let project = workspace::project(&config).unwrap();
+    let path = root.join(STATE_FILE);
+    let projects = ProjectStore::default();
+    projects.add(project.to_str().unwrap()).unwrap();
+    let state = TaskLedgerState::default();
+    state
+        .configure(root.join("agentterm-main-task-ledger.log"))
+        .unwrap();
+    let clock = || time("2026-11-30T09:15:00+08:00");
+    let engine = Engine {
+        root: &root,
+        path: &path,
+        config: &config,
+        project: &project,
+        projects: &projects,
+        state: &state,
+        now: &clock,
+        stopping: &|| false,
+    };
+    let a = &config.only_task_ids[0];
+    let b = &config.only_task_ids[1];
+    let before = load_db(&path).unwrap();
+    let flow = before.tasks[a].flow.as_ref().unwrap();
+    assert!(flow.plan_is_approved(&before.tasks[a].source));
+    assert_eq!(
+        flow.plan_approval.as_ref().unwrap().method,
+        "nativeWindowsDialog"
+    );
+    let original_generation = flow.generation;
+    let issue = before.tasks[a].issue().unwrap().number;
+    let retries = 14;
+    for _ in 0..retries {
+        let db = load_db(&path).unwrap();
+        let flow = db.tasks[a].flow.as_ref().unwrap();
+        assert!(db.tasks[b].flow.is_none(), "second task must remain queued");
+        assert_eq!(flow.generation, original_generation);
+        assert_eq!(db.tasks[a].issue().unwrap().number, issue);
+        assert!(flow.hold.is_none(), "held: {:?}", flow.hold);
+        if flow.stage == Stage::ReleaseApproval {
+            assert!(flow.tested());
+            assert!(flow.release_approval.is_none());
+            assert_eq!(flow.reported.as_deref(), Some(flow.head.as_str()));
+            workspace::verify(flow, &db.tasks[a].id(), true).unwrap();
+            let final_stage = json!({ "issue": issue, "generation": flow.generation, "sha": flow.head, "stage": flow.stage,
+                "unit": flow.unit, "integration": flow.integration, "review": flow.review, "attempts": flow.attempts.iter().map(|attempt| json!({
+                    "step": attempt.step, "outcome": attempt.outcome, "runner": attempt.runner, "exitCode": attempt.exit_code, "commit": attempt.commit,
+                })).collect::<Vec<_>>(), "at": Utc::now().to_rfc3339() });
+            fs::write(
+                root.join("integration-evidence.json"),
+                serde_json::to_vec_pretty(&final_stage).unwrap(),
+            )
+            .unwrap();
+            println!(
+                "same issue #{issue}, original generation {original_generation}, release approval gate reached, tested SHA {}",
+                flow.head
+            );
+            return;
+        }
+        println!(
+            "advancing stage {:?}, attempts={}",
+            flow.stage,
+            flow.attempts.len()
+        );
+        engine.cycle(scan_slot(clock()).unwrap(), true).unwrap();
+    }
+    panic!("pipeline did not reach the release gate");
+}

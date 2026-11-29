@@ -152,18 +152,21 @@ export default function TeambitionDelivery({
   const [detail, setDetail] = useState("");
   const requestId = useRef(0);
   const inFlight = useRef(false);
+  const mounted = useRef(false);
   const refresh = async () => {
     const id = ++requestId.current;
     try {
       const next = await invoke<View>("delivery_view");
-      if (id !== requestId.current) return;
+      if (!mounted.current || id !== requestId.current) return;
       setView(next);
       setReadError("");
     } catch (error) {
-      if (id === requestId.current) setReadError(String(error));
+      if (mounted.current && id === requestId.current)
+        setReadError(String(error));
     }
   };
   useEffect(() => {
+    mounted.current = true;
     const unsub = import("@tauri-apps/api/event").then(({ listen }) =>
       listen("teambition-delivery-changed", () => void refresh()),
     );
@@ -171,6 +174,7 @@ export default function TeambitionDelivery({
     void refresh();
     return () => {
       window.removeEventListener("focus", refresh);
+      mounted.current = false;
       void unsub.then((stop) => stop()).catch(() => undefined);
       requestId.current += 1;
     };
@@ -276,6 +280,28 @@ export default function TeambitionDelivery({
           <p>
             提交 <code>{flow.head}</code>
           </p>
+          <div className="delivery-links">
+            {flow.stage === "planApproval" && healthy && entry.planVersion && (
+              <button
+                type="button"
+                className="primary-button"
+                disabled={disabled}
+                onClick={() => void act("confirmPlan", entry.planVersion ?? "")}
+              >
+                确认这版方案
+              </button>
+            )}
+            {flow.stage === "releaseApproval" && healthy && (
+              <button
+                type="button"
+                className="primary-button"
+                disabled={disabled}
+                onClick={() => void act("approveRelease", flow.head)}
+              >
+                批准这个提交上线
+              </button>
+            )}
+          </div>
           {flow.item && (
             <p>
               当前工作项 <code>{flow.item}</code>
@@ -354,26 +380,6 @@ export default function TeambitionDelivery({
             </details>
           )}
           <div className="delivery-links">
-            {flow.stage === "planApproval" && healthy && entry.planVersion && (
-              <button
-                type="button"
-                className="primary-button"
-                disabled={disabled}
-                onClick={() => void act("confirmPlan", entry.planVersion ?? "")}
-              >
-                确认这版方案
-              </button>
-            )}
-            {flow.stage === "releaseApproval" && healthy && (
-              <button
-                type="button"
-                className="primary-button"
-                disabled={disabled}
-                onClick={() => void act("approveRelease", flow.head)}
-              >
-                批准这个提交上线
-              </button>
-            )}
             {flow.hold && (
               <button
                 type="button"

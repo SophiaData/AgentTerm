@@ -413,7 +413,7 @@ impl Delivery {
         let path = self.root()?.join(STATE_FILE);
         let state = app.state::<TaskLedgerState>();
         let ledger = state.ledger()?;
-        let snapshot = ledger.snapshot().map_err(|error| error.to_string())?;
+        let mut snapshot = ledger.snapshot().map_err(|error| error.to_string())?;
         let active = snapshot.active.as_ref().ok_or("当前没有接单任务")?;
         let db = load_db(&path)?;
         let task = validate_request(&db, request)?;
@@ -486,6 +486,9 @@ impl Delivery {
             Action::Recheck | Action::RetryExited | Action::Abandon
         ) {
             verify_absence(&task)?;
+        }
+        if matches!(request.action, Action::Abandon | Action::RecordPublication) {
+            snapshot = engine.reown(&ledger, snapshot, &task)?;
         }
         transact(&path, |db| apply_verified_action(db, request, approval))?;
         if matches!(request.action, Action::RecordPublication | Action::Abandon) {

@@ -181,7 +181,12 @@ impl Engine<'_> {
         }
     }
 
-    fn reown(&self, ledger: &Ledger, snapshot: Snapshot, task: &Task) -> Result<Snapshot, String> {
+    pub(super) fn reown(
+        &self,
+        ledger: &Ledger,
+        snapshot: Snapshot,
+        task: &Task,
+    ) -> Result<Snapshot, String> {
         let active = snapshot.active.as_ref().ok_or("主任务占用不存在")?;
         let flow = task.flow.as_ref().ok_or("缺少接单流程")?;
         if active.project_id != flow.project_id
