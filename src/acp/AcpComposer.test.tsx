@@ -278,8 +278,11 @@ describe("DSH composer input and attachments", () => {
     await waitFor(() => expect(p.onSendPrompt).toHaveBeenCalledOnce());
     expect(input().value).toBe("保留文字和图");
     expect(screen.getByLabelText("移除 keep.png")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    const retry = await screen.findByRole("button", { name: "发送" });
+    expect((retry as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(retry);
     await waitFor(() => expect(input().value).toBe(""));
+    expect(p.onSendPrompt).toHaveBeenCalledTimes(2);
     expect(screen.queryByLabelText("待发送图片")).toBeNull();
   });
 
