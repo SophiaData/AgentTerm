@@ -1,5 +1,19 @@
 # Testing policy
 
+## 2026-11-29 · 更新恢复必须绑定明确对话
+
+- 用户确认优先检查会话恢复。本轮定位到更新恢复入口允许缺少 `cliSessionId` 的记录传入 `resume: true`，
+  原生 Codex 参数会退回 `resume --last`；同项目多条未知记录可能接续同一个最近对话。
+- 修复前新增回归 9 失败、1 通过：4 种缺失值在启动层未拒绝，4 种缺失值仍启用恢复按钮，混合列表批量启动了全部三条记录。
+- 修复：单条与批量更新恢复要求非空白对话 ID，缺少时不启动、不消费记录；UI 提示新开终端。
+  统一前端启动函数再次检查，拒绝未知身份的 resume；明确 ID、标题、项目目录原样传递，新开终端仍可用。
+- 本机 `pnpm exec vitest run src/App.recovery.test.tsx src/App.test.tsx src/terminal/useLauncher.test.ts src/terminal/SessionWorkspace.test.tsx src/updates/updateHelpers.test.ts --maxWorkers=1 --no-file-parallelism`：5 文件、52/52 通过。
+  包含 WebView 重载接回的既有 store 回归、已退出会话不复活、缺失 ID、批量跳过、启动失败不消费和新开终端行为。
+  TypeScript 和定向 ESLint 已通过；完整 CI、格式与独立只读复核以本轮 PR 最终提交为准。
+- 边界：本轮为 jsdom 与注入命令的测试，没有运行真实 CLI、读取真实对话、操作已安装程序或更改用户恢复数据。
+  Rust 启动参数函数保留原有调用能力，桌面恢复入口和统一前端启动层不再发出缺少 ID 的 resume 请求。
+  不宣称所有恢复故障或重复启动场景都已解决；本轮基于 PR #109 的 `36221ac`，未自动合并、发布或安装。
+
 ## 2026-11-29 · 终端失焦后取消延迟粘贴
 
 - 用户选择优先优化终端与会话稳定性，本轮先收敛到同一会话内移开输入焦点的竞态。

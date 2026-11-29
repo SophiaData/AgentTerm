@@ -507,6 +507,29 @@ describe("independent CLI sessions", () => {
     expect(store.getSnapshot().sessions[0].titleSource).toBe("manual");
   });
 
+  it.each([undefined, null, "", "   "])(
+    "refuses resume without an exact conversation identity: %s",
+    async (cliSessionId) => {
+      const { store, invoke } = fixture();
+      await store.start(project, tool);
+      const before = store.getSnapshot();
+      invoke.mockClear();
+
+      await expect(
+        store.start(project, tool, { resume: true, cliSessionId }),
+      ).resolves.toBe(false);
+
+      expect(invoke).not.toHaveBeenCalled();
+      expect(store.getSnapshot().sessions).toEqual(before.sessions);
+      expect(store.getSnapshot().activeId).toBe(before.activeId);
+      expect(store.getSnapshot().starting).toBe(false);
+      expect(store.getSnapshot().startError).toContain("无法确认原对话");
+
+      await expect(store.start(project, tool)).resolves.toBe(true);
+      expect(invoke).toHaveBeenCalledOnce();
+    },
+  );
+
   it("resumes a session with cliSessionId and preserves restored title against autoName", async () => {
     const { store, invoke } = fixture();
     const ok = await store.start(project, tool, {

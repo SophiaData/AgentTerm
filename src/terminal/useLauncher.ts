@@ -130,6 +130,13 @@ export function createSessionStore(invoke: Invoke) {
     options?: StartOptions,
   ): Promise<boolean> => {
     if (operation) return false;
+    if (options?.resume && !options.cliSessionId?.trim()) {
+      update({
+        startError:
+          "无法确认原对话，请使用「新开终端」；不会自动接续最近一次对话。",
+      });
+      return false;
+    }
     operation = true;
     mutationEpoch += 1;
     update({ starting: true, startError: null });
