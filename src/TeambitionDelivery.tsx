@@ -135,6 +135,25 @@ function Links({
           {issue.closed ? "（已关闭）" : ""}
         </button>
       )}
+      {entry.task.flow &&
+        ["releaseApproval", "approved", "released"].includes(
+          entry.task.flow.stage,
+        ) && (
+          <button
+            className="ghost-button"
+            type="button"
+            onClick={() => {
+              const commit = entry.task.flow?.head;
+              if (commit)
+                void invoke("reveal_delivery_worktree", {
+                  id: entry.id,
+                  commit,
+                }).catch((error: unknown) => onError(String(error)));
+            }}
+          >
+            打开交付目录
+          </button>
+        )}
     </div>
   );
 }

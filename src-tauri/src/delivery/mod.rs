@@ -640,6 +640,30 @@ pub(crate) fn delivery_action(
 }
 
 #[tauri::command(async)]
+pub(crate) fn reveal_delivery_worktree(
+    delivery: tauri::State<'_, Delivery>,
+    id: String,
+    commit: String,
+) -> Result<(), String> {
+    let config = delivery.config()?.ok_or("接单配置不可用")?;
+    let db = load_db(&delivery.root()?.join(STATE_FILE))?;
+    if !model::tb_id(&id) || db.binding != config.identity()? {
+        return Err("交付任务与当前配置不一致".into());
+    }
+    let task = db.tasks.get(&id).ok_or("找不到接单任务")?;
+    let flow = task.flow.as_ref().ok_or("工作树尚未创建")?;
+    let expected = intake::worktree_path(
+        config.data_dir.as_deref().unwrap_or(delivery.root()?),
+        &task.id(),
+    );
+    if flow.head != commit || flow.worktree != expected {
+        return Err("当前提交或交付目录已变化，请刷新后核对".into());
+    }
+    workspace::verify(flow, &task.id(), true)?;
+    crate::project_files::open_directory(&flow.worktree)
+}
+
+#[tauri::command(async)]
 pub(crate) fn open_delivery_link(
     delivery: tauri::State<'_, Delivery>,
     id: String,

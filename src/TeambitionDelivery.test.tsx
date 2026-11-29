@@ -113,10 +113,18 @@ it("requests approval for the exact tested SHA and hides approvals on hold", asy
   let current = view("releaseApproval");
   invoke.mockImplementation((command) => {
     if (command === "delivery_view") return Promise.resolve(current);
+    if (command === "reveal_delivery_worktree") return Promise.resolve();
     current = view("releaseApproval", "旧执行待核实");
     return Promise.resolve(current);
   });
   render(<TeambitionDelivery projects={[]} onChooseProject={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "打开交付目录" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("reveal_delivery_worktree", {
+      id,
+      commit: sha,
+    }),
+  );
   fireEvent.click(
     await screen.findByRole("button", { name: "批准这个提交上线" }),
   );

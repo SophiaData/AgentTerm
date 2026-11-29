@@ -99,6 +99,7 @@ pub fn run() {
             delivery::delivery_view,
             delivery::delivery_action,
             delivery::open_delivery_link,
+            delivery::reveal_delivery_worktree,
             scheduled_tasks::list_scheduled_tasks,
             scheduled_tasks::scheduled_tasks_snapshot,
             scheduled_tasks::set_scheduled_task_enabled,
