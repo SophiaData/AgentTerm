@@ -27,27 +27,27 @@ fn native(path: PathBuf) -> Option<PathBuf> {
 
 pub(super) fn executable(name: &str) -> Result<PathBuf, String> {
     let dirs = tools::candidate_search_dirs();
-    if let ResolveResult::Found(path) = tools::resolve_binary(&[name], &dirs) {
-        if let Some(binary) = native(path.clone()) {
-            return Ok(binary);
+    let ResolveResult::Found(path) = tools::resolve_binary(&[name], &dirs) else {
+        return Err(format!("找不到可直接启动的 {name} 程序"));
+    };
+    if let Some(binary) = native(path.clone()) {
+        return Ok(binary);
+    }
+    #[cfg(windows)]
+    if tools::is_windows_batch(&path)
+        && let Some(dir) = path.parent()
+    {
+        if let Some(direct) = tools::resolve_direct_command(name, &path) {
+            return native(direct.program).ok_or_else(|| format!("找不到可直接启动的 {name} 程序"));
         }
-        #[cfg(windows)]
-        if tools::is_windows_batch(&path)
-            && let Some(dir) = path.parent()
-        {
-            if let Some(direct) = tools::resolve_direct_command(name, &path) {
-                return native(direct.program)
-                    .ok_or_else(|| format!("找不到可直接启动的 {name} 程序"));
-            }
-            let modules = dir.join("node_modules");
-            let bundled = match name {
+        let modules = dir.join("node_modules");
+        let bundled = match name {
                 "teambition-cli" => Some(modules.join("@tng/teambition-mcp-cli/vendor/teambition-cli.exe")),
                 "codex" => Some(modules.join("@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe")),
                 _ => None,
             };
-            if let Some(binary) = bundled.and_then(native) {
-                return Ok(binary);
-            }
+        if let Some(binary) = bundled.and_then(native) {
+            return Ok(binary);
         }
     }
     Err(format!("找不到可直接启动的 {name} 程序"))
@@ -76,6 +76,7 @@ pub(super) fn tracked(
         cwd: cwd.into(),
         input,
         env: vec![],
+        settle_helpers: true,
     };
     if spec.binary.file_name().and_then(|name| name.to_str()) == Some("DeepSeek Harness.exe") {
         let binary = spec
@@ -104,6 +105,9 @@ fn call(
     cwd: &Path,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>, String> {
+    if cancelled() {
+        return Err("交付时段已结束，等待下个时段核实".into());
+    }
     let check = Check {
         program: executable(name)?,
         args,

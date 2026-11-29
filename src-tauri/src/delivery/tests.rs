@@ -512,3 +512,87 @@ fn windows_live_agent_contract() {
         println!("{} exit=0 envelope=validated", agent.label());
     }
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires two explicitly selected live Teambition fixtures and an isolated repo"]
+fn windows_live_teambition_intake_and_recovery() {
+    use std::cell::Cell;
+    let root = std::env::var_os("AGENTTERM_ACCEPTANCE_ROOT")
+        .map(std::path::PathBuf::from)
+        .expect("set AGENTTERM_ACCEPTANCE_ROOT");
+    let config: Config = read_json(&root.join(CONFIG_FILE), 64 * 1024)
+        .unwrap()
+        .unwrap();
+    config.validate().unwrap();
+    assert_eq!(config.only_task_ids.len(), 2);
+    let project = workspace::project(&config).unwrap();
+    let path = root.join(STATE_FILE);
+    let ledger_path = root.join("agentterm-main-task-ledger.log");
+    let projects = ProjectStore::default();
+    projects.add(project.to_str().unwrap()).unwrap();
+    let state = TaskLedgerState::default();
+    state.configure(ledger_path.clone()).unwrap();
+    let now = Cell::new(time("2026-11-30T07:59:58+08:00"));
+    let clock = || now.get();
+    let coordinator = Engine {
+        root: &root,
+        path: &path,
+        config: &config,
+        project: &project,
+        projects: &projects,
+        state: &state,
+        now: &clock,
+        stopping: &|| false,
+    };
+    let day = time("2026-11-30T08:00:00+08:00");
+    let slot = scan_slot(day).unwrap();
+    let before_night = path.exists().then(|| fs::read(&path).unwrap());
+    coordinator.cycle(slot, true).unwrap();
+    assert_eq!(
+        path.exists().then(|| fs::read(&path).unwrap()),
+        before_night
+    );
+    now.set(day);
+    let (a, b) = (&config.only_task_ids[0], &config.only_task_ids[1]);
+    coordinator.cycle(slot, true).unwrap();
+    let db = load_db(&path).unwrap();
+    assert_eq!(db.tasks.len(), 2);
+    let issue_a = db.tasks[a].issue().unwrap().number;
+    let issue_b = db.tasks[b].issue().unwrap();
+    assert!(!db.tasks[a].issue().unwrap().closed);
+    assert!(issue_b.closed);
+    println!(
+        "live Teambition fixtures=2; linked open issue={issue_a}; reused closed issue={}",
+        issue_b.number
+    );
+    let state_before = state.ledger().unwrap().snapshot().unwrap();
+    assert_eq!(
+        state_before.active.as_ref().unwrap().task_id,
+        db.tasks[a].id()
+    );
+    assert!(db.tasks[b].flow.is_none());
+    // Re-scan on the next slot to exercise full matched-issue reconciliation.
+    now.set(day + chrono::Duration::hours(1));
+    coordinator.cycle(slot + 1, true).unwrap();
+    let planned = load_db(&path).unwrap();
+    assert_eq!(planned.tasks[a].issue().unwrap().number, issue_a);
+    let flow = planned.tasks[a].flow.as_ref().unwrap();
+    assert_eq!(
+        flow.stage,
+        Stage::PlanApproval,
+        "attempts: {:?}",
+        flow.attempts
+            .iter()
+            .map(|a| a.summary.as_str())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(flow.tries("plan"), 1);
+    assert!(planned.tasks[b].flow.is_none());
+    println!("after rescan: same issue and reservation; stage=planApproval; plan attempts=1");
+    fs::write(root.join("plan-evidence.json"), serde_json::to_vec_pretty(&json!({
+        "fixtureA": a, "fixtureB": b, "issueA": issue_a, "issueB": issue_b.number,
+        "generation": flow.generation, "stage": flow.stage, "planVersion": flow.plan_version(&planned.tasks[a].source).unwrap(),
+        "claudeUsed": config.agents.planner == Agent::Claude, "actualClock": Utc::now().to_rfc3339(), "clockMode": "injected-test"
+    })).unwrap()).unwrap();
+}

@@ -38,6 +38,7 @@ fn git(cwd: &Path, args: &[&str], input: Vec<u8>, index: Option<&Path>) -> Resul
             cwd: cwd.into(),
             input,
             env,
+            settle_helpers: true,
         },
         GIT_TIMEOUT,
         || false,

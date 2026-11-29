@@ -56,6 +56,9 @@ impl Engine<'_> {
     }
 
     pub(super) fn cycle(&self, slot: i64, scan_due: bool) -> Result<(), String> {
+        if !self.active_window() {
+            return Ok(());
+        }
         let binding = self.config.identity()?;
         let db = load_db(self.path)?;
         if db.binding != binding {
@@ -817,6 +820,19 @@ impl Engine<'_> {
             .as_ref()
             .is_some_and(|active| active.owner_id != self.state.owner_id)
         {
+            if snapshot.active.as_ref().is_some_and(|active| {
+                matches!(active.phase, Phase::WaitingInput | Phase::RecoveryRequired)
+            }) {
+                ledger
+                    .release_completed_or_recovered(
+                        &self.state.owner_id,
+                        &task.id(),
+                        snapshot.generation,
+                        snapshot.revision,
+                    )
+                    .map_err(ledger_error)?;
+                return Ok(());
+            }
             snapshot = self.reown(ledger, snapshot, task)?;
         }
         let snapshot = if snapshot

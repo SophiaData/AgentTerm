@@ -71,6 +71,7 @@ impl Cli {
             env: vec![],
             cwd: cwd.to_path_buf(),
             input,
+            settle_helpers: false,
         }
     }
 }

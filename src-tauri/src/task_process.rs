@@ -20,6 +20,9 @@ pub(crate) struct ProcessSpec {
     pub env: Vec<(String, std::ffi::OsString)>,
     pub cwd: PathBuf,
     pub input: Vec<u8>,
+    /// Permit short-lived transport helpers after the direct child exits.
+    /// The whole scope must still be stopped before returning a receipt.
+    pub settle_helpers: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -323,7 +326,7 @@ pub(crate) fn run_tracked(
     on_started: impl FnOnce(ProcessIdentity) -> bool,
     on_stop_requested: impl FnOnce() -> bool,
 ) -> Result<CapturedProcessOutput, ProcessError> {
-    if timeout.is_zero() || spec.input.len() > OUTPUT_LIMIT || cancelled() {
+    if timeout.is_zero() || spec.input.len() > OUTPUT_LIMIT {
         return Err(ProcessError::Start);
     }
     // Windows batch/PowerShell wrappers would introduce shell interpretation.
@@ -453,7 +456,12 @@ pub(crate) fn run_tracked(
     // Windows job accounting can lag the process handle becoming signalled.
     // A short bounded settle interval avoids mistaking that lag for a child.
     let settle = Instant::now();
-    while status.is_ok() && scope.has_processes() && settle.elapsed() < Duration::from_millis(100) {
+    let settle_limit = if spec.settle_helpers {
+        Duration::from_secs(2)
+    } else {
+        Duration::from_millis(100)
+    };
+    while status.is_ok() && scope.has_processes() && settle.elapsed() < settle_limit {
         std::thread::sleep(Duration::from_millis(5));
     }
     let had_descendants = status.is_ok() && scope.has_processes();
@@ -963,6 +971,7 @@ mod tests {
             env: vec![],
             cwd: std::env::temp_dir(),
             input: mode.as_bytes().to_vec(),
+            settle_helpers: false,
         }
     }
     fn helper_name() -> String {
