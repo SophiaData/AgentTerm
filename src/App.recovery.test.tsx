@@ -142,8 +142,16 @@ describe("exact update conversation recovery", () => {
     },
   );
 
-  it("bulk recovery skips two unidentified conversations in the same project", async () => {
-    const records = [missing("one"), exact, missing("two")];
+  it("bulk recovery skips all unidentified conversations in the same project", async () => {
+    const records = [
+      missing("one"),
+      exact,
+      missing("two"),
+      ...[null, "", "   "].map((cliSessionId, index) => ({
+        ...missing(`blank-${index}`),
+        cliSessionId,
+      })),
+    ];
     const { start, consumeSession } = fixture(records);
     fireEvent.click(bulkButton());
     await waitFor(() => expect(consumeSession).toHaveBeenCalledWith(exact.id));
@@ -158,8 +166,9 @@ describe("exact update conversation recovery", () => {
       },
     );
     expect(consumeSession).toHaveBeenCalledExactlyOnceWith(exact.id);
-    expect(screen.getByText(records[0].title!)).toBeTruthy();
-    expect(screen.getByText(records[2].title!)).toBeTruthy();
+    for (const record of records.filter((item) => item !== exact)) {
+      expect(screen.getByText(record.title!)).toBeTruthy();
+    }
   });
 
   it("keeps the exact recovery record when launch fails", async () => {
