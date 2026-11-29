@@ -825,3 +825,73 @@ fn windows_live_three_attempt_hold() {
     }
     panic!("second task did not reach its next gate");
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "uses the live synthetic Teambition fixtures and temporary proxy failure"]
+fn windows_live_same_slot_network_catch_up() {
+    const CHILD: &str = "AGENTTERM_ACCEPTANCE_NETWORK_BLOCKED";
+    let root = std::env::var_os("AGENTTERM_ACCEPTANCE_ROOT")
+        .map(std::path::PathBuf::from)
+        .expect("set AGENTTERM_ACCEPTANCE_ROOT");
+    let config: Config = read_json(&root.join(CONFIG_FILE), 64 * 1024)
+        .unwrap()
+        .unwrap();
+    assert_eq!(config.only_task_ids.len(), 2);
+    let project = workspace::project(&config).unwrap();
+    let path = root.join(STATE_FILE);
+    let current = load_db(&path).unwrap();
+    let previous = current.scanned_slot.unwrap();
+    let day = time("2026-11-30T10:00:00+08:00");
+    let slot = scan_slot(day).unwrap();
+    let run_scan = || {
+        let api = super::external::Sources {
+            config: &config,
+            cwd: &project,
+            cancelled: &|| false,
+        };
+        intake::scan(&path, &api, slot)
+    };
+    if std::env::var_os(CHILD).is_some() {
+        assert!(
+            run_scan().is_err(),
+            "test requires the scan to observe a failed transport"
+        );
+        assert_eq!(load_db(&path).unwrap().scanned_slot, Some(previous));
+        return;
+    }
+    assert_ne!(previous, slot);
+    let ids = current
+        .tasks
+        .iter()
+        .map(|(id, task)| (id.clone(), task.issue().unwrap().number))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "delivery::tests::windows_live_same_slot_network_catch_up",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD, "1")
+        .env("HTTPS_PROXY", "http://127.0.0.1:1")
+        .env("HTTP_PROXY", "http://127.0.0.1:1")
+        .env("ALL_PROXY", "http://127.0.0.1:1")
+        .env("NO_PROXY", "")
+        .status()
+        .unwrap();
+    assert!(child.success());
+    assert_eq!(load_db(&path).unwrap().scanned_slot, Some(previous));
+    run_scan().unwrap();
+    let caught = load_db(&path).unwrap();
+    assert_eq!(caught.scanned_slot, Some(slot));
+    assert_eq!(caught.tasks.len(), ids.len());
+    for (id, issue) in ids {
+        assert_eq!(caught.tasks[&id].issue().unwrap().number, issue);
+    }
+    fs::write(root.join("network-catch-up-evidence.json"), serde_json::to_vec_pretty(&json!({"scope":"child environment only", "failureSlot":slot, "previousSlot":previous, "successfulSlot":caught.scanned_slot,"sameIssueCount":caught.tasks.len()})).unwrap()).unwrap();
+    println!(
+        "failed real transport retained the previous slot; same-slot recovery linked both original issues"
+    );
+}
