@@ -13,6 +13,7 @@
     "windows": [
       {
         "title": "AgentTerm",
+        "dragDropEnabled": false,
         "width": 1100,
         "height": 720,
         "minWidth": 720,
@@ -20,7 +21,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
     }
   },
   "bundle": {
