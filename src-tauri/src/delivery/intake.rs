@@ -1,13 +1,47 @@
 use super::{
     external::Sources,
-    model::{self, Issue, PlanHistory, Registration, Source, Stage, Task, Workflow, transact},
+    model::{self, Db, Issue, PlanHistory, Registration, Source, Stage, Task, Workflow, transact},
     workspace,
 };
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, path::Path};
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Scan {
+    pub slot: i64,
+    pub binding: String,
+    pub scope: String,
+    executor_id: String,
+    entries: Vec<Source>,
+}
+
+impl Scan {
+    pub fn valid_for(&self, db: &Db, binding: &str, scope: &str, slot: i64) -> bool {
+        self.binding == binding
+            && self.scope == scope
+            && self.slot == slot
+            && db
+                .executor_id
+                .as_ref()
+                .is_none_or(|id| *id == self.executor_id)
+    }
+}
+
+pub(super) fn read_scan(path: &Path) -> Result<Option<Scan>, String> {
+    model::read_json(path, crate::journal::HARD_READ_LIMIT)
+}
+
+#[cfg(test)]
 pub(super) fn scan(path: &Path, api: &Sources<'_>, slot: i64) -> Result<(), String> {
+    let previous = model::load_db(path)?;
+    let snapshot = collect(&previous, api, slot)?;
+    reconcile(path, api, snapshot)
+}
+
+pub(super) fn collect(previous: &Db, api: &Sources<'_>, slot: i64) -> Result<Scan, String> {
     let identity = api.identity()?;
-    if model::load_db(path)?
+    if previous
         .executor_id
         .as_ref()
         .is_some_and(|id| id != &identity.user_id)
@@ -15,9 +49,7 @@ pub(super) fn scan(path: &Path, api: &Sources<'_>, slot: i64) -> Result<(), Stri
         return Err("Teambition 账户 ID 已变化，暂停接单并保留历史记录".into());
     }
     let ids = api.eligible_ids(&identity)?;
-    let previous = model::load_db(path)?;
     let mut entries = Vec::new();
-    let mut detail_error = None;
     for id in &ids {
         if let Some(source) = previous
             .tasks
@@ -30,18 +62,36 @@ pub(super) fn scan(path: &Path, api: &Sources<'_>, slot: i64) -> Result<(), Stri
             .map(|task| task.source.clone())
         {
             entries.push(source);
-        } else {
-            match api.source(id, &identity) {
-                Ok(Some(source)) => entries.push(source),
-                Ok(None) => {}
-                Err(error) if detail_error.is_none() => detail_error = Some(error),
-                Err(_) => {}
-            }
+        } else if let Some(source) = api.source(id, &identity)? {
+            entries.push(source);
         }
     }
+    if (api.cancelled)() {
+        return Err("Teambition 读取时段已结束，等待下个可执行时段".into());
+    }
+    Ok(Scan {
+        slot,
+        binding: api.config.identity()?,
+        scope: api.config.intake_scope()?,
+        executor_id: identity.user_id,
+        entries,
+    })
+}
+
+pub(super) fn reconcile(path: &Path, api: &Sources<'_>, snapshot: Scan) -> Result<(), String> {
+    let Scan {
+        slot,
+        scope,
+        executor_id,
+        entries,
+        ..
+    } = snapshot;
     let actual_ids: BTreeSet<_> = entries.iter().map(|source| source.id.clone()).collect();
     transact(path, |db| {
-        db.executor_id = Some(identity.user_id.clone());
+        if db.executor_id.as_ref().is_some_and(|id| id != &executor_id) {
+            return Err("Teambition 账户 ID 已变化，暂停接单并保留历史记录".into());
+        }
+        db.executor_id = Some(executor_id);
         for task in db.tasks.values_mut() {
             task.eligible = actual_ids.contains(&task.source.id);
         }
@@ -96,13 +146,10 @@ pub(super) fn scan(path: &Path, api: &Sources<'_>, slot: i64) -> Result<(), Stri
         }
     }
     transact(path, |db| {
-        if detail_error.is_none() {
-            db.scanned_slot = Some(slot);
-            db.intake_scope = api.config.intake_scope()?;
-        }
+        db.scanned_slot = Some(slot);
+        db.intake_scope = scope;
         Ok(())
-    })?;
-    detail_error.map_or(Ok(()), Err)
+    })
 }
 
 pub(super) fn reconcile_issue(task: &mut Task, found: &[Issue]) -> Option<Source> {

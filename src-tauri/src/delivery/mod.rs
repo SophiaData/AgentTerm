@@ -16,8 +16,8 @@ use crate::{
 use chrono::Utc;
 use engine::Engine;
 use model::{
-    Approval, CONFIG_FILE, Config, Db, Outcome, Registration, STATE_FILE, Stage, Task, load_db,
-    read_json, scan_slot, transact,
+    Approval, CONFIG_FILE, Config, Db, Outcome, Registration, SCAN_FILE, STATE_FILE, Stage, Task,
+    load_db, read_json, scan_slot, transact, write_json,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -53,6 +53,8 @@ pub(crate) struct Delivery {
     gate: Mutex<()>,
     stopping: AtomicBool,
     error: Mutex<Option<String>>,
+    scan_error: Mutex<Option<String>>,
+    scan_gate: Mutex<()>,
     notice: Mutex<String>,
     scan_backoff: Mutex<Option<(i64, Instant)>>,
     paused: Mutex<Option<bool>>,
@@ -155,7 +157,6 @@ impl Delivery {
         let Ok(_guard) = self.gate.try_lock() else {
             return;
         };
-        let mut deferred_scan = false;
         let result = (|| {
             if self.stopping.load(Ordering::Acquire) {
                 return Ok(());
@@ -176,25 +177,97 @@ impl Delivery {
                 changed: &changed,
                 ..self.engine(&path, &config, &project, app)?
             };
-            let mut backoff = self.scan_backoff.lock().map_err(|_| "接单调度状态不可用")?;
-            let scan_due =
-                backoff.is_none_or(|(previous, retry)| previous != slot || Instant::now() >= retry);
-            deferred_scan = !scan_due;
-            let result = engine.cycle(slot, scan_due);
-            if scan_due {
-                let scope = config.intake_scope()?;
-                let needs_scan =
-                    load_db(&path).is_ok_and(|db| db.needs_scan(slot) || db.intake_scope != scope);
-                *backoff = needs_scan.then(|| (slot, Instant::now() + Duration::from_secs(60)));
-            }
-            result
+            engine.cycle(slot)
         })();
-        if (!deferred_scan || result.is_err())
-            && let Ok(mut last) = self.error.lock()
-        {
+        if let Ok(mut last) = self.error.lock() {
             *last = result.err();
         }
         self.update(app);
+    }
+
+    /// Teambition reads have their own clock. They never touch a running task
+    /// or call a GitHub mutation. The worker owns reconciliation and dispatch.
+    pub(crate) fn scan_tick(&self, app: &tauri::AppHandle) {
+        if !cfg!(windows) {
+            return;
+        }
+        if self.collect_due_scan(&Utc::now) {
+            self.update(app);
+        }
+    }
+
+    fn collect_due_scan(&self, now: &dyn Fn() -> chrono::DateTime<Utc>) -> bool {
+        if self.stopping.load(Ordering::Acquire) {
+            return false;
+        }
+        let Some(slot) = scan_slot(now()) else {
+            return false;
+        };
+        let Ok(_guard) = self.scan_gate.try_lock() else {
+            return false;
+        };
+        let Ok(mut backoff) = self.scan_backoff.lock() else {
+            return false;
+        };
+        if backoff.is_some_and(|(previous, retry)| previous == slot && Instant::now() < retry) {
+            return false;
+        }
+        let result = (|| {
+            let Some(config) = self.config()?.filter(|config| config.enabled) else {
+                return Ok(false);
+            };
+            let root = self.root()?;
+            let db = load_db(&root.join(STATE_FILE))?;
+            let binding = config.identity()?;
+            let scope = config.intake_scope()?;
+            if !db.binding.is_empty() && db.binding != binding {
+                return Err("接单来源、负责人或 Issue 仓库与原记录不一致".into());
+            }
+            if !db.needs_scan(slot) && db.intake_scope == scope {
+                return Ok(false);
+            }
+            let path = root.join(SCAN_FILE);
+            // This file coordinates collector processes, independently of the workbench lock.
+            let _lock =
+                crate::journal::lock_with_retry(&crate::journal::companion(&path, ".lock"), true)
+                    .map_err(|_| "另一 AgentTerm 正在读取 Teambition 子任务")?;
+            if intake::read_scan(&path)?
+                .is_some_and(|scan| scan.valid_for(&db, &binding, &scope, slot))
+            {
+                return Ok(false);
+            }
+            let cancelled =
+                || self.stopping.load(Ordering::Acquire) || scan_slot(now()) != Some(slot);
+            let api = external::Sources {
+                config: &config,
+                cwd: root,
+                cancelled: &cancelled,
+            };
+            let snapshot = intake::collect(&db, &api, slot)?;
+            if cancelled() {
+                return Ok(false);
+            }
+            write_json(&path, &snapshot)?;
+            Ok(true)
+        })();
+        let changed = match result {
+            Ok(changed) => {
+                *backoff = None;
+                changed
+            }
+            Err(error) => {
+                *backoff = Some((slot, Instant::now() + Duration::from_secs(60)));
+                if let Ok(mut last) = self.scan_error.lock() {
+                    *last = Some(error);
+                }
+                return true;
+            }
+        };
+        let recovered = self
+            .scan_error
+            .lock()
+            .is_ok_and(|mut last| last.take().is_some());
+        changed || recovered
     }
 
     fn update(&self, app: &tauri::AppHandle) {
@@ -265,7 +338,8 @@ impl Delivery {
                 .is_some_and(|config| config.enabled);
         let error = config
             .err()
-            .or_else(|| self.error.lock().ok().and_then(|value| value.clone()));
+            .or_else(|| self.error.lock().ok().and_then(|value| value.clone()))
+            .or_else(|| self.scan_error.lock().ok().and_then(|value| value.clone()));
         let db = load_db(&root.join(STATE_FILE))?;
         let mut ledger_error = None;
         let active_id = match ledger.ledger().and_then(|ledger| match ledger.snapshot() {
@@ -312,12 +386,10 @@ impl Delivery {
         let deadline = Instant::now() + timeout;
         loop {
             match self.gate.try_lock() {
-                Ok(_) => return Ok(()),
+                Ok(_) if self.scan_gate.try_lock().is_ok() => return Ok(()),
                 Err(TryLockError::Poisoned(_)) => break,
-                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(30))
-                }
-                Err(_) => break,
+                _ if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(30)),
+                _ => break,
             }
         }
         self.stopping.store(false, Ordering::Release);

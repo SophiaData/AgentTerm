@@ -71,8 +71,8 @@ impl Engine<'_> {
         }
     }
 
-    pub(super) fn cycle(&self, slot: i64, scan_due: bool) -> Result<(), String> {
-        if !self.active_window() {
+    pub(super) fn cycle(&self, slot: i64) -> Result<(), String> {
+        if !self.active_window() || scan_slot((self.now)()) != Some(slot) {
             return Ok(());
         }
         let binding = self.config.identity()?;
@@ -86,18 +86,28 @@ impl Engine<'_> {
                 Ok(())
             })?;
         }
-        let cancelled = || !self.active_window();
-        let api = self.api(&cancelled);
         let mut scan_error = None;
-        let refresh_needed =
-            db.needs_scan(slot) || db.intake_scope != self.config.intake_scope()?;
-        if refresh_needed && scan_due {
-            scan_error = intake::scan(self.path, &api, slot).err();
+        let scope = self.config.intake_scope()?;
+        let refresh_needed = db.needs_scan(slot) || db.intake_scope != scope;
+        let mut scan_ready = !refresh_needed;
+        if refresh_needed {
+            let scan_cancelled = || !self.active_window() || scan_slot((self.now)()) != Some(slot);
+            let api = self.api(&scan_cancelled);
+            let binding = self.config.identity()?;
+            match intake::read_scan(&self.root.join(SCAN_FILE))? {
+                Some(snapshot) if snapshot.valid_for(&db, &binding, &scope, slot) => {
+                    scan_error = intake::reconcile(self.path, &api, snapshot).err();
+                    scan_ready = scan_error.is_none();
+                }
+                _ => {}
+            }
         }
-        if !self.active_window() {
+        if !self.active_window() || scan_slot((self.now)()) != Some(slot) {
             return Ok(());
         }
-        self.progress(&api, !refresh_needed || (scan_due && scan_error.is_none()))
+        let cancelled = || !self.active_window();
+        let api = self.api(&cancelled);
+        self.progress(&api, scan_ready)
             .and(scan_error.map_or(Ok(()), Err))
     }
 

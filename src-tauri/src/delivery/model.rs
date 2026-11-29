@@ -13,6 +13,7 @@ pub(super) const TRIES: usize = 3;
 pub(super) const PREFIX: &str = "teambition-";
 pub(super) const CONFIG_FILE: &str = "agentterm-delivery-config.json";
 pub(super) const STATE_FILE: &str = "agentterm-delivery-state.json";
+pub(super) const SCAN_FILE: &str = "agentterm-delivery-intake.json";
 
 pub(super) fn scan_slot(now: DateTime<Utc>) -> Option<i64> {
     let local = now.with_timezone(&FixedOffset::east_opt(8 * 3600).expect("UTC+8"));
@@ -618,7 +619,12 @@ pub(super) fn transact<T>(
     let _lock = journal::lock_with_retry(&lock_path, true).map_err(|_| "交付记录正在更新")?;
     let mut db = load_db(path)?;
     let result = apply(&mut db)?;
-    let bytes = serde_json::to_vec(&db).map_err(|_| "交付记录不能序列化")?;
+    write_json(path, &db)?;
+    Ok(result)
+}
+
+pub(super) fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    let bytes = serde_json::to_vec(value).map_err(|_| "交付记录不能序列化")?;
     if bytes.len() as u64 > journal::HARD_READ_LIMIT {
         return Err("交付记录已达容量上限，保留原记录".into());
     }
@@ -631,8 +637,7 @@ pub(super) fn transact<T>(
     candidate
         .persist(path)
         .map_err(|_| "交付记录回执不明，需重新读取")?;
-    journal::sync_parent(path).map_err(|_| "无法核实交付记录已保存")?;
-    Ok(result)
+    journal::sync_parent(path).map_err(|_| "无法核实交付记录已保存".into())
 }
 
 pub(super) fn load_db(path: &Path) -> Result<Db, String> {

@@ -125,6 +125,19 @@ fn approval(target: &str) -> Approval {
     }
 }
 
+#[cfg(windows)]
+fn collect_and_cycle(engine: &Engine<'_>, slot: i64) -> Result<(), String> {
+    if engine.active_window() {
+        let db = load_db(engine.path)?;
+        let scope = engine.config.intake_scope()?;
+        if db.needs_scan(slot) || db.intake_scope != scope {
+            let snapshot = intake::collect(&db, &engine.api(&|| !engine.active_window()), slot)?;
+            write_json(&engine.root.join(SCAN_FILE), &snapshot)?;
+        }
+    }
+    engine.cycle(slot)
+}
+
 fn attempt(step: &str, number: usize, outcome: Outcome) -> Attempt {
     Attempt {
         step: step.into(),
@@ -861,14 +874,14 @@ fn windows_live_teambition_intake_and_recovery() {
     let day = time("2026-11-30T08:00:00+08:00");
     let slot = scan_slot(day).unwrap();
     let before_night = path.exists().then(|| fs::read(&path).unwrap());
-    coordinator.cycle(slot, true).unwrap();
+    collect_and_cycle(&coordinator, slot).unwrap();
     assert_eq!(
         path.exists().then(|| fs::read(&path).unwrap()),
         before_night
     );
     now.set(day);
     let (a, b) = (&config.only_task_ids[0], &config.only_task_ids[1]);
-    coordinator.cycle(slot, true).unwrap();
+    collect_and_cycle(&coordinator, slot).unwrap();
     let db = load_db(&path).unwrap();
     assert_eq!(db.tasks.len(), 2);
     let issue_a = db.tasks[a].issue().unwrap().number;
@@ -888,7 +901,7 @@ fn windows_live_teambition_intake_and_recovery() {
     let prior_issue_number = db.tasks[b].issue().unwrap().number;
     // Re-scan on the next slot to exercise full matched-issue reconciliation.
     now.set(day + chrono::Duration::hours(1));
-    coordinator.cycle(slot + 1, true).unwrap();
+    collect_and_cycle(&coordinator, slot + 1).unwrap();
     let planned = load_db(&path).unwrap();
     assert_eq!(planned.tasks[a].issue().unwrap().number, issue_a);
     assert_eq!(planned.tasks[b].issue().unwrap().number, prior_issue_number);
@@ -1023,7 +1036,7 @@ fn windows_live_development_and_integration() {
             flow.stage,
             flow.attempts.len()
         );
-        engine.cycle(scan_slot(clock()).unwrap(), true).unwrap();
+        collect_and_cycle(&engine, scan_slot(clock()).unwrap()).unwrap();
     }
     panic!("pipeline did not reach the release gate");
 }
@@ -1106,7 +1119,7 @@ fn windows_live_three_attempt_hold() {
                 let evidence = json!({"stage":b_flow.stage,"heldStep":step,"heldStepAttempts":count,"hold":reason,"issue":db.tasks[b].issue().unwrap().number,
                     "exitCodes":b_flow.attempts.iter().filter(|attempt| attempt.step == "unit").map(|attempt| attempt.exit_code).collect::<Vec<_>>()});
                 let expected_generation = b_flow.generation;
-                engine.cycle(scan_slot(clock()).unwrap(), true).unwrap();
+                collect_and_cycle(&engine, scan_slot(clock()).unwrap()).unwrap();
                 let after = load_db(&path).unwrap();
                 let retained = after.tasks[b].flow.as_ref().unwrap();
                 assert_eq!(retained.tries(step), TRIES);
@@ -1120,7 +1133,7 @@ fn windows_live_three_attempt_hold() {
                 return;
             }
         }
-        engine.cycle(scan_slot(clock()).unwrap(), true).unwrap();
+        collect_and_cycle(&engine, scan_slot(clock()).unwrap()).unwrap();
     }
     panic!("second task did not reach its next gate");
 }
@@ -1193,4 +1206,56 @@ fn windows_live_same_slot_network_catch_up() {
     println!(
         "failed real transport retained the previous slot; same-slot recovery linked both original issues"
     );
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires two live Teambition fixtures; collector performs read-only API calls"]
+fn windows_live_intake_clock_runs_while_workbench_is_occupied() {
+    let root = std::env::var_os("AGENTTERM_ACCEPTANCE_ROOT")
+        .map(std::path::PathBuf::from)
+        .expect("set AGENTTERM_ACCEPTANCE_ROOT");
+    let config: Config = read_json(&root.join(CONFIG_FILE), 64 * 1024)
+        .unwrap()
+        .unwrap();
+    assert_eq!(config.only_task_ids.len(), 2);
+    let state: Db = load_db(&root.join(STATE_FILE)).unwrap();
+    assert_eq!(state.binding, config.identity().unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    write_json(&temp.path().join(CONFIG_FILE), &config).unwrap();
+    write_json(&temp.path().join(STATE_FILE), &state).unwrap();
+    let delivery = super::Delivery::default();
+    delivery.configure(temp.path().to_path_buf()).unwrap();
+    let guard = delivery.gate.lock().unwrap();
+    let slot = scan_slot(time("2026-11-30T11:00:00+08:00")).unwrap();
+    assert!(delivery.collect_due_scan(&|| time("2026-11-30T11:00:00+08:00")));
+    assert!(
+        delivery
+            .scan_error
+            .lock()
+            .ok()
+            .and_then(|error| error.clone())
+            .is_none()
+    );
+    let snapshot = intake::read_scan(&temp.path().join(SCAN_FILE))
+        .unwrap()
+        .unwrap();
+    assert!(snapshot.valid_for(
+        &state,
+        &state.binding,
+        &config.intake_scope().unwrap(),
+        slot
+    ));
+    assert_eq!(
+        load_db(&temp.path().join(STATE_FILE)).unwrap().scanned_slot,
+        state.scanned_slot
+    );
+    assert!(!delivery.collect_due_scan(&|| time("2026-11-30T11:30:00+08:00")));
+    assert!(!delivery.collect_due_scan(&|| time("2026-11-30T23:00:00+08:00")));
+    drop(guard);
+    write_json(&root.join("intake-while-busy-evidence.json"), &json!({
+        "workbenchOccupied": true, "readOnlyTeambition": true, "collectedSlot": slot,
+        "reconciledSlotUnchanged": state.scanned_slot, "duplicateWithinSlot": false, "scannedAtNight": false,
+    })).unwrap();
+    println!("Teambition scanned once while delivery lock was held; reconciliation did not run");
 }

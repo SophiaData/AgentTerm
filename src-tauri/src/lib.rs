@@ -34,6 +34,28 @@ impl SchedulerTickerStop {
             cvar.notify_all();
         }
     }
+
+    fn run_on_clock(&self, mut tick: impl FnMut()) {
+        let (lock, wake) = &*self.0;
+        loop {
+            tick();
+            let Ok(stopped) = lock.lock() else { break };
+            if *stopped {
+                break;
+            }
+            // Align to the next ten-second boundary, including whole hours.
+            let now = chrono::Utc::now().timestamp_millis();
+            let ms = 10_000 - now.rem_euclid(10_000);
+            let Ok((stopped, _)) =
+                wake.wait_timeout(stopped, std::time::Duration::from_millis(ms as u64))
+            else {
+                break;
+            };
+            if *stopped {
+                break;
+            }
+        }
+    }
 }
 
 pub const PRODUCT_NAME: &str = "AgentTerm";
@@ -145,8 +167,10 @@ pub fn run() {
                 .map_err(std::io::Error::other)?;
             let ticker_stop = SchedulerTickerStop::new();
             let ticker_signal = Arc::clone(&ticker_stop.0);
-            let delivery_signal = Arc::clone(&ticker_stop.0);
+            let delivery_signal = SchedulerTickerStop(Arc::clone(&ticker_stop.0));
+            let intake_signal = SchedulerTickerStop(Arc::clone(&ticker_stop.0));
             let delivery_app = app.handle().clone();
+            let intake_app = app.handle().clone();
             app.manage(ticker_stop);
             std::thread::spawn(move || {
                 let (lock, cvar) = &*ticker_signal;
@@ -171,28 +195,18 @@ pub fn run() {
                 }
             });
             std::thread::spawn(move || {
-                let (lock, wake) = &*delivery_signal;
-                loop {
+                delivery_signal.run_on_clock(|| {
                     delivery_app
                         .state::<delivery::Delivery>()
-                        .tick(&delivery_app);
-                    let Ok(stopped) = lock.lock() else { break };
-                    if *stopped {
-                        break;
-                    }
-                    // Target the next ten-second boundary, including every
-                    // whole hour, after jobs finish or Windows resumes.
-                    let now = chrono::Utc::now().timestamp_millis();
-                    let ms = 10_000 - now.rem_euclid(10_000);
-                    let Ok((stopped, _)) =
-                        wake.wait_timeout(stopped, std::time::Duration::from_millis(ms as u64))
-                    else {
-                        break;
-                    };
-                    if *stopped {
-                        break;
-                    }
-                }
+                        .tick(&delivery_app)
+                });
+            });
+            std::thread::spawn(move || {
+                intake_signal.run_on_clock(|| {
+                    intake_app
+                        .state::<delivery::Delivery>()
+                        .scan_tick(&intake_app)
+                });
             });
 
             let window = app
