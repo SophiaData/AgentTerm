@@ -48,6 +48,39 @@ function fixture() {
 describe("independent CLI sessions", () => {
   afterEach(() => vi.useRealTimers());
 
+  it("restores two DSH identities separately and reconciles without starting them again", async () => {
+    const { store, invoke } = fixture();
+    const dsh = { ...tool, id: "dsh", name: "DeepSeek Harness" };
+    for (const cliSessionId of ["sess_alpha", "sess_beta"]) {
+      expect(
+        await store.start(project, dsh, { resume: true, cliSessionId }),
+      ).toBe(true);
+    }
+    expect(
+      invoke.mock.calls.map(([command, args]) => [command, args.cliSessionId]),
+    ).toEqual([
+      ["start_session", "sess_alpha"],
+      ["start_session", "sess_beta"],
+    ]);
+    const handles = store.getSnapshot().sessions.map((session) => session.info);
+    invoke.mockImplementation(async (command) =>
+      command === "list_sessions" ? handles : undefined,
+    );
+    const reloaded = createSessionStore(
+      async <T>(command: string, args: Record<string, unknown>) =>
+        (await invoke(command, args)) as T,
+    );
+    invoke.mockClear();
+    await reloaded.reconcile();
+    await reloaded.reconcile();
+    expect(
+      reloaded.getSnapshot().sessions.map((session) => session.info.id),
+    ).toEqual(handles.map((handle) => handle.id));
+    expect(
+      invoke.mock.calls.every(([command]) => command === "list_sessions"),
+    ).toBe(true);
+  });
+
   it("bounds an unresponsive close, retains the unknown session and unlocks other operations", async () => {
     vi.useFakeTimers();
     const { store, invoke } = fixture();

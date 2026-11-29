@@ -35,6 +35,7 @@ type Props = {
 
 type CancelIntent = { sessionId: string; turnId: number; atMs: number };
 const CANCEL_WAIT_MS = 10_000;
+const SNAPSHOT_WAIT_MS = 10_000;
 
 function toolStatusLabel(status: string): string {
   switch (status) {
@@ -252,6 +253,9 @@ export default function AcpSessionView({
     Record<string, string>
   >({});
   const [actionError, setActionError] = useState<string | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
+  const [readingSnapshot, setReadingSnapshot] = useState(false);
+  const retrySnapshotRef = useRef<() => Promise<void>>(async () => {});
   const [respondingPerm, setRespondingPerm] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
   const [cancelIntent, setCancelIntent] = useState<CancelIntent | null>(null);
@@ -284,6 +288,8 @@ export default function AcpSessionView({
 
   useEffect(() => {
     let disposed = false;
+    let exited = false;
+    let reading = false;
     sessionEpochRef.current += 1;
     cancelIntentRef.current = null;
     setCancelIntent(null);
@@ -295,10 +301,14 @@ export default function AcpSessionView({
     setPendingConfigValues({});
     setSnapshot(initialSnapshot());
     setActionError(null);
+    setReadError(null);
+    setReadingSnapshot(false);
     current.current.onConnection(session.id, "connecting", null);
 
     const applySnapshot = (next: AcpSnapshot, fromLiveEvent: boolean) => {
       if (disposed || next.version < versionRef.current) return;
+      if (exited && next.phase !== "exited" && next.phase !== "error") return;
+      if (next.phase === "exited") exited = true;
       const changed = next.version > versionRef.current;
       versionRef.current = next.version;
       snapshotRef.current = next;
@@ -360,6 +370,15 @@ export default function AcpSessionView({
           `session-exit-${session.id}`,
           (event) => {
             if (!disposed) {
+              exited = true;
+              const next = {
+                ...snapshotRef.current,
+                phase: "exited" as const,
+                busy: false,
+                pendingPermission: null,
+                exitReason: event.payload.reason,
+              };
+              applySnapshot(next, false);
               current.current.onExit(session.id, event.payload.reason);
             }
           },
@@ -370,21 +389,60 @@ export default function AcpSessionView({
         }
         unlistenExit = stopExit;
 
-        const initial = await invoke<AcpSnapshot>("acp_snapshot", {
-          sessionId: session.id,
-        });
-        applySnapshot(initial, false);
+        const readSnapshot = async () => {
+          if (disposed || reading) return;
+          reading = true;
+          setReadingSnapshot(true);
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const next = await Promise.race([
+              invoke<AcpSnapshot>("acp_snapshot", { sessionId: session.id }),
+              new Promise<never>((_, reject) => {
+                timer = setTimeout(
+                  () =>
+                    reject(
+                      new Error("读取会话超时，请重试；不会重新启动 DSH。"),
+                    ),
+                  SNAPSHOT_WAIT_MS,
+                );
+              }),
+            ]);
+            if (disposed) return;
+            setReadError(null);
+            applySnapshot(next, false);
+          } catch (error: unknown) {
+            if (disposed || exited) return;
+            const message =
+              error instanceof Error ? error.message : String(error);
+            setReadError(message);
+            current.current.onConnection(session.id, "error", message);
+          } finally {
+            clearTimeout(timer);
+            reading = false;
+            if (!disposed) setReadingSnapshot(false);
+          }
+        };
+        retrySnapshotRef.current = readSnapshot;
+        await readSnapshot();
       })
       .catch((error: unknown) => {
         if (disposed) return;
         const message =
           error instanceof Error ? error.message : String(error ?? "加载失败");
         setActionError(message);
+        const failed = {
+          ...snapshotRef.current,
+          phase: "error" as const,
+          error: message,
+        };
+        snapshotRef.current = failed;
+        setSnapshot(failed);
         current.current.onConnection(session.id, "error", message);
       });
 
     return () => {
       disposed = true;
+      retrySnapshotRef.current = async () => {};
       sessionEpochRef.current += 1;
       unlistenState?.();
       unlistenExit?.();
@@ -597,6 +655,7 @@ export default function AcpSessionView({
   }
 
   const usageLabel = formatUsageLabel(snapshot.usage);
+  const retention = snapshot.historyRetention;
   const feedEntries = useMemo(() => resolveFeedEntries(snapshot), [snapshot]);
   const lastAssistantText = useMemo(() => {
     for (let i = snapshot.messages.length - 1; i >= 0; i -= 1) {
@@ -608,21 +667,23 @@ export default function AcpSessionView({
   }, [snapshot.messages]);
 
   const statusText =
-    snapshot.phase === "connecting"
-      ? "正在连接 DeepSeek Harness (ACP)…"
-      : snapshot.phase === "error"
-        ? "ACP 连接遇到错误"
-        : !running || snapshot.phase === "exited"
-          ? "ACP 会话已结束，对话记录保留在下方"
-          : stopping
-            ? stopUnconfirmed
-              ? "尚未确认停止，可继续查看输出；需要结束进程时请使用结束会话。"
-              : "正在停止本轮，等待 DSH 确认…"
-            : snapshot.pendingPermission
-              ? "等待你的确认，请核对下方操作。"
-              : snapshot.busy
-                ? "Agent 正在思考与执行工具…（Esc 停止）"
-                : "ACP 已就绪 · Enter 发送 · Shift+Enter 换行 · ↑↓ 历史指令";
+    !running || snapshot.phase === "exited"
+      ? "ACP 会话已结束，对话记录保留在下方"
+      : readError
+        ? "暂时无法读取会话状态，请重新读取会话。"
+        : snapshot.phase === "connecting"
+          ? "正在连接 DeepSeek Harness (ACP)…"
+          : snapshot.phase === "error"
+            ? "ACP 连接遇到错误"
+            : stopping
+              ? stopUnconfirmed
+                ? "尚未确认停止，可继续查看输出；需要结束进程时请使用结束会话。"
+                : "正在停止本轮，等待 DSH 确认…"
+              : snapshot.pendingPermission
+                ? "等待你的确认，请核对下方操作。"
+                : snapshot.busy
+                  ? "Agent 正在思考与执行工具…（Esc 停止）"
+                  : "ACP 已就绪 · Enter 发送 · Shift+Enter 换行 · ↑↓ 历史指令";
 
   return (
     <div
@@ -744,6 +805,26 @@ export default function AcpSessionView({
         </div>
       ) : null}
 
+      {readError ? (
+        <div className="terminal-problem" role="alert">
+          <span>{readError}</span>
+          <button
+            type="button"
+            className="ghost-button"
+            disabled={readingSnapshot}
+            onClick={() => void retrySnapshotRef.current()}
+          >
+            {readingSnapshot ? "正在读取…" : "重新读取会话"}
+          </button>
+        </div>
+      ) : null}
+
+      {snapshot.phase === "error" ? (
+        <p className="terminal-problem">
+          未能连接或恢复原会话。请先结束此会话，再从历史记录选择原对话重试；也可以新开会话。
+        </p>
+      ) : null}
+
       {snapshot.error || actionError ? (
         <div className="terminal-problem" role="alert">
           <span>{actionError ?? snapshot.error}</span>
@@ -755,6 +836,20 @@ export default function AcpSessionView({
             关闭
           </button>
         </div>
+      ) : null}
+
+      {retention &&
+      (retention.droppedMessages > 0 ||
+        retention.droppedToolCalls > 0 ||
+        retention.textTruncated) ? (
+        <p className="terminal-problem" aria-label="对话显示范围">
+          当前窗口最多保留最近 {retention.messageLimit} 条消息、
+          {retention.toolCallLimit} 个工具记录； 已省略{" "}
+          {retention.droppedMessages} 条消息、{retention.droppedToolCalls}{" "}
+          个工具记录。
+          {retention.textTruncated ? "部分过长内容已截短。" : ""}
+          此提示仅说明窗口显示范围，不代表 DSH 的完整会话历史。
+        </p>
       ) : null}
 
       <div className="acp-feed-wrap">
@@ -781,7 +876,11 @@ export default function AcpSessionView({
         >
           {!feedEntries.length ? (
             <div className="acp-empty">
-              {snapshot.phase === "connecting" ? (
+              {!running || snapshot.phase === "exited" ? (
+                <p>会话已结束，本窗口暂无可显示的消息。</p>
+              ) : readError || snapshot.phase === "error" ? (
+                <p>会话尚未就绪，请按上方提示处理。</p>
+              ) : snapshot.phase === "connecting" ? (
                 <p>正在初始化 DeepSeek Harness ACP 会话…</p>
               ) : (
                 <p>
@@ -867,7 +966,7 @@ export default function AcpSessionView({
 
       <AcpComposer
         sessionId={session.id}
-        phase={snapshot.phase}
+        phase={readError ? "error" : snapshot.phase}
         running={running}
         busy={busy}
         modelBusy={snapshot.busy}
