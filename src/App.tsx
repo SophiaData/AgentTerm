@@ -123,13 +123,15 @@ export default function App() {
   const [recordsOpen, setRecordsOpen] = useState(false);
   const [deliveryNotice, setDeliveryNotice] = useState("");
   useEffect(() => {
-    const stop = import("@tauri-apps/api/event").then(({ listen }) =>
-      listen<string>("teambition-delivery-attention", ({ payload }) =>
-        setDeliveryNotice(payload),
-      ),
-    );
+    const stop = import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<string>("teambition-delivery-attention", ({ payload }) =>
+          setDeliveryNotice(payload),
+        ),
+      )
+      .catch(() => undefined);
     return () => {
-      void stop.then((unsubscribe) => unsubscribe()).catch(() => undefined);
+      void stop.then((unsubscribe) => unsubscribe?.());
     };
   }, []);
   const [scheduleOpen, setScheduleOpen] = useState(false);

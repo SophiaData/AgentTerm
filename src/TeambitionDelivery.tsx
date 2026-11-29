@@ -168,15 +168,17 @@ export default function TeambitionDelivery({
   };
   useEffect(() => {
     mounted.current = true;
-    const unsub = import("@tauri-apps/api/event").then(({ listen }) =>
-      listen("teambition-delivery-changed", () => void refresh()),
-    );
+    const unsub = import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen("teambition-delivery-changed", () => void refresh()),
+      )
+      .catch(() => undefined);
     window.addEventListener("focus", refresh);
     void refresh();
     return () => {
       window.removeEventListener("focus", refresh);
       mounted.current = false;
-      void unsub.then((stop) => stop()).catch(() => undefined);
+      void unsub.then((stop) => stop?.());
       requestId.current += 1;
     };
   }, []);
