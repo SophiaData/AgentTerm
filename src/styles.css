@@ -3381,7 +3381,8 @@ h2 {
 }
 
 .acp-tool-summary {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -3394,6 +3395,27 @@ h2 {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.acp-tool-title::before {
+  content: "▸";
+  margin-right: 6px;
+}
+
+.acp-tool-card[open] .acp-tool-title::before {
+  content: "▾";
+}
+
+.acp-tool-preview {
+  grid-column: 1 / -1;
+  color: var(--color-muted);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.acp-tool-preview.is-failed {
+  color: var(--color-danger-text);
 }
 
 .acp-tool-status {
@@ -3660,6 +3682,13 @@ h2 {
   color: var(--color-muted);
   text-transform: uppercase;
   margin-bottom: 2px;
+}
+
+.acp-tool-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .acp-diff-block {

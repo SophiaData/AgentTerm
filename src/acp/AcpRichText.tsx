@@ -9,14 +9,15 @@ import {
 
 type Segment =
   | { type: "text"; content: string }
-  | { type: "code"; lang: string; content: string };
+  | { type: "code"; lang: string; content: string; copyText: string };
 
 function splitCodeFences(source: string): Segment[] {
   const segments: Segment[] = [];
-  const lines = source.replace(/\r\n?/g, "\n").split("\n");
+  const lines = source.match(/[^\r\n]*(?:\r\n|\r|\n|$)/g) ?? [];
   let mode: "text" | "code" = "text";
   let fenceLang = "";
   let buffer: string[] = [];
+  let rawCode: string[] = [];
 
   const flush = () => {
     if (mode === "code") {
@@ -24,6 +25,7 @@ function splitCodeFences(source: string): Segment[] {
         type: "code",
         lang: fenceLang,
         content: buffer.join("\n"),
+        copyText: rawCode.join(""),
       });
     } else if (buffer.length > 0) {
       const joined = buffer.join("\n");
@@ -32,9 +34,12 @@ function splitCodeFences(source: string): Segment[] {
       }
     }
     buffer = [];
+    rawCode = [];
   };
 
-  for (const line of lines) {
+  for (const rawLine of lines) {
+    if (!rawLine) continue;
+    const line = rawLine.replace(/(?:\r\n|\r|\n)$/, "");
     if (mode === "text") {
       const open = line.match(/^```([A-Za-z0-9_+-]*)\s*$/);
       if (open) {
@@ -52,6 +57,7 @@ function splitCodeFences(source: string): Segment[] {
         continue;
       }
       buffer.push(line);
+      rawCode.push(rawLine);
     }
   }
   flush();
@@ -353,7 +359,7 @@ const AcpRichText = memo(function AcpRichText({ text }: { text: string }) {
           <div key={`seg-${index}`} className="acp-code-block">
             <div className="acp-code-header">
               <span>{segment.lang || "code"}</span>
-              <AcpCopyButton text={segment.content} />
+              <AcpCopyButton text={segment.copyText} />
             </div>
             {segment.lang.toLowerCase() === "diff" ||
             segment.lang.toLowerCase() === "patch" ? (
