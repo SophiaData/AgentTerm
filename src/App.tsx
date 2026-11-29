@@ -121,6 +121,17 @@ export default function App() {
   const [projectId, setProjectId] = useState<string | null>(null);
   const [toolId, setToolId] = useState<string | null>(null);
   const [recordsOpen, setRecordsOpen] = useState(false);
+  const [deliveryNotice, setDeliveryNotice] = useState("");
+  useEffect(() => {
+    const stop = import("@tauri-apps/api/event").then(({ listen }) =>
+      listen<string>("teambition-delivery-attention", ({ payload }) =>
+        setDeliveryNotice(payload),
+      ),
+    );
+    return () => {
+      void stop.then((unsubscribe) => unsubscribe()).catch(() => undefined);
+    };
+  }, []);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(204);
@@ -963,6 +974,12 @@ export default function App() {
               }}
             >
               {recordsOpen ? "收起任务记录" : "任务记录"}
+              {!recordsOpen && deliveryNotice && (
+                <span role="status" title={deliveryNotice}>
+                  {" "}
+                  · 待处理
+                </span>
+              )}
             </button>
           </div>
         </header>

@@ -277,6 +277,7 @@ fn three_failures_are_persisted_and_a_second_task_holds_no_slot() {
         state: &state,
         now: &|| time("2026-11-30T08:00:00+08:00"),
         stopping: &|| false,
+        changed: &|| {},
     };
     let mut entry = task(Some(flow(&config, temp.path(), BASE)));
     let snap = ledger
@@ -327,6 +328,7 @@ fn missing_or_live_process_identity_holds_existing_attempt() {
         state: &state,
         now: &Utc::now,
         stopping: &|| false,
+        changed: &|| {},
     };
     let mut entry = task(Some(flow(&config, temp.path(), BASE)));
     let running = attempt("plan", 1, Outcome::Running);
@@ -502,6 +504,117 @@ fn repository_aliases_and_sensitive_paths_are_rejected() {
     assert!(safe_path("src/接口 约定.md"));
 }
 
+#[cfg(windows)]
+#[test]
+fn running_test_pauses_at_night_and_resumes_on_the_same_commit() {
+    use std::cell::Cell;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-b", "main"]);
+    fs::write(root.join("fixture.txt"), b"unchanged\n").unwrap();
+    git(&root, &["add", "fixture.txt"]);
+    git(
+        &root,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-m",
+            "base",
+        ],
+    );
+    let sha = git(&root, &["rev-parse", "HEAD"]);
+    let mut config = config(&root);
+    config.unit = Check {
+        program: std::env::current_exe().unwrap(),
+        args: vec![
+            "--exact".into(),
+            "delivery::tests::overnight_process_fixture".into(),
+            "--ignored".into(),
+            "--nocapture".into(),
+            "--test-threads=1".into(),
+        ],
+    };
+    let path = temp.path().join("delivery.json");
+    let projects = ProjectStore::default();
+    let state = TaskLedgerState::default();
+    let before_midnight = time("2026-11-30T22:59:59+08:00");
+    let resumed = Cell::new(false);
+    let working = temp
+        .path()
+        .join("agentterm-delivery-evidence")
+        .join(format!("{PREFIX}{ID}"));
+    let marker = working.join("unit-1.checkout/night-test-started.txt");
+    let clock = || {
+        if resumed.get() {
+            time("2026-12-01T08:00:00+08:00")
+        } else if marker.exists() {
+            time("2026-11-30T23:00:00+08:00")
+        } else {
+            before_midnight
+        }
+    };
+    let updates = Cell::new(0);
+    let changed = || updates.set(updates.get() + 1);
+    let engine = Engine {
+        root: temp.path(),
+        path: &path,
+        config: &config,
+        project: &root,
+        projects: &projects,
+        state: &state,
+        now: &clock,
+        stopping: &|| false,
+        changed: &changed,
+    };
+    let mut task = task(Some(flow(&config, temp.path(), &sha)));
+    let id = task.id();
+    let flow = task.flow.as_mut().unwrap();
+    let project = root.canonicalize().unwrap();
+    flow.project_id = project.display().to_string();
+    workspace::prepare(&root, &id, flow).unwrap();
+    flow.plan = Some(plan());
+    flow.plan_base = Some(sha.clone());
+    let version = flow.plan_version(&task.source).unwrap();
+    flow.plan_approval = Some(approval(&version));
+    flow.stage = Stage::Unit;
+    engine.run_step(&mut task).unwrap();
+    assert!(marker.exists());
+    let first = load_db(&path).unwrap().tasks.remove(ID).unwrap();
+    let f = first.flow.as_ref().unwrap();
+    assert_eq!(f.attempts[0].outcome, Outcome::Interrupted);
+    assert!(f.attempts[0].process.is_some());
+    assert_eq!(f.head, sha);
+    assert_eq!(f.tries("unit"), 0);
+    assert!(f.unit.is_none());
+    assert!(
+        updates.get() >= 2,
+        "start and final state updates are emitted"
+    );
+    resumed.set(true);
+    task = first;
+    engine.run_step(&mut task).unwrap();
+    let f = task.flow.unwrap();
+    assert_eq!(f.stage, Stage::Review);
+    assert_eq!(f.attempts.len(), 2);
+    assert_eq!(f.tries("unit"), 1);
+    assert_eq!(f.unit.unwrap().commit, sha);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "controlled child process used by the overnight regression"]
+fn overnight_process_fixture() {
+    let here = std::env::current_dir().unwrap();
+    if here.file_name().and_then(|part| part.to_str()) == Some("unit-1.checkout") {
+        fs::write(here.join("night-test-started.txt"), b"started").unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    }
+}
+
 // Live opt-in probe uses only synthetic task text. It exercises the exact
 // binary resolution, Windows Job Object, stdin and transport implementation.
 #[cfg(windows)]
@@ -562,6 +675,7 @@ fn windows_live_teambition_intake_and_recovery() {
         state: &state,
         now: &clock,
         stopping: &|| false,
+        changed: &|| {},
     };
     let day = time("2026-11-30T08:00:00+08:00");
     let slot = scan_slot(day).unwrap();
@@ -647,6 +761,7 @@ fn windows_live_development_and_integration() {
         state: &state,
         now: &clock,
         stopping: &|| false,
+        changed: &|| {},
     };
     let a = &config.only_task_ids[0];
     let b = &config.only_task_ids[1];
@@ -760,6 +875,7 @@ fn windows_live_three_attempt_hold() {
         state: &state,
         now: &clock,
         stopping: &|| false,
+        changed: &|| {},
     };
     let a = &config.only_task_ids[0];
     let b = &config.only_task_ids[1];

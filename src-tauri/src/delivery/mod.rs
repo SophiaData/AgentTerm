@@ -55,6 +55,7 @@ pub(crate) struct Delivery {
     error: Mutex<Option<String>>,
     notice: Mutex<String>,
     scan_backoff: Mutex<Option<(i64, Instant)>>,
+    paused: Mutex<Option<bool>>,
 }
 
 #[derive(Serialize)]
@@ -130,6 +131,7 @@ impl Delivery {
             state: app.state::<TaskLedgerState>().inner(),
             now: &Utc::now,
             stopping: &|| false,
+            changed: &|| {},
         })
     }
 
@@ -137,7 +139,15 @@ impl Delivery {
         if !cfg!(windows) || self.stopping.load(Ordering::Acquire) {
             return;
         }
-        let Some(slot) = scan_slot(Utc::now()) else {
+        let slot = scan_slot(Utc::now());
+        let is_paused = slot.is_none();
+        if let Ok(mut previous) = self.paused.lock()
+            && *previous != Some(is_paused)
+        {
+            *previous = Some(is_paused);
+            let _ = app.emit("teambition-delivery-changed", ());
+        }
+        let Some(slot) = slot else {
             return;
         };
         let Ok(_guard) = self.gate.try_lock() else {
@@ -156,8 +166,12 @@ impl Delivery {
             external::verify_checks(&config)?;
             let path = self.root()?.join(STATE_FILE);
             let stopping = || self.stopping.load(Ordering::Acquire);
+            let changed = || {
+                let _ = app.emit("teambition-delivery-changed", ());
+            };
             let engine = Engine {
                 stopping: &stopping,
+                changed: &changed,
                 ..self.engine(&path, &config, &project, app)?
             };
             let mut backoff = self.scan_backoff.lock().map_err(|_| "接单调度状态不可用")?;
@@ -188,6 +202,12 @@ impl Delivery {
             return;
         };
         if !view.enabled {
+            if let Ok(mut notice) = self.notice.lock()
+                && !notice.is_empty()
+            {
+                notice.clear();
+                let _ = app.emit("teambition-delivery-attention", "");
+            }
             return;
         }
         let active = view.active.as_ref().and_then(|item| {
@@ -220,6 +240,7 @@ impl Delivery {
             && *last != text
         {
             *last = text.clone();
+            let _ = app.emit("teambition-delivery-attention", &text);
             if !text.is_empty()
                 && let Some(window) = app.get_webview_window("main")
             {
@@ -446,11 +467,14 @@ impl Delivery {
             Action::RepublishPlan => "退回当前方案，要求重新制定",
             Action::Abandon => "结束任务并释放占用",
         };
-        let message = format!(
-            "AgentTerm 感知到你的操作：{action}\n任务：{}\n版本：{}",
-            task.source.title.chars().take(60).collect::<String>(),
-            request.target
-        );
+        let title: String = task
+            .source
+            .title
+            .chars()
+            .filter(|character| !character.is_control())
+            .take(60)
+            .collect();
+        let message = format!("{action}\n任务 {title}\n版本 {}", request.target);
         confirm_in_native_dialog(window, &message)?;
         let current_config = self.config()?.ok_or("接单配置已变化，请重新核实")?;
         if model::json_digest(&current_config)? != model::json_digest(&config)? {

@@ -30,6 +30,7 @@ pub(super) struct Engine<'a> {
     pub state: &'a TaskLedgerState,
     pub now: &'a dyn Fn() -> DateTime<Utc>,
     pub stopping: &'a dyn Fn() -> bool,
+    pub changed: &'a dyn Fn(),
 }
 
 impl Engine<'_> {
@@ -55,7 +56,9 @@ impl Engine<'_> {
         transact(self.path, |db| {
             db.tasks.insert(task.source.id.clone(), task.clone());
             Ok(())
-        })
+        })?;
+        (self.changed)();
+        Ok(())
     }
 
     pub(super) fn api<'a>(&'a self, cancel: &'a dyn Fn() -> bool) -> Sources<'a> {
