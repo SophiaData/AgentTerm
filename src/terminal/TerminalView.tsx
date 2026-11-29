@@ -461,6 +461,7 @@ export default function TerminalView({
           className="terminal-host"
           ref={hostRef}
           aria-label="CLI 输入与输出"
+          onBlurCapture={() => controls.current?.invalidatePaste()}
         />
         {scrolledUp ? (
           <button
