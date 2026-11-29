@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSessionStore } from "./useLauncher";
 import type { Project } from "../projects/types";
 import type { ToolStatus } from "../tools/types";
@@ -46,6 +46,205 @@ function fixture() {
 }
 
 describe("independent CLI sessions", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("bounds an unresponsive close, retains the unknown session and unlocks other operations", async () => {
+    vi.useFakeTimers();
+    const { store, invoke } = fixture();
+    await store.start(project, tool);
+    const id = store.getSnapshot().sessions[0].info.id;
+    const pending = deferred<unknown>();
+    invoke.mockReturnValueOnce(pending.promise);
+    const closing = store.close(id);
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(store.getSnapshot().closingId).toBeNull();
+    await closing;
+    expect(store.getSnapshot().sessions[0]).toMatchObject({
+      running: true,
+      statusUnknown: true,
+    });
+    expect(store.getSnapshot().sessions[0].closeError).toContain("超时");
+    expect(invoke).not.toHaveBeenCalledWith("forget_session", {
+      sessionId: id,
+    });
+    expect(await store.start(other, tool)).toBe(true);
+    pending.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().sessions).toHaveLength(2);
+    expect(invoke).not.toHaveBeenCalledWith("forget_session", {
+      sessionId: id,
+    });
+  });
+
+  it("reuses the pending stop on manual retry and ignores its obsolete continuation", async () => {
+    vi.useFakeTimers();
+    const { store, invoke } = fixture();
+    await store.start(project, tool);
+    const id = store.getSnapshot().sessions[0].info.id;
+    const pending = deferred<unknown>();
+    invoke.mockReturnValueOnce(pending.promise);
+    const first = store.close(id);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(store.getSnapshot().closingId).toBeNull();
+    await first;
+    const retry = store.close(id);
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "stop_session"),
+    ).toHaveLength(1);
+    pending.resolve(undefined);
+    await retry;
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "forget_session"),
+    ).toHaveLength(1);
+    expect(store.getSnapshot().sessions).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("bounds a stalled stop-state check without falling through to forget", async () => {
+    vi.useFakeTimers();
+    const { store, invoke } = fixture();
+    await store.start(project, tool);
+    const id = store.getSnapshot().sessions[0].info.id;
+    invoke.mockRejectedValueOnce(new Error("stop failed"));
+    const snapshot = deferred<unknown>();
+    invoke.mockReturnValueOnce(snapshot.promise);
+    const closing = store.close(id);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(store.getSnapshot().closingId).toBeNull();
+    await closing;
+    expect(store.getSnapshot().sessions[0].statusUnknown).toBe(true);
+    snapshot.resolve({ running: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(invoke).not.toHaveBeenCalledWith("forget_session", {
+      sessionId: id,
+    });
+    expect(store.getSnapshot().sessions).toHaveLength(1);
+  });
+
+  it("keeps a confirmed stopped tab ended when releasing its output stalls", async () => {
+    vi.useFakeTimers();
+    const { store, invoke } = fixture();
+    await store.start(project, tool);
+    const id = store.getSnapshot().sessions[0].info.id;
+    invoke.mockResolvedValueOnce(undefined);
+    const forget = deferred<unknown>();
+    invoke.mockReturnValueOnce(forget.promise);
+    const closing = store.close(id);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(store.getSnapshot().closingId).toBeNull();
+    await closing;
+    expect(store.getSnapshot().sessions[0]).toMatchObject({
+      running: false,
+      statusUnknown: false,
+    });
+    const retry = store.close(id);
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "stop_session"),
+    ).toHaveLength(1);
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "forget_session"),
+    ).toHaveLength(1);
+    forget.resolve(undefined);
+    await retry;
+    expect(store.getSnapshot().sessions).toHaveLength(0);
+  });
+
+  it("uses one deadline across stop and output release", async () => {
+    vi.useFakeTimers();
+    const { store, invoke } = fixture();
+    await store.start(project, tool);
+    const id = store.getSnapshot().sessions[0].info.id;
+    const stop = deferred<unknown>();
+    const forget = deferred<unknown>();
+    invoke
+      .mockReturnValueOnce(stop.promise)
+      .mockReturnValueOnce(forget.promise);
+    const closing = store.close(id);
+    await vi.advanceTimersByTimeAsync(8_000);
+    stop.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(store.getSnapshot().closingId).toBe(id);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.getSnapshot().closingId).toBeNull();
+    await closing;
+    expect(store.getSnapshot().sessions[0].running).toBe(false);
+    forget.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().sessions).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("a late stop rejection cannot clear a different close in progress", async () => {
+    vi.useFakeTimers();
+    const { store, invoke } = fixture();
+    await store.start(project, tool);
+    await store.start(other, tool);
+    const [a, b] = store.getSnapshot().sessions.map((s) => s.info.id);
+    const oldStop = deferred<unknown>();
+    invoke.mockReturnValueOnce(oldStop.promise);
+    const oldClose = store.close(a);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await oldClose;
+    const currentStop = deferred<unknown>();
+    invoke.mockReturnValueOnce(currentStop.promise);
+    const currentClose = store.close(b);
+    const beforeLateReply = store.getSnapshot();
+    oldStop.reject(new Error("late stop failure"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot()).toBe(beforeLateReply);
+    expect(invoke).not.toHaveBeenCalledWith("session_snapshot", {
+      sessionId: a,
+    });
+    expect(await store.start(project, tool)).toBe(false);
+    currentStop.resolve(undefined);
+    await currentClose;
+    expect(store.getSnapshot().sessions.map((s) => s.info.id)).toEqual([a]);
+  });
+
+  it("retains confirmed exit status when output release fails and retries without killing", async () => {
+    const { store, invoke } = fixture();
+    await store.start(project, tool);
+    const id = store.getSnapshot().sessions[0].info.id;
+    invoke
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("release failed"));
+    await store.close(id);
+    expect(store.getSnapshot().sessions[0]).toMatchObject({
+      running: false,
+      statusUnknown: false,
+    });
+    expect(store.getSnapshot().sessions[0].closeError).toContain(
+      "release failed",
+    );
+    await store.close(id);
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "stop_session"),
+    ).toHaveLength(1);
+    expect(store.getSnapshot().sessions).toHaveLength(0);
+  });
+
+  it("keeps an exit event received during a timed out stop authoritative", async () => {
+    vi.useFakeTimers();
+    const { store, invoke } = fixture();
+    await store.start(project, tool);
+    const id = store.getSnapshot().sessions[0].info.id;
+    const stop = deferred<unknown>();
+    invoke.mockReturnValueOnce(stop.promise);
+    const closing = store.close(id);
+    store.handleExit(id, "exit 0");
+    await vi.advanceTimersByTimeAsync(10_000);
+    await closing;
+    expect(store.getSnapshot().sessions[0]).toMatchObject({
+      running: false,
+      statusUnknown: false,
+      exitReason: "exit 0",
+    });
+    stop.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().sessions).toHaveLength(1);
+  });
+
   it("opens two sessions and changes selection without restarting either", async () => {
     const { store, invoke } = fixture();
     await store.start(project, tool);
