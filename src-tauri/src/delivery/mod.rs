@@ -132,6 +132,8 @@ impl Delivery {
             now: &Utc::now,
             stopping: &|| false,
             changed: &|| {},
+            #[cfg(test)]
+            after_test_receipt: &|| Ok(()),
         })
     }
 

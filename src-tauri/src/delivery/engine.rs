@@ -31,6 +31,8 @@ pub(super) struct Engine<'a> {
     pub now: &'a dyn Fn() -> DateTime<Utc>,
     pub stopping: &'a dyn Fn() -> bool,
     pub changed: &'a dyn Fn(),
+    #[cfg(test)]
+    pub after_test_receipt: &'a dyn Fn() -> Result<(), String>,
 }
 
 impl Engine<'_> {
@@ -548,6 +550,8 @@ impl Engine<'_> {
             let path = self.file(task, &attempt, "test.json")?;
             let bytes = serde_json::to_vec(&receipt).map_err(|_| "无法保存测试回执")?;
             workspace::persist_receipt(&path, &bytes)?;
+            #[cfg(test)]
+            (self.after_test_receipt)()?;
             self.accept_test(task, receipt)
         }
     }
@@ -684,10 +688,16 @@ impl Engine<'_> {
         }
         if matches!(attempt.step.as_str(), "unit" | "integration") {
             let path = self.file(task, attempt, "test.json")?;
-            if let Some(receipt) = read_json::<TestReceipt>(&path, MAX_RECEIPT)? {
-                let checkout = self.file(task, attempt, "checkout")?;
-                workspace::verify_test(flow, &checkout)?;
-                return self.accept_test(task, receipt);
+            match read_json::<TestReceipt>(&path, MAX_RECEIPT) {
+                Ok(Some(receipt)) => {
+                    let checkout = self.file(task, attempt, "checkout")?;
+                    if let Err(error) = workspace::verify_test(flow, &checkout) {
+                        return self.unresolved(task, error);
+                    }
+                    return self.accept_test(task, receipt);
+                }
+                Ok(None) => {}
+                Err(error) => return self.unresolved(task, format!("测试回执需核实。{error}")),
             }
         }
         self.unresolved(
@@ -699,8 +709,25 @@ impl Engine<'_> {
     fn accept_test(&self, task: &mut Task, receipt: TestReceipt) -> Result<(), String> {
         let flow = task.flow.as_mut().ok_or("缺少接单流程")?;
         let attempt = flow.attempts.last_mut().ok_or("缺少运行记录")?;
+        if !attempt.outcome.unresolved() {
+            return Err("执行尝试已有终态，拒绝重复采纳回执".into());
+        }
         if receipt.commit != flow.head || attempt.base != flow.head {
             return self.unresolved(task, "测试回执与当前 SHA 不一致".into());
+        }
+        let step = match flow.stage {
+            Stage::Unit => "unit",
+            Stage::Integration => "integration",
+            _ => return self.unresolved(task, "当前阶段不接受测试回执".into()),
+        };
+        if attempt.step != step
+            || receipt.digest.len() != 64
+            || !receipt
+                .digest
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        {
+            return self.unresolved(task, "测试回执的步骤或输出摘要无法核实".into());
         }
         attempt.exit_code = Some(receipt.exit_code);
         attempt.output_digest = Some(receipt.digest.clone());

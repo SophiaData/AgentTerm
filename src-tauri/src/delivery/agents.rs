@@ -164,8 +164,9 @@ pub(super) fn build_prompt(
 ) -> Result<String, String> {
     let inventory = workspace::inventory(flow, &item.paths)?;
     Ok(format!(
-        "{PROTOCOL}\nYou are responsible for the current work item only. Evaluate your change against every item acceptance criterion and report the evidence for each in order. If you cannot satisfy them return blocked with a reason. Return an envelope with a string `payload` containing a JSON object shaped like {}. For each changed file supply the full UTF-8 file text. Keep unchanged files out of the response.\nCurrent Git SHA: {}\nTask: {}\nApproved plan: {}\nCurrent work item: {}\nPrevious feedback: {}\nFile contents:{inventory}",
-        json!({"status":"pass or blocked","summary":"text","selfCheck":["text"],"edits":[{"path":"allowed/path","content":"complete replacement text"}]}),
+        "{PROTOCOL}\nYou are responsible for the current work item only. The `selfCheck` array must contain exactly {} non-empty evidence strings, one per criterion in Current work item, in order. Do not include other work items or the overall acceptance checklist in that array. If your proposed edits satisfy the work item, use the literal status `pass`. If you cannot satisfy it, use the literal status `blocked`, describe why in `summary`, and leave `edits` empty. Tests run in a later stage. Return an envelope with a string `payload` containing a JSON object shaped like {}. For each changed file supply the full UTF-8 file text. Keep unchanged files out of the response.\nCurrent Git SHA: {}\nTask: {}\nApproved plan: {}\nCurrent work item: {}\nPrevious feedback: {}\nFile contents:{inventory}",
+        item.acceptance.len(),
+        json!({"status":"pass","summary":"text","selfCheck":vec!["evidence for this criterion"; item.acceptance.len()],"edits":[{"path":"allowed/path","content":"complete replacement text"}]}),
         flow.head,
         json_text(source)?,
         json_text(&flow.plan)?,
@@ -204,8 +205,15 @@ impl BuildReport {
         if self.status == "blocked" {
             return Err(self.summary.clone());
         }
-        if self.status != "pass" || !checklist(&self.self_check, item.acceptance.len()) {
-            return Err("开发回执没有逐项自验".into());
+        if self.status != "pass" {
+            return Err("开发回执的状态须为 pass 或 blocked".into());
+        }
+        if !checklist(&self.self_check, item.acceptance.len()) {
+            return Err(format!(
+                "开发回执须有 {} 条工作项自验，实收 {} 条",
+                item.acceptance.len(),
+                self.self_check.len()
+            ));
         }
         Ok(())
     }

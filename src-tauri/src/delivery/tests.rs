@@ -278,6 +278,7 @@ fn three_failures_are_persisted_and_a_second_task_holds_no_slot() {
         now: &|| time("2026-11-30T08:00:00+08:00"),
         stopping: &|| false,
         changed: &|| {},
+        after_test_receipt: &|| Ok(()),
     };
     let mut entry = task(Some(flow(&config, temp.path(), BASE)));
     let snap = ledger
@@ -329,6 +330,7 @@ fn missing_or_live_process_identity_holds_existing_attempt() {
         now: &Utc::now,
         stopping: &|| false,
         changed: &|| {},
+        after_test_receipt: &|| Ok(()),
     };
     let mut entry = task(Some(flow(&config, temp.path(), BASE)));
     let running = attempt("plan", 1, Outcome::Running);
@@ -371,6 +373,41 @@ fn build_repair_invalidates_same_sha_checks_and_keeps_other_items() {
     assert_eq!(flow.tries("build-api"), 1);
     assert!(!flow.tested());
     assert!(flow.release_approval.is_none());
+}
+
+#[test]
+fn changing_development_agent_keeps_the_approved_plan_and_existing_attempts() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = config(temp.path());
+    let mut entry = task(Some(flow(&config, temp.path(), BASE)));
+    let flow = entry.flow.as_mut().unwrap();
+    flow.plan = Some(plan());
+    flow.plan_base = Some(BASE.into());
+    let version = flow.plan_version(&entry.source).unwrap();
+    flow.plan_approval = Some(approval(&version));
+    flow.head = HEAD.into();
+    flow.done_items.insert("api".into());
+    flow.next_item().unwrap();
+    flow.attempts.push(attempt("build-api", 1, Outcome::Passed));
+    let path = temp.path().join("delivery.json");
+    transact(&path, |db| {
+        db.tasks.insert(ID.into(), entry.clone());
+        Ok(())
+    })
+    .unwrap();
+    config.agents.frontend = Agent::Dsh;
+    let mut saved = load_db(&path).unwrap().tasks.remove(ID).unwrap();
+    let flow = saved.flow.as_mut().unwrap();
+    assert_eq!(flow.contract, config.contract().unwrap());
+    assert!(flow.plan_is_approved(&saved.source));
+    assert_eq!(flow.head, HEAD);
+    assert_eq!(flow.item.as_deref(), Some("ui"));
+    assert_eq!(
+        config.agent(flow.plan.as_ref().unwrap().item("ui").unwrap().role),
+        Agent::Dsh
+    );
+    assert_eq!(flow.tries("build-api"), 1);
+    assert_eq!(flow.tries("build-ui"), 0);
 }
 
 #[test]
@@ -569,6 +606,7 @@ fn running_test_pauses_at_night_and_resumes_on_the_same_commit() {
         now: &clock,
         stopping: &|| false,
         changed: &changed,
+        after_test_receipt: &|| Ok(()),
     };
     let mut task = task(Some(flow(&config, temp.path(), &sha)));
     let id = task.id();
@@ -596,11 +634,34 @@ fn running_test_pauses_at_night_and_resumes_on_the_same_commit() {
     );
     resumed.set(true);
     task = first;
-    engine.run_step(&mut task).unwrap();
-    let f = task.flow.unwrap();
+    let stopped_before_accept = Engine {
+        after_test_receipt: &|| Err("fixture interrupted after test receipt".into()),
+        ..engine
+    };
+    assert_eq!(
+        stopped_before_accept.run_step(&mut task).unwrap_err(),
+        "fixture interrupted after test receipt"
+    );
+    let mut after_restart = load_db(&path).unwrap().tasks.remove(ID).unwrap();
+    let interrupted = after_restart.flow.as_ref().unwrap();
+    assert_eq!(interrupted.stage, Stage::Unit);
+    assert_eq!(interrupted.attempts[1].outcome, Outcome::Running);
+    assert!(interrupted.unit.is_none());
+    let original_identity = interrupted.attempts[1].process.clone().unwrap();
+    assert_eq!(
+        task_process::observe_process(&original_identity),
+        task_process::ProcessObservation::Exited
+    );
+    let engine = Engine {
+        after_test_receipt: &|| Ok(()),
+        ..stopped_before_accept
+    };
+    engine.recover_running(&mut after_restart).unwrap();
+    let f = after_restart.flow.unwrap();
     assert_eq!(f.stage, Stage::Review);
     assert_eq!(f.attempts.len(), 2);
     assert_eq!(f.tries("unit"), 1);
+    assert_eq!(f.attempts[1].process.as_ref(), Some(&original_identity));
     assert_eq!(f.unit.unwrap().commit, sha);
 }
 
@@ -646,6 +707,125 @@ fn windows_live_agent_contract() {
 
 #[cfg(windows)]
 #[test]
+#[ignore = "requires locally authorized Codex and DSH CLI accounts"]
+fn windows_live_switch_agent_between_work_items() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-b", "main"]);
+    fs::write(root.join("README.md"), b"standalone test fixture\n").unwrap();
+    git(&root, &["add", "README.md"]);
+    git(
+        &root,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-m",
+            "base",
+        ],
+    );
+    let base = git(&root, &["rev-parse", "HEAD"]);
+    let mut config = config(&root);
+    config.timeout_seconds = 120;
+    let mut task = task(Some(flow(&config, temp.path(), &base)));
+    let id = task.id();
+    let flow = task.flow.as_mut().unwrap();
+    workspace::prepare(&root, &id, flow).unwrap();
+    let mut work = plan();
+    work.items[0].instruction =
+        "Create src/backend.txt with the exact bytes AT-SWITCH-BACKEND followed by LF".into();
+    work.items[0].acceptance =
+        vec!["Backend file has the exact bytes AT-SWITCH-BACKEND followed by LF".into()];
+    work.items[1].instruction =
+        "Create src/frontend.txt with the exact bytes AT-SWITCH-FRONTEND followed by LF".into();
+    work.items[1].acceptance =
+        vec!["Frontend file has the exact bytes AT-SWITCH-FRONTEND followed by LF".into()];
+    flow.plan = Some(work);
+    flow.plan_base = Some(base.clone());
+    let approved = flow.plan_version(&task.source).unwrap();
+    flow.plan_approval = Some(approval(&approved));
+    flow.next_item().unwrap();
+    let path = temp.path().join("delivery.json");
+    let projects = ProjectStore::default();
+    let state = TaskLedgerState::default();
+    let clock = || time("2026-11-30T09:20:00+08:00");
+    let run = |config: &Config, task: &mut Task| {
+        let engine = Engine {
+            root: temp.path(),
+            path: &path,
+            config,
+            project: &root,
+            projects: &projects,
+            state: &state,
+            now: &clock,
+            stopping: &|| false,
+            changed: &|| {},
+            after_test_receipt: &|| Ok(()),
+        };
+        for _ in 0..TRIES {
+            let before = task.flow.as_ref().unwrap().item.clone();
+            engine.run_step(task).unwrap();
+            let flow = task.flow.as_ref().unwrap();
+            if flow.item != before {
+                return;
+            }
+        }
+        let flow = task.flow.as_ref().unwrap();
+        panic!(
+            "configured Agent could not finish its item: {:?}",
+            flow.attempts.last().map(|attempt| &attempt.summary)
+        );
+    };
+    run(&config, &mut task);
+    let mut task = load_db(&path).unwrap().tasks.remove(ID).unwrap();
+    let saved = task.flow.as_ref().unwrap();
+    let head_after_backend = saved.head.clone();
+    let backend_tries = saved.tries("build-api");
+    assert_ne!(head_after_backend, base);
+    assert_eq!(saved.item.as_deref(), Some("ui"));
+    config.agents.frontend = Agent::Dsh;
+    assert_eq!(config.contract().unwrap(), saved.contract);
+    run(&config, &mut task);
+    let finished = task.flow.as_ref().unwrap();
+    assert_eq!(finished.stage, Stage::Unit);
+    assert_eq!(finished.tries("build-api"), backend_tries);
+    assert!(finished.plan_is_approved(&task.source));
+    let passed = finished
+        .attempts
+        .iter()
+        .filter(|attempt| attempt.outcome == Outcome::Passed)
+        .collect::<Vec<_>>();
+    assert_eq!(passed.len(), 2);
+    assert_eq!(passed[0].runner, "Codex");
+    assert_eq!(passed[1].runner, "DSH");
+    assert_eq!(passed[1].base, head_after_backend);
+    assert_eq!(
+        fs::read(finished.worktree.join("src/backend.txt")).unwrap(),
+        b"AT-SWITCH-BACKEND\n"
+    );
+    assert_eq!(
+        fs::read(finished.worktree.join("src/frontend.txt")).unwrap(),
+        b"AT-SWITCH-FRONTEND\n"
+    );
+    assert_eq!(
+        git(&finished.worktree, &["rev-parse", "HEAD^"]),
+        head_after_backend
+    );
+    let evidence = json!({"beforeSwitch":head_after_backend,"afterSwitch":finished.head,"retainedPlanVersion":approved,
+        "backendRunner":passed[0].runner,"frontendRunner":passed[1].runner,"backendTries":backend_tries,
+        "validatedFiles":2});
+    if let Some(output) = std::env::var_os("AGENTTERM_ACCEPTANCE_ROOT") {
+        let path = std::path::PathBuf::from(output).join("agent-switch-evidence.json");
+        fs::write(path, serde_json::to_vec_pretty(&evidence).unwrap()).unwrap();
+    }
+    println!("real Windows Codex → DSH switch on the same confirmed plan and commit chain");
+}
+
+#[cfg(windows)]
+#[test]
 #[ignore = "requires two explicitly selected live Teambition fixtures and an isolated repo"]
 fn windows_live_teambition_intake_and_recovery() {
     use std::cell::Cell;
@@ -676,6 +856,7 @@ fn windows_live_teambition_intake_and_recovery() {
         now: &clock,
         stopping: &|| false,
         changed: &|| {},
+        after_test_receipt: &|| Ok(()),
     };
     let day = time("2026-11-30T08:00:00+08:00");
     let slot = scan_slot(day).unwrap();
@@ -762,6 +943,7 @@ fn windows_live_development_and_integration() {
         now: &clock,
         stopping: &|| false,
         changed: &|| {},
+        after_test_receipt: &|| Ok(()),
     };
     let a = &config.only_task_ids[0];
     let b = &config.only_task_ids[1];
@@ -876,6 +1058,7 @@ fn windows_live_three_attempt_hold() {
         now: &clock,
         stopping: &|| false,
         changed: &|| {},
+        after_test_receipt: &|| Ok(()),
     };
     let a = &config.only_task_ids[0];
     let b = &config.only_task_ids[1];
