@@ -240,8 +240,21 @@ fn plan_and_release_approvals_require_the_present_version_and_verified_test_sha(
     publish.detail = "fixture recorded".into();
     assert!(validate_request(&db, &publish).is_ok());
     let edited = db.tasks.get_mut(ID).unwrap();
+    let previous = edited.source.clone();
     edited.source.note.push_str(" changed");
-    intake::restart_plan(edited.flow.as_mut().unwrap());
+    intake::restart_plan(edited.flow.as_mut().unwrap(), &previous);
+    assert_eq!(
+        edited.flow.as_ref().unwrap().prior_plans[0].version,
+        version
+    );
+    assert_eq!(
+        edited.flow.as_ref().unwrap().prior_plans[0]
+            .approval
+            .as_ref()
+            .unwrap()
+            .target,
+        version
+    );
     assert!(validate_request(&db, &publish).is_err());
 }
 
@@ -720,7 +733,7 @@ fn windows_live_development_and_integration() {
 
 #[cfg(windows)]
 #[test]
-#[ignore = "requires recorded publication of fixture A and native plan approval of fixture B before testing failures"]
+#[ignore = "requires both live fixtures and native approval of fixture B before testing failures"]
 fn windows_live_three_attempt_hold() {
     let root = std::env::var_os("AGENTTERM_ACCEPTANCE_ROOT")
         .map(std::path::PathBuf::from)
@@ -768,9 +781,17 @@ fn windows_live_three_attempt_hold() {
                 return;
             }
             if let Some(reason) = &b_flow.hold {
-                let count = b_flow.tries("unit");
+                let step = &b_flow.attempts.last().unwrap().step;
+                let count = b_flow.tries(step);
                 assert!(!expect_plan);
                 assert_eq!(count, TRIES, "hold: {reason}");
+                assert!((1..=TRIES).contains(&b_flow.tries("unit")));
+                assert!(
+                    b_flow
+                        .attempts
+                        .iter()
+                        .any(|attempt| attempt.step == "unit" && attempt.exit_code == Some(23))
+                );
                 assert!(b_flow.release_approval.is_none());
                 assert_eq!(
                     state
@@ -783,14 +804,20 @@ fn windows_live_three_attempt_hold() {
                         .task_id,
                     db.tasks[b].id()
                 );
-                let evidence = json!({"stage":b_flow.stage,"unitAttempts":count,"hold":reason,"issue":db.tasks[b].issue().unwrap().number,
+                let evidence = json!({"stage":b_flow.stage,"heldStep":step,"heldStepAttempts":count,"hold":reason,"issue":db.tasks[b].issue().unwrap().number,
                     "exitCodes":b_flow.attempts.iter().filter(|attempt| attempt.step == "unit").map(|attempt| attempt.exit_code).collect::<Vec<_>>()});
+                let expected_generation = b_flow.generation;
+                engine.cycle(scan_slot(clock()).unwrap(), true).unwrap();
+                let after = load_db(&path).unwrap();
+                let retained = after.tasks[b].flow.as_ref().unwrap();
+                assert_eq!(retained.tries(step), TRIES);
+                assert_eq!(retained.generation, expected_generation);
                 fs::write(
                     root.join("three-attempt-evidence.json"),
                     serde_json::to_vec_pretty(&evidence).unwrap(),
                 )
                 .unwrap();
-                println!("second task held after exactly three failed checks");
+                println!("second task held at {step} after exactly three attempts");
                 return;
             }
         }

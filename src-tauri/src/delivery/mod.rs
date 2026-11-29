@@ -539,11 +539,11 @@ fn apply_verified_action(db: &mut Db, request: &Request, approval: Approval) -> 
             attempt.summary = "已核实旧进程退出。用户选择在同一基线上重试原步骤".into();
             flow.hold = None;
             if flow.stage != Stage::Plan && !flow.plan_is_approved(&task.source) {
-                intake::restart_plan(flow);
+                intake::restart_plan(flow, &task.source);
             }
         }
         Action::RepublishPlan => {
-            intake::restart_plan(flow);
+            intake::restart_plan(flow, &task.source);
             flow.feedback = Some("用户退回了原方案，请修订接口、任务项或验收清单".into());
         }
         Action::Abandon => {

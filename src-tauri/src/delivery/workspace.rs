@@ -237,7 +237,7 @@ fn changes(flow: &Workflow) -> Result<BTreeSet<String>, String> {
         None,
     )?)?;
     let mut changed = BTreeSet::new();
-    for path in paths.split_terminator('\0') {
+    for path in paths.split_terminator('\0').collect::<BTreeSet<_>>() {
         let key = format!("HEAD:{path}");
         let actual = read_text(&flow.worktree, path).ok().flatten();
         if let (Some(actual), Ok(expected)) = (

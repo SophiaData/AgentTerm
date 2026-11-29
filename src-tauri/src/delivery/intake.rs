@@ -1,6 +1,6 @@
 use super::{
     external::Sources,
-    model::{self, Issue, Registration, Source, Stage, Task, Workflow, transact},
+    model::{self, Issue, PlanHistory, Registration, Source, Stage, Task, Workflow, transact},
     workspace,
 };
 use std::{collections::BTreeSet, path::Path};
@@ -61,7 +61,7 @@ pub(super) fn scan(path: &Path, api: &Sources<'_>, slot: i64) -> Result<(), Stri
                         Stage::Approved | Stage::Released | Stage::Abandoned
                     )
                 {
-                    restart_plan(flow);
+                    restart_plan(flow, &task.source);
                 }
                 task.source = source;
             }
@@ -129,7 +129,20 @@ pub(super) fn reconcile_issue(task: &mut Task, found: &[Issue]) -> Option<Source
     None
 }
 
-pub(super) fn restart_plan(flow: &mut Workflow) {
+pub(super) fn restart_plan(flow: &mut Workflow, previous: &Source) {
+    if let Some(plan) = &flow.plan
+        && let Ok(version) = flow.plan_version(previous)
+        && flow
+            .prior_plans
+            .iter()
+            .all(|saved| saved.version != version)
+    {
+        flow.prior_plans.push(PlanHistory {
+            version,
+            plan: plan.clone(),
+            approval: flow.plan_approval.clone(),
+        });
+    }
     // Evidence for an unresolved process must be reconciled against the plan
     // it actually used before another stage can start.
     if flow

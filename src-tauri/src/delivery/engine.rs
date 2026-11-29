@@ -154,7 +154,7 @@ impl Engine<'_> {
         };
         if json_digest(&source)? != json_digest(&task.source)? {
             if let Some(flow) = &mut task.flow {
-                intake::restart_plan(flow);
+                intake::restart_plan(flow, &task.source);
             }
             task.source = source;
             self.save(task)?;
@@ -205,13 +205,9 @@ impl Engine<'_> {
         task: &Task,
         api: &Sources<'_>,
     ) -> Result<Snapshot, String> {
+        self.verify_reservation(&snapshot, task)?;
         let active = snapshot.active.as_ref().ok_or("主任务占用不存在")?;
         let flow = task.flow.as_ref().ok_or("缺少接单流程")?;
-        if active.project_id != flow.project_id
-            || (flow.generation != 0 && snapshot.generation != flow.generation)
-        {
-            return Err("任务项目或账本代次已变化，需人工核实".into());
-        }
         if active.owner_id == self.state.owner_id {
             return Ok(snapshot);
         }
@@ -342,7 +338,7 @@ impl Engine<'_> {
             return Ok(false);
         };
         if json_digest(&source)? != json_digest(&task.source)? {
-            intake::restart_plan(task.flow.as_mut().ok_or("缺少接单流程")?);
+            intake::restart_plan(task.flow.as_mut().ok_or("缺少接单流程")?, &task.source);
             task.source = source;
             self.save(task)?;
             return Ok(false);
@@ -707,14 +703,12 @@ impl Engine<'_> {
         attempt.output_digest = Some(receipt.digest.clone());
         attempt.commit = Some(flow.head.clone());
         if receipt.exit_code != 0 {
-            let reason = format!("{} 测试失败，退出码 {}", attempt.step, receipt.exit_code);
-            let fallback = flow
-                .plan
-                .as_ref()
-                .and_then(|plan| (plan.items.len() == 1).then(|| plan.items[0].id.clone()));
+            let reason = format!(
+                "{} 测试失败，退出码 {}，输出摘要 {}",
+                attempt.step, receipt.exit_code, receipt.digest
+            );
             if let Some(id) = receipt
                 .repair_item
-                .or(fallback)
                 .filter(|id| flow.plan.as_ref().and_then(|plan| plan.item(id)).is_some())
             {
                 flow.repair(&id, reason.clone())?;

@@ -341,6 +341,14 @@ pub(super) struct Approval {
     pub method: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PlanHistory {
+    pub version: String,
+    pub plan: Plan,
+    pub approval: Option<Approval>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum Outcome {
@@ -414,6 +422,8 @@ pub(super) struct Workflow {
     pub plan: Option<Plan>,
     pub plan_base: Option<String>,
     pub plan_approval: Option<Approval>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prior_plans: Vec<PlanHistory>,
     pub item: Option<String>,
     pub done_items: BTreeSet<String>,
     pub unit: Option<CheckEvidence>,
@@ -448,6 +458,7 @@ impl Workflow {
             plan: None,
             plan_base: None,
             plan_approval: None,
+            prior_plans: Vec::new(),
             item: None,
             done_items: BTreeSet::new(),
             unit: None,
