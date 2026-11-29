@@ -33,6 +33,9 @@ type Props = {
   onUserInput?: (id: string) => void;
 };
 
+type CancelIntent = { sessionId: string; turnId: number; atMs: number };
+const CANCEL_WAIT_MS = 10_000;
+
 function toolStatusLabel(status: string): string {
   switch (status) {
     case "pending":
@@ -229,6 +232,12 @@ export default function AcpSessionView({
   const [actionError, setActionError] = useState<string | null>(null);
   const [respondingPerm, setRespondingPerm] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
+  const [cancelIntent, setCancelIntent] = useState<CancelIntent | null>(null);
+  const [expiredCancel, setExpiredCancel] = useState<string | null>(null);
+  const cancelIntentRef = useRef<CancelIntent | null>(null);
+  const snapshotRef = useRef(snapshot);
+  const sessionEpochRef = useRef(0);
+  const applySnapshotRef = useRef<(next: AcpSnapshot) => void>(() => {});
 
   const versionRef = useRef(0);
   const feedRef = useRef<HTMLDivElement | null>(null);
@@ -253,6 +262,10 @@ export default function AcpSessionView({
 
   useEffect(() => {
     let disposed = false;
+    sessionEpochRef.current += 1;
+    cancelIntentRef.current = null;
+    setCancelIntent(null);
+    snapshotRef.current = initialSnapshot();
     versionRef.current = 0;
     followBottomRef.current = true;
     lastScrollTopRef.current = 0;
@@ -266,6 +279,15 @@ export default function AcpSessionView({
       if (disposed || next.version < versionRef.current) return;
       const changed = next.version > versionRef.current;
       versionRef.current = next.version;
+      snapshotRef.current = next;
+      if (
+        !next.busy ||
+        next.phase !== "ready" ||
+        next.activeTurnId !== cancelIntentRef.current?.turnId
+      ) {
+        cancelIntentRef.current = null;
+        setCancelIntent(null);
+      }
       setSnapshot(next);
       if (changed) {
         setPendingConfigValues((prev) => {
@@ -289,6 +311,7 @@ export default function AcpSessionView({
         current.current.onOutputActivity?.(session.id, "acp-update");
       }
     };
+    applySnapshotRef.current = (next) => applySnapshot(next, false);
 
     let unlistenState: (() => void) | undefined;
     let unlistenExit: (() => void) | undefined;
@@ -340,10 +363,35 @@ export default function AcpSessionView({
 
     return () => {
       disposed = true;
+      sessionEpochRef.current += 1;
       unlistenState?.();
       unlistenExit?.();
     };
   }, [session.id]);
+
+  const cancelAt =
+    running && snapshot.busy && snapshot.phase === "ready"
+      ? (snapshot.cancelRequestedAtMs ??
+        (cancelIntent?.sessionId === session.id &&
+        cancelIntent.turnId === snapshot.activeTurnId
+          ? cancelIntent.atMs
+          : null))
+      : null;
+  const stopping = cancelAt !== null;
+  const cancelKey = stopping
+    ? `${session.id}:${snapshot.activeTurnId}:${cancelAt}`
+    : null;
+  const stopUnconfirmed =
+    stopping &&
+    (expiredCancel === cancelKey || Date.now() - cancelAt >= CANCEL_WAIT_MS);
+  useEffect(() => {
+    if (cancelKey === null || cancelAt === null) return;
+    const timer = setTimeout(
+      () => setExpiredCancel(cancelKey),
+      Math.max(0, CANCEL_WAIT_MS - (Date.now() - cancelAt)),
+    );
+    return () => clearTimeout(timer);
+  }, [cancelKey, cancelAt]);
 
   const scrollToBottom = useCallback((forceFollow = false) => {
     if (forceFollow) {
@@ -431,14 +479,50 @@ export default function AcpSessionView({
   );
 
   const handleCancelTurn = useCallback(async () => {
+    const state = snapshotRef.current;
+    if (!running || !state.busy || state.phase !== "ready") return;
+    const turnId = state.activeTurnId;
+    if (turnId == null) {
+      setActionError(
+        "无法确认当前轮次，请重新接回会话后核实；未发送停止请求。",
+      );
+      return;
+    }
+    if (
+      state.cancelRequestedAtMs != null ||
+      (cancelIntentRef.current?.sessionId === session.id &&
+        cancelIntentRef.current.turnId === turnId)
+    )
+      return;
+    const intent = { sessionId: session.id, turnId, atMs: Date.now() };
+    const epoch = sessionEpochRef.current;
+    const apply = applySnapshotRef.current;
+    cancelIntentRef.current = intent;
+    setCancelIntent(intent);
     setActionError(null);
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("acp_cancel_turn", { sessionId: session.id });
+      if (epoch !== sessionEpochRef.current) return;
+      const next = await invoke<AcpSnapshot | undefined>("acp_cancel_turn", {
+        sessionId: session.id,
+        turnId,
+      });
+      if (next && epoch === sessionEpochRef.current) apply(next);
     } catch (error) {
+      if (
+        epoch !== sessionEpochRef.current ||
+        cancelIntentRef.current !== intent ||
+        snapshotRef.current.activeTurnId !== turnId ||
+        !snapshotRef.current.busy
+      )
+        return;
+      if (snapshotRef.current.cancelRequestedAtMs == null) {
+        cancelIntentRef.current = null;
+        setCancelIntent(null);
+      }
       setActionError(error instanceof Error ? error.message : String(error));
     }
-  }, [session.id]);
+  }, [session.id, running]);
 
   const handleFocusConfig = useCallback(() => {
     firstConfigSelectRef.current?.focus();
@@ -446,7 +530,7 @@ export default function AcpSessionView({
 
   async function respondPermission(optionId: string | null) {
     const perm = snapshot.pendingPermission;
-    if (!perm || respondingPerm) return;
+    if (!perm || respondingPerm || stopping || cancelIntentRef.current) return;
     setRespondingPerm(true);
     setActionError(null);
     try {
@@ -504,9 +588,15 @@ export default function AcpSessionView({
         ? "ACP 连接遇到错误"
         : !running || snapshot.phase === "exited"
           ? "ACP 会话已结束，对话记录保留在下方"
-          : snapshot.busy
-            ? "Agent 正在思考与执行工具…（Esc 停止）"
-            : "ACP 已就绪 · Enter 发送 · Shift+Enter 换行 · ↑↓ 历史指令";
+          : stopping
+            ? stopUnconfirmed
+              ? "尚未确认停止，可继续查看输出；需要结束进程时请使用结束会话。"
+              : "正在停止本轮，等待 DSH 确认…"
+            : snapshot.pendingPermission
+              ? "等待你的确认，请核对下方操作。"
+              : snapshot.busy
+                ? "Agent 正在思考与执行工具…（Esc 停止）"
+                : "ACP 已就绪 · Enter 发送 · Shift+Enter 换行 · ↑↓ 历史指令";
 
   return (
     <div
@@ -536,9 +626,14 @@ export default function AcpSessionView({
             <button
               type="button"
               className="danger-button"
+              disabled={stopping}
               onClick={() => void handleCancelTurn()}
             >
-              停止本轮
+              {stopping
+                ? stopUnconfirmed
+                  ? "等待停止确认"
+                  : "正在停止…"
+                : "停止本轮"}
             </button>
           ) : null}
         </div>
@@ -724,7 +819,7 @@ export default function AcpSessionView({
                       ? "danger-button"
                       : "primary-button"
                   }
-                  disabled={respondingPerm}
+                  disabled={respondingPerm || stopping}
                   onClick={() => void respondPermission(option.optionId)}
                 >
                   {option.name}
@@ -734,7 +829,7 @@ export default function AcpSessionView({
               <button
                 type="button"
                 className="danger-button"
-                disabled={respondingPerm}
+                disabled={respondingPerm || stopping}
                 onClick={() => void respondPermission(null)}
               >
                 拒绝

@@ -1927,12 +1927,19 @@ impl SessionManager {
         crate::acp::search_project_files_in_dir(&project_path, query)
     }
 
-    pub fn acp_cancel_turn(&self, session_id: &str) -> Result<(), String> {
+    pub fn acp_cancel_turn(
+        &self,
+        app: &AppHandle,
+        session_id: &str,
+        turn_id: u64,
+    ) -> Result<crate::acp::AcpSnapshot, String> {
         let guard = self.lock_acp()?;
         let session = guard
             .get(session_id)
             .ok_or_else(|| "ACP 会话不存在或已结束".to_string())?;
-        session.cancel_turn()
+        let result = session.cancel_turn(turn_id);
+        session.emit_snapshot(app);
+        result
     }
 
     pub fn acp_respond_permission(
