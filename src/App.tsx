@@ -577,9 +577,11 @@ export default function App() {
         {
           "--sidebar-width": `${sidebarWidth}px`,
           "--side-panel-width": `${sideWidth}px`,
-          gridTemplateColumns: `${sidebarWidth}px 6px minmax(0, 1fr)${
-            hasSidePanel ? ` 6px ${sideWidth}px` : ""
-          }`,
+          gridTemplateColumns: recordsOpen
+            ? "minmax(0, 1fr)"
+            : `${sidebarWidth}px 6px minmax(0, 1fr)${
+                hasSidePanel ? ` 6px ${sideWidth}px` : ""
+              }`,
         } as CSSProperties
       }
     >
@@ -594,8 +596,11 @@ export default function App() {
       <aside
         className="workspace-sidebar"
         aria-label="项目与会话"
-        aria-hidden={narrowLayout && !sidebarOpen ? true : undefined}
-        inert={narrowLayout && !sidebarOpen ? true : undefined}
+        aria-hidden={
+          (narrowLayout && !sidebarOpen) || recordsOpen ? true : undefined
+        }
+        inert={(narrowLayout && !sidebarOpen) || recordsOpen ? true : undefined}
+        hidden={recordsOpen}
       >
         <div className="workspace-brand">
           <span className="workspace-brand-icon" aria-hidden="true">
@@ -819,6 +824,7 @@ export default function App() {
         aria-valuemin={160}
         aria-valuemax={420}
         aria-valuenow={sidebarWidth}
+        hidden={recordsOpen}
         tabIndex={0}
         onPointerDown={(event) =>
           resizeWithPointer(event, sidebarWidth, setSidebarWidth, false)
@@ -832,7 +838,9 @@ export default function App() {
         className="workspace-main"
         aria-label={recordsOpen ? "任务工作区" : "Agent 会话工作区"}
       >
-        <header className="workspace-topbar">
+        <header
+          className={`workspace-topbar${recordsOpen ? " is-records" : ""}`}
+        >
           <button
             type="button"
             className="workspace-mobile-sidebar-toggle"
@@ -854,26 +862,15 @@ export default function App() {
           )}
           <div className="workspace-context">
             {recordsOpen ? (
-              <nav className="workspace-task-nav" aria-label="任务视图">
-                {deliveryAvailable && (
-                  <button
-                    type="button"
-                    aria-current={
-                      recordsPage === "delivery" ? "page" : undefined
-                    }
-                    onClick={() => setRecordsPage("delivery")}
-                  >
-                    Teambition 接单
-                  </button>
-                )}
-                <button
-                  type="button"
-                  aria-current={recordsPage === "manual" ? "page" : undefined}
-                  onClick={() => setRecordsPage("manual")}
+              <>
+                <span
+                  className="workspace-records-context-mark"
+                  aria-hidden="true"
                 >
-                  本地任务
-                </button>
-              </nav>
+                  A
+                </span>
+                <strong>任务与接单</strong>
+              </>
             ) : (
               <>
                 <span>

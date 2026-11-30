@@ -517,3 +517,41 @@ it("keeps an automatic preview on the task whose evidence is open after a new ta
   ).toBeTruthy();
   expect(detail.queryByRole("button", { name: "确认这版方案" })).toBeNull();
 });
+
+it("renders the three-level task shell with view and project navigation", async () => {
+  listen.mockResolvedValue(() => {});
+  invoke.mockResolvedValue(view("planApproval"));
+  render(
+    <TeambitionDelivery
+      projects={[{ id: "fixture", name: "数据仓库", path: "E:\\fixture" }]}
+      onChooseProject={() => {}}
+    />,
+  );
+
+  expect(
+    await screen.findByRole("complementary", { name: "应用导航" }),
+  ).toBeTruthy();
+  expect(screen.getByRole("complementary", { name: "工作导航" })).toBeTruthy();
+  expect(screen.getByRole("region", { name: "接单队列" })).toBeTruthy();
+  expect(screen.getByRole("region", { name: "联测 A" })).toBeTruthy();
+  const workNavigation = screen.getByRole("complementary", {
+    name: "工作导航",
+  });
+  expect(
+    within(workNavigation).getByRole("button", { name: /数据仓库/ }),
+  ).toBeTruthy();
+
+  const viewTrigger = screen.getByRole("button", {
+    name: "☷ 全部任务",
+  });
+  fireEvent.click(viewTrigger);
+  expect(screen.getByRole("menu", { name: "选择任务视图" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("menuitem", { name: /待处理/ }));
+  expect(screen.getByRole("button", { name: "☷ 待处理" })).toBeTruthy();
+
+  const project = within(workNavigation).getByRole("button", {
+    name: /数据仓库/,
+  });
+  fireEvent.click(project);
+  expect(project.getAttribute("aria-current")).toBe("page");
+});
