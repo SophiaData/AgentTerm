@@ -14,7 +14,7 @@ while the intake workspace is open.
 
 | Command                                                                                                          | Result (PASS / FAIL / NOT RUN) | Evidence                                                                                                                       |
 | ---------------------------------------------------------------------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| `pnpm check`                                                                                                     | PASS                           | acbab6b local full gate, 14/14 checks, 28 frontend files / 270 tests, 270 Rust tests with 17 ignored, and 18 TUI tests. Current HEAD ea77b4e quality gate 46519077769 passed on all three platforms; the Windows package remains bound to acbab6b |
+| `pnpm check`                                                                                                     | PASS                           | acbab6b local full gate, 14/14 checks, 28 frontend files / 270 tests, 270 Rust tests with 17 ignored, and 18 TUI tests. Current HEAD 69137ab quality gate 46521575062 passed on all three platforms; the Windows package remains bound to acbab6b |
 | `pnpm exec vitest run src/TeambitionDelivery.test.tsx src/App.dom.test.tsx --maxWorkers=1 --no-file-parallelism` | PASS                           | Focused DOM/workbench regression suite                                                                                         |
 | Windows package workflow `46487776388`                                                                           | PASS                           | Windows package for `acbab6b`, NSIS and npm artifacts downloaded and archive hashes matched                                    |
 | Windows native UI                                                                                                | PASS                           | Installed at `E:/AgentTerm/app-acbab6b`, real #88 read back, wide and narrow screenshots captured                              |
@@ -28,5 +28,5 @@ development or review subagent was used.
 ## Risks / release boundary
 
 The earlier `8718c65` macOS job was cancelled before steps started because of runner capacity.
-The current HEAD quality run `46519077769` passed on all three platforms. The product-equivalent source and installed Windows package remain bound to the earlier product/package commits. The Windows package is a
+The current HEAD quality run `46521575062` passed on all three platforms. The product-equivalent source and installed Windows package remain bound to the earlier product/package commits. The Windows package is a
 test build. The existing `39d2fbf` installation remains available as a rollback directory.
