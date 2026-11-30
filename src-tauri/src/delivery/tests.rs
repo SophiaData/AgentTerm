@@ -643,10 +643,20 @@ fn running_test_pauses_at_night_and_resumes_on_the_same_commit() {
     let first = load_db(&path).unwrap().tasks.remove(ID).unwrap();
     let f = first.flow.as_ref().unwrap();
     assert_eq!(f.attempts[0].outcome, Outcome::Interrupted);
-    assert!(f.attempts[0].process.is_some());
+    let night_process = f.attempts[0]
+        .process
+        .as_ref()
+        .expect("test process was started");
+    assert_eq!(
+        task_process::observe_process(night_process),
+        task_process::ProcessObservation::Exited
+    );
+    assert_eq!(f.stage, Stage::Unit);
     assert_eq!(f.head, sha);
     assert_eq!(f.tries("unit"), 0);
     assert!(f.unit.is_none());
+    assert!(!working.join("unit-1.test.json").exists());
+    assert!(!engine.active_window());
     assert!(
         updates.get() >= 2,
         "start and final state updates are emitted"
@@ -682,6 +692,7 @@ fn running_test_pauses_at_night_and_resumes_on_the_same_commit() {
     assert_eq!(f.tries("unit"), 1);
     assert_eq!(f.attempts[1].process.as_ref(), Some(&original_identity));
     assert_eq!(f.unit.unwrap().commit, sha);
+    println!("controlled Beijing 23:00: Windows child exited; 08:00: same commit verified");
 }
 
 #[cfg(windows)]
@@ -1338,28 +1349,68 @@ fn windows_live_claude_hands_off_to_developers_and_reviews() {
 
 #[cfg(windows)]
 #[test]
-#[ignore = "requires two explicitly selected live Teambition fixtures and an isolated repo"]
+#[ignore = "replays intake using two existing live Teambition and GitHub fixtures"]
 fn windows_live_teambition_intake_and_recovery() {
     use std::cell::Cell;
     let root = std::env::var_os("AGENTTERM_ACCEPTANCE_ROOT")
         .map(std::path::PathBuf::from)
         .expect("set AGENTTERM_ACCEPTANCE_ROOT");
-    let config: Config = read_json(&root.join(CONFIG_FILE), 64 * 1024)
+    let mut config: Config = read_json(&root.join(CONFIG_FILE), 64 * 1024)
         .unwrap()
         .unwrap();
-    config.validate().unwrap();
+    assert_eq!(config.github_repo, "gtk96/dw-modeling-template");
+    assert_eq!(config.base_ref, "refs/heads/main");
     assert_eq!(config.only_task_ids.len(), 2);
+    let mut seed = load_db(&root.join(STATE_FILE)).unwrap();
+    assert_eq!(seed.binding, config.identity().unwrap());
+    assert_eq!(seed.tasks.len(), 2);
+    let (a, b) = (&config.only_task_ids[0], &config.only_task_ids[1]);
+    for (id, number, title) in [(a, 97, "【联测 A】"), (b, 96, "【联测 B】")] {
+        let task = seed.tasks.get_mut(id).unwrap();
+        assert!(task.source.title.starts_with(title));
+        assert_eq!(task.issue().unwrap().number, number);
+        task.flow = None;
+        task.registration = Registration::Posting;
+    }
+    // Replay a lost POST receipt against the real Issue that already exists.
+    seed.tasks.get_mut(a).unwrap().known_issue_number = None;
+    seed.scanned_slot = None;
+
+    let isolated = tempfile::tempdir_in(&root).unwrap();
+    let checkout = isolated.path().join("repo");
+    git(
+        isolated.path(),
+        &[
+            "clone",
+            "--quiet",
+            "--single-branch",
+            "--branch",
+            "main",
+            "--no-hardlinks",
+            "--",
+            config.project_dir.to_str().unwrap(),
+            checkout.to_str().unwrap(),
+        ],
+    );
+    let origin = format!("https://github.com/{}.git", config.github_repo);
+    git(&checkout, &["remote", "set-url", "origin", &origin]);
+    config.project_dir = checkout;
+    let data_dir = isolated.path().join("data");
+    fs::create_dir(&data_dir).unwrap();
+    config.data_dir = Some(data_dir);
+    config.validate().unwrap();
     let project = workspace::project(&config).unwrap();
-    let path = root.join(STATE_FILE);
-    let ledger_path = root.join("agentterm-main-task-ledger.log");
+    let path = isolated.path().join(STATE_FILE);
+    write_json(&path, &seed).unwrap();
+    let ledger_path = isolated.path().join("agentterm-main-task-ledger.log");
     let projects = ProjectStore::default();
     projects.add(project.to_str().unwrap()).unwrap();
     let state = TaskLedgerState::default();
-    state.configure(ledger_path.clone()).unwrap();
+    state.configure(ledger_path).unwrap();
     let now = Cell::new(time("2026-11-30T07:59:58+08:00"));
     let clock = || now.get();
     let coordinator = Engine {
-        root: &root,
+        root: isolated.path(),
         path: &path,
         config: &config,
         project: &project,
@@ -1379,12 +1430,13 @@ fn windows_live_teambition_intake_and_recovery() {
         before_night
     );
     now.set(day);
-    let (a, b) = (&config.only_task_ids[0], &config.only_task_ids[1]);
     collect_and_cycle(&coordinator, slot).unwrap();
     let db = load_db(&path).unwrap();
     assert_eq!(db.tasks.len(), 2);
     let issue_a = db.tasks[a].issue().unwrap().number;
     let issue_b = db.tasks[b].issue().unwrap();
+    assert_eq!(issue_a, 97);
+    assert_eq!(issue_b.number, 96);
     assert!(!db.tasks[a].issue().unwrap().closed);
     assert!(issue_b.closed);
     println!(
@@ -1405,6 +1457,7 @@ fn windows_live_teambition_intake_and_recovery() {
     assert_eq!(planned.tasks[a].issue().unwrap().number, issue_a);
     assert_eq!(planned.tasks[b].issue().unwrap().number, prior_issue_number);
     let flow = planned.tasks[a].flow.as_ref().unwrap();
+    assert_eq!(flow.generation, state_before.generation);
     assert_eq!(
         flow.stage,
         Stage::PlanApproval,
@@ -1417,11 +1470,98 @@ fn windows_live_teambition_intake_and_recovery() {
     assert_eq!(flow.tries("plan"), 1);
     assert!(planned.tasks[b].flow.is_none());
     println!("after rescan: same issue and reservation; stage=planApproval; plan attempts=1");
-    fs::write(root.join("plan-evidence.json"), serde_json::to_vec_pretty(&json!({
+    write_json(&root.join("live-intake-replay.json"), &json!({
         "fixtureA": a, "fixtureB": b, "issueA": issue_a, "issueB": issue_b.number,
         "generation": flow.generation, "stage": flow.stage, "planVersion": flow.plan_version(&planned.tasks[a].source).unwrap(),
-        "claudeUsed": config.agents.planner == Agent::Claude, "actualClock": Utc::now().to_rfc3339(), "clockMode": "injected-test"
-    })).unwrap()).unwrap();
+        "claudeUsed": config.agents.planner == Agent::Claude, "actualClock": Utc::now().to_rfc3339(), "clockMode": "injected-test",
+        "isolatedRepository": true, "lostIssueReceiptReconciled": true, "secondTaskRemainedQueued": true,
+    })).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "reads the real GitHub comment of completed synthetic fixture A"]
+fn windows_live_recovers_posted_report_without_reposting() {
+    let evidence = std::env::var_os("AGENTTERM_ACCEPTANCE_ROOT")
+        .map(std::path::PathBuf::from)
+        .expect("set AGENTTERM_ACCEPTANCE_ROOT");
+    let config: Config = read_json(&evidence.join(CONFIG_FILE), 64 * 1024)
+        .unwrap()
+        .unwrap();
+    assert_eq!(config.github_repo, "gtk96/dw-modeling-template");
+    assert_eq!(config.only_task_ids.len(), 2);
+    let project = workspace::project(&config).unwrap();
+    let mut seed = load_db(&evidence.join(STATE_FILE)).unwrap();
+    assert_eq!(seed.binding, config.identity().unwrap());
+    let fixture_id = &config.only_task_ids[0];
+    let entry = seed.tasks.get_mut(fixture_id).unwrap();
+    assert!(entry.source.title.starts_with("【联测 A】"));
+    let issue = entry.issue().unwrap();
+    assert_eq!(issue.number, 97);
+    let id = entry.id();
+    let delivery = entry.flow.as_mut().unwrap();
+    assert_eq!(delivery.stage, Stage::Released);
+    assert!(delivery.tested());
+    let commit = delivery.head.clone();
+    let marker = format!("<!-- agentterm-delivery:{fixture_id}:{commit} -->");
+    let report = delivery.report.as_ref().unwrap();
+    assert!(report.posting && report.marker == marker);
+    assert_eq!(delivery.reported.as_deref(), Some(commit.as_str()));
+
+    let isolated = tempfile::tempdir_in(&evidence).unwrap();
+    let path = isolated.path().join(STATE_FILE);
+    let state = TaskLedgerState::default();
+    state.configure(isolated.path().join("ledger")).unwrap();
+    let ledger = state.ledger().unwrap();
+    ledger.initialize().unwrap();
+    let reservation = ledger
+        .claim(&id, &delivery.project_id, &state.owner_id)
+        .unwrap();
+    delivery.generation = reservation.generation;
+    delivery.stage = Stage::Report;
+    delivery.reported = None;
+    delivery.release_approval = None;
+    delivery.disposition = None;
+    let attempt_count = delivery.attempts.len();
+    write_json(&path, &seed).unwrap();
+
+    let projects = ProjectStore::default();
+    let worker = Engine {
+        root: isolated.path(),
+        path: &path,
+        config: &config,
+        project: &project,
+        projects: &projects,
+        state: &state,
+        now: &|| time("2026-11-30T11:00:00+08:00"),
+        stopping: &|| false,
+        changed: &|| {},
+        after_test_receipt: &|| Ok(()),
+    };
+    let api = worker.api(&|| false);
+    worker.progress(&api, false).unwrap();
+    let restored = load_db(&path).unwrap();
+    let entry = &restored.tasks[fixture_id];
+    assert_eq!(entry.issue().unwrap().number, 97);
+    let delivery = entry.flow.as_ref().unwrap();
+    assert_eq!(delivery.reported.as_deref(), Some(commit.as_str()));
+    assert_eq!(delivery.stage, Stage::ReleaseApproval);
+    assert!(delivery.release_approval.is_none() && delivery.tested());
+    assert_eq!(delivery.attempts.len(), attempt_count);
+    assert_eq!(delivery.generation, reservation.generation);
+    let saved = fs::read(&path).unwrap();
+    worker.progress(&api, false).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), saved);
+    write_json(
+        &evidence.join("github-report-replay.json"),
+        &json!({
+            "checkedAt": Utc::now(), "issue": 97, "commit": commit,
+            "stage": delivery.stage, "attemptsUnchanged": true,
+            "stillRequiresReleaseApproval": true, "repeatedTickUnchanged": true,
+        }),
+    )
+    .unwrap();
+    println!("existing GitHub comment restored the original SHA to release approval");
 }
 
 #[cfg(windows)]
