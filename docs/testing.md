@@ -8,7 +8,7 @@
 
 ## 2026-12-01 · 接单工作台 Windows 实机安装验收
 
-- 产品实现提交 `8810144` 完成 Multica 对照布局、三栏任务壳、项目/状态导航、列表与看板、浮动详情和结构回归。打包/证据收口提交为 `acbab6b`，当前文档-only workflow 记录为 `46516033513`，其 runner 状态见下文。产品实现及其文档等价提交的最后一次全三端质量门 workflow `46507645875` 全部成功，产品提交 `acbab6b` 的质量门 workflow `46487066142` 也全部成功。当前文档-only workflow `46516033513` 的 Ubuntu 与 Windows 已通过，macOS runner 因容量排队/取消；产品等价质量门 `46507645875` 已完成三端通过。
+- 产品实现提交 `8810144` 完成 Multica 对照布局、三栏任务壳、项目/状态导航、列表与看板、浮动详情和结构回归。打包/证据收口提交为 `acbab6b`，最后一次已观察完成的文档-only quality workflow `46517517105` 的 Ubuntu、Windows 和 macOS 均已通过。产品实现及其文档等价提交的全三端质量门 `46507645875`、产品提交 `acbab6b` 的质量门 `46487066142` 也均已完成通过。后续仅有文档提交，不改变产品源码或安装包。
 - Windows 打包 workflow `46487776388` 成功。NSIS 归档 SHA-256 为 `e5b321d9b74b02e0c23d1ece30be9063855e8cfbc6dbc54b10c776ccb91537b4`，npm 归档 SHA-256 为 `246608275e8ced071a15003b7b3c01ef1b2f3a254aee8c5e8b540ec998ff40d3`。安装器退出码 0，目标目录为 `E:/AgentTerm/app-acbab6b`。
 - 桌面和开始菜单快捷方式均指向 `E:/AgentTerm/app-acbab6b/agentterm.exe`。从新版 EXE 启动后 PID 16132 响应正常，进程摘要为 `320c408ae7cfd3897a2fd10df2d29c4dbd60afef24c3ddf36ad18b95e65a5b30`。旧 `39d2fbf` 目录仍保留回退。
 - Windows UI Automation 实测打开「任务与接单」、真实 `dwd_ord_order_info_hourly` / Issue `#88`，核对工作区内的 rail、工作导航、任务主区、列表行、浮动详情、方案/执行记录导航、项目筛选和「等待本机执行位」提示。实测宽窗 1330×820、列表和详情截图，以及窄窗 740×565 详情截图均保存在 `E:/AgentTerm-packages/20261201-acbab6b/`。
