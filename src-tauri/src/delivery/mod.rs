@@ -21,7 +21,7 @@ use model::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Mutex, OnceLock, TryLockError,
         atomic::{AtomicBool, Ordering},
@@ -326,7 +326,7 @@ impl Delivery {
                 }
                 config.validate()?;
                 external::verify_checks(&config)?;
-                if !projects.list()?.iter().any(|stored| stored.path == project.to_string_lossy()) {
+                if !projects.list()?.iter().any(|stored| Path::new(&stored.path) == project.as_path()) {
                     return Err("请在 AgentTerm 中选择已登记的目标 Git 仓库".into());
                 }
                 let scope = if config.only_task_ids.is_empty() {

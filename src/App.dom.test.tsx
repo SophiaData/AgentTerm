@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
@@ -138,6 +144,54 @@ function mockLauncher(
 }
 
 describe("App interactions", () => {
+  it("opens the Windows intake workspace and returns through the existing session shell", async () => {
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
+      "Windows NT 10.0",
+    );
+    const { close } = mockLauncher();
+    invoke.mockImplementation(async (command) => {
+      if (command === "delivery_view") {
+        return {
+          supported: true,
+          enabled: false,
+          entries: [],
+          active: null,
+          settings: null,
+          lastScanSlot: null,
+          lastScanAt: null,
+        };
+      }
+      if (command === "workbench_snapshot") {
+        throw new Error("此处只检查工作区导航");
+      }
+      return null;
+    });
+    const user = userEvent.setup();
+    render(<App />);
+
+    const sidebar = within(
+      screen.getByRole("complementary", { name: "项目与会话" }),
+    );
+    await user.click(sidebar.getByRole("button", { name: /任务与接单/ }));
+    expect(
+      await screen.findByRole("heading", { name: "全部任务" }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("complementary", { name: "项目与会话" }),
+    ).toBeNull();
+    await user.click(screen.getByRole("button", { name: "本地任务" }));
+    expect(
+      await screen.findByRole("heading", { name: "任务工作台" }),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Teambition 接单" }));
+    expect(
+      await screen.findByRole("heading", { name: "全部任务" }),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "返回会话" }));
+    expect(screen.getByRole("tab", { name: /Claude Code/ })).toBeTruthy();
+    expect(close).not.toHaveBeenCalled();
+  });
+
   it("requires confirmation before closing a running tab and supports Escape", async () => {
     const { close } = mockLauncher();
     const user = userEvent.setup();

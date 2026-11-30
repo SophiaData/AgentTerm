@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import AcpRichText from "./acp/AcpRichText";
+import DeliveryIcon from "./DeliveryIcon";
 import DeliverySetup, { type DeliverySettings } from "./DeliverySetup";
 import { displayPath } from "./projects/displayPath";
 import type { Project } from "./projects/types";
@@ -25,6 +26,8 @@ type Action =
 type Inspector = "lookup" | "settings";
 type DetailTab = "overview" | "plan" | "runs";
 type TaskGroup = "attention" | "active" | "queued" | "ended";
+type TaskFilter = TaskGroup | "all";
+type DisplayMode = "list" | "board";
 
 const groups: { id: TaskGroup; label: string }[] = [
   { id: "attention", label: "待处理" },
@@ -32,6 +35,13 @@ const groups: { id: TaskGroup; label: string }[] = [
   { id: "queued", label: "待接单" },
   { id: "ended", label: "已结束" },
 ];
+
+const groupTone: Record<TaskGroup, string> = {
+  attention: "waiting",
+  active: "active",
+  queued: "neutral",
+  ended: "done",
+};
 
 const detailTabs: { id: DetailTab; label: string }[] = [
   { id: "overview", label: "概览" },
@@ -276,24 +286,31 @@ function nextTaskStep(
       };
     if (flow && stageGuidance[flow.stage])
       return { title, detail: stageGuidance[flow.stage], tone: "waiting" };
-    if (!view.paused) return { title };
+    return view.paused
+      ? { title: "夜间暂停", detail: "北京时间 08:00 恢复自动接单。" }
+      : { title };
+  }
+  if (task.registration.state === "linked" && (view.occupancy || view.active)) {
+    const manual = view.occupancy?.managed === false;
+    const needsRecovery = view.occupancy?.recoveryRequired;
+    const blocker = needsRecovery
+      ? `「${occupantTitle}」重启后待核实，仍占用本机执行位。`
+      : `「${occupantTitle}」正在占用本机执行位。`;
+    return {
+      title: "等待本机执行位",
+      detail:
+        blocker +
+        (view.paused
+          ? "北京时间 08:00 起恢复派发，任务仍需等执行位空闲。"
+          : "释放后，AgentTerm 将继续处理队列。"),
+      action: manual ? "manual" : view.active ? "current" : undefined,
+      tone: needsRecovery ? "waiting" : undefined,
+    };
   }
   if (view.paused)
     return { title: "夜间暂停", detail: "北京时间 08:00 恢复自动接单。" };
   if (entry.observedOnly || task.registration.state !== "linked")
     return { title: "等待登记", detail: "正在等待核对原单与 GitHub Issue。" };
-  if (view.occupancy || view.active) {
-    const manual = view.occupancy?.managed === false;
-    const needsRecovery = view.occupancy?.recoveryRequired;
-    return {
-      title: "等待本机执行位",
-      detail: needsRecovery
-        ? `「${occupantTitle}」重启后待核实，仍占用本机执行位。释放后，AgentTerm 将继续处理队列。`
-        : `「${occupantTitle}」正在占用本机执行位。释放后，AgentTerm 将继续处理队列。`,
-      action: manual ? "manual" : view.active ? "current" : undefined,
-      tone: needsRecovery ? "waiting" : undefined,
-    };
-  }
   if (view.error || view.scanError)
     return { title: "接单需核实", detail: "任务已保留。", tone: "error" };
   return { title: "等待自动接单", detail: "GitHub Issue 已关联。" };
@@ -336,15 +353,18 @@ function TaskRow({
       <button
         type="button"
         className="delivery-task-row"
+        aria-label={[
+          entry.task.source.title,
+          issue && `#${issue.number}`,
+          status,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
         aria-current={selected ? "true" : undefined}
         data-task-id={entry.id}
         onClick={onSelect}
       >
-        <span
-          className="delivery-row-mark"
-          aria-hidden="true"
-          data-tone={taskTone(entry, view)}
-        />
+        <StatusMark tone={taskTone(entry, view)} />
         <span className="delivery-row-title" title={entry.task.source.title}>
           {entry.task.source.title}
         </span>
@@ -361,11 +381,22 @@ function TaskRow({
             {status}
           </span>
           <span className="delivery-row-chevron" aria-hidden="true">
-            ›
+            <DeliveryIcon name="right" />
           </span>
         </span>
       </button>
     </li>
+  );
+}
+
+function StatusMark({ tone }: { tone: string }) {
+  return (
+    <span className="delivery-status-mark" aria-hidden="true" data-tone={tone}>
+      {tone === "done" && <DeliveryIcon name="check" />}
+      {(tone === "waiting" || tone === "error") && (
+        <DeliveryIcon name="alert" />
+      )}
+    </span>
   );
 }
 
@@ -666,14 +697,22 @@ export default function TeambitionDelivery({
   projects,
   tools = [],
   visible = true,
+  compactNavigation = false,
   onChooseProject,
   onOpenManual,
+  onReturnToSessions,
+  onOpenSchedule,
+  appearance,
 }: {
   projects: Project[];
   tools?: ToolStatus[];
   visible?: boolean;
+  compactNavigation?: boolean;
   onChooseProject: (project: Project) => void;
   onOpenManual?: () => void;
+  onReturnToSessions?: () => void;
+  onOpenSchedule?: () => void;
+  appearance?: ReactNode;
 }) {
   const [view, setView] = useState<View>();
   const [readError, setReadError] = useState("");
@@ -685,10 +724,23 @@ export default function TeambitionDelivery({
   const [busy, setBusy] = useState(false);
   const [toolPanel, setToolPanel] = useState<Inspector | null>(null);
   const [lookupInput, setLookupInput] = useState("");
-  const [selectedId, setSelectedId] = useState<string | null>();
-  const [filter, setFilter] = useState<TaskGroup | "all">("all");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [filter, setFilter] = useState<TaskFilter>("all");
   const [projectFilter, setProjectFilter] = useState<string | null>(null);
-  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const [display, setDisplay] = useState<DisplayMode>("list");
+  const [collapsed, setCollapsed] = useState<TaskGroup[]>([]);
+  const [navigation, setNavigation] = useState<{
+    compact: boolean;
+    open: boolean;
+  }>();
+  const navigationOpen =
+    navigation?.compact === compactNavigation
+      ? navigation.open
+      : !compactNavigation;
+  const setNavigationOpen = (open: boolean) =>
+    setNavigation({ compact: compactNavigation, open });
+  const navigationToggle = useRef<HTMLButtonElement>(null);
+  const toolTrigger = useRef<HTMLElement | null>(null);
   const [query, setQuery] = useState("");
   const [detailTab, setDetailTab] = useState<{ id: string; tab: DetailTab }>();
   const [lookup, setLookup] = useState<Lookup>();
@@ -699,9 +751,10 @@ export default function TeambitionDelivery({
   const detailHeading = useRef<HTMLHeadingElement>(null);
   const queue = useRef<HTMLElement>(null);
   const search = useRef<HTMLInputElement>(null);
-  const focusTarget = useRef<{ area: "list" | "detail"; id?: string } | null>(
-    null,
-  );
+  const focusTarget = useRef<{
+    area: "list" | "detail" | "toolbar" | "neighbours";
+    id?: string;
+  } | null>(null);
 
   const refresh = async () => {
     const id = ++requestId.current;
@@ -739,15 +792,26 @@ export default function TeambitionDelivery({
         queue.current?.querySelectorAll<HTMLButtonElement>("[data-task-id]") ??
           [],
       ).find((button) => button.dataset.taskId === target.id);
-    if (target?.area === "detail") {
+    if (target?.area === "detail" || target?.area === "neighbours") {
       if (inspectorScroll.current) inspectorScroll.current.scrollTop = 0;
-      detailHeading.current?.focus({ preventScroll: true });
+      if (
+        target.area === "detail" ||
+        document.activeElement === document.body ||
+        (document.activeElement instanceof HTMLButtonElement &&
+          document.activeElement.disabled)
+      ) {
+        detailHeading.current?.focus({ preventScroll: true });
+      }
       if (row && row.getClientRects().length > 0) {
         row.scrollIntoView({ block: "nearest", inline: "nearest" });
       }
     }
     if (target?.area === "list") {
       (row || search.current)?.focus();
+    }
+    if (target?.area === "toolbar") {
+      toolTrigger.current?.focus();
+      toolTrigger.current = null;
     }
     focusTarget.current = null;
   }, [toolPanel, selectedId]);
@@ -778,11 +842,15 @@ export default function TeambitionDelivery({
     }
   };
 
-  if (!view)
+  if (!view || !view.supported)
     return (
       <div className="delivery-loading">
         <p role={readError ? "alert" : "status"}>
-          {readError ? `读取接单状态失败。${readError}` : "正在读取接单状态…"}
+          {readError
+            ? `读取接单状态失败。${readError}`
+            : view
+              ? "Teambition 接单在 Windows 可用。"
+              : "正在读取接单状态…"}
         </p>
         {readError && (
           <button
@@ -793,10 +861,17 @@ export default function TeambitionDelivery({
             重新读取接单状态
           </button>
         )}
+        {onReturnToSessions && (
+          <button
+            type="button"
+            className="ghost-button"
+            onClick={onReturnToSessions}
+          >
+            返回会话
+          </button>
+        )}
       </div>
     );
-  if (!view.supported)
-    return <p className="delivery-loading">Teambition 接单在 Windows 可用。</p>;
 
   const { settings, occupancy, active, entries } = view;
   const controlsBusy = busy || !!readError;
@@ -806,37 +881,40 @@ export default function TeambitionDelivery({
       settings?.projectDir &&
       displayPath(project.path) === displayPath(settings.projectDir),
   );
+  const sourceProjectId = configuredProject?.id ?? settings?.githubRepo;
   const taskProjectId = (entry: Entry) =>
-    entry.task.flow?.projectId ?? configuredProject?.id;
-  const projectName = (entry: Entry) => {
-    const projectId = taskProjectId(entry);
-    if (!projectId) return undefined;
-    return (
-      projects.find((project) => project.id === projectId)?.name ?? projectId
-    );
-  };
-  const scopedTasks = projectFilter
-    ? tasks.filter((entry) => taskProjectId(entry) === projectFilter)
-    : tasks;
+    entry.task.flow?.projectId ?? sourceProjectId;
+  const projectCounts = new Map<string, number>();
+  if (sourceProjectId) projectCounts.set(sourceProjectId, 0);
+  for (const entry of tasks) {
+    const id = taskProjectId(entry);
+    if (id) projectCounts.set(id, (projectCounts.get(id) ?? 0) + 1);
+  }
+  const projectName = (id: string) =>
+    projects.find((project) => project.id === id)?.name ?? id;
+  const scopedProject =
+    projectFilter && projectCounts.has(projectFilter) ? projectFilter : null;
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const grouped = groups.map((group) => {
-    const items = scopedTasks.filter(
-      (item) => taskGroup(item, view) === group.id,
-    );
+    const items = tasks.filter((item) => taskGroup(item, view) === group.id);
+    const scoped = scopedProject
+      ? items.filter((item) => taskProjectId(item) === scopedProject)
+      : items;
     return {
       ...group,
-      items,
-      matching: items.filter((item) => matchesTask(item, words)),
+      count: items.length,
+      scopedCount: scoped.length,
+      matching: scoped.filter((item) => matchesTask(item, words)),
     };
   });
   const shownGroups = grouped.filter(
     (group) => filter === "all" || group.id === filter,
   );
-  const shownTasks = shownGroups.flatMap((group) => group.matching);
-  const selected =
-    selectedId === undefined
-      ? (tasks.find((item) => item.id === detailTab?.id) ?? shownTasks[0])
-      : tasks.find((item) => item.id === selectedId);
+  const matchingTasks = shownGroups.flatMap((group) => group.matching);
+  const shownTasks = shownGroups.flatMap((group) =>
+    display === "list" && collapsed.includes(group.id) ? [] : group.matching,
+  );
+  const selected = tasks.find((item) => item.id === selectedId);
   const selectedIndex = shownTasks.findIndex(
     (item) => item.id === selected?.id,
   );
@@ -851,12 +929,7 @@ export default function TeambitionDelivery({
     (active?.id === lookup.id
       ? active
       : entries.find((item) => item.id === lookup.id));
-  const inspector =
-    toolPanel || (selected && selectedId)
-      ? "open"
-      : selected
-        ? "preview"
-        : "closed";
+  const inspectorOpen = !!(toolPanel || selected);
   const tab =
     (detailTab && selected?.id === detailTab.id ? detailTab.tab : undefined) ??
     (selectedFlow?.stage === "planApproval"
@@ -874,12 +947,8 @@ export default function TeambitionDelivery({
     !selectedFlow?.hold &&
     lastRun &&
     ["running", "processing"].includes(lastRun.outcome);
-  const project = projects.find((item) =>
-    selectedFlow?.projectId
-      ? item.id === selectedFlow.projectId
-      : settings?.projectDir &&
-        displayPath(item.path) === displayPath(settings.projectDir),
-  );
+  const project =
+    selected && projects.find((item) => item.id === taskProjectId(selected));
   const scanTime =
     view.lastScanAt ??
     (view.lastScanSlot === null ? null : view.lastScanSlot * 3_600_000);
@@ -932,6 +1001,8 @@ export default function TeambitionDelivery({
         : "active";
 
   const manual = occupancy && !occupancy.managed;
+  const waitingCount =
+    grouped.find((group) => group.id === "queued")?.count ?? 0;
   const occupantTitle =
     active?.task.source.title ??
     occupancy?.title ??
@@ -948,19 +1019,22 @@ export default function TeambitionDelivery({
   const selectedStatus = selected && taskStatus(selected, view);
   const nextStep = selected && nextTaskStep(selected, view, occupantTitle);
 
-  const selectTask = (id: string) => {
+  const selectTask = (id: string, fromNeighbours = false) => {
     if (id === selectedId && !toolPanel) {
       if (inspectorScroll.current) inspectorScroll.current.scrollTop = 0;
       detailHeading.current?.focus({ preventScroll: true });
       return;
     }
-    focusTarget.current = { area: "detail", id };
+    focusTarget.current = {
+      area: fromNeighbours ? "neighbours" : "detail",
+      id,
+    };
     setToolPanel(null);
     setSelectedId(id);
   };
   const closeInspector = () => {
     focusTarget.current = {
-      area: toolPanel && selectedId && selected ? "detail" : "list",
+      area: toolPanel ? (selected ? "detail" : "toolbar") : "list",
       id: selected?.id,
     };
     setToolPanel(null);
@@ -969,11 +1043,12 @@ export default function TeambitionDelivery({
       setDetailTab(undefined);
     }
   };
-  const showTool = (panel: Inspector) => {
+  const showTool = (panel: Inspector, trigger?: HTMLElement) => {
     if (toolPanel === panel) {
       closeInspector();
       return;
     }
+    toolTrigger.current = trigger ?? (document.activeElement as HTMLElement);
     focusTarget.current = { area: "detail" };
     setToolPanel(panel);
   };
@@ -1000,16 +1075,21 @@ export default function TeambitionDelivery({
 
   const list = (items: Entry[]) => (
     <ul className="delivery-task-list">
-      {items.map((item) => (
-        <TaskRow
-          key={item.id}
-          entry={item}
-          selected={!toolPanel && selected?.id === item.id}
-          view={view}
-          projectLabel={projectName(item)}
-          onSelect={() => selectTask(item.id)}
-        />
-      ))}
+      {items.map((item) => {
+        const id = taskProjectId(item);
+        return (
+          <TaskRow
+            key={item.id}
+            entry={item}
+            selected={selected?.id === item.id}
+            view={view}
+            projectLabel={
+              id && id !== scopedProject ? projectName(id) : undefined
+            }
+            onSelect={() => selectTask(item.id)}
+          />
+        );
+      })}
     </ul>
   );
   const chooseTab = (next: DetailTab) => {
@@ -1023,280 +1103,320 @@ export default function TeambitionDelivery({
   };
 
   const currentViewLabel =
-    filter === "all"
-      ? "全部任务"
-      : (groups.find((group) => group.id === filter)?.label ?? "全部任务");
-  const projectList = projects.filter((project) =>
-    tasks.some((entry) => taskProjectId(entry) === project.id),
-  );
+    (scopedProject && projectName(scopedProject)) ||
+    groups.find((group) => group.id === filter)?.label ||
+    "全部任务";
+  const chooseView = (next: TaskFilter, project: string | null = null) => {
+    setFilter(next);
+    setProjectFilter(project);
+    if (compactNavigation && navigationOpen) {
+      setNavigationOpen(false);
+      navigationToggle.current?.focus();
+    }
+  };
 
   return (
-    <section className="delivery-workspace" aria-label="Teambition 接单工作台">
+    <section
+      className="delivery-workspace"
+      aria-label="Teambition 接单工作台"
+      data-navigation={navigationOpen ? "open" : "closed"}
+      data-compact={compactNavigation || undefined}
+      onKeyDown={(event) => {
+        if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+        if (event.key !== "Escape") return;
+        if (compactNavigation && navigationOpen) {
+          setNavigationOpen(false);
+          navigationToggle.current?.focus();
+        } else if (inspectorOpen) closeInspector();
+      }}
+    >
       <aside className="delivery-rail" aria-label="应用导航">
-        <button
-          type="button"
-          className="delivery-rail-workspace"
-          aria-label="AgentTerm 工作区"
-          title="AgentTerm 工作区"
-        >
-          A
-        </button>
+        <div className="delivery-rail-workspace" title="AgentTerm">
+          <DeliveryIcon name="terminal" />
+        </div>
         <div className="delivery-rail-actions">
-          <button type="button" aria-label="新建任务" title="新建任务">
-            ＋
-          </button>
           <button
             type="button"
             aria-label="搜索任务"
             title="搜索任务"
             onClick={() => search.current?.focus()}
           >
-            ⌕
+            <DeliveryIcon name="search" />
           </button>
         </div>
         <nav className="delivery-rail-nav" aria-label="工作区导航">
-          <button type="button" className="is-active" aria-current="page">
-            <span aria-hidden="true">▤</span>
+          <button
+            ref={navigationToggle}
+            type="button"
+            aria-current="page"
+            aria-expanded={navigationOpen}
+            aria-controls="delivery-work-navigation"
+            title="展开或收起工作导航"
+            onClick={() => setNavigationOpen(!navigationOpen)}
+          >
+            <DeliveryIcon name="list" />
             <small>工作</small>
           </button>
-          <button type="button" disabled title="团队功能尚未接入">
-            <span aria-hidden="true">♧</span>
-            <small>团队</small>
-          </button>
-          <button type="button" disabled title="聊天功能尚未接入">
-            <span aria-hidden="true">◌</span>
-            <small>聊天</small>
-          </button>
-          <button type="button" disabled title="自动化功能尚未接入">
-            <span aria-hidden="true">✦</span>
-            <small>自动化</small>
-          </button>
+          {onOpenManual && (
+            <button
+              type="button"
+              onClick={onOpenManual}
+              aria-label="本地任务"
+              title="本地任务"
+            >
+              <DeliveryIcon name="local" />
+              <small>本地</small>
+            </button>
+          )}
+          {onReturnToSessions && (
+            <button
+              type="button"
+              onClick={onReturnToSessions}
+              aria-label="返回会话"
+              title="返回会话"
+            >
+              <DeliveryIcon name="terminal" />
+              <small>会话</small>
+            </button>
+          )}
+          {onOpenSchedule && (
+            <button
+              type="button"
+              onClick={onOpenSchedule}
+              aria-label="定时任务"
+              title="定时任务"
+            >
+              <DeliveryIcon name="schedule" />
+              <small>定时</small>
+            </button>
+          )}
         </nav>
         <div className="delivery-rail-bottom">
-          <button type="button" aria-label="帮助" title="帮助">
-            ?
-          </button>
-          <button type="button" aria-label="账号" title="账号">
-            A
+          <button
+            type="button"
+            aria-label="接单设置"
+            title="接单设置"
+            aria-expanded={toolPanel === "settings"}
+            onClick={(event) => showTool("settings", event.currentTarget)}
+          >
+            <DeliveryIcon name="sliders" />
           </button>
         </div>
       </aside>
 
-      <aside className="delivery-sidebar" aria-label="工作导航">
+      {compactNavigation && navigationOpen && (
+        <button
+          type="button"
+          className="delivery-navigation-backdrop"
+          aria-label="收起工作导航"
+          onClick={() => {
+            setNavigationOpen(false);
+            navigationToggle.current?.focus();
+          }}
+        />
+      )}
+      <aside
+        className="delivery-sidebar"
+        id="delivery-work-navigation"
+        aria-label="工作导航"
+        hidden={!navigationOpen}
+      >
         <div className="delivery-sidebar-title">
-          <strong>工作</strong>
-          <button
-            type="button"
-            className="delivery-sidebar-icon"
-            aria-label="打开本地任务"
-            title="打开本地任务"
-            onClick={onOpenManual}
-          >
-            ＋
-          </button>
+          <h2>工作</h2>
         </div>
-        <div className="delivery-sidebar-section">
-          <div className="delivery-sidebar-section-heading">
-            <span>视图</span>
-            <span className="delivery-sidebar-count">{tasks.length}</span>
-          </div>
+        <details className="delivery-sidebar-section" open>
+          <summary>
+            视图 <DeliveryIcon name="next" />
+          </summary>
           <nav className="delivery-view-list" aria-label="任务视图">
             <button
               type="button"
               aria-current={
-                filter === "all" && !projectFilter ? "page" : undefined
+                filter === "all" && !scopedProject ? "page" : undefined
               }
-              onClick={() => {
-                setFilter("all");
-                setProjectFilter(null);
-              }}
+              onClick={() => chooseView("all")}
             >
-              <span aria-hidden="true">☷</span>
+              <DeliveryIcon name="inbox" />
               <span>全部任务</span>
-              <span>{tasks.length}</span>
+              <span className="delivery-count">{tasks.length}</span>
             </button>
-            {groups.map((group) => (
+            {grouped.map((group) => (
               <button
                 key={group.id}
                 type="button"
                 aria-current={
-                  filter === group.id && !projectFilter ? "page" : undefined
+                  filter === group.id && !scopedProject ? "page" : undefined
                 }
-                onClick={() => {
-                  setFilter(group.id);
-                  setProjectFilter(null);
-                }}
+                onClick={() => chooseView(group.id)}
               >
-                <span
-                  aria-hidden="true"
-                  className={`delivery-view-dot is-${group.id}`}
-                />
+                <StatusMark tone={groupTone[group.id]} />
                 <span>{group.label}</span>
-                <span>
-                  {grouped.find((item) => item.id === group.id)?.items.length ??
-                    0}
-                </span>
+                <span className="delivery-count">{group.count}</span>
               </button>
             ))}
           </nav>
-        </div>
+        </details>
 
-        <div className="delivery-sidebar-section delivery-project-section">
-          <div className="delivery-sidebar-section-heading">
-            <span>项目</span>
-            <span className="delivery-sidebar-count">{projectList.length}</span>
-          </div>
-          {projectList.length ? (
-            <nav className="delivery-project-list" aria-label="项目视图">
-              {projectList.map((project) => (
+        <details className="delivery-sidebar-section" open>
+          <summary>
+            项目 <DeliveryIcon name="next" />
+          </summary>
+          {projectCounts.size ? (
+            <nav className="delivery-view-list" aria-label="项目视图">
+              {[...projectCounts].map(([id, count]) => (
                 <button
-                  key={project.id}
+                  key={id}
                   type="button"
-                  aria-current={
-                    projectFilter === project.id ? "page" : undefined
-                  }
-                  onClick={() => {
-                    setProjectFilter(project.id);
-                    setFilter("all");
-                  }}
-                  title={displayPath(project.path)}
+                  aria-current={scopedProject === id ? "page" : undefined}
+                  onClick={() => chooseView("all", id)}
+                  title={projectName(id)}
                 >
-                  <span className="delivery-project-icon" aria-hidden="true">
-                    □
-                  </span>
-                  <span>{project.name}</span>
-                  <span>
-                    {
-                      tasks.filter(
-                        (entry) => entry.task.flow?.projectId === project.id,
-                      ).length
-                    }
-                  </span>
+                  <DeliveryIcon name="folder" />
+                  <span>{projectName(id)}</span>
+                  <span className="delivery-count">{count}</span>
                 </button>
               ))}
             </nav>
           ) : (
-            <p className="delivery-sidebar-empty">
-              {configuredProject ? configuredProject.name : "暂无项目任务"}
-            </p>
+            <p className="delivery-sidebar-empty">尚未配置接单项目</p>
           )}
-        </div>
+        </details>
 
-        <div className="delivery-sidebar-bottom">
-          <button
-            type="button"
-            className="delivery-sidebar-settings"
-            aria-expanded={toolPanel === "settings"}
-            onClick={() => showTool("settings")}
+        <footer className="delivery-source-status">
+          <strong>Teambition 接单</strong>
+          <span
+            className="delivery-scan-status"
+            data-tone={statusTone}
+            role="status"
           >
-            <span aria-hidden="true">⚙</span>
-            <span>接单设置</span>
-          </button>
-          <p>本机 Agent 工作区</p>
-        </div>
+            {status}
+          </span>
+          {scanTime !== null && (
+            <span className="delivery-scan-time" title="北京时间">
+              上次扫描 {beijingTime.format(new Date(scanTime))}
+            </span>
+          )}
+        </footer>
       </aside>
 
       <div className="delivery-main">
         <header className="delivery-header">
-          <div className="delivery-header-copy">
-            <div className="delivery-breadcrumb">
-              <span>工作</span>
-              <span aria-hidden="true">/</span>
-              <h1>Teambition 接单</h1>
+          <div className="delivery-heading">
+            <div className="delivery-heading-copy">
+              <DeliveryIcon name={scopedProject ? "folder" : "list"} />
+              <h1 title={currentViewLabel}>{currentViewLabel}</h1>
             </div>
-            <div className="delivery-meta">
-              <span
-                className="delivery-scan-status"
-                data-tone={statusTone}
-                role="status"
-              >
-                {status}
-              </span>
-              {scanTime !== null && (
-                <span className="delivery-scan-time" title="北京时间">
-                  上次扫描 {beijingTime.format(new Date(scanTime))}
-                </span>
-              )}
-            </div>
+            <span className="delivery-count">{matchingTasks.length}</span>
           </div>
-          <div className="delivery-toolbar">
-            <div className="delivery-view-switcher">
+          {!navigationOpen && (
+            <span
+              className="delivery-compact-status delivery-scan-status"
+              data-tone={statusTone}
+              role="status"
+            >
+              {status}
+            </span>
+          )}
+          <div
+            className="delivery-toolbar"
+            role="group"
+            aria-label="任务工具栏"
+          >
+            <form
+              onSubmit={(event) => event.preventDefault()}
+              role="search"
+              className="delivery-search"
+            >
+              <DeliveryIcon name="search" />
+              <input
+                ref={search}
+                type="search"
+                aria-label="搜索已同步任务"
+                placeholder="搜索任务或 Issue"
+                value={query}
+                maxLength={140}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </form>
+            <div className="delivery-filter-control">
+              <DeliveryIcon name="filter" />
+              <select
+                aria-label="筛选任务状态"
+                className="delivery-filter"
+                value={filter}
+                onChange={(event) =>
+                  setFilter(event.target.value as TaskFilter)
+                }
+              >
+                <option value="all">全部状态</option>
+                {grouped.map((group) => (
+                  <option key={group.id} value={group.id}>
+                    {group.label} ({group.scopedCount})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div
+              className="delivery-display"
+              role="group"
+              aria-label="任务显示方式"
+            >
               <button
                 type="button"
-                className="delivery-view-trigger"
-                aria-expanded={viewMenuOpen}
-                onClick={() => setViewMenuOpen((open) => !open)}
+                className="delivery-icon-button"
+                aria-label="任务列表"
+                title="任务列表"
+                aria-pressed={display === "list"}
+                onClick={() => setDisplay("list")}
               >
-                ☷ {currentViewLabel} <span aria-hidden="true">⌄</span>
+                <DeliveryIcon name="list" />
               </button>
-              {viewMenuOpen && (
-                <div
-                  className="delivery-view-menu"
-                  role="menu"
-                  aria-label="选择任务视图"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setFilter("all");
-                      setProjectFilter(null);
-                      setViewMenuOpen(false);
-                    }}
-                  >
-                    全部任务
-                  </button>
-                  {groups.map((group) => (
-                    <button
-                      key={group.id}
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setFilter(group.id);
-                        setProjectFilter(null);
-                        setViewMenuOpen(false);
-                      }}
-                    >
-                      {group.label}{" "}
-                      <span>
-                        {grouped.find((item) => item.id === group.id)?.items
-                          .length ?? 0}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
+              <button
+                type="button"
+                className="delivery-icon-button"
+                aria-label="状态看板"
+                title="状态看板"
+                aria-pressed={display === "board"}
+                onClick={() => setDisplay("board")}
+              >
+                <DeliveryIcon name="board" />
+              </button>
             </div>
             {settings && (
               <button
                 type="button"
-                className="ghost-button"
+                className="delivery-toolbar-button"
                 aria-expanded={toolPanel === "lookup"}
-                onClick={() => showTool("lookup")}
+                onClick={(event) => showTool("lookup", event.currentTarget)}
               >
                 查单
               </button>
             )}
-            <button
-              type="button"
-              className="ghost-button"
-              aria-expanded={toolPanel === "settings"}
-              onClick={() => showTool("settings")}
-            >
-              {settings || view.configError ? "接单设置" : "配置接单"}
-            </button>
+            {!settings && !view.configError && (
+              <button
+                type="button"
+                className="delivery-toolbar-button"
+                onClick={(event) => showTool("settings", event.currentTarget)}
+              >
+                配置接单
+              </button>
+            )}
             {settings && view.enabled && (
               <button
                 type="button"
-                className="ghost-button"
+                className="delivery-toolbar-button delivery-scan-button"
                 disabled={controlsBusy || view.paused || view.scanning}
+                title={view.paused ? "北京时间 08:00 恢复扫描" : "立即扫描"}
+                aria-label={view.scanning ? "扫描中…" : "立即扫描"}
                 onClick={() =>
                   void run(() => invoke<void>("scan_delivery_now"), true)
                 }
               >
-                {view.scanning ? "扫描中…" : "立即扫描"}
+                <DeliveryIcon name="sync" />
+                <span>{view.scanning ? "扫描中…" : "立即扫描"}</span>
               </button>
             )}
+            {appearance}
           </div>
         </header>
 
@@ -1321,7 +1441,11 @@ export default function TeambitionDelivery({
           </div>
         )}
 
-        <div className="delivery-board" data-inspector={inspector}>
+        <div
+          className="delivery-board"
+          data-inspector={inspectorOpen ? "open" : "closed"}
+          data-display={display}
+        >
           <section
             className="delivery-queue"
             aria-label="接单队列"
@@ -1352,101 +1476,112 @@ export default function TeambitionDelivery({
               }
             }}
           >
-            <div className="delivery-list-tools">
-              <div className="delivery-list-heading">
-                <strong>任务</strong>
-                <span>{shownTasks.length}</span>
-              </div>
-              <form
-                onSubmit={(event) => event.preventDefault()}
-                role="search"
-                className="delivery-search"
+            {(occupancy || active) && (
+              <section
+                className="delivery-occupancy"
+                aria-label="本机执行"
+                data-tone={occupancy?.recoveryRequired ? "waiting" : undefined}
               >
-                <input
-                  ref={search}
-                  type="search"
-                  aria-label="搜索已同步任务"
-                  placeholder="搜索标题或 Issue 编号"
-                  value={query}
-                  maxLength={140}
-                  onChange={(event) => setQuery(event.target.value)}
-                />
-              </form>
-              <select
-                aria-label="筛选任务状态"
-                className="delivery-filter"
-                value={filter}
-                onChange={(event) =>
-                  setFilter(event.target.value as TaskGroup | "all")
-                }
-              >
-                <option value="all">全部状态 ({tasks.length})</option>
-                {grouped.map((group) => (
-                  <option key={group.id} value={group.id}>
-                    {group.label} ({group.items.length})
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="delivery-list-scroll">
-              {(occupancy || active) && (
-                <section className="delivery-occupancy" aria-label="本机执行">
-                  <div className="delivery-occupancy-copy">
-                    <span className="delivery-occupancy-label">本机执行</span>
+                <span className="delivery-occupancy-icon">
+                  <DeliveryIcon name="local" />
+                </span>
+                <div className="delivery-occupancy-copy">
+                  <div className="delivery-occupancy-heading">
                     <strong title={occupantTitle}>{occupantTitle}</strong>
+                    <span
+                      className="delivery-pill"
+                      data-tone={
+                        occupancy?.recoveryRequired
+                          ? "waiting"
+                          : active
+                            ? taskTone(active, view)
+                            : "neutral"
+                      }
+                    >
+                      {occupantStatus}
+                    </span>
                   </div>
-                  <span
-                    className="delivery-pill"
-                    data-tone={
-                      occupancy?.recoveryRequired
-                        ? "waiting"
-                        : active
-                          ? taskTone(active, view)
-                          : "neutral"
-                    }
-                  >
-                    {occupantStatus}
+                  <span className="delivery-occupancy-label">
+                    占用本机执行位
+                    {waitingCount > 0 && ` · ${waitingCount} 项任务等待`}
                   </span>
-                  {manual && onOpenManual && (
-                    <button
-                      type="button"
-                      className="delivery-text-button"
-                      onClick={onOpenManual}
-                    >
-                      查看本地任务
-                    </button>
-                  )}
-                  {active && (
-                    <button
-                      type="button"
-                      className="delivery-text-button"
-                      onClick={() => selectTask(active.id)}
-                    >
-                      查看当前任务
-                    </button>
-                  )}
-                </section>
-              )}
-              {shownTasks.length ? (
-                shownGroups
-                  .filter((group) => group.matching.length > 0)
-                  .map((group) => (
-                    <section
-                      key={group.id}
-                      aria-labelledby={`delivery-group-${group.id}`}
-                      className="delivery-group"
-                      data-group={group.id}
-                    >
-                      <div className="delivery-group-heading">
-                        <h2 id={`delivery-group-${group.id}`}>{group.label}</h2>
-                        <span className="delivery-count">
-                          {group.matching.length}
-                        </span>
-                      </div>
-                      {list(group.matching)}
-                    </section>
-                  ))
-              ) : filter !== "all" || query.trim() ? (
+                </div>
+                {manual && onOpenManual && (
+                  <button
+                    type="button"
+                    className="delivery-toolbar-button"
+                    onClick={onOpenManual}
+                  >
+                    查看本地任务
+                    <DeliveryIcon name="right" />
+                  </button>
+                )}
+                {active && (
+                  <button
+                    type="button"
+                    className="delivery-text-button"
+                    onClick={() => selectTask(active.id)}
+                  >
+                    查看当前任务
+                  </button>
+                )}
+              </section>
+            )}
+            <div className="delivery-list-scroll">
+              {matchingTasks.length ? (
+                <div className="delivery-groups">
+                  {shownGroups.map((group) => {
+                    const expanded =
+                      display === "board" || !collapsed.includes(group.id);
+                    const headingId = `delivery-group-${group.id}`;
+                    const itemsId = `${headingId}-items`;
+                    return (
+                      <section
+                        key={group.id}
+                        aria-labelledby={headingId}
+                        className="delivery-group"
+                        data-group={group.id}
+                      >
+                        <div className="delivery-group-heading">
+                          {display === "list" && (
+                            <button
+                              type="button"
+                              className="delivery-icon-button delivery-group-toggle"
+                              aria-label={`${expanded ? "收起" : "展开"}${group.label}`}
+                              aria-expanded={expanded}
+                              aria-controls={itemsId}
+                              onClick={() =>
+                                setCollapsed((prior) =>
+                                  expanded
+                                    ? [...prior, group.id]
+                                    : prior.filter((id) => id !== group.id),
+                                )
+                              }
+                            >
+                              <DeliveryIcon
+                                name={expanded ? "next" : "right"}
+                              />
+                            </button>
+                          )}
+                          <StatusMark tone={groupTone[group.id]} />
+                          <h2 id={headingId}>{group.label}</h2>
+                          <span className="delivery-count">
+                            {group.matching.length}
+                          </span>
+                        </div>
+                        <div id={itemsId} hidden={!expanded}>
+                          {expanded &&
+                            (group.matching.length ? (
+                              list(group.matching)
+                            ) : (
+                              <p className="delivery-group-empty">暂无任务</p>
+                            ))}
+                        </div>
+                      </section>
+                    );
+                  })}
+                </div>
+              ) : filter !== "all" || query.trim() || scopedProject ? (
                 <div className="delivery-list-empty">
                   <p>没有符合当前条件的任务。</p>
                   <button
@@ -1468,80 +1603,93 @@ export default function TeambitionDelivery({
             </div>
           </section>
 
-          {inspector !== "closed" && (
+          {inspectorOpen && (
             <section
               className="delivery-inspector"
               aria-labelledby="delivery-detail-heading"
               onKeyDown={(event) => {
-                if (
-                  event.key === "Escape" &&
-                  !event.nativeEvent.isComposing &&
-                  !event.defaultPrevented
-                ) {
+                if (event.nativeEvent.isComposing || event.defaultPrevented)
+                  return;
+                if (event.key === "Escape") {
                   event.stopPropagation();
                   closeInspector();
+                  return;
+                }
+                if (
+                  toolPanel ||
+                  event.altKey ||
+                  event.ctrlKey ||
+                  event.metaKey ||
+                  event.shiftKey ||
+                  (event.target as HTMLElement).closest(
+                    "input, textarea, select, [contenteditable]",
+                  )
+                )
+                  return;
+                const task =
+                  event.key.toLowerCase() === "k"
+                    ? previousTask
+                    : event.key.toLowerCase() === "j"
+                      ? nextTask
+                      : undefined;
+                if (task) {
+                  event.preventDefault();
+                  selectTask(task.id, true);
                 }
               }}
             >
               <div className="delivery-inspector-bar">
                 {!toolPanel && selected && (
                   <>
-                    <div className="delivery-inspector-reference">
-                      {issue ? (
-                        <span className="delivery-row-issue">
-                          #{issue.number}
+                    <div className="delivery-neighbours" aria-label="切换任务">
+                      <button
+                        type="button"
+                        className="delivery-icon-button"
+                        aria-label="上一项任务"
+                        title="上一项任务（K）"
+                        disabled={!previousTask}
+                        onClick={() =>
+                          previousTask && selectTask(previousTask.id, true)
+                        }
+                      >
+                        <DeliveryIcon name="previous" />
+                      </button>
+                      <button
+                        type="button"
+                        className="delivery-icon-button"
+                        aria-label="下一项任务"
+                        title="下一项任务（J）"
+                        disabled={!nextTask}
+                        onClick={() =>
+                          nextTask && selectTask(nextTask.id, true)
+                        }
+                      >
+                        <DeliveryIcon name="next" />
+                      </button>
+                      {selectedIndex >= 0 && (
+                        <span className="delivery-position">
+                          {selectedIndex + 1} / {shownTasks.length}
                         </span>
-                      ) : (
-                        <span>Teambition</span>
                       )}
-                      <span
-                        className="delivery-pill"
-                        data-tone={taskTone(selected, view)}
-                      >
-                        {nextStep?.title === selectedStatus
-                          ? groups.find(
-                              (group) => group.id === taskGroup(selected, view),
-                            )?.label
-                          : selectedStatus}
-                      </span>
                     </div>
-                    {selectedIndex >= 0 && shownTasks.length > 1 && (
-                      <div
-                        className="delivery-neighbours"
-                        aria-label="切换任务"
-                      >
-                        <button
-                          type="button"
-                          className="delivery-icon-button"
-                          aria-label="上一项任务"
-                          title="上一项任务"
-                          disabled={!previousTask}
-                          onClick={() =>
-                            previousTask && selectTask(previousTask.id)
-                          }
-                        >
-                          ↑
-                        </button>
-                        <button
-                          type="button"
-                          className="delivery-icon-button"
-                          aria-label="下一项任务"
-                          title="下一项任务"
-                          disabled={!nextTask}
-                          onClick={() => nextTask && selectTask(nextTask.id)}
-                        >
-                          ↓
-                        </button>
-                      </div>
-                    )}
+                    <div
+                      className="delivery-inspector-reference"
+                      title={
+                        issue ? `GitHub Issue #${issue.number}` : "Teambition"
+                      }
+                    >
+                      {issue ? `#${issue.number}` : "Teambition"}
+                    </div>
                   </>
                 )}
                 <button
                   type="button"
-                  className="delivery-inspector-close"
+                  className="delivery-icon-button delivery-inspector-close"
+                  aria-label={toolPanel ? "返回" : "返回队列"}
+                  title={toolPanel ? "返回" : "关闭预览（Esc）"}
                   onClick={closeInspector}
                 >
-                  {toolPanel ? "返回" : "返回队列"}
+                  <DeliveryIcon name="close" />
                 </button>
               </div>
 
@@ -1709,8 +1857,17 @@ export default function TeambitionDelivery({
                       {selected.task.source.title}
                     </h2>
                     <div className="delivery-context">
+                      <span
+                        className="delivery-pill"
+                        data-tone={taskTone(selected, view)}
+                      >
+                        {selectedStatus}
+                      </span>
                       {(project || settings) && (
-                        <span>{project?.name ?? settings?.githubRepo}</span>
+                        <span className="delivery-context-project">
+                          <DeliveryIcon name="folder" />
+                          {project?.name ?? settings?.githubRepo}
+                        </span>
                       )}
                       {currentRunner && lastRun ? (
                         <span>

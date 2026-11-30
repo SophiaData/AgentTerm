@@ -124,6 +124,7 @@ export default function App() {
     null,
   );
   const recordsOpen = recordsPage !== null;
+  const deliveryOpen = recordsPage === "delivery";
   const deliveryAvailable =
     typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
   const taskLabel = deliveryAvailable ? "任务与接单" : "任务记录";
@@ -570,6 +571,63 @@ export default function App() {
     );
   };
 
+  const appearance = (
+    <div className="workspace-theme-picker" ref={themePickerRef}>
+      <button
+        type="button"
+        className="ghost-button workspace-theme-trigger"
+        aria-haspopup="menu"
+        aria-expanded={themeMenuOpen}
+        aria-label={`切换皮肤，当前：${getThemePreset(themeId).name}`}
+        title={`皮肤：${getThemePreset(themeId).name}`}
+        onClick={() => setThemeMenuOpen((open) => !open)}
+      >
+        <span
+          className="workspace-theme-swatch"
+          style={{ background: getThemePreset(themeId).swatch }}
+          aria-hidden="true"
+        />
+        <span>皮肤</span>
+      </button>
+      {themeMenuOpen ? (
+        <div
+          className="workspace-theme-menu"
+          role="menu"
+          aria-label="选择界面皮肤"
+        >
+          {THEMES.map((theme) => {
+            const active = theme.id === themeId;
+            return (
+              <button
+                key={theme.id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={active}
+                className="workspace-theme-option"
+                onClick={() => selectTheme(theme.id)}
+              >
+                <span
+                  className="workspace-theme-swatch"
+                  style={{ background: theme.swatch }}
+                  aria-hidden="true"
+                />
+                <span className="workspace-theme-option-copy">
+                  <strong>{theme.name}</strong>
+                  <small>{theme.description}</small>
+                </span>
+                {active ? (
+                  <span className="workspace-theme-check" aria-hidden="true">
+                    ✓
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+
   return (
     <main
       className={`session-workspace${hasSidePanel ? " has-side-panel" : ""}${sidebarOpen ? " is-sidebar-open" : ""}`}
@@ -577,7 +635,7 @@ export default function App() {
         {
           "--sidebar-width": `${sidebarWidth}px`,
           "--side-panel-width": `${sideWidth}px`,
-          gridTemplateColumns: recordsOpen
+          gridTemplateColumns: deliveryOpen
             ? "minmax(0, 1fr)"
             : `${sidebarWidth}px 6px minmax(0, 1fr)${
                 hasSidePanel ? ` 6px ${sideWidth}px` : ""
@@ -597,10 +655,12 @@ export default function App() {
         className="workspace-sidebar"
         aria-label="项目与会话"
         aria-hidden={
-          (narrowLayout && !sidebarOpen) || recordsOpen ? true : undefined
+          (narrowLayout && !sidebarOpen) || deliveryOpen ? true : undefined
         }
-        inert={(narrowLayout && !sidebarOpen) || recordsOpen ? true : undefined}
-        hidden={recordsOpen}
+        inert={
+          (narrowLayout && !sidebarOpen) || deliveryOpen ? true : undefined
+        }
+        hidden={deliveryOpen}
       >
         <div className="workspace-brand">
           <span className="workspace-brand-icon" aria-hidden="true">
@@ -824,7 +884,7 @@ export default function App() {
         aria-valuemin={160}
         aria-valuemax={420}
         aria-valuenow={sidebarWidth}
-        hidden={recordsOpen}
+        hidden={deliveryOpen}
         tabIndex={0}
         onPointerDown={(event) =>
           resizeWithPointer(event, sidebarWidth, setSidebarWidth, false)
@@ -838,9 +898,7 @@ export default function App() {
         className="workspace-main"
         aria-label={recordsOpen ? "任务工作区" : "Agent 会话工作区"}
       >
-        <header
-          className={`workspace-topbar${recordsOpen ? " is-records" : ""}`}
-        >
+        <header className="workspace-topbar" hidden={deliveryOpen}>
           <button
             type="button"
             className="workspace-mobile-sidebar-toggle"
@@ -862,15 +920,16 @@ export default function App() {
           )}
           <div className="workspace-context">
             {recordsOpen ? (
-              <>
-                <span
-                  className="workspace-records-context-mark"
-                  aria-hidden="true"
-                >
-                  A
-                </span>
-                <strong>任务与接单</strong>
-              </>
+              <nav className="workspace-task-nav" aria-label="任务视图">
+                {deliveryAvailable && (
+                  <button type="button" onClick={openRecords}>
+                    Teambition 接单
+                  </button>
+                )}
+                <button type="button" aria-current="page">
+                  本地任务
+                </button>
+              </nav>
             ) : (
               <>
                 <span>
@@ -928,63 +987,7 @@ export default function App() {
                 </button>
               </>
             )}
-            <div className="workspace-theme-picker" ref={themePickerRef}>
-              <button
-                type="button"
-                className="ghost-button workspace-theme-trigger"
-                aria-haspopup="menu"
-                aria-expanded={themeMenuOpen}
-                aria-label={`切换皮肤，当前：${getThemePreset(themeId).name}`}
-                title={`皮肤：${getThemePreset(themeId).name}`}
-                onClick={() => setThemeMenuOpen((open) => !open)}
-              >
-                <span
-                  className="workspace-theme-swatch"
-                  style={{ background: getThemePreset(themeId).swatch }}
-                  aria-hidden="true"
-                />
-                <span>皮肤</span>
-              </button>
-              {themeMenuOpen ? (
-                <div
-                  className="workspace-theme-menu"
-                  role="menu"
-                  aria-label="选择界面皮肤"
-                >
-                  {THEMES.map((theme) => {
-                    const active = theme.id === themeId;
-                    return (
-                      <button
-                        key={theme.id}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={active}
-                        className="workspace-theme-option"
-                        onClick={() => selectTheme(theme.id)}
-                      >
-                        <span
-                          className="workspace-theme-swatch"
-                          style={{ background: theme.swatch }}
-                          aria-hidden="true"
-                        />
-                        <span className="workspace-theme-option-copy">
-                          <strong>{theme.name}</strong>
-                          <small>{theme.description}</small>
-                        </span>
-                        {active ? (
-                          <span
-                            className="workspace-theme-check"
-                            aria-hidden="true"
-                          >
-                            ✓
-                          </span>
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : null}
-            </div>
+            {!deliveryOpen && appearance}
             {!recordsOpen && (
               <>
                 <button
@@ -1398,8 +1401,16 @@ export default function App() {
             <TeambitionDelivery
               projects={projects.projects}
               tools={tools.tools}
-              visible={recordsPage === "delivery"}
+              visible={deliveryOpen}
+              compactNavigation={narrowLayout}
+              appearance={deliveryOpen ? appearance : undefined}
               onOpenManual={() => setRecordsPage("manual")}
+              onReturnToSessions={() => setRecordsPage(null)}
+              onOpenSchedule={() => {
+                setRecordsPage(null);
+                setFilesOpen(false);
+                setScheduleOpen(true);
+              }}
               onChooseProject={(project) => {
                 setProjectId(project.id);
                 const recent = launcher.sessions.find(
