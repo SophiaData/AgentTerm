@@ -3351,18 +3351,22 @@ h2 {
   .delivery-board[data-inspector="open"] .delivery-queue {
     visibility: hidden;
   }
-}
-@container delivery-main (max-width: 630px) {
   .delivery-header {
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 6px 10px;
   }
   .delivery-toolbar {
-    flex: 1 1 100%;
+    grid-column: 1 / -1;
+    width: 100%;
+    min-width: 0;
     flex-wrap: wrap;
     justify-content: flex-start;
   }
   .delivery-search {
-    flex: 1 1 120px;
+    flex: 1 1 150px;
+    min-width: 0;
   }
 }
 @container delivery-main (max-width: 440px) {

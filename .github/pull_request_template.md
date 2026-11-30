@@ -1,32 +1,22 @@
 ## Motivation
 
-This change replaces the sparse intake table with a Multica-referenced task workspace. The
-task experience now has an application rail, work navigation, project and status views, a
-compact task board, and a right-side task preview.
+<!-- Problem, issue, acceptance criteria -->
 
 ## Changes
 
-The existing Teambition state, approvals, issue lookup, scan action, local-task handoff and
-single-slot ledger remain the source of behavior. The app shell hides the session sidebar only
-while the intake workspace is open.
+<!-- Modules/files, compatibility and data contracts -->
 
 ## Testing
 
-| Command                                                                                                          | Result (PASS / FAIL / NOT RUN) | Evidence                                                                                                                       |
-| ---------------------------------------------------------------------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| `pnpm check`                                                                                                     | PASS                           | acbab6b local full gate, 14/14 checks, 28 frontend files / 270 tests, 270 Rust tests with 17 ignored, and 18 TUI tests. Current HEAD 69137ab quality gate 46521575062 passed on all three platforms; the Windows package remains bound to acbab6b |
-| `pnpm exec vitest run src/TeambitionDelivery.test.tsx src/App.dom.test.tsx --maxWorkers=1 --no-file-parallelism` | PASS                           | Focused DOM/workbench regression suite                                                                                         |
-| Windows package workflow `46487776388`                                                                           | PASS                           | Windows package for `acbab6b`, NSIS and npm artifacts downloaded and archive hashes matched                                    |
-| Windows native UI                                                                                                | PASS                           | Installed at `E:/AgentTerm/app-acbab6b`, real #88 read back, wide and narrow screenshots captured                              |
+| Command | Result (PASS / FAIL / NOT RUN) | Evidence |
+| --- | --- | --- |
+| `python scripts/verify_project.py` | NOT RUN | |
+| `python scripts/run_quality.py` | NOT RUN | |
 
 ## AI Usage
 
-Lead self-review inspected the actual diff, ran the focused and full local checks, and compared
-the live Multica page structure and side preview with the AgentTerm implementation. No
-development or review subagent was used.
+<!-- Which roles/models were used? Did reviewer inspect actual Git diff? -->
 
 ## Risks / release boundary
 
-The earlier `8718c65` macOS job was cancelled before steps started because of runner capacity.
-The current HEAD quality run `46521575062` passed on all three platforms. The product-equivalent source and installed Windows package remain bound to the earlier product/package commits. The Windows package is a
-test build. The existing `39d2fbf` installation remains available as a rollback directory.
+<!-- Known limitations, rollout/rollback; no automatic production publishing -->
