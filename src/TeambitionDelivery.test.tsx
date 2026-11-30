@@ -121,13 +121,12 @@ it("shows the queued task and sends only the displayed plan version for confirma
   );
   render(<TeambitionDelivery projects={[]} onChooseProject={() => {}} />);
   const queued = await screen.findByRole("button", { name: /联测 B.*排队/ });
+  expect(screen.getByRole("region", { name: "联测 A" })).toBeTruthy();
   expect(screen.queryByRole("region", { name: "联测 B" })).toBeNull();
   fireEvent.click(queued);
   expect(queued.getAttribute("aria-current")).toBe("true");
   expect(screen.queryByRole("button", { name: "确认这版方案" })).toBeNull();
-  expect(
-    screen.getByText("当前任务释放后，AgentTerm 将继续处理队列。"),
-  ).toBeTruthy();
+  expect(screen.getByText(/「联测 A」正在占用本机执行位/)).toBeTruthy();
   expect(
     invoke.mock.calls.every(([command]) => command === "delivery_view"),
   ).toBe(true);
@@ -237,7 +236,7 @@ it("configures a new source from the normal screen in preview mode", async () =>
   );
 });
 
-it("scans from the page and shows occupancy separately from source lookup results", async () => {
+it("opens the first queued task with a route to the exact local blocker and still supports scanning and lookup", async () => {
   listen.mockResolvedValue(() => {});
   const base = view("plan");
   invoke.mockImplementation((command) => {
@@ -245,6 +244,12 @@ it("scans from the page and shows occupancy separately from source lookup result
       return Promise.resolve({
         ...base,
         active: null,
+        entries: [
+          {
+            ...base.entries[0],
+            task: { ...base.entries[0].task, flow: base.active.task.flow },
+          },
+        ],
         occupancy: {
           managed: false,
           phase: "reserved",
@@ -264,10 +269,20 @@ it("scans from the page and shows occupancy separately from source lookup result
       onOpenManual={openManual}
     />,
   );
-  expect(await screen.findByText("已有手动任务")).toBeTruthy();
-  expect(screen.getByText(/重启后待核实/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "查看本地任务" }));
+  const detail = within(await screen.findByRole("region", { name: "联测 B" }));
+  expect(screen.getByRole("button", { name: /联测 B.*排队/ })).toBeTruthy();
+  expect(detail.queryByText("正在制定方案")).toBeNull();
+  expect(detail.getByRole("heading", { name: "等待本机执行位" })).toBeTruthy();
+  expect(detail.getByText(/「已有手动任务」重启后待核实/)).toBeTruthy();
+  expect(detail.getByText("合成工单")).toBeTruthy();
+  expect(
+    invoke.mock.calls.every(([command]) => command === "delivery_view"),
+  ).toBe(true);
+  fireEvent.click(detail.getByRole("button", { name: "去核实本地任务" }));
   expect(openManual).toHaveBeenCalledOnce();
+  fireEvent.click(detail.getByRole("button", { name: "返回队列" }));
+  expect(screen.queryByRole("region", { name: "联测 B" })).toBeNull();
+  expect(document.activeElement?.textContent).toBe("接单队列");
   fireEvent.click(screen.getByRole("button", { name: "立即扫描" }));
   await waitFor(() =>
     expect(invoke).toHaveBeenCalledWith("scan_delivery_now", undefined),
