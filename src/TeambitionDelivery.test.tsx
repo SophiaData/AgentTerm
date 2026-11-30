@@ -652,6 +652,10 @@ it("switches list and board, navigates visible tasks and keeps a stable preview"
   fireEvent.click(within(panel).getByRole("button", { name: "上一项任务" }));
   expect(screen.getByRole("region", { name: "联测 A" })).toBe(panel);
   fireEvent.keyDown(within(panel).getByRole("heading", { name: "联测 A" }), {
+    key: "k",
+  });
+  expect(screen.getByRole("region", { name: "联测 A" })).toBe(panel);
+  fireEvent.keyDown(within(panel).getByRole("heading", { name: "联测 A" }), {
     key: "j",
   });
   expect(screen.getByRole("region", { name: "联测 B" })).toBe(panel);

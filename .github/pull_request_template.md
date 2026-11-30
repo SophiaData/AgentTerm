@@ -12,12 +12,12 @@ while the intake workspace is open.
 
 ## Testing
 
-| Command | Result (PASS / FAIL / NOT RUN) | Evidence |
-| --- | --- | --- |
-| `pnpm check` | PASS | Local full project quality gate, 14/14 checks |
-| `pnpm exec vitest run src/TeambitionDelivery.test.tsx src/App.dom.test.tsx --maxWorkers=1 --no-file-parallelism` | PASS | 24 focused DOM/workbench tests |
-| Windows package workflow `46487776388` | PASS | Windows package for `acbab6b`, NSIS and npm artifacts downloaded and archive hashes matched |
-| Windows native UI | PASS | Installed at `E:/AgentTerm/app-acbab6b`, real #88 read back, wide and narrow screenshots captured |
+| Command                                                                                                          | Result (PASS / FAIL / NOT RUN) | Evidence                                                                                                                       |
+| ---------------------------------------------------------------------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| `pnpm check`                                                                                                     | PASS                           | Local full project quality gate, 14/14 checks, 28 frontend files / 270 tests, 270 Rust tests with 17 ignored, and 18 TUI tests |
+| `pnpm exec vitest run src/TeambitionDelivery.test.tsx src/App.dom.test.tsx --maxWorkers=1 --no-file-parallelism` | PASS                           | Focused DOM/workbench regression suite                                                                                         |
+| Windows package workflow `46487776388`                                                                           | PASS                           | Windows package for `acbab6b`, NSIS and npm artifacts downloaded and archive hashes matched                                    |
+| Windows native UI                                                                                                | PASS                           | Installed at `E:/AgentTerm/app-acbab6b`, real #88 read back, wide and narrow screenshots captured                              |
 
 ## AI Usage
 
