@@ -27,7 +27,7 @@
 
 ## 2026-11-30 · 当前提交接单闭环复验
 
-- 当前分支 `0b33469` 的本地 Rust 交付回归为 12 passed、0 failed，包含受控北京时间 23:00 停止真实 Windows 子进程和次日 08:00 以同一提交接回。此前按 `--exact --ignored` 的两次 0 tests 空跑没有计入证据。
+- 最终提交 `a12464c` 的本地 Rust 交付回归为 12 passed、0 failed，包含受控北京时间 23:00 停止真实 Windows 子进程和次日 08:00 以同一提交接回。此前按 `--exact --ignored` 的两次 0 tests 空跑没有计入证据。该提交的 GitHub 三端质量门为 `46357977365`，Windows、macOS、Ubuntu 均通过。
 - 当前提交真实 Windows CLI 合同通过，Claude Code、Codex、DSH 均退出码 0 且结构化回执通过。Claude Code 方案和独立复核分别真实执行，当前固定测试提交的方案包含前后端工作项，复核通过，真实多 Agent 串行交付复跑为 Claude Code → Codex → DSH → 自动化测试 → Claude Code 复核 → 集成测试，单元和集成测试均为 0，全部绑定同一提交。
 - Teambition 重放使用真实 `高廷凯` 身份和真实 `gtk96/dw-modeling-template` Issue，只把本地账本、工作树和数据目录放入临时隔离目录。A 的 taskId 重新核对为 #97，B 复用已关闭 #96，模拟 A 的 Issue 创建回执丢失后仍找回同一 Issue。下一整点复查保持同一占用代次，B 仍排队。回执为 `live-intake-replay.json`。
 - 当前提交真实断线边界通过，子进程代理阻断时保留上次扫描时段，恢复同一时段后复用两张 Issue。工作台占用期间完成一次只读整点读取，同一时段不重复读取，23:00 不读取。真实全量只读预览得到 57 张合格子任务、57 张唯一 Issue、0 张重复、0 张缺失，未创建 Issue、未写任务状态、未领取工作台。#96 交接后仍关闭。
