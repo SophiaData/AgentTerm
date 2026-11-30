@@ -686,6 +686,247 @@ fn running_test_pauses_at_night_and_resumes_on_the_same_commit() {
 
 #[cfg(windows)]
 #[test]
+fn windows_crash_recovery_distinguishes_saved_and_missing_test_receipts() {
+    use std::time::{Duration, Instant};
+
+    const PROBE: &str = "AGENTTERM_DELIVERY_CRASH_FIXTURE";
+    const TEST: &str =
+        "delivery::tests::windows_crash_recovery_distinguishes_saved_and_missing_test_receipts";
+    let ledger_name = "main-task-ledger.log";
+    let active_time = || time("2026-11-30T10:00:00+08:00");
+    let projects = ProjectStore::default();
+    let state = TaskLedgerState::default();
+    let fixture_config = |project: &Path, mode: &str| {
+        let mut config = config(project);
+        config.unit = if mode == "receipt" {
+            Check {
+                program: super::external::executable("git").unwrap(),
+                args: super::external::strings(&[
+                    "grep",
+                    "-q",
+                    "^crash fixture$",
+                    "--",
+                    "fixture.txt",
+                ]),
+            }
+        } else {
+            overnight_check()
+        };
+        config.timeout_seconds = 180;
+        config
+    };
+
+    if let Ok(mode) = std::env::var(PROBE) {
+        assert!(matches!(mode.as_str(), "running" | "receipt"));
+        let root = std::env::current_dir().unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("crash-fixture")).unwrap(),
+            mode
+        );
+        let project = root.join("project");
+        let head = git(&project, &["rev-parse", "HEAD"]);
+        let config = fixture_config(&project, &mode);
+        let mut entry = task(Some(flow(&config, &root, &head)));
+        let id = entry.id();
+        let workflow = entry.flow.as_mut().unwrap();
+        workspace::prepare(&project, &id, workflow).unwrap();
+        workflow.plan = Some(plan());
+        workflow.plan_base = Some(head);
+        let version = workflow.plan_version(&entry.source).unwrap();
+        workflow.plan_approval = Some(approval(&version));
+        workflow.stage = Stage::Unit;
+        state.configure(root.join(ledger_name)).unwrap();
+        let ledger = state.ledger().unwrap();
+        ledger.initialize().unwrap();
+        let saved = ledger
+            .claim(&id, &workflow.project_id, &state.owner_id)
+            .unwrap();
+        workflow.generation = saved.generation;
+        ledger
+            .set_phase(
+                &state.owner_id,
+                &id,
+                saved.generation,
+                saved.revision,
+                Phase::Verifying,
+            )
+            .unwrap();
+        let engine = Engine {
+            root: &root,
+            path: &root.join("delivery.json"),
+            config: &config,
+            project: &project,
+            projects: &projects,
+            state: &state,
+            now: &active_time,
+            stopping: &|| false,
+            changed: &|| {},
+            after_test_receipt: &|| {
+                assert_eq!(mode, "receipt");
+                fs::write(root.join("test-receipt-saved"), b"ready").unwrap();
+                std::thread::sleep(Duration::from_secs(45));
+                Err("coordinator was not stopped after saving the test receipt".into())
+            },
+        };
+        engine.run_step(&mut entry).unwrap();
+        panic!("coordinator was not stopped while the test was running");
+    }
+
+    for mode in ["running", "receipt"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let project = root.join("project");
+        fs::create_dir(&project).unwrap();
+        git(&project, &["init", "-b", "main"]);
+        fs::write(project.join("fixture.txt"), b"crash fixture\n").unwrap();
+        git(&project, &["add", "fixture.txt"]);
+        git(
+            &project,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-m",
+                "base",
+            ],
+        );
+        let head = git(&project, &["rev-parse", "HEAD"]);
+        fs::write(root.join("crash-fixture"), mode).unwrap();
+        let evidence = root
+            .join("agentterm-delivery-evidence")
+            .join(format!("{PREFIX}{ID}"));
+        let ready = if mode == "running" {
+            evidence.join("unit-1.checkout/night-test-started.txt")
+        } else {
+            root.join("test-receipt-saved")
+        };
+        let mut coordinator = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--test-threads=1"])
+            .env(PROBE, mode)
+            .current_dir(root)
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !ready.is_file()
+            && Instant::now() < deadline
+            && coordinator.try_wait().unwrap().is_none()
+        {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let path = root.join("delivery.json");
+        let before = ready.is_file().then(|| load_db(&path));
+        let was_running = coordinator.try_wait().unwrap().is_none();
+        if was_running {
+            coordinator.kill().unwrap();
+        }
+        let exit = coordinator.wait().unwrap();
+        assert!(
+            was_running && !exit.success(),
+            "the fixture coordinator did not crash: {mode}"
+        );
+        let before = before
+            .expect("fixture did not reach the intended crash point")
+            .unwrap();
+        let original = before.tasks[ID].flow.as_ref().unwrap();
+        let process = original.attempts[0].process.as_ref().unwrap();
+        assert_eq!(original.attempts[0].outcome, Outcome::Running);
+        assert!(original.unit.is_none());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while task_process::observe_process(process) == task_process::ProcessObservation::Alive
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(
+            task_process::observe_process(process),
+            task_process::ProcessObservation::Exited
+        );
+
+        let state = TaskLedgerState::default();
+        state.configure(root.join(ledger_name)).unwrap();
+        let ledger = state.ledger().unwrap();
+        let prior = ledger.snapshot().unwrap();
+        let accepted = load_db(&path).unwrap().tasks.remove(ID).unwrap();
+        let active = prior.active.as_ref().unwrap();
+        assert_eq!(
+            active.owner_id.split('-').next().unwrap(),
+            coordinator.id().to_string()
+        );
+        assert_eq!(active.task_id, accepted.id());
+        assert!(matches!(
+            ledger.claim(SECOND, &active.project_id, &state.owner_id),
+            Err(LedgerError::Occupied)
+        ));
+        let resumed = ledger
+            .resume_after_recovery(
+                &state.owner_id,
+                &active.task_id,
+                prior.generation,
+                prior.revision,
+            )
+            .unwrap();
+        assert_eq!(resumed.generation, original.generation);
+        assert_eq!(resumed.active.unwrap().task_id, accepted.id());
+        assert_eq!(accepted.issue().unwrap().number, 17);
+        let config = fixture_config(&project, mode);
+        assert_eq!(original.contract, config.contract().unwrap());
+        let engine = Engine {
+            root,
+            path: &path,
+            config: &config,
+            project: &project,
+            projects: &projects,
+            state: &state,
+            now: &active_time,
+            stopping: &|| false,
+            changed: &|| {},
+            after_test_receipt: &|| Ok(()),
+        };
+        let no_network = engine.api(&|| true);
+        engine.progress(&no_network, false).unwrap();
+        let recovered = load_db(&path).unwrap().tasks.remove(ID).unwrap();
+        let workflow = recovered.flow.as_ref().unwrap();
+        assert_eq!(workflow.head, head);
+        assert_eq!(workflow.attempts.len(), 1);
+        assert_eq!(workflow.attempts[0].process.as_ref(), Some(process));
+        assert_eq!(workflow.attempts[0].number, 1);
+        assert!(workflow.plan_is_approved(&recovered.source));
+        assert!(!evidence.join("unit-2.checkout").exists());
+        if mode == "receipt" {
+            assert_eq!(
+                workflow.stage,
+                Stage::Review,
+                "persisted test result = {:?}, attempt = {:?}",
+                read_json::<Value>(&evidence.join("unit-1.test.json"), 1024).unwrap(),
+                workflow.attempts[0]
+            );
+            assert_eq!(workflow.attempts[0].outcome, Outcome::Passed);
+            let unit = workflow.unit.as_ref().unwrap();
+            assert_eq!(unit.exit_code, 0);
+            assert_eq!(unit.commit, head);
+            assert_eq!(unit.command.program, config.unit.program);
+            assert_eq!(unit.command.args, config.unit.args);
+            println!(
+                "receipt saved: old coordinator and worker exited, same attempt and SHA accepted"
+            );
+        } else {
+            assert_eq!(workflow.stage, Stage::Unit);
+            assert_eq!(workflow.attempts[0].outcome, Outcome::Uncertain);
+            assert!(workflow.hold.is_some() && workflow.unit.is_none());
+            assert!(!evidence.join("unit-1.test.json").exists());
+            assert!(super::verify_absence(&recovered).is_ok());
+            let held = fs::read(&path).unwrap();
+            engine.progress(&no_network, false).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), held);
+            println!("receipt missing: old coordinator and worker exited, original attempt held");
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
 #[ignore = "controlled child process used by the overnight regression"]
 fn overnight_process_fixture() {
     let here = std::env::current_dir().unwrap();
