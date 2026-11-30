@@ -151,8 +151,9 @@ it("shows the queued task and sends only the displayed plan version for confirma
     "本次人工操作已取消",
   );
   expect(
-    within(screen.getByRole("region", { name: "联测 A" })).getByText(
-      "等待确认开工方案",
+    within(screen.getByRole("region", { name: "联测 A" })).getByRole(
+      "heading",
+      { name: "等待确认开工方案" },
     ),
   ).toBeTruthy();
 });
@@ -282,7 +283,9 @@ it("opens the first queued task with a route to the exact local blocker and stil
   expect(openManual).toHaveBeenCalledOnce();
   fireEvent.click(detail.getByRole("button", { name: "返回队列" }));
   expect(screen.queryByRole("region", { name: "联测 B" })).toBeNull();
-  expect(document.activeElement?.textContent).toBe("接单队列");
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: /联测 B.*排队/ }),
+  );
   fireEvent.click(screen.getByRole("button", { name: "立即扫描" }));
   await waitFor(() =>
     expect(invoke).toHaveBeenCalledWith("scan_delivery_now", undefined),
@@ -356,13 +359,133 @@ it("opens a historical task with its run evidence and without active-task action
   listen.mockResolvedValue(() => {});
   invoke.mockResolvedValue({ ...base, entries: [...base.entries, archived] });
   render(<TeambitionDelivery projects={[]} onChooseProject={() => {}} />);
-  const archiveSummary = await screen.findByText("已结束", {
-    selector: "summary",
-  });
-  fireEvent.click(archiveSummary);
-  expect(archiveSummary.parentElement?.hasAttribute("open")).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: /已交付的任务/ }));
-  expect(screen.getByText("已核对发布单")).toBeTruthy();
-  expect(screen.getByText("校验通过")).toBeTruthy();
+  const history = within(await screen.findByRole("region", { name: "已结束" }));
+  fireEvent.click(history.getByRole("button", { name: /已交付的任务/ }));
+  const detail = within(screen.getByRole("region", { name: "已交付的任务" }));
+  expect(detail.getByText("已核对发布单")).toBeTruthy();
+  fireEvent.click(detail.getByRole("button", { name: "执行记录" }));
+  expect(detail.getByText("校验通过")).toBeTruthy();
+  expect(detail.getByText("退出码 0")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "批准这个提交上线" })).toBeNull();
+});
+
+it("combines status and Issue search while keeping an explicitly opened task until dismissed", async () => {
+  const base = view("planApproval");
+  const queued = {
+    ...base.entries[0],
+    task: {
+      ...base.entries[0].task,
+      registration: { state: "linked", issue: { number: 88, closed: false } },
+    },
+  };
+  listen.mockResolvedValue(() => {});
+  invoke.mockResolvedValue({ ...base, entries: [queued] });
+  render(<TeambitionDelivery projects={[]} onChooseProject={() => {}} />);
+  const taskA = await screen.findByRole("region", { name: "联测 A" });
+  const list = within(screen.getByRole("region", { name: "接单队列" }));
+  const filter = list.getByRole("combobox", { name: "筛选任务状态" });
+  const input = list.getByRole("searchbox", { name: "搜索已同步任务" });
+  const pending = list.getByRole("region", { name: "待接单" });
+  expect(
+    within(pending).getByRole("button", { name: /联测 B.*#88.*排队/ }),
+  ).toBeTruthy();
+  fireEvent.click(within(taskA).getByRole("button", { name: "下一项任务" }));
+  const detail = screen.getByRole("region", { name: "联测 B" });
+  expect(detail).toBe(taskA);
+  expect(
+    within(detail).getByRole("button", { name: "概览", pressed: true }),
+  ).toBeTruthy();
+
+  fireEvent.change(input, { target: { value: "b #88" } });
+  expect(list.queryByRole("button", { name: /联测 A/ })).toBeNull();
+  expect(
+    list.getByRole("button", { name: /联测 B/ }).getAttribute("aria-current"),
+  ).toBe("true");
+  fireEvent.change(filter, { target: { value: "attention" } });
+  expect(list.getByText("没有符合当前条件的任务。")).toBeTruthy();
+  expect(screen.getByRole("region", { name: "联测 B" })).toBe(detail);
+  fireEvent.keyDown(within(detail).getByRole("button", { name: "概览" }), {
+    key: "Escape",
+  });
+  expect(screen.queryByRole("region", { name: "联测 B" })).toBeNull();
+  expect(document.activeElement).toBe(input);
+  fireEvent.click(list.getByRole("button", { name: "清除筛选" }));
+  expect((input as HTMLInputElement).value).toBe("");
+  expect((filter as HTMLSelectElement).value).toBe("all");
+  expect(list.getAllByRole("button", { name: /联测/ })).toHaveLength(2);
+  expect(
+    invoke.mock.calls.every(([command]) => command === "delivery_view"),
+  ).toBe(true);
+});
+
+it("keeps the selected task and evidence view when the same task changes group on refresh", async () => {
+  const base = view("planApproval");
+  let current = base;
+  let notify: (() => void) | undefined;
+  listen.mockImplementation((_event, handler: () => void) => {
+    notify = handler;
+    return Promise.resolve(() => {});
+  });
+  invoke.mockImplementation(() => Promise.resolve(current));
+  const onOpenManual = vi.fn();
+  const { rerender } = render(
+    <TeambitionDelivery
+      projects={[]}
+      onChooseProject={() => {}}
+      onOpenManual={onOpenManual}
+    />,
+  );
+  const list = within(await screen.findByRole("region", { name: "接单队列" }));
+  const firstRow = list.getByRole("button", { name: /联测 A/ });
+  const secondRow = list.getByRole("button", { name: /联测 B/ });
+  firstRow.focus();
+  fireEvent.keyDown(firstRow, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(secondRow);
+  fireEvent.click(firstRow);
+  const detail = within(screen.getByRole("region", { name: "联测 A" }));
+  fireEvent.click(detail.getByRole("button", { name: "执行记录" }));
+  expect(detail.getByText("暂无执行记录。")).toBeTruthy();
+  current = {
+    ...base,
+    active: {
+      ...base.active,
+      task: {
+        ...base.active.task,
+        flow: { ...base.active.task.flow, stage: "build", revision: 10 },
+      },
+    },
+  };
+  notify?.();
+  await waitFor(() =>
+    expect(
+      within(list.getByRole("region", { name: "进行中" }))
+        .getByRole("button", { name: /联测 A/ })
+        .getAttribute("aria-current"),
+    ).toBe("true"),
+  );
+  expect(
+    detail.getByRole("button", { name: "执行记录", pressed: true }),
+  ).toBeTruthy();
+  expect(detail.queryByRole("button", { name: "确认这版方案" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "查单" }));
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  expect(document.activeElement).toBe(
+    detail.getByRole("heading", { name: "联测 A" }),
+  );
+  expect(
+    detail.getByRole("button", { name: "执行记录", pressed: true }),
+  ).toBeTruthy();
+  rerender(
+    <TeambitionDelivery
+      projects={[]}
+      onChooseProject={() => {}}
+      visible={false}
+    />,
+  );
+  rerender(
+    <TeambitionDelivery projects={[]} onChooseProject={() => {}} visible />,
+  );
+  expect(
+    detail.getByRole("button", { name: "执行记录", pressed: true }),
+  ).toBeTruthy();
 });

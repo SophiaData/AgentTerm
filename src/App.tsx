@@ -1393,35 +1393,41 @@ export default function App() {
           onOutputActivity={activity.reportOutput}
           onUserInput={activity.reportInput}
         />
-        {recordsPage && (
-          <div className="workspace-records" id="session-records">
-            {recordsPage === "delivery" ? (
-              <TeambitionDelivery
-                projects={projects.projects}
-                onOpenManual={() => setRecordsPage("manual")}
-                onChooseProject={(project) => {
-                  setProjectId(project.id);
-                  const recent = launcher.sessions.find(
-                    (session) => session.info.projectPath === project.path,
-                  );
-                  if (recent) selectSession(recent);
-                  else showLauncher();
-                }}
-              />
-            ) : (
-              <TaskWorkbench
-                projects={projects.projects}
-                projectBusy={projects.busy || projects.loading}
-                projectError={projects.error}
-                draft={draft}
-                onDraftChange={setDraft}
-                onAddProject={projects.add}
-                onRefreshProjects={projects.refresh}
-                currentSession={
-                  currentSession?.running ? currentSession.info : null
-                }
-              />
-            )}
+        {deliveryAvailable && (
+          <div
+            className="workspace-records"
+            hidden={recordsPage !== "delivery"}
+          >
+            <TeambitionDelivery
+              projects={projects.projects}
+              tools={tools.tools}
+              visible={recordsPage === "delivery"}
+              onOpenManual={() => setRecordsPage("manual")}
+              onChooseProject={(project) => {
+                setProjectId(project.id);
+                const recent = launcher.sessions.find(
+                  (session) => session.info.projectPath === project.path,
+                );
+                if (recent) selectSession(recent);
+                else showLauncher();
+              }}
+            />
+          </div>
+        )}
+        {recordsPage === "manual" && (
+          <div className="workspace-records">
+            <TaskWorkbench
+              projects={projects.projects}
+              projectBusy={projects.busy || projects.loading}
+              projectError={projects.error}
+              draft={draft}
+              onDraftChange={setDraft}
+              onAddProject={projects.add}
+              onRefreshProjects={projects.refresh}
+              currentSession={
+                currentSession?.running ? currentSession.info : null
+              }
+            />
           </div>
         )}
         {!recordsOpen && !currentSession ? (

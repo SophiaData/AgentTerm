@@ -130,7 +130,6 @@ export function TaskCard({
     <article className="task-card">
       <div className="task-heading">
         <div>
-          <p className="eyebrow">当前任务</p>
           <h2>{document?.plan.goal ?? "待补全的任务计划"}</h2>
         </div>
         <span
@@ -145,60 +144,6 @@ export function TaskCard({
         <span>{projectName ?? displayPath(active.projectId)}</span>
         {document && <span>负责人 · {document.plan.owner}</span>}
       </div>
-      {document ? (
-        <section className="session-link-card" aria-label="关联 CLI 会话">
-          <div>
-            <strong>
-              {sessionLink ? "已关联 CLI 会话" : "尚未关联 CLI 会话"}
-            </strong>
-            <p>
-              {sessionLink
-                ? `${sessionLink.toolName} · ${sessionLink.id}`
-                : currentSession &&
-                    currentSession.projectPath === active.projectId
-                  ? `当前会话：${currentSession.toolName}`
-                  : "打开同一项目下的 CLI 会话后，可在这里明确关联。"}
-            </p>
-          </div>
-          {canAssociateSession ? (
-            <button
-              type="button"
-              className="ghost-button"
-              disabled={busy}
-              onClick={onAssociateSession}
-            >
-              关联当前会话
-            </button>
-          ) : null}
-          {canReassociate ? (
-            <div>
-              <p>
-                原会话结束后可关联当前会话，原关联记录保留。此操作不会自动执行任务。
-              </p>
-              <button
-                type="button"
-                className="ghost-button"
-                disabled={busy}
-                onClick={onReassociateSession}
-              >
-                将已接回任务关联到当前会话
-              </button>
-            </div>
-          ) : null}
-          {document.sessionLinkHistory?.length ? (
-            <details>
-              <summary>历史会话关联</summary>
-              <ul>
-                {document.sessionLinkHistory.map((link) => (
-                  <li key={link.id}>
-                    {link.toolName} · {link.id}
-                  </li>
-                ))}
-              </ul>
-            </details>
-          ) : null}
-        </section>
-      ) : null}
       {active.recoveryRequired ? (
         <section
           className="task-notice notice-attention"
@@ -342,6 +287,60 @@ export function TaskCard({
           ) : null}
         </section>
       )}
+      {document ? (
+        <section className="session-link-card" aria-label="关联 CLI 会话">
+          <div>
+            <strong>
+              {sessionLink ? "已关联 CLI 会话" : "尚未关联 CLI 会话"}
+            </strong>
+            <p>
+              {sessionLink
+                ? `${sessionLink.toolName} · ${sessionLink.id}`
+                : currentSession &&
+                    currentSession.projectPath === active.projectId
+                  ? `当前会话：${currentSession.toolName}`
+                  : "打开同一项目下的 CLI 会话后，可在这里明确关联。"}
+            </p>
+          </div>
+          {canAssociateSession ? (
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={busy}
+              onClick={onAssociateSession}
+            >
+              关联当前会话
+            </button>
+          ) : null}
+          {canReassociate ? (
+            <div>
+              <p>
+                原会话结束后可关联当前会话，原关联记录保留。此操作不会自动执行任务。
+              </p>
+              <button
+                type="button"
+                className="ghost-button"
+                disabled={busy}
+                onClick={onReassociateSession}
+              >
+                将已接回任务关联到当前会话
+              </button>
+            </div>
+          ) : null}
+          {document.sessionLinkHistory?.length ? (
+            <details>
+              <summary>历史会话关联</summary>
+              <ul>
+                {document.sessionLinkHistory.map((link) => (
+                  <li key={link.id}>
+                    {link.toolName} · {link.id}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
+        </section>
+      ) : null}
       {document ? (
         <>
           <section className="task-section" aria-labelledby="scope-title">
@@ -957,10 +956,16 @@ export default function TaskWorkbench({
       aria-labelledby="workbench-title"
       aria-busy={loading || busy}
     >
-      <div className="workbench-header">
+      <header className="workbench-header">
         <div>
           <h1 id="workbench-title">任务工作台</h1>
-          <p className="tool-detail">整理计划，跟进执行，核对每一次交付。</p>
+          <p className="sync-status" role="status">
+            {loading
+              ? "正在读取任务…"
+              : updated
+                ? `最近核对 ${updated}`
+                : "等待读取任务"}
+          </p>
         </div>
         <div className="workbench-toolbar">
           <span className="occupancy">
@@ -984,19 +989,9 @@ export default function TaskWorkbench({
             {loading ? "更新中…" : "刷新状态"}
           </button>
         </div>
-      </div>
-      <p className="sync-status" role="status">
-        {loading
-          ? "正在读取任务…"
-          : updated
-            ? `最近核对 ${updated} · 返回窗口时自动核对`
-            : "等待读取任务"}
-      </p>
+      </header>
       {needsSetup ? (
         <section className="setup-card">
-          <span className="setup-mark" aria-hidden="true">
-            01
-          </span>
           <h2>开始管理你的第一个任务</h2>
           <p>
             启用本地任务记录后，可以保存计划、关联文件，并在下次打开时继续查看。

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import AcpRichText from "./acp/AcpRichText";
 import DeliverySetup, { type DeliverySettings } from "./DeliverySetup";
+import { displayPath } from "./projects/displayPath";
 import type { Project } from "./projects/types";
+import { badgeLabel, type ToolStatus } from "./tools/types";
 import { phaseLabels } from "./workbenchState";
 
 async function invoke<T>(
@@ -21,6 +23,21 @@ type Action =
   | "republishPlan"
   | "abandon";
 type Inspector = "lookup" | "settings";
+type DetailTab = "overview" | "plan" | "runs";
+type TaskGroup = "attention" | "active" | "queued" | "ended";
+
+const groups: { id: TaskGroup; label: string }[] = [
+  { id: "attention", label: "待处理" },
+  { id: "active", label: "进行中" },
+  { id: "queued", label: "待接单" },
+  { id: "ended", label: "已结束" },
+];
+
+const detailTabs: { id: DetailTab; label: string }[] = [
+  { id: "overview", label: "概览" },
+  { id: "plan", label: "方案与验收" },
+  { id: "runs", label: "执行记录" },
+];
 
 const stages = {
   plan: "正在制定方案",
@@ -35,6 +52,13 @@ const stages = {
   released: "已记录手动发布",
   abandoned: "已结束",
 };
+
+const flowPhases: { label: string; stages: (keyof typeof stages)[] }[] = [
+  { label: "方案", stages: ["plan", "planApproval"] },
+  { label: "开发", stages: ["build", "unit"] },
+  { label: "复核", stages: ["review", "integration", "report"] },
+  { label: "上线", stages: ["releaseApproval", "approved", "released"] },
+];
 
 const outcomes: Record<string, string> = {
   running: "运行中",
@@ -141,6 +165,35 @@ function isEnded(entry: Entry) {
   return stage === "released" || stage === "abandoned";
 }
 
+function taskGroup(entry: Entry, view: View): TaskGroup {
+  const { task } = entry;
+  if (isEnded(entry)) return "ended";
+  const current = view.active?.id === entry.id;
+  if (
+    !task.eligible ||
+    task.registrationError ||
+    task.registration.state === "ambiguous" ||
+    task.flow?.hold ||
+    (current &&
+      (view.occupancy?.recoveryRequired ||
+        (task.flow && stageGuidance[task.flow.stage])))
+  )
+    return "attention";
+  return current ? "active" : "queued";
+}
+
+function matchesTask(entry: Entry, words: string[]) {
+  const issue = entry.task.registration.issue?.number;
+  const title = entry.task.source.title.toLowerCase();
+  return words.every((word) =>
+    /^#\d+$/.test(word)
+      ? word === `#${issue}`
+      : title.includes(word) ||
+        entry.id.toLowerCase().includes(word) ||
+        String(issue ?? "") === word,
+  );
+}
+
 function taskStatus(entry: Entry, view: View) {
   const { task, observedOnly } = entry;
   if (isEnded(entry) && task.flow) return stages[task.flow.stage];
@@ -156,13 +209,15 @@ function taskStatus(entry: Entry, view: View) {
 }
 
 function taskTone(entry: Entry, view: View) {
-  const { task } = entry;
-  if (isEnded(entry)) return "neutral";
-  if (task.registrationError || task.registration.state === "ambiguous")
+  const group = taskGroup(entry, view);
+  if (group === "ended") return "done";
+  if (
+    entry.task.registrationError ||
+    entry.task.registration.state === "ambiguous"
+  )
     return "error";
-  if (!task.eligible || task.flow?.hold) return "waiting";
-  if (!task.flow || view.active?.id !== entry.id) return "neutral";
-  return stageGuidance[task.flow.stage] ? "waiting" : "active";
+  if (group === "attention") return "waiting";
+  return group === "active" ? "active" : "neutral";
 }
 
 interface TaskStep {
@@ -186,6 +241,7 @@ function nextTaskStep(
   const { task } = entry;
   const flow = task.flow;
   const title = taskStatus(entry, view);
+  const current = view.active?.id === entry.id;
   if (isEnded(entry)) return { title, detail: flow?.disposition };
   if (!task.eligible)
     return {
@@ -211,14 +267,14 @@ function nextTaskStep(
       detail: "启用自动接单后，AgentTerm 才会派发任务。",
       action: "settings",
     };
-  if (flow && view.active?.id === entry.id) {
+  if (current) {
     if (view.occupancy?.recoveryRequired)
       return {
         title: "当前执行待核实",
         detail: "本机重启后需要核实旧执行。",
         tone: "waiting",
       };
-    if (stageGuidance[flow.stage])
+    if (flow && stageGuidance[flow.stage])
       return { title, detail: stageGuidance[flow.stage], tone: "waiting" };
     if (!view.paused) return { title };
   }
@@ -243,6 +299,23 @@ function nextTaskStep(
   return { title: "等待自动接单", detail: "GitHub Issue 已关联。" };
 }
 
+function assignedAgent(flow: Flow | null, settings: DeliverySettings | null) {
+  if (!flow || !settings) return undefined;
+  switch (flow.stage) {
+    case "plan":
+    case "planApproval":
+      return settings.agents.planner;
+    case "build": {
+      const role = flow.plan?.items.find((item) => item.id === flow.item)?.role;
+      return role === "frontend" || role === "backend"
+        ? settings.agents[role]
+        : undefined;
+    }
+    case "review":
+      return settings.agents.reviewer;
+  }
+}
+
 function TaskRow({
   entry,
   selected,
@@ -262,22 +335,23 @@ function TaskRow({
         type="button"
         className="delivery-task-row"
         aria-current={selected ? "true" : undefined}
+        data-task-id={entry.id}
         onClick={onSelect}
       >
-        <span className="delivery-row-copy">
-          <span className="delivery-row-title" title={entry.task.source.title}>
-            {entry.task.source.title}
-          </span>
-          <span className="delivery-row-meta">
-            {issue && (
-              <span className="delivery-row-issue">#{issue.number}</span>
-            )}
-            <span className="delivery-pill" data-tone={taskTone(entry, view)}>
-              {status}
-            </span>
-          </span>
+        <span
+          className="delivery-row-mark"
+          aria-hidden="true"
+          data-tone={taskTone(entry, view)}
+        />
+        <span className="delivery-row-title" title={entry.task.source.title}>
+          {entry.task.source.title}
         </span>
-        <span className="delivery-row-chevron" aria-hidden="true" />
+        <span className="delivery-row-issue">
+          {issue && `#${issue.number}`}
+        </span>
+        <span className="delivery-row-status" title={status}>
+          {status}
+        </span>
       </button>
     </li>
   );
@@ -481,110 +555,111 @@ function TaskActions({
   );
 }
 
-function TaskEvidence({ entry, flow }: { entry: Entry; flow: Flow }) {
+function TaskPlan({ entry }: { entry: Entry }) {
+  const plan = entry.task.flow?.plan;
+  if (!plan)
+    return <p className="delivery-empty">任务领取后会生成开工方案。</p>;
   return (
-    <>
-      {flow.plan && (
-        <details
-          className="delivery-disclosure"
-          open={flow.stage === "planApproval"}
-        >
-          <summary>方案与验收清单</summary>
-          <div className="delivery-evidence">
-            {entry.planVersion && (
-              <small>
-                方案版本 <code>{entry.planVersion}</code>
-              </small>
-            )}
-            <p>{flow.plan.interfaceContract}</p>
-            {flow.plan.items.length > 0 && (
-              <ol>
-                {flow.plan.items.map((item) => (
-                  <li key={item.id}>
-                    <strong>
-                      {item.id} · {item.role === "frontend" ? "前端" : "后端"}
-                    </strong>
-                    <p>{item.instruction}</p>
-                    {item.paths.length > 0 && <p>{item.paths.join("、")}</p>}
-                    <ul>
-                      {item.acceptance.map((check, index) => (
-                        <li key={index}>{check}</li>
-                      ))}
-                    </ul>
-                  </li>
-                ))}
-              </ol>
-            )}
-            <ul>
-              {flow.plan.acceptance.map((check, index) => (
-                <li key={index}>{check}</li>
-              ))}
-            </ul>
-          </div>
-        </details>
+    <div className="delivery-evidence">
+      {entry.planVersion && (
+        <small>
+          方案版本 <code>{entry.planVersion}</code>
+        </small>
       )}
-      {flow.attempts.length > 0 && (
-        <details className="delivery-disclosure" open>
-          <summary>
-            执行记录{" "}
-            <span className="delivery-count">{flow.attempts.length}</span>
-          </summary>
-          <ol className="delivery-timeline">
-            {[...flow.attempts].reverse().map((attempt) => (
-              <li key={`${attempt.step}-${attempt.number}`}>
-                <div className="delivery-attempt-heading">
-                  <strong>
-                    {stepLabels[attempt.step] ??
-                      (attempt.step.startsWith("build-")
-                        ? `开发与自验 · ${attempt.step.slice(6)}`
-                        : attempt.step)}
-                  </strong>
-                  <span data-outcome={attempt.outcome}>
-                    {outcomes[attempt.outcome] ?? attempt.outcome}
-                  </span>
-                </div>
-                <small>
-                  {attempt.runner} · 第 {attempt.number} 轮
-                  {attempt.timestamp && (
-                    <> · {beijingTime.format(new Date(attempt.timestamp))}</>
-                  )}
-                </small>
-                {attempt.summary && <p>{attempt.summary}</p>}
-                {attempt.acceptance.length > 0 && (
-                  <ul>
-                    {attempt.acceptance.map((item, index) => (
-                      <li key={index}>{item}</li>
-                    ))}
-                  </ul>
-                )}
-                {attempt.exitCode !== null && (
-                  <small>退出码 {attempt.exitCode}</small>
-                )}
-                {attempt.commit && (
-                  <small>
-                    提交 <code>{attempt.commit}</code>
-                  </small>
-                )}
-                {attempt.outputDigest && (
-                  <small>
-                    输出摘要 <code>{attempt.outputDigest}</code>
-                  </small>
-                )}
+      <h3>接口约定</h3>
+      <AcpRichText text={plan.interfaceContract} />
+      {plan.items.length > 0 && (
+        <>
+          <h3>工作项</h3>
+          <ol>
+            {plan.items.map((item) => (
+              <li key={item.id}>
+                <strong>
+                  {item.id} · {item.role === "frontend" ? "前端" : "后端"}
+                </strong>
+                <p>{item.instruction}</p>
+                {item.paths.length > 0 && <p>{item.paths.join("、")}</p>}
+                <ul>
+                  {item.acceptance.map((check, index) => (
+                    <li key={index}>{check}</li>
+                  ))}
+                </ul>
               </li>
             ))}
           </ol>
-        </details>
+        </>
       )}
-    </>
+      <h3>验收清单</h3>
+      <ul>
+        {plan.acceptance.map((check, index) => (
+          <li key={index}>{check}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function TaskRuns({ flow }: { flow: Flow | null }) {
+  const attempts = flow?.attempts ?? [];
+  if (!attempts.length) return <p className="delivery-empty">暂无执行记录。</p>;
+  return (
+    <ol className="delivery-timeline">
+      {[...attempts].reverse().map((attempt) => (
+        <li key={`${attempt.step}-${attempt.number}`}>
+          <div className="delivery-attempt-heading">
+            <strong>
+              {stepLabels[attempt.step] ??
+                (attempt.step.startsWith("build-")
+                  ? `开发与自验 · ${attempt.step.slice(6)}`
+                  : attempt.step)}
+            </strong>
+            <span data-outcome={attempt.outcome}>
+              {outcomes[attempt.outcome] ?? attempt.outcome}
+            </span>
+          </div>
+          <small>
+            {attempt.runner} · 第 {attempt.number} 轮
+            {attempt.timestamp && (
+              <> · {beijingTime.format(new Date(attempt.timestamp))}</>
+            )}
+          </small>
+          {attempt.summary && <p>{attempt.summary}</p>}
+          {attempt.acceptance.length > 0 && (
+            <ul>
+              {attempt.acceptance.map((item, index) => (
+                <li key={index}>{item}</li>
+              ))}
+            </ul>
+          )}
+          {attempt.exitCode !== null && (
+            <small>退出码 {attempt.exitCode}</small>
+          )}
+          {attempt.commit && (
+            <small>
+              提交 <code>{attempt.commit}</code>
+            </small>
+          )}
+          {attempt.outputDigest && (
+            <small>
+              输出摘要 <code>{attempt.outputDigest}</code>
+            </small>
+          )}
+        </li>
+      ))}
+    </ol>
   );
 }
 
 export default function TeambitionDelivery({
   projects,
+  tools = [],
+  visible = true,
   onChooseProject,
   onOpenManual,
 }: {
   projects: Project[];
+  tools?: ToolStatus[];
+  visible?: boolean;
   onChooseProject: (project: Project) => void;
   onOpenManual?: () => void;
 }) {
@@ -599,14 +674,20 @@ export default function TeambitionDelivery({
   const [toolPanel, setToolPanel] = useState<Inspector | null>(null);
   const [lookupInput, setLookupInput] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>();
+  const [filter, setFilter] = useState<TaskGroup | "all">("all");
+  const [query, setQuery] = useState("");
+  const [detailTab, setDetailTab] = useState<{ id: string; tab: DetailTab }>();
   const [lookup, setLookup] = useState<Lookup>();
   const requestId = useRef(0);
   const inFlight = useRef(false);
   const mounted = useRef(false);
-  const inspectorScroll = useRef<HTMLElement>(null);
+  const inspectorScroll = useRef<HTMLDivElement>(null);
   const detailHeading = useRef<HTMLHeadingElement>(null);
-  const queueHeading = useRef<HTMLHeadingElement>(null);
-  const focusTarget = useRef<"queue" | "detail" | null>(null);
+  const queue = useRef<HTMLElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const focusTarget = useRef<{ area: "list" | "detail"; id?: string } | null>(
+    null,
+  );
 
   const refresh = async () => {
     const id = ++requestId.current;
@@ -628,7 +709,6 @@ export default function TeambitionDelivery({
       )
       .catch(() => undefined);
     window.addEventListener("focus", refresh);
-    void refresh();
     return () => {
       window.removeEventListener("focus", refresh);
       mounted.current = false;
@@ -638,13 +718,24 @@ export default function TeambitionDelivery({
   }, []);
 
   useEffect(() => {
-    if (focusTarget.current === "detail") {
+    const target = focusTarget.current;
+    if (target?.area === "detail") {
       if (inspectorScroll.current) inspectorScroll.current.scrollTop = 0;
       detailHeading.current?.focus({ preventScroll: true });
     }
-    if (focusTarget.current === "queue") queueHeading.current?.focus();
+    if (target?.area === "list") {
+      const row = Array.from(
+        queue.current?.querySelectorAll<HTMLButtonElement>("[data-task-id]") ??
+          [],
+      ).find((button) => button.dataset.taskId === target.id);
+      (row ?? search.current)?.focus();
+    }
     focusTarget.current = null;
   }, [toolPanel, selectedId]);
+
+  useEffect(() => {
+    if (visible) void refresh();
+  }, [visible]);
 
   const run = async (work: () => Promise<void>, scan = false) => {
     if (inFlight.current || readError) return;
@@ -690,14 +781,31 @@ export default function TeambitionDelivery({
 
   const { settings, occupancy, active, entries } = view;
   const controlsBusy = busy || !!readError;
-  const queue = entries.filter((item) => !isEnded(item));
-  const archive = entries.filter(isEnded);
+  const tasks = active ? [active, ...entries] : entries;
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const grouped = groups.map((group) => {
+    const items = tasks.filter((item) => taskGroup(item, view) === group.id);
+    return {
+      ...group,
+      items,
+      matching: items.filter((item) => matchesTask(item, words)),
+    };
+  });
+  const shownGroups = grouped.filter(
+    (group) => filter === "all" || group.id === filter,
+  );
+  const shownTasks = shownGroups.flatMap((group) => group.matching);
   const selected =
     selectedId === undefined
-      ? (active ?? queue[0])
-      : selectedId === active?.id
-        ? active
-        : entries.find((item) => item.id === selectedId);
+      ? shownTasks[0]
+      : tasks.find((item) => item.id === selectedId);
+  const selectedIndex = shownTasks.findIndex(
+    (item) => item.id === selected?.id,
+  );
+  const previousTask =
+    selectedIndex > 0 ? shownTasks[selectedIndex - 1] : undefined;
+  const nextTask =
+    selectedIndex >= 0 ? shownTasks[selectedIndex + 1] : undefined;
   const selectedFlow = selected?.task.flow;
   const selectedIsActive = !!active && selected?.id === active.id;
   const found =
@@ -711,6 +819,29 @@ export default function TeambitionDelivery({
       : selected
         ? "preview"
         : "closed";
+  const tab =
+    (detailTab && selected?.id === detailTab.id ? detailTab.tab : undefined) ??
+    (selectedFlow?.stage === "planApproval"
+      ? "plan"
+      : selectedFlow?.stage === "releaseApproval" || selectedFlow?.hold
+        ? "runs"
+        : "overview");
+  const issue = selected?.task.registration.issue;
+  const lastRun = selectedFlow?.attempts.at(-1);
+  const configuredAgent = assignedAgent(selectedFlow ?? null, settings);
+  const detectedTool = tools.find((tool) => tool.id === configuredAgent);
+  const currentRunner =
+    selectedIsActive &&
+    !occupancy?.recoveryRequired &&
+    !selectedFlow?.hold &&
+    lastRun &&
+    ["running", "processing"].includes(lastRun.outcome);
+  const project = projects.find((item) =>
+    selectedFlow?.projectId
+      ? item.id === selectedFlow.projectId
+      : settings?.projectDir &&
+        displayPath(item.path) === displayPath(settings.projectDir),
+  );
   const scanTime =
     view.lastScanAt ??
     (view.lastScanSlot === null ? null : view.lastScanSlot * 3_600_000);
@@ -785,21 +916,27 @@ export default function TeambitionDelivery({
       detailHeading.current?.focus({ preventScroll: true });
       return;
     }
-    focusTarget.current = "detail";
+    focusTarget.current = { area: "detail" };
     setToolPanel(null);
     setSelectedId(id);
   };
   const closeInspector = () => {
-    focusTarget.current = "queue";
+    focusTarget.current = {
+      area: toolPanel && selectedId && selected ? "detail" : "list",
+      id: selected?.id,
+    };
     setToolPanel(null);
-    setSelectedId(null);
+    if (!toolPanel) {
+      setSelectedId(null);
+      setDetailTab(undefined);
+    }
   };
   const showTool = (panel: Inspector) => {
     if (toolPanel === panel) {
       closeInspector();
       return;
     }
-    focusTarget.current = "detail";
+    focusTarget.current = { area: "detail" };
     setToolPanel(panel);
   };
   const act = (action: Action, detail = "") => {
@@ -836,6 +973,14 @@ export default function TeambitionDelivery({
       ))}
     </ul>
   );
+  const chooseTab = (next: DetailTab) => {
+    if (selected) setDetailTab({ id: selected.id, tab: next });
+  };
+  const clearFilters = () => {
+    setQuery("");
+    setFilter("all");
+    search.current?.focus();
+  };
 
   return (
     <section className="delivery-workspace" aria-label="Teambition 接单工作台">
@@ -913,52 +1058,132 @@ export default function TeambitionDelivery({
       )}
 
       <div className="delivery-board" data-inspector={inspector}>
-        <div className="delivery-queue">
-          {(occupancy || active) && (
-            <section className="delivery-occupancy" aria-label="本机执行">
-              <span className="delivery-occupancy-label">本机执行</span>
-              <strong title={occupantTitle}>{occupantTitle}</strong>
-              <span
-                className="delivery-pill"
-                data-tone={
-                  occupancy?.recoveryRequired
-                    ? "waiting"
-                    : active
-                      ? taskTone(active, view)
-                      : "neutral"
-                }
-              >
-                {occupantStatus}
-              </span>
-              {manual && onOpenManual && (
-                <button
-                  type="button"
-                  className="delivery-text-button"
-                  onClick={onOpenManual}
+        <section
+          className="delivery-queue"
+          aria-label="接单队列"
+          ref={queue}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.defaultPrevented) return;
+            const current = (
+              event.target as HTMLElement
+            ).closest<HTMLButtonElement>("[data-task-id]");
+            if (!current) return;
+            if (event.key === "Escape" && selected) {
+              event.stopPropagation();
+              closeInspector();
+              return;
+            }
+            if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+            const rows = Array.from(
+              queue.current?.querySelectorAll<HTMLButtonElement>(
+                "[data-task-id]",
+              ) ?? [],
+            );
+            const offset = event.key === "ArrowUp" ? -1 : 1;
+            const target = rows[rows.indexOf(current) + offset];
+            if (target) {
+              event.preventDefault();
+              target.focus();
+            }
+          }}
+        >
+          <div className="delivery-list-tools">
+            <form
+              onSubmit={(event) => event.preventDefault()}
+              role="search"
+              className="delivery-search"
+            >
+              <input
+                ref={search}
+                type="search"
+                aria-label="搜索已同步任务"
+                placeholder="搜索标题或 Issue 编号"
+                value={query}
+                maxLength={140}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </form>
+            <select
+              aria-label="筛选任务状态"
+              className="delivery-filter"
+              value={filter}
+              onChange={(event) =>
+                setFilter(event.target.value as TaskGroup | "all")
+              }
+            >
+              <option value="all">全部状态 ({tasks.length})</option>
+              {grouped.map((group) => (
+                <option key={group.id} value={group.id}>
+                  {group.label} ({group.items.length})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="delivery-list-scroll">
+            {(occupancy || active) && (
+              <section className="delivery-occupancy" aria-label="本机执行">
+                <div className="delivery-occupancy-copy">
+                  <span className="delivery-occupancy-label">本机执行</span>
+                  <strong title={occupantTitle}>{occupantTitle}</strong>
+                </div>
+                <span
+                  className="delivery-pill"
+                  data-tone={
+                    occupancy?.recoveryRequired
+                      ? "waiting"
+                      : active
+                        ? taskTone(active, view)
+                        : "neutral"
+                  }
                 >
-                  查看本地任务
+                  {occupantStatus}
+                </span>
+                {manual && onOpenManual && (
+                  <button
+                    type="button"
+                    className="delivery-text-button"
+                    onClick={onOpenManual}
+                  >
+                    查看本地任务
+                  </button>
+                )}
+                {active && (
+                  <button
+                    type="button"
+                    className="delivery-text-button"
+                    onClick={() => selectTask(active.id)}
+                  >
+                    查看当前任务
+                  </button>
+                )}
+              </section>
+            )}
+            {shownTasks.length ? (
+              shownGroups
+                .filter((group) => group.matching.length > 0)
+                .map((group) => (
+                  <section
+                    key={group.id}
+                    aria-labelledby={`delivery-group-${group.id}`}
+                    className="delivery-group"
+                    data-group={group.id}
+                  >
+                    <div className="delivery-group-heading">
+                      <h2 id={`delivery-group-${group.id}`}>{group.label}</h2>
+                      <span className="delivery-count">
+                        {group.matching.length}
+                      </span>
+                    </div>
+                    {list(group.matching)}
+                  </section>
+                ))
+            ) : filter !== "all" || query.trim() ? (
+              <div className="delivery-list-empty">
+                <p>没有符合当前条件的任务。</p>
+                <button className="delivery-text-button" onClick={clearFilters}>
+                  清除筛选
                 </button>
-              )}
-              {active && (
-                <button
-                  type="button"
-                  className="delivery-text-button"
-                  onClick={() => selectTask(active.id)}
-                >
-                  查看当前任务
-                </button>
-              )}
-            </section>
-          )}
-          <section aria-labelledby="delivery-queue-heading">
-            <div className="delivery-queue-header">
-              <h2 id="delivery-queue-heading" ref={queueHeading} tabIndex={-1}>
-                接单队列
-              </h2>
-              <span className="delivery-count">{queue.length}</span>
-            </div>
-            {queue.length > 0 ? (
-              list(queue)
+              </div>
             ) : (
               <p className="delivery-empty">
                 {settings
@@ -968,47 +1193,85 @@ export default function TeambitionDelivery({
                   : "配置 Teambition 来源后即可查看队列。"}
               </p>
             )}
-            {archive.length > 0 && (
-              <details className="delivery-disclosure delivery-archive">
-                <summary>
-                  已结束{" "}
-                  <span className="delivery-count">{archive.length}</span>
-                </summary>
-                {list(archive)}
-              </details>
-            )}
-          </section>
-        </div>
+          </div>
+        </section>
 
         {inspector !== "closed" && (
           <section
             className="delivery-inspector"
             aria-labelledby="delivery-detail-heading"
-            ref={inspectorScroll}
             onKeyDown={(event) => {
-              if (event.key === "Escape") closeInspector();
+              if (
+                event.key === "Escape" &&
+                !event.nativeEvent.isComposing &&
+                !event.defaultPrevented
+              ) {
+                event.stopPropagation();
+                closeInspector();
+              }
             }}
           >
             <div className="delivery-inspector-bar">
-              {!toolPanel && selected && nextStep?.title !== selectedStatus && (
-                <span
-                  className="delivery-pill"
-                  data-tone={taskTone(selected, view)}
-                >
-                  {selectedStatus}
-                </span>
+              {!toolPanel && selected && (
+                <>
+                  <div className="delivery-inspector-reference">
+                    {issue ? (
+                      <span className="delivery-row-issue">
+                        #{issue.number}
+                      </span>
+                    ) : (
+                      <span>Teambition</span>
+                    )}
+                    <span
+                      className="delivery-pill"
+                      data-tone={taskTone(selected, view)}
+                    >
+                      {nextStep?.title === selectedStatus
+                        ? groups.find(
+                            (group) => group.id === taskGroup(selected, view),
+                          )?.label
+                        : selectedStatus}
+                    </span>
+                  </div>
+                  {selectedIndex >= 0 && shownTasks.length > 1 && (
+                    <div className="delivery-neighbours" aria-label="切换任务">
+                      <button
+                        type="button"
+                        className="delivery-icon-button"
+                        aria-label="上一项任务"
+                        title="上一项任务"
+                        disabled={!previousTask}
+                        onClick={() =>
+                          previousTask && selectTask(previousTask.id)
+                        }
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        className="delivery-icon-button"
+                        aria-label="下一项任务"
+                        title="下一项任务"
+                        disabled={!nextTask}
+                        onClick={() => nextTask && selectTask(nextTask.id)}
+                      >
+                        ↓
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
               <button
                 type="button"
                 className="delivery-inspector-close"
                 onClick={closeInspector}
               >
-                <span aria-hidden="true">←</span> 返回队列
+                {toolPanel ? "返回" : "返回队列"}
               </button>
             </div>
 
             {toolPanel === "settings" ? (
-              <>
+              <div className="delivery-inspector-scroll" ref={inspectorScroll}>
                 <h2
                   id="delivery-detail-heading"
                   className="delivery-detail-title"
@@ -1077,9 +1340,9 @@ export default function TeambitionDelivery({
                     }
                   />
                 )}
-              </>
+              </div>
             ) : toolPanel === "lookup" ? (
-              <>
+              <div className="delivery-inspector-scroll" ref={inspectorScroll}>
                 <h2
                   id="delivery-detail-heading"
                   className="delivery-detail-title"
@@ -1149,10 +1412,13 @@ export default function TeambitionDelivery({
                     )}
                   </div>
                 )}
-              </>
+              </div>
             ) : (
               selected && (
-                <>
+                <div
+                  className="delivery-inspector-scroll"
+                  ref={inspectorScroll}
+                >
                   <h2
                     id="delivery-detail-heading"
                     className="delivery-detail-title"
@@ -1161,6 +1427,49 @@ export default function TeambitionDelivery({
                   >
                     {selected.task.source.title}
                   </h2>
+                  <div className="delivery-context">
+                    {(project || settings) && (
+                      <span>{project?.name ?? settings?.githubRepo}</span>
+                    )}
+                    {currentRunner && lastRun ? (
+                      <span>
+                        {lastRun.runner} · {outcomes[lastRun.outcome]}
+                      </span>
+                    ) : (
+                      configuredAgent && (
+                        <span>
+                          {agents[configuredAgent]}
+                          {detectedTool &&
+                            ` · ${badgeLabel(detectedTool.state)}`}
+                        </span>
+                      )
+                    )}
+                    {selectedFlow?.item && (
+                      <span>工作项 {selectedFlow.item}</span>
+                    )}
+                    {selectedFlow && (
+                      <details key={selected.id} className="delivery-commit">
+                        <summary>提交 {selectedFlow.head.slice(0, 10)}</summary>
+                        <code>{selectedFlow.head}</code>
+                      </details>
+                    )}
+                  </div>
+                  {selectedIsActive && selectedFlow && !isEnded(selected) && (
+                    <ol className="delivery-phases" aria-label="交付阶段">
+                      {flowPhases.map((phase) => (
+                        <li
+                          key={phase.label}
+                          aria-current={
+                            phase.stages.includes(selectedFlow.stage)
+                              ? "step"
+                              : undefined
+                          }
+                        >
+                          {phase.label}
+                        </li>
+                      ))}
+                    </ol>
+                  )}
                   {nextStep && (
                     <div
                       className="delivery-next-step"
@@ -1171,22 +1480,6 @@ export default function TeambitionDelivery({
                         {nextStep.detail && (
                           <p role={selectedFlow?.hold ? "alert" : undefined}>
                             {nextStep.detail}
-                          </p>
-                        )}
-                        {selectedIsActive &&
-                          selectedFlow?.stage === "plan" &&
-                          settings &&
-                          selectedFlow.attempts.length === 0 && (
-                            <p>方案由 {agents[settings.agents.planner]} 制定</p>
-                          )}
-                        {selectedFlow?.item && (
-                          <p>
-                            当前工作项 <code>{selectedFlow.item}</code>
-                          </p>
-                        )}
-                        {selectedFlow && (
-                          <p>
-                            提交 <code>{selectedFlow.head}</code>
                           </p>
                         )}
                       </div>
@@ -1238,32 +1531,52 @@ export default function TeambitionDelivery({
                   )}
                   <TaskLinks
                     entry={selected}
-                    project={projects.find(
-                      (project) => project.id === selectedFlow?.projectId,
-                    )}
+                    project={project}
                     onChooseProject={onChooseProject}
                     onError={setActionError}
                   />
-                  {selected.task.source.note && (
-                    <details
-                      key={selected.id}
-                      className="delivery-disclosure"
-                      open={!selectedFlow}
-                    >
-                      <summary>原任务说明</summary>
-                      <div className="delivery-source-note">
-                        <AcpRichText text={selected.task.source.note} />
-                      </div>
-                    </details>
-                  )}
-                  {selectedFlow && (
-                    <TaskEvidence
-                      key={`${selected.id}:${selectedFlow.stage}`}
-                      entry={selected}
-                      flow={selectedFlow}
-                    />
-                  )}
-                </>
+                  <nav
+                    className="delivery-detail-nav"
+                    aria-label="任务详情视图"
+                  >
+                    {detailTabs.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        aria-pressed={item.id === tab}
+                        aria-controls="delivery-tab-content"
+                        onClick={() => chooseTab(item.id)}
+                      >
+                        {item.label}
+                        {item.id === "runs" &&
+                          !!selectedFlow?.attempts.length && (
+                            <span className="delivery-count" aria-hidden="true">
+                              {selectedFlow.attempts.length}
+                            </span>
+                          )}
+                      </button>
+                    ))}
+                  </nav>
+                  <div
+                    id="delivery-tab-content"
+                    className="delivery-tab-content"
+                  >
+                    {tab === "overview" && (
+                      <section
+                        className="delivery-source-note"
+                        aria-label="原任务说明"
+                      >
+                        {selected.task.source.note ? (
+                          <AcpRichText text={selected.task.source.note} />
+                        ) : (
+                          <p>原任务没有补充说明。</p>
+                        )}
+                      </section>
+                    )}
+                    {tab === "plan" && <TaskPlan entry={selected} />}
+                    {tab === "runs" && <TaskRuns flow={selectedFlow ?? null} />}
+                  </div>
+                </div>
               )
             )}
           </section>
