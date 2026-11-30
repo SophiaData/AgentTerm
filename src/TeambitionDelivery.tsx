@@ -719,16 +719,21 @@ export default function TeambitionDelivery({
 
   useEffect(() => {
     const target = focusTarget.current;
-    if (target?.area === "detail") {
-      if (inspectorScroll.current) inspectorScroll.current.scrollTop = 0;
-      detailHeading.current?.focus({ preventScroll: true });
-    }
-    if (target?.area === "list") {
-      const row = Array.from(
+    const row =
+      target?.id &&
+      Array.from(
         queue.current?.querySelectorAll<HTMLButtonElement>("[data-task-id]") ??
           [],
       ).find((button) => button.dataset.taskId === target.id);
-      (row ?? search.current)?.focus();
+    if (target?.area === "detail") {
+      if (inspectorScroll.current) inspectorScroll.current.scrollTop = 0;
+      detailHeading.current?.focus({ preventScroll: true });
+      if (row && row.getClientRects().length > 0) {
+        row.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    }
+    if (target?.area === "list") {
+      (row || search.current)?.focus();
     }
     focusTarget.current = null;
   }, [toolPanel, selectedId]);
@@ -797,7 +802,7 @@ export default function TeambitionDelivery({
   const shownTasks = shownGroups.flatMap((group) => group.matching);
   const selected =
     selectedId === undefined
-      ? shownTasks[0]
+      ? (tasks.find((item) => item.id === detailTab?.id) ?? shownTasks[0])
       : tasks.find((item) => item.id === selectedId);
   const selectedIndex = shownTasks.findIndex(
     (item) => item.id === selected?.id,
@@ -916,7 +921,7 @@ export default function TeambitionDelivery({
       detailHeading.current?.focus({ preventScroll: true });
       return;
     }
-    focusTarget.current = { area: "detail" };
+    focusTarget.current = { area: "detail", id };
     setToolPanel(null);
     setSelectedId(id);
   };

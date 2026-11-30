@@ -489,3 +489,31 @@ it("keeps the selected task and evidence view when the same task changes group o
     detail.getByRole("button", { name: "执行记录", pressed: true }),
   ).toBeTruthy();
 });
+
+it("keeps an automatic preview on the task whose evidence is open after a new task comes first", async () => {
+  const base = view("planApproval");
+  let current: Omit<typeof base, "active"> & {
+    active: typeof base.active | null;
+  } = {
+    ...base,
+    active: null,
+  };
+  let notify: (() => void) | undefined;
+  listen.mockImplementation((_event, handler: () => void) => {
+    notify = handler;
+    return Promise.resolve(() => {});
+  });
+  invoke.mockImplementation(() => Promise.resolve(current));
+  render(<TeambitionDelivery projects={[]} onChooseProject={() => {}} />);
+  const detail = within(await screen.findByRole("region", { name: "联测 B" }));
+  fireEvent.click(detail.getByRole("button", { name: "执行记录" }));
+  expect(detail.getByText("暂无执行记录。")).toBeTruthy();
+  current = base;
+  notify?.();
+  await screen.findByRole("region", { name: "待处理" });
+  expect(detail.getByRole("heading", { name: "联测 B" })).toBeTruthy();
+  expect(
+    detail.getByRole("button", { name: "执行记录", pressed: true }),
+  ).toBeTruthy();
+  expect(detail.queryByRole("button", { name: "确认这版方案" })).toBeNull();
+});
