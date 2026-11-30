@@ -205,14 +205,14 @@ impl Sources<'_> {
         Ok(identity)
     }
 
-    pub(super) fn eligible_ids(&self, identity: &Identity) -> Result<BTreeSet<String>, String> {
+    pub(super) fn list(&self, identity: &Identity) -> Result<Vec<Source>, String> {
         let tql = format!(
             "projectId = \"{}\" AND executorId = me() AND isDone = false ORDER BY updated DESC",
             self.config.source_project
         );
         let mut token = None;
         let mut seen = BTreeSet::new();
-        let mut eligible = BTreeSet::new();
+        let mut eligible = Vec::new();
         for _ in 0..1000 {
             let mut args = strings(&[
                 "task",
@@ -232,13 +232,13 @@ impl Sources<'_> {
             let page: TbPage = parse(&output, "Teambition 任务列表")?;
             let previous = seen.len();
             for row in page.result {
-                seen.insert(row.task_id.clone());
-                if row.eligible(self.config, identity) {
-                    eligible.insert(row.task_id);
+                if seen.insert(row.task_id.clone()) && row.eligible(self.config, identity) {
+                    eligible.push(row.source()?);
                 }
             }
             token = page.next_page_token.filter(|value| !value.is_empty());
             if token.is_none() {
+                eligible.sort_by(|a, b| a.id.cmp(&b.id));
                 return Ok(eligible);
             }
             if seen.len() == previous {
@@ -248,30 +248,64 @@ impl Sources<'_> {
         Err("Teambition 分页超出上限，保留上次接单状态".into())
     }
 
-    pub(super) fn source(&self, id: &str, identity: &Identity) -> Result<Option<Source>, String> {
+    fn detail(&self, id: &str, fields: &str) -> Result<Option<TbTask>, String> {
         if !model::tb_id(id) {
             return Err("Teambition 任务编号无效".into());
         }
-        let fields = format!("{TB_FIELDS},note");
         let args = strings(&[
             "task",
             "query",
             "--task-id",
             id,
             "--fields",
-            &fields,
+            fields,
             "--json",
         ]);
         let output = call("teambition-cli", args, vec![], self.cwd, self.cancelled)?;
         let page: TbPage = parse(&output, "Teambition 任务详情")?;
-        if page.result.len() > 1 || page.result.first().is_some_and(|row| row.task_id != id) {
+        if page.result.len() > 1
+            || page.result.first().is_some_and(|row| row.task_id != id)
+            || page.next_page_token.is_some_and(|token| !token.is_empty())
+        {
             return Err("Teambition 详情与请求的任务不匹配".into());
         }
-        page.result
-            .into_iter()
-            .find(|row| row.eligible(self.config, identity))
+        Ok(page.result.into_iter().next())
+    }
+
+    pub(super) fn source(&self, id: &str, identity: &Identity) -> Result<Option<Source>, String> {
+        let fields = format!("{TB_FIELDS},note");
+        self.detail(id, &fields)?
+            .filter(|row| row.eligible(self.config, identity))
             .map(TbTask::source)
             .transpose()
+    }
+
+    pub(super) fn inspect(&self, id: &str) -> Result<(String, Option<String>), String> {
+        let identity = self.identity()?;
+        let Some(row) = self.detail(id, TB_FIELDS)? else {
+            return Ok((
+                "Teambition 中没有找到这张任务，或当前账号无权查看".into(),
+                None,
+            ));
+        };
+        if row.project_id != self.config.source_project {
+            return Ok(("这张任务不在已配置的 Teambition 项目中".into(), None));
+        }
+        if row.executor_id.as_deref() != Some(&identity.user_id) {
+            return Ok(("这张任务的执行人不是当前接单账号".into(), None));
+        }
+        let reason = if row.is_done || row.is_archived {
+            "这张任务已完成或已归档"
+        } else if !row.parent_task_id.as_deref().is_some_and(model::tb_id) {
+            "这是父任务。自动接单范围是分配给你的未完成子任务"
+        } else if !self.config.only_task_ids.is_empty()
+            && !self.config.only_task_ids.iter().any(|task| task == id)
+        {
+            "这张子任务不在当前指定的任务范围内"
+        } else {
+            "符合接单条件。可立即扫描查看当前队列和 Issue"
+        };
+        Ok((reason.into(), Some(row.content)))
     }
 }
 
@@ -330,6 +364,9 @@ impl Sources<'_> {
         ids: &BTreeSet<String>,
     ) -> Result<BTreeMap<String, Vec<Issue>>, String> {
         let mut matched: BTreeMap<String, Vec<Issue>> = BTreeMap::new();
+        if ids.is_empty() {
+            return Ok(matched);
+        }
         for page in 1..=1000 {
             // A bounded transport page is independent of the number of issues
             // in the repo. Retrieve only identity fields and the marker flag.

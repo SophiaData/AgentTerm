@@ -22,6 +22,100 @@ fn time(value: &str) -> DateTime<Utc> {
     value.parse().unwrap()
 }
 
+#[test]
+fn setup_version_prevents_stale_enable_and_preview_does_not_write_delivery_state() {
+    let root = tempfile::tempdir().unwrap();
+    let delivery = super::Delivery::default();
+    delivery.configure(root.path().to_owned()).unwrap();
+    let initial = Config::preview(ID.into(), "Fixture".into(), "example/fixture".into());
+    assert!(initial.validate().is_ok());
+    assert!(initial.validate_execution().is_err());
+    delivery
+        .change_settings(None, |_, _| Ok(initial.clone()))
+        .unwrap();
+    assert!(!root.path().join(STATE_FILE).exists());
+    let version = json_digest(&initial).unwrap();
+    delivery
+        .change_settings(Some(&version), |previous, _| {
+            let mut paused = previous.unwrap();
+            paused.enabled = false;
+            Ok(paused)
+        })
+        .unwrap();
+    assert!(
+        delivery
+            .change_settings(Some(&version), |_, _| Ok(initial))
+            .is_err()
+    );
+    assert!(!delivery.config().unwrap().unwrap().enabled);
+}
+
+#[test]
+fn manual_scan_keeps_distinct_same_hour_receipts_and_preview_is_not_dispatchable() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = config(root.path());
+    let automatic_scope = config.intake_scope().unwrap();
+    config.preview_only = true;
+    assert_ne!(config.intake_scope().unwrap(), automatic_scope);
+    let old_time = time("2026-11-30T10:00:15+08:00");
+    let new_time = time("2026-11-30T10:12:00+08:00");
+    let slot = scan_slot(old_time).unwrap();
+    let binding = config.identity().unwrap();
+    let db = Db {
+        binding: binding.clone(),
+        intake_scope: automatic_scope.clone(),
+        scanned_slot: Some(slot),
+        reconciled_scan_at: Some(old_time),
+        ..Db::default()
+    };
+    let snapshot: intake::Scan = serde_json::from_value(json!({
+        "slot": slot, "binding": binding, "scope": automatic_scope, "executorId": ID,
+        "entries": [], "collectedAt": new_time,
+    }))
+    .unwrap();
+    assert!(snapshot.valid_for(&db, &db.binding, &db.intake_scope, slot));
+    assert!(!snapshot.reconciled(&db));
+    assert!(!snapshot.valid_for(&db, &db.binding, &config.intake_scope().unwrap(), slot));
+    let delivery = super::Delivery::default();
+    delivery.configure(root.path().to_owned()).unwrap();
+    assert!(
+        delivery
+            .collect_scan(&|| time("2026-11-30T23:00:00+08:00"), true, &|| {})
+            .unwrap_err()
+            .contains("夜间暂停")
+    );
+    assert!(!root.path().join(SCAN_FILE).exists());
+}
+
+#[test]
+fn shows_manual_occupancy_alongside_preview_and_canonicalizes_task_links() {
+    let root = tempfile::tempdir().unwrap();
+    let delivery = super::Delivery::default();
+    delivery.configure(root.path().to_owned()).unwrap();
+    let config = Config::preview(ID.into(), "Fixture".into(), "example/fixture".into());
+    write_json(&root.path().join(CONFIG_FILE), &config).unwrap();
+    let state = TaskLedgerState::default();
+    state.configure(root.path().join("ledger.log")).unwrap();
+    let ledger = state.ledger().unwrap();
+    ledger.initialize().unwrap();
+    ledger.claim("manual", "project", &state.owner_id).unwrap();
+    let scan = json!({ "slot": 100, "binding": config.identity().unwrap(), "scope": config.intake_scope().unwrap(),
+        "executorId": ID, "entries": [task(None).source], "previewIssues": { (ID): [issue(17, true)] } });
+    write_json(&root.path().join(SCAN_FILE), &scan).unwrap();
+    let before = ledger.snapshot().unwrap();
+    let view = delivery.view(&state).unwrap();
+    assert!(view.active.is_none());
+    assert!(!view.occupancy.unwrap().managed);
+    assert_eq!(view.entries.len(), 1);
+    assert!(view.entries[0].observed_only);
+    assert_eq!(view.entries[0].task.issue().unwrap().number, 17);
+    assert_eq!(ledger.snapshot().unwrap(), before);
+    let url =
+        format!("https://www.teambition.com/project/{ID}/tasks/scrum/task/{SECOND}?source=desktop");
+    assert_eq!(super::task_id_from_input(&url), Some(SECOND));
+    assert!(super::task_id_from_input(&format!("https://example.test/task/{SECOND}")).is_none());
+}
+
 fn config(dir: &Path) -> Config {
     let check = Check {
         program: std::env::current_exe().unwrap(),
@@ -29,6 +123,7 @@ fn config(dir: &Path) -> Config {
     };
     Config {
         enabled: true,
+        preview_only: false,
         source_project: ID.into(),
         source_executor: "Fixture".into(),
         github_repo: "example/fixture".into(),
@@ -71,6 +166,7 @@ fn task(flow: Option<Workflow>) -> Task {
         registration: Registration::Linked {
             issue: issue(17, false),
         },
+        registration_error: None,
         flow,
     }
 }

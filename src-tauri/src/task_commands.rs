@@ -165,7 +165,9 @@ impl TaskLedgerState {
 
     pub(crate) fn workbench(&self) -> Result<WorkbenchView, String> {
         let ledger = self.ledger()?;
-        let snapshot = ledger.snapshot().map_err(|error| error.to_string())?;
+        let snapshot = ledger
+            .snapshot_with_retry()
+            .map_err(|error| error.to_string())?;
         if snapshot
             .active
             .as_ref()
@@ -196,7 +198,11 @@ impl TaskLedgerState {
             None
         };
         // Never combine an old document with a new task from another window.
-        if ledger.snapshot().map_err(|error| error.to_string())? != snapshot {
+        if ledger
+            .snapshot_with_retry()
+            .map_err(|error| error.to_string())?
+            != snapshot
+        {
             return Err("任务状态已变化，请刷新".into());
         }
         let dispatch_active = self

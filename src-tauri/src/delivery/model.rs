@@ -12,6 +12,7 @@ use std::{
 pub(super) const TRIES: usize = 3;
 pub(super) const PREFIX: &str = "teambition-";
 pub(super) const CONFIG_FILE: &str = "agentterm-delivery-config.json";
+pub(super) const CONFIG_LIMIT: u64 = 64 * 1024;
 pub(super) const STATE_FILE: &str = "agentterm-delivery-state.json";
 pub(super) const SCAN_FILE: &str = "agentterm-delivery-intake.json";
 
@@ -120,11 +121,22 @@ pub(super) struct Agents {
     pub reviewer: Agent,
 }
 
+impl Default for Agents {
+    fn default() -> Self {
+        Self {
+            planner: Agent::Claude,
+            frontend: Agent::Dsh,
+            backend: Agent::Codex,
+            reviewer: Agent::Claude,
+        }
+    }
+}
+
 fn default_planner() -> Agent {
     Agent::Claude
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Check {
     pub program: PathBuf,
@@ -135,20 +147,53 @@ pub(super) struct Check {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Config {
     pub enabled: bool,
+    #[serde(default)]
+    pub preview_only: bool,
     pub source_project: String,
     pub source_executor: String,
     pub github_repo: String,
+    #[serde(default)]
     pub project_dir: PathBuf,
     pub data_dir: Option<PathBuf>,
+    #[serde(default)]
     pub base_ref: String,
+    #[serde(default)]
     pub writable_roots: Vec<String>,
+    #[serde(default)]
     pub agents: Agents,
+    #[serde(default)]
     pub unit: Check,
+    #[serde(default)]
     pub integration: Check,
     #[serde(default)]
     pub only_task_ids: Vec<String>,
     #[serde(default = "default_timeout")]
     pub timeout_seconds: u64,
+}
+
+impl Config {
+    pub(super) fn preview(
+        source_project: String,
+        source_executor: String,
+        github_repo: String,
+    ) -> Self {
+        Self {
+            enabled: true,
+            preview_only: true,
+            source_project,
+            source_executor,
+            github_repo,
+            project_dir: PathBuf::new(),
+            data_dir: None,
+            base_ref: String::new(),
+            writable_roots: Vec::new(),
+            agents: Agents::default(),
+            unit: Check::default(),
+            integration: Check::default(),
+            only_task_ids: Vec::new(),
+            timeout_seconds: default_timeout(),
+        }
+    }
 }
 
 fn default_timeout() -> u64 {
@@ -161,26 +206,45 @@ impl Config {
             .github_repo
             .split_once('/')
             .is_some_and(|(a, b)| slug(a) && slug(b));
+        if !tb_id(&self.source_project) {
+            return Err("Teambition 项目 ID 应为 24 位小写十六进制字符".into());
+        }
+        if !text(&self.source_executor, 120) || self.source_executor.chars().any(char::is_control) {
+            return Err("请输入当前 Teambition 登录用户的姓名".into());
+        }
+        if !valid_repo {
+            return Err("GitHub 仓库请填写 owner/repo".into());
+        }
+        if self.only_task_ids.len() > 100 || self.only_task_ids.iter().any(|id| !tb_id(id)) {
+            return Err("指定子任务须使用 24 位任务 ID，最多 100 张".into());
+        }
+        if !self.preview_only {
+            return self.validate_execution();
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate_execution(&self) -> Result<(), String> {
         let valid_ref = self.base_ref.starts_with("refs/")
             && self.base_ref.len() <= 160
             && self.base_ref.split('/').all(slug)
             && !self.base_ref.contains("..");
-        if !tb_id(&self.source_project)
-            || self.source_executor.trim().is_empty()
-            || self.source_executor.len() > 120
-            || !valid_repo
-            || !valid_ref
+        if !valid_ref
             || !self.project_dir.is_absolute()
             || self
                 .data_dir
                 .as_ref()
                 .is_some_and(|path| !path.is_absolute())
-            || self.writable_roots.is_empty()
+        {
+            return Err("请在交付配置填写本机 Git 根目录和完整基线 ref".into());
+        }
+        if self.writable_roots.is_empty()
             || self.writable_roots.len() > 32
             || self.writable_roots.iter().any(|root| !safe_path(root))
-            || self.only_task_ids.iter().any(|id| !tb_id(id))
-            || self.only_task_ids.len() > 100
-            || !(1..=3600).contains(&self.timeout_seconds)
+        {
+            return Err("请在交付配置填写可改目录或文件".into());
+        }
+        if !(1..=3600).contains(&self.timeout_seconds)
             || ![&self.unit, &self.integration].iter().all(|check| {
                 check.program.is_absolute()
                     && !check.args.is_empty()
@@ -191,7 +255,7 @@ impl Config {
                         .all(|arg| arg.len() < 4096 && !arg.contains('\0'))
             })
         {
-            return Err("交付配置有无效的来源、仓库、目录、命令或任务范围".into());
+            return Err("请核对自动化测试、集成测试的程序绝对路径、参数和超时".into());
         }
         Ok(())
     }
@@ -206,7 +270,11 @@ impl Config {
 
     pub(super) fn intake_scope(&self) -> Result<String, String> {
         let ids: BTreeSet<_> = self.only_task_ids.iter().collect();
-        json_digest(&ids)
+        if self.preview_only {
+            json_digest(&("preview", ids))
+        } else {
+            json_digest(&ids)
+        }
     }
 
     pub(super) fn contract(&self) -> Result<String, String> {
@@ -566,6 +634,8 @@ pub(super) struct Task {
     pub eligible: bool,
     pub known_issue_number: Option<u64>,
     pub registration: Registration,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_error: Option<String>,
     pub flow: Option<Workflow>,
 }
 
@@ -589,6 +659,8 @@ pub(super) struct Db {
     pub binding: String,
     pub executor_id: Option<String>,
     pub scanned_slot: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconciled_scan_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub intake_scope: String,
     pub tasks: BTreeMap<String, Task>,

@@ -1,6 +1,6 @@
 use super::{
     external,
-    model::{self, Config, FileChange, Workflow},
+    model::{self, Check, Config, FileChange, Workflow},
 };
 use crate::task_process::{self, ProcessSpec};
 use std::{
@@ -125,6 +125,33 @@ pub(super) fn project(config: &Config) -> Result<PathBuf, String> {
 
 pub(super) fn base(project: &Path, config: &Config) -> Result<String, String> {
     commit(project, &config.base_ref)
+}
+
+pub(super) fn python_check(
+    project: &Path,
+    base: &str,
+    config: &Config,
+    script: String,
+) -> Result<Check, String> {
+    if !model::safe_path(&script) || !script.ends_with(".py") || script.starts_with('-') {
+        return Err("测试脚本须是仓库内的 .py 相对路径".into());
+    }
+    if config.allows(&script) {
+        return Err("测试入口脚本应独立于 Agent 可改范围".into());
+    }
+    let output = git(
+        project,
+        &["ls-tree", "-z", base, "--", &script],
+        vec![],
+        None,
+    )?;
+    if !output.starts_with(b"100") || !output.ends_with(format!("\t{script}\0").as_bytes()) {
+        return Err("指定的 Git 基线中找不到该测试脚本".into());
+    }
+    Ok(Check {
+        program: external::executable("python")?,
+        args: vec!["-B".into(), format!("./{script}")],
+    })
 }
 
 pub(super) fn branch(task: &str) -> String {

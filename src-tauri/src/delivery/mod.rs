@@ -13,11 +13,11 @@ use crate::{
     task_commands::TaskLedgerState,
     task_process::{ProcessObservation, observe_process},
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use engine::Engine;
 use model::{
-    Approval, CONFIG_FILE, Config, Db, Outcome, Registration, SCAN_FILE, STATE_FILE, Stage, Task,
-    load_db, read_json, scan_slot, transact, write_json,
+    Agents, Approval, CONFIG_FILE, CONFIG_LIMIT, Config, Db, Outcome, Registration, SCAN_FILE,
+    STATE_FILE, Stage, Task, load_db, read_json, scan_slot, transact, write_json,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -55,6 +55,7 @@ pub(crate) struct Delivery {
     error: Mutex<Option<String>>,
     scan_error: Mutex<Option<String>>,
     scan_gate: Mutex<()>,
+    scanning: AtomicBool,
     notice: Mutex<String>,
     scan_backoff: Mutex<Option<(i64, Instant)>>,
     paused: Mutex<Option<bool>>,
@@ -66,11 +67,86 @@ pub(crate) struct DeliveryView {
     supported: bool,
     enabled: bool,
     config_path: PathBuf,
+    settings: Option<SettingsView>,
+    config_error: Option<String>,
+    scan_error: Option<String>,
+    scanning: bool,
     paused: bool,
     last_scan_slot: Option<i64>,
+    last_scan_at: Option<DateTime<Utc>>,
     error: Option<String>,
+    occupancy: Option<Occupancy>,
+    ledger_error: Option<String>,
     active: Option<TaskView>,
     entries: Vec<TaskView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsView {
+    version: String,
+    preview_only: bool,
+    source_project: String,
+    source_executor: String,
+    github_repo: String,
+    project_dir: PathBuf,
+    base_ref: String,
+    writable_roots: Vec<String>,
+    only_task_ids: Vec<String>,
+    agents: Agents,
+    configured_checks: bool,
+}
+
+impl SettingsView {
+    fn from_config(config: &Config) -> Result<Self, String> {
+        Ok(Self {
+            version: model::json_digest(config)?,
+            preview_only: config.preview_only,
+            source_project: config.source_project.clone(),
+            source_executor: config.source_executor.clone(),
+            github_repo: config.github_repo.clone(),
+            project_dir: config.project_dir.clone(),
+            base_ref: config.base_ref.clone(),
+            writable_roots: config.writable_roots.clone(),
+            only_task_ids: config.only_task_ids.clone(),
+            agents: config.agents.clone(),
+            configured_checks: config.validate_execution().is_ok(),
+        })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Occupancy {
+    managed: bool,
+    phase: &'static str,
+    title: Option<String>,
+    recovery_required: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SetupRequest {
+    version: Option<String>,
+    preview_only: bool,
+    source_project: String,
+    source_executor: String,
+    github_repo: String,
+    only_task_ids: Vec<String>,
+    project_id: Option<String>,
+    base_ref: String,
+    writable_roots: Vec<String>,
+    agents: Agents,
+    unit_script: Option<String>,
+    integration_script: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct IntakeLookup {
+    id: String,
+    title: Option<String>,
+    reason: String,
 }
 
 #[derive(Serialize)]
@@ -79,6 +155,7 @@ struct TaskView {
     id: String,
     task: Task,
     plan_version: Option<String>,
+    observed_only: bool,
 }
 
 impl TaskView {
@@ -91,6 +168,36 @@ impl TaskView {
             id,
             task,
             plan_version,
+            observed_only: false,
+        }
+    }
+
+    fn observed(source: model::Source, issues: &[model::Issue]) -> Self {
+        let (registration, registration_error) = match issues {
+            [] => (Registration::Pending, None),
+            [issue] => (
+                Registration::Linked {
+                    issue: issue.clone(),
+                },
+                None,
+            ),
+            _ => (
+                Registration::Ambiguous,
+                Some("同一子任务匹配到多张 Issue".into()),
+            ),
+        };
+        Self {
+            id: source.id.clone(),
+            task: Task {
+                source,
+                eligible: true,
+                registration,
+                known_issue_number: None,
+                registration_error,
+                flow: None,
+            },
+            plan_version: None,
+            observed_only: true,
         }
     }
 }
@@ -110,11 +217,130 @@ impl Delivery {
     }
 
     fn config(&self) -> Result<Option<Config>, String> {
-        let config: Option<Config> = read_json(&self.root()?.join(CONFIG_FILE), 64 * 1024)?;
+        let config: Option<Config> = read_json(&self.root()?.join(CONFIG_FILE), CONFIG_LIMIT)?;
         if let Some(config) = &config {
             config.validate()?;
         }
         Ok(config)
+    }
+
+    fn change_settings(
+        &self,
+        version: Option<&str>,
+        change: impl FnOnce(Option<Config>, &Db) -> Result<Config, String>,
+    ) -> Result<(), String> {
+        let _worker_gate = self
+            .gate
+            .try_lock()
+            .map_err(|_| "交付步骤正在运行，结束后可以更改接单设置")?;
+        let _scan_gate = self
+            .scan_gate
+            .try_lock()
+            .map_err(|_| "正在扫描，结束后可以更改接单设置")?;
+        let root = self.root()?;
+        let _worker = worker_lock(root)?;
+        let path = root.join(CONFIG_FILE);
+        let lock = crate::journal::companion(&path, ".lock");
+        let _config =
+            crate::journal::lock_with_retry(&lock, true).map_err(|_| "另一操作正在保存接单设置")?;
+        let previous = self.config()?;
+        let previous_version = previous.as_ref().map(model::json_digest).transpose()?;
+        if previous_version.as_deref() != version {
+            return Err("接单设置已变化，请重新读取后再保存".into());
+        }
+        let db = load_db(&root.join(STATE_FILE))?;
+        let next = change(previous, &db)?;
+        next.validate()?;
+        if !db.binding.is_empty() && db.binding != next.identity()? && !db.tasks.is_empty() {
+            return Err("来源、执行人或 Issue 仓库已有交付记录，需先核实原绑定".into());
+        }
+        if !next.preview_only {
+            let contract = next.contract()?;
+            if db.tasks.values().any(|task| {
+                task.flow.as_ref().is_some_and(|flow| {
+                    !matches!(flow.stage, Stage::Released | Stage::Abandoned)
+                        && flow.contract != contract
+                })
+            }) {
+                return Err(
+                    "当前单使用原有目录、基线、测试和写入范围，先在工作台处理当前任务".into(),
+                );
+            }
+        }
+        if serde_json::to_vec(&next)
+            .map_err(|_| "接单设置无法保存")?
+            .len() as u64
+            > CONFIG_LIMIT
+        {
+            return Err("接单设置超出容量".into());
+        }
+        write_json(&path, &next)?;
+        if let Ok(mut error) = self.error.lock() {
+            *error = None;
+        }
+        if let Ok(mut error) = self.scan_error.lock() {
+            *error = None;
+        }
+        if let Ok(mut backoff) = self.scan_backoff.lock() {
+            *backoff = None;
+        }
+        Ok(())
+    }
+
+    fn setup(
+        &self,
+        projects: &ProjectStore,
+        window: &tauri::WebviewWindow,
+        request: SetupRequest,
+    ) -> Result<(), String> {
+        self.change_settings(request.version.as_deref(), |previous, _db| {
+            let mut config = previous.clone().unwrap_or_else(|| Config::preview(
+                request.source_project.clone(), request.source_executor.clone(), request.github_repo.clone(),
+            ));
+            config.source_project = request.source_project;
+            config.source_executor = request.source_executor;
+            config.github_repo = request.github_repo;
+            config.only_task_ids = request.only_task_ids;
+            config.preview_only = request.preview_only;
+            config.enabled = true;
+            if let Some(project_id) = request.project_id.filter(|_| !request.preview_only) {
+                let project = projects.list()?.into_iter().find(|project| project.id == project_id)
+                    .ok_or("请先在 AgentTerm 项目列表添加目标 Git 仓库")?;
+                if config.project_dir.canonicalize().ok() != Some(PathBuf::from(&project.path)) {
+                    config.project_dir = PathBuf::from(project.path);
+                }
+            }
+            if !request.preview_only {
+                config.base_ref = request.base_ref;
+                config.writable_roots = request.writable_roots;
+                config.agents = request.agents;
+            }
+            if !config.preview_only {
+                let project = workspace::project(&config)?;
+                let base = workspace::base(&project, &config)?;
+                if let Some(script) = request.unit_script {
+                    config.unit = workspace::python_check(&project, &base, &config, script)?;
+                }
+                if let Some(script) = request.integration_script {
+                    config.integration = workspace::python_check(&project, &base, &config, script)?;
+                }
+                config.validate()?;
+                external::verify_checks(&config)?;
+                if !projects.list()?.iter().any(|stored| PathBuf::from(&stored.path) == project) {
+                    return Err("请在 AgentTerm 中选择已登记的目标 Git 仓库".into());
+                }
+                let scope = if config.only_task_ids.is_empty() {
+                    "符合条件的全部未完成子任务".to_owned()
+                } else {
+                    format!("指定的 {} 张未完成子任务", config.only_task_ids.len())
+                };
+                confirm_in_native_dialog(window, &format!(
+                    "启用自动接单\n{} · {}\n范围 {scope}\n扫描后登记或复用 GitHub Issue，执行位置空闲时交给 {} 制定方案。\n开工与上线仍需分别确认。",
+                    config.source_executor, config.github_repo, config.agents.planner.label(),
+                ))?;
+            }
+            Ok(config)
+        })
     }
 
     fn engine<'a>(
@@ -161,7 +387,10 @@ impl Delivery {
             if self.stopping.load(Ordering::Acquire) {
                 return Ok(());
             }
-            let Some(config) = self.config()?.filter(|config| config.enabled) else {
+            let Some(config) = self
+                .config()?
+                .filter(|config| config.enabled && !config.preview_only)
+            else {
                 return Ok(());
             };
             let _worker = worker_lock(self.root()?)?;
@@ -191,48 +420,75 @@ impl Delivery {
         if !cfg!(windows) {
             return;
         }
-        if self.collect_due_scan(&Utc::now) {
+        if self
+            .collect_scan(&Utc::now, false, &|| {
+                let _ = app.emit("teambition-delivery-changed", ());
+            })
+            .unwrap_or(true)
+        {
             self.update(app);
         }
     }
 
+    #[cfg(all(test, windows))]
     fn collect_due_scan(&self, now: &dyn Fn() -> chrono::DateTime<Utc>) -> bool {
+        self.collect_scan(now, false, &|| {}).unwrap_or(true)
+    }
+
+    fn collect_scan(
+        &self,
+        now: &dyn Fn() -> DateTime<Utc>,
+        manual: bool,
+        started: &dyn Fn(),
+    ) -> Result<bool, String> {
         if self.stopping.load(Ordering::Acquire) {
-            return false;
+            return Ok(false);
         }
         let Some(slot) = scan_slot(now()) else {
-            return false;
+            return if manual {
+                Err("夜间暂停，08:00 后可以扫描".into())
+            } else {
+                Ok(false)
+            };
         };
         let Ok(_guard) = self.scan_gate.try_lock() else {
-            return false;
+            return if manual {
+                Err("正在扫描，请查看本次扫描结果".into())
+            } else {
+                Ok(false)
+            };
         };
         let Ok(mut backoff) = self.scan_backoff.lock() else {
-            return false;
+            return Err("扫描调度暂时不可用".into());
         };
-        if backoff.is_some_and(|(previous, retry)| previous == slot && Instant::now() < retry) {
-            return false;
+        if !manual
+            && backoff.is_some_and(|(previous, retry)| previous == slot && Instant::now() < retry)
+        {
+            return Ok(false);
         }
-        let result = (|| {
+        let result: Result<bool, String> = (|| {
             let Some(config) = self.config()?.filter(|config| config.enabled) else {
+                if manual {
+                    return Err("请先保存接单来源或恢复扫描".into());
+                }
                 return Ok(false);
             };
             let root = self.root()?;
             let db = load_db(&root.join(STATE_FILE))?;
             let binding = config.identity()?;
             let scope = config.intake_scope()?;
-            if !db.binding.is_empty() && db.binding != binding {
+            if (db.binding.is_empty() || db.binding != binding) && !db.tasks.is_empty() {
                 return Err("接单来源、负责人或 Issue 仓库与原记录不一致".into());
-            }
-            if !db.needs_scan(slot) && db.intake_scope == scope {
-                return Ok(false);
             }
             let path = root.join(SCAN_FILE);
             // This file coordinates collector processes, independently of the workbench lock.
             let _lock =
                 crate::journal::lock_with_retry(&crate::journal::companion(&path, ".lock"), true)
                     .map_err(|_| "另一 AgentTerm 正在读取 Teambition 子任务")?;
-            if intake::read_scan(&path)?
-                .is_some_and(|scan| scan.valid_for(&db, &binding, &scope, slot))
+            if !manual
+                && ((!db.needs_scan(slot) && db.intake_scope == scope)
+                    || intake::read_scan(&path)?
+                        .is_some_and(|scan| scan.valid_for(&db, &binding, &scope, slot)))
             {
                 return Ok(false);
             }
@@ -243,13 +499,17 @@ impl Delivery {
                 cwd: root,
                 cancelled: &cancelled,
             };
-            let snapshot = intake::collect(&db, &api, slot)?;
+            self.scanning.store(true, Ordering::Release);
+            started();
+            let mut snapshot = intake::collect(&db, &api, slot)?;
             if cancelled() {
                 return Ok(false);
             }
+            snapshot.collected_at = Some(now());
             write_json(&path, &snapshot)?;
             Ok(true)
         })();
+        self.scanning.store(false, Ordering::Release);
         let changed = match result {
             Ok(changed) => {
                 *backoff = None;
@@ -258,21 +518,21 @@ impl Delivery {
             Err(error) => {
                 *backoff = Some((slot, Instant::now() + Duration::from_secs(60)));
                 if let Ok(mut last) = self.scan_error.lock() {
-                    *last = Some(error);
+                    *last = Some(error.clone());
                 }
-                return true;
+                return Err(error);
             }
         };
         let recovered = self
             .scan_error
             .lock()
             .is_ok_and(|mut last| last.take().is_some());
-        changed || recovered
+        Ok(changed || recovered)
     }
 
     fn update(&self, app: &tauri::AppHandle) {
-        let _ = app.emit("teambition-delivery-changed", ());
         let view = self.view(app.state::<TaskLedgerState>().inner());
+        let _ = app.emit("teambition-delivery-changed", ());
         let Ok(view) = view else {
             return;
         };
@@ -310,7 +570,12 @@ impl Delivery {
             .iter()
             .find(|entry| matches!(entry.task.registration, Registration::Ambiguous))
             .map(|entry| format!("{} · Issue 登记待核实", entry.task.source.title));
-        let text = active.or(ambiguous).or(view.error).unwrap_or_default();
+        let text = active
+            .or(ambiguous)
+            .or(view.error)
+            .or(view.scan_error)
+            .or(view.ledger_error)
+            .unwrap_or_default();
         if let Ok(mut last) = self.notice.lock()
             && *last != text
         {
@@ -328,57 +593,113 @@ impl Delivery {
 
     fn view(&self, ledger: &TaskLedgerState) -> Result<DeliveryView, String> {
         let root = self.root()?;
-        let config = self.config();
+        let (config, config_error) = match self.config() {
+            Ok(config) => (config, None),
+            Err(error) => (None, Some(error)),
+        };
         let supported = cfg!(windows);
-        let enabled = supported
-            && config
-                .as_ref()
-                .ok()
-                .and_then(Option::as_ref)
-                .is_some_and(|config| config.enabled);
-        let error = config
-            .err()
-            .or_else(|| self.error.lock().ok().and_then(|value| value.clone()))
-            .or_else(|| self.scan_error.lock().ok().and_then(|value| value.clone()));
+        let enabled = supported && config.as_ref().is_some_and(|config| config.enabled);
+        let error = self.error.lock().ok().and_then(|value| value.clone());
+        let mut scan_error = self.scan_error.lock().ok().and_then(|value| value.clone());
         let db = load_db(&root.join(STATE_FILE))?;
-        let mut ledger_error = None;
-        let active_id = match ledger.ledger().and_then(|ledger| match ledger.snapshot() {
-            Ok(snapshot) => Ok(snapshot.active),
-            Err(crate::task_ledger::LedgerError::NotInitialized) => Ok(None),
-            Err(error) => Err(error.to_string()),
-        }) {
-            Ok(active) => active,
+        let (snapshot, ledger_error) =
+            match ledger
+                .ledger()
+                .and_then(|ledger| match ledger.snapshot_with_retry() {
+                    Ok(snapshot) => Ok(snapshot),
+                    Err(crate::task_ledger::LedgerError::NotInitialized) => Ok(Default::default()),
+                    Err(error) => Err(error.to_string()),
+                }) {
+                Ok(snapshot) => (snapshot, None),
+                Err(error) => (crate::task_ledger::Snapshot::default(), Some(error)),
+            };
+        let active_id = snapshot
+            .active
+            .as_ref()
+            .and_then(|task| task.task_id.strip_prefix(model::PREFIX));
+        let occupancy = snapshot.active.as_ref().map(|task| {
+            let title = if let Some(id) = active_id {
+                db.tasks.get(id).map(|task| task.source.title.clone())
+            } else {
+                ledger
+                    .document_store(&task.task_id, snapshot.generation)
+                    .ok()
+                    .and_then(|store| store.snapshot().ok())
+                    .map(|document| document.plan.goal)
+            };
+            Occupancy {
+                managed: active_id.is_some(),
+                phase: task.phase.name(),
+                title,
+                recovery_required: task.owner_id != ledger.owner_id
+                    || task.phase == crate::task_ledger::Phase::RecoveryRequired,
+            }
+        });
+        let scan = match self.current_scan(&db, config.as_ref()) {
+            Ok(scan) => scan,
             Err(error) => {
-                ledger_error = Some(error);
+                scan_error = Some(error);
                 None
             }
-        }
-        .and_then(|active| {
-            active
-                .task_id
-                .strip_prefix(model::PREFIX)
-                .map(str::to_owned)
-        });
-        let last_scan_slot = db.scanned_slot;
+        };
+        let last_scan_slot = scan.as_ref().map(|scan| scan.slot).or(db.scanned_slot);
+        let last_scan_at = scan
+            .as_ref()
+            .and_then(|scan| scan.collected_at)
+            .or(db.reconciled_scan_at);
         let mut active = None;
-        let mut entries = Vec::new();
+        let mut entries = std::collections::BTreeMap::new();
         for (id, task) in db.tasks {
-            if active_id.as_ref() == Some(&id) {
+            if active_id == Some(id.as_str()) {
                 active = Some(TaskView::new(id, task));
             } else if task.eligible || task.flow.is_some() {
-                entries.push(TaskView::new(id, task));
+                entries.insert(id.clone(), TaskView::new(id, task));
+            }
+        }
+        if let Some(scan) = scan {
+            for source in scan.entries {
+                if active_id != Some(source.id.as_str()) {
+                    let issues = scan
+                        .preview_issues
+                        .get(&source.id)
+                        .map_or(&[][..], Vec::as_slice);
+                    entries
+                        .entry(source.id.clone())
+                        .or_insert_with(|| TaskView::observed(source, issues));
+                }
             }
         }
         Ok(DeliveryView {
             supported,
             enabled,
             config_path: root.join(CONFIG_FILE),
+            settings: config.as_ref().map(SettingsView::from_config).transpose()?,
+            config_error,
+            scan_error,
+            scanning: self.scanning.load(Ordering::Acquire),
             paused: scan_slot(Utc::now()).is_none(),
             last_scan_slot,
-            error: error.or(ledger_error),
+            last_scan_at,
+            error,
+            occupancy,
+            ledger_error,
             active,
-            entries,
+            entries: entries.into_values().collect(),
         })
+    }
+
+    fn current_scan(
+        &self,
+        db: &Db,
+        config: Option<&Config>,
+    ) -> Result<Option<intake::Scan>, String> {
+        let Some(config) = config else {
+            return Ok(None);
+        };
+        let binding = config.identity()?;
+        let scope = config.intake_scope()?;
+        Ok(intake::read_scan(&self.root()?.join(SCAN_FILE))?
+            .filter(|scan| scan.matches_scope(db, &binding, &scope)))
     }
 
     pub(crate) fn shutdown(&self, timeout: Duration) -> Result<(), String> {
@@ -509,7 +830,7 @@ impl Delivery {
         let _worker = worker_lock(self.root()?)?;
         let config = self
             .config()?
-            .filter(|config| config.enabled)
+            .filter(|config| config.enabled && !config.preview_only)
             .ok_or("请先启用 Teambition 接单")?;
         let path = self.root()?.join(STATE_FILE);
         let state = app.state::<TaskLedgerState>();
@@ -701,6 +1022,119 @@ pub(crate) fn delivery_view(
     delivery.view(&ledger)
 }
 
+fn require_window(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if !cfg!(windows) || window.label() != "main" {
+        return Err("接单设置及扫描只在 Windows 本机主窗口可用".into());
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub(crate) fn setup_delivery(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    delivery: tauri::State<'_, Delivery>,
+    projects: tauri::State<'_, ProjectStore>,
+    request: SetupRequest,
+) -> Result<(), String> {
+    require_window(&window)?;
+    delivery.setup(&projects, &window, request)?;
+    delivery.update(&app);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub(crate) fn set_delivery_enabled(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    delivery: tauri::State<'_, Delivery>,
+    enabled: bool,
+    version: String,
+) -> Result<(), String> {
+    require_window(&window)?;
+    delivery.change_settings(Some(&version), |previous, _| {
+        let mut config = previous.ok_or("请先配置接单来源")?;
+        if enabled && !config.preview_only {
+            confirm_in_native_dialog(&window, "恢复自动接单并处理当前配置范围内的子任务？")?;
+        }
+        config.enabled = enabled;
+        Ok(config)
+    })?;
+    delivery.update(&app);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub(crate) fn scan_delivery_now(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    delivery: tauri::State<'_, Delivery>,
+) -> Result<(), String> {
+    require_window(&window)?;
+    let result = delivery.collect_scan(&Utc::now, true, &|| {
+        let _ = app.emit("teambition-delivery-changed", ());
+    });
+    delivery.update(&app);
+    result.map(|_| ())
+}
+
+fn task_id_from_input(input: &str) -> Option<&str> {
+    let trimmed = input.trim();
+    if model::tb_id(trimmed) {
+        return Some(trimmed);
+    }
+    let path = trimmed
+        .strip_prefix("https://www.teambition.com/")
+        .or_else(|| trimmed.strip_prefix("https://teambition.com/"))?;
+    let path = path.split(['?', '#']).next()?.trim_end_matches('/');
+    let (prefix, id) = path
+        .rsplit_once("/task/")
+        .or_else(|| path.strip_prefix("task/").map(|id| ("", id)))?;
+    (model::tb_id(id) && (prefix.is_empty() || prefix.starts_with("project/"))).then_some(id)
+}
+
+#[tauri::command(async)]
+pub(crate) fn lookup_delivery_task(
+    window: tauri::WebviewWindow,
+    delivery: tauri::State<'_, Delivery>,
+    input: String,
+) -> Result<IntakeLookup, String> {
+    require_window(&window)?;
+    let id = task_id_from_input(&input).ok_or("请输入 Teambition 原单链接或任务 ID")?;
+    let config = delivery.config()?.ok_or("请先保存接单来源")?;
+    let Some(slot) = scan_slot(Utc::now()) else {
+        return Err("夜间暂停，08:00 后可以核对原单".into());
+    };
+    let _guard = delivery
+        .scan_gate
+        .try_lock()
+        .map_err(|_| "正在扫描，请等本次扫描结束")?;
+    let version = model::json_digest(&config)?;
+    if delivery
+        .config()?
+        .as_ref()
+        .map(model::json_digest)
+        .transpose()?
+        .as_deref()
+        != Some(version.as_str())
+    {
+        return Err("接单设置已变化，请重新查找".into());
+    }
+    let api = external::Sources {
+        config: &config,
+        cwd: delivery.root()?,
+        cancelled: &|| {
+            delivery.stopping.load(Ordering::Acquire) || scan_slot(Utc::now()) != Some(slot)
+        },
+    };
+    let (reason, title) = api.inspect(id)?;
+    Ok(IntakeLookup {
+        id: id.into(),
+        title,
+        reason,
+    })
+}
+
 #[tauri::command(async)]
 pub(crate) fn delivery_action(
     app: tauri::AppHandle,
@@ -745,17 +1179,35 @@ pub(crate) fn open_delivery_link(
 ) -> Result<(), String> {
     let config = delivery.config()?.ok_or("接单配置不可用")?;
     let db = load_db(&delivery.root()?.join(STATE_FILE))?;
-    if !model::tb_id(&id) || db.binding != config.identity()? {
+    let bound = db.binding == config.identity()?;
+    if !model::tb_id(&id) || (!db.binding.is_empty() && !bound) {
         return Err("接单链接与当前配置不一致".into());
     }
-    let task = db.tasks.get(&id).ok_or("找不到接单任务")?;
     let url = if issue {
+        let number = if let Some(task) = db.tasks.get(&id).filter(|_| bound) {
+            task.issue()?.number
+        } else {
+            let scan = delivery
+                .current_scan(&db, Some(&config))?
+                .ok_or("尚未核对 Issue")?;
+            let Some([issue]) = scan.preview_issues.get(&id).map(Vec::as_slice) else {
+                return Err("没有唯一匹配的 Issue".into());
+            };
+            issue.number
+        };
         format!(
             "https://github.com/{}/issues/{}",
-            config.github_repo,
-            task.issue()?.number
+            config.github_repo, number
         )
     } else {
+        let known = bound && db.tasks.contains_key(&id);
+        if !known
+            && !delivery
+                .current_scan(&db, Some(&config))?
+                .is_some_and(|scan| scan.entries.iter().any(|source| source.id == id))
+        {
+            return Err("找不到接单任务".into());
+        }
         format!(
             "https://www.teambition.com/project/{}/tasks/scrum/task/{id}",
             config.source_project

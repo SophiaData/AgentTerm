@@ -3,6 +3,7 @@ use super::{
     model::{self, Db, Issue, PlanHistory, Registration, Source, Stage, Task, Workflow, transact},
     workspace,
 };
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, path::Path};
 
@@ -13,18 +14,31 @@ pub(super) struct Scan {
     pub binding: String,
     pub scope: String,
     executor_id: String,
-    entries: Vec<Source>,
+    pub entries: Vec<Source>,
+    #[serde(default)]
+    pub collected_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub preview_issues: std::collections::BTreeMap<String, Vec<Issue>>,
 }
 
 impl Scan {
-    pub fn valid_for(&self, db: &Db, binding: &str, scope: &str, slot: i64) -> bool {
+    pub fn matches_scope(&self, db: &Db, binding: &str, scope: &str) -> bool {
         self.binding == binding
             && self.scope == scope
-            && self.slot == slot
             && db
                 .executor_id
                 .as_ref()
                 .is_none_or(|id| *id == self.executor_id)
+    }
+
+    pub fn valid_for(&self, db: &Db, binding: &str, scope: &str, slot: i64) -> bool {
+        self.slot == slot && self.matches_scope(db, binding, scope)
+    }
+
+    pub fn reconciled(&self, db: &Db) -> bool {
+        db.scanned_slot == Some(self.slot)
+            && db.intake_scope == self.scope
+            && db.reconciled_scan_at == self.collected_at
     }
 }
 
@@ -48,24 +62,13 @@ pub(super) fn collect(previous: &Db, api: &Sources<'_>, slot: i64) -> Result<Sca
     {
         return Err("Teambition 账户 ID 已变化，暂停接单并保留历史记录".into());
     }
-    let ids = api.eligible_ids(&identity)?;
-    let mut entries = Vec::new();
-    for id in &ids {
-        if let Some(source) = previous
-            .tasks
-            .get(id)
-            .filter(|task| {
-                task.flow
-                    .as_ref()
-                    .is_some_and(|flow| matches!(flow.stage, Stage::Released | Stage::Abandoned))
-            })
-            .map(|task| task.source.clone())
-        {
-            entries.push(source);
-        } else if let Some(source) = api.source(id, &identity)? {
-            entries.push(source);
-        }
-    }
+    let listed = api.list(&identity)?;
+    let preview_issues = if api.config.preview_only {
+        let ids = listed.iter().map(|source| source.id.clone()).collect();
+        api.issues(&ids)?
+    } else {
+        Default::default()
+    };
     if (api.cancelled)() {
         return Err("Teambition 读取时段已结束，等待下个可执行时段".into());
     }
@@ -74,7 +77,9 @@ pub(super) fn collect(previous: &Db, api: &Sources<'_>, slot: i64) -> Result<Sca
         binding: api.config.identity()?,
         scope: api.config.intake_scope()?,
         executor_id: identity.user_id,
-        entries,
+        entries: listed,
+        collected_at: None,
+        preview_issues,
     })
 }
 
@@ -84,42 +89,33 @@ pub(super) fn reconcile(path: &Path, api: &Sources<'_>, snapshot: Scan) -> Resul
         scope,
         executor_id,
         entries,
+        collected_at,
         ..
     } = snapshot;
-    let actual_ids: BTreeSet<_> = entries.iter().map(|source| source.id.clone()).collect();
+    let ids: BTreeSet<_> = entries.iter().map(|source| source.id.clone()).collect();
     transact(path, |db| {
         if db.executor_id.as_ref().is_some_and(|id| id != &executor_id) {
             return Err("Teambition 账户 ID 已变化，暂停接单并保留历史记录".into());
         }
         db.executor_id = Some(executor_id);
         for task in db.tasks.values_mut() {
-            task.eligible = actual_ids.contains(&task.source.id);
+            task.eligible = ids.contains(&task.source.id);
         }
         for source in entries {
             let id = source.id.clone();
-            let task = db.tasks.entry(id).or_insert_with(|| Task {
-                source: source.clone(),
+            db.tasks.entry(id).or_insert_with(|| Task {
+                source,
                 eligible: true,
                 known_issue_number: None,
                 registration: Registration::Pending,
+                registration_error: None,
                 flow: None,
             });
-            if model::json_digest(&task.source)? != model::json_digest(&source)? {
-                if let Some(flow) = &mut task.flow
-                    && !matches!(
-                        flow.stage,
-                        Stage::Approved | Stage::Released | Stage::Abandoned
-                    )
-                {
-                    restart_plan(flow, &task.source);
-                }
-                task.source = source;
-            }
         }
         Ok(())
     })?;
-    let matched = api.issues(&actual_ids)?;
-    for id in &actual_ids {
+    let matched = api.issues(&ids)?;
+    for id in &ids {
         if (api.cancelled)() {
             return Err("已进入暂停时段，未登记的任务保留待办".into());
         }
@@ -133,7 +129,13 @@ pub(super) fn reconcile(path: &Path, api: &Sources<'_>, snapshot: Scan) -> Resul
                 .known_issue_number
                 .is_none_or(|number| number == issue.number)
             {
-                *issue = api.claim_existing(&task.source, issue)?;
+                match api.claim_existing(&task.source, issue) {
+                    Ok(linked) => *issue = linked,
+                    Err(reason) => {
+                        finish_registration(path, id, Err(reason))?;
+                        continue;
+                    }
+                }
             }
         }
         let to_create = transact(path, |db| {
@@ -141,27 +143,35 @@ pub(super) fn reconcile(path: &Path, api: &Sources<'_>, snapshot: Scan) -> Resul
             Ok(reconcile_issue(task, &found))
         })?;
         if let Some(source) = to_create {
-            let result = api.create(&source);
-            transact(path, |db| {
-                let task = db.tasks.get_mut(id).ok_or("接单记录不存在")?;
-                task.registration = match &result {
-                    Ok(issue) => {
-                        task.known_issue_number = Some(issue.number);
-                        Registration::Linked {
-                            issue: issue.clone(),
-                        }
-                    }
-                    Err(_) => Registration::Ambiguous,
-                };
-                Ok(())
-            })?;
+            finish_registration(path, id, api.create(&source))?;
         }
     }
     transact(path, |db| {
         db.scanned_slot = Some(slot);
         db.intake_scope = scope;
+        db.reconciled_scan_at = collected_at;
         Ok(())
     })
+}
+
+fn finish_registration(path: &Path, id: &str, result: Result<Issue, String>) -> Result<(), String> {
+    transact(path, |db| {
+        let task = db.tasks.get_mut(id).ok_or("接单记录不存在")?;
+        match result {
+            Ok(issue) => {
+                task.known_issue_number = Some(issue.number);
+                task.registration = Registration::Linked { issue };
+                task.registration_error = None;
+            }
+            Err(reason) => registration_problem(task, &reason),
+        }
+        Ok(())
+    })
+}
+
+fn registration_problem(task: &mut Task, reason: &str) {
+    task.registration = Registration::Ambiguous;
+    task.registration_error = Some(reason.into());
 }
 
 pub(super) fn reconcile_issue(task: &mut Task, found: &[Issue]) -> Option<Source> {
@@ -172,19 +182,22 @@ pub(super) fn reconcile_issue(task: &mut Task, found: &[Issue]) -> Option<Source
                     .known_issue_number
                     .is_some_and(|number| number != issue.number)
             {
-                task.registration = Registration::Ambiguous;
+                registration_problem(task, "找到的 Issue 与已记录的归属或编号不一致");
             } else {
                 task.known_issue_number = Some(issue.number);
                 task.registration = Registration::Linked {
                     issue: issue.clone(),
                 };
+                task.registration_error = None;
             }
         }
         [] if matches!(task.registration, Registration::Pending) => {
             task.registration = Registration::Posting;
             return Some(task.source.clone());
         }
-        _ => task.registration = Registration::Ambiguous,
+        [] if task.registration_error.is_some() => task.registration = Registration::Ambiguous,
+        [] => registration_problem(task, "尚未找到此前登记的 Issue，保留记录以防重复创建"),
+        _ => registration_problem(task, "同一 Teambition 子任务匹配到多张 Issue"),
     }
     None
 }

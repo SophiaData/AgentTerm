@@ -202,6 +202,18 @@ impl Ledger {
         self.with_locked(read_snapshot)
     }
 
+    pub(crate) fn snapshot_with_retry(&self) -> Result<Snapshot, LedgerError> {
+        for _ in 0..8 {
+            match self.snapshot() {
+                Err(LedgerError::LockUnavailable) => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                result => return result,
+            }
+        }
+        self.snapshot()
+    }
+
     pub fn claim(
         &self,
         task_id: &str,
@@ -567,7 +579,10 @@ fn validate_file_path(path: &Path) -> Result<(), LedgerError> {
 }
 
 fn lock(file: &File) -> Result<(), LedgerError> {
-    file.try_lock().map_err(|_| LedgerError::LockUnavailable)
+    file.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => LedgerError::LockUnavailable,
+        std::fs::TryLockError::Error(error) => LedgerError::Io(error),
+    })
 }
 
 fn validate_field(value: &str) -> Result<(), LedgerError> {
@@ -841,6 +856,26 @@ mod tests {
             ));
         }
         assert_eq!(ledger.snapshot().unwrap().revision, 1);
+    }
+
+    #[test]
+    fn snapshot_retries_a_short_lock_without_releasing_occupied_task() {
+        let ledger = fresh();
+        let snapshot = ledger.claim("manual", "one", "owner").unwrap();
+        let reader = ledger.clone();
+        let (locked, ready) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _guard = reader.operation_guard(false).unwrap();
+            locked.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(45));
+        });
+        ready.recv().unwrap();
+        assert_eq!(ledger.snapshot_with_retry().unwrap(), snapshot);
+        holder.join().unwrap();
+        assert!(matches!(
+            ledger.claim("automatic", "two", "owner"),
+            Err(LedgerError::Occupied)
+        ));
     }
 
     #[test]

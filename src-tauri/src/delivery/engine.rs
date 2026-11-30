@@ -78,29 +78,29 @@ impl Engine<'_> {
         let binding = self.config.identity()?;
         let db = load_db(self.path)?;
         if db.binding != binding {
-            if !db.binding.is_empty() {
+            if !db.tasks.is_empty() {
                 return Err("接单来源、负责人或 Issue 仓库与原记录不一致".into());
             }
             transact(self.path, |db| {
-                db.binding = binding;
+                db.binding.clone_from(&binding);
+                db.executor_id = None;
+                db.scanned_slot = None;
+                db.intake_scope.clear();
+                db.reconciled_scan_at = None;
                 Ok(())
             })?;
         }
         let mut scan_error = None;
         let scope = self.config.intake_scope()?;
-        let refresh_needed = db.needs_scan(slot) || db.intake_scope != scope;
-        let mut scan_ready = !refresh_needed;
-        if refresh_needed {
+        let mut scan_ready = !db.needs_scan(slot) && db.intake_scope == scope;
+        let scan = intake::read_scan(&self.root.join(SCAN_FILE))?;
+        if let Some(snapshot) =
+            scan.filter(|scan| scan.valid_for(&db, &binding, &scope, slot) && !scan.reconciled(&db))
+        {
             let scan_cancelled = || !self.active_window() || scan_slot((self.now)()) != Some(slot);
             let api = self.api(&scan_cancelled);
-            let binding = self.config.identity()?;
-            match intake::read_scan(&self.root.join(SCAN_FILE))? {
-                Some(snapshot) if snapshot.valid_for(&db, &binding, &scope, slot) => {
-                    scan_error = intake::reconcile(self.path, &api, snapshot).err();
-                    scan_ready = scan_error.is_none();
-                }
-                _ => {}
-            }
+            scan_error = intake::reconcile(self.path, &api, snapshot).err();
+            scan_ready = scan_error.is_none();
         }
         if !self.active_window() || scan_slot((self.now)()) != Some(slot) {
             return Ok(());
@@ -428,7 +428,11 @@ impl Engine<'_> {
                 Ok(_) => return self.hold(task, "交接内容超出可验证的输入容量".into()),
                 Err(error) => return self.hold(task, error),
             };
-            (agents::command(agent, &evidence)?, prompt.into_bytes())
+            let check = match agents::command(agent, &evidence) {
+                Ok(check) => check,
+                Err(error) => return self.hold(task, error),
+            };
+            (check, prompt.into_bytes())
         } else {
             let check = if flow.stage == Stage::Unit {
                 &self.config.unit

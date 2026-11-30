@@ -121,6 +121,11 @@ export default function App() {
   const [projectId, setProjectId] = useState<string | null>(null);
   const [toolId, setToolId] = useState<string | null>(null);
   const [recordsOpen, setRecordsOpen] = useState(false);
+  const [recordsPage, setRecordsPage] = useState<"delivery" | "manual">(
+    "delivery",
+  );
+  const deliveryAvailable =
+    typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
   const [deliveryNotice, setDeliveryNotice] = useState("");
   useEffect(() => {
     const stop = import("@tauri-apps/api/event")
@@ -971,11 +976,16 @@ export default function App() {
               aria-controls="session-records"
               onClick={() => {
                 setRecordsOpen((open) => !open);
+                setRecordsPage(deliveryAvailable ? "delivery" : "manual");
                 setScheduleOpen(false);
                 setFilesOpen(false);
               }}
             >
-              {recordsOpen ? "收起任务记录" : "任务记录"}
+              {recordsOpen
+                ? "收起任务记录"
+                : deliveryAvailable
+                  ? "任务与接单"
+                  : "任务记录"}
               {!recordsOpen && deliveryNotice && (
                 <span role="status" title={deliveryNotice}>
                   {" "}
@@ -1228,6 +1238,7 @@ export default function App() {
                       className="ghost-button"
                       onClick={() => {
                         setRecordsOpen(true);
+                        setRecordsPage("manual");
                         setScheduleOpen(false);
                         setFilesOpen(false);
                       }}
@@ -1768,34 +1779,56 @@ export default function App() {
               ×
             </button>
           </div>
-          <p className="workspace-records-note">
-            手动 CLI
-            需先明确关联到任务记录；受控执行入口会继续校验会话和任务版本。
-          </p>
-          <TeambitionDelivery
-            projects={projects.projects}
-            onChooseProject={(project) => {
-              setProjectId(project.id);
-              setRecordsOpen(false);
-              const recent = launcher.sessions.find(
-                (session) => session.info.projectPath === project.path,
-              );
-              if (recent) launcher.select(recent.info.id);
-              else launcher.showLauncher();
-            }}
-          />
-          <TaskWorkbench
-            projects={projects.projects}
-            projectBusy={projects.busy || projects.loading}
-            projectError={projects.error}
-            draft={draft}
-            onDraftChange={setDraft}
-            onAddProject={projects.add}
-            onRefreshProjects={projects.refresh}
-            currentSession={
-              currentSession?.running ? currentSession.info : null
-            }
-          />
+          {deliveryAvailable && (
+            <nav className="workspace-records-nav" aria-label="任务入口">
+              <button
+                type="button"
+                className="ghost-button"
+                aria-pressed={recordsPage === "delivery"}
+                onClick={() => setRecordsPage("delivery")}
+              >
+                Teambition 接单
+              </button>
+              <button
+                type="button"
+                className="ghost-button"
+                aria-pressed={recordsPage === "manual"}
+                onClick={() => setRecordsPage("manual")}
+              >
+                本地任务
+              </button>
+            </nav>
+          )}
+          {deliveryAvailable && recordsPage === "delivery" ? (
+            <div className="workspace-delivery">
+              <TeambitionDelivery
+                projects={projects.projects}
+                onOpenManual={() => setRecordsPage("manual")}
+                onChooseProject={(project) => {
+                  setProjectId(project.id);
+                  setRecordsOpen(false);
+                  const recent = launcher.sessions.find(
+                    (session) => session.info.projectPath === project.path,
+                  );
+                  if (recent) launcher.select(recent.info.id);
+                  else launcher.showLauncher();
+                }}
+              />
+            </div>
+          ) : (
+            <TaskWorkbench
+              projects={projects.projects}
+              projectBusy={projects.busy || projects.loading}
+              projectError={projects.error}
+              draft={draft}
+              onDraftChange={setDraft}
+              onAddProject={projects.add}
+              onRefreshProjects={projects.refresh}
+              currentSession={
+                currentSession?.running ? currentSession.info : null
+              }
+            />
+          )}
         </aside>
       ) : null}
     </main>

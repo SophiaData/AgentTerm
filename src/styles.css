@@ -495,7 +495,7 @@ h1 {
 }
 
 .delivery-entry {
-  border-top: 1px solid currentColor;
+  border-top: 1px solid var(--color-border);
   padding-top: 0.75rem;
 }
 
@@ -503,6 +503,100 @@ h1 {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
+}
+
+.delivery-card {
+  margin: 0;
+  font-size: 13px;
+}
+
+.delivery-card :is(h2, h3, p, dl, dd) {
+  margin: 0;
+}
+
+.delivery-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 16px;
+}
+
+.delivery-heading h2 {
+  font-size: 19px;
+}
+
+.delivery-status {
+  color: var(--color-primary);
+}
+
+.delivery-overview,
+.delivery-agent-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr));
+  gap: 10px;
+}
+
+.delivery-overview dt {
+  color: var(--color-muted);
+  font-size: 11px;
+}
+
+.delivery-overview dd {
+  margin-top: 2px;
+}
+
+.delivery-setup fieldset,
+.delivery-lookup,
+.delivery-occupancy,
+.delivery-queue li {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.delivery-setup fieldset,
+.delivery-occupancy {
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--color-border);
+}
+
+.delivery-card label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.delivery-card :is(input, textarea, select) {
+  width: 100%;
+  min-width: 0;
+  background: var(--color-panel);
+  color: var(--color-text);
+  border: 1px solid var(--color-border-strong);
+  border-radius: 6px;
+  padding: 7px 8px;
+  font: inherit;
+}
+
+.delivery-lookup {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+}
+
+.delivery-queue > ul {
+  padding: 0;
+  margin: 4px 0 0;
+}
+
+.delivery-queue li {
+  border-bottom: 1px solid var(--color-border);
+  padding: 10px 0;
+}
+
+.delivery-row-error {
+  color: var(--color-muted);
 }
 
 .task-card h3 {
@@ -2259,10 +2353,21 @@ h2 {
   border-bottom: 1px solid var(--color-border);
   font-size: 12px;
 }
-.workspace-records-note {
-  color: var(--color-muted);
-  font-size: 11px;
-  line-height: 1.7;
+.workspace-records-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 0;
+}
+.workspace-records-nav button[aria-pressed="true"] {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+.workspace-delivery {
+  min-height: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  padding-bottom: 16px;
 }
 .schedule-panel {
   min-height: 0;
