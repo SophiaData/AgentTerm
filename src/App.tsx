@@ -120,12 +120,13 @@ export default function App() {
   const updateRecovery = useUpdateRecovery();
   const [projectId, setProjectId] = useState<string | null>(null);
   const [toolId, setToolId] = useState<string | null>(null);
-  const [recordsOpen, setRecordsOpen] = useState(false);
-  const [recordsPage, setRecordsPage] = useState<"delivery" | "manual">(
-    "delivery",
+  const [recordsPage, setRecordsPage] = useState<"delivery" | "manual" | null>(
+    null,
   );
+  const recordsOpen = recordsPage !== null;
   const deliveryAvailable =
     typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+  const taskLabel = deliveryAvailable ? "任务与接单" : "任务记录";
   const [deliveryNotice, setDeliveryNotice] = useState("");
   useEffect(() => {
     const stop = import("@tauri-apps/api/event")
@@ -204,7 +205,7 @@ export default function App() {
     [launcher.sessions],
   );
   const hasSidePanel =
-    recordsOpen || scheduleOpen || (filesOpen && !!fileProject);
+    !recordsOpen && (scheduleOpen || (filesOpen && !!fileProject));
   const historyReloaded = useRef(false);
   const closeTriggerFocus = useRef<HTMLElement | null>(null);
   const reloadHistory = history.reload;
@@ -496,11 +497,29 @@ export default function App() {
     }
   };
 
+  const showLauncher = () => {
+    setRecordsPage(null);
+    setSidebarOpen(false);
+    launcher.showLauncher();
+  };
+  const openRecords = () => {
+    setRecordsPage(deliveryAvailable ? "delivery" : "manual");
+    setSidebarOpen(false);
+  };
+  const taskAttention = deliveryNotice && (
+    <span
+      className="workspace-task-attention"
+      role="status"
+      aria-label="有任务待处理"
+      title={deliveryNotice}
+    />
+  );
   const selectSession = (session: ActiveSession) => {
     const project = projects.projects.find(
       (p) => p.path === session.info.projectPath,
     );
     if (project) setProjectId(project.id);
+    setRecordsPage(null);
     launcher.select(session.info.id);
     setSidebarOpen(false);
   };
@@ -528,7 +547,9 @@ export default function App() {
         key={session.info.id}
         className="workspace-session-link"
         aria-current={
-          launcher.activeId === session.info.id ? "true" : undefined
+          !recordsOpen && launcher.activeId === session.info.id
+            ? "true"
+            : undefined
         }
         onClick={() => selectSession(session)}
         title={displayPath(session.info.projectPath)}
@@ -583,6 +604,18 @@ export default function App() {
           <strong>{PRODUCT_NAME}</strong>
           <span className="workspace-local">本地</span>
         </div>
+        <button
+          type="button"
+          className="workspace-project workspace-task-entry"
+          aria-current={recordsOpen ? "page" : undefined}
+          onClick={openRecords}
+        >
+          <span className="workspace-task-entry-mark" aria-hidden="true">
+            ☷
+          </span>
+          <span>{taskLabel}</span>
+          {taskAttention}
+        </button>
         <div className="sidebar-heading">
           <h2>项目</h2>
           <button
@@ -599,7 +632,7 @@ export default function App() {
         <button
           type="button"
           className="workspace-new-session"
-          onClick={launcher.showLauncher}
+          onClick={showLauncher}
           disabled={launcher.starting}
         >
           ＋ 新建会话
@@ -619,7 +652,9 @@ export default function App() {
                 type="button"
                 className="workspace-project"
                 aria-current={
-                  selectedProject?.id === project.id ? "true" : undefined
+                  !recordsOpen && selectedProject?.id === project.id
+                    ? "true"
+                    : undefined
                 }
                 title={displayPath(project.path)}
                 onClick={() => {
@@ -628,7 +663,7 @@ export default function App() {
                     .filter((s) => s.info.projectPath === project.path)
                     .slice(-1)[0];
                   if (recent) selectSession(recent);
-                  else launcher.showLauncher();
+                  else showLauncher();
                 }}
               >
                 <span aria-hidden="true">▱</span>
@@ -793,7 +828,10 @@ export default function App() {
         }
       />
 
-      <section className="workspace-main" aria-label="Agent 会话工作区">
+      <section
+        className="workspace-main"
+        aria-label={recordsOpen ? "任务工作区" : "Agent 会话工作区"}
+      >
         <header className="workspace-topbar">
           <button
             type="button"
@@ -804,48 +842,95 @@ export default function App() {
           >
             ☰
           </button>
+          {!recordsOpen && (
+            <button
+              type="button"
+              className="ghost-button workspace-task-toggle workspace-task-mobile"
+              onClick={openRecords}
+            >
+              {taskLabel}
+              {taskAttention}
+            </button>
+          )}
           <div className="workspace-context">
-            <span>
-              {currentSession
-                ? (projects.projects.find(
-                    (p) => p.path === currentSession.info.projectPath,
-                  )?.name ?? currentSession.info.toolName)
-                : (selectedProject?.name ?? "工作区")}
-            </span>
-            <span className="workspace-context-separator">/</span>
-            <strong>
-              {currentSession ? currentSession.label : "新建会话"}
-            </strong>
+            {recordsOpen ? (
+              <nav className="workspace-task-nav" aria-label="任务视图">
+                {deliveryAvailable && (
+                  <button
+                    type="button"
+                    aria-current={
+                      recordsPage === "delivery" ? "page" : undefined
+                    }
+                    onClick={() => setRecordsPage("delivery")}
+                  >
+                    Teambition 接单
+                  </button>
+                )}
+                <button
+                  type="button"
+                  aria-current={recordsPage === "manual" ? "page" : undefined}
+                  onClick={() => setRecordsPage("manual")}
+                >
+                  本地任务
+                </button>
+              </nav>
+            ) : (
+              <>
+                <span>
+                  {currentSession
+                    ? (projects.projects.find(
+                        (p) => p.path === currentSession.info.projectPath,
+                      )?.name ?? currentSession.info.toolName)
+                    : (selectedProject?.name ?? "工作区")}
+                </span>
+                <span className="workspace-context-separator">/</span>
+                <strong>
+                  {currentSession ? currentSession.label : "新建会话"}
+                </strong>
+              </>
+            )}
           </div>
           <div className="workspace-topbar-actions">
-            <button
-              type="button"
-              className="ghost-button"
-              disabled={!fileProject}
-              aria-expanded={filesOpen && !!fileProject}
-              aria-controls="project-files"
-              onClick={() => {
-                setFilesOpen((open) => !open);
-                setRecordsOpen(false);
-                setScheduleOpen(false);
-              }}
-            >
-              文件
-            </button>
-            <button
-              type="button"
-              className="ghost-button"
-              aria-pressed={launcher.paneIds.length === 2}
-              disabled={!currentSession || launcher.sessions.length < 2}
-              title="并排查看两个已有会话；选择其他会话会替换当前面板"
-              onClick={() =>
-                launcher.paneIds.length === 2
-                  ? launcher.single()
-                  : launcher.split()
-              }
-            >
-              {launcher.paneIds.length === 2 ? "返回单屏" : "分屏查看"}
-            </button>
+            {recordsOpen && (
+              <button
+                type="button"
+                className="ghost-button workspace-task-toggle"
+                onClick={() => setRecordsPage(null)}
+              >
+                返回会话
+              </button>
+            )}
+            {!recordsOpen && (
+              <>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={!fileProject}
+                  aria-expanded={filesOpen && !!fileProject}
+                  aria-controls="project-files"
+                  onClick={() => {
+                    setFilesOpen((open) => !open);
+                    setScheduleOpen(false);
+                  }}
+                >
+                  文件
+                </button>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  aria-pressed={launcher.paneIds.length === 2}
+                  disabled={!currentSession || launcher.sessions.length < 2}
+                  title="并排查看两个已有会话；选择其他会话会替换当前面板"
+                  onClick={() =>
+                    launcher.paneIds.length === 2
+                      ? launcher.single()
+                      : launcher.split()
+                  }
+                >
+                  {launcher.paneIds.length === 2 ? "返回单屏" : "分屏查看"}
+                </button>
+              </>
+            )}
             <div className="workspace-theme-picker" ref={themePickerRef}>
               <button
                 type="button"
@@ -903,99 +988,80 @@ export default function App() {
                 </div>
               ) : null}
             </div>
-            <button
-              type="button"
-              className="ghost-button"
-              aria-label="检查更新"
-              disabled={checkingUpdate || updateNotice?.kind === "downloading"}
-              onClick={() => void handleCheckUpdate()}
-            >
-              {checkingUpdate
-                ? "检查中…"
-                : updateNotice?.kind === "downloading"
-                  ? "更新中…"
-                  : "检查更新"}
-            </button>
-            {preparedUpdate ? (
-              <button
-                type="button"
-                className="primary-button workspace-update-ready"
-                disabled={
-                  checkingUpdate || updateNotice?.kind === "downloading"
-                }
-                onClick={() => void triggerPreparedInstall()}
-              >
-                安装 {preparedUpdate.latestVersion ?? "更新"}
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="ghost-button workspace-icon-action"
-              aria-expanded={scheduleOpen}
-              aria-controls="scheduled-tasks"
-              aria-label={scheduleOpen ? "收起定时任务" : "定时任务"}
-              title={
-                scheduleOpen
-                  ? "收起定时任务面板"
-                  : "查看或管理 Agent 创建的定时任务"
-              }
-              onClick={() => {
-                setScheduleOpen((open) => !open);
-                setRecordsOpen(false);
-                setFilesOpen(false);
-              }}
-            >
-              <svg
-                viewBox="0 0 24 24"
-                width="16"
-                height="16"
-                aria-hidden="true"
-              >
-                <circle
-                  cx="12"
-                  cy="12"
-                  r="8.25"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                />
-                <path
-                  d="M12 7.5v5l3.25 2"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </button>
-            <button
-              type="button"
-              className="ghost-button"
-              aria-expanded={recordsOpen}
-              aria-controls="session-records"
-              onClick={() => {
-                setRecordsOpen((open) => !open);
-                setRecordsPage(deliveryAvailable ? "delivery" : "manual");
-                setScheduleOpen(false);
-                setFilesOpen(false);
-              }}
-            >
-              {recordsOpen
-                ? "收起任务记录"
-                : deliveryAvailable
-                  ? "任务与接单"
-                  : "任务记录"}
-              {!recordsOpen && deliveryNotice && (
-                <span role="status" title={deliveryNotice}>
-                  {" "}
-                  · 待处理
-                </span>
-              )}
-            </button>
+            {!recordsOpen && (
+              <>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  aria-label="检查更新"
+                  disabled={
+                    checkingUpdate || updateNotice?.kind === "downloading"
+                  }
+                  onClick={() => void handleCheckUpdate()}
+                >
+                  {checkingUpdate
+                    ? "检查中…"
+                    : updateNotice?.kind === "downloading"
+                      ? "更新中…"
+                      : "检查更新"}
+                </button>
+                {preparedUpdate ? (
+                  <button
+                    type="button"
+                    className="primary-button workspace-update-ready"
+                    disabled={
+                      checkingUpdate || updateNotice?.kind === "downloading"
+                    }
+                    onClick={() => void triggerPreparedInstall()}
+                  >
+                    安装 {preparedUpdate.latestVersion ?? "更新"}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="ghost-button workspace-icon-action"
+                  aria-expanded={scheduleOpen}
+                  aria-controls="scheduled-tasks"
+                  aria-label={scheduleOpen ? "收起定时任务" : "定时任务"}
+                  title={
+                    scheduleOpen
+                      ? "收起定时任务面板"
+                      : "查看或管理 Agent 创建的定时任务"
+                  }
+                  onClick={() => {
+                    setScheduleOpen((open) => !open);
+                    setFilesOpen(false);
+                  }}
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="16"
+                    height="16"
+                    aria-hidden="true"
+                  >
+                    <circle
+                      cx="12"
+                      cy="12"
+                      r="8.25"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                    />
+                    <path
+                      d="M12 7.5v5l3.25 2"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </button>
+              </>
+            )}
           </div>
         </header>
-        {launcher.sessions.length ? (
+        {!recordsOpen && launcher.sessions.length ? (
           <div
             className="workspace-tabs"
             role="tablist"
@@ -1096,14 +1162,14 @@ export default function App() {
               type="button"
               className="workspace-tab-add"
               aria-label="新建会话"
-              onClick={launcher.showLauncher}
+              onClick={showLauncher}
               disabled={launcher.starting}
             >
               ＋
             </button>
           </div>
         ) : null}
-        {updateRecovery.error || updateRecovery.recovery ? (
+        {!recordsOpen && (updateRecovery.error || updateRecovery.recovery) ? (
           <section
             className="workspace-recovery-banner"
             aria-label="更新后恢复"
@@ -1236,12 +1302,7 @@ export default function App() {
                     <button
                       type="button"
                       className="ghost-button"
-                      onClick={() => {
-                        setRecordsOpen(true);
-                        setRecordsPage("manual");
-                        setScheduleOpen(false);
-                        setFilesOpen(false);
-                      }}
+                      onClick={() => setRecordsPage("manual")}
                     >
                       打开任务记录
                     </button>
@@ -1259,7 +1320,6 @@ export default function App() {
                       className="ghost-button"
                       onClick={() => {
                         setScheduleOpen(true);
-                        setRecordsOpen(false);
                         setFilesOpen(false);
                       }}
                     >
@@ -1309,6 +1369,7 @@ export default function App() {
           </div>
         ) : null}
         <SessionWorkspace
+          visible={!recordsOpen}
           sessions={launcher.sessions}
           activities={sessionActivities}
           themeId={themeId}
@@ -1332,7 +1393,38 @@ export default function App() {
           onOutputActivity={activity.reportOutput}
           onUserInput={activity.reportInput}
         />
-        {!currentSession ? (
+        {recordsPage && (
+          <div className="workspace-records" id="session-records">
+            {recordsPage === "delivery" ? (
+              <TeambitionDelivery
+                projects={projects.projects}
+                onOpenManual={() => setRecordsPage("manual")}
+                onChooseProject={(project) => {
+                  setProjectId(project.id);
+                  const recent = launcher.sessions.find(
+                    (session) => session.info.projectPath === project.path,
+                  );
+                  if (recent) selectSession(recent);
+                  else showLauncher();
+                }}
+              />
+            ) : (
+              <TaskWorkbench
+                projects={projects.projects}
+                projectBusy={projects.busy || projects.loading}
+                projectError={projects.error}
+                draft={draft}
+                onDraftChange={setDraft}
+                onAddProject={projects.add}
+                onRefreshProjects={projects.refresh}
+                currentSession={
+                  currentSession?.running ? currentSession.info : null
+                }
+              />
+            )}
+          </div>
+        )}
+        {!recordsOpen && !currentSession ? (
           <div className="workspace-start">
             <div className="workspace-start-content">
               {launcher.startError ? (
@@ -1590,7 +1682,7 @@ export default function App() {
           </div>
         ) : null}
       </section>
-      {recordsOpen || scheduleOpen || (filesOpen && fileProject) ? (
+      {hasSidePanel ? (
         <div
           className="workspace-splitter workspace-side-panel-splitter"
           role="separator"
@@ -1608,14 +1700,14 @@ export default function App() {
           }
         />
       ) : null}
-      {filesOpen && fileProject ? (
+      {!recordsOpen && filesOpen && fileProject ? (
         <ProjectFiles
           key={fileProject.id}
           project={fileProject}
           onClose={() => setFilesOpen(false)}
         />
       ) : null}
-      {scheduleOpen ? (
+      {!recordsOpen && scheduleOpen ? (
         <ScheduledTasks
           onClose={() => setScheduleOpen(false)}
           onNotice={setTaskNotice}
@@ -1761,75 +1853,6 @@ export default function App() {
             </div>
           ) : null}
         </div>
-      ) : null}
-      {recordsOpen ? (
-        <aside
-          className="workspace-records"
-          id="session-records"
-          aria-label="任务记录与交付"
-        >
-          <div className="workspace-records-heading">
-            <strong>任务记录与交付</strong>
-            <button
-              type="button"
-              className="sidebar-icon-button"
-              aria-label="关闭任务记录"
-              onClick={() => setRecordsOpen(false)}
-            >
-              ×
-            </button>
-          </div>
-          {deliveryAvailable && (
-            <nav className="workspace-records-nav" aria-label="任务入口">
-              <button
-                type="button"
-                className="ghost-button"
-                aria-pressed={recordsPage === "delivery"}
-                onClick={() => setRecordsPage("delivery")}
-              >
-                Teambition 接单
-              </button>
-              <button
-                type="button"
-                className="ghost-button"
-                aria-pressed={recordsPage === "manual"}
-                onClick={() => setRecordsPage("manual")}
-              >
-                本地任务
-              </button>
-            </nav>
-          )}
-          {deliveryAvailable && recordsPage === "delivery" ? (
-            <div className="workspace-delivery">
-              <TeambitionDelivery
-                projects={projects.projects}
-                onOpenManual={() => setRecordsPage("manual")}
-                onChooseProject={(project) => {
-                  setProjectId(project.id);
-                  setRecordsOpen(false);
-                  const recent = launcher.sessions.find(
-                    (session) => session.info.projectPath === project.path,
-                  );
-                  if (recent) launcher.select(recent.info.id);
-                  else launcher.showLauncher();
-                }}
-              />
-            </div>
-          ) : (
-            <TaskWorkbench
-              projects={projects.projects}
-              projectBusy={projects.busy || projects.loading}
-              projectError={projects.error}
-              draft={draft}
-              onDraftChange={setDraft}
-              onAddProject={projects.add}
-              onRefreshProjects={projects.refresh}
-              currentSession={
-                currentSession?.running ? currentSession.info : null
-              }
-            />
-          )}
-        </aside>
       ) : null}
     </main>
   );

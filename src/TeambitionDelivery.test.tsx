@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import TeambitionDelivery from "./TeambitionDelivery";
@@ -43,6 +44,7 @@ function view(stage: string, hold: string | null = null) {
   const active = {
     id,
     planVersion,
+    observedOnly: false,
     task: {
       source: {
         title: "联测 A",
@@ -75,9 +77,21 @@ function view(stage: string, hold: string | null = null) {
     supported: true,
     enabled: true,
     settings,
+    configPath: "E:\\fixture\\delivery-config.json",
+    configError: null,
+    scanError: null,
+    scanning: false,
     paused: false,
     lastScanSlot: 498_000,
+    lastScanAt: null,
     error: null,
+    ledgerError: null,
+    occupancy: {
+      managed: true,
+      phase: "reserved",
+      title: null,
+      recoveryRequired: false,
+    },
     active,
     entries: [
       {
@@ -106,7 +120,20 @@ it("shows the queued task and sends only the displayed plan version for confirma
       : Promise.reject("本次人工操作已取消"),
   );
   render(<TeambitionDelivery projects={[]} onChooseProject={() => {}} />);
-  expect(await screen.findByText("联测 B · 排队")).toBeTruthy();
+  const queued = await screen.findByRole("button", { name: /联测 B.*排队/ });
+  expect(screen.queryByRole("region", { name: "联测 B" })).toBeNull();
+  fireEvent.click(queued);
+  expect(queued.getAttribute("aria-current")).toBe("true");
+  expect(screen.queryByRole("button", { name: "确认这版方案" })).toBeNull();
+  expect(
+    screen.getByText("当前任务释放后，AgentTerm 将继续处理队列。"),
+  ).toBeTruthy();
+  expect(
+    invoke.mock.calls.every(([command]) => command === "delivery_view"),
+  ).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "返回队列" }));
+  expect(screen.queryByRole("region", { name: "联测 B" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "查看当前任务" }));
   expect(screen.queryByText("批准这个提交上线")).toBeNull();
   const confirm = screen.getByRole("button", { name: "确认这版方案" });
   fireEvent.click(confirm);
@@ -124,7 +151,11 @@ it("shows the queued task and sends only the displayed plan version for confirma
   expect((await screen.findByRole("alert")).textContent).toContain(
     "本次人工操作已取消",
   );
-  expect(screen.getByText("等待确认开工方案")).toBeTruthy();
+  expect(
+    within(screen.getByRole("region", { name: "联测 A" })).getByText(
+      "等待确认开工方案",
+    ),
+  ).toBeTruthy();
 });
 
 it("requests approval for the exact tested SHA and hides approvals on hold", async () => {
@@ -137,6 +168,7 @@ it("requests approval for the exact tested SHA and hides approvals on hold", asy
     return Promise.resolve(current);
   });
   render(<TeambitionDelivery projects={[]} onChooseProject={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "查看当前任务" }));
   fireEvent.click(await screen.findByRole("button", { name: "打开交付目录" }));
   await waitFor(() =>
     expect(invoke).toHaveBeenCalledWith("reveal_delivery_worktree", {
@@ -169,6 +201,7 @@ it("configures a new source from the normal screen in preview mode", async () =>
     enabled: false,
     settings: null,
     active: null,
+    occupancy: null,
     entries: [],
     lastScanSlot: null,
   };
@@ -176,6 +209,8 @@ it("configures a new source from the normal screen in preview mode", async () =>
     command === "delivery_view" ? Promise.resolve(base) : Promise.resolve(),
   );
   render(<TeambitionDelivery projects={[]} onChooseProject={() => {}} />);
+  expect(screen.queryByLabelText("Teambition 项目 ID")).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "配置接单" }));
   fireEvent.change(await screen.findByLabelText("Teambition 项目 ID"), {
     target: { value: id },
   });
@@ -237,9 +272,82 @@ it("scans from the page and shows occupancy separately from source lookup result
   await waitFor(() =>
     expect(invoke).toHaveBeenCalledWith("scan_delivery_now", undefined),
   );
+  fireEvent.click(screen.getByRole("button", { name: "查单" }));
   const input = screen.getByLabelText("Teambition 链接或任务 ID");
   await waitFor(() => expect((input as HTMLInputElement).disabled).toBe(false));
   fireEvent.change(input, { target: { value: id } });
   fireEvent.click(screen.getByRole("button", { name: "查找任务" }));
   expect(await screen.findByText("这是父任务")).toBeTruthy();
+  expect(
+    within(screen.getByRole("region", { name: "接单队列" })).getByText(
+      "联测 B",
+    ),
+  ).toBeTruthy();
+});
+
+it("keeps a failed scan and the saved queue visible until a newer scan succeeds", async () => {
+  const failure = "teambition-cli 返回失败，退出码 1";
+  let current = {
+    ...view("plan"),
+    lastScanAt: "2026-11-30T08:15:00Z",
+    scanError: "",
+  };
+  listen.mockResolvedValue(() => {});
+  invoke.mockImplementation((command) => {
+    if (command === "delivery_view") return Promise.resolve(current);
+    current = { ...current, scanError: failure };
+    return Promise.reject(failure);
+  });
+  render(<TeambitionDelivery projects={[]} onChooseProject={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "立即扫描" }));
+  expect(await screen.findByText(failure)).toBeTruthy();
+  expect(screen.getByRole("button", { name: /联测 B.*排队/ })).toBeTruthy();
+  current = { ...current, scanError: "", lastScanAt: "2026-11-30T08:17:00Z" };
+  const notify = listen.mock.calls[0]![1] as () => void;
+  notify();
+  await waitFor(() => expect(screen.queryByText(failure)).toBeNull());
+  expect(screen.getByRole("button", { name: /联测 B.*排队/ })).toBeTruthy();
+});
+
+it("opens a historical task with its run evidence and without active-task actions", async () => {
+  const base = view("releaseApproval");
+  const archived = {
+    ...base.active,
+    id: "history",
+    task: {
+      ...base.active.task,
+      source: { ...base.active.task.source, title: "已交付的任务" },
+      flow: {
+        ...base.active.task.flow,
+        stage: "released",
+        disposition: "已核对发布单",
+        attempts: [
+          {
+            step: "integration",
+            runner: "Python",
+            outcome: "passed",
+            number: 1,
+            timestamp: "2026-11-30T08:15:00Z",
+            summary: "校验通过",
+            acceptance: [],
+            commit: sha,
+            exitCode: 0,
+            outputDigest: null,
+          },
+        ],
+      },
+    },
+  };
+  listen.mockResolvedValue(() => {});
+  invoke.mockResolvedValue({ ...base, entries: [...base.entries, archived] });
+  render(<TeambitionDelivery projects={[]} onChooseProject={() => {}} />);
+  const archiveSummary = await screen.findByText("已结束", {
+    selector: "summary",
+  });
+  fireEvent.click(archiveSummary);
+  expect(archiveSummary.parentElement?.hasAttribute("open")).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: /已交付的任务/ }));
+  expect(screen.getByText("已核对发布单")).toBeTruthy();
+  expect(screen.getByText("校验通过")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "批准这个提交上线" })).toBeNull();
 });

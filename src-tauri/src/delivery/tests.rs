@@ -75,6 +75,24 @@ fn manual_scan_keeps_distinct_same_hour_receipts_and_preview_is_not_dispatchable
     .unwrap();
     assert!(snapshot.valid_for(&db, &db.binding, &db.intake_scope, slot));
     assert!(!snapshot.reconciled(&db));
+    config.preview_only = false;
+    assert!(!super::scan_required(
+        &db,
+        &config,
+        &db.intake_scope,
+        slot,
+        true,
+        None
+    ));
+    assert!(super::scan_required(
+        &db,
+        &config,
+        &db.intake_scope,
+        slot,
+        true,
+        Some(slot)
+    ));
+    config.preview_only = true;
     assert!(!snapshot.valid_for(&db, &db.binding, &config.intake_scope().unwrap(), slot));
     let delivery = super::Delivery::default();
     delivery.configure(root.path().to_owned()).unwrap();

@@ -5,6 +5,7 @@ import type { ActiveSession, RenameResult } from "./useLauncher";
 import type { SessionActivity } from "./useSessionActivity";
 
 type Props = {
+  visible?: boolean;
   sessions: ActiveSession[];
   activities?: Record<string, SessionActivity>;
   themeId?: ThemeId;
@@ -31,6 +32,7 @@ export function clampSplitRatio(value: number): number {
 
 /** Every session keeps the same parent/key in either layout, including hidden tabs. */
 export default function SessionWorkspace({
+  visible = true,
   sessions,
   activities,
   themeId,
@@ -51,7 +53,7 @@ export default function SessionWorkspace({
   const [ratio, setRatio] = useState(50);
   const [stacked, setStacked] = useState(false);
   const split = paneIds.length === 2;
-  const showing = activeId !== null;
+  const showing = visible && activeId !== null;
 
   useEffect(() => {
     const element = host.current;

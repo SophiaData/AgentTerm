@@ -485,10 +485,18 @@ impl Delivery {
             let _lock =
                 crate::journal::lock_with_retry(&crate::journal::companion(&path, ".lock"), true)
                     .map_err(|_| "另一 AgentTerm 正在读取 Teambition 子任务")?;
+            let collected = !manual
+                && intake::read_scan(&path)?
+                    .is_some_and(|scan| scan.valid_for(&db, &binding, &scope, slot));
             if !manual
-                && (intake::read_scan(&path)?
-                    .is_some_and(|scan| scan.valid_for(&db, &binding, &scope, slot))
-                    || (!config.preview_only && !db.needs_scan(slot) && db.intake_scope == scope))
+                && !scan_required(
+                    &db,
+                    &config,
+                    &scope,
+                    slot,
+                    collected,
+                    backoff.map(|(previous, _)| previous),
+                )
             {
                 return Ok(false);
             }
@@ -510,24 +518,23 @@ impl Delivery {
             Ok(true)
         })();
         self.scanning.store(false, Ordering::Release);
-        let changed = match result {
-            Ok(changed) => {
+        match result {
+            Ok(false) => Ok(false),
+            Ok(true) => {
                 *backoff = None;
-                changed
+                if let Ok(mut last) = self.scan_error.lock() {
+                    *last = None;
+                }
+                Ok(true)
             }
             Err(error) => {
                 *backoff = Some((slot, Instant::now() + Duration::from_secs(60)));
                 if let Ok(mut last) = self.scan_error.lock() {
                     *last = Some(error.clone());
                 }
-                return Err(error);
+                Err(error)
             }
-        };
-        let recovered = self
-            .scan_error
-            .lock()
-            .is_ok_and(|mut last| last.take().is_some());
-        Ok(changed || recovered)
+        }
     }
 
     fn update(&self, app: &tauri::AppHandle) {
@@ -716,6 +723,18 @@ impl Delivery {
         self.stopping.store(false, Ordering::Release);
         Err("AgentTerm 接单仍在保存回执，请稍后重试退出".into())
     }
+}
+
+fn scan_required(
+    db: &Db,
+    config: &Config,
+    scope: &str,
+    slot: i64,
+    collected: bool,
+    failed_slot: Option<i64>,
+) -> bool {
+    failed_slot == Some(slot)
+        || (!collected && (config.preview_only || db.needs_scan(slot) || db.intake_scope != scope))
 }
 
 #[derive(Clone, Copy, Deserialize)]

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import DeliverySetup, { type DeliverySettings } from "./DeliverySetup";
 import type { Project } from "./projects/types";
 import { phaseLabels } from "./workbenchState";
-import DeliverySetup, { type DeliverySettings } from "./DeliverySetup";
 
 async function invoke<T>(
   command: string,
@@ -19,8 +19,7 @@ type Action =
   | "retryExited"
   | "republishPlan"
   | "abandon";
-
-type Stage = keyof typeof stages;
+type Inspector = "lookup" | "settings";
 
 const stages = {
   plan: "正在制定方案",
@@ -45,49 +44,60 @@ const outcomes: Record<string, string> = {
   uncertain: "待核实",
 };
 
+const agents = { claude: "Claude Code", codex: "Codex", dsh: "DSH" };
+const stepLabels: Record<string, string> = {
+  plan: "制定方案",
+  unit: "自动化测试",
+  review: "对接复核",
+  integration: "集成测试",
+};
+
+interface Flow {
+  stage: keyof typeof stages;
+  revision: number;
+  head: string;
+  projectId: string;
+  item: string | null;
+  hold: string | null;
+  disposition: string | null;
+  plan: {
+    interfaceContract: string;
+    items: {
+      id: string;
+      role: string;
+      instruction: string;
+      paths: string[];
+      acceptance: string[];
+    }[];
+    acceptance: string[];
+  } | null;
+  attempts: {
+    step: string;
+    number: number;
+    runner: string;
+    outcome: string;
+    timestamp: string;
+    summary: string;
+    acceptance: string[];
+    exitCode: number | null;
+    commit: string | null;
+    outputDigest: string | null;
+  }[];
+}
+
 interface Entry {
   id: string;
   planVersion: string | null;
   observedOnly: boolean;
   task: {
-    source: { title: string; note: string; url: string };
+    source: { title: string; note: string };
     eligible: boolean;
     registrationError?: string;
     registration: {
       state: "pending" | "posting" | "ambiguous" | "linked";
-      issue?: { number: number; closed: boolean; url: string };
+      issue?: { number: number; closed: boolean };
     };
-    flow: {
-      stage: Stage;
-      revision: number;
-      head: string;
-      projectId: string;
-      item: string | null;
-      hold: string | null;
-      disposition: string | null;
-      plan: {
-        interfaceContract: string;
-        items: {
-          id: string;
-          role: string;
-          instruction: string;
-          paths: string[];
-          acceptance: string[];
-        }[];
-        acceptance: string[];
-      } | null;
-      attempts: {
-        step: string;
-        number: number;
-        runner: string;
-        outcome: string;
-        summary: string;
-        acceptance: string[];
-        exitCode: number | null;
-        commit: string | null;
-        outputDigest: string | null;
-      }[];
-    } | null;
+    flow: Flow | null;
   };
 }
 
@@ -122,18 +132,117 @@ const beijingTime = new Intl.DateTimeFormat("zh-CN", {
   day: "2-digit",
   hour: "2-digit",
   minute: "2-digit",
-  second: "2-digit",
   hourCycle: "h23",
 });
 
-function Links({
+function isEnded(entry: Entry) {
+  const stage = entry.task.flow?.stage;
+  return stage === "released" || stage === "abandoned";
+}
+
+function taskStatus(entry: Entry, previewOnly?: boolean) {
+  const { task, observedOnly } = entry;
+  if (isEnded(entry) && task.flow) return stages[task.flow.stage];
+  if (!task.eligible) return "来源已变更";
+  if (task.registration.state === "ambiguous") return "Issue 待核实";
+  if (task.flow?.hold) return "已挂起";
+  if (task.flow) return stages[task.flow.stage];
+  if (task.registrationError) return "登记失败";
+  if (previewOnly) return "已发现";
+  if (observedOnly || task.registration.state === "posting")
+    return "待核对 Issue";
+  return task.registration.state === "linked" ? "排队" : "待登记 Issue";
+}
+
+function waitingReason(entry: Entry, view: View) {
+  const { task } = entry;
+  if (isEnded(entry)) return task.flow?.disposition;
+  if (!task.eligible) return "Teambition 原单已改派、完成或移出接单范围。";
+  if (task.registrationError) return task.registrationError;
+  if (task.registration.state === "ambiguous")
+    return "核对关联的 GitHub Issue 后，可立即扫描。";
+  if (task.flow?.hold) return task.flow.hold;
+  if (view.ledgerError) return "本机执行状态待核实。";
+  if (view.settings?.previewOnly)
+    return "此来源处于只读预览，可在接单设置中启用自动接单。";
+  if (!view.enabled) return "可在接单设置中恢复接单。";
+  if (view.paused) return "北京时间 08:00 恢复自动接单。";
+  if (entry.observedOnly || task.registration.state !== "linked")
+    return "等待核对原单与 GitHub Issue。";
+  if (view.occupancy || view.active)
+    return "当前任务释放后，AgentTerm 将继续处理队列。";
+  if (view.error || view.scanError) return "本轮处理遇到错误，任务已保留。";
+  return "Issue 已关联，等待 AgentTerm 自动接手。";
+}
+
+function TaskRow({
   entry,
+  selected,
+  previewOnly,
+  onSelect,
+}: {
+  entry: Entry;
+  selected: boolean;
+  previewOnly?: boolean;
+  onSelect: () => void;
+}) {
+  const issue = entry.task.registration.issue;
+  const status = taskStatus(entry, previewOnly);
+  return (
+    <li>
+      <button
+        type="button"
+        className="delivery-task-row"
+        aria-current={selected ? "true" : undefined}
+        aria-expanded={selected}
+        onClick={onSelect}
+      >
+        <span className="delivery-row-title" title={entry.task.source.title}>
+          {entry.task.source.title}
+        </span>
+        <span
+          className="delivery-row-status"
+          data-tone={
+            entry.task.registrationError ||
+            entry.task.registration.state === "ambiguous"
+              ? "error"
+              : status === "排队" || status === "已挂起"
+                ? "waiting"
+                : "neutral"
+          }
+        >
+          {status}
+        </span>
+        {issue ? (
+          <span className="delivery-row-issue">#{issue.number}</span>
+        ) : (
+          <span className="delivery-row-issue" aria-hidden="true">
+            —
+          </span>
+        )}
+        <span className="delivery-row-chevron" aria-hidden="true">
+          ›
+        </span>
+      </button>
+    </li>
+  );
+}
+
+function TaskLinks({
+  entry,
+  project,
+  onChooseProject,
   onError,
 }: {
   entry: Entry;
+  project?: Project;
+  onChooseProject: (project: Project) => void;
   onError: (message: string) => void;
 }) {
-  const { issue } = entry.task.registration;
+  const {
+    flow,
+    registration: { issue },
+  } = entry.task;
   return (
     <div className="delivery-links">
       <button
@@ -146,7 +255,7 @@ function Links({
           }).catch((error: unknown) => onError(String(error)))
         }
       >
-        钉钉原单
+        钉钉原单 ↗
       </button>
       {issue && (
         <button
@@ -160,29 +269,258 @@ function Links({
           }
         >
           Issue #{issue.number}
-          {issue.closed ? "（已关闭）" : ""}
+          {issue.closed ? "（已关闭）" : ""} ↗
         </button>
       )}
-      {entry.task.flow &&
-        ["releaseApproval", "approved", "released"].includes(
-          entry.task.flow.stage,
-        ) && (
+      {flow &&
+        ["releaseApproval", "approved", "released"].includes(flow.stage) && (
           <button
             className="ghost-button"
             type="button"
-            onClick={() => {
-              const commit = entry.task.flow?.head;
-              if (commit)
-                void invoke("reveal_delivery_worktree", {
-                  id: entry.id,
-                  commit,
-                }).catch((error: unknown) => onError(String(error)));
-            }}
+            onClick={() =>
+              void invoke("reveal_delivery_worktree", {
+                id: entry.id,
+                commit: flow.head,
+              }).catch((error: unknown) => onError(String(error)))
+            }
           >
             打开交付目录
           </button>
         )}
+      {project && (
+        <button
+          className="ghost-button"
+          type="button"
+          onClick={() => onChooseProject(project)}
+        >
+          打开所属项目会话
+        </button>
+      )}
     </div>
+  );
+}
+
+function TaskActions({
+  entry,
+  flow,
+  disabled,
+  onAction,
+}: {
+  entry: Entry;
+  flow: Flow;
+  disabled: boolean;
+  onAction: (action: Action, detail?: string) => void;
+}) {
+  const [detail, setDetail] = useState("");
+  const { eligible, registration } = entry.task;
+  const lastRun = flow.attempts.at(-1);
+  const healthy =
+    eligible &&
+    registration.state === "linked" &&
+    !!registration.issue &&
+    !flow.hold &&
+    (!lastRun ||
+      !["running", "processing", "uncertain"].includes(lastRun.outcome));
+  const canApprovePlan =
+    healthy && flow.stage === "planApproval" && entry.planVersion;
+  const canApproveRelease = healthy && flow.stage === "releaseApproval";
+  const canRelease = flow.stage === "approved" && !flow.hold;
+  const canEnd = !!flow.hold || !eligible;
+  if (!canApprovePlan && !canApproveRelease && !canRelease && !canEnd)
+    return null;
+  return (
+    <div className="delivery-actions">
+      {canApprovePlan && (
+        <div className="delivery-links">
+          <button
+            type="button"
+            className="primary-button"
+            disabled={disabled}
+            onClick={() => onAction("confirmPlan")}
+          >
+            确认这版方案
+          </button>
+          <button
+            type="button"
+            className="ghost-button"
+            disabled={disabled}
+            onClick={() => onAction("republishPlan")}
+          >
+            退回方案
+          </button>
+        </div>
+      )}
+      {canApproveRelease && (
+        <div className="delivery-links">
+          <button
+            type="button"
+            className="primary-button"
+            disabled={disabled}
+            onClick={() => onAction("approveRelease")}
+          >
+            批准这个提交上线
+          </button>
+        </div>
+      )}
+      {flow.hold && (
+        <div className="delivery-links">
+          <button
+            type="button"
+            className="ghost-button"
+            disabled={disabled}
+            onClick={() => onAction("recheck")}
+          >
+            重新核实旧执行
+          </button>
+          {lastRun?.outcome === "uncertain" && (
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={disabled}
+              onClick={() => onAction("retryExited")}
+            >
+              核实退出后重试原步骤
+            </button>
+          )}
+        </div>
+      )}
+      {(canRelease || canEnd) && (
+        <div className="delivery-receipt">
+          <label>
+            {canRelease && canEnd
+              ? "发布记录或结束原因"
+              : canRelease
+                ? "手动发布记录"
+                : "结束原因"}
+            <input
+              value={detail}
+              maxLength={170}
+              onChange={(event) => setDetail(event.target.value)}
+            />
+          </label>
+          <div className="delivery-links">
+            {canRelease && (
+              <button
+                type="button"
+                className="primary-button"
+                disabled={disabled || !detail.trim()}
+                onClick={() => onAction("recordPublication", detail)}
+              >
+                记录已手动发布并释放
+              </button>
+            )}
+            {canEnd && (
+              <button
+                type="button"
+                className="ghost-button"
+                disabled={disabled || !detail.trim()}
+                onClick={() => onAction("abandon", detail)}
+              >
+                结束任务并释放
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TaskEvidence({ entry, flow }: { entry: Entry; flow: Flow }) {
+  return (
+    <>
+      {flow.plan && (
+        <details
+          className="delivery-disclosure"
+          open={flow.stage === "planApproval"}
+        >
+          <summary>方案与验收清单</summary>
+          <div className="delivery-evidence">
+            {entry.planVersion && (
+              <small>
+                方案版本 <code>{entry.planVersion}</code>
+              </small>
+            )}
+            <p>{flow.plan.interfaceContract}</p>
+            {flow.plan.items.length > 0 && (
+              <ol>
+                {flow.plan.items.map((item) => (
+                  <li key={item.id}>
+                    <strong>
+                      {item.id} · {item.role === "frontend" ? "前端" : "后端"}
+                    </strong>
+                    <p>{item.instruction}</p>
+                    {item.paths.length > 0 && <p>{item.paths.join("、")}</p>}
+                    <ul>
+                      {item.acceptance.map((check, index) => (
+                        <li key={index}>{check}</li>
+                      ))}
+                    </ul>
+                  </li>
+                ))}
+              </ol>
+            )}
+            <ul>
+              {flow.plan.acceptance.map((check, index) => (
+                <li key={index}>{check}</li>
+              ))}
+            </ul>
+          </div>
+        </details>
+      )}
+      {flow.attempts.length > 0 && (
+        <details className="delivery-disclosure" open>
+          <summary>
+            执行记录{" "}
+            <span className="delivery-count">{flow.attempts.length}</span>
+          </summary>
+          <ol className="delivery-timeline">
+            {[...flow.attempts].reverse().map((attempt) => (
+              <li key={`${attempt.step}-${attempt.number}`}>
+                <div className="delivery-attempt-heading">
+                  <strong>
+                    {stepLabels[attempt.step] ??
+                      (attempt.step.startsWith("build-")
+                        ? `开发与自验 · ${attempt.step.slice(6)}`
+                        : attempt.step)}
+                  </strong>
+                  <span data-outcome={attempt.outcome}>
+                    {outcomes[attempt.outcome] ?? attempt.outcome}
+                  </span>
+                </div>
+                <small>
+                  {attempt.runner} · 第 {attempt.number} 轮
+                  {attempt.timestamp && (
+                    <> · {beijingTime.format(new Date(attempt.timestamp))}</>
+                  )}
+                </small>
+                {attempt.summary && <p>{attempt.summary}</p>}
+                {attempt.acceptance.length > 0 && (
+                  <ul>
+                    {attempt.acceptance.map((item, index) => (
+                      <li key={index}>{item}</li>
+                    ))}
+                  </ul>
+                )}
+                {attempt.exitCode !== null && (
+                  <small>退出码 {attempt.exitCode}</small>
+                )}
+                {attempt.commit && (
+                  <small>
+                    提交 <code>{attempt.commit}</code>
+                  </small>
+                )}
+                {attempt.outputDigest && (
+                  <small>
+                    输出摘要 <code>{attempt.outputDigest}</code>
+                  </small>
+                )}
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
+    </>
   );
 }
 
@@ -198,14 +536,22 @@ export default function TeambitionDelivery({
   const [view, setView] = useState<View>();
   const [readError, setReadError] = useState("");
   const [actionError, setActionError] = useState("");
+  const [scanActionError, setScanActionError] = useState<{
+    message: string;
+    lastScanAt: string | null;
+  }>();
   const [busy, setBusy] = useState(false);
-  const [detail, setDetail] = useState("");
-  const [editing, setEditing] = useState(false);
+  const [toolPanel, setToolPanel] = useState<Inspector | null>(null);
   const [lookupInput, setLookupInput] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [lookup, setLookup] = useState<Lookup>();
   const requestId = useRef(0);
   const inFlight = useRef(false);
   const mounted = useRef(false);
+  const detailHeading = useRef<HTMLHeadingElement>(null);
+  const queueHeading = useRef<HTMLHeadingElement>(null);
+  const focusTarget = useRef<"queue" | "detail" | null>(null);
+
   const refresh = async () => {
     const id = ++requestId.current;
     try {
@@ -235,567 +581,609 @@ export default function TeambitionDelivery({
     };
   }, []);
 
-  const entry = view?.active;
-  const flow = entry?.task.flow;
-  const run = async (work: () => Promise<void>) => {
+  useEffect(() => {
+    if (focusTarget.current === "detail")
+      detailHeading.current?.focus({ preventScroll: true });
+    if (focusTarget.current === "queue") queueHeading.current?.focus();
+    focusTarget.current = null;
+  }, [toolPanel, selectedId]);
+
+  const run = async (work: () => Promise<void>, scan = false) => {
     if (inFlight.current || readError) return;
     inFlight.current = true;
     setBusy(true);
     setActionError("");
+    if (scan) setScanActionError(undefined);
     try {
       await work();
     } catch (error) {
-      setActionError(String(error));
+      if (scan)
+        setScanActionError({
+          message: String(error),
+          lastScanAt: view?.lastScanAt ?? null,
+        });
+      else setActionError(String(error));
     } finally {
       await refresh();
       inFlight.current = false;
       setBusy(false);
     }
   };
-  const act = (action: Action, target: string) => {
-    if (!entry || !flow) return;
-    return run(async () => {
+
+  if (!view)
+    return (
+      <div className="delivery-loading">
+        <p role={readError ? "alert" : "status"}>
+          {readError ? `读取接单状态失败。${readError}` : "正在读取接单状态…"}
+        </p>
+        {readError && (
+          <button
+            type="button"
+            className="ghost-button"
+            onClick={() => void refresh()}
+          >
+            重新读取接单状态
+          </button>
+        )}
+      </div>
+    );
+  if (!view.supported)
+    return <p className="delivery-loading">Teambition 接单在 Windows 可用。</p>;
+
+  const { settings, occupancy, active, entries } = view;
+  const controlsBusy = busy || !!readError;
+  const queue = entries.filter((item) => !isEnded(item));
+  const archive = entries.filter(isEnded);
+  const selected =
+    selectedId === active?.id
+      ? active
+      : entries.find((item) => item.id === selectedId);
+  const selectedFlow = selected?.task.flow;
+  const selectedIsActive = !!active && selected?.id === active.id;
+  const found =
+    lookup &&
+    (active?.id === lookup.id
+      ? active
+      : entries.find((item) => item.id === lookup.id));
+  const inspectorOpen = !!(toolPanel || selected);
+  const scanTime =
+    view.lastScanAt ??
+    (view.lastScanSlot === null ? null : view.lastScanSlot * 3_600_000);
+  const scanFailure =
+    view.scanError ||
+    (scanActionError?.lastScanAt === (view.lastScanAt ?? null)
+      ? scanActionError?.message
+      : "");
+  const errors = [
+    ...new Set(
+      [
+        readError,
+        actionError,
+        scanFailure,
+        view.configError,
+        view.error,
+        view.ledgerError,
+      ].filter(Boolean),
+    ),
+  ];
+
+  const status = readError
+    ? "状态读取失败"
+    : view.configError
+      ? "接单配置需修复"
+      : !settings
+        ? "尚未设置接单来源"
+        : !view.enabled
+          ? "接单已暂停"
+          : view.paused
+            ? "夜间暂停 · 08:00 恢复"
+            : view.scanning
+              ? "正在扫描"
+              : scanFailure
+                ? "扫描失败"
+                : view.error || view.ledgerError
+                  ? "接单需核实"
+                  : settings.previewOnly
+                    ? "只读预览"
+                    : "自动接单已启用";
+  const statusTone =
+    readError ||
+    view.configError ||
+    scanFailure ||
+    view.error ||
+    view.ledgerError
+      ? "error"
+      : !view.enabled || view.paused || settings?.previewOnly
+        ? "neutral"
+        : "active";
+
+  const manual = occupancy && !occupancy.managed;
+  const occupantTitle =
+    active?.task.source.title ??
+    occupancy?.title ??
+    (manual ? "本地任务" : "Teambition 任务");
+  const occupantStatus = occupancy?.recoveryRequired
+    ? "重启后待核实"
+    : active
+      ? taskStatus(active)
+      : occupancy?.managed
+        ? "状态待核实"
+        : occupancy
+          ? (phaseLabels[occupancy.phase] ?? occupancy.phase)
+          : "";
+  const selectedReason =
+    selected &&
+    (selectedIsActive
+      ? selectedFlow?.hold ||
+        selected.task.registrationError ||
+        (!selected.task.eligible &&
+          "Teambition 原单已改派、完成或移出接单范围。") ||
+        (occupancy?.recoveryRequired && "本机重启后正在核实旧执行。") ||
+        (!view.enabled && "可在接单设置中恢复接单。")
+      : waitingReason(selected, view));
+
+  const selectTask = (id: string) => {
+    if (id === selectedId && !toolPanel) {
+      detailHeading.current?.focus({ preventScroll: true });
+      return;
+    }
+    focusTarget.current = "detail";
+    setToolPanel(null);
+    setSelectedId(id);
+  };
+  const closeInspector = () => {
+    focusTarget.current = "queue";
+    setToolPanel(null);
+    setSelectedId(null);
+  };
+  const showTool = (panel: Inspector) => {
+    if (toolPanel === panel) {
+      closeInspector();
+      return;
+    }
+    focusTarget.current = "detail";
+    setToolPanel(panel);
+  };
+  const act = (action: Action, detail = "") => {
+    if (!selectedIsActive || !active?.task.flow) return;
+    const flow = active.task.flow;
+    const target =
+      action === "confirmPlan" || action === "republishPlan"
+        ? active.planVersion
+        : flow.head;
+    if (!target) return;
+    void run(async () => {
       await invoke("delivery_action", {
         request: {
-          id: entry.id,
+          id: active.id,
           revision: flow.revision,
           target,
           action,
           detail,
         },
       });
-      setDetail("");
     });
   };
 
-  if (!view)
-    return readError ? (
-      <section className="task-card delivery-card">
-        <p role="alert">读取接单状态失败。{readError}</p>
-        <button
-          type="button"
-          className="ghost-button"
-          onClick={() => void refresh()}
-        >
-          重新读取接单状态
-        </button>
-      </section>
-    ) : (
-      <p className="sync-status" role="status">
-        正在读取接单状态…
-      </p>
-    );
-  if (!view.supported)
-    return <p className="sync-status">Teambition 接单在 Windows 可用。</p>;
-  const { settings, occupancy } = view;
-  const controlsBusy = busy || !!readError;
-  const disabled =
-    controlsBusy ||
-    !view.enabled ||
-    !!settings?.previewOnly ||
-    !!view.ledgerError;
-  const healthy =
-    entry?.task.eligible && !!entry.task.registration.issue && !flow?.hold;
-  const project = projects.find((item) => item.id === flow?.projectId);
-  const queue = view.entries.filter(
-    (item) => !["released", "abandoned"].includes(item.task.flow?.stage ?? ""),
+  const list = (items: Entry[]) => (
+    <ul className="delivery-task-list">
+      {items.map((item) => (
+        <TaskRow
+          key={item.id}
+          entry={item}
+          selected={!toolPanel && selected?.id === item.id}
+          previewOnly={settings?.previewOnly}
+          onSelect={() => selectTask(item.id)}
+        />
+      ))}
+    </ul>
   );
-  const archive = view.entries.filter((item) =>
-    ["released", "abandoned"].includes(item.task.flow?.stage ?? ""),
-  );
-  const found =
-    lookup &&
-    (entry?.id === lookup.id
-      ? entry
-      : view.entries.find((item) => item.id === lookup.id));
-  const lastRun = flow?.attempts.at(-1);
-  const scanTime =
-    view.lastScanAt ??
-    (view.lastScanSlot === null ? null : view.lastScanSlot * 3_600_000);
-  const status = view.configError
-    ? "接单配置需修复"
-    : !settings
-      ? "尚未配置接单来源"
-      : !view.enabled
-        ? "扫描已暂停"
-        : view.paused
-          ? "夜间暂停，08:00 恢复"
-          : view.scanning
-            ? "正在扫描 Teambition"
-            : view.scanError
-              ? "扫描失败"
-              : settings.previewOnly
-                ? "只读预览"
-                : "自动接单已启用";
-  const queueStatus = (item: Entry) => {
-    if (!item.task.eligible) return "来源已变更，待核实";
-    if (item.task.registration.state === "ambiguous") return "Issue 待核实";
-    if (settings?.previewOnly) return "已发现，等待启用自动接单";
-    if (item.observedOnly) return "已发现，等待核对 Issue";
-    if (item.task.registration.state === "linked") return "排队";
-    return item.task.registration.state === "posting"
-      ? "正在登记或核实 Issue"
-      : "等待登记 Issue";
-  };
 
   return (
-    <section className="task-card delivery-card" aria-label="Teambition 接单">
-      <div className="delivery-heading">
-        <h2>Teambition 接单</h2>
-        <strong className="delivery-status" role="status">
-          {status}
-        </strong>
-      </div>
-      {settings && (
-        <dl className="delivery-overview">
-          <div>
-            <dt>接单人</dt>
-            <dd>{settings.sourceExecutor}</dd>
-          </div>
-          <div>
-            <dt>GitHub 仓库</dt>
-            <dd>{settings.githubRepo}</dd>
-          </div>
-          <div>
-            <dt>范围</dt>
-            <dd>
-              {settings.onlyTaskIds.length
-                ? `指定 ${settings.onlyTaskIds.length} 张子任务`
-                : "本人未完成子任务"}
-            </dd>
-          </div>
-          <div>
-            <dt>上次读取</dt>
-            <dd>
-              {scanTime === null
-                ? "尚未扫描"
-                : `${beijingTime.format(new Date(scanTime))}（北京）`}
-            </dd>
-          </div>
-        </dl>
-      )}
-      <div className="delivery-links">
-        {settings && view.enabled && (
-          <button
-            type="button"
-            className="primary-button"
-            disabled={controlsBusy || view.paused || view.scanning}
-            onClick={() => void run(() => invoke<void>("scan_delivery_now"))}
-          >
-            {view.scanning ? "扫描中…" : "立即扫描"}
-          </button>
-        )}
-        {settings && (
-          <button
-            type="button"
-            className="ghost-button"
-            disabled={controlsBusy || view.scanning}
-            onClick={() =>
-              void run(() =>
-                invoke<void>("set_delivery_enabled", {
-                  version: settings.version,
-                  enabled: !view.enabled,
-                }),
-              )
-            }
-          >
-            {view.enabled ? "暂停接单" : "恢复接单"}
-          </button>
-        )}
-        {!view.configError && settings && (
-          <button
-            type="button"
-            className="ghost-button"
-            disabled={controlsBusy || view.scanning}
-            aria-expanded={editing}
-            onClick={() => setEditing((previous) => !previous)}
-          >
-            接单设置
-          </button>
-        )}
-        <button
-          className="ghost-button"
-          type="button"
-          onClick={() => {
-            setActionError("");
-            void refresh();
-          }}
-        >
-          刷新接单状态
-        </button>
-      </div>
-      {!view.configError && (editing || !settings) && (
-        <DeliverySetup
-          key={settings?.version ?? "first-setup"}
-          projects={projects}
-          settings={settings}
-          busy={controlsBusy || view.scanning}
-          onSave={(request) =>
-            void run(async () => {
-              await invoke("setup_delivery", { request });
-              setLookup(undefined);
-              setEditing(false);
-            })
-          }
-        />
-      )}
-      {view.configError && (
-        <p>
-          本机配置 <code>{view.configPath}</code>
-        </p>
-      )}
-      {[
-        readError,
-        actionError,
-        view.configError,
-        view.scanError,
-        view.error,
-        view.ledgerError,
-      ]
-        .filter(
-          (reason, index, reasons) =>
-            reason && reasons.indexOf(reason) === index,
-        )
-        .map((reason) => (
-          <p key={reason} role="alert" className="feedback feedback-error">
-            {reason}
-          </p>
-        ))}
-      {settings && (
-        <form
-          className="delivery-lookup"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void run(async () => {
-              setLookup(undefined);
-              const search = await invoke<Lookup>("lookup_delivery_task", {
-                input: lookupInput,
-              });
-              setLookup(search);
-            });
-          }}
-        >
-          <label>
-            Teambition 链接或任务 ID
-            <input
-              value={lookupInput}
-              onChange={(event) => {
-                setLookupInput(event.target.value);
-                setLookup(undefined);
-              }}
-              maxLength={512}
-              disabled={busy}
-            />
-          </label>
-          <button
-            type="submit"
-            className="ghost-button"
-            disabled={
-              controlsBusy ||
-              view.paused ||
-              view.scanning ||
-              !lookupInput.trim()
-            }
-          >
-            查找任务
-          </button>
-        </form>
-      )}
-      {lookup && (
-        <p className="delivery-search-result" role="status">
-          {lookup.title && <strong>{lookup.title} · </strong>}
-          {found
-            ? found.id === entry?.id
-              ? `${flow?.hold ? "已挂起" : flow ? stages[flow.stage] : "正在接手"}`
-              : queueStatus(found)
-            : lookup.reason}
-        </p>
-      )}
-      <div className="delivery-occupancy">
-        <h3>当前执行位置</h3>
-        {!occupancy ? (
-          <p>{view.ledgerError ? "占用状态待核实" : "空闲"}</p>
-        ) : !occupancy.managed ? (
-          <>
-            <p>
-              <strong>{occupancy.title ?? "本地手动任务"}</strong>
-            </p>
-            <p>
-              {occupancy.recoveryRequired
-                ? "重启后待核实"
-                : (phaseLabels[occupancy.phase] ?? occupancy.phase)}
-              。接单队列等待此任务释放。
-            </p>
-            {onOpenManual && (
-              <button
-                type="button"
-                className="ghost-button"
-                onClick={onOpenManual}
-              >
-                查看本地任务
-              </button>
-            )}
-          </>
-        ) : (
-          !entry && <p>正在读取已接手的任务，保留原占用。</p>
-        )}
-      </div>
-      {entry && flow && (
-        <div className="delivery-entry">
-          <div className="task-heading">
-            <h3>{entry.task.source.title}</h3>
-            <span className="occupancy">
-              {flow.hold ? "已挂起" : stages[flow.stage]}
-            </span>
-          </div>
-          <Links entry={entry} onError={setActionError} />
-          {!flow.hold &&
-            (lastRun?.outcome === "running" ||
-              lastRun?.outcome === "processing" ||
-              (flow.stage === "plan" && settings)) && (
-              <p>
-                {lastRun &&
-                (lastRun.outcome === "running" ||
-                  lastRun.outcome === "processing")
-                  ? `${lastRun.runner} · 第 ${lastRun.number} 轮`
-                  : flow.stage === "plan" && settings
-                    ? `方案由 ${settings.agents.planner === "claude" ? "Claude Code" : settings.agents.planner === "codex" ? "Codex" : "DSH"} 制定`
-                    : null}
-              </p>
-            )}
-          {project && (
-            <button
-              className="ghost-button"
-              type="button"
-              onClick={() => onChooseProject(project)}
+    <section className="delivery-workspace" aria-label="Teambition 接单工作台">
+      <header className="delivery-header">
+        <div className="delivery-header-copy">
+          <h1>接单工作台</h1>
+          <div className="delivery-meta">
+            <span
+              className="delivery-scan-status"
+              data-tone={statusTone}
+              role="status"
             >
-              打开所属项目会话
+              {status}
+            </span>
+            {scanTime !== null && (
+              <span className="delivery-scan-time" title="北京时间">
+                上次扫描 {beijingTime.format(new Date(scanTime))}
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="delivery-toolbar">
+          {settings && (
+            <button
+              type="button"
+              className="ghost-button"
+              aria-expanded={toolPanel === "lookup"}
+              onClick={() => showTool("lookup")}
+            >
+              查单
             </button>
           )}
-          {flow.hold && <p role="alert">{flow.hold}</p>}
-          {!entry.task.eligible && (
-            <p role="alert">原子任务已改派、完成或不在本次接单范围。</p>
+          <button
+            type="button"
+            className="ghost-button"
+            aria-expanded={toolPanel === "settings"}
+            onClick={() => showTool("settings")}
+          >
+            {settings || view.configError ? "接单设置" : "配置接单"}
+          </button>
+          {settings && view.enabled && (
+            <button
+              type="button"
+              className="primary-button"
+              disabled={controlsBusy || view.paused || view.scanning}
+              onClick={() =>
+                void run(() => invoke<void>("scan_delivery_now"), true)
+              }
+            >
+              {view.scanning ? "扫描中…" : "立即扫描"}
+            </button>
           )}
-          {entry.task.registration.state === "ambiguous" && (
-            <p role="alert">Issue 登记待核实。</p>
-          )}
-          <p>
-            提交 <code>{flow.head}</code>
-          </p>
-          <div className="delivery-links">
-            {flow.stage === "planApproval" && healthy && entry.planVersion && (
-              <>
-                <button
-                  type="button"
-                  className="primary-button"
-                  disabled={disabled}
-                  onClick={() =>
-                    void act("confirmPlan", entry.planVersion ?? "")
-                  }
-                >
-                  确认这版方案
-                </button>
-                <button
-                  type="button"
-                  className="ghost-button"
-                  disabled={disabled}
-                  onClick={() =>
-                    void act("republishPlan", entry.planVersion ?? "")
-                  }
-                >
-                  退回方案
-                </button>
-              </>
-            )}
-            {flow.stage === "releaseApproval" && healthy && (
-              <button
-                type="button"
-                className="primary-button"
-                disabled={disabled}
-                onClick={() => void act("approveRelease", flow.head)}
-              >
-                批准这个提交上线
-              </button>
-            )}
-          </div>
-          {flow.item && (
-            <p>
-              当前工作项 <code>{flow.item}</code>
-            </p>
-          )}
-          {entry.task.source.note && (
-            <details>
-              <summary>原任务说明</summary>
-              <p>{entry.task.source.note}</p>
-            </details>
-          )}
-          {flow.plan && (
-            <details open={flow.stage === "planApproval"}>
-              <summary>方案与验收清单</summary>
-              <p>
-                版本 <code>{entry.planVersion}</code>
+        </div>
+      </header>
+
+      {errors.length > 0 && (
+        <div className="delivery-errors">
+          <div>
+            {errors.map((reason) => (
+              <p key={reason} role="alert">
+                {reason}
               </p>
-              <p>{flow.plan.interfaceContract}</p>
-              <ol>
-                {flow.plan.items.map((item) => (
-                  <li key={item.id}>
-                    <strong>
-                      {item.id} · {item.role === "frontend" ? "前端" : "后端"}
-                    </strong>
-                    <p>{item.instruction}</p>
-                    <p>{item.paths.join("、")}</p>
-                    <ul>
-                      {item.acceptance.map((check, index) => (
-                        <li key={index}>{check}</li>
-                      ))}
-                    </ul>
-                  </li>
-                ))}
-              </ol>
-              <ul>
-                {flow.plan.acceptance.map((check, index) => (
-                  <li key={index}>{check}</li>
-                ))}
-              </ul>
-            </details>
-          )}
-          {flow.attempts.length > 0 && (
-            <details open={flow.stage === "releaseApproval" || !!flow.hold}>
-              <summary>执行与验收记录（{flow.attempts.length}）</summary>
-              <ol>
-                {[...flow.attempts].reverse().map((attempt) => (
-                  <li key={`${attempt.step}-${attempt.number}`}>
-                    <strong>
-                      {attempt.step} · 第 {attempt.number} 轮 · {attempt.runner}{" "}
-                      · {outcomes[attempt.outcome]}
-                    </strong>
-                    <p>{attempt.summary}</p>
-                    {attempt.acceptance.length > 0 && (
-                      <ul>
-                        {attempt.acceptance.map((item, index) => (
-                          <li key={index}>{item}</li>
-                        ))}
-                      </ul>
-                    )}
-                    {attempt.exitCode !== null && (
-                      <p>退出码 {attempt.exitCode}</p>
-                    )}
-                    {attempt.commit && (
-                      <p>
-                        提交 <code>{attempt.commit}</code>
-                      </p>
-                    )}
-                    {attempt.outputDigest && (
-                      <p>
-                        输出摘要 <code>{attempt.outputDigest}</code>
-                      </p>
-                    )}
-                  </li>
-                ))}
-              </ol>
-            </details>
-          )}
-          <div className="delivery-links">
-            {flow.hold && (
-              <button
-                type="button"
-                className="ghost-button"
-                disabled={disabled}
-                onClick={() => void act("recheck", flow.head)}
-              >
-                重新核实旧执行
-              </button>
-            )}
-            {flow.hold && flow.attempts.at(-1)?.outcome === "uncertain" && (
-              <button
-                type="button"
-                className="ghost-button"
-                disabled={disabled}
-                onClick={() => void act("retryExited", flow.head)}
-              >
-                核实退出后重试原步骤
-              </button>
-            )}
+            ))}
           </div>
-          {(flow.stage === "approved" || flow.hold || !entry.task.eligible) && (
-            <div className="delivery-entry">
-              <label>
-                {flow.stage === "approved" ? "手动发布记录" : "结束原因"}
-                <input
-                  value={detail}
-                  maxLength={170}
-                  onChange={(event) => setDetail(event.target.value)}
-                />
-              </label>
-              {flow.stage === "approved" && !flow.hold && (
-                <button
-                  className="primary-button"
-                  type="button"
-                  disabled={disabled || !detail.trim()}
-                  onClick={() => void act("recordPublication", flow.head)}
-                >
-                  记录已手动发布并释放
-                </button>
-              )}
-              {(flow.hold || !entry.task.eligible) && (
-                <button
-                  className="ghost-button"
-                  type="button"
-                  disabled={disabled || !detail.trim()}
-                  onClick={() => void act("abandon", flow.head)}
-                >
-                  结束任务并释放
-                </button>
-              )}
-            </div>
+          {readError && (
+            <button
+              type="button"
+              className="ghost-button"
+              onClick={() => void refresh()}
+            >
+              重新读取
+            </button>
           )}
         </div>
       )}
-      <section className="delivery-queue" aria-label="接单队列">
-        <h3>接单队列（{queue.length}）</h3>
-        {queue.length === 0 && (
-          <p>
-            {scanTime === null
-              ? "扫描后会显示符合条件的子任务。"
-              : "当前没有待接手的子任务。"}
-          </p>
+
+      <div
+        className="delivery-occupancy"
+        data-attention={
+          !!occupancy?.recoveryRequired ||
+          !!active?.task.flow?.hold ||
+          !!view.ledgerError
+        }
+      >
+        <span className="delivery-occupancy-label">本机执行</span>
+        <div className="delivery-occupancy-copy">
+          {occupancy || active ? (
+            <>
+              <strong title={occupantTitle}>{occupantTitle}</strong>
+              <span>
+                {occupantStatus}
+                {queue.length > 0 && " · 队列等待释放"}
+              </span>
+            </>
+          ) : (
+            <span>{view.ledgerError ? "占用状态待核实" : "空闲"}</span>
+          )}
+        </div>
+        {manual && onOpenManual && (
+          <button type="button" className="ghost-button" onClick={onOpenManual}>
+            查看本地任务
+          </button>
         )}
-        {queue.length > 0 && (
-          <ul>
-            {queue.map((item) => (
-              <li key={item.id}>
-                <strong>
-                  {item.task.source.title} · {queueStatus(item)}
-                </strong>
-                {item.task.registrationError && (
-                  <p className="delivery-row-error">
-                    {item.task.registrationError}
+        {active && (
+          <button
+            type="button"
+            className="ghost-button"
+            onClick={() => selectTask(active.id)}
+          >
+            查看当前任务
+          </button>
+        )}
+      </div>
+
+      <div className="delivery-board" data-inspector-open={inspectorOpen}>
+        <section
+          className="delivery-queue"
+          aria-labelledby="delivery-queue-heading"
+        >
+          <div className="delivery-queue-header">
+            <h2 id="delivery-queue-heading" ref={queueHeading} tabIndex={-1}>
+              接单队列
+            </h2>
+            <span className="delivery-count">{queue.length}</span>
+          </div>
+          <div className="delivery-queue-scroll">
+            {queue.length > 0 ? (
+              <>
+                <div className="delivery-columns" aria-hidden="true">
+                  <span>任务</span>
+                  <span>状态</span>
+                  <span>GitHub</span>
+                </div>
+                {list(queue)}
+              </>
+            ) : (
+              <p className="delivery-empty">
+                {settings
+                  ? scanTime === null
+                    ? "首次扫描后显示符合条件的子任务。"
+                    : "当前没有待接手的子任务。"
+                  : "配置 Teambition 来源后即可查看队列。"}
+              </p>
+            )}
+            {archive.length > 0 && (
+              <details className="delivery-disclosure delivery-archive">
+                <summary>
+                  已结束{" "}
+                  <span className="delivery-count">{archive.length}</span>
+                </summary>
+                {list(archive)}
+              </details>
+            )}
+          </div>
+        </section>
+
+        {inspectorOpen && (
+          <section
+            className="delivery-inspector"
+            aria-labelledby="delivery-detail-heading"
+            onKeyDown={(event) => {
+              if (event.key === "Escape") closeInspector();
+            }}
+          >
+            <button
+              type="button"
+              className="delivery-inspector-close"
+              onClick={closeInspector}
+            >
+              <span aria-hidden="true">←</span> 返回队列
+            </button>
+
+            {toolPanel === "settings" ? (
+              <>
+                <h2
+                  id="delivery-detail-heading"
+                  className="delivery-detail-title"
+                  ref={detailHeading}
+                  tabIndex={-1}
+                >
+                  接单设置
+                </h2>
+                {settings && (
+                  <>
+                    <div className="delivery-settings-meta">
+                      <strong>{settings.githubRepo}</strong>
+                      <span>
+                        {settings.sourceExecutor} ·{" "}
+                        {settings.onlyTaskIds.length
+                          ? `指定 ${settings.onlyTaskIds.length} 张子任务`
+                          : "本人未完成子任务"}{" "}
+                        · 北京时间 08:00–22:00 整点扫描
+                      </span>
+                    </div>
+                    <div className="delivery-links">
+                      <button
+                        type="button"
+                        className="ghost-button"
+                        disabled={controlsBusy || view.scanning}
+                        onClick={() =>
+                          void run(() =>
+                            invoke<void>("set_delivery_enabled", {
+                              version: settings.version,
+                              enabled: !view.enabled,
+                            }),
+                          )
+                        }
+                      >
+                        {view.enabled ? "暂停接单" : "恢复接单"}
+                      </button>
+                      <button
+                        className="ghost-button"
+                        type="button"
+                        onClick={() => {
+                          setActionError("");
+                          void refresh();
+                        }}
+                      >
+                        刷新接单状态
+                      </button>
+                    </div>
+                  </>
+                )}
+                {view.configError ? (
+                  <p className="delivery-settings-meta">
+                    本机配置 <code>{view.configPath}</code>
+                  </p>
+                ) : (
+                  <DeliverySetup
+                    key={settings?.version ?? "first-setup"}
+                    projects={projects}
+                    settings={settings}
+                    busy={controlsBusy || view.scanning}
+                    onSave={(request) =>
+                      void run(async () => {
+                        await invoke("setup_delivery", { request });
+                        setLookup(undefined);
+                        closeInspector();
+                      })
+                    }
+                  />
+                )}
+              </>
+            ) : toolPanel === "lookup" ? (
+              <>
+                <h2
+                  id="delivery-detail-heading"
+                  className="delivery-detail-title"
+                  ref={detailHeading}
+                  tabIndex={-1}
+                >
+                  查找任务
+                </h2>
+                <form
+                  className="delivery-lookup"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void run(async () => {
+                      setLookup(undefined);
+                      setLookup(
+                        await invoke<Lookup>("lookup_delivery_task", {
+                          input: lookupInput,
+                        }),
+                      );
+                    });
+                  }}
+                >
+                  <label>
+                    Teambition 链接或任务 ID
+                    <input
+                      value={lookupInput}
+                      onChange={(event) => {
+                        setLookupInput(event.target.value);
+                        setLookup(undefined);
+                      }}
+                      maxLength={512}
+                      disabled={busy}
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    className="primary-button"
+                    disabled={
+                      controlsBusy ||
+                      view.paused ||
+                      view.scanning ||
+                      !lookupInput.trim()
+                    }
+                  >
+                    查找任务
+                  </button>
+                </form>
+                {view.paused && (
+                  <p className="delivery-detail-meta">
+                    北京时间 08:00 恢复查单。
                   </p>
                 )}
-                {item.task.registration.state === "ambiguous" && (
-                  <p className="delivery-row-error">
-                    核对 GitHub 关联后点「立即扫描」。
-                  </p>
+                {lookup && (
+                  <div className="delivery-lookup-result">
+                    <p role="status">
+                      {lookup.title && <strong>{lookup.title} · </strong>}
+                      {found
+                        ? taskStatus(found, settings?.previewOnly)
+                        : lookup.reason}
+                    </p>
+                    {found && (
+                      <button
+                        type="button"
+                        className="ghost-button"
+                        onClick={() => selectTask(found.id)}
+                      >
+                        查看任务
+                      </button>
+                    )}
+                  </div>
                 )}
-                <Links entry={item} onError={setActionError} />
-              </li>
-            ))}
-          </ul>
+              </>
+            ) : (
+              selected && (
+                <>
+                  <div className="delivery-detail-heading">
+                    <h2
+                      id="delivery-detail-heading"
+                      className="delivery-detail-title"
+                      ref={detailHeading}
+                      tabIndex={-1}
+                    >
+                      {selected.task.source.title}
+                    </h2>
+                    <span className="delivery-detail-stage">
+                      {taskStatus(selected, settings?.previewOnly)}
+                    </span>
+                  </div>
+                  {selectedReason && (
+                    <p
+                      className="delivery-waiting-reason"
+                      role={selectedFlow?.hold ? "alert" : undefined}
+                    >
+                      {selectedReason}
+                    </p>
+                  )}
+                  {selectedIsActive &&
+                    selectedFlow?.stage === "plan" &&
+                    settings &&
+                    selectedFlow.attempts.length === 0 && (
+                      <p className="delivery-detail-meta">
+                        方案 Agent · {agents[settings.agents.planner]}
+                      </p>
+                    )}
+                  {selectedFlow?.item && (
+                    <p className="delivery-detail-meta">
+                      当前工作项 <code>{selectedFlow.item}</code>
+                    </p>
+                  )}
+                  {selectedFlow && (
+                    <p className="delivery-detail-meta">
+                      提交 <code>{selectedFlow.head}</code>
+                    </p>
+                  )}
+                  {selectedIsActive && selectedFlow && (
+                    <TaskActions
+                      key={`${selected.id}:${selectedFlow.stage}:${selectedFlow.revision}`}
+                      entry={selected}
+                      flow={selectedFlow}
+                      disabled={
+                        controlsBusy ||
+                        !view.enabled ||
+                        !!settings?.previewOnly ||
+                        !!view.ledgerError ||
+                        !!view.configError
+                      }
+                      onAction={act}
+                    />
+                  )}
+                  <TaskLinks
+                    entry={selected}
+                    project={projects.find(
+                      (project) => project.id === selectedFlow?.projectId,
+                    )}
+                    onChooseProject={onChooseProject}
+                    onError={setActionError}
+                  />
+                  {selected.task.source.note && (
+                    <details
+                      className="delivery-disclosure"
+                      open={!selectedFlow}
+                    >
+                      <summary>原任务说明</summary>
+                      <p className="delivery-evidence">
+                        {selected.task.source.note}
+                      </p>
+                    </details>
+                  )}
+                  {selectedFlow && (
+                    <TaskEvidence
+                      key={`${selected.id}:${selectedFlow.stage}`}
+                      entry={selected}
+                      flow={selectedFlow}
+                    />
+                  )}
+                </>
+              )
+            )}
+          </section>
         )}
-      </section>
-      {archive.length > 0 && (
-        <details>
-          <summary>已结束（{archive.length}）</summary>
-          <ul>
-            {archive.map((item) => (
-              <li key={item.id}>
-                {item.task.source.title} · {item.task.flow?.disposition}
-                <Links entry={item} onError={setActionError} />
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
+      </div>
     </section>
   );
 }
