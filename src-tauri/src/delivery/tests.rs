@@ -555,6 +555,20 @@ fn repository_aliases_and_sensitive_paths_are_rejected() {
 }
 
 #[cfg(windows)]
+fn overnight_check() -> Check {
+    Check {
+        program: std::env::current_exe().unwrap(),
+        args: vec![
+            "--exact".into(),
+            "delivery::tests::overnight_process_fixture".into(),
+            "--ignored".into(),
+            "--nocapture".into(),
+            "--test-threads=1".into(),
+        ],
+    }
+}
+
+#[cfg(windows)]
 #[test]
 fn running_test_pauses_at_night_and_resumes_on_the_same_commit() {
     use std::cell::Cell;
@@ -578,16 +592,7 @@ fn running_test_pauses_at_night_and_resumes_on_the_same_commit() {
     );
     let sha = git(&root, &["rev-parse", "HEAD"]);
     let mut config = config(&root);
-    config.unit = Check {
-        program: std::env::current_exe().unwrap(),
-        args: vec![
-            "--exact".into(),
-            "delivery::tests::overnight_process_fixture".into(),
-            "--ignored".into(),
-            "--nocapture".into(),
-            "--test-threads=1".into(),
-        ],
-    };
+    config.unit = overnight_check();
     let path = temp.path().join("delivery.json");
     let projects = ProjectStore::default();
     let state = TaskLedgerState::default();
@@ -685,8 +690,114 @@ fn overnight_process_fixture() {
     let here = std::env::current_dir().unwrap();
     if here.file_name().and_then(|part| part.to_str()) == Some("unit-1.checkout") {
         fs::write(here.join("night-test-started.txt"), b"started").unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(30));
+        std::thread::sleep(std::time::Duration::from_secs(150));
     }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "starts a synthetic Windows child during the last 100 seconds before natural Beijing 23:00"]
+fn windows_live_natural_2300_interrupts_original_attempt() {
+    let output = std::env::var_os("AGENTTERM_ACCEPTANCE_ROOT")
+        .map(std::path::PathBuf::from)
+        .expect("set AGENTTERM_ACCEPTANCE_ROOT");
+    let local_offset = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
+    let started = Utc::now();
+    let beijing = started.with_timezone(&local_offset);
+    let next_hour = (started.timestamp().div_euclid(3600) + 1) * 3600;
+    let remaining = next_hour - started.timestamp();
+    assert_eq!(chrono::Timelike::hour(&beijing), 22);
+    assert!(
+        (25..=100).contains(&remaining),
+        "must use the real boundary"
+    );
+
+    let temp = tempfile::tempdir_in(&output).unwrap();
+    let root = temp.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-b", "main"]);
+    fs::write(root.join("fixture.txt"), b"only a synthetic test\n").unwrap();
+    git(&root, &["add", "fixture.txt"]);
+    git(
+        &root,
+        &[
+            "-c",
+            "user.name=AgentTerm Test",
+            "-c",
+            "user.email=agentterm-test@example.invalid",
+            "commit",
+            "-m",
+            "fixture",
+        ],
+    );
+    let sha = git(&root, &["rev-parse", "HEAD"]);
+    let root = root.canonicalize().unwrap();
+    let mut config = config(&root);
+    config.unit = overnight_check();
+    config.timeout_seconds = 180;
+    let mut entry = task(Some(flow(&config, temp.path(), &sha)));
+    let id = entry.id();
+    let delivery = entry.flow.as_mut().unwrap();
+    workspace::prepare(&root, &id, delivery).unwrap();
+    delivery.plan = Some(plan());
+    delivery.plan_base = Some(sha.clone());
+    let version = delivery.plan_version(&entry.source).unwrap();
+    delivery.plan_approval = Some(approval(&version));
+    delivery.stage = Stage::Unit;
+    let path = temp.path().join("delivery.json");
+    let projects = ProjectStore::default();
+    let state = TaskLedgerState::default();
+    let worker = Engine {
+        root: temp.path(),
+        path: &path,
+        config: &config,
+        project: &root,
+        projects: &projects,
+        state: &state,
+        now: &Utc::now,
+        stopping: &|| false,
+        changed: &|| {},
+        after_test_receipt: &|| Ok(()),
+    };
+    worker.run_step(&mut entry).unwrap();
+    let persisted = load_db(&path)
+        .unwrap()
+        .tasks
+        .remove(ID)
+        .unwrap()
+        .flow
+        .unwrap();
+    let child = &persisted.attempts[0];
+    let child_id = child.process.as_ref().expect("child actually started");
+    let observed = Utc::now();
+    assert!(observed.timestamp() >= next_hour && observed.timestamp() < next_hour + 15);
+    assert!(child.timestamp.timestamp() < next_hour);
+    let marker = temp
+        .path()
+        .join("agentterm-delivery-evidence")
+        .join(&id)
+        .join("unit-1.checkout/night-test-started.txt");
+    assert!(
+        marker.exists(),
+        "the child executed its body before the boundary"
+    );
+    assert_eq!(
+        task_process::observe_process(child_id),
+        task_process::ProcessObservation::Exited
+    );
+    assert_eq!(child.outcome, Outcome::Interrupted);
+    assert_eq!(persisted.head, sha);
+    assert_eq!(persisted.stage, Stage::Unit);
+    assert!(persisted.unit.is_none());
+    assert_eq!(persisted.attempts.len(), 1);
+    write_json(&output.join("natural-2300-stop.json"), &json!({
+        "boundaryAtBeijing": DateTime::<Utc>::from_timestamp(next_hour, 0).unwrap().with_timezone(&local_offset).to_rfc3339(),
+        "attemptStartedAtBeijing": child.timestamp.with_timezone(&local_offset).to_rfc3339(),
+        "checkedAtBeijing": observed.with_timezone(&local_offset).to_rfc3339(),
+        "childPid": child_id.pid, "processExited": true, "outcome": child.outcome,
+        "stageUnchanged": true, "commitUnchanged": true, "testReceiptAbsent": true,
+        "fixtureOnly": true,
+    })).unwrap();
 }
 
 // Live opt-in probe uses only synthetic task text. It exercises the exact
