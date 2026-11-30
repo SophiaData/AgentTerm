@@ -1761,6 +1761,76 @@ fn windows_live_intake_clock_runs_while_workbench_is_occupied() {
 
 #[cfg(windows)]
 #[test]
+#[ignore = "requires the Windows operator's real Teambition connection; reads source and Issue metadata only"]
+fn windows_live_preview_entire_intake_scope_without_side_effects() {
+    let root = std::env::var_os("AGENTTERM_ACCEPTANCE_ROOT")
+        .map(std::path::PathBuf::from)
+        .expect("set AGENTTERM_ACCEPTANCE_ROOT");
+    let mut config: Config = read_json(&root.join(CONFIG_FILE), 64 * 1024)
+        .unwrap()
+        .unwrap();
+    let expected_fixtures = std::mem::take(&mut config.only_task_ids);
+    assert_eq!(expected_fixtures.len(), 2);
+    config.validate().unwrap();
+
+    let started = Utc::now();
+    let slot = scan_slot(started).expect("run the preview within the intake window");
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(STATE_FILE);
+    let empty = Db::default();
+    let api = super::external::Sources {
+        config: &config,
+        cwd: temp.path(),
+        cancelled: &|| scan_slot(Utc::now()) != Some(slot),
+    };
+    let snapshot = intake::collect(&empty, &api, slot).unwrap();
+    assert!(snapshot.valid_for(
+        &empty,
+        &config.identity().unwrap(),
+        &config.intake_scope().unwrap(),
+        slot
+    ));
+    let payload = serde_json::to_value(snapshot).unwrap();
+    let entries = payload["entries"].as_array().unwrap();
+    let ids = entries
+        .iter()
+        .map(|entry| entry["id"].as_str().unwrap().to_owned())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(entries.len(), ids.len());
+    assert!(expected_fixtures.iter().all(|id| ids.contains(id)));
+    let found = api.issues(&ids).unwrap();
+    assert!(!path.exists());
+    let matching = |id: &str| found[id].as_slice();
+    let a = matching(&expected_fixtures[0]);
+    let b = matching(&expected_fixtures[1]);
+    assert_eq!(a.len(), 1);
+    assert_eq!(b.len(), 1);
+    assert_eq!(a[0].number, 97);
+    assert_eq!(b[0].number, 96);
+    assert!(b[0].closed && b[0].agentterm_owned);
+    let linked = found.values().filter(|issues| issues.len() == 1).count();
+    let ambiguous = found.values().filter(|issues| issues.len() > 1).count();
+    let unmatched = ids.len() - linked - ambiguous;
+    assert_eq!(scan_slot(Utc::now()), Some(slot));
+    write_json(
+        &root.join("native-intake-production-preview.json"),
+        &json!({
+            "checkedAt": Utc::now(), "startedAt": started, "slot": slot,
+            "eligibleChildren": ids.len(), "oneMatchingIssue": linked,
+            "moreThanOneMatchingIssue": ambiguous, "noMatchingIssue": unmatched,
+            "createdIssues": 0, "taskStateWritten": false, "workbenchClaimed": false,
+            "fixtureA": a[0].number, "fixtureB": b[0].number, "fixtureBClosed": b[0].closed,
+        }),
+    )
+    .unwrap();
+    println!(
+        "live intake preview: {} eligible, {linked} linked, {ambiguous} ambiguous, {unmatched} unmatched",
+        ids.len()
+    );
+}
+
+#[cfg(windows)]
+#[test]
 #[ignore = "updates only the ownership marker of the authorized synthetic GitHub Issue #96"]
 fn windows_live_adopt_closed_fixture_issue_without_reopening() {
     let root = std::env::var_os("AGENTTERM_ACCEPTANCE_ROOT")
