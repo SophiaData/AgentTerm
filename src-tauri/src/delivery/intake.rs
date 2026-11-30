@@ -19,6 +19,8 @@ pub(super) struct Scan {
     pub collected_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub preview_issues: std::collections::BTreeMap<String, Vec<Issue>>,
+    #[serde(default)]
+    details: bool,
 }
 
 impl Scan {
@@ -62,12 +64,30 @@ pub(super) fn collect(previous: &Db, api: &Sources<'_>, slot: i64) -> Result<Sca
     {
         return Err("Teambition 账户 ID 已变化，暂停接单并保留历史记录".into());
     }
-    let listed = api.list(&identity)?;
-    let preview_issues = if api.config.preview_only {
-        let ids = listed.iter().map(|source| source.id.clone()).collect();
-        api.issues(&ids)?
+    let entries = api.list(&identity)?;
+    let (entries, preview_issues) = if api.config.preview_only {
+        let ids = entries.iter().map(|source| source.id.clone()).collect();
+        (entries, api.issues(&ids)?)
     } else {
-        Default::default()
+        let mut verified = Vec::new();
+        let mut pending = Vec::new();
+        for entry in &entries {
+            let saved = previous.tasks.get(&entry.id).filter(|task| {
+                task.flow
+                    .as_ref()
+                    .is_some_and(|flow| matches!(flow.stage, Stage::Released | Stage::Abandoned))
+            });
+            if let Some(task) = saved {
+                verified.push(task.source.clone());
+            } else {
+                pending.push(entry.id.as_str());
+            }
+        }
+        for batch in pending.chunks(4) {
+            verified.extend(api.sources(batch, &identity)?);
+        }
+        verified.sort_by(|a, b| a.id.cmp(&b.id));
+        (verified, Default::default())
     };
     if (api.cancelled)() {
         return Err("Teambition 读取时段已结束，等待下个可执行时段".into());
@@ -77,9 +97,10 @@ pub(super) fn collect(previous: &Db, api: &Sources<'_>, slot: i64) -> Result<Sca
         binding: api.config.identity()?,
         scope: api.config.intake_scope()?,
         executor_id: identity.user_id,
-        entries: listed,
+        entries,
         collected_at: None,
         preview_issues,
+        details: true,
     })
 }
 
@@ -90,6 +111,7 @@ pub(super) fn reconcile(path: &Path, api: &Sources<'_>, snapshot: Scan) -> Resul
         executor_id,
         entries,
         collected_at,
+        details,
         ..
     } = snapshot;
     let ids: BTreeSet<_> = entries.iter().map(|source| source.id.clone()).collect();
@@ -103,14 +125,17 @@ pub(super) fn reconcile(path: &Path, api: &Sources<'_>, snapshot: Scan) -> Resul
         }
         for source in entries {
             let id = source.id.clone();
-            db.tasks.entry(id).or_insert_with(|| Task {
-                source,
+            let task = db.tasks.entry(id).or_insert_with(|| Task {
+                source: source.clone(),
                 eligible: true,
                 known_issue_number: None,
                 registration: Registration::Pending,
                 registration_error: None,
                 flow: None,
             });
+            if details {
+                refresh_source(task, source)?;
+            }
         }
         Ok(())
     })?;
@@ -152,6 +177,21 @@ pub(super) fn reconcile(path: &Path, api: &Sources<'_>, snapshot: Scan) -> Resul
         db.reconciled_scan_at = collected_at;
         Ok(())
     })
+}
+
+pub(super) fn refresh_source(task: &mut Task, source: Source) -> Result<(), String> {
+    if model::json_digest(&task.source)? != model::json_digest(&source)? {
+        if let Some(flow) = &mut task.flow
+            && !matches!(
+                flow.stage,
+                Stage::Approved | Stage::Released | Stage::Abandoned
+            )
+        {
+            restart_plan(flow, &task.source);
+        }
+        task.source = source;
+    }
+    Ok(())
 }
 
 fn finish_registration(path: &Path, id: &str, result: Result<Issue, String>) -> Result<(), String> {

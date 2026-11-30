@@ -116,6 +116,26 @@ fn shows_manual_occupancy_alongside_preview_and_canonicalizes_task_links() {
     assert!(super::task_id_from_input(&format!("https://example.test/task/{SECOND}")).is_none());
 }
 
+#[test]
+fn updated_source_invalidates_a_pending_plan_and_preserves_its_evidence() {
+    let root = tempfile::tempdir().unwrap();
+    let config = config(root.path());
+    let mut task = task(Some(flow(&config, root.path(), BASE)));
+    let mut revised = task.source.clone();
+    revised.note = "Updated acceptance criteria".into();
+    let flow = task.flow.as_mut().unwrap();
+    flow.plan = Some(plan());
+    flow.plan_base = Some(BASE.into());
+    flow.stage = Stage::PlanApproval;
+    let old_version = flow.plan_version(&task.source).unwrap();
+    intake::refresh_source(&mut task, revised).unwrap();
+    let flow = task.flow.unwrap();
+    assert_eq!(flow.stage, Stage::Plan);
+    assert!(flow.plan.is_none());
+    assert_eq!(flow.prior_plans[0].version, old_version);
+    assert_eq!(task.source.note, "Updated acceptance criteria");
+}
+
 fn config(dir: &Path) -> Config {
     let check = Check {
         program: std::env::current_exe().unwrap(),

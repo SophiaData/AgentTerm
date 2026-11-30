@@ -248,41 +248,50 @@ impl Sources<'_> {
         Err("Teambition 分页超出上限，保留上次接单状态".into())
     }
 
-    fn detail(&self, id: &str, fields: &str) -> Result<Option<TbTask>, String> {
-        if !model::tb_id(id) {
+    fn details(&self, ids: &[&str], fields: &str) -> Result<Vec<TbTask>, String> {
+        if ids.iter().any(|id| !model::tb_id(id)) {
             return Err("Teambition 任务编号无效".into());
         }
+        let ids_arg = ids.join(",");
         let args = strings(&[
             "task",
             "query",
             "--task-id",
-            id,
+            &ids_arg,
             "--fields",
             fields,
             "--json",
         ]);
         let output = call("teambition-cli", args, vec![], self.cwd, self.cancelled)?;
         let page: TbPage = parse(&output, "Teambition 任务详情")?;
-        if page.result.len() > 1
-            || page.result.first().is_some_and(|row| row.task_id != id)
+        let mut seen = BTreeSet::new();
+        if page
+            .result
+            .iter()
+            .any(|row| !ids.contains(&row.task_id.as_str()) || !seen.insert(row.task_id.as_str()))
             || page.next_page_token.is_some_and(|token| !token.is_empty())
         {
             return Err("Teambition 详情与请求的任务不匹配".into());
         }
-        Ok(page.result.into_iter().next())
+        Ok(page.result)
+    }
+
+    pub(super) fn sources(&self, ids: &[&str], identity: &Identity) -> Result<Vec<Source>, String> {
+        let fields = format!("{TB_FIELDS},note");
+        self.details(ids, &fields)?
+            .into_iter()
+            .filter(|row| row.eligible(self.config, identity))
+            .map(TbTask::source)
+            .collect()
     }
 
     pub(super) fn source(&self, id: &str, identity: &Identity) -> Result<Option<Source>, String> {
-        let fields = format!("{TB_FIELDS},note");
-        self.detail(id, &fields)?
-            .filter(|row| row.eligible(self.config, identity))
-            .map(TbTask::source)
-            .transpose()
+        Ok(self.sources(&[id], identity)?.pop())
     }
 
     pub(super) fn inspect(&self, id: &str) -> Result<(String, Option<String>), String> {
         let identity = self.identity()?;
-        let Some(row) = self.detail(id, TB_FIELDS)? else {
+        let Some(row) = self.details(&[id], TB_FIELDS)?.pop() else {
             return Ok((
                 "Teambition 中没有找到这张任务，或当前账号无权查看".into(),
                 None,

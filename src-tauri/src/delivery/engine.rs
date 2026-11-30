@@ -168,10 +168,7 @@ impl Engine<'_> {
             return self.save(task);
         };
         if json_digest(&source)? != json_digest(&task.source)? {
-            if let Some(flow) = &mut task.flow {
-                intake::restart_plan(flow, &task.source);
-            }
-            task.source = source;
+            intake::refresh_source(task, source)?;
             self.save(task)?;
         }
         api.verify_issue(task)?;
@@ -353,8 +350,7 @@ impl Engine<'_> {
             return Ok(false);
         };
         if json_digest(&source)? != json_digest(&task.source)? {
-            intake::restart_plan(task.flow.as_mut().ok_or("缺少接单流程")?, &task.source);
-            task.source = source;
+            intake::refresh_source(task, source)?;
             self.save(task)?;
             return Ok(false);
         }

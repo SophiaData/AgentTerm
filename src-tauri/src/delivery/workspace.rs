@@ -136,12 +136,19 @@ pub(super) fn python_check(
     if !model::safe_path(&script) || !script.ends_with(".py") || script.starts_with('-') {
         return Err("测试脚本须是仓库内的 .py 相对路径".into());
     }
-    if config.allows(&script) {
+    let folded = script.to_lowercase();
+    if config.writable_roots.iter().any(|root| {
+        let root = root.to_lowercase();
+        folded == root
+            || folded
+                .strip_prefix(&root)
+                .is_some_and(|rest| rest.starts_with('/'))
+    }) {
         return Err("测试入口脚本应独立于 Agent 可改范围".into());
     }
     let output = git(
         project,
-        &["ls-tree", "-z", base, "--", &script],
+        &["--literal-pathspecs", "ls-tree", "-z", base, "--", &script],
         vec![],
         None,
     )?;

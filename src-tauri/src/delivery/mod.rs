@@ -486,9 +486,9 @@ impl Delivery {
                 crate::journal::lock_with_retry(&crate::journal::companion(&path, ".lock"), true)
                     .map_err(|_| "另一 AgentTerm 正在读取 Teambition 子任务")?;
             if !manual
-                && ((!db.needs_scan(slot) && db.intake_scope == scope)
-                    || intake::read_scan(&path)?
-                        .is_some_and(|scan| scan.valid_for(&db, &binding, &scope, slot)))
+                && (intake::read_scan(&path)?
+                    .is_some_and(|scan| scan.valid_for(&db, &binding, &scope, slot))
+                    || (!config.preview_only && !db.needs_scan(slot) && db.intake_scope == scope))
             {
                 return Ok(false);
             }
