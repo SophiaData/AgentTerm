@@ -831,6 +831,102 @@ fn windows_live_agent_contract() {
 
 #[cfg(windows)]
 #[test]
+#[ignore = "requires the operator's Claude Code account and the completed Windows fixture"]
+fn windows_live_claude_plans_and_reviews_the_tested_commit() {
+    let evidence = std::env::var_os("AGENTTERM_ACCEPTANCE_ROOT")
+        .map(std::path::PathBuf::from)
+        .expect("set AGENTTERM_ACCEPTANCE_ROOT");
+    let fixture = load_db(&evidence.join(STATE_FILE)).unwrap();
+    let prior_record = read_json::<Value>(&evidence.join("integration-evidence.json"), 64 * 1024)
+        .unwrap()
+        .unwrap();
+    let tested = prior_record["sha"].as_str().unwrap();
+    let prior_task = fixture
+        .tasks
+        .into_values()
+        .find(|task| {
+            task.flow.as_ref().is_some_and(|flow| {
+                flow.stage == Stage::Released && flow.head == tested && flow.tested()
+            })
+        })
+        .expect("the Windows success fixture must have the recorded tested SHA");
+    let approved = prior_task.flow.as_ref().unwrap();
+    assert_eq!(approved.unit.as_ref().unwrap().exit_code, 0);
+    workspace::verify(approved, &prior_task.id(), true).unwrap();
+
+    let temp = tempfile::tempdir_in(&evidence).unwrap();
+    let mut config = config(std::path::Path::new(&approved.project_id));
+    config.writable_roots = vec!["agentterm-fixture".into()];
+    let run = |prompt: String| {
+        let result = super::external::tracked(
+            agents::command(Agent::Claude, temp.path()).unwrap(),
+            temp.path(),
+            prompt.into_bytes(),
+            std::time::Duration::from_secs(180),
+            &|| false,
+            |identity| identity.start_token.is_some(),
+        )
+        .expect("Claude Code process must return");
+        if result.exit_code != 0 {
+            let envelope = serde_json::from_slice::<Value>(&result.output).ok();
+            let login = envelope
+                .as_ref()
+                .and_then(|v| v["result"].as_str())
+                .is_some_and(|s| s.to_ascii_lowercase().contains("login"));
+            write_json(
+                &evidence.join("claude-role-probe.json"),
+                &json!({
+                    "checkedAt": Utc::now(), "exit": result.exit_code, "loginHint": login,
+                    "plannerVerified": false, "reviewerVerified": false,
+                }),
+            )
+            .unwrap();
+            panic!(
+                "Claude Code returned exit {} (login hint: {login})",
+                result.exit_code
+            );
+        }
+        result.output
+    };
+
+    let mut plan_input = prior_task.source.clone();
+    plan_input.title = "复核前的合成前后端接口约定".into();
+    plan_input.note = "这是无外部数据的合成验收。请安排 backend 和 frontend 两项，分别使用 agentterm-fixture/backend.txt 与 agentterm-fixture/frontend.txt；两份文本为 UTF-8，末尾 LF。请规定稳定的交接字段和清单。".into();
+    let planned: Plan = agents::payload(
+        Agent::Claude,
+        &run(agents::plan_prompt(&config, approved, &plan_input).unwrap()),
+    )
+    .unwrap();
+    planned.validate(&config).unwrap();
+    assert!(planned.items.iter().any(|item| item.role == Role::Backend));
+    assert!(planned.items.iter().any(|item| item.role == Role::Frontend));
+
+    let review: agents::ReviewReport = agents::payload(
+        Agent::Claude,
+        &run(agents::review_prompt(approved, &prior_task.source).unwrap()),
+    )
+    .unwrap();
+    review
+        .check(approved.plan.as_ref().unwrap(), tested)
+        .unwrap();
+    assert_eq!(
+        review.status, "pass",
+        "Claude Code must accept the verified fixture"
+    );
+    assert!(review.repair_item.is_none());
+    write_json(
+        &evidence.join("claude-role-probe.json"),
+        &json!({
+            "checkedAt": Utc::now(), "exit": 0, "plannerVerified": true, "reviewerVerified": true,
+            "planDigest": json_digest(&planned).unwrap(), "reviewedCommit": review.commit,
+            "criteriaReviewed": review.acceptance.len(), "unitExit": 0,
+        }),
+    )
+    .unwrap();
+}
+
+#[cfg(windows)]
+#[test]
 #[ignore = "requires locally authorized Codex and DSH CLI accounts"]
 fn windows_live_switch_agent_between_work_items() {
     let temp = tempfile::tempdir().unwrap();
