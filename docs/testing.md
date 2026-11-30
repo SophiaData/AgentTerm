@@ -1,5 +1,11 @@
 # Testing policy
 
+## 2026-11-30 · Windows 日常版安装
+
+- 按用户要求用 [构建 46337887936](https://github.com/SophiaData/AgentTerm/actions/runs/46337887936) 的安装包切换日常版。安装包对应 `1f832db`，相对功能分支 `965fec3` 只有测试与文档差异。GitHub 归档 SHA-256 校验通过，NSIS 安装退出 0，目标为 `E:/AgentTerm/app-1f832db`。安装 EXE 相对受控验收的便携 EXE 只有 3 字节安装器标记差异。
+- 桌面和开始菜单入口已指向新版。从桌面启动后的 Windows 原生界面可打开「任务记录」中的「Teambition 接单」，显示「接单尚未启用」，主任务账本为空闲。项目、计划、历史及账本文件的摘要与安装前一致。旧版程序、快捷方式和安装登记已备份。
+- 本机回执为 `E:/AgentTerm-packages/20261130-1f832db/installation.json` 和 `installed-ui.json`。
+
 ## 2026-11-30 · Teambition 接单交付候选
 
 - 实际 Windows Teambition CLI `0.3.3` 在指定项目返回正确的当前执行人标识，并核对了分页、父任务 ID、未完成和归档状态字段。实际 GitHub CLI 查到目标私有仓库的已关闭 Issue，写入语义由联测验证。
