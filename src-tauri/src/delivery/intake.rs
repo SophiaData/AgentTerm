@@ -123,10 +123,22 @@ pub(super) fn reconcile(path: &Path, api: &Sources<'_>, snapshot: Scan) -> Resul
         if (api.cancelled)() {
             return Err("已进入暂停时段，未登记的任务保留待办".into());
         }
-        let found = matched.get(id).map(Vec::as_slice).unwrap_or_default();
+        let mut found = matched.get(id).cloned().unwrap_or_default();
+        if let [issue] = found.as_mut_slice()
+            && !issue.agentterm_owned
+        {
+            let state = model::load_db(path)?;
+            let task = state.tasks.get(id).ok_or("接单记录不存在")?;
+            if task
+                .known_issue_number
+                .is_none_or(|number| number == issue.number)
+            {
+                *issue = api.claim_existing(&task.source, issue)?;
+            }
+        }
         let to_create = transact(path, |db| {
             let task = db.tasks.get_mut(id).ok_or("接单记录不存在")?;
-            Ok(reconcile_issue(task, found))
+            Ok(reconcile_issue(task, &found))
         })?;
         if let Some(source) = to_create {
             let result = api.create(&source);
@@ -155,9 +167,10 @@ pub(super) fn reconcile(path: &Path, api: &Sources<'_>, snapshot: Scan) -> Resul
 pub(super) fn reconcile_issue(task: &mut Task, found: &[Issue]) -> Option<Source> {
     match found {
         [issue] => {
-            if task
-                .known_issue_number
-                .is_some_and(|number| number != issue.number)
+            if !issue.agentterm_owned
+                || task
+                    .known_issue_number
+                    .is_some_and(|number| number != issue.number)
             {
                 task.registration = Registration::Ambiguous;
             } else {
@@ -215,10 +228,9 @@ pub(super) fn verify_link(api: &Sources<'_>, task: &Task) -> Result<(), String> 
     let ids = BTreeSet::from([task.source.id.clone()]);
     let matches = api.issues(&ids)?;
     let issue = task.issue()?;
-    if !matches
-        .get(&task.source.id)
-        .is_some_and(|found| found.len() == 1 && found[0].number == issue.number)
-    {
+    if !matches.get(&task.source.id).is_some_and(|found| {
+        found.len() == 1 && found[0].number == issue.number && found[0].agentterm_owned
+    }) {
         return Err("关联 Issue 缺失、存在重复或已更换，需先核实".into());
     }
     Ok(())

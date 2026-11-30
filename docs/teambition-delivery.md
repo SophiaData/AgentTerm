@@ -54,7 +54,7 @@ AgentTerm 在 Windows 托盘运行。提单人可以使用钉钉、GPT、DSH、C
 
 - 审批弹窗展示任务和完整版本。开工前重新核对 Teambition 任务、对应 Issue、方案和干净的工作树。发布前再核对已通过测试的最终 SHA。审批回执来自本机对话框，信任边界是交互中的 Windows 桌面。GitHub 和 Teambition 评论没有审批入口。
 - 到 23:00 时停止受管进程并记录停止状态。已确认停止的夜间中断单独记录，次日接续原步骤。进程身份未知或结果缺失时保留占用，以旧进程和回执核实结果为准。
-- 首次建 Issue 前保存创建意图，后续重查含全部状态。已有唯一 Issue 直接复用，已关闭 Issue 保持原状态。已有重复项或回执不明时挂起，看到唯一有效匹配后接回。`gtk96/dw-modeling-template` 的旧同步版本应使用配套隔离补丁，以便同一批本人子任务只有 AgentTerm 负责登记。旧脚本的补丁在配套草稿 [PR #98](https://github.com/gtk96/dw-modeling-template/pull/98)。
+- 首次建 Issue 前保存创建意图，后续重查含全部状态。已有唯一 Issue 会在保留原正文后追加 AgentTerm 归属标记和原子任务链接，关闭状态保持原样。已有重复项或回执不明时挂起，看到唯一有效匹配后接回。`gtk96/dw-modeling-template` 的旧同步版本应使用配套隔离补丁，以便同一批本人子任务只有 AgentTerm 负责登记。旧脚本的补丁在配套草稿 [PR #98](https://github.com/gtk96/dw-modeling-template/pull/98)。
 - 日常运行需要 Windows 登录并保持 AgentTerm 托盘进程存活。应用重启或错过时间时会补查当前仍合格的子单。点击「打开交付目录」可直接查看工作树，人工发布后在工作台记录 SHA 和发布回执，释放占用。
 - 将 `enabled` 改成 `false` 可暂停接单，所留阶段、工作树、Issue 与占用支持重新启用后继续核实。
 

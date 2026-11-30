@@ -54,6 +54,7 @@ fn issue(number: u64, closed: bool) -> Issue {
         number,
         url: format!("https://github.com/example/fixture/issues/{number}"),
         closed,
+        agentterm_owned: true,
     }
 }
 
@@ -1465,4 +1466,43 @@ fn windows_live_intake_clock_runs_while_workbench_is_occupied() {
         "reconciledSlotUnchanged": state.scanned_slot, "duplicateWithinSlot": false, "scannedAtNight": false,
     })).unwrap();
     println!("Teambition scanned once while delivery lock was held; reconciliation did not run");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "updates only the ownership marker of the authorized synthetic GitHub Issue #96"]
+fn windows_live_adopt_closed_fixture_issue_without_reopening() {
+    let root = std::env::var_os("AGENTTERM_ACCEPTANCE_ROOT")
+        .map(std::path::PathBuf::from)
+        .expect("set AGENTTERM_ACCEPTANCE_ROOT");
+    let config: Config = read_json(&root.join(CONFIG_FILE), 64 * 1024)
+        .unwrap()
+        .unwrap();
+    let db = load_db(&root.join(STATE_FILE)).unwrap();
+    assert_eq!(config.github_repo, "gtk96/dw-modeling-template");
+    assert_eq!(config.only_task_ids.len(), 2);
+    let fixture = &db.tasks[&config.only_task_ids[1]];
+    assert!(fixture.source.title.starts_with("【联测 B】"));
+    assert_eq!(fixture.issue().unwrap().number, 96);
+    let api = super::external::Sources {
+        config: &config,
+        cwd: &root,
+        cancelled: &|| false,
+    };
+    let id_set = std::collections::BTreeSet::from([fixture.source.id.clone()]);
+    let initial = api.issues(&id_set).unwrap();
+    assert_eq!(initial[&fixture.source.id].len(), 1);
+    let selected = &initial[&fixture.source.id][0];
+    assert_eq!(selected.number, 96);
+    assert!(selected.closed);
+    let adopted = api.claim_existing(&fixture.source, selected).unwrap();
+    assert_eq!(adopted.number, 96);
+    assert!(adopted.closed && adopted.agentterm_owned);
+    let readback = api.verify_issue(fixture).unwrap();
+    assert!(readback.closed && readback.agentterm_owned);
+    write_json(&root.join("adopt-closed-issue-evidence.json"), &json!({
+        "checkedAt": Utc::now(), "fixtureOnly": true, "issue": adopted.number,
+        "hadMarkerBefore": selected.agentterm_owned, "markerPresentAfter": readback.agentterm_owned,
+        "stateBefore": "closed", "stateAfter": "closed", "sameIssue": true,
+    })).unwrap();
 }

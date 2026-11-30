@@ -253,6 +253,8 @@ pub(super) struct Issue {
     pub number: u64,
     pub url: String,
     pub closed: bool,
+    #[serde(default)]
+    pub agentterm_owned: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

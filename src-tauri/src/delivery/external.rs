@@ -283,6 +283,8 @@ struct GithubIssue {
     body: Option<String>,
     state: String,
     pull_request: Option<Value>,
+    #[serde(default)]
+    agentterm_owned: bool,
 }
 
 fn issue_key(row: &GithubIssue) -> Option<String> {
@@ -311,6 +313,11 @@ impl Sources<'_> {
             number: row.number,
             url: row.html_url.clone(),
             closed: row.state == "closed",
+            agentterm_owned: row.agentterm_owned
+                || row
+                    .body
+                    .as_deref()
+                    .is_some_and(|body| body.contains(ISSUE_MARKER)),
         })
     }
 
@@ -325,13 +332,15 @@ impl Sources<'_> {
         let mut matched: BTreeMap<String, Vec<Issue>> = BTreeMap::new();
         for page in 1..=1000 {
             // A bounded transport page is independent of the number of issues
-            // in the repo. Query only small identity fields, never issue bodies.
+            // in the repo. Retrieve only identity fields and the marker flag.
             let path = format!(
                 "repos/{}/issues?state=all&sort=created&direction=asc&per_page=25&page={page}",
                 self.config.github_repo
             );
-            let jq = "map({number,html_url,title,state,pull_request: (if has(\"pull_request\") then true else null end)})";
-            let output = self.gh(strings(&["api", &path, "--jq", jq]), vec![])?;
+            let jq = format!(
+                "map({{number,html_url,title,state,pull_request: (if has(\"pull_request\") then true else null end), agentterm_owned: ((.body // \"\") | contains(\"{ISSUE_MARKER}\"))}})"
+            );
+            let output = self.gh(strings(&["api", &path, "--jq", &jq]), vec![])?;
             let rows: Vec<GithubIssue> = parse(&output, "GitHub Issue 列表")?;
             for row in &rows {
                 if let Some(id) = issue_key(row).filter(|id| ids.contains(id)) {
@@ -381,12 +390,66 @@ impl Sources<'_> {
     pub(super) fn verify_issue(&self, task: &Task) -> Result<Issue, String> {
         let issue = task.issue()?;
         let path = format!("repos/{}/issues/{}", self.config.github_repo, issue.number);
-        let output = self.gh(strings(&["api", &path, "--jq", "{number,html_url,title,state,pull_request:(if has(\"pull_request\") then true else null end)}"]), vec![])?;
+        let jq = format!(
+            "{{number,html_url,title,state,pull_request:(if has(\"pull_request\") then true else null end),agentterm_owned:((.body // \"\") | contains(\"{ISSUE_MARKER}\"))}}"
+        );
+        let output = self.gh(strings(&["api", &path, "--jq", &jq]), vec![])?;
         let row: GithubIssue = parse(&output, "关联 Issue")?;
         if issue_key(&row).as_deref() != Some(task.source.id.as_str()) {
             return Err("关联 Issue 与原任务的标识不一致".into());
         }
-        self.issue_from(&row)
+        let current = self.issue_from(&row)?;
+        if !current.agentterm_owned {
+            return Err("Issue 的 AgentTerm 归属标记未核实，等待接单检查".into());
+        }
+        Ok(current)
+    }
+
+    pub(super) fn claim_existing(&self, source: &Source, issue: &Issue) -> Result<Issue, String> {
+        if issue.agentterm_owned {
+            return Ok(issue.clone());
+        }
+        let path = format!("repos/{}/issues/{}", self.config.github_repo, issue.number);
+        const VIEW: &str = "{number,html_url,title,state,body,pull_request:(if has(\"pull_request\") then true else null end)}";
+        let row: GithubIssue = parse(
+            &self.gh(strings(&["api", &path, "--jq", VIEW]), vec![])?,
+            "交接 Issue",
+        )?;
+        if self.issue_from(&row)?.number != issue.number
+            || issue_key(&row).as_deref() != Some(&source.id)
+        {
+            return Err("交接前无法核实 Issue 与原子任务关系".into());
+        }
+        let old = row.body.unwrap_or_default();
+        if old.contains(ISSUE_MARKER) {
+            return Ok(Issue {
+                agentterm_owned: true,
+                closed: row.state == "closed",
+                ..issue.clone()
+            });
+        }
+        let body = format!(
+            "{old}\n\n{ISSUE_MARKER}\n\n[Teambition 原子任务]({})",
+            source.url
+        );
+        let payload = json!({"body": body}).to_string().into_bytes();
+        let output = self.gh(
+            strings(&[
+                "api", "--method", "PATCH", &path, "--input", "-", "--jq", VIEW,
+            ]),
+            payload,
+        )?;
+        let saved: GithubIssue = parse(&output, "交接 Issue")?;
+        if issue_key(&saved).as_deref() != Some(&source.id)
+            || saved.body.as_deref() != Some(body.as_str())
+        {
+            return Err("Issue 交接回执未核实".into());
+        }
+        let linked = self.issue_from(&saved)?;
+        if linked.number != issue.number || !linked.agentterm_owned {
+            return Err("Issue 交接标识未核实".into());
+        }
+        Ok(linked)
     }
 
     pub(super) fn comment_exists(&self, issue: &Issue, marker: &str) -> Result<bool, String> {
