@@ -808,7 +808,7 @@ fn windows_live_natural_2300_interrupts_original_attempt() {
 #[ignore = "requires locally authorized Agent CLI accounts"]
 fn windows_live_agent_contract() {
     let temp = tempfile::tempdir().unwrap();
-    for agent in [Agent::Codex, Agent::Dsh] {
+    for agent in [Agent::Claude, Agent::Codex, Agent::Dsh] {
         let command = agents::command(agent, temp.path()).unwrap();
         let result = super::external::tracked(
             command,

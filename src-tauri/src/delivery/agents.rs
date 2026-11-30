@@ -14,12 +14,13 @@ pub(super) fn command(agent: Agent, neutral: &Path) -> Result<Check, String> {
     let (id, args) = match agent {
         Agent::Claude => (
             "claude",
+            // Safe mode disables hooks and plugins while retaining the local model routing.
+            // Restricted mode also ignores the user settings that can provide that routing.
             external::strings(&[
                 "--print",
                 "--output-format",
                 "json",
                 "--no-session-persistence",
-                "--restricted",
                 "--safe-mode",
                 "--strict-mcp-config",
                 "--mcp-config",
