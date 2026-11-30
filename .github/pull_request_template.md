@@ -16,8 +16,8 @@ while the intake workspace is open.
 | --- | --- | --- |
 | `pnpm check` | PASS | Local full project quality gate, 14/14 checks |
 | `pnpm exec vitest run src/TeambitionDelivery.test.tsx src/App.dom.test.tsx --maxWorkers=1 --no-file-parallelism` | PASS | 24 focused DOM/workbench tests |
-| Windows package workflow `46469530493` | PASS | Windows package for `8718c65`, NSIS and npm artifacts downloaded and archive hashes matched |
-| Windows native UI | NOT RUN on this commit | A prior live app remains open with a resumable Claude session and must be closed through the normal app flow before replacement |
+| Windows package workflow `46487776388` | PASS | Windows package for `acbab6b`, NSIS and npm artifacts downloaded and archive hashes matched |
+| Windows native UI | PASS | Installed at `E:/AgentTerm/app-acbab6b`, real #88 read back, wide and narrow screenshots captured |
 
 ## AI Usage
 
@@ -27,7 +27,6 @@ development or review subagent was used.
 
 ## Risks / release boundary
 
-The macOS quality job for the earlier `8718c65` run was cancelled before steps started and
-remained queued on rerun. Ubuntu and Windows quality checks passed. The Windows package for
-the later `8810144` commit is still pending. The existing `39d2fbf` installation remains the
-rollback target until the new package is installed and its data hashes are rechecked.
+The earlier `8718c65` macOS job was cancelled before steps started because of runner capacity.
+The final `acbab6b` quality run completed on all three platforms. The Windows package is a
+test build. The existing `39d2fbf` installation remains available as a rollback directory.

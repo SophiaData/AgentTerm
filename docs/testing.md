@@ -4,7 +4,16 @@
 
 - 本机 Multica `/giikin/issues` 实测左侧应用导航 56px、工作栏 280px、顶部 48px、任务行 36px。预览从右侧打开，上一项和下一项在同一列表内切换。AgentTerm 采用相同的页面层级和操作顺序。工作栏宽度随窗口变化，顶部以任务搜索、状态筛选、列表与看板切换、查单和扫描为主。
 - AgentTerm 宽窗实测使用 36px 任务行和浮动详情。窄窗可通过「工作」展开视图和项目，详情占满任务区并保留顶部工具栏。列表按实际状态分组且可折叠，看板沿用同一队列。项目筛选覆盖队列中尚未启动的任务，切回本地任务前后保留当前详情与证据页。
-- 用合成 Tauri 响应在浏览器核对 4 张任务。验证打开详情、相邻任务切换、关闭后焦点返回、项目筛选、状态看板和 740×565 下无横向溢出。交付入口和审批仍按真实任务版本校验。Windows 安装与本机数据回读见后续验收记录。
+- 用合成 Tauri 响应在浏览器核对 4 张任务。验证打开详情、相邻任务切换、关闭后焦点返回、项目筛选、状态看板和 740×565 下无横向溢出。交付入口和审批仍按真实任务版本校验。
+
+## 2026-12-01 · 接单工作台 Windows 实机安装验收
+
+- 产品提交 `acbab6b` 的 Ubuntu、macOS 和 Windows 质量门通过，GitHub workflow `46487066142` 全部成功。该提交包含 Multica 对照布局、三栏任务壳、项目/状态导航、列表与看板、浮动详情和新的结构回归。
+- Windows 打包 workflow `46487776388` 成功。NSIS 归档 SHA-256 为 `e5b321d9b74b02e0c23d1ece30be9063855e8cfbc6dbc54b10c776ccb91537b4`，npm 归档 SHA-256 为 `246608275e8ced071a15003b7b3c01ef1b2f3a254aee8c5e8b540ec998ff40d3`。安装器退出码 0，目标目录为 `E:/AgentTerm/app-acbab6b`。
+- 桌面和开始菜单快捷方式均指向 `E:/AgentTerm/app-acbab6b/agentterm.exe`。从新版 EXE 启动后 PID 16132 响应正常，进程摘要为 `320c408ae7cfd3897a2fd10df2d29c4dbd60afef24c3ddf36ad18b95e65a5b30`。旧 `39d2fbf` 目录仍保留回退。
+- Windows UI Automation 实测打开「任务与接单」、真实 `dwd_ord_order_info_hourly` / Issue `#88`，核对三栏布局、列表行、浮动详情、方案/执行记录导航、项目筛选和「等待本机执行位」提示。实测宽窗 1330×820、列表和详情截图，以及窄窗 740×565 详情截图均保存在 `E:/AgentTerm-packages/20261201-acbab6b/`。
+- 安装前后 `agentterm-main-task-ledger.log`、`agentterm-projects.json`、`agentterm-session-history.json`、`agentterm-scheduled-tasks.json`、接单配置、接单状态和接单采集文件的 SHA-256 一致。真实 #88 仍排队，未推进开工/上线审批，未发布生产。
+- 当前 Windows 运行态有一个恢复后的 DeepSeek Harness 子进程。Claude 会话已按旧版正常收尾并保留可接续记录。日常应用和旧版本均未删除。
 
 ## 2026-11-30 · 接单工作台分组、搜索与详情
 
