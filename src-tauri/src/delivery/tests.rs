@@ -928,9 +928,15 @@ fn windows_live_claude_plans_and_reviews_the_tested_commit() {
 
 #[cfg(windows)]
 #[test]
-#[ignore = "requires locally authorized Codex and DSH CLI accounts"]
-fn windows_live_switch_agent_between_work_items() {
-    let temp = tempfile::tempdir().unwrap();
+#[ignore = "requires locally authorized Claude Code, Codex and DSH CLIs and the Windows fixture checks"]
+fn windows_live_claude_hands_off_to_developers_and_reviews() {
+    let evidence = std::env::var_os("AGENTTERM_ACCEPTANCE_ROOT")
+        .map(std::path::PathBuf::from)
+        .expect("set AGENTTERM_ACCEPTANCE_ROOT");
+    let fixtures: Config = read_json(&evidence.join(CONFIG_FILE), 64 * 1024)
+        .unwrap()
+        .unwrap();
+    let temp = tempfile::tempdir_in(&evidence).unwrap();
     let root = temp.path().join("project");
     fs::create_dir(&root).unwrap();
     git(&root, &["init", "-b", "main"]);
@@ -950,25 +956,24 @@ fn windows_live_switch_agent_between_work_items() {
     );
     let base = git(&root, &["rev-parse", "HEAD"]);
     let mut config = config(&root);
-    config.timeout_seconds = 120;
+    config.writable_roots = vec!["agentterm-fixture".into()];
+    config.agents.reviewer = Agent::Claude;
+    config.timeout_seconds = 180;
+    config.unit = Check {
+        program: fixtures.unit.program,
+        args: vec![evidence.join("unit.py").to_str().unwrap().into()],
+    };
+    config.integration = Check {
+        program: fixtures.integration.program,
+        args: vec![evidence.join("integration.py").to_str().unwrap().into()],
+    };
+    config.validate().unwrap();
     let mut task = task(Some(flow(&config, temp.path(), &base)));
+    task.source.title = "Windows 双角色交付合成验收".into();
+    task.source.note = "按顺序安排恰好两个工作项。后端只创建 agentterm-fixture/backend.txt，内容为 AGENTTERM_BACKEND 加一个 LF。前端只创建 agentterm-fixture/frontend.txt，内容为 AGENTTERM_FRONTEND 加一个 LF。两文件是 UTF-8。约定固定字节和顺序，顶层验收只核对这两个文件的实际内容和自动化测试结果。".into();
     let id = task.id();
-    let flow = task.flow.as_mut().unwrap();
+    let flow = task.flow.as_ref().unwrap();
     workspace::prepare(&root, &id, flow).unwrap();
-    let mut work = plan();
-    work.items[0].instruction =
-        "Create src/backend.txt with the exact bytes AT-SWITCH-BACKEND followed by LF".into();
-    work.items[0].acceptance =
-        vec!["Backend file has the exact bytes AT-SWITCH-BACKEND followed by LF".into()];
-    work.items[1].instruction =
-        "Create src/frontend.txt with the exact bytes AT-SWITCH-FRONTEND followed by LF".into();
-    work.items[1].acceptance =
-        vec!["Frontend file has the exact bytes AT-SWITCH-FRONTEND followed by LF".into()];
-    flow.plan = Some(work);
-    flow.plan_base = Some(base.clone());
-    let approved = flow.plan_version(&task.source).unwrap();
-    flow.plan_approval = Some(approval(&approved));
-    flow.next_item().unwrap();
     let path = temp.path().join("delivery.json");
     let projects = ProjectStore::default();
     let state = TaskLedgerState::default();
@@ -986,63 +991,108 @@ fn windows_live_switch_agent_between_work_items() {
             changed: &|| {},
             after_test_receipt: &|| Ok(()),
         };
+        let original = task.flow.as_ref().unwrap();
+        let stage = original.stage;
+        let item = original.item.clone();
         for _ in 0..TRIES {
-            let before = task.flow.as_ref().unwrap().item.clone();
             engine.run_step(task).unwrap();
             let flow = task.flow.as_ref().unwrap();
-            if flow.item != before {
+            assert!(flow.hold.is_none(), "held: {:?}", flow.hold);
+            if flow.stage != stage || flow.item != item {
                 return;
             }
         }
         let flow = task.flow.as_ref().unwrap();
         panic!(
-            "configured Agent could not finish its item: {:?}",
+            "could not finish stage {stage:?}: {:?}",
             flow.attempts.last().map(|attempt| &attempt.summary)
         );
     };
     run(&config, &mut task);
+    let planned = task.flow.as_ref().unwrap();
+    assert_eq!(planned.stage, Stage::PlanApproval);
+    assert_eq!(planned.head, base);
+    let work = planned.plan.as_ref().unwrap();
+    assert_eq!(work.items.len(), 2);
+    let backend = &work.items[0];
+    assert_eq!(backend.role, Role::Backend);
+    assert_eq!(backend.paths, ["agentterm-fixture/backend.txt"]);
+    let frontend = &work.items[1];
+    assert_eq!(frontend.role, Role::Frontend);
+    assert_eq!(frontend.paths, ["agentterm-fixture/frontend.txt"]);
+    let backend_step = format!("build-{}", backend.id);
+    let frontend_id = frontend.id.clone();
+    let approved = planned.plan_version(&task.source).unwrap();
+    let confirm = request(&approved, Action::ConfirmPlan, planned.revision);
+    transact(&path, |db| {
+        apply_verified_action(db, &confirm, approval(&approved))
+    })
+    .unwrap();
+    task = load_db(&path).unwrap().tasks.remove(ID).unwrap();
+    run(&config, &mut task);
     let mut task = load_db(&path).unwrap().tasks.remove(ID).unwrap();
     let saved = task.flow.as_ref().unwrap();
     let head_after_backend = saved.head.clone();
-    let backend_tries = saved.tries("build-api");
+    let backend_tries = saved.tries(&backend_step);
     assert_ne!(head_after_backend, base);
-    assert_eq!(saved.item.as_deref(), Some("ui"));
+    assert_eq!(saved.item.as_deref(), Some(frontend_id.as_str()));
     config.agents.frontend = Agent::Dsh;
     assert_eq!(config.contract().unwrap(), saved.contract);
     run(&config, &mut task);
+    let built = task.flow.as_ref().unwrap();
+    assert_eq!(built.stage, Stage::Unit);
+    assert_eq!(
+        fs::read(built.worktree.join("agentterm-fixture/backend.txt")).unwrap(),
+        b"AGENTTERM_BACKEND\n"
+    );
+    assert_eq!(
+        fs::read(built.worktree.join("agentterm-fixture/frontend.txt")).unwrap(),
+        b"AGENTTERM_FRONTEND\n"
+    );
+    assert_eq!(
+        git(&built.worktree, &["rev-parse", "HEAD^"]),
+        head_after_backend
+    );
+    let tested = built.head.clone();
+    for expected in [Stage::Review, Stage::Integration, Stage::Report] {
+        run(&config, &mut task);
+        let current = task.flow.as_ref().unwrap();
+        assert_eq!(current.stage, expected);
+        assert_eq!(current.head, tested);
+    }
     let finished = task.flow.as_ref().unwrap();
-    assert_eq!(finished.stage, Stage::Unit);
-    assert_eq!(finished.tries("build-api"), backend_tries);
-    assert!(finished.plan_is_approved(&task.source));
+    assert!(finished.tested() && finished.plan_is_approved(&task.source));
+    assert!(finished.release_approval.is_none());
+    assert_eq!(finished.tries(&backend_step), backend_tries);
     let passed = finished
         .attempts
         .iter()
         .filter(|attempt| attempt.outcome == Outcome::Passed)
         .collect::<Vec<_>>();
-    assert_eq!(passed.len(), 2);
-    assert_eq!(passed[0].runner, "Codex");
-    assert_eq!(passed[1].runner, "DSH");
-    assert_eq!(passed[1].base, head_after_backend);
     assert_eq!(
-        fs::read(finished.worktree.join("src/backend.txt")).unwrap(),
-        b"AT-SWITCH-BACKEND\n"
+        passed
+            .iter()
+            .map(|attempt| attempt.runner.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Claude Code",
+            "Codex",
+            "DSH",
+            "本地测试",
+            "Claude Code",
+            "本地测试"
+        ]
     );
-    assert_eq!(
-        fs::read(finished.worktree.join("src/frontend.txt")).unwrap(),
-        b"AT-SWITCH-FRONTEND\n"
-    );
-    assert_eq!(
-        git(&finished.worktree, &["rev-parse", "HEAD^"]),
-        head_after_backend
-    );
-    let evidence = json!({"beforeSwitch":head_after_backend,"afterSwitch":finished.head,"retainedPlanVersion":approved,
-        "backendRunner":passed[0].runner,"frontendRunner":passed[1].runner,"backendTries":backend_tries,
-        "validatedFiles":2});
-    if let Some(output) = std::env::var_os("AGENTTERM_ACCEPTANCE_ROOT") {
-        let path = std::path::PathBuf::from(output).join("agent-switch-evidence.json");
-        fs::write(path, serde_json::to_vec_pretty(&evidence).unwrap()).unwrap();
-    }
-    println!("real Windows Codex → DSH switch on the same confirmed plan and commit chain");
+    assert_eq!(passed[2].base, head_after_backend);
+    workspace::verify(finished, &task.id(), true).unwrap();
+    write_json(&evidence.join("claude-development-handoff.json"), &json!({
+        "checkedAt": Utc::now(), "planVersion": approved, "approvalMethod": "test-fixture",
+        "backendCommit": head_after_backend, "testedCommit": tested, "validatedFiles": 2,
+        "unit": finished.unit, "reviewedCommit": finished.review, "integration": finished.integration,
+        "stage": finished.stage,
+        "runners": passed.iter().map(|attempt| &attempt.runner).collect::<Vec<_>>(),
+    })).unwrap();
+    println!("Claude Code → Codex → DSH → unit → Claude Code → integration: same verified commit");
 }
 
 #[cfg(windows)]

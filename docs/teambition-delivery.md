@@ -8,7 +8,7 @@ AgentTerm 在 Windows 托盘运行。提单人可以使用钉钉、GPT、DSH、C
 - 第一次启用前，使用 `onlyTaskIds` 限定联测子单。日常接单面继续使用同一账本。Issue 的状态变更留给原有流程，AgentTerm 只登记、复用和回写交付证据。
 - 方案包含接口约定、顺序工作项、每项可改文件和验收条件。确认绑定方案摘要；开发或复核退回只重跑相关工作项和所需后续验证。每步最多三次执行，包含首次。
 - Git 产物保存在隔离工作树。自动化测试和集成测试从具体 SHA 创建独立检出，记录实际退出码和输出摘要。上线确认绑定通过两次测试和复核的同一 SHA。两次审批均在 Windows 主窗口的原生对话框完成，默认按钮为取消。DataWorks 由用户手动发布。
-- Claude Code、Codex、DSH 各自用独立进程交接结构化回执。默认由 Claude Code 制定方案，使用已可用的本机模型配置。Claude Code 受管调用禁用工具和 MCP，使用安全模式停用用户自定义钩子和插件。角色可通过配置切换，继续使用已保存的方案、工作项、提交和尝试次数。
+- Claude Code、Codex、DSH 各自用独立进程交接结构化回执。示例由 Claude Code 制定方案，并在另一进程独立复核。两次均使用已可用的本机模型配置，禁用工具和 MCP，使用安全模式停用用户自定义钩子和插件。角色可通过配置切换，继续使用已保存的方案、工作项、提交和尝试次数。
 - 开发 Agent 提交获准文件的文本改动，AgentTerm 校验范围后写入独立工作树并记录提交。复核使用独立会话读取测试证据和实际 Git 差异。涉及改动的复核意见按工作项退回，修复后重新跑受影响的后续门禁。
 
 ## 启用
@@ -31,9 +31,9 @@ AgentTerm 在 Windows 托盘运行。提单人可以使用钉钉、GPT、DSH、C
   "writableRoots": ["src", "tests"],
   "agents": {
     "planner": "claude",
-    "frontend": "codex",
+    "frontend": "dsh",
     "backend": "codex",
-    "reviewer": "dsh"
+    "reviewer": "claude"
   },
   "unit": {
     "program": "C:/Python312/python.exe",

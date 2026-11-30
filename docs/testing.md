@@ -5,6 +5,7 @@
 - 实际 Windows Teambition CLI `0.3.3` 在指定项目返回正确的当前执行人标识，并核对了分页、父任务 ID、未完成和归档状态字段。实际 GitHub CLI 查到目标私有仓库的已关闭 Issue，写入语义由联测验证。
 - Codex `0.172.0` 的真实无工具调用取得 `turn.completed` 和结构化终态。DSH `0.2.2-rc.5` 真实只读无审批探针退出 0 并返回预期载荷。Claude Code `2.1.332` 的 Windows 参数对照显示，只增加 `--restricted` 即从结构化成功回执变为退出 1 并提示登录。移除该参数后沿用本机模型配置，保留 `--safe-mode`、空工具列表和空 MCP 配置。
 - 修复后的 Windows Job Object 入口实测，Claude Code 使用现有本机配置生成了含前后端工作项的合法方案，独立复核已通过测试的 `5bab26d69004bc672d7914ad89c8e6341a4df146`，两条总验收项均有记录。同一入口运行三个真实 CLI，Claude Code、Codex、DSH 均退出 0 且结构化载荷通过校验。本机记录为 `claude-role-probe.json`、`claude-local-role-verified.txt` 和 `native-agent-contract-after-claude-fix.txt`。
+- 实际 Windows 合成仓库串行完成 Claude Code 方案、Codex 后端、DSH 前端、自动化测试、Claude Code 独立复核、集成测试。前端沿用已确认方案及后端提交，核对两份文件字节，两次测试退出码都为 0，复核和测试绑定 `8d7e5c8c3d796fea55d7642c2a66320a9e94c941`。该联测用测试回执确认方案，真实原生审批另见下方。证据为 `claude-development-handoff.json`。
 - Windows Hello 可用性回执为 `DeviceNotPresent`。版本审批改用 AgentTerm 的原生 Windows 确认框，默认取消，依赖实际交互桌面。过时版本的拒绝由 Rust 回归验证。
 - 已跑的本地定向 Rust 早期回归覆盖北京时间、丢 Issue 回执、已关闭 Issue、两单争占、方案与提交审批、三轮挂起、进程身份、协议校验和真实临时 Git 仓库复用提交。最终分支 CI 与实机验收另记。
 - 首轮三端 CI `46293937014` 失败。Linux/macOS 发现平台分支的 Clippy 问题，Windows 发现派发前停止请求的回执回归。已做针对修复并复跑失败用例。
@@ -18,6 +19,7 @@
 - Windows 补验运行测试退出后只保存回执、不推阶段的中断点。重新从磁盘载入状态，核实旧进程已退出，采用同一 SHA 的测试退出码及摘要，原尝试身份与次数保持。CLI 交接另用真实 Codex 完成后端，改配置由 DSH 接同一方案的前端项，以后端提交为父提交，核对两份文件的实际字节。首轮 DSH 回执自验条数不匹配，明确格式后通过。
 - 整点读取与串行执行分开后，用 Windows 真实 Teambition API 验证：占用任务锁期间在注入的 11:00 完成读取并保存独立快照，交付状态未被改写。同小时再次唤醒无重复读取，注入 23:00 后停止读取。真实日常时钟的值守证据单独记录。
 - 使用候选 `d986d2f` 验证 Windows 自然 08:00 跨界。07:59:31 没有读取快照，原状态未变。08:00:07 保存两张合成子单，08:00:17 完成 Issue 核对，#96 仍关闭且 B 保留挂起。08:00:18 日常应用复原。随后阻断候选进程的代理并重启，08:03 在同一时段补查，Issue 编号和挂起状态均保持。
+- 修复版 `1f832db` 的 [Windows 构建 46337887936](https://github.com/SophiaData/AgentTerm/actions/runs/46337887936) 下载后按 GitHub artifact SHA-256 校验。真实 Windows 时间 10:01 阻断候选进程网络，10:02 重启完成同小时补查，#97、已关闭 #96 和原挂起状态均保持。日常应用及其数据已恢复。相同产品代码的 [三端完整质量门 46338077358](https://github.com/SophiaData/AgentTerm/actions/runs/46338077358) 通过。
 - 对合成的已关闭 #96 走真实 GitHub 交接。归属标记从缺失变成已保存，仍为同一关闭 Issue。最新旧脚本的反向 dry-run 识别标记并跳过，不调用 Teambition 状态修改。
 - Linux 质量门 `46302294775` 暴露既有 DSH 重试用例在首个发送回执前寻找「发送」。用例改为等待按钮重新可用，再断言确实发送两次、草稿和附件在成功后清空。产品 DSH 发送逻辑保持原样。
 
