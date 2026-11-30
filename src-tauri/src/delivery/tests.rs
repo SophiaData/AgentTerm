@@ -630,9 +630,12 @@ fn installed_patch_and_ref_reconcile_after_lost_receipt_and_keep_original_projec
         path: "src/backend.txt".into(),
         content: "new\n".into(),
     };
-    let changes =
-        workspace::validate_edits(&flow, &[edit.path.clone()], std::slice::from_ref(&edit))
-            .unwrap();
+    let changes = workspace::validate_edits(
+        &flow,
+        std::slice::from_ref(&edit.path),
+        std::slice::from_ref(&edit),
+    )
+    .unwrap();
     let receipt = temp.path().join("patch.json");
     workspace::save_patch(&receipt, &[edit], &changes).unwrap();
     let sha = workspace::apply_or_recover(
