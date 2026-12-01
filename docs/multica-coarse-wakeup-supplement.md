@@ -6,49 +6,49 @@
 
 [wakeup-evidence.json](E:/AgentTerm/delivery-work/backups/multica-source-read-20261201/wakeup-evidence.json) 记录每次实际显示的行号、读取级别及具体机制笔记；[wakeup-coverage.json](E:/AgentTerm/delivery-work/backups/multica-source-read-20261201/wakeup-coverage.json) 记录每文件正文/符号段和未读正文补集。下面列正文段与工作区原始字节 SHA-256；固定 HEAD 的 Git blob SHA 单列，CRLF→LF 以外的任何差异均拒绝。所列段是粗读，不升级为全文件精读。
 
-| 固定源码根下文件 | 已读正文行段 / 总行数 | 工作区 SHA-256 |
-|---|---|---|
-| [server/internal/handler/webhook_delivery_worker.go](C:/Users/Administrator/.multica/server/server/internal/handler/webhook_delivery_worker.go:187) | 187–302 / 302 | `ccb55a3c424366419e060d4b53da4b35fe0e92a52e9bd83552e05f9361f7009b` |
-| [server/internal/scheduler/jobs_child_done.go](C:/Users/Administrator/.multica/server/server/internal/scheduler/jobs_child_done.go:1) | 1–37 / 37 | `93a44f238cd0b817397e6941258c7cd68f9f351861c472d117d23983d7f809d3` |
-| [server/internal/service/chat_wakeup.go](C:/Users/Administrator/.multica/server/server/internal/service/chat_wakeup.go:200) | 200–229, 252–336, 556–742, 754–963 / 1063 | `cb462d1214c914e85178d49c9c3efede5f8836843422946a1755f894572bdd40` |
-| [server/internal/service/chat_wakeup_dispatch.go](C:/Users/Administrator/.multica/server/server/internal/service/chat_wakeup_dispatch.go:29) | 29–191 / 194 | `f956c850ab166c22f83b11b39c1ffaf8e8b279155c9ffe186929fca6dc8a62b3` |
-| [server/internal/service/issue_wakeup.go](C:/Users/Administrator/.multica/server/server/internal/service/issue_wakeup.go:356) | 356–430, 500–672, 717–874, 988–1094, 1099–1225, 1255–1428, 1497–1546 / 1546 | `25e49fb01fa637fd3ac6f826a412e6b461c9f21678a409577be2ac797bfbfd94` |
-| [server/internal/service/issue_wakeup_condition.go](C:/Users/Administrator/.multica/server/server/internal/service/issue_wakeup_condition.go:224) | 224–285, 503–568, 608–763 / 763 | `27c714d6ae3c8c87c9bacac439c1ee37d652879f469cddb860190c88d4806bd9` |
-| [server/internal/service/issue_wakeup_join.go](C:/Users/Administrator/.multica/server/server/internal/service/issue_wakeup_join.go:174) | 174–391, 402–451 / 475 | `b4687a13fff586ce167e9cf77497211d5c255814de8ea926ca4aa7f098b303b4` |
-| [server/internal/service/issue_wakeup_system.go](C:/Users/Administrator/.multica/server/server/internal/service/issue_wakeup_system.go:83) | 83–145, 162–275, 316–357, 400–786 / 895 | `8ee36d378cabff4cc386445c64dbde5b2b7037a0dc45138328390d9e738921f0` |
-| [server/pkg/db/queries/chat_wakeup.sql](C:/Users/Administrator/.multica/server/server/pkg/db/queries/chat_wakeup.sql:1) | 1–37, 82–139, 155–192 / 209 | `6352b61392407ff77f6b8eeca49339c7656a6bd6f4f00efff4b07d509089804a` |
-| [server/pkg/db/queries/system_wakeup.sql](C:/Users/Administrator/.multica/server/server/pkg/db/queries/system_wakeup.sql:1) | 1–76 / 80 | `7a931af066c4425f86397ecf34d70c9e3c7027cdcc0c782f4645662ccc24c5d6` |
-| [server/pkg/db/queries/wakeup.sql](C:/Users/Administrator/.multica/server/server/pkg/db/queries/wakeup.sql:58) | 58–99, 132–247, 296–332 / 334 | `bc9a27197dce01207f486e1fc6bcefe794243ac48513bed10d3ec9bf3ec56d0c` |
-| [server/pkg/db/queries/webhook_delivery.sql](C:/Users/Administrator/.multica/server/server/pkg/db/queries/webhook_delivery.sql:1) | 1–163 / 185 | `f2611a100fea9b729b7ac6777ffc92545d193d1713c8317af13fde177b7fa0f8` |
+| 固定源码根下文件                                                                                                                                    | 已读正文行段 / 总行数                                                       | 工作区 SHA-256                                                     |
+| --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| [server/internal/handler/webhook_delivery_worker.go](C:/Users/Administrator/.multica/server/server/internal/handler/webhook_delivery_worker.go:187) | 187–302 / 302                                                               | `ccb55a3c424366419e060d4b53da4b35fe0e92a52e9bd83552e05f9361f7009b` |
+| [server/internal/scheduler/jobs_child_done.go](C:/Users/Administrator/.multica/server/server/internal/scheduler/jobs_child_done.go:1)               | 1–37 / 37                                                                   | `93a44f238cd0b817397e6941258c7cd68f9f351861c472d117d23983d7f809d3` |
+| [server/internal/service/chat_wakeup.go](C:/Users/Administrator/.multica/server/server/internal/service/chat_wakeup.go:200)                         | 200–229, 252–336, 556–742, 754–963 / 1063                                   | `cb462d1214c914e85178d49c9c3efede5f8836843422946a1755f894572bdd40` |
+| [server/internal/service/chat_wakeup_dispatch.go](C:/Users/Administrator/.multica/server/server/internal/service/chat_wakeup_dispatch.go:29)        | 29–191 / 194                                                                | `f956c850ab166c22f83b11b39c1ffaf8e8b279155c9ffe186929fca6dc8a62b3` |
+| [server/internal/service/issue_wakeup.go](C:/Users/Administrator/.multica/server/server/internal/service/issue_wakeup.go:356)                       | 356–430, 500–672, 717–874, 988–1094, 1099–1225, 1255–1428, 1497–1546 / 1546 | `25e49fb01fa637fd3ac6f826a412e6b461c9f21678a409577be2ac797bfbfd94` |
+| [server/internal/service/issue_wakeup_condition.go](C:/Users/Administrator/.multica/server/server/internal/service/issue_wakeup_condition.go:224)   | 224–285, 503–568, 608–763 / 763                                             | `27c714d6ae3c8c87c9bacac439c1ee37d652879f469cddb860190c88d4806bd9` |
+| [server/internal/service/issue_wakeup_join.go](C:/Users/Administrator/.multica/server/server/internal/service/issue_wakeup_join.go:174)             | 174–391, 402–451 / 475                                                      | `b4687a13fff586ce167e9cf77497211d5c255814de8ea926ca4aa7f098b303b4` |
+| [server/internal/service/issue_wakeup_system.go](C:/Users/Administrator/.multica/server/server/internal/service/issue_wakeup_system.go:83)          | 83–145, 162–275, 316–357, 400–786 / 895                                     | `8ee36d378cabff4cc386445c64dbde5b2b7037a0dc45138328390d9e738921f0` |
+| [server/pkg/db/queries/chat_wakeup.sql](C:/Users/Administrator/.multica/server/server/pkg/db/queries/chat_wakeup.sql:1)                             | 1–37, 82–139, 155–192 / 209                                                 | `6352b61392407ff77f6b8eeca49339c7656a6bd6f4f00efff4b07d509089804a` |
+| [server/pkg/db/queries/system_wakeup.sql](C:/Users/Administrator/.multica/server/server/pkg/db/queries/system_wakeup.sql:1)                         | 1–76 / 80                                                                   | `7a931af066c4425f86397ecf34d70c9e3c7027cdcc0c782f4645662ccc24c5d6` |
+| [server/pkg/db/queries/wakeup.sql](C:/Users/Administrator/.multica/server/server/pkg/db/queries/wakeup.sql:58)                                      | 58–99, 132–247, 296–332 / 334                                               | `bc9a27197dce01207f486e1fc6bcefe794243ac48513bed10d3ec9bf3ec56d0c` |
+| [server/pkg/db/queries/webhook_delivery.sql](C:/Users/Administrator/.multica/server/server/pkg/db/queries/webhook_delivery.sql:1)                   | 1–163 / 185                                                                 | `f2611a100fea9b729b7ac6777ffc92545d193d1713c8317af13fde177b7fa0f8` |
 
 Git blob SHA-256 与未读正文补集（仅符号读取也不能填入正文覆盖）：
 
-| 文件 | HEAD Git blob SHA-256 | 未读正文行段 |
-|---|---|---|
-| server/internal/handler/webhook_delivery_worker.go | `03083a2f9086c7693aa7f1408c6acf638483549158674b59be5e6dd042e72fda` | 1–186 |
-| server/internal/scheduler/jobs_child_done.go | `8c8e526316ff2b976faa2d8edaf98c203b24013dcc55ca058f0a7fba7b28cb11` | 无 |
-| server/internal/service/chat_wakeup.go | `f07354243ceef1a8b21ca602fd50d5cd206aca1592b81e8bbb4c0e79d3f48db6` | 1–199, 230–251, 337–555, 743–753, 964–1063 |
-| server/internal/service/chat_wakeup_dispatch.go | `ee679e604aac033a1e7135059cecbc0c52e285bec616c992cce2afc1fe397dae` | 1–28, 192–194 |
-| server/internal/service/issue_wakeup.go | `fafba3af05a3e126dd725e6280ce4e1d44092cb5c1a1cabf152ad6a7fd5aa5ac` | 1–355, 431–499, 673–716, 875–987, 1095–1098, 1226–1254, 1429–1496 |
-| server/internal/service/issue_wakeup_condition.go | `1f489707b3d3193cf287262a4fc8dd692ec566af0a5c257e9a9685a32e307220` | 1–223, 286–502, 569–607 |
-| server/internal/service/issue_wakeup_join.go | `ff7de0363c0f6f319298991e12225a8c82d5bcb95b2da7ea26c8743f3ebfafa4` | 1–173, 392–401, 452–475 |
-| server/internal/service/issue_wakeup_system.go | `2ca07798979adc34865e852105142c8b1e39ed37d1234562a52ba3997a0ff1ec` | 1–82, 146–161, 276–315, 358–399, 787–895 |
-| server/pkg/db/queries/chat_wakeup.sql | `ffa480f74083db717d5d8d6a4931e1cb8b029ea8287dd00a3cd1389e005b599a` | 38–81, 140–154, 193–209 |
-| server/pkg/db/queries/system_wakeup.sql | `f108c69ffb4316b22cb984f89bf03a868c2ca5fc0d907f045615351d387ff145` | 77–80 |
-| server/pkg/db/queries/wakeup.sql | `b1b5c046b39c5a77f53bfefd0cb1f86b99be3282cddb7bfd3dd7f584ac78689b` | 1–57, 100–131, 248–295, 333–334 |
-| server/pkg/db/queries/webhook_delivery.sql | `843fccefd127d9f34963c05f9995faf98d0c74624dd66b648680a2e9980efbe8` | 164–185 |
+| 文件                                               | HEAD Git blob SHA-256                                              | 未读正文行段                                                      |
+| -------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| server/internal/handler/webhook_delivery_worker.go | `03083a2f9086c7693aa7f1408c6acf638483549158674b59be5e6dd042e72fda` | 1–186                                                             |
+| server/internal/scheduler/jobs_child_done.go       | `8c8e526316ff2b976faa2d8edaf98c203b24013dcc55ca058f0a7fba7b28cb11` | 无                                                                |
+| server/internal/service/chat_wakeup.go             | `f07354243ceef1a8b21ca602fd50d5cd206aca1592b81e8bbb4c0e79d3f48db6` | 1–199, 230–251, 337–555, 743–753, 964–1063                        |
+| server/internal/service/chat_wakeup_dispatch.go    | `ee679e604aac033a1e7135059cecbc0c52e285bec616c992cce2afc1fe397dae` | 1–28, 192–194                                                     |
+| server/internal/service/issue_wakeup.go            | `fafba3af05a3e126dd725e6280ce4e1d44092cb5c1a1cabf152ad6a7fd5aa5ac` | 1–355, 431–499, 673–716, 875–987, 1095–1098, 1226–1254, 1429–1496 |
+| server/internal/service/issue_wakeup_condition.go  | `1f489707b3d3193cf287262a4fc8dd692ec566af0a5c257e9a9685a32e307220` | 1–223, 286–502, 569–607                                           |
+| server/internal/service/issue_wakeup_join.go       | `ff7de0363c0f6f319298991e12225a8c82d5bcb95b2da7ea26c8743f3ebfafa4` | 1–173, 392–401, 452–475                                           |
+| server/internal/service/issue_wakeup_system.go     | `2ca07798979adc34865e852105142c8b1e39ed37d1234562a52ba3997a0ff1ec` | 1–82, 146–161, 276–315, 358–399, 787–895                          |
+| server/pkg/db/queries/chat_wakeup.sql              | `ffa480f74083db717d5d8d6a4931e1cb8b029ea8287dd00a3cd1389e005b599a` | 38–81, 140–154, 193–209                                           |
+| server/pkg/db/queries/system_wakeup.sql            | `f108c69ffb4316b22cb984f89bf03a868c2ca5fc0d907f045615351d387ff145` | 77–80                                                             |
+| server/pkg/db/queries/wakeup.sql                   | `b1b5c046b39c5a77f53bfefd0cb1f86b99be3282cddb7bfd3dd7f584ac78689b` | 1–57, 100–131, 248–295, 333–334                                   |
+| server/pkg/db/queries/webhook_delivery.sql         | `843fccefd127d9f34963c05f9995faf98d0c74624dd66b648680a2e9980efbe8` | 164–185                                                           |
 
 复用范围：[原后端分册](E:/AgentTerm/delivery-work/docs/multica-coarse-backend.md) 的任务 claim/start/终态、chat 输入与恢复、Autopilot admission/结算、scheduler lease，以及 webhook worker 1–195 的既读机制。精确匹配行与文档 SHA 记在 [wakeup-reused.json](E:/AgentTerm/delivery-work/backups/multica-source-read-20261201/wakeup-reused.json)。本批没有重读 `task.go`，复用内容不计新源码证据。
 
 ## 2. G03 调用边与结论
 
-| 链 | writer → 持久状态 | claim/执行 → ack/恢复 | 覆盖限度 |
-|---|---|---|---|
-| issue wakeup | `save` 写规则/revision；已终态具体 task 注册快照、时间到点、条件成立写 receipt | `Tick → dispatch` 锁规则；创建或合并 queued task，与消费 receipt/推进规则同事务；commit 后通知。领取再 `CheckClaim` | 普通事件 listener 到 receipt 的 writer 未新读；主任务执行复用 |
-| issue 输入并入现有 run | `reserveForRun` 把 receipt.task_id 指向待启动 run，processed 仍空 | `JoinWaitingWakeups` 用 dispatched_at 写 claimed task context；`takenReceipts` 见 started 才消费，未开始就结束则释放 | 接入主 claim 的完整 caller 不重读，复用旧主干；不是执行成功 ACK |
-| child barrier | 子项状态/parent/stage 写入事件的机制只复用旧概述；本批从 `issue_child_event` 开始核实 | `ClaimChildEvents → EnsureChildDoneRule → 各规则 hint → FinishChildEvents` 同事务；之后 dispatch，失败由扫描补；条件读当前 DB | 最初事件 writer/触发器与主更新的原子性未新证实，不能称全链已闭合 |
-| chat wakeup | `Create` 在 session 锁下写 `chat_wakeup`；`decide` 保存条件观察与下次评估 | `fire` 锁 rule 比较 UpdatedAt；任务、hidden input、RecordFire 同事务；claim 重授权；执行与终态复用 chat 主干 | 条件解释 helper/HTTP 身份入口未新读；fired/expired 指规则已交付，不指任务成功 |
-| webhook 自动化 | `CreateWebhookDelivery` 保存 delivery；HTTP ack 元数据是另一次更新 | queued 行按两分钟 token claim；`DispatchAutopilotForWebhookDelivery(...delivery.ID)`；token CAS complete/retry；超时可再领 | ingress 签名、唯一索引 DDL、quota/自动暂停未读；旧 admission 机制复用，不声称 exactly-once |
+| 链                     | writer → 持久状态                                                                     | claim/执行 → ack/恢复                                                                                                         | 覆盖限度                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| issue wakeup           | `save` 写规则/revision；已终态具体 task 注册快照、时间到点、条件成立写 receipt        | `Tick → dispatch` 锁规则；创建或合并 queued task，与消费 receipt/推进规则同事务；commit 后通知。领取再 `CheckClaim`           | 普通事件 listener 到 receipt 的 writer 未新读；主任务执行复用                              |
+| issue 输入并入现有 run | `reserveForRun` 把 receipt.task_id 指向待启动 run，processed 仍空                     | `JoinWaitingWakeups` 用 dispatched_at 写 claimed task context；`takenReceipts` 见 started 才消费，未开始就结束则释放          | 接入主 claim 的完整 caller 不重读，复用旧主干；不是执行成功 ACK                            |
+| child barrier          | 子项状态/parent/stage 写入事件的机制只复用旧概述；本批从 `issue_child_event` 开始核实 | `ClaimChildEvents → EnsureChildDoneRule → 各规则 hint → FinishChildEvents` 同事务；之后 dispatch，失败由扫描补；条件读当前 DB | 最初事件 writer/触发器与主更新的原子性未新证实，不能称全链已闭合                           |
+| chat wakeup            | `Create` 在 session 锁下写 `chat_wakeup`；`decide` 保存条件观察与下次评估             | `fire` 锁 rule 比较 UpdatedAt；任务、hidden input、RecordFire 同事务；claim 重授权；执行与终态复用 chat 主干                  | 条件解释 helper/HTTP 身份入口未新读；fired/expired 指规则已交付，不指任务成功              |
+| webhook 自动化         | `CreateWebhookDelivery` 保存 delivery；HTTP ack 元数据是另一次更新                    | queued 行按两分钟 token claim；`DispatchAutopilotForWebhookDelivery(...delivery.ID)`；token CAS complete/retry；超时可再领    | ingress 签名、唯一索引 DDL、quota/自动暂停未读；旧 admission 机制复用，不声称 exactly-once |
 
 本批最重要的区分：**持久事件、输入被任务接收、任务开始、任务终态、业务验收是五种事实。** 成功派发路径的原子入队能避免“规则已标为交付却没有任务”，不能保证任务成功、评论必达或人工审批完成。G02 的审批约束仍须独立保留。
 
@@ -163,23 +163,23 @@ CreateWebhookDelivery 是持久 writer；dedupe 查询排序优先选择非 reje
 
 ## 7. 后续实施验收清单（未执行）
 
-| 验收点 | 必须验证的可见结果 |
-|---|---|
-| 具体 task 已终态后再订阅 | 注册同事务生成一个稳定 receipt；重投不产生第二份业务输入；source task 锁失败清晰重试 |
-| 创建 task 后、提交前崩溃 | task/receipt processed/rule cursor 一起回滚；不能只消费没有任务 |
-| 提交后通知丢失 | DB 中任务仍可由正常 claim 得到；状态页展示持久事实，不能只看广播 |
-| 旧 claim 返回迟到 | dispatched_at 不符不改 context，reservation 不泄漏；新 owner 输入不被覆盖 |
-| join 未开始就失败/取消 | receipt 释放；已开始后失败不误当未交付重放，后续重跑由独立策略决定 |
-| 更新/关闭/到期/rearm | revision隔离旧输入；关闭不隐式物理停止；到期任务仍可领取；consumed once 必须显式 rearm |
-| child 关闭、取消、移父、stage 变化 | 在真实 writer 事务里验证事件落库；仅 hint/finish 原子还不够。取消显示“关闭”而不是“成功” |
-| stage/unstaged | next stage 仅有 backlog 待推进才触发；all 包括 unstaged；空孩子集不完成；新增/重开不重复旧完成 |
-| child 接收人变化/无接收人 | 锁后变化保留输入；none、不可运行、权限丢失的消费 outcome可审计，不能伪装成等待后自动恢复 |
-| chat 取消/改期与两个 tick并发 | UpdatedAt过期决策不得入队；task+hidden input+规则结束同事务，fired不显示为执行成功 |
-| chat 旧 fail/check-in 与新配置竞争 | 验证 EndChatWakeup、CheckInChatWakeup 的上述缺少版本条件，明确拒旧写或接受规则 |
-| 离线很久后 claim / auto-retry | requester/invoke/项目权限重新检查；旧授权不能永久保留；来源隐藏输入仍可追溯 |
-| webhook lease 过期并重领 | 新 token 后旧 complete/retry无效；旧下游执行的副作用通过 durable idempotency抵御，不能只依赖lease |
-| webhook dispatch 后回执丢失/崩溃 | 同 delivery 恢复到原 admitted run；明确 unique DDL与恢复事务；max attempts不掩盖未计数崩溃 |
-| G02 与 G03连接 | 自动唤醒/child完成/检查结束只提供待执行事实，不能自动授予超出原批准范围的开工、上线或改动权限 |
+| 验收点                             | 必须验证的可见结果                                                                                |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------- |
+| 具体 task 已终态后再订阅           | 注册同事务生成一个稳定 receipt；重投不产生第二份业务输入；source task 锁失败清晰重试              |
+| 创建 task 后、提交前崩溃           | task/receipt processed/rule cursor 一起回滚；不能只消费没有任务                                   |
+| 提交后通知丢失                     | DB 中任务仍可由正常 claim 得到；状态页展示持久事实，不能只看广播                                  |
+| 旧 claim 返回迟到                  | dispatched_at 不符不改 context，reservation 不泄漏；新 owner 输入不被覆盖                         |
+| join 未开始就失败/取消             | receipt 释放；已开始后失败不误当未交付重放，后续重跑由独立策略决定                                |
+| 更新/关闭/到期/rearm               | revision隔离旧输入；关闭不隐式物理停止；到期任务仍可领取；consumed once 必须显式 rearm            |
+| child 关闭、取消、移父、stage 变化 | 在真实 writer 事务里验证事件落库；仅 hint/finish 原子还不够。取消显示“关闭”而不是“成功”           |
+| stage/unstaged                     | next stage 仅有 backlog 待推进才触发；all 包括 unstaged；空孩子集不完成；新增/重开不重复旧完成    |
+| child 接收人变化/无接收人          | 锁后变化保留输入；none、不可运行、权限丢失的消费 outcome可审计，不能伪装成等待后自动恢复          |
+| chat 取消/改期与两个 tick并发      | UpdatedAt过期决策不得入队；task+hidden input+规则结束同事务，fired不显示为执行成功                |
+| chat 旧 fail/check-in 与新配置竞争 | 验证 EndChatWakeup、CheckInChatWakeup 的上述缺少版本条件，明确拒旧写或接受规则                    |
+| 离线很久后 claim / auto-retry      | requester/invoke/项目权限重新检查；旧授权不能永久保留；来源隐藏输入仍可追溯                       |
+| webhook lease 过期并重领           | 新 token 后旧 complete/retry无效；旧下游执行的副作用通过 durable idempotency抵御，不能只依赖lease |
+| webhook dispatch 后回执丢失/崩溃   | 同 delivery 恢复到原 admitted run；明确 unique DDL与恢复事务；max attempts不掩盖未计数崩溃        |
+| G02 与 G03连接                     | 自动唤醒/child完成/检查结束只提供待执行事实，不能自动授予超出原批准范围的开工、上线或改动权限     |
 
 所有验收项都是后续待执行要求。本批没读测试正文、没运行测试，也没有把函数名、测试名、注释或源码断言当成通过证据。
 

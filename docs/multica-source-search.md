@@ -345,42 +345,42 @@ AgentTerm 对齐要求：每页要有 current/common 值、空态、只显示允
 
 本节由本 lane 的 manifest.json 生成，覆盖全部 34 个文件、完整字符范围、字节/行数与 SHA-256。
 
-| 文件 | 已读字符范围 | bytes | lines | SHA-256 |
-|---|---:|---:|---:|---|
-| packages/core/search/cancelled-rank.test.ts | 0:6993/6993 | 6993 | 174 | c886f10feccdfca8c345fa4df13b2ec5bcd53dc81316304a07b08d2b24d79932 |
-| packages/core/search/cancelled-rank.ts | 0:6415/6415 | 6429 | 175 | 14baf585eebdde004647bb8139ac474a8f10fe13dffc0fed26c2ad6d87f43555 |
-| packages/views/search/command-input.test.tsx | 0:2251/2251 | 2255 | 54 | 6f391bbe87b6fa35583f013341c87254c80e198b9a1f74022670feedc3060210 |
-| packages/views/search/commands/context-commands.tsx | 0:11693/11693 | 11797 | 324 | a71e57caf762e9f4e37ff61a3e865dbbedc353724a7b67ee93499658427adfd5 |
-| packages/views/search/commands/context-heading.tsx | 0:716/716 | 718 | 27 | 2e11d9d8cfccdfc4eb68d3dc76136c6761628ed9e227d9c33a232361c7d09605 |
-| packages/views/search/commands/global-commands.tsx | 0:6042/6042 | 6124 | 167 | 796c758ba65b9a87038ec2a6194afd31b7d31ff5a86e599fbebe8e3141a7cfd7 |
-| packages/views/search/commands/issue-commands.tsx | 0:13845/13845 | 13957 | 402 | efe1d4f5a1ccf8b2b7d6d9b1eb772e2813679b98a912efbecd2febe043a70f85 |
-| packages/views/search/footer.tsx | 0:2624/2624 | 2624 | 77 | 7b0dcc65d9b5adf7a46895dc8879c601cd9b08c9d38ed410836bb4f124def4b2 |
-| packages/views/search/highlight-text.tsx | 0:1642/1642 | 1642 | 50 | ca92363e65f5711fea1335bedc1389042ec1a41ea085ed9efd3e9dc36f114e0e |
-| packages/views/search/host-dialogs.tsx | 0:5287/5287 | 5287 | 176 | bfa8a476418b6f19433bfb718ef849aad18a35a603f89e22c6055fb5f53400d5 |
-| packages/views/search/index.ts | 0:51/51 | 51 | 1 | d76d21cbb3876dbefdc67c3a84a78cc04e4337b6e6bbc366f493cc3175fddaf6 |
-| packages/views/search/issue-target.test.tsx | 0:3696/3696 | 3700 | 96 | 6cc620b82cfeb345d9ce5ad3580e4df302698267e7f53d604b5dd6e46ea181df |
-| packages/views/search/issue-target.ts | 0:4629/4629 | 4629 | 120 | 0bd2e90f9f17a78be1b4154678efb97da7550583d87f68c13925e586d2f7d161 |
-| packages/views/search/matching.ts | 0:2463/2463 | 2472 | 64 | a88f6c128bd2e0ec9a5d3e7aa343b5d6b10bb6e0b50a5825856249491f019b62 |
-| packages/views/search/merge-doc-hits.test.ts | 0:1826/1826 | 1826 | 35 | 2aa11232f9df3fdca3d7a3356443a058f0d0fae7a1f5fb5ceb08459b17651b9b |
-| packages/views/search/pages/issue-pages.tsx | 0:22733/22733 | 22735 | 573 | 262516f4f2c3dded6f77b9bcc84ecdd5781a2f61640ab9ad3adb25d71be3fb11 |
-| packages/views/search/pages/other-pages.tsx | 0:11447/11447 | 11459 | 267 | 061c21b13c3a894c73416e5c0434368233e8eb4fdb46a0560ac86e11d0591d03 |
-| packages/views/search/pages/page-view.tsx | 0:1694/1694 | 1694 | 48 | 5e5d3d699d81f2c2d7017f181475d1853dd897c68b4884052def9fab2151ba90 |
-| packages/views/search/palette-context.tsx | 0:890/890 | 896 | 24 | 156c2503dffd114e745bfc5c21cca45b38bf36d0b881c6a23ed8ba928a472fcd |
-| packages/views/search/register-context.ts | 0:1779/1779 | 1779 | 54 | 5ee94beb31ed747cc5dcad87fca2d54bcf4068e3925115846d3dea1d9c8ae41a |
-| packages/views/search/result-rows.tsx | 0:8522/8522 | 8526 | 280 | dddc67903bd45769300c9fe4ad2f54fcf379689e03af83d7a0f81b6ef750c921 |
-| packages/views/search/root-view.tsx | 0:29773/29773 | 29779 | 845 | 9dc9ea4163eba3aadc0ca54eba715af85bb7885a6287b73e3996bde9c6a34a53 |
-| packages/views/search/rows.tsx | 0:4291/4291 | 4291 | 114 | 725e997746efa8a8a25eb6ca228aa2c9d9e63fa4167d44974fab8ebd7b17c59e |
-| packages/views/search/search-command.test.tsx | 0:64842/64842 | 64892 | 1590 | f0ca01ccfa825d11a69d6b9560622ab5fb140cbac817272f31b0b8dd35cae366 |
-| packages/views/search/search-command.tsx | 0:13991/13991 | 13995 | 369 | b793fbe2d91680ae3001e7ca52ac939b168c851d182d12ec2f66a7eddd8c4811 |
-| packages/views/search/search-command.visibility.test.tsx | 0:3598/3598 | 3598 | 91 | 765ea36b24f8049c0032130b88833f9bf85b4c0ddd28b716a04efeea2f521ae1 |
-| packages/views/search/types.ts | 0:2370/2370 | 2370 | 63 | 7cf6730c6d82c3c14044c8f262a39f258df6e8d8e1c5a0699b8641c3778302d1 |
-| packages/views/search/use-actor-directory.ts | 0:3197/3197 | 3197 | 75 | 76c71ba7b72fb342245bd0923cfae35d903b5a3dcd72f7d78fac802ee86dde0c |
-| packages/views/search/use-doc-search.test.tsx | 0:2668/2668 | 2668 | 64 | 95c373e814a98b841e6415fab281ffcebb246c6548474637d6982f8cc25fc3af |
-| packages/views/search/use-doc-search.ts | 0:1585/1585 | 1585 | 49 | ec2e1fd9e7a63de2a530ae23ffdf511369ddcb6be7a01219dbf7fe3fc1a0a170 |
-| packages/views/search/use-object-search.ts | 0:7647/7647 | 7651 | 178 | b4dfd291219d86b1e1ebeb59639b61773b7f0cc4346b430ecb9b9834300ab4d0 |
-| packages/views/search/use-recent-items.ts | 0:3864/3864 | 3864 | 74 | 032c9bef606a420805b2aa8b8d604398e6895268e9217c90edbd1639f02ab7f7 |
-| packages/views/search/use-root-model.ts | 0:16287/16287 | 16405 | 395 | e1b02ad1b4389e7e195d681a97441d8e2f5173f7502cc3d9970ca282fb34db11 |
-| packages/views/search/use-server-search.ts | 0:3591/3591 | 3599 | 88 | 685d91865ff35001c10dafc919275bad360db8f394a142ecf7d6267e9e6f4e1e |
+| 文件                                                     |  已读字符范围 | bytes | lines | SHA-256                                                          |
+| -------------------------------------------------------- | ------------: | ----: | ----: | ---------------------------------------------------------------- |
+| packages/core/search/cancelled-rank.test.ts              |   0:6993/6993 |  6993 |   174 | c886f10feccdfca8c345fa4df13b2ec5bcd53dc81316304a07b08d2b24d79932 |
+| packages/core/search/cancelled-rank.ts                   |   0:6415/6415 |  6429 |   175 | 14baf585eebdde004647bb8139ac474a8f10fe13dffc0fed26c2ad6d87f43555 |
+| packages/views/search/command-input.test.tsx             |   0:2251/2251 |  2255 |    54 | 6f391bbe87b6fa35583f013341c87254c80e198b9a1f74022670feedc3060210 |
+| packages/views/search/commands/context-commands.tsx      | 0:11693/11693 | 11797 |   324 | a71e57caf762e9f4e37ff61a3e865dbbedc353724a7b67ee93499658427adfd5 |
+| packages/views/search/commands/context-heading.tsx       |     0:716/716 |   718 |    27 | 2e11d9d8cfccdfc4eb68d3dc76136c6761628ed9e227d9c33a232361c7d09605 |
+| packages/views/search/commands/global-commands.tsx       |   0:6042/6042 |  6124 |   167 | 796c758ba65b9a87038ec2a6194afd31b7d31ff5a86e599fbebe8e3141a7cfd7 |
+| packages/views/search/commands/issue-commands.tsx        | 0:13845/13845 | 13957 |   402 | efe1d4f5a1ccf8b2b7d6d9b1eb772e2813679b98a912efbecd2febe043a70f85 |
+| packages/views/search/footer.tsx                         |   0:2624/2624 |  2624 |    77 | 7b0dcc65d9b5adf7a46895dc8879c601cd9b08c9d38ed410836bb4f124def4b2 |
+| packages/views/search/highlight-text.tsx                 |   0:1642/1642 |  1642 |    50 | ca92363e65f5711fea1335bedc1389042ec1a41ea085ed9efd3e9dc36f114e0e |
+| packages/views/search/host-dialogs.tsx                   |   0:5287/5287 |  5287 |   176 | bfa8a476418b6f19433bfb718ef849aad18a35a603f89e22c6055fb5f53400d5 |
+| packages/views/search/index.ts                           |       0:51/51 |    51 |     1 | d76d21cbb3876dbefdc67c3a84a78cc04e4337b6e6bbc366f493cc3175fddaf6 |
+| packages/views/search/issue-target.test.tsx              |   0:3696/3696 |  3700 |    96 | 6cc620b82cfeb345d9ce5ad3580e4df302698267e7f53d604b5dd6e46ea181df |
+| packages/views/search/issue-target.ts                    |   0:4629/4629 |  4629 |   120 | 0bd2e90f9f17a78be1b4154678efb97da7550583d87f68c13925e586d2f7d161 |
+| packages/views/search/matching.ts                        |   0:2463/2463 |  2472 |    64 | a88f6c128bd2e0ec9a5d3e7aa343b5d6b10bb6e0b50a5825856249491f019b62 |
+| packages/views/search/merge-doc-hits.test.ts             |   0:1826/1826 |  1826 |    35 | 2aa11232f9df3fdca3d7a3356443a058f0d0fae7a1f5fb5ceb08459b17651b9b |
+| packages/views/search/pages/issue-pages.tsx              | 0:22733/22733 | 22735 |   573 | 262516f4f2c3dded6f77b9bcc84ecdd5781a2f61640ab9ad3adb25d71be3fb11 |
+| packages/views/search/pages/other-pages.tsx              | 0:11447/11447 | 11459 |   267 | 061c21b13c3a894c73416e5c0434368233e8eb4fdb46a0560ac86e11d0591d03 |
+| packages/views/search/pages/page-view.tsx                |   0:1694/1694 |  1694 |    48 | 5e5d3d699d81f2c2d7017f181475d1853dd897c68b4884052def9fab2151ba90 |
+| packages/views/search/palette-context.tsx                |     0:890/890 |   896 |    24 | 156c2503dffd114e745bfc5c21cca45b38bf36d0b881c6a23ed8ba928a472fcd |
+| packages/views/search/register-context.ts                |   0:1779/1779 |  1779 |    54 | 5ee94beb31ed747cc5dcad87fca2d54bcf4068e3925115846d3dea1d9c8ae41a |
+| packages/views/search/result-rows.tsx                    |   0:8522/8522 |  8526 |   280 | dddc67903bd45769300c9fe4ad2f54fcf379689e03af83d7a0f81b6ef750c921 |
+| packages/views/search/root-view.tsx                      | 0:29773/29773 | 29779 |   845 | 9dc9ea4163eba3aadc0ca54eba715af85bb7885a6287b73e3996bde9c6a34a53 |
+| packages/views/search/rows.tsx                           |   0:4291/4291 |  4291 |   114 | 725e997746efa8a8a25eb6ca228aa2c9d9e63fa4167d44974fab8ebd7b17c59e |
+| packages/views/search/search-command.test.tsx            | 0:64842/64842 | 64892 |  1590 | f0ca01ccfa825d11a69d6b9560622ab5fb140cbac817272f31b0b8dd35cae366 |
+| packages/views/search/search-command.tsx                 | 0:13991/13991 | 13995 |   369 | b793fbe2d91680ae3001e7ca52ac939b168c851d182d12ec2f66a7eddd8c4811 |
+| packages/views/search/search-command.visibility.test.tsx |   0:3598/3598 |  3598 |    91 | 765ea36b24f8049c0032130b88833f9bf85b4c0ddd28b716a04efeea2f521ae1 |
+| packages/views/search/types.ts                           |   0:2370/2370 |  2370 |    63 | 7cf6730c6d82c3c14044c8f262a39f258df6e8d8e1c5a0699b8641c3778302d1 |
+| packages/views/search/use-actor-directory.ts             |   0:3197/3197 |  3197 |    75 | 76c71ba7b72fb342245bd0923cfae35d903b5a3dcd72f7d78fac802ee86dde0c |
+| packages/views/search/use-doc-search.test.tsx            |   0:2668/2668 |  2668 |    64 | 95c373e814a98b841e6415fab281ffcebb246c6548474637d6982f8cc25fc3af |
+| packages/views/search/use-doc-search.ts                  |   0:1585/1585 |  1585 |    49 | ec2e1fd9e7a63de2a530ae23ffdf511369ddcb6be7a01219dbf7fe3fc1a0a170 |
+| packages/views/search/use-object-search.ts               |   0:7647/7647 |  7651 |   178 | b4dfd291219d86b1e1ebeb59639b61773b7f0cc4346b430ecb9b9834300ab4d0 |
+| packages/views/search/use-recent-items.ts                |   0:3864/3864 |  3864 |    74 | 032c9bef606a420805b2aa8b8d604398e6895268e9217c90edbd1639f02ab7f7 |
+| packages/views/search/use-root-model.ts                  | 0:16287/16287 | 16405 |   395 | e1b02ad1b4389e7e195d681a97441d8e2f5173f7502cc3d9970ca282fb34db11 |
+| packages/views/search/use-server-search.ts               |   0:3591/3591 |  3599 |    88 | 685d91865ff35001c10dafc919275bad360db8f394a142ecf7d6267e9e6f4e1e |
 
 - 个人账本 commit：35b54a3742bb51bdf5ffa688655367ec98044862
 - 已完全确认：34/34，字符：274942/274942，pending：None

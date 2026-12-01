@@ -6,17 +6,17 @@
 
 ## 1. 范围、入口与已闭合调用链
 
-| 入口/文件 | 本组责任 | 尚未核验的外部实现 |
-| --- | --- | --- |
-| `core/platform/core-provider.tsx`、`types.ts` | 平台注入、单例初始化、Provider 树、活动续期 | API/auth/chat stores、WS、QueryProvider、i18n、遥测 |
-| `auth-initializer.tsx` | 配置恢复、身份探测、workspace 预热、会话结束后清理 | API 响应解析、auth store 的 sessionExpired 动作 |
-| `session-renewal.ts` | token 模式活动触发续期、退避与晚响应保护 | refresh API 的鉴权、签发和服务端 cadence |
-| `types/storage.ts`、`storage.ts`、`persist-storage.ts` | 同步存储契约、SSR 安全包装、persist 透传 | 浏览器 localStorage 运行环境 |
-| `workspace-storage.ts` | 当前 slug/UUID、微任务通知、动态 namespace | URL layout 的 setCurrentWorkspace 调用点 |
-| `storage-cleanup.ts`、`session-cleanup.ts` | 清理键选择、内存/持久化/查询清理顺序 | 显式 logout 调用点、搜索索引真正删除 |
-| `system-notification.ts` | Web 通知、native bridge 分流、点击路径 | 订阅偏好/静音、主进程权限及去重 |
-| `views/platform/scroll-restoration.tsx` | 挂载恢复、短时布局稳定、capture 接口、view state | route/tab host 保存和隔离实现 |
-| views 其余 bridge/hook | 本地目录、daemon、语音、主题、系统窗口能力包装 | preload/main/daemon 的实际操作和授权 |
+| 入口/文件                                              | 本组责任                                           | 尚未核验的外部实现                                  |
+| ------------------------------------------------------ | -------------------------------------------------- | --------------------------------------------------- |
+| `core/platform/core-provider.tsx`、`types.ts`          | 平台注入、单例初始化、Provider 树、活动续期        | API/auth/chat stores、WS、QueryProvider、i18n、遥测 |
+| `auth-initializer.tsx`                                 | 配置恢复、身份探测、workspace 预热、会话结束后清理 | API 响应解析、auth store 的 sessionExpired 动作     |
+| `session-renewal.ts`                                   | token 模式活动触发续期、退避与晚响应保护           | refresh API 的鉴权、签发和服务端 cadence            |
+| `types/storage.ts`、`storage.ts`、`persist-storage.ts` | 同步存储契约、SSR 安全包装、persist 透传           | 浏览器 localStorage 运行环境                        |
+| `workspace-storage.ts`                                 | 当前 slug/UUID、微任务通知、动态 namespace         | URL layout 的 setCurrentWorkspace 调用点            |
+| `storage-cleanup.ts`、`session-cleanup.ts`             | 清理键选择、内存/持久化/查询清理顺序               | 显式 logout 调用点、搜索索引真正删除                |
+| `system-notification.ts`                               | Web 通知、native bridge 分流、点击路径             | 订阅偏好/静音、主进程权限及去重                     |
+| `views/platform/scroll-restoration.tsx`                | 挂载恢复、短时布局稳定、capture 接口、view state   | route/tab host 保存和隔离实现                       |
+| views 其余 bridge/hook                                 | 本地目录、daemon、语音、主题、系统窗口能力包装     | preload/main/daemon 的实际操作和授权                |
 
 可由本组源码闭合的链：
 
@@ -139,35 +139,35 @@ AgentTerm 对齐：把恢复值作为视图输入，虚拟化窗口、DOM offset
 
 ## 8. 本地能力 adapter 与窗口 UI
 
-| 文件 | 实际接口/状态/尺寸 | 失败及权限边界；AgentTerm 对齐 |
-| --- | --- | --- |
-| `local-directory.ts` | pickDirectory(defaultPath)、validateLocalDirectory(path)；isDesktopShell 仅看 pickDirectory 是否函数；返回路径/名称或原因；is_git_repo 可选 | 无 bridge 返回 unsupported；有 bridge 直接 return Promise、不 catch 拒绝。undefined git 状态是 unknown。路径访问/写权限只作为返回契约，本层不验证磁盘，也不授权任意路径 |
-| `environment-focus.ts` | daemonAPI.focusEnvironment(key)，canFocus 看函数；ok 或 gone/unsupported/unavailable/failed | 缺 bridge=unsupported，抛错转 failed/error 字符串；不在此解析 key 或验证窗口所属 |
-| `use-local-daemon-status.ts` | 初值 daemonId/deviceName=null、running=false；effect getStatus 一次并订阅；只有 state=running 映射 true | getStatus 拒绝被吞并等 push；取消标记只保护 get 回调，subscription 靠 unsubscribe。初 paint 仍可能是空值，注释“不闪空态”不是同步实现；初始 get 与较新 push 无序列 guard，旧 get 可能覆盖新状态 |
-| `local-voice.ts` | list/download/cancel/delete model、prepare、16kHz 单声道 Float32Array transcribe；可选 history list/save/update/audio/remove/retention/clear | 只检查 listModels/onModelsChanged/transcribe 真值就 cast 完整 API，其余方法不确保存在；history 0天不保留/null永久是契约。隐私保存、下载许可、删除实现未读且未调用 |
-| `theme-folder.ts` | read snapshot、change subscription、open/write；文件 path+Uint8Array；write ok 或 exists/invalid/error | 四属性真值检查而非逐个 typeof function；不在此验证文件名、路径穿越、大小或真实写入权限，须主进程证据 |
-| `open-external.ts` | SSR no-op；desktop bridge 优先；Web same-tab location.assign 或 `_blank` + noopener,noreferrer | 本层不校验 scheme，不 catch bridge Promise；注释的 http/https guard 位于外部主进程，不能据此证明 Web 输入安全 |
-| `use-desktop-unread-badge.ts` | Inbox hook whileHidden=true + 当前 ws Chat sessions 的 unread 求和，effect 写 setUnreadBadge | 缺 bridge 只让写 badge no-op，查询 hook 仍调用；ws 无值时 Chat 禁用，Inbox 归零依赖外部 hook。未读定义/后台刷新周期在外部，不能当消息全部跨 workspace 汇总 |
-| `use-immersive-mode.ts` | enabled 默认 true；effect 调 true，cleanup false；false 完全不调用 | 本层不判断 macOS，只依赖 bridge 的平台语义；不 await/catch，无引用计数，多组件重叠可能互相撤销模式 |
-| `drag-strip.tsx` | aria-hidden flex child，`h-12 shrink-0`，WebkitAppRegion=drag；注释目标48px | 无 overlay，浏览器忽略 drag 仍占高度；实际 spacing 主题未在本组读，不当作测量结果。完整非 dashboard 页可用，不能叠加重复标题行 |
-| `window-title-bar.tsx` | Context 默认 null；leadingInset 数值→paddingLeft，WebkitAppRegion=drag；交互后代选择器 no-drag | selector 包括 a/button/input/textarea/select/role=button/contenteditable=true；不自动覆盖自定义其他交互 role。浮层可 provider=null，避免错误拖拽；本模块未硬编码标题栏高度 |
+| 文件                          | 实际接口/状态/尺寸                                                                                                                           | 失败及权限边界；AgentTerm 对齐                                                                                                                                                                 |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `local-directory.ts`          | pickDirectory(defaultPath)、validateLocalDirectory(path)；isDesktopShell 仅看 pickDirectory 是否函数；返回路径/名称或原因；is_git_repo 可选  | 无 bridge 返回 unsupported；有 bridge 直接 return Promise、不 catch 拒绝。undefined git 状态是 unknown。路径访问/写权限只作为返回契约，本层不验证磁盘，也不授权任意路径                        |
+| `environment-focus.ts`        | daemonAPI.focusEnvironment(key)，canFocus 看函数；ok 或 gone/unsupported/unavailable/failed                                                  | 缺 bridge=unsupported，抛错转 failed/error 字符串；不在此解析 key 或验证窗口所属                                                                                                               |
+| `use-local-daemon-status.ts`  | 初值 daemonId/deviceName=null、running=false；effect getStatus 一次并订阅；只有 state=running 映射 true                                      | getStatus 拒绝被吞并等 push；取消标记只保护 get 回调，subscription 靠 unsubscribe。初 paint 仍可能是空值，注释“不闪空态”不是同步实现；初始 get 与较新 push 无序列 guard，旧 get 可能覆盖新状态 |
+| `local-voice.ts`              | list/download/cancel/delete model、prepare、16kHz 单声道 Float32Array transcribe；可选 history list/save/update/audio/remove/retention/clear | 只检查 listModels/onModelsChanged/transcribe 真值就 cast 完整 API，其余方法不确保存在；history 0天不保留/null永久是契约。隐私保存、下载许可、删除实现未读且未调用                              |
+| `theme-folder.ts`             | read snapshot、change subscription、open/write；文件 path+Uint8Array；write ok 或 exists/invalid/error                                       | 四属性真值检查而非逐个 typeof function；不在此验证文件名、路径穿越、大小或真实写入权限，须主进程证据                                                                                           |
+| `open-external.ts`            | SSR no-op；desktop bridge 优先；Web same-tab location.assign 或 `_blank` + noopener,noreferrer                                               | 本层不校验 scheme，不 catch bridge Promise；注释的 http/https guard 位于外部主进程，不能据此证明 Web 输入安全                                                                                  |
+| `use-desktop-unread-badge.ts` | Inbox hook whileHidden=true + 当前 ws Chat sessions 的 unread 求和，effect 写 setUnreadBadge                                                 | 缺 bridge 只让写 badge no-op，查询 hook 仍调用；ws 无值时 Chat 禁用，Inbox 归零依赖外部 hook。未读定义/后台刷新周期在外部，不能当消息全部跨 workspace 汇总                                     |
+| `use-immersive-mode.ts`       | enabled 默认 true；effect 调 true，cleanup false；false 完全不调用                                                                           | 本层不判断 macOS，只依赖 bridge 的平台语义；不 await/catch，无引用计数，多组件重叠可能互相撤销模式                                                                                             |
+| `drag-strip.tsx`              | aria-hidden flex child，`h-12 shrink-0`，WebkitAppRegion=drag；注释目标48px                                                                  | 无 overlay，浏览器忽略 drag 仍占高度；实际 spacing 主题未在本组读，不当作测量结果。完整非 dashboard 页可用，不能叠加重复标题行                                                                 |
+| `window-title-bar.tsx`        | Context 默认 null；leadingInset 数值→paddingLeft，WebkitAppRegion=drag；交互后代选择器 no-drag                                               | selector 包括 a/button/input/textarea/select/role=button/contenteditable=true；不自动覆盖自定义其他交互 role。浮层可 provider=null，避免错误拖拽；本模块未硬编码标题栏高度                     |
 
 以上能力都通过 window/globalThis 的 preload surface 识别，不读取真实本机配置。桥存在性只能说明入口可用，不能证明底层权限、版本、结果结构和安全校验。AgentTerm 应将 capability availability 与动作错误分开呈现，并由宿主约束 URL、目录、语音、主题等敏感操作。
 
 ## 9. 测试断言与边界（10 文件，全部未执行）
 
-| 测试文件 | 阅读到的断言 | 未由这些断言确认 |
-| --- | --- | --- |
-| `auth-initializer.test.tsx` | daemon旧配置兼容/未知/显式cloud；延迟与失败重试；附件URL发布；online/人工恢复；退避上限；workspace失败不撤认证；config重试；live/cold-start 401清旧状态、非401保留 | 真实API解析全部分支、cookie/main teardown、卸载晚配置写入、并发账号切换 |
-| `doc-session-cleanup.test.ts` | 未打开Docs的冷启动也清两workspace草稿；locale保留；同workspace第二账号无旧draft；已加载store含冲突backup清空 | 真实登录流程/持久化后端/全部文档缓存 |
-| `persist-storage.test.ts` | 三方法准确delegate、缺key返回null | JSON/异步适配/异常处理（实现未添加这些能力） |
-| `session-cleanup.test.ts` | scoped/global会话状态清理、query/cookie移除、locale保留、多workspace、reset先于remove、无cached list仍枚举 | keys缺失且缓存空的完整清理、同步异常后续步骤、异步索引wipe完成 |
-| `session-renewal.test.ts` | 持久化与API同步、未renew不动、并发合并、server cadence、失败退避及重置、短周期、无cadence、非401/401不自行teardown、logout/account switch晚响应丢弃、未认证/无token/PAT跳过、JWT形状、活动无timer和卸载 | 签名/服务端TTL、跨窗口CAS、晚响应cadence污染、reset期间请求、所有畸形数字 |
-| `storage-cleanup.test.ts` | 10固定key、registry scoped/global、未知slug prefix枚举、保locale/无关键、不可枚举返回false | 清单外store自动发现、所有持久化故障 |
-| `system-notification.test.ts` | 无API/permission状态、仅default请求、chat/inbox路径、granted body/tag、点击focus/close/handler、constructor异常吞掉 | OS实际显示、desktop focus/dedupe、静音偏好、异常handler、服务工作线程 |
-| `workspace-storage.test.ts` | 无slug丢写/null读、不remove；slug后缀；动态切换；同slug不rehydrate、真正切换及null后重入rehydrate | 微任务快速多次切换、subscriber异常、异步hydrate竞争、注册泄漏 |
-| `scroll-restoration.test.tsx` | no provider、top wrapper、双轴；延迟内容/布局漂移恢复；用户wheel/外部跳转让步；2秒后不再恢复；disabled保capture且callback稳定并取消hold | 实际浏览器布局、iframe协议/contentKey、路由隔离、语义锚点、所有事件；测试用RAF/尺寸/时间mock |
-| `use-desktop-unread-badge.test.tsx` | 后台Inbox 2 + Chat 3 = 5，Chat已读回2，ws=null归0 | 真实dock、跨workspace总数、通知permission、离线轮询恢复 |
+| 测试文件                            | 阅读到的断言                                                                                                                                                                                            | 未由这些断言确认                                                                             |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `auth-initializer.test.tsx`         | daemon旧配置兼容/未知/显式cloud；延迟与失败重试；附件URL发布；online/人工恢复；退避上限；workspace失败不撤认证；config重试；live/cold-start 401清旧状态、非401保留                                      | 真实API解析全部分支、cookie/main teardown、卸载晚配置写入、并发账号切换                      |
+| `doc-session-cleanup.test.ts`       | 未打开Docs的冷启动也清两workspace草稿；locale保留；同workspace第二账号无旧draft；已加载store含冲突backup清空                                                                                            | 真实登录流程/持久化后端/全部文档缓存                                                         |
+| `persist-storage.test.ts`           | 三方法准确delegate、缺key返回null                                                                                                                                                                       | JSON/异步适配/异常处理（实现未添加这些能力）                                                 |
+| `session-cleanup.test.ts`           | scoped/global会话状态清理、query/cookie移除、locale保留、多workspace、reset先于remove、无cached list仍枚举                                                                                              | keys缺失且缓存空的完整清理、同步异常后续步骤、异步索引wipe完成                               |
+| `session-renewal.test.ts`           | 持久化与API同步、未renew不动、并发合并、server cadence、失败退避及重置、短周期、无cadence、非401/401不自行teardown、logout/account switch晚响应丢弃、未认证/无token/PAT跳过、JWT形状、活动无timer和卸载 | 签名/服务端TTL、跨窗口CAS、晚响应cadence污染、reset期间请求、所有畸形数字                    |
+| `storage-cleanup.test.ts`           | 10固定key、registry scoped/global、未知slug prefix枚举、保locale/无关键、不可枚举返回false                                                                                                              | 清单外store自动发现、所有持久化故障                                                          |
+| `system-notification.test.ts`       | 无API/permission状态、仅default请求、chat/inbox路径、granted body/tag、点击focus/close/handler、constructor异常吞掉                                                                                     | OS实际显示、desktop focus/dedupe、静音偏好、异常handler、服务工作线程                        |
+| `workspace-storage.test.ts`         | 无slug丢写/null读、不remove；slug后缀；动态切换；同slug不rehydrate、真正切换及null后重入rehydrate                                                                                                       | 微任务快速多次切换、subscriber异常、异步hydrate竞争、注册泄漏                                |
+| `scroll-restoration.test.tsx`       | no provider、top wrapper、双轴；延迟内容/布局漂移恢复；用户wheel/外部跳转让步；2秒后不再恢复；disabled保capture且callback稳定并取消hold                                                                 | 实际浏览器布局、iframe协议/contentKey、路由隔离、语义锚点、所有事件；测试用RAF/尺寸/时间mock |
+| `use-desktop-unread-badge.test.tsx` | 后台Inbox 2 + Chat 3 = 5，Chat已读回2，ws=null归0                                                                                                                                                       | 真实dock、跨workspace总数、通知permission、离线轮询恢复                                      |
 
 ## 10. 待后续证据与实现要求
 
@@ -187,41 +187,41 @@ AgentTerm 优先对齐：同步可枚举存储与用户清理边界；工作区�
 
 字符偏移为 UTF-8-SIG 解码后的左闭右开区间；SHA256 对原始 bytes 计算。各文件从0连续覆盖至总字符，索引不替代正文阅读。
 
-| 文件 | 已读范围 / 总字符 | 行数 | 批次区间 | SHA256 |
-| --- | --- | --- | --- | --- |
-| [packages/core/platform/auth-initializer.test.tsx](C:/Users/Administrator/.multica/server/packages/core/platform/auth-initializer.test.tsx) | 0–19984 / 19984 | 567 | 0001:0–19984 | `708d0b0259a1ad18f3605df660060899a811581cc1b5acb5fc2fe87066bff6d1` |
-| [packages/core/platform/auth-initializer.tsx](C:/Users/Administrator/.multica/server/packages/core/platform/auth-initializer.tsx) | 0–14928 / 14928 | 411 | 0001:0–3951；0002:3951–14928 | `4a56d3d40b66125c04664c39abe29d92ac4da3ca8f4809636d745e1b1b169a8f` |
-| [packages/core/platform/core-provider.tsx](C:/Users/Administrator/.multica/server/packages/core/platform/core-provider.tsx) | 0–8005 / 8005 | 240 | 0002:0–8005 | `0480389ce366cd63edca4750356d24b88f01aef0e3a699fffd0fc1deca337f52` |
-| [packages/core/platform/doc-session-cleanup.test.ts](C:/Users/Administrator/.multica/server/packages/core/platform/doc-session-cleanup.test.ts) | 0–2060 / 2060 | 53 | 0002:0–2060 | `158345978572ba03d55ad5954eaa580c606555bc58a458156bf78382cd65e0f8` |
-| [packages/core/platform/index.ts](C:/Users/Administrator/.multica/server/packages/core/platform/index.ts) | 0–949 / 949 | 20 | 0002:0–949 | `bf73d985352e8e851ef470d70e991177af53d9a2a3c60898f3014651433b717b` |
-| [packages/core/platform/persist-storage.test.ts](C:/Users/Administrator/.multica/server/packages/core/platform/persist-storage.test.ts) | 0–1401 / 1401 | 45 | 0002:0–1401 | `86c9a80ec96166c78858acbed74277056fe720708f732e665dc6894cf38df08c` |
-| [packages/core/platform/persist-storage.ts](C:/Users/Administrator/.multica/server/packages/core/platform/persist-storage.ts) | 0–535 / 535 | 14 | 0003:0–535 | `d2ba5742971182988d07f3018266be3ab0b7fbf7643de0e4c9e687d2a39be0b3` |
-| [packages/core/platform/session-cleanup.test.ts](C:/Users/Administrator/.multica/server/packages/core/platform/session-cleanup.test.ts) | 0–5834 / 5834 | 145 | 0003:0–5834 | `ef59d1aaa4501c6b9f1adc926850d4d6294771a8a24807f96548dd8b40c18cc1` |
-| [packages/core/platform/session-cleanup.ts](C:/Users/Administrator/.multica/server/packages/core/platform/session-cleanup.ts) | 0–3860 / 3860 | 78 | 0003:0–3860 | `85e2428101628ccaefdab3a94fc6e18965a5cdcbf8da1d422fef0d7369ba1b4d` |
-| [packages/core/platform/session-renewal.test.ts](C:/Users/Administrator/.multica/server/packages/core/platform/session-renewal.test.ts) | 0–19029 / 19029 | 517 | 0003:0–13748；0004:13748–19029 | `319ae7852a8f62caa225aeff699d6d988d69000d6678ec91a72439255ea974b1` |
-| [packages/core/platform/session-renewal.ts](C:/Users/Administrator/.multica/server/packages/core/platform/session-renewal.ts) | 0–10957 / 10957 | 250 | 0004:0–10957 | `21ef2644c0d5d4903b8ba4ad240abde64d68bc493ac8a22a9a69fcea728a521a` |
-| [packages/core/platform/storage-cleanup.test.ts](C:/Users/Administrator/.multica/server/packages/core/platform/storage-cleanup.test.ts) | 0–4362 / 4362 | 123 | 0004:0–4362 | `2d2c7bab7e8b3adeeba248af707a872097a4fc5f5cbd63a082215f5a7789cc2b` |
-| [packages/core/platform/storage-cleanup.ts](C:/Users/Administrator/.multica/server/packages/core/platform/storage-cleanup.ts) | 0–3214 / 3214 | 80 | 0004:0–3214 | `2a13d2c85036f67dbb8a298d88b53b167c85f18aa835f3dd138461164a132d6a` |
-| [packages/core/platform/storage.ts](C:/Users/Administrator/.multica/server/packages/core/platform/storage.ts) | 0–598 / 598 | 17 | 0005:0–598 | `cce83cab0fb853ce2212e268cd0766d6f69aa9db2b1ddb39fcea2024bce35a09` |
-| [packages/core/platform/system-notification.test.ts](C:/Users/Administrator/.multica/server/packages/core/platform/system-notification.test.ts) | 0–6005 / 6005 | 161 | 0005:0–6005 | `e6be6a06802c60d44e421a173d99fcccd36d611b16ea8c707c604d8c8a0834d7` |
-| [packages/core/platform/system-notification.ts](C:/Users/Administrator/.multica/server/packages/core/platform/system-notification.ts) | 0–6041 / 6041 | 150 | 0005:0–6041 | `981dfe66ed754894fc968bfd7bb6963954530fd47d50226569d1be595f205457` |
-| [packages/core/platform/types.ts](C:/Users/Administrator/.multica/server/packages/core/platform/types.ts) | 0–2217 / 2217 | 49 | 0005:0–2217 | `e31e3f5293e6c9194547910e879c486bb5fecd6867ce3c449f3ab9f9baa7aeb5` |
-| [packages/core/platform/workspace-storage.test.ts](C:/Users/Administrator/.multica/server/packages/core/platform/workspace-storage.test.ts) | 0–3885 / 3885 | 125 | 0005:0–3885 | `2136ebaf6712ae7a4817883f7aa143e4521f687701f1272b209d5bcea2dbd231` |
-| [packages/core/platform/workspace-storage.ts](C:/Users/Administrator/.multica/server/packages/core/platform/workspace-storage.ts) | 0–4353 / 4353 | 117 | 0005:0–4353 | `556f2d8c879afa83659a84a75a1951ffa64acd579e19f9bae9b97ddb76b1136e` |
-| [packages/core/types/storage.ts](C:/Users/Administrator/.multica/server/packages/core/types/storage.ts) | 0–667 / 667 | 15 | 0006:0–667 | `e1adb0cd0e20e856499c804ac598d0a3506a471ba52fc7b69f37f1c57457ebad` |
-| [packages/views/platform/drag-strip.tsx](C:/Users/Administrator/.multica/server/packages/views/platform/drag-strip.tsx) | 0–1178 / 1178 | 30 | 0006:0–1178 | `58555a40739939412436e1e302bbf8982d3d256c8605b2d055bdd0adcd290648` |
-| [packages/views/platform/environment-focus.ts](C:/Users/Administrator/.multica/server/packages/views/platform/environment-focus.ts) | 0–1416 / 1416 | 37 | 0006:0–1416 | `8dcb8c0b25b0496ab5fb30e991ca3d0e5f4a7b9c84aad2a4dfbe558597c12c68` |
-| [packages/views/platform/index.ts](C:/Users/Administrator/.multica/server/packages/views/platform/index.ts) | 0–1350 / 1350 | 50 | 0006:0–1350 | `cab9ebfa57b19747db2847e7f6590e6547eb40f9eced83d73c6e3505a47b6d96` |
-| [packages/views/platform/local-directory.ts](C:/Users/Administrator/.multica/server/packages/views/platform/local-directory.ts) | 0–2317 / 2317 | 70 | 0006:0–2317 | `5df86aaaf78fad5a8dde367bddb54361356f1fee62acbcc92ce25d5f72454853` |
-| [packages/views/platform/local-voice.ts](C:/Users/Administrator/.multica/server/packages/views/platform/local-voice.ts) | 0–2122 / 2122 | 47 | 0006:0–2122 | `d2cd39137b1efcbb2dee185791d53b5da52905f534893434ea97eb6d74311a11` |
-| [packages/views/platform/open-external.ts](C:/Users/Administrator/.multica/server/packages/views/platform/open-external.ts) | 0–1669 / 1669 | 40 | 0006:0–1669 | `b3bc76c028d87e9610d5a2deeedbc09ff9296dcef0ff6f6d66dada31acafe5c8` |
-| [packages/views/platform/scroll-restoration.test.tsx](C:/Users/Administrator/.multica/server/packages/views/platform/scroll-restoration.test.tsx) | 0–7505 / 7505 | 234 | 0006:0–7505 | `66e2a1e295fd5002efe446136c10326ce441911718804b78fed94a251f8f74a4` |
-| [packages/views/platform/scroll-restoration.tsx](C:/Users/Administrator/.multica/server/packages/views/platform/scroll-restoration.tsx) | 0–11490 / 11490 | 293 | 0006:0–5744；0007:5744–11490 | `2e60247fbecc00c67d540a1bf14a1fccfd897c1502734e55c841fab70b9f161a` |
-| [packages/views/platform/theme-folder.ts](C:/Users/Administrator/.multica/server/packages/views/platform/theme-folder.ts) | 0–1190 / 1190 | 31 | 0007:0–1190 | `608e966462940f1d1ae6f7c8a090adc6f1b8c52a1cd648a8a5f78482167cc618` |
-| [packages/views/platform/use-desktop-unread-badge.test.tsx](C:/Users/Administrator/.multica/server/packages/views/platform/use-desktop-unread-badge.test.tsx) | 0–2310 / 2310 | 42 | 0007:0–2310 | `a76b3925629d6829ade9b9ffa7203c836317034ab6a8a80f9a5cf77b2ed7e36f` |
-| [packages/views/platform/use-desktop-unread-badge.ts](C:/Users/Administrator/.multica/server/packages/views/platform/use-desktop-unread-badge.ts) | 0–1323 / 1323 | 32 | 0007:0–1323 | `6724e742e66c01bfa32ef140e37616935137086d63023f761397e7302782f8d1` |
-| [packages/views/platform/use-immersive-mode.ts](C:/Users/Administrator/.multica/server/packages/views/platform/use-immersive-mode.ts) | 0–1234 / 1234 | 34 | 0007:0–1234 | `2f5f8994ddb132a72fbaaffed0dffc334a58e446bc3048763f88c7664b6785a0` |
-| [packages/views/platform/use-local-daemon-status.ts](C:/Users/Administrator/.multica/server/packages/views/platform/use-local-daemon-status.ts) | 0–2482 / 2482 | 84 | 0007:0–2482 | `74dcbafcaea6f86b11f64ada83625fb150aac7f58f8f442e1865e328f6bc17bd` |
-| [packages/views/platform/window-title-bar.tsx](C:/Users/Administrator/.multica/server/packages/views/platform/window-title-bar.tsx) | 0–1603 / 1603 | 50 | 0007:0–1603 | `f51e0ca14753c6d243d5e6471d2741d80f35cbc478cf16c2564b590f9c4eff87` |
+| 文件                                                                                                                                                          | 已读范围 / 总字符 | 行数 | 批次区间                       | SHA256                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | ---- | ------------------------------ | ------------------------------------------------------------------ |
+| [packages/core/platform/auth-initializer.test.tsx](C:/Users/Administrator/.multica/server/packages/core/platform/auth-initializer.test.tsx)                   | 0–19984 / 19984   | 567  | 0001:0–19984                   | `708d0b0259a1ad18f3605df660060899a811581cc1b5acb5fc2fe87066bff6d1` |
+| [packages/core/platform/auth-initializer.tsx](C:/Users/Administrator/.multica/server/packages/core/platform/auth-initializer.tsx)                             | 0–14928 / 14928   | 411  | 0001:0–3951；0002:3951–14928   | `4a56d3d40b66125c04664c39abe29d92ac4da3ca8f4809636d745e1b1b169a8f` |
+| [packages/core/platform/core-provider.tsx](C:/Users/Administrator/.multica/server/packages/core/platform/core-provider.tsx)                                   | 0–8005 / 8005     | 240  | 0002:0–8005                    | `0480389ce366cd63edca4750356d24b88f01aef0e3a699fffd0fc1deca337f52` |
+| [packages/core/platform/doc-session-cleanup.test.ts](C:/Users/Administrator/.multica/server/packages/core/platform/doc-session-cleanup.test.ts)               | 0–2060 / 2060     | 53   | 0002:0–2060                    | `158345978572ba03d55ad5954eaa580c606555bc58a458156bf78382cd65e0f8` |
+| [packages/core/platform/index.ts](C:/Users/Administrator/.multica/server/packages/core/platform/index.ts)                                                     | 0–949 / 949       | 20   | 0002:0–949                     | `bf73d985352e8e851ef470d70e991177af53d9a2a3c60898f3014651433b717b` |
+| [packages/core/platform/persist-storage.test.ts](C:/Users/Administrator/.multica/server/packages/core/platform/persist-storage.test.ts)                       | 0–1401 / 1401     | 45   | 0002:0–1401                    | `86c9a80ec96166c78858acbed74277056fe720708f732e665dc6894cf38df08c` |
+| [packages/core/platform/persist-storage.ts](C:/Users/Administrator/.multica/server/packages/core/platform/persist-storage.ts)                                 | 0–535 / 535       | 14   | 0003:0–535                     | `d2ba5742971182988d07f3018266be3ab0b7fbf7643de0e4c9e687d2a39be0b3` |
+| [packages/core/platform/session-cleanup.test.ts](C:/Users/Administrator/.multica/server/packages/core/platform/session-cleanup.test.ts)                       | 0–5834 / 5834     | 145  | 0003:0–5834                    | `ef59d1aaa4501c6b9f1adc926850d4d6294771a8a24807f96548dd8b40c18cc1` |
+| [packages/core/platform/session-cleanup.ts](C:/Users/Administrator/.multica/server/packages/core/platform/session-cleanup.ts)                                 | 0–3860 / 3860     | 78   | 0003:0–3860                    | `85e2428101628ccaefdab3a94fc6e18965a5cdcbf8da1d422fef0d7369ba1b4d` |
+| [packages/core/platform/session-renewal.test.ts](C:/Users/Administrator/.multica/server/packages/core/platform/session-renewal.test.ts)                       | 0–19029 / 19029   | 517  | 0003:0–13748；0004:13748–19029 | `319ae7852a8f62caa225aeff699d6d988d69000d6678ec91a72439255ea974b1` |
+| [packages/core/platform/session-renewal.ts](C:/Users/Administrator/.multica/server/packages/core/platform/session-renewal.ts)                                 | 0–10957 / 10957   | 250  | 0004:0–10957                   | `21ef2644c0d5d4903b8ba4ad240abde64d68bc493ac8a22a9a69fcea728a521a` |
+| [packages/core/platform/storage-cleanup.test.ts](C:/Users/Administrator/.multica/server/packages/core/platform/storage-cleanup.test.ts)                       | 0–4362 / 4362     | 123  | 0004:0–4362                    | `2d2c7bab7e8b3adeeba248af707a872097a4fc5f5cbd63a082215f5a7789cc2b` |
+| [packages/core/platform/storage-cleanup.ts](C:/Users/Administrator/.multica/server/packages/core/platform/storage-cleanup.ts)                                 | 0–3214 / 3214     | 80   | 0004:0–3214                    | `2a13d2c85036f67dbb8a298d88b53b167c85f18aa835f3dd138461164a132d6a` |
+| [packages/core/platform/storage.ts](C:/Users/Administrator/.multica/server/packages/core/platform/storage.ts)                                                 | 0–598 / 598       | 17   | 0005:0–598                     | `cce83cab0fb853ce2212e268cd0766d6f69aa9db2b1ddb39fcea2024bce35a09` |
+| [packages/core/platform/system-notification.test.ts](C:/Users/Administrator/.multica/server/packages/core/platform/system-notification.test.ts)               | 0–6005 / 6005     | 161  | 0005:0–6005                    | `e6be6a06802c60d44e421a173d99fcccd36d611b16ea8c707c604d8c8a0834d7` |
+| [packages/core/platform/system-notification.ts](C:/Users/Administrator/.multica/server/packages/core/platform/system-notification.ts)                         | 0–6041 / 6041     | 150  | 0005:0–6041                    | `981dfe66ed754894fc968bfd7bb6963954530fd47d50226569d1be595f205457` |
+| [packages/core/platform/types.ts](C:/Users/Administrator/.multica/server/packages/core/platform/types.ts)                                                     | 0–2217 / 2217     | 49   | 0005:0–2217                    | `e31e3f5293e6c9194547910e879c486bb5fecd6867ce3c449f3ab9f9baa7aeb5` |
+| [packages/core/platform/workspace-storage.test.ts](C:/Users/Administrator/.multica/server/packages/core/platform/workspace-storage.test.ts)                   | 0–3885 / 3885     | 125  | 0005:0–3885                    | `2136ebaf6712ae7a4817883f7aa143e4521f687701f1272b209d5bcea2dbd231` |
+| [packages/core/platform/workspace-storage.ts](C:/Users/Administrator/.multica/server/packages/core/platform/workspace-storage.ts)                             | 0–4353 / 4353     | 117  | 0005:0–4353                    | `556f2d8c879afa83659a84a75a1951ffa64acd579e19f9bae9b97ddb76b1136e` |
+| [packages/core/types/storage.ts](C:/Users/Administrator/.multica/server/packages/core/types/storage.ts)                                                       | 0–667 / 667       | 15   | 0006:0–667                     | `e1adb0cd0e20e856499c804ac598d0a3506a471ba52fc7b69f37f1c57457ebad` |
+| [packages/views/platform/drag-strip.tsx](C:/Users/Administrator/.multica/server/packages/views/platform/drag-strip.tsx)                                       | 0–1178 / 1178     | 30   | 0006:0–1178                    | `58555a40739939412436e1e302bbf8982d3d256c8605b2d055bdd0adcd290648` |
+| [packages/views/platform/environment-focus.ts](C:/Users/Administrator/.multica/server/packages/views/platform/environment-focus.ts)                           | 0–1416 / 1416     | 37   | 0006:0–1416                    | `8dcb8c0b25b0496ab5fb30e991ca3d0e5f4a7b9c84aad2a4dfbe558597c12c68` |
+| [packages/views/platform/index.ts](C:/Users/Administrator/.multica/server/packages/views/platform/index.ts)                                                   | 0–1350 / 1350     | 50   | 0006:0–1350                    | `cab9ebfa57b19747db2847e7f6590e6547eb40f9eced83d73c6e3505a47b6d96` |
+| [packages/views/platform/local-directory.ts](C:/Users/Administrator/.multica/server/packages/views/platform/local-directory.ts)                               | 0–2317 / 2317     | 70   | 0006:0–2317                    | `5df86aaaf78fad5a8dde367bddb54361356f1fee62acbcc92ce25d5f72454853` |
+| [packages/views/platform/local-voice.ts](C:/Users/Administrator/.multica/server/packages/views/platform/local-voice.ts)                                       | 0–2122 / 2122     | 47   | 0006:0–2122                    | `d2cd39137b1efcbb2dee185791d53b5da52905f534893434ea97eb6d74311a11` |
+| [packages/views/platform/open-external.ts](C:/Users/Administrator/.multica/server/packages/views/platform/open-external.ts)                                   | 0–1669 / 1669     | 40   | 0006:0–1669                    | `b3bc76c028d87e9610d5a2deeedbc09ff9296dcef0ff6f6d66dada31acafe5c8` |
+| [packages/views/platform/scroll-restoration.test.tsx](C:/Users/Administrator/.multica/server/packages/views/platform/scroll-restoration.test.tsx)             | 0–7505 / 7505     | 234  | 0006:0–7505                    | `66e2a1e295fd5002efe446136c10326ce441911718804b78fed94a251f8f74a4` |
+| [packages/views/platform/scroll-restoration.tsx](C:/Users/Administrator/.multica/server/packages/views/platform/scroll-restoration.tsx)                       | 0–11490 / 11490   | 293  | 0006:0–5744；0007:5744–11490   | `2e60247fbecc00c67d540a1bf14a1fccfd897c1502734e55c841fab70b9f161a` |
+| [packages/views/platform/theme-folder.ts](C:/Users/Administrator/.multica/server/packages/views/platform/theme-folder.ts)                                     | 0–1190 / 1190     | 31   | 0007:0–1190                    | `608e966462940f1d1ae6f7c8a090adc6f1b8c52a1cd648a8a5f78482167cc618` |
+| [packages/views/platform/use-desktop-unread-badge.test.tsx](C:/Users/Administrator/.multica/server/packages/views/platform/use-desktop-unread-badge.test.tsx) | 0–2310 / 2310     | 42   | 0007:0–2310                    | `a76b3925629d6829ade9b9ffa7203c836317034ab6a8a80f9a5cf77b2ed7e36f` |
+| [packages/views/platform/use-desktop-unread-badge.ts](C:/Users/Administrator/.multica/server/packages/views/platform/use-desktop-unread-badge.ts)             | 0–1323 / 1323     | 32   | 0007:0–1323                    | `6724e742e66c01bfa32ef140e37616935137086d63023f761397e7302782f8d1` |
+| [packages/views/platform/use-immersive-mode.ts](C:/Users/Administrator/.multica/server/packages/views/platform/use-immersive-mode.ts)                         | 0–1234 / 1234     | 34   | 0007:0–1234                    | `2f5f8994ddb132a72fbaaffed0dffc334a58e446bc3048763f88c7664b6785a0` |
+| [packages/views/platform/use-local-daemon-status.ts](C:/Users/Administrator/.multica/server/packages/views/platform/use-local-daemon-status.ts)               | 0–2482 / 2482     | 84   | 0007:0–2482                    | `74dcbafcaea6f86b11f64ada83625fb150aac7f58f8f442e1865e328f6bc17bd` |
+| [packages/views/platform/window-title-bar.tsx](C:/Users/Administrator/.multica/server/packages/views/platform/window-title-bar.tsx)                           | 0–1603 / 1603     | 50   | 0007:0–1603                    | `f51e0ca14753c6d243d5e6471d2741d80f35cbc478cf16c2564b590f9c4eff87` |
 
 <!-- PERSONAL_LEDGER_END -->

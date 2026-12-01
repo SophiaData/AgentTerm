@@ -95,12 +95,12 @@ client.test.ts 断言：无 worker 返回 null；hello+正确 key serving 后才
 
 ### 释放与恢复
 
-| 时钟 | 默认值 | 行为 |
-|---|---:|---|
-| 最后 tab detach 后释放 | 60 秒 | dispose engine 与定时器，保留磁盘副本 |
-| 代理 fetch 等待 | 60 秒/候选 tab | 超时作为 PortGoneError，换下一个 tab |
-| port 静默阈值 | 10 分钟 | sweep 认为关闭，detach 并保存 suspended target |
-| sweep 周期 | min(portTimeout, 60 秒) | 默认每分钟 |
+| 时钟                   |                  默认值 | 行为                                           |
+| ---------------------- | ----------------------: | ---------------------------------------------- |
+| 最后 tab detach 后释放 |                   60 秒 | dispose engine 与定时器，保留磁盘副本          |
+| 代理 fetch 等待        |          60 秒/候选 tab | 超时作为 PortGoneError，换下一个 tab           |
+| port 静默阈值          |                 10 分钟 | sweep 认为关闭，detach 并保存 suspended target |
+| sweep 周期             | min(portTimeout, 60 秒) | 默认每分钟                                     |
 
 - sweep 丢弃的 port 后续发 ping/poke/search 等普通消息，可恢复 suspended target；重新 attach/detach 时由当前消息决定。
 - 主动 close 不保存 suspended；之后 ping 仅恢复 port 注册，不恢复 target，必须再 attach。
@@ -137,17 +137,17 @@ host.test.ts 断言：附着 tab 代理同步并本地搜索；静默 tab 超时
 
 ### 配置
 
-| 参数 | 默认值 | 说明 |
-|---|---:|---|
-| maxTextBytes | 500 × 1024 × 1024 | 500 MiB 原始 UTF-8 标题/描述/评论文本，不是 heap 上限 |
-| snapshot page | 200 | 请求 afterNumber 之后的 issue 页，响应也带 comments/projects |
-| changes page | 500 | 增量 cursor 页 |
-| tooLargeRecheckMs | 24 小时 | 超预算后重新测 manifest |
-| unavailableRetryMs | 1 小时 | 403/404 后下次同步允许重试的冷却 |
-| pollIntervalMs | 5 分钟 | 挂载期间 requestSync |
-| staleAfterMs | 10 分钟 | 后续同步失败时允许旧副本继续服务的窗口 |
-| syncDebounceMs | 2 秒 | 合并 WS/重连/可见性 poke |
-| retryBaseMs / retryMaxMs | 5 秒 / 5 分钟 | 指数退避基数/抖动前上限 |
+| 参数                     |            默认值 | 说明                                                         |
+| ------------------------ | ----------------: | ------------------------------------------------------------ |
+| maxTextBytes             | 500 × 1024 × 1024 | 500 MiB 原始 UTF-8 标题/描述/评论文本，不是 heap 上限        |
+| snapshot page            |               200 | 请求 afterNumber 之后的 issue 页，响应也带 comments/projects |
+| changes page             |               500 | 增量 cursor 页                                               |
+| tooLargeRecheckMs        |           24 小时 | 超预算后重新测 manifest                                      |
+| unavailableRetryMs       |            1 小时 | 403/404 后下次同步允许重试的冷却                             |
+| pollIntervalMs           |            5 分钟 | 挂载期间 requestSync                                         |
+| staleAfterMs             |           10 分钟 | 后续同步失败时允许旧副本继续服务的窗口                       |
+| syncDebounceMs           |              2 秒 | 合并 WS/重连/可见性 poke                                     |
+| retryBaseMs / retryMaxMs |     5 秒 / 5 分钟 | 指数退避基数/抖动前上限                                      |
 
 退避实际乘 0.5+random，因此实际等待为基数的 0.5～1.5 倍，达到 cap 后最多接近 7.5 分钟；不能把 5 分钟写成最终硬上限。源码注释提到 150MB 文本、185MB worker heap、10～25ms/query 的历史测量，本任务未复测，且不作为 AgentTerm SLA。
 
@@ -183,11 +183,11 @@ host.test.ts 断言：附着 tab 代理同步并本地搜索；静默 tab 超时
 
 ### 三层新鲜度
 
-| 层 | 判据 | 作用与边界 |
-|---|---|---|
-| UI query | 前篇 results.query 与当前输入不同 | 旧行可绘制但不可操作；不是索引数据版本 |
-| tab client | hello + serving + !failed | host 广播的可用性提示，可比实际时间窗口滞后 |
-| WorkspaceIndex | ready + 至少一次成功；成功后若出现错误，则距最后成功不足 10 分钟 | 搜索入口再次检查，过期返回 null |
+| 层             | 判据                                                             | 作用与边界                                  |
+| -------------- | ---------------------------------------------------------------- | ------------------------------------------- |
+| UI query       | 前篇 results.query 与当前输入不同                                | 旧行可绘制但不可操作；不是索引数据版本      |
+| tab client     | hello + serving + !failed                                        | host 广播的可用性提示，可比实际时间窗口滞后 |
+| WorkspaceIndex | ready + 至少一次成功；成功后若出现错误，则距最后成功不足 10 分钟 | 搜索入口再次检查，过期返回 null             |
 
 isServing 不是无条件 TTL：若 lastErrorAt 为空或不晚于 lastSyncOkAt，即使距成功已超过 10 分钟仍返回 true。只在失败晚于最后成功时比较时间。比如 catch-up 长时间不返回且未报错，不能声称 10 分钟后自动禁用。时间跨阈值也没有专用广播 timer；client 可能下一次查询收到 null 后才恢复 server debounce。
 
@@ -195,13 +195,13 @@ isServing 不是无条件 TTL：若 lastErrorAt 为空或不晚于 lastSyncOkAt�
 
 ### 失败与恢复矩阵
 
-| 条件 | 动作 | 后续 |
-|---|---|---|
-| manifest/载入/增量实际文本超预算 | 尝试清记录并写 tooLargeAt，清 engine，too_large | 24 小时后再测；持久记录使重载不反复下载 |
-| HTTP 410 | reset 空 meta、清 engine、loading | scheduleRetry(0)，取新 manifest 重建 |
-| HTTP 403/404 | reset 空 meta、清 engine、unavailable | 1 小时后后续同步才再试 |
-| 网络/503/无 tab 等其它异常 | 记 lastErrorAt，指数退避加抖动 | 可短期继续用上次成功副本，超窗退 server |
-| dispose | disposed、清 timer/poll/engine；可选 destroy store | 不再 serving，不允许状态复活 |
+| 条件                             | 动作                                               | 后续                                    |
+| -------------------------------- | -------------------------------------------------- | --------------------------------------- |
+| manifest/载入/增量实际文本超预算 | 尝试清记录并写 tooLargeAt，清 engine，too_large    | 24 小时后再测；持久记录使重载不反复下载 |
+| HTTP 410                         | reset 空 meta、清 engine、loading                  | scheduleRetry(0)，取新 manifest 重建    |
+| HTTP 403/404                     | reset 空 meta、清 engine、unavailable              | 1 小时后后续同步才再试                  |
+| 网络/503/无 tab 等其它异常       | 记 lastErrorAt，指数退避加抖动                     | 可短期继续用上次成功副本，超窗退 server |
+| dispose                          | disposed、清 timer/poll/engine；可选 destroy store | 不再 serving，不允许状态复活            |
 
 reset/destroy 某些异常被 catch 吞掉；因此“调用了清理”不能作为物理数据必已删除的证据。本任务没有执行任何清理。
 
@@ -268,18 +268,18 @@ AgentTerm 要对齐 records+cursor 原子写、issue 删除级联、稳定 ID �
 
 先按 cancelledRank，再按 relevance，再 statusRank，再 search_updated_at/updated_at 微秒倒序，最后 id 升序。
 
-| relevance | 条件 |
-|---:|---|
-| 0 | 编号 exact（字母起始可含数字 prefix 或裸正整数） |
-| 1 | title exact，但用 LIKE 转义过的 phrase 比较 |
-| 2 | title prefix |
-| 3 | title phrase |
-| 4 | title 包含所有 terms |
-| 5 | description phrase |
-| 6 | description 包含所有 terms |
-| 7 | comment phrase |
-| 8 | 同一个 comment 含所有 terms |
-| 9 | terms 分散跨字段/多评论 |
+| relevance | 条件                                             |
+| --------: | ------------------------------------------------ |
+|         0 | 编号 exact（字母起始可含数字 prefix 或裸正整数） |
+|         1 | title exact，但用 LIKE 转义过的 phrase 比较      |
+|         2 | title prefix                                     |
+|         3 | title phrase                                     |
+|         4 | title 包含所有 terms                             |
+|         5 | description phrase                               |
+|         6 | description 包含所有 terms                       |
+|         7 | comment phrase                                   |
+|         8 | 同一个 comment 含所有 terms                      |
+|         9 | terms 分散跨字段/多评论                          |
 
 statusRank 顺序为 in_progress、in_review、todo、blocked、backlog、done、cancelled，其它 key 为 7。category 用于 terminal 过滤，但 cancelledRank **只检查 status === cancelled**；number exact 或转义 title exact 豁免。
 
@@ -383,20 +383,20 @@ command-bar-stores.test.ts 有 6 个 it：context 新注册排最前、同引用
 
 旧文档保持不改；以下作为主控整合时的明确修订建议。
 
-| 首份表述/位置 | 本轮证据 | 应改成 |
-|---|---|---|
-| useServerSearch 被多处称为“server 结果” | instance.ts 19/25：local ?? API | 这是本地优先的统一结果；只有 local null 才服务端，docs 始终服务端 |
-| 新鲜度只强调 answered-query | sync.ts 171；client.ts 83 | query 归属、client 提示、index 时间/错误窗口三个层次 |
-| “异步链必须 abort 旧请求”容易被当实际端到端机制 | client.ts 153 起仅转发五个 params；protocol 无 cancel | UI 防旧结果写回可确认；worker 计算和同步请求未通过该 AbortSignal 取消 |
-| “最新注册项”未解释 update | context-store.ts 64 | 新 token prepend；已有 token 更新原位；相同引用不更新 |
-| “分区必须先于截断”写成整体已满足 | engine.ts 369/TopK 与前篇聚合 | engine 单类型先分页，UI 后联合分区；当前返回页有跨类型保证，整体候选截断前统一类别规则未成立 |
-| cancelled 按类别、exact title 豁免 | engine literal cancelled + escaped title；前篇 aggregate closed + raw title | 两层存在自定义 closed 和 LIKE 字符差异，不可声称完全相同 |
-| UI scoreText 100/80/60 等易被当检索 engine 评分 | engine.ts relevance 0～9 | UI 组评分与本地检索 tier 是两个算法；本地不做拼音 |
-| recent 最多 8 | recent-store 20/桶、50桶 | 8 为 UI 合并展示限额，非 issue 持久化另有容量 |
-| 索引回退被概括为所有失败返回 null | client timeout不降serving，post可reject | 常规 unavailable/null 路径回退；超时和异常边界需要分别说明 |
-| guest 与“membership唯一边界” | hooks 没有 role gate；engine不逐行授权 | palette 层 guest 门控已读；本地索引内容权限须服务端同步接口证明 |
-| 删除“设备全部索引” | store.ts 枚举当前 origin DB | 当前 origin、当前浏览器存储上下文范围，不是全设备 |
-| 前篇 SearchCommand 测试段写 workspace slug 变化重建 | 先前实际正文为 PaletteBody key；无该场景独立 it | 这是实现证据，不计为已存在专门测试断言 |
+| 首份表述/位置                                       | 本轮证据                                                                    | 应改成                                                                                       |
+| --------------------------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| useServerSearch 被多处称为“server 结果”             | instance.ts 19/25：local ?? API                                             | 这是本地优先的统一结果；只有 local null 才服务端，docs 始终服务端                            |
+| 新鲜度只强调 answered-query                         | sync.ts 171；client.ts 83                                                   | query 归属、client 提示、index 时间/错误窗口三个层次                                         |
+| “异步链必须 abort 旧请求”容易被当实际端到端机制     | client.ts 153 起仅转发五个 params；protocol 无 cancel                       | UI 防旧结果写回可确认；worker 计算和同步请求未通过该 AbortSignal 取消                        |
+| “最新注册项”未解释 update                           | context-store.ts 64                                                         | 新 token prepend；已有 token 更新原位；相同引用不更新                                        |
+| “分区必须先于截断”写成整体已满足                    | engine.ts 369/TopK 与前篇聚合                                               | engine 单类型先分页，UI 后联合分区；当前返回页有跨类型保证，整体候选截断前统一类别规则未成立 |
+| cancelled 按类别、exact title 豁免                  | engine literal cancelled + escaped title；前篇 aggregate closed + raw title | 两层存在自定义 closed 和 LIKE 字符差异，不可声称完全相同                                     |
+| UI scoreText 100/80/60 等易被当检索 engine 评分     | engine.ts relevance 0～9                                                    | UI 组评分与本地检索 tier 是两个算法；本地不做拼音                                            |
+| recent 最多 8                                       | recent-store 20/桶、50桶                                                    | 8 为 UI 合并展示限额，非 issue 持久化另有容量                                                |
+| 索引回退被概括为所有失败返回 null                   | client timeout不降serving，post可reject                                     | 常规 unavailable/null 路径回退；超时和异常边界需要分别说明                                   |
+| guest 与“membership唯一边界”                        | hooks 没有 role gate；engine不逐行授权                                      | palette 层 guest 门控已读；本地索引内容权限须服务端同步接口证明                              |
+| 删除“设备全部索引”                                  | store.ts 枚举当前 origin DB                                                 | 当前 origin、当前浏览器存储上下文范围，不是全设备                                            |
+| 前篇 SearchCommand 测试段写 workspace slug 变化重建 | 先前实际正文为 PaletteBody key；无该场景独立 it                             | 这是实现证据，不计为已存在专门测试断言                                                       |
 
 首篇对象列表“只在输入后查询”的规则只适用于 useObjectSearch，不适用于本地索引同步；后者由 workspace sync hook 管理，并可在 palette 未打开时同步。
 
@@ -429,17 +429,17 @@ command-bar-stores.test.ts 有 6 个 it：context 新注册排最前、同引用
 
 ## scope 外仅列未读的直接依赖/调用点
 
-| 已读文件引用 | 未读范围 | 能补齐的问题 |
-|---|---|---|
-| client.ts / instance.ts | packages/core/api、api/client；具体 manifest/snapshot/changes API 实现 | 认证、401转换、workspace header、请求取消与 endpoint 契约 |
-| hooks.ts | packages/core/api/ws-client、workspace/queries | 事件订阅语义、工作空间列表 cache/权限刷新 |
-| engine.ts | packages/core/issues/config/status | category 规范化与 built-in 状态映射 |
-| 多文件 type import | packages/core/types 及其导出目标 | response 可选字段、cursor分页契约、完整记录字段 |
-| recent-store.ts | packages/core/platform/storage | defaultStorage 身份/域/工作空间命名、同步/异步持久化 |
-| recent-store.ts 注释 | useRecentIssuesStore 实际文件（仅符号已知） | issue 历史容量、账号清理、与非issue历史合并 |
-| instance.ts 导出 | useLocalSearchIndexSync、forgetLocalSearchIndex、wipeLocalSearchIndex 的范围外调用点 | workspace挂载、logout、离开/删除workspace的真实生命周期 |
-| engine.ts 注释 | server/internal/handler 的 issue/project search 与索引同步接口，具体文件未在本轮定位 | 权限、排序同序、变更页互斥、删除日志保留与cursor过期 |
-| client.ts worker URL | 范围外 bundler/桌面/浏览器宿主配置 | SharedWorker构建、安全上下文、平台降级 |
+| 已读文件引用            | 未读范围                                                                             | 能补齐的问题                                              |
+| ----------------------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------- |
+| client.ts / instance.ts | packages/core/api、api/client；具体 manifest/snapshot/changes API 实现               | 认证、401转换、workspace header、请求取消与 endpoint 契约 |
+| hooks.ts                | packages/core/api/ws-client、workspace/queries                                       | 事件订阅语义、工作空间列表 cache/权限刷新                 |
+| engine.ts               | packages/core/issues/config/status                                                   | category 规范化与 built-in 状态映射                       |
+| 多文件 type import      | packages/core/types 及其导出目标                                                     | response 可选字段、cursor分页契约、完整记录字段           |
+| recent-store.ts         | packages/core/platform/storage                                                       | defaultStorage 身份/域/工作空间命名、同步/异步持久化      |
+| recent-store.ts 注释    | useRecentIssuesStore 实际文件（仅符号已知）                                          | issue 历史容量、账号清理、与非issue历史合并               |
+| instance.ts 导出        | useLocalSearchIndexSync、forgetLocalSearchIndex、wipeLocalSearchIndex 的范围外调用点 | workspace挂载、logout、离开/删除workspace的真实生命周期   |
+| engine.ts 注释          | server/internal/handler 的 issue/project search 与索引同步接口，具体文件未在本轮定位 | 权限、排序同序、变更页互斥、删除日志保留与cursor过期      |
+| client.ts worker URL    | 范围外 bundler/桌面/浏览器宿主配置                                                   | SharedWorker构建、安全上下文、平台降级                    |
 
 没有读取这些目录的正文、扫描邻接实现或运行相关工具。
 
@@ -447,54 +447,54 @@ command-bar-stores.test.ts 有 6 个 it：context 新注册排最前、同引用
 
 路径均相对 Multica 源根；范围/哈希统一在后表列出。
 
-| 文件 | 完整阅读后的机制与边界 |
-|---|---|
-| packages/core/search-index/client.ts | tab RPC、1500ms fallback、hello/serving、20s心跳、BFCache、worker启动、tab API代理、wipe/forget/prune |
-| packages/core/search-index/client.test.ts | fakeChannel回退/target/错误/清理谓词；不是真实Worker/IDB |
-| packages/core/search-index/engine.ts | 小写文本Map、term聚合、tier/TopK、project sort、微秒与UTF8、snippet及row转换 |
-| packages/core/search-index/engine.test.ts | 排名/终态/分页/转义/多语言/摘要/字节数断言，缺自定义closed降权场景 |
-| packages/core/search-index/hooks.ts | 身份三元组attach、workspace list prune、11 WS事件/重连/visible poke |
-| packages/core/search-index/host.ts | 多port共享index、代理fetch候选、超时转移、sweep/suspended、释放与清理 |
-| packages/core/search-index/host.test.ts | FakeTab多tab/恢复/prune/wipe流程，无浏览器集成 |
-| packages/core/search-index/index.ts | 导出instance入口与同步hook，不额外运行逻辑 |
-| packages/core/search-index/instance.ts | tab懒单例；issue/project local??API；docs固定API；清理包装入口 |
-| packages/core/search-index/protocol.ts | typed target/RPC union、user:workspace key，无cancel/credential/runtime校验 |
-| packages/core/search-index/store.ts | IDB事务、命中页回读、schema meta、级联删除、origin清理、MemoryIndexStore |
-| packages/core/search-index/sync.ts | bootstrap/catchup/断点/cursor锁、新鲜度、预算、失败分类、退避、dispose |
-| packages/core/search-index/sync.test.ts | bootstrap/恢复/预算/权限/过期/跨context cursor；使用内存替身 |
-| packages/core/search-index/testing.ts | 数字cursor FakeServer、最多2行snapshot、无projects/多changes页 |
-| packages/core/search-index/worker.ts | SharedWorker/dedicated统一port，IDB工厂与navigator.locks注入 |
-| packages/core/command-bar/context-store.ts | token首次prepend/更新原位/同引用no-op；保存页面回调，不鉴权 |
-| packages/core/command-bar/recent-store.ts | 非issue type+id历史，20/桶、50桶、workspace ID、persist/defaultStorage |
-| packages/core/command-bar/search-store.ts | 不持久化的open/setOpen/toggle |
-| packages/core/command-bar/index.ts | 三store/selector/type出口 |
-| packages/core/command-bar/command-bar-stores.test.ts | context顺序/原位更新/注销，recent分桶/去重/prune；未测容量/真实持久化 |
+| 文件                                                 | 完整阅读后的机制与边界                                                                                |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| packages/core/search-index/client.ts                 | tab RPC、1500ms fallback、hello/serving、20s心跳、BFCache、worker启动、tab API代理、wipe/forget/prune |
+| packages/core/search-index/client.test.ts            | fakeChannel回退/target/错误/清理谓词；不是真实Worker/IDB                                              |
+| packages/core/search-index/engine.ts                 | 小写文本Map、term聚合、tier/TopK、project sort、微秒与UTF8、snippet及row转换                          |
+| packages/core/search-index/engine.test.ts            | 排名/终态/分页/转义/多语言/摘要/字节数断言，缺自定义closed降权场景                                    |
+| packages/core/search-index/hooks.ts                  | 身份三元组attach、workspace list prune、11 WS事件/重连/visible poke                                   |
+| packages/core/search-index/host.ts                   | 多port共享index、代理fetch候选、超时转移、sweep/suspended、释放与清理                                 |
+| packages/core/search-index/host.test.ts              | FakeTab多tab/恢复/prune/wipe流程，无浏览器集成                                                        |
+| packages/core/search-index/index.ts                  | 导出instance入口与同步hook，不额外运行逻辑                                                            |
+| packages/core/search-index/instance.ts               | tab懒单例；issue/project local??API；docs固定API；清理包装入口                                        |
+| packages/core/search-index/protocol.ts               | typed target/RPC union、user:workspace key，无cancel/credential/runtime校验                           |
+| packages/core/search-index/store.ts                  | IDB事务、命中页回读、schema meta、级联删除、origin清理、MemoryIndexStore                              |
+| packages/core/search-index/sync.ts                   | bootstrap/catchup/断点/cursor锁、新鲜度、预算、失败分类、退避、dispose                                |
+| packages/core/search-index/sync.test.ts              | bootstrap/恢复/预算/权限/过期/跨context cursor；使用内存替身                                          |
+| packages/core/search-index/testing.ts                | 数字cursor FakeServer、最多2行snapshot、无projects/多changes页                                        |
+| packages/core/search-index/worker.ts                 | SharedWorker/dedicated统一port，IDB工厂与navigator.locks注入                                          |
+| packages/core/command-bar/context-store.ts           | token首次prepend/更新原位/同引用no-op；保存页面回调，不鉴权                                           |
+| packages/core/command-bar/recent-store.ts            | 非issue type+id历史，20/桶、50桶、workspace ID、persist/defaultStorage                                |
+| packages/core/command-bar/search-store.ts            | 不持久化的open/setOpen/toggle                                                                         |
+| packages/core/command-bar/index.ts                   | 三store/selector/type出口                                                                             |
+| packages/core/command-bar/command-bar-stores.test.ts | context顺序/原位更新/注销，recent分桶/去重/prune；未测容量/真实持久化                                 |
 
 ## 完整字符范围与 SHA-256
 
 字符偏移为 Python UTF-8-sig 解码后的半开区间；逐段连续性与源字节 SHA-256 以新个人 manifest 为准。正文阅读先于以下核验，哈希和表格不替代全文读取。
 
-| 文件 | 完整字符范围 | 行数 | SHA-256 | ack 批次及片段 |
-|---|---:|---:|---|---|
-| packages/core/command-bar/command-bar-stores.test.ts | 0:3678/3678 | 89 | 1b99863c5f0b68d1097d91268b8f0dbe8e6333d833d16271d6d2b59458cd22ff | 0007:0:3678 |
-| packages/core/command-bar/context-store.ts | 0:2706/2706 | 85 | 35f8ec3e38b2ca7fc3589f5638b83e19e75684c28c3a6258d69299c0b836c071 | 0007:0:2706 |
-| packages/core/command-bar/index.ts | 0:371/371 | 14 | e598a9ff82ac07fd047e3e722f6f6c9910c043c6f52011b3b47e5ad4241aae3e | 0007:0:371 |
-| packages/core/command-bar/recent-store.ts | 0:3163/3163 | 84 | c55850e71f4bacd304b48ffea6e7dbc1477f25362c4984a236ec986077a48153 | 0007:0:3163 |
-| packages/core/command-bar/search-store.ts | 0:334/334 | 15 | 22b05eb58cc662d0c480181b26d1c3601240b78168688e9064cb581edb274add | 0007:0:334 |
-| packages/core/search-index/client.test.ts | 0:8301/8301 | 193 | c1979a8c1d64ef2de7480589e7a4b44f03eccd68304c443254ff70a5b5c6276c | 0001:0:8301 |
-| packages/core/search-index/client.ts | 0:11690/11690 | 317 | 526af41304415853cbbde0675444ffadbe190afa4bc64cd68b6acc10171e31c3 | 0001:0:11690 |
-| packages/core/search-index/engine.test.ts | 0:17989/17989 | 399 | 651f59db6cd4e9202b4d622733910bdd8eed586cec67e52d120fbef155e92baa | 0001:0:3991, 0002:3991:17989 |
-| packages/core/search-index/engine.ts | 0:20894/20894 | 594 | ea0a4e284c37d7a1595b56409404503cc292c9ebd61a78a7a5f98a761dcd16ca | 0002:0:9998, 0003:9998:20894 |
-| packages/core/search-index/hooks.ts | 0:2596/2596 | 70 | 2d86405b1bcd557b3ad3630edbd5c6101e9cfedef31d0100cccf8cf9b6a5a949 | 0003:0:2596 |
-| packages/core/search-index/host.test.ts | 0:10839/10839 | 267 | b56132a9ff0a556bea3be82da75bac1de3a20307eba48f43dd360d319fe42ac7 | 0003:0:10488, 0004:10488:10839 |
-| packages/core/search-index/host.ts | 0:12700/12700 | 329 | 91d1d9bb453999a8690b4a444ab3a6a12e1bdb2adc799f4140207cd1fab76698 | 0004:0:12700 |
-| packages/core/search-index/index.ts | 0:234/234 | 10 | 827762e3b73af23d0040553b2ba9cab4cfe42da923b46f73ff92baa8154d5fbb | 0004:0:234 |
-| packages/core/search-index/instance.ts | 0:2120/2120 | 52 | 6f258326a6ca20a17c7e9acca84cf9d9edb0c5724e4189d2d937128ffb0bd953 | 0004:0:2120 |
-| packages/core/search-index/protocol.ts | 0:1814/1814 | 46 | 363c889cf800a585828d1c56339514901db31c18b373a7d86e4f81a68cfe00f9 | 0004:0:1814 |
-| packages/core/search-index/store.ts | 0:12014/12014 | 338 | bf3f02cf08bc06ce73f4893b39538b4f134d529d38af323d1939c2a22eda0091 | 0004:0:6759, 0005:6759:12014 |
-| packages/core/search-index/sync.test.ts | 0:9901/9901 | 229 | fd6769a8766cf7b135ed34b2cdac44c9f244385a9c9b4708fe026db5c290b97c | 0005:0:9901 |
-| packages/core/search-index/sync.ts | 0:14427/14427 | 385 | 4f382b5ed1e3028b7153f16a3b520ed1abd237c2b8cf317f3ced982bf788ec8e | 0005:0:8818, 0006:8818:14427 |
-| packages/core/search-index/testing.ts | 0:4469/4469 | 140 | 8e947c02f03801416bf24c871e23cf752a17b2188aeab529416b9836f0631c2a | 0006:0:4469 |
-| packages/core/search-index/worker.ts | 0:1491/1491 | 41 | a421a3279953d282b24d3c53d4662d720a111288279b72124cd88b23e37975c8 | 0006:0:1491 |
+| 文件                                                 |  完整字符范围 | 行数 | SHA-256                                                          | ack 批次及片段                 |
+| ---------------------------------------------------- | ------------: | ---: | ---------------------------------------------------------------- | ------------------------------ |
+| packages/core/command-bar/command-bar-stores.test.ts |   0:3678/3678 |   89 | 1b99863c5f0b68d1097d91268b8f0dbe8e6333d833d16271d6d2b59458cd22ff | 0007:0:3678                    |
+| packages/core/command-bar/context-store.ts           |   0:2706/2706 |   85 | 35f8ec3e38b2ca7fc3589f5638b83e19e75684c28c3a6258d69299c0b836c071 | 0007:0:2706                    |
+| packages/core/command-bar/index.ts                   |     0:371/371 |   14 | e598a9ff82ac07fd047e3e722f6f6c9910c043c6f52011b3b47e5ad4241aae3e | 0007:0:371                     |
+| packages/core/command-bar/recent-store.ts            |   0:3163/3163 |   84 | c55850e71f4bacd304b48ffea6e7dbc1477f25362c4984a236ec986077a48153 | 0007:0:3163                    |
+| packages/core/command-bar/search-store.ts            |     0:334/334 |   15 | 22b05eb58cc662d0c480181b26d1c3601240b78168688e9064cb581edb274add | 0007:0:334                     |
+| packages/core/search-index/client.test.ts            |   0:8301/8301 |  193 | c1979a8c1d64ef2de7480589e7a4b44f03eccd68304c443254ff70a5b5c6276c | 0001:0:8301                    |
+| packages/core/search-index/client.ts                 | 0:11690/11690 |  317 | 526af41304415853cbbde0675444ffadbe190afa4bc64cd68b6acc10171e31c3 | 0001:0:11690                   |
+| packages/core/search-index/engine.test.ts            | 0:17989/17989 |  399 | 651f59db6cd4e9202b4d622733910bdd8eed586cec67e52d120fbef155e92baa | 0001:0:3991, 0002:3991:17989   |
+| packages/core/search-index/engine.ts                 | 0:20894/20894 |  594 | ea0a4e284c37d7a1595b56409404503cc292c9ebd61a78a7a5f98a761dcd16ca | 0002:0:9998, 0003:9998:20894   |
+| packages/core/search-index/hooks.ts                  |   0:2596/2596 |   70 | 2d86405b1bcd557b3ad3630edbd5c6101e9cfedef31d0100cccf8cf9b6a5a949 | 0003:0:2596                    |
+| packages/core/search-index/host.test.ts              | 0:10839/10839 |  267 | b56132a9ff0a556bea3be82da75bac1de3a20307eba48f43dd360d319fe42ac7 | 0003:0:10488, 0004:10488:10839 |
+| packages/core/search-index/host.ts                   | 0:12700/12700 |  329 | 91d1d9bb453999a8690b4a444ab3a6a12e1bdb2adc799f4140207cd1fab76698 | 0004:0:12700                   |
+| packages/core/search-index/index.ts                  |     0:234/234 |   10 | 827762e3b73af23d0040553b2ba9cab4cfe42da923b46f73ff92baa8154d5fbb | 0004:0:234                     |
+| packages/core/search-index/instance.ts               |   0:2120/2120 |   52 | 6f258326a6ca20a17c7e9acca84cf9d9edb0c5724e4189d2d937128ffb0bd953 | 0004:0:2120                    |
+| packages/core/search-index/protocol.ts               |   0:1814/1814 |   46 | 363c889cf800a585828d1c56339514901db31c18b373a7d86e4f81a68cfe00f9 | 0004:0:1814                    |
+| packages/core/search-index/store.ts                  | 0:12014/12014 |  338 | bf3f02cf08bc06ce73f4893b39538b4f134d529d38af323d1939c2a22eda0091 | 0004:0:6759, 0005:6759:12014   |
+| packages/core/search-index/sync.test.ts              |   0:9901/9901 |  229 | fd6769a8766cf7b135ed34b2cdac44c9f244385a9c9b4708fe026db5c290b97c | 0005:0:9901                    |
+| packages/core/search-index/sync.ts                   | 0:14427/14427 |  385 | 4f382b5ed1e3028b7153f16a3b520ed1abd237c2b8cf317f3ced982bf788ec8e | 0005:0:8818, 0006:8818:14427   |
+| packages/core/search-index/testing.ts                |   0:4469/4469 |  140 | 8e947c02f03801416bf24c871e23cf752a17b2188aeab529416b9836f0631c2a | 0006:0:4469                    |
+| packages/core/search-index/worker.ts                 |   0:1491/1491 |   41 | a421a3279953d282b24d3c53d4662d720a111288279b72124cd88b23e37975c8 | 0006:0:1491                    |
 
 本轮阅读证据核对：固定 HEAD、20 文件 tracked 清单、源字节哈希、字符/行数、每文件从 0 到末尾的连续 ack 偏移均一致。7 批次均有具体机制 note，无 pending。此核对仅校验阅读证据，不是执行产品测试。

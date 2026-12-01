@@ -15,19 +15,19 @@ Core 是项目领域规则、查询键、缓存/持久化与 mutation 层；View
 
 ### Core 入口与职责
 
-| 模块 | 入口/函数 | 关键状态与数据流 |
-|---|---|---|
-| 访问控制 | `canManageProjectAccess`、`canChangeProjectLead`、`useProjectAccessManagerId`、`useProjectAccessMutation` | owner/admin 直接授权；私密项目再由服务端 `manager_id` 指定一名成员；`manager_id` 未加载时才用 person lead 回退。mutation 按 visibility/add/remove 调 API，结束失效 projects 与 issues 全树。 |
-| 删除权限 | `canDeleteProject` | 必须具备登录和角色；owner/admin 可删；member 仅删本人创建的项目；agent 创建项只有该 agent 当前 owner 可删；guest、未知 creator、已换 owner 均不可删。 |
-| 生命周期 | `projectLastActivityAt`、`isProjectArchived`、`selectableProjects`、`PROJECT_STATUS_ORDER/CONFIG`、`PROJECT_PRIORITY_ORDER/CONFIG` | 活动时间优先 issue 活动；归档项目保留读取和当前选择，但不进入新选择；状态和优先级有稳定枚举顺序及颜色。 |
-| 草稿 | `useProjectDraftStore` | 本地持久化 title/description/status/priority/lead/icon/date/visibility/members；只有 title 或 description 让草稿“有意义”。 |
-| 文件夹树 | `sidebarProjectRows`、`sidebarFolderOrder`、`sidebarProjectRowIds` | 将项目放入 folder、散项目与 No project；空的新 folder 仍可见；manual 排序为 folder 与其项目连续保存。旧 folder 丢失时项目回到散项目。 |
-| 查询键 | `projectKeys`、`projectListOptions`、`projectDetailOptions`、`projectActivityOptions`、`projectMembersOptions`、`projectSubscriptionOptions` | list 包含归档项目，供 issue row、面包屑和 chip 解析；detail 下挂 members/subscription/progress/activity；activity 使用 cursor 分页。 |
-| 项目 mutation | `useCreateProject`、`useUpdateProject`、`useDeleteProject`、`useArchiveProject`、`useRestoreProject`、`useJoinPrivateProject`、`useSetProjectSubscription` | create 对已存在 list 去重追加；update 乐观改 list/detail、失败回滚；delete 成功后取消在途 list read、幂等移除、修正 total、清 detail/recent/surface state；archive/restore 回写项目并失效相关树；订阅同步 cache 并失效 issue subscribers。 |
-| 资源查询/mutation | `projectResourceKeys`、`projectResourcesOptions`、create/update/delete hooks | 资源列表挂在 project detail 下；创建和更新做缓存 merge；删除等服务端成功、取消在途读取、幂等移除并修正 total。 |
-| 页面持久化 | `projectsPagePrefsFromDoc`、`projectsPagePrefsOf`、`useProjectsPagePrefsSync` | 本地 Zustand 先提供即时显示，服务器 `projects_page` 文档保存 layout/group/sort/hidden/filters；未知版本字段保留本机值；search 不跨设备保存。 |
-| 视图状态 | `useProjectViewStore` | table/board、group、search、sort、hidden columns、status/priority/lead filters；workspace 命名空间持久化，search 仅会话。 |
-| 页签记忆 | `useProjectTabStore`、`defaultProjectTab` | 按 project id 记住最后 tab，最多保留 100 个；无 issue 的项目回 Overview。 |
+| 模块              | 入口/函数                                                                                                                                                  | 关键状态与数据流                                                                                                                                                                                                                           |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 访问控制          | `canManageProjectAccess`、`canChangeProjectLead`、`useProjectAccessManagerId`、`useProjectAccessMutation`                                                  | owner/admin 直接授权；私密项目再由服务端 `manager_id` 指定一名成员；`manager_id` 未加载时才用 person lead 回退。mutation 按 visibility/add/remove 调 API，结束失效 projects 与 issues 全树。                                               |
+| 删除权限          | `canDeleteProject`                                                                                                                                         | 必须具备登录和角色；owner/admin 可删；member 仅删本人创建的项目；agent 创建项只有该 agent 当前 owner 可删；guest、未知 creator、已换 owner 均不可删。                                                                                      |
+| 生命周期          | `projectLastActivityAt`、`isProjectArchived`、`selectableProjects`、`PROJECT_STATUS_ORDER/CONFIG`、`PROJECT_PRIORITY_ORDER/CONFIG`                         | 活动时间优先 issue 活动；归档项目保留读取和当前选择，但不进入新选择；状态和优先级有稳定枚举顺序及颜色。                                                                                                                                    |
+| 草稿              | `useProjectDraftStore`                                                                                                                                     | 本地持久化 title/description/status/priority/lead/icon/date/visibility/members；只有 title 或 description 让草稿“有意义”。                                                                                                                 |
+| 文件夹树          | `sidebarProjectRows`、`sidebarFolderOrder`、`sidebarProjectRowIds`                                                                                         | 将项目放入 folder、散项目与 No project；空的新 folder 仍可见；manual 排序为 folder 与其项目连续保存。旧 folder 丢失时项目回到散项目。                                                                                                      |
+| 查询键            | `projectKeys`、`projectListOptions`、`projectDetailOptions`、`projectActivityOptions`、`projectMembersOptions`、`projectSubscriptionOptions`               | list 包含归档项目，供 issue row、面包屑和 chip 解析；detail 下挂 members/subscription/progress/activity；activity 使用 cursor 分页。                                                                                                       |
+| 项目 mutation     | `useCreateProject`、`useUpdateProject`、`useDeleteProject`、`useArchiveProject`、`useRestoreProject`、`useJoinPrivateProject`、`useSetProjectSubscription` | create 对已存在 list 去重追加；update 乐观改 list/detail、失败回滚；delete 成功后取消在途 list read、幂等移除、修正 total、清 detail/recent/surface state；archive/restore 回写项目并失效相关树；订阅同步 cache 并失效 issue subscribers。 |
+| 资源查询/mutation | `projectResourceKeys`、`projectResourcesOptions`、create/update/delete hooks                                                                               | 资源列表挂在 project detail 下；创建和更新做缓存 merge；删除等服务端成功、取消在途读取、幂等移除并修正 total。                                                                                                                             |
+| 页面持久化        | `projectsPagePrefsFromDoc`、`projectsPagePrefsOf`、`useProjectsPagePrefsSync`                                                                              | 本地 Zustand 先提供即时显示，服务器 `projects_page` 文档保存 layout/group/sort/hidden/filters；未知版本字段保留本机值；search 不跨设备保存。                                                                                               |
+| 视图状态          | `useProjectViewStore`                                                                                                                                      | table/board、group、search、sort、hidden columns、status/priority/lead filters；workspace 命名空间持久化，search 仅会话。                                                                                                                  |
+| 页签记忆          | `useProjectTabStore`、`defaultProjectTab`                                                                                                                  | 按 project id 记住最后 tab，最多保留 100 个；无 issue 的项目回 Overview。                                                                                                                                                                  |
 
 ### Views 入口与真实调用链
 
@@ -121,15 +121,15 @@ Core 是项目领域规则、查询键、缓存/持久化与 mutation 层；View
 
 ## 权限矩阵
 
-| 操作 | owner/admin | 私密项目 manager | 普通 member | guest |
-|---|---:|---:|---:|---:|
-| 管理 project access | 是 | 是 | 否 | 否 |
-| 改私密项目 lead | 是 | 是 | 否 | 否 |
-| 改公开项目 lead | 是 | 按普通字段 | 是 | 否 |
-| 删除项目 | 是 | 仍须 creator/current agent owner 规则 | 仅 creator/current agent owner | 否 |
-| 修改项目内容/属性 | 是 | 是 | 是 | 否 |
-| 分享、pin、订阅 | 是 | 是 | 是 | 是 |
-| 新建/编辑资源 | 是 | 是 | 是 | 否 |
+| 操作                | owner/admin |                      私密项目 manager |                    普通 member | guest |
+| ------------------- | ----------: | ------------------------------------: | -----------------------------: | ----: |
+| 管理 project access |          是 |                                    是 |                             否 |    否 |
+| 改私密项目 lead     |          是 |                                    是 |                             否 |    否 |
+| 改公开项目 lead     |          是 |                            按普通字段 |                             是 |    否 |
+| 删除项目            |          是 | 仍须 creator/current agent owner 规则 | 仅 creator/current agent owner |    否 |
+| 修改项目内容/属性   |          是 |                                    是 |                             是 |    否 |
+| 分享、pin、订阅     |          是 |                                    是 |                             是 |    是 |
+| 新建/编辑资源       |          是 |                                    是 |                             是 |    否 |
 
 删除权限和访问管理是两个规则，不能先判项目可见性就假定可删。项目 lead 可能是 agent 或空；私密项目的 access manager 是服务端给的人，agent lead 不自动获得管理权。
 
@@ -199,74 +199,74 @@ Core 是项目领域规则、查询键、缓存/持久化与 mutation 层；View
 
 源文件范围均来自个人 manifest；`sha256` 为字节哈希，范围是已 ack 的字符区间。全部行均为完整 `0:chars`。
 
-| 文件 | 字符 | SHA-256 | 已确认范围 |
-|---|---:|---|---|
-| `packages/core/projects/access.test.ts` | 3154 | `194d072339d46dd98ab5c51dbb9eda04ab6506ae777e92bb1147b97b321f5a00` | `0:3154` |
-| `packages/core/projects/access.ts` | 4205 | `f57facf1fd9259ffe0e692b334463e3f844cd3c8f53496e22d90ad4249c9a45b` | `0:4205` |
-| `packages/core/projects/activity.ts` | 322 | `53406b1579843d5bd52dd2dd5157538bff7956f728e74651a4de23c26e244d53` | `0:322` |
-| `packages/core/projects/archive.test.ts` | 678 | `3b9c568f960fcba90e978c86c9b9175e717d1b029c6d6fe2e417b6fe59d4ca7d` | `0:678` |
-| `packages/core/projects/archive.ts` | 684 | `975d459c2f6ded847af4b1e87c6812aa823024664868e8e0cafb4861df964fd8` | `0:684` |
-| `packages/core/projects/config.ts` | 1993 | `821f8e2979b17a3f53ad961ad6f596a6efc5d816b997c3af2de8ca394cf7a439` | `0:1993` |
-| `packages/core/projects/deletion-permissions.test.ts` | 1619 | `2bf14c30216410fcb6b2ea4d3a541c96cce445902725735803cfe9a977829ef6` | `0:1619` |
-| `packages/core/projects/deletion-permissions.ts` | 783 | `b0e20dd2f0ab139795d0583d4a0d1b403138429fd1ef220e0de450d187004bb0` | `0:783` |
-| `packages/core/projects/draft-store.ts` | 999 | `2cca5d45b851be8e8c8d72749208cd67266c156a9f64efad3a3af2c08e530cef` | `0:999` |
-| `packages/core/projects/folder-tree.test.ts` | 4108 | `145a4f487377a72c6eb3268643478a8bcefc08bcea029db278f99b17ce34f7d2` | `0:4108` |
-| `packages/core/projects/folder-tree.ts` | 4030 | `e551ab1a20ca1fe7b50f130ba20b1d9e305aa43ea0ab1fc73bb2e0455e490a7c` | `0:4030` |
-| `packages/core/projects/index.ts` | 1207 | `06cbb5caf1fc0c61a8760d3f289171e356db3484c2dea290aa68562182f64106` | `0:1207` |
-| `packages/core/projects/mutations.test.tsx` | 13640 | `851a9ef84c326dd898601ccf7a07e76bd9ca47ba2099867bf11ac692d04dba87` | `0:13640` |
-| `packages/core/projects/mutations.ts` | 7729 | `4a4e6f709f78b9f9f9876d6cb59b1c98b93d80368cdc991b5502a6c995cd17b5` | `0:7729` |
-| `packages/core/projects/page-prefs.test.tsx` | 4106 | `a2c945ea971e667348b5acab0708945104d680672e96f93ec9013e566fee770a` | `0:4106` |
-| `packages/core/projects/page-prefs.ts` | 4007 | `201cc8ebb516d2bd2430a727d022f7b652a2d0740500f4b2919d54141a8be0c6` | `0:4007` |
-| `packages/core/projects/queries.ts` | 3191 | `e5b2427072dab2ea846cee2e2a8b6ba746f7647d6acae62f22bdd1fc3cdbd748` | `0:3191` |
-| `packages/core/projects/resource-queries.test.tsx` | 11385 | `0e766d7bacb0cc33ccbd3f94ef57302741dcdab4e28cfe9fecfbe464a551aec4` | `0:11385` |
-| `packages/core/projects/resource-queries.ts` | 3403 | `1fc47a4a7bee478bcc62877a1fb3a3c168c284800cfc4c8f9cc716f959253d75` | `0:3403` |
-| `packages/core/projects/stores/view-store.test.ts` | 4909 | `d9aed142e29d78f71aedbcab5fcf958e267b4e7d9c32fa7b96a1ea4440188d38` | `0:4909` |
-| `packages/core/projects/stores/view-store.ts` | 4581 | `f746e4185dff1e67f799d3011146fba79ab4385906afeb754f7bd478f7b22ebd` | `0:4581` |
-| `packages/core/projects/tab-store.ts` | 2305 | `f1a9821a495cbd6213eb487efcf91ea4d091c1e81cdbb4b936dcf03e2fe18599` | `0:2305` |
-| `packages/views/projects/components/github-ref-field.tsx` | 4586 | `c9a9335fe80dac34366bc42a3649421d4d2219d47803695ed9f3f4d3356028dc` | `0:4586` |
-| `packages/views/projects/components/index.ts` | 345 | `7a260f6be8491a45047d0273f2c78ff0b211bea61216684dcaf79cfcc2451975` | `0:345` |
-| `packages/views/projects/components/issue-project-picker.tsx` | 2388 | `6d70a59efd58e8a0c8ae2c7bebbf199da4f339a9826f421db114868c2335c995` | `0:2388` |
-| `packages/views/projects/components/labels.ts` | 2067 | `dd2b8354a96b377f0245ae3f3e75a0f136a09319245da62658f977f104ea0de9` | `0:2067` |
-| `packages/views/projects/components/local-directory-hint.test.tsx` | 9297 | `e1c45ca3f6328e2cb31494340acd8902336ea6f2a489db54b537da26e0aba2be` | `0:9297` |
-| `packages/views/projects/components/local-directory-hint.tsx` | 4960 | `ecb542616a78f19616e4b0cdf9d78397d3cbff5ee7e373d523f8159cdb6adb7d` | `0:4960` |
-| `packages/views/projects/components/local-directory-label.test.ts` | 1788 | `cbbf44edef843f08b031c0c7c845a8805990cfe11c24f8c5be864176792b2fb0` | `0:1788` |
-| `packages/views/projects/components/local-directory-label.ts` | 1051 | `00c8e2711fcf7ca7781828b854a29b9824184d14dc003e51954611465622f894` | `0:1051` |
-| `packages/views/projects/components/local-directory-mode-options.test.tsx` | 3388 | `5ed59c9f35cf949d6e34f2222e82246a5859e58fd46d620a5f332a2d1286d6c6` | `0:3388` |
-| `packages/views/projects/components/local-directory-mode-options.tsx` | 5190 | `3de484a424e3e6fa448c032cf1759acd117c040ffe2a222c789293b791f1dabc` | `0:5190` |
-| `packages/views/projects/components/project-access.test.tsx` | 21025 | `a0121514a3cf8a378ebba1df4404b354bccebe274644ef76e36878376591eae6` | `0:21025` |
-| `packages/views/projects/components/project-access.tsx` | 16708 | `34d107ea815e11d9955740e9aa83aecdcc55d4224b599244005853d650ce3f47` | `0:16708` |
-| `packages/views/projects/components/project-activity.tsx` | 5289 | `c41373e502a31bb1697ddd7555d3768d95386a0d9c812c1357341497b49c4f86` | `0:5289` |
-| `packages/views/projects/components/project-archive.tsx` | 9102 | `41700a2b07a00e1b61cc53c062ce287fd711417c0c353ab08aa0c63bcae35dbe` | `0:9102` |
-| `packages/views/projects/components/project-badge.tsx` | 3853 | `39f6fd82dc2a617dcbab678c2be1fc08beaaab1ba11aa0903bbfd5ef337c16ba` | `0:3853` |
-| `packages/views/projects/components/project-board.test.tsx` | 1819 | `5b110677888fa8520494f96591fcc833f6b9310b2c79b7888fd0313538fea9b6` | `0:1819` |
-| `packages/views/projects/components/project-board.tsx` | 10917 | `11483c1abccb60c873e330b974068383f71b3ae5ae6b36439c68bc3b457046fa` | `0:10917` |
-| `packages/views/projects/components/project-chip.tsx` | 2402 | `b68062df0adb0ddc6476602402a4923b98898bd8b96a200b8c2ff29d40269cd8` | `0:2402` |
-| `packages/views/projects/components/project-date-pickers.test.tsx` | 2298 | `d507744db63ca1548cbc8ebf81e6f8d4c5282509cbea946ad4c86782337d96ff` | `0:2298` |
-| `packages/views/projects/components/project-date.tsx` | 1536 | `3dfde75119cc7117bb00c7ae3ce8d0aa80008ae3195f842d7b85d676b2c177f1` | `0:1536` |
-| `packages/views/projects/components/project-detail.test.tsx` | 29803 | `293f4696a2aa7d9c1212eedd98d6af07dc02313af3916aaab3a7d0028d4ea680` | `0:29803` |
-| `packages/views/projects/components/project-detail.tsx` | 28686 | `c7761949ea7eb23f1ef345e49bab37f234282bda58bccfb1f8e3f9760eda343f` | `0:28686` |
-| `packages/views/projects/components/project-due-date-picker.tsx` | 1466 | `d17d79e0c37d77cb0c18986fd69fd74613021ba4bef697ae958cd898f03a3d46` | `0:1466` |
-| `packages/views/projects/components/project-groups.test.ts` | 2743 | `d33a6369c69a03caf9eced0e1bc605a4221349b1fae357a0b4d95ac82856f4fe` | `0:2743` |
-| `packages/views/projects/components/project-groups.ts` | 2524 | `755dc4906057dbe06ce073a8109d193eccff2dc6059de60f0fc21bc6f01ce582` | `0:2524` |
-| `packages/views/projects/components/project-icon.tsx` | 814 | `816357262bfd473724ec4d38f6df4af5a64146c38868247217e9247eb71727e3` | `0:814` |
-| `packages/views/projects/components/project-insights.test.tsx` | 1531 | `920196ba7fe148c4ca2272c933a9e8036de9c7cbca968471560e08cfbe92236d` | `0:1531` |
-| `packages/views/projects/components/project-insights.tsx` | 1918 | `fe24eda76536b7a9fcc4e83289f82403622bcfcf6b6194d9fdc75ab01e2c7c64` | `0:1918` |
-| `packages/views/projects/components/project-issue-metrics.ts` | 772 | `a85976c30e7163339dcaa60abb9b94959cabb54ee67f6145b1359ba507c34009` | `0:772` |
-| `packages/views/projects/components/project-lead-picker.tsx` | 5334 | `ac69804e1ae2df23537824f65d53e28db293f5567ff9fe9cbabed2d80497b1c2` | `0:5334` |
-| `packages/views/projects/components/project-mention-card.tsx` | 4127 | `d61e4fc8fc6341007cae74bbbacecfd12953a1cedaf1659b3b57ec4320782245` | `0:4127` |
-| `packages/views/projects/components/project-overview.tsx` | 7776 | `e6f5778a2769cc7599049a1010f885ea28051833050691b73dc95ac5df869870` | `0:7776` |
-| `packages/views/projects/components/project-picker.open-state.test.tsx` | 11522 | `1bcb8874e83c9e301da749776eb6045f13351a30fc17cabb4aecdcee144d7624` | `0:11522` |
-| `packages/views/projects/components/project-picker.test.tsx` | 6833 | `a518c12f4e25355c3cd45cbca320440eca5dc6f7361d8e055b6a1468d7e0913d` | `0:6833` |
-| `packages/views/projects/components/project-picker.tsx` | 5906 | `f90e7434e4c59a6f5911f14fdddbeff58a46ceb9a38e03d1c43c7146354db913` | `0:5906` |
-| `packages/views/projects/components/project-progress-section.test.tsx` | 7753 | `377f965d01e8d46f5aa57b6d573a0bede765f92dc65b5f058046b3f668839a46` | `0:7753` |
-| `packages/views/projects/components/project-progress-section.tsx` | 18100 | `30e1e0c059f40ff300b1cfbfe273b6c8ecc8305ac594d08cb66993432c7b8cd2` | `0:18100` |
-| `packages/views/projects/components/project-properties.tsx` | 7294 | `35fb56a59bee6aa5e5ede128bc33cea58a1a7b59de5b0228650263d35c61cf52` | `0:7294` |
-| `packages/views/projects/components/project-resources-github-ref.test.tsx` | 22784 | `31eb71d1fb6e97419c034f34ae33f9367c291113d8c1abe4a40d096f7a361747` | `0:22784` |
-| `packages/views/projects/components/project-resources-local-directory.test.tsx` | 16839 | `e7ce3bf1a37d5f2e2f2e7a113b1babd3ed883f2c93caa39ee845c3fafbe7f235` | `0:16839` |
-| `packages/views/projects/components/project-resources-section.tsx` | 44264 | `a1f0ab3cf70e7572f4edbef57f4dcf44ded22947171cffe6340557aebaa1f4b5` | `0:44264` |
-| `packages/views/projects/components/project-row-actions.tsx` | 10896 | `a8dc13abcb19db5e41767a05bbcb1037d30cb416f2cabfc6bd5fd8769c1e60e0` | `0:10896` |
-| `packages/views/projects/components/project-start-date-picker.tsx` | 1663 | `067953db7ca01697d2ae47037c61d6910b1063d386a40fa9a7b80500155e4b32` | `0:1663` |
-| `packages/views/projects/components/projects-intro.tsx` | 8021 | `cbbbaaea3827f511d1eeb34593333cc72b591293b12a7de8b517f564b04e5941` | `0:8021` |
-| `packages/views/projects/components/projects-page-delete.test.tsx` | 15504 | `00d18d4a110bf5497a1ce5850c6f111f92fb9b0491a6037e0972302f45952c6a` | `0:15504` |
-| `packages/views/projects/components/projects-page.test.tsx` | 29633 | `0236405099f82e78611cb99e6b2688d78a1dc681398833697b0e7e9608793120` | `0:29633` |
-| `packages/views/projects/components/projects-page.tsx` | 36695 | `3a3360b09bd366c3fcbb5057c5a3bd782168e7f910a435d79acc4bed21f0b37c` | `0:36695` |
+| 文件                                                                            |  字符 | SHA-256                                                            | 已确认范围 |
+| ------------------------------------------------------------------------------- | ----: | ------------------------------------------------------------------ | ---------- |
+| `packages/core/projects/access.test.ts`                                         |  3154 | `194d072339d46dd98ab5c51dbb9eda04ab6506ae777e92bb1147b97b321f5a00` | `0:3154`   |
+| `packages/core/projects/access.ts`                                              |  4205 | `f57facf1fd9259ffe0e692b334463e3f844cd3c8f53496e22d90ad4249c9a45b` | `0:4205`   |
+| `packages/core/projects/activity.ts`                                            |   322 | `53406b1579843d5bd52dd2dd5157538bff7956f728e74651a4de23c26e244d53` | `0:322`    |
+| `packages/core/projects/archive.test.ts`                                        |   678 | `3b9c568f960fcba90e978c86c9b9175e717d1b029c6d6fe2e417b6fe59d4ca7d` | `0:678`    |
+| `packages/core/projects/archive.ts`                                             |   684 | `975d459c2f6ded847af4b1e87c6812aa823024664868e8e0cafb4861df964fd8` | `0:684`    |
+| `packages/core/projects/config.ts`                                              |  1993 | `821f8e2979b17a3f53ad961ad6f596a6efc5d816b997c3af2de8ca394cf7a439` | `0:1993`   |
+| `packages/core/projects/deletion-permissions.test.ts`                           |  1619 | `2bf14c30216410fcb6b2ea4d3a541c96cce445902725735803cfe9a977829ef6` | `0:1619`   |
+| `packages/core/projects/deletion-permissions.ts`                                |   783 | `b0e20dd2f0ab139795d0583d4a0d1b403138429fd1ef220e0de450d187004bb0` | `0:783`    |
+| `packages/core/projects/draft-store.ts`                                         |   999 | `2cca5d45b851be8e8c8d72749208cd67266c156a9f64efad3a3af2c08e530cef` | `0:999`    |
+| `packages/core/projects/folder-tree.test.ts`                                    |  4108 | `145a4f487377a72c6eb3268643478a8bcefc08bcea029db278f99b17ce34f7d2` | `0:4108`   |
+| `packages/core/projects/folder-tree.ts`                                         |  4030 | `e551ab1a20ca1fe7b50f130ba20b1d9e305aa43ea0ab1fc73bb2e0455e490a7c` | `0:4030`   |
+| `packages/core/projects/index.ts`                                               |  1207 | `06cbb5caf1fc0c61a8760d3f289171e356db3484c2dea290aa68562182f64106` | `0:1207`   |
+| `packages/core/projects/mutations.test.tsx`                                     | 13640 | `851a9ef84c326dd898601ccf7a07e76bd9ca47ba2099867bf11ac692d04dba87` | `0:13640`  |
+| `packages/core/projects/mutations.ts`                                           |  7729 | `4a4e6f709f78b9f9f9876d6cb59b1c98b93d80368cdc991b5502a6c995cd17b5` | `0:7729`   |
+| `packages/core/projects/page-prefs.test.tsx`                                    |  4106 | `a2c945ea971e667348b5acab0708945104d680672e96f93ec9013e566fee770a` | `0:4106`   |
+| `packages/core/projects/page-prefs.ts`                                          |  4007 | `201cc8ebb516d2bd2430a727d022f7b652a2d0740500f4b2919d54141a8be0c6` | `0:4007`   |
+| `packages/core/projects/queries.ts`                                             |  3191 | `e5b2427072dab2ea846cee2e2a8b6ba746f7647d6acae62f22bdd1fc3cdbd748` | `0:3191`   |
+| `packages/core/projects/resource-queries.test.tsx`                              | 11385 | `0e766d7bacb0cc33ccbd3f94ef57302741dcdab4e28cfe9fecfbe464a551aec4` | `0:11385`  |
+| `packages/core/projects/resource-queries.ts`                                    |  3403 | `1fc47a4a7bee478bcc62877a1fb3a3c168c284800cfc4c8f9cc716f959253d75` | `0:3403`   |
+| `packages/core/projects/stores/view-store.test.ts`                              |  4909 | `d9aed142e29d78f71aedbcab5fcf958e267b4e7d9c32fa7b96a1ea4440188d38` | `0:4909`   |
+| `packages/core/projects/stores/view-store.ts`                                   |  4581 | `f746e4185dff1e67f799d3011146fba79ab4385906afeb754f7bd478f7b22ebd` | `0:4581`   |
+| `packages/core/projects/tab-store.ts`                                           |  2305 | `f1a9821a495cbd6213eb487efcf91ea4d091c1e81cdbb4b936dcf03e2fe18599` | `0:2305`   |
+| `packages/views/projects/components/github-ref-field.tsx`                       |  4586 | `c9a9335fe80dac34366bc42a3649421d4d2219d47803695ed9f3f4d3356028dc` | `0:4586`   |
+| `packages/views/projects/components/index.ts`                                   |   345 | `7a260f6be8491a45047d0273f2c78ff0b211bea61216684dcaf79cfcc2451975` | `0:345`    |
+| `packages/views/projects/components/issue-project-picker.tsx`                   |  2388 | `6d70a59efd58e8a0c8ae2c7bebbf199da4f339a9826f421db114868c2335c995` | `0:2388`   |
+| `packages/views/projects/components/labels.ts`                                  |  2067 | `dd2b8354a96b377f0245ae3f3e75a0f136a09319245da62658f977f104ea0de9` | `0:2067`   |
+| `packages/views/projects/components/local-directory-hint.test.tsx`              |  9297 | `e1c45ca3f6328e2cb31494340acd8902336ea6f2a489db54b537da26e0aba2be` | `0:9297`   |
+| `packages/views/projects/components/local-directory-hint.tsx`                   |  4960 | `ecb542616a78f19616e4b0cdf9d78397d3cbff5ee7e373d523f8159cdb6adb7d` | `0:4960`   |
+| `packages/views/projects/components/local-directory-label.test.ts`              |  1788 | `cbbf44edef843f08b031c0c7c845a8805990cfe11c24f8c5be864176792b2fb0` | `0:1788`   |
+| `packages/views/projects/components/local-directory-label.ts`                   |  1051 | `00c8e2711fcf7ca7781828b854a29b9824184d14dc003e51954611465622f894` | `0:1051`   |
+| `packages/views/projects/components/local-directory-mode-options.test.tsx`      |  3388 | `5ed59c9f35cf949d6e34f2222e82246a5859e58fd46d620a5f332a2d1286d6c6` | `0:3388`   |
+| `packages/views/projects/components/local-directory-mode-options.tsx`           |  5190 | `3de484a424e3e6fa448c032cf1759acd117c040ffe2a222c789293b791f1dabc` | `0:5190`   |
+| `packages/views/projects/components/project-access.test.tsx`                    | 21025 | `a0121514a3cf8a378ebba1df4404b354bccebe274644ef76e36878376591eae6` | `0:21025`  |
+| `packages/views/projects/components/project-access.tsx`                         | 16708 | `34d107ea815e11d9955740e9aa83aecdcc55d4224b599244005853d650ce3f47` | `0:16708`  |
+| `packages/views/projects/components/project-activity.tsx`                       |  5289 | `c41373e502a31bb1697ddd7555d3768d95386a0d9c812c1357341497b49c4f86` | `0:5289`   |
+| `packages/views/projects/components/project-archive.tsx`                        |  9102 | `41700a2b07a00e1b61cc53c062ce287fd711417c0c353ab08aa0c63bcae35dbe` | `0:9102`   |
+| `packages/views/projects/components/project-badge.tsx`                          |  3853 | `39f6fd82dc2a617dcbab678c2be1fc08beaaab1ba11aa0903bbfd5ef337c16ba` | `0:3853`   |
+| `packages/views/projects/components/project-board.test.tsx`                     |  1819 | `5b110677888fa8520494f96591fcc833f6b9310b2c79b7888fd0313538fea9b6` | `0:1819`   |
+| `packages/views/projects/components/project-board.tsx`                          | 10917 | `11483c1abccb60c873e330b974068383f71b3ae5ae6b36439c68bc3b457046fa` | `0:10917`  |
+| `packages/views/projects/components/project-chip.tsx`                           |  2402 | `b68062df0adb0ddc6476602402a4923b98898bd8b96a200b8c2ff29d40269cd8` | `0:2402`   |
+| `packages/views/projects/components/project-date-pickers.test.tsx`              |  2298 | `d507744db63ca1548cbc8ebf81e6f8d4c5282509cbea946ad4c86782337d96ff` | `0:2298`   |
+| `packages/views/projects/components/project-date.tsx`                           |  1536 | `3dfde75119cc7117bb00c7ae3ce8d0aa80008ae3195f842d7b85d676b2c177f1` | `0:1536`   |
+| `packages/views/projects/components/project-detail.test.tsx`                    | 29803 | `293f4696a2aa7d9c1212eedd98d6af07dc02313af3916aaab3a7d0028d4ea680` | `0:29803`  |
+| `packages/views/projects/components/project-detail.tsx`                         | 28686 | `c7761949ea7eb23f1ef345e49bab37f234282bda58bccfb1f8e3f9760eda343f` | `0:28686`  |
+| `packages/views/projects/components/project-due-date-picker.tsx`                |  1466 | `d17d79e0c37d77cb0c18986fd69fd74613021ba4bef697ae958cd898f03a3d46` | `0:1466`   |
+| `packages/views/projects/components/project-groups.test.ts`                     |  2743 | `d33a6369c69a03caf9eced0e1bc605a4221349b1fae357a0b4d95ac82856f4fe` | `0:2743`   |
+| `packages/views/projects/components/project-groups.ts`                          |  2524 | `755dc4906057dbe06ce073a8109d193eccff2dc6059de60f0fc21bc6f01ce582` | `0:2524`   |
+| `packages/views/projects/components/project-icon.tsx`                           |   814 | `816357262bfd473724ec4d38f6df4af5a64146c38868247217e9247eb71727e3` | `0:814`    |
+| `packages/views/projects/components/project-insights.test.tsx`                  |  1531 | `920196ba7fe148c4ca2272c933a9e8036de9c7cbca968471560e08cfbe92236d` | `0:1531`   |
+| `packages/views/projects/components/project-insights.tsx`                       |  1918 | `fe24eda76536b7a9fcc4e83289f82403622bcfcf6b6194d9fdc75ab01e2c7c64` | `0:1918`   |
+| `packages/views/projects/components/project-issue-metrics.ts`                   |   772 | `a85976c30e7163339dcaa60abb9b94959cabb54ee67f6145b1359ba507c34009` | `0:772`    |
+| `packages/views/projects/components/project-lead-picker.tsx`                    |  5334 | `ac69804e1ae2df23537824f65d53e28db293f5567ff9fe9cbabed2d80497b1c2` | `0:5334`   |
+| `packages/views/projects/components/project-mention-card.tsx`                   |  4127 | `d61e4fc8fc6341007cae74bbbacecfd12953a1cedaf1659b3b57ec4320782245` | `0:4127`   |
+| `packages/views/projects/components/project-overview.tsx`                       |  7776 | `e6f5778a2769cc7599049a1010f885ea28051833050691b73dc95ac5df869870` | `0:7776`   |
+| `packages/views/projects/components/project-picker.open-state.test.tsx`         | 11522 | `1bcb8874e83c9e301da749776eb6045f13351a30fc17cabb4aecdcee144d7624` | `0:11522`  |
+| `packages/views/projects/components/project-picker.test.tsx`                    |  6833 | `a518c12f4e25355c3cd45cbca320440eca5dc6f7361d8e055b6a1468d7e0913d` | `0:6833`   |
+| `packages/views/projects/components/project-picker.tsx`                         |  5906 | `f90e7434e4c59a6f5911f14fdddbeff58a46ceb9a38e03d1c43c7146354db913` | `0:5906`   |
+| `packages/views/projects/components/project-progress-section.test.tsx`          |  7753 | `377f965d01e8d46f5aa57b6d573a0bede765f92dc65b5f058046b3f668839a46` | `0:7753`   |
+| `packages/views/projects/components/project-progress-section.tsx`               | 18100 | `30e1e0c059f40ff300b1cfbfe273b6c8ecc8305ac594d08cb66993432c7b8cd2` | `0:18100`  |
+| `packages/views/projects/components/project-properties.tsx`                     |  7294 | `35fb56a59bee6aa5e5ede128bc33cea58a1a7b59de5b0228650263d35c61cf52` | `0:7294`   |
+| `packages/views/projects/components/project-resources-github-ref.test.tsx`      | 22784 | `31eb71d1fb6e97419c034f34ae33f9367c291113d8c1abe4a40d096f7a361747` | `0:22784`  |
+| `packages/views/projects/components/project-resources-local-directory.test.tsx` | 16839 | `e7ce3bf1a37d5f2e2f2e7a113b1babd3ed883f2c93caa39ee845c3fafbe7f235` | `0:16839`  |
+| `packages/views/projects/components/project-resources-section.tsx`              | 44264 | `a1f0ab3cf70e7572f4edbef57f4dcf44ded22947171cffe6340557aebaa1f4b5` | `0:44264`  |
+| `packages/views/projects/components/project-row-actions.tsx`                    | 10896 | `a8dc13abcb19db5e41767a05bbcb1037d30cb416f2cabfc6bd5fd8769c1e60e0` | `0:10896`  |
+| `packages/views/projects/components/project-start-date-picker.tsx`              |  1663 | `067953db7ca01697d2ae47037c61d6910b1063d386a40fa9a7b80500155e4b32` | `0:1663`   |
+| `packages/views/projects/components/projects-intro.tsx`                         |  8021 | `cbbbaaea3827f511d1eeb34593333cc72b591293b12a7de8b517f564b04e5941` | `0:8021`   |
+| `packages/views/projects/components/projects-page-delete.test.tsx`              | 15504 | `00d18d4a110bf5497a1ce5850c6f111f92fb9b0491a6037e0972302f45952c6a` | `0:15504`  |
+| `packages/views/projects/components/projects-page.test.tsx`                     | 29633 | `0236405099f82e78611cb99e6b2688d78a1dc681398833697b0e7e9608793120` | `0:29633`  |
+| `packages/views/projects/components/projects-page.tsx`                          | 36695 | `3a3360b09bd366c3fcbb5057c5a3bd782168e7f910a435d79acc4bed21f0b37c` | `0:36695`  |

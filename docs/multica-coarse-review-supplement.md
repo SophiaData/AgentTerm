@@ -12,14 +12,14 @@ Multica 把 workflow handoff 建在普通 issue 状态更新之上。预览接�
 
 run 完成、issue 状态变化、reviewer 任务去重、GitHub checks、PR 合并及人工批准必须分别解释。复用原分册精读结论：provider 完成与 task completed 不自动代表 issue done 或人工通过。本批核心 brief 又明确写出 run 结束不会推进状态；进入下一步是 agent/member 显式写状态，或另一条 PR 合并同步链所致。
 
-| 事实 | 已证实现 | 不应推导出的保证 |
-|---|---|---|
-| workflow 下一步/返工 | `NextStatusKey`、`BackStatusKey` 决定 brief 中推荐的状态指令，目标 handler 可变化 | 人工已批准、只能走这两条边、旧 run 已物理停止 |
-| task completed | 原分册的任务终态与回执链 | issue 已验收、所有测试成功、获准合并/上线 |
-| reviewer head | SQL 选择一个当前 review head，已有精读证明其参与去重 | 对全部 PR 的批准票据，或 reviewer 必为人类 |
-| checks passed 展示 | 当前快照的聚合状态；`neutral/skipped` 也计入 passed | AgentTerm 所有必需校验都成功 |
-| 所有 linked PR merged | 满足额外配置/状态条件时直接更新 issue | Multica 执行了外部合并审批、PR 必须先经某 reviewer 同意 |
-| 人工确认 | 已读配置管理有角色门禁，普通状态写入有权限/状态/部分旧步骤检查 | 每次开工或上线均有可追溯且不可绕过的审批 |
+| 事实                  | 已证实现                                                                          | 不应推导出的保证                                        |
+| --------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| workflow 下一步/返工  | `NextStatusKey`、`BackStatusKey` 决定 brief 中推荐的状态指令，目标 handler 可变化 | 人工已批准、只能走这两条边、旧 run 已物理停止           |
+| task completed        | 原分册的任务终态与回执链                                                          | issue 已验收、所有测试成功、获准合并/上线               |
+| reviewer head         | SQL 选择一个当前 review head，已有精读证明其参与去重                              | 对全部 PR 的批准票据，或 reviewer 必为人类              |
+| checks passed 展示    | 当前快照的聚合状态；`neutral/skipped` 也计入 passed                               | AgentTerm 所有必需校验都成功                            |
+| 所有 linked PR merged | 满足额外配置/状态条件时直接更新 issue                                             | Multica 执行了外部合并审批、PR 必须先经某 reviewer 同意 |
+| 人工确认              | 已读配置管理有角色门禁，普通状态写入有权限/状态/部分旧步骤检查                    | 每次开工或上线均有可追溯且不可绕过的审批                |
 
 ## 2. 谁能触发 handoff，强制检查在哪里
 
@@ -39,14 +39,14 @@ run 完成、issue 状态变化、reviewer 任务去重、GitHub checks、PR 合
 
 证据：[issue.go](C:/Users/Administrator/.multica/server/server/internal/handler/issue.go:4077)、[issue_workflow_entry.go](C:/Users/Administrator/.multica/server/server/internal/handler/issue_workflow_entry.go:143)。普通 issue 更新入口沿用身份和资源可见性边界；原分册路由表只把部分 supplement/environment 写入口另标 Human。这里没有新增“只有 workflow owner 可移动状态”或“只有当前 reviewer 可批准”条件。**本批未重新打开路由、`loadIssueForUser`、`resolveActor` 底层，不能扩大成所有 guest/agent 均可写。** 对允许进入该更新入口的 member/agent，请求仍需通过本节检查。
 
-| 更新情形 | workflow 行为 |
-|---|---|
-| 同项目显式改变状态 | 目标 step 有 handler 时可改负责人，随后满足派发条件则启动运行 |
-| 同请求显式改 assignee，或 triage 分支 | 跳过自动 handoff，保留该分支的语义；不应把所有状态更新当自动交接 |
-| 移动项目 | 可映射兼容状态；只有显式 `enter_workflow_step` 才进入 handoff，普通项目移动属于行政调整 |
-| 沿用原状态 | 不因当前 workflow 后来不再列该状态就自动拒绝保存 |
-| named workflow | 新目标状态须在 workflow 中；Default 的兼容范围较宽 |
-| 成功解析为同 issue 的旧 run，且其绑定 step 已被移走 | 适用 workflow 下的显式状态写返回 `workflow_step_moved` 409 |
+| 更新情形                                            | workflow 行为                                                                           |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| 同项目显式改变状态                                  | 目标 step 有 handler 时可改负责人，随后满足派发条件则启动运行                           |
+| 同请求显式改 assignee，或 triage 分支               | 跳过自动 handoff，保留该分支的语义；不应把所有状态更新当自动交接                        |
+| 移动项目                                            | 可映射兼容状态；只有显式 `enter_workflow_step` 才进入 handoff，普通项目移动属于行政调整 |
+| 沿用原状态                                          | 不因当前 workflow 后来不再列该状态就自动拒绝保存                                        |
+| named workflow                                      | 新目标状态须在 workflow 中；Default 的兼容范围较宽                                      |
+| 成功解析为同 issue 的旧 run，且其绑定 step 已被移走 | 适用 workflow 下的显式状态写返回 `workflow_step_moved` 409                              |
 
 `agentRunOnIssue` 对非 agent、task ID 解析失败、查任务出错或任务不属于该 issue 返回 nil。旧步骤保护依赖成功识别 caller run；这不是所有异常都拒绝写入的实现。该 guard 在 apply 阶段运行；本批读到的后续 issue 行锁函数负责刷新未修改字段，没有重新计算该 guard。不能宣传它已消除所有“检查后状态又改变”的竞态。
 
@@ -101,11 +101,11 @@ issue 自动完成开关（612–651）使用 `requireUserID + loadIssueForUser`
 
 ### 5.1 三种 head/结论不能混用
 
-| 对象 | 真实绑定方式 | 局限 |
-|---|---|---|
-| PR 镜像 head | webhook 写入每 workspace 的 PR 行 | 是本地已接收的 head，不能保证永远等于远端此刻最新提交 |
-| checks 快照 head | 写时 SQL 以 PR id + 当前镜像 head CAS；读时响应要求 snapshot head 等于 current head | 不绑定审核人、base branch、部署目标或计划范围；同 head 下条件仍可能变化 |
-| reviewer 去重 head | issue 的一条候选 PR head | 不覆盖全部 PR 集合，不是 approval 记录 |
+| 对象               | 真实绑定方式                                                                        | 局限                                                                    |
+| ------------------ | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| PR 镜像 head       | webhook 写入每 workspace 的 PR 行                                                   | 是本地已接收的 head，不能保证永远等于远端此刻最新提交                   |
+| checks 快照 head   | 写时 SQL 以 PR id + 当前镜像 head CAS；读时响应要求 snapshot head 等于 current head | 不绑定审核人、base branch、部署目标或计划范围；同 head 下条件仍可能变化 |
+| reviewer 去重 head | issue 的一条候选 PR head                                                            | 不覆盖全部 PR 集合，不是 approval 记录                                  |
 
 [GetIssueReviewHeadSha](C:/Users/Administrator/.multica/server/server/pkg/db/queries/github.sql:235) 联合 GitHub/VCS，取非空 head，open/draft 优先，再按 `pr_updated_at DESC LIMIT 1`。没有活动 PR 时回退最新 closed/merged；没有带 head 的关联 PR 时返回无行。SQL 注释说明调用者退化为 `(issue_id, agent_id)` 去重；该 fallback 的调用实现本批未新读。相同更新时间未给额外排序键，选择的一条也不能当整组 PR 的版本标识。
 
@@ -135,17 +135,17 @@ GitHub webhook 对 check_suite/check_run/status 只排入权威 API 快照刷新
 
 以下是本次阅读导出的实现要求，不表示 Multica 或 AgentTerm 现有产品已经全部满足。开工和上线必须分别授权，普通 issue/status、run completed、PR merged、checks 展示不能代替这些授权。
 
-| 实施面 | 服务端必须强制的规则 | 页面需要表达的事实 |
-|---|---|---|
-| 开工确认 | 由有权的人类主体形成可追溯授权，绑定 workspace/issue revision、计划与允许改动范围、执行主体；在真正派发/开始时校验，不只在预览时检查 | 展示本次要做什么、交给谁、影响范围；预览与已批准是不同状态 |
-| 审批身份 | human 身份来自可信认证，不依据自报 actor、普通 user ID 或 prompt；agent/reviewer/squad 的建议不能自授执行与上线权 | 显示真实批准人、批准时间和批准对象，不把 agent 评语显示成人工通过 |
-| 状态与并发 | 需要审批的状态写入在事务/条件写内重验授权、revision 与当前 step；来源或权限解析失败阻止动作。可选 expected_revision 不能用作审批强约束 | 冲突时重新展示当前版本；不能无提示覆盖或自动沿用旧确认 |
-| 上线确认 | 独立批准具体待交付 artifact/commit，绑定仓库、PR 集合、head、目标环境、发布范围和验证结果；执行时再次核对 | 显示批准的版本与目标；明确“已合并”与“已获准上线” |
-| head/范围变化 | 审核对象、计划、head、PR 集合或关键权限变化后使旧确认失效；不要只用 issue 上最近一个 PR 的 head | 标出哪项改变导致需要重审；旧报告保留历史但不可继续放行 |
-| 必需校验 | 明确哪些检查必须成功、对应哪个版本；unknown/stale/缺失/无 checks 不自动通过，neutral/skipped 只按显式策略接受 | 区分成功、跳过、未运行、过期和失败；不把聚合 passed 冒充验证完毕 |
-| 拒绝与返工 | 持久记录拒绝理由和审核对象；回退状态不隐式批准新开工或上线。新结果重审，重跑保留来源与前次关系 | 分开展示拒绝、返工任务、重新提交和再次批准 |
-| 停止/恢复 | 交接、cancelled、停止 wakeup 和进程已停止分别记证据；需要停止旧执行时先拿物理清理确认，不确定则禁止有冲突的新动作 | 显示停止请求与已停止；不能在未确认清理时显示安全接管 |
-| 回执与恢复 | 持久任务终态与后续评论/事件/状态同步分别记结果；副作用失败应有有界重试或显式人工恢复，不只依赖下次同事件 | 展示已执行但同步失败，禁止把缺回执冒充验收通过 |
+| 实施面        | 服务端必须强制的规则                                                                                                                   | 页面需要表达的事实                                                |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| 开工确认      | 由有权的人类主体形成可追溯授权，绑定 workspace/issue revision、计划与允许改动范围、执行主体；在真正派发/开始时校验，不只在预览时检查   | 展示本次要做什么、交给谁、影响范围；预览与已批准是不同状态        |
+| 审批身份      | human 身份来自可信认证，不依据自报 actor、普通 user ID 或 prompt；agent/reviewer/squad 的建议不能自授执行与上线权                      | 显示真实批准人、批准时间和批准对象，不把 agent 评语显示成人工通过 |
+| 状态与并发    | 需要审批的状态写入在事务/条件写内重验授权、revision 与当前 step；来源或权限解析失败阻止动作。可选 expected_revision 不能用作审批强约束 | 冲突时重新展示当前版本；不能无提示覆盖或自动沿用旧确认            |
+| 上线确认      | 独立批准具体待交付 artifact/commit，绑定仓库、PR 集合、head、目标环境、发布范围和验证结果；执行时再次核对                              | 显示批准的版本与目标；明确“已合并”与“已获准上线”                  |
+| head/范围变化 | 审核对象、计划、head、PR 集合或关键权限变化后使旧确认失效；不要只用 issue 上最近一个 PR 的 head                                        | 标出哪项改变导致需要重审；旧报告保留历史但不可继续放行            |
+| 必需校验      | 明确哪些检查必须成功、对应哪个版本；unknown/stale/缺失/无 checks 不自动通过，neutral/skipped 只按显式策略接受                          | 区分成功、跳过、未运行、过期和失败；不把聚合 passed 冒充验证完毕  |
+| 拒绝与返工    | 持久记录拒绝理由和审核对象；回退状态不隐式批准新开工或上线。新结果重审，重跑保留来源与前次关系                                         | 分开展示拒绝、返工任务、重新提交和再次批准                        |
+| 停止/恢复     | 交接、cancelled、停止 wakeup 和进程已停止分别记证据；需要停止旧执行时先拿物理清理确认，不确定则禁止有冲突的新动作                      | 显示停止请求与已停止；不能在未确认清理时显示安全接管              |
+| 回执与恢复    | 持久任务终态与后续评论/事件/状态同步分别记结果；副作用失败应有有界重试或显式人工恢复，不只依赖下次同事件                               | 展示已执行但同步失败，禁止把缺回执冒充验收通过                    |
 
 多步骤实施清单可据此分为：确认页/审批记录 → 派发与开始校验 → 运行回执 → 交付审核页 → 上线审批与执行校验 → 返工和恢复页。本批只提供约束与证据，不改页面或产品。
 
@@ -176,51 +176,51 @@ GitHub webhook 对 check_suite/check_run/status 只排入权威 API 快照刷新
 
 下表由独立证据生成。“正文”仅指所列实际行段，不升级为全文件精读；“仅定位”指看到的符号行。未查看范围以正文补集记录，包括尚只看到符号而未看上下文的行。两个短 SQL 即便全行显示，仍保持本批粗读等级和零全文 ACK。
 
-| 文件（相对固定源码根） | 级别/总行数 | 已读正文行段 | 仅符号行（不含已读正文） |
-|---|---|---|---|
-| [server/internal/handler/github.go](C:/Users/Administrator/.multica/server/server/internal/handler/github.go:1) | 关键段粗读 / 2179 | 1–40, 193–323, 1250–1350, 1699–1888 | 无 |
-| [server/internal/handler/issue.go](C:/Users/Administrator/.multica/server/server/internal/handler/issue.go:289) | 关键段粗读 / 5580 | 289–341, 3787–3893, 4077–4120, 4135–4245, 4290–4475, 4720–4756 | 无 |
-| [server/internal/handler/issue_workflow.go](C:/Users/Administrator/.multica/server/server/internal/handler/issue_workflow.go:25) | 关键段粗读 / 1490 | 25–58, 440–469, 914–954, 1096–1190, 1400–1490 | 无 |
-| [server/internal/handler/issue_workflow_entry.go](C:/Users/Administrator/.multica/server/server/internal/handler/issue_workflow_entry.go:1) | 关键段粗读 / 435 | 1–237, 309–435 | 无 |
-| [server/internal/handler/pr_auto_complete.go](C:/Users/Administrator/.multica/server/server/internal/handler/pr_auto_complete.go:1) | 关键段粗读 / 697 | 1–57, 89–123, 158–327, 475–508, 537–560, 612–665 | 无 |
-| [server/internal/handler/vcs.go](C:/Users/Administrator/.multica/server/server/internal/handler/vcs.go:110) | 仅符号/定位 / 366 | 无 | 110, 160, 278, 304 |
-| [server/internal/handler/vcs_webhook.go](C:/Users/Administrator/.multica/server/server/internal/handler/vcs_webhook.go:244) | 关键段粗读 / 388 | 244–388 | 无 |
-| [server/internal/integrations/ghsnapshot/refresh.go](C:/Users/Administrator/.multica/server/server/internal/integrations/ghsnapshot/refresh.go:32) | 关键段粗读 / 636 | 32–56, 167–212, 236–309, 368–403, 405–462, 464–492 | 17–18, 25, 59, 66–68, 71, 87, 104, 111–116, 134, 141, 143, 145, 158, 214, 311–312, 314, 326, 341, 344, 353, 494, 507, 516, 522, 552, 558, 583, 600, 607, 615, 622, 627 |
-| [server/internal/issueworkflow/issueworkflow.go](C:/Users/Administrator/.multica/server/server/internal/issueworkflow/issueworkflow.go:149) | 关键段粗读 / 1017 | 149–178, 300–330, 511–546, 622–646, 794–961 | 无 |
-| [server/pkg/db/queries/github.sql](C:/Users/Administrator/.multica/server/server/pkg/db/queries/github.sql:91) | 关键段粗读 / 320 | 91–205, 235–261 | 5, 10, 19, 27, 31, 45, 48, 55, 67, 80, 83, 206, 263, 271, 284, 298, 305, 309, 313, 319 |
-| [server/pkg/db/queries/github_snapshot.sql](C:/Users/Administrator/.multica/server/server/pkg/db/queries/github_snapshot.sql:1) | 关键段粗读 / 148 | 1–148 | 无 |
-| [server/pkg/db/queries/pr_automation.sql](C:/Users/Administrator/.multica/server/server/pkg/db/queries/pr_automation.sql:1) | 关键段粗读 / 96 | 1–96 | 无 |
+| 文件（相对固定源码根）                                                                                                                             | 级别/总行数       | 已读正文行段                                                   | 仅符号行（不含已读正文）                                                                                                                                               |
+| -------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [server/internal/handler/github.go](C:/Users/Administrator/.multica/server/server/internal/handler/github.go:1)                                    | 关键段粗读 / 2179 | 1–40, 193–323, 1250–1350, 1699–1888                            | 无                                                                                                                                                                     |
+| [server/internal/handler/issue.go](C:/Users/Administrator/.multica/server/server/internal/handler/issue.go:289)                                    | 关键段粗读 / 5580 | 289–341, 3787–3893, 4077–4120, 4135–4245, 4290–4475, 4720–4756 | 无                                                                                                                                                                     |
+| [server/internal/handler/issue_workflow.go](C:/Users/Administrator/.multica/server/server/internal/handler/issue_workflow.go:25)                   | 关键段粗读 / 1490 | 25–58, 440–469, 914–954, 1096–1190, 1400–1490                  | 无                                                                                                                                                                     |
+| [server/internal/handler/issue_workflow_entry.go](C:/Users/Administrator/.multica/server/server/internal/handler/issue_workflow_entry.go:1)        | 关键段粗读 / 435  | 1–237, 309–435                                                 | 无                                                                                                                                                                     |
+| [server/internal/handler/pr_auto_complete.go](C:/Users/Administrator/.multica/server/server/internal/handler/pr_auto_complete.go:1)                | 关键段粗读 / 697  | 1–57, 89–123, 158–327, 475–508, 537–560, 612–665               | 无                                                                                                                                                                     |
+| [server/internal/handler/vcs.go](C:/Users/Administrator/.multica/server/server/internal/handler/vcs.go:110)                                        | 仅符号/定位 / 366 | 无                                                             | 110, 160, 278, 304                                                                                                                                                     |
+| [server/internal/handler/vcs_webhook.go](C:/Users/Administrator/.multica/server/server/internal/handler/vcs_webhook.go:244)                        | 关键段粗读 / 388  | 244–388                                                        | 无                                                                                                                                                                     |
+| [server/internal/integrations/ghsnapshot/refresh.go](C:/Users/Administrator/.multica/server/server/internal/integrations/ghsnapshot/refresh.go:32) | 关键段粗读 / 636  | 32–56, 167–212, 236–309, 368–403, 405–462, 464–492             | 17–18, 25, 59, 66–68, 71, 87, 104, 111–116, 134, 141, 143, 145, 158, 214, 311–312, 314, 326, 341, 344, 353, 494, 507, 516, 522, 552, 558, 583, 600, 607, 615, 622, 627 |
+| [server/internal/issueworkflow/issueworkflow.go](C:/Users/Administrator/.multica/server/server/internal/issueworkflow/issueworkflow.go:149)        | 关键段粗读 / 1017 | 149–178, 300–330, 511–546, 622–646, 794–961                    | 无                                                                                                                                                                     |
+| [server/pkg/db/queries/github.sql](C:/Users/Administrator/.multica/server/server/pkg/db/queries/github.sql:91)                                     | 关键段粗读 / 320  | 91–205, 235–261                                                | 5, 10, 19, 27, 31, 45, 48, 55, 67, 80, 83, 206, 263, 271, 284, 298, 305, 309, 313, 319                                                                                 |
+| [server/pkg/db/queries/github_snapshot.sql](C:/Users/Administrator/.multica/server/server/pkg/db/queries/github_snapshot.sql:1)                    | 关键段粗读 / 148  | 1–148                                                          | 无                                                                                                                                                                     |
+| [server/pkg/db/queries/pr_automation.sql](C:/Users/Administrator/.multica/server/server/pkg/db/queries/pr_automation.sql:1)                        | 关键段粗读 / 96   | 1–96                                                           | 无                                                                                                                                                                     |
 
 各文件未读正文补集（精确范围亦见 coverage.json）：
 
-| 文件 | 未读正文行段 |
-|---|---|
-| server/internal/handler/github.go | 41–192, 324–1249, 1351–1698, 1889–2179 |
-| server/internal/handler/issue.go | 1–288, 342–3786, 3894–4076, 4121–4134, 4246–4289, 4476–4719, 4757–5580 |
-| server/internal/handler/issue_workflow.go | 1–24, 59–439, 470–913, 955–1095, 1191–1399 |
-| server/internal/handler/issue_workflow_entry.go | 238–308 |
-| server/internal/handler/pr_auto_complete.go | 58–88, 124–157, 328–474, 509–536, 561–611, 666–697 |
-| server/internal/handler/vcs.go | 1–366 |
-| server/internal/handler/vcs_webhook.go | 1–243 |
-| server/internal/integrations/ghsnapshot/refresh.go | 1–31, 57–166, 213–235, 310–367, 404, 463, 493–636 |
-| server/internal/issueworkflow/issueworkflow.go | 1–148, 179–299, 331–510, 547–621, 647–793, 962–1017 |
-| server/pkg/db/queries/github.sql | 1–90, 206–234, 262–320 |
-| server/pkg/db/queries/github_snapshot.sql | 无 |
-| server/pkg/db/queries/pr_automation.sql | 无 |
+| 文件                                               | 未读正文行段                                                           |
+| -------------------------------------------------- | ---------------------------------------------------------------------- |
+| server/internal/handler/github.go                  | 41–192, 324–1249, 1351–1698, 1889–2179                                 |
+| server/internal/handler/issue.go                   | 1–288, 342–3786, 3894–4076, 4121–4134, 4246–4289, 4476–4719, 4757–5580 |
+| server/internal/handler/issue_workflow.go          | 1–24, 59–439, 470–913, 955–1095, 1191–1399                             |
+| server/internal/handler/issue_workflow_entry.go    | 238–308                                                                |
+| server/internal/handler/pr_auto_complete.go        | 58–88, 124–157, 328–474, 509–536, 561–611, 666–697                     |
+| server/internal/handler/vcs.go                     | 1–366                                                                  |
+| server/internal/handler/vcs_webhook.go             | 1–243                                                                  |
+| server/internal/integrations/ghsnapshot/refresh.go | 1–31, 57–166, 213–235, 310–367, 404, 463, 493–636                      |
+| server/internal/issueworkflow/issueworkflow.go     | 1–148, 179–299, 331–510, 547–621, 647–793, 962–1017                    |
+| server/pkg/db/queries/github.sql                   | 1–90, 206–234, 262–320                                                 |
+| server/pkg/db/queries/github_snapshot.sql          | 无                                                                     |
+| server/pkg/db/queries/pr_automation.sql            | 无                                                                     |
 
 SHA-256（工作区原始字节 / 固定 HEAD Git blob）：
 
-| 文件 | 工作区 SHA-256 | HEAD 内容 SHA-256 |
-|---|---|---|
-| server/internal/handler/github.go | `452fb410f474175558d227ada63b149cfb4a023edf2013872b45f9486e148df2` | `43d5c35e7b39853aee0129c4883af130ae6da87a8e4cf6c6fd8c17ebab56cc74` |
-| server/internal/handler/issue.go | `fe27913a167f13ae16937d11a6e939f409589f3345f8ed7e7ab1df997d77ac90` | `f670af917b50c21b6a99a6c4fdb263328c17f70f12e085401aef7ce7c91d72d6` |
-| server/internal/handler/issue_workflow.go | `33aa7e3a039cb9c00fee5302d8d1abc4c8fd0156022bd5b0b139c9fbff0b87de` | `7d0fb007988d894602cd611749b3cf56f8de6fad42b8f4b39cb445b6215fb2c9` |
-| server/internal/handler/issue_workflow_entry.go | `7f4db365e3559d3bea6f7e3cc847a734c6eac682b9bf803939d9de60b5c0ef03` | `394a663758a727858e94c91b389655d1149cf0ca8a8f4eafdc67b3b2d477f049` |
-| server/internal/handler/pr_auto_complete.go | `7fc52e2f4c7a258afd4175bc0437cbe399926ec4559e523a5f729dd830c9cc25` | `a87fad76b4e4a8d277a0ff7a6985a492725f49fe7e24c04dc99c91a5736a1d5a` |
-| server/internal/handler/vcs.go | `302cbe582e1700de58ebf37db3685b49711cfdee9465a296ed0be08c8fae706a` | `f1465ff5715183b581b2d4bf6d8cae2c931f8b8e34e58f01f96c0ed2dbb2ed54` |
-| server/internal/handler/vcs_webhook.go | `c4e4a4f69091f8dcfd0ca77b05abfb216e7a52de7187b1c987609f0e4047d4d5` | `d5d5b8f6e6c4ce552e53db66df2928db3da72820e4dad4ca419ea6b22d76fa17` |
+| 文件                                               | 工作区 SHA-256                                                     | HEAD 内容 SHA-256                                                  |
+| -------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| server/internal/handler/github.go                  | `452fb410f474175558d227ada63b149cfb4a023edf2013872b45f9486e148df2` | `43d5c35e7b39853aee0129c4883af130ae6da87a8e4cf6c6fd8c17ebab56cc74` |
+| server/internal/handler/issue.go                   | `fe27913a167f13ae16937d11a6e939f409589f3345f8ed7e7ab1df997d77ac90` | `f670af917b50c21b6a99a6c4fdb263328c17f70f12e085401aef7ce7c91d72d6` |
+| server/internal/handler/issue_workflow.go          | `33aa7e3a039cb9c00fee5302d8d1abc4c8fd0156022bd5b0b139c9fbff0b87de` | `7d0fb007988d894602cd611749b3cf56f8de6fad42b8f4b39cb445b6215fb2c9` |
+| server/internal/handler/issue_workflow_entry.go    | `7f4db365e3559d3bea6f7e3cc847a734c6eac682b9bf803939d9de60b5c0ef03` | `394a663758a727858e94c91b389655d1149cf0ca8a8f4eafdc67b3b2d477f049` |
+| server/internal/handler/pr_auto_complete.go        | `7fc52e2f4c7a258afd4175bc0437cbe399926ec4559e523a5f729dd830c9cc25` | `a87fad76b4e4a8d277a0ff7a6985a492725f49fe7e24c04dc99c91a5736a1d5a` |
+| server/internal/handler/vcs.go                     | `302cbe582e1700de58ebf37db3685b49711cfdee9465a296ed0be08c8fae706a` | `f1465ff5715183b581b2d4bf6d8cae2c931f8b8e34e58f01f96c0ed2dbb2ed54` |
+| server/internal/handler/vcs_webhook.go             | `c4e4a4f69091f8dcfd0ca77b05abfb216e7a52de7187b1c987609f0e4047d4d5` | `d5d5b8f6e6c4ce552e53db66df2928db3da72820e4dad4ca419ea6b22d76fa17` |
 | server/internal/integrations/ghsnapshot/refresh.go | `b2472151b91124a2b80a1671638155d042dd919fe57a1cd56efffa5a0c8ec059` | `72a71462380315a3b414ccda9a06e72b7f6b9610c38cd0fe84972903d9edc018` |
-| server/internal/issueworkflow/issueworkflow.go | `61d08a7907b9a1c268d82de8df597c93061682e167ed3691ed5ca64d10ec6a8f` | `c195794906f6c2ef340717adf599d23af997200f5a8fbc22626178ac6801a703` |
-| server/pkg/db/queries/github.sql | `7238d0f79143ebd9374546cdbe8d97cc8f853c991a988ce343f8fe1df29e32e9` | `cff16737564e7b18414d10c2693220c8b6658ddec92ba7ded3aed88cc412fbf1` |
-| server/pkg/db/queries/github_snapshot.sql | `7829dbf2a5fc406f5e9d8c248bb528db2b46958cd098b74efe591f488877fbdf` | `477a4f2fe18635cedb29532cf7b0aa2d7857d1ea207295ff3a0f7dec2add4330` |
-| server/pkg/db/queries/pr_automation.sql | `381ad771f2073802af549e676fa9fbe2697c03d9c01883b583245bb379e674b9` | `abaff8a45a22c0d7841cee77684a7f1d2f7c2d2b3b2cfb05ab4a2a71a6947947` |
+| server/internal/issueworkflow/issueworkflow.go     | `61d08a7907b9a1c268d82de8df597c93061682e167ed3691ed5ca64d10ec6a8f` | `c195794906f6c2ef340717adf599d23af997200f5a8fbc22626178ac6801a703` |
+| server/pkg/db/queries/github.sql                   | `7238d0f79143ebd9374546cdbe8d97cc8f853c991a988ce343f8fe1df29e32e9` | `cff16737564e7b18414d10c2693220c8b6658ddec92ba7ded3aed88cc412fbf1` |
+| server/pkg/db/queries/github_snapshot.sql          | `7829dbf2a5fc406f5e9d8c248bb528db2b46958cd098b74efe591f488877fbdf` | `477a4f2fe18635cedb29532cf7b0aa2d7857d1ea207295ff3a0f7dec2add4330` |
+| server/pkg/db/queries/pr_automation.sql            | `381ad771f2073802af549e676fa9fbe2697c03d9c01883b583245bb379e674b9` | `abaff8a45a22c0d7841cee77684a7f1d2f7c2d2b3b2cfb05ab4a2a71a6947947` |

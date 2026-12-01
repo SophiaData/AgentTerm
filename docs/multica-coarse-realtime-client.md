@@ -6,14 +6,14 @@
 
 ## 已见主链
 
-| 链路 | 实际调用与状态 | 可复用设计与边界 |
-|---|---|---|
-| WS连接 | WSProvider → WSClient，按用户/workspace slug切换；connecting/connected/reconnecting，未需要连接为offline | 认证确认才connected；重连1秒指数退避、±20%抖动、上限30秒，重连通知上层；本层没有事件持久水位 |
-| 页面恢复 | WSClient.onReconnect → useRealtimeSync → invalidateWorkspaceScopedQueries | 当前空间各业务前缀及无wsId的timeline/chat/task等分别失效；新WS实例也触发，首实例跳过；失效不是所有数据已重取完成 |
-| Issue实体 | issue:updated → onIssueUpdated → applyIssueChange | 每个投影按revision接受更新；确定的已载行就地patch，未知成员/窗口顺序/计数依服务重取；广播blocked_by不直接当本读者可见关系 |
-| 属性保存 | 前批mutation成功 → onIssuePropertiesChanged，与WS属性事件共用入口 | 辅助事件记录单独revision，不能抬高完整Issue版本；patch已载投影后标落后owner stale，并刷新属性筛选/排序/表格/子项等 |
-| Query默认 | createQueryClient：staleTime Infinity、gc10分钟、query retry1、mutation retry false | 需要显式领域失效；table错误等待手工重试，children每次挂载刷新；不能声称所有HTTP响应具备全局revision拦截 |
-| 搜索索引 | WSProvider → useLocalSearchIndexSync → LocalSearchIndexClient；SearchIndexHost → WorkspaceIndex → tab API | manifest建立起点，snapshot分页完成后changes追赶；410重建、403/404停本地、网络退避。worker装配细节未读，host/sync合同与实际API委托已见 |
+| 链路      | 实际调用与状态                                                                                            | 可复用设计与边界                                                                                                                      |
+| --------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| WS连接    | WSProvider → WSClient，按用户/workspace slug切换；connecting/connected/reconnecting，未需要连接为offline  | 认证确认才connected；重连1秒指数退避、±20%抖动、上限30秒，重连通知上层；本层没有事件持久水位                                          |
+| 页面恢复  | WSClient.onReconnect → useRealtimeSync → invalidateWorkspaceScopedQueries                                 | 当前空间各业务前缀及无wsId的timeline/chat/task等分别失效；新WS实例也触发，首实例跳过；失效不是所有数据已重取完成                      |
+| Issue实体 | issue:updated → onIssueUpdated → applyIssueChange                                                         | 每个投影按revision接受更新；确定的已载行就地patch，未知成员/窗口顺序/计数依服务重取；广播blocked_by不直接当本读者可见关系             |
+| 属性保存  | 前批mutation成功 → onIssuePropertiesChanged，与WS属性事件共用入口                                         | 辅助事件记录单独revision，不能抬高完整Issue版本；patch已载投影后标落后owner stale，并刷新属性筛选/排序/表格/子项等                    |
+| Query默认 | createQueryClient：staleTime Infinity、gc10分钟、query retry1、mutation retry false                       | 需要显式领域失效；table错误等待手工重试，children每次挂载刷新；不能声称所有HTTP响应具备全局revision拦截                               |
+| 搜索索引  | WSProvider → useLocalSearchIndexSync → LocalSearchIndexClient；SearchIndexHost → WorkspaceIndex → tab API | manifest建立起点，snapshot分页完成后changes追赶；410重建、403/404停本地、网络退避。worker装配细节未读，host/sync合同与实际API委托已见 |
 
 证据R001–R023；每条实际行段/SHA/层级在独立evidence。首轮符号索引输出截断未计正文，R007/R008交界重复1行单列，不增加覆盖。旧[mutation补充](multica-coarse-mutations-supplement.md)保持冻结；本篇接续其中属性更新器/全局query缺口，未重写旧结论。
 
@@ -93,30 +93,30 @@ issueDetailOptions只是`api.getIssue(id)`。本批所见没有全局structuralS
 
 ## 7. 索引失败、重建与访问变化
 
-| 事件/失败 | 已见前端动作 | 实现要求/限制 |
-|---|---|---|
-| changes 410 | reset meta、清engine/loadedCursor、loading、立即计划重建 | 保留明确恢复状态；不把旧cursor继续当有效水位 |
-| 403/404 | reset副本、清内存、unavailable；1小时内不重试同步 | 可表示失权/删除/服务停用，不能只写“网络离线”；删除异常被catch，不能据分支断言物理副本已删 |
-| 网络/503/无可用tab | 5秒指数退避至5分钟的基值，再乘0.5–1.5 jitter | 实际最大随机delay可到7.5分钟；不同于WS重连的硬上限30秒 |
-| 超500MiB文本预算 | reset并记tooLargeAt，清engine、too_large，24小时后可重新量 | 数字是源码常量，不是本机实测或容量事实；超限回服务搜索 |
-| worker不可用/搜索超时 | client返回null →服务搜索 | 不把超时当真实无结果；服务搜索失败仍需页面可见 |
-| workspace删除/自己被移除 | realtime调用forget index、清工作区storage，重新查询workspace列表并整页导航 | 自发删除由mutation处理，避免两路导航竞争。重定位失败回执/旧workspace事件时序实施时验 |
-| workspace列表prune | 清列表外副本，但host保留仍有活跃port的key | 不能把“列表已移除”当实时销毁当前副本的唯一证明；还依赖明确失权事件或403/404 |
+| 事件/失败                | 已见前端动作                                                               | 实现要求/限制                                                                             |
+| ------------------------ | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| changes 410              | reset meta、清engine/loadedCursor、loading、立即计划重建                   | 保留明确恢复状态；不把旧cursor继续当有效水位                                              |
+| 403/404                  | reset副本、清内存、unavailable；1小时内不重试同步                          | 可表示失权/删除/服务停用，不能只写“网络离线”；删除异常被catch，不能据分支断言物理副本已删 |
+| 网络/503/无可用tab       | 5秒指数退避至5分钟的基值，再乘0.5–1.5 jitter                               | 实际最大随机delay可到7.5分钟；不同于WS重连的硬上限30秒                                    |
+| 超500MiB文本预算         | reset并记tooLargeAt，清engine、too_large，24小时后可重新量                 | 数字是源码常量，不是本机实测或容量事实；超限回服务搜索                                    |
+| worker不可用/搜索超时    | client返回null →服务搜索                                                   | 不把超时当真实无结果；服务搜索失败仍需页面可见                                            |
+| workspace删除/自己被移除 | realtime调用forget index、清工作区storage，重新查询workspace列表并整页导航 | 自发删除由mutation处理，避免两路导航竞争。重定位失败回执/旧workspace事件时序实施时验      |
+| workspace列表prune       | 清列表外副本，但host保留仍有活跃port的key                                  | 不能把“列表已移除”当实时销毁当前副本的唯一证明；还依赖明确失权事件或403/404               |
 
 hooks注释“membership是唯一访问边界”不能当作所有项目私有权限的事实。项目成员范围变化、撤权离线期间、已载搜索结果继续显示多久，需要和服务端权限合同一起核；这是真实尚未完成的**端到端保证**，不是未读完前端所有文件，也不阻塞先实现带身份隔离/服务降级的框架。
 
 ## 8. 可直接用于AgentTerm的设计与实施时验收
 
-| 设计责任 | 可复用规则 | 实现时最小验收（本轮均未执行） |
-|---|---|---|
-| 连接与数据状态 | 分开连接恢复和数据恢复，按workspace重绑 | 首次失败恢复、切空间、退出重登；connected期间查询失败仍能显示过期/错误 |
-| 写回与事件共用路径 | 保存回执和WS进入同一个实体/投影协调入口 | 本地保存后自事件重复、远端更新、旧revision迟到，不重复计数或覆盖新对象 |
-| 完整/辅助revision | 辅助变更不冒充完整snapshot，完整回读追平才清水位 | 属性rev12后完整rev11再rev12，标题与属性都能收敛；无revision旧端事件改走重取 |
-| 筛选与分页 | 只patch确定已载实体，未知成员/顺序重新查 | 跨分组/视图/项目移动，目标页未加载、table尾cursor失效、错误页显式Retry |
-| 失败后恢复 | cache回滚、草稿保留、服务调和是不同责任 | 网络丢回执不重复写；多Issue失败/WS交错后所有投影回读；保留用户输入 |
-| 本地搜索 | 完整快照+changes cursor，未ready/太旧/故障回服务端 | bootstrap中断续传、410重建、403/404停本地、worker失败、超预算、服务也离线 |
-| 身份与访问 | user/workspace命名空间、显式forget、权限变化重查 | 当前/非当前workspace撤权、活跃tab保留例外、同用户多窗/换用户，旧查询不能可点越权对象 |
-| AgentTerm现有执行约束 | UI缓存只呈现，审批/单占用/三轮/08–23/旧TaskRef权威仍在可信执行层 | 重连/重放/页面恢复不重复领单，不据WS事件释放占用或生成批准 |
+| 设计责任              | 可复用规则                                                       | 实现时最小验收（本轮均未执行）                                                       |
+| --------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| 连接与数据状态        | 分开连接恢复和数据恢复，按workspace重绑                          | 首次失败恢复、切空间、退出重登；connected期间查询失败仍能显示过期/错误               |
+| 写回与事件共用路径    | 保存回执和WS进入同一个实体/投影协调入口                          | 本地保存后自事件重复、远端更新、旧revision迟到，不重复计数或覆盖新对象               |
+| 完整/辅助revision     | 辅助变更不冒充完整snapshot，完整回读追平才清水位                 | 属性rev12后完整rev11再rev12，标题与属性都能收敛；无revision旧端事件改走重取          |
+| 筛选与分页            | 只patch确定已载实体，未知成员/顺序重新查                         | 跨分组/视图/项目移动，目标页未加载、table尾cursor失效、错误页显式Retry               |
+| 失败后恢复            | cache回滚、草稿保留、服务调和是不同责任                          | 网络丢回执不重复写；多Issue失败/WS交错后所有投影回读；保留用户输入                   |
+| 本地搜索              | 完整快照+changes cursor，未ready/太旧/故障回服务端               | bootstrap中断续传、410重建、403/404停本地、worker失败、超预算、服务也离线            |
+| 身份与访问            | user/workspace命名空间、显式forget、权限变化重查                 | 当前/非当前workspace撤权、活跃tab保留例外、同用户多窗/换用户，旧查询不能可点越权对象 |
+| AgentTerm现有执行约束 | UI缓存只呈现，审批/单占用/三轮/08–23/旧TaskRef权威仍在可信执行层 | 重连/重放/页面恢复不重复领单，不据WS事件释放占用或生成批准                           |
 
 ## 9. 真正未闭合主链与实现时核项分开
 
@@ -142,17 +142,17 @@ hooks注释“membership是唯一访问边界”不能当作所有项目私有�
 
 ## 附录：本批实际查看文件
 
-| 源码相对路径 | 显示行段 | SHA256 | 证据/层级 |
-|---|---|---|---|
-| `packages/core/realtime/provider.tsx` | 1-217 | `95bfc19989380f12e21349495794285753c5440d921f0c36c55e335b57e88f74` | R001；关键链粗读 |
-| `packages/core/api/ws-client.ts` | 1-170,171-303 | `279bb0f83c54c77425f9b04ab3d7ad2b2abca4b7f7c8e12db8a812bbbfd1f9db` | R002,R003；关键链粗读 |
-| `packages/core/issues/ws-updaters.ts` | 1-220,221-386,387-424,425-462,463-489,490-550,702-786,880-904 | `3c702b3990cc4db3088dff336659c9374827cabf5a728ac8c9382583f21c30fa` | R004,R005,R006；关键链粗读 |
-| `packages/core/issues/cache-coordinator.ts` | 1-110,111-184,241-405,405-581,582-625,626-677,678-746 | `52b93c4979145cc98f0c40623b37e2ba61a2859541f9d08c5ac41ec11cc9de65` | R007,R008,R022；关键链粗读 |
-| `packages/core/query-client.ts` | 1-46 | `90424961580d623f5b830dfe5b594888582d86446fd5568a765a28d3851da6c8` | R009；关键链粗读 |
-| `packages/core/issues/queries.ts` | 51-95,305-367,387-404,504-530,579-596 | `1fd0c8d3d652e8d41e07ff8af10e5d17cb93f434ea1c23637cc0f8ef468f0d5a` | R010；关键链粗读 |
+| 源码相对路径                                  | 显示行段                                                                                        | SHA256                                                             | 证据/层级                       |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------- |
+| `packages/core/realtime/provider.tsx`         | 1-217                                                                                           | `95bfc19989380f12e21349495794285753c5440d921f0c36c55e335b57e88f74` | R001；关键链粗读                |
+| `packages/core/api/ws-client.ts`              | 1-170,171-303                                                                                   | `279bb0f83c54c77425f9b04ab3d7ad2b2abca4b7f7c8e12db8a812bbbfd1f9db` | R002,R003；关键链粗读           |
+| `packages/core/issues/ws-updaters.ts`         | 1-220,221-386,387-424,425-462,463-489,490-550,702-786,880-904                                   | `3c702b3990cc4db3088dff336659c9374827cabf5a728ac8c9382583f21c30fa` | R004,R005,R006；关键链粗读      |
+| `packages/core/issues/cache-coordinator.ts`   | 1-110,111-184,241-405,405-581,582-625,626-677,678-746                                           | `52b93c4979145cc98f0c40623b37e2ba61a2859541f9d08c5ac41ec11cc9de65` | R007,R008,R022；关键链粗读      |
+| `packages/core/query-client.ts`               | 1-46                                                                                            | `90424961580d623f5b830dfe5b594888582d86446fd5568a765a28d3851da6c8` | R009；关键链粗读                |
+| `packages/core/issues/queries.ts`             | 51-95,305-367,387-404,504-530,579-596                                                           | `1fd0c8d3d652e8d41e07ff8af10e5d17cb93f434ea1c23637cc0f8ef468f0d5a` | R010；关键链粗读                |
 | `packages/core/realtime/use-realtime-sync.ts` | 39-70,698-742,743-759,760-768,780-910,932-989,1029-1054,1200-1248,1280-1418,1596-1679,2205-2258 | `066ee28d63b45baf9d128b8fb090b9b8889c80293afe22eb95c1233da2bd8c9c` | R011,R012,R013,R023；关键链粗读 |
-| `packages/core/search-index/hooks.ts` | 1-70 | `2d86405b1bcd557b3ad3630edbd5c6101e9cfedef31d0100cccf8cf9b6a5a949` | R014；关键链粗读 |
-| `packages/core/search-index/instance.ts` | 1-52 | `6f258326a6ca20a17c7e9acca84cf9d9edb0c5724e4189d2d937128ffb0bd953` | R015；关键链粗读 |
-| `packages/core/search-index/client.ts` | 1-260,261-317 | `526af41304415853cbbde0675444ffadbe190afa4bc64cd68b6acc10171e31c3` | R016,R021；关键链粗读 |
-| `packages/core/search-index/sync.ts` | 1-224,225-385 | `4f382b5ed1e3028b7153f16a3b520ed1abd237c2b8cf317f3ced982bf788ec8e` | R017,R018；关键链粗读 |
-| `packages/core/search-index/host.ts` | 1-184,185-329 | `91d1d9bb453999a8690b4a444ab3a6a12e1bdb2adc799f4140207cd1fab76698` | R019,R020；关键链粗读 |
+| `packages/core/search-index/hooks.ts`         | 1-70                                                                                            | `2d86405b1bcd557b3ad3630edbd5c6101e9cfedef31d0100cccf8cf9b6a5a949` | R014；关键链粗读                |
+| `packages/core/search-index/instance.ts`      | 1-52                                                                                            | `6f258326a6ca20a17c7e9acca84cf9d9edb0c5724e4189d2d937128ffb0bd953` | R015；关键链粗读                |
+| `packages/core/search-index/client.ts`        | 1-260,261-317                                                                                   | `526af41304415853cbbde0675444ffadbe190afa4bc64cd68b6acc10171e31c3` | R016,R021；关键链粗读           |
+| `packages/core/search-index/sync.ts`          | 1-224,225-385                                                                                   | `4f382b5ed1e3028b7153f16a3b520ed1abd237c2b8cf317f3ced982bf788ec8e` | R017,R018；关键链粗读           |
+| `packages/core/search-index/host.ts`          | 1-184,185-329                                                                                   | `91d1d9bb453999a8690b4a444ab3a6a12e1bdb2adc799f4140207cd1fab76698` | R019,R020；关键链粗读           |

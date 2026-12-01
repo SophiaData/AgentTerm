@@ -19,14 +19,14 @@
 
 ## 2. 入口与真实调用链
 
-| 模块 | 入口及本范围真实调用 | 范围外衔接 |
-|---|---|---|
-| permissions | useCurrentMember(wsId) → useAuthStore.user.id + memberListOptions → members.find(user_id) → 纯规则 Decision；useAgentPermissions/useSkillPermissions 封装资源动作 | API/服务端权限、视图是否等待 loading、成员变更事件 |
-| auth | 应用 createAuthStore → registerAuthStore → useAuthStore Proxy；登录方法 → API → 可选 token 写入 → onLogin → analytics → 状态更新 | 应用启动注册、AuthInitializer、API 401 hook、onLogin/onLogout/onSessionExpired 回调内容 |
-| workspace 查询 | workspaceListOptions → api.listWorkspaces；workspaceBySlugOptions 在同一个 list key 上 select；useWorkspaceList 暴露权威快照状态 | URL/Provider 与 API workspace 上下文、全局 QueryClient 默认策略 |
-| workspace 删除/离开 | mutation → API 成功 → forgetLocalSearchIndex；删除额外 clearWorkspaceStorage(defaultStorage, 捕获的slug) | 搜索索引实现前组已读；storage-cleanup 与实时删除处理器本组未读 |
-| issue-statuses | useIssueStatuses(wsId) → listIssueStatuses(true) → select statuses → buildIssueStatusCatalog → category/label/color/icon | normalizeIssueStatusCategory、默认状态配置与服务端状态行为 |
-| 状态写入 | useCatalogCache 取当前 wsId → API 写入 + 局部缓存更新；失败 invalidate；成功依赖 issue_status:changed 的后续刷新 | 实时事件生产与消费、API 与 SQL 事务/排序 |
+| 模块                | 入口及本范围真实调用                                                                                                                                              | 范围外衔接                                                                              |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| permissions         | useCurrentMember(wsId) → useAuthStore.user.id + memberListOptions → members.find(user_id) → 纯规则 Decision；useAgentPermissions/useSkillPermissions 封装资源动作 | API/服务端权限、视图是否等待 loading、成员变更事件                                      |
+| auth                | 应用 createAuthStore → registerAuthStore → useAuthStore Proxy；登录方法 → API → 可选 token 写入 → onLogin → analytics → 状态更新                                  | 应用启动注册、AuthInitializer、API 401 hook、onLogin/onLogout/onSessionExpired 回调内容 |
+| workspace 查询      | workspaceListOptions → api.listWorkspaces；workspaceBySlugOptions 在同一个 list key 上 select；useWorkspaceList 暴露权威快照状态                                  | URL/Provider 与 API workspace 上下文、全局 QueryClient 默认策略                         |
+| workspace 删除/离开 | mutation → API 成功 → forgetLocalSearchIndex；删除额外 clearWorkspaceStorage(defaultStorage, 捕获的slug)                                                          | 搜索索引实现前组已读；storage-cleanup 与实时删除处理器本组未读                          |
+| issue-statuses      | useIssueStatuses(wsId) → listIssueStatuses(true) → select statuses → buildIssueStatusCatalog → category/label/color/icon                                          | normalizeIssueStatusCategory、默认状态配置与服务端状态行为                              |
+| 状态写入            | useCatalogCache 取当前 wsId → API 写入 + 局部缓存更新；失败 invalidate；成功依赖 issue_status:changed 的后续刷新                                                  | 实时事件生产与消费、API 与 SQL 事务/排序                                                |
 
 Workspace ID 用于查询 key；slug 用于路由和部分持久化命名；user ID 用于当前成员匹配。三者不能互换。账号级的 workspace list、my invitations key 本身没有 user ID。仅改变 key 不会主动擦除旧缓存，身份隔离与账号清理仍要看应用层。
 
@@ -44,19 +44,19 @@ useIsGuest(wsId) 只有 wsId 和 userId 都存在才启用查询；members 未�
 
 ### 3.2 权限矩阵与顺序
 
-| 动作 | 实际允许条件/顺序 | 关键边界 |
-|---|---|---|
-| canEditAgent | user 非空 → guest 拒绝 → workspace owner/admin 或 agent.owner_id 匹配允许 | guest 拒绝在资源 owner 前；role=null 的资源 owner 仍可允许 |
-| canAssignAgentToIssue | user 非空 → guest 拒绝 → agent owner 允许 → private 拒绝 → public_to grants | workspace admin 不自动获得别人 private agent 的调用权；不由 derived visibility 决定 |
-| public_to workspace grant | targets 含 workspace 且 role 非 null | 非成员/成员加载未定 role=null 拒绝 not_member；guest 已在前面拒绝 |
-| public_to member grant | target_type=member 且 target_id=userId | 此分支未额外要求 role 非 null；team target 在 v1 不授予权限 |
-| canEditSkill/canDeleteSkill | user 非空 → guest 拒绝 → owner/admin 或 created_by=userId | creator 为 null 时普通成员不允许；delete 直接复用 edit |
-| canDeleteRuntime | user 非空 → guest 拒绝 → owner/admin 或 runtime.owner_id=userId | 不证明 runtime 可用性或任务路由条件 |
-| canEditComment | user 非空，必须 author_type=member，然后作者本人或 owner/admin | agent 作者的评论任何人类角色均不能 edit |
-| canDeleteComment | user 非空，member 作者本人或 owner/admin | owner/admin 可删除 agent 评论；guest 可删自己的 member 评论 |
-| workspace settings/manage members | role=owner/admin | 这些函数不检查 userId，依赖上下文一致性 |
-| workspace delete | role=owner | admin 无删除权限；函数同样不检查 userId |
-| canChangeMemberRole | 先 canManageMembers；目标当前是 owner 时，操作者须 owner 且 ownerCount>1 | 入参没有目标新 role，因此不能由本函数证明“admin 不能将 member 提升为 owner” |
+| 动作                              | 实际允许条件/顺序                                                           | 关键边界                                                                            |
+| --------------------------------- | --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| canEditAgent                      | user 非空 → guest 拒绝 → workspace owner/admin 或 agent.owner_id 匹配允许   | guest 拒绝在资源 owner 前；role=null 的资源 owner 仍可允许                          |
+| canAssignAgentToIssue             | user 非空 → guest 拒绝 → agent owner 允许 → private 拒绝 → public_to grants | workspace admin 不自动获得别人 private agent 的调用权；不由 derived visibility 决定 |
+| public_to workspace grant         | targets 含 workspace 且 role 非 null                                        | 非成员/成员加载未定 role=null 拒绝 not_member；guest 已在前面拒绝                   |
+| public_to member grant            | target_type=member 且 target_id=userId                                      | 此分支未额外要求 role 非 null；team target 在 v1 不授予权限                         |
+| canEditSkill/canDeleteSkill       | user 非空 → guest 拒绝 → owner/admin 或 created_by=userId                   | creator 为 null 时普通成员不允许；delete 直接复用 edit                              |
+| canDeleteRuntime                  | user 非空 → guest 拒绝 → owner/admin 或 runtime.owner_id=userId             | 不证明 runtime 可用性或任务路由条件                                                 |
+| canEditComment                    | user 非空，必须 author_type=member，然后作者本人或 owner/admin              | agent 作者的评论任何人类角色均不能 edit                                             |
+| canDeleteComment                  | user 非空，member 作者本人或 owner/admin                                    | owner/admin 可删除 agent 评论；guest 可删自己的 member 评论                         |
+| workspace settings/manage members | role=owner/admin                                                            | 这些函数不检查 userId，依赖上下文一致性                                             |
+| workspace delete                  | role=owner                                                                  | admin 无删除权限；函数同样不检查 userId                                             |
+| canChangeMemberRole               | 先 canManageMembers；目标当前是 owner 时，操作者须 owner 且 ownerCount>1    | 入参没有目标新 role，因此不能由本函数证明“admin 不能将 member 提升为 owner”         |
 
 canAssignAgentToIssue 的 invocation_targets 缺失按空数组处理，避免旧 payload 抛错；agent owner 的早返回仍允许。workspace grant 在 member grant 前执行：若同时出现 workspace grant 且 role=null，该分支会先拒绝，不继续匹配 member grant。资源调用规则未检查 runtime 绑定、健康状态或任务排队，不能把 canAssign 视为完整执行可行性。
 
@@ -84,13 +84,13 @@ auth/index.ts 用模块 _store 保存实例，registerAuthStore 赋值。useAuth
 
 store.ts 初始 user=null、isLoading=true、status=authenticating、retryGeneration=0、expired=false。AuthStatus 包含 recovering，但本文件没有设置 recovering 的动作；外围恢复管理器尚未读。retryAuthentication 只增加 generation 并发布 authenticating/loading，不执行网络请求，也不先清 user。
 
-| 方法 | 顺序与状态变化 | 失败/接入边界 |
-|---|---|---|
-| sendCode | await api.sendCode(email) | 无内部 catch、无 store loading 变化 |
-| verifyCode / loginWithGoogle | API 返回 token/user；非 cookieAuth 才写 storage 并 api.setToken；onLogin；identifyAnalytics；设 authenticated、expired=false | API/存储/回调同步异常均未在本层包裹；cookieAuth 省略 token 持久化 |
-| loginWithToken | 总是先写 storage、api.setToken，再 getMe；后续 onLogin/analytics/set | 不受 cookieAuth 开关限制；getMe 被拒自身无 catch 清理，依赖 API 401 hook 调 sessionExpired |
-| setUser | 直接设 user/authenticated/loading=false/expired=false | 不触发 onLogin 或 analytics |
-| refreshMe | await getMe 后更新同上 | 不触发 onLogin；拒绝交给调用者/外部 API 处理 |
+| 方法                         | 顺序与状态变化                                                                                                               | 失败/接入边界                                                                              |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| sendCode                     | await api.sendCode(email)                                                                                                    | 无内部 catch、无 store loading 变化                                                        |
+| verifyCode / loginWithGoogle | API 返回 token/user；非 cookieAuth 才写 storage 并 api.setToken；onLogin；identifyAnalytics；设 authenticated、expired=false | API/存储/回调同步异常均未在本层包裹；cookieAuth 省略 token 持久化                          |
+| loginWithToken               | 总是先写 storage、api.setToken，再 getMe；后续 onLogin/analytics/set                                                         | 不受 cookieAuth 开关限制；getMe 被拒自身无 catch 清理，依赖 API 401 hook 调 sessionExpired |
+| setUser                      | 直接设 user/authenticated/loading=false/expired=false                                                                        | 不触发 onLogin 或 analytics                                                                |
+| refreshMe                    | await getMe 后更新同上                                                                                                       | 不触发 onLogin；拒绝交给调用者/外部 API 处理                                               |
 
 这些方法不主动 cancel 正在进行的其它认证请求，也没有 generation/token 与成功响应的匹配守卫。是否存在旧身份响应在登出或新登录后落地的防护，要看外层；本范围不能保证竞态安全。onLogin 在 store.set 前调用，这个时刻回调读取 store 仍可能看到旧用户。
 
@@ -128,22 +128,22 @@ AgentTerm 对齐：区分用户主动退出与服务端终止；先清被拒凭�
 
 workspace/index.ts 导出 queries/mutations/hooks；avatar、URL、排序、pending-delete 由各调用者直接导入。
 
-| 查询/工具 | key 或行为 | 启用/新鲜度/边界 |
-|---|---|---|
-| workspaceListOptions | workspaces/list → listWorkspaces | 未在本函数设 staleTime、enabled；默认行为由范围外 QueryClient 决定 |
-| workspaceBySlugOptions | 同 list key，select find slug，缺失返回 null | null 表示收到的列表不含该 slug，不能把请求失败的 undefined 当 null |
-| memberListOptions | workspaces/wsId/members → listMembers(wsId) | 无本地 enabled、role gate |
-| agentListOptions | workspaces/wsId/agents → listAgents(workspace_id, include_archived=true) | 活跃且 runtime_availability 为 online/unstable 的任一 agent 存在时 30 秒轮询；全 offline、归档、未知或空列表不轮询 |
-| agentDetailOptions | agents/detail/agentId 位于 workspace key 下 | wsId/agentId 都存在才启用；retry=false |
-| cacheAgentResponse | 先写 detail；热 list 替换同 id 或默认追加 | 冷 list 保持 undefined，避免一个 agent 冒充全目录；insertIntoList=false 禁追加 |
-| squadList / involvedSquadIds | workspace/squads 及其 involved 子 key | wsId 非空；实际 api.listSquads/listInvolvedSquadIds 未传 wsId，依赖 API 上下文 |
-| squadMemberStatus | squads/squadId/members-status | wsId/squadId 均有值；30秒 staleTime + focus；实时失效只在注释中提到 |
-| squadBriefs | squads/squadId/briefs | 两 id 均有值，API 按 squadId |
-| skills/detail/versions | workspace skills 子树 | list 无 enabled；detail/history 只检查 skillId；固定 version 非 null 后启用，staleTime=Infinity |
-| workspace invitations/share links | workspace 对应子 key | invitation 无 enabled；share links 同时要求外部 enabled 与 wsId |
-| my invitations | invitations/mine | 30秒 staleTime，refetchOnWindowFocus=true；账号级无 userId |
-| workspace MCP library | workspaces/wsId/mcp-servers | wsId 非空；注释称仅名称/transport，无服务端响应体证据 |
-| agent MCP assignments | agents/agentId/mcp-servers | agentId 非空，key 不含 workspace |
+| 查询/工具                         | key 或行为                                                               | 启用/新鲜度/边界                                                                                                   |
+| --------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| workspaceListOptions              | workspaces/list → listWorkspaces                                         | 未在本函数设 staleTime、enabled；默认行为由范围外 QueryClient 决定                                                 |
+| workspaceBySlugOptions            | 同 list key，select find slug，缺失返回 null                             | null 表示收到的列表不含该 slug，不能把请求失败的 undefined 当 null                                                 |
+| memberListOptions                 | workspaces/wsId/members → listMembers(wsId)                              | 无本地 enabled、role gate                                                                                          |
+| agentListOptions                  | workspaces/wsId/agents → listAgents(workspace_id, include_archived=true) | 活跃且 runtime_availability 为 online/unstable 的任一 agent 存在时 30 秒轮询；全 offline、归档、未知或空列表不轮询 |
+| agentDetailOptions                | agents/detail/agentId 位于 workspace key 下                              | wsId/agentId 都存在才启用；retry=false                                                                             |
+| cacheAgentResponse                | 先写 detail；热 list 替换同 id 或默认追加                                | 冷 list 保持 undefined，避免一个 agent 冒充全目录；insertIntoList=false 禁追加                                     |
+| squadList / involvedSquadIds      | workspace/squads 及其 involved 子 key                                    | wsId 非空；实际 api.listSquads/listInvolvedSquadIds 未传 wsId，依赖 API 上下文                                     |
+| squadMemberStatus                 | squads/squadId/members-status                                            | wsId/squadId 均有值；30秒 staleTime + focus；实时失效只在注释中提到                                                |
+| squadBriefs                       | squads/squadId/briefs                                                    | 两 id 均有值，API 按 squadId                                                                                       |
+| skills/detail/versions            | workspace skills 子树                                                    | list 无 enabled；detail/history 只检查 skillId；固定 version 非 null 后启用，staleTime=Infinity                    |
+| workspace invitations/share links | workspace 对应子 key                                                     | invitation 无 enabled；share links 同时要求外部 enabled 与 wsId                                                    |
+| my invitations                    | invitations/mine                                                         | 30秒 staleTime，refetchOnWindowFocus=true；账号级无 userId                                                         |
+| workspace MCP library             | workspaces/wsId/mcp-servers                                              | wsId 非空；注释称仅名称/transport，无服务端响应体证据                                                              |
+| agent MCP assignments             | agents/agentId/mcp-servers                                               | agentId 非空，key 不含 workspace                                                                                   |
 
 useWorkspaceList 用 data!==undefined 判断 ready；成功空数组同样 ready。首次失败且没数据才 unavailable；后台请求失败仍使用已有快照。它没有把 enabled=false 自动解释为无 workspace。useWorkspaceList 返回稳定 EMPTY_WORKSPACES，防止加载阶段数组引用漂移。
 
@@ -151,12 +151,12 @@ queries.ts 多处 API 调用不显式带 wsId（squad、skill、状态目录等�
 
 ### 5.2 Workspace 写入和索引清理
 
-| 写入 | 缓存/清理顺序 | 失败/竞争边界 |
-|---|---|---|
-| create | API 成功后把 newWs append 到 list，先于 mutateAsync 返回；成功不失效 list | 失败失效以覆盖服务端提交后响应丢失；成功不去重、不排序；此 hook 不直接导航 |
-| leave | API 成功后 void forgetLocalSearchIndex(workspaceId)；settled 失效 list | 失败保留索引；此处不 clearWorkspaceStorage、不 clear query tree、不改当前 workspace |
-| delete | onMutate 标记 self-initiated，并从 list 捕获 slug；不乐观移除；成功有 slug 才 clearWorkspaceStorage，再 void forget | 失败撤标记且不清存储；settled 失效 list；无 slug 时跳过该 namespace 清理 |
-| pin/unpin | cancel list 在途 → 保存整个 previous → 乐观改 pinned_at 并排序 → 成功用服务端时间纠正 | 失败回滚整份 previous；settled 失效；并发写入被旧快照暂时覆盖的情况未测试 |
+| 写入      | 缓存/清理顺序                                                                                                       | 失败/竞争边界                                                                       |
+| --------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| create    | API 成功后把 newWs append 到 list，先于 mutateAsync 返回；成功不失效 list                                           | 失败失效以覆盖服务端提交后响应丢失；成功不去重、不排序；此 hook 不直接导航          |
+| leave     | API 成功后 void forgetLocalSearchIndex(workspaceId)；settled 失效 list                                              | 失败保留索引；此处不 clearWorkspaceStorage、不 clear query tree、不改当前 workspace |
+| delete    | onMutate 标记 self-initiated，并从 list 捕获 slug；不乐观移除；成功有 slug 才 clearWorkspaceStorage，再 void forget | 失败撤标记且不清存储；settled 失效 list；无 slug 时跳过该 namespace 清理            |
+| pin/unpin | cancel list 在途 → 保存整个 previous → 乐观改 pinned_at 并排序 → 成功用服务端时间纠正                               | 失败回滚整份 previous；settled 失效；并发写入被旧快照暂时覆盖的情况未测试           |
 
 delete/leave 的 forget 均未 await，mutation 成功只证明触发调用，不能证明所有 IndexedDB 已被物理删除。前篇 foundations 已说明 forget 清同 workspace 所有用户副本、活跃端口失去 target、磁盘清理受浏览器能力影响。本篇补到了两个实际调用点，没有补齐注销 wipe、外部踢人/删 workspace 的实时调用点。
 
@@ -180,16 +180,16 @@ avatar-url.ts 对斜杠开头字符串拼 API base（去尾斜杠），其它原
 
 ### 5.5 已读 workspace 测试家族
 
-| 文件 | 代码实际断言 | 不能外推 |
-|---|---|---|
-| avatar-url.test.ts | 根相对拼接、尾斜杠、绝对 URL 原样、空值、隐式 API base | 无恶意 URL/真实上传测试 |
-| hooks.test.tsx | 首次失败非权威空列表、后台失败保快照；冷加载 actor resolver 引用稳定；加载后解析与 hasActor | 无 guest/API 授权集成 |
-| invitation-recovery.test.tsx | 29秒 repeated visible/online 不再读；31秒读取邀请且 workspace 不再读；两次暂错后下次 online 恢复 | 使用 createQueryClient，默认策略实现不在本组；未运行浏览器 |
-| mutations.test.tsx | create seed/失败失效；delete pending 不移除、成功只清本 slug/索引、失败保留、标记生命周期；leave 失败不清索引；MCP 更新后 active 刷新/inactive 失效、响应丢失保 rejection；pin 乐观/服务端时间/回滚 | forget 被 mock；不证明真实 IDB 删除或网络提交 |
-| navigation-cache.test.tsx | hydrate/cache 更新/clear 改变 slug 识别；构造 client 不绑定；旧 unbind 不清新绑定；普通/StrictMode Provider 挂载绑定、卸载解除 | query-client/provider/path helper 实现未读，只有测试调用证据 |
-| queries.test.ts | slug 匹配/权威缺失 null；在线/不稳 agent 轮询，offline/归档/空不轮询 | 没覆盖所有 query option |
-| sort-workspaces.test.ts | pin 新到旧、未 pin 旧到新且输入未变 | 非法时间/相同时间未测 |
-| workspace-url.test.ts | full URL/bare host/path/端口/空配置 fallback | 非导航安全测试 |
+| 文件                         | 代码实际断言                                                                                                                                                                                        | 不能外推                                                     |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| avatar-url.test.ts           | 根相对拼接、尾斜杠、绝对 URL 原样、空值、隐式 API base                                                                                                                                              | 无恶意 URL/真实上传测试                                      |
+| hooks.test.tsx               | 首次失败非权威空列表、后台失败保快照；冷加载 actor resolver 引用稳定；加载后解析与 hasActor                                                                                                         | 无 guest/API 授权集成                                        |
+| invitation-recovery.test.tsx | 29秒 repeated visible/online 不再读；31秒读取邀请且 workspace 不再读；两次暂错后下次 online 恢复                                                                                                    | 使用 createQueryClient，默认策略实现不在本组；未运行浏览器   |
+| mutations.test.tsx           | create seed/失败失效；delete pending 不移除、成功只清本 slug/索引、失败保留、标记生命周期；leave 失败不清索引；MCP 更新后 active 刷新/inactive 失效、响应丢失保 rejection；pin 乐观/服务端时间/回滚 | forget 被 mock；不证明真实 IDB 删除或网络提交                |
+| navigation-cache.test.tsx    | hydrate/cache 更新/clear 改变 slug 识别；构造 client 不绑定；旧 unbind 不清新绑定；普通/StrictMode Provider 挂载绑定、卸载解除                                                                      | query-client/provider/path helper 实现未读，只有测试调用证据 |
+| queries.test.ts              | slug 匹配/权威缺失 null；在线/不稳 agent 轮询，offline/归档/空不轮询                                                                                                                                | 没覆盖所有 query option                                      |
+| sort-workspaces.test.ts      | pin 新到旧、未 pin 旧到新且输入未变                                                                                                                                                                 | 非法时间/相同时间未测                                        |
+| workspace-url.test.ts        | full URL/bare host/path/端口/空配置 fallback                                                                                                                                                        | 非导航安全测试                                               |
 
 AgentTerm 对齐：区分初始请求失败与权威空列表；同源 cache 账号切换应清理；稳定目录引用避免渲染循环；删除保服务端真实状态，成功后才清本地副本；离开、删除、踢人、注销分别制定 query/recent/draft/index 的清理矩阵。
 
@@ -221,12 +221,12 @@ compareIssueStatusEntries 顺序：规范化 category rank → position → 同 
 
 useCatalogCache 通过 useWorkspaceId 取当前 key；writeStatuses 仅修改已缓存目录，不把冷缓存建成部分列表，每次更新后排序。新增 total+1，patch total 不变。
 
-| 动作 | 本地策略 | 成功和失败 |
-|---|---|---|
-| create | 等服务器返回后 insert；仅检查 entry.id 非空，已有相同 id 不覆盖 | 成功不失效；失败失效 catalog。测试同时用空 id/key 的 fallback，实际 guard 不检查 key |
-| update（rename/recolor/position 等） | cancel list → 保存 previous → 仅 patch 请求字段 | 成功不安装响应，也不刷新 issues；失败整份 previous 回滚并失效 catalog |
-| archive | 不乐观，等服务器成功后只 patch archived_at | 保留行和 total，不覆并发 rename；失败失效。客户端不自行验证 built-in/在用数量 |
-| reorder | 一次调用 category + 全 ordered ids + includeBuiltIns=true；cancel、快照、位置从1起、重排数组 | 成功忽略整份响应；失败恢复快照再失效。客户端不校验 ordered 覆盖完整分类或 category 一致性 |
+| 动作                                 | 本地策略                                                                                     | 成功和失败                                                                                |
+| ------------------------------------ | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| create                               | 等服务器返回后 insert；仅检查 entry.id 非空，已有相同 id 不覆盖                              | 成功不失效；失败失效 catalog。测试同时用空 id/key 的 fallback，实际 guard 不检查 key      |
+| update（rename/recolor/position 等） | cancel list → 保存 previous → 仅 patch 请求字段                                              | 成功不安装响应，也不刷新 issues；失败整份 previous 回滚并失效 catalog                     |
+| archive                              | 不乐观，等服务器成功后只 patch archived_at                                                   | 保留行和 total，不覆并发 rename；失败失效。客户端不自行验证 built-in/在用数量             |
+| reorder                              | 一次调用 category + 全 ordered ids + includeBuiltIns=true；cancel、快照、位置从1起、重排数组 | 成功忽略整份响应；失败恢复快照再失效。客户端不校验 ordered 覆盖完整分类或 category 一致性 |
 
 成功路径依赖 post-commit issue_status:changed 刷新，避免写入者多读一次。旧响应晚于实时新快照时不能重新安装旧 row/全目录；create 同 id 已在缓存时不覆盖，archive 只施加单调终态标志。是否真的可靠收到事件、掉线如何补偿，需读实时链。5分钟 staleTime 是 freshness 参数，不是自动定时轮询承诺。
 
@@ -252,93 +252,93 @@ AgentTerm 对齐：将 status key、lifecycle category、展示 label/color/icon
 
 ## 7. 对前两篇的补充和收窄
 
-| 前篇主题 | 本篇新增证据 | 当前可下结论 |
-|---|---|---|
-| guest 命令与请求门控 | useIsGuest 初次加载=false；资源 hook 使用独立 Decision | UI 门控已读，但不是后端授权，冷启动身份未定须另处理 |
-| forget 外部调用点未读 | workspace mutations 删除/离开成功后实际调用 | 两条主动操作链已补；注销 wipe、被踢/外部删除仍未读 |
-| prune 跟随 workspace list | useWorkspaceList 权威快照与账号级 key、mutation invalidation | 初始失败不可当空成员列表；key 自身无 user namespace；后台失败保旧数据 |
-| workspace/身份切换清理 | auth logout 清 workspace singleton；cookie expiry 刻意不清；query 导航测试 | 尚不能说退出清完 recent/index/query；URL layout 和 shell 回调待读 |
-| engine/UI 状态分类差异 | catalog normalization 调用/测试与未知 fallback | 没改变前篇 literal cancelled vs closed-category 的差异；真正 normalize 函数仍未读 |
-| status config 与 index 新鲜度 | catalog 成功写依赖 issue_status:changed | 本组未见该事件更新索引 status_category 的直接接线 |
-| “服务端回执更新 assignment cache” | workspace MCP helper 实际仅 invalidate | 应写“失效后回读”，不能按注释说直接安装结果 |
-| “角色变更完整矩阵” | canChangeMemberRole 无新角色参数 | 只覆盖操作者和目标当前角色/ownerCount，提升角色限制待读 |
+| 前篇主题                          | 本篇新增证据                                                               | 当前可下结论                                                                      |
+| --------------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| guest 命令与请求门控              | useIsGuest 初次加载=false；资源 hook 使用独立 Decision                     | UI 门控已读，但不是后端授权，冷启动身份未定须另处理                               |
+| forget 外部调用点未读             | workspace mutations 删除/离开成功后实际调用                                | 两条主动操作链已补；注销 wipe、被踢/外部删除仍未读                                |
+| prune 跟随 workspace list         | useWorkspaceList 权威快照与账号级 key、mutation invalidation               | 初始失败不可当空成员列表；key 自身无 user namespace；后台失败保旧数据             |
+| workspace/身份切换清理            | auth logout 清 workspace singleton；cookie expiry 刻意不清；query 导航测试 | 尚不能说退出清完 recent/index/query；URL layout 和 shell 回调待读                 |
+| engine/UI 状态分类差异            | catalog normalization 调用/测试与未知 fallback                             | 没改变前篇 literal cancelled vs closed-category 的差异；真正 normalize 函数仍未读 |
+| status config 与 index 新鲜度     | catalog 成功写依赖 issue_status:changed                                    | 本组未见该事件更新索引 status_category 的直接接线                                 |
+| “服务端回执更新 assignment cache” | workspace MCP helper 实际仅 invalidate                                     | 应写“失效后回读”，不能按注释说直接安装结果                                        |
+| “角色变更完整矩阵”                | canChangeMemberRole 无新角色参数                                           | 只覆盖操作者和目标当前角色/ownerCount，提升角色限制待读                           |
 
 ## 8. 范围外待读清单（未计全文阅读）
 
-| 具体路径或已知符号 | 已读来源 | 主线程要补的契约 |
-|---|---|---|
-| packages/core/api、packages/core/api/client | auth/workspace/status imports | 401→sessionExpired、Cookie/token、隐式 workspace、response schema fallback、取消 |
-| packages/core/platform/workspace-storage | auth/store.ts | setCurrentWorkspace 的真实副作用、身份切换与路由 |
-| packages/core/platform/storage、storage-cleanup | workspace mutations、前组 recent-store | 账号 namespace、slug 清理键集合、recent/query 是否随退出清除 |
-| packages/core/query-client、provider、paths/workspace-slugs | navigation/invitation 测试 | 默认 retry/reconnect/stale 与绑定生命周期；账号 clear 接入 |
-| packages/core/hooks（useWorkspaceId）、应用 AuthInitializer/registerAuthStore 调用点 | auth/queries/mutations | 布局与 API 上下文同步、shell 清理回调，具体应用路径未在本组定位 |
-| packages/core/issues/config、issues/config/status | issue-statuses/queries.ts | 真正 normalization、完整类别/内置顺序和别名 |
-| packages/core/issues/status-category | 前篇搜索依赖 | issueBehavesAs 与 catalog/API status_category 优先级 |
-| packages/core/issues/stores/view-store、surface-view-store、issues-scope-store；issue-views/active-view-store | archive implementation/tests | 独立检查列表的完整默认状态、持久化隔离 |
-| packages/core/docs/deletion-permissions、issues/deletion-permissions、projects/access、projects/deletion-permissions、issue-views/queries | guest-deny.test.ts | 外部 guest deny 规则本体 |
-| packages/core/analytics、config、feature-flags、plugins | auth/hooks | analytics reset、插件作者权限与查询范围 |
-| use-realtime-sync（注释符号，具体路径未在本组定位） | pending-delete、queries、status mutation 注释 | workspace deleted/member changed/status changed 的失效、导航、强制清理 |
-| wipeLocalSearchIndex 的 shell 调用点 | 前组 exports、本组 auth 回调 | 注销是否等待清理，401 与主动 logout 是否分开 |
-| 服务端 workspace.go 与 issue_status.sql（仅源码注释文件名） | permissions/status 注释 | 服务端最后 owner、guest、归档冲突、事务与排序契约 |
+| 具体路径或已知符号                                                                                                                        | 已读来源                                      | 主线程要补的契约                                                                 |
+| ----------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- | -------------------------------------------------------------------------------- |
+| packages/core/api、packages/core/api/client                                                                                               | auth/workspace/status imports                 | 401→sessionExpired、Cookie/token、隐式 workspace、response schema fallback、取消 |
+| packages/core/platform/workspace-storage                                                                                                  | auth/store.ts                                 | setCurrentWorkspace 的真实副作用、身份切换与路由                                 |
+| packages/core/platform/storage、storage-cleanup                                                                                           | workspace mutations、前组 recent-store        | 账号 namespace、slug 清理键集合、recent/query 是否随退出清除                     |
+| packages/core/query-client、provider、paths/workspace-slugs                                                                               | navigation/invitation 测试                    | 默认 retry/reconnect/stale 与绑定生命周期；账号 clear 接入                       |
+| packages/core/hooks（useWorkspaceId）、应用 AuthInitializer/registerAuthStore 调用点                                                      | auth/queries/mutations                        | 布局与 API 上下文同步、shell 清理回调，具体应用路径未在本组定位                  |
+| packages/core/issues/config、issues/config/status                                                                                         | issue-statuses/queries.ts                     | 真正 normalization、完整类别/内置顺序和别名                                      |
+| packages/core/issues/status-category                                                                                                      | 前篇搜索依赖                                  | issueBehavesAs 与 catalog/API status_category 优先级                             |
+| packages/core/issues/stores/view-store、surface-view-store、issues-scope-store；issue-views/active-view-store                             | archive implementation/tests                  | 独立检查列表的完整默认状态、持久化隔离                                           |
+| packages/core/docs/deletion-permissions、issues/deletion-permissions、projects/access、projects/deletion-permissions、issue-views/queries | guest-deny.test.ts                            | 外部 guest deny 规则本体                                                         |
+| packages/core/analytics、config、feature-flags、plugins                                                                                   | auth/hooks                                    | analytics reset、插件作者权限与查询范围                                          |
+| use-realtime-sync（注释符号，具体路径未在本组定位）                                                                                       | pending-delete、queries、status mutation 注释 | workspace deleted/member changed/status changed 的失效、导航、强制清理           |
+| wipeLocalSearchIndex 的 shell 调用点                                                                                                      | 前组 exports、本组 auth 回调                  | 注销是否等待清理，401 与主动 logout 是否分开                                     |
+| 服务端 workspace.go 与 issue_status.sql（仅源码注释文件名）                                                                               | permissions/status 注释                       | 服务端最后 owner、guest、归档冲突、事务与排序契约                                |
 
 本组实现、测试均已全文读完，剩余项是范围外实现，不能用本组测试调用代计。后续主线程分配的粗读使用独立证据，不修改此全文账本。
 
 ## 9. 逐文件责任索引与哈希表
 
-| 文件家族 | 实现/测试的阅读落点 |
-|---|---|
-| permissions/index.ts、types.ts | §3.1 出口、Decision 与 null context |
-| permissions/rules.ts、rules.test.ts、guest-deny.test.ts | §3.2/3.4 权限矩阵、正对照与动态覆盖 |
-| permissions/use-current-member.ts、use-resource-permissions.ts | §3.1/3.3 guest 冷加载与 pending 差异 |
-| auth/index.ts、store.ts、store.test.ts | §4 注册、状态机、logout/expiry、并发401断言 |
-| auth/utils.ts、utils.test.ts | §4.3 跳转字符串约束及未覆盖编码情况 |
-| workspace/index.ts、queries.ts、queries.test.ts | §5.1 key、轮询、缓存写入与查询门控 |
-| workspace/hooks.ts、hooks.test.tsx、invitation-recovery.test.tsx | §5.1/5.4/5.5 权威快照、稳定引用、恢复读 |
-| workspace/mutations.ts、mutations.test.tsx、pending-delete.ts | §5.2/5.3 删除标记、存储/索引清理、pin与MCP失效 |
-| workspace/navigation-cache.test.tsx | §5.5 绑定/卸载/StrictMode 测试边界 |
-| workspace/avatar-url.ts、avatar-url.test.ts、workspace-url.ts、workspace-url.test.ts | §5.4 URL 展示与非验证器边界 |
-| workspace/sort-workspaces.ts、sort-workspaces.test.ts | §5.4 pin/创建时间排序与不修改输入 |
-| issue-statuses/index.ts、hooks.ts、queries.ts、queries.test.ts | §6.1/6.2/6.5 catalog、归一化调用、fallback、排序 |
-| issue-statuses/mutations.ts、mutations.test.tsx | §6.3 局部写入、成功竞争、失败回滚 |
-| issue-statuses/archive.ts、archive.test.ts | §6.4 结构化冲突、独立检查store及不污染断言 |
+| 文件家族                                                                             | 实现/测试的阅读落点                              |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------ |
+| permissions/index.ts、types.ts                                                       | §3.1 出口、Decision 与 null context              |
+| permissions/rules.ts、rules.test.ts、guest-deny.test.ts                              | §3.2/3.4 权限矩阵、正对照与动态覆盖              |
+| permissions/use-current-member.ts、use-resource-permissions.ts                       | §3.1/3.3 guest 冷加载与 pending 差异             |
+| auth/index.ts、store.ts、store.test.ts                                               | §4 注册、状态机、logout/expiry、并发401断言      |
+| auth/utils.ts、utils.test.ts                                                         | §4.3 跳转字符串约束及未覆盖编码情况              |
+| workspace/index.ts、queries.ts、queries.test.ts                                      | §5.1 key、轮询、缓存写入与查询门控               |
+| workspace/hooks.ts、hooks.test.tsx、invitation-recovery.test.tsx                     | §5.1/5.4/5.5 权威快照、稳定引用、恢复读          |
+| workspace/mutations.ts、mutations.test.tsx、pending-delete.ts                        | §5.2/5.3 删除标记、存储/索引清理、pin与MCP失效   |
+| workspace/navigation-cache.test.tsx                                                  | §5.5 绑定/卸载/StrictMode 测试边界               |
+| workspace/avatar-url.ts、avatar-url.test.ts、workspace-url.ts、workspace-url.test.ts | §5.4 URL 展示与非验证器边界                      |
+| workspace/sort-workspaces.ts、sort-workspaces.test.ts                                | §5.4 pin/创建时间排序与不修改输入                |
+| issue-statuses/index.ts、hooks.ts、queries.ts、queries.test.ts                       | §6.1/6.2/6.5 catalog、归一化调用、fallback、排序 |
+| issue-statuses/mutations.ts、mutations.test.tsx                                      | §6.3 局部写入、成功竞争、失败回滚                |
+| issue-statuses/archive.ts、archive.test.ts                                           | §6.4 结构化冲突、独立检查store及不污染断言       |
 
 以下字符范围、字节、行数和 SHA 全部由本 lane manifest 生成并对当前固定源码复核。字符偏移按 UTF-8-sig 解码后的字符串，SHA 按原始字节；正文显示时 CRLF 可规整为 LF，不据显示宽度计算偏移。
 
-| 文件（源码根下） | 完整字符范围 | 原始字节 | 行数 | ack批次 | SHA-256 |
-|---|---|---:|---:|---|---|
-| packages/core/auth/index.ts | 0:1359/1359 | 1365 | 40 | 0003 | ced14a9da567ee4e077fd939d7cdff87e80cac33c3b011a84b6fef157676b79f |
-| packages/core/auth/store.test.ts | 0:7141/7141 | 7141 | 191 | 0003 | 4daaa90b61feb97bb061251d3e1b782242f3dbdaf08fdf1f1dc91aa6b73553a6 |
-| packages/core/auth/store.ts | 0:6935/6935 | 6945 | 188 | 0003 | c1e51e88f6cfc57a2370556d42711da08bbaa34d56ee8ff1630fc527098ba2a6 |
-| packages/core/auth/utils.test.ts | 0:1717/1717 | 1717 | 45 | 0003 | cd2b3dc108466b66dd2693ed6fd91021d44f768547eb1080b435927e720fed90 |
-| packages/core/auth/utils.ts | 0:951/951 | 957 | 21 | 0003 | 6f2f2614a8862b99c24a42607cacaa4e966101c86c0fc26bde7f2c352b36644c |
-| packages/core/issue-statuses/archive.test.ts | 0:2799/2799 | 2799 | 39 | 0007 | 8a15c815fe6809122ded81585e146a0e86bc151c4eef233d9fd25cf172d8a389 |
-| packages/core/issue-statuses/archive.ts | 0:1412/1412 | 1412 | 30 | 0007 | 8cf185a2345c7b9a00ddd985cf961237efc90131d3d61e0edf2914e1783134c0 |
-| packages/core/issue-statuses/hooks.ts | 0:1448/1448 | 1452 | 32 | 0007 | 5fad7185f420b2eddb3b0d09849586a897c220c57cb050f337e43685acf6b12a |
-| packages/core/issue-statuses/index.ts | 0:567/567 | 567 | 19 | 0007 | 237bcba536b90807b87eb514aaefe2101b3512c8ade5d89ffe82227a056740a0 |
-| packages/core/issue-statuses/mutations.test.tsx | 0:17097/17097 | 17107 | 384 | 0007 | 3d79b25481e309b3768a4cd334dd5a1d221dc120e08c997e0294bf8515a6c313 |
-| packages/core/issue-statuses/mutations.ts | 0:7906/7906 | 7918 | 196 | 0008 | 4f665a6741ca2b299c30997d095ec888fbda9d5c13d30f2c54f7caf4ac483275 |
-| packages/core/issue-statuses/queries.test.ts | 0:8211/8211 | 8215 | 180 | 0008 | 59c393cf3c938b1ec11ac324d0a094d2b8c8339f4f4db2da48fb28873ce58f32 |
-| packages/core/issue-statuses/queries.ts | 0:10430/10430 | 10440 | 230 | 0008, 0009 | 2edfbe5c6e5fa92b23d60ce3998d0756656e3f1aee2c489a133b79b1e8c7d34a |
-| packages/core/permissions/guest-deny.test.ts | 0:5273/5273 | 5273 | 82 | 0001 | d975b9c83ce59e028b1f864cd458820ab32dbb8381a5e92a9fdd633e2dc3b67d |
-| packages/core/permissions/index.ts | 0:660/660 | 662 | 21 | 0001 | 5a0d8f89f2b1cc83e5bf54b2812790826c86ae2991840f61ba4fb937839da0cf |
-| packages/core/permissions/rules.test.ts | 0:14454/14454 | 14458 | 437 | 0001 | e9266c6049ac13c590cd0c4a019c0b444e8b89846fd6a0d596434b3643935af9 |
-| packages/core/permissions/rules.ts | 0:8806/8806 | 8824 | 260 | 0001, 0002 | 8e1aa15baa85f78dc2bc18eaf28a6e7ef38ec06b91faba62286d3bb398ddd39c |
-| packages/core/permissions/types.ts | 0:1522/1522 | 1526 | 53 | 0002 | 85cb098070062629c053eef36f1231cb20e6dbfac0f22d4967283bb89001f4d1 |
-| packages/core/permissions/use-current-member.ts | 0:1698/1698 | 1700 | 47 | 0002 | 2a6e66e3f7f5da3404c73132a4a4f9858c434e54349189dd93d574e3844c6fe1 |
-| packages/core/permissions/use-resource-permissions.ts | 0:2219/2219 | 2223 | 71 | 0002 | 11c72b00a8b6e13c1b5974b683ed288fa0daa2433db49b3a11a8374608c2db00 |
-| packages/core/workspace/avatar-url.test.ts | 0:1350/1350 | 1350 | 39 | 0004 | d3225bd12a9866a82768c02bfb8965dca9f0f18bcbabca23b3512a21075ce3ab |
-| packages/core/workspace/avatar-url.ts | 0:483/483 | 483 | 12 | 0004 | da3ce879b73b8b39a78a9b15c6ef491eefa67fe35cffb3565a854a1392c25474 |
-| packages/core/workspace/hooks.test.tsx | 0:6171/6171 | 6177 | 165 | 0004 | 37d3c09a294a7031efb1678e754b7af99d57e86ba7d02c949e9a8c245b0106cb |
-| packages/core/workspace/hooks.ts | 0:7755/7755 | 7763 | 197 | 0004 | 1617e65d888ea795228e416509bf23d466316ad1924cbbca3eaffffe69b040ae |
-| packages/core/workspace/index.ts | 0:84/84 | 84 | 3 | 0004 | de3fff93c7b76bb65c8a5774de1f58fe7ab55af3d58f6f433b8e87c8855c4bb3 |
-| packages/core/workspace/invitation-recovery.test.tsx | 0:4709/4709 | 4709 | 131 | 0004 | 04bd635d6781ee65a609f118baaaedc04917c12ccd252c9013ec77db818b31d3 |
-| packages/core/workspace/mutations.test.tsx | 0:16568/16568 | 16568 | 418 | 0004, 0005 | 5d48d149c6a32d30d7a653ea700d0cfe25b8adc9ccfafe1883a41114c55b60b2 |
-| packages/core/workspace/mutations.ts | 0:8390/8390 | 8396 | 198 | 0005 | 60a1aeafa116c843bcb20498d95cab83a80f3e06eeeabcae11cd319e292e7a5e |
-| packages/core/workspace/navigation-cache.test.tsx | 0:2872/2872 | 2872 | 72 | 0005, 0006 | 1d4abe62dfc7c8e2594abc28351d588fe92ba2526d147dfe021c58c7f735c1f3 |
-| packages/core/workspace/pending-delete.ts | 0:1387/1387 | 1389 | 32 | 0006 | a4082ea07259eab25333154d42854498679fabcf0409fb5f480c6714f3033ded |
-| packages/core/workspace/queries.test.ts | 0:1971/1971 | 1971 | 70 | 0006 | f005ee5685ce15c6d6f02c6cd2bb00776b3145c45027a67974e9fbaed6232d5d |
-| packages/core/workspace/queries.ts | 0:9116/9116 | 9122 | 257 | 0006 | 084c81652f8fc0c6ad917d15d5a5f302dab160f88416363b3714b5098861e331 |
-| packages/core/workspace/sort-workspaces.test.ts | 0:692/692 | 692 | 11 | 0006 | 3544886536abbc0aca133cdba75cd04a4a94e0055666c21c5b66426d01fd2000 |
-| packages/core/workspace/sort-workspaces.ts | 0:374/374 | 374 | 10 | 0006 | 242cb4d23adb598369d683aad778fecc9d62bbc6ea3a1f3d03f6f4ba84841406 |
-| packages/core/workspace/workspace-url.test.ts | 0:1293/1293 | 1293 | 37 | 0006 | 8cf9e0a92a8e5f0bf3409f39526421d561905790d0e223cf2fdabd8325178d82 |
-| packages/core/workspace/workspace-url.ts | 0:1352/1352 | 1352 | 31 | 0006 | d6633d6da80b4c4a14bc4b8af3386af35b92d1c2e60f7e9b762060f3f507a869 |
+| 文件（源码根下）                                      | 完整字符范围  | 原始字节 | 行数 | ack批次    | SHA-256                                                          |
+| ----------------------------------------------------- | ------------- | -------: | ---: | ---------- | ---------------------------------------------------------------- |
+| packages/core/auth/index.ts                           | 0:1359/1359   |     1365 |   40 | 0003       | ced14a9da567ee4e077fd939d7cdff87e80cac33c3b011a84b6fef157676b79f |
+| packages/core/auth/store.test.ts                      | 0:7141/7141   |     7141 |  191 | 0003       | 4daaa90b61feb97bb061251d3e1b782242f3dbdaf08fdf1f1dc91aa6b73553a6 |
+| packages/core/auth/store.ts                           | 0:6935/6935   |     6945 |  188 | 0003       | c1e51e88f6cfc57a2370556d42711da08bbaa34d56ee8ff1630fc527098ba2a6 |
+| packages/core/auth/utils.test.ts                      | 0:1717/1717   |     1717 |   45 | 0003       | cd2b3dc108466b66dd2693ed6fd91021d44f768547eb1080b435927e720fed90 |
+| packages/core/auth/utils.ts                           | 0:951/951     |      957 |   21 | 0003       | 6f2f2614a8862b99c24a42607cacaa4e966101c86c0fc26bde7f2c352b36644c |
+| packages/core/issue-statuses/archive.test.ts          | 0:2799/2799   |     2799 |   39 | 0007       | 8a15c815fe6809122ded81585e146a0e86bc151c4eef233d9fd25cf172d8a389 |
+| packages/core/issue-statuses/archive.ts               | 0:1412/1412   |     1412 |   30 | 0007       | 8cf185a2345c7b9a00ddd985cf961237efc90131d3d61e0edf2914e1783134c0 |
+| packages/core/issue-statuses/hooks.ts                 | 0:1448/1448   |     1452 |   32 | 0007       | 5fad7185f420b2eddb3b0d09849586a897c220c57cb050f337e43685acf6b12a |
+| packages/core/issue-statuses/index.ts                 | 0:567/567     |      567 |   19 | 0007       | 237bcba536b90807b87eb514aaefe2101b3512c8ade5d89ffe82227a056740a0 |
+| packages/core/issue-statuses/mutations.test.tsx       | 0:17097/17097 |    17107 |  384 | 0007       | 3d79b25481e309b3768a4cd334dd5a1d221dc120e08c997e0294bf8515a6c313 |
+| packages/core/issue-statuses/mutations.ts             | 0:7906/7906   |     7918 |  196 | 0008       | 4f665a6741ca2b299c30997d095ec888fbda9d5c13d30f2c54f7caf4ac483275 |
+| packages/core/issue-statuses/queries.test.ts          | 0:8211/8211   |     8215 |  180 | 0008       | 59c393cf3c938b1ec11ac324d0a094d2b8c8339f4f4db2da48fb28873ce58f32 |
+| packages/core/issue-statuses/queries.ts               | 0:10430/10430 |    10440 |  230 | 0008, 0009 | 2edfbe5c6e5fa92b23d60ce3998d0756656e3f1aee2c489a133b79b1e8c7d34a |
+| packages/core/permissions/guest-deny.test.ts          | 0:5273/5273   |     5273 |   82 | 0001       | d975b9c83ce59e028b1f864cd458820ab32dbb8381a5e92a9fdd633e2dc3b67d |
+| packages/core/permissions/index.ts                    | 0:660/660     |      662 |   21 | 0001       | 5a0d8f89f2b1cc83e5bf54b2812790826c86ae2991840f61ba4fb937839da0cf |
+| packages/core/permissions/rules.test.ts               | 0:14454/14454 |    14458 |  437 | 0001       | e9266c6049ac13c590cd0c4a019c0b444e8b89846fd6a0d596434b3643935af9 |
+| packages/core/permissions/rules.ts                    | 0:8806/8806   |     8824 |  260 | 0001, 0002 | 8e1aa15baa85f78dc2bc18eaf28a6e7ef38ec06b91faba62286d3bb398ddd39c |
+| packages/core/permissions/types.ts                    | 0:1522/1522   |     1526 |   53 | 0002       | 85cb098070062629c053eef36f1231cb20e6dbfac0f22d4967283bb89001f4d1 |
+| packages/core/permissions/use-current-member.ts       | 0:1698/1698   |     1700 |   47 | 0002       | 2a6e66e3f7f5da3404c73132a4a4f9858c434e54349189dd93d574e3844c6fe1 |
+| packages/core/permissions/use-resource-permissions.ts | 0:2219/2219   |     2223 |   71 | 0002       | 11c72b00a8b6e13c1b5974b683ed288fa0daa2433db49b3a11a8374608c2db00 |
+| packages/core/workspace/avatar-url.test.ts            | 0:1350/1350   |     1350 |   39 | 0004       | d3225bd12a9866a82768c02bfb8965dca9f0f18bcbabca23b3512a21075ce3ab |
+| packages/core/workspace/avatar-url.ts                 | 0:483/483     |      483 |   12 | 0004       | da3ce879b73b8b39a78a9b15c6ef491eefa67fe35cffb3565a854a1392c25474 |
+| packages/core/workspace/hooks.test.tsx                | 0:6171/6171   |     6177 |  165 | 0004       | 37d3c09a294a7031efb1678e754b7af99d57e86ba7d02c949e9a8c245b0106cb |
+| packages/core/workspace/hooks.ts                      | 0:7755/7755   |     7763 |  197 | 0004       | 1617e65d888ea795228e416509bf23d466316ad1924cbbca3eaffffe69b040ae |
+| packages/core/workspace/index.ts                      | 0:84/84       |       84 |    3 | 0004       | de3fff93c7b76bb65c8a5774de1f58fe7ab55af3d58f6f433b8e87c8855c4bb3 |
+| packages/core/workspace/invitation-recovery.test.tsx  | 0:4709/4709   |     4709 |  131 | 0004       | 04bd635d6781ee65a609f118baaaedc04917c12ccd252c9013ec77db818b31d3 |
+| packages/core/workspace/mutations.test.tsx            | 0:16568/16568 |    16568 |  418 | 0004, 0005 | 5d48d149c6a32d30d7a653ea700d0cfe25b8adc9ccfafe1883a41114c55b60b2 |
+| packages/core/workspace/mutations.ts                  | 0:8390/8390   |     8396 |  198 | 0005       | 60a1aeafa116c843bcb20498d95cab83a80f3e06eeeabcae11cd319e292e7a5e |
+| packages/core/workspace/navigation-cache.test.tsx     | 0:2872/2872   |     2872 |   72 | 0005, 0006 | 1d4abe62dfc7c8e2594abc28351d588fe92ba2526d147dfe021c58c7f735c1f3 |
+| packages/core/workspace/pending-delete.ts             | 0:1387/1387   |     1389 |   32 | 0006       | a4082ea07259eab25333154d42854498679fabcf0409fb5f480c6714f3033ded |
+| packages/core/workspace/queries.test.ts               | 0:1971/1971   |     1971 |   70 | 0006       | f005ee5685ce15c6d6f02c6cd2bb00776b3145c45027a67974e9fbaed6232d5d |
+| packages/core/workspace/queries.ts                    | 0:9116/9116   |     9122 |  257 | 0006       | 084c81652f8fc0c6ad917d15d5a5f302dab160f88416363b3714b5098861e331 |
+| packages/core/workspace/sort-workspaces.test.ts       | 0:692/692     |      692 |   11 | 0006       | 3544886536abbc0aca133cdba75cd04a4a94e0055666c21c5b66426d01fd2000 |
+| packages/core/workspace/sort-workspaces.ts            | 0:374/374     |      374 |   10 | 0006       | 242cb4d23adb598369d683aad778fecc9d62bbc6ea3a1f3d03f6f4ba84841406 |
+| packages/core/workspace/workspace-url.test.ts         | 0:1293/1293   |     1293 |   37 | 0006       | 8cf9e0a92a8e5f0bf3409f39526421d561905790d0e223cf2fdabd8325178d82 |
+| packages/core/workspace/workspace-url.ts              | 0:1352/1352   |     1352 |   31 | 0006       | d6633d6da80b4c4a14bc4b8af3386af35b92d1c2e60f7e9b762060f3f507a869 |

@@ -26,17 +26,17 @@ cmd/server 122、cmd/multica 147、cmd/migrate 31、其余 backfill/maintenance/
 
 复用来源：[总审计](E:/AgentTerm/delivery-work/docs/multica-source-audit.md) 124–148、162–192、197–232、249–302、466–498 行（本阶段已阅读这些记录）。126份原始SHA与已有全文阅读字符数保存在独立evidence的sha256_from_full_manifest/full_read_by_prior_reader字段；原始连续偏移与ack仍以主账本为准，没有复制或重写。该分级不把别人精读标作本代理新读。
 
-| 链路 | 已有精读机制 | 不可扩大为保证 |
-|---|---|---|
-| 创建/修改触发 | service/issue_trigger.go 的 WillEnqueueRun 共用于预览与写入；状态、负责人、backlog、triage、依赖共同判断；返回 queued/coalesced/deferred/blocked | 保存 issue 不等于已经开始运行；blocked 不总有完整 reason |
-| 入队 | service/task.go 保存评论输入、目标、优先级、review SHA/来源/责任人；先使 EmptyClaim 缓存版本失效再唤醒 | 不把唤醒消息当任务正文或运行确认 |
-| claim | agent.sql 行锁/容量/绑定/prepare lease；runtime_id+dispatched_at 绑定 claim receipt；丢响应 reclaim 原行 | 不是端到端 exactly-once 实测 |
-| 本地执行 | daemon.go 先本地槽后批领；waiting_local_directory 可放本地槽却保租约；StartTask旧claim拒绝后不发破坏新owner的fail | 服务端占容量与本地provider忙闲是两个状态 |
-| adapter | Backend.Execute 返回消息/结果，可选 supplement/cleanup/terminal 能力；DSH/Claude/Codex不同协议；warm pool 按完整执行指纹复用 | 通用接口存在不等于每provider实现全部能力 |
-| 终态/评论 | task.go 终态+输入结算事务；chat推进续接与唯一回复；provider完成不自动等于issue done | 空输出/附件/系统检查可能无普通评论；评论副作用失败不等于持久补发 |
-| 日志/回执 | 实时message批次尽力上报；终态有独立持久outbox与HTTP重试 | 实时日志不是outbox，Windows持久性/ACL未由阅读证明 |
-| retry/rerun | 基础设施限定重试；手工rerun保来源，不杀running；委托失败信号可持久恢复、有限耗尽 | 用户开发返工次数、运行重试和outbox次数不能混用 |
-| 权限 | middleware Auth/task-token重签身份、workspace selector严格核；private project成员可见，owner/admin不自动可见；guest白名单另加行过滤 | membership cache不存role；撤缓存失败只日志，不能声称瞬时撤权 |
+| 链路          | 已有精读机制                                                                                                                                     | 不可扩大为保证                                                   |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
+| 创建/修改触发 | service/issue_trigger.go 的 WillEnqueueRun 共用于预览与写入；状态、负责人、backlog、triage、依赖共同判断；返回 queued/coalesced/deferred/blocked | 保存 issue 不等于已经开始运行；blocked 不总有完整 reason         |
+| 入队          | service/task.go 保存评论输入、目标、优先级、review SHA/来源/责任人；先使 EmptyClaim 缓存版本失效再唤醒                                           | 不把唤醒消息当任务正文或运行确认                                 |
+| claim         | agent.sql 行锁/容量/绑定/prepare lease；runtime_id+dispatched_at 绑定 claim receipt；丢响应 reclaim 原行                                         | 不是端到端 exactly-once 实测                                     |
+| 本地执行      | daemon.go 先本地槽后批领；waiting_local_directory 可放本地槽却保租约；StartTask旧claim拒绝后不发破坏新owner的fail                                | 服务端占容量与本地provider忙闲是两个状态                         |
+| adapter       | Backend.Execute 返回消息/结果，可选 supplement/cleanup/terminal 能力；DSH/Claude/Codex不同协议；warm pool 按完整执行指纹复用                     | 通用接口存在不等于每provider实现全部能力                         |
+| 终态/评论     | task.go 终态+输入结算事务；chat推进续接与唯一回复；provider完成不自动等于issue done                                                              | 空输出/附件/系统检查可能无普通评论；评论副作用失败不等于持久补发 |
+| 日志/回执     | 实时message批次尽力上报；终态有独立持久outbox与HTTP重试                                                                                          | 实时日志不是outbox，Windows持久性/ACL未由阅读证明                |
+| retry/rerun   | 基础设施限定重试；手工rerun保来源，不杀running；委托失败信号可持久恢复、有限耗尽                                                                 | 用户开发返工次数、运行重试和outbox次数不能混用                   |
+| 权限          | middleware Auth/task-token重签身份、workspace selector严格核；private project成员可见，owner/admin不自动可见；guest白名单另加行过滤              | membership cache不存role；撤缓存失败只日志，不能声称瞬时撤权     |
 
 精读 daemon.go 527428字符、client.go 66020字符、service/task.go 400232字符、agent.sql 142464字符及部分adapter已由主线程覆盖，本阶段优先补装配和相邻调用段。
 
@@ -52,15 +52,15 @@ cmd/server 122、cmd/multica 147、cmd/migrate 31、其余 backfill/maintenance/
 - main启动runtime liveness、委托失败恢复、独立runtime GC、source context、inbox、环境日志、comment idempotency、connected apps、heartbeat、autopilot失败/配额、webhook/seat、channels/media等workers。DB scheduler注册usage rollup、search prune、issue/chat wakeup、child sweep、autopilot和plugin schedule。
 - main 841–854注释说注册失败fatal，实际856–883仅日志，后续照常Run；以实现为准。worker是否安全重试要继续读家族，不因启动goroutine就宣称可靠执行。
 
-| HTTP边界 | 实际装配 |
-|---|---|
-| 全局 | RequestID、ClientMetadata、日志、可选metrics、Recoverer、PluginSurfaceHostBoundary、CSP、CORS；WS origin/proxy共用配置 |
-| /ws | 独立HandleWebSocket，显式membership/PAT/slug resolver；不靠外层普通Auth组 |
-| /api/daemon | DaemonAuth；register/heartbeat/ws/workspaces、runtime与batch claim、prepare lease、start、supplement/ack、wait、progress、complete/fail、usage、context/messages、cancel-ack、GC、orphan recovery、session pin |
-| Plugin public API | PluginBearerOnly+独立rate limit；browser bridge另走普通Auth，避免浏览器cookie混入public API身份 |
-| 普通用户业务 | Auth + RefreshCloudFrontCookies；workspace业务再 RequireWorkspaceMember |
-| /api/search-index | workspace成员 + RequireHumanActor + RequireLocalSearchIndex；manifest/snapshot/changes |
-| /api/issues | CRUD/quick-create/preview/batch、评论、workflow handoff、wakeup、cancel/rerun、runs/messages/receipt、environment、PR；supplement与环境写部分另加Human |
+| HTTP边界          | 实际装配                                                                                                                                                                                                       |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 全局              | RequestID、ClientMetadata、日志、可选metrics、Recoverer、PluginSurfaceHostBoundary、CSP、CORS；WS origin/proxy共用配置                                                                                         |
+| /ws               | 独立HandleWebSocket，显式membership/PAT/slug resolver；不靠外层普通Auth组                                                                                                                                      |
+| /api/daemon       | DaemonAuth；register/heartbeat/ws/workspaces、runtime与batch claim、prepare lease、start、supplement/ack、wait、progress、complete/fail、usage、context/messages、cancel-ack、GC、orphan recovery、session pin |
+| Plugin public API | PluginBearerOnly+独立rate limit；browser bridge另走普通Auth，避免浏览器cookie混入public API身份                                                                                                                |
+| 普通用户业务      | Auth + RefreshCloudFrontCookies；workspace业务再 RequireWorkspaceMember                                                                                                                                        |
+| /api/search-index | workspace成员 + RequireHumanActor + RequireLocalSearchIndex；manifest/snapshot/changes                                                                                                                         |
+| /api/issues       | CRUD/quick-create/preview/batch、评论、workflow handoff、wakeup、cancel/rerun、runs/messages/receipt、environment、PR；supplement与环境写部分另加Human                                                         |
 
 ## 3. 本地搜索索引服务端契约（关键段粗读）
 
@@ -233,52 +233,52 @@ CallbackGrant固定installation/workspace/actor/issue/expiry，可在本次hook�
 
 以下六组精确覆盖4680跟踪文件，不排除测试、生成代码或fixture。87个家族的逐项数量、Go测试数、入口候选、正文/复用数量和全部文件归属见[family-index.md](E:/AgentTerm/delivery-work/backups/multica-source-read-20261201/coarse-backend/family-index.md)与同目录family-index.json。根文件不冒充业务模块。
 
-| 一级范围 | 文件数 | 已读调用边界/职责定位 |
-|---|---:|---|
-| server根文件 | 3 | go.mod、go.sum、sqlc.yaml；依赖/代码生成配置仅索引，未执行工具链 |
-| cmd/ | 315 | server入口装配已粗读；multica CLI、migrate、maintenance、backfill、qoder-runtime仅索引 |
-| internal/ | 2138 | handler→service→db/protocol/agent与后台worker为核心；按下表分级 |
-| pkg/ | 657 | 运行适配、DB查询/生成、协议与公共能力；agent/db部分精读复用，其余不继承覆盖 |
-| migrations/ | 1558 | 24份旧精读复用，561本批正文；剩余按家族索引，不以迁移文件名证明在线schema |
-| ee/ | 9 | 扩展注册与projectfolder，全部仅索引；不推断许可或已部署功能 |
+| 一级范围     | 文件数 | 已读调用边界/职责定位                                                                  |
+| ------------ | -----: | -------------------------------------------------------------------------------------- |
+| server根文件 |      3 | go.mod、go.sum、sqlc.yaml；依赖/代码生成配置仅索引，未执行工具链                       |
+| cmd/         |    315 | server入口装配已粗读；multica CLI、migrate、maintenance、backfill、qoder-runtime仅索引 |
+| internal/    |   2138 | handler→service→db/protocol/agent与后台worker为核心；按下表分级                        |
+| pkg/         |    657 | 运行适配、DB查询/生成、协议与公共能力；agent/db部分精读复用，其余不继承覆盖            |
+| migrations/  |   1558 | 24份旧精读复用，561本批正文；剩余按家族索引，不以迁移文件名证明在线schema              |
+| ee/          |      9 | 扩展注册与projectfolder，全部仅索引；不推断许可或已部署功能                            |
 
 下表的“索引”表示从文件名/已读上层装配定位的职责和后续入口，**底层具体调用未核**；它不等价于正文完成。多个小家族并列只为方便交接，每个真实目录都在完整索引中独立列出。
 
-| 家族 | 入口与职责定位 | 调用边界与阅读等级 |
-|---|---|---|
-| cmd/server | main.go/router.go/listeners.go/runtime_sweeper.go | 装配Auth、HTTP/WS、service与worker；本批关键段，测试大多索引 |
-| cmd/multica + internal/cli | main.go、cmd_agent/chat/autopilot等；cli/client.go/config.go | 用户CLI到HTTP契约的入口候选；仅索引，不读取本地真实CLI配置，不运行 |
-| cmd/migrate + internal/migrations | main.go、migrations.go | 迁移启动/执行器候选；仅索引，未核并发索引/重试/锁策略 |
-| cmd/maintenance + internal/maintenance | main.go、http.go/job.go/status_category.go | 独立维护与status回填入口；索引，不当正常请求的一部分或执行清理 |
-| 四个cmd/backfill_* | codex_usage_cache/delegated_failure_settled/issue_last_activity/task_usage_hourly的main.go | 离线数据修复入口；索引，幂等/生产执行条件待读 |
-| internal/*backfill | attributionbackfill/chatoriginbackfill/delegatedrecoverybackfill/issueactivitybackfill/taskusagebackfill的backfill.go | 历史归因/恢复/活动/用量修正；索引，不与实时写链混同 |
-| internal/handler + service | issue/chat/daemon/autopilot/squad/runtime/plugin及邻接服务 | 本批与旧精读详见§1–10；其它handler/service不继承家族覆盖 |
-| internal/daemon | daemon.go/client.go与localenv、workspace相关文件 | 领取→provider→终态outbox由旧精读复用；本批不重复巨型正文；本地环境/工作区子家族仍有未读 |
-| internal/daemonws | hub.go/notifier.go/rpc_completion.go | 上层已确认HTTP/WS复用同handler；下层连接、路由/背压仅索引 |
-| internal/qoderruntime + cmd/qoder-runtime + cloudruntime | bridge.go/claim.go/http.go，main.go，client.go | Qoder托管执行与云runtime边界候选；仅索引；不读取credentials/config实例，不能推导与本地daemon等价 |
-| internal/agentconfig + attribution + dispatch | concurrency.go、attribution.go、reason.go | 并发配置、人类归因、结构化拒绝码；有已读调用者，helper本身索引 |
-| internal/auth + middleware + projectaccess | auth/task-token/daemon_auth/workspace/guest；projectaccess.go/task.go | 核心旧精读复用；plugin_auth本批正文，余项按索引；真正授权不在前端布尔值 |
-| internal/events + realtime | bus.go；hub.go/membership/redis_relay/sharded_stream_relay | bus同步及realtime出口由调用者正文证实；底层bus/relay/retention仅索引 |
-| internal/inbox + inboxread | create/deliver/snooze/trim/guard等 | 旧精读复用全部14文件；从主审计复用通知幂等/读guard，不在本批重做测试 |
-| internal/integrations | channel/engine Router/Supervisor、各平台Channel、VCS连接 | 只有engine模块doc正文，具体平台都索引；外部身份→workspace身份→task边界须另审 |
-| internal/issueguard/issueposition/issueproperty | duplicate.go、position.go、value.go | 重复保护、排序、属性值 helper；有IssueService调用位置，但helper正文索引，不宣称并发唯一排序 |
-| internal/issuestatus + issueworkflow | issuestatus.go；default.go/issueworkflow.go/statusmap.go | status关键段与一个测试正文；workflow定义/映射仅索引，handoff调用由service段证明 |
-| internal/scheduler | manager.go/db_ops.go/jobs_* | manager执行、autopilot/prune job本批正文；claim SQL/其它jobs仅索引 |
-| internal/database/dbreader/dbstartup | redis.go、selector.go、startup.go | Redis连接、主/副本选择、启动可取消重试；上层main已读，helper策略仅索引 |
-| internal/connectedapps + runtimeapps | service.go/policy.go/gateway.go/remote_gateway.go，connected_app.go | 连接账户与runtime可用app边界；上层装配已见，工具权限/额度/OAuth细节索引 |
-| internal/entitlement + seatcapacity + featureflags | cache/client/types、worker/workspace_locker、keys.go | 付费功能、席位、功能开关；runtime/autopilot/plugin已读caller，TTL/一致性/收回细节索引 |
-| internal/storage + attachmentpreview/imagemetadata/thumbnail/channelmedia | storage.go/local.go/s3.go；size/dimensions/thumbnail/markdown | 存储后端与附件媒体预处理；上层S3/local选择已见，文件名/路径/限流/解码边界索引 |
-| internal/collab + chattitle + themestore | client.go/edits.go/ticket.go、title.go、store.go | 协作编辑、聊天标题、主题存储入口；索引；外部协作服务故障及票据/同步需专项 |
-| internal/analytics/metrics/selfhosttelemetry/logger/profiling | client/events/business/collector/worker/logger/server | 观测与自托管遥测，不是业务成功回执；除旧metrics一份外索引，未读真实遥测配置 |
-| internal/skill + gitca + selfexec + util + testutil | frontmatter/file_path/reserved；gitca.go；selfexec.go；path/proc/json/secretbox；db/home | 技能解析、Git证书/目录、自执行、通用安全helper与测试隔离；索引，不执行清理/进程操作 |
-| internal/extension + ee | extension.go、ee.go、projectfolder/handler.go | 企业扩展注册与文件夹功能候选；索引，部署启用状态未知 |
-| pkg/agent | agent.go、各provider/ACP/session/process/workspace能力 | 27文件旧精读复用，其余按provider/会话/工具/平台差异索引；不能把可选capability算全provider支持 |
-| pkg/db | queries/*.sql→generated/*.sql.go | agent.sql等4份旧精读；search_index.sql本批；generated为派生执行绑定，仅索引不代替原SQL |
-| pkg/protocol + eventcontract + publicapi | claim/events/messages、events.go、v1/foundation/routes/openapi | HTTP/WS/public API线协议及事件契约；caller段已读，定义文档多数索引；不能由路由声明推调用成功 |
-| pkg/plugincontract + remotemcp + composio | manifest/capabilities/bundle、client/session/oauth、client/tools/connected_accounts | 插件声明、受限外呼/MCP、外部app API；hook caller已读，底层SSRF/OAuth/分页细节索引 |
-| pkg/featureflag | service.go与chain/env/static provider | 功能决策抽象；索引，配置实例和实际命中未知 |
-| pkg/taskfailure + awakeclock | classify/resume/context_exhausted、awakeclock/sleep | 失败分类与恢复决策、休眠感知计时；调用者部分已见，helper与平台差异索引 |
-| pkg/dbid + httptransport + llm + redact + skillbundle | dbid.go、transport.go、client.go、redact.go、hash.go | ID、HTTP、LLM、日志脱敏、技能摘要；索引，不以包名证明安全/去重/保密性 |
+| 家族                                                                      | 入口与职责定位                                                                                                        | 调用边界与阅读等级                                                                               |
+| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| cmd/server                                                                | main.go/router.go/listeners.go/runtime_sweeper.go                                                                     | 装配Auth、HTTP/WS、service与worker；本批关键段，测试大多索引                                     |
+| cmd/multica + internal/cli                                                | main.go、cmd_agent/chat/autopilot等；cli/client.go/config.go                                                          | 用户CLI到HTTP契约的入口候选；仅索引，不读取本地真实CLI配置，不运行                               |
+| cmd/migrate + internal/migrations                                         | main.go、migrations.go                                                                                                | 迁移启动/执行器候选；仅索引，未核并发索引/重试/锁策略                                            |
+| cmd/maintenance + internal/maintenance                                    | main.go、http.go/job.go/status_category.go                                                                            | 独立维护与status回填入口；索引，不当正常请求的一部分或执行清理                                   |
+| 四个cmd/backfill_*                                                        | codex_usage_cache/delegated_failure_settled/issue_last_activity/task_usage_hourly的main.go                            | 离线数据修复入口；索引，幂等/生产执行条件待读                                                    |
+| internal/*backfill                                                        | attributionbackfill/chatoriginbackfill/delegatedrecoverybackfill/issueactivitybackfill/taskusagebackfill的backfill.go | 历史归因/恢复/活动/用量修正；索引，不与实时写链混同                                              |
+| internal/handler + service                                                | issue/chat/daemon/autopilot/squad/runtime/plugin及邻接服务                                                            | 本批与旧精读详见§1–10；其它handler/service不继承家族覆盖                                         |
+| internal/daemon                                                           | daemon.go/client.go与localenv、workspace相关文件                                                                      | 领取→provider→终态outbox由旧精读复用；本批不重复巨型正文；本地环境/工作区子家族仍有未读          |
+| internal/daemonws                                                         | hub.go/notifier.go/rpc_completion.go                                                                                  | 上层已确认HTTP/WS复用同handler；下层连接、路由/背压仅索引                                        |
+| internal/qoderruntime + cmd/qoder-runtime + cloudruntime                  | bridge.go/claim.go/http.go，main.go，client.go                                                                        | Qoder托管执行与云runtime边界候选；仅索引；不读取credentials/config实例，不能推导与本地daemon等价 |
+| internal/agentconfig + attribution + dispatch                             | concurrency.go、attribution.go、reason.go                                                                             | 并发配置、人类归因、结构化拒绝码；有已读调用者，helper本身索引                                   |
+| internal/auth + middleware + projectaccess                                | auth/task-token/daemon_auth/workspace/guest；projectaccess.go/task.go                                                 | 核心旧精读复用；plugin_auth本批正文，余项按索引；真正授权不在前端布尔值                          |
+| internal/events + realtime                                                | bus.go；hub.go/membership/redis_relay/sharded_stream_relay                                                            | bus同步及realtime出口由调用者正文证实；底层bus/relay/retention仅索引                             |
+| internal/inbox + inboxread                                                | create/deliver/snooze/trim/guard等                                                                                    | 旧精读复用全部14文件；从主审计复用通知幂等/读guard，不在本批重做测试                             |
+| internal/integrations                                                     | channel/engine Router/Supervisor、各平台Channel、VCS连接                                                              | 只有engine模块doc正文，具体平台都索引；外部身份→workspace身份→task边界须另审                     |
+| internal/issueguard/issueposition/issueproperty                           | duplicate.go、position.go、value.go                                                                                   | 重复保护、排序、属性值 helper；有IssueService调用位置，但helper正文索引，不宣称并发唯一排序      |
+| internal/issuestatus + issueworkflow                                      | issuestatus.go；default.go/issueworkflow.go/statusmap.go                                                              | status关键段与一个测试正文；workflow定义/映射仅索引，handoff调用由service段证明                  |
+| internal/scheduler                                                        | manager.go/db_ops.go/jobs_*                                                                                           | manager执行、autopilot/prune job本批正文；claim SQL/其它jobs仅索引                               |
+| internal/database/dbreader/dbstartup                                      | redis.go、selector.go、startup.go                                                                                     | Redis连接、主/副本选择、启动可取消重试；上层main已读，helper策略仅索引                           |
+| internal/connectedapps + runtimeapps                                      | service.go/policy.go/gateway.go/remote_gateway.go，connected_app.go                                                   | 连接账户与runtime可用app边界；上层装配已见，工具权限/额度/OAuth细节索引                          |
+| internal/entitlement + seatcapacity + featureflags                        | cache/client/types、worker/workspace_locker、keys.go                                                                  | 付费功能、席位、功能开关；runtime/autopilot/plugin已读caller，TTL/一致性/收回细节索引            |
+| internal/storage + attachmentpreview/imagemetadata/thumbnail/channelmedia | storage.go/local.go/s3.go；size/dimensions/thumbnail/markdown                                                         | 存储后端与附件媒体预处理；上层S3/local选择已见，文件名/路径/限流/解码边界索引                    |
+| internal/collab + chattitle + themestore                                  | client.go/edits.go/ticket.go、title.go、store.go                                                                      | 协作编辑、聊天标题、主题存储入口；索引；外部协作服务故障及票据/同步需专项                        |
+| internal/analytics/metrics/selfhosttelemetry/logger/profiling             | client/events/business/collector/worker/logger/server                                                                 | 观测与自托管遥测，不是业务成功回执；除旧metrics一份外索引，未读真实遥测配置                      |
+| internal/skill + gitca + selfexec + util + testutil                       | frontmatter/file_path/reserved；gitca.go；selfexec.go；path/proc/json/secretbox；db/home                              | 技能解析、Git证书/目录、自执行、通用安全helper与测试隔离；索引，不执行清理/进程操作              |
+| internal/extension + ee                                                   | extension.go、ee.go、projectfolder/handler.go                                                                         | 企业扩展注册与文件夹功能候选；索引，部署启用状态未知                                             |
+| pkg/agent                                                                 | agent.go、各provider/ACP/session/process/workspace能力                                                                | 27文件旧精读复用，其余按provider/会话/工具/平台差异索引；不能把可选capability算全provider支持    |
+| pkg/db                                                                    | queries/_.sql→generated/_.sql.go                                                                                      | agent.sql等4份旧精读；search_index.sql本批；generated为派生执行绑定，仅索引不代替原SQL           |
+| pkg/protocol + eventcontract + publicapi                                  | claim/events/messages、events.go、v1/foundation/routes/openapi                                                        | HTTP/WS/public API线协议及事件契约；caller段已读，定义文档多数索引；不能由路由声明推调用成功     |
+| pkg/plugincontract + remotemcp + composio                                 | manifest/capabilities/bundle、client/session/oauth、client/tools/connected_accounts                                   | 插件声明、受限外呼/MCP、外部app API；hook caller已读，底层SSRF/OAuth/分页细节索引                |
+| pkg/featureflag                                                           | service.go与chain/env/static provider                                                                                 | 功能决策抽象；索引，配置实例和实际命中未知                                                       |
+| pkg/taskfailure + awakeclock                                              | classify/resume/context_exhausted、awakeclock/sleep                                                                   | 失败分类与恢复决策、休眠感知计时；调用者部分已见，helper与平台差异索引                           |
+| pkg/dbid + httptransport + llm + redact + skillbundle                     | dbid.go、transport.go、client.go、redact.go、hash.go                                                                  | ID、HTTP、LLM、日志脱敏、技能摘要；索引，不以包名证明安全/去重/保密性                            |
 
 server/没有独立顶层workspace或worker包；workspace/本地目录工作主要分布在daemon、service/handler及pkg/agent的适配调用。后台任务实际在cmd/server、scheduler、handler worker与integration engine中，不应按想象创建缺失路径。
 
@@ -292,15 +292,15 @@ migrations/按命名归为schema/索引并发构建、任务租约与输入/补�
 
 ### 已闭合到可引用的源码调用边
 
-| 主题 | 本批可引用的边界 | 仍不可声称 |
-|---|---|---|
-| 启动→路由→worker | 同TaskService/缓存版本、HTTP/WS共handler、worker装配 | 所有后台启动成功或配置已验证 |
-| 创建/触发→claim→start→终态 | 旧精读主干加HTTP身份/finalize/回执具体段 | 全链exactly-once、所有提交后副作用必达 |
-| chat | 每次授权、原子整turn、submission receipt、supplement重排、取消入口和deferred恢复 | daemon物理停止已经确认、所有provider可steer |
-| autopilot | acting human、admission、调度occurrence去重、run/task结算、webhook恢复入口 | 人工验收通过、所有额度/签名SQL已审 |
-| squad/runtime | 管理与调用区别、role证明、交接限额、deferred revision、共享撤销事务 | 管理员可任意调用、严格并发handoff配额 |
-| 索引/状态/实时 | cursor分页、410、触发器/retention、guest marker、项目touch、status Resolver、出口受众 | 跨HTTP快照一致、撤权立即清尽全部客户端缓存、资源scope已经启用 |
-| plugin | 安装scope与资源权分层、net外呼边界、内存事件/回调生命周期 | 事件无损、跨实例callback透明、示例存储提供CAS |
+| 主题                       | 本批可引用的边界                                                                      | 仍不可声称                                                    |
+| -------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| 启动→路由→worker           | 同TaskService/缓存版本、HTTP/WS共handler、worker装配                                  | 所有后台启动成功或配置已验证                                  |
+| 创建/触发→claim→start→终态 | 旧精读主干加HTTP身份/finalize/回执具体段                                              | 全链exactly-once、所有提交后副作用必达                        |
+| chat                       | 每次授权、原子整turn、submission receipt、supplement重排、取消入口和deferred恢复      | daemon物理停止已经确认、所有provider可steer                   |
+| autopilot                  | acting human、admission、调度occurrence去重、run/task结算、webhook恢复入口            | 人工验收通过、所有额度/签名SQL已审                            |
+| squad/runtime              | 管理与调用区别、role证明、交接限额、deferred revision、共享撤销事务                   | 管理员可任意调用、严格并发handoff配额                         |
+| 索引/状态/实时             | cursor分页、410、触发器/retention、guest marker、项目touch、status Resolver、出口受众 | 跨HTTP快照一致、撤权立即清尽全部客户端缓存、资源scope已经启用 |
+| plugin                     | 安装scope与资源权分层、net外呼边界、内存事件/回调生命周期                             | 事件无损、跨实例callback透明、示例存储提供CAS                 |
 
 ### 待读与下次入口（本批到此停止）
 

@@ -6,15 +6,15 @@
 
 ## 本批链路与发现
 
-| 家族 | 新见调用链 | 回执与恢复事实 | 证据 |
-|---|---|---|---|
-| Saved view | 旧F04/F06保存/另存 → useCreate/UpdateIssueView → api.create/updateIssueView | 无乐观写。create只向已有作用域及everywhere列表追加非null实体；成功统一失效workspace视图前缀。null仍进入成功失效，但不seed。409/网络错误在本hook没有onError或onSettled，不主动重新取数；UI提示不能当作cache已更新。 | M002/M003 |
-| Plugins管理 | 旧F07 → publish/install/configure/enable/uninstall hooks → api同名调用，已见mutationFn实际语句 | 多数管理写入以onSettled失效plugin前缀，错误也调和；没有乐观快照回滚。preview/invoke不随自动refetch重复，invoke本层不失效，调用方决定。 | M004/M012 |
-| Plugin MCP批准 | PluginMCPApproval → useApprovePluginMCPTools → api.approvePluginMCPTools | 发送完整已选名称集合；初选排除drifted。编辑后selected独立于后台数据，失败保选择，成功清回null。错误/加载/空列表分开；pending/权限禁用。注释中的daemon schema拒绝尚未核服务实现。 | M005/M012 |
-| Notifications | 旧F08 → useUpdateNotificationPreferences → api.updateNotificationPreferences(patch,捕获slug) | workspace级scope串行；冻结目标id/slug；按默认值推导最小patch、乐观合并。失败按当前值是否仍等于本次patch逐字段回滚；最后一笔才失效偏好和subscriber。一次性prompt是另一条API/缓存路径。 | M006/M009 |
-| Workspace MCP | 旧F10 → create/update/deleteWorkspaceMcp hooks → api对应调用 | settled刷新库；update/delete另失效agents。Agent绑定用独立add/setEnabled/remove接口，settled刷新agentId下mcp-servers。不能把源码注释“由返回列表更新cache”当实际seed：helper只做失效。 | M007/M008 |
-| Properties | 旧F11 → create/updateProperty → api对应调用 | 定义修改无乐观写，settled刷新目录，更新另刷新issues。Issue属性值另有乐观单键merge/rollback；实际scope按workspace，非注释中的单issue。最终detail刷新只指向最后settled变量的issue，窗口刷新依赖待核helper。 | M010/M011 |
-| Skills草稿 | 旧F02 save成功 → adoptServerVersion → seedFromSkill → draftAfterSave | sent与当前draft逐字段合并，baseline与seededKey同步更新；同skill新服务版本且本地dirty时保稿并标冲突。导入helper只认可created/updated且有有效skill.id，其他结果抛错。 | M001/M013/M014/M018 |
+| 家族           | 新见调用链                                                                                     | 回执与恢复事实                                                                                                                                                                                                     | 证据                |
+| -------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------- |
+| Saved view     | 旧F04/F06保存/另存 → useCreate/UpdateIssueView → api.create/updateIssueView                    | 无乐观写。create只向已有作用域及everywhere列表追加非null实体；成功统一失效workspace视图前缀。null仍进入成功失效，但不seed。409/网络错误在本hook没有onError或onSettled，不主动重新取数；UI提示不能当作cache已更新。 | M002/M003           |
+| Plugins管理    | 旧F07 → publish/install/configure/enable/uninstall hooks → api同名调用，已见mutationFn实际语句 | 多数管理写入以onSettled失效plugin前缀，错误也调和；没有乐观快照回滚。preview/invoke不随自动refetch重复，invoke本层不失效，调用方决定。                                                                             | M004/M012           |
+| Plugin MCP批准 | PluginMCPApproval → useApprovePluginMCPTools → api.approvePluginMCPTools                       | 发送完整已选名称集合；初选排除drifted。编辑后selected独立于后台数据，失败保选择，成功清回null。错误/加载/空列表分开；pending/权限禁用。注释中的daemon schema拒绝尚未核服务实现。                                   | M005/M012           |
+| Notifications  | 旧F08 → useUpdateNotificationPreferences → api.updateNotificationPreferences(patch,捕获slug)   | workspace级scope串行；冻结目标id/slug；按默认值推导最小patch、乐观合并。失败按当前值是否仍等于本次patch逐字段回滚；最后一笔才失效偏好和subscriber。一次性prompt是另一条API/缓存路径。                              | M006/M009           |
+| Workspace MCP  | 旧F10 → create/update/deleteWorkspaceMcp hooks → api对应调用                                   | settled刷新库；update/delete另失效agents。Agent绑定用独立add/setEnabled/remove接口，settled刷新agentId下mcp-servers。不能把源码注释“由返回列表更新cache”当实际seed：helper只做失效。                               | M007/M008           |
+| Properties     | 旧F11 → create/updateProperty → api对应调用                                                    | 定义修改无乐观写，settled刷新目录，更新另刷新issues。Issue属性值另有乐观单键merge/rollback；实际scope按workspace，非注释中的单issue。最终detail刷新只指向最后settled变量的issue，窗口刷新依赖待核helper。          | M010/M011           |
+| Skills草稿     | 旧F02 save成功 → adoptServerVersion → seedFromSkill → draftAfterSave                           | sent与当前draft逐字段合并，baseline与seededKey同步更新；同skill新服务版本且本地dirty时保稿并标冲突。导入helper只认可created/updated且有有效skill.id，其他结果抛错。                                                | M001/M013/M014/M018 |
 
 ## 1. 通用回执不能混为成功/失败两态
 
@@ -22,13 +22,13 @@
 
 合法JSON但结构不符是另一条路径：`core/api/schema.ts:38–54`（M016）实际`safeParse`失败后记录警告并**返回调用者给的fallback**，不抛错误。其警告含`received`，未审logger接线或实际日志，不作脱敏保证。这里仅阅读源程序，没有调用鉴权或读取真实凭据。
 
-| 情形 | 已见中间层后果 | AgentTerm承接要求 |
-|---|---|---|
+| 情形                        | 已见中间层后果                                                                                     | AgentTerm承接要求                                                           |
+| --------------------------- | -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
 | Saved view结构解析失败→null | create/update promise仍可成功；hook仍失效查询；create不seed，旧UI不导航，update旧UI仍可能显示saved | 分开表达“写请求返回”和“有效实体确认”；保输入，先核原对象/请求，不能自动重建 |
-| 409 | fetch抛带status错误；Saved view hook没有错误失效，旧UI专门提示冲突 | 展示原revision与最新版本差异，明确重取/重试入口；不能假定提示后缓存已刷新 |
-| 网络断开/5xx | hooks各自onError/onSettled决定cache；服务端可能已经提交 | 先调和持久状态；不能凭错误toast判未落盘，也不能无条件重复创建/安装 |
-| 有效JSON但插件MCP列表结构坏 | `listPluginMCPTools`传`{tools:[]}` fallback（M015），页面可走空态而非isError | 区分真实无工具、发现失败和解析不兼容；空态不能当撤权确认 |
-| 插件hook结果结构坏 | `invokePluginHook`给fallback `status:"ok",latency_ms:0,attempts:1`（M015），经M016会被返回 | 不能沿用该fallback作为真实执行成功/耗时依据；调用方效果处理本批未读 |
+| 409                         | fetch抛带status错误；Saved view hook没有错误失效，旧UI专门提示冲突                                 | 展示原revision与最新版本差异，明确重取/重试入口；不能假定提示后缓存已刷新   |
+| 网络断开/5xx                | hooks各自onError/onSettled决定cache；服务端可能已经提交                                            | 先调和持久状态；不能凭错误toast判未落盘，也不能无条件重复创建/安装          |
+| 有效JSON但插件MCP列表结构坏 | `listPluginMCPTools`传`{tools:[]}` fallback（M015），页面可走空态而非isError                       | 区分真实无工具、发现失败和解析不兼容；空态不能当撤权确认                    |
+| 插件hook结果结构坏          | `invokePluginHook`给fallback `status:"ok",latency_ms:0,attempts:1`（M015），经M016会被返回         | 不能沿用该fallback作为真实执行成功/耗时依据；调用方效果处理本批未读         |
 
 ## 2. Saved view：动作链已接通，冲突不自动收敛
 
@@ -88,20 +88,20 @@ adopt同时更新`${wsId}:${id}@${updated_at}`、conflictPending、draft与basel
 
 ## 7. 后续验收清单（设计要求，全部未执行）
 
-| 编号 | 具体场景 | 必须核对的结果 |
-|---|---|---|
-| MU-SV1 | create/update收到2xx合法JSON但实体无效；冷cache与热cache各一次 | null不自动重复创建；重查原列表可发现已提交实体，UI不提前认有效保存；冷cache不假称已经seed |
-| MU-SV2 | 两端用同revision修改，第二次409；随后手动重取 | 旧输入仍可比较，实际重新获取revision；toast不冒充自动调和完成 |
-| MU-SV3 | everywhere全域查询失败但workspace/my成功 | project项缺口可见，不能把降级列表当全域完整集合 |
-| MU-PL1 | 安装/配置已提交后丢回执，settled重取再失败 | preview/字段保留；未知状态不重复副作用，不把失效调用当服务读回成功 |
-| MU-PL2 | MCP schema漂移、编辑中后台refresh、批准409/网络失败、全量清选 | drifted不默认批准；保当前选择，成功后按权威列表；GET坏JSON结构不能误报真实空列表/已撤权 |
-| MU-PL3 | invoke合法JSON结构不符 | 不采用fallback ok或latency0报告真实成功；不因重挂载重放hook |
-| MU-N1 | 同workspace快速切不同字段及同字段A→B→A，前一请求失败；在途切workspace | 后续意图不被回滚，PATCH发送到捕获slug；最终偏好及subscriber回读一致 |
-| MU-N2 | 首次prompt回执丢失/切workspace/另一空间同时回答 | 普通偏好与一次性prompt分开核；不凭root失效认所有空间已应用 |
-| MU-M1 | MCP库更新失败、绑定成功但响应结构坏 | 库与Agent投影分别调和；库创建不报Agent已绑定；错误回执不把空fallback当真实解除 |
-| MU-P1 | 两个Issue排队改值，早笔失败、后笔成功，期间WS写别键/同键 | 别键保留；同键不覆盖更晚权威值；两Issue详情及排序/筛选窗口最终一致 |
-| MU-SK1 | 保存中继续改字段、文件改名/新增/删除；服务返回重排与新id | 保存响应成为baseline，新增编辑仍dirty；当前行内容不被迟到响应吞掉；旧id正确接回 |
-| MU-SK2 | archive返回created无id、updated有效实体、非成功status、JSON坏、提交后断网；多项部分成功 | 有效实体才确认；未知先核原身份，不盲重传；成功项不回滚或重复；权限/部署完成另证 |
+| 编号   | 具体场景                                                                                | 必须核对的结果                                                                            |
+| ------ | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| MU-SV1 | create/update收到2xx合法JSON但实体无效；冷cache与热cache各一次                          | null不自动重复创建；重查原列表可发现已提交实体，UI不提前认有效保存；冷cache不假称已经seed |
+| MU-SV2 | 两端用同revision修改，第二次409；随后手动重取                                           | 旧输入仍可比较，实际重新获取revision；toast不冒充自动调和完成                             |
+| MU-SV3 | everywhere全域查询失败但workspace/my成功                                                | project项缺口可见，不能把降级列表当全域完整集合                                           |
+| MU-PL1 | 安装/配置已提交后丢回执，settled重取再失败                                              | preview/字段保留；未知状态不重复副作用，不把失效调用当服务读回成功                        |
+| MU-PL2 | MCP schema漂移、编辑中后台refresh、批准409/网络失败、全量清选                           | drifted不默认批准；保当前选择，成功后按权威列表；GET坏JSON结构不能误报真实空列表/已撤权   |
+| MU-PL3 | invoke合法JSON结构不符                                                                  | 不采用fallback ok或latency0报告真实成功；不因重挂载重放hook                               |
+| MU-N1  | 同workspace快速切不同字段及同字段A→B→A，前一请求失败；在途切workspace                   | 后续意图不被回滚，PATCH发送到捕获slug；最终偏好及subscriber回读一致                       |
+| MU-N2  | 首次prompt回执丢失/切workspace/另一空间同时回答                                         | 普通偏好与一次性prompt分开核；不凭root失效认所有空间已应用                                |
+| MU-M1  | MCP库更新失败、绑定成功但响应结构坏                                                     | 库与Agent投影分别调和；库创建不报Agent已绑定；错误回执不把空fallback当真实解除            |
+| MU-P1  | 两个Issue排队改值，早笔失败、后笔成功，期间WS写别键/同键                                | 别键保留；同键不覆盖更晚权威值；两Issue详情及排序/筛选窗口最终一致                        |
+| MU-SK1 | 保存中继续改字段、文件改名/新增/删除；服务返回重排与新id                                | 保存响应成为baseline，新增编辑仍dirty；当前行内容不被迟到响应吞掉；旧id正确接回           |
+| MU-SK2 | archive返回created无id、updated有效实体、非成功status、JSON坏、提交后断网；多项部分成功 | 有效实体才确认；未知先核原身份，不盲重传；成功项不回滚或重复；权限/部署完成另证           |
 
 ## 8. 已闭合与未闭合依赖
 
@@ -128,17 +128,17 @@ adopt同时更新`${wsId}:${id}@${updated_at}`、conflictPending、draft与basel
 
 ## 附录：本批实际文件与SHA256
 
-| 文件（相对源码根） | 实际显示行段 | SHA256 | 层级/证据 |
-|---|---|---|---|
-| `packages/views/skills/components/skill-detail-page.tsx` | 100–104、114–250、450–550、551–638 | `0b1cd9f525172dbd703bdb7cfa85efe4b883e94652420c5522b7c2fc0a4399c0` | 关键段粗读；M001,M013,M018 |
-| `packages/core/issue-views/mutations.ts` | 1–69 | `33f1d72eb1797027b15556ecf3b9351b97d6d87b1badd78d3a75ebbfe1353ab3` | 关键段粗读；M002 |
-| `packages/core/issue-views/queries.ts` | 1–70 | `2b6655a4a197b94323490d90033ac488f963399bb08ed65bc7bdd0bf42eac2a4` | 关键段粗读；M003 |
-| `packages/core/plugins/mutations.ts` | 1–138 | `39043585c4db9a91c3531e1f0791b879c437d2e2320719913d4d573b9ed7f08a` | 关键段粗读；M004 |
-| `packages/views/plugins/plugin-mcp-approval.tsx` | 1–145 | `62fb687923d171aa46c97ee800a172688cf42a3ec69a570c8bd4c95b4aaeb7d7` | 关键段粗读；M005 |
-| `packages/core/notification-preferences/mutations.ts` | 1–192 | `85b62a20ccb14ed09c09f14f183eb53295a26599167c4478747d973b24781563` | 关键段粗读；M006 |
-| `packages/core/workspace/mutations.ts` | 1–155、156–198 | `60a1aeafa116c843bcb20498d95cab83a80f3e06eeeabcae11cd319e292e7a5e` | 关键段粗读；M007,M008 |
-| `packages/core/notification-preferences/patch.ts` | 1–122 | `5a5bfc6003f14246b43f4748a21d1effed6e8c6d13d296e76a207c2b1f7b146d` | 关键段粗读；M009 |
-| `packages/core/properties/mutations.ts` | 1–150、151–207 | `1331a13e5745050258a1dcbea6ca95b2f967320f59dd7a12da7669e05114d9a0` | 关键段粗读；M010,M011 |
-| `packages/core/plugins/queries.ts` | 1–82 | `423c97fd1aada5b05ab69af879ee86568723d1d828980c642f65be22bfacce84` | 关键段粗读；M012 |
-| `packages/core/api/client.ts` | 337–337、845–925、1326–1428、3890–3928、4070–4095、4105–4133、5435–5454 | `232c3792394894f6a6bae80c3a1ec5d7a5658dfaff28e7f9ad4c5c54526df4b8` | 关键段粗读；M014,M015,M017 |
-| `packages/core/api/schema.ts` | 1–55 | `81283c7d2f00cb2e7443b2c70ef27e271f84344794e8c646137a0d1f7419d7d4` | 关键段粗读；M016 |
+| 文件（相对源码根）                                       | 实际显示行段                                                            | SHA256                                                             | 层级/证据                  |
+| -------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------ | -------------------------- |
+| `packages/views/skills/components/skill-detail-page.tsx` | 100–104、114–250、450–550、551–638                                      | `0b1cd9f525172dbd703bdb7cfa85efe4b883e94652420c5522b7c2fc0a4399c0` | 关键段粗读；M001,M013,M018 |
+| `packages/core/issue-views/mutations.ts`                 | 1–69                                                                    | `33f1d72eb1797027b15556ecf3b9351b97d6d87b1badd78d3a75ebbfe1353ab3` | 关键段粗读；M002           |
+| `packages/core/issue-views/queries.ts`                   | 1–70                                                                    | `2b6655a4a197b94323490d90033ac488f963399bb08ed65bc7bdd0bf42eac2a4` | 关键段粗读；M003           |
+| `packages/core/plugins/mutations.ts`                     | 1–138                                                                   | `39043585c4db9a91c3531e1f0791b879c437d2e2320719913d4d573b9ed7f08a` | 关键段粗读；M004           |
+| `packages/views/plugins/plugin-mcp-approval.tsx`         | 1–145                                                                   | `62fb687923d171aa46c97ee800a172688cf42a3ec69a570c8bd4c95b4aaeb7d7` | 关键段粗读；M005           |
+| `packages/core/notification-preferences/mutations.ts`    | 1–192                                                                   | `85b62a20ccb14ed09c09f14f183eb53295a26599167c4478747d973b24781563` | 关键段粗读；M006           |
+| `packages/core/workspace/mutations.ts`                   | 1–155、156–198                                                          | `60a1aeafa116c843bcb20498d95cab83a80f3e06eeeabcae11cd319e292e7a5e` | 关键段粗读；M007,M008      |
+| `packages/core/notification-preferences/patch.ts`        | 1–122                                                                   | `5a5bfc6003f14246b43f4748a21d1effed6e8c6d13d296e76a207c2b1f7b146d` | 关键段粗读；M009           |
+| `packages/core/properties/mutations.ts`                  | 1–150、151–207                                                          | `1331a13e5745050258a1dcbea6ca95b2f967320f59dd7a12da7669e05114d9a0` | 关键段粗读；M010,M011      |
+| `packages/core/plugins/queries.ts`                       | 1–82                                                                    | `423c97fd1aada5b05ab69af879ee86568723d1d828980c642f65be22bfacce84` | 关键段粗读；M012           |
+| `packages/core/api/client.ts`                            | 337–337、845–925、1326–1428、3890–3928、4070–4095、4105–4133、5435–5454 | `232c3792394894f6a6bae80c3a1ec5d7a5658dfaff28e7f9ad4c5c54526df4b8` | 关键段粗读；M014,M015,M017 |
+| `packages/core/api/schema.ts`                            | 1–55                                                                    | `81283c7d2f00cb2e7443b2c70ef27e271f84344794e8c646137a0d1f7419d7d4` | 关键段粗读；M016           |

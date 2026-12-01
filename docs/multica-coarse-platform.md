@@ -36,13 +36,13 @@ coordinator 有 pending token 和最多5次恢复分支；本轮只读其实现�
 
 ## 2. 基础组件形成同一套视觉与交互
 
-| 源码与阅读范围 | 实际机制 | 后续对齐规则 |
-| --- | --- | --- |
-| `packages/ui/icons/create-icon.ts` 全文 | 24×24坐标、默认2px stroke、currentColor、统一圆端点；无可访问标签时默认隐藏装饰图标 | 控制图标尺寸/笔画/颜色一致，不能用不同风格符号填满导航 |
-| `components/ui/resizable.tsx` 全文 | react-resizable-panels；手柄视觉0宽、点击区8px；拖拽期间统一根节点cursor，结束/卸载清理 | 栏宽拖动、边界、光标、键盘和窄屏一起核对；宽度持久化由调用者负责 |
-| `components/common/submit-button.tsx` 全文 | send/loading/stop三态；busy与禁用原因独立；有原因时仍可聚焦查看提示；防pointer down导致输入失焦 | 排队、上传、发送中、执行中可停止分别显示；每个禁用动作提供实际原因 |
-| `components/ui/data-table.tsx:1–225` | TanStack Table、可选虚拟行；双轴共用滚动容器；默认虚拟行高41、overscan10；列宽按边界夹取；自动适宽临时解除截断后恢复 | 长列表与可调列宽不能嵌套两层横向滚动；41px只是该组件默认值，不是所有任务行高度 |
-| `markdown/sanitize.ts` 全文 | Markdown统一sanitize schema与URL gate；mention/slash及data:image同时过两层允许规则 | 聊天/任务/评论共享渲染和安全口径；不能一处支持附件另一处丢失 |
+| 源码与阅读范围                             | 实际机制                                                                                                             | 后续对齐规则                                                                   |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `packages/ui/icons/create-icon.ts` 全文    | 24×24坐标、默认2px stroke、currentColor、统一圆端点；无可访问标签时默认隐藏装饰图标                                  | 控制图标尺寸/笔画/颜色一致，不能用不同风格符号填满导航                         |
+| `components/ui/resizable.tsx` 全文         | react-resizable-panels；手柄视觉0宽、点击区8px；拖拽期间统一根节点cursor，结束/卸载清理                              | 栏宽拖动、边界、光标、键盘和窄屏一起核对；宽度持久化由调用者负责               |
+| `components/common/submit-button.tsx` 全文 | send/loading/stop三态；busy与禁用原因独立；有原因时仍可聚焦查看提示；防pointer down导致输入失焦                      | 排队、上传、发送中、执行中可停止分别显示；每个禁用动作提供实际原因             |
+| `components/ui/data-table.tsx:1–225`       | TanStack Table、可选虚拟行；双轴共用滚动容器；默认虚拟行高41、overscan10；列宽按边界夹取；自动适宽临时解除截断后恢复 | 长列表与可调列宽不能嵌套两层横向滚动；41px只是该组件默认值，不是所有任务行高度 |
+| `markdown/sanitize.ts` 全文                | Markdown统一sanitize schema与URL gate；mention/slash及data:image同时过两层允许规则                                   | 聊天/任务/评论共享渲染和安全口径；不能一处支持附件另一处丢失                   |
 
 前轮已读 Button/Dialog/motion，复用其单主动作、语义variant、焦点、safe area、减少动画规则。仍需按页面实际调用核对，组件API存在不代表业务页正确使用。
 
@@ -126,19 +126,19 @@ AgentTerm应分别呈现页面加载失败、任务排队、执行器离线、�
 
 ### 输入、插件示例与外围设施补读
 
-| 家族与源码 | 关键机制 | 对齐时须保留的边界 |
-| --- | --- | --- |
-| `ui/command.tsx:1–145` | cmdk统一搜索输入和分组；弹层默认上方1/3，输入Home/End留给光标，不被列表导航截获 | 可访问标题/说明与键盘行为一起实现，不能只有搜索图标 |
-| `ui/field.tsx:1–155`、`input-group.tsx:1–150`、`tabs.tsx` | 字段响应式按容器宽度切横竖；同输入组共享focus/invalid边框；addon防先blur触发提交；tab指示条只动位置/尺寸且尊重减少动画 | 这些是组件规则，不代表所有业务页都已遵守；调用者可覆盖props |
-| `common/file-upload-button.tsx` | 只选文件并逐个回调，清input value允许重选同一文件 | 上传、失败重试和提交门禁由宿主承担，不能把选择完成当上传完成 |
-| `collab/src/merge.ts`、`edits.ts` | 按顶层块序列化Markdown做三方合并；相邻等数量修改可逐块拆开；冲突保双方；替换未变块保留live属性及上传占位 | 格式归一化不算变化；文本编辑顺序应用，找不到/多义/空匹配返回错误；不是任意并发写都无损 |
-| `main/voice/index.ts:1–160` | 原生utilityProcess引擎、模型下载与本地历史独立；转写检查模型/引擎/Float32样本大小，返回具体失败原因 | 本轮仅核入口，未读完引擎、模型校验和历史存储；文档承诺不当实现验收 |
-| `examples/plugins/release-checklist/ui/main.js` | 通过MessagePort读任务上下文、服务存储；勾选按条目文字存，失败回滚；显式按钮提交签核评论 | 源码没有“勾完自动签核”；strict仅前端禁用/handler判断，评论未绑测试SHA；不能替代我们的上线审批 |
-| `examples/plugins/schedule-pulse/server/handler.mjs` | 校时间窗与签名，短期内存防重放；按delivery_id读上次持久计数再写 | 只存最近delivery且读改写非CAS，不证明并发/乱序投递exactly-once；例子不等于生产任务队列 |
-| `examples/plugins/deploy-sentinel/README.md` | 说明skill、HTTP hook、MCP批准和任务面板的组合 | README所称测试用Go替代端点，非这些Node服务实跑；本组只读说明，不据此证明所有hook实现 |
-| `examples/themes/night-sky/{manifest.json,theme.css}` | 声明可调选项，CSS通过语义token和主题class改背景/玻璃效果 | 不是另造业务布局；主题加载和CSS隔离实现未在本组闭合 |
-| `deploy/.../{backend,frontend,ingress}.yaml` | API启动探针给迁移时间，readiness用healthz、liveness用health；上传PVC与配置checksum；前端与API分服务及入口 | 只读模板；未连集群/读取Secret/部署。后端多副本迁移锁仅见注释，实际锁由服务端分工核查 |
-| `scripts/ci-scope.mjs` | 事件和路径filter必须明确true/false；选中job须success，未选中须skipped，新增依赖未声明scope拒绝 | 条件CI不能用“没有失败job”当通过；本轮没有运行CI |
+| 家族与源码                                                | 关键机制                                                                                                               | 对齐时须保留的边界                                                                            |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `ui/command.tsx:1–145`                                    | cmdk统一搜索输入和分组；弹层默认上方1/3，输入Home/End留给光标，不被列表导航截获                                        | 可访问标题/说明与键盘行为一起实现，不能只有搜索图标                                           |
+| `ui/field.tsx:1–155`、`input-group.tsx:1–150`、`tabs.tsx` | 字段响应式按容器宽度切横竖；同输入组共享focus/invalid边框；addon防先blur触发提交；tab指示条只动位置/尺寸且尊重减少动画 | 这些是组件规则，不代表所有业务页都已遵守；调用者可覆盖props                                   |
+| `common/file-upload-button.tsx`                           | 只选文件并逐个回调，清input value允许重选同一文件                                                                      | 上传、失败重试和提交门禁由宿主承担，不能把选择完成当上传完成                                  |
+| `collab/src/merge.ts`、`edits.ts`                         | 按顶层块序列化Markdown做三方合并；相邻等数量修改可逐块拆开；冲突保双方；替换未变块保留live属性及上传占位               | 格式归一化不算变化；文本编辑顺序应用，找不到/多义/空匹配返回错误；不是任意并发写都无损        |
+| `main/voice/index.ts:1–160`                               | 原生utilityProcess引擎、模型下载与本地历史独立；转写检查模型/引擎/Float32样本大小，返回具体失败原因                    | 本轮仅核入口，未读完引擎、模型校验和历史存储；文档承诺不当实现验收                            |
+| `examples/plugins/release-checklist/ui/main.js`           | 通过MessagePort读任务上下文、服务存储；勾选按条目文字存，失败回滚；显式按钮提交签核评论                                | 源码没有“勾完自动签核”；strict仅前端禁用/handler判断，评论未绑测试SHA；不能替代我们的上线审批 |
+| `examples/plugins/schedule-pulse/server/handler.mjs`      | 校时间窗与签名，短期内存防重放；按delivery_id读上次持久计数再写                                                        | 只存最近delivery且读改写非CAS，不证明并发/乱序投递exactly-once；例子不等于生产任务队列        |
+| `examples/plugins/deploy-sentinel/README.md`              | 说明skill、HTTP hook、MCP批准和任务面板的组合                                                                          | README所称测试用Go替代端点，非这些Node服务实跑；本组只读说明，不据此证明所有hook实现          |
+| `examples/themes/night-sky/{manifest.json,theme.css}`     | 声明可调选项，CSS通过语义token和主题class改背景/玻璃效果                                                               | 不是另造业务布局；主题加载和CSS隔离实现未在本组闭合                                           |
+| `deploy/.../{backend,frontend,ingress}.yaml`              | API启动探针给迁移时间，readiness用healthz、liveness用health；上传PVC与配置checksum；前端与API分服务及入口              | 只读模板；未连集群/读取Secret/部署。后端多副本迁移锁仅见注释，实际锁由服务端分工核查          |
+| `scripts/ci-scope.mjs`                                    | 事件和路径filter必须明确true/false；选中job须success，未选中须skipped，新增依赖未声明scope拒绝                         | 条件CI不能用“没有失败job”当通过；本轮没有运行CI                                               |
 
 产品文档交叉参考：`desktop-app.mdx:1–150`描述桌面标签、语音、daemon与更新；`workflows.mdx`明确run结束不自动移动issue，下一步骤依赖成员/agent改状态；切换项目workflow本身不触发handoff。`self-host-quickstart.mdx:1–125`区分服务与执行电脑，允许同机；默认selfhost拉发布镜像，源码checkout不等于正在运行版本。以上属于产品说明，具体实现以对应源码为准。
 
@@ -171,12 +171,12 @@ AgentTerm应分别呈现页面加载失败、任务排队、执行器离线、�
 
 `src/TeambitionDelivery.tsx:2151–2300,2421–2525`：配置、查单、任务详情在同一个inspector分支；详情已经有正文、讨论入口和独立属性aside，列出状态、负责人、本机CLI、项目、阶段。页面仅显示这些标签不证明任务已派发、CLI可用或讨论已被agent消费。
 
-| 已看到的对应点 | 与参考应接上的行为 | 不能提前宣布的结论 |
-| --- | --- | --- |
-| recordsPage + renderLocalTask | 工作区/列表/详情的统一路由身份和返回记录 | 尚未证明跨项目/重启保留所有页面状态 |
-| delivery-detail-content + properties | 同一壳的栏宽、阅读列、属性开合和滚动边界 | 本轮未浏览器实测，不报视觉接近程度 |
-| 配置/查单与业务详情同inspector分支 | 全局设置、搜索、新建、任务详情各有稳定入口 | 未读所有调用点，不直接认定某功能缺失 |
-| 本机CLI检测/最近执行者标签 | agent身份、runtime健康、任务领取和单次run分层 | 检测到可执行程序不等于已接单 |
+| 已看到的对应点                       | 与参考应接上的行为                            | 不能提前宣布的结论                   |
+| ------------------------------------ | --------------------------------------------- | ------------------------------------ |
+| recordsPage + renderLocalTask        | 工作区/列表/详情的统一路由身份和返回记录      | 尚未证明跨项目/重启保留所有页面状态  |
+| delivery-detail-content + properties | 同一壳的栏宽、阅读列、属性开合和滚动边界      | 本轮未浏览器实测，不报视觉接近程度   |
+| 配置/查单与业务详情同inspector分支   | 全局设置、搜索、新建、任务详情各有稳定入口    | 未读所有调用点，不直接认定某功能缺失 |
+| 本机CLI检测/最近执行者标签           | agent身份、runtime健康、任务领取和单次run分层 | 检测到可执行程序不等于已接单         |
 
 对应代码保持原状，本轮只形成后续改造输入。
 

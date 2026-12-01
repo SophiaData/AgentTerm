@@ -8,124 +8,124 @@
 
 层级按文件互斥计数：**精读**仅复用既有完整账本；**关键段粗读**只覆盖证据行段，不表示该文件读完；**仅索引**看过导出/入口声明而没有确认实现；**待读**只列入Git文件索引，尚未看正文（包含测试、翻译、辅助与配置）。模块职责里的“接口/入口”只描述实际导出契约，不推断调用成功或服务端行为。最后一列批次对应个人evidence.json的精确文件、行段、SHA256。
 
-| 一级模块/根文件组 | 职责与关键入口/调用 | Git文件 / 测试 | 阅读层级（文件） | 证据批次或复用文档 |
-| --- | --- | --- | --- | --- |
-| `packages/core/agents` | Agent工作集、运行快照、状态与创建草稿契约；queries.ts→api，stores→collection工厂；页面创建见views/agents。 | 40 / 15 | 精读0；关键段粗读3；仅索引2；待读35 | C001,C003 |
-| `packages/core/ai-traffic` | 识别AI访问者与Markdown请求并记录访问；index.ts的identifyAiAgent/prefersMarkdown；仅源码逻辑，无访问执行。 | 2 / 1 | 精读0；关键段粗读1；仅索引0；待读1 | C001 |
-| `packages/core/analytics` | 客户端埋点初始化、身份与异常采集；initAnalytics/identify/captureEvent，API下发配置；余下实现未覆盖。 | 8 / 4 | 精读0；关键段粗读1；仅索引0；待读7 | C001,C002 |
-| `packages/core/api` | HTTP/WS客户端与响应解析入口；client.ts→fetchRaw→schema，index.ts注册单例；已见请求拒绝/身份过期处理。 | 34 / 27 | 精读0；关键段粗读1；仅索引1；待读32 | C002,C021,C022,C032,C038 |
-| `packages/core/appearance` | 主题、字体、尺寸偏好接口；index.ts导出themes、theme-css、installed-themes与字体常量；各主题实现待读。 | 25 / 8 | 精读0；关键段粗读0；仅索引1；待读24 | C002 |
-| `packages/core/attachments` | 附件与交付文件序列接口；index.ts导出collectDeliverableFiles、collectAttachmentSequence；内部提取规则待读。 | 6 / 3 | 精读0；关键段粗读0；仅索引1；待读5 | C002 |
-| `packages/core/auth` | 认证store注册/代理与next URL接口；createAuthStore/registerAuthStore/sanitizeNextUrl；登录流程正文未读。 | 5 / 2 | 精读0；关键段粗读0；仅索引1；待读4 | C002 |
-| `packages/core/autopilots` | 自动任务列表、触发器与运行记录缓存；queries/mutations→api，乐观变更与回滚见正文。 | 7 / 1 | 精读0；关键段粗读3；仅索引2；待读2 | C002,C003 |
-| `packages/core/billing` | 订阅、试用、付费功能及成员/存储/调用限额接口；queries/mutations/recovery导出，计费规则正文未读。 | 22 / 10 | 精读0；关键段粗读0；仅索引1；待读21 | C002 |
-| `packages/core/chat` | 会话、消息、队列、恢复草稿与recent context；queries/mutations/message-cache，store仅入口声明。 | 20 / 10 | 精读0；关键段粗读3；仅索引2；待读15 | C002,C004,C005,C030 |
-| `packages/core/client-usage` | 安装标识与客户端用量报告接口；getOrCreateInstallId、ClientUsageReporter/utcDay导出；发送调度待读。 | 4 / 1 | 精读0；关键段粗读0；仅索引1；待读3 | C002 |
-| `packages/core/collections` | collection视图store工厂；复用foundations精读，承接列表偏好与scope持久化。 | 1 / 0 | 精读1；关键段粗读0；仅索引0；待读0 | multica-source-project-foundations.md |
-| `packages/core/command-bar` | 命令栏上下文、recent visits、搜索store入口；index.ts→context/recent/search stores；行为待读。 | 5 / 1 | 精读0；关键段粗读0；仅索引1；待读4 | C002 |
-| `packages/core/composio` | Composio工具目录与连接查询接口；composioToolkitsOptions/composioConnectionsOptions，正文待读。 | 2 / 0 | 精读0；关键段粗读0；仅索引1；待读1 | C002 |
-| `packages/core/config` | 客户端能力/feature配置store入口；configStore/useFeatureEnabled；仅静态代码，不读取真实配置。 | 1 / 0 | 精读0；关键段粗读0；仅索引1；待读0 | C002 |
-| `packages/core/connected-apps` | Apps overview、目录、调用活动、权限请求与影响查询；queries.ts按scope建key→api；写动作主体待读。 | 3 / 0 | 精读0；关键段粗读1；仅索引1；待读1 | C002,C031 |
-| `packages/core/constants` | 上传大小公共常量；upload.ts MAX_FILE_SIZE=100*1024*1024，useFileUpload引用。 | 1 / 0 | 精读0；关键段粗读1；仅索引0；待读0 | C039 |
-| `packages/core/dashboard` | 仪表盘查询、失败分类、历史限制接口；index.ts→queries/failure-class/history-limit；内部规则待读。 | 7 / 3 | 精读0；关键段粗读0；仅索引1；待读6 | C002 |
-| `packages/core/dev-actions` | 开发动作store入口；useDevActionsStore；注册/执行机制未覆盖，不执行任何开发动作。 | 1 / 0 | 精读0；关键段粗读0；仅索引1；待读0 | C002 |
-| `packages/core/diagnostics` | 冻结监测、UserTiming限制与开发错误诊断接口；installFreezeWatchdog/installUserTimingCap等导出；实现待读。 | 10 / 5 | 精读0；关键段粗读0；仅索引1；待读9 | C002 |
-| `packages/core/dingtalk` | 钉钉相关query接口；index.ts导出dingtalkKeys及查询项；绑定与错误契约正文待读。 | 3 / 1 | 精读0；关键段粗读0；仅索引1；待读2 | C002 |
-| `packages/core/docs` | 文档树、版本、评论、草稿与realtime接口；queries/mutations→api，solo冲突由views/docs处理。 | 12 / 4 | 精读0；关键段粗读2；仅索引1；待读9 | C002,C005 |
-| `packages/core/drafts` | 草稿持久化、上传协调与恢复基础；复用foundations精读，编辑器提交契约见本文。 | 12 / 5 | 精读12；关键段粗读0；仅索引0；待读0 | multica-source-project-foundations.md |
-| `packages/core/@root` | core公共入口：index.ts导出useWorkspaceId、createQueryClient、QueryProvider；其余根文件与包配置未读。 | 12 / 1 | 精读0；关键段粗读0；仅索引1；待读11 | C002 |
-| `packages/core/feature-flags` | 功能决策service/provider与分桶接口；FeatureFlagService、StaticProvider、ChainProvider、bucketFor；实现待读。 | 12 / 4 | 精读0；关键段粗读0；仅索引1；待读11 | C002 |
-| `packages/core/feedback` | 反馈类型、提交mutation与草稿store入口；FEEDBACK_KINDS/useFeedbackDraftStore；表单及提交恢复待读。 | 5 / 1 | 精读0；关键段粗读0；仅索引1；待读4 | C002 |
-| `packages/core/github` | GitHub连接、仓库引用、PR状态、星标与settings接口；index.ts导出对应模块；真实连接流程待读。 | 14 / 4 | 精读0；关键段粗读0；仅索引1；待读13 | C002 |
-| `packages/core/hooks` | 文件上传hook；useFileUpload→api.uploadFile→toUploadResult，保inFlight计数并把错误交给宿主。 | 2 / 1 | 精读0；关键段粗读1；仅索引0；待读1 | C039 |
-| `packages/core/i18n` | Locale adapter、语言匹配与cookie名称契约；matchLocale/pickLocale、SUPPORTED_LOCALES导出；适配实现待读。 | 14 / 4 | 精读0；关键段粗读0；仅索引1；待读13 | C002 |
-| `packages/core/inbox` | 收件箱query、mutation与WS投影接口；queries.ts的live/snoozed/archive/cursor/filter；写/重试内部未完整覆盖。 | 26 / 13 | 精读0；关键段粗读1；仅索引1；待读24 | C002,C031 |
-| `packages/core/issue-statuses` | 状态目录查询、归档冲突与创建/编辑接口；useIssueStatuses、archive与mutation导出；实现待读。 | 8 / 3 | 精读0；关键段粗读0；仅索引1；待读7 | C002 |
-| `packages/core/issue-views` | 保存视图、当前视图、baseline、偏好与侧栏接口；scope查询已见，编辑/重命名store仅导出。 | 19 / 6 | 精读0；关键段粗读1；仅索引1；待读17 | C002,C031 |
-| `packages/core/issue-workflows` | workflow/handoff查询与变更接口；queries/mutations→api；权限由views/workflows前端判定。 | 6 / 2 | 精读0；关键段粗读2；仅索引1；待读3 | C005,C025 |
-| `packages/core/issues` | Issue读写、状态分类、WS投影、视图偏好与wakeups入口；mutations已见move/partial batch回执，查询规划实现待读。 | 119 / 55 | 精读0；关键段粗读1；仅索引1；待读117 | C025,C037 |
-| `packages/core/labels` | label目录与资源关联查询；resource_type/id分键，create/update/delete导出；mutation正文待读。 | 4 / 1 | 精读0；关键段粗读1；仅索引1；待读2 | C025,C031 |
-| `packages/core/lark` | 飞书安装查询接口；larkInstallationsOptions；查询实现及绑定错误待读。 | 3 / 1 | 精读0；关键段粗读0；仅索引1；待读2 | C025 |
-| `packages/core/markdown` | Mention shortcode预处理与边界识别接口；preprocessMentionShortcodes/isMentionBoundaryAfter；算法待读。 | 4 / 1 | 精读0；关键段粗读0；仅索引1；待读3 | C025 |
-| `packages/core/modals` | 单槽modal状态与独立limit recovery；store.ts→registry，退出动画由view宿主保retained快照。 | 2 / 0 | 精读0；关键段粗读1；仅索引1；待读0 | C016,C025 |
-| `packages/core/navigation` | 导航store和rail排序接口；useNavigationStore/resolveRailOrder；本组仅索引，平台分册另述。 | 5 / 2 | 精读0；关键段粗读0；仅索引1；待读4 | C025 |
-| `packages/core/notification-preferences` | 通知偏好query/mutation、patch与自动归档preset接口；index.ts导出；规则正文待读。 | 8 / 3 | 精读0；关键段粗读0；仅索引1；待读7 | C025 |
-| `packages/core/onboarding` | 引导步骤、问卷与来源补填、Mika bootstrap接口；saveQuestionnaire/ONBOARDING_STEP_ORDER/bootstrapMika导出；完整流程待读。 | 11 / 3 | 精读0；关键段粗读0；仅索引1；待读10 | C025 |
-| `packages/core/paths` | workspace路径、路由空间、tab展示与认证后去向接口；paths/resolvePostAuthDestination等；本组仅入口。 | 19 / 9 | 精读0；关键段粗读0；仅索引1；待读18 | C025 |
-| `packages/core/permissions` | Agent分配/编辑与当前member/guest权限接口；canAssignAgentToIssue/canEditAgent/useCurrentMember；规则实现待读。 | 7 / 2 | 精读0；关键段粗读0；仅索引1；待读6 | C025 |
-| `packages/core/pins` | 置顶列表、增删与排序接口；pinListOptions/useCreatePin/useDeletePin/useReorderPins；实现待读。 | 3 / 0 | 精读0；关键段粗读0；仅索引1；待读2 | C025 |
-| `packages/core/platform` | 宿主adapter、storage namespace、workspace rehydrate、logout及平台能力；复用platform精读，不重复正文。 | 19 / 8 | 精读19；关键段粗读0；仅索引0；待读0 | multica-source-platform.md |
-| `packages/core/plugins` | 插件query/mutation入口；index.ts导出queries/mutations；安装、授权、失败恢复正文待读。 | 4 / 1 | 精读0；关键段粗读0；仅索引1；待读3 | C025 |
-| `packages/core/projects` | 项目数据、查询、变更、集合偏好与关联逻辑；复用projects精读。 | 22 / 8 | 精读22；关键段粗读0；仅索引0；待读0 | multica-source-projects.md |
-| `packages/core/properties` | 属性目录与usage查询接口；includeArchived/includeUsage分键，CRUD导出；表单实现待读。 | 4 / 1 | 精读0；关键段粗读1；仅索引1；待读2 | C025,C031 |
-| `packages/core/quick-actions` | 快捷动作目录、正文构造及CRUD接口；quickActionListOptions/includeArchived；buildQuickActionBody仅导出。 | 5 / 1 | 精读0；关键段粗读1；仅索引1；待读3 | C025,C031 |
-| `packages/core/realtime` | WS provider/hooks与缓存同步；useRealtimeSync定向消息/pending投影及重连失效；provider内部待读。 | 13 / 9 | 精读0；关键段粗读1；仅索引1；待读11 | C025,C028,C029 |
-| `packages/core/runtimes` | runtime访问、health/profile/model/usage与删除撤权mutation；access.ts及queries/mutations→api；commands仅入口。 | 29 / 9 | 精读0；关键段粗读3；仅索引1；待读25 | C009,C025 |
-| `packages/core/search-index` | 本地搜索索引同步与清理接口；useLocalSearchIndexSync/forgetLocalSearchIndex；存储算法待读。 | 15 / 4 | 精读0；关键段粗读0；仅索引1；待读14 | C025 |
-| `packages/core/search` | 聚合搜索已取消项降级排序；cancelled-rank.ts稳定分区与直接命中豁免；服务端排序不作断言。 | 2 / 1 | 精读0；关键段粗读1；仅索引0；待读1 | C039 |
-| `packages/core/security` | Agent输出显示脱敏fallback；redactSecrets顺序正则替换；不是完整安全保证，未读实际密钥。 | 2 / 1 | 精读0；关键段粗读1；仅索引0；待读1 | C039 |
-| `packages/core/session-prompt` | 会话角落卡片及开发提示store契约；CornerCard/useSessionPromptStore/useDevPromptStore声明；调度正文待读。 | 1 / 0 | 精读0；关键段粗读0；仅索引1；待读0 | C025 |
-| `packages/core/shortcuts` | 快捷键动作定义、平台配置与用户store接口；SHORTCUT_ACTIONS/configureShortcutPlatform/useShortcutStore；冲突解析待读。 | 6 / 2 | 精读0；关键段粗读0；仅索引1；待读5 | C025 |
-| `packages/core/skills` | Skill frontmatter与打包归档接口；index.ts→frontmatter/pack-archive；内部解析和安装未读。 | 8 / 3 | 精读0；关键段粗读0；仅索引1；待读7 | C025 |
-| `packages/core/slack` | Slack安装查询接口；slackInstallationsOptions；实现待读。 | 2 / 0 | 精读0；关键段粗读0；仅索引1；待读1 | C025 |
-| `packages/core/squads` | Squad视图store出口；index.ts→stores；实体聚合查询见workspace，store实现未读。 | 4 / 1 | 精读0；关键段粗读0；仅索引1；待读3 | C025 |
-| `packages/core/star-prompt` | 星标提示资格、时点store与claim接口；starPromptDue/claimStarPromptShowing声明；完整条件正文未读。 | 2 / 1 | 精读0；关键段粗读0；仅索引1；待读1 | C025 |
-| `packages/core/telegram` | Telegram安装查询接口；telegramInstallationsOptions；实现待读。 | 2 / 0 | 精读0；关键段粗读0；仅索引1；待读1 | C025 |
-| `packages/core/types` | Issue/Agent/Workflow/Workspace等实体类型出口；storage.ts复用精读，其余types仅barrel定位。 | 41 / 2 | 精读1；关键段粗读0；仅索引1；待读39 | C025 / multica-source-platform.md |
-| `packages/core/vcs` | VCS查询出口；index.ts→queries；未看函数体，不细化provider或错误语义。 | 2 / 0 | 精读0；关键段粗读0；仅索引1；待读1 | C025 |
-| `packages/core/voice` | 语音设置、历史、词汇修正、热词、模型选择与录音接口；pickVoiceModel/voiceHotwords等导出；实现待读。 | 10 / 3 | 精读0；关键段粗读0；仅索引1；待读9 | C025,C026 |
-| `packages/core/wecom` | 企业微信安装查询接口；wecomInstallationsOptions；实现待读。 | 2 / 0 | 精读0；关键段粗读0；仅索引1；待读1 | C026 |
-| `packages/core/weixin` | 微信安装、登录待定/验证及冲突接口；schema/errors相关导出；正文待读。 | 6 / 2 | 精读0；关键段粗读0；仅索引1；待读5 | C026 |
-| `packages/core/whats-new` | 版本比较、可见/未读release与已读上报接口；visibleReleases/unreadReleases/markWhatsNewSeen声明；正文未覆盖。 | 2 / 1 | 精读0；关键段粗读0；仅索引1；待读1 | C026 |
-| `packages/core/workspace` | workspace/member/agent/squad/skill/invite/MCP聚合查询与mutation出口；queries.ts实际key与条件见本文。 | 16 / 8 | 精读0；关键段粗读1；仅索引1；待读14 | C026,C031 |
-| `packages/views/agents` | Agent列表/详情及选择runtime→manual/AI创建页面；提交→api.createAgent→cache→导航，失败保稿。 | 154 / 66 | 精读0；关键段粗读6；仅索引1；待读147 | C006,C007,C010,C026 |
-| `packages/views/apps` | Apps目录/账户与详情入口；AppsPage→overview/catalog/权限请求，request/withdraw回执已见；connect-return仅导出。 | 25 / 5 | 精读0；关键段粗读1；仅索引1；待读23 | C026,C027 |
-| `packages/views/@root` | 仅Git索引：assets/css类型声明与package/TypeScript/ESLint/Vitest配置；不包含已确认业务页，配置正文由主线程负责。 | 10 / 1 | 精读0；关键段粗读0；仅索引0；待读10 | Git路径索引；正文未读 |
-| `packages/views/attachments` | 附件预览页接口；index.ts导出AttachmentPreviewPage，加载/下载/授权实现待读。 | 5 / 2 | 精读0；关键段粗读0；仅索引1；待读4 | C026 |
-| `packages/views/auth` | LoginPage、CLI callback校验/重定向与useLogout入口；本组只看导出，平台分册承接退出清理。 | 5 / 2 | 精读0；关键段粗读0；仅索引1；待读4 | C026 |
-| `packages/views/autopilots` | 自动任务列表→详情→触发器/运行/订阅者；useRunAutopilotNow→trigger，业务status决定回执。 | 57 / 24 | 精读0；关键段粗读4；仅索引0；待读53 | C013,C017 |
-| `packages/views/billing` | 付费升级、试用/存储限额提示与BillingReturnPage入口；index.ts导出，支付/恢复实现待读。 | 18 / 8 | 精读0；关键段粗读0；仅索引1；待读17 | C026 |
-| `packages/views/chat` | ChatPage/FloatingChat共享控制器；先accepted再清稿，停止/队列与durable restore分层恢复。 | 93 / 39 | 精读0；关键段粗读4；仅索引1；待读88 | C011,C012,C026,C030 |
-| `packages/views/common` | 跨页面身份头像、presence、transcript等组件家族；ActorAvatar/AgentStatusDot关键段及task-transcript导出；其余辅助实现待读。 | 123 / 53 | 精读0；关键段粗读1；仅索引1；待读121 | C040 |
-| `packages/views/dashboard` | DashboardPage入口契约；index.ts→components/dashboard-page，图表/查询/刷新机制待读。 | 14 / 3 | 精读0；关键段粗读0；仅索引1；待读13 | C026 |
-| `packages/views/dev-toolbar` | DevToolbar入口；index.ts→dev-toolbar，开发控制能力正文未读。 | 16 / 5 | 精读0；关键段粗读0；仅索引1；待读15 | C026 |
-| `packages/views/dingtalk` | DingTalkBindPage绑定页入口；index.ts→bind-page，确认/冲突/回执实现待读。 | 2 / 0 | 精读0；关键段粗读0；仅索引1；待读1 | C026 |
-| `packages/views/docs` | 文档树→正文→历史恢复与评论面板；solo草稿/live分流、版本冲突保稿；hooks→core/docs→api。 | 37 / 16 | 精读0；关键段粗读4；仅索引1；待读32 | C017,C018,C024,C026 |
-| `packages/views/editor` | Markdown编辑、共享schema、上传门禁、提交与只读显示接口；ContentEditor/useComposerSubmit实际正文，ReadonlyContent仅入口。 | 220 / 100 | 精读0；关键段粗读4；仅索引2；待读214 | C019,C020,C026,C035 |
-| `packages/views/extensions` | 项目文件夹扩展接口；getProjectFoldersExtension导出，扩展执行机制未读。 | 2 / 0 | 精读0；关键段粗读0；仅索引1；待读1 | C026 |
-| `packages/views/i18n` | 视图翻译/locale/相对时间hooks入口；useT/useLocale/useTimeAgo；格式及回退规则待读。 | 6 / 1 | 精读0；关键段粗读0；仅索引1；待读5 | C026 |
-| `packages/views/inbox` | 收件箱分tab列表与详情，归档lookup、手动未读、重试入口；失败与空态分开，查询按scope恢复。 | 60 / 22 | 精读0；关键段粗读1；仅索引1；待读58 | C026,C027 |
-| `packages/views/invitations` | InvitationsPage邀请页入口；index.ts→invitations-page，接受/拒绝动作正文待读。 | 4 / 1 | 精读0；关键段粗读0；仅索引1；待读3 | C026 |
-| `packages/views/issue-views` | AllViewsPage入口；index.ts→all-views-page，视图管理页实现待读；surface如何消费saved view已见。 | 10 / 2 | 精读0；关键段粗读0；仅索引1；待读9 | C026 |
-| `packages/views/issues` | IssuesPage→IssueSurface→controller/data/actions→core mutations；list/board/table/swimlane/Gantt分源，拖动与批写回执见正文。 | 370 / 173 | 精读0；关键段粗读5；仅索引0；待读365 | C027,C033,C034,C036 |
-| `packages/views/labels` | Settings里的issue/skill标签目录管理；LabelManager→labelListOptions与mutation，成功关窗、失败留输入toast。 | 3 / 1 | 精读0；关键段粗读1；仅索引0；待读2 | C040 |
-| `packages/views/lark` | LarkBindPage绑定页入口；index.ts→bind-page，动作实现待读。 | 3 / 1 | 精读0；关键段粗读0；仅索引1；待读2 | C026 |
-| `packages/views/layout` | collection页面/list层复用foundations精读；AppRail/AppShell等仅导出，平台壳由主线程分册负责。 | 101 / 45 | 精读11；关键段粗读0；仅索引1；待读89 | C026 / multica-source-project-foundations.md |
-| `packages/views/locales` | Locale资源映射出口RESOURCES；各语言正文/键一致性未逐读，属于翻译索引家族。 | 221 / 4 | 精读0；关键段粗读0；仅索引1；待读220 | C026 |
-| `packages/views/members` | MemberProfileCard/MemberDetailPage入口；成员页正文、权限与动作待读。 | 4 / 1 | 精读0；关键段粗读0；仅索引1；待读3 | C026 |
-| `packages/views/modals` | registry单槽宿主与创建/运行/handoff弹窗；核心提交门禁、部分成功、卸载后错误提示已见；其它弹窗待读。 | 43 / 20 | 精读0；关键段粗读5；仅索引0；待读38 | C016,C023,C042 |
-| `packages/views/my-issues` | MyIssuesPage入口；页面正文未读，通用IssueSurface已见my scope relation过滤处理。 | 3 / 0 | 精读0；关键段粗读0；仅索引1；待读2 | C026 |
-| `packages/views/navigation` | NavigationProvider/Adapter、AppLink、路由预热与back-or-replace入口；本组只索引，主线程平台分册补实现。 | 18 / 5 | 精读0；关键段粗读0；仅索引1；待读17 | C026 |
-| `packages/views/onboarding` | OnboardingFlow、CLI安装说明、cloud waitlist、来源补填入口；完整引导与bootstrap恢复未读。 | 37 / 13 | 精读0；关键段粗读0；仅索引1；待读36 | C026 |
-| `packages/views/platform` | 跨宿主平台provider与适配UI；复用platform精读，滚动恢复等不重复展开。 | 14 / 2 | 精读14；关键段粗读0；仅索引0；待读0 | multica-source-platform.md |
-| `packages/views/plugins` | PluginPanelSection/SurfaceFrame、hook/modal活动与MCP approval接口；仅导出契约，iframe隔离/审批正文待读。 | 18 / 9 | 精读0；关键段粗读0；仅索引1；待读17 | C026 |
-| `packages/views/projects` | 项目列表、详情、属性、文档与关联Issue流程；复用projects精读；workflow侧栏见本文。 | 47 / 16 | 精读47；关键段粗读0；仅索引0；待读0 | multica-source-projects.md |
-| `packages/views/quick-actions` | 快捷动作创建/编辑Dialog；QuickActionDialog→onSubmit/mutateAsync，成功关窗、失败toast保表单；发布权限前端owner/admin。 | 2 / 1 | 精读0；关键段粗读1；仅索引0；待读1 | C040 |
-| `packages/views/rich-content` | RichContent、富内容fence识别与流式闭合接口；computeClosedFences等导出，渲染/安全机制待读。 | 26 / 14 | 精读0；关键段粗读0；仅索引1；待读25 | C026 |
-| `packages/views/runtimes` | runtime列表、machine/detail/settings及删除/撤权确认；影响集合expected IDs与409重新确认，成功才导航。 | 84 / 27 | 精读0；关键段粗读6；仅索引1；待读77 | C008,C010,C026 |
-| `packages/views/search` | SearchCommand命令搜索入口；index.ts→search-command，实体聚合/导航正文未读；core排序辅助已见。 | 32 / 6 | 精读0；关键段粗读0；仅索引1；待读31 | C026 |
-| `packages/views/settings` | personal/workspace/device导航、tab布局与自动保存；Account/Workspace实际保存已见，其余tabs仅入口。 | 96 / 36 | 精读0；关键段粗读5；仅索引1；待读90 | C015,C016,C024,C026 |
-| `packages/views/skills` | SkillsPage/SkillDetailPage入口，列表聚合skill/agent/member/runtime；文件编辑、导入/安装失败恢复未读。 | 34 / 14 | 精读0；关键段粗读1；仅索引1；待读32 | C026,C027 |
-| `packages/views/slack` | SlackBindPage绑定页入口；实现待读。 | 2 / 0 | 精读0；关键段粗读0；仅索引1；待读1 | C026 |
-| `packages/views/squads` | SquadsPage/SquadDetailPage入口；列表多态成员预览与archive回执已见，详情写流程待读。 | 9 / 2 | 精读0；关键段粗读1；仅索引1；待读7 | C026,C027 |
-| `packages/views/star-prompt` | StarPrompt星标提示入口；正文与资格交互未读。 | 4 / 1 | 精读0；关键段粗读0；仅索引1；待读3 | C026 |
-| `packages/views/telegram` | TelegramBindPage绑定页入口；实现待读。 | 3 / 1 | 精读0；关键段粗读0；仅索引1；待读2 | C026 |
-| `packages/views/test` | README说明Views CI两个隔离shard按提交权重分配，snapshot只影响调度；算法正文未读、未运行测试。 | 9 / 2 | 精读0；关键段粗读1；仅索引0；待读8 | C041 |
-| `packages/views/voice` | Composer语音输入、录音UI、模型与词汇入口；useComposerVoice/VoiceHud/useVoiceModels，录音执行与错误恢复未读。 | 9 / 1 | 精读0；关键段粗读0；仅索引1；待读8 | C026 |
-| `packages/views/wecom` | WecomBindPage绑定页入口；实现待读。 | 3 / 1 | 精读0；关键段粗读0；仅索引1；待读2 | C026 |
-| `packages/views/whats-new` | WhatsNewDeck更新说明卡片入口；展示/已读流程正文未读。 | 13 / 4 | 精读0；关键段粗读0；仅索引1；待读12 | C026 |
-| `packages/views/workflows` | Settings/项目workflow编辑、权限与迁移映射UI；permission→draft→mutation→mapping plan或成功导航。 | 21 / 7 | 精读0；关键段粗读4；仅索引0；待读17 | C014 |
-| `packages/views/workspace` | NoAccessPage不可访问workspace入口；workspaceListOptions+logout/navigation；只确认入口，不推断未见的cookie清理实现。 | 10 / 5 | 精读0；关键段粗读1；仅索引0；待读9 | C040 |
+| 一级模块/根文件组                        | 职责与关键入口/调用                                                                                                         | Git文件 / 测试 | 阅读层级（文件）                     | 证据批次或复用文档                           |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | -------------- | ------------------------------------ | -------------------------------------------- |
+| `packages/core/agents`                   | Agent工作集、运行快照、状态与创建草稿契约；queries.ts→api，stores→collection工厂；页面创建见views/agents。                  | 40 / 15        | 精读0；关键段粗读3；仅索引2；待读35  | C001,C003                                    |
+| `packages/core/ai-traffic`               | 识别AI访问者与Markdown请求并记录访问；index.ts的identifyAiAgent/prefersMarkdown；仅源码逻辑，无访问执行。                   | 2 / 1          | 精读0；关键段粗读1；仅索引0；待读1   | C001                                         |
+| `packages/core/analytics`                | 客户端埋点初始化、身份与异常采集；initAnalytics/identify/captureEvent，API下发配置；余下实现未覆盖。                        | 8 / 4          | 精读0；关键段粗读1；仅索引0；待读7   | C001,C002                                    |
+| `packages/core/api`                      | HTTP/WS客户端与响应解析入口；client.ts→fetchRaw→schema，index.ts注册单例；已见请求拒绝/身份过期处理。                       | 34 / 27        | 精读0；关键段粗读1；仅索引1；待读32  | C002,C021,C022,C032,C038                     |
+| `packages/core/appearance`               | 主题、字体、尺寸偏好接口；index.ts导出themes、theme-css、installed-themes与字体常量；各主题实现待读。                       | 25 / 8         | 精读0；关键段粗读0；仅索引1；待读24  | C002                                         |
+| `packages/core/attachments`              | 附件与交付文件序列接口；index.ts导出collectDeliverableFiles、collectAttachmentSequence；内部提取规则待读。                  | 6 / 3          | 精读0；关键段粗读0；仅索引1；待读5   | C002                                         |
+| `packages/core/auth`                     | 认证store注册/代理与next URL接口；createAuthStore/registerAuthStore/sanitizeNextUrl；登录流程正文未读。                     | 5 / 2          | 精读0；关键段粗读0；仅索引1；待读4   | C002                                         |
+| `packages/core/autopilots`               | 自动任务列表、触发器与运行记录缓存；queries/mutations→api，乐观变更与回滚见正文。                                           | 7 / 1          | 精读0；关键段粗读3；仅索引2；待读2   | C002,C003                                    |
+| `packages/core/billing`                  | 订阅、试用、付费功能及成员/存储/调用限额接口；queries/mutations/recovery导出，计费规则正文未读。                            | 22 / 10        | 精读0；关键段粗读0；仅索引1；待读21  | C002                                         |
+| `packages/core/chat`                     | 会话、消息、队列、恢复草稿与recent context；queries/mutations/message-cache，store仅入口声明。                              | 20 / 10        | 精读0；关键段粗读3；仅索引2；待读15  | C002,C004,C005,C030                          |
+| `packages/core/client-usage`             | 安装标识与客户端用量报告接口；getOrCreateInstallId、ClientUsageReporter/utcDay导出；发送调度待读。                          | 4 / 1          | 精读0；关键段粗读0；仅索引1；待读3   | C002                                         |
+| `packages/core/collections`              | collection视图store工厂；复用foundations精读，承接列表偏好与scope持久化。                                                   | 1 / 0          | 精读1；关键段粗读0；仅索引0；待读0   | multica-source-project-foundations.md        |
+| `packages/core/command-bar`              | 命令栏上下文、recent visits、搜索store入口；index.ts→context/recent/search stores；行为待读。                               | 5 / 1          | 精读0；关键段粗读0；仅索引1；待读4   | C002                                         |
+| `packages/core/composio`                 | Composio工具目录与连接查询接口；composioToolkitsOptions/composioConnectionsOptions，正文待读。                              | 2 / 0          | 精读0；关键段粗读0；仅索引1；待读1   | C002                                         |
+| `packages/core/config`                   | 客户端能力/feature配置store入口；configStore/useFeatureEnabled；仅静态代码，不读取真实配置。                                | 1 / 0          | 精读0；关键段粗读0；仅索引1；待读0   | C002                                         |
+| `packages/core/connected-apps`           | Apps overview、目录、调用活动、权限请求与影响查询；queries.ts按scope建key→api；写动作主体待读。                             | 3 / 0          | 精读0；关键段粗读1；仅索引1；待读1   | C002,C031                                    |
+| `packages/core/constants`                | 上传大小公共常量；upload.ts MAX_FILE_SIZE=100*1024*1024，useFileUpload引用。                                                | 1 / 0          | 精读0；关键段粗读1；仅索引0；待读0   | C039                                         |
+| `packages/core/dashboard`                | 仪表盘查询、失败分类、历史限制接口；index.ts→queries/failure-class/history-limit；内部规则待读。                            | 7 / 3          | 精读0；关键段粗读0；仅索引1；待读6   | C002                                         |
+| `packages/core/dev-actions`              | 开发动作store入口；useDevActionsStore；注册/执行机制未覆盖，不执行任何开发动作。                                            | 1 / 0          | 精读0；关键段粗读0；仅索引1；待读0   | C002                                         |
+| `packages/core/diagnostics`              | 冻结监测、UserTiming限制与开发错误诊断接口；installFreezeWatchdog/installUserTimingCap等导出；实现待读。                    | 10 / 5         | 精读0；关键段粗读0；仅索引1；待读9   | C002                                         |
+| `packages/core/dingtalk`                 | 钉钉相关query接口；index.ts导出dingtalkKeys及查询项；绑定与错误契约正文待读。                                               | 3 / 1          | 精读0；关键段粗读0；仅索引1；待读2   | C002                                         |
+| `packages/core/docs`                     | 文档树、版本、评论、草稿与realtime接口；queries/mutations→api，solo冲突由views/docs处理。                                   | 12 / 4         | 精读0；关键段粗读2；仅索引1；待读9   | C002,C005                                    |
+| `packages/core/drafts`                   | 草稿持久化、上传协调与恢复基础；复用foundations精读，编辑器提交契约见本文。                                                 | 12 / 5         | 精读12；关键段粗读0；仅索引0；待读0  | multica-source-project-foundations.md        |
+| `packages/core/@root`                    | core公共入口：index.ts导出useWorkspaceId、createQueryClient、QueryProvider；其余根文件与包配置未读。                        | 12 / 1         | 精读0；关键段粗读0；仅索引1；待读11  | C002                                         |
+| `packages/core/feature-flags`            | 功能决策service/provider与分桶接口；FeatureFlagService、StaticProvider、ChainProvider、bucketFor；实现待读。                | 12 / 4         | 精读0；关键段粗读0；仅索引1；待读11  | C002                                         |
+| `packages/core/feedback`                 | 反馈类型、提交mutation与草稿store入口；FEEDBACK_KINDS/useFeedbackDraftStore；表单及提交恢复待读。                           | 5 / 1          | 精读0；关键段粗读0；仅索引1；待读4   | C002                                         |
+| `packages/core/github`                   | GitHub连接、仓库引用、PR状态、星标与settings接口；index.ts导出对应模块；真实连接流程待读。                                  | 14 / 4         | 精读0；关键段粗读0；仅索引1；待读13  | C002                                         |
+| `packages/core/hooks`                    | 文件上传hook；useFileUpload→api.uploadFile→toUploadResult，保inFlight计数并把错误交给宿主。                                 | 2 / 1          | 精读0；关键段粗读1；仅索引0；待读1   | C039                                         |
+| `packages/core/i18n`                     | Locale adapter、语言匹配与cookie名称契约；matchLocale/pickLocale、SUPPORTED_LOCALES导出；适配实现待读。                     | 14 / 4         | 精读0；关键段粗读0；仅索引1；待读13  | C002                                         |
+| `packages/core/inbox`                    | 收件箱query、mutation与WS投影接口；queries.ts的live/snoozed/archive/cursor/filter；写/重试内部未完整覆盖。                  | 26 / 13        | 精读0；关键段粗读1；仅索引1；待读24  | C002,C031                                    |
+| `packages/core/issue-statuses`           | 状态目录查询、归档冲突与创建/编辑接口；useIssueStatuses、archive与mutation导出；实现待读。                                  | 8 / 3          | 精读0；关键段粗读0；仅索引1；待读7   | C002                                         |
+| `packages/core/issue-views`              | 保存视图、当前视图、baseline、偏好与侧栏接口；scope查询已见，编辑/重命名store仅导出。                                       | 19 / 6         | 精读0；关键段粗读1；仅索引1；待读17  | C002,C031                                    |
+| `packages/core/issue-workflows`          | workflow/handoff查询与变更接口；queries/mutations→api；权限由views/workflows前端判定。                                      | 6 / 2          | 精读0；关键段粗读2；仅索引1；待读3   | C005,C025                                    |
+| `packages/core/issues`                   | Issue读写、状态分类、WS投影、视图偏好与wakeups入口；mutations已见move/partial batch回执，查询规划实现待读。                 | 119 / 55       | 精读0；关键段粗读1；仅索引1；待读117 | C025,C037                                    |
+| `packages/core/labels`                   | label目录与资源关联查询；resource_type/id分键，create/update/delete导出；mutation正文待读。                                 | 4 / 1          | 精读0；关键段粗读1；仅索引1；待读2   | C025,C031                                    |
+| `packages/core/lark`                     | 飞书安装查询接口；larkInstallationsOptions；查询实现及绑定错误待读。                                                        | 3 / 1          | 精读0；关键段粗读0；仅索引1；待读2   | C025                                         |
+| `packages/core/markdown`                 | Mention shortcode预处理与边界识别接口；preprocessMentionShortcodes/isMentionBoundaryAfter；算法待读。                       | 4 / 1          | 精读0；关键段粗读0；仅索引1；待读3   | C025                                         |
+| `packages/core/modals`                   | 单槽modal状态与独立limit recovery；store.ts→registry，退出动画由view宿主保retained快照。                                    | 2 / 0          | 精读0；关键段粗读1；仅索引1；待读0   | C016,C025                                    |
+| `packages/core/navigation`               | 导航store和rail排序接口；useNavigationStore/resolveRailOrder；本组仅索引，平台分册另述。                                    | 5 / 2          | 精读0；关键段粗读0；仅索引1；待读4   | C025                                         |
+| `packages/core/notification-preferences` | 通知偏好query/mutation、patch与自动归档preset接口；index.ts导出；规则正文待读。                                             | 8 / 3          | 精读0；关键段粗读0；仅索引1；待读7   | C025                                         |
+| `packages/core/onboarding`               | 引导步骤、问卷与来源补填、Mika bootstrap接口；saveQuestionnaire/ONBOARDING_STEP_ORDER/bootstrapMika导出；完整流程待读。     | 11 / 3         | 精读0；关键段粗读0；仅索引1；待读10  | C025                                         |
+| `packages/core/paths`                    | workspace路径、路由空间、tab展示与认证后去向接口；paths/resolvePostAuthDestination等；本组仅入口。                          | 19 / 9         | 精读0；关键段粗读0；仅索引1；待读18  | C025                                         |
+| `packages/core/permissions`              | Agent分配/编辑与当前member/guest权限接口；canAssignAgentToIssue/canEditAgent/useCurrentMember；规则实现待读。               | 7 / 2          | 精读0；关键段粗读0；仅索引1；待读6   | C025                                         |
+| `packages/core/pins`                     | 置顶列表、增删与排序接口；pinListOptions/useCreatePin/useDeletePin/useReorderPins；实现待读。                               | 3 / 0          | 精读0；关键段粗读0；仅索引1；待读2   | C025                                         |
+| `packages/core/platform`                 | 宿主adapter、storage namespace、workspace rehydrate、logout及平台能力；复用platform精读，不重复正文。                       | 19 / 8         | 精读19；关键段粗读0；仅索引0；待读0  | multica-source-platform.md                   |
+| `packages/core/plugins`                  | 插件query/mutation入口；index.ts导出queries/mutations；安装、授权、失败恢复正文待读。                                       | 4 / 1          | 精读0；关键段粗读0；仅索引1；待读3   | C025                                         |
+| `packages/core/projects`                 | 项目数据、查询、变更、集合偏好与关联逻辑；复用projects精读。                                                                | 22 / 8         | 精读22；关键段粗读0；仅索引0；待读0  | multica-source-projects.md                   |
+| `packages/core/properties`               | 属性目录与usage查询接口；includeArchived/includeUsage分键，CRUD导出；表单实现待读。                                         | 4 / 1          | 精读0；关键段粗读1；仅索引1；待读2   | C025,C031                                    |
+| `packages/core/quick-actions`            | 快捷动作目录、正文构造及CRUD接口；quickActionListOptions/includeArchived；buildQuickActionBody仅导出。                      | 5 / 1          | 精读0；关键段粗读1；仅索引1；待读3   | C025,C031                                    |
+| `packages/core/realtime`                 | WS provider/hooks与缓存同步；useRealtimeSync定向消息/pending投影及重连失效；provider内部待读。                              | 13 / 9         | 精读0；关键段粗读1；仅索引1；待读11  | C025,C028,C029                               |
+| `packages/core/runtimes`                 | runtime访问、health/profile/model/usage与删除撤权mutation；access.ts及queries/mutations→api；commands仅入口。               | 29 / 9         | 精读0；关键段粗读3；仅索引1；待读25  | C009,C025                                    |
+| `packages/core/search-index`             | 本地搜索索引同步与清理接口；useLocalSearchIndexSync/forgetLocalSearchIndex；存储算法待读。                                  | 15 / 4         | 精读0；关键段粗读0；仅索引1；待读14  | C025                                         |
+| `packages/core/search`                   | 聚合搜索已取消项降级排序；cancelled-rank.ts稳定分区与直接命中豁免；服务端排序不作断言。                                     | 2 / 1          | 精读0；关键段粗读1；仅索引0；待读1   | C039                                         |
+| `packages/core/security`                 | Agent输出显示脱敏fallback；redactSecrets顺序正则替换；不是完整安全保证，未读实际密钥。                                      | 2 / 1          | 精读0；关键段粗读1；仅索引0；待读1   | C039                                         |
+| `packages/core/session-prompt`           | 会话角落卡片及开发提示store契约；CornerCard/useSessionPromptStore/useDevPromptStore声明；调度正文待读。                     | 1 / 0          | 精读0；关键段粗读0；仅索引1；待读0   | C025                                         |
+| `packages/core/shortcuts`                | 快捷键动作定义、平台配置与用户store接口；SHORTCUT_ACTIONS/configureShortcutPlatform/useShortcutStore；冲突解析待读。        | 6 / 2          | 精读0；关键段粗读0；仅索引1；待读5   | C025                                         |
+| `packages/core/skills`                   | Skill frontmatter与打包归档接口；index.ts→frontmatter/pack-archive；内部解析和安装未读。                                    | 8 / 3          | 精读0；关键段粗读0；仅索引1；待读7   | C025                                         |
+| `packages/core/slack`                    | Slack安装查询接口；slackInstallationsOptions；实现待读。                                                                    | 2 / 0          | 精读0；关键段粗读0；仅索引1；待读1   | C025                                         |
+| `packages/core/squads`                   | Squad视图store出口；index.ts→stores；实体聚合查询见workspace，store实现未读。                                               | 4 / 1          | 精读0；关键段粗读0；仅索引1；待读3   | C025                                         |
+| `packages/core/star-prompt`              | 星标提示资格、时点store与claim接口；starPromptDue/claimStarPromptShowing声明；完整条件正文未读。                            | 2 / 1          | 精读0；关键段粗读0；仅索引1；待读1   | C025                                         |
+| `packages/core/telegram`                 | Telegram安装查询接口；telegramInstallationsOptions；实现待读。                                                              | 2 / 0          | 精读0；关键段粗读0；仅索引1；待读1   | C025                                         |
+| `packages/core/types`                    | Issue/Agent/Workflow/Workspace等实体类型出口；storage.ts复用精读，其余types仅barrel定位。                                   | 41 / 2         | 精读1；关键段粗读0；仅索引1；待读39  | C025 / multica-source-platform.md            |
+| `packages/core/vcs`                      | VCS查询出口；index.ts→queries；未看函数体，不细化provider或错误语义。                                                       | 2 / 0          | 精读0；关键段粗读0；仅索引1；待读1   | C025                                         |
+| `packages/core/voice`                    | 语音设置、历史、词汇修正、热词、模型选择与录音接口；pickVoiceModel/voiceHotwords等导出；实现待读。                          | 10 / 3         | 精读0；关键段粗读0；仅索引1；待读9   | C025,C026                                    |
+| `packages/core/wecom`                    | 企业微信安装查询接口；wecomInstallationsOptions；实现待读。                                                                 | 2 / 0          | 精读0；关键段粗读0；仅索引1；待读1   | C026                                         |
+| `packages/core/weixin`                   | 微信安装、登录待定/验证及冲突接口；schema/errors相关导出；正文待读。                                                        | 6 / 2          | 精读0；关键段粗读0；仅索引1；待读5   | C026                                         |
+| `packages/core/whats-new`                | 版本比较、可见/未读release与已读上报接口；visibleReleases/unreadReleases/markWhatsNewSeen声明；正文未覆盖。                 | 2 / 1          | 精读0；关键段粗读0；仅索引1；待读1   | C026                                         |
+| `packages/core/workspace`                | workspace/member/agent/squad/skill/invite/MCP聚合查询与mutation出口；queries.ts实际key与条件见本文。                        | 16 / 8         | 精读0；关键段粗读1；仅索引1；待读14  | C026,C031                                    |
+| `packages/views/agents`                  | Agent列表/详情及选择runtime→manual/AI创建页面；提交→api.createAgent→cache→导航，失败保稿。                                  | 154 / 66       | 精读0；关键段粗读6；仅索引1；待读147 | C006,C007,C010,C026                          |
+| `packages/views/apps`                    | Apps目录/账户与详情入口；AppsPage→overview/catalog/权限请求，request/withdraw回执已见；connect-return仅导出。               | 25 / 5         | 精读0；关键段粗读1；仅索引1；待读23  | C026,C027                                    |
+| `packages/views/@root`                   | 仅Git索引：assets/css类型声明与package/TypeScript/ESLint/Vitest配置；不包含已确认业务页，配置正文由主线程负责。             | 10 / 1         | 精读0；关键段粗读0；仅索引0；待读10  | Git路径索引；正文未读                        |
+| `packages/views/attachments`             | 附件预览页接口；index.ts导出AttachmentPreviewPage，加载/下载/授权实现待读。                                                 | 5 / 2          | 精读0；关键段粗读0；仅索引1；待读4   | C026                                         |
+| `packages/views/auth`                    | LoginPage、CLI callback校验/重定向与useLogout入口；本组只看导出，平台分册承接退出清理。                                     | 5 / 2          | 精读0；关键段粗读0；仅索引1；待读4   | C026                                         |
+| `packages/views/autopilots`              | 自动任务列表→详情→触发器/运行/订阅者；useRunAutopilotNow→trigger，业务status决定回执。                                      | 57 / 24        | 精读0；关键段粗读4；仅索引0；待读53  | C013,C017                                    |
+| `packages/views/billing`                 | 付费升级、试用/存储限额提示与BillingReturnPage入口；index.ts导出，支付/恢复实现待读。                                       | 18 / 8         | 精读0；关键段粗读0；仅索引1；待读17  | C026                                         |
+| `packages/views/chat`                    | ChatPage/FloatingChat共享控制器；先accepted再清稿，停止/队列与durable restore分层恢复。                                     | 93 / 39        | 精读0；关键段粗读4；仅索引1；待读88  | C011,C012,C026,C030                          |
+| `packages/views/common`                  | 跨页面身份头像、presence、transcript等组件家族；ActorAvatar/AgentStatusDot关键段及task-transcript导出；其余辅助实现待读。   | 123 / 53       | 精读0；关键段粗读1；仅索引1；待读121 | C040                                         |
+| `packages/views/dashboard`               | DashboardPage入口契约；index.ts→components/dashboard-page，图表/查询/刷新机制待读。                                         | 14 / 3         | 精读0；关键段粗读0；仅索引1；待读13  | C026                                         |
+| `packages/views/dev-toolbar`             | DevToolbar入口；index.ts→dev-toolbar，开发控制能力正文未读。                                                                | 16 / 5         | 精读0；关键段粗读0；仅索引1；待读15  | C026                                         |
+| `packages/views/dingtalk`                | DingTalkBindPage绑定页入口；index.ts→bind-page，确认/冲突/回执实现待读。                                                    | 2 / 0          | 精读0；关键段粗读0；仅索引1；待读1   | C026                                         |
+| `packages/views/docs`                    | 文档树→正文→历史恢复与评论面板；solo草稿/live分流、版本冲突保稿；hooks→core/docs→api。                                      | 37 / 16        | 精读0；关键段粗读4；仅索引1；待读32  | C017,C018,C024,C026                          |
+| `packages/views/editor`                  | Markdown编辑、共享schema、上传门禁、提交与只读显示接口；ContentEditor/useComposerSubmit实际正文，ReadonlyContent仅入口。    | 220 / 100      | 精读0；关键段粗读4；仅索引2；待读214 | C019,C020,C026,C035                          |
+| `packages/views/extensions`              | 项目文件夹扩展接口；getProjectFoldersExtension导出，扩展执行机制未读。                                                      | 2 / 0          | 精读0；关键段粗读0；仅索引1；待读1   | C026                                         |
+| `packages/views/i18n`                    | 视图翻译/locale/相对时间hooks入口；useT/useLocale/useTimeAgo；格式及回退规则待读。                                          | 6 / 1          | 精读0；关键段粗读0；仅索引1；待读5   | C026                                         |
+| `packages/views/inbox`                   | 收件箱分tab列表与详情，归档lookup、手动未读、重试入口；失败与空态分开，查询按scope恢复。                                    | 60 / 22        | 精读0；关键段粗读1；仅索引1；待读58  | C026,C027                                    |
+| `packages/views/invitations`             | InvitationsPage邀请页入口；index.ts→invitations-page，接受/拒绝动作正文待读。                                               | 4 / 1          | 精读0；关键段粗读0；仅索引1；待读3   | C026                                         |
+| `packages/views/issue-views`             | AllViewsPage入口；index.ts→all-views-page，视图管理页实现待读；surface如何消费saved view已见。                              | 10 / 2         | 精读0；关键段粗读0；仅索引1；待读9   | C026                                         |
+| `packages/views/issues`                  | IssuesPage→IssueSurface→controller/data/actions→core mutations；list/board/table/swimlane/Gantt分源，拖动与批写回执见正文。 | 370 / 173      | 精读0；关键段粗读5；仅索引0；待读365 | C027,C033,C034,C036                          |
+| `packages/views/labels`                  | Settings里的issue/skill标签目录管理；LabelManager→labelListOptions与mutation，成功关窗、失败留输入toast。                   | 3 / 1          | 精读0；关键段粗读1；仅索引0；待读2   | C040                                         |
+| `packages/views/lark`                    | LarkBindPage绑定页入口；index.ts→bind-page，动作实现待读。                                                                  | 3 / 1          | 精读0；关键段粗读0；仅索引1；待读2   | C026                                         |
+| `packages/views/layout`                  | collection页面/list层复用foundations精读；AppRail/AppShell等仅导出，平台壳由主线程分册负责。                                | 101 / 45       | 精读11；关键段粗读0；仅索引1；待读89 | C026 / multica-source-project-foundations.md |
+| `packages/views/locales`                 | Locale资源映射出口RESOURCES；各语言正文/键一致性未逐读，属于翻译索引家族。                                                  | 221 / 4        | 精读0；关键段粗读0；仅索引1；待读220 | C026                                         |
+| `packages/views/members`                 | MemberProfileCard/MemberDetailPage入口；成员页正文、权限与动作待读。                                                        | 4 / 1          | 精读0；关键段粗读0；仅索引1；待读3   | C026                                         |
+| `packages/views/modals`                  | registry单槽宿主与创建/运行/handoff弹窗；核心提交门禁、部分成功、卸载后错误提示已见；其它弹窗待读。                         | 43 / 20        | 精读0；关键段粗读5；仅索引0；待读38  | C016,C023,C042                               |
+| `packages/views/my-issues`               | MyIssuesPage入口；页面正文未读，通用IssueSurface已见my scope relation过滤处理。                                             | 3 / 0          | 精读0；关键段粗读0；仅索引1；待读2   | C026                                         |
+| `packages/views/navigation`              | NavigationProvider/Adapter、AppLink、路由预热与back-or-replace入口；本组只索引，主线程平台分册补实现。                      | 18 / 5         | 精读0；关键段粗读0；仅索引1；待读17  | C026                                         |
+| `packages/views/onboarding`              | OnboardingFlow、CLI安装说明、cloud waitlist、来源补填入口；完整引导与bootstrap恢复未读。                                    | 37 / 13        | 精读0；关键段粗读0；仅索引1；待读36  | C026                                         |
+| `packages/views/platform`                | 跨宿主平台provider与适配UI；复用platform精读，滚动恢复等不重复展开。                                                        | 14 / 2         | 精读14；关键段粗读0；仅索引0；待读0  | multica-source-platform.md                   |
+| `packages/views/plugins`                 | PluginPanelSection/SurfaceFrame、hook/modal活动与MCP approval接口；仅导出契约，iframe隔离/审批正文待读。                    | 18 / 9         | 精读0；关键段粗读0；仅索引1；待读17  | C026                                         |
+| `packages/views/projects`                | 项目列表、详情、属性、文档与关联Issue流程；复用projects精读；workflow侧栏见本文。                                           | 47 / 16        | 精读47；关键段粗读0；仅索引0；待读0  | multica-source-projects.md                   |
+| `packages/views/quick-actions`           | 快捷动作创建/编辑Dialog；QuickActionDialog→onSubmit/mutateAsync，成功关窗、失败toast保表单；发布权限前端owner/admin。       | 2 / 1          | 精读0；关键段粗读1；仅索引0；待读1   | C040                                         |
+| `packages/views/rich-content`            | RichContent、富内容fence识别与流式闭合接口；computeClosedFences等导出，渲染/安全机制待读。                                  | 26 / 14        | 精读0；关键段粗读0；仅索引1；待读25  | C026                                         |
+| `packages/views/runtimes`                | runtime列表、machine/detail/settings及删除/撤权确认；影响集合expected IDs与409重新确认，成功才导航。                        | 84 / 27        | 精读0；关键段粗读6；仅索引1；待读77  | C008,C010,C026                               |
+| `packages/views/search`                  | SearchCommand命令搜索入口；index.ts→search-command，实体聚合/导航正文未读；core排序辅助已见。                               | 32 / 6         | 精读0；关键段粗读0；仅索引1；待读31  | C026                                         |
+| `packages/views/settings`                | personal/workspace/device导航、tab布局与自动保存；Account/Workspace实际保存已见，其余tabs仅入口。                           | 96 / 36        | 精读0；关键段粗读5；仅索引1；待读90  | C015,C016,C024,C026                          |
+| `packages/views/skills`                  | SkillsPage/SkillDetailPage入口，列表聚合skill/agent/member/runtime；文件编辑、导入/安装失败恢复未读。                       | 34 / 14        | 精读0；关键段粗读1；仅索引1；待读32  | C026,C027                                    |
+| `packages/views/slack`                   | SlackBindPage绑定页入口；实现待读。                                                                                         | 2 / 0          | 精读0；关键段粗读0；仅索引1；待读1   | C026                                         |
+| `packages/views/squads`                  | SquadsPage/SquadDetailPage入口；列表多态成员预览与archive回执已见，详情写流程待读。                                         | 9 / 2          | 精读0；关键段粗读1；仅索引1；待读7   | C026,C027                                    |
+| `packages/views/star-prompt`             | StarPrompt星标提示入口；正文与资格交互未读。                                                                                | 4 / 1          | 精读0；关键段粗读0；仅索引1；待读3   | C026                                         |
+| `packages/views/telegram`                | TelegramBindPage绑定页入口；实现待读。                                                                                      | 3 / 1          | 精读0；关键段粗读0；仅索引1；待读2   | C026                                         |
+| `packages/views/test`                    | README说明Views CI两个隔离shard按提交权重分配，snapshot只影响调度；算法正文未读、未运行测试。                               | 9 / 2          | 精读0；关键段粗读1；仅索引0；待读8   | C041                                         |
+| `packages/views/voice`                   | Composer语音输入、录音UI、模型与词汇入口；useComposerVoice/VoiceHud/useVoiceModels，录音执行与错误恢复未读。                | 9 / 1          | 精读0；关键段粗读0；仅索引1；待读8   | C026                                         |
+| `packages/views/wecom`                   | WecomBindPage绑定页入口；实现待读。                                                                                         | 3 / 1          | 精读0；关键段粗读0；仅索引1；待读2   | C026                                         |
+| `packages/views/whats-new`               | WhatsNewDeck更新说明卡片入口；展示/已读流程正文未读。                                                                       | 13 / 4         | 精读0；关键段粗读0；仅索引1；待读12  | C026                                         |
+| `packages/views/workflows`               | Settings/项目workflow编辑、权限与迁移映射UI；permission→draft→mutation→mapping plan或成功导航。                             | 21 / 7         | 精读0；关键段粗读4；仅索引0；待读17  | C014                                         |
+| `packages/views/workspace`               | NoAccessPage不可访问workspace入口；workspaceListOptions+logout/navigation；只确认入口，不推断未见的cookie清理实现。         | 10 / 5         | 精读0；关键段粗读1；仅索引0；待读9   | C040                                         |
 
 <!-- MODULE_TABLE_END -->
 
@@ -198,20 +198,20 @@ Workflows从Settings WorkflowsTab或项目标题菜单进入。`permissions.ts`�
 
 具体方法均来自 `packages/core/api/client.ts`。API 服务端实现属于另一分工；这里只确认客户端发送的方法、路径、字段与响应处理。
 
-| 页面动作 | 客户端 API 契约 | UI/调用层回执要求 |
-| --- | --- | --- |
-| Agent列表/详情/创建/更新 | GET `/api/agents`（workspace_id、include_archived）、GET `/api/agents/{id}`、POST `/api/agents`、PUT `/api/agents/{id}` | 创建必须返回id后才清稿导航；加入squad是后续独立动作 |
-| Agent归档/恢复/取消任务 | POST `/api/agents/{id}/archive`、`/restore`、`/cancel-tasks` | 取消回执区分0与数量；归档/恢复成功才提示并刷新 |
-| Runtime列表/修改/删除 | GET `/api/runtimes`、PATCH/DELETE `/api/runtimes/{id}` | 删除影响集合变化必须重新确认 |
-| Runtime解绑删除/撤工作区访问 | POST `/api/runtimes/{id}/unbind-agents-and-delete`、`/revoke-workspace-access` | 分别携expected_active_agent_ids，或expected_nonowner_agent_ids/expected_task_ids/shared_with；不能把确认时集合丢掉 |
-| Chat建会话/发消息 | POST `/api/chat/sessions`、POST `/api/chat/sessions/{id}/messages` | queue不为true时请求设steer:true；响应schema失败直接抛错，不能当accepted |
-| Chat停止/队列操作 | POST `/api/tasks/{taskId}/cancel` | 队列操作需sessionId，传expected_status=queued、chat_session_id、queue_action；能力header协商durable restore |
-| Docs创建/读取/修改 | GET/POST `/api/docs`、GET/PATCH `/api/docs/{id}` | baseRevision/actionRef映射base_revision/action_ref；保存必须与版本冲突流程配套 |
-| Workflow创建/修改/handoff | GET/POST `/api/issue-workflows`、PATCH `/api/issue-workflows/{id}`、PUT `/api/issue-workflows/{id}/handoffs/{encoded status}` | 修改明确dry_run:false；handoff可携copy_for_project_id；client的“Admin only”注释与页面owner/admin判定需服务端核实 |
-| 项目切workflow/预演 | POST `/api/projects/{id}/workflow`；GET `/api/issues/{id}/workflow-handoff` | 真写dry_run:false；预演请求dry_run:true并标readOnly；预演不等于已应用 |
-| Autopilot创建/修改/删除/运行 | POST `/api/autopilots`、PATCH/DELETE `/api/autopilots/{id}`、POST `/api/autopilots/{id}/trigger` | trigger每次调用新建Idempotency-Key；按业务status判断结果，不推断跨重试复用同一key |
-| Autopilot runs/triggers | GET `/api/autopilots/{id}/runs`及单run；POST/PATCH `/api/autopilots/{id}/triggers[/{triggerId}]` | 刷新runs/detail与保存trigger分别处理；服务端调度/投递幂等性未读 |
-| 个人资料/Workspace资料 | PATCH `/api/me`、PATCH `/api/workspaces/{id}` | 个人资料回写auth user；workspace只patch实际编辑字段 |
+| 页面动作                     | 客户端 API 契约                                                                                                               | UI/调用层回执要求                                                                                                  |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Agent列表/详情/创建/更新     | GET `/api/agents`（workspace_id、include_archived）、GET `/api/agents/{id}`、POST `/api/agents`、PUT `/api/agents/{id}`       | 创建必须返回id后才清稿导航；加入squad是后续独立动作                                                                |
+| Agent归档/恢复/取消任务      | POST `/api/agents/{id}/archive`、`/restore`、`/cancel-tasks`                                                                  | 取消回执区分0与数量；归档/恢复成功才提示并刷新                                                                     |
+| Runtime列表/修改/删除        | GET `/api/runtimes`、PATCH/DELETE `/api/runtimes/{id}`                                                                        | 删除影响集合变化必须重新确认                                                                                       |
+| Runtime解绑删除/撤工作区访问 | POST `/api/runtimes/{id}/unbind-agents-and-delete`、`/revoke-workspace-access`                                                | 分别携expected_active_agent_ids，或expected_nonowner_agent_ids/expected_task_ids/shared_with；不能把确认时集合丢掉 |
+| Chat建会话/发消息            | POST `/api/chat/sessions`、POST `/api/chat/sessions/{id}/messages`                                                            | queue不为true时请求设steer:true；响应schema失败直接抛错，不能当accepted                                            |
+| Chat停止/队列操作            | POST `/api/tasks/{taskId}/cancel`                                                                                             | 队列操作需sessionId，传expected_status=queued、chat_session_id、queue_action；能力header协商durable restore        |
+| Docs创建/读取/修改           | GET/POST `/api/docs`、GET/PATCH `/api/docs/{id}`                                                                              | baseRevision/actionRef映射base_revision/action_ref；保存必须与版本冲突流程配套                                     |
+| Workflow创建/修改/handoff    | GET/POST `/api/issue-workflows`、PATCH `/api/issue-workflows/{id}`、PUT `/api/issue-workflows/{id}/handoffs/{encoded status}` | 修改明确dry_run:false；handoff可携copy_for_project_id；client的“Admin only”注释与页面owner/admin判定需服务端核实   |
+| 项目切workflow/预演          | POST `/api/projects/{id}/workflow`；GET `/api/issues/{id}/workflow-handoff`                                                   | 真写dry_run:false；预演请求dry_run:true并标readOnly；预演不等于已应用                                              |
+| Autopilot创建/修改/删除/运行 | POST `/api/autopilots`、PATCH/DELETE `/api/autopilots/{id}`、POST `/api/autopilots/{id}/trigger`                              | trigger每次调用新建Idempotency-Key；按业务status判断结果，不推断跨重试复用同一key                                  |
+| Autopilot runs/triggers      | GET `/api/autopilots/{id}/runs`及单run；POST/PATCH `/api/autopilots/{id}/triggers[/{triggerId}]`                              | 刷新runs/detail与保存trigger分别处理；服务端调度/投递幂等性未读                                                    |
+| 个人资料/Workspace资料       | PATCH `/api/me`、PATCH `/api/workspaces/{id}`                                                                                 | 个人资料回写auth user；workspace只patch实际编辑字段                                                                |
 
 `fetchRaw` 在运行时组装当前workspace slug与身份头。401先比较发请求时身份与当前身份，过期请求不能清掉新会话；仅匹配特定CSRF拒绝的403且body可重放时重建headers重试一次。非2xx抛ApiError（结构body、Retry-After），204返回undefined。没有读取任何运行时凭据值或发送请求。消息分页只有首屏404兼容旧全量接口，已有cursor的404继续报错，避免把分页缺失伪装成成功。
 
@@ -239,15 +239,15 @@ AccountTab调用updateMe后setUser；自动保存要求有user、name非空且de
 
 ### 辅助页面与查询家族（C027、C031）
 
-| 家族 | 实际已见入口与数据流 | 错误、恢复与未覆盖部分 |
-| --- | --- | --- |
-| Inbox | `views/inbox/components/inbox-page.tsx` + `core/inbox/queries.ts`；live/snoozed透传AbortSignal，archived用cursor和normalized filter键；只有同workspace保placeholder | 初始失败与empty分开，刷新失败保数据。选中archive不在当前页时先按filter lookup，再无filter区分被过滤与不存在；手动未读设guard防自动已读覆盖，失败撤guard。lookup/pagination retry:false；summary随focus启用。服务端分组算法未读 |
-| Connected Apps | AppsPage feature门→overview/catalog与viewer/team权限投影；catalog stale5分钟，activity/impact/request以scope分键 | request/withdraw成功失败各toast；tab/category恢复滚动。App详情、凭据持久化及授权后端实现未读 |
-| Skills | SkillsPage聚合skills/agents/members/runtimes；workspace查询中skill版本缓存Infinity | 编辑/导入/安装动作未读，不据页面名称推成功条件 |
-| Squads | SquadsPage展示agent/member多态预览，最多3项；archive调用deleteSquad | 成功失效查询、关窗、toast；不推断服务端硬删或软归档 |
-| Labels/Properties/Quick actions | labels分resource_type/id；properties list的includeArchived和includeUsage分键；quick-actions includeArchived入key | C040补LabelManager和QuickActionDialog成功关窗、失败toast保表单；属性编辑与批量写失败机制仍待读 |
-| Workspace聚合 | workspace/member/agent/squad/skill/invitations/sharelink/MCP query factories；agents带include_archived:true，agent detail retry:false，squad member status stale30秒，邀请stale30秒/focus | agents轮询尾部未读；不能填造轮询周期。MCP workspace/agent key分离，未读取真实配置 |
-| Saved views | issue-view scope列表/detail query；everywhere先尝试all scope | fallback中间请求未看全，不将其描述为完整跨scope容错 |
+| 家族                            | 实际已见入口与数据流                                                                                                                                                                      | 错误、恢复与未覆盖部分                                                                                                                                                                                                         |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Inbox                           | `views/inbox/components/inbox-page.tsx` + `core/inbox/queries.ts`；live/snoozed透传AbortSignal，archived用cursor和normalized filter键；只有同workspace保placeholder                       | 初始失败与empty分开，刷新失败保数据。选中archive不在当前页时先按filter lookup，再无filter区分被过滤与不存在；手动未读设guard防自动已读覆盖，失败撤guard。lookup/pagination retry:false；summary随focus启用。服务端分组算法未读 |
+| Connected Apps                  | AppsPage feature门→overview/catalog与viewer/team权限投影；catalog stale5分钟，activity/impact/request以scope分键                                                                          | request/withdraw成功失败各toast；tab/category恢复滚动。App详情、凭据持久化及授权后端实现未读                                                                                                                                   |
+| Skills                          | SkillsPage聚合skills/agents/members/runtimes；workspace查询中skill版本缓存Infinity                                                                                                        | 编辑/导入/安装动作未读，不据页面名称推成功条件                                                                                                                                                                                 |
+| Squads                          | SquadsPage展示agent/member多态预览，最多3项；archive调用deleteSquad                                                                                                                       | 成功失效查询、关窗、toast；不推断服务端硬删或软归档                                                                                                                                                                            |
+| Labels/Properties/Quick actions | labels分resource_type/id；properties list的includeArchived和includeUsage分键；quick-actions includeArchived入key                                                                          | C040补LabelManager和QuickActionDialog成功关窗、失败toast保表单；属性编辑与批量写失败机制仍待读                                                                                                                                 |
+| Workspace聚合                   | workspace/member/agent/squad/skill/invitations/sharelink/MCP query factories；agents带include_archived:true，agent detail retry:false，squad member status stale30秒，邀请stale30秒/focus | agents轮询尾部未读；不能填造轮询周期。MCP workspace/agent key分离，未读取真实配置                                                                                                                                              |
+| Saved views                     | issue-view scope列表/detail query；everywhere先尝试all scope                                                                                                                              | fallback中间请求未看全，不将其描述为完整跨scope容错                                                                                                                                                                            |
 
 ### Issue页面的过滤、拖动与批量回执（C033–C034、C036–C038）
 
@@ -275,17 +275,17 @@ actions的普通更新用mutateAsync，catch随请求而存在，组件卸载后
 
 以下是实现要求与客户端契约，AgentTerm当前源码映射由主线程补，不声称已做产品对比。
 
-| 页面入口 | 状态与关键动作 | 接受/失败后应保留什么 | 已闭合证据与边界 |
-| --- | --- | --- | --- |
-| Agents→choose runtime→manual/AI | 在线runtime、flow草稿；create id→cache→replace；AI先session再draft | 失败保表单；创建成功而squad失败不重建Agent | C006–C010/C021；AI builder协议和后端创建事务待读 |
-| Runtimes→detail/settings | bindings、任务快照、expected影响集合确认 | 409更换清单并清确认；pending不可退出，普通失败保对话 | C008–C010/C021；runtime可用性前端判定已见，跨workspace服务端裁决待读 |
-| Chat→conversation | single-flight建session；accepted→cache→active→commit | 拒绝保稿，切session不清当前稿；cancel失败回滚、durable restore应用/消费分开 | C011–C012/C028–C030；ChatInput非空稿最终应用与quick_action apply待读 |
-| Autopilots→detail | trigger/schedule/subscriber draft；run-now业务status | skipped警告，failed/未知错误；trigger失败保输入 | C013/C017/C032；cron校验及服务端调度/投递待读 |
-| Workflows→editor/project sheet | role/owner/project lead门、draft、migration plan | 不能保存越权新增状态；映射失败展示计划；共享与复制区分 | C014/C023/C038；服务端权限/自动推进规则待读 |
-| Settings→Account/Workspace | 650ms串行autosave、edited字段patch、独立tab滚动 | error不自动同值循环；delete成功再导航；leave先导航再请求 | C015–C016/C024/C032；其余tabs保存实现待读 |
-| Docs→doc/history | solo1500ms草稿与live互斥、baseRevision、restore action | 冲突保稿；reload保只读backup；workspace/user双guard | C017–C024；协作服务内部、权限完整链待读 |
-| Editor→composer | 300ms编辑回调、上传transaction门、提交同步ref | accepted仅清提交快照，保新输入；dirty跳过外部value需宿主再adopt | C019–C020/C035/C039；富内容iframe/HTML/下载安全内部待读 |
-| Issues→Surface/modal | 过滤依赖、各模式数据源、move intent、partial batch | 依赖失败不当empty；未知成功集合回滚后重查；旧server unsupported明确拒绝 | C023/C033–C038；虚拟化、拖动碰撞、Gantt布局及全部cache并发helper待读 |
+| 页面入口                        | 状态与关键动作                                                     | 接受/失败后应保留什么                                                       | 已闭合证据与边界                                                     |
+| ------------------------------- | ------------------------------------------------------------------ | --------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| Agents→choose runtime→manual/AI | 在线runtime、flow草稿；create id→cache→replace；AI先session再draft | 失败保表单；创建成功而squad失败不重建Agent                                  | C006–C010/C021；AI builder协议和后端创建事务待读                     |
+| Runtimes→detail/settings        | bindings、任务快照、expected影响集合确认                           | 409更换清单并清确认；pending不可退出，普通失败保对话                        | C008–C010/C021；runtime可用性前端判定已见，跨workspace服务端裁决待读 |
+| Chat→conversation               | single-flight建session；accepted→cache→active→commit               | 拒绝保稿，切session不清当前稿；cancel失败回滚、durable restore应用/消费分开 | C011–C012/C028–C030；ChatInput非空稿最终应用与quick_action apply待读 |
+| Autopilots→detail               | trigger/schedule/subscriber draft；run-now业务status               | skipped警告，failed/未知错误；trigger失败保输入                             | C013/C017/C032；cron校验及服务端调度/投递待读                        |
+| Workflows→editor/project sheet  | role/owner/project lead门、draft、migration plan                   | 不能保存越权新增状态；映射失败展示计划；共享与复制区分                      | C014/C023/C038；服务端权限/自动推进规则待读                          |
+| Settings→Account/Workspace      | 650ms串行autosave、edited字段patch、独立tab滚动                    | error不自动同值循环；delete成功再导航；leave先导航再请求                    | C015–C016/C024/C032；其余tabs保存实现待读                            |
+| Docs→doc/history                | solo1500ms草稿与live互斥、baseRevision、restore action             | 冲突保稿；reload保只读backup；workspace/user双guard                         | C017–C024；协作服务内部、权限完整链待读                              |
+| Editor→composer                 | 300ms编辑回调、上传transaction门、提交同步ref                      | accepted仅清提交快照，保新输入；dirty跳过外部value需宿主再adopt             | C019–C020/C035/C039；富内容iframe/HTML/下载安全内部待读              |
+| Issues→Surface/modal            | 过滤依赖、各模式数据源、move intent、partial batch                 | 依赖失败不当empty；未知成功集合回滚后重查；旧server unsupported明确拒绝     | C023/C033–C038；虚拟化、拖动碰撞、Gantt布局及全部cache并发helper待读 |
 
 ### 与主线程/服务端分工的接口边界
 
@@ -298,13 +298,13 @@ actions的普通更新用mutateAsync，catch随请求而存在，组件卸载后
 
 “闭合”仅指上述页面入口到状态/动作/客户端API/回执的关键链已能作为实现参考，不表示模块全部源码或测试读完。完整一级表覆盖116组，Git索引2853文件。测试数量按文件名含`.test.`计算；不是执行数。此前精读127文件来自三个冻结lane，本批粗读不增加其ack。
 
-| 状态 | 家族 | 交接含义 |
-| --- | --- | --- |
-| 复用精读 | projects；collections/drafts/collection layout；core/views platform与storage.ts | 复用各精读文档与原个人manifest，不改原账本；platform主账本合并由主线程处理 |
-| 关键链闭合 | Agents、Runtimes、Chat发送/停止/恢复、Autopilots、Workflow编辑/确认、Settings Account/Workspace、Docs保存/冲突/历史、Editor提交门、IssueSurface关键动作 | 本文给交互/失败/权限/性能常量及API契约；每个模块未读子家族仍在矩阵最后一列 |
-| 部分关键段 | Inbox、Apps、Skills列表、Squads列表、Labels/QuickActionDialog、Workspace聚合、上传/搜索排序/显示脱敏 | 可指导局部流程；详情写入、完整授权与恢复不能据此扩推 |
-| 只有入口/接口 | Billing、Dashboard、Auth登录、Onboarding、Invitations、Members、Saved-view管理页、Plugins、Voice、各IM绑定、GitHub/VCS/Composio、Notification preferences、Feature flags、Pins、快捷键、搜索索引、RichContent/附件预览 | 一级表已列实际导出/入口；实现行为待读，未据文件名推结果 |
-| 家族索引 | 翻译资源、绝大多数测试、各模块未选辅助文件、包配置 | 不逐条追测试；测试只在已精读文档中描述“测试断言，未执行”。本批仅额外读Views测试README说明，不执行命令 |
+| 状态          | 家族                                                                                                                                                                                                                   | 交接含义                                                                                              |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| 复用精读      | projects；collections/drafts/collection layout；core/views platform与storage.ts                                                                                                                                        | 复用各精读文档与原个人manifest，不改原账本；platform主账本合并由主线程处理                            |
+| 关键链闭合    | Agents、Runtimes、Chat发送/停止/恢复、Autopilots、Workflow编辑/确认、Settings Account/Workspace、Docs保存/冲突/历史、Editor提交门、IssueSurface关键动作                                                                | 本文给交互/失败/权限/性能常量及API契约；每个模块未读子家族仍在矩阵最后一列                            |
+| 部分关键段    | Inbox、Apps、Skills列表、Squads列表、Labels/QuickActionDialog、Workspace聚合、上传/搜索排序/显示脱敏                                                                                                                   | 可指导局部流程；详情写入、完整授权与恢复不能据此扩推                                                  |
+| 只有入口/接口 | Billing、Dashboard、Auth登录、Onboarding、Invitations、Members、Saved-view管理页、Plugins、Voice、各IM绑定、GitHub/VCS/Composio、Notification preferences、Feature flags、Pins、快捷键、搜索索引、RichContent/附件预览 | 一级表已列实际导出/入口；实现行为待读，未据文件名推结果                                               |
+| 家族索引      | 翻译资源、绝大多数测试、各模块未选辅助文件、包配置                                                                                                                                                                     | 不逐条追测试；测试只在已精读文档中描述“测试断言，未执行”。本批仅额外读Views测试README说明，不执行命令 |
 
 证据与复查入口（绝对路径，均为本组产物）：
 
@@ -314,4 +314,3 @@ actions的普通更新用mutateAsync，catch随请求而存在，组件卸载后
 - 复用文档：[Projects](/E:/AgentTerm/delivery-work/docs/multica-source-projects.md)、[Foundations](/E:/AgentTerm/delivery-work/docs/multica-source-project-foundations.md)、[Platform精读](/E:/AgentTerm/delivery-work/docs/multica-source-platform.md)。主线程平台粗读与AgentTerm映射见[平台分册](/E:/AgentTerm/delivery-work/docs/multica-coarse-platform.md)，其正文不计入本组阅读记录。
 
 本批终点是本文与个人证据静态自检通过后冻结，交主线程整合。未运行产品测试、CLI业务、浏览器或实际API，未更改产品、其他lane、共享主账本或提交Git。没有根据源码注释推断服务器实现或把测试文件存在说成测试通过。
-

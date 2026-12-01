@@ -8,37 +8,37 @@
 
 行号从 1 开始；正文行段只计实际显示后记录的内容。文件短而碰巧全部覆盖仍属本批粗读，不转全文 ACK。符号定位不能替代正文。工作区 CRLF 与固定 Git blob LF 的差异分别记录双 SHA-256。
 
-| 固定源码根下文件 | 等级；已读正文行段 / 总行数 | 工作区 SHA-256 |
-|---|---|---|
-| [server/internal/handler/issue_child_event.go](C:/Users/Administrator/.multica/server/server/internal/handler/issue_child_event.go:1) | 关键段粗读；1–16 / 16 | `2cdcba810082d70e0a93c2db23f4b4965bfd8ac991775ce8a306aba768515dc4` |
-| [server/internal/realtime/hub.go](C:/Users/Administrator/.multica/server/server/internal/realtime/hub.go:229) | 关键段粗读；229–286, 522–555, 640–684, 798–1055, 1104–1140 / 1140 | `cb6d2ad635c9bab6e8b9d98915464c8b319244b79275c06a85551b289cb855cd` |
-| [server/internal/realtime/membership.go](C:/Users/Administrator/.multica/server/server/internal/realtime/membership.go:1) | 关键段粗读；1–103, 133–199 / 199 | `0d4ec6e6bcc3c648b19a46202c65aa707b6a632f4c495e9d93cf42dfe15be40e` |
-| [server/internal/realtime/membership_batch.go](C:/Users/Administrator/.multica/server/server/internal/realtime/membership_batch.go:1) | 关键段粗读；1–150 / 150 | `382f9080ff5254251df09239a632cb8ddf4d7a1b911e95822693c67f470e7a15` |
-| [server/internal/realtime/membership_removal.go](C:/Users/Administrator/.multica/server/server/internal/realtime/membership_removal.go:1) | 关键段粗读；1–72 / 72 | `7ef61f609203fb2214c465ba62ecd612ee49c95cb05e6db34f85297c53cac131` |
-| [server/internal/scheduler/jobs_chat_wakeup.go](C:/Users/Administrator/.multica/server/server/internal/scheduler/jobs_chat_wakeup.go:1) | 关键段粗读；1–21 / 21 | `dbb5377bb7e7b74206eba92f153bc10331a72a6abfc5bda66adba5a7d721820c` |
-| [server/internal/scheduler/jobs_issue_wakeup.go](C:/Users/Administrator/.multica/server/server/internal/scheduler/jobs_issue_wakeup.go:1) | 关键段粗读；1–21 / 21 | `cd62d4eb582eff790cfa975d4bcc17b17f2973bed567ba83d1f2ad2d79021c3a` |
-| [server/migrations/520_collaboration_wakeup_events.up.sql](C:/Users/Administrator/.multica/server/server/migrations/520_collaboration_wakeup_events.up.sql:32) | 关键段粗读；32–96, 112–162, 187–211 / 211 | `e9c5d2a9d410b7ac4a7bd4ed742bf6ddc8cf1545dab9da6abadb2cf2bb2f96ac` |
-| [server/migrations/555_wakeup_system_rule.up.sql](C:/Users/Administrator/.multica/server/server/migrations/555_wakeup_system_rule.up.sql:16) | 仅符号/定位；无 / 28 | `f4a7b988487b0dbc5064b05eb26a2fc182b1696f2e53470241fa2232dfa077f8` |
-| [server/migrations/558_issue_child_event.up.sql](C:/Users/Administrator/.multica/server/server/migrations/558_issue_child_event.up.sql:1) | 关键段粗读；1–66 / 66 | `98aafa612a5382cd5ae840ada3fcda4e6f11a0b0ea7181eb445e2bc473ea1570` |
-| [server/migrations/579_wakeup_skip_handed_to_agent.up.sql](C:/Users/Administrator/.multica/server/server/migrations/579_wakeup_skip_handed_to_agent.up.sql:1) | 关键段粗读；1–58 / 58 | `99772a0c5619143e8885f63b7e42f59a7470adfcac73dd29bfcc8d6bb7e90f05` |
-| [server/migrations/746_issue_blocker_rules.up.sql](C:/Users/Administrator/.multica/server/server/migrations/746_issue_blocker_rules.up.sql:1) | 关键段粗读；1–42, 84–129 / 129 | `487ba647d5b6de6997196feb9a3f4bb5c72ec8becf55831ce2648d7557b9f926` |
+| 固定源码根下文件                                                                                                                                               | 等级；已读正文行段 / 总行数                                       | 工作区 SHA-256                                                     |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------ |
+| [server/internal/handler/issue_child_event.go](C:/Users/Administrator/.multica/server/server/internal/handler/issue_child_event.go:1)                          | 关键段粗读；1–16 / 16                                             | `2cdcba810082d70e0a93c2db23f4b4965bfd8ac991775ce8a306aba768515dc4` |
+| [server/internal/realtime/hub.go](C:/Users/Administrator/.multica/server/server/internal/realtime/hub.go:229)                                                  | 关键段粗读；229–286, 522–555, 640–684, 798–1055, 1104–1140 / 1140 | `cb6d2ad635c9bab6e8b9d98915464c8b319244b79275c06a85551b289cb855cd` |
+| [server/internal/realtime/membership.go](C:/Users/Administrator/.multica/server/server/internal/realtime/membership.go:1)                                      | 关键段粗读；1–103, 133–199 / 199                                  | `0d4ec6e6bcc3c648b19a46202c65aa707b6a632f4c495e9d93cf42dfe15be40e` |
+| [server/internal/realtime/membership_batch.go](C:/Users/Administrator/.multica/server/server/internal/realtime/membership_batch.go:1)                          | 关键段粗读；1–150 / 150                                           | `382f9080ff5254251df09239a632cb8ddf4d7a1b911e95822693c67f470e7a15` |
+| [server/internal/realtime/membership_removal.go](C:/Users/Administrator/.multica/server/server/internal/realtime/membership_removal.go:1)                      | 关键段粗读；1–72 / 72                                             | `7ef61f609203fb2214c465ba62ecd612ee49c95cb05e6db34f85297c53cac131` |
+| [server/internal/scheduler/jobs_chat_wakeup.go](C:/Users/Administrator/.multica/server/server/internal/scheduler/jobs_chat_wakeup.go:1)                        | 关键段粗读；1–21 / 21                                             | `dbb5377bb7e7b74206eba92f153bc10331a72a6abfc5bda66adba5a7d721820c` |
+| [server/internal/scheduler/jobs_issue_wakeup.go](C:/Users/Administrator/.multica/server/server/internal/scheduler/jobs_issue_wakeup.go:1)                      | 关键段粗读；1–21 / 21                                             | `cd62d4eb582eff790cfa975d4bcc17b17f2973bed567ba83d1f2ad2d79021c3a` |
+| [server/migrations/520_collaboration_wakeup_events.up.sql](C:/Users/Administrator/.multica/server/server/migrations/520_collaboration_wakeup_events.up.sql:32) | 关键段粗读；32–96, 112–162, 187–211 / 211                         | `e9c5d2a9d410b7ac4a7bd4ed742bf6ddc8cf1545dab9da6abadb2cf2bb2f96ac` |
+| [server/migrations/555_wakeup_system_rule.up.sql](C:/Users/Administrator/.multica/server/server/migrations/555_wakeup_system_rule.up.sql:16)                   | 仅符号/定位；无 / 28                                              | `f4a7b988487b0dbc5064b05eb26a2fc182b1696f2e53470241fa2232dfa077f8` |
+| [server/migrations/558_issue_child_event.up.sql](C:/Users/Administrator/.multica/server/server/migrations/558_issue_child_event.up.sql:1)                      | 关键段粗读；1–66 / 66                                             | `98aafa612a5382cd5ae840ada3fcda4e6f11a0b0ea7181eb445e2bc473ea1570` |
+| [server/migrations/579_wakeup_skip_handed_to_agent.up.sql](C:/Users/Administrator/.multica/server/server/migrations/579_wakeup_skip_handed_to_agent.up.sql:1)  | 关键段粗读；1–58 / 58                                             | `99772a0c5619143e8885f63b7e42f59a7470adfcac73dd29bfcc8d6bb7e90f05` |
+| [server/migrations/746_issue_blocker_rules.up.sql](C:/Users/Administrator/.multica/server/server/migrations/746_issue_blocker_rules.up.sql:1)                  | 关键段粗读；1–42, 84–129 / 129                                    | `487ba647d5b6de6997196feb9a3f4bb5c72ec8becf55831ce2648d7557b9f926` |
 
 Git blob SHA-256 与未读正文补集（仅索引仍计入未读正文）：
 
-| 文件 | HEAD Git blob SHA-256 | 未读正文行段 |
-|---|---|---|
-| server/internal/handler/issue_child_event.go | `e09adbeba2c96e085fc6808757fbcc9225dec0fb180b61ed593d8ca9f40c2add` | 无 |
-| server/internal/realtime/hub.go | `422cd32533b8151b244e889579a743f0d9978438c32d6e0a0efed3742f8656ff` | 1–228, 287–521, 556–639, 685–797, 1056–1103 |
-| server/internal/realtime/membership.go | `85c4d5cdc15250efcf393f9be919bbc6dd1655b790af684f1824169bff09c10e` | 104–132 |
-| server/internal/realtime/membership_batch.go | `852a46e90c09b684de0e198786b4241f3b7f80b1ae70cb8635b673bdfe7c33ad` | 无 |
-| server/internal/realtime/membership_removal.go | `199fbc4fb837f4cf2d4acce70548dda7b611cdc1e0ba79ae4c982a7520f46e0d` | 无 |
-| server/internal/scheduler/jobs_chat_wakeup.go | `f487dce58f5cf635de0a7f9d347023c686332830f1f2fa57088dd0108c096af3` | 无 |
-| server/internal/scheduler/jobs_issue_wakeup.go | `a6096e15d61d50cbf682093531fabd414b81f4a42b8689e76989271919696a82` | 无 |
-| server/migrations/520_collaboration_wakeup_events.up.sql | `966f79c941a4896d4378800e3f89602923e47c3a27b90c7731280310dd34b6a3` | 1–31, 97–111, 163–186 |
-| server/migrations/555_wakeup_system_rule.up.sql | `065bb6ec058c1d563b6778d7033e986cb73322a80d32a2905d367a96effdd8f0` | 1–28 |
-| server/migrations/558_issue_child_event.up.sql | `4f6adb802cac52a6960fbba8eb24e6e5dda683d4894e7cc39f5c0de83ca3d199` | 无 |
-| server/migrations/579_wakeup_skip_handed_to_agent.up.sql | `ae95c44850975ba3adcde9d21705a20e0eeb6557e68f418429b6bc63e8953bb7` | 无 |
-| server/migrations/746_issue_blocker_rules.up.sql | `a6040388f4f3793d8692b2f3335b4898ee3272141d143ebf0780ab4ef972ec77` | 43–83 |
+| 文件                                                     | HEAD Git blob SHA-256                                              | 未读正文行段                                |
+| -------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------- |
+| server/internal/handler/issue_child_event.go             | `e09adbeba2c96e085fc6808757fbcc9225dec0fb180b61ed593d8ca9f40c2add` | 无                                          |
+| server/internal/realtime/hub.go                          | `422cd32533b8151b244e889579a743f0d9978438c32d6e0a0efed3742f8656ff` | 1–228, 287–521, 556–639, 685–797, 1056–1103 |
+| server/internal/realtime/membership.go                   | `85c4d5cdc15250efcf393f9be919bbc6dd1655b790af684f1824169bff09c10e` | 104–132                                     |
+| server/internal/realtime/membership_batch.go             | `852a46e90c09b684de0e198786b4241f3b7f80b1ae70cb8635b673bdfe7c33ad` | 无                                          |
+| server/internal/realtime/membership_removal.go           | `199fbc4fb837f4cf2d4acce70548dda7b611cdc1e0ba79ae4c982a7520f46e0d` | 无                                          |
+| server/internal/scheduler/jobs_chat_wakeup.go            | `f487dce58f5cf635de0a7f9d347023c686332830f1f2fa57088dd0108c096af3` | 无                                          |
+| server/internal/scheduler/jobs_issue_wakeup.go           | `a6096e15d61d50cbf682093531fabd414b81f4a42b8689e76989271919696a82` | 无                                          |
+| server/migrations/520_collaboration_wakeup_events.up.sql | `966f79c941a4896d4378800e3f89602923e47c3a27b90c7731280310dd34b6a3` | 1–31, 97–111, 163–186                       |
+| server/migrations/555_wakeup_system_rule.up.sql          | `065bb6ec058c1d563b6778d7033e986cb73322a80d32a2905d367a96effdd8f0` | 1–28                                        |
+| server/migrations/558_issue_child_event.up.sql           | `4f6adb802cac52a6960fbba8eb24e6e5dda683d4894e7cc39f5c0de83ca3d199` | 无                                          |
+| server/migrations/579_wakeup_skip_handed_to_agent.up.sql | `ae95c44850975ba3adcde9d21705a20e0eeb6557e68f418429b6bc63e8953bb7` | 无                                          |
+| server/migrations/746_issue_blocker_rules.up.sql         | `a6040388f4f3793d8692b2f3335b4898ee3272141d143ebf0780ab4ef972ec77` | 43–83                                       |
 
 实际正文去重 1235 行；符号定位的精确行段及 Git blob OID 另见 coverage。
 
@@ -52,12 +52,12 @@ Git blob SHA-256 与未读正文补集（仅索引仍计入未读正文）：
 
 [520 迁移](C:/Users/Administrator/.multica/server/server/migrations/520_collaboration_wakeup_events.up.sql:32) 的实际触发器调用 `capture_issue_wakeup`，不是仅通过实时 bus listener 留一条易失提示。已读入口包括：
 
-| 业务变化 | 实际 producer 与边界 |
-|---|---|
+| 业务变化                           | 实际 producer 与边界                                                                                                                                                                                                               |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | issue 关联 task 插入或 status 更新 | AFTER trigger；running 映射 task.started。queued/dispatched/running/deferred/waiting_local_directory/completed/failed/cancelled 均有路径。终态 key 为 taskID:status，非终态过渡使用随机 key。稳定终态 key 可与注册时终态快照去重。 |
-| comment 插入、更新、删除 | 区分 created/updated/deleted/resolved/unresolved；已 tombstone 的物理清理不再次产生 delete。actor 与 author 分开；thread root 限同 issue/workspace，上溯最多 256 层。 |
-| issue 字段更新 | 比较受跟踪字段，产生 issue.updated 及 status/assignee/parent/project/properties/metadata 的专用事件。 |
-| label、attachment 关联变化 | label I/D 捕获；attachment 目标变化可对旧目标 detached、新目标 attached。排除 chat 与 source-context 附件。reaction 只做过符号定位，本批不描述内部语义。 |
+| comment 插入、更新、删除           | 区分 created/updated/deleted/resolved/unresolved；已 tombstone 的物理清理不再次产生 delete。actor 与 author 分开；thread root 限同 issue/workspace，上溯最多 256 层。                                                              |
+| issue 字段更新                     | 比较受跟踪字段，产生 issue.updated 及 status/assignee/parent/project/properties/metadata 的专用事件。                                                                                                                              |
+| label、attachment 关联变化         | label I/D 捕获；attachment 目标变化可对旧目标 detached、新目标 attached。排除 chat 与 source-context 附件。reaction 只做过符号定位，本批不描述内部语义。                                                                           |
 
 [579 迁移](C:/Users/Administrator/.multica/server/server/migrations/579_wakeup_skip_handed_to_agent.up.sql:1) 中 `capture_issue_wakeup` 的正文是本批采用的 receipt writer。限定 migration 的同名函数检索定位到更早定义和 579，未发现更晚的同名覆盖；这只是源码定位，不证明某个运行库已经应用这些迁移。
 
@@ -92,9 +92,9 @@ Git blob SHA-256 与未读正文补集（仅索引仍计入未读正文）：
 
 [746 的 blocker 视图与 arm 函数](C:/Users/Administrator/.multica/server/server/migrations/746_issue_blocker_rules.up.sql:1) 将手工依赖与同 parent 较低 stage 的隐式依赖合并，避免已有 manual 边重复。open blocker 排除 done/cancelled/custom done/closed。`arm_issue_blocker_wakeup` 的真实分支为：
 
-| 当前事实 | 持久 rearm 动作 |
-|---|---|
-| 已无 open blocker | 将已存在的 blockers_done 规则 next_fire_at 置当前时间，返回。 |
+| 当前事实          | 持久 rearm 动作                                                                                           |
+| ----------------- | --------------------------------------------------------------------------------------------------------- |
+| 已无 open blocker | 将已存在的 blockers_done 规则 next_fire_at 置当前时间，返回。                                             |
 | 仍有 open blocker | upsert enabled 系统 blockers_done 规则，condition 保存事实，清 condition_state，next_fire_at 置当前时间。 |
 
 blocker I/U/D trigger 实际调用图校验与 arm；issue INSERT 或 status/parent/stage 更新 rearm 自身、手工依赖者及旧/新 parent 下的 staged siblings。图校验函数内部 43–83 未读，不能声称其所有环路/并发边界已验证。
@@ -139,23 +139,23 @@ barrier 依据当前 children 状态和 stage 判断，取消可计入 Closed，
 
 以下是对齐要求及**待执行验收**，没有测试通过声明：
 
-| 规则 | 实施时必须观测的场景 |
-|---|---|
-| 业务状态与恢复输入同事务 | writer 提交前失败两者均回滚；提交后 dispatcher 停止，重启仍能从持久 receipt/event/hint 接续。 |
-| 明确合并通知和完整事件历史的用途 | 同类连续变化、重复终态、旧 receipt id 与新合并输入竞争；不能消费未见输入，不能把合并数冒充全部历史。 |
-| child 结束不代表成功或审批通过 | attached/detached、关闭/重开、改父同时改 status、stage 调整、删除、cancelled、parent 暂不接续后恢复；barrier/审批分别验收。 |
-| 调度重入需下游 fencing/幂等 | 漏 bucket、注册失败、旧 lease handler 尚未退出、新 handler 已启动；核事务/CAS结果及外部副作用去重。 |
-| 断线后按权限补查持久状态 | 发送队列满、断网、进程重启、补查与订阅之间并发更新；核页面最终收敛、分页连续性与搜索 410 重建。 |
-| 撤权通知不作为唯一安全依赖 | removal 队列满、lookup 错误/超时、离开后重新加入、新帧晚于授权查询、private project 撤权；失败时不继续发送受保护正文。 |
-| 把消费 none 与重试分开 | 当前无接收对象或权限不足后恢复，明确哪些输入已消费、哪些要新事件/人工重新触发；不许 UI 暗示自动重放所有历史。 |
+| 规则                             | 实施时必须观测的场景                                                                                                        |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| 业务状态与恢复输入同事务         | writer 提交前失败两者均回滚；提交后 dispatcher 停止，重启仍能从持久 receipt/event/hint 接续。                               |
+| 明确合并通知和完整事件历史的用途 | 同类连续变化、重复终态、旧 receipt id 与新合并输入竞争；不能消费未见输入，不能把合并数冒充全部历史。                        |
+| child 结束不代表成功或审批通过   | attached/detached、关闭/重开、改父同时改 status、stage 调整、删除、cancelled、parent 暂不接续后恢复；barrier/审批分别验收。 |
+| 调度重入需下游 fencing/幂等      | 漏 bucket、注册失败、旧 lease handler 尚未退出、新 handler 已启动；核事务/CAS结果及外部副作用去重。                         |
+| 断线后按权限补查持久状态         | 发送队列满、断网、进程重启、补查与订阅之间并发更新；核页面最终收敛、分页连续性与搜索 410 重建。                             |
+| 撤权通知不作为唯一安全依赖       | removal 队列满、lookup 错误/超时、离开后重新加入、新帧晚于授权查询、private project 撤权；失败时不继续发送受保护正文。      |
+| 把消费 none 与重试分开           | 当前无接收对象或权限不足后恢复，明确哪些输入已消费、哪些要新事件/人工重新触发；不许 UI 暗示自动重放所有历史。               |
 
 ## 8. 冻结交接点
 
-| 主链 | 参考状态 | 仍需实施时核项 |
-|---|---|---|
-| 普通 issue/task/comment 等事件 → receipt | 参考就绪；关键 producer 和事务持久边已补 | 手动 wake-now、reaction 内部、所有 filter/loop 组合。 |
-| child 初始 writer → event → hint/sweep；blocker rearm | 参考就绪；与上批 barrier/消费证据可整合 | parent 从暂不接续状态恢复的所有 caller、图校验内部、业务动作覆盖。 |
-| issue/chat scheduler → Tick → 原持久主链 | 参考就绪；两 job 参数及旧装配可对齐 | 运行环境注册、旧 lease 重叠、claim/start 主 caller由主线程既有精读整合。 |
-| realtime 断线恢复与撤权 | 参考就绪；无客户端 resume 的边界、发送前 member checker 调用已明确 | Redis relay retention、具体 Members 查询、资源补查字段/分页、private ACL竞态与运行故障验收。 |
+| 主链                                                  | 参考状态                                                           | 仍需实施时核项                                                                               |
+| ----------------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| 普通 issue/task/comment 等事件 → receipt              | 参考就绪；关键 producer 和事务持久边已补                           | 手动 wake-now、reaction 内部、所有 filter/loop 组合。                                        |
+| child 初始 writer → event → hint/sweep；blocker rearm | 参考就绪；与上批 barrier/消费证据可整合                            | parent 从暂不接续状态恢复的所有 caller、图校验内部、业务动作覆盖。                           |
+| issue/chat scheduler → Tick → 原持久主链              | 参考就绪；两 job 参数及旧装配可对齐                                | 运行环境注册、旧 lease 重叠、claim/start 主 caller由主线程既有精读整合。                     |
+| realtime 断线恢复与撤权                               | 参考就绪；无客户端 resume 的边界、发送前 member checker 调用已明确 | Redis relay retention、具体 Members 查询、资源补查字段/分页、private ACL竞态与运行故障验收。 |
 
 **没有新增阻碍 R0 架构设计的缺口。** 上表未验内容约束实施验收，不能据静态参考直接宣布上线条件满足。本批到此停止；不扩为漏洞审计，不新增源码文件，不运行测试，不合并主账本，不修改旧分册或主实施清单。自检和冻结状态见 [event-recovery-self-check.json](E:/AgentTerm/delivery-work/backups/multica-source-read-20261201/event-recovery-self-check.json) 与 [event-recovery-status.json](E:/AgentTerm/delivery-work/backups/multica-source-read-20261201/event-recovery-status.json)。
