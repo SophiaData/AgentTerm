@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::journal;
 use crate::scheduled_tasks::Scheduler;
-use crate::session_history::now_ms;
+use crate::session_history::{SessionRecord, now_ms};
 use crate::sessions::{SessionInfo, SessionManager};
 use crate::task_commands::TaskLedgerState;
 
@@ -231,6 +231,73 @@ impl UpdateManager {
             .map_err(|_| "无法写入更新恢复状态".to_string())?;
         let _ = std::fs::remove_file(archive);
         Ok(next)
+    }
+
+    pub fn capture_exit_recovery_if_needed(
+        &self,
+        sessions: &SessionManager,
+        tasks: &TaskLedgerState,
+        scheduler: &Scheduler,
+    ) -> Result<(), String> {
+        if self.load_recovery()?.is_some() {
+            return Ok(());
+        }
+        let activity = collect_update_activity(sessions, tasks, scheduler)?;
+        if !activity.has_active_work {
+            return Ok(());
+        }
+        let snapshot = build_recovery_snapshot(&activity, None);
+        self.save_recovery(snapshot)
+    }
+
+    pub fn enrich_recovery_cli_sessions(
+        &self,
+        sessions: &SessionManager,
+    ) -> Result<Option<UpdateRecoverySnapshot>, String> {
+        let Some(snapshot) = self.load_recovery()? else {
+            return Ok(None);
+        };
+        if snapshot
+            .sessions
+            .iter()
+            .all(|item| item.cli_session_id.is_some())
+        {
+            return Ok(Some(snapshot));
+        }
+        let Ok(records) = sessions.list_history() else {
+            return Ok(Some(snapshot));
+        };
+        self.enrich_recovery_from_records(snapshot, &records)
+    }
+
+    fn enrich_recovery_from_records(
+        &self,
+        mut snapshot: UpdateRecoverySnapshot,
+        records: &[SessionRecord],
+    ) -> Result<Option<UpdateRecoverySnapshot>, String> {
+        let by_id: std::collections::HashMap<&str, &str> = records
+            .iter()
+            .filter_map(|record| {
+                record
+                    .cli_session_id
+                    .as_deref()
+                    .filter(|value| !value.trim().is_empty())
+                    .map(|cli_id| (record.id.as_str(), cli_id))
+            })
+            .collect();
+        let mut changed = false;
+        for item in &mut snapshot.sessions {
+            if item.cli_session_id.is_none()
+                && let Some(&cli_id) = by_id.get(item.id.as_str())
+            {
+                item.cli_session_id = Some(cli_id.to_string());
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_recovery(Some(snapshot.clone()))?;
+        }
+        Ok(Some(snapshot))
     }
 
     fn reusable_prepared(&self, download_url: &str) -> Option<PreparedInstaller> {
@@ -754,8 +821,9 @@ pub async fn install_update(
 #[tauri::command(async)]
 pub fn get_update_recovery(
     update_mgr: tauri::State<'_, UpdateManager>,
+    sessions: tauri::State<'_, SessionManager>,
 ) -> Result<Option<UpdateRecoverySnapshot>, String> {
-    update_mgr.load_recovery()
+    update_mgr.enrich_recovery_cli_sessions(&sessions)
 }
 
 #[tauri::command(async)]
@@ -998,5 +1066,74 @@ mod tests {
             has_active_work: false,
         };
         assert!(super::build_recovery_snapshot(&idle, Some("0.2.0".into())).is_none());
+    }
+
+    #[test]
+    fn capture_exit_recovery_preserves_existing_snapshot_and_enrich_fills_cli_ids() {
+        let path = temp_recovery_path("enrich");
+        let manager = super::UpdateManager::default();
+        manager.configure_recovery(path.clone()).unwrap();
+
+        let sessions = super::SessionManager::default();
+        let tasks = super::TaskLedgerState::default();
+        let scheduler = super::Scheduler::default();
+
+        // Empty state leaves recovery unset.
+        manager
+            .capture_exit_recovery_if_needed(&sessions, &tasks, &scheduler)
+            .unwrap();
+        assert_eq!(manager.load_recovery().unwrap(), None);
+
+        // Save an update snapshot with an unresolved Agy session id, then verify
+        // capture_exit_recovery_if_needed does not overwrite target_version.
+        let activity = super::UpdateActivity {
+            live_sessions: vec![super::SessionInfo {
+                id: "agy-s1".into(),
+                tool_id: "agy".into(),
+                tool_name: "Agy".into(),
+                project_path: "E:\\AgentTerm".into(),
+                title: Some("多开调查".into()),
+                cli_session_id: None,
+            }],
+            dispatch_active: false,
+            scheduled_task_id: None,
+            has_active_work: true,
+        };
+        let initial =
+            super::build_recovery_snapshot(&activity, Some("0.2.0-rc.19".into())).unwrap();
+        manager.save_recovery(Some(initial)).unwrap();
+        manager
+            .capture_exit_recovery_if_needed(&sessions, &tasks, &scheduler)
+            .unwrap();
+        let after_capture = manager.load_recovery().unwrap().unwrap();
+        assert_eq!(after_capture.target_version.as_deref(), Some("0.2.0-rc.19"));
+
+        let enriched = manager
+            .enrich_recovery_from_records(
+                after_capture,
+                &[super::SessionRecord {
+                    id: "agy-s1".into(),
+                    tool_id: "agy".into(),
+                    tool_name: "Agy".into(),
+                    project_path: "E:\\AgentTerm".into(),
+                    title: Some("多开调查".into()),
+                    cli_session_id: Some("conv-agy-42".into()),
+                    started_at_ms: 1000,
+                    ended_at_ms: Some(2000),
+                    exit_reason: Some("应用退出".into()),
+                    output_bytes: Some(128),
+                }],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            enriched.sessions[0].cli_session_id.as_deref(),
+            Some("conv-agy-42")
+        );
+        let reloaded = manager.load_recovery().unwrap().unwrap();
+        assert_eq!(
+            reloaded.sessions[0].cli_session_id.as_deref(),
+            Some("conv-agy-42")
+        );
     }
 }

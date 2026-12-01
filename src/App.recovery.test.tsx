@@ -34,7 +34,10 @@ const exact: RecoverableSession = {
   cliSessionId: cliId,
 };
 
-function fixture(sessions: RecoverableSession[]) {
+function fixture(
+  sessions: RecoverableSession[],
+  startImpl: () => Promise<boolean> = async () => true,
+) {
   vi.spyOn(projectsModule, "useProjects").mockReturnValue({
     projects: [project],
     busy: false,
@@ -60,7 +63,7 @@ function fixture(sessions: RecoverableSession[]) {
     refresh: vi.fn(),
   });
   const store = launcherModule.createSessionStore(vi.fn());
-  const start = vi.fn().mockResolvedValue(true);
+  const start = vi.fn(startImpl);
   vi.spyOn(launcherModule, "useLauncher").mockReturnValue({
     ...store,
     ...store.getSnapshot(),
@@ -153,7 +156,6 @@ describe("exact update conversation recovery", () => {
       })),
     ];
     const { start, consumeSession } = fixture(records);
-    fireEvent.click(bulkButton());
     await waitFor(() => expect(consumeSession).toHaveBeenCalledWith(exact.id));
     await waitFor(() => expect(screen.queryByText("正在恢复…")).toBeNull());
     expect(start).toHaveBeenCalledExactlyOnceWith(
@@ -172,12 +174,15 @@ describe("exact update conversation recovery", () => {
   });
 
   it("keeps the exact recovery record when launch fails", async () => {
-    const { start, consumeSession } = fixture([exact]);
-    start.mockResolvedValueOnce(false);
+    const { start, consumeSession } = fixture([exact], async () => false);
+    await waitFor(() => expect(start).toHaveBeenCalledOnce());
+    expect(consumeSession).not.toHaveBeenCalled();
+    expect(screen.getByText(exact.title!)).toBeTruthy();
+
     fireEvent.click(
       rowFor(exact.title!).getByRole("button", { name: "恢复并继续" }),
     );
-    await waitFor(() => expect(start).toHaveBeenCalledOnce());
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(2));
     expect(consumeSession).not.toHaveBeenCalled();
     expect(screen.getByText(exact.title!)).toBeTruthy();
   });

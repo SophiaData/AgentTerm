@@ -360,7 +360,7 @@ describe("App interactions", () => {
     ).toBeTruthy();
   });
 
-  it("recovers interrupted sessions and surfaces task notices after an update", async () => {
+  it("auto-recovers interrupted sessions on startup and surfaces task notices", async () => {
     const { start } = mockLauncher(vi.fn(), []);
     const consumeSession = vi.fn(async () => {});
     const dismiss = vi.fn(async () => {});
@@ -397,20 +397,72 @@ describe("App interactions", () => {
     expect(banner.textContent).toContain("受控任务正在执行");
     expect(banner.textContent).toContain("daily-check");
 
-    await user.click(screen.getByRole("button", { name: "恢复可接续会话" }));
-    expect(start).toHaveBeenCalledWith(
-      { id: "project-1", name: "AgentTerm", path: "E:\\AgentTerm" },
-      expect.objectContaining({ id: "claude" }),
-      {
-        resume: true,
-        cliSessionId: "01234567-89ab-4cde-8123-456789abcdef",
-        title: "修复更新恢复",
-      },
+    await waitFor(() =>
+      expect(start).toHaveBeenCalledWith(
+        { id: "project-1", name: "AgentTerm", path: "E:\\AgentTerm" },
+        expect.objectContaining({ id: "claude" }),
+        {
+          resume: true,
+          cliSessionId: "01234567-89ab-4cde-8123-456789abcdef",
+          title: "修复更新恢复",
+        },
+      ),
     );
-    expect(consumeSession).toHaveBeenCalledWith("old-s1");
+    await waitFor(() => expect(consumeSession).toHaveBeenCalledWith("old-s1"));
 
     await user.click(screen.getByRole("button", { name: "暂不恢复" }));
     expect(dismiss).toHaveBeenCalledOnce();
+  });
+
+  it("allows manual retry or fresh launch when auto-recovery cannot resume a session", async () => {
+    const start = vi.fn(async () => false);
+    mockLauncher(vi.fn(), [], start);
+    const consumeSession = vi.fn(async () => {});
+    vi.spyOn(updateRecoveryModule, "useUpdateRecovery").mockReturnValue({
+      recovery: {
+        createdAtMs: 1_763_650_000_000,
+        targetVersion: null,
+        sessions: [
+          {
+            id: "old-s1",
+            toolId: "claude",
+            toolName: "Claude Code",
+            projectPath: "E:\\AgentTerm",
+            title: "失败重试会话",
+            cliSessionId: "01234567-89ab-4cde-8123-456789abcdef",
+          },
+          {
+            id: "old-s2",
+            toolId: "claude",
+            toolName: "Claude Code",
+            projectPath: "E:\\AgentTerm",
+            title: "未确认对话会话",
+            cliSessionId: null,
+          },
+        ],
+        hadActiveDispatch: false,
+        interruptedScheduledTaskId: null,
+      },
+      loading: false,
+      error: null,
+      reload: vi.fn(),
+      consumeSession,
+      dismiss: vi.fn(async () => {}),
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    const banner = screen.getByRole("region", { name: "更新后恢复" });
+    expect(banner.textContent).toContain("发现上次退出前未结束的工作");
+    expect(banner.textContent).toContain("无法确认原对话，请选择「新开终端」");
+
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    expect(consumeSession).not.toHaveBeenCalled();
+
+    start.mockResolvedValueOnce(true);
+    await user.click(screen.getByRole("button", { name: "恢复可接续会话" }));
+    await waitFor(() => expect(consumeSession).toHaveBeenCalledWith("old-s1"));
   });
 
   it("switches interface skins, forwards themeId to sessions, and persists choice", async () => {
