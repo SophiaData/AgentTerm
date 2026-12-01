@@ -2020,7 +2020,10 @@ export default function TeambitionDelivery({
                             }
                           />
                           {nextStep && (
-                            <div className="delivery-status-entry">
+                            <div
+                              className="delivery-status-entry"
+                              data-ended={isEnded(selected) || undefined}
+                            >
                               <header className="delivery-message-header">
                                 <span
                                   className="delivery-avatar"

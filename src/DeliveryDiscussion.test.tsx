@@ -305,3 +305,50 @@ it("renders only the messages captured for the selected run", () => {
   expect(snapshot.getByText("执行前的要求")).toBeTruthy();
   expect(snapshot.queryByText("执行开始后的补充")).toBeNull();
 });
+
+it("does not replace a newer run snapshot with an older send receipt", async () => {
+  let resolvePost!: (value: DiscussionView) => void;
+  let saved = empty();
+  let notify!: () => void;
+  listen.mockImplementation((_event, handler) => {
+    notify = handler;
+    return Promise.resolve(() => {});
+  });
+  invoke.mockImplementation(async (command, args) => {
+    if (command === "delivery_discussion") return saved;
+    saved = {
+      ...saved,
+      messages: [{ ...args.request, at: "2026-12-01T02:00:00Z" }],
+    };
+    return new Promise<DiscussionView>((resolve) => {
+      resolvePost = resolve;
+    });
+  });
+  function Snapshots() {
+    const discussion = useDeliveryDiscussion("A", "source", true);
+    return (
+      <>
+        <DiscussionComposer discussion={discussion} enabled />
+        <output aria-label="快照数量">
+          {discussion.thread?.view?.inputs.length ?? 0}
+        </output>
+      </>
+    );
+  }
+  render(<Snapshots />);
+  await ready();
+  enter("启动前留言");
+  submit();
+  await waitFor(() => expect(resolvePost).toBeTypeOf("function"));
+  const oldReceipt = saved;
+  saved = {
+    ...saved,
+    inputs: [{ step: "review", number: 1, messageIds: [saved.messages[0].id] }],
+  };
+  await act(async () => notify());
+  await waitFor(() =>
+    expect(screen.getByLabelText("快照数量").textContent).toBe("1"),
+  );
+  await act(async () => resolvePost(oldReceipt));
+  expect(screen.getByLabelText("快照数量").textContent).toBe("1");
+});

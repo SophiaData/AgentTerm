@@ -186,6 +186,9 @@ fn with_task<T>(
         .tasks
         .get(id)
         .ok_or("该任务尚未登记到本机，暂不能保存讨论")?;
+    if task.source.id != id {
+        return Err("原任务标识与讨论不一致，保留原记录".into());
+    }
     apply(root, &binding, task)
 }
 

@@ -266,10 +266,10 @@
 .delivery-composer:focus-within {
   border-color: var(--color-muted);
 }
-.delivery-composer textarea {
+.delivery-workspace .delivery-composer textarea {
   display: block;
   width: 100%;
-  min-height: 64px;
+  min-height: 44px;
   resize: vertical;
   padding: 12px;
   border: 0;
@@ -372,6 +372,16 @@
   border: 0;
   padding: 0 16px 16px 50px;
   color: var(--color-text-secondary);
+}
+.delivery-status-entry[data-ended] {
+  border: 0;
+  background: transparent;
+}
+.delivery-status-entry[data-ended] .delivery-message-header {
+  display: none;
+}
+.delivery-status-entry[data-ended] .delivery-next-step {
+  padding: 4px 16px;
 }
 .delivery-status-entry .delivery-next-copy h3 {
   font-size: 14px;

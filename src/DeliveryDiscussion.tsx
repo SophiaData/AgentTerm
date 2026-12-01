@@ -93,12 +93,9 @@ export function useDeliveryDiscussion(
       }));
   };
   const accept = (prior: Thread, view: DiscussionView): Thread => {
+    const known = prior.view?.context === view.context ? prior.view : undefined;
     // Saved messages are append-only. A late read must not erase a newer receipt.
-    if (
-      prior.view?.context === view.context &&
-      prior.view.messages.length > view.messages.length
-    )
-      return prior;
+    if (known && known.messages.length > view.messages.length) return prior;
     const confirmed =
       prior.pending?.context === view.context &&
       view.messages.some(
@@ -110,7 +107,17 @@ export function useDeliveryDiscussion(
       );
     return {
       ...prior,
-      view,
+      view: {
+        ...view,
+        inputs: [
+          ...new Map(
+            [...view.inputs, ...(known?.inputs ?? [])].map((input) => [
+              `${input.step}:${input.number}`,
+              input,
+            ]),
+          ).values(),
+        ],
+      },
       error: "",
       ...(confirmed
         ? {

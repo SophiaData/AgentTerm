@@ -3,8 +3,9 @@
 ## 2026-12-01 · 接单任务讨论（开发验证，非整体验收）
 
 - 实现本机持久化留言、卡片内回复、按任务保留草稿、错误/超时重试，以及单次执行的讨论输入快照。现有审批和工作流仍使用原协议，评论不会派工或放行生产。数据约定见 [任务讨论](teambition-delivery.md#任务讨论源码实现日常安装版待更新)。
-- `pnpm test -- src/DeliveryDiscussion.test.tsx src/TeambitionDelivery.test.tsx src/App.dom.test.tsx`：32 项通过；覆盖保存回执丢失后的同请求重试、并发点击、迟到回执不串任务、来源切换、读取失败保留草稿、IME、10 秒 IPC 超时与按轮次筛选讨论。旧详情回归仅增加独立讨论读取的空记录桩及按事件名路由通知，保留审批/夜间/占用断言。
-- 变异检查把失败重试改成新请求 ID，`retains a failed send` 按预期失败、退出 1；恢复后 SHA-256 字节一致。新增 6 项 Rust 回归覆盖重启读回、幂等、短锁、来源/回复校验、并发重复请求、不可读记录和执行前快照；待本提交三端 CI，不提前记通过。
+- `pnpm test -- src/DeliveryDiscussion.test.tsx src/TeambitionDelivery.test.tsx src/App.dom.test.tsx`：33 项通过；覆盖保存回执丢失后的同请求重试、并发点击、迟到回执不串任务、来源切换、读取失败保留草稿、IME、10 秒 IPC 超时、按轮次筛选讨论，以及迟到发送回执不得覆盖更新的执行快照。旧详情回归仅增加独立讨论读取的空记录桩及按事件名路由通知，保留审批/夜间/占用断言。
+- 变异检查把失败重试改成新请求 ID，`retains a failed send` 按预期失败、退出 1；恢复后 SHA-256 字节一致。新增 6 项 Rust 回归覆盖重启读回、幂等、短锁、来源/回复校验、并发重复请求、不可读记录和执行前快照；`3ca2d5f` 的 [三端 CI 46574980057](https://github.com/SophiaData/AgentTerm/actions/runs/46574980057) 全部成功，Windows 作业逐项读回这 6 项通过（Rust 桌面总计 276 passed / 17 ignored；ignored 的历史实机探针不计本轮通过）。后续快照竞态与样式修正另待最新提交 CI。
+- 浏览器以真实 React + 合成 IPC 操作卡片内回复、回执丢失后重试、任务切换和草稿返回：重试后原卡片只有一条回复，另一任务草稿为空，返回保留原文。点击使用程序触发，不能算 Windows 原生鼠标验收。740×565 固定容器内联回复框宽与 scrollWidth 均 610px；同尺寸截图已查看：`E:/local-services/.playwright-mcp/agentterm-discussion-inline-740-20261201.png`。宽页已查看 `agentterm-discussion-wide-20261201.png`，之后修复旧表单覆盖的双边框、收紧输入高度，并弱化已结束任务的进度卡；最终宽图仍需刷新。
 - 本地类型、改动文件 ESLint、项目契约检查已通过。浏览器预览仍为真实 React 加合成 IPC，不代表 Windows 原生文件写入或真实 Agent 消费讨论已经验收。日常版仍为 `a85c488`，本轮未打包或替换。
 
 ## 2026-12-01 · Multica 实机操作后的连续详情改版（开发中，非整体验收）
