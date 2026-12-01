@@ -39,6 +39,7 @@
 - 第三批提交 `338d20a` 的 Ubuntu、Windows 质量 job 已成功，macOS job仍在GitHub runner排队。Windows打包运行 [46735526418](https://github.com/SophiaData/AgentTerm/actions/runs/46735526418) 成功，NSIS SHA-256为 `E0BFAC1344318CE3C896DB323BB4060799EDD7BCEB5942D3FC01CF3A2C2FF5B8`。npm制品下载时GitHub制品存储返回503配额错误，本轮未把npm包写成已交付。
 - NSIS已安装到 `E:/AgentTerm/app-338d20a`，旧版保留在 `E:/AgentTerm/rollback-2d19ca7-before-338d20a`，进程和快捷方式均已切换。原生接单探针回读进程身份和无审批弹窗，但控件白名单不含设置页，控件列表为空，不计设置视觉验收。
 - 本轮没有真实写入Teambition、没有创建任务、邀请成员或执行扫描。设置页面的Windows截图、重启持久性、macOS质量门和npm包下载仍未验。
+- 第三批质量门运行 `46733519771` 的 Ubuntu 与 Windows job 成功，macOS job因长时间runner排队后被取消。该取消来自GitHub runner调度，不能计作macOS代码失败，也不能计作三平台全量通过。
 
 ## 2026-12-01 · Multica全量源码阅读（非测试或产品验收）
 
