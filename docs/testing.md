@@ -11,6 +11,13 @@
 - 本轮没有真实写入 Teambition，没有在 Windows 安装版验收，也没有本地运行 Cargo。此前本地 Cargo 编译因磁盘空间不足中止，失败 target 已移出工作区并送回收站。Rust 定向测试、`pnpm check`、三端质量门和 Windows 打包统一等待 GitHub Actions，不把前端绿灯或历史 CI 当成本轮完整通过。
 - 当前状态仍是开发增量，未打包、未替换日常版、未完成人工上线审批。真实 Teambition 写入、Windows 原生重启恢复、同尺寸安装版对照和 GitHub Actions 回执仍待完成。
 
+## 2026-12-02 · GitHub 质量门与 Windows 安装回读
+
+- 质量门运行 [46696409717](https://github.com/SophiaData/AgentTerm/actions/runs/46696409717)，固定提交 `b3a741be227cbf64659c015052cb93318895e92b`。Ubuntu、macOS、Windows 三个 job 均成功，包含前端测试/类型检查/构建、Rust fmt/clippy/测试和 TUI 检查。此前运行 [46694675924](https://github.com/SophiaData/AgentTerm/actions/runs/46694675924) 仅因19份新增 Multica文档未格式化而失败，格式化后重新通过。
+- Windows x64打包运行 [46699051509](https://github.com/SophiaData/AgentTerm/actions/runs/46699051509)，固定同一提交并成功生成 `windows-x64-nsis` 与 `agentterm-npm-windows-x64`。NSIS制品SHA-256为 `01F3ABDD9793E0E1B9F58C6E2478ED81C75D88C6D7C04DFAFEC81010F27E3B8C`，npm制品SHA-256为 `385602776B0BAAAC8F4AE12BDAAF24EA9F7800CDFBEF66466A2FE4305B7CE03F`。
+- Windows安装器退出码为0。新版本安装到 `E:/AgentTerm/app-b3a741b`，旧版本保留在 `E:/AgentTerm/rollback-a85c488-before-b3a741b`；桌面和开始菜单快捷方式均已指向新版本，运行进程路径为 `E:/AgentTerm/app-b3a741b/agentterm.exe`。原生UI Automation回读记录在 `E:/AgentTerm-packages/20261202-b3a741b-native-controls.json`，进程身份、窗口入口“任务与接单”和无人工审批弹窗均已读到。
+- 本轮没有真实写入Teambition、没有创建任务、没有执行扫描或审批。窗口截图因Windows前台焦点竞争被探针拒绝，未把截图写成通过证据。真实创建登记、Windows重启恢复、同尺寸安装版视觉对照、人工审批和正式发布仍未验。
+
 ## 2026-12-01 · Multica全量源码阅读（非测试或产品验收）
 
 - 本批增量：mutation/wakeup两分册已收回并由主线程核对冻结摘要、24份源文件原始SHA及固定Git内容、行段合法性和pending为空；12/18/1908与12/34/3417分别为文件/记录/唯一正文行，非全仓新增或全文覆盖。主线程新增12份外围参考及7份目标文件的行段记录，参考内容与固定Git基线一致；20份此前涉及产品源码摘要不变。仅资料核对，尚未作本批增量独立cc审阅，前两次PASS不涵盖新增内容；产品/业务/浏览器/打包未运行，R0未整体完成。
