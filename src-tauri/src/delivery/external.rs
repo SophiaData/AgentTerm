@@ -98,7 +98,7 @@ pub(super) fn tracked(
     task_process::run_tracked(spec, timeout, cancelled, started, || true)
 }
 
-fn call(
+pub(super) fn call(
     name: &str,
     args: Vec<String>,
     input: Vec<u8>,
@@ -119,7 +119,10 @@ fn call(
     }
 }
 
-fn parse<T: serde::de::DeserializeOwned>(output: &[u8], label: &str) -> Result<T, String> {
+pub(super) fn parse<T: serde::de::DeserializeOwned>(
+    output: &[u8],
+    label: &str,
+) -> Result<T, String> {
     serde_json::from_slice(output).map_err(|_| format!("{label} 返回格式无效"))
 }
 

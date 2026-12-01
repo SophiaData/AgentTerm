@@ -5,6 +5,7 @@ mod engine;
 mod external;
 mod intake;
 mod model;
+mod submissions;
 #[cfg(test)]
 mod tests;
 mod workspace;
@@ -55,6 +56,7 @@ pub(crate) struct Delivery {
     stopping: AtomicBool,
     error: Mutex<Option<String>>,
     scan_error: Mutex<Option<String>>,
+    submission_error: Mutex<Option<String>>,
     scan_gate: Mutex<()>,
     scanning: AtomicBool,
     notice: Mutex<String>,
@@ -80,6 +82,8 @@ pub(crate) struct DeliveryView {
     ledger_error: Option<String>,
     active: Option<TaskView>,
     entries: Vec<TaskView>,
+    submissions: Option<submissions::View>,
+    submission_error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -244,6 +248,9 @@ impl Delivery {
             .map_err(|_| "正在扫描，结束后可以更改接单设置")?;
         let root = self.root()?;
         let _worker = worker_lock(root)?;
+        let _submission =
+            crate::journal::lock(&root.join("agentterm-submission-worker.lock"), true)
+                .map_err(|_| "正在登记任务，回执核对后可以修改接单设置")?;
         let path = root.join(CONFIG_FILE);
         let lock = crate::journal::companion(&path, ".lock");
         let _config =
@@ -256,6 +263,7 @@ impl Delivery {
         let db = load_db(&root.join(STATE_FILE))?;
         let next = change(previous, &db)?;
         next.validate()?;
+        submissions::check_binding(root, &next)?;
         if !db.binding.is_empty() && db.binding != next.identity()? && !db.tasks.is_empty() {
             return Err("来源、执行人或 Issue 仓库已有交付记录，需先核实原绑定".into());
         }
@@ -419,11 +427,19 @@ impl Delivery {
         self.update(app);
     }
 
-    /// Teambition reads have their own clock. They never touch a running task
-    /// or call a GitHub mutation. The worker owns reconciliation and dispatch.
+    /// The intake clock drains explicitly queued registrations and collects source tasks.
+    /// It never touches execution occupancy or GitHub; the worker owns reconciliation.
     pub(crate) fn scan_tick(&self, app: &tauri::AppHandle) {
         if !cfg!(windows) {
             return;
+        }
+        let result = submissions::tick(self, &Utc::now);
+        let changed = result.as_ref().copied().unwrap_or(true);
+        if let Ok(mut error) = self.submission_error.lock() {
+            *error = result.err();
+        }
+        if changed {
+            self.update(app);
         }
         if self
             .collect_scan(&Utc::now, false, &|| {
@@ -582,8 +598,17 @@ impl Delivery {
             .iter()
             .find(|entry| matches!(entry.task.registration, Registration::Ambiguous))
             .map(|entry| format!("{} · Issue 登记待核实", entry.task.source.title));
+        let submission = view.submissions.as_ref().and_then(|submissions| {
+            submissions
+                .entries
+                .iter()
+                .find(|entry| entry.attempts >= model::TRIES && entry.task_id.is_none())
+                .map(|entry| format!("{} · 任务登记已挂起，请核对原请求", entry.input.title))
+        });
         let text = active
             .or(ambiguous)
+            .or(submission)
+            .or(view.submission_error)
             .or(view.error)
             .or(view.scan_error)
             .or(view.ledger_error)
@@ -689,6 +714,14 @@ impl Delivery {
                 }
             }
         }
+        let (submissions, read_submission_error) = if config.is_some() {
+            match submissions::read(self) {
+                Ok(view) => (Some(view), None),
+                Err(error) => (None, Some(error)),
+            }
+        } else {
+            (None, None)
+        };
         Ok(DeliveryView {
             supported,
             enabled,
@@ -705,6 +738,13 @@ impl Delivery {
             ledger_error,
             active,
             entries: entries.into_values().collect(),
+            submissions,
+            submission_error: read_submission_error.or_else(|| {
+                self.submission_error
+                    .lock()
+                    .ok()
+                    .and_then(|error| error.clone())
+            }),
         })
     }
 
@@ -1144,6 +1184,57 @@ fn task_id_from_input(input: &str) -> Option<&str> {
         .rsplit_once("/task/")
         .or_else(|| path.strip_prefix("task/").map(|id| ("", id)))?;
     (model::tb_id(id) && (prefix.is_empty() || prefix.starts_with("project/"))).then_some(id)
+}
+
+#[tauri::command(async)]
+pub(crate) fn task_creation_options(
+    window: tauri::WebviewWindow,
+    delivery: tauri::State<'_, Delivery>,
+    context: String,
+    cursor: Option<String>,
+) -> Result<submissions::Options, String> {
+    require_window(&window)?;
+    submissions::options(&delivery, &context, cursor)
+}
+
+#[tauri::command(async)]
+pub(crate) fn submit_delivery_task(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    delivery: tauri::State<'_, Delivery>,
+    context: String,
+    input: submissions::Input,
+) -> Result<submissions::Entry, String> {
+    require_window(&window)?;
+    let entry = submissions::enqueue(&delivery, &context, input, Utc::now())?;
+    delivery.update(&app);
+    Ok(entry)
+}
+
+#[tauri::command(async)]
+pub(crate) fn retry_task_submission(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    delivery: tauri::State<'_, Delivery>,
+    context: String,
+    id: String,
+) -> Result<(), String> {
+    require_window(&window)?;
+    submissions::retry(&delivery, &context, &id)?;
+    delivery.update(&app);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub(crate) fn open_task_submission(
+    window: tauri::WebviewWindow,
+    delivery: tauri::State<'_, Delivery>,
+    context: String,
+    id: String,
+    parent: Option<bool>,
+) -> Result<(), String> {
+    require_window(&window)?;
+    submissions::open(&delivery, &context, &id, parent.unwrap_or(false))
 }
 
 #[tauri::command(async)]
