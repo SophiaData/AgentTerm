@@ -98,6 +98,59 @@ const callbacks = {
 };
 
 describe("task workbench", () => {
+  it("refreshes the shared list when an action finishes after leaving the detail", async () => {
+    const snapshot = view();
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    invoke.mockImplementation(async (command) =>
+      command === "release_completed_task" ? pending : snapshot,
+    );
+    const onChanged = vi.fn();
+    try {
+      const page = render(
+        <TaskWorkbench
+          detail
+          expectedTask={{ taskId: "task-1", generation: 1 }}
+          onChanged={onChanged}
+          projects={[]}
+          projectBusy={false}
+          projectError={null}
+          draft={emptyPlan()}
+          onDraftChange={() => {}}
+          onAddProject={() => {}}
+          onRefreshProjects={() => {}}
+          currentSession={null}
+        />,
+      );
+      fireEvent.click(
+        await screen.findByRole("button", { name: "确认完成并释放任务" }),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "确认完成并释放", exact: true }),
+      );
+      await waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith("release_completed_task", {
+          taskId: "task-1",
+          generation: 1,
+          expectedRevision: 5,
+        }),
+      );
+      page.unmount();
+      onChanged.mockClear();
+      await act(async () => finish());
+      expect(onChanged).toHaveBeenCalledTimes(1);
+      expect(
+        invoke.mock.calls.filter(
+          ([command]) => command === "workbench_snapshot",
+        ),
+      ).toHaveLength(1);
+    } finally {
+      cleanup();
+      invoke.mockReset();
+    }
+  });
   it("prevents an old detail from operating a replacement task or reused task generation", async () => {
     let snapshot = view();
     invoke.mockImplementation(async () => snapshot);

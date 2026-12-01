@@ -974,6 +974,9 @@ export default function TaskWorkbench({
       if (mounted.current) setActionError(message(cause));
     } finally {
       mutation.current = false;
+      // The operation outlives this detail when the user returns to the list.
+      // Refresh that list even if this component has already unmounted.
+      changeListener.current?.();
       if (mounted.current) setBusy(false);
     }
     return false;
