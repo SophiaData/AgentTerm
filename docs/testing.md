@@ -29,6 +29,11 @@
 - 制品已安装到 `E:/AgentTerm/app-645fa9f`，旧版保留在 `E:/AgentTerm/rollback-b3a741b-before-645fa9f`。进程和快捷方式均指向新版本，UI Automation 读取到团队入口以及“团队”“智能体”“小队与成员”“资源”“Claude Code”“Codex”元素，证据脚本只读且没有触发任务或外部写入。
 - 本轮没有真实写入 Teambition，没有邀请成员、创建 Agent 或扫描任务。团队入口截图和跨重启持久状态仍未验，页面当前展示的是本机工具、项目和会话能力。
 
+## 2026-12-02 · 团队入口修正后的最终安装
+
+- 修正提交 `2d19ca7` 已通过 GitHub 三平台质量门 [46725251615](https://github.com/SophiaData/AgentTerm/actions/runs/46725251615)。Windows x64 制品运行 [46728085265](https://github.com/SophiaData/AgentTerm/actions/runs/46728085265) 成功，NSIS SHA-256 为 `11E27A900F8E60485547B8014731CE37ED2F85760025A33022D507FC77F6FEF9`，npm 包 SHA-256 为 `A0FA4CE41F5DC969FC024DBC97EAC4BCDF65BA9A2991814C4CE6EBD383636BAE`。
+- 最终安装路径为 `E:/AgentTerm/app-2d19ca7`，旧版回退目录为 `E:/AgentTerm/rollback-645fa9f-before-2d19ca7`。进程 PID 16768 路径与安装版本一致，桌面和开始菜单快捷方式均已切换。接单探针只读回进程和窗口身份，团队入口点击没有产生任务、扫描或审批副作用。团队截图和跨重启恢复仍未验。
+
 ## 2026-12-01 · Multica全量源码阅读（非测试或产品验收）
 
 - 本批增量：mutation/wakeup两分册已收回并由主线程核对冻结摘要、24份源文件原始SHA及固定Git内容、行段合法性和pending为空；12/18/1908与12/34/3417分别为文件/记录/唯一正文行，非全仓新增或全文覆盖。主线程新增12份外围参考及7份目标文件的行段记录，参考内容与固定Git基线一致；20份此前涉及产品源码摘要不变。仅资料核对，尚未作本批增量独立cc审阅，前两次PASS不涵盖新增内容；产品/业务/浏览器/打包未运行，R0未整体完成。
