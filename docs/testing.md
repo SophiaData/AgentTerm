@@ -18,6 +18,11 @@
 - Windows安装器退出码为0。新版本安装到 `E:/AgentTerm/app-b3a741b`，旧版本保留在 `E:/AgentTerm/rollback-a85c488-before-b3a741b`；桌面和开始菜单快捷方式均已指向新版本，运行进程路径为 `E:/AgentTerm/app-b3a741b/agentterm.exe`。原生UI Automation回读记录在 `E:/AgentTerm-packages/20261202-b3a741b-native-controls.json`，进程身份、窗口入口“任务与接单”和无人工审批弹窗均已读到。
 - 本轮没有真实写入Teambition、没有创建任务、没有执行扫描或审批。窗口截图因Windows前台焦点竞争被探针拒绝，未把截图写成通过证据。真实创建登记、Windows重启恢复、同尺寸安装版视觉对照、人工审批和正式发布仍未验。
 
+## 2026-12-02 · 团队工作区第二批实现
+
+- 新增 `TeamWorkspace`，把 AgentTerm 已有的工具检测、项目列表和本机 CLI 会话按 Multica 团队页的信息层级展示。侧栏包含智能体、小队与成员、资源，主区显示工具状态、运行时、版本、最近活跃会话和运行次数。多人邀请、云端小队和伪造在线状态没有加入。
+- `pnpm test src/TeamWorkspace.test.tsx src/App.dom.test.tsx --run`：2个文件、16项通过。`pnpm exec tsc --noEmit`、目标文件 ESLint、Prettier和diff检查通过。真实 Windows 安装版的团队入口截图和跨重启回读待 GitHub 构建后执行。
+
 ## 2026-12-01 · Multica全量源码阅读（非测试或产品验收）
 
 - 本批增量：mutation/wakeup两分册已收回并由主线程核对冻结摘要、24份源文件原始SHA及固定Git内容、行段合法性和pending为空；12/18/1908与12/34/3417分别为文件/记录/唯一正文行，非全仓新增或全文覆盖。主线程新增12份外围参考及7份目标文件的行段记录，参考内容与固定Git基线一致；20份此前涉及产品源码摘要不变。仅资料核对，尚未作本批增量独立cc审阅，前两次PASS不涵盖新增内容；产品/业务/浏览器/打包未运行，R0未整体完成。

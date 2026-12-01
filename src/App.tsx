@@ -20,6 +20,7 @@ import {
 import TaskWorkbench from "./TaskWorkbench";
 import { LocalTaskHistoryDetail } from "./LocalTaskHistory";
 import TeambitionDelivery from "./TeambitionDelivery";
+import TeamWorkspace from "./TeamWorkspace";
 import ProjectFiles from "./files/ProjectFiles";
 import ScheduledTasks from "./schedule/ScheduledTasks";
 import { displayPath } from "./projects/displayPath";
@@ -124,6 +125,7 @@ export default function App() {
   const [recordsPage, setRecordsPage] = useState<"delivery" | "manual" | null>(
     null,
   );
+  const [teamOpen, setTeamOpen] = useState(false);
   const recordsOpen = recordsPage !== null;
   const deliveryOpen = recordsPage === "delivery";
   const deliveryAvailable =
@@ -207,7 +209,7 @@ export default function App() {
     [launcher.sessions],
   );
   const hasSidePanel =
-    !recordsOpen && (scheduleOpen || (filesOpen && !!fileProject));
+    !recordsOpen && !teamOpen && (scheduleOpen || (filesOpen && !!fileProject));
   const historyReloaded = useRef(false);
   const closeTriggerFocus = useRef<HTMLElement | null>(null);
   const reloadHistory = history.reload;
@@ -501,11 +503,13 @@ export default function App() {
 
   const showLauncher = () => {
     setRecordsPage(null);
+    setTeamOpen(false);
     setSidebarOpen(false);
     launcher.showLauncher();
   };
   const openRecords = () => {
     setRecordsPage(deliveryAvailable ? "delivery" : "manual");
+    setTeamOpen(false);
     setSidebarOpen(false);
   };
   const taskAttention = deliveryNotice && (
@@ -522,6 +526,7 @@ export default function App() {
     );
     if (project) setProjectId(project.id);
     setRecordsPage(null);
+    setTeamOpen(false);
     launcher.select(session.info.id);
     setSidebarOpen(false);
   };
@@ -656,12 +661,16 @@ export default function App() {
         className="workspace-sidebar"
         aria-label="项目与会话"
         aria-hidden={
-          (narrowLayout && !sidebarOpen) || deliveryOpen ? true : undefined
+          (narrowLayout && !sidebarOpen) || deliveryOpen || teamOpen
+            ? true
+            : undefined
         }
         inert={
-          (narrowLayout && !sidebarOpen) || deliveryOpen ? true : undefined
+          (narrowLayout && !sidebarOpen) || deliveryOpen || teamOpen
+            ? true
+            : undefined
         }
-        hidden={deliveryOpen}
+        hidden={deliveryOpen || teamOpen}
       >
         <div className="workspace-brand">
           <span className="workspace-brand-icon" aria-hidden="true">
@@ -681,6 +690,23 @@ export default function App() {
           </span>
           <span>{taskLabel}</span>
           {taskAttention}
+        </button>
+        <button
+          type="button"
+          className="workspace-project workspace-team-entry"
+          aria-current={teamOpen ? "page" : undefined}
+          onClick={() => {
+            setTeamOpen(true);
+            setRecordsPage(null);
+            setFilesOpen(false);
+            setScheduleOpen(false);
+            setSidebarOpen(false);
+          }}
+        >
+          <span className="workspace-task-entry-mark" aria-hidden="true">
+            ◉
+          </span>
+          <span>团队</span>
         </button>
         <div className="sidebar-heading">
           <h2>项目</h2>
@@ -885,7 +911,7 @@ export default function App() {
         aria-valuemin={160}
         aria-valuemax={420}
         aria-valuenow={sidebarWidth}
-        hidden={deliveryOpen}
+        hidden={deliveryOpen || teamOpen}
         tabIndex={0}
         onPointerDown={(event) =>
           resizeWithPointer(event, sidebarWidth, setSidebarWidth, false)
@@ -897,9 +923,15 @@ export default function App() {
 
       <section
         className="workspace-main"
-        aria-label={recordsOpen ? "任务工作区" : "Agent 会话工作区"}
+        aria-label={
+          teamOpen
+            ? "团队工作区"
+            : recordsOpen
+              ? "任务工作区"
+              : "Agent 会话工作区"
+        }
       >
-        <header className="workspace-topbar" hidden={deliveryOpen}>
+        <header className="workspace-topbar" hidden={deliveryOpen || teamOpen}>
           <button
             type="button"
             className="workspace-mobile-sidebar-toggle"
@@ -909,7 +941,7 @@ export default function App() {
           >
             ☰
           </button>
-          {!recordsOpen && (
+          {!recordsOpen && !teamOpen && (
             <button
               type="button"
               className="ghost-button workspace-task-toggle workspace-task-mobile"
@@ -957,7 +989,7 @@ export default function App() {
                 返回会话
               </button>
             )}
-            {!recordsOpen && (
+            {!recordsOpen && !teamOpen && (
               <>
                 <button
                   type="button"
@@ -988,8 +1020,8 @@ export default function App() {
                 </button>
               </>
             )}
-            {!deliveryOpen && appearance}
-            {!recordsOpen && (
+            {!deliveryOpen && !teamOpen && appearance}
+            {!recordsOpen && !teamOpen && (
               <>
                 <button
                   type="button"
@@ -1370,7 +1402,7 @@ export default function App() {
           </div>
         ) : null}
         <SessionWorkspace
-          visible={!recordsOpen}
+          visible={!recordsOpen && !teamOpen}
           sessions={launcher.sessions}
           activities={sessionActivities}
           themeId={themeId}
@@ -1477,6 +1509,15 @@ export default function App() {
               }
             />
           </div>
+        )}
+        {teamOpen && (
+          <TeamWorkspace
+            tools={tools.tools}
+            projects={projects.projects}
+            sessions={launcher.sessions}
+            loading={tools.loading || projects.loading}
+            error={tools.error || projects.error}
+          />
         )}
         {!recordsOpen && !currentSession ? (
           <div className="workspace-start">
@@ -1754,14 +1795,14 @@ export default function App() {
           }
         />
       ) : null}
-      {!recordsOpen && filesOpen && fileProject ? (
+      {!recordsOpen && !teamOpen && filesOpen && fileProject ? (
         <ProjectFiles
           key={fileProject.id}
           project={fileProject}
           onClose={() => setFilesOpen(false)}
         />
       ) : null}
-      {!recordsOpen && scheduleOpen ? (
+      {!recordsOpen && !teamOpen && scheduleOpen ? (
         <ScheduledTasks
           onClose={() => setScheduleOpen(false)}
           onNotice={setTaskNotice}
