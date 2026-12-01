@@ -923,6 +923,18 @@ export default function TeambitionDelivery({
   const nextTask =
     selectedIndex >= 0 ? shownTasks[selectedIndex + 1] : undefined;
   const selectedFlow = selected?.task.flow;
+  const discussionReply = discussion.thread?.draft.replyTo;
+  const inlineReply =
+    discussionReply?.kind === "run"
+      ? selectedFlow?.attempts.some(
+          (run) =>
+            run.step === discussionReply.step &&
+            run.number === discussionReply.number,
+        )
+      : discussionReply?.kind === "message" &&
+        discussion.thread?.view?.messages.some(
+          (message) => message.id === discussionReply.id && !message.replyTo,
+        );
   const selectedIsActive = !!active && selected?.id === active.id;
   const found =
     lookup &&
@@ -2004,7 +2016,7 @@ export default function TeambitionDelivery({
                             attempts={selectedFlow?.attempts ?? []}
                             onOpen={openRun}
                             messages={discussion.thread?.view?.messages}
-                            replyTo={discussion.thread?.draft.replyTo}
+                            replyTo={inlineReply ? discussionReply : null}
                             composer={
                               <DiscussionComposer
                                 discussion={discussion}
@@ -2098,7 +2110,7 @@ export default function TeambitionDelivery({
                               </div>
                             </div>
                           )}
-                          {!discussion.thread?.draft.replyTo && (
+                          {!inlineReply && (
                             <DiscussionComposer
                               discussion={discussion}
                               enabled={discussionEnabled}

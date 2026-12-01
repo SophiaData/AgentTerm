@@ -11,18 +11,20 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import TeambitionDelivery from "./TeambitionDelivery";
 
-const { invoke, listen } = vi.hoisted(() => ({
+const { invoke, listen, discussionRead } = vi.hoisted(() => ({
   invoke: vi.fn(),
   listen: vi.fn(),
+  discussionRead: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (command: string, args: Record<string, unknown>) =>
     command === "delivery_discussion"
-      ? Promise.resolve({
+      ? (discussionRead(args) ??
+        Promise.resolve({
           context: `discussion:${args.id}`,
           messages: [],
           inputs: [],
-        })
+        }))
       : invoke(command, args),
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen }));
@@ -126,7 +128,33 @@ function view(stage: string, hold: string | null = null) {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.resetAllMocks();
+});
+
+it("keeps a restored reply and its error visible when the original discussion cannot be read", async () => {
+  const draft = {
+    id: "d".repeat(32),
+    body: "仍要保留的回复",
+    replyTo: { kind: "message", id: "e".repeat(32) },
+    label: "本机用户的留言",
+  };
+  const key = `${JSON.stringify([settings.sourceProject, settings.sourceExecutor, settings.githubRepo])}:${id}`;
+  localStorage.setItem(
+    "agentterm.delivery-discussion-drafts.v1",
+    JSON.stringify({ schema: 1, drafts: { [key]: { draft, pending: null } } }),
+  );
+  discussionRead.mockRejectedValue(new Error("原讨论不可读"));
+  invoke.mockResolvedValue(view("planApproval"));
+  listen.mockResolvedValue(() => {});
+  render(<TeambitionDelivery projects={[]} onChooseProject={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "查看当前任务" }));
+  expect(await screen.findByText(/原讨论不可读/)).toBeTruthy();
+  expect(
+    (screen.getByRole("textbox", { name: "留言内容" }) as HTMLTextAreaElement)
+      .value,
+  ).toBe("仍要保留的回复");
+  expect(screen.getByRole("button", { name: "重新读取讨论" })).toBeTruthy();
 });
 
 it("opens the exact run from an activity, searches saved evidence and returns without closing the task", async () => {
