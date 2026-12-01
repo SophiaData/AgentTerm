@@ -8,7 +8,8 @@
 - 前端定向回归 `pnpm test -- src/TeambitionDelivery.test.tsx src/App.dom.test.tsx`：26 项通过。保留原方案版本/测试 SHA、夜间、占用与错误校验；新增按次记录、刷新不串记录、搜索、收件箱、属性开关与菜单退出焦点的断言。故意移除历史轮次选择后，`opens the exact run` 在失败摘要断言处失败（退出 1）；按 SHA-256 核对原文件字节恢复，再跑 26 项通过。
 - 共享浏览器加载真实 React 组件与合成 IPC，核对同尺寸 2560×1215 的正文、属性、字号和动态卡片；查单返回、J/K、运行搜索与 Escape 返回已操作。原生 dialog 的 Tab 可离开网页进入浏览器控件，但未聚焦底层任务控件，Escape 关闭记录后返回触发按钮。jsdom 的 dialog polyfill 不作为原生模态证据。
 - 浏览器后台模式下 resize 与截图出现时序不一致，因此窄布局采用明确的 740×565 容器并回读尺寸：正文宽与 scrollWidth 均为 660，没有横向溢出，属性排在正文下方。此项是合成容器核对，不是 Windows 原生窄窗验收。截图在 `E:/local-services/.playwright-mcp/agentterm-detail-container-740-20261201.png`，同尺寸初版在 `agentterm-continuous-detail-20261201.png`，参考在 `multica-detail-reference-20261201.png`。
-- 本轮质量门与包状态另行回读后更新。当前仍缺持久化评论、统一任务身份/入口、团队/小队、完整工具日志与统一自动化。主 Agent 自检只覆盖本次差异，未作独立 cc PASS 或全面产品验收结论。
+- 产品提交 `68a4df7` 已推送到草稿 PR #117，[三端质量门 46571179018](https://github.com/SophiaData/AgentTerm/actions/runs/46571179018) 的 Windows、macOS、Ubuntu 作业与 workflow 均成功；尚未触发打包。类型检查、改动文件 ESLint、15 项模板契约及 11 份文件字节机械检查均退出 0。最终宽图为 `E:/local-services/.playwright-mcp/agentterm-detail-wide-20261201.png`，窄容器滚动到属性的截图为 `agentterm-detail-properties-740-20261201.png`。
+- 当前仍缺持久化评论、统一任务身份/入口、团队/小队、完整工具日志与统一自动化。主 Agent 自检只覆盖本次差异，未作独立 cc PASS 或全面产品验收结论。旧 PRD 将 CLI 作为任务首页、限定自动化只能由 Agent 创建，与当前指示冲突；本轮已同步当前产品方向，已有 CLI 能力继续保留。
 
 ## 2026-12-01 · 前一版整页详情与接单操作修正（已安装，视觉未获认可）
 
