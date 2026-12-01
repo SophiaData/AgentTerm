@@ -6,7 +6,8 @@
 - `pnpm test -- src/LocalTaskHistory.test.tsx src/teambitionDelivery.test.tsx src/taskWorkbench.test.tsx src/App.dom.test.tsx`：最终63项通过。新增覆盖只读命令范围、原任务身份、项目归属、分页失败重试、迟到文档/文件/列表响应隔离和10秒超时；App整合验证已结束任务进入同一详情，返回焦点落原行。新App用例先后因定位到两个入口、夹具缺少扫描时间字段失败；限定导航范围并补齐后14项通过，未改弱产品行为断言。
 - 去掉历史文档代次核对后，`rejects document identity` 预期失败退出1；恢复后SHA-256与原字节一致，63项回归通过。类型、定向ESLint、Rust格式、15项模板契约和11份代码的C1字节检查通过。最初直接调用不正确的Python测试文件模式返回0 tests，未计入通过；改用仓库 `node scripts/contract_tests.mjs` 得到15项实测。
 - 共享浏览器以真实React与合成IPC操作历史列表、详情、文件预览和返回，返回焦点为原 `local:10:history-order`，当前合成占用不变。宽页正文clientWidth/scrollWidth均1215px；740×565容器正文两者均660px，滚动可见属性与执行记录。截图已查看：`E:/local-services/agentterm-local-history-wide-20261201.png`、`E:/local-services/agentterm-local-history-740-20261201.png`。元素截图因后台稳定等待超时，随后用同一共享页面的裁切截图成功；不冒称原生Windows鼠标验收。
-- 新增5项Rust回归涵盖分页/损坏/身份伪装、重复代次、缺账本、重启只读/产物摘要、接近压缩阈值不改账本；待本提交GitHub三端质量门执行。主Agent自检，未作独立cc PASS；尚未打包或替换日常版，Windows历史页与真实任务只读验收未完成，整体对齐仍未达标。
+- 新增5项Rust回归涵盖分页/损坏/身份伪装、重复代次、缺账本、重启只读/产物摘要、接近压缩阈值不改账本。`985a5e4` 的 [CI46584393096](https://github.com/SophiaData/AgentTerm/actions/runs/46584393096) 中 Windows、macOS成功；Windows日志逐项确认5项通过，前端297项、Rust桌面281项、TUI18项通过，17个ignored不计通过。Ubuntu在既有讨论并发用例失败：一次发送等候设置锁超过160ms，返回“接单设置正在更新”。本次保留两次并发都成功且只落一条的原断言，改为同次讨论锁共用1秒有界竞争预算，其他I/O错误立即返回；新增250ms短竞争保存成功及持续占用超时不写记录的回归。修复后完整CI待核对。
+- 主Agent自检，未作独立cc PASS；尚未打包或替换日常版，Windows历史页与真实任务只读验收未完成，整体对齐仍未达标。
 
 ## 2026-12-01 · 本地任务进入统一工作视图（开发中）
 

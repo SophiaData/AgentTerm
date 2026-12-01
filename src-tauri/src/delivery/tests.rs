@@ -206,6 +206,35 @@ fn discussion_snapshot_is_frozen_and_next_execution_includes_later_messages() {
 }
 
 #[test]
+fn discussion_waits_for_short_lock_and_preserves_data_when_budget_expires() {
+    use super::discussion;
+    let (root, delivery) = discussion_fixture();
+    let request = message_post(&delivery, 1, "短竞争仍保存原留言");
+    let path = crate::journal::companion(&root.path().join(CONFIG_FILE), ".lock");
+    let (locked, ready) = std::sync::mpsc::channel();
+    let holder_path = path.clone();
+    let holder = std::thread::spawn(move || {
+        let _guard = crate::journal::lock(&holder_path, true).unwrap();
+        locked.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    });
+    ready.recv().unwrap();
+    let result = discussion::post(&delivery, request, Utc::now()).unwrap();
+    holder.join().unwrap();
+    assert_eq!(result.messages.len(), 1);
+    let request = message_post(&delivery, 2, "锁持续占用时保留草稿");
+    let file = root.path().join(format!("agentterm-discussion-{ID}.json"));
+    let before = fs::read(&file).unwrap();
+    let _guard = crate::journal::lock(&path, true).unwrap();
+    let start = std::time::Instant::now();
+    assert!(
+        matches!(discussion::post(&delivery, request, Utc::now()), Err(error) if error.contains("接单设置正在更新"))
+    );
+    assert!(start.elapsed() < std::time::Duration::from_secs(3));
+    assert_eq!(fs::read(file).unwrap(), before);
+}
+
+#[test]
 fn discussion_concurrent_identical_requests_produce_one_message() {
     use super::discussion;
     let (_root, delivery) = discussion_fixture();
