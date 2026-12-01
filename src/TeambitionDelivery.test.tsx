@@ -148,7 +148,11 @@ it("keeps a local occupied task in the same list, inbox and project view with it
       title: "定位昨日有效单",
     },
   };
-  invoke.mockResolvedValue(current);
+  invoke.mockImplementation(async (command) =>
+    command === "local_task_history"
+      ? { items: [], before: null, unreadable: 0 }
+      : current,
+  );
   listen.mockResolvedValue(() => {});
   const renderLocal = vi.fn((identity) => <p>本地详情 {identity?.taskId}</p>);
   render(
@@ -187,7 +191,9 @@ it("keeps a local occupied task in the same list, inbox and project view with it
     "local:12:local-order",
   );
   expect(
-    invoke.mock.calls.every(([command]) => command === "delivery_view"),
+    invoke.mock.calls.every(([command]) =>
+      ["delivery_view", "local_task_history"].includes(command),
+    ),
   ).toBe(true);
 });
 
@@ -212,7 +218,11 @@ it("keeps an opened local detail bound to its generation after occupancy changes
     if (name === "teambition-delivery-changed") notify = callback;
     return Promise.resolve(() => {});
   });
-  invoke.mockImplementation(async () => current);
+  invoke.mockImplementation(async (command) =>
+    command === "local_task_history"
+      ? { items: [], before: null, unreadable: 0 }
+      : current,
+  );
   const renderLocal = vi.fn((identity) => <p>绑定 {identity?.generation}</p>);
   render(
     <TeambitionDelivery

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import AcpRichText from "./acp/AcpRichText";
 import DeliveryIcon from "./DeliveryIcon";
+import { useLocalTaskHistory } from "./LocalTaskHistory";
 import {
   DiscussionComposer,
   useDeliveryDiscussion,
@@ -114,6 +115,8 @@ interface Entry {
     generation: number;
     projectId: string;
     owner: string | null;
+    history?: boolean;
+    title?: string;
   };
   planVersion: string | null;
   observedOnly: boolean;
@@ -174,12 +177,14 @@ function isEnded(entry: Entry) {
 
 function taskGroup(entry: Entry, view: View): TaskGroup {
   if (entry.local)
-    return view.occupancy?.recoveryRequired ||
-      ["waitingInput", "waitingApproval", "recoveryRequired"].includes(
-        view.occupancy?.phase ?? "",
-      )
-      ? "attention"
-      : "active";
+    return entry.local.history
+      ? "ended"
+      : view.occupancy?.recoveryRequired ||
+          ["waitingInput", "waitingApproval", "recoveryRequired"].includes(
+            view.occupancy?.phase ?? "",
+          )
+        ? "attention"
+        : "active";
   const { task } = entry;
   if (isEnded(entry)) return "ended";
   const current = view.active?.id === entry.id;
@@ -210,9 +215,11 @@ function matchesTask(entry: Entry, words: string[]) {
 
 function taskStatus(entry: Entry, view: View) {
   if (entry.local)
-    return view.occupancy?.recoveryRequired
-      ? "待核实"
-      : (phaseLabels[view.occupancy?.phase ?? ""] ?? "状态待核实");
+    return entry.local.history
+      ? "已结束占用"
+      : view.occupancy?.recoveryRequired
+        ? "待核实"
+        : (phaseLabels[view.occupancy?.phase ?? ""] ?? "状态待核实");
   const { task, observedOnly } = entry;
   if (isEnded(entry) && task.flow) return stages[task.flow.stage];
   if (!task.eligible) return "来源已变更";
@@ -227,6 +234,7 @@ function taskStatus(entry: Entry, view: View) {
 }
 
 function taskTone(entry: Entry, view: View) {
+  if (entry.local?.history) return "neutral";
   const group = taskGroup(entry, view);
   if (group === "ended") return "done";
   if (
@@ -697,7 +705,7 @@ export default function TeambitionDelivery({
   onChooseProject: (project: Project) => void;
   onOpenManual?: () => void;
   renderLocalTask?: (
-    identity: { taskId: string; generation: number } | null,
+    identity: NonNullable<Entry["local"]> | null,
     onChanged: () => void,
     onCreated: (snapshot: import("./workbenchState").WorkbenchView) => void,
   ) => ReactNode;
@@ -706,6 +714,11 @@ export default function TeambitionDelivery({
   appearance?: ReactNode;
 }) {
   const [view, setView] = useState<View>();
+  const [historyRevision, setHistoryRevision] = useState(0);
+  const history = useLocalTaskHistory(
+    visible && !!renderLocalTask,
+    historyRevision,
+  );
   const [readError, setReadError] = useState("");
   const [actionError, setActionError] = useState("");
   const [scanActionError, setScanActionError] = useState<{
@@ -777,6 +790,7 @@ export default function TeambitionDelivery({
       const next = await invoke<View>("delivery_view");
       if (!mounted.current || id !== requestId.current) return;
       setView(next);
+      setHistoryRevision((prior) => prior + 1);
       setReadError("");
     } catch (error) {
       if (mounted.current && id === requestId.current)
@@ -932,6 +946,20 @@ export default function TeambitionDelivery({
     ...(localTask ? [localTask] : []),
     ...(active ? [active] : []),
     ...entries,
+    ...history.items
+      .filter((item) => item.generation !== occupancy?.generation)
+      .map((item): Entry => ({
+        id: `local:${item.generation}:${item.taskId}`,
+        local: { ...item, history: true },
+        observedOnly: true,
+        planVersion: null,
+        task: {
+          source: { title: item.title, note: "" },
+          eligible: true,
+          registration: { state: "local" },
+          flow: null,
+        },
+      })),
   ];
   const configuredProject = projects.find(
     (project) =>
@@ -1696,6 +1724,23 @@ export default function TeambitionDelivery({
               </section>
             )}
             <div className="delivery-list-scroll">
+              {(history.error || history.unreadable > 0) && (
+                <div className="delivery-history-feedback" role="status">
+                  <span>
+                    {history.error
+                      ? `本地历史暂不可读：${history.error}`
+                      : `${history.unreadable} 份历史记录未能读取，原件保留`}
+                  </span>
+                  <button
+                    type="button"
+                    className="delivery-text-button"
+                    disabled={history.busy}
+                    onClick={() => void history.refresh()}
+                  >
+                    重读本地历史
+                  </button>
+                </div>
+              )}
               {matchingTasks.length ||
               (display === "board" &&
                 tasks.length &&
@@ -1772,6 +1817,16 @@ export default function TeambitionDelivery({
                       : "当前没有待接手的子任务。"
                     : "配置 Teambition 来源后即可查看队列。"}
                 </p>
+              )}
+              {history.before !== null && (
+                <button
+                  type="button"
+                  className="delivery-history-more delivery-text-button"
+                  disabled={history.busy}
+                  onClick={() => void history.more()}
+                >
+                  {history.busy ? "正在读取…" : "加载更早的本地任务"}
+                </button>
               )}
             </div>
           </section>

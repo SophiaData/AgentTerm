@@ -144,12 +144,97 @@ function mockLauncher(
 }
 
 describe("App interactions", () => {
+  it("opens ended local work with its original history inside the same work navigation", async () => {
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
+      "Windows NT 10.0",
+    );
+    mockLauncher();
+    const task = {
+      taskId: "archived-local",
+      generation: 7,
+      projectId: "project-1",
+      title: "已结束的核对",
+      owner: "本人",
+    };
+    invoke.mockImplementation(async (command) => {
+      if (command === "delivery_view")
+        return {
+          supported: true,
+          enabled: false,
+          entries: [],
+          active: null,
+          settings: null,
+          occupancy: null,
+          lastScanAt: null,
+          lastScanSlot: null,
+        };
+      if (command === "local_task_history")
+        return { items: [task], before: null, unreadable: 0 };
+      if (command === "local_task_history_document")
+        return {
+          revision: 1,
+          plan: {
+            ...task,
+            goal: task.title,
+            scope: "保留的原始范围",
+            outputDir: "E:/fixture",
+            steps: [],
+          },
+          events: [],
+          artifacts: [],
+        };
+      return null;
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(
+      within(
+        screen.getByRole("complementary", { name: "项目与会话" }),
+      ).getByRole("button", { name: /任务与接单/ }),
+    );
+    const ended = within(await screen.findByRole("region", { name: "已结束" }));
+    await user.click(
+      ended.getByRole("button", { name: "已结束的核对 · 已结束占用" }),
+    );
+    expect(await screen.findByText("保留的原始范围")).toBeTruthy();
+    expect(
+      screen.getByRole("complementary", { name: "工作导航" }),
+    ).toBeTruthy();
+    expect(
+      within(
+        screen.getByRole("complementary", { name: "本地历史任务属性" }),
+      ).getByText("AgentTerm"),
+    ).toBeTruthy();
+    expect(invoke).toHaveBeenCalledWith("local_task_history_document", {
+      taskId: "archived-local",
+      generation: 7,
+    });
+    expect(
+      invoke.mock.calls.some(([command]) => command === "workbench_snapshot"),
+    ).toBe(false);
+    await user.click(screen.getByRole("button", { name: "返回队列" }));
+    expect(document.activeElement?.getAttribute("data-task-id")).toBe(
+      "local:7:archived-local",
+    );
+    expect(
+      invoke.mock.calls.every(([command]) =>
+        [
+          "delivery_view",
+          "local_task_history",
+          "local_task_history_document",
+        ].includes(command),
+      ),
+    ).toBe(true);
+  });
+
   it("opens the Windows intake workspace and returns through the existing session shell", async () => {
     vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
       "Windows NT 10.0",
     );
     const { close } = mockLauncher();
     invoke.mockImplementation(async (command) => {
+      if (command === "local_task_history")
+        return { items: [], before: null, unreadable: 0 };
       if (command === "delivery_view") {
         return {
           supported: true,

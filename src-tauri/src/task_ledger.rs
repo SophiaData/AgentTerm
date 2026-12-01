@@ -202,6 +202,34 @@ impl Ledger {
         self.with_locked(read_snapshot)
     }
 
+    /// History browsing must not compact, repair or initialize the ledger.
+    pub(crate) fn history_snapshot(&self) -> Result<Snapshot, LedgerError> {
+        let read = || {
+            let _guard = match self.operation_guard(false) {
+                Err(LedgerError::NotInitialized) if fs::symlink_metadata(&self.path).is_ok() => {
+                    return Err(LedgerError::InvalidData);
+                }
+                result => result?,
+            };
+            validate_file_path(&self.path).map_err(|error| match error {
+                LedgerError::NotInitialized => LedgerError::InvalidData,
+                other => other,
+            })?;
+            let mut file = File::open(&self.path)?;
+            lock(&file)?;
+            read_snapshot(&mut file)
+        };
+        for _ in 0..8 {
+            match read() {
+                Err(LedgerError::LockUnavailable) => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                result => return result,
+            }
+        }
+        read()
+    }
+
     pub(crate) fn snapshot_with_retry(&self) -> Result<Snapshot, LedgerError> {
         for _ in 0..8 {
             match self.snapshot() {
@@ -856,6 +884,39 @@ mod tests {
             ));
         }
         assert_eq!(ledger.snapshot().unwrap().revision, 1);
+    }
+
+    #[test]
+    fn history_snapshot_does_not_compact_or_initialize_the_ledger() {
+        let path = fresh_path();
+        let ledger = Ledger::at(&path).unwrap();
+        assert!(matches!(
+            ledger.history_snapshot(),
+            Err(LedgerError::NotInitialized)
+        ));
+        assert!(!path.exists());
+        assert!(!ledger.guard_path.exists());
+        ledger.initialize().unwrap();
+        let mut bytes = HEADER.to_vec();
+        let mut current = Snapshot::default();
+        while bytes.len() as u64 + COMPACT_MARGIN <= MAX_BYTES {
+            current.revision += 1;
+            if current.active.is_none() {
+                current.generation += 1;
+                current.active = Some(ActiveTask {
+                    task_id: "history-fixture".into(),
+                    project_id: "fixture".into(),
+                    owner_id: "fixture-owner".into(),
+                    phase: Phase::Reserved,
+                });
+            } else {
+                current.active = None;
+            }
+            bytes.extend_from_slice(record(&current).as_bytes());
+        }
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(ledger.history_snapshot().unwrap(), current);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 
     #[test]

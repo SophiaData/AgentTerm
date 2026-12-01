@@ -18,6 +18,7 @@ import {
   type ThemeId,
 } from "./theme";
 import TaskWorkbench from "./TaskWorkbench";
+import { LocalTaskHistoryDetail } from "./LocalTaskHistory";
 import TeambitionDelivery from "./TeambitionDelivery";
 import ProjectFiles from "./files/ProjectFiles";
 import ScheduledTasks from "./schedule/ScheduledTasks";
@@ -1405,29 +1406,45 @@ export default function App() {
               compactNavigation={narrowLayout}
               appearance={deliveryOpen ? appearance : undefined}
               onOpenManual={() => setRecordsPage("manual")}
-              renderLocalTask={(identity, onChanged, onCreated) => (
-                <TaskWorkbench
-                  key={
-                    identity
-                      ? `${identity.taskId}:${identity.generation}`
-                      : "new"
-                  }
-                  detail
-                  expectedTask={identity}
-                  onChanged={onChanged}
-                  onCreated={onCreated}
-                  projects={projects.projects}
-                  projectBusy={projects.busy || projects.loading}
-                  projectError={projects.error}
-                  draft={draft}
-                  onDraftChange={setDraft}
-                  onAddProject={projects.add}
-                  onRefreshProjects={projects.refresh}
-                  currentSession={
-                    currentSession?.running ? currentSession.info : null
-                  }
-                />
-              )}
+              renderLocalTask={(identity, onChanged, onCreated) =>
+                identity?.history ? (
+                  <LocalTaskHistoryDetail
+                    key={`${identity.taskId}:${identity.generation}`}
+                    projectName={
+                      projects.projects.find(
+                        (project) => project.id === identity.projectId,
+                      )?.name
+                    }
+                    task={{
+                      ...identity,
+                      title: identity.title ?? "本地历史任务",
+                      owner: identity.owner ?? "未指定",
+                    }}
+                  />
+                ) : (
+                  <TaskWorkbench
+                    key={
+                      identity
+                        ? `${identity.taskId}:${identity.generation}`
+                        : "new"
+                    }
+                    detail
+                    expectedTask={identity}
+                    onChanged={onChanged}
+                    onCreated={onCreated}
+                    projects={projects.projects}
+                    projectBusy={projects.busy || projects.loading}
+                    projectError={projects.error}
+                    draft={draft}
+                    onDraftChange={setDraft}
+                    onAddProject={projects.add}
+                    onRefreshProjects={projects.refresh}
+                    currentSession={
+                      currentSession?.running ? currentSession.info : null
+                    }
+                  />
+                )
+              }
               onReturnToSessions={() => setRecordsPage(null)}
               onOpenSchedule={() => {
                 setRecordsPage(null);

@@ -1,11 +1,19 @@
 # Testing policy
 
+## 2026-12-01 · 本地历史任务回看（开发验证）
+
+- 本地任务结束占用后进入统一工作列表的“已结束”组，按原任务身份打开原计划、实际执行事件与登记产物；不暴露恢复或执行入口，不称验收通过。后端固定目录分页，跳过当前占用和受管单；身份异常、损坏、文件摘要不符时失败关闭或明确提示。账本历史读取不初始化、压缩或修复数据。
+- `pnpm test -- src/LocalTaskHistory.test.tsx src/teambitionDelivery.test.tsx src/taskWorkbench.test.tsx src/App.dom.test.tsx`：最终63项通过。新增覆盖只读命令范围、原任务身份、项目归属、分页失败重试、迟到文档/文件/列表响应隔离和10秒超时；App整合验证已结束任务进入同一详情，返回焦点落原行。新App用例先后因定位到两个入口、夹具缺少扫描时间字段失败；限定导航范围并补齐后14项通过，未改弱产品行为断言。
+- 去掉历史文档代次核对后，`rejects document identity` 预期失败退出1；恢复后SHA-256与原字节一致，63项回归通过。类型、定向ESLint、Rust格式、15项模板契约和11份代码的C1字节检查通过。最初直接调用不正确的Python测试文件模式返回0 tests，未计入通过；改用仓库 `node scripts/contract_tests.mjs` 得到15项实测。
+- 共享浏览器以真实React与合成IPC操作历史列表、详情、文件预览和返回，返回焦点为原 `local:10:history-order`，当前合成占用不变。宽页正文clientWidth/scrollWidth均1215px；740×565容器正文两者均660px，滚动可见属性与执行记录。截图已查看：`E:/local-services/agentterm-local-history-wide-20261201.png`、`E:/local-services/agentterm-local-history-740-20261201.png`。元素截图因后台稳定等待超时，随后用同一共享页面的裁切截图成功；不冒称原生Windows鼠标验收。
+- 新增5项Rust回归涵盖分页/损坏/身份伪装、重复代次、缺账本、重启只读/产物摘要、接近压缩阈值不改账本；待本提交GitHub三端质量门执行。主Agent自检，未作独立cc PASS；尚未打包或替换日常版，Windows历史页与真实任务只读验收未完成，整体对齐仍未达标。
+
 ## 2026-12-01 · 本地任务进入统一工作视图（开发中）
 
 - 在本机 Multica 再次实际操作全部任务、任务预览、同一个新建入口的智能体/手动切换；创建均取消。当前增量将本地占用任务纳入接单列表、收件箱、项目筛选与同页详情，保留原任务编号和占用代次。属性与运行记录位于右栏，任务说明、工作项和实际事件连续展示。
 - `pnpm test -- src/TaskWorkbench.test.tsx src/TeambitionDelivery.test.tsx src/App.dom.test.tsx`：54 项通过，含本地任务定位、筛选/返回、同 ID 不同代次的旧页拦截及保存后进入实际创建任务。原生恢复/结束命令仍使用原 taskId、generation 和 expectedRevision 校验，未代点现有任务。后续补充离开详情后的异步回执：动作结束仍刷新共享列表，定向本地任务回归 26 项通过；首次用例在动态 IPC 发出前断言，改为等实际调用发出后卸载组件，仍核对准确身份和调用次数。
-- 后端只给占用快照补充 taskId、generation、projectId 和已有计划负责人。既有只读快照回归增加同身份与账本不变断言；`3992a63` 的 CI 46580086686 在类型检查发现新增用例误用了 Playwright 的 `exact` 参数；Testing Library 字符串 name 本身精确匹配，移除无效选项，类型检查与 26 项本地任务回归通过。Rust 完整检查待修正提交的 GitHub Actions。前端类型和定向 ESLint、Rust 格式检查通过。
-- 宽窗浏览器预览使用真实 React + 合成 IPC，已查看 `E:/local-services/.playwright-mcp/agentterm-local-detail-final-20261201.png`；详情宽 2215px、scrollWidth 2215px，正文标题回读 y=89。该证据不代表 Windows 安装版或真实本地任务操作验收。740×565 容器滚动到属性并查看截图 `agentterm-local-detail-740-20261201.png`；正文 clientWidth/scrollWidth 均为 660px，隐藏/显示属性回读通过。故意去掉占用代次校验后，`prevents an old detail` 按预期失败退出 1；按 SHA-256 验证字节恢复后 54 项回归重新通过。最终 CI 待核对。
+- 后端只给占用快照补充 taskId、generation、projectId 和已有计划负责人。既有只读快照回归增加同身份与账本不变断言；`3992a63` 的 CI 46580086686 在类型检查发现新增用例误用了 Playwright 的 `exact` 参数；Testing Library 字符串 name 本身精确匹配，移除无效选项，类型检查与 26 项本地任务回归通过。下一轮 46580460416 因同一行的格式检查失败，格式修正后由 `a0b40eb` CI 验证。前端类型和定向 ESLint、Rust 格式检查通过。
+- 宽窗浏览器预览使用真实 React + 合成 IPC，已查看 `E:/local-services/.playwright-mcp/agentterm-local-detail-final-20261201.png`；详情宽 2215px、scrollWidth 2215px，正文标题回读 y=89。该证据不代表 Windows 安装版或真实本地任务操作验收。740×565 容器滚动到属性并查看截图 `agentterm-local-detail-740-20261201.png`；正文 clientWidth/scrollWidth 均为 660px，隐藏/显示属性回读通过。故意去掉占用代次校验后，`prevents an old detail` 按预期失败退出 1；按 SHA-256 验证字节恢复后 54 项回归重新通过。`a0b40eb` 的 [三端 CI 46580777737](https://github.com/SophiaData/AgentTerm/actions/runs/46580777737) 已成功；Windows 日志确认占用身份回归通过，桌面 Rust 276 passed / 17 ignored，TUI 18 passed。ignored 仍为未执行探针。
 - 此次仅纳入当前占用的本地任务，历史本地任务浏览、统一讨论/创建/派发与团队功能仍待后续；全面对齐未完成，未打包、未替换日常版。
 
 ## 2026-12-01 · 接单任务讨论（开发验证，非整体验收）
