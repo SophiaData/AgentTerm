@@ -99,6 +99,7 @@ struct McpState {
     /// Failed authentication attempts per client address. Only the rejection
     /// path consults this, so a valid token is never throttled.
     auth_failures: HashMap<IpAddr, (u8, Instant)>,
+    agy_config_path: Option<PathBuf>,
 }
 
 impl ScheduleMcp {
@@ -121,12 +122,10 @@ impl ScheduleMcp {
             state.scheduler = Some(scheduler);
             state.app = Some(app);
             state.port = port;
-        }
-        // A previous run may have exited or crashed before removing the Agy
-        // entry; clear it now so Agy never points at a dead endpoint. The
-        // single-instance guard means no live session owns it at this point.
-        if let Err(error) = remove_agy_mcp_config() {
-            eprintln!("AgentTerm could not clear a stale Agy scheduling MCP entry: {error}");
+            // A previous run may have exited or crashed before removing the Agy
+            // entry; clear it now so Agy never points at a dead endpoint. The
+            // single-instance guard means no live session owns it at this point.
+            clear_agy_mcp_config(&state, "clear a stale");
         }
         let shared = Arc::clone(&self.state);
         std::thread::Builder::new()
@@ -189,19 +188,12 @@ impl ScheduleMcp {
         if state.scheduler.is_none() {
             return Err("Agent 定时任务工具尚未启动".into());
         }
-        if tool_id == "agy"
-            && state
-                .sessions
-                .values()
-                .any(|context| context.tool_id == "agy")
-        {
-            return Err("Agy 定时任务工具一次只能绑定一个运行中的会话".into());
-        }
         state.sequence = state.sequence.wrapping_add(1);
         let token = random_token();
         let endpoint = format!("http://127.0.0.1:{}/mcp", state.port);
         if tool_id == "agy" {
-            write_agy_mcp_config(&endpoint)?;
+            let config_path = resolve_agy_config_path(&state)?;
+            write_agy_mcp_config_at(&config_path, &endpoint)?;
         }
         state.tokens.insert(token.clone(), session_id.to_string());
         state.sessions.insert(
@@ -217,32 +209,32 @@ impl ScheduleMcp {
     }
 
     pub fn revoke_session(&self, session_id: &str) {
-        let remove_agy = if let Ok(mut state) = self.state.lock() {
-            let removed = state.sessions.remove(session_id);
-            state.tokens.retain(|_, owner| owner != session_id);
-            removed.is_some_and(|context| context.tool_id == "agy")
-        } else {
-            false
+        let Ok(mut state) = self.state.lock() else {
+            return;
         };
-        if remove_agy && let Err(error) = remove_agy_mcp_config() {
-            eprintln!("AgentTerm could not remove Agy scheduling MCP entry: {error}");
+        let removed = state.sessions.remove(session_id);
+        state.tokens.retain(|_, owner| owner != session_id);
+        let still_has_agy = state
+            .sessions
+            .values()
+            .any(|context| context.tool_id == "agy");
+        if removed.is_some_and(|context| context.tool_id == "agy") && !still_has_agy {
+            clear_agy_mcp_config(&state, "remove");
         }
     }
 
     pub fn cleanup(&self) {
-        let remove_agy = if let Ok(mut state) = self.state.lock() {
-            let remove_agy = state
-                .sessions
-                .values()
-                .any(|context| context.tool_id == "agy");
-            state.sessions.clear();
-            state.tokens.clear();
-            remove_agy
-        } else {
-            false
+        let Ok(mut state) = self.state.lock() else {
+            return;
         };
-        if remove_agy && let Err(error) = remove_agy_mcp_config() {
-            eprintln!("AgentTerm could not clean Agy scheduling MCP entry: {error}");
+        let had_agy = state
+            .sessions
+            .values()
+            .any(|context| context.tool_id == "agy");
+        state.sessions.clear();
+        state.tokens.clear();
+        if had_agy {
+            clear_agy_mcp_config(&state, "clean");
         }
     }
 
@@ -637,8 +629,20 @@ fn agy_mcp_config_path() -> Result<PathBuf, String> {
         .join("mcp_config.json"))
 }
 
-fn write_agy_mcp_config(endpoint: &str) -> Result<(), String> {
-    write_agy_mcp_config_at(&agy_mcp_config_path()?, endpoint)
+fn resolve_agy_config_path(state: &McpState) -> Result<PathBuf, String> {
+    match &state.agy_config_path {
+        Some(path) => Ok(path.clone()),
+        None => agy_mcp_config_path(),
+    }
+}
+
+fn clear_agy_mcp_config(state: &McpState, action: &str) {
+    match resolve_agy_config_path(state).and_then(|path| remove_agy_mcp_config_at(&path)) {
+        Ok(()) => {}
+        Err(error) => {
+            eprintln!("AgentTerm could not {action} Agy scheduling MCP entry: {error}");
+        }
+    }
 }
 
 fn write_agy_mcp_config_at(path: &Path, endpoint: &str) -> Result<(), String> {
@@ -660,10 +664,6 @@ fn write_agy_mcp_config_at(path: &Path, endpoint: &str) -> Result<(), String> {
         }),
     );
     write_json_atomic(path, &Value::Object(root))
-}
-
-fn remove_agy_mcp_config() -> Result<(), String> {
-    remove_agy_mcp_config_at(&agy_mcp_config_path()?)
 }
 
 fn remove_agy_mcp_config_at(path: &Path) -> Result<(), String> {
@@ -1042,6 +1042,7 @@ mod tests {
             active_connections: 0,
             recent_calls: HashMap::new(),
             auth_failures: HashMap::new(),
+            agy_config_path: None,
         }));
         let response = process_request(
             &json!({
@@ -1103,6 +1104,97 @@ mod tests {
         assert_eq!(
             restored["mcpServers"]["existing"]["url"],
             "http://127.0.0.1:1/mcp"
+        );
+    }
+
+    #[test]
+    fn multiple_agy_sessions_share_mcp_config_until_the_last_one_exits() {
+        let suffix = super::random_token();
+        let store_path = std::env::temp_dir().join(format!(
+            "agentterm-agy-multi-store-{}-{suffix}.json",
+            std::process::id(),
+        ));
+        let mcp_path = std::env::temp_dir().join(format!(
+            "agentterm-agy-multi-mcp-{}-{suffix}.json",
+            std::process::id(),
+        ));
+        std::fs::write(
+            &mcp_path,
+            r#"{"mcpServers":{"existing":{"type":"http","url":"http://127.0.0.1:1/mcp"}}}"#,
+        )
+        .unwrap();
+
+        let scheduler = Scheduler::default();
+        scheduler.configure(store_path).unwrap();
+        let mcp = ScheduleMcp {
+            state: Arc::new(Mutex::new(McpState {
+                scheduler: Some(scheduler.handle()),
+                port: 43210,
+                agy_config_path: Some(mcp_path.clone()),
+                ..McpState::default()
+            })),
+        };
+
+        let project = std::env::current_dir().unwrap().display().to_string();
+        let first = mcp.issue_session("agy-1", &project, "agy", None).unwrap();
+        let second = mcp.issue_session("agy-2", &project, "agy", None).unwrap();
+        assert_eq!(first.endpoint(), "http://127.0.0.1:43210/mcp");
+        assert_eq!(second.endpoint(), "http://127.0.0.1:43210/mcp");
+        assert_ne!(first.token(), second.token());
+
+        let configured: Value =
+            serde_json::from_str(&std::fs::read_to_string(&mcp_path).unwrap()).unwrap();
+        assert_eq!(
+            configured["mcpServers"]["agentterm_scheduler"]["url"],
+            "http://127.0.0.1:43210/mcp"
+        );
+        assert_eq!(
+            configured["mcpServers"]["existing"]["url"],
+            "http://127.0.0.1:1/mcp"
+        );
+
+        // Revoking the first session must keep the shared entry for the second.
+        mcp.revoke_session("agy-1");
+        let after_first: Value =
+            serde_json::from_str(&std::fs::read_to_string(&mcp_path).unwrap()).unwrap();
+        assert!(
+            after_first["mcpServers"]
+                .get("agentterm_scheduler")
+                .is_some()
+        );
+        assert!(
+            super::authenticated_token(Some(&format!("Bearer {}", first.token())), &mcp.state)
+                .is_none()
+        );
+        assert_eq!(
+            super::authenticated_token(Some(&format!("Bearer {}", second.token())), &mcp.state),
+            Some(second.token().to_string())
+        );
+
+        // Revoking the last Agy session removes the entry while preserving other servers.
+        mcp.revoke_session("agy-2");
+        let after_second: Value =
+            serde_json::from_str(&std::fs::read_to_string(&mcp_path).unwrap()).unwrap();
+        assert!(
+            after_second["mcpServers"]
+                .get("agentterm_scheduler")
+                .is_none()
+        );
+        assert_eq!(
+            after_second["mcpServers"]["existing"]["url"],
+            "http://127.0.0.1:1/mcp"
+        );
+
+        // Cleanup also clears the entry when multiple Agy sessions are active.
+        mcp.issue_session("agy-3", &project, "agy", None).unwrap();
+        mcp.issue_session("agy-4", &project, "agy", None).unwrap();
+        mcp.cleanup();
+        let after_cleanup: Value =
+            serde_json::from_str(&std::fs::read_to_string(&mcp_path).unwrap()).unwrap();
+        assert!(
+            after_cleanup["mcpServers"]
+                .get("agentterm_scheduler")
+                .is_none()
         );
     }
 
