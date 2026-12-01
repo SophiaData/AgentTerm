@@ -23,6 +23,12 @@
 - 新增 `TeamWorkspace`，把 AgentTerm 已有的工具检测、项目列表和本机 CLI 会话按 Multica 团队页的信息层级展示。侧栏包含智能体、小队与成员、资源，主区显示工具状态、运行时、版本、最近活跃会话和运行次数。多人邀请、云端小队和伪造在线状态没有加入。
 - `pnpm test src/TeamWorkspace.test.tsx src/App.dom.test.tsx --run`：2个文件、16项通过。`pnpm exec tsc --noEmit`、目标文件 ESLint、Prettier和diff检查通过。真实 Windows 安装版的团队入口截图和跨重启回读待 GitHub 构建后执行。
 
+## 2026-12-02 · 团队工作区 Windows 回读
+
+- 第二批质量门运行 [46719063194](https://github.com/SophiaData/AgentTerm/actions/runs/46719063194)，Ubuntu、macOS、Windows 全部成功。Windows 制品运行 [46720530561](https://github.com/SophiaData/AgentTerm/actions/runs/46720530561) 成功生成，NSIS SHA-256 为 `7FD127F2E1562C85C19FCE76F6524362C87CD8483D37DC44575D5692ACD340AF`，npm 包 SHA-256 为 `44058F091752031526620761FC978C3887575BEE2FD4BD76BDB82137E21DFE15`。
+- 制品已安装到 `E:/AgentTerm/app-645fa9f`，旧版保留在 `E:/AgentTerm/rollback-b3a741b-before-645fa9f`。进程和快捷方式均指向新版本，UI Automation 读取到团队入口以及“团队”“智能体”“小队与成员”“资源”“Claude Code”“Codex”元素，证据脚本只读且没有触发任务或外部写入。
+- 本轮没有真实写入 Teambition，没有邀请成员、创建 Agent 或扫描任务。团队入口截图和跨重启持久状态仍未验，页面当前展示的是本机工具、项目和会话能力。
+
 ## 2026-12-01 · Multica全量源码阅读（非测试或产品验收）
 
 - 本批增量：mutation/wakeup两分册已收回并由主线程核对冻结摘要、24份源文件原始SHA及固定Git内容、行段合法性和pending为空；12/18/1908与12/34/3417分别为文件/记录/唯一正文行，非全仓新增或全文覆盖。主线程新增12份外围参考及7份目标文件的行段记录，参考内容与固定Git基线一致；20份此前涉及产品源码摘要不变。仅资料核对，尚未作本批增量独立cc审阅，前两次PASS不涵盖新增内容；产品/业务/浏览器/打包未运行，R0未整体完成。
