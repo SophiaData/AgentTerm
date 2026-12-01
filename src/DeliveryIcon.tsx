@@ -17,6 +17,9 @@ const paths = {
   check: "m6 12 4 4 8-8",
   alert: "M12 7v6m0 4h.01",
   panel: "M4 5h16v14H4zm6 0v14",
+  more: "M5 12h.01M12 12h.01M19 12h.01",
+  agent: "M8 4h8v3H8Zm-4 4h16v12H4Zm4 5h.01M16 13h.01M9 17h6M12 2v2",
+  expand: "M14 4h6v6M20 4l-7 7M10 20H4v-6m0 6 7-7",
 };
 
 export default function DeliveryIcon({ name }: { name: keyof typeof paths }) {
