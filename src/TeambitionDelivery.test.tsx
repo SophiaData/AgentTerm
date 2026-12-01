@@ -15,7 +15,16 @@ const { invoke, listen } = vi.hoisted(() => ({
   invoke: vi.fn(),
   listen: vi.fn(),
 }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (command: string, args: Record<string, unknown>) =>
+    command === "delivery_discussion"
+      ? Promise.resolve({
+          context: `discussion:${args.id}`,
+          messages: [],
+          inputs: [],
+        })
+      : invoke(command, args),
+}));
 vi.mock("@tauri-apps/api/event", () => ({ listen }));
 
 // jsdom has no top layer. Browser checks cover the native modal, focus trap and Escape.
@@ -154,8 +163,8 @@ it("opens the exact run from an activity, searches saved evidence and returns wi
     },
   };
   let notify: (() => void) | undefined;
-  listen.mockImplementation((_event, handler: () => void) => {
-    notify = handler;
+  listen.mockImplementation((event, handler: () => void) => {
+    if (event === "teambition-delivery-changed") notify = handler;
     return Promise.resolve(() => {});
   });
   invoke.mockImplementation(() => Promise.resolve(current));

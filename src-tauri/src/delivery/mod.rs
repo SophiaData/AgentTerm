@@ -1,5 +1,6 @@
 //! Windows Teambition intake and serial delivery with two local human gates.
 mod agents;
+mod discussion;
 mod engine;
 mod external;
 mod intake;
@@ -1046,6 +1047,27 @@ fn require_window(window: &tauri::WebviewWindow) -> Result<(), String> {
         return Err("接单设置及扫描只在 Windows 本机主窗口可用".into());
     }
     Ok(())
+}
+
+#[tauri::command(async)]
+pub(crate) fn delivery_discussion(
+    delivery: tauri::State<'_, Delivery>,
+    id: String,
+) -> Result<discussion::View, String> {
+    discussion::read(&delivery, &id)
+}
+
+#[tauri::command(async)]
+pub(crate) fn post_delivery_message(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    delivery: tauri::State<'_, Delivery>,
+    request: discussion::Post,
+) -> Result<discussion::View, String> {
+    require_window(&window)?;
+    let view = discussion::post(&delivery, request, Utc::now())?;
+    let _ = app.emit("teambition-discussion-changed", ());
+    Ok(view)
 }
 
 #[tauri::command(async)]

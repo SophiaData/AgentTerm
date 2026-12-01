@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import AcpRichText from "./acp/AcpRichText";
 import DeliveryIcon from "./DeliveryIcon";
+import {
+  DiscussionComposer,
+  useDeliveryDiscussion,
+} from "./DeliveryDiscussion";
 import "./DeliveryActivity.css";
 import {
   DeliveryActivity,
@@ -683,6 +687,22 @@ export default function TeambitionDelivery({
   const [toolPanel, setToolPanel] = useState<Inspector | null>(null);
   const [lookupInput, setLookupInput] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const discussionEntry =
+    view?.active?.id === selectedId
+      ? view.active
+      : view?.entries.find((entry) => entry.id === selectedId);
+  const discussionEnabled =
+    !!view?.supported && !!discussionEntry && !discussionEntry.observedOnly;
+  const discussion = useDeliveryDiscussion(
+    selectedId,
+    JSON.stringify([
+      view?.settings?.sourceProject,
+      view?.settings?.sourceExecutor,
+      view?.settings?.githubRepo,
+    ]),
+    discussionEnabled,
+    discussionEntry?.task.flow?.revision,
+  );
   const [filter, setFilter] = useState<TaskFilter>("all");
   const [projectFilter, setProjectFilter] = useState<string | null>(null);
   const [display, setDisplay] = useState<DisplayMode>("list");
@@ -1983,6 +2003,21 @@ export default function TeambitionDelivery({
                           <DeliveryActivity
                             attempts={selectedFlow?.attempts ?? []}
                             onOpen={openRun}
+                            messages={discussion.thread?.view?.messages}
+                            replyTo={discussion.thread?.draft.replyTo}
+                            composer={
+                              <DiscussionComposer
+                                discussion={discussion}
+                                enabled={discussionEnabled}
+                              />
+                            }
+                            onReply={
+                              discussionEnabled &&
+                              discussion.thread?.view &&
+                              !discussion.thread.pending
+                                ? discussion.reply
+                                : undefined
+                            }
                           />
                           {nextStep && (
                             <div className="delivery-status-entry">
@@ -2059,6 +2094,12 @@ export default function TeambitionDelivery({
                                 )}
                               </div>
                             </div>
+                          )}
+                          {!discussion.thread?.draft.replyTo && (
+                            <DiscussionComposer
+                              discussion={discussion}
+                              enabled={discussionEnabled}
+                            />
                           )}
                         </section>
                       </div>
@@ -2238,6 +2279,7 @@ export default function TeambitionDelivery({
                 selectedKey={runSelection.key}
                 onSelect={openRun}
                 onClose={() => setRunSelection(undefined)}
+                discussion={discussion.thread?.view}
               />
             )}
         </div>

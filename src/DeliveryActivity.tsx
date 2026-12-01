@@ -1,6 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import AcpRichText from "./acp/AcpRichText";
 import DeliveryIcon from "./DeliveryIcon";
+import {
+  DiscussionMessageCard,
+  type DiscussionMessage,
+  type DiscussionView,
+  type ReplyTo,
+} from "./DeliveryDiscussion";
 
 export interface DeliveryAttempt {
   step: string;
@@ -46,7 +52,7 @@ export const attemptTitle = (attempt: DeliveryAttempt) =>
     ? `开发与自验 · ${attempt.step.slice(6)}`
     : attempt.step);
 
-function AttemptTime({ timestamp }: { timestamp: string }) {
+export function AttemptTime({ timestamp }: { timestamp: string }) {
   if (!timestamp || !Number.isFinite(Date.parse(timestamp))) return null;
   return (
     <time dateTime={timestamp} title="北京时间">
@@ -58,54 +64,141 @@ function AttemptTime({ timestamp }: { timestamp: string }) {
 export function DeliveryActivity({
   attempts,
   onOpen,
+  messages = [],
+  onReply,
+  replyTo,
+  composer,
 }: {
   attempts: DeliveryAttempt[];
   onOpen: (key: string) => void;
+  messages?: DiscussionMessage[];
+  onReply?: (target: ReplyTo, label: string) => void;
+  replyTo?: ReplyTo | null;
+  composer?: ReactNode;
 }) {
-  return attempts.map((attempt) => (
-    <article className="delivery-activity-item" key={attemptKey(attempt)}>
-      {attempt.summary && (
-        <div className="delivery-message">
-          <header className="delivery-message-header">
-            <span className="delivery-avatar" aria-hidden="true">
-              <DeliveryIcon name="agent" />
-            </span>
-            <strong>{attempt.runner}</strong>
-            <AttemptTime timestamp={attempt.timestamp} />
-            <button
-              type="button"
-              className="delivery-icon-button delivery-message-log"
-              aria-label={`打开${attemptTitle(attempt)}第 ${attempt.number} 轮记录`}
-              title="打开执行记录"
-              onClick={() => onOpen(attemptKey(attempt))}
-            >
-              <DeliveryIcon name="expand" />
-            </button>
-          </header>
-          <div className="delivery-message-body">
-            <AcpRichText text={attempt.summary} />
+  const entries = [
+    ...attempts.map((attempt) => ({
+      key: `run:${attemptKey(attempt)}`,
+      time: attempt.timestamp,
+      attempt,
+      message: null,
+    })),
+    ...messages
+      .filter((message) => !message.replyTo)
+      .map((message) => ({
+        key: `message:${message.id}`,
+        time: message.at,
+        attempt: null,
+        message,
+      })),
+  ].sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
+  return entries.map((entry) => {
+    if (entry.message) {
+      const message = entry.message;
+      const replying = replyTo?.kind === "message" && replyTo.id === message.id;
+      return (
+        <DiscussionMessageCard
+          key={entry.key}
+          message={message}
+          onReply={
+            !replying && onReply
+              ? () =>
+                  onReply({ kind: "message", id: message.id }, "本机用户的留言")
+              : undefined
+          }
+        >
+          {messages
+            .filter(
+              (reply) =>
+                reply.replyTo?.kind === "message" &&
+                reply.replyTo.id === message.id,
+            )
+            .map((reply) => (
+              <DiscussionMessageCard key={reply.id} message={reply} />
+            ))}
+          {replying && composer}
+        </DiscussionMessageCard>
+      );
+    }
+    const attempt = entry.attempt!;
+    const replying =
+      replyTo?.kind === "run" &&
+      replyTo.step === attempt.step &&
+      replyTo.number === attempt.number;
+    const replies = messages.filter(
+      (message) =>
+        message.replyTo?.kind === "run" &&
+        message.replyTo.step === attempt.step &&
+        message.replyTo.number === attempt.number,
+    );
+    return (
+      <article className="delivery-activity-item" key={attemptKey(attempt)}>
+        {(attempt.summary || replies.length > 0 || onReply) && (
+          <div className="delivery-message">
+            <header className="delivery-message-header">
+              <span className="delivery-avatar" aria-hidden="true">
+                <DeliveryIcon name="agent" />
+              </span>
+              <strong>{attempt.runner}</strong>
+              <AttemptTime timestamp={attempt.timestamp} />
+              <button
+                type="button"
+                className="delivery-icon-button delivery-message-log"
+                aria-label={`打开${attemptTitle(attempt)}第 ${attempt.number} 轮记录`}
+                title="打开执行记录"
+                onClick={() => onOpen(attemptKey(attempt))}
+              >
+                <DeliveryIcon name="expand" />
+              </button>
+            </header>
+            <div className="delivery-message-body">
+              <AcpRichText text={attempt.summary} />
+            </div>
+            {replies.map((message) => (
+              <DiscussionMessageCard key={message.id} message={message} />
+            ))}
+            {replying
+              ? composer
+              : onReply && (
+                  <button
+                    type="button"
+                    className="delivery-reply"
+                    onClick={() =>
+                      onReply(
+                        {
+                          kind: "run",
+                          step: attempt.step,
+                          number: attempt.number,
+                        },
+                        `${attempt.runner} · ${attemptTitle(attempt)}第 ${attempt.number} 轮`,
+                      )
+                    }
+                  >
+                    回复…
+                  </button>
+                )}
           </div>
-        </div>
-      )}
-      <button
-        type="button"
-        className="delivery-activity-event"
-        onClick={() => onOpen(attemptKey(attempt))}
-      >
-        <span className="delivery-event-mark" data-outcome={attempt.outcome}>
-          <DeliveryIcon
-            name={attempt.outcome === "passed" ? "check" : "schedule"}
-          />
-        </span>
-        <span>
-          {attempt.runner} · {attemptTitle(attempt)} ·
-          {outcomes[attempt.outcome] ?? attempt.outcome} · 第 {attempt.number}{" "}
-          轮
-        </span>
-        <AttemptTime timestamp={attempt.timestamp} />
-      </button>
-    </article>
-  ));
+        )}
+        <button
+          type="button"
+          className="delivery-activity-event"
+          onClick={() => onOpen(attemptKey(attempt))}
+        >
+          <span className="delivery-event-mark" data-outcome={attempt.outcome}>
+            <DeliveryIcon
+              name={attempt.outcome === "passed" ? "check" : "schedule"}
+            />
+          </span>
+          <span>
+            {attempt.runner} · {attemptTitle(attempt)} ·
+            {outcomes[attempt.outcome] ?? attempt.outcome} · 第 {attempt.number}{" "}
+            轮
+          </span>
+          <AttemptTime timestamp={attempt.timestamp} />
+        </button>
+      </article>
+    );
+  });
 }
 
 export function DeliveryRunDialog({
@@ -114,12 +207,14 @@ export function DeliveryRunDialog({
   selectedKey,
   onSelect,
   onClose,
+  discussion,
 }: {
   title: string;
   attempts: DeliveryAttempt[];
   selectedKey: string | null;
   onSelect: (key: string) => void;
   onClose: () => void;
+  discussion?: DiscussionView;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState("");
@@ -150,6 +245,9 @@ export function DeliveryRunDialog({
   const attempt =
     matching.find((item) => attemptKey(item) === selectedKey) ??
     matching.at(-1);
+  const input = discussion?.inputs.find(
+    (item) => item.step === attempt?.step && item.number === attempt?.number,
+  );
   return (
     <dialog
       ref={dialog}
@@ -235,6 +333,22 @@ export function DeliveryRunDialog({
                       <li key={index}>{item}</li>
                     ))}
                   </ul>
+                </section>
+              )}
+              {input && (
+                <section aria-label="执行前讨论快照">
+                  <h4>执行前讨论快照</h4>
+                  <p className="delivery-property-empty">
+                    这些留言已纳入本轮启动前保存的输入；不表示 Agent 已阅读。
+                  </p>
+                  {discussion?.messages
+                    .filter((message) => input.messageIds.includes(message.id))
+                    .map((message) => (
+                      <DiscussionMessageCard
+                        key={message.id}
+                        message={message}
+                      />
+                    ))}
                 </section>
               )}
               <details

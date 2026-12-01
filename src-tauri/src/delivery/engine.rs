@@ -1,5 +1,5 @@
 use super::{
-    agents,
+    agents, discussion,
     external::{self, Sources},
     intake,
     model::*,
@@ -412,6 +412,12 @@ impl Engine<'_> {
             return self.hold(task, format!("步骤 {step} 已执行三轮，需要人工处理"));
         }
         let evidence = self.evidence_dir(task)?;
+        let number = flow
+            .attempts
+            .iter()
+            .filter(|attempt| attempt.step == step)
+            .count()
+            + 1;
         let (check, input) = if let Some(agent) = agent {
             let result = match flow.stage {
                 Stage::Plan => agents::plan_prompt(self.config, flow, &task.source),
@@ -419,6 +425,16 @@ impl Engine<'_> {
                 Stage::Review => agents::review_prompt(flow, &task.source),
                 _ => unreachable!("Agent stage validated above"),
             };
+            let result = result.and_then(|prompt| {
+                discussion::prepare_prompt(
+                    self.root,
+                    &self.config.identity()?,
+                    task,
+                    &step,
+                    number,
+                    prompt,
+                )
+            });
             let prompt = match result {
                 Ok(prompt) if prompt.len() <= crate::task_process::OUTPUT_LIMIT => prompt,
                 Ok(_) => return self.hold(task, "交接内容超出可验证的输入容量".into()),
@@ -440,12 +456,6 @@ impl Engine<'_> {
         if !self.active_window() {
             return Ok(());
         }
-        let number = flow
-            .attempts
-            .iter()
-            .filter(|attempt| attempt.step == step)
-            .count()
-            + 1;
         let attempt = Attempt {
             step: step.clone(),
             number,

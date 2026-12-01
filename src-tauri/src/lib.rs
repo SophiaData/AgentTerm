@@ -119,6 +119,8 @@ pub fn run() {
             task_commands::request_stop_controlled_task,
             task_commands::preview_task_artifact,
             delivery::delivery_view,
+            delivery::delivery_discussion,
+            delivery::post_delivery_message,
             delivery::setup_delivery,
             delivery::set_delivery_enabled,
             delivery::scan_delivery_now,

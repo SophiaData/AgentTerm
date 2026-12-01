@@ -213,6 +213,123 @@
   margin-left: auto;
   color: var(--color-muted);
 }
+.delivery-human-message {
+  margin-bottom: 20px;
+}
+.delivery-message > .delivery-human-message {
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--delivery-divider);
+  border-radius: 0;
+}
+.delivery-reply {
+  display: block;
+  width: 100%;
+  padding: 12px 16px 12px 50px;
+  border: 0;
+  border-top: 1px solid var(--delivery-divider);
+  background: transparent;
+  color: var(--color-muted);
+  text-align: left;
+  font: inherit;
+  cursor: text;
+}
+.delivery-reply:hover {
+  background: var(--color-surface-hover);
+}
+.delivery-discussion {
+  margin-top: 24px;
+}
+.delivery-discussion .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.delivery-message > .delivery-discussion {
+  margin-top: 0;
+  border-top: 1px solid var(--delivery-divider);
+}
+.delivery-message > .delivery-discussion .delivery-composer {
+  border: 0;
+  border-radius: 0;
+}
+.delivery-composer {
+  border: 1px solid var(--delivery-divider);
+  border-radius: 9px;
+  background: var(--color-surface);
+  overflow: hidden;
+}
+.delivery-composer:focus-within {
+  border-color: var(--color-muted);
+}
+.delivery-composer textarea {
+  display: block;
+  width: 100%;
+  min-height: 64px;
+  resize: vertical;
+  padding: 12px;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  color: var(--color-foreground);
+  font: inherit;
+  line-height: 1.6;
+}
+.delivery-composer footer,
+.delivery-reply-target {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  color: var(--color-muted);
+  font-size: 12px;
+}
+.delivery-composer footer > span {
+  flex: 1;
+}
+.delivery-send {
+  flex: none;
+  min-width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--color-foreground);
+  color: var(--color-background);
+  font: inherit;
+  font-size: 18px;
+  cursor: pointer;
+}
+.delivery-send:disabled {
+  background: var(--color-surface-hover);
+  color: var(--color-muted);
+  cursor: default;
+}
+.delivery-discussion-error {
+  margin-block: 8px;
+  color: var(--color-danger-text);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.delivery-discussion-error button,
+.delivery-reply-target button {
+  border: 0;
+  color: inherit;
+  font: inherit;
+  background: transparent;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.delivery-reply-target {
+  border-bottom: 1px solid var(--delivery-divider);
+}
+.delivery-reply-target button {
+  margin-left: auto;
+}
 .delivery-activity-event {
   display: flex;
   align-items: center;

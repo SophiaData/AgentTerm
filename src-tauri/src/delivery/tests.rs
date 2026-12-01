@@ -22,6 +22,293 @@ fn time(value: &str) -> DateTime<Utc> {
     value.parse().unwrap()
 }
 
+fn discussion_fixture() -> (tempfile::TempDir, super::Delivery) {
+    let root = tempfile::tempdir().unwrap();
+    let delivery = super::Delivery::default();
+    delivery.configure(root.path().into()).unwrap();
+    let config = config(root.path());
+    write_json(&root.path().join(CONFIG_FILE), &config).unwrap();
+    let mut db = Db {
+        schema: 1,
+        binding: config.identity().unwrap(),
+        ..Db::default()
+    };
+    db.tasks
+        .insert(ID.into(), task(Some(flow(&config, root.path(), BASE))));
+    let mut second = task(None);
+    second.source.id = SECOND.into();
+    db.tasks.insert(SECOND.into(), second);
+    write_json(&root.path().join(STATE_FILE), &db).unwrap();
+    (root, delivery)
+}
+
+fn message_post(delivery: &super::Delivery, number: usize, body: &str) -> super::discussion::Post {
+    super::discussion::Post {
+        task_id: ID.into(),
+        context: super::discussion::read(delivery, ID).unwrap().context,
+        id: format!("{number:032x}"),
+        body: body.into(),
+        reply_to: None,
+    }
+}
+
+fn discussion_run() -> Attempt {
+    Attempt {
+        step: "plan".into(),
+        number: 1,
+        runner: "Fixture".into(),
+        timestamp: time("2026-12-01T08:01:00+08:00"),
+        base: BASE.into(),
+        process: None,
+        outcome: Outcome::Passed,
+        summary: "合成回执".into(),
+        exit_code: Some(0),
+        output_digest: None,
+        commit: None,
+        patch: None,
+        acceptance: vec![],
+    }
+}
+
+#[test]
+fn discussion_persists_and_replays_after_restart_without_touching_workflow() {
+    use super::discussion;
+    let (root, delivery) = discussion_fixture();
+    let state_path = root.path().join(STATE_FILE);
+    let original = fs::read(&state_path).unwrap();
+    let file = root.path().join(format!("agentterm-discussion-{ID}.json"));
+    assert!(discussion::read(&delivery, ID).unwrap().messages.is_empty());
+    assert!(!file.exists());
+    // The long-lived worker gate is held during Agent execution.
+    let _running = delivery.gate.lock().unwrap();
+    let now = time("2026-12-01T08:00:00+08:00");
+    let saved =
+        discussion::post(&delivery, message_post(&delivery, 1, "保存中文补充"), now).unwrap();
+    assert_eq!(saved.messages.len(), 1);
+    let restarted = super::Delivery::default();
+    restarted.configure(root.path().into()).unwrap();
+    let repeated = discussion::post(
+        &restarted,
+        message_post(&restarted, 1, "保存中文补充"),
+        now + chrono::Duration::minutes(1),
+    )
+    .unwrap();
+    assert_eq!(repeated.messages.len(), 1);
+    assert_eq!(repeated.messages[0].at, now);
+    assert_eq!(
+        discussion::read(&restarted, ID).unwrap().messages[0].body,
+        "保存中文补充"
+    );
+    assert_eq!(fs::read(state_path).unwrap(), original);
+}
+
+#[test]
+fn discussion_rejects_stale_binding_changed_replay_and_foreign_replies() {
+    use super::discussion::{self, ReplyTo};
+    let (root, delivery) = discussion_fixture();
+    let now = time("2026-12-01T08:00:00+08:00");
+    discussion::post(&delivery, message_post(&delivery, 1, "原文"), now).unwrap();
+    let file = root.path().join(format!("agentterm-discussion-{ID}.json"));
+    let before = fs::read(&file).unwrap();
+    assert!(discussion::post(&delivery, message_post(&delivery, 1, "改写原文"), now).is_err());
+    let mut stale = message_post(&delivery, 2, "旧页面");
+    stale.context = "old".into();
+    assert!(discussion::post(&delivery, stale, now).is_err());
+    let mut reply = message_post(&delivery, 2, "不存在的运行");
+    reply.reply_to = Some(ReplyTo::Run {
+        step: "review".into(),
+        number: 1,
+    });
+    assert!(discussion::post(&delivery, reply, now).is_err());
+    let mut foreign = message_post(&delivery, 2, "另一任务的留言");
+    foreign.task_id = SECOND.into();
+    foreign.context = discussion::read(&delivery, SECOND).unwrap().context;
+    foreign.reply_to = Some(ReplyTo::Message {
+        id: format!("{:032x}", 1),
+    });
+    assert!(discussion::post(&delivery, foreign, now).is_err());
+    assert!(discussion::read(&delivery, "../other").is_err());
+    assert_eq!(fs::read(&file).unwrap(), before);
+    assert!(
+        discussion::read(&delivery, SECOND)
+            .unwrap()
+            .messages
+            .is_empty()
+    );
+}
+
+#[test]
+fn discussion_snapshot_is_frozen_and_next_execution_includes_later_messages() {
+    use super::discussion::{self, ReplyTo};
+    let (root, delivery) = discussion_fixture();
+    let path = root.path().join(STATE_FILE);
+    let now = time("2026-12-01T08:00:00+08:00");
+    discussion::post(&delivery, message_post(&delivery, 1, "执行前补充"), now).unwrap();
+    let db = load_db(&path).unwrap();
+    let entry = &db.tasks[ID];
+    let prompt = discussion::prepare_prompt(
+        root.path(),
+        &db.binding,
+        entry,
+        "plan",
+        1,
+        "原始任务协议".into(),
+    )
+    .unwrap();
+    assert!(prompt.starts_with("原始任务协议"));
+    assert!(prompt.contains("执行前补充"));
+    assert!(
+        discussion::read(&delivery, ID).unwrap().inputs.is_empty(),
+        "no fake run before attempt is saved"
+    );
+    transact(&path, |db| {
+        db.tasks
+            .get_mut(ID)
+            .unwrap()
+            .flow
+            .as_mut()
+            .unwrap()
+            .attempts
+            .push(discussion_run());
+        Ok(())
+    })
+    .unwrap();
+    let mut reply = message_post(&delivery, 2, "运行后的回复");
+    reply.reply_to = Some(ReplyTo::Run {
+        step: "plan".into(),
+        number: 1,
+    });
+    let saved = discussion::post(&delivery, reply, now).unwrap();
+    assert_eq!(saved.inputs[0].message_ids, vec![format!("{:032x}", 1)]);
+    let db = load_db(&path).unwrap();
+    assert!(
+        discussion::prepare_prompt(
+            root.path(),
+            &db.binding,
+            &db.tasks[ID],
+            "plan",
+            1,
+            "protocol".into()
+        )
+        .is_err()
+    );
+    let next = discussion::prepare_prompt(
+        root.path(),
+        &db.binding,
+        &db.tasks[ID],
+        "plan",
+        2,
+        "protocol".into(),
+    )
+    .unwrap();
+    assert!(next.contains("执行前补充") && next.contains("运行后的回复"));
+    assert!(!prompt.contains("运行后的回复"));
+}
+
+#[test]
+fn discussion_concurrent_identical_requests_produce_one_message() {
+    use super::discussion;
+    let (_root, delivery) = discussion_fixture();
+    let context = discussion::read(&delivery, ID).unwrap().context;
+    std::thread::scope(|scope| {
+        let posts: Vec<_> = (0..2)
+            .map(|_| {
+                let context = context.clone();
+                let delivery = &delivery;
+                scope.spawn(move || {
+                    discussion::post(
+                        delivery,
+                        discussion::Post {
+                            task_id: ID.into(),
+                            context,
+                            id: "a".repeat(32),
+                            body: "同一留言".into(),
+                            reply_to: None,
+                        },
+                        Utc::now(),
+                    )
+                })
+            })
+            .collect();
+        for post in posts {
+            assert_eq!(post.join().unwrap().unwrap().messages.len(), 1);
+        }
+    });
+    assert_eq!(discussion::read(&delivery, ID).unwrap().messages.len(), 1);
+}
+
+#[test]
+fn discussion_limits_and_corruption_never_overwrite_saved_messages() {
+    use super::discussion;
+    let (root, delivery) = discussion_fixture();
+    let now = time("2026-12-01T08:00:00+08:00");
+    discussion::post(&delivery, message_post(&delivery, 1, "原文"), now).unwrap();
+    let file = root.path().join(format!("agentterm-discussion-{ID}.json"));
+    let before = fs::read(&file).unwrap();
+    assert!(
+        discussion::post(
+            &delivery,
+            message_post(&delivery, 2, &"x".repeat(16_001)),
+            now
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(&file).unwrap(), before);
+    let valid = message_post(&delivery, 2, "应保留草稿");
+    fs::write(&file, b"{broken").unwrap();
+    assert!(discussion::post(&delivery, valid, now).is_err());
+    assert!(discussion::read(&delivery, ID).is_err());
+    assert_eq!(fs::read(&file).unwrap(), b"{broken");
+}
+
+#[test]
+fn engine_holds_before_launch_when_discussion_cannot_be_read() {
+    let (root, delivery) = discussion_fixture();
+    let config = delivery.config().unwrap().unwrap();
+    let path = root.path().join(STATE_FILE);
+    let file = root.path().join(format!("agentterm-discussion-{ID}.json"));
+    fs::write(&file, b"{broken").unwrap();
+    let mut entry = load_db(&path).unwrap().tasks.remove(ID).unwrap();
+    git(root.path(), &["init", "-q"]);
+    fs::create_dir(root.path().join("src")).unwrap();
+    fs::write(root.path().join("src/fixture.txt"), "fixture").unwrap();
+    git(root.path(), &["add", "src/fixture.txt"]);
+    git(
+        root.path(),
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "base",
+        ],
+    );
+    let sha = git(root.path(), &["rev-parse", "HEAD"]);
+    entry.flow = Some(flow(&config, root.path(), &sha));
+    workspace::prepare(root.path(), &entry.id(), entry.flow.as_mut().unwrap()).unwrap();
+    let projects = ProjectStore::default();
+    let state = TaskLedgerState::default();
+    let engine = Engine {
+        root: root.path(),
+        path: &path,
+        config: &config,
+        project: root.path(),
+        projects: &projects,
+        state: &state,
+        now: &|| time("2026-12-01T08:00:00+08:00"),
+        stopping: &|| false,
+        changed: &|| {},
+        after_test_receipt: &|| Ok(()),
+    };
+    engine.run_step(&mut entry).unwrap();
+    let flow = entry.flow.unwrap();
+    assert!(flow.attempts.is_empty());
+    assert!(flow.hold.unwrap().contains("记录格式无效"));
+    assert_eq!(fs::read(&file).unwrap(), b"{broken");
+}
+
 #[test]
 fn setup_version_prevents_stale_enable_and_preview_does_not_write_delivery_state() {
     let root = tempfile::tempdir().unwrap();
