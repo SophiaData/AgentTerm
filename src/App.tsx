@@ -187,6 +187,7 @@ export default function App() {
   const hasSidePanel =
     recordsOpen || scheduleOpen || (filesOpen && !!fileProject);
   const historyReloaded = useRef(false);
+  const autoRestoreAttempted = useRef(false);
   const closeTriggerFocus = useRef<HTMLElement | null>(null);
   const reloadHistory = history.reload;
   useEffect(() => {
@@ -476,6 +477,36 @@ export default function App() {
       setRestoringUpdates(false);
     }
   };
+  const hasAutoRestorableSession = Boolean(
+    updateRecovery.recovery?.sessions.some(
+      (item) =>
+        !!item.cliSessionId?.trim() &&
+        tools.tools.some(
+          (tool) => tool.id === item.toolId && tool.state.kind === "installed",
+        ),
+    ),
+  );
+  useEffect(() => {
+    if (
+      autoRestoreAttempted.current ||
+      updateRecovery.loading ||
+      tools.loading ||
+      launcher.busy ||
+      restoringUpdates
+    ) {
+      return;
+    }
+    autoRestoreAttempted.current = true;
+    if (hasAutoRestorableSession) {
+      void restoreAllSessions();
+    }
+  }, [
+    updateRecovery.loading,
+    tools.loading,
+    launcher.busy,
+    restoringUpdates,
+    hasAutoRestorableSession,
+  ]);
 
   const selectSession = (session: ActiveSession) => {
     const project = projects.projects.find(
@@ -1095,11 +1126,9 @@ export default function App() {
                 <div className="workspace-recovery-header">
                   <div>
                     <strong>
-                      应用已更新
                       {updateRecovery.recovery.targetVersion
-                        ? `至 ${updateRecovery.recovery.targetVersion}`
-                        : ""}
-                      ，发现更新前未结束的工作
+                        ? `应用已更新至 ${updateRecovery.recovery.targetVersion}，发现更新前未结束的工作`
+                        : "发现上次退出前未结束的工作"}
                     </strong>
                     <span>
                       可接续已确认的原对话；其余会话可按原项目新开终端
