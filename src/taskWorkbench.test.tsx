@@ -128,7 +128,7 @@ describe("task workbench", () => {
         await screen.findByRole("button", { name: "确认完成并释放任务" }),
       );
       fireEvent.click(
-        screen.getByRole("button", { name: "确认完成并释放", exact: true }),
+        screen.getByRole("button", { name: "确认完成并释放" }),
       );
       await waitFor(() =>
         expect(invoke).toHaveBeenCalledWith("release_completed_task", {

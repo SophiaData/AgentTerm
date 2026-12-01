@@ -4,7 +4,7 @@
 
 - 在本机 Multica 再次实际操作全部任务、任务预览、同一个新建入口的智能体/手动切换；创建均取消。当前增量将本地占用任务纳入接单列表、收件箱、项目筛选与同页详情，保留原任务编号和占用代次。属性与运行记录位于右栏，任务说明、工作项和实际事件连续展示。
 - `pnpm test -- src/TaskWorkbench.test.tsx src/TeambitionDelivery.test.tsx src/App.dom.test.tsx`：54 项通过，含本地任务定位、筛选/返回、同 ID 不同代次的旧页拦截及保存后进入实际创建任务。原生恢复/结束命令仍使用原 taskId、generation 和 expectedRevision 校验，未代点现有任务。后续补充离开详情后的异步回执：动作结束仍刷新共享列表，定向本地任务回归 26 项通过；首次用例在动态 IPC 发出前断言，改为等实际调用发出后卸载组件，仍核对准确身份和调用次数。
-- 后端只给占用快照补充 taskId、generation、projectId 和已有计划负责人。既有只读快照回归增加同身份与账本不变断言；Rust 完整检查待 GitHub Actions。前端类型和定向 ESLint、Rust 格式检查通过。
+- 后端只给占用快照补充 taskId、generation、projectId 和已有计划负责人。既有只读快照回归增加同身份与账本不变断言；`3992a63` 的 CI 46580086686 在类型检查发现新增用例误用了 Playwright 的 `exact` 参数；Testing Library 字符串 name 本身精确匹配，移除无效选项，类型检查与 26 项本地任务回归通过。Rust 完整检查待修正提交的 GitHub Actions。前端类型和定向 ESLint、Rust 格式检查通过。
 - 宽窗浏览器预览使用真实 React + 合成 IPC，已查看 `E:/local-services/.playwright-mcp/agentterm-local-detail-final-20261201.png`；详情宽 2215px、scrollWidth 2215px，正文标题回读 y=89。该证据不代表 Windows 安装版或真实本地任务操作验收。740×565 容器滚动到属性并查看截图 `agentterm-local-detail-740-20261201.png`；正文 clientWidth/scrollWidth 均为 660px，隐藏/显示属性回读通过。故意去掉占用代次校验后，`prevents an old detail` 按预期失败退出 1；按 SHA-256 验证字节恢复后 54 项回归重新通过。最终 CI 待核对。
 - 此次仅纳入当前占用的本地任务，历史本地任务浏览、统一讨论/创建/派发与团队功能仍待后续；全面对齐未完成，未打包、未替换日常版。
 
