@@ -21,6 +21,7 @@ import TaskWorkbench from "./TaskWorkbench";
 import { LocalTaskHistoryDetail } from "./LocalTaskHistory";
 import TeambitionDelivery from "./TeambitionDelivery";
 import TeamWorkspace from "./TeamWorkspace";
+import SettingsWorkspace from "./SettingsWorkspace";
 import ProjectFiles from "./files/ProjectFiles";
 import ScheduledTasks from "./schedule/ScheduledTasks";
 import { displayPath } from "./projects/displayPath";
@@ -126,6 +127,7 @@ export default function App() {
     null,
   );
   const [teamOpen, setTeamOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const recordsOpen = recordsPage !== null;
   const deliveryOpen = recordsPage === "delivery";
   const deliveryAvailable =
@@ -209,7 +211,10 @@ export default function App() {
     [launcher.sessions],
   );
   const hasSidePanel =
-    !recordsOpen && !teamOpen && (scheduleOpen || (filesOpen && !!fileProject));
+    !recordsOpen &&
+    !teamOpen &&
+    !settingsOpen &&
+    (scheduleOpen || (filesOpen && !!fileProject));
   const historyReloaded = useRef(false);
   const closeTriggerFocus = useRef<HTMLElement | null>(null);
   const reloadHistory = history.reload;
@@ -504,12 +509,14 @@ export default function App() {
   const showLauncher = () => {
     setRecordsPage(null);
     setTeamOpen(false);
+    setSettingsOpen(false);
     setSidebarOpen(false);
     launcher.showLauncher();
   };
   const openRecords = () => {
     setRecordsPage(deliveryAvailable ? "delivery" : "manual");
     setTeamOpen(false);
+    setSettingsOpen(false);
     setSidebarOpen(false);
   };
   const taskAttention = deliveryNotice && (
@@ -527,6 +534,7 @@ export default function App() {
     if (project) setProjectId(project.id);
     setRecordsPage(null);
     setTeamOpen(false);
+    setSettingsOpen(false);
     launcher.select(session.info.id);
     setSidebarOpen(false);
   };
@@ -661,16 +669,22 @@ export default function App() {
         className="workspace-sidebar"
         aria-label="项目与会话"
         aria-hidden={
-          (narrowLayout && !sidebarOpen) || deliveryOpen || teamOpen
+          (narrowLayout && !sidebarOpen) ||
+          deliveryOpen ||
+          teamOpen ||
+          settingsOpen
             ? true
             : undefined
         }
         inert={
-          (narrowLayout && !sidebarOpen) || deliveryOpen || teamOpen
+          (narrowLayout && !sidebarOpen) ||
+          deliveryOpen ||
+          teamOpen ||
+          settingsOpen
             ? true
             : undefined
         }
-        hidden={deliveryOpen || teamOpen}
+        hidden={deliveryOpen || teamOpen || settingsOpen}
       >
         <div className="workspace-brand">
           <span className="workspace-brand-icon" aria-hidden="true">
@@ -707,6 +721,24 @@ export default function App() {
             ◉
           </span>
           <span>团队</span>
+        </button>
+        <button
+          type="button"
+          className="workspace-project workspace-team-entry"
+          aria-current={settingsOpen ? "page" : undefined}
+          onClick={() => {
+            setSettingsOpen(true);
+            setTeamOpen(false);
+            setRecordsPage(null);
+            setFilesOpen(false);
+            setScheduleOpen(false);
+            setSidebarOpen(false);
+          }}
+        >
+          <span className="workspace-task-entry-mark" aria-hidden="true">
+            ⚙
+          </span>
+          <span>设置</span>
         </button>
         <div className="sidebar-heading">
           <h2>项目</h2>
@@ -911,7 +943,7 @@ export default function App() {
         aria-valuemin={160}
         aria-valuemax={420}
         aria-valuenow={sidebarWidth}
-        hidden={deliveryOpen || teamOpen}
+        hidden={deliveryOpen || teamOpen || settingsOpen}
         tabIndex={0}
         onPointerDown={(event) =>
           resizeWithPointer(event, sidebarWidth, setSidebarWidth, false)
@@ -924,14 +956,19 @@ export default function App() {
       <section
         className="workspace-main"
         aria-label={
-          teamOpen
-            ? "团队工作区"
-            : recordsOpen
-              ? "任务工作区"
-              : "Agent 会话工作区"
+          settingsOpen
+            ? "设置工作区"
+            : teamOpen
+              ? "团队工作区"
+              : recordsOpen
+                ? "任务工作区"
+                : "Agent 会话工作区"
         }
       >
-        <header className="workspace-topbar" hidden={deliveryOpen || teamOpen}>
+        <header
+          className="workspace-topbar"
+          hidden={deliveryOpen || teamOpen || settingsOpen}
+        >
           <button
             type="button"
             className="workspace-mobile-sidebar-toggle"
@@ -1402,7 +1439,7 @@ export default function App() {
           </div>
         ) : null}
         <SessionWorkspace
-          visible={!recordsOpen && !teamOpen}
+          visible={!recordsOpen && !teamOpen && !settingsOpen}
           sessions={launcher.sessions}
           activities={sessionActivities}
           themeId={themeId}
@@ -1510,7 +1547,7 @@ export default function App() {
             />
           </div>
         )}
-        {teamOpen && (
+        {teamOpen && !settingsOpen && (
           <TeamWorkspace
             tools={tools.tools}
             projects={projects.projects}
@@ -1519,7 +1556,36 @@ export default function App() {
             error={tools.error || projects.error}
           />
         )}
-        {!recordsOpen && !teamOpen && !currentSession ? (
+        {settingsOpen && (
+          <SettingsWorkspace
+            themeId={themeId}
+            themes={THEMES}
+            onThemeChange={selectTheme}
+            projects={projects.projects}
+            projectLoading={projects.loading}
+            projectError={projects.error}
+            onAddProject={() => void projects.add()}
+            tools={tools.tools}
+            toolsLoading={tools.loading}
+            toolsError={tools.error}
+            onRefreshTools={() => void tools.refresh()}
+            onOpenSchedule={() => {
+              setSettingsOpen(false);
+              setScheduleOpen(true);
+            }}
+            onOpenDelivery={openRecords}
+            onOpenTeam={() => {
+              setSettingsOpen(false);
+              setTeamOpen(true);
+            }}
+            onCheckUpdate={() => void handleCheckUpdate()}
+            checkingUpdate={checkingUpdate}
+            updateMessage={
+              updateNotice?.kind === "status" ? updateNotice.text : null
+            }
+          />
+        )}
+        {!recordsOpen && !teamOpen && !settingsOpen && !currentSession ? (
           <div className="workspace-start">
             <div className="workspace-start-content">
               {launcher.startError ? (
@@ -1795,14 +1861,18 @@ export default function App() {
           }
         />
       ) : null}
-      {!recordsOpen && !teamOpen && filesOpen && fileProject ? (
+      {!recordsOpen &&
+      !teamOpen &&
+      !settingsOpen &&
+      filesOpen &&
+      fileProject ? (
         <ProjectFiles
           key={fileProject.id}
           project={fileProject}
           onClose={() => setFilesOpen(false)}
         />
       ) : null}
-      {!recordsOpen && !teamOpen && scheduleOpen ? (
+      {!recordsOpen && !teamOpen && !settingsOpen && scheduleOpen ? (
         <ScheduledTasks
           onClose={() => setScheduleOpen(false)}
           onNotice={setTaskNotice}
