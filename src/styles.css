@@ -3691,6 +3691,168 @@ h2 {
 .workspace-records .task-card > .task-notice + .session-link-card {
   margin-top: 16px;
 }
+/* Local plans share the work view and continuous task detail. */
+.workspace-records .workbench-detail {
+  display: contents;
+}
+.workbench-detail > .delivery-detail-content > .delivery-inspector-scroll {
+  max-width: 1120px;
+}
+.workbench-detail .workbench-header {
+  margin: 0 0 24px;
+  min-height: 28px;
+}
+.workbench-detail #workbench-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.workbench-detail .workbench-header .occupancy {
+  display: none;
+}
+.workbench-detail .workbench-header .sync-status {
+  font-size: 12px;
+  color: var(--color-muted);
+}
+.workbench-detail .workbench-header .ghost-button {
+  padding: 3px 8px;
+  border-color: transparent;
+  font-size: 12px;
+}
+.workspace-records .workbench-detail .task-card {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.workbench-detail .task-heading h1 {
+  margin: 0;
+  font-size: 24px;
+  line-height: 1.4;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.workbench-detail .task-heading > .badge,
+.workbench-detail .task-meta,
+.workbench-detail .plan-guide {
+  display: none;
+}
+.workbench-detail .task-description {
+  margin: 24px 0 32px;
+}
+.workbench-detail .task-section {
+  margin-top: 32px;
+  padding-top: 24px;
+  border-top: 1px solid var(--delivery-divider);
+}
+.workbench-detail .task-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.workbench-detail .task-steps li {
+  border: 0;
+  border-radius: 0;
+  padding: 8px 0;
+}
+.workbench-detail .task-steps .step-body {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  min-width: 0;
+}
+.workbench-detail .task-assignee {
+  margin: 0 0 0 auto;
+}
+.workbench-detail .local-step-status {
+  color: var(--color-muted);
+  font-size: 12px;
+}
+.local-saved-event,
+.local-activity-event > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+.local-saved-event {
+  color: var(--color-muted);
+}
+.local-activity-event {
+  margin-top: 14px;
+  padding: 16px;
+  border: 1px solid var(--delivery-divider);
+  border-radius: 10px;
+}
+.local-activity-event > div > span {
+  color: var(--color-muted);
+  margin-left: auto;
+}
+.workbench-detail .task-notice {
+  padding: 14px 16px;
+  border: 0;
+  border-left: 2px solid var(--color-border);
+  border-radius: 0;
+  background: var(--color-surface-subtle);
+}
+.workbench-detail .session-link-card {
+  background: none;
+  border: 0;
+  padding: 0;
+}
+.workbench-detail .task-attempt {
+  border: 1px solid var(--delivery-divider);
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+.workbench-detail .artifact-empty {
+  padding: 0;
+  background: none;
+  border: 0;
+}
+.workbench-detail .plan-layout {
+  display: block;
+}
+.workbench-detail .task-form {
+  border: 0;
+  padding: 0;
+  background: none;
+}
+.local-run-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.local-run-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  font-size: 13px;
+}
+.local-run-list small {
+  margin-left: auto;
+  color: var(--color-muted);
+}
+.delivery-local-page[data-properties="hidden"] .delivery-detail-properties {
+  display: none;
+}
+@container delivery-main (max-width: 780px) {
+  .workspace-records .workbench-detail {
+    display: block;
+    width: 100%;
+    min-height: 0;
+    overflow: auto;
+    margin: 0;
+    padding: 0;
+    scrollbar-gutter: stable;
+  }
+}
 @media (max-width: 1100px) {
   .session-workspace.has-side-panel {
     grid-template-columns: var(--sidebar-width, 204px) 6px minmax(0, 1fr) !important;

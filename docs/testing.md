@@ -1,10 +1,18 @@
 # Testing policy
 
+## 2026-12-01 · 本地任务进入统一工作视图（开发中）
+
+- 在本机 Multica 再次实际操作全部任务、任务预览、同一个新建入口的智能体/手动切换；创建均取消。当前增量将本地占用任务纳入接单列表、收件箱、项目筛选与同页详情，保留原任务编号和占用代次。属性与运行记录位于右栏，任务说明、工作项和实际事件连续展示。
+- `pnpm test -- src/TaskWorkbench.test.tsx src/TeambitionDelivery.test.tsx src/App.dom.test.tsx`：54 项通过，含本地任务定位、筛选/返回、同 ID 不同代次的旧页拦截及保存后进入实际创建任务。原生恢复/结束命令仍使用原 taskId、generation 和 expectedRevision 校验，未代点现有任务。
+- 后端只给占用快照补充 taskId、generation、projectId 和已有计划负责人。既有只读快照回归增加同身份与账本不变断言；Rust 完整检查待 GitHub Actions。前端类型和定向 ESLint、Rust 格式检查通过。
+- 宽窗浏览器预览使用真实 React + 合成 IPC，已查看 `E:/local-services/.playwright-mcp/agentterm-local-detail-final-20261201.png`；详情宽 2215px、scrollWidth 2215px，正文标题回读 y=89。该证据不代表 Windows 安装版或真实本地任务操作验收。740×565 容器滚动到属性并查看截图 `agentterm-local-detail-740-20261201.png`；正文 clientWidth/scrollWidth 均为 660px，隐藏/显示属性回读通过。故意去掉占用代次校验后，`prevents an old detail` 按预期失败退出 1；按 SHA-256 验证字节恢复后 54 项回归重新通过。最终 CI 待核对。
+- 此次仅纳入当前占用的本地任务，历史本地任务浏览、统一讨论/创建/派发与团队功能仍待后续；全面对齐未完成，未打包、未替换日常版。
+
 ## 2026-12-01 · 接单任务讨论（开发验证，非整体验收）
 
 - 实现本机持久化留言、卡片内回复、按任务保留草稿、错误/超时重试，以及单次执行的讨论输入快照。现有审批和工作流仍使用原协议，评论不会派工或放行生产。数据约定见 [任务讨论](teambition-delivery.md#任务讨论源码实现日常安装版待更新)。
 - `pnpm test -- src/DeliveryDiscussion.test.tsx src/TeambitionDelivery.test.tsx src/App.dom.test.tsx`：38 项通过；覆盖保存回执丢失后的同请求重试、并发点击、迟到回执不串任务、来源切换、读取失败保留草稿、IME、10 秒 IPC 超时、按轮次筛选讨论，以及迟到发送回执不得覆盖更新的执行快照。补充组件卸载后恢复草稿/未确认请求、已落盘则不重发、草稿存储损坏或配额满则不发送、恢复请求的任务绑定校验。旧详情回归仅增加独立讨论读取的空记录桩及按事件名路由通知，保留审批/夜间/占用断言。
-- 变异检查把失败重试改成新请求 ID，`retains a failed send` 按预期失败、退出 1；恢复后 SHA-256 字节一致。新增 6 项 Rust 回归覆盖重启读回、幂等、短锁、来源/回复校验、并发重复请求、不可读记录和执行前快照；`3ca2d5f` 的 [三端 CI 46574980057](https://github.com/SophiaData/AgentTerm/actions/runs/46574980057) 全部成功，Windows 作业逐项读回这 6 项通过（Rust 桌面总计 276 passed / 17 ignored；ignored 的历史实机探针不计本轮通过）。`6b5302d` 的快照竞态与样式修正 [三端 CI 46575711482](https://github.com/SophiaData/AgentTerm/actions/runs/46575711482) 也已成功；随后增加的草稿持久化另待最新提交 CI。
+- 变异检查把失败重试改成新请求 ID，`retains a failed send` 按预期失败、退出 1；恢复后 SHA-256 字节一致。新增 6 项 Rust 回归覆盖重启读回、幂等、短锁、来源/回复校验、并发重复请求、不可读记录和执行前快照；`3ca2d5f` 的 [三端 CI 46574980057](https://github.com/SophiaData/AgentTerm/actions/runs/46574980057) 全部成功，Windows 作业逐项读回这 6 项通过（Rust 桌面总计 276 passed / 17 ignored；ignored 的历史实机探针不计本轮通过）。`6b5302d` 的快照竞态与样式修正 [三端 CI 46575711482](https://github.com/SophiaData/AgentTerm/actions/runs/46575711482) 也已成功；随后增加的草稿持久化与恢复回复入口由 `47bb26e` 的 [三端 CI 46576911522](https://github.com/SophiaData/AgentTerm/actions/runs/46576911522) 验证，三个作业均成功。
 - 浏览器以真实 React + 合成 IPC 操作卡片内回复、回执丢失后重试、任务切换和草稿返回：重试后原卡片只有一条回复，另一任务草稿为空，返回保留原文。点击使用程序触发，不能算 Windows 原生鼠标验收。740×565 固定容器内联回复框宽与 scrollWidth 均 610px；同尺寸截图已查看：`E:/local-services/.playwright-mcp/agentterm-discussion-inline-740-20261201.png`。最终宽页 `agentterm-discussion-final-wide-20261201.png` 已查看，评论框宽与 scrollWidth 均 1054px；已修旧表单双边框、收紧输入高度并弱化已结束任务的进度卡。另通过真实浏览器重载验证合成失败请求的原文和同一请求 ID 恢复，重试成功后本机草稿清空；这是 Web 存储回读，不替代 Windows WebView 应用退出重启验收。
 - 本地类型、改动文件 ESLint、项目契约检查已通过。恢复回复的父留言不可读时仍显示原文和重读入口，新增回归覆盖此失败态。浏览器预览仍为真实 React 加合成 IPC，不代表 Windows 原生文件写入或真实 Agent 消费讨论已经验收。日常版仍为 `a85c488`，本轮未打包或替换。
 

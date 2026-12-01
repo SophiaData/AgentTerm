@@ -109,6 +109,12 @@ interface Flow {
 
 interface Entry {
   id: string;
+  local?: {
+    taskId: string;
+    generation: number;
+    projectId: string;
+    owner: string | null;
+  };
   planVersion: string | null;
   observedOnly: boolean;
   task: {
@@ -116,7 +122,7 @@ interface Entry {
     eligible: boolean;
     registrationError?: string;
     registration: {
-      state: "pending" | "posting" | "ambiguous" | "linked";
+      state: "pending" | "posting" | "ambiguous" | "linked" | "local";
       issue?: { number: number; closed: boolean };
     };
     flow: Flow | null;
@@ -137,6 +143,10 @@ interface View {
   error: string | null;
   ledgerError: string | null;
   occupancy: {
+    taskId?: string;
+    generation?: number;
+    projectId?: string;
+    owner?: string | null;
     managed: boolean;
     phase: string;
     title: string | null;
@@ -163,6 +173,13 @@ function isEnded(entry: Entry) {
 }
 
 function taskGroup(entry: Entry, view: View): TaskGroup {
+  if (entry.local)
+    return view.occupancy?.recoveryRequired ||
+      ["waitingInput", "waitingApproval", "recoveryRequired"].includes(
+        view.occupancy?.phase ?? "",
+      )
+      ? "attention"
+      : "active";
   const { task } = entry;
   if (isEnded(entry)) return "ended";
   const current = view.active?.id === entry.id;
@@ -192,6 +209,10 @@ function matchesTask(entry: Entry, words: string[]) {
 }
 
 function taskStatus(entry: Entry, view: View) {
+  if (entry.local)
+    return view.occupancy?.recoveryRequired
+      ? "待核实"
+      : (phaseLabels[view.occupancy?.phase ?? ""] ?? "状态待核实");
   const { task, observedOnly } = entry;
   if (isEnded(entry) && task.flow) return stages[task.flow.stage];
   if (!task.eligible) return "来源已变更";
@@ -341,7 +362,9 @@ function TaskRow({
 }) {
   const issue = entry.task.registration.issue;
   const status = taskStatus(entry, view);
-  const { blocker } = nextTaskStep(entry, view, occupantTitle);
+  const blocker = entry.local
+    ? undefined
+    : nextTaskStep(entry, view, occupantTitle).blocker;
   return (
     <li>
       <button
@@ -362,7 +385,7 @@ function TaskRow({
       >
         <StatusMark tone={taskTone(entry, view)} />
         <span className="delivery-row-identifier">
-          {issue ? `#${issue.number}` : "TB"}
+          {entry.local ? "本地" : issue ? `#${issue.number}` : "TB"}
         </span>
         <span className="delivery-row-copy">
           <span className="delivery-row-title" title={entry.task.source.title}>
@@ -662,6 +685,7 @@ export default function TeambitionDelivery({
   compactNavigation = false,
   onChooseProject,
   onOpenManual,
+  renderLocalTask,
   onReturnToSessions,
   onOpenSchedule,
   appearance,
@@ -672,6 +696,11 @@ export default function TeambitionDelivery({
   compactNavigation?: boolean;
   onChooseProject: (project: Project) => void;
   onOpenManual?: () => void;
+  renderLocalTask?: (
+    identity: { taskId: string; generation: number } | null,
+    onChanged: () => void,
+    onCreated: (snapshot: import("./workbenchState").WorkbenchView) => void,
+  ) => ReactNode;
   onReturnToSessions?: () => void;
   onOpenSchedule?: () => void;
   appearance?: ReactNode;
@@ -687,6 +716,7 @@ export default function TeambitionDelivery({
   const [toolPanel, setToolPanel] = useState<Inspector | null>(null);
   const [lookupInput, setLookupInput] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [localPage, setLocalPage] = useState<Entry | "new" | null>(null);
   const discussionEntry =
     view?.active?.id === selectedId
       ? view.active
@@ -733,6 +763,7 @@ export default function TeambitionDelivery({
   const inspectorScroll = useRef<HTMLDivElement>(null);
   const detailPage = useRef<HTMLDivElement>(null);
   const detailHeading = useRef<HTMLHeadingElement>(null);
+  const localHeading = useRef<HTMLDivElement>(null);
   const queue = useRef<HTMLElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const focusTarget = useRef<{
@@ -779,7 +810,9 @@ export default function TeambitionDelivery({
     if (target?.area === "detail") {
       if (inspectorScroll.current) inspectorScroll.current.scrollTop = 0;
       if (detailPage.current) detailPage.current.scrollTop = 0;
-      detailHeading.current?.focus({ preventScroll: true });
+      (localPage ? localHeading.current : detailHeading.current)?.focus({
+        preventScroll: true,
+      });
       if (row && row.getClientRects().length > 0) {
         row.scrollIntoView({ block: "nearest", inline: "nearest" });
       }
@@ -792,7 +825,7 @@ export default function TeambitionDelivery({
       toolTrigger.current = null;
     }
     focusTarget.current = null;
-  }, [toolPanel, selectedId]);
+  }, [toolPanel, selectedId, localPage]);
 
   useEffect(() => {
     if (visible) void refresh();
@@ -871,7 +904,35 @@ export default function TeambitionDelivery({
 
   const { settings, occupancy, active, entries } = view;
   const controlsBusy = busy || !!readError;
-  const tasks = active ? [active, ...entries] : entries;
+  const localTask: Entry | null =
+    occupancy &&
+    !occupancy.managed &&
+    occupancy.taskId &&
+    occupancy.projectId &&
+    Number.isSafeInteger(occupancy.generation)
+      ? {
+          id: `local:${occupancy.generation}:${occupancy.taskId}`,
+          local: {
+            taskId: occupancy.taskId,
+            generation: occupancy.generation!,
+            projectId: occupancy.projectId,
+            owner: occupancy.owner ?? null,
+          },
+          planVersion: null,
+          observedOnly: true,
+          task: {
+            source: { title: occupancy.title ?? "待补全的任务计划", note: "" },
+            eligible: true,
+            registration: { state: "local" },
+            flow: null,
+          },
+        }
+      : null;
+  const tasks = [
+    ...(localTask ? [localTask] : []),
+    ...(active ? [active] : []),
+    ...entries,
+  ];
   const configuredProject = projects.find(
     (project) =>
       settings?.projectDir &&
@@ -879,7 +940,7 @@ export default function TeambitionDelivery({
   );
   const sourceProjectId = configuredProject?.id ?? settings?.githubRepo;
   const taskProjectId = (entry: Entry) =>
-    entry.task.flow?.projectId ?? sourceProjectId;
+    entry.local?.projectId ?? entry.task.flow?.projectId ?? sourceProjectId;
   const projectCounts = new Map<string, number>();
   if (sourceProjectId) projectCounts.set(sourceProjectId, 0);
   for (const entry of tasks) {
@@ -914,7 +975,9 @@ export default function TeambitionDelivery({
   const shownTasks = shownGroups.flatMap((group) =>
     display === "list" && collapsed.includes(group.id) ? [] : group.matching,
   );
-  const selected = tasks.find((item) => item.id === selectedId);
+  const selected =
+    tasks.find((item) => item.id === selectedId) ??
+    (localPage && localPage !== "new" ? localPage : undefined);
   const selectedIndex = shownTasks.findIndex(
     (item) => item.id === selected?.id,
   );
@@ -941,8 +1004,9 @@ export default function TeambitionDelivery({
     (active?.id === lookup.id
       ? active
       : entries.find((item) => item.id === lookup.id));
-  const inspectorOpen = !!(toolPanel || selected);
-  const detailOpen = !!selected && !toolPanel;
+  const inspectorOpen = !!(toolPanel || selected || localPage);
+  const detailOpen = !!(selected || localPage) && !toolPanel;
+  const localOpen = !!localPage && !toolPanel;
   const issue = selected?.task.registration.issue;
   const lastRun = selectedFlow?.attempts.at(-1);
   const configuredAgent = assignedAgent(selectedFlow ?? null, settings);
@@ -1023,14 +1087,22 @@ export default function TeambitionDelivery({
           ? (phaseLabels[occupancy.phase] ?? occupancy.phase)
           : "";
   const selectedStatus = selected && taskStatus(selected, view);
-  const nextStep = selected && nextTaskStep(selected, view, occupantTitle);
+  const nextStep =
+    selected && !selected.local && nextTaskStep(selected, view, occupantTitle);
 
   const selectTask = (id: string) => {
+    const local = tasks.find((task) => task.id === id && task.local);
+    if (local && !renderLocalTask) {
+      onOpenManual?.();
+      return;
+    }
     if (taskMenu.current) taskMenu.current.open = false;
     if (id === selectedId && !toolPanel) {
       if (inspectorScroll.current) inspectorScroll.current.scrollTop = 0;
       if (detailPage.current) detailPage.current.scrollTop = 0;
-      detailHeading.current?.focus({ preventScroll: true });
+      (localPage ? localHeading.current : detailHeading.current)?.focus({
+        preventScroll: true,
+      });
       return;
     }
     focusTarget.current = {
@@ -1039,6 +1111,20 @@ export default function TeambitionDelivery({
     };
     setToolPanel(null);
     setSelectedId(id);
+    setLocalPage(local ?? null);
+  };
+  const openLocalTask = () => {
+    if (!renderLocalTask) {
+      onOpenManual?.();
+      return;
+    }
+    if (localTask) selectTask(localTask.id);
+    else {
+      focusTarget.current = { area: "detail" };
+      setLocalPage("new");
+      setSelectedId(null);
+      setToolPanel(null);
+    }
   };
   const closeInspector = () => {
     focusTarget.current = {
@@ -1048,6 +1134,7 @@ export default function TeambitionDelivery({
     setToolPanel(null);
     if (!toolPanel) {
       setSelectedId(null);
+      setLocalPage(null);
       setRunSelection(undefined);
     }
   };
@@ -1117,6 +1204,7 @@ export default function TeambitionDelivery({
     "全部任务";
   const chooseView = (next: TaskFilter, project: string | null = null) => {
     setSelectedId(null);
+    setLocalPage(null);
     setRunSelection(undefined);
     setToolPanel(null);
     setFilter(next);
@@ -1133,6 +1221,7 @@ export default function TeambitionDelivery({
     }
     focusTarget.current = { area: "list" };
     setSelectedId(null);
+    setLocalPage(null);
     setRunSelection(undefined);
     setToolPanel(null);
   };
@@ -1188,6 +1277,21 @@ export default function TeambitionDelivery({
           <DeliveryIcon name="terminal" />
         </div>
         <div className="delivery-rail-actions">
+          {renderLocalTask && (
+            <button
+              type="button"
+              aria-label="新建任务计划"
+              title="新建任务计划"
+              onClick={() => {
+                focusTarget.current = { area: "detail" };
+                setLocalPage("new");
+                setSelectedId(null);
+                setToolPanel(null);
+              }}
+            >
+              <DeliveryIcon name="local" />
+            </button>
+          )}
           <button
             type="button"
             aria-label="搜索任务"
@@ -1210,7 +1314,7 @@ export default function TeambitionDelivery({
             <DeliveryIcon name="list" />
             <small>工作</small>
           </button>
-          {onOpenManual && (
+          {onOpenManual && !renderLocalTask && (
             <button
               type="button"
               onClick={onOpenManual}
@@ -1279,17 +1383,20 @@ export default function TeambitionDelivery({
         </div>
         <section className="delivery-inbox" aria-label="待处理收件箱">
           <h3>收件箱</h3>
-          {manual && occupancy.recoveryRequired && onOpenManual && (
-            <button
-              type="button"
-              onClick={onOpenManual}
-              aria-label="核实本地任务"
-            >
-              <StatusMark tone="waiting" />
-              <span title={occupantTitle}>{occupantTitle}</span>
-              <small>待核实</small>
-            </button>
-          )}
+          {manual &&
+            occupancy.recoveryRequired &&
+            !localTask &&
+            onOpenManual && (
+              <button
+                type="button"
+                onClick={openLocalTask}
+                aria-label="核实本地任务"
+              >
+                <StatusMark tone="waiting" />
+                <span title={occupantTitle}>{occupantTitle}</span>
+                <small>待核实</small>
+              </button>
+            )}
           {tasks
             .filter((entry) => taskGroup(entry, view) === "attention")
             .map((entry) => (
@@ -1567,11 +1674,11 @@ export default function TeambitionDelivery({
                     {waitingCount > 0 && ` · ${waitingCount} 项任务等待`}
                   </span>
                 </div>
-                {manual && onOpenManual && (
+                {manual && (renderLocalTask || onOpenManual) && (
                   <button
                     type="button"
                     className="delivery-toolbar-button"
-                    onClick={onOpenManual}
+                    onClick={openLocalTask}
                   >
                     查看本地任务
                     <DeliveryIcon name="right" />
@@ -1669,7 +1776,74 @@ export default function TeambitionDelivery({
             </div>
           </section>
 
-          {inspectorOpen && (
+          {localOpen && renderLocalTask && (
+            <section
+              className="delivery-inspector delivery-local-page"
+              data-page
+              data-properties={propertiesHidden ? "hidden" : undefined}
+              aria-label="本地任务详情"
+            >
+              <div
+                className="delivery-inspector-bar"
+                ref={localHeading}
+                tabIndex={-1}
+              >
+                <button
+                  type="button"
+                  className="delivery-toolbar-button delivery-back"
+                  aria-label="返回队列"
+                  onClick={closeInspector}
+                >
+                  <DeliveryIcon name="right" />
+                  <span>{currentViewLabel}</span>
+                </button>
+                <div className="delivery-inspector-reference">
+                  <span>本地</span>
+                  {localPage === "new"
+                    ? "新建任务计划"
+                    : selected?.task.source.title}
+                </div>
+                <button
+                  type="button"
+                  className="delivery-icon-button"
+                  aria-label={
+                    propertiesHidden ? "显示任务属性" : "隐藏任务属性"
+                  }
+                  onClick={() => setPropertiesHidden(!propertiesHidden)}
+                >
+                  <DeliveryIcon name="panel" />
+                </button>
+              </div>
+              {renderLocalTask(
+                localPage === "new" ? null : (localPage?.local ?? null),
+                () => void refresh(),
+                (snapshot) => {
+                  const task = snapshot.ledger.active;
+                  if (!task || !snapshot.document) return;
+                  const item: Entry = {
+                    id: `local:${snapshot.ledger.generation}:${task.taskId}`,
+                    local: {
+                      taskId: task.taskId,
+                      generation: snapshot.ledger.generation,
+                      projectId: task.projectId,
+                      owner: snapshot.document.plan.owner,
+                    },
+                    planVersion: null,
+                    observedOnly: true,
+                    task: {
+                      source: { title: snapshot.document.plan.goal, note: "" },
+                      eligible: true,
+                      registration: { state: "local" },
+                      flow: null,
+                    },
+                  };
+                  setSelectedId(item.id);
+                  setLocalPage(item);
+                },
+              )}
+            </section>
+          )}
+          {inspectorOpen && !localOpen && (
             <section
               className="delivery-inspector"
               data-page={detailOpen || undefined}
@@ -2063,11 +2237,11 @@ export default function TeambitionDelivery({
                                   )}
                                 </div>
                                 {nextStep.action === "manual" &&
-                                  onOpenManual && (
+                                  (renderLocalTask || onOpenManual) && (
                                     <button
                                       type="button"
                                       className="primary-button"
-                                      onClick={onOpenManual}
+                                      onClick={openLocalTask}
                                     >
                                       {occupancy?.recoveryRequired
                                         ? "去核实本地任务"

@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import TaskWorkbench, { PlanForm, TaskCard } from "./TaskWorkbench";
@@ -91,6 +98,98 @@ const callbacks = {
 };
 
 describe("task workbench", () => {
+  it("prevents an old detail from operating a replacement task or reused task generation", async () => {
+    let snapshot = view();
+    invoke.mockImplementation(async () => snapshot);
+    try {
+      render(
+        <TaskWorkbench
+          detail
+          expectedTask={{ taskId: "task-1", generation: 1 }}
+          projects={[]}
+          projectBusy={false}
+          projectError={null}
+          draft={emptyPlan()}
+          onDraftChange={() => {}}
+          onAddProject={() => {}}
+          onRefreshProjects={() => {}}
+          currentSession={null}
+        />,
+      );
+      expect(
+        await screen.findByRole("heading", { name: "核对 SQL 草稿" }),
+      ).toBeTruthy();
+      snapshot = {
+        ...view(),
+        ledger: { ...view().ledger, generation: 2, revision: 6 },
+      };
+      fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
+      expect(
+        await screen.findByText("这项任务已不再占用执行位置"),
+      ).toBeTruthy();
+      expect(
+        screen.queryByRole("button", { name: "确认完成并释放任务" }),
+      ).toBeNull();
+      expect(screen.queryByRole("button", { name: "保存文件版本" })).toBeNull();
+      expect(
+        screen.queryByRole("heading", { name: "核对 SQL 草稿" }),
+      ).toBeNull();
+      expect(
+        invoke.mock.calls.every(
+          ([command]) => command === "workbench_snapshot",
+        ),
+      ).toBe(true);
+    } finally {
+      cleanup();
+      invoke.mockReset();
+    }
+  });
+
+  it("opens the exact created task after saving a local plan", async () => {
+    const created = view();
+    created.ledger.active!.phase = "reserved";
+    let snapshot: WorkbenchView = {
+      ledger: { revision: 1, generation: 0, active: null },
+      document: null,
+    };
+    invoke.mockImplementation(async (command) => {
+      if (command === "create_workbench_task") {
+        snapshot = created;
+        return created;
+      }
+      return snapshot;
+    });
+    const onCreated = vi.fn();
+    try {
+      render(
+        <TaskWorkbench
+          detail
+          expectedTask={null}
+          onCreated={onCreated}
+          projects={[{ id: "/project", path: "/project", name: "数据仓库" }]}
+          projectBusy={false}
+          projectError={null}
+          draft={{ ...emptyPlan(), goal: "核对 SQL 草稿", scope: "仅本地分析" }}
+          onDraftChange={() => {}}
+          onAddProject={() => {}}
+          onRefreshProjects={() => {}}
+          currentSession={null}
+        />,
+      );
+      fireEvent.click(
+        await screen.findByRole("button", { name: "保存任务计划" }),
+      );
+      await waitFor(() => expect(onCreated).toHaveBeenCalledWith(created));
+      expect(
+        invoke.mock.calls.filter(
+          ([command]) => command === "create_workbench_task",
+        ),
+      ).toHaveLength(1);
+    } finally {
+      cleanup();
+      invoke.mockReset();
+    }
+  });
   it("clears a transient read error after polling succeeds", async () => {
     vi.useFakeTimers();
     try {

@@ -119,6 +119,10 @@ impl SettingsView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Occupancy {
+    task_id: String,
+    generation: u64,
+    project_id: String,
+    owner: Option<String>,
     managed: bool,
     phase: &'static str,
     title: Option<String>,
@@ -626,16 +630,24 @@ impl Delivery {
             .as_ref()
             .and_then(|task| task.task_id.strip_prefix(model::PREFIX));
         let occupancy = snapshot.active.as_ref().map(|task| {
-            let title = if let Some(id) = active_id {
-                db.tasks.get(id).map(|task| task.source.title.clone())
-            } else {
+            let document = if active_id.is_none() {
                 ledger
                     .document_store(&task.task_id, snapshot.generation)
                     .ok()
                     .and_then(|store| store.snapshot().ok())
-                    .map(|document| document.plan.goal)
+            } else {
+                None
+            };
+            let title = if let Some(id) = active_id {
+                db.tasks.get(id).map(|task| task.source.title.clone())
+            } else {
+                document.as_ref().map(|document| document.plan.goal.clone())
             };
             Occupancy {
+                task_id: task.task_id.clone(),
+                generation: snapshot.generation,
+                project_id: task.project_id.clone(),
+                owner: document.map(|document| document.plan.owner),
                 managed: active_id.is_some(),
                 phase: task.phase.name(),
                 title,

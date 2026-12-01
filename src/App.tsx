@@ -1302,7 +1302,7 @@ export default function App() {
                     <button
                       type="button"
                       className="ghost-button"
-                      onClick={() => setRecordsPage("manual")}
+                      onClick={openRecords}
                     >
                       打开任务记录
                     </button>
@@ -1405,6 +1405,29 @@ export default function App() {
               compactNavigation={narrowLayout}
               appearance={deliveryOpen ? appearance : undefined}
               onOpenManual={() => setRecordsPage("manual")}
+              renderLocalTask={(identity, onChanged, onCreated) => (
+                <TaskWorkbench
+                  key={
+                    identity
+                      ? `${identity.taskId}:${identity.generation}`
+                      : "new"
+                  }
+                  detail
+                  expectedTask={identity}
+                  onChanged={onChanged}
+                  onCreated={onCreated}
+                  projects={projects.projects}
+                  projectBusy={projects.busy || projects.loading}
+                  projectError={projects.error}
+                  draft={draft}
+                  onDraftChange={setDraft}
+                  onAddProject={projects.add}
+                  onRefreshProjects={projects.refresh}
+                  currentSession={
+                    currentSession?.running ? currentSession.info : null
+                  }
+                />
+              )}
               onReturnToSessions={() => setRecordsPage(null)}
               onOpenSchedule={() => {
                 setRecordsPage(null);

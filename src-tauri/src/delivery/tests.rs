@@ -410,7 +410,12 @@ fn shows_manual_occupancy_alongside_preview_and_canonicalizes_task_links() {
     let before = ledger.snapshot().unwrap();
     let view = delivery.view(&state).unwrap();
     assert!(view.active.is_none());
-    assert!(!view.occupancy.unwrap().managed);
+    let occupancy = view.occupancy.unwrap();
+    assert!(!occupancy.managed);
+    assert_eq!(occupancy.task_id, "manual");
+    assert_eq!(occupancy.project_id, "project");
+    assert_eq!(occupancy.generation, before.generation);
+    assert!(occupancy.owner.is_none());
     assert_eq!(view.entries.len(), 1);
     assert!(view.entries[0].observed_only);
     assert_eq!(view.entries[0].task.issue().unwrap().number, 17);

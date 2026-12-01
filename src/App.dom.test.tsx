@@ -179,11 +179,14 @@ describe("App interactions", () => {
     expect(
       screen.queryByRole("complementary", { name: "项目与会话" }),
     ).toBeNull();
-    await user.click(screen.getByRole("button", { name: "本地任务" }));
+    await user.click(screen.getByRole("button", { name: "新建任务计划" }));
     expect(
       await screen.findByRole("heading", { name: "任务工作台" }),
     ).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Teambition 接单" }));
+    expect(
+      screen.getByRole("complementary", { name: "工作导航" }),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "返回队列" }));
     expect(
       await screen.findByRole("heading", { name: "全部任务" }),
     ).toBeTruthy();
