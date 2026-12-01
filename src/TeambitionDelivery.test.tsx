@@ -290,8 +290,11 @@ it("shows the local blocker, preserves the night window and supports scanning an
   );
   paused = false;
   fireEvent(window, new Event("focus"));
-  await waitFor(() => expect(scan.disabled).toBe(false));
-  fireEvent.click(scan);
+  const listScan = screen.getByRole<HTMLButtonElement>("button", {
+    name: "立即扫描",
+  });
+  await waitFor(() => expect(listScan.disabled).toBe(false));
+  fireEvent.click(listScan);
   await waitFor(() =>
     expect(invoke).toHaveBeenCalledWith("scan_delivery_now", undefined),
   );
@@ -301,6 +304,8 @@ it("shows the local blocker, preserves the night window and supports scanning an
   fireEvent.change(input, { target: { value: id } });
   fireEvent.click(screen.getByRole("button", { name: "查找任务" }));
   expect(await screen.findByText("这是父任务")).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "接单队列" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
   expect(
     within(screen.getByRole("region", { name: "接单队列" })).getByText(
       "联测 B",
@@ -368,13 +373,17 @@ it("opens a historical task with its run evidence and without active-task action
   fireEvent.click(history.getByRole("button", { name: /已交付的任务/ }));
   const detail = within(screen.getByRole("region", { name: "已交付的任务" }));
   expect(detail.getByText("已核对发布单")).toBeTruthy();
-  fireEvent.click(detail.getByRole("button", { name: "执行记录" }));
+  const properties = within(
+    detail.getByRole("complementary", { name: "任务属性和执行日志" }),
+  );
+  expect(properties.getByText("集成测试")).toBeTruthy();
+  fireEvent.click(properties.getByRole("button", { name: "查看全部执行记录" }));
   expect(detail.getByText("校验通过")).toBeTruthy();
   expect(detail.getByText("退出码 0")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "批准这个提交上线" })).toBeNull();
 });
 
-it("combines status and Issue search while keeping an explicitly opened task until dismissed", async () => {
+it("combines status and Issue search and restores the same filtered list after task navigation", async () => {
   const base = view("planApproval");
   const queued = {
     ...base.entries[0],
@@ -387,8 +396,6 @@ it("combines status and Issue search while keeping an explicitly opened task unt
   invoke.mockResolvedValue({ ...base, entries: [queued] });
   render(<TeambitionDelivery projects={[]} onChooseProject={() => {}} />);
   const list = within(await screen.findByRole("region", { name: "接单队列" }));
-  fireEvent.click(list.getByRole("button", { name: /联测 A/ }));
-  const taskA = screen.getByRole("region", { name: "联测 A" });
   const toolbar = within(screen.getByRole("group", { name: "任务工具栏" }));
   const filter = toolbar.getByRole("combobox", { name: "筛选任务状态" });
   const input = toolbar.getByRole("searchbox", { name: "搜索已同步任务" });
@@ -396,26 +403,26 @@ it("combines status and Issue search while keeping an explicitly opened task unt
   expect(
     within(pending).getByRole("button", { name: /联测 B.*#88.*排队/ }),
   ).toBeTruthy();
-  fireEvent.click(within(taskA).getByRole("button", { name: "下一项任务" }));
+  fireEvent.change(input, { target: { value: "b #88" } });
+  expect(list.queryByRole("button", { name: /联测 A/ })).toBeNull();
+  fireEvent.click(list.getByRole("button", { name: /联测 B/ }));
   const detail = screen.getByRole("region", { name: "联测 B" });
-  expect(detail).toBe(taskA);
+  expect(screen.queryByRole("region", { name: "接单队列" })).toBeNull();
   expect(
     within(detail).getByRole("button", { name: "概览", pressed: true }),
   ).toBeTruthy();
 
-  fireEvent.change(input, { target: { value: "b #88" } });
-  expect(list.queryByRole("button", { name: /联测 A/ })).toBeNull();
-  expect(
-    list.getByRole("button", { name: /联测 B/ }).getAttribute("aria-current"),
-  ).toBe("true");
-  fireEvent.change(filter, { target: { value: "attention" } });
-  expect(list.getByText("没有符合当前条件的任务。")).toBeTruthy();
-  expect(screen.getByRole("region", { name: "联测 B" })).toBe(detail);
   fireEvent.keyDown(within(detail).getByRole("button", { name: "概览" }), {
     key: "Escape",
   });
   expect(screen.queryByRole("region", { name: "联测 B" })).toBeNull();
-  expect(document.activeElement).toBe(input);
+  expect(document.activeElement).toBe(
+    list.getByRole("button", { name: /联测 B/ }),
+  );
+  expect((input as HTMLInputElement).value).toBe("b #88");
+  expect(list.queryByRole("button", { name: /联测 A/ })).toBeNull();
+  fireEvent.change(filter, { target: { value: "attention" } });
+  expect(list.getByText("没有符合当前条件的任务。")).toBeTruthy();
   fireEvent.click(list.getByRole("button", { name: "清除筛选" }));
   expect((input as HTMLInputElement).value).toBe("");
   expect((filter as HTMLSelectElement).value).toBe("all");
@@ -464,11 +471,7 @@ it("keeps the selected task and evidence view when the same task changes group o
   };
   notify?.();
   await waitFor(() =>
-    expect(
-      within(list.getByRole("region", { name: "进行中" }))
-        .getByRole("button", { name: /联测 A/ })
-        .getAttribute("aria-current"),
-    ).toBe("true"),
+    expect(detail.queryByRole("button", { name: "确认这版方案" })).toBeNull(),
   );
   expect(
     detail.getByRole("button", { name: "执行记录", pressed: true }),
@@ -495,6 +498,12 @@ it("keeps the selected task and evidence view when the same task changes group o
   expect(
     detail.getByRole("button", { name: "执行记录", pressed: true }),
   ).toBeTruthy();
+  fireEvent.click(detail.getByRole("button", { name: "返回队列" }));
+  const refreshed = within(
+    list.getByRole("region", { name: "进行中" }),
+  ).getByRole("button", { name: /联测 A/ });
+  expect(document.activeElement).toBe(refreshed);
+  expect(list.queryByRole("region", { name: "待处理" })).toBeNull();
 });
 
 it("keeps the open task and evidence after a new task comes first", async () => {
@@ -518,12 +527,16 @@ it("keeps the open task and evidence after a new task comes first", async () => 
   expect(detail.getByText("暂无执行记录。")).toBeTruthy();
   current = base;
   notify?.();
-  await screen.findByRole("button", { name: /联测 A.*开工方案/ });
+  await waitFor(() =>
+    expect(detail.getByText(/「联测 A」正在占用本机执行位/)).toBeTruthy(),
+  );
   expect(detail.getByRole("heading", { name: "联测 B" })).toBeTruthy();
   expect(
     detail.getByRole("button", { name: "执行记录", pressed: true }),
   ).toBeTruthy();
   expect(detail.queryByRole("button", { name: "确认这版方案" })).toBeNull();
+  fireEvent.click(detail.getByRole("button", { name: "返回队列" }));
+  expect(screen.getByRole("button", { name: /联测 A.*开工方案/ })).toBeTruthy();
 });
 
 it("filters by real project membership and keeps actions reachable through the work navigation", async () => {
@@ -610,7 +623,7 @@ it("filters by real project membership and keeps actions reachable through the w
   expect(document.activeElement).toBe(settingsButton);
 });
 
-it("switches list and board, navigates visible tasks and keeps a stable preview", async () => {
+it("switches list and board, navigates matching tasks and restores row focus", async () => {
   listen.mockResolvedValue(() => {});
   invoke.mockResolvedValue(view("planApproval"));
   render(
@@ -643,31 +656,51 @@ it("switches list and board, navigates visible tasks and keeps a stable preview"
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(true);
+  fireEvent.click(within(panel).getByRole("button", { name: "返回队列" }));
+  expect(document.activeElement).toBe(row);
   fireEvent.click(screen.getByRole("button", { name: "状态看板" }));
   expect(
     screen.getByRole("button", { name: "状态看板", pressed: true }),
   ).toBeTruthy();
   expect(queue.getByRole("button", { name: /联测 A/ })).toBeTruthy();
-  expect(screen.getByRole("region", { name: "联测 B" })).toBe(panel);
-  fireEvent.click(within(panel).getByRole("button", { name: "上一项任务" }));
-  expect(screen.getByRole("region", { name: "联测 A" })).toBe(panel);
-  fireEvent.keyDown(within(panel).getByRole("heading", { name: "联测 A" }), {
-    key: "k",
-  });
-  expect(screen.getByRole("region", { name: "联测 A" })).toBe(panel);
-  fireEvent.keyDown(within(panel).getByRole("heading", { name: "联测 A" }), {
-    key: "j",
-  });
-  expect(screen.getByRole("region", { name: "联测 B" })).toBe(panel);
-  expect(within(panel).getByText("2 / 2")).toBeTruthy();
-  fireEvent.keyDown(within(panel).getByRole("heading", { name: "联测 B" }), {
-    key: "k",
-  });
-  expect(screen.getByRole("region", { name: "联测 A" })).toBe(panel);
-  fireEvent.click(within(panel).getByRole("button", { name: "下一项任务" }));
-  fireEvent.keyDown(within(panel).getByRole("heading", { name: "联测 B" }), {
-    key: "Escape",
-  });
+  const boardRow = queue.getByRole("button", { name: /联测 B/ });
+  fireEvent.click(boardRow);
+  const boardPanel = screen.getByRole("region", { name: "联测 B" });
+  fireEvent.click(
+    within(boardPanel).getByRole("button", { name: "上一项任务" }),
+  );
+  expect(screen.getByRole("region", { name: "联测 A" })).toBe(boardPanel);
+  fireEvent.keyDown(
+    within(boardPanel).getByRole("heading", { name: "联测 A" }),
+    {
+      key: "k",
+    },
+  );
+  expect(screen.getByRole("region", { name: "联测 A" })).toBe(boardPanel);
+  fireEvent.keyDown(
+    within(boardPanel).getByRole("heading", { name: "联测 A" }),
+    {
+      key: "j",
+    },
+  );
+  expect(screen.getByRole("region", { name: "联测 B" })).toBe(boardPanel);
+  expect(within(boardPanel).getByText("2 / 2")).toBeTruthy();
+  fireEvent.keyDown(
+    within(boardPanel).getByRole("heading", { name: "联测 B" }),
+    {
+      key: "k",
+    },
+  );
+  expect(screen.getByRole("region", { name: "联测 A" })).toBe(boardPanel);
+  fireEvent.click(
+    within(boardPanel).getByRole("button", { name: "下一项任务" }),
+  );
+  fireEvent.keyDown(
+    within(boardPanel).getByRole("heading", { name: "联测 B" }),
+    {
+      key: "Escape",
+    },
+  );
   expect(screen.queryByRole("region", { name: "联测 B" })).toBeNull();
-  expect(document.activeElement).toBe(row);
+  expect(document.activeElement).toBe(boardRow);
 });
