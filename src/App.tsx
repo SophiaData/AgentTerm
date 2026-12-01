@@ -1519,7 +1519,7 @@ export default function App() {
             error={tools.error || projects.error}
           />
         )}
-        {!recordsOpen && !currentSession ? (
+        {!recordsOpen && !teamOpen && !currentSession ? (
           <div className="workspace-start">
             <div className="workspace-start-content">
               {launcher.startError ? (
