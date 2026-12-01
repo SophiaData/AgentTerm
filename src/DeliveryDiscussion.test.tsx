@@ -71,8 +71,143 @@ function Harness({
 }
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.useRealTimers();
   vi.resetAllMocks();
+});
+
+it("restores unsent text and unconfirmed sends after renderer restart", async () => {
+  let first = true;
+  let saved = empty();
+  invoke.mockImplementation(async (command, args) => {
+    if (command === "delivery_discussion") return saved;
+    if (first) {
+      first = false;
+      throw new Error("发送未确认");
+    }
+    saved = {
+      ...saved,
+      messages: [{ ...args.request, at: "2026-12-01T02:00:00Z" }],
+    };
+    return saved;
+  });
+  let mounted = render(<Harness />);
+  await ready();
+  enter("跨重启草稿");
+  mounted.unmount();
+  mounted = render(<Harness />);
+  await ready();
+  expect(input().value).toBe("跨重启草稿");
+  submit();
+  expect(await screen.findByText(/发送未确认/)).toBeTruthy();
+  const original = invoke.mock.calls.find(
+    ([command]) => command === "post_delivery_message",
+  )![1];
+  mounted.unmount();
+  render(<Harness />);
+  await ready();
+  expect(input().value).toBe("跨重启草稿");
+  expect(input().readOnly).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "重试发送留言" }));
+  await waitFor(() => expect(input().value).toBe(""));
+  const calls = invoke.mock.calls.filter(
+    ([command]) => command === "post_delivery_message",
+  );
+  expect(calls[1][1]).toEqual(original);
+  expect(
+    JSON.parse(localStorage.getItem("agentterm.delivery-discussion-drafts.v1")!)
+      .drafts,
+  ).toEqual({});
+});
+
+it("reconciles a persisted lost receipt on restart without sending again", async () => {
+  let saved = empty();
+  invoke.mockImplementation(async (command, args) => {
+    if (command === "delivery_discussion") return saved;
+    saved = {
+      ...saved,
+      messages: [{ ...args.request, at: "2026-12-01T02:00:00Z" }],
+    };
+    throw new Error("回执丢失");
+  });
+  const mounted = render(<Harness />);
+  await ready();
+  enter("已落盘但回执丢失");
+  submit();
+  expect(await screen.findByText(/尚未确认保存/)).toBeTruthy();
+  mounted.unmount();
+  render(<Harness />);
+  await ready();
+  expect(screen.getByText("已落盘但回执丢失")).toBeTruthy();
+  expect(input().value).toBe("");
+  expect(
+    invoke.mock.calls.filter(
+      ([command]) => command === "post_delivery_message",
+    ),
+  ).toHaveLength(1);
+});
+
+it("does not send without a durable request when draft storage is full or corrupt", async () => {
+  invoke.mockResolvedValue(empty());
+  render(<Harness />);
+  await ready();
+  const write = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(() => {
+      throw new Error("配额已满");
+    });
+  enter("仍在界面里的草稿");
+  submit();
+  expect(await screen.findByText(/配额已满/)).toBeTruthy();
+  expect(
+    invoke.mock.calls.filter(
+      ([command]) => command === "post_delivery_message",
+    ),
+  ).toHaveLength(0);
+  write.mockRestore();
+  localStorage.setItem("agentterm.delivery-discussion-drafts.v1", "{corrupt");
+  submit();
+  expect(localStorage.getItem("agentterm.delivery-discussion-drafts.v1")).toBe(
+    "{corrupt",
+  );
+  expect(input().value).toBe("仍在界面里的草稿");
+  expect(
+    invoke.mock.calls.filter(
+      ([command]) => command === "post_delivery_message",
+    ),
+  ).toHaveLength(0);
+});
+
+it("refuses a restored request belonging to another task", async () => {
+  const draft = {
+    id: "a".repeat(32),
+    body: "旧任务请求",
+    replyTo: null,
+    label: "",
+  };
+  localStorage.setItem(
+    "agentterm.delivery-discussion-drafts.v1",
+    JSON.stringify({
+      schema: 1,
+      drafts: {
+        "source:A": {
+          draft,
+          pending: { ...draft, taskId: "B", context: "source:B" },
+        },
+      },
+    }),
+  );
+  invoke.mockResolvedValue(empty());
+  render(<Harness />);
+  await ready();
+  fireEvent.click(screen.getByRole("button", { name: "重试发送留言" }));
+  expect(await screen.findByText(/当前任务来源不一致/)).toBeTruthy();
+  expect(input().value).toBe("旧任务请求");
+  expect(
+    invoke.mock.calls.filter(
+      ([command]) => command === "post_delivery_message",
+    ),
+  ).toHaveLength(0);
 });
 const input = () =>
   screen.getByRole("textbox", { name: "留言内容" }) as HTMLTextAreaElement;
