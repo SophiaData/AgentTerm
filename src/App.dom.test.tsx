@@ -264,7 +264,7 @@ describe("App interactions", () => {
     expect(
       screen.queryByRole("complementary", { name: "项目与会话" }),
     ).toBeNull();
-    await user.click(screen.getByRole("button", { name: "新建任务计划" }));
+    await user.click(screen.getByRole("button", { name: "新建任务" }));
     expect(
       await screen.findByRole("heading", { name: "任务工作台" }),
     ).toBeTruthy();

@@ -132,6 +132,85 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
+it("keeps new submissions in the work list while occupied and follows the one registered task", async () => {
+  const source = view("planApproval");
+  const originalOccupancy = JSON.stringify(source.occupancy);
+  const current = {
+    ...source,
+    submissions: {
+      context: "fixture",
+      entries: [] as import("./TaskSubmission").Submission[],
+    },
+  };
+  invoke.mockImplementation(async (command, args) => {
+    if (command === "delivery_view") return structuredClone(current);
+    if (command === "task_creation_options")
+      return {
+        types: [{ id: "2".repeat(24), name: "任务", required: [] }],
+        parents: [{ id: "1".repeat(24), title: "父需求" }],
+        nextPageToken: null,
+      };
+    if (command === "submit_delivery_task") {
+      const entry = {
+        input: args.input,
+        status: "pending" as const,
+        createdAt: "2026-12-01T00:00:00Z",
+        updatedAt: "2026-12-01T00:00:00Z",
+        attempts: 0,
+        taskId: null,
+        error: null,
+      };
+      current.submissions.entries.push(entry);
+      return entry;
+    }
+    throw Error(command);
+  });
+  listen.mockResolvedValue(() => {});
+  render(<TeambitionDelivery projects={[]} onChooseProject={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "新建任务" }));
+  await screen.findByRole("option", { name: "任务" });
+  fireEvent.change(screen.getByRole("textbox", { name: "任务标题" }), {
+    target: { value: "新增排队需求" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "选择父任务" }));
+  fireEvent.click(screen.getByRole("option", { name: "父需求" }));
+  fireEvent.change(screen.getByRole("combobox", { name: "任务类型" }), {
+    target: { value: "2".repeat(24) },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "创建任务" }));
+  await screen.findByRole("region", { name: "任务登记详情" });
+  expect(JSON.stringify(current.occupancy)).toBe(originalOccupancy);
+  fireEvent.click(screen.getByRole("button", { name: "返回队列" }));
+  const row = await screen.findByRole("button", {
+    name: "新增排队需求 · 等待登记",
+  });
+  fireEvent.click(row);
+  const entry = current.submissions.entries[0];
+  entry.status = "registered";
+  entry.taskId = "3".repeat(24);
+  current.entries.push({
+    ...current.entries[0],
+    id: entry.taskId,
+    task: {
+      ...current.entries[0].task,
+      source: { ...current.entries[0].task.source, title: entry.input.title },
+    },
+  });
+  fireEvent(window, new Event("focus"));
+  await screen.findByRole("region", { name: "新增排队需求" });
+  expect(screen.queryByRole("region", { name: "任务登记详情" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "返回队列" }));
+  expect(
+    screen.getAllByRole("button", { name: /新增排队需求 ·/ }),
+  ).toHaveLength(1);
+  expect(JSON.stringify(current.occupancy)).toBe(originalOccupancy);
+  expect(
+    invoke.mock.calls.some(([cmd]) =>
+      /approval|action|reserve|claim/.test(cmd),
+    ),
+  ).toBe(false);
+});
+
 it("keeps a local occupied task in the same list, inbox and project view with its original identity", async () => {
   const fixture = view("planApproval");
   const current = {

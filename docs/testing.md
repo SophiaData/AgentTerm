@@ -1,12 +1,48 @@
 # Testing policy
 
+## 2026-12-02 · 并行实施约定
+
+- 用户已取消本任务的固定三并发限制。后续子代理按独立文件写集并行，主线程负责契约整合和最终自检；同一文件不由多个代理同时修改，测试仍保持单worker，完整质量门和打包走 GitHub Actions。
+
+## 2026-12-02 · Multica 对齐第一批界面与登记链（开发中）
+
+- 本轮完成接单工作台、任务登记编辑器和登记发件箱的第一批对齐。工作台把收件箱原因、当前卡点和可执行动作放到任务详情前段，登记编辑器改为标题/描述/属性/底部操作的连续编辑布局，登记请求继续沿用持久 request id、来源绑定、回执核对和三轮上限。对应源码为 `src/TeambitionDelivery.tsx`、`src/styles.css`、`src/TaskSubmission.tsx`、`src/TaskSubmission.css`、`src-tauri/src/delivery/submissions.rs`。
+- `pnpm test src/TaskSubmission.test.tsx src/TeambitionDelivery.test.tsx src/App.dom.test.tsx --run`：3 个文件、38 项通过。`pnpm exec tsc --noEmit`、目标文件 Prettier、目标文件 `git diff --check` 通过。前端共享浏览器已核对登记编辑器 1280×800、360×540、320×400 三种尺寸，以及工作台 430、900、1000、1440、1951 像素宽度的布局和横向溢出。
+- 本轮没有真实写入 Teambition，没有在 Windows 安装版验收，也没有本地运行 Cargo。此前本地 Cargo 编译因磁盘空间不足中止，失败 target 已移出工作区并送回收站。Rust 定向测试、`pnpm check`、三端质量门和 Windows 打包统一等待 GitHub Actions，不把前端绿灯或历史 CI 当成本轮完整通过。
+- 当前状态仍是开发增量，未打包、未替换日常版、未完成人工上线审批。真实 Teambition 写入、Windows 原生重启恢复、同尺寸安装版对照和 GitHub Actions 回执仍待完成。
+
+## 2026-12-01 · Multica全量源码阅读（非测试或产品验收）
+
+- 本批增量：mutation/wakeup两分册已收回并由主线程核对冻结摘要、24份源文件原始SHA及固定Git内容、行段合法性和pending为空；12/18/1908与12/34/3417分别为文件/记录/唯一正文行，非全仓新增或全文覆盖。主线程新增12份外围参考及7份目标文件的行段记录，参考内容与固定Git基线一致；20份此前涉及产品源码摘要不变。仅资料核对，尚未作本批增量独立cc审阅，前两次PASS不涵盖新增内容；产品/业务/浏览器/打包未运行，R0未整体完成。
+
+- 本批文档收束：9份资料C1与链接检查通过，后补snapshot/client两文件工作树SHA及固定Git blob核对通过，20份涉及产品源码保持本轮起点摘要。cc首次清单门禁PASS，第二次REST/Decided新增差异门禁PASS，另一名子代理只读复核无阻塞；均只限文档表面，非R0结束/产品可用。非阻塞建议和未验范围保存在阅读backups下`alignment-plan-gate-result.md`、`alignment-plan-gate-delta-result.md`、`alignment-plan-peer-review.md`，未为消建议扩改。资料待提交；持久唤醒补读已派发，未收回不计覆盖。
+- 本批新增[实施清单](multica-alignment-plan.md)，包含26项页面/功能、目标源码映射、阶段出口、12条真实验收路径及7类研究缺口。前后端原冻结交接文档和证据摘要已与status核对一致；前端补充11份正文/124段的SHA与行段检查通过，主账本仍551份/6183600字符且pending为空；20份涉及产品文件SHA未变，先行7份文档C1、C1自测5项和指定文档diff检查通过。最终9份资料检查及只读评审结果见上条，回执为`backups/multica-source-read-20261201/alignment-plan-selfcheck.json`。产品未改、未运行产品测试、未打包或替换；不能以清单存在宣称全仓参考闭合或全面达标。
+- 审核补充12份（11正文＋1定位）/27条记录的原始SHA、固定Git blob和冻结文件一致；重复阅读引用95行单列，不计额外覆盖。主线程检查曾因错误假设“粗读无重叠、所有记录均正文”失败两次；按原证据schema修正检查后通过，未改证据或降低产品门禁。审核机制已并入P14/P22，完整调用方和外围依赖仍待读。
+- 平台后补44份，实际查看参考文件累计108份，另有2份AgentTerm对应源码；新增恢复/退出/更新调用边界、runtime状态动作、表单/附件、协作和示例。108份参考与2份目标SHA、行段范围/无重叠、摘要计数核对PASS；指定文档`git diff --check`退出0，全文账本551份/6183600字符且pending为空。仅资料一致性和主线程自检，未运行产品/安装/业务操作、未增加全文ack，未作独立review；资料待提交。
+- 用户最新允许粗读；后续采用全仓模块梳理和核心链精读，二者分开记证据。粗读的索引/检索/抽查不增加全文ack，测试正文阅读不计测试通过。第三组34/36份精读及两篇文档已通过固定HEAD、文件集合/SHA、连续偏移、主账本无重叠及文档证据核对，并归档为0271–0286。
+- 固定`35b54a3`基线，主账本至0286已确认551个完整文本、6183600字符，pending为空；全量9403个文本、83510496字符未读完。用户允许本任务最高3并发，三轮支路217份保留reader；派发与未整合读数不计覆盖。主线程平台粗读独立保留文件/行段/SHA；所读浏览器侧栏越界用例、静态UI检查及构建脚本均未执行，不当作产品验证。
+- 本次资料一致性检查退出0：平台粗读64个参考文件及2个AgentTerm对应文件SHA、行段边界/不重叠、全文账本551份/6183600字符、pending为空及模块索引计数一致；指定文档`git diff --check`退出0。范围仅阅读资料，不是产品测试或独立review；资料待提交。
+- 本段补齐收件箱视图目录60个文本、通知偏好核心目录8个文本、服务端inbox目录12个文本及通知类型；前段适配器/daemon覆盖保留。完整范围见[阅读记录](multica-source-audit.md)，交互、数据流及对齐要求见[实现参考](multica-implementation-reference.md)。全量阅读结束前不进入实现；测试源码只读不计通过。主页面mock宽度/详情、虚拟列表假渲染、fake API/SQL计数和内存事件测试不算实际浏览器或数据库证据。
+- 后补通知偏好handler、测试与SQL：按字段合并和跨工作区prompt规则已记录。其测试设计包含数据库持久回读，数据库缺失会skip；本轮未运行，不能计为实际持久验证。阅读文档已回读，账本偏移连续、无pending；这只验证资料一致性。
+- 后补收件箱handler/SQL/10份测试、inboxread与指标、Agent权限入口。测试设计含DB回读、事务持锁、等时间分页与两类身份共享汇总；只读未运行。到期用SQL改时间、trim用手动Flush、guard单测fake Tx、handoff逆序顺序调用，均不作为实机或实际并发通过。
+- 本段补齐handler主文件、私有项目关系测试、projectaccess及11份middleware实现/测试。Auth测试有Redis依赖与skip，Cloud多数用fake服务，workspace测试仅公开resolver且需DB；未运行，不作为鉴权/数据库/浏览器证据。两个resolver实际优先级不同已记录；主线程整合子代理资料不等于独立review。
+- 后补三类Auth缓存及测试、集合/草稿24份与搜索索引/命令20份全文和设计资料。UI测试人工尺寸、内存IndexStore/FakeServer、Redis TTL读数断言不等于实际视觉/持久性/自然过期通过；本轮均未运行。第二组已校验无pending、44份SHA和文档表一致、偏移连续，主账本合并为0257–0270。
+- 本轮只更新文档和阅读账本，未改产品代码、未运行Multica/AgentTerm测试、未打包替换或作达标验收。此前产品增量及其未验范围保留如下。
+
+## 2026-12-01 · 统一创建与登记队列（开发中）
+
+- 新建窗口先将请求持久保存到绑定来源的本机发件箱，后台借既有采集时钟登记Teambition。原每小时扫描、Issue查重、单占用及审批保持原路径。创建意图写入后只核对标记，重启/回执丢失不重复创建；前三轮后挂起，原名单不自动扩大。
+- 相关前端3文件38项通过，含请求复用、跨重挂载恢复、已保存回执接回、身份冲突、10秒超时/迟到响应隔离、离线草稿、夜间不读外部、必填/存储失败、已占用时创建和转入同一交付详情。故意把重试改为新请求ID后 `reuses the original request` 失败退出1；原文件按SHA-256字节恢复，38项再次通过。类型、定向ESLint、Rust格式、15项模板契约和11份代码C1通过。新增5项Rust测试待CI执行，尚不计通过。
+- 共享浏览器实际操作本机Multica手动/智能体创建、状态/父任务入口，未提交其空表单。AgentTerm真实React与合成IPC完成父任务选择、创建、同列表详情和返回焦点；占用仍为 `local-order`。旧表单/详情CSS覆盖、顶栏文字重叠已修；父任务保留选中标题并通过受控命令打开原单。740×565创建窗口截图 `E:/local-services/agentterm-create-740-verified.png` 已查看，登记详情正文与属性clientWidth/scrollWidth均660px。宽页修正图 `agentterm-submission-detail-wide-fixed-20261201.png` 已查看；旧错位截图不计视觉通过。Multica本轮截图与DOM状态不同步，不当创建窗口视觉通过依据；浏览器后台稳定等待失败时使用DOM触发，不能称原生鼠标验收。
+- 尚未打包替换日常版；真实Teambition写入、Windows持久文件与创建全链路未验。主Agent串行自检，未作独立cc PASS，整体Multica对齐未完成。
+
 ## 2026-12-01 · 本地历史任务回看（开发验证）
 
 - 本地任务结束占用后进入统一工作列表的“已结束”组，按原任务身份打开原计划、实际执行事件与登记产物；不暴露恢复或执行入口，不称验收通过。后端固定目录分页，跳过当前占用和受管单；身份异常、损坏、文件摘要不符时失败关闭或明确提示。账本历史读取不初始化、压缩或修复数据。
 - `pnpm test -- src/LocalTaskHistory.test.tsx src/teambitionDelivery.test.tsx src/taskWorkbench.test.tsx src/App.dom.test.tsx`：最终63项通过。新增覆盖只读命令范围、原任务身份、项目归属、分页失败重试、迟到文档/文件/列表响应隔离和10秒超时；App整合验证已结束任务进入同一详情，返回焦点落原行。新App用例先后因定位到两个入口、夹具缺少扫描时间字段失败；限定导航范围并补齐后14项通过，未改弱产品行为断言。
 - 去掉历史文档代次核对后，`rejects document identity` 预期失败退出1；恢复后SHA-256与原字节一致，63项回归通过。类型、定向ESLint、Rust格式、15项模板契约和11份代码的C1字节检查通过。最初直接调用不正确的Python测试文件模式返回0 tests，未计入通过；改用仓库 `node scripts/contract_tests.mjs` 得到15项实测。
 - 共享浏览器以真实React与合成IPC操作历史列表、详情、文件预览和返回，返回焦点为原 `local:10:history-order`，当前合成占用不变。宽页正文clientWidth/scrollWidth均1215px；740×565容器正文两者均660px，滚动可见属性与执行记录。截图已查看：`E:/local-services/agentterm-local-history-wide-20261201.png`、`E:/local-services/agentterm-local-history-740-20261201.png`。元素截图因后台稳定等待超时，随后用同一共享页面的裁切截图成功；不冒称原生Windows鼠标验收。
-- 新增5项Rust回归涵盖分页/损坏/身份伪装、重复代次、缺账本、重启只读/产物摘要、接近压缩阈值不改账本。`985a5e4` 的 [CI46584393096](https://github.com/SophiaData/AgentTerm/actions/runs/46584393096) 中 Windows、macOS成功；Windows日志逐项确认5项通过，前端297项、Rust桌面281项、TUI18项通过，17个ignored不计通过。Ubuntu在既有讨论并发用例失败：一次发送等候设置锁超过160ms，返回“接单设置正在更新”。本次保留两次并发都成功且只落一条的原断言，改为同次讨论锁共用1秒有界竞争预算，其他I/O错误立即返回；新增250ms短竞争保存成功及持续占用超时不写记录的回归。修复后完整CI待核对。
+- 新增5项Rust回归涵盖分页/损坏/身份伪装、重复代次、缺账本、重启只读/产物摘要、接近压缩阈值不改账本。`985a5e4` 的 [CI46584393096](https://github.com/SophiaData/AgentTerm/actions/runs/46584393096) 中 Windows、macOS成功；Windows日志逐项确认5项通过，前端297项、Rust桌面281项、TUI18项通过，17个ignored不计通过。Ubuntu在既有讨论并发用例失败：一次发送等候设置锁超过160ms，返回“接单设置正在更新”。本次保留两次并发都成功且只落一条的原断言，改为同次讨论锁共用1秒有界竞争预算，其他I/O错误立即返回；新增250ms短竞争保存成功及持续占用超时不写记录的回归。修复提交 `c7fdbcc` 的 [CI46585120469](https://github.com/SophiaData/AgentTerm/actions/runs/46585120469) 三端均成功；Ubuntu日志逐项核对5项历史及两项讨论锁回归通过（前端297、桌面Rust283 passed/4 ignored、TUI20）。
 - 主Agent自检，未作独立cc PASS；尚未打包或替换日常版，Windows历史页与真实任务只读验收未完成，整体对齐仍未达标。
 
 ## 2026-12-01 · 本地任务进入统一工作视图（开发中）

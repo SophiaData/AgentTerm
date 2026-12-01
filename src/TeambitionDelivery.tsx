@@ -3,6 +3,13 @@ import AcpRichText from "./acp/AcpRichText";
 import DeliveryIcon from "./DeliveryIcon";
 import { useLocalTaskHistory } from "./LocalTaskHistory";
 import {
+  TaskCreateDialog,
+  SubmissionDetail,
+  submissionStatus,
+  type Submission,
+  type SubmissionView,
+} from "./TaskSubmission";
+import {
   DiscussionComposer,
   useDeliveryDiscussion,
 } from "./DeliveryDiscussion";
@@ -110,6 +117,7 @@ interface Flow {
 
 interface Entry {
   id: string;
+  submission?: Submission;
   local?: {
     taskId: string;
     generation: number;
@@ -125,7 +133,8 @@ interface Entry {
     eligible: boolean;
     registrationError?: string;
     registration: {
-      state: "pending" | "posting" | "ambiguous" | "linked" | "local";
+      state:
+        "pending" | "posting" | "ambiguous" | "linked" | "local" | "submission";
       issue?: { number: number; closed: boolean };
     };
     flow: Flow | null;
@@ -157,6 +166,8 @@ interface View {
   } | null;
   active: Entry | null;
   entries: Entry[];
+  submissions?: SubmissionView | null;
+  submissionError?: string | null;
 }
 
 type Lookup = { id: string; title: string | null; reason: string };
@@ -176,6 +187,11 @@ function isEnded(entry: Entry) {
 }
 
 function taskGroup(entry: Entry, view: View): TaskGroup {
+  if (entry.submission)
+    return entry.submission.attempts >= 3 ||
+      entry.submission.status === "uncertain"
+      ? "attention"
+      : "queued";
   if (entry.local)
     return entry.local.history
       ? "ended"
@@ -214,6 +230,13 @@ function matchesTask(entry: Entry, words: string[]) {
 }
 
 function taskStatus(entry: Entry, view: View) {
+  if (entry.submission)
+    return submissionStatus(
+      entry.submission,
+      view.settings,
+      view.paused,
+      view.enabled,
+    );
   if (entry.local)
     return entry.local.history
       ? "已结束占用"
@@ -265,6 +288,8 @@ function nextTaskStep(
   view: View,
   occupantTitle: string,
 ): TaskStep {
+  if (entry.submission)
+    return { title: taskStatus(entry, view), detail: entry.submission.error };
   const { task } = entry;
   const flow = task.flow;
   const title = taskStatus(entry, view);
@@ -370,6 +395,9 @@ function TaskRow({
 }) {
   const issue = entry.task.registration.issue;
   const status = taskStatus(entry, view);
+  const agent =
+    entry.id === view.active?.id &&
+    assignedAgent(entry.task.flow, view.settings);
   const blocker = entry.local
     ? undefined
     : nextTaskStep(entry, view, occupantTitle).blocker;
@@ -393,7 +421,13 @@ function TaskRow({
       >
         <StatusMark tone={taskTone(entry, view)} />
         <span className="delivery-row-identifier">
-          {entry.local ? "本地" : issue ? `#${issue.number}` : "TB"}
+          {entry.submission
+            ? "登记"
+            : entry.local
+              ? "本地"
+              : issue
+                ? `#${issue.number}`
+                : "TB"}
         </span>
         <span className="delivery-row-copy">
           <span className="delivery-row-title" title={entry.task.source.title}>
@@ -410,6 +444,11 @@ function TaskRow({
           )}
         </span>
         <span className="delivery-row-properties">
+          {agent && (
+            <span className="delivery-row-project" title="本阶段负责人">
+              {agents[agent]}
+            </span>
+          )}
           {projectLabel && (
             <span className="delivery-row-project" title={projectLabel}>
               {projectLabel}
@@ -730,6 +769,7 @@ export default function TeambitionDelivery({
   const [lookupInput, setLookupInput] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [localPage, setLocalPage] = useState<Entry | "new" | null>(null);
+  const [creating, setCreating] = useState(false);
   const discussionEntry =
     view?.active?.id === selectedId
       ? view.active
@@ -835,7 +875,9 @@ export default function TeambitionDelivery({
       (row || search.current)?.focus();
     }
     if (target?.area === "toolbar") {
-      toolTrigger.current?.focus();
+      const trigger = toolTrigger.current;
+      if (trigger?.isConnected && !trigger.closest("[hidden]")) trigger.focus();
+      else navigationToggle.current?.focus();
       toolTrigger.current = null;
     }
     focusTarget.current = null;
@@ -844,6 +886,21 @@ export default function TeambitionDelivery({
   useEffect(() => {
     if (visible) void refresh();
   }, [visible]);
+
+  useEffect(() => {
+    const registered = view?.submissions?.entries.find(
+      (entry) => `submission:${entry.input.id}` === selectedId,
+    )?.taskId;
+    if (
+      registered &&
+      (view?.active?.id === registered ||
+        view?.entries.some((entry) => entry.id === registered))
+    ) {
+      setSelectedId((current) =>
+        current === selectedId ? registered : current,
+      );
+    }
+  }, [view, selectedId]);
 
   useEffect(() => {
     const dismissMenu = (event: Event) => {
@@ -946,6 +1003,25 @@ export default function TeambitionDelivery({
     ...(localTask ? [localTask] : []),
     ...(active ? [active] : []),
     ...entries,
+    ...(view.submissions?.entries ?? [])
+      .filter(
+        (item) =>
+          !item.taskId ||
+          (active?.id !== item.taskId &&
+            !entries.some((entry) => entry.id === item.taskId)),
+      )
+      .map((item): Entry => ({
+        id: `submission:${item.input.id}`,
+        submission: item,
+        planVersion: null,
+        observedOnly: true,
+        task: {
+          source: { title: item.input.title, note: item.input.note },
+          eligible: true,
+          registration: { state: "submission" },
+          flow: null,
+        },
+      })),
     ...history.items
       .filter((item) => item.generation !== occupancy?.generation)
       .map((item): Entry => ({
@@ -1005,6 +1081,13 @@ export default function TeambitionDelivery({
   );
   const selected =
     tasks.find((item) => item.id === selectedId) ??
+    tasks.find((item) =>
+      view.submissions?.entries.some(
+        (submission) =>
+          `submission:${submission.input.id}` === selectedId &&
+          submission.taskId === item.id,
+      ),
+    ) ??
     (localPage && localPage !== "new" ? localPage : undefined);
   const selectedIndex = shownTasks.findIndex(
     (item) => item.id === selected?.id,
@@ -1035,6 +1118,8 @@ export default function TeambitionDelivery({
   const inspectorOpen = !!(toolPanel || selected || localPage);
   const detailOpen = !!(selected || localPage) && !toolPanel;
   const localOpen = !!localPage && !toolPanel;
+  const managedInspector =
+    inspectorOpen && !localOpen && (!selected?.submission || toolPanel);
   const issue = selected?.task.registration.issue;
   const lastRun = selectedFlow?.attempts.at(-1);
   const configuredAgent = assignedAgent(selectedFlow ?? null, settings);
@@ -1045,8 +1130,8 @@ export default function TeambitionDelivery({
     !selectedFlow?.hold &&
     lastRun &&
     ["running", "processing"].includes(lastRun.outcome);
-  const project =
-    selected && projects.find((item) => item.id === taskProjectId(selected));
+  const selectedProjectId = selected && taskProjectId(selected);
+  const project = projects.find((item) => item.id === selectedProjectId);
   const scanTime =
     view.lastScanAt ??
     (view.lastScanSlot === null ? null : view.lastScanSlot * 3_600_000);
@@ -1064,6 +1149,7 @@ export default function TeambitionDelivery({
         view.configError,
         view.error,
         view.ledgerError,
+        view.submissionError,
       ].filter(Boolean),
     ),
   ];
@@ -1099,6 +1185,11 @@ export default function TeambitionDelivery({
         : "active";
 
   const manual = occupancy && !occupancy.managed;
+  const inboxTasks = tasks.filter(
+    (entry) => taskGroup(entry, view) === "attention",
+  );
+  const legacyRecovery =
+    manual && occupancy.recoveryRequired && !localTask && !!onOpenManual;
   const waitingCount =
     grouped.find((group) => group.id === "queued")?.count ?? 0;
   const occupantTitle =
@@ -1119,6 +1210,7 @@ export default function TeambitionDelivery({
     selected && !selected.local && nextTaskStep(selected, view, occupantTitle);
 
   const selectTask = (id: string) => {
+    if (compactNavigation && navigationOpen) setNavigationOpen(false);
     const local = tasks.find((task) => task.id === id && task.local);
     if (local && !renderLocalTask) {
       onOpenManual?.();
@@ -1171,6 +1263,7 @@ export default function TeambitionDelivery({
       closeInspector();
       return;
     }
+    if (compactNavigation && navigationOpen) setNavigationOpen(false);
     toolTrigger.current = trigger ?? (document.activeElement as HTMLElement);
     focusTarget.current = { area: "detail" };
     setToolPanel(panel);
@@ -1254,6 +1347,11 @@ export default function TeambitionDelivery({
     setToolPanel(null);
   };
 
+  const queueReadError =
+    readError || view.ledgerError || view.submissionError || view.error;
+  const queueUncertain = queueReadError || view.configError || scanFailure;
+  const scanDisabled = controlsBusy || view.paused || view.scanning;
+  const scanNow = () => void run(() => invoke<void>("scan_delivery_now"), true);
   const intakeTools = (
     <>
       {settings && (
@@ -1270,12 +1368,10 @@ export default function TeambitionDelivery({
         <button
           type="button"
           className="delivery-toolbar-button delivery-scan-button"
-          disabled={controlsBusy || view.paused || view.scanning}
+          disabled={scanDisabled}
           title={view.paused ? "北京时间 08:00 恢复扫描" : "立即扫描"}
           aria-label={view.scanning ? "扫描中…" : "立即扫描"}
-          onClick={() =>
-            void run(() => invoke<void>("scan_delivery_now"), true)
-          }
+          onClick={scanNow}
         >
           <DeliveryIcon name="sync" />
           <span>{view.scanning ? "扫描中…" : "立即扫描"}</span>
@@ -1305,12 +1401,16 @@ export default function TeambitionDelivery({
           <DeliveryIcon name="terminal" />
         </div>
         <div className="delivery-rail-actions">
-          {renderLocalTask && (
+          {(view.submissions || renderLocalTask) && (
             <button
               type="button"
-              aria-label="新建任务计划"
-              title="新建任务计划"
+              aria-label="新建任务"
+              title="新建任务"
               onClick={() => {
+                if (view.submissions && settings) {
+                  setCreating(true);
+                  return;
+                }
                 focusTarget.current = { area: "detail" };
                 setLocalPage("new");
                 setSelectedId(null);
@@ -1411,38 +1511,48 @@ export default function TeambitionDelivery({
         </div>
         <section className="delivery-inbox" aria-label="待处理收件箱">
           <h3>收件箱</h3>
-          {manual &&
-            occupancy.recoveryRequired &&
-            !localTask &&
-            onOpenManual && (
-              <button
-                type="button"
-                onClick={openLocalTask}
-                aria-label="核实本地任务"
-              >
-                <StatusMark tone="waiting" />
-                <span title={occupantTitle}>{occupantTitle}</span>
-                <small>待核实</small>
-              </button>
-            )}
-          {tasks
-            .filter((entry) => taskGroup(entry, view) === "attention")
-            .map((entry) => (
-              <button
-                key={entry.id}
-                type="button"
-                onClick={() => selectTask(entry.id)}
-                aria-current={selected?.id === entry.id ? "true" : undefined}
-                aria-label={`处理 ${entry.task.source.title}`}
-              >
-                <StatusMark tone={taskTone(entry, view)} />
-                <span title={entry.task.source.title}>
-                  {entry.task.source.title}
-                </span>
-              </button>
-            ))}
-          {!tasks.some((entry) => taskGroup(entry, view) === "attention") &&
-            !(manual && occupancy.recoveryRequired) && <p>暂无待处理事项</p>}
+          {legacyRecovery && (
+            <button
+              type="button"
+              onClick={onOpenManual}
+              aria-label="核实本地任务"
+            >
+              <StatusMark tone="waiting" />
+              <span title={occupantTitle}>{occupantTitle}</span>
+              <small>待核实</small>
+            </button>
+          )}
+          {inboxTasks.slice(0, 4).map((entry) => (
+            <button
+              key={entry.id}
+              type="button"
+              onClick={() => selectTask(entry.id)}
+              aria-current={selected?.id === entry.id ? "true" : undefined}
+              aria-label={`处理 ${entry.task.source.title}`}
+            >
+              <StatusMark tone={taskTone(entry, view)} />
+              <span title={entry.task.source.title}>
+                {entry.task.source.title}
+              </span>
+              <small>{taskStatus(entry, view)}</small>
+            </button>
+          ))}
+          {inboxTasks.length > 4 && (
+            <button
+              type="button"
+              onClick={() => {
+                setQuery("");
+                setCollapsed((prior) =>
+                  prior.filter((id) => id !== "attention"),
+                );
+                chooseView("attention");
+              }}
+            >
+              查看全部待处理（{inboxTasks.length}）
+              <DeliveryIcon name="right" />
+            </button>
+          )}
+          {!inboxTasks.length && !legacyRecovery && <p>暂无待处理事项</p>}
         </section>
         <details className="delivery-sidebar-section" open>
           <summary>
@@ -1498,7 +1608,13 @@ export default function TeambitionDelivery({
               ))}
             </nav>
           ) : (
-            <p className="delivery-sidebar-empty">尚未配置接单项目</p>
+            <button
+              type="button"
+              className="delivery-text-button"
+              onClick={(event) => showTool("settings", event.currentTarget)}
+            >
+              设置接单项目
+            </button>
           )}
         </details>
 
@@ -1624,7 +1740,31 @@ export default function TeambitionDelivery({
                 </p>
               ))}
             </div>
-            {readError && (
+            {view.configError && toolPanel !== "settings" && (
+              <button
+                type="button"
+                className="delivery-text-button"
+                onClick={(event) => showTool("settings", event.currentTarget)}
+              >
+                检查接单配置
+              </button>
+            )}
+            {scanFailure &&
+              settings &&
+              view.enabled &&
+              !view.configError &&
+              !readError && (
+                <button
+                  type="button"
+                  className="delivery-text-button"
+                  disabled={scanDisabled}
+                  onClick={scanNow}
+                  title={view.paused ? "北京时间 08:00 恢复扫描" : undefined}
+                >
+                  重试扫描
+                </button>
+              )}
+            {queueReadError && (
               <button
                 type="button"
                 className="ghost-button"
@@ -1810,13 +1950,44 @@ export default function TeambitionDelivery({
                   </button>
                 </div>
               ) : (
-                <p className="delivery-empty">
-                  {settings
-                    ? scanTime === null
-                      ? "首次扫描后显示符合条件的子任务。"
-                      : "当前没有待接手的子任务。"
-                    : "配置 Teambition 来源后即可查看队列。"}
-                </p>
+                <div className="delivery-list-empty">
+                  <p>
+                    {queueUncertain
+                      ? "暂时无法确认队列状态。"
+                      : settings
+                        ? scanTime === null
+                          ? "首次扫描后显示符合条件的子任务。"
+                          : "当前没有待接手的子任务。"
+                        : "配置 Teambition 来源后即可查看队列。"}
+                  </p>
+                  {settings && view.enabled && !queueUncertain ? (
+                    <button
+                      type="button"
+                      className="delivery-text-button"
+                      disabled={controlsBusy || view.scanning || view.paused}
+                      title={
+                        view.paused ? "北京时间 08:00 恢复查单" : undefined
+                      }
+                      onClick={(event) =>
+                        showTool("lookup", event.currentTarget)
+                      }
+                    >
+                      按原单查找
+                    </button>
+                  ) : (
+                    !queueUncertain && (
+                      <button
+                        type="button"
+                        className="delivery-text-button"
+                        onClick={(event) =>
+                          showTool("settings", event.currentTarget)
+                        }
+                      >
+                        设置接单来源
+                      </button>
+                    )
+                  )}
+                </div>
               )}
               {history.before !== null && (
                 <button
@@ -1898,7 +2069,19 @@ export default function TeambitionDelivery({
               )}
             </section>
           )}
-          {inspectorOpen && !localOpen && (
+          {selected?.submission && !toolPanel && view.submissions && (
+            <SubmissionDetail
+              key={selected.id}
+              entry={selected.submission}
+              context={view.submissions.context}
+              settings={settings}
+              paused={view.paused}
+              enabled={view.enabled}
+              onBack={closeInspector}
+              onChanged={() => void refresh()}
+            />
+          )}
+          {managedInspector && (
             <section
               className="delivery-inspector"
               data-page={detailOpen || undefined}
@@ -2225,6 +2408,71 @@ export default function TeambitionDelivery({
                             领取后生成方案与工作项
                           </p>
                         )}
+                        {nextStep && (
+                          <section
+                            aria-label="当前进度"
+                            className="delivery-next-step"
+                            data-tone={nextStep.tone}
+                          >
+                            <div className="delivery-next-copy">
+                              <h3>{nextStep.title}</h3>
+                              {nextStep.detail && (
+                                <p
+                                  role={
+                                    selectedFlow?.hold ? "alert" : undefined
+                                  }
+                                >
+                                  {nextStep.detail}
+                                </p>
+                              )}
+                            </div>
+                            {nextStep.action === "manual" &&
+                              (renderLocalTask || onOpenManual) && (
+                                <button
+                                  type="button"
+                                  className="primary-button"
+                                  onClick={openLocalTask}
+                                >
+                                  {occupancy?.recoveryRequired
+                                    ? "去核实本地任务"
+                                    : "打开本地任务"}
+                                </button>
+                              )}
+                            {nextStep.action === "current" && active && (
+                              <button
+                                type="button"
+                                className="ghost-button"
+                                onClick={() => selectTask(active.id)}
+                              >
+                                打开占用任务
+                              </button>
+                            )}
+                            {nextStep.action === "settings" && (
+                              <button
+                                type="button"
+                                className="ghost-button"
+                                onClick={() => showTool("settings")}
+                              >
+                                打开接单设置
+                              </button>
+                            )}
+                            {selectedIsActive && selectedFlow && (
+                              <TaskActions
+                                key={`${selected.id}:${selectedFlow.stage}:${selectedFlow.revision}`}
+                                entry={selected}
+                                flow={selectedFlow}
+                                disabled={
+                                  controlsBusy ||
+                                  !view.enabled ||
+                                  !!settings?.previewOnly ||
+                                  !!view.ledgerError ||
+                                  !!view.configError
+                                }
+                                onAction={act}
+                              />
+                            )}
+                          </section>
+                        )}
                         <section
                           className="delivery-activity"
                           aria-label="任务动态"
@@ -2260,85 +2508,6 @@ export default function TeambitionDelivery({
                                 : undefined
                             }
                           />
-                          {nextStep && (
-                            <div
-                              className="delivery-status-entry"
-                              data-ended={isEnded(selected) || undefined}
-                            >
-                              <header className="delivery-message-header">
-                                <span
-                                  className="delivery-avatar"
-                                  aria-hidden="true"
-                                >
-                                  <DeliveryIcon name="local" />
-                                </span>
-                                <strong>AgentTerm</strong>
-                                <span>当前进度</span>
-                              </header>
-                              <div
-                                className="delivery-next-step"
-                                data-tone={nextStep.tone}
-                              >
-                                <div className="delivery-next-copy">
-                                  <h3>{nextStep.title}</h3>
-                                  {nextStep.detail && (
-                                    <p
-                                      role={
-                                        selectedFlow?.hold ? "alert" : undefined
-                                      }
-                                    >
-                                      {nextStep.detail}
-                                    </p>
-                                  )}
-                                </div>
-                                {nextStep.action === "manual" &&
-                                  (renderLocalTask || onOpenManual) && (
-                                    <button
-                                      type="button"
-                                      className="primary-button"
-                                      onClick={openLocalTask}
-                                    >
-                                      {occupancy?.recoveryRequired
-                                        ? "去核实本地任务"
-                                        : "打开本地任务"}
-                                    </button>
-                                  )}
-                                {nextStep.action === "current" && active && (
-                                  <button
-                                    type="button"
-                                    className="ghost-button"
-                                    onClick={() => selectTask(active.id)}
-                                  >
-                                    打开占用任务
-                                  </button>
-                                )}
-                                {nextStep.action === "settings" && (
-                                  <button
-                                    type="button"
-                                    className="ghost-button"
-                                    onClick={() => showTool("settings")}
-                                  >
-                                    打开接单设置
-                                  </button>
-                                )}
-                                {selectedIsActive && selectedFlow && (
-                                  <TaskActions
-                                    key={`${selected.id}:${selectedFlow.stage}:${selectedFlow.revision}`}
-                                    entry={selected}
-                                    flow={selectedFlow}
-                                    disabled={
-                                      controlsBusy ||
-                                      !view.enabled ||
-                                      !!settings?.previewOnly ||
-                                      !!view.ledgerError ||
-                                      !!view.configError
-                                    }
-                                    onAction={act}
-                                  />
-                                )}
-                              </div>
-                            </div>
-                          )}
                           {!inlineReply && (
                             <DiscussionComposer
                               discussion={discussion}
@@ -2401,7 +2570,21 @@ export default function TeambitionDelivery({
                           <div>
                             <dt>项目</dt>
                             <dd>
-                              {project?.name ?? settings?.githubRepo ?? "—"}
+                              {selectedProjectId ? (
+                                <button
+                                  type="button"
+                                  className="delivery-text-button"
+                                  title="查看项目任务"
+                                  onClick={() => {
+                                    setQuery("");
+                                    chooseView("all", selectedProjectId);
+                                  }}
+                                >
+                                  {projectName(selectedProjectId)}
+                                </button>
+                              ) : (
+                                "—"
+                              )}
                             </dd>
                           </div>
                           {selectedFlow?.item && (
@@ -2526,6 +2709,26 @@ export default function TeambitionDelivery({
                 discussion={discussion.thread?.view}
               />
             )}
+          {visible && creating && view.submissions && settings && (
+            <TaskCreateDialog
+              key={view.submissions.context}
+              context={view.submissions.context}
+              existing={view.submissions.entries}
+              settings={settings}
+              paused={view.paused}
+              onClose={() => setCreating(false)}
+              onLocalPlan={() => {
+                setCreating(false);
+                openLocalTask();
+              }}
+              onCreated={(entry) => {
+                setSelectedId(`submission:${entry.input.id}`);
+                setLocalPage(null);
+                setToolPanel(null);
+                void refresh();
+              }}
+            />
+          )}
         </div>
       </div>
     </section>
