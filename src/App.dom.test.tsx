@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
@@ -11,6 +18,12 @@ import * as projectsModule from "./projects/useProjects";
 import * as updateRecoveryModule from "./updates/useUpdateRecovery";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
+HTMLDialogElement.prototype.showModal = function () {
+  this.open = true;
+};
+HTMLDialogElement.prototype.close = function () {
+  this.open = false;
+};
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 const swProps = vi.hoisted(() => ({
   latest: null as null | {
@@ -138,6 +151,284 @@ function mockLauncher(
 }
 
 describe("App interactions", () => {
+  it("keeps a project draft across the first work receipt and returns to filtered work through the sidebar", async () => {
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
+      "Windows NT 10.0",
+    );
+    const { start, close } = mockLauncher();
+    let finishRead!: () => void;
+    const firstWorkRead = new Promise<void>((resolve) => {
+      finishRead = resolve;
+    });
+    const project = {
+      id: "project-1",
+      name: "AgentTerm",
+      path: "E:\\AgentTerm",
+    };
+    invoke.mockImplementation(async (command) => {
+      if (command === "get_project_context")
+        return {
+          project,
+          registrationId: "a".repeat(64),
+          version: "b".repeat(64),
+          description: "项目资料核对",
+          executionContext: "",
+          resources: [],
+          members: [],
+        };
+      if (command === "delivery_view") {
+        await firstWorkRead;
+        return {
+          supported: true,
+          enabled: false,
+          entries: [],
+          active: null,
+          settings: null,
+          occupancy: null,
+        };
+      }
+      if (command === "local_task_history")
+        return { items: [], before: null, unreadable: 0 };
+      throw Error("unexpected " + command);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const rail = within(screen.getByRole("navigation", { name: "应用导航" }));
+    await user.click(rail.getByRole("button", { name: "全局搜索" }));
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "全局搜索" }),
+    );
+    await user.type(dialog.getByRole("combobox"), "AgentTerm");
+    await user.click(
+      within(dialog.getByRole("group", { name: "项目" })).getByRole("option", {
+        name: /AgentTerm/,
+      }),
+    );
+    await screen.findByText("项目资料核对");
+    await user.click(screen.getByRole("button", { name: "编辑资料" }));
+    const description = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "项目说明",
+    });
+    await user.type(description, "，继续编辑");
+    finishRead();
+    await screen.findByRole("complementary", { name: "工作导航" });
+    expect(screen.getByRole("textbox", { name: "项目说明" })).toBe(description);
+    expect(description.value).toBe("项目资料核对，继续编辑");
+    await user.click(screen.getByRole("button", { name: "取消编辑" }));
+    await user.click(screen.getByRole("button", { name: "查看项目工作" }));
+    await screen.findByRole("heading", { level: 1, name: "AgentTerm" });
+    await user.click(screen.getByRole("button", { name: "全部项目" }));
+    const directory = within(
+      await screen.findByRole("region", { name: "项目工作区" }),
+    );
+    await user.click(directory.getByRole("button", { name: "AgentTerm" }));
+    await screen.findByText("项目资料核对");
+    const sidebar = within(
+      screen.getByRole("complementary", { name: "工作导航" }),
+    );
+    await user.click(sidebar.getByRole("button", { name: /^全部任务/ }));
+    await screen.findByRole("heading", { level: 1, name: "全部任务" });
+    expect(start).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+  });
+  it("opens the original task from global search and keeps it when switching modules", async () => {
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
+      "Windows NT 10.0",
+    );
+    const { start, close } = mockLauncher();
+    const item = {
+      id: "source-unique",
+      planVersion: null,
+      observedOnly: true,
+      task: {
+        source: { title: "搜索核对订单", note: "核对差额" },
+        eligible: true,
+        registration: { state: "linked", issue: { number: 72, closed: false } },
+        flow: null,
+      },
+    };
+    invoke.mockImplementation(async (command) => {
+      if (command === "delivery_view")
+        return {
+          supported: true,
+          enabled: false,
+          entries: [item],
+          active: null,
+          settings: null,
+          occupancy: null,
+        };
+      if (command === "local_task_history")
+        return { items: [], before: null, unreadable: 0 };
+      throw new Error("unexpected request " + command);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const rail = within(screen.getByRole("navigation", { name: "应用导航" }));
+    await user.click(rail.getByRole("button", { name: "团队" }));
+    fireEvent.keyDown(document, { key: "k", ctrlKey: true });
+    const popup = within(
+      await screen.findByRole("dialog", { name: "全局搜索" }),
+    );
+    const input = popup.getByRole("combobox");
+    await user.type(input, "#72");
+    await popup.findByRole("option", { name: /搜索核对订单/ });
+    await user.keyboard("{Enter}");
+    expect(
+      await screen.findByRole("heading", { name: "搜索核对订单" }),
+    ).toBeTruthy();
+    await user.click(rail.getByRole("button", { name: "设置" }));
+    await user.click(rail.getByRole("button", { name: "工作" }));
+    expect(
+      await screen.findByRole("heading", { name: "搜索核对订单" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("tablist", { name: "已打开的会话" })).toBeNull();
+    await user.click(rail.getByRole("button", { name: "返回会话" }));
+    expect(screen.getByRole("tab", { name: /Claude Code/ })).toBeTruthy();
+    expect(start).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    expect(
+      invoke.mock.calls.every(([cmd]) =>
+        ["local_task_history", "delivery_view"].includes(cmd),
+      ),
+    ).toBe(true);
+  });
+
+  it("opens ended local work with its original history inside the same work navigation", async () => {
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
+      "Windows NT 10.0",
+    );
+    mockLauncher();
+    const task = {
+      taskId: "archived-local",
+      generation: 7,
+      projectId: "project-1",
+      title: "已结束的核对",
+      owner: "本人",
+    };
+    invoke.mockImplementation(async (command) => {
+      if (command === "delivery_view")
+        return {
+          supported: true,
+          enabled: false,
+          entries: [],
+          active: null,
+          settings: null,
+          occupancy: null,
+          lastScanAt: null,
+          lastScanSlot: null,
+        };
+      if (command === "local_task_history")
+        return { items: [task], before: null, unreadable: 0 };
+      if (command === "local_task_history_document")
+        return {
+          revision: 1,
+          plan: {
+            ...task,
+            goal: task.title,
+            scope: "保留的原始范围",
+            outputDir: "E:/fixture",
+            steps: [],
+          },
+          events: [],
+          artifacts: [],
+        };
+      return null;
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(
+      within(
+        screen.getByRole("complementary", { name: "项目与会话" }),
+      ).getByRole("button", { name: /任务与接单/ }),
+    );
+    const ended = within(await screen.findByRole("region", { name: "已结束" }));
+    await user.click(
+      ended.getByRole("button", { name: "已结束的核对 · 已结束占用" }),
+    );
+    expect(await screen.findByText("保留的原始范围")).toBeTruthy();
+    expect(
+      screen.getByRole("complementary", { name: "工作导航" }),
+    ).toBeTruthy();
+    expect(
+      within(
+        screen.getByRole("complementary", { name: "本地历史任务属性" }),
+      ).getByText("AgentTerm"),
+    ).toBeTruthy();
+    expect(invoke).toHaveBeenCalledWith("local_task_history_document", {
+      taskId: "archived-local",
+      generation: 7,
+    });
+    expect(
+      invoke.mock.calls.some(([command]) => command === "workbench_snapshot"),
+    ).toBe(false);
+    await user.click(screen.getByRole("button", { name: "返回队列" }));
+    expect(document.activeElement?.getAttribute("data-task-id")).toBe(
+      "local:7:archived-local",
+    );
+    expect(
+      invoke.mock.calls.every(([command]) =>
+        [
+          "delivery_view",
+          "local_task_history",
+          "local_task_history_document",
+        ].includes(command),
+      ),
+    ).toBe(true);
+  });
+
+  it("opens the Windows intake workspace and returns through the existing session shell", async () => {
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
+      "Windows NT 10.0",
+    );
+    const { close } = mockLauncher();
+    invoke.mockImplementation(async (command) => {
+      if (command === "local_task_history")
+        return { items: [], before: null, unreadable: 0 };
+      if (command === "delivery_view") {
+        return {
+          supported: true,
+          enabled: false,
+          entries: [],
+          active: null,
+          settings: null,
+          lastScanSlot: null,
+          lastScanAt: null,
+        };
+      }
+      if (command === "workbench_snapshot") {
+        throw new Error("此处只检查工作区导航");
+      }
+      return null;
+    });
+    const user = userEvent.setup();
+    render(<App />);
+
+    const sidebar = within(
+      screen.getByRole("complementary", { name: "项目与会话" }),
+    );
+    await user.click(sidebar.getByRole("button", { name: /任务与接单/ }));
+    expect(
+      await screen.findByRole("heading", { name: "全部任务" }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("complementary", { name: "项目与会话" }),
+    ).toBeNull();
+    await user.click(screen.getByRole("button", { name: "新建任务" }));
+    expect(
+      await screen.findByRole("heading", { name: "任务工作台" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("complementary", { name: "工作导航" }),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "返回队列" }));
+    expect(
+      await screen.findByRole("heading", { name: "全部任务" }),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "返回会话" }));
+    expect(screen.getByRole("tab", { name: /Claude Code/ })).toBeTruthy();
+    expect(close).not.toHaveBeenCalled();
+  });
+
   it("requires confirmation before closing a running tab and supports Escape", async () => {
     const { close } = mockLauncher();
     const user = userEvent.setup();

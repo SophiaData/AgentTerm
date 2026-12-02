@@ -792,6 +792,18 @@ pub async fn install_update(
     latest_version: Option<String>,
     allow_stop_active: Option<bool>,
 ) -> Result<InstallUpdateOutcome, String> {
+    match tasks.ledger()?.snapshot() {
+        Ok(snapshot)
+            if snapshot
+                .active
+                .as_ref()
+                .is_some_and(|task| crate::delivery::is_managed(&task.task_id)) =>
+        {
+            return Err("请先在接单工作台核实并释放当前交付任务，再安装更新".into());
+        }
+        Ok(_) | Err(crate::task_ledger::LedgerError::NotInitialized) => {}
+        Err(error) => return Err(error.to_string()),
+    }
     let prepared =
         ensure_prepared_installer(&update_mgr, download_url, latest_version.clone()).await?;
     let activity = collect_update_activity(&sessions, &tasks, &scheduler)?;

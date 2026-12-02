@@ -1,5 +1,272 @@
 # Testing policy
 
+试用分支首次在推送 `aa38478` 后自动产出 Windows 安装包和桌面 npm 包、macOS DMG 和两端的 TUI。GitHub Windows runner 对本次桌面包执行项目登记、保存和冷重启试用通过。[自动打包与项目试用](https://github.com/SophiaData/AgentTerm/actions/runs/46857719355) · [三平台质量检查](https://github.com/SophiaData/AgentTerm/actions/runs/46857731026)
+
+## 2026-12-02 Windows 试用包的项目登记和冷重启
+
+`4f27ced` 的 GitHub Windows runner 从本次打出的桌面包提取 EXE，在原生窗口读回空目录、登记项目、保存说明和执行上下文，再启动第二个进程，搜索同一项目并读回这两个字段。回执记录了两次进程的映像摘要和四张窗口截图。Windows 和 macOS、Linux 的质量检查均通过。[原生试用与制品](https://github.com/SophiaData/AgentTerm/actions/runs/46851927681) · [三平台质量检查](https://github.com/SophiaData/AgentTerm/actions/runs/46851942532)
+
+本机 EXE 的 SHA-256 为 `a4b891e3013a7b91ca32183d5f90954c818f51f66617f5d9aad82fdd6d724854`，与 GitHub 原生回执一致。北京时间 17:48，桌面和开始菜单均已读回 `app-4f27ced/agentterm.exe`。当时的活动窗口仍属于 `app-bbf5f58`。
+
+## 2026-12-02 从登记完成到进入接单队列
+
+任务登记详情会在正文说明这张单为什么还没接到。试运行名单外的原单显示子任务 ID，可直接打开原有接单设置并返回。队列分组与详情使用同一份状态判断。第三次登记拿到有效回执的任务按实际接单条件归类。
+
+三份定向前端测试通过 56 项。用例从新建任务进入登记详情，在同一张单上打开设置并返回，模拟刷新后的新名单，再跟随扫描结果进入唯一的任务详情。另行覆盖接单暂停、预览、夜间和等待整点扫描。测试数据和配置均在隔离的组件环境内。
+
+窄窗提交 `10d68a8` 的三平台质量检查通过。Windows 构建生成了 EXE，首次原生试用在搜索项目目录时失败，项目登记及跨重启回读尚待重跑。[质量检查](https://github.com/SophiaData/AgentTerm/actions/runs/46839160912) · [首次原生试用](https://github.com/SophiaData/AgentTerm/actions/runs/46839268220)
+
+提交 `a11c02d` 的三平台质量检查通过，Windows 日志含 8 项运行轨迹、6 项关联 PR 测试，以及归档替换时读取项目登记的回归。第二次原生试用的搜索成功打开了「全部项目」，驱动读取空目录文案时失败。失败截图显示了空目录，项目保存和重启待验。用应用相同的 GitHub 关联字段查询真实 Issue #88，结果为开放、关联 PR 为 0、无下一页。[三平台检查](https://github.com/SophiaData/AgentTerm/actions/runs/46843037808) · [Windows 原生试用](https://github.com/SophiaData/AgentTerm/actions/runs/46843028178) · [Issue #88](https://github.com/gtk96/dw-modeling-template/issues/88)
+
+## 2026-12-02 窄窗任务详情与项目登记归档
+
+在 Multica 的 740 × 565 内容视口内，GIIK-3 默认用整行展示正文。左侧按钮打开工作导航，右侧按钮打开宽 384 CSS px 的属性层。AgentTerm 的钉钉任务详情按此方式展开导航和属性；返回队列位于更多操作。窄窗属性层可用 Esc 关闭并返回原按钮，宽窗沿用可拖动的属性栏。
+
+任务页和应用入口的 42 项前端定向测试通过。窄窗用例核对打开属性、取消、导航关闭后的焦点、原留言草稿和返回队列。另有三项 Rust 用例覆盖项目登记归档替换期间的重试及持久错误。完整 CI、制品与原生操作按各自提交留证。
+
+共享 Chromium 使用 `10d68a8` 的 GitHub 前端和隔离任务，740 × 900 与 1366 × 900 两档交互通过 33 项检查。740 宽的正文占满 740 像素，文字区 696 像素，属性弹层 384 像素。1366 宽的默认工作栏为 280 像素、属性栏 400 像素，当时参考应用保存的栏宽为 320 和 302 像素。关闭面板后焦点返回入口，未发送的留言保持。11 张截图及逐项记录保存在工作树 `backups/compact-task-page-20261202-153235-6376/trial-10d68a8/verified`。[GitHub 前端制品作业](https://github.com/SophiaData/AgentTerm/actions/runs/46839160912/job/143315030772)
+
+## 2026-12-02 试用前的审批、项目资料与关联 PR 回归
+
+升级前待批、缺少项目资料快照的方案可从任务详情退回重拟。写入审批时也校验快照，旧版已批准的方案继续按原摘要核对。人工退回只为新方案重新计算三次规划机会，所有历史轮次仍可追溯。迟到的工作台首次回执应保留项目说明输入框及其草稿。项目移除绑定登记和资料版本，关联 PR 的长评论在同一游标缩小分页后重读。
+
+5 份定向前端测试单 worker 通过 69 项。测试覆盖项目草稿、同路径重新登记、旧方案退回、PR 网络失败后原位重试与 head 变化。上一个提交 `06768f2` 的[三平台检查](https://github.com/SophiaData/AgentTerm/actions/runs/46824338130)和[Windows 打包](https://github.com/SophiaData/AgentTerm/actions/runs/46824398480)均通过。上述新修复的完整结果和实装另按其提交留证。
+
+通过本机共享浏览器打开 Multica 的 GIIK-3。记录了 2543 × 1204、1366 × 900 和 740 × 565 三个内容视口的整页截图和实际尺寸。宽、中视口的工作栏均为 320 CSS px、顶栏为 48，窄视口隐藏工作栏。此次引用的右栏宽 302。证据保存在 `E:/AgentTerm-packages/20261202-p07-layout`。
+
+试用提交 `b1de64d4436ae171f01a2d8927df42eeda60643e` 的三平台检查与 Windows 打包均通过。Windows 测试日志逐项确认旧方案拒批与三轮上限、登记锁竞争、长 PR 分页及重开后从磁盘读取真实子进程和测试产物。下载制品 15580795511 的 SHA-256 与 GitHub 一致，为 `1774c92e423c56f2b782e133112c2c66215158e629ecd938868509bb74513aca`，解包的 EXE 为 `53916cbaf4b632f32b10c9115b7d02da11a9a5efa23a0693aadabe17e77ccfb0`。[质量检查](https://github.com/SophiaData/AgentTerm/actions/runs/46830822457) · [Windows 打包](https://github.com/SophiaData/AgentTerm/actions/runs/46830947243)
+
+北京时间 15:20，桌面和开始菜单均已读回 `E:/AgentTerm/app-b1de64d/agentterm.exe`。原快捷方式保存在 `E:/AgentTerm/rollback-bbf5f58-before-b1de64d`。当时旧窗口 PID 41900 持有两个 Claude 会话，因此保留运行。制品和快捷方式回执位于 `E:/AgentTerm-packages/20261202-b1de64d`。原生新版窗口、该版本跨重启的视图和业务记录仍待核对。
+
+## 2026-12-02 项目、运行轨迹和关联 PR 对照
+
+- 共享浏览器在本机 Multica 的工作导航打开项目目录、已有项目，再返回原任务列表。2560 × 1215 CSS 像素视口下，应用栏宽 56，当前工作栏宽 320，目录表头和数据行高 36。项目详情保留工作导航，概览与活动页签高 47，属性和动态位于右栏。此轮操作只读。
+- AgentTerm 项目搜索及工作导航均能打开项目资料，也能返回该项目筛选。方案冻结项目资料，人工确认再次核对同一登记和版本，后续 Agent 输入按已确认的快照生成。旧方案沿用原有版本算法。运行窗口读取实际记录的进程、退出及产物摘要，费用无回执时显示未知。关联 PR 依照 Issue 去 GitHub 读取，检查按当前 head 筛验，评审保留其自身提交。
+- 五份前端定向回归单 worker 联跑 64 项通过，涵盖项目目录和详情布局、搜索到项目、侧栏返回、视图目录焦点、运行窗口掉线后接回原 PID、PR 旧检查与跨单迟到响应。这里的 IPC 由测试提供。同提交的 Rust、受控真实子进程、GitHub 制品和 Windows 操作分别取证。
+
+## 2026-12-02 收件箱和视图的 Windows 日常版
+
+提交 `bbf5f58d7851d85b58b8ab770594b91e620d25a7` 的三平台质量检查和 Windows 构建均成功。GitHub 制品 15572593176 的 SHA-256 与下载结果均为 `498cefcb4616762534f8a22ed87d3b48cb6426369f5c767c0d1ebe412ec73a80`。实际程序 SHA-256 为 `b78a390954347d8773e18ac836ea7ab81a26a9ffdbc6e3078f0e89012f215726`。[质量检查](https://github.com/SophiaData/AgentTerm/actions/runs/46816304438) · [Windows 构建](https://github.com/SophiaData/AgentTerm/actions/runs/46816318675)
+
+桌面和开始菜单均指向 `E:/AgentTerm/app-bbf5f58/agentterm.exe`。回退快捷方式保存在 `E:/AgentTerm/rollback-338d20a-before-bbf5f58`。在 1116 × 759 像素外窗实际点击了收件箱、稍后、归档、全部视图、返回列表及子单 #88。#88 仍排队，本地任务「定位昨日有效单」占用执行位置并等待核实。原生回执与整窗截图位于 `E:/AgentTerm-packages/20261202-bbf5f58`。目录标题聚焦时出现突出的边框，已记录到下一版。此轮未验证保存视图的跨重启回读。
+
+## 2026-12-02 收件箱、保存视图和会话恢复
+
+- 工作台入口的 22 项回归覆盖原任务返回、不同来源的收件箱、已读操作与人工审批、从主区应用保存视图，以及已移除项目时保持空结果。宽窗按 Esc、窄窗用返回按钮，焦点分别回到侧栏入口和“工作”按钮。
+- 单 worker 联跑工作台、收件箱、视图目录、会话启动与恢复及应用入口，共 6 份测试、108 项通过。此轮使用 jsdom 和模拟 IPC。整仓 TypeScript 检查通过。Rust 跨进程用例、原生 UI 和制品对应的提交另记。
+- 参考端操作“新建视图”时，本机 Multica 立即创建了一个私有视图并进入改名。保留此次创建的记录。AgentTerm 用本地草稿编辑，保存后核对后端返回的视图身份和版本。
+
+## 2026-12-02 工作区导航与任务详情
+
+- 单 worker 联跑外壳、接单、提交、工作台、搜索、小队、聊天、自动化、分栏共 13 份定向测试，154 项通过。结果覆盖从其他模块搜索并返回原单、审批前状态、子任务独立草稿、过期 ACP 快照、调度读回以及窗口缩窄时取消拖动。
+- 共享浏览器在本机 Multica 打开了 GIIK-3。2560 像素视口内应用栏宽 56 像素。AgentTerm 使用真实组件和合成 Tauri 读接口，实际打开任务，读回标题和父任务预填，再切换团队并返回原详情。宽屏正文宽 1056 像素，右栏默认宽 400 像素。720 像素视口在收起工作导航后焦点回到“工作”，页面无横向溢出。
+- 本地测试期间没有创建业务子单或审批。Windows 制品、真实子任务登记回执、跑动中的 ACP 会话和各支持平台的 Rust 测试另行核对。真实写入与上线审批按原有权限执行。
+
+## 2026-12-02 · 并行实施约定
+
+- 本轮按用户指定的三路并行推进，分别负责工作区集成、聊天与小队、自动化与分栏。每个文件由一方修改。测试单 worker，完整质量门和打包走 GitHub Actions。
+
+## 2026-12-02 · Multica 对齐第一批界面与登记链（开发中）
+
+- 本轮完成接单工作台、任务登记编辑器和登记发件箱的第一批对齐。工作台把收件箱原因、当前卡点和可执行动作放到任务详情前段，登记编辑器改为标题/描述/属性/底部操作的连续编辑布局，登记请求继续沿用持久 request id、来源绑定、回执核对和三轮上限。对应源码为 `src/TeambitionDelivery.tsx`、`src/styles.css`、`src/TaskSubmission.tsx`、`src/TaskSubmission.css`、`src-tauri/src/delivery/submissions.rs`。
+- `pnpm test src/TaskSubmission.test.tsx src/TeambitionDelivery.test.tsx src/App.dom.test.tsx --run`：3 个文件、38 项通过。`pnpm exec tsc --noEmit`、目标文件 Prettier、目标文件 `git diff --check` 通过。前端共享浏览器已核对登记编辑器 1280×800、360×540、320×400 三种尺寸，以及工作台 430、900、1000、1440、1951 像素宽度的布局和横向溢出。
+- 本轮没有真实写入 Teambition，没有在 Windows 安装版验收，也没有本地运行 Cargo。此前本地 Cargo 编译因磁盘空间不足中止，失败 target 已移出工作区并送回收站。Rust 定向测试、`pnpm check`、三端质量门和 Windows 打包统一等待 GitHub Actions，不把前端绿灯或历史 CI 当成本轮完整通过。
+- 当前状态仍是开发增量，未打包、未替换日常版、未完成人工上线审批。真实 Teambition 写入、Windows 原生重启恢复、同尺寸安装版对照和 GitHub Actions 回执仍待完成。
+
+## 2026-12-02 · GitHub 质量门与 Windows 安装回读
+
+- 质量门运行 [46696409717](https://github.com/SophiaData/AgentTerm/actions/runs/46696409717)，固定提交 `b3a741be227cbf64659c015052cb93318895e92b`。Ubuntu、macOS、Windows 三个 job 均成功，包含前端测试/类型检查/构建、Rust fmt/clippy/测试和 TUI 检查。此前运行 [46694675924](https://github.com/SophiaData/AgentTerm/actions/runs/46694675924) 仅因19份新增 Multica文档未格式化而失败，格式化后重新通过。
+- Windows x64打包运行 [46699051509](https://github.com/SophiaData/AgentTerm/actions/runs/46699051509)，固定同一提交并成功生成 `windows-x64-nsis` 与 `agentterm-npm-windows-x64`。NSIS制品SHA-256为 `01F3ABDD9793E0E1B9F58C6E2478ED81C75D88C6D7C04DFAFEC81010F27E3B8C`，npm制品SHA-256为 `385602776B0BAAAC8F4AE12BDAAF24EA9F7800CDFBEF66466A2FE4305B7CE03F`。
+- Windows安装器退出码为0。新版本安装到 `E:/AgentTerm/app-b3a741b`，旧版本保留在 `E:/AgentTerm/rollback-a85c488-before-b3a741b`；桌面和开始菜单快捷方式均已指向新版本，运行进程路径为 `E:/AgentTerm/app-b3a741b/agentterm.exe`。原生UI Automation回读记录在 `E:/AgentTerm-packages/20261202-b3a741b-native-controls.json`，进程身份、窗口入口“任务与接单”和无人工审批弹窗均已读到。
+- 本轮没有真实写入Teambition、没有创建任务、没有执行扫描或审批。窗口截图因Windows前台焦点竞争被探针拒绝，未把截图写成通过证据。真实创建登记、Windows重启恢复、同尺寸安装版视觉对照、人工审批和正式发布仍未验。
+
+## 2026-12-02 · 团队工作区第二批实现
+
+- 新增 `TeamWorkspace`，把 AgentTerm 已有的工具检测、项目列表和本机 CLI 会话按 Multica 团队页的信息层级展示。侧栏包含智能体、小队与成员、资源，主区显示工具状态、运行时、版本、最近活跃会话和运行次数。多人邀请、云端小队和伪造在线状态没有加入。
+- `pnpm test src/TeamWorkspace.test.tsx src/App.dom.test.tsx --run`：2个文件、16项通过。`pnpm exec tsc --noEmit`、目标文件 ESLint、Prettier和diff检查通过。真实 Windows 安装版的团队入口截图和跨重启回读待 GitHub 构建后执行。
+
+## 2026-12-02 · 团队工作区 Windows 回读
+
+- 第二批质量门运行 [46719063194](https://github.com/SophiaData/AgentTerm/actions/runs/46719063194)，Ubuntu、macOS、Windows 全部成功。Windows 制品运行 [46720530561](https://github.com/SophiaData/AgentTerm/actions/runs/46720530561) 成功生成，NSIS SHA-256 为 `7FD127F2E1562C85C19FCE76F6524362C87CD8483D37DC44575D5692ACD340AF`，npm 包 SHA-256 为 `44058F091752031526620761FC978C3887575BEE2FD4BD76BDB82137E21DFE15`。
+- 制品已安装到 `E:/AgentTerm/app-645fa9f`，旧版保留在 `E:/AgentTerm/rollback-b3a741b-before-645fa9f`。进程和快捷方式均指向新版本，UI Automation 读取到团队入口以及“团队”“智能体”“小队与成员”“资源”“Claude Code”“Codex”元素，证据脚本只读且没有触发任务或外部写入。
+- 本轮没有真实写入 Teambition，没有邀请成员、创建 Agent 或扫描任务。团队入口截图和跨重启持久状态仍未验，页面当前展示的是本机工具、项目和会话能力。
+
+## 2026-12-02 · 团队入口修正后的最终安装
+
+- 修正提交 `2d19ca7` 已通过 GitHub 三平台质量门 [46725251615](https://github.com/SophiaData/AgentTerm/actions/runs/46725251615)。Windows x64 制品运行 [46728085265](https://github.com/SophiaData/AgentTerm/actions/runs/46728085265) 成功，NSIS SHA-256 为 `11E27A900F8E60485547B8014731CE37ED2F85760025A33022D507FC77F6FEF9`，npm 包 SHA-256 为 `A0FA4CE41F5DC969FC024DBC97EAC4BCDF65BA9A2991814C4CE6EBD383636BAE`。
+- 最终安装路径为 `E:/AgentTerm/app-2d19ca7`，旧版回退目录为 `E:/AgentTerm/rollback-645fa9f-before-2d19ca7`。进程 PID 16768 路径与安装版本一致，桌面和开始菜单快捷方式均已切换。接单探针只读回进程和窗口身份，团队入口点击没有产生任务、扫描或审批副作用。团队截图和跨重启恢复仍未验。
+
+## 2026-12-02 · 设置工作区第三批安装
+
+- 第三批提交 `338d20a` 的 Ubuntu、Windows 质量 job 已成功，macOS job仍在GitHub runner排队。Windows打包运行 [46735526418](https://github.com/SophiaData/AgentTerm/actions/runs/46735526418) 成功，NSIS SHA-256为 `E0BFAC1344318CE3C896DB323BB4060799EDD7BCEB5942D3FC01CF3A2C2FF5B8`。npm制品下载时GitHub制品存储返回503配额错误，本轮未把npm包写成已交付。
+- NSIS已安装到 `E:/AgentTerm/app-338d20a`，旧版保留在 `E:/AgentTerm/rollback-2d19ca7-before-338d20a`，进程和快捷方式均已切换。原生接单探针回读进程身份和无审批弹窗，但控件白名单不含设置页，控件列表为空，不计设置视觉验收。
+- 本轮没有真实写入Teambition、没有创建任务、邀请成员或执行扫描。设置页面的Windows截图、重启持久性、macOS质量门和npm包下载仍未验。
+- 第三批质量门运行 `46733519771` 的 Ubuntu 与 Windows job 成功，macOS job因长时间runner排队后被取消。该取消来自GitHub runner调度，不能计作macOS代码失败，也不能计作三平台全量通过。
+
+## 2026-12-01 · Multica全量源码阅读（非测试或产品验收）
+
+- 本批增量：mutation/wakeup两分册已收回并由主线程核对冻结摘要、24份源文件原始SHA及固定Git内容、行段合法性和pending为空；12/18/1908与12/34/3417分别为文件/记录/唯一正文行，非全仓新增或全文覆盖。主线程新增12份外围参考及7份目标文件的行段记录，参考内容与固定Git基线一致；20份此前涉及产品源码摘要不变。仅资料核对，尚未作本批增量独立cc审阅，前两次PASS不涵盖新增内容；产品/业务/浏览器/打包未运行，R0未整体完成。
+
+- 本批文档收束：9份资料C1与链接检查通过，后补snapshot/client两文件工作树SHA及固定Git blob核对通过，20份涉及产品源码保持本轮起点摘要。cc首次清单门禁PASS，第二次REST/Decided新增差异门禁PASS，另一名子代理只读复核无阻塞；均只限文档表面，非R0结束/产品可用。非阻塞建议和未验范围保存在阅读backups下`alignment-plan-gate-result.md`、`alignment-plan-gate-delta-result.md`、`alignment-plan-peer-review.md`，未为消建议扩改。资料待提交；持久唤醒补读已派发，未收回不计覆盖。
+- 本批新增[实施清单](multica-alignment-plan.md)，包含26项页面/功能、目标源码映射、阶段出口、12条真实验收路径及7类研究缺口。前后端原冻结交接文档和证据摘要已与status核对一致；前端补充11份正文/124段的SHA与行段检查通过，主账本仍551份/6183600字符且pending为空；20份涉及产品文件SHA未变，先行7份文档C1、C1自测5项和指定文档diff检查通过。最终9份资料检查及只读评审结果见上条，回执为`backups/multica-source-read-20261201/alignment-plan-selfcheck.json`。产品未改、未运行产品测试、未打包或替换；不能以清单存在宣称全仓参考闭合或全面达标。
+- 审核补充12份（11正文＋1定位）/27条记录的原始SHA、固定Git blob和冻结文件一致；重复阅读引用95行单列，不计额外覆盖。主线程检查曾因错误假设“粗读无重叠、所有记录均正文”失败两次；按原证据schema修正检查后通过，未改证据或降低产品门禁。审核机制已并入P14/P22，完整调用方和外围依赖仍待读。
+- 平台后补44份，实际查看参考文件累计108份，另有2份AgentTerm对应源码；新增恢复/退出/更新调用边界、runtime状态动作、表单/附件、协作和示例。108份参考与2份目标SHA、行段范围/无重叠、摘要计数核对PASS；指定文档`git diff --check`退出0，全文账本551份/6183600字符且pending为空。仅资料一致性和主线程自检，未运行产品/安装/业务操作、未增加全文ack，未作独立review；资料待提交。
+- 用户最新允许粗读；后续采用全仓模块梳理和核心链精读，二者分开记证据。粗读的索引/检索/抽查不增加全文ack，测试正文阅读不计测试通过。第三组34/36份精读及两篇文档已通过固定HEAD、文件集合/SHA、连续偏移、主账本无重叠及文档证据核对，并归档为0271–0286。
+- 固定`35b54a3`基线，主账本至0286已确认551个完整文本、6183600字符，pending为空；全量9403个文本、83510496字符未读完。用户允许本任务最高3并发，三轮支路217份保留reader；派发与未整合读数不计覆盖。主线程平台粗读独立保留文件/行段/SHA；所读浏览器侧栏越界用例、静态UI检查及构建脚本均未执行，不当作产品验证。
+- 本次资料一致性检查退出0：平台粗读64个参考文件及2个AgentTerm对应文件SHA、行段边界/不重叠、全文账本551份/6183600字符、pending为空及模块索引计数一致；指定文档`git diff --check`退出0。范围仅阅读资料，不是产品测试或独立review；资料待提交。
+- 本段补齐收件箱视图目录60个文本、通知偏好核心目录8个文本、服务端inbox目录12个文本及通知类型；前段适配器/daemon覆盖保留。完整范围见[阅读记录](multica-source-audit.md)，交互、数据流及对齐要求见[实现参考](multica-implementation-reference.md)。全量阅读结束前不进入实现；测试源码只读不计通过。主页面mock宽度/详情、虚拟列表假渲染、fake API/SQL计数和内存事件测试不算实际浏览器或数据库证据。
+- 后补通知偏好handler、测试与SQL：按字段合并和跨工作区prompt规则已记录。其测试设计包含数据库持久回读，数据库缺失会skip；本轮未运行，不能计为实际持久验证。阅读文档已回读，账本偏移连续、无pending；这只验证资料一致性。
+- 后补收件箱handler/SQL/10份测试、inboxread与指标、Agent权限入口。测试设计含DB回读、事务持锁、等时间分页与两类身份共享汇总；只读未运行。到期用SQL改时间、trim用手动Flush、guard单测fake Tx、handoff逆序顺序调用，均不作为实机或实际并发通过。
+- 本段补齐handler主文件、私有项目关系测试、projectaccess及11份middleware实现/测试。Auth测试有Redis依赖与skip，Cloud多数用fake服务，workspace测试仅公开resolver且需DB；未运行，不作为鉴权/数据库/浏览器证据。两个resolver实际优先级不同已记录；主线程整合子代理资料不等于独立review。
+- 后补三类Auth缓存及测试、集合/草稿24份与搜索索引/命令20份全文和设计资料。UI测试人工尺寸、内存IndexStore/FakeServer、Redis TTL读数断言不等于实际视觉/持久性/自然过期通过；本轮均未运行。第二组已校验无pending、44份SHA和文档表一致、偏移连续，主账本合并为0257–0270。
+- 本轮只更新文档和阅读账本，未改产品代码、未运行Multica/AgentTerm测试、未打包替换或作达标验收。此前产品增量及其未验范围保留如下。
+
+## 2026-12-01 · 统一创建与登记队列（开发中）
+
+- 新建窗口先将请求持久保存到绑定来源的本机发件箱，后台借既有采集时钟登记Teambition。原每小时扫描、Issue查重、单占用及审批保持原路径。创建意图写入后只核对标记，重启/回执丢失不重复创建；前三轮后挂起，原名单不自动扩大。
+- 相关前端3文件38项通过，含请求复用、跨重挂载恢复、已保存回执接回、身份冲突、10秒超时/迟到响应隔离、离线草稿、夜间不读外部、必填/存储失败、已占用时创建和转入同一交付详情。故意把重试改为新请求ID后 `reuses the original request` 失败退出1；原文件按SHA-256字节恢复，38项再次通过。类型、定向ESLint、Rust格式、15项模板契约和11份代码C1通过。新增5项Rust测试待CI执行，尚不计通过。
+- 共享浏览器实际操作本机Multica手动/智能体创建、状态/父任务入口，未提交其空表单。AgentTerm真实React与合成IPC完成父任务选择、创建、同列表详情和返回焦点；占用仍为 `local-order`。旧表单/详情CSS覆盖、顶栏文字重叠已修；父任务保留选中标题并通过受控命令打开原单。740×565创建窗口截图 `E:/local-services/agentterm-create-740-verified.png` 已查看，登记详情正文与属性clientWidth/scrollWidth均660px。宽页修正图 `agentterm-submission-detail-wide-fixed-20261201.png` 已查看；旧错位截图不计视觉通过。Multica本轮截图与DOM状态不同步，不当创建窗口视觉通过依据；浏览器后台稳定等待失败时使用DOM触发，不能称原生鼠标验收。
+- 尚未打包替换日常版；真实Teambition写入、Windows持久文件与创建全链路未验。主Agent串行自检，未作独立cc PASS，整体Multica对齐未完成。
+
+## 2026-12-01 · 本地历史任务回看（开发验证）
+
+- 本地任务结束占用后进入统一工作列表的“已结束”组，按原任务身份打开原计划、实际执行事件与登记产物；不暴露恢复或执行入口，不称验收通过。后端固定目录分页，跳过当前占用和受管单；身份异常、损坏、文件摘要不符时失败关闭或明确提示。账本历史读取不初始化、压缩或修复数据。
+- `pnpm test -- src/LocalTaskHistory.test.tsx src/teambitionDelivery.test.tsx src/taskWorkbench.test.tsx src/App.dom.test.tsx`：最终63项通过。新增覆盖只读命令范围、原任务身份、项目归属、分页失败重试、迟到文档/文件/列表响应隔离和10秒超时；App整合验证已结束任务进入同一详情，返回焦点落原行。新App用例先后因定位到两个入口、夹具缺少扫描时间字段失败；限定导航范围并补齐后14项通过，未改弱产品行为断言。
+- 去掉历史文档代次核对后，`rejects document identity` 预期失败退出1；恢复后SHA-256与原字节一致，63项回归通过。类型、定向ESLint、Rust格式、15项模板契约和11份代码的C1字节检查通过。最初直接调用不正确的Python测试文件模式返回0 tests，未计入通过；改用仓库 `node scripts/contract_tests.mjs` 得到15项实测。
+- 共享浏览器以真实React与合成IPC操作历史列表、详情、文件预览和返回，返回焦点为原 `local:10:history-order`，当前合成占用不变。宽页正文clientWidth/scrollWidth均1215px；740×565容器正文两者均660px，滚动可见属性与执行记录。截图已查看：`E:/local-services/agentterm-local-history-wide-20261201.png`、`E:/local-services/agentterm-local-history-740-20261201.png`。元素截图因后台稳定等待超时，随后用同一共享页面的裁切截图成功；不冒称原生Windows鼠标验收。
+- 新增5项Rust回归涵盖分页/损坏/身份伪装、重复代次、缺账本、重启只读/产物摘要、接近压缩阈值不改账本。`985a5e4` 的 [CI46584393096](https://github.com/SophiaData/AgentTerm/actions/runs/46584393096) 中 Windows、macOS成功；Windows日志逐项确认5项通过，前端297项、Rust桌面281项、TUI18项通过，17个ignored不计通过。Ubuntu在既有讨论并发用例失败：一次发送等候设置锁超过160ms，返回“接单设置正在更新”。本次保留两次并发都成功且只落一条的原断言，改为同次讨论锁共用1秒有界竞争预算，其他I/O错误立即返回；新增250ms短竞争保存成功及持续占用超时不写记录的回归。修复提交 `c7fdbcc` 的 [CI46585120469](https://github.com/SophiaData/AgentTerm/actions/runs/46585120469) 三端均成功；Ubuntu日志逐项核对5项历史及两项讨论锁回归通过（前端297、桌面Rust283 passed/4 ignored、TUI20）。
+- 主Agent自检，未作独立cc PASS；尚未打包或替换日常版，Windows历史页与真实任务只读验收未完成，整体对齐仍未达标。
+
+## 2026-12-01 · 本地任务进入统一工作视图（开发中）
+
+- 在本机 Multica 再次实际操作全部任务、任务预览、同一个新建入口的智能体/手动切换；创建均取消。当前增量将本地占用任务纳入接单列表、收件箱、项目筛选与同页详情，保留原任务编号和占用代次。属性与运行记录位于右栏，任务说明、工作项和实际事件连续展示。
+- `pnpm test -- src/TaskWorkbench.test.tsx src/TeambitionDelivery.test.tsx src/App.dom.test.tsx`：54 项通过，含本地任务定位、筛选/返回、同 ID 不同代次的旧页拦截及保存后进入实际创建任务。原生恢复/结束命令仍使用原 taskId、generation 和 expectedRevision 校验，未代点现有任务。后续补充离开详情后的异步回执：动作结束仍刷新共享列表，定向本地任务回归 26 项通过；首次用例在动态 IPC 发出前断言，改为等实际调用发出后卸载组件，仍核对准确身份和调用次数。
+- 后端只给占用快照补充 taskId、generation、projectId 和已有计划负责人。既有只读快照回归增加同身份与账本不变断言；`3992a63` 的 CI 46580086686 在类型检查发现新增用例误用了 Playwright 的 `exact` 参数；Testing Library 字符串 name 本身精确匹配，移除无效选项，类型检查与 26 项本地任务回归通过。下一轮 46580460416 因同一行的格式检查失败，格式修正后由 `a0b40eb` CI 验证。前端类型和定向 ESLint、Rust 格式检查通过。
+- 宽窗浏览器预览使用真实 React + 合成 IPC，已查看 `E:/local-services/.playwright-mcp/agentterm-local-detail-final-20261201.png`；详情宽 2215px、scrollWidth 2215px，正文标题回读 y=89。该证据不代表 Windows 安装版或真实本地任务操作验收。740×565 容器滚动到属性并查看截图 `agentterm-local-detail-740-20261201.png`；正文 clientWidth/scrollWidth 均为 660px，隐藏/显示属性回读通过。故意去掉占用代次校验后，`prevents an old detail` 按预期失败退出 1；按 SHA-256 验证字节恢复后 54 项回归重新通过。`a0b40eb` 的 [三端 CI 46580777737](https://github.com/SophiaData/AgentTerm/actions/runs/46580777737) 已成功；Windows 日志确认占用身份回归通过，桌面 Rust 276 passed / 17 ignored，TUI 18 passed。ignored 仍为未执行探针。
+- 此次仅纳入当前占用的本地任务，历史本地任务浏览、统一讨论/创建/派发与团队功能仍待后续；全面对齐未完成，未打包、未替换日常版。
+
+## 2026-12-01 · 接单任务讨论（开发验证，非整体验收）
+
+- 实现本机持久化留言、卡片内回复、按任务保留草稿、错误/超时重试，以及单次执行的讨论输入快照。现有审批和工作流仍使用原协议，评论不会派工或放行生产。数据约定见 [任务讨论](teambition-delivery.md#任务讨论源码实现日常安装版待更新)。
+- `pnpm test -- src/DeliveryDiscussion.test.tsx src/TeambitionDelivery.test.tsx src/App.dom.test.tsx`：38 项通过；覆盖保存回执丢失后的同请求重试、并发点击、迟到回执不串任务、来源切换、读取失败保留草稿、IME、10 秒 IPC 超时、按轮次筛选讨论，以及迟到发送回执不得覆盖更新的执行快照。补充组件卸载后恢复草稿/未确认请求、已落盘则不重发、草稿存储损坏或配额满则不发送、恢复请求的任务绑定校验。旧详情回归仅增加独立讨论读取的空记录桩及按事件名路由通知，保留审批/夜间/占用断言。
+- 变异检查把失败重试改成新请求 ID，`retains a failed send` 按预期失败、退出 1；恢复后 SHA-256 字节一致。新增 6 项 Rust 回归覆盖重启读回、幂等、短锁、来源/回复校验、并发重复请求、不可读记录和执行前快照；`3ca2d5f` 的 [三端 CI 46574980057](https://github.com/SophiaData/AgentTerm/actions/runs/46574980057) 全部成功，Windows 作业逐项读回这 6 项通过（Rust 桌面总计 276 passed / 17 ignored；ignored 的历史实机探针不计本轮通过）。`6b5302d` 的快照竞态与样式修正 [三端 CI 46575711482](https://github.com/SophiaData/AgentTerm/actions/runs/46575711482) 也已成功；随后增加的草稿持久化与恢复回复入口由 `47bb26e` 的 [三端 CI 46576911522](https://github.com/SophiaData/AgentTerm/actions/runs/46576911522) 验证，三个作业均成功。
+- 浏览器以真实 React + 合成 IPC 操作卡片内回复、回执丢失后重试、任务切换和草稿返回：重试后原卡片只有一条回复，另一任务草稿为空，返回保留原文。点击使用程序触发，不能算 Windows 原生鼠标验收。740×565 固定容器内联回复框宽与 scrollWidth 均 610px；同尺寸截图已查看：`E:/local-services/.playwright-mcp/agentterm-discussion-inline-740-20261201.png`。最终宽页 `agentterm-discussion-final-wide-20261201.png` 已查看，评论框宽与 scrollWidth 均 1054px；已修旧表单双边框、收紧输入高度并弱化已结束任务的进度卡。另通过真实浏览器重载验证合成失败请求的原文和同一请求 ID 恢复，重试成功后本机草稿清空；这是 Web 存储回读，不替代 Windows WebView 应用退出重启验收。
+- 本地类型、改动文件 ESLint、项目契约检查已通过。恢复回复的父留言不可读时仍显示原文和重读入口，新增回归覆盖此失败态。浏览器预览仍为真实 React 加合成 IPC，不代表 Windows 原生文件写入或真实 Agent 消费讨论已经验收。日常版仍为 `a85c488`，本轮未打包或替换。
+
+## 2026-12-01 · Multica 实机操作后的连续详情改版（开发中，非整体验收）
+
+- 先通过共享浏览器实际操作本机 Multica 的 GIIK-3 任务、单次完整日志及搜索、状态/负责人选择器、手动/Agent 创建、团队/运行时/小队、自动化时间表/Webhook、聊天、收件箱和项目创建。创建表单均取消，没有发消息、运行 Agent 或改任务。参见 [对照基线和完整差距](multica-parity.md)。
+- 当前日常进程读回 `E:/AgentTerm/app-a85c488/agentterm.exe`。该版已安装但用户否定视觉结果。本轮代码尚未打包或替换，先前 Windows 安装记录均不证明本轮或全面复刻达标。
+- 本轮详情为连续正文、方案/工作项、实际回执动态和全高右栏。顶部常驻返回、更多和属性开关；查单/扫描/相邻任务进入更多菜单，来源与提交放右栏。执行记录以任务 ID 与步骤/轮次绑定，搜索结果和 SHA 来自原回执；没有伪造费用、耗时、工具调用或评论。
+- 前端定向回归 `pnpm test -- src/TeambitionDelivery.test.tsx src/App.dom.test.tsx`：26 项通过。保留原方案版本/测试 SHA、夜间、占用与错误校验；新增按次记录、刷新不串记录、搜索、收件箱、属性开关与菜单退出焦点的断言。故意移除历史轮次选择后，`opens the exact run` 在失败摘要断言处失败（退出 1）；按 SHA-256 核对原文件字节恢复，再跑 26 项通过。
+- 共享浏览器加载真实 React 组件与合成 IPC，核对同尺寸 2560×1215 的正文、属性、字号和动态卡片；查单返回、J/K、运行搜索与 Escape 返回已操作。原生 dialog 的 Tab 可离开网页进入浏览器控件，但未聚焦底层任务控件，Escape 关闭记录后返回触发按钮。jsdom 的 dialog polyfill 不作为原生模态证据。
+- 浏览器后台模式下 resize 与截图出现时序不一致，因此窄布局采用明确的 740×565 容器并回读尺寸：正文宽与 scrollWidth 均为 660，没有横向溢出，属性排在正文下方。此项是合成容器核对，不是 Windows 原生窄窗验收。截图在 `E:/local-services/.playwright-mcp/agentterm-detail-container-740-20261201.png`，同尺寸初版在 `agentterm-continuous-detail-20261201.png`，参考在 `multica-detail-reference-20261201.png`。
+- 产品提交 `68a4df7` 已推送到草稿 PR #117，[三端质量门 46571179018](https://github.com/SophiaData/AgentTerm/actions/runs/46571179018) 的 Windows、macOS、Ubuntu 作业与 workflow 均成功；尚未触发打包。类型检查、改动文件 ESLint、15 项模板契约及 11 份文件字节机械检查均退出 0。最终宽图为 `E:/local-services/.playwright-mcp/agentterm-detail-wide-20261201.png`，窄容器滚动到属性的截图为 `agentterm-detail-properties-740-20261201.png`。
+- 当前仍缺持久化评论、统一任务身份/入口、团队/小队、完整工具日志与统一自动化。主 Agent 自检只覆盖本次差异，未作独立 cc PASS 或全面产品验收结论。旧 PRD 将 CLI 作为任务首页、限定自动化只能由 Agent 创建，与当前指示冲突；本轮已同步当前产品方向，已有 CLI 能力继续保留。
+
+## 2026-12-01 · 前一版整页详情与接单操作修正（已安装，视觉未获认可）
+
+- 通过共享浏览器实看本机 Multica 的任务详情、团队列表、自动化创建表单及执行日志入口。AgentTerm 此次改动集中在接单页：任务正文与属性双栏，返回队列保留筛选和焦点；查单与扫描在详情顶部可用；窄窗将属性和日志排到正文下方。
+- 待接任务行显示实际占用者和“未接单”，有匹配任务的分组才显示。清理接单样式重复覆盖和旧 `data-inspector` 规则，显式隐藏非当前页面，避免隐藏列表参与布局和键盘导航。
+- 本地 `TeambitionDelivery.test.tsx` 与 `App.dom.test.tsx` 合计 24 项通过，类型检查、改动文件 ESLint、模板元数据核对通过。既有测试按整页导航更新，仍验证方案版本/测试 SHA 绑定、夜间禁用、查单、筛选、刷新保持任务与证据页、J/K 和返回焦点。
+- 浏览器预览使用合成 IPC；宽窗详情和 740×565 容器的属性/日志可见且无横向溢出。共享浏览器视口调整曾只改变截图裁切尺寸，故窄窗先以明确容器尺寸测量，不能称原生窗口通过。后续安装版为 `a85c488`，用户明确指出界面仍不符合 Multica 参考，不能将安装当成产品验收。
+- Multica 的团队管理、Webhook、自动化模板和完整日志交互不由这次接单布局改动覆盖，不能宣称功能已全面复刻。
+
+## 2026-12-01 · 接单工作台布局与操作
+
+- 本机 Multica `/giikin/issues` 实测左侧应用导航 56px、工作栏 280px、顶部 48px、任务行 36px。预览从右侧打开，上一项和下一项在同一列表内切换。AgentTerm 采用相同的页面层级和操作顺序。工作栏宽度随窗口变化，顶部以任务搜索、状态筛选、列表与看板切换、查单和扫描为主。
+- AgentTerm 宽窗实测使用 36px 任务行和浮动详情。窄窗可通过「工作」展开视图和项目，详情占满任务区并保留顶部工具栏。列表按实际状态分组且可折叠，看板沿用同一队列。项目筛选覆盖队列中尚未启动的任务，切回本地任务前后保留当前详情与证据页。
+- 用合成 Tauri 响应在浏览器核对 4 张任务。验证打开详情、相邻任务切换、关闭后焦点返回、项目筛选、状态看板和 740×565 下无横向溢出。交付入口和审批仍按真实任务版本校验。
+
+## 2026-12-01 · 接单工作台 Windows 实机安装验收
+
+- 产品实现提交 `8810144` 完成 Multica 对照布局、三栏任务壳、项目/状态导航、列表与看板、浮动详情和结构回归。打包/证据收口提交为 `acbab6b`，Windows 包绑定该提交。`acbab6b` 含一处 Rust 测试签名修正，`02fd28d` 补了 `K` 键测试，均未改变运行时代码；其余收口提交只更新文档，已安装包未变。当前 HEAD `69137ab` 的最后一次全三端质量门为 `46521575062`，产品提交 `acbab6b` 的质量门 `46487066142` 也已完成通过。
+- Windows 打包 workflow `46487776388` 成功。NSIS 归档 SHA-256 为 `e5b321d9b74b02e0c23d1ece30be9063855e8cfbc6dbc54b10c776ccb91537b4`，npm 归档 SHA-256 为 `246608275e8ced071a15003b7b3c01ef1b2f3a254aee8c5e8b540ec998ff40d3`。安装器退出码 0，目标目录为 `E:/AgentTerm/app-acbab6b`。
+- 桌面和开始菜单快捷方式均指向 `E:/AgentTerm/app-acbab6b/agentterm.exe`。从新版 EXE 启动后 PID 16132 响应正常，进程摘要为 `320c408ae7cfd3897a2fd10df2d29c4dbd60afef24c3ddf36ad18b95e65a5b30`。旧 `39d2fbf` 目录仍保留回退。
+- Windows UI Automation 实测打开「任务与接单」、真实 `dwd_ord_order_info_hourly` / Issue `#88`，核对工作区内的 rail、工作导航、任务主区、列表行、浮动详情、方案/执行记录导航、项目筛选和「等待本机执行位」提示。实测宽窗 1330×820、列表和详情截图，以及窄窗 740×565 详情截图均保存在 `E:/AgentTerm-packages/20261201-acbab6b/`。
+- 安装后 `agentterm-main-task-ledger.log`、`agentterm-projects.json`、`agentterm-session-history.json`、`agentterm-scheduled-tasks.json`、接单配置、接单状态和接单采集文件的 SHA-256 已记录在 `data-after.json`。当前证据目录没有独立的安装前哈希，`data-after.json` 的 `Before` 字段为空，因此本轮只确认安装后回读存在，未以该文件单独证明前后摘要一致。真实 #88 仍排队，未推进开工/上线审批，未发布生产。
+- 当前 Windows 运行态有一个恢复后的 DeepSeek Harness 子进程。Claude 会话已按旧版正常收尾并保留可接续记录。日常应用和旧版本均未删除。
+- 最终源码收口后本机 E: 盘空间不足，后续一次完整 pnpm check 的 Rust 编译阶段报 os error 112。此前 acbab6b 本地全量门禁已通过，产品等价质量门 `46507645875` 的三端 CI 全量门禁已通过。
+
+## 2026-11-30 · 接单工作台分组、搜索与详情
+
+- 本机 Multica 任务列表实测行高 36px。AgentTerm 的宽窗紧凑列表为 38px，按真实任务状态分为待处理、进行中、待接单和已结束。搜索匹配标题、GitHub Issue 编号或任务 ID，可与状态筛选组合。已点开的详情在刷新与返回本地任务后保留选择。
+- 详情保留原单、GitHub Issue 和所属会话入口，按阶段显示本机执行情况、下一步与版本，分开呈现原单描述、方案与验收、执行记录。开工与上线继续使用原有任务版本校验与 Windows 确认。CLI 安装状态来自本机检测，运行状态来自当前任务的执行记录。
+- 定向回归共 51 项。共享浏览器使用合成 Tauri IPC 检查了 17 张任务的滚动、上一项与下一项、执行记录、查单返回、Issue 搜索和 720×520 的详情导航。队列插入一张优先任务后，原任务预览和已打开的执行记录仍保留。
+
+## 2026-11-30 · 接单工作台最终 Windows 实机验收
+
+- 最终产品提交 `39d2fbf` 通过 Windows、macOS 和 Ubuntu 的[质量检查](https://github.com/SophiaData/AgentTerm/actions/runs/46428961762)。Ubuntu 首次安装依赖时遇到镜像 503，重跑通过。[Windows 打包](https://github.com/SophiaData/AgentTerm/actions/runs/46428953857)的 NSIS 与 npm 制品均核对归档 SHA-256。
+- 桌面与开始菜单指向 `E:/AgentTerm/app-39d2fbf/agentterm.exe`，安装退出码 0，从桌面启动后核对了进程路径和 EXE 摘要。新 EXE 对比便携包只有 3 字节 NSIS 标记差异。旧版仍可回退。项目、定时任务、任务账本和接单配置与安装前字节一致，接单快照和登记状态已随真实扫描更新，会话历史追加了关闭与接续记录。
+- Windows 实机在 1330×820 与 740×565 核对任务列表、详情、搜索、筛选、清除筛选、方案和执行记录入口，以及去本地任务后返回同一详情。实机打开结束安排确认后取消，账本摘要一致。真实查单和复扫均读到同一张 #88，仍在排队，当前本地任务仍待核实。
+- 旧版已保存 Claude Code 会话退出事件，随后只结束了滞留的应用外壳。新版从相同的历史行接续，子进程参数与原会话标识完全一致。未发送新提示。
+- 开工、上线的版本绑定与单任务占用由当前提交回归覆盖。实机数据为一张真实排队工单，未推进 #88 的两次审批，未发布生产。多任务切换和队列重排由 17 张合成任务验收。实机截图、安装摘要和验收回执在 `E:/AgentTerm-packages/20261130-39d2fbf/`。
+
+## 2026-11-30 · 接单队列与任务详情
+
+- 参考 [Multica 的侧边预览](https://github.com/multica-ai/multica/blob/e491411a37875a182e7736cc65e19bb10f55dbc1/packages/views/issues/components/issue-peek.tsx) 的信息层级。接单工作区左侧集中显示本机占用和队列，右侧优先显示当前任务或第一张待接任务，排队原因包含实际占用者。恢复入口进入原本地任务页，保留原有人工确认。
+- 宽窗直接展示详情，窄窗点选任务后切换详情，返回时把键盘焦点交回队列标题。方案、执行记录和原单仍从任务详情进入。前端改变显示顺序和导航，审批请求继续绑定现有任务版本、方案摘要或 Git 提交。
+
+## 2026-11-30 · 接单主工作区
+
+- 参考 Multica `e491411` 的任务列表、按需预览和详情布局，在现有 AgentTerm 主工作区实现。功能入口在左侧导航，首屏不展开任务详情，队列按任务、状态和 GitHub Issue 对齐。设置和查单从工具栏进入。
+- 本地定向回归 36 项通过，覆盖任务选择与关闭、历史运行记录、扫描失败保留队列、首次配置、审批绑定方案版本及提交。浏览器用合成响应渲染实际 React 组件，1100×720 下列表与详情可并列，720×520 下切到独立详情且无横向溢出，查单与设置可打开并返回。
+- 产品提交 `9aa8316` 的 Windows、Ubuntu、macOS [质量检查](https://github.com/SophiaData/AgentTerm/actions/runs/46397426552) 通过。[Windows 构建](https://github.com/SophiaData/AgentTerm/actions/runs/46397414071) 的两个制品 ZIP 摘要匹配。NSIS 安装退出 0，桌面和开始菜单快捷方式均指向新版，旧程序保留。
+- Windows 日常版从桌面快捷方式启动后，实测打开接单主区、点开真实 #88、返回队列、查看本地占用任务、打开接单设置和立即扫描。复扫留存 1 条试运行子任务，GitHub 回读仍为同一个打开的 #88。查单可从真实原任务 ID 再次进入 #88。输错 ID 显示错误并保留队列，重新读取后恢复。
+- 原手动任务记录、占用账本、接单配置、项目、会话历史和定时任务摘要一致。原任务处于重启后待核实，#88 仍在排队。现版没有在真实 #88 上进入开工或上线审批。原生截图及读回证据位于 `E:/AgentTerm-packages/20261130-9aa8316/`。
+
+## 2026-11-30 · 接单界面与日常状态修复
+
+- 旧日常版 `1f832db` 的接单配置、扫描快照和交付状态文件均不存在。工作台在同一主账本中已有本地手动任务预留。对已登记的 Teambition 项目按实际 API 分页核对，57 项为本人未完成子任务，另有指定的顶层任务通过查单确认。
+- 新界面提供首次只读预览、按链接诊断、同小时立即扫描、原 Issue 链接、当前任务占用和独立本地任务页。前端定向回归 34 项通过。`ddf6941` 通过 Windows、macOS、Ubuntu 的[完整质量检查](https://github.com/SophiaData/AgentTerm/actions/runs/46383591822)。
+- Windows 原生设置页保存只读来源后，扫到 57 张合格子任务，均匹配唯一 Issue。原单链接查找正确显示父任务原因。正常界面能切回本地任务，读到重启前的预留。自动模式启用弹窗取消时配置摘要保持一致。确认后仅启用一张真实子任务，原生暂停与恢复也已验证。
+- `ddf6941` 的 Windows 安装包已核对归档摘要并实机安装。桌面和开始菜单指向新版本，旧程序保留。安装后从桌面打开并复扫，队列保持一张真实子任务，匹配唯一的原 Issue。Issue 保持打开并带 AgentTerm 归属标记。原手动任务与账本字节一致，因此该子任务仍在排队。 [Windows 构建 46383586913](https://github.com/SophiaData/AgentTerm/actions/runs/46383586913)
+- 当前安装版的原生界面显示无效任务 ID 错误并保留队列。当前产品代码的隔离 Windows 回归用真实 Teambition 和 GitHub 验证了传输失败后同小时补查，复用 #96、#97；另一次隔离运行实际领取合成 A 并调用本机 Codex 制定方案，B 保持排队。安装版断网 UI 探针的启动命令被自动策略拒绝。真实子任务尚未进入计划及后续审批，正式放量与生产发布尚未执行。
+- Windows 受管 CLI 新一轮实测通过。Claude Code、Codex、DSH 均利用本机已有配置返回合法结果，退出码均为 0。验收任务未触发重新登录。
+- 本机证据目录为 `E:/AgentTerm-packages/20261130-ddf6941/`，包括 `installation.json`、`acceptance.json`、`final-live-state.json`、`agentterm-intake.png` 和 `network-regression-isolated.txt`。
+
+## 2026-11-30 · Windows 日常版安装
+
+- 按用户要求用 [构建 46337887936](https://github.com/SophiaData/AgentTerm/actions/runs/46337887936) 的安装包切换日常版。安装包对应 `1f832db`，相对功能分支 `965fec3` 只有测试与文档差异。GitHub 归档 SHA-256 校验通过，NSIS 安装退出 0，目标为 `E:/AgentTerm/app-1f832db`。安装 EXE 相对受控验收的便携 EXE 只有 3 字节安装器标记差异。
+- 桌面和开始菜单入口已指向新版。从桌面启动后的 Windows 原生界面可打开「任务记录」中的「Teambition 接单」，显示「接单尚未启用」，主任务账本为空闲。项目、计划、历史及账本文件的摘要与安装前一致。旧版程序、快捷方式和安装登记已备份。
+- 本机回执为 `E:/AgentTerm-packages/20261130-1f832db/installation.json` 和 `installed-ui.json`。
+
+## 2026-11-30 · Teambition 接单交付候选
+
+- 实际 Windows Teambition CLI `0.3.3` 在指定项目返回正确的当前执行人标识，并核对了分页、父任务 ID、未完成和归档状态字段。实际 GitHub CLI 查到目标私有仓库的已关闭 Issue，写入语义由联测验证。
+- Codex `0.172.0` 的真实无工具调用取得 `turn.completed` 和结构化终态。DSH `0.2.2-rc.5` 真实只读无审批探针退出 0 并返回预期载荷。Claude Code `2.1.332` 的 Windows 参数对照显示，只增加 `--restricted` 即从结构化成功回执变为退出 1 并提示登录。移除该参数后沿用本机模型配置，保留 `--safe-mode`、空工具列表和空 MCP 配置。
+- 修复后的 Windows Job Object 入口实测，Claude Code 使用现有本机配置生成了含前后端工作项的合法方案，独立复核已通过测试的 `5bab26d69004bc672d7914ad89c8e6341a4df146`，两条总验收项均有记录。同一入口运行三个真实 CLI，Claude Code、Codex、DSH 均退出 0 且结构化载荷通过校验。本机记录为 `claude-role-probe.json`、`claude-local-role-verified.txt` 和 `native-agent-contract-after-claude-fix.txt`。
+- 实际 Windows 合成仓库串行完成 Claude Code 方案、Codex 后端、DSH 前端、自动化测试、Claude Code 独立复核、集成测试。前端沿用已确认方案及后端提交，核对两份文件字节，两次测试退出码都为 0，复核和测试绑定 `8d7e5c8c3d796fea55d7642c2a66320a9e94c941`。该联测用测试回执确认方案，真实原生审批另见下方。证据为 `claude-development-handoff.json`。
+- Windows Hello 可用性回执为 `DeviceNotPresent`。版本审批改用 AgentTerm 的原生 Windows 确认框，默认取消，依赖实际交互桌面。过时版本的拒绝由 Rust 回归验证。
+- 已跑的本地定向 Rust 早期回归覆盖北京时间、丢 Issue 回执、已关闭 Issue、两单争占、方案与提交审批、三轮挂起、进程身份、协议校验和真实临时 Git 仓库复用提交。最终分支 CI 与实机验收另记。
+- 首轮三端 CI `46293937014` 失败。Linux/macOS 发现平台分支的 Clippy 问题，Windows 发现派发前停止请求的回执回归。已做针对修复并复跑失败用例。
+- Windows 实机用合成 Teambition 原单及两个子单，接单首次创建 GitHub Issue，复用预置已关闭 Issue。第一次扫描接回时 `gh` 子进程残留触发拦截；继续核实后仍为同一 Issue、同一占用代次，Claude 替代角色完成方案，第二单仍排队。联测注入北京时间，外部服务与 CLI 使用实机真实连接。
+- Windows 构建 `46299499125` 的便携包已核对 GitHub artifact SHA-256。原生窗口分别验证开工和上线弹框可取消，状态文件字节保持一致；确认后分别记录方案摘要和最终提交，由定向原生控件操作联测合成任务。
+- 合成 A 的真实 Codex 开发、自动化检查、独立 DSH 复核及集成测试绑定同一 Git 提交，结果回写到同一 Issue。DSH 前两轮返回结构不符合复核清单，第三轮通过。前置检出曾因 Git for Windows 的 `\\?\` 路径失败，修复后沿原 SHA 接回，原失败回执保留且没有计入 Python 检查。
+- 合成 A 的同版证据提交 `5bab26d69004bc672d7914ad89c8e6341a4df146`，Issue #97 只有一条交付回写。Windows 原生合成发布回执保存后账本回到 `idle`。实际部署始终由操作人完成，联测未改 DataWorks。
+- 合成 B 接到不同占用代次并继承原已关闭 #96。真实 Python 自动化命令退出 23，按标记只退回 `build-backend`。含首次共三轮结束后挂起，再触发同一调度仍无第四轮，也无上线审批。定向验收测试此前把预期错写为三次测试进程退出，修正为核对实际超限的步骤及真实非零退出回执。
+- Windows 回执存于本机验收目录。阻断联测子进程的 Teambition 传输后没有推进扫描时段，恢复同一时段的真实网络后复用两张原 Issue。整机长时间离线仍未实测。
+- 新增 Windows 进程回归，测试子进程实际启动后把测试时钟切到 23:00，确认进程已停止、原 SHA 保留、未产生测试通过回执。时钟切至次日 08:00 后重新验证同一提交并进到复核。工作台保存阶段时立即通知刷新，有挂起或待批任务时提供入口提示。
+- Windows 补验运行测试退出后只保存回执、不推阶段的中断点。重新从磁盘载入状态，核实旧进程已退出，采用同一 SHA 的测试退出码及摘要，原尝试身份与次数保持。CLI 交接另用真实 Codex 完成后端，改配置由 DSH 接同一方案的前端项，以后端提交为父提交，核对两份文件的实际字节。首轮 DSH 回执自验条数不匹配，明确格式后通过。
+- 新增 Windows 强制退出回归，在独立 Git 仓库分别终止正在跑测试和刚保存测试回执的协调进程。原进程均已退出，第二张任务始终抢不到占用。缺回执时挂起，同一调度入口再次推进也没有启动新尝试。已落盘的退出码 0 在重新载入后归入原尝试，继续到复核，Git SHA 与测试命令一致。交付定向回归 12 项通过，11 个联测或夹具用例按原设定单独运行。本机记录为 `windows-real-crash-recovery.txt`。
+- 整点读取与串行执行分开后，用 Windows 真实 Teambition API 验证：占用任务锁期间在注入的 11:00 完成读取并保存独立快照，交付状态未被改写。同小时再次唤醒无重复读取，注入 23:00 后停止读取。真实日常时钟的值守证据单独记录。
+- 2026-11-30 11:17–11:19 北京时间，Windows 产品采集和 Issue 匹配入口对全量接单范围做只读预览。采集 57 张合格子任务，每张恰好对应一个 Issue，含已关闭的合成 #96。本机 `native-intake-production-preview.json` 只保留数量、时间和两张合成 Issue 的编号。预览未领取任务或变更线上状态。
+- 使用候选 `d986d2f` 验证 Windows 自然 08:00 跨界。07:59:31 没有读取快照，原状态未变。08:00:07 保存两张合成子单，08:00:17 完成 Issue 核对，#96 仍关闭且 B 保留挂起。08:00:18 日常应用复原。随后阻断候选进程的代理并重启，08:03 在同一时段补查，Issue 编号和挂起状态均保持。
+- 修复版 `1f832db` 的 [Windows 构建 46337887936](https://github.com/SophiaData/AgentTerm/actions/runs/46337887936) 下载后按 GitHub artifact SHA-256 校验。真实 Windows 时间 10:01 阻断候选进程网络，10:02 重启完成同小时补查，#97、已关闭 #96 和原挂起状态均保持。日常应用及其数据已恢复。相同产品代码的 [三端完整质量门 46338077358](https://github.com/SophiaData/AgentTerm/actions/runs/46338077358) 通过。
+- 对合成的已关闭 #96 走真实 GitHub 交接。归属标记从缺失变成已保存，仍为同一关闭 Issue。最新旧脚本的反向 dry-run 识别标记并跳过，不调用 Teambition 状态修改。
+- Linux 质量门 `46302294775` 暴露既有 DSH 重试用例在首个发送回执前寻找「发送」。用例改为等待按钮重新可用，再断言确实发送两次、草稿和附件在成功后清空。产品 DSH 发送逻辑保持原样。
+
+## 2026-11-30 · 当前提交接单闭环复验
+
+- 最终提交 `a12464c` 的本地 Rust 交付回归为 12 passed、0 failed，包含受控北京时间 23:00 停止真实 Windows 子进程和次日 08:00 以同一提交接回。此前按 `--exact --ignored` 的两次 0 tests 空跑没有计入证据。该提交的 GitHub 三端质量门为 `46357977365`，Windows、macOS、Ubuntu 均通过。
+- 当前提交真实 Windows CLI 合同通过，Claude Code、Codex、DSH 均退出码 0 且结构化回执通过。Claude Code 方案和独立复核分别真实执行，当前固定测试提交的方案包含前后端工作项，复核通过，真实多 Agent 串行交付复跑为 Claude Code → Codex → DSH → 自动化测试 → Claude Code 复核 → 集成测试，单元和集成测试均为 0，全部绑定同一提交。
+- Teambition 重放使用真实 `高廷凯` 身份和真实 `gtk96/dw-modeling-template` Issue，只把本地账本、工作树和数据目录放入临时隔离目录。A 的 taskId 重新核对为 #97，B 复用已关闭 #96，模拟 A 的 Issue 创建回执丢失后仍找回同一 Issue。下一整点复查保持同一占用代次，B 仍排队。回执为 `live-intake-replay.json`。
+- 当前提交真实断线边界通过，子进程代理阻断时保留上次扫描时段，恢复同一时段后复用两张 Issue。工作台占用期间完成一次只读整点读取，同一时段不重复读取，23:00 不读取。真实全量只读预览得到 57 张合格子任务、57 张唯一 Issue、0 张重复、0 张缺失，未创建 Issue、未写任务状态、未领取工作台。#96 交接后仍关闭。
+- 当前提交真实 GitHub 评论恢复通过，#97 的已有交付评论保持唯一，已有最终 SHA 恢复到待上线审批，第二次 tick 不改变状态。评论回执为 `github-report-replay.json`，线上评论 ID 保持 `7261279383`。
+- 当前提交两项失败边界通过。B 的自动化测试退出码 23 按工作项退回，含首次最多三轮后挂起且没有第四次启动。协调进程强制退出后，缺回执保留原占用，已有回执只归入原尝试和同一 SHA。
+- 现有旧同步脚本与隔离补丁 PR #98 的两个脚本逐文件摘要一致，旧脚本参与 AgentTerm Issue 查重但跳过 AgentTerm 子任务，反向入口要求旧标签、关闭状态和 taskId 同时匹配。GitHub 端未启用反向关单工作流。
+- 受控时钟证据不等同于自然过夜值守，整机长期断网、自然 23:00 过夜和正式扩大 `onlyTaskIds` 之外的放量接单仍未验。DataWorks 仍由用户手动发布，当前验收未触碰生产。
+
 ## 2026-11-29 · DSH 第三轮 Windows 专项验收与窗口配置补修
 
 - 初始产品28d7a6d通过三端CI46258442546，Windows构建46261177353的两份artifact摘要匹配。

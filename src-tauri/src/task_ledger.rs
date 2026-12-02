@@ -202,6 +202,46 @@ impl Ledger {
         self.with_locked(read_snapshot)
     }
 
+    /// History browsing must not compact, repair or initialize the ledger.
+    pub(crate) fn history_snapshot(&self) -> Result<Snapshot, LedgerError> {
+        let read = || {
+            let _guard = match self.operation_guard(false) {
+                Err(LedgerError::NotInitialized) if fs::symlink_metadata(&self.path).is_ok() => {
+                    return Err(LedgerError::InvalidData);
+                }
+                result => result?,
+            };
+            validate_file_path(&self.path).map_err(|error| match error {
+                LedgerError::NotInitialized => LedgerError::InvalidData,
+                other => other,
+            })?;
+            let mut file = File::open(&self.path)?;
+            lock(&file)?;
+            read_snapshot(&mut file)
+        };
+        for _ in 0..8 {
+            match read() {
+                Err(LedgerError::LockUnavailable) => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                result => return result,
+            }
+        }
+        read()
+    }
+
+    pub(crate) fn snapshot_with_retry(&self) -> Result<Snapshot, LedgerError> {
+        for _ in 0..8 {
+            match self.snapshot() {
+                Err(LedgerError::LockUnavailable) => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                result => return result,
+            }
+        }
+        self.snapshot()
+    }
+
     pub fn claim(
         &self,
         task_id: &str,
@@ -567,7 +607,10 @@ fn validate_file_path(path: &Path) -> Result<(), LedgerError> {
 }
 
 fn lock(file: &File) -> Result<(), LedgerError> {
-    file.try_lock().map_err(|_| LedgerError::LockUnavailable)
+    file.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => LedgerError::LockUnavailable,
+        std::fs::TryLockError::Error(error) => LedgerError::Io(error),
+    })
 }
 
 fn validate_field(value: &str) -> Result<(), LedgerError> {
@@ -841,6 +884,59 @@ mod tests {
             ));
         }
         assert_eq!(ledger.snapshot().unwrap().revision, 1);
+    }
+
+    #[test]
+    fn history_snapshot_does_not_compact_or_initialize_the_ledger() {
+        let path = fresh_path();
+        let ledger = Ledger::at(&path).unwrap();
+        assert!(matches!(
+            ledger.history_snapshot(),
+            Err(LedgerError::NotInitialized)
+        ));
+        assert!(!path.exists());
+        assert!(!ledger.guard_path.exists());
+        ledger.initialize().unwrap();
+        let mut bytes = HEADER.to_vec();
+        let mut current = Snapshot::default();
+        while bytes.len() as u64 + COMPACT_MARGIN <= MAX_BYTES {
+            current.revision += 1;
+            if current.active.is_none() {
+                current.generation += 1;
+                current.active = Some(ActiveTask {
+                    task_id: "history-fixture".into(),
+                    project_id: "fixture".into(),
+                    owner_id: "fixture-owner".into(),
+                    phase: Phase::Reserved,
+                });
+            } else {
+                current.active = None;
+            }
+            bytes.extend_from_slice(record(&current).as_bytes());
+        }
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(ledger.history_snapshot().unwrap(), current);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn snapshot_retries_a_short_lock_without_releasing_occupied_task() {
+        let ledger = fresh();
+        let snapshot = ledger.claim("manual", "one", "owner").unwrap();
+        let reader = ledger.clone();
+        let (locked, ready) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _guard = reader.operation_guard(false).unwrap();
+            locked.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(45));
+        });
+        ready.recv().unwrap();
+        assert_eq!(ledger.snapshot_with_retry().unwrap(), snapshot);
+        holder.join().unwrap();
+        assert!(matches!(
+            ledger.claim("automatic", "two", "owner"),
+            Err(LedgerError::Occupied)
+        ));
     }
 
     #[test]

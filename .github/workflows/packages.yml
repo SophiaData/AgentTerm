@@ -1,6 +1,10 @@
 name: Build packages
 
 on:
+  push:
+    branches: [feat/teambition-delivery]
+    paths-ignore:
+      - 'docs/**'
   workflow_dispatch:
     inputs:
       platform:
@@ -9,12 +13,16 @@ on:
         options: [all, windows, macos]
         default: all
       include_tui:
-        description: Build the TUI after desktop packages
+        description: Build the TUI packages
         type: boolean
         default: true
 
 permissions:
   contents: read
+
+concurrency:
+  group: packages-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 env:
   RUST_TEST_THREADS: '1'
@@ -69,18 +77,72 @@ jobs:
         if: runner.os == 'Windows'
         run: node scripts/package-npm.mjs src-tauri/target/release/agentterm.exe dist-npm
 
+      - name: Record the packaged Windows executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = Get-Item -LiteralPath src-tauri/target/release/agentterm.exe
+          $tgz = @(Get-ChildItem -LiteralPath dist-npm -File -Filter '*.tgz')
+          if ($tgz.Count -ne 1) { throw 'Expected one Windows desktop npm package' }
+          [ordered]@{
+            commit = $env:GITHUB_SHA
+            runId = $env:GITHUB_RUN_ID
+            buildAttempt = $env:GITHUB_RUN_ATTEMPT
+            package = $tgz[0].Name
+            packageSha256 = (Get-FileHash -LiteralPath $tgz[0].FullName).Hash
+            exeSha256 = (Get-FileHash -LiteralPath $exe.FullName).Hash
+          } | ConvertTo-Json | Set-Content -LiteralPath dist-npm/trial-build.json -Encoding utf8
+
       - name: Upload npm desktop package
         if: runner.os == 'Windows'
         # actions/upload-artifact v4
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: agentterm-npm-windows-x64
-          path: dist-npm/*.tgz
+          path: |
+            dist-npm/*.tgz
+            dist-npm/trial-build.json
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-trial:
+    name: Windows desktop project and saved-view trial
+    if: ${{ inputs.platform != 'macos' }}
+    needs: desktop
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      # actions/download-artifact v4.3.0, scoped to this workflow run
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: agentterm-npm-windows-x64
+          path: ${{ runner.temp }}/p07-package
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+
+      - name: Exercise project registration and saved views across an application restart
+        shell: pwsh
+        env:
+          TRIAL_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./scripts/windows-trial-smoke.ps1
+
+      - name: Upload Windows trial receipt and window screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-trial-p07-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/p07-evidence/
           if-no-files-found: error
           retention-days: 7
 
   tui:
-    if: ${{ inputs.include_tui }}
+    if: ${{ github.event_name == 'push' || inputs.include_tui }}
     strategy:
       fail-fast: false
       matrix:

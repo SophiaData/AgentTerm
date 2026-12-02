@@ -22,8 +22,12 @@ tauri-plugin-dialog = "2.8.4"
 tauri-plugin-clipboard-manager = "=2.5.0"
 tauri-plugin-single-instance = "2"
 portable-pty = "0.9.0"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 semver = "1"
+tempfile = "3.27"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

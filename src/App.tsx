@@ -18,20 +18,38 @@ import {
   type ThemeId,
 } from "./theme";
 import TaskWorkbench from "./TaskWorkbench";
+import { LocalTaskHistoryDetail } from "./LocalTaskHistory";
+import TeambitionDelivery, {
+  type WorkIntent,
+  type WorkSearchIndex,
+} from "./TeambitionDelivery";
+import TeamWorkspace from "./TeamWorkspace";
+import ProjectWorkspace from "./ProjectWorkspace";
+import SettingsWorkspace from "./SettingsWorkspace";
+import LocalAutomationWorkspace from "./LocalAutomationWorkspace";
+import SearchWorkspace, { type SearchResult } from "./SearchWorkspace";
+import LocalChatWorkspace from "./LocalChatWorkspace";
+import WorkspaceRail, {
+  destinations,
+  type WorkspacePage,
+} from "./WorkspaceRail";
+import { emptyPlan } from "./workbenchState";
 import ProjectFiles from "./files/ProjectFiles";
 import ScheduledTasks from "./schedule/ScheduledTasks";
 import { displayPath } from "./projects/displayPath";
 import { useProjects } from "./projects/useProjects";
+import type { Project } from "./projects/types";
 import SessionWorkspace from "./terminal/SessionWorkspace";
 import {
   historyDisplayTitle,
+  historyStatusText,
   historySubtitleText,
   installedToolForRecord,
   projectFromRecord,
   recentClosedHistory,
 } from "./terminal/sessionHistory";
 import { useLauncher, type ActiveSession } from "./terminal/useLauncher";
-import { agentBadgeLabel } from "./terminal/types";
+import { agentBadgeLabel, type SessionHistoryRecord } from "./terminal/types";
 import {
   activityLabel,
   useSessionActivity,
@@ -116,8 +134,43 @@ function resizeWithKeyboard(
     Math.min(invert ? 720 : 420, Math.max(invert ? 280 : 160, current + delta)),
   );
 }
-import { emptyPlan } from "./workbenchState";
 
+function sessionSearchResults(
+  sessions: ActiveSession[],
+  history: SessionHistoryRecord[],
+): SearchResult[] {
+  const active = sessions.map((session) => ({
+    id: `session:${session.info.id}`,
+    kind: "session" as const,
+    title: session.label,
+    subtitle: `${session.info.toolName} · ${displayPath(session.info.projectPath)}`,
+    detail: `当前状态：${session.statusUnknown ? "状态未知" : session.running ? "运行中" : "已结束"}`,
+  }));
+  const closed = history.map((record) => ({
+    id: `history:${record.id}`,
+    kind: "session" as const,
+    title: historyDisplayTitle(record),
+    subtitle: historySubtitleText(record),
+    detail: `${record.toolName}\n${displayPath(record.projectPath)}\n${historyStatusText(record)}`,
+  }));
+  return [...active, ...closed];
+}
+
+function localSearchResults(
+  projects: Project[],
+  sessions: ActiveSession[],
+  history: SessionHistoryRecord[],
+): SearchResult[] {
+  const projectResults = projects.map((project) => ({
+    id: `project:${project.id}`,
+    kind: "project" as const,
+    title: project.name,
+    subtitle: project.path,
+    detail: project.path,
+  }));
+  const sessionResults = sessionSearchResults(sessions, history);
+  return [...projectResults, ...sessionResults];
+}
 export default function App() {
   const tools = useTools();
   const projects = useProjects();
@@ -125,8 +178,53 @@ export default function App() {
   const history = useSessionHistory();
   const updateRecovery = useUpdateRecovery();
   const [projectId, setProjectId] = useState<string | null>(null);
+  const [directoryProjectId, setDirectoryProjectId] = useState<string | null>(
+    null,
+  );
   const [toolId, setToolId] = useState<string | null>(null);
-  const [recordsOpen, setRecordsOpen] = useState(false);
+  const [page, setPage] = useState<WorkspacePage>("sessions");
+  const workButton = useRef<HTMLButtonElement>(null);
+  const [workExpanded, setWorkExpanded] = useState<boolean>();
+  const [visited, setVisited] = useState<ReadonlySet<WorkspacePage>>(
+    () => new Set(),
+  );
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [workIntent, setWorkIntent] = useState<WorkIntent | null>(null);
+  const [workIndex, setWorkIndex] = useState<WorkSearchIndex>({
+    results: [],
+    loading: true,
+    error: null,
+    more: false,
+  });
+  const [searchRefresh, setSearchRefresh] = useState(0);
+  const [moreSearchHistory, setMoreSearchHistory] = useState(0);
+  const [historyTarget, setHistoryTarget] = useState<string | null>(null);
+  const deliveryOpen = page === "work";
+  const projectPage = page === "projects";
+  const recordsOpen = deliveryOpen || page === "manual";
+  const recordsPage = deliveryOpen
+    ? "delivery"
+    : page === "manual"
+      ? "manual"
+      : null;
+  const sessionsOpen = page === "sessions";
+  const moduleOpen = !sessionsOpen && page !== "manual";
+  const deliveryAvailable =
+    typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+  const taskLabel = deliveryAvailable ? "任务与接单" : "任务记录";
+  const [deliveryNotice, setDeliveryNotice] = useState("");
+  useEffect(() => {
+    const stop = import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<string>("teambition-delivery-attention", ({ payload }) =>
+          setDeliveryNotice(payload),
+        ),
+      )
+      .catch(() => undefined);
+    return () => {
+      void stop.then((unsubscribe) => unsubscribe?.());
+    };
+  }, []);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(204);
@@ -219,11 +317,87 @@ export default function App() {
     [launcher.sessions],
   );
   const hasSidePanel =
-    recordsOpen || scheduleOpen || (filesOpen && !!fileProject);
+    sessionsOpen && (scheduleOpen || (filesOpen && !!fileProject));
+  const searchData = useMemo(
+    () => [
+      ...(deliveryAvailable ? workIndex.results : []),
+      ...localSearchResults(
+        projects.error ? [] : projects.projects,
+        launcher.sessions,
+        history.error ? [] : closedHistory,
+      ),
+      ...destinations.map((item) => ({
+        id: "page:" + item.page,
+        kind: "page" as const,
+        title: item.label,
+        subtitle: null,
+        detail: null,
+      })),
+      {
+        id: "page:projects",
+        kind: "page" as const,
+        title: "全部项目",
+        subtitle: null,
+        detail: null,
+      },
+      {
+        id: "page:settings",
+        kind: "page" as const,
+        title: "设置",
+        subtitle: null,
+        detail: null,
+      },
+    ],
+    [
+      deliveryAvailable,
+      workIndex,
+      projects.projects,
+      projects.error,
+      launcher.sessions,
+      closedHistory,
+      history.error,
+    ],
+  );
   const historyReloaded = useRef(false);
   const autoRestoreAttempted = useRef(false);
   const closeTriggerFocus = useRef<HTMLElement | null>(null);
   const reloadHistory = history.reload;
+
+  useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if (
+        (!event.ctrlKey && !event.metaKey) ||
+        event.altKey ||
+        event.shiftKey ||
+        event.key.toLowerCase() !== "k" ||
+        event.isComposing ||
+        event.repeat
+      )
+        return;
+      if (
+        document.querySelector(
+          "dialog[open]:not(.search-palette), [role=alertdialog]",
+        )
+      )
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      setSearchOpen((open) => !open);
+    };
+    document.addEventListener("keydown", shortcut, true);
+    return () => document.removeEventListener("keydown", shortcut, true);
+  }, []);
+
+  useEffect(() => {
+    if (!sessionsOpen || !historyTarget || currentSession) return;
+    const row = Array.from(
+      document.querySelectorAll<HTMLElement>("[data-history-id]"),
+    ).find((item) => item.dataset.historyId === historyTarget);
+    row?.focus();
+    row?.scrollIntoView?.({ block: "center" });
+    setHistoryTarget(null);
+  }, [sessionsOpen, historyTarget, currentSession]);
+
   useEffect(() => {
     const storedTheme = loadStoredTheme();
     setThemeId(storedTheme);
@@ -542,13 +716,92 @@ export default function App() {
     hasAutoRestorableSession,
   ]);
 
+  const navigate = (
+    target: WorkspacePage,
+    intent: WorkIntent | null = null,
+  ) => {
+    const next = target === "work" && !deliveryAvailable ? "manual" : target;
+    setPage(next);
+    setVisited((prior) =>
+      prior.has(next) ? prior : new Set([...prior, next]),
+    );
+    setWorkIntent(next === "work" || next === "projects" ? intent : null);
+    setSidebarOpen(false);
+    setThemeMenuOpen(false);
+    setSearchOpen(false);
+  };
+  const showLauncher = () => {
+    navigate("sessions");
+    launcher.showLauncher();
+  };
+  const openRecords = () => navigate("work");
+  const openSchedule = () => {
+    navigate("sessions");
+    setFilesOpen(false);
+    setScheduleOpen(true);
+  };
+  const taskAttention = deliveryNotice && (
+    <span
+      className="workspace-task-attention"
+      role="status"
+      aria-label="有任务待处理"
+      title={deliveryNotice}
+    />
+  );
   const selectSession = (session: ActiveSession) => {
     const project = projects.projects.find(
       (p) => p.path === session.info.projectPath,
     );
     if (project) setProjectId(project.id);
+    navigate("sessions");
     launcher.select(session.info.id);
     setSidebarOpen(false);
+  };
+  const openProject = (project: Project) => {
+    setProjectId(project.id);
+    const latest = launcher.sessions
+      .filter((s) => s.info.projectPath === project.path)
+      .at(-1);
+    if (latest) selectSession(latest);
+    else showLauncher();
+  };
+  const openResult = (id: string) => {
+    if (id === "page:projects") {
+      setDirectoryProjectId(null);
+      navigate("projects");
+      return;
+    }
+    if (id.startsWith("task:")) {
+      navigate("work", { kind: "task", id: id.slice(5) });
+      return;
+    }
+    if (id.startsWith("page:")) {
+      const target = [
+        ...destinations.map((item) => item.page),
+        "settings" as const,
+      ].find((key) => "page:" + key === id);
+      if (target) navigate(target);
+      return;
+    }
+    const project = projects.projects.find((p) => "project:" + p.id === id);
+    if (project) {
+      setDirectoryProjectId(project.id);
+      navigate("projects");
+      return;
+    }
+    const session = launcher.sessions.find(
+      (s) => "session:" + s.info.id === id,
+    );
+    if (session) {
+      selectSession(session);
+      return;
+    }
+    const record = closedHistory.find((r) => "history:" + r.id === id);
+    if (record) {
+      setHistoryExpanded(true);
+      setHistoryTarget(record.id);
+      showLauncher();
+    }
   };
   const requestClose = (session: ActiveSession) => {
     closeTriggerFocus.current = document.activeElement as HTMLElement | null;
@@ -574,7 +827,9 @@ export default function App() {
         key={session.info.id}
         className="workspace-session-link"
         aria-current={
-          launcher.activeId === session.info.id ? "true" : undefined
+          !recordsOpen && launcher.activeId === session.info.id
+            ? "true"
+            : undefined
         }
         onClick={() => selectSession(session)}
         title={displayPath(session.info.projectPath)}
@@ -595,16 +850,102 @@ export default function App() {
     );
   };
 
-  return (
+  const appearance = (
+    <div className="workspace-theme-picker" ref={themePickerRef}>
+      <button
+        type="button"
+        className="ghost-button workspace-theme-trigger"
+        aria-haspopup="menu"
+        aria-expanded={themeMenuOpen}
+        aria-label={`切换皮肤，当前：${getThemePreset(themeId).name}`}
+        title={`皮肤：${getThemePreset(themeId).name}`}
+        onClick={() => setThemeMenuOpen((open) => !open)}
+      >
+        <span
+          className="workspace-theme-swatch"
+          style={{ background: getThemePreset(themeId).swatch }}
+          aria-hidden="true"
+        />
+        <span>皮肤</span>
+      </button>
+      {themeMenuOpen ? (
+        <div
+          className="workspace-theme-menu"
+          role="menu"
+          aria-label="选择界面皮肤"
+        >
+          {THEMES.map((theme) => {
+            const active = theme.id === themeId;
+            return (
+              <button
+                key={theme.id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={active}
+                className="workspace-theme-option"
+                onClick={() => selectTheme(theme.id)}
+              >
+                <span
+                  className="workspace-theme-swatch"
+                  style={{ background: theme.swatch }}
+                  aria-hidden="true"
+                />
+                <span className="workspace-theme-option-copy">
+                  <strong>{theme.name}</strong>
+                  <small>{theme.description}</small>
+                </span>
+                {active ? (
+                  <span className="workspace-theme-check" aria-hidden="true">
+                    ✓
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+
+  const projectWorkspace = visited.has("projects") && (
+    <ProjectWorkspace
+      visible={projectPage}
+      projects={projects.projects}
+      loading={projects.loading}
+      busy={projects.busy}
+      error={projects.error}
+      projectId={directoryProjectId}
+      onSelectProject={setDirectoryProjectId}
+      onAddProject={projects.add}
+      onRefreshProjects={projects.refresh}
+      onOpenWork={
+        deliveryAvailable
+          ? (id) => navigate("work", { kind: "project", id })
+          : undefined
+      }
+      canRemoveProject={(id) =>
+        !launcher.sessions.some(
+          (s) =>
+            (s.running || s.statusUnknown) &&
+            projects.projects.some(
+              (p) => p.id === id && p.path === s.info.projectPath,
+            ),
+        )
+      }
+    />
+  );
+  const workspace = (
     <main
       className={`session-workspace${hasSidePanel ? " has-side-panel" : ""}${sidebarOpen ? " is-sidebar-open" : ""}`}
       style={
         {
           "--sidebar-width": `${sidebarWidth}px`,
           "--side-panel-width": `${sideWidth}px`,
-          gridTemplateColumns: `${sidebarWidth}px 6px minmax(0, 1fr)${
-            hasSidePanel ? ` 6px ${sideWidth}px` : ""
-          }`,
+          gridTemplateColumns: moduleOpen
+            ? "minmax(0, 1fr)"
+            : `${sidebarWidth}px 6px minmax(0, 1fr)${
+                hasSidePanel ? ` 6px ${sideWidth}px` : ""
+              }`,
         } as CSSProperties
       }
     >
@@ -619,8 +960,11 @@ export default function App() {
       <aside
         className="workspace-sidebar"
         aria-label="项目与会话"
-        aria-hidden={narrowLayout && !sidebarOpen ? true : undefined}
-        inert={narrowLayout && !sidebarOpen ? true : undefined}
+        aria-hidden={
+          (narrowLayout && !sidebarOpen) || moduleOpen ? true : undefined
+        }
+        inert={(narrowLayout && !sidebarOpen) || moduleOpen ? true : undefined}
+        hidden={moduleOpen}
       >
         <div className="workspace-brand">
           <span className="workspace-brand-icon" aria-hidden="true">
@@ -629,6 +973,18 @@ export default function App() {
           <strong>{PRODUCT_NAME}</strong>
           <span className="workspace-local">本地</span>
         </div>
+        <button
+          type="button"
+          className="workspace-project workspace-task-entry"
+          aria-current={recordsOpen ? "page" : undefined}
+          onClick={openRecords}
+        >
+          <span className="workspace-task-entry-mark" aria-hidden="true">
+            ☷
+          </span>
+          <span>{taskLabel}</span>
+          {taskAttention}
+        </button>
         <div className="sidebar-heading">
           <h2>项目</h2>
           <button
@@ -645,7 +1001,7 @@ export default function App() {
         <button
           type="button"
           className="workspace-new-session"
-          onClick={launcher.showLauncher}
+          onClick={showLauncher}
           disabled={launcher.starting}
         >
           ＋ 新建会话
@@ -665,17 +1021,12 @@ export default function App() {
                 type="button"
                 className="workspace-project"
                 aria-current={
-                  selectedProject?.id === project.id ? "true" : undefined
+                  !recordsOpen && selectedProject?.id === project.id
+                    ? "true"
+                    : undefined
                 }
                 title={displayPath(project.path)}
-                onClick={() => {
-                  setProjectId(project.id);
-                  const recent = launcher.sessions
-                    .filter((s) => s.info.projectPath === project.path)
-                    .slice(-1)[0];
-                  if (recent) selectSession(recent);
-                  else launcher.showLauncher();
-                }}
+                onClick={() => openProject(project)}
               >
                 <span aria-hidden="true">▱</span>
                 <span>{project.name}</span>
@@ -830,6 +1181,7 @@ export default function App() {
         aria-valuemin={160}
         aria-valuemax={420}
         aria-valuenow={sidebarWidth}
+        hidden={moduleOpen}
         tabIndex={0}
         onPointerDown={(event) =>
           resizeWithPointer(event, sidebarWidth, setSidebarWidth, false)
@@ -839,8 +1191,17 @@ export default function App() {
         }
       />
 
-      <section className="workspace-main" aria-label="Agent 会话工作区">
-        <header className="workspace-topbar">
+      <section
+        className="workspace-main"
+        aria-label={
+          recordsOpen
+            ? "任务工作区"
+            : sessionsOpen
+              ? "Agent 会话工作区"
+              : "当前模块"
+        }
+      >
+        <header className="workspace-topbar" hidden={moduleOpen}>
           <button
             type="button"
             className="workspace-mobile-sidebar-toggle"
@@ -850,21 +1211,46 @@ export default function App() {
           >
             ☰
           </button>
+          {sessionsOpen && (
+            <button
+              type="button"
+              className="ghost-button workspace-task-toggle workspace-task-mobile"
+              onClick={openRecords}
+            >
+              {taskLabel}
+              {taskAttention}
+            </button>
+          )}
           <div className="workspace-context">
-            <span>
-              {currentSession
-                ? (projects.projects.find(
-                    (p) => p.path === currentSession.info.projectPath,
-                  )?.name ?? currentSession.info.toolName)
-                : (selectedProject?.name ?? "工作区")}
-            </span>
-            <span className="workspace-context-separator">/</span>
-            <strong>
-              {currentSession ? currentSession.label : "新建会话"}
-            </strong>
+            {recordsOpen ? (
+              <nav className="workspace-task-nav" aria-label="任务视图">
+                {deliveryAvailable && (
+                  <button type="button" onClick={openRecords}>
+                    Teambition 接单
+                  </button>
+                )}
+                <button type="button" aria-current="page">
+                  本地任务
+                </button>
+              </nav>
+            ) : (
+              <>
+                <span>
+                  {currentSession
+                    ? (projects.projects.find(
+                        (p) => p.path === currentSession.info.projectPath,
+                      )?.name ?? currentSession.info.toolName)
+                    : (selectedProject?.name ?? "工作区")}
+                </span>
+                <span className="workspace-context-separator">/</span>
+                <strong>
+                  {currentSession ? currentSession.label : "新建会话"}
+                </strong>
+              </>
+            )}
           </div>
           <div className="workspace-topbar-actions">
-            {showAgyQuota ? (
+            {sessionsOpen && showAgyQuota && (
               <button
                 type="button"
                 className="ghost-button workspace-quota-chip"
@@ -886,174 +1272,122 @@ export default function App() {
                     ? "Agy 限额查询中…"
                     : "Agy 限额获取失败（重试）"}
               </button>
-            ) : null}
-            <button
-              type="button"
-              className="ghost-button"
-              disabled={!fileProject}
-              aria-expanded={filesOpen && !!fileProject}
-              aria-controls="project-files"
-              onClick={() => {
-                setFilesOpen((open) => !open);
-                setRecordsOpen(false);
-                setScheduleOpen(false);
-              }}
-            >
-              文件
-            </button>
-            <button
-              type="button"
-              className="ghost-button"
-              aria-pressed={launcher.paneIds.length === 2}
-              disabled={!currentSession || launcher.sessions.length < 2}
-              title="并排查看两个已有会话；选择其他会话会替换当前面板"
-              onClick={() =>
-                launcher.paneIds.length === 2
-                  ? launcher.single()
-                  : launcher.split()
-              }
-            >
-              {launcher.paneIds.length === 2 ? "返回单屏" : "分屏查看"}
-            </button>
-            <div className="workspace-theme-picker" ref={themePickerRef}>
+            )}
+            {recordsOpen && (
               <button
                 type="button"
-                className="ghost-button workspace-theme-trigger"
-                aria-haspopup="menu"
-                aria-expanded={themeMenuOpen}
-                aria-label={`切换皮肤，当前：${getThemePreset(themeId).name}`}
-                title={`皮肤：${getThemePreset(themeId).name}`}
-                onClick={() => setThemeMenuOpen((open) => !open)}
+                className="ghost-button workspace-task-toggle"
+                onClick={() => navigate("sessions")}
               >
-                <span
-                  className="workspace-theme-swatch"
-                  style={{ background: getThemePreset(themeId).swatch }}
-                  aria-hidden="true"
-                />
-                <span>皮肤</span>
+                返回会话
               </button>
-              {themeMenuOpen ? (
-                <div
-                  className="workspace-theme-menu"
-                  role="menu"
-                  aria-label="选择界面皮肤"
+            )}
+            {sessionsOpen && (
+              <>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={!fileProject}
+                  aria-expanded={filesOpen && !!fileProject}
+                  aria-controls="project-files"
+                  onClick={() => {
+                    setFilesOpen((open) => !open);
+                    setScheduleOpen(false);
+                  }}
                 >
-                  {THEMES.map((theme) => {
-                    const active = theme.id === themeId;
-                    return (
-                      <button
-                        key={theme.id}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={active}
-                        className="workspace-theme-option"
-                        onClick={() => selectTheme(theme.id)}
-                      >
-                        <span
-                          className="workspace-theme-swatch"
-                          style={{ background: theme.swatch }}
-                          aria-hidden="true"
-                        />
-                        <span className="workspace-theme-option-copy">
-                          <strong>{theme.name}</strong>
-                          <small>{theme.description}</small>
-                        </span>
-                        {active ? (
-                          <span
-                            className="workspace-theme-check"
-                            aria-hidden="true"
-                          >
-                            ✓
-                          </span>
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : null}
-            </div>
-            <button
-              type="button"
-              className="ghost-button"
-              aria-label="检查更新"
-              disabled={checkingUpdate || updateNotice?.kind === "downloading"}
-              onClick={() => void handleCheckUpdate()}
-            >
-              {checkingUpdate
-                ? "检查中…"
-                : updateNotice?.kind === "downloading"
-                  ? "更新中…"
-                  : "检查更新"}
-            </button>
-            {preparedUpdate ? (
-              <button
-                type="button"
-                className="primary-button workspace-update-ready"
-                disabled={
-                  checkingUpdate || updateNotice?.kind === "downloading"
-                }
-                onClick={() => void triggerPreparedInstall()}
-              >
-                安装 {preparedUpdate.latestVersion ?? "更新"}
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="ghost-button workspace-icon-action"
-              aria-expanded={scheduleOpen}
-              aria-controls="scheduled-tasks"
-              aria-label={scheduleOpen ? "收起定时任务" : "定时任务"}
-              title={
-                scheduleOpen
-                  ? "收起定时任务面板"
-                  : "查看或管理 Agent 创建的定时任务"
-              }
-              onClick={() => {
-                setScheduleOpen((open) => !open);
-                setRecordsOpen(false);
-                setFilesOpen(false);
-              }}
-            >
-              <svg
-                viewBox="0 0 24 24"
-                width="16"
-                height="16"
-                aria-hidden="true"
-              >
-                <circle
-                  cx="12"
-                  cy="12"
-                  r="8.25"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                />
-                <path
-                  d="M12 7.5v5l3.25 2"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </button>
-            <button
-              type="button"
-              className="ghost-button"
-              aria-expanded={recordsOpen}
-              aria-controls="session-records"
-              onClick={() => {
-                setRecordsOpen((open) => !open);
-                setScheduleOpen(false);
-                setFilesOpen(false);
-              }}
-            >
-              {recordsOpen ? "收起任务记录" : "任务记录"}
-            </button>
+                  文件
+                </button>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  aria-pressed={launcher.paneIds.length === 2}
+                  disabled={!currentSession || launcher.sessions.length < 2}
+                  title="并排查看两个已有会话；选择其他会话会替换当前面板"
+                  onClick={() =>
+                    launcher.paneIds.length === 2
+                      ? launcher.single()
+                      : launcher.split()
+                  }
+                >
+                  {launcher.paneIds.length === 2 ? "返回单屏" : "分屏查看"}
+                </button>
+              </>
+            )}
+            {!moduleOpen && appearance}
+            {sessionsOpen && (
+              <>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  aria-label="检查更新"
+                  disabled={
+                    checkingUpdate || updateNotice?.kind === "downloading"
+                  }
+                  onClick={() => void handleCheckUpdate()}
+                >
+                  {checkingUpdate
+                    ? "检查中…"
+                    : updateNotice?.kind === "downloading"
+                      ? "更新中…"
+                      : "检查更新"}
+                </button>
+                {preparedUpdate ? (
+                  <button
+                    type="button"
+                    className="primary-button workspace-update-ready"
+                    disabled={
+                      checkingUpdate || updateNotice?.kind === "downloading"
+                    }
+                    onClick={() => void triggerPreparedInstall()}
+                  >
+                    安装 {preparedUpdate.latestVersion ?? "更新"}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="ghost-button workspace-icon-action"
+                  aria-expanded={scheduleOpen}
+                  aria-controls="scheduled-tasks"
+                  aria-label={scheduleOpen ? "收起定时任务" : "定时任务"}
+                  title={
+                    scheduleOpen
+                      ? "收起定时任务面板"
+                      : "查看或管理 Agent 创建的定时任务"
+                  }
+                  onClick={() => {
+                    setScheduleOpen((open) => !open);
+                    setFilesOpen(false);
+                  }}
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="16"
+                    height="16"
+                    aria-hidden="true"
+                  >
+                    <circle
+                      cx="12"
+                      cy="12"
+                      r="8.25"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                    />
+                    <path
+                      d="M12 7.5v5l3.25 2"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </button>
+              </>
+            )}
           </div>
         </header>
-        {launcher.sessions.length ? (
+        {sessionsOpen && launcher.sessions.length ? (
           <div
             className="workspace-tabs"
             role="tablist"
@@ -1154,14 +1488,14 @@ export default function App() {
               type="button"
               className="workspace-tab-add"
               aria-label="新建会话"
-              onClick={launcher.showLauncher}
+              onClick={showLauncher}
               disabled={launcher.starting}
             >
               ＋
             </button>
           </div>
         ) : null}
-        {updateRecovery.error || updateRecovery.recovery ? (
+        {sessionsOpen && (updateRecovery.error || updateRecovery.recovery) ? (
           <section
             className="workspace-recovery-banner"
             aria-label="更新后恢复"
@@ -1292,11 +1626,7 @@ export default function App() {
                     <button
                       type="button"
                       className="ghost-button"
-                      onClick={() => {
-                        setRecordsOpen(true);
-                        setScheduleOpen(false);
-                        setFilesOpen(false);
-                      }}
+                      onClick={openRecords}
                     >
                       打开任务记录
                     </button>
@@ -1314,7 +1644,6 @@ export default function App() {
                       className="ghost-button"
                       onClick={() => {
                         setScheduleOpen(true);
-                        setRecordsOpen(false);
                         setFilesOpen(false);
                       }}
                     >
@@ -1364,6 +1693,7 @@ export default function App() {
           </div>
         ) : null}
         <SessionWorkspace
+          visible={sessionsOpen}
           sessions={launcher.sessions}
           activities={sessionActivities}
           themeId={themeId}
@@ -1387,7 +1717,158 @@ export default function App() {
           onOutputActivity={activity.reportOutput}
           onUserInput={activity.reportInput}
         />
-        {!currentSession ? (
+        {deliveryAvailable && (
+          <div
+            className="workspace-records"
+            hidden={recordsPage !== "delivery" && !projectPage}
+          >
+            <TeambitionDelivery
+              projects={projects.projects}
+              tools={tools.tools}
+              visible={deliveryOpen || projectPage}
+              projectPage={projectPage}
+              projectWorkspace={projectWorkspace}
+              onShowWork={() => navigate("work")}
+              appNavigation
+              appWorkButton={workButton}
+              onNavigationChange={setWorkExpanded}
+              searching={searchOpen}
+              searchRefresh={searchRefresh}
+              moreSearchHistory={moreSearchHistory}
+              requestedAction={workIntent}
+              onActionHandled={() => setWorkIntent(null)}
+              onSearchIndex={setWorkIndex}
+              compactNavigation={narrowLayout}
+              appearance={deliveryOpen ? appearance : undefined}
+              onOpenManual={() => navigate("manual")}
+              renderLocalTask={(identity, onChanged, onCreated) =>
+                identity?.history ? (
+                  <LocalTaskHistoryDetail
+                    key={`${identity.taskId}:${identity.generation}`}
+                    projectName={
+                      projects.projects.find(
+                        (project) => project.id === identity.projectId,
+                      )?.name
+                    }
+                    task={{
+                      ...identity,
+                      title: identity.title ?? "本地历史任务",
+                      owner: identity.owner ?? "未指定",
+                    }}
+                  />
+                ) : (
+                  <TaskWorkbench
+                    key={
+                      identity
+                        ? `${identity.taskId}:${identity.generation}`
+                        : "new"
+                    }
+                    detail
+                    expectedTask={identity}
+                    onChanged={onChanged}
+                    onCreated={onCreated}
+                    projects={projects.projects}
+                    projectBusy={projects.busy || projects.loading}
+                    projectError={projects.error}
+                    draft={draft}
+                    onDraftChange={setDraft}
+                    onAddProject={projects.add}
+                    onRefreshProjects={projects.refresh}
+                    currentSession={
+                      currentSession?.running ? currentSession.info : null
+                    }
+                  />
+                )
+              }
+              onReturnToSessions={() => navigate("sessions")}
+              onOpenSchedule={openSchedule}
+              onChooseProject={openProject}
+              onOpenProjectDirectory={(id) => {
+                setDirectoryProjectId(id);
+                navigate("projects");
+              }}
+            />
+          </div>
+        )}
+        {recordsPage === "manual" && (
+          <div className="workspace-records">
+            <TaskWorkbench
+              projects={projects.projects}
+              projectBusy={projects.busy || projects.loading}
+              projectError={projects.error}
+              draft={draft}
+              onDraftChange={setDraft}
+              onAddProject={projects.add}
+              onRefreshProjects={projects.refresh}
+              currentSession={
+                currentSession?.running ? currentSession.info : null
+              }
+            />
+          </div>
+        )}
+        {!deliveryAvailable && visited.has("projects") && (
+          <div className="workspace-module" hidden={page !== "projects"}>
+            {projectWorkspace}
+          </div>
+        )}
+        {visited.has("chat") && (
+          <div className="workspace-module" hidden={page !== "chat"}>
+            <LocalChatWorkspace
+              visible={page === "chat"}
+              sessions={launcher.sessions}
+              onOpenSession={(id) => {
+                const found = launcher.sessions.find((s) => s.info.id === id);
+                if (found) selectSession(found);
+              }}
+              onNewSession={showLauncher}
+            />
+          </div>
+        )}
+        {visited.has("automation") && (
+          <div className="workspace-module" hidden={page !== "automation"}>
+            <LocalAutomationWorkspace
+              visible={page === "automation"}
+              onManageSchedules={openSchedule}
+            />
+          </div>
+        )}
+        {visited.has("team") && (
+          <div className="workspace-module" hidden={page !== "team"}>
+            <TeamWorkspace
+              tools={tools.tools}
+              projects={projects.projects}
+              sessions={launcher.sessions}
+              loading={tools.loading || projects.loading}
+              error={tools.error || projects.error}
+            />
+          </div>
+        )}
+        {visited.has("settings") && (
+          <div className="workspace-module" hidden={page !== "settings"}>
+            <SettingsWorkspace
+              themeId={themeId}
+              themes={THEMES}
+              onThemeChange={selectTheme}
+              projects={projects.projects}
+              projectLoading={projects.loading}
+              projectError={projects.error}
+              onAddProject={() => void projects.add()}
+              tools={tools.tools}
+              toolsLoading={tools.loading}
+              toolsError={tools.error}
+              onRefreshTools={() => void tools.refresh()}
+              onOpenSchedule={openSchedule}
+              onOpenDelivery={openRecords}
+              onOpenTeam={() => navigate("team")}
+              onCheckUpdate={() => void handleCheckUpdate()}
+              checkingUpdate={checkingUpdate}
+              updateMessage={
+                updateNotice?.kind === "status" ? updateNotice.text : null
+              }
+            />
+          </div>
+        )}
+        {sessionsOpen && !currentSession ? (
           <div className="workspace-start">
             <div className="workspace-start-content">
               {launcher.startError ? (
@@ -1559,6 +2040,8 @@ export default function App() {
                             <li
                               key={record.id}
                               className="workspace-history-item"
+                              data-history-id={record.id}
+                              tabIndex={-1}
                             >
                               <div className="workspace-history-meta">
                                 <div className="workspace-history-title-row">
@@ -1645,7 +2128,7 @@ export default function App() {
           </div>
         ) : null}
       </section>
-      {recordsOpen || scheduleOpen || (filesOpen && fileProject) ? (
+      {hasSidePanel ? (
         <div
           className="workspace-splitter workspace-side-panel-splitter"
           role="separator"
@@ -1663,14 +2146,14 @@ export default function App() {
           }
         />
       ) : null}
-      {filesOpen && fileProject ? (
+      {sessionsOpen && filesOpen && fileProject ? (
         <ProjectFiles
           key={fileProject.id}
           project={fileProject}
           onClose={() => setFilesOpen(false)}
         />
       ) : null}
-      {scheduleOpen ? (
+      {sessionsOpen && scheduleOpen ? (
         <ScheduledTasks
           onClose={() => setScheduleOpen(false)}
           onNotice={setTaskNotice}
@@ -1817,41 +2300,63 @@ export default function App() {
           ) : null}
         </div>
       ) : null}
-      {recordsOpen ? (
-        <aside
-          className="workspace-records"
-          id="session-records"
-          aria-label="任务记录与交付"
-        >
-          <div className="workspace-records-heading">
-            <strong>任务记录与交付</strong>
-            <button
-              type="button"
-              className="sidebar-icon-button"
-              aria-label="关闭任务记录"
-              onClick={() => setRecordsOpen(false)}
-            >
-              ×
-            </button>
-          </div>
-          <p className="workspace-records-note">
-            手动 CLI
-            需先明确关联到任务记录；受控执行入口会继续校验会话和任务版本。
-          </p>
-          <TaskWorkbench
-            projects={projects.projects}
-            projectBusy={projects.busy || projects.loading}
-            projectError={projects.error}
-            draft={draft}
-            onDraftChange={setDraft}
-            onAddProject={projects.add}
-            onRefreshProjects={projects.refresh}
-            currentSession={
-              currentSession?.running ? currentSession.info : null
-            }
-          />
-        </aside>
-      ) : null}
     </main>
+  );
+  return (
+    <div className="agentterm-shell">
+      <WorkspaceRail
+        page={page}
+        workButton={workButton}
+        workExpanded={workExpanded}
+        notice={deliveryNotice}
+        onNavigate={(target) =>
+          navigate(
+            target === "work" &&
+              projectPage &&
+              deliveryAvailable &&
+              workExpanded !== undefined
+              ? "projects"
+              : target,
+            target === "work" && (deliveryOpen || projectPage)
+              ? { kind: "toggleNavigation" }
+              : null,
+          )
+        }
+        onCreate={() => navigate("work", { kind: "create" })}
+        onSearch={() => setSearchOpen(true)}
+      />
+      {workspace}
+      {searchOpen && (
+        <SearchWorkspace
+          results={searchData}
+          loading={
+            projects.loading ||
+            history.loading ||
+            (deliveryAvailable && workIndex.loading)
+          }
+          error={
+            [
+              projects.error,
+              history.error,
+              deliveryAvailable && workIndex.error,
+            ]
+              .filter(Boolean)
+              .join(" · ") || null
+          }
+          onSelect={openResult}
+          onClose={() => setSearchOpen(false)}
+          onRetry={() => {
+            void projects.refresh();
+            void history.reload();
+            setSearchRefresh((n) => n + 1);
+          }}
+          onMore={
+            deliveryAvailable && workIndex.more
+              ? () => setMoreSearchHistory((n) => n + 1)
+              : undefined
+          }
+        />
+      )}
+    </div>
   );
 }

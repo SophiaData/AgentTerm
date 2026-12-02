@@ -8,6 +8,7 @@ import {
 import type { Project } from "./projects/types";
 import { displayPath } from "./projects/displayPath";
 import type { SessionInfo } from "./terminal/types";
+import DeliveryIcon from "./DeliveryIcon";
 import {
   acceptSnapshot,
   actionsBlocked,
@@ -21,6 +22,7 @@ import {
   requestOrder,
   recoveryObservationLabels,
   selectedProject,
+  type AttemptEvent,
   type PlanInput,
   type Preview,
   type WorkbenchView,
@@ -36,6 +38,21 @@ async function invoke<T>(
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+type StepDisplay = AttemptEvent["state"] | "notStarted";
+
+const stepDisplayLabels: Record<StepDisplay, string> = {
+  notStarted: "尚未开始",
+  ...attemptLabels,
+};
+const stepDisplayTone: Record<StepDisplay, string> = {
+  notStarted: "step-tone-idle",
+  running: "step-tone-active",
+  reported: "step-tone-active",
+  blocked: "step-tone-attention",
+  failed: "step-tone-failed",
+  unknown: "step-tone-attention",
+};
 
 export function TaskCard({
   view,
@@ -54,6 +71,7 @@ export function TaskCard({
   onReassociateSession,
   onDispatch,
   onStop,
+  detail = false,
 }: {
   view: WorkbenchView;
   busy: boolean;
@@ -71,6 +89,7 @@ export function TaskCard({
   onReassociateSession: () => void;
   onDispatch: () => void;
   onStop: () => void;
+  detail?: boolean;
 }) {
   const [confirmation, setConfirmation] = useState<
     "cancel" | "release" | "complete" | null
@@ -126,12 +145,46 @@ export function TaskCard({
       active.phase === "verifying" ||
       active.phase === "pausing");
   const attempts = latestAttempts(document?.events ?? []);
+  // Display-only phase rollup: current stage, whether a real blocker exists, and
+  // the real next step implied by recorded state. Never grants approval on its own.
+  const blockedStep = document?.plan.steps.find((step) =>
+    attempts.some(
+      (event) => event.stepId === step.id && event.state === "blocked",
+    ),
+  );
+  const failedStep = document?.plan.steps.find((step) =>
+    attempts.some(
+      (event) => event.stepId === step.id && event.state === "failed",
+    ),
+  );
+  const phaseSummary = {
+    label: active.recoveryRequired
+      ? "待核实"
+      : (phaseLabels[active.phase] ?? "未知状态 · 待核实"),
+    blocker: active.recoveryRequired
+      ? "执行状态无法直接确认，需先核实旧尝试。"
+      : blockedStep
+        ? `${blockedStep.title}等待补充信息。`
+        : failedStep
+          ? `${failedStep.title}未通过，需重新执行或补充。`
+          : null,
+    next: active.recoveryRequired
+      ? "核对执行尝试后，再决定接回或结束安排。"
+      : document
+        ? canDispatch
+          ? "关联会话就绪，可开始受控执行。"
+          : "整理计划与交付文件，等待可执行的会话。"
+        : "补全任务计划后继续。",
+  };
   return (
     <article className="task-card">
       <div className="task-heading">
         <div>
-          <p className="eyebrow">当前任务</p>
-          <h2>{document?.plan.goal ?? "待补全的任务计划"}</h2>
+          {detail ? (
+            <h1>{document?.plan.goal ?? "待补全的任务计划"}</h1>
+          ) : (
+            <h2>{document?.plan.goal ?? "待补全的任务计划"}</h2>
+          )}
         </div>
         <span
           className={`badge ${active.recoveryRequired ? "badge-attention" : "badge-installed"}`}
@@ -145,60 +198,35 @@ export function TaskCard({
         <span>{projectName ?? displayPath(active.projectId)}</span>
         {document && <span>负责人 · {document.plan.owner}</span>}
       </div>
-      {document ? (
-        <section className="session-link-card" aria-label="关联 CLI 会话">
-          <div>
-            <strong>
-              {sessionLink ? "已关联 CLI 会话" : "尚未关联 CLI 会话"}
-            </strong>
-            <p>
-              {sessionLink
-                ? `${sessionLink.toolName} · ${sessionLink.id}`
-                : currentSession &&
-                    currentSession.projectPath === active.projectId
-                  ? `当前会话：${currentSession.toolName}`
-                  : "打开同一项目下的 CLI 会话后，可在这里明确关联。"}
-            </p>
-          </div>
-          {canAssociateSession ? (
-            <button
-              type="button"
-              className="ghost-button"
-              disabled={busy}
-              onClick={onAssociateSession}
-            >
-              关联当前会话
-            </button>
-          ) : null}
-          {canReassociate ? (
-            <div>
-              <p>
-                原会话结束后可关联当前会话，原关联记录保留。此操作不会自动执行任务。
-              </p>
-              <button
-                type="button"
-                className="ghost-button"
-                disabled={busy}
-                onClick={onReassociateSession}
-              >
-                将已接回任务关联到当前会话
-              </button>
-            </div>
-          ) : null}
-          {document.sessionLinkHistory?.length ? (
-            <details>
-              <summary>历史会话关联</summary>
-              <ul>
-                {document.sessionLinkHistory.map((link) => (
-                  <li key={link.id}>
-                    {link.toolName} · {link.id}
-                  </li>
-                ))}
-              </ul>
-            </details>
-          ) : null}
+      {detail && document && (
+        <section className="task-description" aria-label="任务描述">
+          <p className="task-summary">{document.plan.scope}</p>
         </section>
-      ) : null}
+      )}
+      {detail && (
+        <section className="task-phase-overview" aria-label="阶段概览">
+          <dl className="phase-overview-grid">
+            <div>
+              <dt>当前阶段</dt>
+              <dd>{phaseSummary.label}</dd>
+            </div>
+            <div>
+              <dt>卡点</dt>
+              <dd
+                className={
+                  phaseSummary.blocker ? "phase-blocker" : "phase-clear"
+                }
+              >
+                {phaseSummary.blocker ?? "无已知卡点"}
+              </dd>
+            </div>
+            <div>
+              <dt>下一步</dt>
+              <dd>{phaseSummary.next}</dd>
+            </div>
+          </dl>
+        </section>
+      )}
       {active.recoveryRequired ? (
         <section
           className="task-notice notice-attention"
@@ -343,37 +371,126 @@ export function TaskCard({
         </section>
       )}
       {document ? (
-        <>
-          <section className="task-section" aria-labelledby="scope-title">
-            <h3 id="scope-title">工作范围</h3>
-            <p className="task-summary">{document.plan.scope}</p>
-            <details className="task-details">
-              <summary>项目路径与任务详情</summary>
-              <dl className="task-facts">
-                <dt>项目路径</dt>
-                <dd className="task-path">{displayPath(active.projectId)}</dd>
-                <dt>交付目录</dt>
-                <dd className="task-path">{document.plan.outputDir}</dd>
-                <dt>任务编号</dt>
-                <dd className="task-id">{active.taskId}</dd>
-              </dl>
+        <section className="session-link-card" aria-label="关联 CLI 会话">
+          <div>
+            <strong>
+              {sessionLink ? "已关联 CLI 会话" : "尚未关联 CLI 会话"}
+            </strong>
+            <p>
+              {sessionLink
+                ? `${sessionLink.toolName} · ${sessionLink.id}`
+                : currentSession &&
+                    currentSession.projectPath === active.projectId
+                  ? `当前会话：${currentSession.toolName}`
+                  : "打开同一项目下的 CLI 会话后，可在这里明确关联。"}
+            </p>
+          </div>
+          {canAssociateSession ? (
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={busy}
+              onClick={onAssociateSession}
+            >
+              关联当前会话
+            </button>
+          ) : null}
+          {canReassociate ? (
+            <div>
+              <p>
+                原会话结束后可关联当前会话，原关联记录保留。此操作不会自动执行任务。
+              </p>
+              <button
+                type="button"
+                className="ghost-button"
+                disabled={busy}
+                onClick={onReassociateSession}
+              >
+                将已接回任务关联到当前会话
+              </button>
+            </div>
+          ) : null}
+          {document.sessionLinkHistory?.length ? (
+            <details>
+              <summary>历史会话关联</summary>
+              <ul>
+                {document.sessionLinkHistory.map((link) => (
+                  <li key={link.id}>
+                    {link.toolName} · {link.id}
+                  </li>
+                ))}
+              </ul>
             </details>
-          </section>
+          ) : null}
+        </section>
+      ) : null}
+      {document ? (
+        <>
+          {!detail && (
+            <section className="task-section" aria-labelledby="scope-title">
+              <h3 id="scope-title">工作范围</h3>
+              <p className="task-summary">{document.plan.scope}</p>
+              <details className="task-details">
+                <summary>项目路径与任务详情</summary>
+                <dl className="task-facts">
+                  <dt>项目路径</dt>
+                  <dd className="task-path">{displayPath(active.projectId)}</dd>
+                  <dt>交付目录</dt>
+                  <dd className="task-path">{document.plan.outputDir}</dd>
+                  <dt>任务编号</dt>
+                  <dd className="task-id">{active.taskId}</dd>
+                </dl>
+              </details>
+            </section>
+          )}
           <section className="task-section" aria-labelledby="progress-title">
             <div className="section-heading">
-              <h3 id="progress-title">执行进度</h3>
+              <h3 id="progress-title">{detail ? "工作项" : "执行进度"}</h3>
               <span className="section-caption">执行与验收按顺序进行</span>
             </div>
+            <nav className="step-progress" aria-label="步骤导航">
+              <ol className="step-progress-track">
+                {!detail && (
+                  <li className="step-progress-node step-tone-done">
+                    <span className="step-progress-dot" aria-hidden="true" />
+                    <span className="step-progress-label">任务计划</span>
+                    <span className="step-progress-state">已保存</span>
+                  </li>
+                )}
+                {document.plan.steps.map((step, index) => {
+                  const latest = attempts
+                    .filter((event) => event.stepId === step.id)
+                    .at(-1);
+                  const display = latest?.state ?? "notStarted";
+                  return (
+                    <li
+                      className={`step-progress-node ${stepDisplayTone[display]}`}
+                      key={step.id}
+                    >
+                      <span className="step-progress-dot" aria-hidden="true">
+                        {String(index + (detail ? 1 : 2)).padStart(2, "0")}
+                      </span>
+                      <span className="step-progress-label">{step.title}</span>
+                      <span className="step-progress-state">
+                        {stepDisplayLabels[display]}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ol>
+            </nav>
             <ol className="task-steps">
-              <li className="step-saved">
-                <span className="step-number" aria-hidden="true">
-                  01
-                </span>
-                <div>
-                  <strong>任务计划</strong>
-                  <p className="tool-detail">已保存</p>
-                </div>
-              </li>
+              {!detail && (
+                <li className="step-saved">
+                  <span className="step-number" aria-hidden="true">
+                    01
+                  </span>
+                  <div>
+                    <strong>任务计划</strong>
+                    <p className="tool-detail">已保存</p>
+                  </div>
+                </li>
+              )}
               {document.plan.steps.map((step, index) => {
                 const stepAttempts = attempts.filter(
                   (event) => event.stepId === step.id,
@@ -381,12 +498,20 @@ export function TaskCard({
                 return (
                   <li key={step.id}>
                     <span className="step-number" aria-hidden="true">
-                      {String(index + 2).padStart(2, "0")}
+                      {String(index + (detail ? 1 : 2)).padStart(2, "0")}
                     </span>
                     <div className="step-body">
                       <strong>{step.title}</strong>
                       <p className="task-assignee">{step.assignee}</p>
-                      {stepAttempts.length === 0 ? (
+                      {detail ? (
+                        <span
+                          className={`local-step-status ${stepDisplayTone[stepAttempts.at(-1)?.state ?? "notStarted"]}`}
+                        >
+                          {stepAttempts.length
+                            ? attemptLabels[stepAttempts.at(-1)!.state]
+                            : "尚未开始"}
+                        </span>
+                      ) : stepAttempts.length === 0 ? (
                         <p className="tool-detail">尚未开始</p>
                       ) : (
                         stepAttempts.map((attempt) => (
@@ -407,10 +532,39 @@ export function TaskCard({
                 );
               })}
             </ol>
-            <p className="tool-detail">
-              结果已提交不代表主任务完成，仍需核对验收结果。
-            </p>
+            {!detail && (
+              <p className="tool-detail">
+                结果已提交不代表主任务完成，仍需核对验收结果。
+              </p>
+            )}
           </section>
+          {detail && (
+            <section className="task-section" aria-label="任务动态">
+              <h3>动态</h3>
+              <p className="local-saved-event">
+                <DeliveryIcon name="local" />
+                任务计划已保存
+              </p>
+              {document.events.map((event) => (
+                <article className="local-activity-event" key={event.id}>
+                  <div>
+                    <DeliveryIcon name="agent" />
+                    <strong>
+                      {document.plan.steps.find(
+                        (step) => step.id === event.stepId,
+                      )?.assignee ?? event.stepId}
+                    </strong>
+                    <span>{attemptLabels[event.state]}</span>
+                  </div>
+                  <p className="task-summary">{event.summary}</p>
+                  <details className="task-details">
+                    <summary>执行记录详情</summary>
+                    <small>尝试 {event.attemptId}</small>
+                  </details>
+                </article>
+              ))}
+            </section>
+          )}
           <section className="task-section" aria-labelledby="artifacts-title">
             <div className="section-heading">
               <h3 id="artifacts-title">交付文件</h3>
@@ -776,6 +930,10 @@ export default function TaskWorkbench({
   onAddProject,
   onRefreshProjects,
   currentSession,
+  detail = false,
+  expectedTask,
+  onChanged,
+  onCreated,
 }: {
   projects: Project[];
   projectBusy: boolean;
@@ -785,6 +943,10 @@ export default function TaskWorkbench({
   onAddProject: () => void;
   onRefreshProjects: () => void;
   currentSession: SessionInfo | null;
+  detail?: boolean;
+  expectedTask?: { taskId: string; generation: number } | null;
+  onChanged?: () => void;
+  onCreated?: (snapshot: WorkbenchView) => void;
 }) {
   const [view, setView] = useState<WorkbenchView | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
@@ -800,6 +962,9 @@ export default function TaskWorkbench({
   const mounted = useRef(true);
   const statusPoll = useRef<ReturnType<typeof setInterval> | null>(null);
   const statusPollInFlight = useRef(false);
+  const changeListener = useRef(onChanged);
+  const createdView = useRef<WorkbenchView | null>(null);
+  changeListener.current = onChanged;
   const load = useCallback(async (): Promise<boolean> => {
     const request = order.current.next();
     reading.current = true;
@@ -809,6 +974,7 @@ export default function TaskWorkbench({
       const next = await invoke<WorkbenchView>("workbench_snapshot");
       if (!mounted.current || !order.current.current(request)) return false;
       setView((previous) => acceptSnapshot(previous, next));
+      changeListener.current?.();
       setReadError(null);
       setUpdated(
         new Date().toLocaleTimeString([], {
@@ -886,7 +1052,7 @@ export default function TaskWorkbench({
     args?: Record<string, unknown>,
     success = "操作已保存。",
   ) {
-    if (mutation.current || reading.current) return;
+    if (mutation.current || reading.current || identityChanged) return;
     mutation.current = true;
     setBusy(true);
     setActionError(null);
@@ -894,7 +1060,13 @@ export default function TaskWorkbench({
     setPreview(null);
     order.current.next();
     try {
-      await invoke(command, args);
+      const result = await invoke<WorkbenchView | undefined>(command, args);
+      if (
+        command === "create_workbench_task" &&
+        result?.ledger.active &&
+        result.document
+      )
+        createdView.current = result;
       if (!mounted.current) return;
       if (await load()) {
         setNotice(success);
@@ -906,6 +1078,9 @@ export default function TaskWorkbench({
       if (mounted.current) setActionError(message(cause));
     } finally {
       mutation.current = false;
+      // The operation outlives this detail when the user returns to the list.
+      // Refresh that list even if this component has already unmounted.
+      changeListener.current?.();
       if (mounted.current) setBusy(false);
     }
     return false;
@@ -943,255 +1118,364 @@ export default function TaskWorkbench({
     }
   }
   const active = view?.ledger.active;
+  const identityChanged =
+    !!view &&
+    expectedTask !== undefined &&
+    (expectedTask === null
+      ? !!active
+      : active?.taskId !== expectedTask.taskId ||
+        view.ledger.generation !== expectedTask.generation);
   const canPlan =
     !!view &&
     (!active ||
       (!view.document &&
         isReservation(active.phase) &&
         !active.recoveryRequired));
-  const blocked = actionsBlocked(busy, loading, readError);
+  const blocked = actionsBlocked(busy, loading, readError) || identityChanged;
   const needsSetup = readError?.includes("尚未初始化");
-  return (
-    <section
-      className="workbench"
-      aria-labelledby="workbench-title"
-      aria-busy={loading || busy}
-    >
-      <div className="workbench-header">
-        <div>
-          <h1 id="workbench-title">任务工作台</h1>
-          <p className="tool-detail">整理计划，跟进执行，核对每一次交付。</p>
-        </div>
-        <div className="workbench-toolbar">
-          <span className="occupancy">
-            <span className={`status-dot ${active ? "occupied" : ""}`} />
-            {readError || !view
-              ? "状态待确认"
-              : active
-                ? "1 项当前任务"
-                : "可以安排新任务"}
-          </span>
-          <button
-            className="ghost-button"
-            disabled={busy || loading}
-            onClick={() => {
-              setActionError(null);
-              setNotice(null);
-              void load();
-              onRefreshProjects();
-            }}
-          >
-            {loading ? "更新中…" : "刷新状态"}
-          </button>
-        </div>
-      </div>
-      <p className="sync-status" role="status">
-        {loading
-          ? "正在读取任务…"
-          : updated
-            ? `最近核对 ${updated} · 返回窗口时自动核对`
-            : "等待读取任务"}
-      </p>
-      {needsSetup ? (
-        <section className="setup-card">
-          <span className="setup-mark" aria-hidden="true">
-            01
-          </span>
-          <h2>开始管理你的第一个任务</h2>
-          <p>
-            启用本地任务记录后，可以保存计划、关联文件，并在下次打开时继续查看。
-          </p>
-          <button
-            className="primary-button"
-            disabled={busy || loading}
-            onClick={() =>
-              void act(
-                "task_ledger_initialize",
-                undefined,
-                "本地任务记录已启用，可以安排任务。",
-              )
-            }
-          >
-            启用任务记录
-          </button>
-        </section>
-      ) : (
-        readError && (
-          <section className="feedback feedback-error" role="alert">
-            <strong>暂时无法确认任务状态</strong>
-            <p>已暂停任务操作，请重新读取后继续。</p>
-            <details>
-              <summary>错误详情</summary>
-              <p>{readError}</p>
-            </details>
-            <button
-              className="ghost-button"
-              disabled={busy || loading}
-              onClick={() => void load()}
-            >
-              重新读取状态
-            </button>
-          </section>
-        )
-      )}
-      {actionError && (
-        <section className="feedback feedback-error" role="alert">
-          <strong>这次操作未能确认成功</strong>
-          <p>{actionError}</p>
-          <p>
-            {readError
-              ? "请先重新读取任务状态。"
-              : "当前任务状态已重新核对，可以修改输入或再次操作。"}
-          </p>
-          <button
-            className="ghost-button"
-            disabled={busy}
-            onClick={() => setActionError(null)}
-          >
-            收起提示
-          </button>
-        </section>
-      )}
-      {notice && !readError && (
-        <p className="feedback feedback-success" role="status">
-          {notice}
+  const statusHeader = (
+    <header className="workbench-header">
+      <div>
+        <h1 id="workbench-title" className={detail ? "sr-only" : undefined}>
+          任务工作台
+        </h1>
+        <p className="sync-status" role="status">
+          {loading
+            ? "正在读取任务…"
+            : updated
+              ? `最近核对 ${updated}`
+              : "等待读取任务"}
         </p>
-      )}
-      {projectError && (
-        <section className="feedback feedback-error" role="alert">
-          <strong>项目列表需要重新核对</strong>
-          <p>{projectError}</p>
-          <button
-            className="ghost-button"
-            disabled={projectBusy}
-            onClick={onRefreshProjects}
-          >
-            重试读取项目
-          </button>
-        </section>
-      )}
-      {view && (
-        <TaskCard
-          key={active?.taskId ?? "idle"}
-          view={view}
-          busy={blocked}
-          preview={preview}
-          projectName={
-            projects.find((project) => project.id === active?.projectId)?.name
-          }
-          currentSession={currentSession}
-          onReference={(relativePath, label) =>
-            void act(
-              "reference_task_artifact",
-              { ...ticket(), relativePath, label },
-              "文件版本已保存，可以查看内容。",
-            )
-          }
-          onPreview={(id) => void showPreview(id)}
-          onCancel={() =>
-            void act(
-              "cancel_main_task_reservation",
-              ticket(),
-              "任务已取消，计划和文件记录已保留。",
-            )
-          }
-          onRecover={(release) =>
-            void act(
-              "recover_main_task_reservation",
-              { ...ticket(), release },
-              release
-                ? "已结束本次安排，可以登记下一项任务。"
-                : "任务已接回，可以继续整理计划和文件。",
-            )
-          }
-          onResumeAfterRecovery={() =>
-            void act(
-              "resume_main_task_after_recovery",
-              ticket(),
-              "旧执行尝试已确认退出，任务已接回，可以继续派发。",
-            )
-          }
-          onReleaseCompleted={() =>
-            void act(
-              "release_completed_task",
-              ticket(),
-              "任务已完成并释放，可以安排下一项任务。",
-            )
-          }
-          onRefresh={() => {
+      </div>
+      <div className="workbench-toolbar">
+        <span className="occupancy">
+          <span className={`status-dot ${active ? "occupied" : ""}`} />
+          {readError || !view
+            ? "状态待确认"
+            : active
+              ? "1 项当前任务"
+              : "可以安排新任务"}
+        </span>
+        <button
+          className="ghost-button"
+          disabled={busy || loading}
+          onClick={() => {
             setActionError(null);
             setNotice(null);
             void load();
+            onRefreshProjects();
           }}
-          onAssociateSession={() =>
-            void act(
-              "associate_task_session",
-              { ...ticket(), sessionId: currentSession?.id },
-              "当前 CLI 会话已关联到任务记录。",
+        >
+          {loading ? "更新中…" : "刷新状态"}
+        </button>
+      </div>
+    </header>
+  );
+  return (
+    <section
+      className={detail ? "workbench workbench-detail" : "workbench"}
+      aria-labelledby="workbench-title"
+      aria-busy={loading || busy}
+    >
+      <div className={detail ? "delivery-detail-content" : undefined}>
+        <div className={detail ? "delivery-inspector-scroll" : undefined}>
+          {!detail && statusHeader}
+          {needsSetup ? (
+            <section className="setup-card">
+              <h2>开始管理你的第一个任务</h2>
+              <p>
+                启用本地任务记录后，可以保存计划、关联文件，并在下次打开时继续查看。
+              </p>
+              <button
+                className="primary-button"
+                disabled={busy || loading}
+                onClick={() =>
+                  void act(
+                    "task_ledger_initialize",
+                    undefined,
+                    "本地任务记录已启用，可以安排任务。",
+                  )
+                }
+              >
+                启用任务记录
+              </button>
+            </section>
+          ) : (
+            readError && (
+              <section className="feedback feedback-error" role="alert">
+                <strong>暂时无法确认任务状态</strong>
+                <p>已暂停任务操作，请重新读取后继续。</p>
+                <details>
+                  <summary>错误详情</summary>
+                  <p>{readError}</p>
+                </details>
+                <button
+                  className="ghost-button"
+                  disabled={busy || loading}
+                  onClick={() => void load()}
+                >
+                  重新读取状态
+                </button>
+              </section>
             )
-          }
-          onReassociateSession={() =>
-            void act(
-              "reassociate_task_session_after_recovery",
-              {
-                ...ticket(),
-                previousSessionId: view.document?.sessionLink?.id,
-                sessionId: currentSession?.id,
-              },
-              "已关联当前会话，原关联记录保留；可明确启动新的执行尝试。",
-            )
-          }
-          onDispatch={() =>
-            void act(
-              "dispatch_controlled_task",
-              { ...ticket(), sessionId: currentSession?.id },
-              "受控执行已提交，正在跟踪执行与停止状态。",
-            )
-          }
-          onStop={() =>
-            void act(
-              "request_stop_controlled_task",
-              ticket(),
-              "停止请求已记录，系统正在核实受控进程是否已结束。",
-            )
-          }
-        />
-      )}
-      {active?.recoveryRequired &&
-        isReservation(active.phase) &&
-        !projects.some((project) => project.id === active.projectId) && (
-          <div className="project-reconnect">
-            <p>接回任务前，请重新添加对应的已有项目。</p>
-            <button
-              className="ghost-button"
-              disabled={busy || projectBusy}
-              onClick={onAddProject}
-            >
-              添加对应项目
-            </button>
-          </div>
-        )}
-      {canPlan && (
-        <PlanForm
-          projects={projects}
-          busy={blocked}
-          projectBusy={projectBusy}
-          activeProject={active?.projectId}
-          draft={draft}
-          onDraftChange={onDraftChange}
-          onAddProject={onAddProject}
-          onSubmit={(input) => {
-            if (mutation.current || reading.current) return;
-            onDraftChange({ ...input });
-            void act(
-              active ? "attach_task_plan" : "create_workbench_task",
-              { ...ticket(), input },
-              "任务计划已保存。自动执行尚未开放，可先添加交付文件。",
-            ).then((saved) => {
-              if (saved && mounted.current) onDraftChange(emptyPlan());
-            });
-          }}
-        />
+          )}
+          {actionError && (
+            <section className="feedback feedback-error" role="alert">
+              <strong>这次操作未能确认成功</strong>
+              <p>{actionError}</p>
+              <p>
+                {readError
+                  ? "请先重新读取任务状态。"
+                  : "当前任务状态已重新核对，可以修改输入或再次操作。"}
+              </p>
+              <button
+                className="ghost-button"
+                disabled={busy}
+                onClick={() => setActionError(null)}
+              >
+                收起提示
+              </button>
+            </section>
+          )}
+          {notice && !readError && (
+            <p className="feedback feedback-success" role="status">
+              {notice}
+            </p>
+          )}
+          {projectError && (
+            <section className="feedback feedback-error" role="alert">
+              <strong>项目列表需要重新核对</strong>
+              <p>{projectError}</p>
+              <button
+                className="ghost-button"
+                disabled={projectBusy}
+                onClick={onRefreshProjects}
+              >
+                重试读取项目
+              </button>
+            </section>
+          )}
+          {identityChanged && (
+            <section className="task-notice" role="status">
+              <h2>
+                {expectedTask === null
+                  ? "当前已有一项任务占用执行位置"
+                  : "这项任务已不再占用执行位置"}
+              </h2>
+              <p>
+                {expectedTask === null
+                  ? "请从全部任务打开当前任务，核对完成或结束安排后再创建。本次没有新建或接管任务。"
+                  : "原任务记录保留。返回全部任务可查看当前状态，本页不会操作后来接入的任务。"}
+              </p>
+            </section>
+          )}
+          {view &&
+            !identityChanged &&
+            !active?.taskId.startsWith("teambition-") && (
+              <TaskCard
+                key={active?.taskId ?? "idle"}
+                view={view}
+                detail={detail}
+                busy={blocked}
+                preview={preview}
+                projectName={
+                  projects.find((project) => project.id === active?.projectId)
+                    ?.name
+                }
+                currentSession={currentSession}
+                onReference={(relativePath, label) =>
+                  void act(
+                    "reference_task_artifact",
+                    { ...ticket(), relativePath, label },
+                    "文件版本已保存，可以查看内容。",
+                  )
+                }
+                onPreview={(id) => void showPreview(id)}
+                onCancel={() =>
+                  void act(
+                    "cancel_main_task_reservation",
+                    ticket(),
+                    "任务已取消，计划和文件记录已保留。",
+                  )
+                }
+                onRecover={(release) =>
+                  void act(
+                    "recover_main_task_reservation",
+                    { ...ticket(), release },
+                    release
+                      ? "已结束本次安排，可以登记下一项任务。"
+                      : "任务已接回，可以继续整理计划和文件。",
+                  )
+                }
+                onResumeAfterRecovery={() =>
+                  void act(
+                    "resume_main_task_after_recovery",
+                    ticket(),
+                    "旧执行尝试已确认退出，任务已接回，可以继续派发。",
+                  )
+                }
+                onReleaseCompleted={() =>
+                  void act(
+                    "release_completed_task",
+                    ticket(),
+                    "任务已完成并释放，可以安排下一项任务。",
+                  )
+                }
+                onRefresh={() => {
+                  setActionError(null);
+                  setNotice(null);
+                  void load();
+                }}
+                onAssociateSession={() =>
+                  void act(
+                    "associate_task_session",
+                    { ...ticket(), sessionId: currentSession?.id },
+                    "当前 CLI 会话已关联到任务记录。",
+                  )
+                }
+                onReassociateSession={() =>
+                  void act(
+                    "reassociate_task_session_after_recovery",
+                    {
+                      ...ticket(),
+                      previousSessionId: view.document?.sessionLink?.id,
+                      sessionId: currentSession?.id,
+                    },
+                    "已关联当前会话，原关联记录保留；可明确启动新的执行尝试。",
+                  )
+                }
+                onDispatch={() =>
+                  void act(
+                    "dispatch_controlled_task",
+                    { ...ticket(), sessionId: currentSession?.id },
+                    "受控执行已提交，正在跟踪执行与停止状态。",
+                  )
+                }
+                onStop={() =>
+                  void act(
+                    "request_stop_controlled_task",
+                    ticket(),
+                    "停止请求已记录，系统正在核实受控进程是否已结束。",
+                  )
+                }
+              />
+            )}
+          {!identityChanged &&
+            active?.recoveryRequired &&
+            isReservation(active.phase) &&
+            !projects.some((project) => project.id === active.projectId) && (
+              <div className="project-reconnect">
+                <p>接回任务前，请重新添加对应的已有项目。</p>
+                <button
+                  className="ghost-button"
+                  disabled={busy || projectBusy}
+                  onClick={onAddProject}
+                >
+                  添加对应项目
+                </button>
+              </div>
+            )}
+          {canPlan && !identityChanged && (
+            <PlanForm
+              projects={projects}
+              busy={blocked}
+              projectBusy={projectBusy}
+              activeProject={active?.projectId}
+              draft={draft}
+              onDraftChange={onDraftChange}
+              onAddProject={onAddProject}
+              onSubmit={(input) => {
+                if (mutation.current || reading.current) return;
+                onDraftChange({ ...input });
+                void act(
+                  active ? "attach_task_plan" : "create_workbench_task",
+                  { ...ticket(), input },
+                  "任务计划已保存。自动执行尚未开放，可先添加交付文件。",
+                ).then((saved) => {
+                  if (saved && mounted.current) {
+                    onDraftChange(emptyPlan());
+                    if (!active && createdView.current)
+                      onCreated?.(createdView.current);
+                  }
+                });
+              }}
+            />
+          )}
+        </div>
+      </div>
+      {detail && (
+        <aside className="delivery-detail-properties" aria-label="本地任务属性">
+          <section className="delivery-property-section">
+            <h3>属性</h3>
+            <dl className="delivery-property-list">
+              <div>
+                <dt>状态</dt>
+                <dd>
+                  {readError || identityChanged
+                    ? "待核实"
+                    : active?.recoveryRequired
+                      ? "待核实"
+                      : active
+                        ? (phaseLabels[active.phase] ?? "待核实")
+                        : "未创建"}
+                </dd>
+              </div>
+              <div>
+                <dt>负责人</dt>
+                <dd>
+                  {(!identityChanged && view?.document?.plan.owner) || "未指定"}
+                </dd>
+              </div>
+              <div>
+                <dt>项目</dt>
+                <dd>
+                  {(!identityChanged &&
+                    projects.find((item) => item.id === active?.projectId)
+                      ?.name) ||
+                    "未指定"}
+                </dd>
+              </div>
+              <div>
+                <dt>来源</dt>
+                <dd>本地任务计划</dd>
+              </div>
+            </dl>
+          </section>
+          <section className="delivery-property-section">
+            <h3>执行记录</h3>
+            {!identityChanged && view?.document?.events.length ? (
+              <ul className="local-run-list">
+                {latestAttempts(view.document.events).map((attempt) => (
+                  <li key={attempt.attemptId}>
+                    <DeliveryIcon name="agent" />
+                    <span>
+                      {view.document?.plan.steps.find(
+                        (step) => step.id === attempt.stepId,
+                      )?.title ?? attempt.stepId}
+                    </span>
+                    <small>{attemptLabels[attempt.state]}</small>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="delivery-property-empty">暂无执行记录</p>
+            )}
+          </section>
+          {statusHeader}
+          {!identityChanged && view?.document && (
+            <section className="delivery-property-section">
+              <details className="task-details">
+                <summary>任务与文件信息</summary>
+                <dl className="task-facts">
+                  <dt>任务编号</dt>
+                  <dd>{active?.taskId}</dd>
+                  <dt>交付目录</dt>
+                  <dd>{view.document.plan.outputDir}</dd>
+                </dl>
+              </details>
+            </section>
+          )}
+        </aside>
       )}
     </section>
   );

@@ -17,8 +17,12 @@ const STOP_LIMIT: Duration = Duration::from_secs(2);
 pub(crate) struct ProcessSpec {
     pub binary: PathBuf,
     pub args: Vec<String>,
+    pub env: Vec<(String, std::ffi::OsString)>,
     pub cwd: PathBuf,
     pub input: Vec<u8>,
+    /// Permit short-lived transport helpers after the direct child exits.
+    /// The whole scope must still be stopped before returning a receipt.
+    pub settle_helpers: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,7 +155,11 @@ pub(crate) fn run_scheduler_process_with_cancel(
     let mut scope = ProcessScope::new().map_err(|_| ProcessError::Start)?;
     scope.configure(&mut command);
     let mut child = command.spawn().map_err(|_| ProcessError::Start)?;
-    if scope.attach(&child).is_err() {
+    if scope
+        .attach(&child)
+        .and_then(|()| scope.resume(&child))
+        .is_err()
+    {
         let _ = child.kill();
         return Err(if reap(&mut child) {
             ProcessError::Start
@@ -293,7 +301,32 @@ pub(crate) fn run_with_start_control(
     on_started: impl FnOnce(ProcessIdentity) -> bool,
     on_stop_requested: impl FnOnce() -> bool,
 ) -> Result<Vec<u8>, ProcessError> {
-    if timeout.is_zero() || timeout > Duration::from_secs(300) || spec.input.len() > 32 * 1024 {
+    if timeout > Duration::from_secs(300) || spec.input.len() > 32 * 1024 {
+        return Err(ProcessError::Start);
+    }
+    let result = run_tracked(
+        spec,
+        timeout,
+        || control.stop_requested(),
+        on_started,
+        on_stop_requested,
+    )?;
+    if result.exit_code != 0 {
+        return Err(ProcessError::NonZero);
+    }
+    Ok(result.output)
+}
+
+/// Capture stdout and record process identity before delivering the payload.
+/// Managed delivery uses the same tree containment with its own time window.
+pub(crate) fn run_tracked(
+    spec: ProcessSpec,
+    timeout: Duration,
+    cancelled: impl Fn() -> bool,
+    on_started: impl FnOnce(ProcessIdentity) -> bool,
+    on_stop_requested: impl FnOnce() -> bool,
+) -> Result<CapturedProcessOutput, ProcessError> {
+    if timeout.is_zero() || spec.input.len() > OUTPUT_LIMIT {
         return Err(ProcessError::Start);
     }
     // Windows batch/PowerShell wrappers would introduce shell interpretation.
@@ -323,6 +356,7 @@ pub(crate) fn run_with_start_control(
     ] {
         command.env_remove(key);
     }
+    command.envs(spec.env);
     let mut scope = ProcessScope::new().map_err(|_| ProcessError::Start)?;
     scope.configure(&mut command);
     let mut child = command.spawn().map_err(|_| ProcessError::Start)?;
@@ -347,7 +381,7 @@ pub(crate) fn run_with_start_control(
             ProcessError::StopUnconfirmed
         });
     }
-    if control.stop_requested() {
+    if cancelled() {
         let recorded = on_stop_requested.take().is_some_and(|callback| callback());
         return if scope.stop(&mut child) {
             Err(if recorded {
@@ -358,6 +392,13 @@ pub(crate) fn run_with_start_control(
         } else {
             Err(ProcessError::StopRequestUnconfirmed)
         };
+    }
+    if scope.resume(&child).is_err() {
+        return Err(if scope.stop(&mut child) {
+            ProcessError::Start
+        } else {
+            ProcessError::StopUnconfirmed
+        });
     }
     let mut stdin = child.stdin.take().ok_or(ProcessError::Input)?;
     let mut stdout = child.stdout.take().ok_or(ProcessError::OutputRead)?;
@@ -393,7 +434,7 @@ pub(crate) fn run_with_start_control(
     let mut stop_requested = false;
     let mut stop_request_recorded = None;
     let status = loop {
-        if control.stop_requested() {
+        if cancelled() {
             stop_requested = true;
             stop_request_recorded =
                 Some(on_stop_requested.take().is_some_and(|callback| callback()));
@@ -415,13 +456,18 @@ pub(crate) fn run_with_start_control(
     // Windows job accounting can lag the process handle becoming signalled.
     // A short bounded settle interval avoids mistaking that lag for a child.
     let settle = Instant::now();
-    while status.is_ok() && scope.has_processes() && settle.elapsed() < Duration::from_millis(100) {
+    let settle_limit = if spec.settle_helpers {
+        Duration::from_secs(2)
+    } else {
+        Duration::from_millis(100)
+    };
+    while status.is_ok() && scope.has_processes() && settle.elapsed() < settle_limit {
         std::thread::sleep(Duration::from_millis(5));
     }
     let had_descendants = status.is_ok() && scope.has_processes();
     // Also kills descendants after the direct child exits. A leftover descendant
     // blocks handoff, even if cleanup succeeds.
-    stop_requested |= control.stop_requested();
+    stop_requested |= cancelled();
     if stop_requested && stop_request_recorded.is_none() {
         stop_request_recorded = Some(on_stop_requested.take().is_some_and(|callback| callback()));
     }
@@ -457,13 +503,13 @@ pub(crate) fn run_with_start_control(
     if had_descendants {
         return Err(ProcessError::Descendants);
     }
-    if !status.success() {
-        return Err(ProcessError::NonZero);
-    }
-    if input != Ok(true) {
+    if status.success() && input != Ok(true) {
         return Err(ProcessError::Input);
     }
-    output.map_err(|_| ProcessError::OutputRead)?
+    Ok(CapturedProcessOutput {
+        exit_code: status.code().unwrap_or(-1),
+        output: output.map_err(|_| ProcessError::OutputRead)??,
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -682,6 +728,9 @@ impl ProcessScope {
         self.pgid = Some(child.id() as i32);
         Ok(())
     }
+    fn resume(&self, _child: &Child) -> std::io::Result<()> {
+        Ok(())
+    }
     fn has_processes(&self) -> bool {
         self.pgid.is_some_and(|pid| unsafe { libc::kill(-pid, 0) == 0 }
             || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH))
@@ -840,6 +889,9 @@ mod windows_scope {
             if unsafe { AssignProcessToJobObject(self.job.0, child.as_raw_handle()) } == 0 {
                 return Err(std::io::Error::last_os_error());
             }
+            Ok(())
+        }
+        pub(super) fn resume(&self, child: &Child) -> std::io::Result<()> {
             let snapshot = unsafe { CreateToolhelp32Snapshot(4, 0) };
             if snapshot == -1_isize as Handle {
                 return Err(std::io::Error::last_os_error());
@@ -916,8 +968,10 @@ mod tests {
                 helper_name(),
                 "--nocapture".into(),
             ],
+            env: vec![],
             cwd: std::env::temp_dir(),
             input: mode.as_bytes().to_vec(),
+            settle_helpers: false,
         }
     }
     fn helper_name() -> String {

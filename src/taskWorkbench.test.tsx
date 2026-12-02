@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import TaskWorkbench, { PlanForm, TaskCard } from "./TaskWorkbench";
@@ -91,6 +98,149 @@ const callbacks = {
 };
 
 describe("task workbench", () => {
+  it("refreshes the shared list when an action finishes after leaving the detail", async () => {
+    const snapshot = view();
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    invoke.mockImplementation(async (command) =>
+      command === "release_completed_task" ? pending : snapshot,
+    );
+    const onChanged = vi.fn();
+    try {
+      const page = render(
+        <TaskWorkbench
+          detail
+          expectedTask={{ taskId: "task-1", generation: 1 }}
+          onChanged={onChanged}
+          projects={[]}
+          projectBusy={false}
+          projectError={null}
+          draft={emptyPlan()}
+          onDraftChange={() => {}}
+          onAddProject={() => {}}
+          onRefreshProjects={() => {}}
+          currentSession={null}
+        />,
+      );
+      fireEvent.click(
+        await screen.findByRole("button", { name: "确认完成并释放任务" }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "确认完成并释放" }));
+      await waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith("release_completed_task", {
+          taskId: "task-1",
+          generation: 1,
+          expectedRevision: 5,
+        }),
+      );
+      page.unmount();
+      onChanged.mockClear();
+      await act(async () => finish());
+      expect(onChanged).toHaveBeenCalledTimes(1);
+      expect(
+        invoke.mock.calls.filter(
+          ([command]) => command === "workbench_snapshot",
+        ),
+      ).toHaveLength(1);
+    } finally {
+      cleanup();
+      invoke.mockReset();
+    }
+  });
+  it("prevents an old detail from operating a replacement task or reused task generation", async () => {
+    let snapshot = view();
+    invoke.mockImplementation(async () => snapshot);
+    try {
+      render(
+        <TaskWorkbench
+          detail
+          expectedTask={{ taskId: "task-1", generation: 1 }}
+          projects={[]}
+          projectBusy={false}
+          projectError={null}
+          draft={emptyPlan()}
+          onDraftChange={() => {}}
+          onAddProject={() => {}}
+          onRefreshProjects={() => {}}
+          currentSession={null}
+        />,
+      );
+      expect(
+        await screen.findByRole("heading", { name: "核对 SQL 草稿" }),
+      ).toBeTruthy();
+      snapshot = {
+        ...view(),
+        ledger: { ...view().ledger, generation: 2, revision: 6 },
+      };
+      fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
+      expect(
+        await screen.findByText("这项任务已不再占用执行位置"),
+      ).toBeTruthy();
+      expect(
+        screen.queryByRole("button", { name: "确认完成并释放任务" }),
+      ).toBeNull();
+      expect(screen.queryByRole("button", { name: "保存文件版本" })).toBeNull();
+      expect(
+        screen.queryByRole("heading", { name: "核对 SQL 草稿" }),
+      ).toBeNull();
+      expect(
+        invoke.mock.calls.every(
+          ([command]) => command === "workbench_snapshot",
+        ),
+      ).toBe(true);
+    } finally {
+      cleanup();
+      invoke.mockReset();
+    }
+  });
+
+  it("opens the exact created task after saving a local plan", async () => {
+    const created = view();
+    created.ledger.active!.phase = "reserved";
+    let snapshot: WorkbenchView = {
+      ledger: { revision: 1, generation: 0, active: null },
+      document: null,
+    };
+    invoke.mockImplementation(async (command) => {
+      if (command === "create_workbench_task") {
+        snapshot = created;
+        return created;
+      }
+      return snapshot;
+    });
+    const onCreated = vi.fn();
+    try {
+      render(
+        <TaskWorkbench
+          detail
+          expectedTask={null}
+          onCreated={onCreated}
+          projects={[{ id: "/project", path: "/project", name: "数据仓库" }]}
+          projectBusy={false}
+          projectError={null}
+          draft={{ ...emptyPlan(), goal: "核对 SQL 草稿", scope: "仅本地分析" }}
+          onDraftChange={() => {}}
+          onAddProject={() => {}}
+          onRefreshProjects={() => {}}
+          currentSession={null}
+        />,
+      );
+      fireEvent.click(
+        await screen.findByRole("button", { name: "保存任务计划" }),
+      );
+      await waitFor(() => expect(onCreated).toHaveBeenCalledWith(created));
+      expect(
+        invoke.mock.calls.filter(
+          ([command]) => command === "create_workbench_task",
+        ),
+      ).toHaveLength(1);
+    } finally {
+      cleanup();
+      invoke.mockReset();
+    }
+  });
   it("clears a transient read error after polling succeeds", async () => {
     vi.useFakeTimers();
     try {
@@ -606,5 +756,77 @@ describe("task workbench", () => {
     );
     expect(html).toContain("此步骤未通过");
     expect(html).not.toContain("验收未通过");
+  });
+  it("shows a submitted worker result and the outstanding independent review in the step navigator", () => {
+    const current = view();
+    current.document!.events = [end];
+    render(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    const nav = screen.getByRole("navigation", { name: "步骤导航" });
+    const labels = Array.from(nav.querySelectorAll("li"), (step) => [
+      step.querySelector(".step-progress-label")?.textContent,
+      step.querySelector(".step-progress-state")?.textContent,
+    ]);
+    expect(labels).toEqual([
+      ["任务计划", "已保存"],
+      ["执行", "结果已提交"],
+      ["独立验收", "尚未开始"],
+    ]);
+  });
+  it("surfaces the current phase, blocker and next step in the detail overview", () => {
+    const current = view();
+    current.ledger.active!.phase = "running";
+    current.document!.events = [
+      { ...start, state: "blocked", summary: "等待补充信息" },
+    ];
+    const html = renderToStaticMarkup(
+      <TaskCard
+        detail
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+      />,
+    );
+    expect(html).toContain("阶段概览");
+    expect(html).toContain("当前阶段");
+    expect(html).toContain("执行中");
+    expect(html).toContain("卡点");
+    expect(html).toContain("等待补充信息");
+    expect(html).toContain("下一步");
+  });
+  it("reports no known blocker when nothing is blocked or failed", () => {
+    const current = view();
+    current.ledger.active!.phase = "waitingInput";
+    const html = renderToStaticMarkup(
+      <TaskCard
+        detail
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+      />,
+    );
+    expect(html).toContain("无已知卡点");
+  });
+  it("reflects a failed step in both the navigator tone and the blocker summary", () => {
+    const current = view();
+    current.ledger.active!.phase = "running";
+    current.document!.events = [
+      { ...start, state: "failed", summary: "启动失败" },
+    ];
+    const html = renderToStaticMarkup(
+      <TaskCard
+        detail
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+      />,
+    );
+    expect(html).toContain("step-tone-failed");
+    expect(html).toContain("未通过");
+    expect(html).toContain("未通过，需重新执行或补充");
   });
 });

@@ -1,7 +1,11 @@
 mod acp;
+mod delivery;
 mod journal;
+mod local_squads;
+mod project_context;
 mod project_files;
 mod projects;
+mod saved_work_views;
 mod schedule_mcp;
 mod scheduled_tasks;
 mod session_history;
@@ -33,6 +37,28 @@ impl SchedulerTickerStop {
             cvar.notify_all();
         }
     }
+
+    fn run_on_clock(&self, mut tick: impl FnMut()) {
+        let (lock, wake) = &*self.0;
+        loop {
+            tick();
+            let Ok(stopped) = lock.lock() else { break };
+            if *stopped {
+                break;
+            }
+            // Align to the next ten-second boundary, including whole hours.
+            let now = chrono::Utc::now().timestamp_millis();
+            let ms = 10_000 - now.rem_euclid(10_000);
+            let Ok((stopped, _)) =
+                wake.wait_timeout(stopped, std::time::Duration::from_millis(ms as u64))
+            else {
+                break;
+            };
+            if *stopped {
+                break;
+            }
+        }
+    }
 }
 
 pub const PRODUCT_NAME: &str = "AgentTerm";
@@ -51,15 +77,24 @@ pub fn run() {
         .manage(projects::ProjectStore::default())
         .manage(sessions::SessionManager::default())
         .manage(task_commands::TaskLedgerState::default())
+        .manage(delivery::Delivery::default())
         .manage(scheduled_tasks::Scheduler::default())
         .manage(schedule_mcp::ScheduleMcp::default())
         .manage(updates::UpdateManager::default())
         .invoke_handler(tauri::generate_handler![
             tools::detect_tools,
             tools::get_agy_quota,
+            local_squads::list_local_squads,
+            local_squads::save_local_squad,
+            local_squads::dissolve_local_squad,
+            saved_work_views::list_saved_work_views,
+            saved_work_views::mutate_saved_work_view,
             projects::list_projects,
             projects::add_project,
             projects::remove_project,
+            project_context::get_project_context,
+            project_context::save_project_context,
+            project_context::remove_project_registration,
             project_files::list_project_files,
             project_files::preview_project_file,
             project_files::reveal_project_file,
@@ -87,6 +122,9 @@ pub fn run() {
             task_commands::resume_main_task_after_recovery,
             task_commands::release_completed_task,
             task_commands::workbench_snapshot,
+            task_commands::local_task_history,
+            task_commands::local_task_history_document,
+            task_commands::preview_history_artifact,
             task_commands::create_workbench_task,
             task_commands::attach_task_plan,
             task_commands::reference_task_artifact,
@@ -95,6 +133,25 @@ pub fn run() {
             task_commands::dispatch_controlled_task,
             task_commands::request_stop_controlled_task,
             task_commands::preview_task_artifact,
+            delivery::delivery_view,
+            delivery::work_inbox::work_inbox_view,
+            delivery::work_inbox::work_inbox_update,
+            delivery::delivery_discussion,
+            delivery::post_delivery_message,
+            delivery::setup_delivery,
+            delivery::set_delivery_enabled,
+            delivery::scan_delivery_now,
+            delivery::lookup_delivery_task,
+            delivery::task_creation_options,
+            delivery::submit_delivery_task,
+            delivery::retry_task_submission,
+            delivery::open_task_submission,
+            delivery::delivery_action,
+            delivery::open_delivery_link,
+            delivery::pull_requests::delivery_pull_requests,
+            delivery::pull_requests::open_delivery_pull_request,
+            delivery::run_trace::delivery_run_trace,
+            delivery::reveal_delivery_worktree,
             scheduled_tasks::list_scheduled_tasks,
             scheduled_tasks::scheduled_tasks_snapshot,
             scheduled_tasks::set_scheduled_task_enabled,
@@ -122,6 +179,9 @@ pub fn run() {
             app.state::<task_commands::TaskLedgerState>()
                 .configure(directory.join("agentterm-main-task-ledger.log"))
                 .map_err(std::io::Error::other)?;
+            app.state::<delivery::Delivery>()
+                .configure(directory.clone())
+                .map_err(std::io::Error::other)?;
             app.state::<sessions::SessionManager>()
                 .configure_history(directory.join("agentterm-session-history.json"))
                 .map_err(std::io::Error::other)?;
@@ -137,6 +197,10 @@ pub fn run() {
                 .map_err(std::io::Error::other)?;
             let ticker_stop = SchedulerTickerStop::new();
             let ticker_signal = Arc::clone(&ticker_stop.0);
+            let delivery_signal = SchedulerTickerStop(Arc::clone(&ticker_stop.0));
+            let intake_signal = SchedulerTickerStop(Arc::clone(&ticker_stop.0));
+            let delivery_app = app.handle().clone();
+            let intake_app = app.handle().clone();
             app.manage(ticker_stop);
             std::thread::spawn(move || {
                 let (lock, cvar) = &*ticker_signal;
@@ -159,6 +223,20 @@ pub fn run() {
                         break;
                     }
                 }
+            });
+            std::thread::spawn(move || {
+                delivery_signal.run_on_clock(|| {
+                    delivery_app
+                        .state::<delivery::Delivery>()
+                        .tick(&delivery_app)
+                });
+            });
+            std::thread::spawn(move || {
+                intake_signal.run_on_clock(|| {
+                    intake_app
+                        .state::<delivery::Delivery>()
+                        .scan_tick(&intake_app)
+                });
             });
 
             let window = app
@@ -209,6 +287,14 @@ pub fn run() {
                 // the run record.
                 if let Err(error) = app
                     .state::<scheduled_tasks::Scheduler>()
+                    .shutdown(std::time::Duration::from_secs(10))
+                {
+                    api.prevent_exit();
+                    tray::report_shutdown_error(app, &error);
+                    return;
+                }
+                if let Err(error) = app
+                    .state::<delivery::Delivery>()
                     .shutdown(std::time::Duration::from_secs(10))
                 {
                     api.prevent_exit();

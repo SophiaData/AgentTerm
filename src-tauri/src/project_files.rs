@@ -214,7 +214,7 @@ fn containing_directory(root: &Path, relative: &str) -> Result<PathBuf, String> 
     }
 }
 
-fn open_directory(directory: &Path) -> Result<(), String> {
+pub(crate) fn open_directory(directory: &Path) -> Result<(), String> {
     #[cfg(windows)]
     let mut command = {
         use std::os::windows::process::CommandExt;

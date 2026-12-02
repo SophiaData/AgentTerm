@@ -2,7 +2,7 @@ use crate::projects::ProjectStore;
 use crate::sessions::SessionManager;
 use crate::task_dispatch::DispatchRuntime;
 use crate::task_document::{ArtifactPreview, Document, DocumentStore, SessionLink, Step, TaskPlan};
-use crate::task_ledger::{Ledger, Phase, Snapshot};
+use crate::task_ledger::{Ledger, LedgerError, Phase, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -86,6 +86,88 @@ pub struct PlanInput {
 }
 
 impl TaskLedgerState {
+    pub(crate) fn history(
+        &self,
+        before: Option<u64>,
+    ) -> Result<crate::task_document::HistoryPage, String> {
+        let ledger = self.ledger()?;
+        let snapshot = match ledger.history_snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(LedgerError::NotInitialized) => Snapshot::default(),
+            Err(error) => return Err(error.to_string()),
+        };
+        let directory = self
+            .path
+            .lock()
+            .map_err(|_| "任务文档位置不可用")?
+            .as_ref()
+            .and_then(|path| path.parent())
+            .ok_or("任务文档位置不可用")?
+            .to_owned();
+        let page = DocumentStore::history_page(
+            &directory,
+            snapshot.generation,
+            snapshot.active.is_some(),
+            before,
+        )?;
+        let after = match ledger.history_snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(LedgerError::NotInitialized) if snapshot.generation == 0 => Snapshot::default(),
+            Err(error) => return Err(error.to_string()),
+        };
+        if after != snapshot {
+            return Err("任务状态已变化，请重新读取历史".into());
+        }
+        Ok(page)
+    }
+
+    pub(crate) fn history_document(
+        &self,
+        task_id: &str,
+        generation: u64,
+    ) -> Result<Document, String> {
+        crate::delivery::require_manual(task_id)?;
+        let ledger = self.ledger()?;
+        let snapshot = ledger
+            .history_snapshot()
+            .map_err(|error| error.to_string())?;
+        if generation == 0
+            || generation > snapshot.generation
+            || (generation == snapshot.generation && snapshot.active.is_some())
+        {
+            return Err("这项任务仍占用执行位置或代次无法核对，请从当前任务打开".into());
+        }
+        let document = self
+            .document_store(task_id, generation)?
+            .history_snapshot()?;
+        if document.plan.task_id != task_id || document.plan.generation != generation {
+            return Err("历史文档与任务身份不匹配".into());
+        }
+        if ledger
+            .history_snapshot()
+            .map_err(|error| error.to_string())?
+            != snapshot
+        {
+            return Err("任务状态已变化，请重新读取历史".into());
+        }
+        Ok(document)
+    }
+
+    fn history_artifact(
+        &self,
+        task_id: &str,
+        generation: u64,
+        artifact_id: &str,
+    ) -> Result<ArtifactPreview, String> {
+        let document = self.history_document(task_id, generation)?;
+        let result = self
+            .document_store(task_id, generation)?
+            .preview(artifact_id)?;
+        if self.history_document(task_id, generation)? != document {
+            return Err("历史记录已变化，请重新读取".into());
+        }
+        Ok(result)
+    }
     /// Backend-only; the frontend cannot choose another ledger or owner ID.
     pub fn configure(&self, path: PathBuf) -> Result<(), String> {
         let mut configured = self
@@ -133,6 +215,7 @@ impl TaskLedgerState {
         task_id: &str,
         project_id: &str,
     ) -> Result<TaskLedgerView, String> {
+        crate::delivery::require_manual(task_id)?;
         if !projects
             .list()?
             .iter()
@@ -164,7 +247,21 @@ impl TaskLedgerState {
 
     pub(crate) fn workbench(&self) -> Result<WorkbenchView, String> {
         let ledger = self.ledger()?;
-        let snapshot = ledger.snapshot().map_err(|error| error.to_string())?;
+        let snapshot = ledger
+            .snapshot_with_retry()
+            .map_err(|error| error.to_string())?;
+        if snapshot
+            .active
+            .as_ref()
+            .is_some_and(|active| crate::delivery::is_managed(&active.task_id))
+        {
+            return Ok(WorkbenchView {
+                ledger: self.view(snapshot),
+                document: None,
+                recovery: None,
+                dispatch_active: false,
+            });
+        }
         let document = if let Some(task) = &snapshot.active {
             let store = self.document_store(&task.task_id, snapshot.generation)?;
             if store.exists() {
@@ -183,7 +280,11 @@ impl TaskLedgerState {
             None
         };
         // Never combine an old document with a new task from another window.
-        if ledger.snapshot().map_err(|error| error.to_string())? != snapshot {
+        if ledger
+            .snapshot_with_retry()
+            .map_err(|error| error.to_string())?
+            != snapshot
+        {
             return Err("任务状态已变化，请刷新".into());
         }
         let dispatch_active = self
@@ -465,6 +566,7 @@ impl TaskLedgerState {
         revision: u64,
         require_owner: bool,
     ) -> Result<(Snapshot, DocumentStore), String> {
+        crate::delivery::require_manual(task_id)?;
         let snapshot = self
             .ledger()?
             .snapshot()
@@ -761,6 +863,33 @@ pub fn preview_task_artifact(
 }
 
 #[tauri::command(async)]
+pub fn local_task_history(
+    state: tauri::State<'_, TaskLedgerState>,
+    before: Option<u64>,
+) -> Result<crate::task_document::HistoryPage, String> {
+    state.history(before)
+}
+
+#[tauri::command(async)]
+pub fn local_task_history_document(
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+) -> Result<Document, String> {
+    state.history_document(&task_id, generation)
+}
+
+#[tauri::command(async)]
+pub fn preview_history_artifact(
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+    artifact_id: String,
+) -> Result<ArtifactPreview, String> {
+    state.history_artifact(&task_id, generation, &artifact_id)
+}
+
+#[tauri::command(async)]
 pub fn task_ledger_initialize(
     state: tauri::State<'_, TaskLedgerState>,
 ) -> Result<TaskLedgerView, String> {
@@ -799,6 +928,7 @@ pub fn cancel_main_task_reservation(
     generation: u64,
     expected_revision: u64,
 ) -> Result<TaskLedgerView, String> {
+    crate::delivery::require_manual(&task_id)?;
     state
         .ledger()?
         .cancel_reservation(&state.owner_id, &task_id, generation, expected_revision)
@@ -876,6 +1006,117 @@ mod tests {
             scope: "local".into(),
             output_dir: ".".into(),
         }
+    }
+
+    fn history_state() -> (TaskLedgerState, ProjectStore, String, PathBuf) {
+        let state = TaskLedgerState::default();
+        let root = std::env::temp_dir().join(format!("command-history-{}", state.owner_id));
+        std::fs::create_dir(&root).unwrap();
+        state.configure(root.join("ledger.log")).unwrap();
+        let projects = ProjectStore::default();
+        let project = projects.add(&root.to_string_lossy()).unwrap();
+        (state, projects, project.id, root)
+    }
+
+    #[test]
+    fn history_does_not_initialize_or_repair_missing_ledger() {
+        let (state, _, _, root) = history_state();
+        let page = state.history(None).unwrap();
+        assert!(page.items.is_empty());
+        assert_eq!(page.before, None);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        std::fs::write(root.join("ledger.log"), "damaged without lock").unwrap();
+        assert!(state.history(None).is_err());
+        assert!(!root.join("ledger.log.lock").exists());
+        assert_eq!(
+            std::fs::read_to_string(root.join("ledger.log")).unwrap(),
+            "damaged without lock"
+        );
+    }
+
+    #[test]
+    fn history_survives_restart_without_changing_occupancy_or_task_bytes() {
+        let (state, projects, project, root) = history_state();
+        state.ledger().unwrap().initialize().unwrap();
+        let created = state
+            .create_task(&projects, input(project.clone()))
+            .unwrap();
+        let task = created.ledger.active.as_ref().unwrap().task_id.clone();
+        let generation = created.ledger.generation;
+        let store = state.document_store(&task, generation).unwrap();
+        std::fs::write(root.join("result.md"), "original result").unwrap();
+        let document = store.reference("result.md", "结果").unwrap();
+        let artifact = &document.artifacts[0];
+        assert!(state.history(None).unwrap().items.is_empty());
+        assert!(state.history_document(&task, generation).is_err());
+        assert!(
+            state
+                .history_artifact(&task, generation, &artifact.id)
+                .is_err()
+        );
+        state
+            .ledger()
+            .unwrap()
+            .cancel_reservation(&state.owner_id, &task, generation, created.ledger.revision)
+            .unwrap();
+        state.create_task(&projects, input(project)).unwrap();
+        let snapshot = state.ledger().unwrap().history_snapshot().unwrap();
+        let file_bytes = || {
+            let mut paths: Vec<_> = std::fs::read_dir(&root)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            paths.sort();
+            paths
+                .into_iter()
+                .map(|path| {
+                    let bytes = std::fs::read(&path).unwrap();
+                    (path, bytes)
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = file_bytes();
+        let restarted = TaskLedgerState::default();
+        restarted.configure(root.join("ledger.log")).unwrap();
+        let history = restarted.history(None).unwrap();
+        assert_eq!(history.items.len(), 1);
+        assert_eq!(history.items[0].task_id, task);
+        assert_eq!(history.items[0].generation, generation);
+        assert_eq!(
+            restarted.history_document(&task, generation).unwrap(),
+            document
+        );
+        assert_eq!(
+            restarted
+                .history_artifact(&task, generation, &artifact.id)
+                .unwrap()
+                .content,
+            "original result"
+        );
+        assert!(restarted.history_document(&task, 2).is_err());
+        assert!(
+            restarted
+                .history_document("teambition-fixture", generation)
+                .is_err()
+        );
+        assert!(
+            restarted
+                .history_document("other-task", generation)
+                .is_err()
+        );
+        assert_eq!(
+            state.ledger().unwrap().history_snapshot().unwrap(),
+            snapshot
+        );
+        assert_eq!(file_bytes(), before);
+        std::fs::write(root.join("result.md"), "changed after task ended").unwrap();
+        assert!(
+            restarted
+                .history_artifact(&task, generation, &artifact.id)
+                .unwrap_err()
+                .contains("文件内容已变化")
+        );
+        assert_eq!(store.history_snapshot().unwrap(), document);
     }
     #[test]
     fn create_task_saves_plan_and_refuses_another_task() {

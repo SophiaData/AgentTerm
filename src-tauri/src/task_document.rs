@@ -123,6 +123,24 @@ pub struct Document {
     pub session_link_history: Vec<SessionLink>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryItem {
+    pub task_id: String,
+    pub generation: u64,
+    pub project_id: String,
+    pub title: String,
+    pub owner: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryPage {
+    pub items: Vec<HistoryItem>,
+    pub before: Option<u64>,
+    pub unreadable: usize,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
@@ -169,6 +187,101 @@ fn regular(path: &Path) -> Result<(), String> {
 }
 
 impl DocumentStore {
+    /// Lists only task journals in the fixed application directory. Never reads
+    /// project files, journal archives, settings or unrelated application data.
+    pub fn history_page(
+        directory: &Path,
+        generation: u64,
+        occupied: bool,
+        before: Option<u64>,
+    ) -> Result<HistoryPage, String> {
+        let directory = directory.canonicalize().map_err(io_error)?;
+        let mut candidates = Vec::new();
+        for (count, entry) in fs::read_dir(&directory).map_err(io_error)?.enumerate() {
+            if count >= 10_000 {
+                return Err("本地数据目录项目过多，历史任务未完整读取".into());
+            }
+            let entry = entry.map_err(io_error)?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(suffix) = name
+                .strip_prefix("agentterm-task-")
+                .and_then(|value| value.strip_suffix(".log"))
+            else {
+                continue;
+            };
+            let Some((digest, number)) = suffix.split_once('-') else {
+                continue;
+            };
+            if digest.len() != 64
+                || !digest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                continue;
+            }
+            let Ok(number) = number.parse::<u64>() else {
+                continue;
+            };
+            if number == 0 || suffix != format!("{digest}-{number}") {
+                continue;
+            }
+            if generation == 0 {
+                return Err("存在任务记录但账本尚未初始化，保留原件待核实".into());
+            }
+            if number > generation
+                || (occupied && number == generation)
+                || before.is_some_and(|before| number >= before)
+            {
+                continue;
+            }
+            candidates.push((number, entry.path()));
+        }
+        candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        if candidates.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err("本地历史任务存在重复代次，保留原件待核实".into());
+        }
+        let more = candidates.len() > 20;
+        candidates.truncate(20);
+        let before = if more {
+            candidates.last().map(|item| item.0)
+        } else {
+            None
+        };
+        let mut items = Vec::new();
+        let mut unreadable = 0;
+        for (number, path) in candidates {
+            let store = Self {
+                guard: journal::companion(&path, ".lock"),
+                path,
+            };
+            let document = store.history_snapshot().and_then(|document| {
+                if document.plan.generation != number
+                    || Self::at(&directory, &document.plan.task_id, number)?.path != store.path
+                {
+                    return Err(invalid());
+                }
+                Ok(document)
+            });
+            match document {
+                Ok(document) if !document.plan.task_id.starts_with("teambition-") => {
+                    items.push(HistoryItem {
+                        task_id: document.plan.task_id,
+                        generation: number,
+                        project_id: document.plan.project_id,
+                        title: document.plan.goal,
+                        owner: document.plan.owner,
+                    })
+                }
+                Ok(_) => {}
+                Err(_) => unreadable += 1,
+            }
+        }
+        Ok(HistoryPage {
+            items,
+            before,
+            unreadable,
+        })
+    }
     /// Native binding only: storage location is derived from the fixed ledger
     /// directory, never a renderer-supplied storage path.
     pub fn at(directory: &Path, task_id: &str, generation: u64) -> Result<Self, String> {
@@ -231,6 +344,12 @@ impl DocumentStore {
     pub fn snapshot(&self) -> Result<Document, String> {
         let _guard = self.lock(false)?;
         read(&mut self.open()?)
+    }
+
+    pub fn history_snapshot(&self) -> Result<Document, String> {
+        let _guard = self.lock(false)?;
+        regular(&self.path)?;
+        read(&mut File::open(&self.path).map_err(io_error)?)
     }
 
     /// Associates one real AgentTerm session with the task record. The link is
@@ -419,7 +538,7 @@ impl DocumentStore {
         })
     }
     pub fn preview(&self, id: &str) -> Result<ArtifactPreview, String> {
-        let document = self.snapshot()?;
+        let document = self.history_snapshot()?;
         let artifact = document
             .artifacts
             .iter()
@@ -820,6 +939,98 @@ mod tests {
             process_identity: None,
             stop: None,
         }
+    }
+    fn history_fixture() -> (PathBuf, TaskPlan) {
+        let (_, plan) = fixture();
+        let root = std::env::temp_dir().join(format!("history-{}", plan.task_id));
+        fs::create_dir(&root).unwrap();
+        (root, plan)
+    }
+
+    #[test]
+    fn history_paginates_and_preserves_corrupt_or_misidentified_records() {
+        let (root, plan) = history_fixture();
+        let mut stores = Vec::new();
+        for generation in 1..=27 {
+            let task_id = if generation == 25 {
+                "teambition-fixture".to_string()
+            } else {
+                format!("manual-{generation}")
+            };
+            let store = DocumentStore::at(&root, &task_id, generation).unwrap();
+            store
+                .create(TaskPlan {
+                    task_id,
+                    generation,
+                    ..plan.clone()
+                })
+                .unwrap();
+            stores.push(store);
+        }
+        fs::write(&stores[23].path, "corrupt fixture").unwrap();
+        fs::copy(&stores[21].path, &stores[22].path).unwrap();
+        fs::write(root.join("agentterm-settings.json"), "unrelated").unwrap();
+        let before: Vec<_> = stores
+            .iter()
+            .map(|store| fs::read(&store.path).unwrap())
+            .collect();
+        let page = DocumentStore::history_page(&root, 26, true, None).unwrap();
+        assert_eq!(page.unreadable, 2);
+        assert_eq!(page.before, Some(6));
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|item| item.generation)
+                .collect::<Vec<_>>(),
+            (6..=22).rev().collect::<Vec<_>>()
+        );
+        let next = DocumentStore::history_page(&root, 26, true, page.before).unwrap();
+        assert_eq!(
+            next.items
+                .iter()
+                .map(|item| item.generation)
+                .collect::<Vec<_>>(),
+            vec![5, 4, 3, 2, 1]
+        );
+        assert_eq!(next.before, None);
+        assert_eq!(next.unreadable, 0);
+        assert_eq!(
+            DocumentStore::history_page(&root, 26, false, None)
+                .unwrap()
+                .items[0]
+                .generation,
+            26
+        );
+        let after: Vec<_> = stores
+            .iter()
+            .map(|store| fs::read(&store.path).unwrap())
+            .collect();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn history_rejects_duplicate_generations_and_records_without_a_ledger() {
+        let (root, plan) = history_fixture();
+        let first = DocumentStore::at(&root, "first", 1).unwrap();
+        first
+            .create(TaskPlan {
+                task_id: "first".into(),
+                ..plan.clone()
+            })
+            .unwrap();
+        assert!(DocumentStore::history_page(&root, 0, false, None).is_err());
+        let second = DocumentStore::at(&root, "second", 1).unwrap();
+        second
+            .create(TaskPlan {
+                task_id: "second".into(),
+                ..plan
+            })
+            .unwrap();
+        assert!(
+            DocumentStore::history_page(&root, 1, false, None)
+                .unwrap_err()
+                .contains("重复代次")
+        );
     }
     #[test]
     fn plan_survives_reopen_and_cannot_be_overwritten() {
