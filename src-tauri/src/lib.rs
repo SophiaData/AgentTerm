@@ -81,6 +81,7 @@ pub fn run() {
         .manage(updates::UpdateManager::default())
         .invoke_handler(tauri::generate_handler![
             tools::detect_tools,
+            tools::get_agy_quota,
             local_squads::list_local_squads,
             local_squads::save_local_squad,
             local_squads::dissolve_local_squad,
@@ -245,14 +246,25 @@ pub fn run() {
         .expect("AgentTerm should build")
         .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { api, .. } = event {
-                if let Err(error) = app.state::<sessions::SessionManager>().stop_all() {
+                let update_mgr = app.state::<updates::UpdateManager>();
+                let sessions = app.state::<sessions::SessionManager>();
+                let tasks = app.state::<task_commands::TaskLedgerState>();
+                let scheduler = app.state::<scheduled_tasks::Scheduler>();
+                if let Err(error) =
+                    update_mgr.capture_exit_recovery_if_needed(&sessions, &tasks, &scheduler)
+                {
+                    eprintln!("AgentTerm could not save exit session recovery: {error}");
+                }
+                if let Err(error) = sessions.stop_all() {
                     api.prevent_exit();
                     tray::report_shutdown_error(app, &error);
                     return;
                 }
-                if let Err(error) = app
-                    .state::<task_commands::TaskLedgerState>()
-                    .stop_controlled_dispatches(std::time::Duration::from_secs(5))
+                if let Err(error) = update_mgr.enrich_recovery_cli_sessions(&sessions) {
+                    eprintln!("AgentTerm could not enrich session recovery ids: {error}");
+                }
+                if let Err(error) =
+                    tasks.stop_controlled_dispatches(std::time::Duration::from_secs(5))
                 {
                     api.prevent_exit();
                     tray::report_shutdown_error(app, &error);

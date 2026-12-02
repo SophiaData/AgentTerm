@@ -571,7 +571,7 @@ describe("App interactions", () => {
     ).toBeTruthy();
   });
 
-  it("recovers interrupted sessions and surfaces task notices after an update", async () => {
+  it("auto-recovers interrupted sessions on startup and surfaces task notices", async () => {
     const { start } = mockLauncher(vi.fn(), []);
     const consumeSession = vi.fn(async () => {});
     const dismiss = vi.fn(async () => {});
@@ -608,20 +608,72 @@ describe("App interactions", () => {
     expect(banner.textContent).toContain("受控任务正在执行");
     expect(banner.textContent).toContain("daily-check");
 
-    await user.click(screen.getByRole("button", { name: "恢复可接续会话" }));
-    expect(start).toHaveBeenCalledWith(
-      { id: "project-1", name: "AgentTerm", path: "E:\\AgentTerm" },
-      expect.objectContaining({ id: "claude" }),
-      {
-        resume: true,
-        cliSessionId: "01234567-89ab-4cde-8123-456789abcdef",
-        title: "修复更新恢复",
-      },
+    await waitFor(() =>
+      expect(start).toHaveBeenCalledWith(
+        { id: "project-1", name: "AgentTerm", path: "E:\\AgentTerm" },
+        expect.objectContaining({ id: "claude" }),
+        {
+          resume: true,
+          cliSessionId: "01234567-89ab-4cde-8123-456789abcdef",
+          title: "修复更新恢复",
+        },
+      ),
     );
-    expect(consumeSession).toHaveBeenCalledWith("old-s1");
+    await waitFor(() => expect(consumeSession).toHaveBeenCalledWith("old-s1"));
 
     await user.click(screen.getByRole("button", { name: "暂不恢复" }));
     expect(dismiss).toHaveBeenCalledOnce();
+  });
+
+  it("allows manual retry or fresh launch when auto-recovery cannot resume a session", async () => {
+    const start = vi.fn(async () => false);
+    mockLauncher(vi.fn(), [], start);
+    const consumeSession = vi.fn(async () => {});
+    vi.spyOn(updateRecoveryModule, "useUpdateRecovery").mockReturnValue({
+      recovery: {
+        createdAtMs: 1_763_650_000_000,
+        targetVersion: null,
+        sessions: [
+          {
+            id: "old-s1",
+            toolId: "claude",
+            toolName: "Claude Code",
+            projectPath: "E:\\AgentTerm",
+            title: "失败重试会话",
+            cliSessionId: "01234567-89ab-4cde-8123-456789abcdef",
+          },
+          {
+            id: "old-s2",
+            toolId: "claude",
+            toolName: "Claude Code",
+            projectPath: "E:\\AgentTerm",
+            title: "未确认对话会话",
+            cliSessionId: null,
+          },
+        ],
+        hadActiveDispatch: false,
+        interruptedScheduledTaskId: null,
+      },
+      loading: false,
+      error: null,
+      reload: vi.fn(),
+      consumeSession,
+      dismiss: vi.fn(async () => {}),
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    const banner = screen.getByRole("region", { name: "更新后恢复" });
+    expect(banner.textContent).toContain("发现上次退出前未结束的工作");
+    expect(banner.textContent).toContain("无法确认原对话，请选择「新开终端」");
+
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    expect(consumeSession).not.toHaveBeenCalled();
+
+    start.mockResolvedValueOnce(true);
+    await user.click(screen.getByRole("button", { name: "恢复可接续会话" }));
+    await waitFor(() => expect(consumeSession).toHaveBeenCalledWith("old-s1"));
   });
 
   it("switches interface skins, forwards themeId to sessions, and persists choice", async () => {
@@ -819,5 +871,90 @@ describe("App interactions", () => {
     expect(sidebarTag?.textContent).toBe("DSH");
     expect(tabTag?.textContent).toBe("DSH");
     expect(screen.getAllByText("自定义标题").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("queries and displays Agy 5-hour and weekly quota when an Agy session is active", async () => {
+    vi.spyOn(toolsModule, "useTools").mockReturnValue({
+      tools: [
+        {
+          id: "agy",
+          name: "Agy",
+          state: { kind: "installed", path: "agy.exe", version: "1.5.20" },
+        },
+      ],
+      loading: false,
+      error: null,
+      refresh: vi.fn(),
+    });
+    mockLauncher(vi.fn(), [
+      {
+        ...session,
+        info: {
+          ...session.info,
+          id: "s-agy",
+          toolId: "agy",
+          toolName: "Agy",
+        },
+        label: "Agy · 1",
+      },
+    ]);
+    invoke.mockResolvedValueOnce({
+      fetchedAtMs: 1_764_580_000_000,
+      groups: [
+        {
+          name: "Gemini Models",
+          description: "Models within this group: Gemini 4 Hydrogen",
+          fiveHour: {
+            window: "5h",
+            name: "Five Hour Limit Remaining",
+            remainingPercent: 49,
+            resetTime: "2026-12-01T13:25:34Z",
+          },
+          weekly: {
+            window: "weekly",
+            name: "Weekly Limit Remaining",
+            remainingPercent: 87,
+            resetTime: "2026-12-08T08:25:34Z",
+          },
+        },
+      ],
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("get_agy_quota", {}),
+    );
+    const chip = await screen.findByRole("button", {
+      name: "刷新 Agy 模型限额",
+    });
+    expect(chip.textContent).toBe("Agy 限额 · 5h 49% · 周 87%");
+    expect(chip.getAttribute("title")).toContain("5 小时剩余：49%");
+    expect(chip.getAttribute("title")).toContain("周限额剩余：87%");
+
+    invoke.mockResolvedValueOnce({
+      fetchedAtMs: 1_764_580_100_000,
+      groups: [
+        {
+          name: "Gemini Models",
+          fiveHour: {
+            window: "5h",
+            name: "Five Hour Limit Remaining",
+            remainingPercent: 10,
+          },
+          weekly: {
+            window: "weekly",
+            name: "Weekly Limit Remaining",
+            remainingPercent: 85,
+          },
+        },
+      ],
+    });
+    await user.click(chip);
+    await waitFor(() =>
+      expect(chip.textContent).toBe("Agy 限额 · 5h 10% · 周 85%"),
+    );
+    expect(chip.getAttribute("data-tone")).toBe("warning");
   });
 });

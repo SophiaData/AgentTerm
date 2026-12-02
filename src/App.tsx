@@ -55,7 +55,14 @@ import {
   type SessionActivity,
 } from "./terminal/useSessionActivity";
 import { useSessionHistory } from "./terminal/useSessionHistory";
-import { badgeLabel, detailText } from "./tools/types";
+import {
+  badgeLabel,
+  detailText,
+  formatAgyQuotaSummary,
+  formatAgyQuotaTooltip,
+  lowestQuotaPercent,
+} from "./tools/types";
+import { useAgyQuota } from "./tools/useAgyQuota";
 import { useTools } from "./tools/useTools";
 import type {
   InstallUpdateOutcome,
@@ -248,6 +255,33 @@ export default function App() {
     tools.tools.find((t) => t.id === toolId && t.state.kind === "installed") ??
     tools.tools.find((t) => t.state.kind === "installed");
   const currentSession = launcher.session;
+  const agyInstalled = tools.tools.some(
+    (t) => t.id === "agy" && t.state.kind === "installed",
+  );
+  const agySessionCount = useMemo(
+    () => launcher.sessions.filter((s) => s.info.toolId === "agy").length,
+    [launcher.sessions],
+  );
+  const showAgyQuota =
+    agyInstalled &&
+    (currentSession?.info.toolId === "agy" ||
+      (!currentSession && selectedTool?.id === "agy"));
+  const agyQuota = useAgyQuota(
+    agyInstalled &&
+      (agySessionCount > 0 || (!currentSession && selectedTool?.id === "agy")),
+    agySessionCount,
+  );
+  const agyLowestPercent = agyQuota.quota
+    ? lowestQuotaPercent(agyQuota.quota)
+    : null;
+  const agyQuotaTone =
+    agyLowestPercent === null
+      ? undefined
+      : agyLowestPercent === 0
+        ? "danger"
+        : agyLowestPercent <= 15
+          ? "warning"
+          : undefined;
   const fileProject = currentSession
     ? projects.projects.find((p) => p.path === currentSession.info.projectPath)
     : selectedProject;
@@ -313,6 +347,7 @@ export default function App() {
     ],
   );
   const historyReloaded = useRef(false);
+  const autoRestoreAttempted = useRef(false);
   const closeTriggerFocus = useRef<HTMLElement | null>(null);
   const reloadHistory = history.reload;
 
@@ -638,6 +673,36 @@ export default function App() {
       setRestoringUpdates(false);
     }
   };
+  const hasAutoRestorableSession = Boolean(
+    updateRecovery.recovery?.sessions.some(
+      (item) =>
+        !!item.cliSessionId?.trim() &&
+        tools.tools.some(
+          (tool) => tool.id === item.toolId && tool.state.kind === "installed",
+        ),
+    ),
+  );
+  useEffect(() => {
+    if (
+      autoRestoreAttempted.current ||
+      updateRecovery.loading ||
+      tools.loading ||
+      launcher.busy ||
+      restoringUpdates
+    ) {
+      return;
+    }
+    autoRestoreAttempted.current = true;
+    if (hasAutoRestorableSession) {
+      void restoreAllSessions();
+    }
+  }, [
+    updateRecovery.loading,
+    tools.loading,
+    launcher.busy,
+    restoringUpdates,
+    hasAutoRestorableSession,
+  ]);
 
   const navigate = (
     target: WorkspacePage,
@@ -1140,6 +1205,29 @@ export default function App() {
             )}
           </div>
           <div className="workspace-topbar-actions">
+            {sessionsOpen && showAgyQuota && (
+              <button
+                type="button"
+                className="ghost-button workspace-quota-chip"
+                data-tone={agyQuotaTone}
+                disabled={agyQuota.loading}
+                aria-label="刷新 Agy 模型限额"
+                title={
+                  agyQuota.quota
+                    ? formatAgyQuotaTooltip(agyQuota.quota)
+                    : agyQuota.error
+                      ? `${agyQuota.error}（点击重试）`
+                      : "正在获取 Agy 5 小时和周限额…"
+                }
+                onClick={() => void agyQuota.refresh()}
+              >
+                {agyQuota.quota
+                  ? `${formatAgyQuotaSummary(agyQuota.quota)}${agyQuota.loading ? " ↻" : ""}`
+                  : agyQuota.loading
+                    ? "Agy 限额查询中…"
+                    : "Agy 限额获取失败（重试）"}
+              </button>
+            )}
             {recordsOpen && (
               <button
                 type="button"
@@ -1384,11 +1472,9 @@ export default function App() {
                 <div className="workspace-recovery-header">
                   <div>
                     <strong>
-                      应用已更新
                       {updateRecovery.recovery.targetVersion
-                        ? `至 ${updateRecovery.recovery.targetVersion}`
-                        : ""}
-                      ，发现更新前未结束的工作
+                        ? `应用已更新至 ${updateRecovery.recovery.targetVersion}，发现更新前未结束的工作`
+                        : "发现上次退出前未结束的工作"}
                     </strong>
                     <span>
                       可接续已确认的原对话；其余会话可按原项目新开终端

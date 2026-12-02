@@ -1863,6 +1863,22 @@ h2 {
   padding: 4px 8px;
   font-size: 11px;
 }
+.workspace-topbar-actions .workspace-quota-chip {
+  border-color: var(--color-info-border);
+  background: var(--color-info-tint);
+  color: var(--color-info-text);
+  font-variant-numeric: tabular-nums;
+}
+.workspace-topbar-actions .workspace-quota-chip[data-tone="warning"] {
+  border-color: var(--color-warning-border);
+  background: var(--color-warning-badge-tint);
+  color: var(--color-warning-text);
+}
+.workspace-topbar-actions .workspace-quota-chip[data-tone="danger"] {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-tint);
+  color: var(--color-danger-text);
+}
 .workspace-topbar-actions .workspace-icon-action {
   display: grid;
   width: 30px;
