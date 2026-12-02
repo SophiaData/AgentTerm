@@ -9,7 +9,9 @@
 - `python scripts/configure_project.py --name AgentTerm --stack mixed`：只读配置核对通过；`python scripts/verify_project.py` 与 15 项模板契约通过。Rust 格式已检查，完整质量门交 GitHub。
 - 本轮只有主代理单线程实施，未调用 cc 或独立模型验收。尚未进行 UI/实装/真实 Agent/真实验收脚本运行，不能从保存成功推导任务验收通过。
 
-GitHub 完整检查：待本切片提交后记录。
+GitHub 完整检查：[46923035551](https://github.com/SophiaData/AgentTerm/actions/runs/46923035551)，固定产品提交 `cc78cfe6b81480e5f485dc43a4496c6559d36cc6`，Windows、macOS、Ubuntu 全部 success。日志逐项读回新增测试：Windows 14 项、macOS/Linux 各 15 项（含链接拒绝）均通过。Rust 主库 Windows 360 passed/17 ignored、macOS/Linux 362 passed/4 ignored；已有忽略的原生/真实 CLI 专项未计通过。草稿 [PR #122](https://github.com/SophiaData/AgentTerm/pull/122) 基于 PR #117 分支。
+
+此后的收尾提交只更新文档证据，产品文件与 `cc78cfe` 相同，不重跑完整构建、不宣称文档提交另外取得产品测试。没有打包、覆盖安装或合并。
 
 ## 2026-12-02 轻量多 Agent 首版规格（文档任务）
 

@@ -44,6 +44,8 @@ spec.json 保存 schemaVersion 2、任务/项目身份、输入摘要和创建�
 
 Windows 本地定向测试 14 项通过：非 Git 重启读回、重复请求、跨项目隔离、竞争保存、文档缺失/修改、未完成保存接回、脚本/fixture 变化、依赖环与覆盖缺口、路径/大小写、日志/未知 schema、缺锁与前端伪造字段。Unix 另有链接回归，交由 GitHub CI。
 
+固定产品提交 `cc78cfe` 的 [GitHub 质量门](https://github.com/SophiaData/AgentTerm/actions/runs/46923035551) 三端通过，Unix 链接回归也取得通过日志。草稿 [PR #122](https://github.com/SophiaData/AgentTerm/pull/122) 未合并；此后文档更新不改变产品代码。已有 ignored 的原生专项不因此通过。
+
 故意跳过脚本摘要比较后，`changed_script_is_visible_without_running_or_reapproving_it` 失败；恢复原字节后 14 项重跑通过。首次原型的 5 条判定器用例不属于最终实现，未列入有效测试数。
 
 当前还没有 UI 编辑/列表入口、受管执行、原始执行日志、真正验收运行器或并行调度。M1 的请求/存储和依赖验证部分取得代码证据，整个 M1 及 A01–A27 均不能据此标为全部完成。下一切片接通任务编辑/读取与批准身份，再按计划推进执行。
