@@ -56,14 +56,7 @@ import {
   type SessionActivity,
 } from "./terminal/useSessionActivity";
 import { useSessionHistory } from "./terminal/useSessionHistory";
-import {
-  badgeLabel,
-  detailText,
-  formatAgyQuotaSummary,
-  formatAgyQuotaTooltip,
-  lowestQuotaPercent,
-} from "./tools/types";
-import { useAgyQuota } from "./tools/useAgyQuota";
+import { badgeLabel, detailText } from "./tools/types";
 import { useTools } from "./tools/useTools";
 import type {
   InstallUpdateOutcome,
@@ -260,33 +253,6 @@ export default function App() {
     tools.tools.find((t) => t.id === toolId && t.state.kind === "installed") ??
     tools.tools.find((t) => t.state.kind === "installed");
   const currentSession = launcher.session;
-  const agyInstalled = tools.tools.some(
-    (t) => t.id === "agy" && t.state.kind === "installed",
-  );
-  const agySessionCount = useMemo(
-    () => launcher.sessions.filter((s) => s.info.toolId === "agy").length,
-    [launcher.sessions],
-  );
-  const showAgyQuota =
-    agyInstalled &&
-    (currentSession?.info.toolId === "agy" ||
-      (!currentSession && selectedTool?.id === "agy"));
-  const agyQuota = useAgyQuota(
-    agyInstalled &&
-      (agySessionCount > 0 || (!currentSession && selectedTool?.id === "agy")),
-    agySessionCount,
-  );
-  const agyLowestPercent = agyQuota.quota
-    ? lowestQuotaPercent(agyQuota.quota)
-    : null;
-  const agyQuotaTone =
-    agyLowestPercent === null
-      ? undefined
-      : agyLowestPercent === 0
-        ? "danger"
-        : agyLowestPercent <= 15
-          ? "warning"
-          : undefined;
   const fileProject = currentSession
     ? projects.projects.find((p) => p.path === currentSession.info.projectPath)
     : selectedProject;
@@ -1250,29 +1216,6 @@ export default function App() {
             )}
           </div>
           <div className="workspace-topbar-actions">
-            {sessionsOpen && showAgyQuota && (
-              <button
-                type="button"
-                className="ghost-button workspace-quota-chip"
-                data-tone={agyQuotaTone}
-                disabled={agyQuota.loading}
-                aria-label="刷新 Agy 模型限额"
-                title={
-                  agyQuota.quota
-                    ? formatAgyQuotaTooltip(agyQuota.quota)
-                    : agyQuota.error
-                      ? `${agyQuota.error}（点击重试）`
-                      : "正在获取 Agy 5 小时和周限额…"
-                }
-                onClick={() => void agyQuota.refresh()}
-              >
-                {agyQuota.quota
-                  ? `${formatAgyQuotaSummary(agyQuota.quota)}${agyQuota.loading ? " ↻" : ""}`
-                  : agyQuota.loading
-                    ? "Agy 限额查询中…"
-                    : "Agy 限额获取失败（重试）"}
-              </button>
-            )}
             {recordsOpen && (
               <button
                 type="button"

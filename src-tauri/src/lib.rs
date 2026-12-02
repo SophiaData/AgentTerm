@@ -83,7 +83,6 @@ pub fn run() {
         .manage(updates::UpdateManager::default())
         .invoke_handler(tauri::generate_handler![
             tools::detect_tools,
-            tools::get_agy_quota,
             local_squads::list_local_squads,
             local_squads::save_local_squad,
             local_squads::dissolve_local_squad,
