@@ -1,6 +1,10 @@
 name: Build packages
 
 on:
+  push:
+    branches: [feat/teambition-delivery]
+    paths-ignore:
+      - 'docs/**'
   workflow_dispatch:
     inputs:
       platform:
@@ -9,12 +13,16 @@ on:
         options: [all, windows, macos]
         default: all
       include_tui:
-        description: Build the TUI after desktop packages
+        description: Build the TUI packages
         type: boolean
         default: true
 
 permissions:
   contents: read
+
+concurrency:
+  group: packages-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 env:
   RUST_TEST_THREADS: '1'
@@ -99,7 +107,7 @@ jobs:
 
   windows-trial:
     name: Windows desktop P07 native trial
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.platform != 'macos' }}
+    if: ${{ inputs.platform != 'macos' }}
     needs: desktop
     runs-on: windows-latest
     timeout-minutes: 10
@@ -134,7 +142,7 @@ jobs:
           retention-days: 7
 
   tui:
-    if: ${{ inputs.include_tui }}
+    if: ${{ github.event_name == 'push' || inputs.include_tui }}
     strategy:
       fail-fast: false
       matrix:

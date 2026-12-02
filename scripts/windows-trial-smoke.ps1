@@ -1,9 +1,9 @@
-# Invoked by the manual Windows package workflow on a fresh GitHub-hosted VM.
+# Exercise the same run's desktop package on a fresh GitHub-hosted Windows VM.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:TRIAL_RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-    $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') {
-    throw 'This native trial requires the manual Windows package job on a GitHub-hosted runner.'
+    $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_EVENT_NAME -notin @('push', 'workflow_dispatch')) {
+    throw 'This native trial requires a push or manual Windows package job on a GitHub-hosted runner.'
 }
 
 $runnerTemp = (Get-Item -LiteralPath $env:RUNNER_TEMP).FullName

@@ -1,5 +1,11 @@
 # Testing policy
 
+## 2026-12-02 Windows 试用包的项目登记和冷重启
+
+`4f27ced` 的 GitHub Windows runner 从本次打出的桌面包提取 EXE，在原生窗口读回空目录、登记项目、保存说明和执行上下文，再启动第二个进程，搜索同一项目并读回这两个字段。回执记录了两次进程的映像摘要和四张窗口截图。Windows 和 macOS、Linux 的质量检查均通过。[原生试用与制品](https://github.com/SophiaData/AgentTerm/actions/runs/46851927681) · [三平台质量检查](https://github.com/SophiaData/AgentTerm/actions/runs/46851942532)
+
+本机 EXE 的 SHA-256 为 `a4b891e3013a7b91ca32183d5f90954c818f51f66617f5d9aad82fdd6d724854`，与 GitHub 原生回执一致。北京时间 17:48，桌面和开始菜单均已读回 `app-4f27ced/agentterm.exe`。当时的活动窗口仍属于 `app-bbf5f58`。
+
 ## 2026-12-02 从登记完成到进入接单队列
 
 任务登记详情会在正文说明这张单为什么还没接到。试运行名单外的原单显示子任务 ID，可直接打开原有接单设置并返回。队列分组与详情使用同一份状态判断。第三次登记拿到有效回执的任务按实际接单条件归类。

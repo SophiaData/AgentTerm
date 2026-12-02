@@ -29,10 +29,14 @@ For a new stack, configure real test/typecheck/lint commands in `project-policy.
 ## Packaging
 
 GitHub Actions runs the complete frontend and Rust build, quality checks and
-packaging. Use the manual `Build packages` workflow on the feature branch for a
-Windows trial. Select `windows` and clear `include_tui` for a desktop-only build.
-Download the artifact for that commit and check its SHA-256 before opening it
-locally. Local checks can use targeted frontend tests, type checking and linting.
+packaging. Pushing changes outside `docs/` to `feat/teambition-delivery` starts
+`Build packages` for Windows x64 and macOS arm64, including their TUI binaries.
+The Windows trial opens the executable from the same run's desktop package on
+a fresh GitHub runner and checks the saved project after restarting the app.
+Find the installers, TUI binaries and trial receipt under **Artifacts** in that run.
+For an on-demand desktop-only build, select `windows` and clear `include_tui`
+when running the workflow manually. Local checks can use targeted frontend tests,
+type checking and linting.
 
 The Windows desktop job packages the executable with this command.
 
