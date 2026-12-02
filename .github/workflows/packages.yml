@@ -106,7 +106,7 @@ jobs:
           retention-days: 7
 
   windows-trial:
-    name: Windows desktop P07 native trial
+    name: Windows desktop project and saved-view trial
     if: ${{ inputs.platform != 'macos' }}
     needs: desktop
     runs-on: windows-latest
@@ -126,7 +126,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Exercise project registration and persisted details on the Windows desktop
+      - name: Exercise project registration and saved views across an application restart
         shell: pwsh
         env:
           TRIAL_RUNNER_ENVIRONMENT: ${{ runner.environment }}

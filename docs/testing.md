@@ -1,5 +1,7 @@
 # Testing policy
 
+试用分支首次在推送 `aa38478` 后自动产出 Windows 安装包和桌面 npm 包、macOS DMG 和两端的 TUI。GitHub Windows runner 对本次桌面包执行项目登记、保存和冷重启试用通过。[自动打包与项目试用](https://github.com/SophiaData/AgentTerm/actions/runs/46857719355) · [三平台质量检查](https://github.com/SophiaData/AgentTerm/actions/runs/46857731026)
+
 ## 2026-12-02 Windows 试用包的项目登记和冷重启
 
 `4f27ced` 的 GitHub Windows runner 从本次打出的桌面包提取 EXE，在原生窗口读回空目录、登记项目、保存说明和执行上下文，再启动第二个进程，搜索同一项目并读回这两个字段。回执记录了两次进程的映像摘要和四张窗口截图。Windows 和 macOS、Linux 的质量检查均通过。[原生试用与制品](https://github.com/SophiaData/AgentTerm/actions/runs/46851927681) · [三平台质量检查](https://github.com/SophiaData/AgentTerm/actions/runs/46851942532)

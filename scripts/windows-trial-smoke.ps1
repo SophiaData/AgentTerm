@@ -62,6 +62,7 @@ import ctypes
 import hashlib
 import json
 import os
+import runpy
 import subprocess
 import sys
 import time
@@ -80,7 +81,7 @@ from pywinauto.controls.hwndwrapper import HwndWrapper
 from pywinauto.uia_defines import NoPatternInterfaceError
 
 
-exe, evidence, work = map(Path, sys.argv[1:])
+exe, evidence, work, saved_view_script = map(Path, sys.argv[1:])
 receipt = evidence / "receipt.json"
 state = json.loads(receipt.read_text(encoding="utf-8-sig"))
 state.update(processes=[], checks=[], screenshots=[], searches=[])
@@ -470,6 +471,8 @@ def verify_details():
 
 
 try:
+    saved_view_trial = runpy.run_path(str(saved_view_script))
+    driver = sys.modules[__name__]
     stage("interactive-desktop")
     verify_desktop()
     desktop = Desktop(backend="uia")
@@ -505,6 +508,7 @@ try:
     check("saved-values", description=description, executionContext=context, displayedText=saved)
     click(control(detail, "返回项目列表", "Button"), main)
     control(control(wrapper(main), "项目目录"), project.name, "Button")
+    saved_view_trial["save_before_restart"](driver)
     stage("cold-restart")
     stop()
     start()
@@ -519,6 +523,7 @@ try:
     click(control(detail, "取消编辑", "Button"), main)
     verify_details()
     check("persisted-after-restart", description=description, executionContext=context, displayedText=reopened)
+    saved_view_trial["verify_after_restart"](driver)
     stage("finish")
     stop()
     state["status"] = "passed"
@@ -539,7 +544,7 @@ finally:
     state["finishedUtc"] = datetime.now(timezone.utc).isoformat()
     persist()
 if state["status"] != "passed":
-    sys.exit(f"P07 failed at {state['stage']}: {state.get('error') or state.get('cleanupError')}")
+    sys.exit(f"Windows trial failed at {state['stage']}: {state.get('error') or state.get('cleanupError')}")
 '@
     $driverPath = Join-Path $trial 'uia-trial.py'
     Set-Content -LiteralPath $driverPath -Value $driver -Encoding utf8
@@ -547,7 +552,8 @@ if state["status"] != "passed":
     $launch.FileName = $python
     $launch.UseShellExecute = $false
     $launch.CreateNoWindow = $true
-    foreach ($arg in @('-I', '-X', 'utf8', $driverPath, $exe, $evidence, $trial)) {
+    $savedViewScript = (Get-Item -LiteralPath (Join-Path $PSScriptRoot 'windows-trial-saved-view.py')).FullName
+    foreach ($arg in @('-I', '-X', 'utf8', $driverPath, $exe, $evidence, $trial, $savedViewScript)) {
         $launch.ArgumentList.Add($arg)
     }
     $driverProcess = [Diagnostics.Process]::Start($launch)
@@ -560,17 +566,27 @@ if state["status"] != "passed":
             $failed = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json -AsHashtable
             $reason = @($failed['error'], $failed['cleanupError'], "UI Automation exited with code $($driverProcess.ExitCode).") |
                 Where-Object { $_ } | Select-Object -First 1
-            throw "P07 failed at $($failed.stage): $reason"
+            throw "Windows trial failed at $($failed.stage): $reason"
         }
     } finally {
         $driverProcess.Dispose()
     }
     $verified = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+    $firstWindowShots = @('01-registered.png', '02-saved.png', 'p06-01-saved-view.png')
+    $expectedShots = $firstWindowShots + @('03-search-after-restart.png', '04-reopened.png', 'p06-02-applied-view.png')
     if ($verified.status -ne 'passed' -or $verified.processes.Count -ne 2 -or $verified.searches.Count -ne 2 -or
         $verified.processes[0].created -eq $verified.processes[1].created -or
         ($verified.checks.name -join ',') -cne 'empty-directory,registered-directory,saved-values,persisted-after-restart' -or
-        ($verified.screenshots.file -join ',') -cne '01-registered.png,02-saved.png,03-search-after-restart.png,04-reopened.png') {
+        ($verified.screenshots.file -join ',') -cne ($expectedShots -join ',')) {
         throw 'Native trial evidence is incomplete.'
+    }
+    $viewTrial = $verified.p06SavedView
+    if ($viewTrial.status -cne 'passed' -or $viewTrial.saved.process.pid -ne $verified.processes[0].pid -or
+        $viewTrial.reopened.process.pid -ne $verified.processes[1].pid -or
+        $viewTrial.reopened.disk.id -cne $viewTrial.saved.disk.id -or
+        $viewTrial.reopened.disk.fileSha256 -cne $viewTrial.saved.disk.fileSha256 -or
+        $viewTrial.reopened.query -cne $viewTrial.expected.query) {
+        throw 'The saved-view receipt does not identify the original view across both launches.'
     }
     $expectedQueries = @('全部项目', [IO.Path]::GetFileName($verified.project))
     foreach ($i in 0..1) {
@@ -603,13 +619,13 @@ if state["status"] != "passed":
     }
     for ($i = 0; $i -lt $verified.screenshots.Count; $i++) {
         $shot = $verified.screenshots[$i]
-        $owner = $verified.processes[[int]($i -ge 2)]
+        $owner = $verified.processes[[int]($i -ge $firstWindowShots.Count)]
         if ($owner.image -ne $exe -or $owner.sha256 -ne $build.exeSha256 -or $owner.pid -ne $shot.pid -or
             $owner.hwnd -ne $shot.hwnd -or (Get-FileHash -LiteralPath (Join-Path $evidence $shot.file)).Hash -ne $shot.sha256) {
             throw 'Screenshot, process or executable identity mismatch.'
         }
     }
-    Write-Host "P07 native trial passed for $($verified.commit), executable SHA-256 $($verified.exeSha256)."
+    Write-Host "Project and saved-view native trials passed for $($verified.commit), executable SHA-256 $($verified.exeSha256)."
 } catch {
     $lastReceipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json -AsHashtable
     $lastReceipt.status = 'failed'

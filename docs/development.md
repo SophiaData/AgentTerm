@@ -32,7 +32,8 @@ GitHub Actions runs the complete frontend and Rust build, quality checks and
 packaging. Pushing changes outside `docs/` to `feat/teambition-delivery` starts
 `Build packages` for Windows x64 and macOS arm64, including their TUI binaries.
 The Windows trial opens the executable from the same run's desktop package on
-a fresh GitHub runner and checks the saved project after restarting the app.
+a fresh GitHub runner. It saves a project and a filtered work view, restarts
+the app, and checks the project details and applied view against the saved values.
 Find the installers, TUI binaries and trial receipt under **Artifacts** in that run.
 For an on-demand desktop-only build, select `windows` and clear `include_tui`
 when running the workflow manually. Local checks can use targeted frontend tests,
