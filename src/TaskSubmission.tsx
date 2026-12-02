@@ -138,20 +138,64 @@ function sameInput(a: SubmissionInput, b: SubmissionInput) {
   );
 }
 
+export function registeredIntake(
+  entry: Submission,
+  settings: DeliverySettings | null,
+  paused: boolean,
+  enabled: boolean,
+) {
+  if (entry.status !== "registered") return null;
+  if (!settings || !entry.taskId)
+    return {
+      label: "接单状态待核实",
+      detail: "请重新读取接单设置和原单回执。",
+      needsSettings: true,
+    };
+  if (
+    settings.onlyTaskIds.length &&
+    !settings.onlyTaskIds.includes(entry.taskId)
+  )
+    return {
+      label: "未纳入接单范围",
+      detail:
+        "当前只接指定子任务。要派发这张单，请在接单设置的限定列表中加入它的子任务 ID。",
+      needsSettings: true,
+      taskId: entry.taskId,
+    };
+  if (!enabled)
+    return {
+      label: "接单已暂停",
+      detail: "恢复接单后会在可扫描时段重新检查原单。",
+      needsSettings: true,
+    };
+  if (settings.previewOnly)
+    return {
+      label: "只读预览",
+      detail: "当前只展示扫描结果。需要派工时可在接单设置中启用自动接单。",
+      needsSettings: true,
+    };
+  if (paused)
+    return {
+      label: "夜间暂停，等待扫描",
+      detail: "北京时间 08:00 恢复扫描。",
+      needsSettings: false,
+    };
+  return {
+    label: "已登记，等待扫描",
+    detail:
+      "北京时间 08:00 至 22:00 每小时整点扫描。发现原单后会在这里显示 Issue 登记和接单进度。",
+    needsSettings: false,
+  };
+}
+
 export function submissionStatus(
   entry: Submission,
   settings: DeliverySettings | null,
   paused: boolean,
   enabled: boolean,
 ) {
-  if (entry.status === "registered") {
-    if (
-      settings?.onlyTaskIds.length &&
-      !settings.onlyTaskIds.includes(entry.taskId!)
-    )
-      return "未纳入接单范围";
-    return "已登记，等待扫描";
-  }
+  const intake = registeredIntake(entry, settings, paused, enabled);
+  if (intake) return intake.label;
   if (entry.attempts >= 3) return "登记已挂起";
   if (entry.status === "uncertain" || entry.status === "sending")
     return "创建回执待核实";
@@ -753,6 +797,7 @@ export function SubmissionDetail({
   enabled,
   onBack,
   onChanged,
+  onOpenSettings,
 }: {
   propertyDivider?: ReactNode;
   entry: Submission;
@@ -762,6 +807,7 @@ export function SubmissionDetail({
   enabled: boolean;
   onBack: () => void;
   onChanged: () => void;
+  onOpenSettings: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -799,6 +845,7 @@ export function SubmissionDetail({
   const awaitingReceipt = ["sending", "uncertain"].includes(entry.status);
   // 只读展示：登记进度的可读阶段，与实际 status 一致；不绕过审批/占用/轮次。
   const registered = entry.status === "registered";
+  const intake = registeredIntake(entry, settings, paused, enabled);
   const detailStages = [
     { label: "已保存在本机", state: "done" as const },
     registered
@@ -864,6 +911,33 @@ export function SubmissionDetail({
               </li>
             ))}
           </ol>
+          {intake && (
+            <div
+              className="delivery-next-step"
+              aria-label="接单进度"
+              role="region"
+              data-tone={intake.needsSettings ? "waiting" : undefined}
+            >
+              <div className="delivery-next-copy">
+                <h3>{intake.label}</h3>
+                <p>{intake.detail}</p>
+                {intake.taskId && (
+                  <p>
+                    子任务 ID <code>{intake.taskId}</code>
+                  </p>
+                )}
+              </div>
+              {intake.needsSettings && (
+                <button
+                  className="ghost-button"
+                  type="button"
+                  onClick={onOpenSettings}
+                >
+                  查看接单设置
+                </button>
+              )}
+            </div>
+          )}
           {(awaitingReceipt || suspended) && (
             <p className="task-create-receipt" role="status">
               <DeliveryIcon name="schedule" />
@@ -898,14 +972,6 @@ export function SubmissionDetail({
                 </li>
               )}
             </ol>
-            {(awaitingReceipt || suspended) && (
-              <p className="task-create-receipt">
-                <DeliveryIcon name="schedule" />
-                {suspended
-                  ? "自动登记已达三次上限。可核对原请求的登记结果。"
-                  : "正在等待原请求的登记结果。"}
-              </p>
-            )}
             {entry.error && (
               <p role="alert" className="task-create-error">
                 {entry.error}

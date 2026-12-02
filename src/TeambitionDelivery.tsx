@@ -19,6 +19,7 @@ import { useLocalTaskHistory, type LocalHistoryItem } from "./LocalTaskHistory";
 import {
   TaskCreateDialog,
   SubmissionDetail,
+  registeredIntake,
   submissionStatus,
   type Submission,
   type SubmissionParent,
@@ -309,11 +310,19 @@ function isEnded(entry: Entry) {
 }
 
 function taskGroup(entry: Entry, view: View): TaskGroup {
-  if (entry.submission)
+  if (entry.submission) {
+    const intake = registeredIntake(
+      entry.submission,
+      view.settings,
+      view.paused,
+      view.enabled,
+    );
+    if (intake) return intake.needsSettings ? "attention" : "queued";
     return entry.submission.attempts >= 3 ||
       entry.submission.status === "uncertain"
       ? "attention"
       : "queued";
+  }
   if (entry.local)
     return entry.local.history
       ? "ended"
@@ -2786,6 +2795,7 @@ export default function TeambitionDelivery({
               enabled={view.enabled}
               onBack={closeInspector}
               onChanged={() => void refresh()}
+              onOpenSettings={() => showTool("settings")}
             />
           )}
           {managedInspector && (

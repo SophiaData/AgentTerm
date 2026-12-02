@@ -81,7 +81,7 @@ from pywinauto.controls.hwndwrapper import HwndWrapper
 exe, evidence, work = map(Path, sys.argv[1:])
 receipt = evidence / "receipt.json"
 state = json.loads(receipt.read_text(encoding="utf-8-sig"))
-state.update(processes=[], checks=[], screenshots=[])
+state.update(processes=[], checks=[], screenshots=[], searches=[])
 project = work / "projects" / ("P07-Trial-" + state["runId"] + "-" + state["trialAttempt"])
 description = "Description " + project.name
 context = "Context " + project.name
@@ -307,11 +307,33 @@ def search(term, take_snapshot=False):
     window = wrapper(main)
     click(control(window, "全局搜索", "Button"), main)
     field = control(window, "搜索任务、项目和会话")
-    type_text(field, term)
     options = control(window, "搜索结果")
+
+    def option_names():
+        return {entry.element_info.name for entry in options.descendants(control_type="ListItem")}
+
+    before = wait("unfiltered search options", option_names)
+    click(field, main)
+    foreground(main)
+    # WebView2 can report accessible focus on the active option of this editable combobox.
+    value = field.iface_value
+    if value.CurrentIsReadOnly:
+        raise RuntimeError("The global search field is read-only")
+    value.SetValue(term)
+    wait("query in the global search field", lambda: value.CurrentValue == term)
+
+    def filtered():
+        names = option_names()
+        return bool(before - names) and any(name.startswith(term) for name in names)
+
+    wait("filtered search results for " + term, filtered)
+    group = options
     if term == project.name:
-        options = control(options, "项目", "Group")
-    item = control(options, term, "ListItem", prefix=True)
+        group = control(options, "项目", "Group")
+    item = control(group, term, "ListItem", prefix=True)
+    state["searches"].append(dict(pid=app.pid, hwnd=hex(main), query=value.CurrentValue,
+                                  matchedOption=item.element_info.name))
+    persist()
     if take_snapshot:
         screenshot("03-search-after-restart", main)
     click(item, main)
@@ -431,16 +453,31 @@ if state["status"] != "passed":
             $driverProcess.Kill($true)
             throw 'Windows UI Automation timed out. The receipt records the last attempted stage.'
         }
-        if ($driverProcess.ExitCode -ne 0) { throw 'Native P07 trial failed. See receipt.json for the failing stage.' }
+        if ($driverProcess.ExitCode -ne 0) {
+            $failed = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json -AsHashtable
+            $reason = @($failed['error'], $failed['cleanupError'], "UI Automation exited with code $($driverProcess.ExitCode).") |
+                Where-Object { $_ } | Select-Object -First 1
+            throw "P07 failed at $($failed.stage): $reason"
+        }
     } finally {
         $driverProcess.Dispose()
     }
     $verified = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
-    if ($verified.status -ne 'passed' -or $verified.processes.Count -ne 2 -or
+    if ($verified.status -ne 'passed' -or $verified.processes.Count -ne 2 -or $verified.searches.Count -ne 2 -or
         $verified.processes[0].created -eq $verified.processes[1].created -or
         ($verified.checks.name -join ',') -cne 'empty-directory,registered-directory,saved-values,persisted-after-restart' -or
         ($verified.screenshots.file -join ',') -cne '01-registered.png,02-saved.png,03-search-after-restart.png,04-reopened.png') {
         throw 'Native trial evidence is incomplete.'
+    }
+    $expectedQueries = @('全部项目', [IO.Path]::GetFileName($verified.project))
+    foreach ($i in 0..1) {
+        $search = $verified.searches[$i]
+        $owner = $verified.processes[$i]
+        if ($search.pid -ne $owner.pid -or $search.hwnd -ne $owner.hwnd -or
+            $search.query -cne $expectedQueries[$i] -or
+            !$search.matchedOption.StartsWith($expectedQueries[$i], [StringComparison]::Ordinal)) {
+            throw "Search receipt does not match the query or window for launch $($i + 1)."
+        }
     }
     for ($i = 0; $i -lt $verified.screenshots.Count; $i++) {
         $shot = $verified.screenshots[$i]

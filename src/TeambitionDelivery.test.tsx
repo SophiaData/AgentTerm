@@ -365,6 +365,7 @@ it("keeps new submissions in the work list while occupied and follows the one re
   const originalOccupancy = JSON.stringify(source.occupancy);
   const current = {
     ...source,
+    settings: { ...source.settings, onlyTaskIds: [id] },
     submissions: {
       context: "fixture",
       entries: [] as import("./TaskSubmission").Submission[],
@@ -416,6 +417,37 @@ it("keeps new submissions in the work list while occupied and follows the one re
   const entry = current.submissions.entries[0];
   entry.status = "registered";
   entry.taskId = "3".repeat(24);
+  entry.attempts = 3;
+  fireEvent(window, new Event("focus"));
+  const intake = within(
+    await screen.findByRole("region", { name: "接单进度" }),
+  );
+  expect(intake.getByRole("heading", { name: "未纳入接单范围" })).toBeTruthy();
+  expect(intake.getByText(entry.taskId)).toBeTruthy();
+  fireEvent.click(intake.getByRole("button", { name: "查看接单设置" }));
+  const setup = within(await screen.findByRole("region", { name: "接单设置" }));
+  expect(setup.getByLabelText<HTMLTextAreaElement>(/限定子任务 ID/).value).toBe(
+    id,
+  );
+  fireEvent.click(setup.getByRole("button", { name: "返回" }));
+  expect(await screen.findByRole("region", { name: "接单进度" })).toBeTruthy();
+  expect(
+    invoke.mock.calls.some(
+      ([cmd]) => cmd === "setup_delivery" || cmd === "set_delivery_enabled",
+    ),
+  ).toBe(false);
+  // A fresh settings read includes this ID; its third-attempt success should queue normally.
+  current.settings.onlyTaskIds = [id, entry.taskId];
+  fireEvent(window, new Event("focus"));
+  await screen.findByRole("heading", { name: "已登记，等待扫描" });
+  fireEvent.click(screen.getByRole("button", { name: "返回队列" }));
+  const views = within(screen.getByRole("navigation", { name: "任务视图" }));
+  fireEvent.click(views.getByRole("button", { name: /待接单/ }));
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: /新增排队需求 · 已登记，等待扫描/,
+    }),
+  );
   current.entries.push({
     ...current.entries[0],
     id: entry.taskId,

@@ -309,6 +309,7 @@ it("shows excluded submissions honestly and retries only the original registrati
       enabled
       onBack={() => {}}
       onChanged={changed}
+      onOpenSettings={vi.fn()}
     />,
   );
   fireEvent.click(screen.getByRole("button", { name: "重新核对登记" }));
@@ -384,6 +385,7 @@ it("shows detail stages honestly for registered and suspended submissions", () =
       enabled
       onBack={() => {}}
       onChanged={() => {}}
+      onOpenSettings={vi.fn()}
     />,
   );
   const registeredStages = Array.from(
@@ -407,6 +409,7 @@ it("shows detail stages honestly for registered and suspended submissions", () =
       enabled
       onBack={() => {}}
       onChanged={() => {}}
+      onOpenSettings={vi.fn()}
     />,
   );
   const suspendedStages = Array.from(
@@ -421,3 +424,72 @@ it("shows detail stages honestly for registered and suspended submissions", () =
     ).some((node) => node.textContent === "登记已挂起"),
   ).toBe(true);
 });
+
+it.each([
+  {
+    enabled: false,
+    paused: true,
+    previewOnly: false,
+    label: "接单已暂停",
+    action: true,
+  },
+  {
+    enabled: true,
+    paused: false,
+    previewOnly: true,
+    label: "只读预览",
+    action: true,
+  },
+  {
+    enabled: true,
+    paused: true,
+    previewOnly: false,
+    label: "夜间暂停，等待扫描",
+    action: false,
+  },
+  {
+    enabled: true,
+    paused: false,
+    previewOnly: false,
+    label: "已登记，等待扫描",
+    action: false,
+  },
+])(
+  "explains $label after registration, including success on the final attempt",
+  ({ enabled, paused, previewOnly, label, action }) => {
+    const entry: Submission = {
+      ...saved({
+        id: "a".repeat(32),
+        title: "合成需求",
+        note: "",
+        parentId: parent,
+        typeId: type,
+      }),
+      status: "registered",
+      taskId: task,
+      attempts: 3,
+    };
+    const onOpenSettings = vi.fn();
+    render(
+      <SubmissionDetail
+        entry={entry}
+        context="fixture"
+        settings={{ ...props().settings, onlyTaskIds: [], previewOnly }}
+        paused={paused}
+        enabled={enabled}
+        onOpenSettings={onOpenSettings}
+        onChanged={vi.fn()}
+        onBack={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("heading", { name: label })).toBeTruthy();
+    const button = screen.queryByRole("button", { name: "查看接单设置" });
+    expect(Boolean(button)).toBe(action);
+    if (button) {
+      fireEvent.click(button);
+      expect(onOpenSettings).toHaveBeenCalledOnce();
+    }
+    expect(screen.queryByRole("button", { name: "重新核对登记" })).toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
+  },
+);
