@@ -73,9 +73,11 @@ import win32con
 import win32gui
 import win32process
 import win32ts
+from comtypes import COMError
 from PIL import ImageGrab
-from pywinauto import Desktop, keyboard
+from pywinauto import Desktop, keyboard, mouse
 from pywinauto.controls.hwndwrapper import HwndWrapper
+from pywinauto.uia_defines import NoPatternInterfaceError
 
 
 exe, evidence, work = map(Path, sys.argv[1:])
@@ -102,7 +104,7 @@ def stage(name):
 
 
 def check(name, **observed):
-    state["checks"].append(dict(name=name, pid=app.pid, **observed))
+    state["checks"].append(dict(name=name, pid=app.pid, hwnd=hex(main), **observed))
     persist()
 
 
@@ -250,19 +252,90 @@ def control(parent, name, kind=None, prefix=False):
     return wait(name, match)
 
 
+def require_text(region, *expected):
+    # A WebView status, table cell or paragraph can be a text range with no named control.
+    def text_sources():
+        nodes = [region, *region.descendants()]
+        for node in nodes:
+            if node.is_visible():
+                yield "Name", node.element_info.name
+        document = region.parent()
+        while document is not None:
+            if document.element_info.control_type == "Document":
+                try:
+                    pattern = document.iface_text
+                    for node in nodes:
+                        try:
+                            span = pattern.RangeFromChild(node.element_info.element)
+                            if span:
+                                yield "RangeFromChild", span.GetText(-1)
+                        except (COMError, ValueError):
+                            continue
+                except NoPatternInterfaceError:
+                    pass
+                break
+            if document.element_info.handle == main:
+                break
+            document = document.parent()
+        for node in nodes:
+            try:
+                yield "TextPattern", node.iface_text.DocumentRange.GetText(-1)
+            except (COMError, ValueError, NoPatternInterfaceError):
+                continue
+
+    def read():
+        if not region.is_visible():
+            return None
+        found = {}
+        sources = set()
+        for source, text in text_sources():
+            # Text ranges may contain tab-delimited cells, hard line breaks and embedded objects.
+            lines = (text or "").replace("\t", "\n").replace("\ufffc", "\n").splitlines()
+            if lines:
+                sources.add(source)
+            for value in [*(line.strip() for line in lines), " ".join((text or "").split())]:
+                if value in expected:
+                    found[value] = source
+            if len(found) == len(expected):
+                return found
+        raise RuntimeError(f"Matched {len(found)}/{len(expected)}; UIA sources: {', '.join(sorted(sources)) or 'none'}")
+
+    return wait("displayed text in " + region.element_info.name + ": " + ", ".join(expected), read)
+
+
 def click(item, hwnd):
     foreground(hwnd)
-    bounds = item.rectangle()
-    point = (int((bounds.left + bounds.right) / 2), int((bounds.top + bounds.bottom) / 2))
-    hit = win32gui.WindowFromPoint(point)
-    if not hit or win32gui.GetAncestor(hit, 2) != hwnd:
-        raise RuntimeError("Required control is obscured or outside the bound window")
-    at = desktop.from_point(*point)
-    while at is not None and at.element_info != item.element_info:
-        at = at.parent()
-    if at is None:
-        raise RuntimeError("Required control is covered: " + item.element_info.name)
-    item.click_input()
+
+    def hit_point():
+        bounds = item.rectangle()
+        origin = win32gui.ClientToScreen(hwnd, (0, 0))
+        end = win32gui.ClientToScreen(hwnd, win32gui.GetClientRect(hwnd)[2:])
+        left, top = max(bounds.left, origin[0]), max(bounds.top, origin[1])
+        right, bottom = min(bounds.right, end[0]), min(bounds.bottom, end[1])
+        if left >= right or top >= bottom:
+            return None
+        for proportion in (2, 1, 3):
+            point = ((left + right) // 2, top + (bottom - top) * proportion // 4)
+            hit = win32gui.WindowFromPoint(point)
+            if not hit or win32gui.GetAncestor(hit, 2) != hwnd:
+                continue
+            at = desktop.from_point(*point)
+            while at is not None:
+                if at.element_info == item.element_info:
+                    return point
+                at = at.parent()
+        return None
+
+    if hit_point() is None:
+        try:
+            item.iface_scroll_item.ScrollIntoView()
+        except (COMError, NoPatternInterfaceError):
+            if item.element_info.element.CurrentIsKeyboardFocusable:
+                item.set_focus()
+    point = wait("unobstructed control " + item.element_info.name, hit_point)
+    if win32gui.GetForegroundWindow() != hwnd:
+        raise RuntimeError("Foreground changed before the click")
+    mouse.click(coords=point)
 
 
 def value_of(item):
@@ -272,15 +345,24 @@ def value_of(item):
         return item.iface_text.DocumentRange.GetText(-1).rstrip("\r\n")
 
 
-def type_text(item, text):
-    click(item, main)
-    foreground(main)
-    wait("keyboard focus in " + item.element_info.name, lambda:
-         item.element_info.element.CurrentHasKeyboardFocus
-         or any(child.element_info.element.CurrentHasKeyboardFocus for child in item.descendants()))
-    keyboard.send_keys("^a", vk_packet=False)
-    keyboard.send_keys(text, with_spaces=True, vk_packet=True)
-    wait("typed value " + text, lambda: value_of(item) == text)
+def fill(item, text, hwnd):
+    click(item, hwnd)
+    foreground(hwnd)
+    try:
+        value = item.iface_value
+    except NoPatternInterfaceError:
+        # Some multiline edits only implement TextPattern. Type only into the confirmed editor.
+        wait("keyboard focus in " + item.element_info.name, lambda:
+             item.element_info.element.CurrentHasKeyboardFocus
+             or any(child.element_info.element.CurrentHasKeyboardFocus for child in item.descendants()))
+        foreground(hwnd)
+        keyboard.send_keys("^a", vk_packet=False)
+        keyboard.send_keys(text, with_spaces=True, vk_packet=True)
+    else:
+        if value.CurrentIsReadOnly:
+            raise RuntimeError("Read-only field: " + item.element_info.name)
+        value.SetValue(text)
+    wait("value in " + item.element_info.name, lambda: value_of(item) == text)
 
 
 def screenshot(name, hwnd):
@@ -313,14 +395,7 @@ def search(term, take_snapshot=False):
         return {entry.element_info.name for entry in options.descendants(control_type="ListItem")}
 
     before = wait("unfiltered search options", option_names)
-    click(field, main)
-    foreground(main)
-    # WebView2 can report accessible focus on the active option of this editable combobox.
-    value = field.iface_value
-    if value.CurrentIsReadOnly:
-        raise RuntimeError("The global search field is read-only")
-    value.SetValue(term)
-    wait("query in the global search field", lambda: value.CurrentValue == term)
+    fill(field, term, main)
 
     def filtered():
         names = option_names()
@@ -331,7 +406,7 @@ def search(term, take_snapshot=False):
     if term == project.name:
         group = control(options, "项目", "Group")
     item = control(group, term, "ListItem", prefix=True)
-    state["searches"].append(dict(pid=app.pid, hwnd=hex(main), query=value.CurrentValue,
+    state["searches"].append(dict(pid=app.pid, hwnd=hex(main), query=value_of(field),
                                   matchedOption=item.element_info.name))
     persist()
     if take_snapshot:
@@ -343,15 +418,44 @@ def choose_folder():
     picker = wait("owned Select Folder dialog", lambda: find_window("选择项目文件夹", picker=True))
     dialog = wrapper(picker)
     foreground(picker)
+
     def address():
         return next((edit for edit in dialog.descendants(control_type="Edit")
-                     if edit.element_info.element.CurrentHasKeyboardFocus), None)
+                     if edit.element_info.element.CurrentHasKeyboardFocus
+                     and edit.is_visible() and edit.is_enabled()), None)
+
     keyboard.send_keys("%d", vk_packet=False)
     edit = wait("native address bar", address)
-    edit.iface_value.SetValue(str(project.parent))
-    wait("requested parent folder", lambda: Path(edit.iface_value.CurrentValue) == project.parent)
+    fill(edit, str(project.parent), picker)
+    foreground(picker)
     keyboard.send_keys("{ENTER}")
-    click(control(dialog, project.name), picker)
+
+    def project_folder():
+        for label in dialog.descendants(title=project.name):
+            node = label
+            while node is not None and node.element_info != dialog.element_info:
+                if node.element_info.control_type in ("ListItem", "DataItem", "TreeItem"):
+                    if node.is_visible() and node.is_enabled():
+                        return node
+                    break
+                node = node.parent()
+        return None
+
+    folder = wait("project folder in the native picker", project_folder)
+    click(folder, picker)
+
+    def selected_folder():
+        try:
+            if folder.iface_selection_item.CurrentIsSelected:
+                return True
+        except NoPatternInterfaceError:
+            pass
+        for field in dialog.descendants(control_type="Edit"):
+            if field.is_visible() and field.is_enabled() and value_of(field) in (project.name, str(project)):
+                return True
+        return False
+
+    wait("selected project folder", selected_folder)
     select = wait("native Select Folder button", lambda: next(
         (b for b in dialog.descendants(control_type="Button")
          if b.element_info.automation_id == "1" and b.is_visible() and b.is_enabled()), None))
@@ -361,11 +465,8 @@ def choose_folder():
 
 def verify_details():
     detail = control(wrapper(main), "项目详情")
-    control(detail, project.name)
-    control(detail, description)
-    control(detail, context)
     control(detail, "编辑资料", "Button")
-    return detail
+    return detail, require_text(detail, project.name, description, context)
 
 
 try:
@@ -380,26 +481,28 @@ try:
     search("全部项目")
     directory = control(wrapper(main), "项目工作区")
     table = control(directory, "项目目录")
-    control(table, "尚未登记项目目录。")
-    check("empty-directory")
+    empty = require_text(table, "尚未登记项目目录。")
+    if table.descendants(control_type="Button"):
+        raise RuntimeError("The directory contains project buttons alongside the empty message")
+    check("empty-directory", displayedText=empty)
     stage("register-project")
     click(control(directory, "添加项目", "Button"), main)
     choose_folder()
     table = control(wrapper(main), "项目目录")
     row = control(table, project.name, "Button")
-    control(table, str(project))
+    location = require_text(table, str(project))
     screenshot("01-registered", main)
-    check("registered-directory", directory=str(project))
+    check("registered-directory", directory=str(project), displayedText=location)
     click(row, main)
     stage("edit-and-save")
     detail = control(wrapper(main), "项目详情")
     click(control(detail, "编辑资料", "Button"), main)
-    type_text(control(detail, "项目说明", "Edit"), description)
-    type_text(control(detail, "执行上下文", "Edit"), context)
+    fill(control(detail, "项目说明", "Edit"), description, main)
+    fill(control(detail, "执行上下文", "Edit"), context, main)
     click(control(detail, "保存项目资料", "Button"), main)
-    detail = verify_details()
+    detail, saved = verify_details()
     screenshot("02-saved", main)
-    check("saved-values", description=description, executionContext=context)
+    check("saved-values", description=description, executionContext=context, displayedText=saved)
     click(control(detail, "返回项目列表", "Button"), main)
     control(control(wrapper(main), "项目目录"), project.name, "Button")
     stage("cold-restart")
@@ -407,7 +510,7 @@ try:
     start()
     stage("find-and-reopen-project")
     search(project.name, take_snapshot=True)
-    detail = verify_details()
+    detail, reopened = verify_details()
     screenshot("04-reopened", main)
     click(control(detail, "编辑资料", "Button"), main)
     for label, expected in (("项目说明", description), ("执行上下文", context)):
@@ -415,7 +518,7 @@ try:
         wait("persisted editor " + label, lambda: value_of(editor) == expected)
     click(control(detail, "取消编辑", "Button"), main)
     verify_details()
-    check("persisted-after-restart", description=description, executionContext=context)
+    check("persisted-after-restart", description=description, executionContext=context, displayedText=reopened)
     stage("finish")
     stop()
     state["status"] = "passed"
@@ -477,6 +580,25 @@ if state["status"] != "passed":
             $search.query -cne $expectedQueries[$i] -or
             !$search.matchedOption.StartsWith($expectedQueries[$i], [StringComparison]::Ordinal)) {
             throw "Search receipt does not match the query or window for launch $($i + 1)."
+        }
+    }
+    foreach ($entry in $verified.checks) {
+        $owner = $verified.processes[[int]($entry.name -eq 'persisted-after-restart')]
+        $required = switch ($entry.name) {
+            'empty-directory' { '尚未登记项目目录。' }
+            'registered-directory' { $verified.project }
+            default {
+                $expectedQueries[1]
+                "Description $($expectedQueries[1])"
+                "Context $($expectedQueries[1])"
+            }
+        }
+        if ($entry.pid -ne $owner.pid -or $entry.hwnd -ne $owner.hwnd) { throw "Wrong window in $($entry.name)." }
+        foreach ($literal in $required) {
+            $read = $entry.displayedText.PSObject.Properties[$literal]
+            if (!$read -or $read.Name -cne $literal -or $read.Value -cnotin @('Name', 'RangeFromChild', 'TextPattern')) {
+                throw "Missing displayed text in $($entry.name): $literal"
+            }
         }
     }
     for ($i = 0; $i -lt $verified.screenshots.Count; $i++) {

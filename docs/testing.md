@@ -8,11 +8,15 @@
 
 窄窗提交 `10d68a8` 的三平台质量检查通过。Windows 构建生成了 EXE，首次原生试用在搜索项目目录时失败，项目登记及跨重启回读尚待重跑。[质量检查](https://github.com/SophiaData/AgentTerm/actions/runs/46839160912) · [首次原生试用](https://github.com/SophiaData/AgentTerm/actions/runs/46839268220)
 
+提交 `a11c02d` 的三平台质量检查通过，Windows 日志含 8 项运行轨迹、6 项关联 PR 测试，以及归档替换时读取项目登记的回归。第二次原生试用的搜索成功打开了「全部项目」，驱动读取空目录文案时失败。失败截图显示了空目录，项目保存和重启待验。用应用相同的 GitHub 关联字段查询真实 Issue #88，结果为开放、关联 PR 为 0、无下一页。[三平台检查](https://github.com/SophiaData/AgentTerm/actions/runs/46843037808) · [Windows 原生试用](https://github.com/SophiaData/AgentTerm/actions/runs/46843028178) · [Issue #88](https://github.com/gtk96/dw-modeling-template/issues/88)
+
 ## 2026-12-02 窄窗任务详情与项目登记归档
 
 在 Multica 的 740 × 565 内容视口内，GIIK-3 默认用整行展示正文。左侧按钮打开工作导航，右侧按钮打开宽 384 CSS px 的属性层。AgentTerm 的钉钉任务详情按此方式展开导航和属性；返回队列位于更多操作。窄窗属性层可用 Esc 关闭并返回原按钮，宽窗沿用可拖动的属性栏。
 
 任务页和应用入口的 42 项前端定向测试通过。窄窗用例核对打开属性、取消、导航关闭后的焦点、原留言草稿和返回队列。另有三项 Rust 用例覆盖项目登记归档替换期间的重试及持久错误。完整 CI、制品与原生操作按各自提交留证。
+
+共享 Chromium 使用 `10d68a8` 的 GitHub 前端和隔离任务，740 × 900 与 1366 × 900 两档交互通过 33 项检查。740 宽的正文占满 740 像素，文字区 696 像素，属性弹层 384 像素。1366 宽的默认工作栏为 280 像素、属性栏 400 像素，当时参考应用保存的栏宽为 320 和 302 像素。关闭面板后焦点返回入口，未发送的留言保持。11 张截图及逐项记录保存在工作树 `backups/compact-task-page-20261202-153235-6376/trial-10d68a8/verified`。[GitHub 前端制品作业](https://github.com/SophiaData/AgentTerm/actions/runs/46839160912/job/143315030772)
 
 ## 2026-12-02 试用前的审批、项目资料与关联 PR 回归
 

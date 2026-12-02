@@ -20,8 +20,8 @@ Applies to GPT, Claude Code, Codex, DSH and other coding assistants working on t
 
 - Keep the renderer sandboxed: no Node.js integration and no arbitrary shell execution from the frontend.
 - Validate tool IDs and project directories in Rust before starting a PTY; removing a project must never remove user files.
-- Run `pnpm check` before delivery. It covers frontend and Rust checks as well as the template contract.
-- Build only macOS arm64 and Windows x64 packages. Package generation is separate from an authorized formal release.
+- Run the full `pnpm check` in GitHub Actions. It covers frontend and Rust checks and the template contract. Use local machines for focused frontend tests and trials of the resulting binaries.
+- Build the macOS arm64 and Windows x64 packages in the GitHub Actions `Build packages` workflow. A formal release requires separate authorization.
 - Update `docs/tasks.md` and `docs/testing.md` whenever status, blockers or verification results change. Keep one explicit next task and distinguish implementation, simulated tests, native operation, human acceptance, merge and release.
 
 ## V2 policy

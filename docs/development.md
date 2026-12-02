@@ -15,9 +15,8 @@ acceptance criteria remain frozen unless a change is explicitly called out.
 Documentation-only work must preserve the commit and environment of historical
 runtime evidence instead of claiming those checks ran on a new application build.
 
-Test execution stays serial to keep results deterministic: `pnpm test` uses one
-worker without file parallelism, and CI keeps `RUST_TEST_THREADS=1` (use the
-same setting or `-- --test-threads=1` locally). Per user direction on
+Test execution stays serial. `pnpm test` uses one worker without file
+parallelism, and GitHub Actions runs Rust checks with `RUST_TEST_THREADS=1`. Per user direction on
 2026-11-24, GitHub Actions allows multi-core compilation, caches Cargo/pnpm
 dependencies via `Swatinem/rust-cache` and `setup-node`, and runs independent
 Linux/Windows/macOS runner jobs concurrently so feedback and packaging do not
@@ -29,8 +28,13 @@ For a new stack, configure real test/typecheck/lint commands in `project-policy.
 
 ## Packaging
 
-The package workflow builds the desktop and TUI artifacts independently after a
-quality-gated commit. The Windows desktop job also runs:
+GitHub Actions runs the complete frontend and Rust build, quality checks and
+packaging. Use the manual `Build packages` workflow on the feature branch for a
+Windows trial. Select `windows` and clear `include_tui` for a desktop-only build.
+Download the artifact for that commit and check its SHA-256 before opening it
+locally. Local checks can use targeted frontend tests, type checking and linting.
+
+The Windows desktop job packages the executable with this command.
 
 ```bash
 node scripts/package-npm.mjs src-tauri/target/release/agentterm.exe dist-npm
