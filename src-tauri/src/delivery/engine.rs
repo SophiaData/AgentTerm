@@ -3,7 +3,7 @@ use super::{
     external::{self, Sources},
     intake,
     model::*,
-    workspace,
+    run_trace, workspace,
 };
 use crate::{
     projects::ProjectStore,
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const MAX_RECEIPT: u64 = 4096;
@@ -52,6 +52,10 @@ impl Engine<'_> {
     }
 
     fn save(&self, task: &mut Task) -> Result<(), String> {
+        self.save_record(task, false)
+    }
+
+    fn save_record(&self, task: &mut Task, record_artifacts: bool) -> Result<(), String> {
         if let Some(flow) = &mut task.flow {
             flow.revision += 1;
         }
@@ -59,6 +63,9 @@ impl Engine<'_> {
             db.tasks.insert(task.source.id.clone(), task.clone());
             Ok(())
         })?;
+        if record_artifacts {
+            run_trace::artifacts(self.root, self.config, task, (self.now)());
+        }
         (self.changed)();
         Ok(())
     }
@@ -411,6 +418,19 @@ impl Engine<'_> {
         if flow.tries(&step) >= TRIES {
             return self.hold(task, format!("步骤 {step} 已执行三轮，需要人工处理"));
         }
+        let planning_context = if flow.stage == Stage::Plan {
+            match crate::project_context::read_execution_context(
+                self.root,
+                self.projects,
+                &flow.project_id,
+                self.project,
+            ) {
+                Ok(context) => Some(context),
+                Err(error) => return self.hold(task, error),
+            }
+        } else {
+            None
+        };
         let evidence = self.evidence_dir(task)?;
         let number = flow
             .attempts
@@ -426,6 +446,10 @@ impl Engine<'_> {
                 _ => unreachable!("Agent stage validated above"),
             };
             let result = result.and_then(|prompt| {
+                let prompt = agents::with_project_context(
+                    prompt,
+                    planning_context.as_ref().or(flow.project_context.as_ref()),
+                )?;
                 discussion::prepare_prompt(
                     self.root,
                     &self.config.identity()?,
@@ -472,11 +496,11 @@ impl Engine<'_> {
             acceptance: Vec::new(),
         };
         let test_dir = self.file(task, &attempt, "checkout")?;
-        task.flow
-            .as_mut()
-            .ok_or("缺少接单流程")?
-            .attempts
-            .push(attempt.clone());
+        let flow = task.flow.as_mut().ok_or("缺少接单流程")?;
+        if let Some(context) = planning_context {
+            flow.project_context = Some(context);
+        }
+        flow.attempts.push(attempt.clone());
         self.save(task)?;
         let cwd = if agent.is_some() {
             evidence
@@ -493,8 +517,17 @@ impl Engine<'_> {
         if !self.active_window() {
             return self.interrupt(task, "进入暂停时段前未启动执行程序");
         }
+        let trace = run_trace::for_task(self.root, self.config, task);
+        if let Some(log) = &trace {
+            let version = task
+                .flow
+                .as_ref()
+                .and_then(|flow| flow.plan_version(&task.source).ok());
+            log.begin(version, agent);
+        }
         let timeout = Duration::from_secs(self.config.timeout_seconds);
         let mut durable_identity = None;
+        let mut process_start = None;
         let path = self.path;
         let id = task.source.id.clone();
         let result = external::tracked(
@@ -504,11 +537,15 @@ impl Engine<'_> {
             timeout,
             &|| !self.active_window(),
             |identity| {
+                let started = Instant::now();
+                let at = (self.now)();
                 let saved = transact(path, |db| {
                     let stored = db.tasks.get_mut(&id).ok_or("缺少接单记录")?;
                     let current = last(stored)?;
                     if current.step != attempt.step
                         || current.number != attempt.number
+                        || current.timestamp != attempt.timestamp
+                        || current.base != attempt.base
                         || current.outcome != Outcome::Running
                     {
                         return Err("尝试已变化".into());
@@ -516,6 +553,10 @@ impl Engine<'_> {
                     current.process = Some(identity.clone());
                     Ok(())
                 });
+                process_start = Some(started);
+                if let Some(log) = &trace {
+                    log.started(at, identity.pid);
+                }
                 if saved.is_ok() {
                     durable_identity = Some(identity);
                 }
@@ -528,6 +569,9 @@ impl Engine<'_> {
         let captured = match result {
             Ok(captured) => captured,
             Err(error) => {
+                if let Some(log) = &trace {
+                    log.error((self.now)(), error);
+                }
                 return match error {
                     ProcessError::StopRequested => {
                         self.interrupt(task, "执行进程树已停止，允许时段内从原阶段接回")
@@ -549,6 +593,18 @@ impl Engine<'_> {
         };
         let exit = captured.exit_code;
         let output_digest = digest(&captured.output);
+        if let Some(log) = &trace {
+            let elapsed_ms =
+                process_start.and_then(|start| u64::try_from(start.elapsed().as_millis()).ok());
+            log.exited(
+                (self.now)(),
+                elapsed_ms,
+                agent,
+                &captured.output,
+                exit,
+                &output_digest,
+            );
+        }
         last(task)?.exit_code = Some(exit);
         last(task)?.output_digest = Some(output_digest.clone());
         if let Some(agent) = agent {
@@ -570,6 +626,7 @@ impl Engine<'_> {
             let path = self.file(task, &attempt, "test.json")?;
             let bytes = serde_json::to_vec(&receipt).map_err(|_| "无法保存测试回执")?;
             workspace::persist_receipt(&path, &bytes)?;
+            run_trace::test_receipt(self.root, self.config, task, (self.now)(), &bytes);
             #[cfg(test)]
             (self.after_test_receipt)()?;
             self.accept_test(task, receipt)
@@ -629,7 +686,7 @@ impl Engine<'_> {
                 attempt.summary = report.summary;
                 attempt.acceptance = report.self_check;
                 attempt.outcome = Outcome::Processing;
-                self.save(task)?;
+                self.save_record(task, true)?;
                 self.reconcile_processing(task)
             }
             Stage::Review => {
@@ -839,7 +896,7 @@ impl Engine<'_> {
         let attempt = last(task)?;
         attempt.outcome = Outcome::Passed;
         attempt.summary = summary;
-        self.save(task)
+        self.save_record(task, true)
     }
 
     pub(super) fn fail(&self, task: &mut Task, summary: String) -> Result<(), String> {
@@ -853,7 +910,7 @@ impl Engine<'_> {
         } else {
             flow.feedback = Some(summary);
         }
-        self.save(task)
+        self.save_record(task, true)
     }
 
     fn interrupt(&self, task: &mut Task, summary: &str) -> Result<(), String> {

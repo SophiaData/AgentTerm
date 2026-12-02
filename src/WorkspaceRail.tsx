@@ -2,7 +2,14 @@ import DeliveryIcon from "./DeliveryIcon";
 import type { RefObject } from "react";
 
 export type WorkspacePage =
-  "sessions" | "work" | "manual" | "team" | "chat" | "automation" | "settings";
+  | "sessions"
+  | "work"
+  | "manual"
+  | "projects"
+  | "team"
+  | "chat"
+  | "automation"
+  | "settings";
 
 export const destinations = [
   { page: "work", label: "工作", icon: "local" },
@@ -57,11 +64,13 @@ export default function WorkspaceRail({
             key={item.page}
             ref={item.page === "work" ? workButton : undefined}
             aria-expanded={
-              item.page === "work" && page === "work" ? workExpanded : undefined
+              item.page === "work" && (page === "work" || page === "projects")
+                ? workExpanded
+                : undefined
             }
             aria-controls={
               item.page === "work" &&
-              page === "work" &&
+              (page === "work" || page === "projects") &&
               workExpanded !== undefined
                 ? "delivery-work-navigation"
                 : undefined
@@ -73,7 +82,8 @@ export default function WorkspaceRail({
             }
             title={item.page === "work" && notice ? notice : item.label}
             aria-current={
-              (page === "manual" ? "work" : page) === item.page
+              (page === "manual" || page === "projects" ? "work" : page) ===
+              item.page
                 ? "page"
                 : undefined
             }

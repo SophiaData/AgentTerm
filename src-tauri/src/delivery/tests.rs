@@ -318,6 +318,8 @@ fn engine_holds_before_launch_when_discussion_cannot_be_read() {
     entry.flow = Some(flow(&config, root.path(), &sha));
     workspace::prepare(root.path(), &entry.id(), entry.flow.as_mut().unwrap()).unwrap();
     let projects = ProjectStore::default();
+    entry.flow.as_mut().unwrap().project_id =
+        projects.add(root.path().to_str().unwrap()).unwrap().id;
     let state = TaskLedgerState::default();
     let engine = Engine {
         root: root.path(),
@@ -674,6 +676,48 @@ fn issue_creation_intent_survives_restart_and_reuses_closed_issue() {
     assert!(saved.issue().unwrap().closed);
     assert!(intake::reconcile_issue(&mut saved, &[issue(17, true), issue(18, false)]).is_none());
     assert!(saved.issue().is_err());
+}
+
+#[test]
+fn project_snapshot_is_part_of_the_approved_plan_and_the_actual_agent_input() {
+    let root = tempfile::tempdir().unwrap();
+    let config = config(root.path());
+    let store = ProjectStore::default();
+    let project = store.add(root.path().to_str().unwrap()).unwrap();
+    let mut snapshot = crate::project_context::read_execution_context(
+        root.path(),
+        &store,
+        &project.id,
+        root.path(),
+    )
+    .unwrap();
+    snapshot.execution_context = "按日对齐验收口径".into();
+    let mut entry = task(Some(flow(&config, root.path(), BASE)));
+    let flow = entry.flow.as_mut().unwrap();
+    flow.plan = Some(plan());
+    flow.plan_base = Some(BASE.into());
+    let legacy_version = flow.plan_version(&entry.source).unwrap();
+    let legacy: Workflow = serde_json::from_value(serde_json::to_value(&*flow).unwrap()).unwrap();
+    assert_eq!(legacy.plan_version(&entry.source).unwrap(), legacy_version);
+    flow.project_context = Some(snapshot.clone());
+    let frozen = flow.plan_version(&entry.source).unwrap();
+    assert_ne!(legacy_version, frozen);
+    flow.plan_approval = Some(approval(&frozen));
+    assert!(flow.plan_is_approved(&entry.source));
+    let input =
+        super::agents::with_project_context("work item".into(), flow.project_context.as_ref())
+            .unwrap();
+    assert!(input.contains("按日对齐验收口径") && input.contains(&snapshot.version));
+    flow.project_context.as_mut().unwrap().execution_context = "已变更".into();
+    assert!(!flow.plan_is_approved(&entry.source));
+    flow.project_context = Some(snapshot.clone());
+    super::intake::restart_plan(flow, &entry.source);
+    assert!(flow.project_context.is_none());
+    assert_eq!(flow.prior_plans[0].version, frozen);
+    assert_eq!(
+        flow.prior_plans[0].project_context.as_ref(),
+        Some(&snapshot)
+    );
 }
 
 #[test]
@@ -1709,6 +1753,7 @@ fn windows_live_claude_hands_off_to_developers_and_reviews() {
     let projects = ProjectStore::default();
     let state = TaskLedgerState::default();
     let clock = || time("2026-11-30T09:20:00+08:00");
+    task.flow.as_mut().unwrap().project_id = projects.add(root.to_str().unwrap()).unwrap().id;
     let run = |config: &Config, task: &mut Task| {
         let engine = Engine {
             root: temp.path(),

@@ -2,6 +2,7 @@ mod acp;
 mod delivery;
 mod journal;
 mod local_squads;
+mod project_context;
 mod project_files;
 mod projects;
 mod saved_work_views;
@@ -91,6 +92,9 @@ pub fn run() {
             projects::list_projects,
             projects::add_project,
             projects::remove_project,
+            project_context::get_project_context,
+            project_context::save_project_context,
+            project_context::remove_project_registration,
             project_files::list_project_files,
             project_files::preview_project_file,
             project_files::reveal_project_file,
@@ -144,6 +148,9 @@ pub fn run() {
             delivery::open_task_submission,
             delivery::delivery_action,
             delivery::open_delivery_link,
+            delivery::pull_requests::delivery_pull_requests,
+            delivery::pull_requests::open_delivery_pull_request,
+            delivery::run_trace::delivery_run_trace,
             delivery::reveal_delivery_worktree,
             scheduled_tasks::list_scheduled_tasks,
             scheduled_tasks::scheduled_tasks_snapshot,

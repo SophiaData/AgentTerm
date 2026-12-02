@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import AcpRichText from "./acp/AcpRichText";
 import DeliveryIcon from "./DeliveryIcon";
 import {
@@ -14,6 +15,7 @@ export interface DeliveryAttempt {
   runner: string;
   outcome: string;
   timestamp: string;
+  base?: string;
   summary: string;
   acceptance: string[];
   exitCode: number | null;
@@ -201,6 +203,376 @@ export function DeliveryActivity({
   });
 }
 
+const toolNames = {
+  command: "命令执行",
+  mcp: "MCP 工具",
+  fileChange: "文件变更",
+  webSearch: "网页搜索",
+  collaboration: "协作工具",
+};
+const phases = {
+  started: "开始",
+  updated: "更新",
+  completed: "完成",
+  failed: "失败",
+};
+const artifactNames = {
+  plan: "方案版本",
+  patch: "补丁清单",
+  commit: "提交",
+  review: "复核记录",
+  testReceipt: "测试回执",
+};
+const failures = {
+  start: "启动失败",
+  input: "输入失败",
+  timeout: "执行超时",
+  outputLimit: "输出超过上限",
+  outputRead: "输出读取失败",
+  nonZero: "非零退出",
+  descendants: "子进程未结束",
+  stopUnconfirmed: "停止待核实",
+  stopRequested: "已按请求停止",
+  stopRequestUnconfirmed: "停止请求待核实",
+  stopRequestUnrecorded: "停止回执缺失",
+  startIdentityUnrecorded: "启动身份未确认",
+};
+type TraceEvent =
+  | { kind: "started"; pid: number }
+  | { kind: "tool"; tool: keyof typeof toolNames; phase: keyof typeof phases }
+  | {
+      kind: "exit";
+      code: number | null;
+      elapsedMs: number | null;
+      outputDigest: string;
+    }
+  | { kind: "processError"; reason: keyof typeof failures }
+  | {
+      kind: "artifact";
+      artifact: keyof typeof artifactNames;
+      digest: string;
+      count: number | null;
+    };
+type TraceRequest = {
+  scope: string;
+  taskId: string;
+  step: string;
+  number: number;
+  timestamp: string;
+  base: string;
+};
+type Trace = {
+  schema: number;
+  identity: { request: TraceRequest; generation: number; contract: string };
+  planVersion: string | null;
+  tools: "awaitingOutput" | "observed" | "partial" | "unavailable";
+  omittedTools: number;
+  events: { sequence: number; at: string | null; event: TraceEvent }[];
+};
+type TraceView = { request: TraceRequest; trace: Trace | null };
+const fullHash = /^[0-9a-f]{64}$/;
+const sha = /^[0-9a-f]{40}$/;
+const natural = (n: unknown): n is number =>
+  typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+const matchesRequest = (a: TraceRequest | undefined, b: TraceRequest) =>
+  !!a &&
+  a.scope === b.scope &&
+  a.taskId === b.taskId &&
+  a.step === b.step &&
+  a.number === b.number &&
+  a.base === b.base &&
+  a.timestamp === b.timestamp;
+function validEvent(event: TraceEvent): boolean {
+  switch (event.kind) {
+    case "started":
+      return natural(event.pid) && event.pid > 0;
+    case "tool":
+      return (
+        Object.hasOwn(toolNames, event.tool) &&
+        Object.hasOwn(phases, event.phase)
+      );
+    case "exit":
+      return (
+        (event.code === null || Number.isSafeInteger(event.code)) &&
+        (event.elapsedMs === null || natural(event.elapsedMs)) &&
+        typeof event.outputDigest === "string" &&
+        fullHash.test(event.outputDigest)
+      );
+    case "processError":
+      return Object.hasOwn(failures, event.reason);
+    case "artifact":
+      return (
+        Object.hasOwn(artifactNames, event.artifact) &&
+        typeof event.digest === "string" &&
+        (event.artifact === "commit" ? sha : fullHash).test(event.digest) &&
+        (event.count === null || natural(event.count))
+      );
+    default:
+      return false;
+  }
+}
+function readTrace(
+  view: TraceView,
+  request: TraceRequest,
+  receipt: Pick<DeliveryAttempt, "exitCode" | "outputDigest" | "commit">,
+) {
+  if (!matchesRequest(view?.request, request))
+    throw new Error("轨迹回执属于另一轮执行");
+  const t = view.trace;
+  if (t === null) return null;
+  if (
+    !t ||
+    t.schema !== 1 ||
+    !matchesRequest(t.identity?.request, request) ||
+    !natural(t.identity?.generation) ||
+    !fullHash.test(t.identity.contract) ||
+    (t.planVersion !== null && !fullHash.test(t.planVersion)) ||
+    !natural(t.omittedTools) ||
+    !["awaitingOutput", "observed", "partial", "unavailable"].includes(
+      t.tools,
+    ) ||
+    !Array.isArray(t.events) ||
+    t.events.some(
+      (r, i) =>
+        !r ||
+        r.sequence !== i + 1 ||
+        !r.event ||
+        !validEvent(r.event) ||
+        (r.event.kind === "tool"
+          ? r.at !== null
+          : typeof r.at !== "string" || !Number.isFinite(Date.parse(r.at))),
+    )
+  ) {
+    throw new Error("执行轨迹版本或事件记录损坏");
+  }
+  for (const { event } of t.events) {
+    if (
+      (event.kind === "exit" &&
+        ((receipt.exitCode != null &&
+          (receipt.exitCode === -1 ? null : receipt.exitCode) !== event.code) ||
+          (receipt.outputDigest &&
+            receipt.outputDigest !== event.outputDigest))) ||
+      (event.kind === "artifact" &&
+        event.artifact === "commit" &&
+        receipt.commit &&
+        receipt.commit !== event.digest)
+    ) {
+      throw new Error("轨迹与本轮已保存的退出或提交回执不一致");
+    }
+  }
+  return t;
+}
+function eventText(event: TraceEvent): string {
+  switch (event.kind) {
+    case "started":
+      return "进程已创建 · PID " + event.pid;
+    case "tool":
+      return toolNames[event.tool] + " · " + phases[event.phase];
+    case "exit":
+      return (
+        "进程退出 · " +
+        (event.code === null ? "退出码未知" : "退出码 " + event.code)
+      );
+    case "processError":
+      return "进程回执 · " + failures[event.reason];
+    case "artifact":
+      return (
+        artifactNames[event.artifact] +
+        (event.count === null ? "" : " · " + event.count + " 项")
+      );
+  }
+}
+const traceClock = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+});
+
+function RunTimeline({
+  attempt,
+  context,
+}: {
+  attempt: DeliveryAttempt;
+  context?: { scope: string; taskId: string };
+}) {
+  const { scope, taskId } = context ?? {};
+  const {
+    step,
+    number,
+    timestamp,
+    base,
+    outcome,
+    exitCode,
+    commit,
+    outputDigest,
+  } = attempt;
+  const [trace, setTrace] = useState<Trace | null | undefined>(undefined);
+  const lastGood = useRef<Trace | null>(null);
+  const [error, setError] = useState("");
+  const [query, setQuery] = useState("");
+  const [retry, setRetry] = useState(0);
+  const available = !!scope && !!taskId && !!base;
+  useEffect(() => {
+    if (!scope || !taskId || !base) return;
+    let visible = true;
+    let timer: number | undefined;
+    const request = { scope, taskId, step, number, timestamp, base };
+    const load = async () => {
+      try {
+        const data = readTrace(
+          await invoke<TraceView>("delivery_run_trace", { request }),
+          request,
+          { exitCode, outputDigest, commit },
+        );
+        if (visible) {
+          if (
+            lastGood.current &&
+            (!data ||
+              data.events.length < lastGood.current.events.length ||
+              data.identity.generation !==
+                lastGood.current.identity.generation ||
+              data.identity.contract !== lastGood.current.identity.contract ||
+              data.planVersion !== lastGood.current.planVersion ||
+              lastGood.current.events.some(
+                (row, i) =>
+                  JSON.stringify(row) !== JSON.stringify(data.events[i]),
+              ))
+          ) {
+            throw new Error("轨迹文件缺失、变化或回退，已保留上次读取的事件");
+          }
+          lastGood.current = data;
+          setTrace(data);
+          setError("");
+        }
+      } catch (reason) {
+        if (visible)
+          setError(reason instanceof Error ? reason.message : String(reason));
+      }
+      if (visible && (outcome === "running" || outcome === "processing"))
+        timer = window.setTimeout(() => void load(), 3000);
+    };
+    void load();
+    return () => {
+      visible = false;
+      window.clearTimeout(timer);
+    };
+  }, [
+    scope,
+    taskId,
+    base,
+    step,
+    number,
+    timestamp,
+    outcome,
+    exitCode,
+    commit,
+    outputDigest,
+    retry,
+  ]);
+  const elapsed = trace?.events
+    .map((r) => r.event)
+    .find((e) => e.kind === "exit")?.elapsedMs;
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const rows =
+    trace?.events.filter(({ event }) => {
+      const detail =
+        event.kind === "exit"
+          ? event.outputDigest
+          : event.kind === "artifact"
+            ? event.digest
+            : "";
+      const text = (eventText(event) + " " + detail).toLowerCase();
+      return terms.every((term) => text.includes(term));
+    }) ?? [];
+  const toolsSeen = trace?.events.some((r) => r.event.kind === "tool");
+  return (
+    <section className="delivery-trace" aria-label="本轮执行轨迹">
+      <header>
+        <h4>执行轨迹</h4>
+        {available && (
+          <button type="button" onClick={() => setRetry((n) => n + 1)}>
+            刷新轨迹
+          </button>
+        )}
+      </header>
+      <dl className="delivery-trace-metrics">
+        <div>
+          <dt>进程耗时</dt>
+          <dd>{elapsed == null ? "未知" : elapsed + " ms"}</dd>
+        </div>
+        <div>
+          <dt>费用</dt>
+          <dd>未知</dd>
+        </div>
+      </dl>
+      {error && <p role="alert">{error}</p>}
+      {!error && (!available || trace === null) && (
+        <p>本轮缺少已保存的执行轨迹。</p>
+      )}
+      {!error && available && trace === undefined && (
+        <p role="status">正在读取轨迹…</p>
+      )}
+      {trace && (
+        <>
+          {trace.events.length > 0 && (
+            <label className="delivery-trace-search">
+              <DeliveryIcon name="search" />
+              <input
+                type="search"
+                aria-label="搜索本轮轨迹"
+                placeholder="搜索工具、产物或错误…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </label>
+          )}
+          {!trace.events.some((r) => r.event.kind === "started") && (
+            <p>缺少进程创建回执。</p>
+          )}
+          {!trace.events.some((r) => r.event.kind === "exit") && (
+            <p>尚无进程退出时间回执。</p>
+          )}
+          {trace.tools === "partial" && (
+            <p>
+              工具事件不完整。
+              {trace.omittedTools > 0 &&
+                "另有 " + trace.omittedTools + " 条超出保存上限。"}
+            </p>
+          )}
+          {trace.tools === "unavailable" && <p>此执行方式未取得工具事件。</p>}
+          {trace.tools === "awaitingOutput" && (
+            <p>
+              {outcome === "running" || outcome === "processing"
+                ? "等待 CLI 输出回执。"
+                : "缺少本轮 CLI 工具事件回执。"}
+            </p>
+          )}
+          {trace.tools === "observed" && !toolsSeen && (
+            <p>CLI 回执中没有工具事件。</p>
+          )}
+          {terms.length > 0 && !rows.length && <p>没有匹配的轨迹事件。</p>}
+          <ol aria-label="轨迹事件">
+            {rows.map(({ sequence, at, event }) => (
+              <li key={sequence}>
+                <span>{eventText(event)}</span>
+                {at && (
+                  <time dateTime={at} title={at}>
+                    {traceClock.format(new Date(at))}
+                  </time>
+                )}
+                {event.kind === "artifact" && <code>{event.digest}</code>}
+                {event.kind === "exit" && <code>{event.outputDigest}</code>}
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
+    </section>
+  );
+}
+
 export function DeliveryRunDialog({
   title,
   attempts,
@@ -208,6 +580,7 @@ export function DeliveryRunDialog({
   onSelect,
   onClose,
   discussion,
+  traceContext,
 }: {
   title: string;
   attempts: DeliveryAttempt[];
@@ -215,6 +588,7 @@ export function DeliveryRunDialog({
   onSelect: (key: string) => void;
   onClose: () => void;
   discussion?: DiscussionView;
+  traceContext?: { scope: string; taskId: string };
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState("");
@@ -325,6 +699,18 @@ export function DeliveryRunDialog({
                   这次运行还没有结果摘要。
                 </p>
               )}
+              <RunTimeline
+                key={JSON.stringify([
+                  traceContext?.scope,
+                  traceContext?.taskId,
+                  attempt.step,
+                  attempt.number,
+                  attempt.timestamp,
+                  attempt.base,
+                ])}
+                attempt={attempt}
+                context={traceContext}
+              />
               {attempt.acceptance.length > 0 && (
                 <section aria-label="本次验收记录">
                   <h4>验收记录</h4>
@@ -356,7 +742,11 @@ export function DeliveryRunDialog({
                 key={attemptKey(attempt)}
               >
                 <summary>技术凭证</summary>
-                {attempt.exitCode !== null && <p>退出码 {attempt.exitCode}</p>}
+                {attempt.exitCode !== null && (
+                  <p>
+                    退出码 {attempt.exitCode === -1 ? "未知" : attempt.exitCode}
+                  </p>
+                )}
                 {attempt.commit && (
                   <p>
                     提交 <code>{attempt.commit}</code>

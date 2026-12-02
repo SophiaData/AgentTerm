@@ -3810,6 +3810,44 @@ h2 {
   overflow: auto;
 }
 
+.work-view-catalog-host h2[tabindex="-1"]:focus {
+  outline: none;
+}
+
+.delivery-plan-context p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.delivery-pr {
+  display: grid;
+  gap: 5px;
+  padding-block: 8px;
+  overflow-wrap: anywhere;
+}
+.delivery-pr p,
+.delivery-pr ul {
+  margin: 0;
+}
+.delivery-pr ul {
+  padding-inline-start: 18px;
+}
+.delivery-pr li {
+  padding-block: 4px;
+}
+.delivery-pr li p {
+  white-space: pre-wrap;
+  max-height: 11rem;
+  overflow: auto;
+}
+.delivery-pr small,
+.delivery-pr time {
+  color: var(--color-muted);
+}
+.delivery-pr li small {
+  display: block;
+}
+
 .delivery-inspector:not([data-page]) > .delivery-inspector-scroll {
   width: 100%;
   max-width: 760px;

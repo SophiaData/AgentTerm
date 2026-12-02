@@ -24,6 +24,7 @@ import TeambitionDelivery, {
   type WorkSearchIndex,
 } from "./TeambitionDelivery";
 import TeamWorkspace from "./TeamWorkspace";
+import ProjectWorkspace from "./ProjectWorkspace";
 import SettingsWorkspace from "./SettingsWorkspace";
 import LocalAutomationWorkspace from "./LocalAutomationWorkspace";
 import SearchWorkspace, { type SearchResult } from "./SearchWorkspace";
@@ -177,6 +178,9 @@ export default function App() {
   const history = useSessionHistory();
   const updateRecovery = useUpdateRecovery();
   const [projectId, setProjectId] = useState<string | null>(null);
+  const [directoryProjectId, setDirectoryProjectId] = useState<string | null>(
+    null,
+  );
   const [toolId, setToolId] = useState<string | null>(null);
   const [page, setPage] = useState<WorkspacePage>("sessions");
   const workButton = useRef<HTMLButtonElement>(null);
@@ -196,6 +200,7 @@ export default function App() {
   const [moreSearchHistory, setMoreSearchHistory] = useState(0);
   const [historyTarget, setHistoryTarget] = useState<string | null>(null);
   const deliveryOpen = page === "work";
+  const projectPage = page === "projects";
   const recordsOpen = deliveryOpen || page === "manual";
   const recordsPage = deliveryOpen
     ? "delivery"
@@ -328,6 +333,13 @@ export default function App() {
         subtitle: null,
         detail: null,
       })),
+      {
+        id: "page:projects",
+        kind: "page" as const,
+        title: "全部项目",
+        subtitle: null,
+        detail: null,
+      },
       {
         id: "page:settings",
         kind: "page" as const,
@@ -713,7 +725,7 @@ export default function App() {
     setVisited((prior) =>
       prior.has(next) ? prior : new Set([...prior, next]),
     );
-    setWorkIntent(next === "work" ? intent : null);
+    setWorkIntent(next === "work" || next === "projects" ? intent : null);
     setSidebarOpen(false);
     setThemeMenuOpen(false);
     setSearchOpen(false);
@@ -754,6 +766,11 @@ export default function App() {
     else showLauncher();
   };
   const openResult = (id: string) => {
+    if (id === "page:projects") {
+      setDirectoryProjectId(null);
+      navigate("projects");
+      return;
+    }
     if (id.startsWith("task:")) {
       navigate("work", { kind: "task", id: id.slice(5) });
       return;
@@ -768,7 +785,8 @@ export default function App() {
     }
     const project = projects.projects.find((p) => "project:" + p.id === id);
     if (project) {
-      openProject(project);
+      setDirectoryProjectId(project.id);
+      navigate("projects");
       return;
     }
     const session = launcher.sessions.find(
@@ -889,6 +907,33 @@ export default function App() {
     </div>
   );
 
+  const projectWorkspace = visited.has("projects") && (
+    <ProjectWorkspace
+      visible={projectPage}
+      projects={projects.projects}
+      loading={projects.loading}
+      busy={projects.busy}
+      error={projects.error}
+      projectId={directoryProjectId}
+      onSelectProject={setDirectoryProjectId}
+      onAddProject={projects.add}
+      onRefreshProjects={projects.refresh}
+      onOpenWork={
+        deliveryAvailable
+          ? (id) => navigate("work", { kind: "project", id })
+          : undefined
+      }
+      canRemoveProject={(id) =>
+        !launcher.sessions.some(
+          (s) =>
+            (s.running || s.statusUnknown) &&
+            projects.projects.some(
+              (p) => p.id === id && p.path === s.info.projectPath,
+            ),
+        )
+      }
+    />
+  );
   const workspace = (
     <main
       className={`session-workspace${hasSidePanel ? " has-side-panel" : ""}${sidebarOpen ? " is-sidebar-open" : ""}`}
@@ -1675,12 +1720,15 @@ export default function App() {
         {deliveryAvailable && (
           <div
             className="workspace-records"
-            hidden={recordsPage !== "delivery"}
+            hidden={recordsPage !== "delivery" && !projectPage}
           >
             <TeambitionDelivery
               projects={projects.projects}
               tools={tools.tools}
-              visible={deliveryOpen}
+              visible={deliveryOpen || projectPage}
+              projectPage={projectPage}
+              projectWorkspace={projectWorkspace}
+              onShowWork={() => navigate("work")}
               appNavigation
               appWorkButton={workButton}
               onNavigationChange={setWorkExpanded}
@@ -1735,6 +1783,10 @@ export default function App() {
               onReturnToSessions={() => navigate("sessions")}
               onOpenSchedule={openSchedule}
               onChooseProject={openProject}
+              onOpenProjectDirectory={(id) => {
+                setDirectoryProjectId(id);
+                navigate("projects");
+              }}
             />
           </div>
         )}
@@ -1752,6 +1804,11 @@ export default function App() {
                 currentSession?.running ? currentSession.info : null
               }
             />
+          </div>
+        )}
+        {!deliveryAvailable && visited.has("projects") && (
+          <div className="workspace-module" hidden={page !== "projects"}>
+            {projectWorkspace}
           </div>
         )}
         {visited.has("chat") && (
@@ -2254,8 +2311,13 @@ export default function App() {
         notice={deliveryNotice}
         onNavigate={(target) =>
           navigate(
-            target,
-            target === "work" && deliveryOpen
+            target === "work" &&
+              projectPage &&
+              deliveryAvailable &&
+              workExpanded !== undefined
+              ? "projects"
+              : target,
+            target === "work" && (deliveryOpen || projectPage)
               ? { kind: "toggleNavigation" }
               : null,
           )

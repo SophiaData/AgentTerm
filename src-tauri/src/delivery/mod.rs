@@ -5,6 +5,8 @@ mod engine;
 mod external;
 mod intake;
 mod model;
+pub(crate) mod pull_requests;
+pub(crate) mod run_trace;
 mod submissions;
 #[cfg(test)]
 mod tests;
@@ -776,6 +778,23 @@ impl Delivery {
         })
     }
 
+    fn issue_number(&self, db: &Db, config: &Config, id: &str) -> Result<u64, String> {
+        let bound = db.binding == config.identity()?;
+        if !model::tb_id(id) || (!db.binding.is_empty() && !bound) {
+            return Err("接单链接与当前配置不一致".into());
+        }
+        if let Some(task) = db.tasks.get(id).filter(|_| bound) {
+            return Ok(task.issue()?.number);
+        }
+        let scan = self
+            .current_scan(db, Some(config))?
+            .ok_or("尚未核对 Issue")?;
+        let Some([issue]) = scan.preview_issues.get(id).map(Vec::as_slice) else {
+            return Err("没有唯一匹配的 Issue".into());
+        };
+        Ok(issue.number)
+    }
+
     fn current_scan(
         &self,
         db: &Db,
@@ -1018,7 +1037,21 @@ impl Delivery {
             let api = engine.api(&stopped);
             snapshot = engine.reown_with(&ledger, snapshot, &task, &api)?;
         }
-        transact(&path, |db| apply_verified_action(db, request, approval))?;
+        let persist_action = || transact(&path, |db| apply_verified_action(db, request, approval));
+        if matches!(request.action, Action::ConfirmPlan)
+            && let Some(planned) = flow.project_context.as_ref()
+        {
+            crate::project_context::with_current_execution_context(
+                engine.root,
+                engine.projects,
+                &flow.project_id,
+                &project,
+                planned,
+                persist_action,
+            )?;
+        } else {
+            persist_action()?;
+        }
         if matches!(request.action, Action::RecordPublication | Action::Abandon) {
             let db = load_db(&path)?;
             let task = db.tasks.get(&request.id).ok_or("交付终态记录缺失")?;
@@ -1356,17 +1389,7 @@ pub(crate) fn open_delivery_link(
         return Err("接单链接与当前配置不一致".into());
     }
     let url = if issue {
-        let number = if let Some(task) = db.tasks.get(&id).filter(|_| bound) {
-            task.issue()?.number
-        } else {
-            let scan = delivery
-                .current_scan(&db, Some(&config))?
-                .ok_or("尚未核对 Issue")?;
-            let Some([issue]) = scan.preview_issues.get(&id).map(Vec::as_slice) else {
-                return Err("没有唯一匹配的 Issue".into());
-            };
-            issue.number
-        };
+        let number = delivery.issue_number(&db, &config, &id)?;
         format!(
             "https://github.com/{}/issues/{}",
             config.github_repo, number

@@ -271,6 +271,7 @@ pub(super) fn restart_plan(flow: &mut Workflow, previous: &Source) {
             version,
             plan: plan.clone(),
             approval: flow.plan_approval.clone(),
+            project_context: flow.project_context.clone(),
         });
     }
     // Evidence for an unresolved process must be reconciled against the plan
@@ -284,6 +285,7 @@ pub(super) fn restart_plan(flow: &mut Workflow, previous: &Source) {
     } else {
         flow.plan = None;
         flow.plan_base = None;
+        flow.project_context = None;
         flow.stage = Stage::Plan;
         flow.done_items.clear();
         flow.item = None;

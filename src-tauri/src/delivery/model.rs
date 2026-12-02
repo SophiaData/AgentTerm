@@ -47,7 +47,7 @@ pub(super) fn json_digest(value: &impl Serialize) -> Result<String, String> {
         .map_err(|_| "无法计算交付证据摘要".into())
 }
 
-fn slug(value: &str) -> bool {
+pub(super) fn slug(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
         && value
@@ -418,6 +418,8 @@ pub(super) struct PlanHistory {
     pub version: String,
     pub plan: Plan,
     pub approval: Option<Approval>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_context: Option<crate::project_context::ProjectExecutionContext>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -492,6 +494,8 @@ pub(super) struct Workflow {
     pub stage: Stage,
     pub plan: Option<Plan>,
     pub plan_base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_context: Option<crate::project_context::ProjectExecutionContext>,
     pub plan_approval: Option<Approval>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prior_plans: Vec<PlanHistory>,
@@ -528,6 +532,7 @@ impl Workflow {
             stage: Stage::Plan,
             plan: None,
             plan_base: None,
+            project_context: None,
             plan_approval: None,
             prior_plans: Vec::new(),
             item: None,
@@ -549,6 +554,9 @@ impl Workflow {
 
     pub(super) fn plan_version(&self, source: &Source) -> Result<String, String> {
         match (&self.plan, &self.plan_base) {
+            (Some(plan), Some(base)) if self.project_context.is_some() => {
+                json_digest(&(source, base, &self.contract, plan, &self.project_context))
+            }
             (Some(plan), Some(base)) => json_digest(&(source, base, &self.contract, plan)),
             _ => Err("当前任务还没有可确认的方案".into()),
         }

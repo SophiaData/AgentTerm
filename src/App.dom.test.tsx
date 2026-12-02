@@ -151,6 +151,73 @@ function mockLauncher(
 }
 
 describe("App interactions", () => {
+  it("opens project details from search and the work navigation, then filters the work list without starting a CLI", async () => {
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
+      "Windows NT 10.0",
+    );
+    const { start, close } = mockLauncher();
+    const project = {
+      id: "project-1",
+      name: "AgentTerm",
+      path: "E:\\AgentTerm",
+    };
+    invoke.mockImplementation(async (command) => {
+      if (command === "get_project_context")
+        return {
+          project,
+          registrationId: "a".repeat(64),
+          version: "b".repeat(64),
+          description: "项目资料核对",
+          executionContext: "",
+          resources: [],
+          members: [],
+        };
+      if (command === "delivery_view")
+        return {
+          supported: true,
+          enabled: false,
+          entries: [],
+          active: null,
+          settings: null,
+          occupancy: null,
+        };
+      if (command === "local_task_history")
+        return { items: [], before: null, unreadable: 0 };
+      throw Error("unexpected " + command);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const rail = within(screen.getByRole("navigation", { name: "应用导航" }));
+    await user.click(rail.getByRole("button", { name: "全局搜索" }));
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "全局搜索" }),
+    );
+    await user.type(dialog.getByRole("combobox"), "AgentTerm");
+    await user.click(
+      within(dialog.getByRole("group", { name: "项目" })).getByRole("option", {
+        name: /AgentTerm/,
+      }),
+    );
+    await screen.findByText("项目资料核对");
+    expect(
+      screen.getByRole("complementary", { name: "工作导航" }),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "查看项目工作" }));
+    await screen.findByRole("heading", { level: 1, name: "AgentTerm" });
+    await user.click(screen.getByRole("button", { name: "全部项目" }));
+    const directory = within(
+      await screen.findByRole("region", { name: "项目工作区" }),
+    );
+    await user.click(directory.getByRole("button", { name: "AgentTerm" }));
+    await screen.findByText("项目资料核对");
+    const sidebar = within(
+      screen.getByRole("complementary", { name: "工作导航" }),
+    );
+    await user.click(sidebar.getByRole("button", { name: /^全部任务/ }));
+    await screen.findByRole("heading", { level: 1, name: "全部任务" });
+    expect(start).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+  });
   it("opens the original task from global search and keeps it when switching modules", async () => {
     vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
       "Windows NT 10.0",
