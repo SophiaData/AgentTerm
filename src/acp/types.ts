@@ -75,6 +75,13 @@ export type AcpSnapshot = {
   cliSessionId?: string | null;
   error?: string | null;
   exitReason?: string | null;
+  historyRetention?: {
+    messageLimit: number;
+    toolCallLimit: number;
+    droppedMessages: number;
+    droppedToolCalls: number;
+    textTruncated: boolean;
+  };
   messages: AcpMessage[];
   toolCalls: AcpToolCall[];
   timeline?: AcpTimelineEntry[];

@@ -140,6 +140,16 @@ pub struct AcpImageInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AcpHistoryRetention {
+    pub message_limit: usize,
+    pub tool_call_limit: usize,
+    pub dropped_messages: u64,
+    pub dropped_tool_calls: u64,
+    pub text_truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AcpSnapshot {
     pub phase: AcpPhase,
     pub busy: bool,
@@ -153,6 +163,7 @@ pub struct AcpSnapshot {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_reason: Option<String>,
+    pub history_retention: AcpHistoryRetention,
     pub messages: Vec<AcpMessage>,
     pub tool_calls: Vec<AcpToolCall>,
     #[serde(default)]
@@ -278,6 +289,13 @@ impl AcpState {
                 cli_session_id: resume_id,
                 error: None,
                 exit_reason: None,
+                history_retention: AcpHistoryRetention {
+                    message_limit: MAX_MESSAGES,
+                    tool_call_limit: MAX_TOOL_CALLS,
+                    dropped_messages: 0,
+                    dropped_tool_calls: 0,
+                    text_truncated: false,
+                },
                 messages: Vec::new(),
                 tool_calls: Vec::new(),
                 timeline: Vec::new(),
@@ -310,6 +328,11 @@ impl AcpState {
     fn evict_oldest_message_if_full(&mut self) {
         if self.snapshot.messages.len() >= MAX_MESSAGES {
             let removed = self.snapshot.messages.remove(0);
+            self.snapshot.history_retention.dropped_messages = self
+                .snapshot
+                .history_retention
+                .dropped_messages
+                .saturating_add(1);
             self.remove_timeline("message", &removed.id);
         }
     }
@@ -321,6 +344,7 @@ impl AcpState {
         self.next_message_seq = self.next_message_seq.saturating_add(1);
         self.total_output_bytes = self.total_output_bytes.saturating_add(text.len() as u64);
         let id = format!("msg-{}", self.next_message_seq);
+        self.snapshot.history_retention.text_truncated |= text.chars().count() > MAX_MESSAGE_CHARS;
         let msg = AcpMessage {
             id: id.clone(),
             role: role.to_string(),
@@ -354,12 +378,15 @@ impl AcpState {
         if can_append && let Some(last) = self.snapshot.messages.last_mut() {
             last.text.push_str(chunk);
             if last.text.chars().count() > MAX_MESSAGE_CHARS {
+                self.snapshot.history_retention.text_truncated = true;
                 last.text = trim_chars_tail(&last.text, MAX_MESSAGE_CHARS);
             }
         } else {
             self.next_message_seq = self.next_message_seq.saturating_add(1);
             let id = format!("msg-{}", self.next_message_seq);
             self.evict_oldest_message_if_full();
+            self.snapshot.history_retention.text_truncated |=
+                chunk.chars().count() > MAX_MESSAGE_CHARS;
             self.snapshot.messages.push(AcpMessage {
                 id: id.clone(),
                 role: role.to_string(),
@@ -399,6 +426,11 @@ impl AcpState {
         } else {
             if self.snapshot.tool_calls.len() >= MAX_TOOL_CALLS {
                 let removed = self.snapshot.tool_calls.remove(0);
+                self.snapshot.history_retention.dropped_tool_calls = self
+                    .snapshot
+                    .history_retention
+                    .dropped_tool_calls
+                    .saturating_add(1);
                 self.remove_timeline("tool", &removed.id);
             }
             let id = call.id.clone();
@@ -1111,6 +1143,7 @@ pub(crate) fn apply_server_message(state: &mut AcpState, value: &Value) -> Apply
                     ));
                 }
             } else if id_num.is_some() && id_num == state.setup_request_id {
+                state.setup_request_id = None;
                 if let Some(err) = err_msg {
                     if !state.retried_without_mcp && !state.mcp_servers.is_empty() {
                         state.retried_without_mcp = true;
@@ -1133,25 +1166,34 @@ pub(crate) fn apply_server_message(state: &mut AcpState, value: &Value) -> Apply
                         state.bump();
                     }
                 } else {
-                    let returned_id = value
-                        .get("result")
-                        .and_then(|res| res.get("sessionId"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                        .or_else(|| state.resume_id.clone());
-                    if let Some(cli_id) = returned_id
-                        && is_valid_cli_session_id(&state.tool_id, &cli_id)
-                    {
-                        state.snapshot.cli_session_id = Some(cli_id.clone());
-                        bound_cli_session = Some(cli_id);
+                    let result = value.get("result").filter(|result| result.is_object());
+                    let returned_id = result.and_then(|result| match result.get("sessionId") {
+                        Some(id) => id.as_str(),
+                        None => state.resume_id.as_deref(),
+                    });
+                    let valid_id = returned_id.filter(|id| {
+                        is_valid_cli_session_id(&state.tool_id, id)
+                            && state
+                                .resume_id
+                                .as_deref()
+                                .is_none_or(|expected| expected == *id)
+                    });
+                    if let Some(cli_id) = valid_id {
+                        state.snapshot.cli_session_id = Some(cli_id.to_string());
+                        bound_cli_session = Some(cli_id.to_string());
+                        if let Some(options) =
+                            parse_config_options(result.and_then(|res| res.get("configOptions")))
+                        {
+                            state.snapshot.config_options = options;
+                        }
+                        state.snapshot.phase = AcpPhase::Ready;
+                        state.snapshot.error = None;
+                    } else {
+                        state.snapshot.phase = AcpPhase::Error;
+                        state.snapshot.error = Some(
+                            "无法确认原对话身份，未启用发送。请结束此会话后从历史记录选择原对话重试，或新开会话。".into(),
+                        );
                     }
-                    if let Some(options) = parse_config_options(
-                        value.get("result").and_then(|res| res.get("configOptions")),
-                    ) {
-                        state.snapshot.config_options = options;
-                    }
-                    state.snapshot.phase = AcpPhase::Ready;
-                    state.snapshot.error = None;
                     state.bump();
                 }
             } else if id_num.is_some() && id_num == state.active_prompt_id {
@@ -1350,8 +1392,9 @@ fn apply_session_update(state: &mut AcpState, update: &Value) {
                 .and_then(Value::as_str)
                 .unwrap_or("pending")
                 .to_string();
-            let input = format_json_field(update.get("rawInput"));
-            let detail = extract_tool_output(update);
+            let truncated = &mut state.snapshot.history_retention.text_truncated;
+            let input = format_json_field(update.get("rawInput"), truncated);
+            let detail = extract_tool_output(update, truncated);
             state.upsert_tool_call(AcpToolCall {
                 id: id.to_string(),
                 title,
@@ -1374,8 +1417,9 @@ fn apply_session_update(state: &mut AcpState, update: &Value) {
                 .get("status")
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            let input = format_json_field(update.get("rawInput"));
-            let detail = extract_tool_output(update);
+            let truncated = &mut state.snapshot.history_retention.text_truncated;
+            let input = format_json_field(update.get("rawInput"), truncated);
+            let detail = extract_tool_output(update, truncated);
             state.update_tool_call(id, title, status, input, detail);
         }
         Some("usage_update") => {
@@ -1519,7 +1563,7 @@ fn extract_content_text(content: Option<&Value>) -> Option<String> {
     }
 }
 
-fn format_json_field(raw: Option<&Value>) -> Option<String> {
+fn format_json_field(raw: Option<&Value>, truncated: &mut bool) -> Option<String> {
     let value = raw?;
     if value.is_null() {
         return None;
@@ -1531,15 +1575,17 @@ fn format_json_field(raw: Option<&Value>) -> Option<String> {
     if formatted.trim().is_empty() || formatted.trim() == "{}" {
         None
     } else {
+        *truncated |= formatted.chars().count() > MAX_TOOL_DETAIL_CHARS;
         Some(trim_chars(&formatted, MAX_TOOL_DETAIL_CHARS))
     }
 }
 
-fn extract_tool_output(update: &Value) -> Option<String> {
+fn extract_tool_output(update: &Value, truncated: &mut bool) -> Option<String> {
     if let Some(text) = extract_content_text(update.get("content")) {
+        *truncated |= text.chars().count() > MAX_TOOL_DETAIL_CHARS;
         return Some(trim_chars(&text, MAX_TOOL_DETAIL_CHARS));
     }
-    format_json_field(update.get("rawOutput"))
+    format_json_field(update.get("rawOutput"), truncated)
 }
 
 fn extract_rpc_error(value: &Value) -> Option<String> {
@@ -2308,6 +2354,120 @@ mod tests {
     }
 
     #[test]
+    fn resume_requires_the_requested_identity_and_consumes_setup_once() {
+        for result in [
+            json!({"sessionId": "sess_alpha"}),
+            json!({}), // resume may acknowledge without echoing the requested ID.
+        ] {
+            let mut state = AcpState::new("dsh", "E:\\Synthetic", Some("sess_alpha".into()), None);
+            let init =
+                apply_server_message(&mut state, &json!({"id":1,"result":{"protocolVersion":1}}));
+            let id = init.outgoing[0]["id"].clone();
+            let opened = apply_server_message(&mut state, &json!({"id":id,"result":result}));
+            assert_eq!(state.snapshot.phase, AcpPhase::Ready);
+            assert_eq!(opened.bound_cli_session.as_deref(), Some("sess_alpha"));
+            let version = state.snapshot.version;
+            let late = apply_server_message(
+                &mut state,
+                &json!({"id":id,"result":{"sessionId":"sess_beta"}}),
+            );
+            assert!(late.bound_cli_session.is_none());
+            assert_eq!(state.snapshot.version, version);
+            assert_eq!(state.snapshot.cli_session_id.as_deref(), Some("sess_alpha"));
+        }
+    }
+
+    #[test]
+    fn rejects_missing_malformed_or_changed_session_identity() {
+        for (resume, result) in [
+            (Some("sess_alpha"), json!({"sessionId":"sess_beta"})),
+            (Some("sess_alpha"), json!({"sessionId":""})),
+            (Some("sess_alpha"), json!({"sessionId":null})),
+            (Some("sess_alpha"), json!(null)),
+            (None, json!({})),
+            (None, json!({"sessionId":"invalid/id"})),
+        ] {
+            let mut state = AcpState::new("dsh", "E:\\Synthetic", resume.map(str::to_string), None);
+            let init =
+                apply_server_message(&mut state, &json!({"id":1,"result":{"protocolVersion":1}}));
+            let opened = apply_server_message(
+                &mut state,
+                &json!({"id":init.outgoing[0]["id"],"result":result}),
+            );
+            assert_eq!(state.snapshot.phase, AcpPhase::Error);
+            assert!(opened.bound_cli_session.is_none());
+            assert_eq!(state.snapshot.cli_session_id.as_deref(), resume);
+            assert!(
+                state
+                    .snapshot
+                    .error
+                    .as_deref()
+                    .unwrap()
+                    .contains("原对话身份")
+            );
+        }
+    }
+
+    #[test]
+    fn resume_failure_never_falls_back_to_a_new_session() {
+        let mut state = AcpState::new("dsh", "E:\\Synthetic", Some("sess_alpha".into()), None);
+        state.mcp_servers = vec![json!({"name":"synthetic"})];
+        let init =
+            apply_server_message(&mut state, &json!({"id":1,"result":{"protocolVersion":1}}));
+        let retry = apply_server_message(
+            &mut state,
+            &json!({"id":init.outgoing[0]["id"],"error":{"message":"unavailable"}}),
+        );
+        assert_eq!(retry.outgoing.len(), 1);
+        assert_eq!(retry.outgoing[0]["method"], "session/resume");
+        assert_eq!(retry.outgoing[0]["params"]["sessionId"], "sess_alpha");
+        let failure = apply_server_message(
+            &mut state,
+            &json!({"id":retry.outgoing[0]["id"],"error":{"message":"unavailable"}}),
+        );
+        assert!(failure.outgoing.is_empty());
+        assert_eq!(state.snapshot.phase, AcpPhase::Error);
+        assert_eq!(state.snapshot.cli_session_id.as_deref(), Some("sess_alpha"));
+    }
+
+    #[test]
+    fn reports_long_text_trimming_with_unicode_and_tool_updates() {
+        let mut state = AcpState::new("dsh", "E:\\Synthetic", None, None);
+        let chunk = "好".repeat(super::MAX_MESSAGE_CHARS);
+        state.append_streaming_message("assistant", Some("long"), &chunk);
+        assert!(!state.snapshot.history_retention.text_truncated);
+        state.append_streaming_message("assistant", Some("long"), "尾");
+        assert!(state.snapshot.history_retention.text_truncated);
+        assert_eq!(
+            state.snapshot.messages[0].text.chars().count(),
+            super::MAX_MESSAGE_CHARS
+        );
+        assert!(state.snapshot.messages[0].text.ends_with('尾'));
+
+        for method in ["tool_call", "tool_call_update"] {
+            let mut state = AcpState::new("dsh", "E:\\Synthetic", None, None);
+            apply_server_message(
+                &mut state,
+                &json!({"method":"session/update","params":{"update":{
+                    "sessionUpdate":method,"toolCallId":"long-tool","rawInput":"x".repeat(super::MAX_TOOL_DETAIL_CHARS + 1)
+                }}}),
+            );
+            assert!(state.snapshot.history_retention.text_truncated);
+            assert_eq!(
+                state.snapshot.tool_calls[0]
+                    .input
+                    .as_deref()
+                    .unwrap()
+                    .chars()
+                    .count(),
+                super::MAX_TOOL_DETAIL_CHARS + 1
+            );
+            let serialized = serde_json::to_value(&state.snapshot).unwrap();
+            assert_eq!(serialized["historyRetention"]["textTruncated"], true);
+        }
+    }
+
+    #[test]
     fn bounds_messages_and_tool_calls() {
         let mut state = AcpState::new("dsh", "E:\\AgentTerm", None, None);
         for index in 0..(MAX_MESSAGES + 25) {
@@ -2333,6 +2493,17 @@ mod tests {
             );
         }
         assert_eq!(state.snapshot.tool_calls.len(), MAX_TOOL_CALLS);
+        assert_eq!(state.snapshot.history_retention.dropped_messages, 25);
+        assert_eq!(state.snapshot.history_retention.dropped_tool_calls, 25);
+        assert_eq!(state.snapshot.messages[0].text, "msg-25");
+        assert_eq!(state.snapshot.tool_calls[0].id, "call-25");
+        assert_eq!(state.snapshot.timeline.len(), MAX_MESSAGES + MAX_TOOL_CALLS);
+        let serialized = serde_json::to_value(&state.snapshot).unwrap();
+        assert_eq!(serialized["historyRetention"]["messageLimit"], MAX_MESSAGES);
+        assert_eq!(
+            serialized["historyRetention"]["toolCallLimit"],
+            MAX_TOOL_CALLS
+        );
     }
 
     #[test]
