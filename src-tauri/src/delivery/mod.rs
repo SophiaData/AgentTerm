@@ -8,6 +8,7 @@ mod model;
 mod submissions;
 #[cfg(test)]
 mod tests;
+pub(crate) mod work_inbox;
 mod workspace;
 
 use crate::{
@@ -70,6 +71,7 @@ pub(crate) struct Delivery {
 pub(crate) struct DeliveryView {
     supported: bool,
     enabled: bool,
+    workspace_scope: Option<String>,
     config_path: PathBuf,
     settings: Option<SettingsView>,
     config_error: Option<String>,
@@ -561,7 +563,11 @@ impl Delivery {
     }
 
     fn update(&self, app: &tauri::AppHandle) {
-        let view = self.view(app.state::<TaskLedgerState>().inner());
+        let ledger = app.state::<TaskLedgerState>();
+        if let Ok(true) = work_inbox::capture(self, ledger.inner()) {
+            let _ = app.emit("work-inbox-changed", ());
+        }
+        let view = self.view(ledger.inner());
         let _ = app.emit("teambition-delivery-changed", ());
         let Ok(view) = view else {
             return;
@@ -632,7 +638,7 @@ impl Delivery {
 
     fn view(&self, ledger: &TaskLedgerState) -> Result<DeliveryView, String> {
         let root = self.root()?;
-        let (config, config_error) = match self.config() {
+        let (config, mut config_error) = match self.config() {
             Ok(config) => (config, None),
             Err(error) => (None, Some(error)),
         };
@@ -640,7 +646,16 @@ impl Delivery {
         let enabled = supported && config.as_ref().is_some_and(|config| config.enabled);
         let error = self.error.lock().ok().and_then(|value| value.clone());
         let mut scan_error = self.scan_error.lock().ok().and_then(|value| value.clone());
-        let db = load_db(&root.join(STATE_FILE))?;
+        let mut db = load_db(&root.join(STATE_FILE))?;
+        let binding = config.as_ref().map(Config::identity).transpose()?;
+        if !db.tasks.is_empty() && binding.as_deref() != Some(db.binding.as_str()) {
+            config_error
+                .get_or_insert_with(|| "交付记录与当前接单来源不符，请核对接单设置。".into());
+            db = Db::default();
+        }
+        let workspace_scope = config_error
+            .is_none()
+            .then(|| binding.unwrap_or_else(|| "local".into()));
         let (snapshot, ledger_error) =
             match ledger
                 .ledger()
@@ -656,39 +671,44 @@ impl Delivery {
             .active
             .as_ref()
             .and_then(|task| task.task_id.strip_prefix(model::PREFIX));
-        let occupancy = snapshot.active.as_ref().map(|task| {
-            let document = if active_id.is_none() {
-                ledger
-                    .document_store(&task.task_id, snapshot.generation)
-                    .ok()
-                    .and_then(|store| store.snapshot().ok())
-            } else {
-                None
+        let occupancy = snapshot
+            .active
+            .as_ref()
+            .filter(|_| active_id.is_none() || workspace_scope.is_some())
+            .map(|task| {
+                let document = if active_id.is_none() {
+                    ledger
+                        .document_store(&task.task_id, snapshot.generation)
+                        .ok()
+                        .and_then(|store| store.snapshot().ok())
+                } else {
+                    None
+                };
+                let title = if let Some(id) = active_id {
+                    db.tasks.get(id).map(|task| task.source.title.clone())
+                } else {
+                    document.as_ref().map(|document| document.plan.goal.clone())
+                };
+                Occupancy {
+                    task_id: task.task_id.clone(),
+                    generation: snapshot.generation,
+                    project_id: task.project_id.clone(),
+                    owner: document.map(|document| document.plan.owner),
+                    managed: active_id.is_some(),
+                    phase: task.phase.name(),
+                    title,
+                    recovery_required: task.owner_id != ledger.owner_id
+                        || task.phase == crate::task_ledger::Phase::RecoveryRequired,
+                }
+            });
+        let scan =
+            match self.current_scan(&db, config.as_ref().filter(|_| workspace_scope.is_some())) {
+                Ok(scan) => scan,
+                Err(error) => {
+                    scan_error = Some(error);
+                    None
+                }
             };
-            let title = if let Some(id) = active_id {
-                db.tasks.get(id).map(|task| task.source.title.clone())
-            } else {
-                document.as_ref().map(|document| document.plan.goal.clone())
-            };
-            Occupancy {
-                task_id: task.task_id.clone(),
-                generation: snapshot.generation,
-                project_id: task.project_id.clone(),
-                owner: document.map(|document| document.plan.owner),
-                managed: active_id.is_some(),
-                phase: task.phase.name(),
-                title,
-                recovery_required: task.owner_id != ledger.owner_id
-                    || task.phase == crate::task_ledger::Phase::RecoveryRequired,
-            }
-        });
-        let scan = match self.current_scan(&db, config.as_ref()) {
-            Ok(scan) => scan,
-            Err(error) => {
-                scan_error = Some(error);
-                None
-            }
-        };
         let last_scan_slot = scan.as_ref().map(|scan| scan.slot).or(db.scanned_slot);
         let last_scan_at = scan
             .as_ref()
@@ -718,9 +738,11 @@ impl Delivery {
                 }
             }
         }
-        let (submissions, read_submission_error) = if config.is_some() {
+        let (submissions, read_submission_error) = if config.is_some() && workspace_scope.is_some()
+        {
             match submissions::read(self) {
-                Ok(view) => (Some(view), None),
+                Ok(view) if Some(&view.context) == workspace_scope.as_ref() => (Some(view), None),
+                Ok(_) => (None, Some("登记来源已变化，请重新读取工作台。".into())),
                 Err(error) => (None, Some(error)),
             }
         } else {
@@ -729,6 +751,7 @@ impl Delivery {
         Ok(DeliveryView {
             supported,
             enabled,
+            workspace_scope,
             config_path: root.join(CONFIG_FILE),
             settings: config.as_ref().map(SettingsView::from_config).transpose()?,
             config_error,

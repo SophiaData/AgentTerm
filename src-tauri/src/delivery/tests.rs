@@ -438,6 +438,7 @@ fn shows_manual_occupancy_alongside_preview_and_canonicalizes_task_links() {
     write_json(&root.path().join(SCAN_FILE), &scan).unwrap();
     let before = ledger.snapshot().unwrap();
     let view = delivery.view(&state).unwrap();
+    assert_eq!(view.workspace_scope, Some(config.identity().unwrap()));
     assert!(view.active.is_none());
     let occupancy = view.occupancy.unwrap();
     assert!(!occupancy.managed);
@@ -454,6 +455,25 @@ fn shows_manual_occupancy_alongside_preview_and_canonicalizes_task_links() {
         format!("https://www.teambition.com/project/{ID}/tasks/scrum/task/{SECOND}?source=desktop");
     assert_eq!(super::task_id_from_input(&url), Some(SECOND));
     assert!(super::task_id_from_input(&format!("https://example.test/task/{SECOND}")).is_none());
+}
+
+#[test]
+fn a_changed_source_cannot_expose_the_previous_sources_tasks_or_inbox() {
+    let (root, delivery) = discussion_fixture();
+    let state = TaskLedgerState::default();
+    state.configure(root.path().join("ledger.log")).unwrap();
+    state.ledger().unwrap().initialize().unwrap();
+    let original = fs::read(root.path().join(STATE_FILE)).unwrap();
+    let mut other = config(root.path());
+    other.source_executor = "Another fixture".into();
+    write_json(&root.path().join(CONFIG_FILE), &other).unwrap();
+    let view = delivery.view(&state).unwrap();
+    assert!(view.config_error.is_some());
+    assert!(view.workspace_scope.is_none());
+    assert!(view.entries.is_empty());
+    assert!(view.active.is_none());
+    assert!(view.submissions.is_none());
+    assert_eq!(original, fs::read(root.path().join(STATE_FILE)).unwrap());
 }
 
 #[test]

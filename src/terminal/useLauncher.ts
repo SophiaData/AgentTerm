@@ -157,6 +157,10 @@ export function createSessionStore(invoke: Invoke) {
           : {}),
         ...(options?.title?.trim() ? { title: options.title.trim() } : {}),
       });
+      if (state.sessions.some((session) => session.info.id === info.id)) {
+        select(info.id);
+        return true;
+      }
       const resolvedTitle =
         info.title?.trim() || options?.title?.trim() || null;
       const next: ActiveSession = {

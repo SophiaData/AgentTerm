@@ -1323,6 +1323,7 @@ pub struct SessionManager {
     sessions: Arc<Mutex<HashMap<String, PtySession>>>,
     acp_sessions: Arc<Mutex<HashMap<String, crate::acp::AcpSessionHandle>>>,
     starting: Arc<Mutex<HashSet<String>>>,
+    resume_gate: Arc<Mutex<()>>,
     /// Last output of sessions that have already exited, keyed by session id.
     /// Kept so a view that mounts *after* the process died can still replay the
     /// final screen and learn the process is gone (instead of seeing "running").
@@ -1341,6 +1342,7 @@ impl Default for SessionManager {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             acp_sessions: Arc::new(Mutex::new(HashMap::new())),
             starting: Arc::new(Mutex::new(HashSet::new())),
+            resume_gate: Arc::new(Mutex::new(())),
             finished: Arc::new(Mutex::new(HashMap::new())),
             finished_acp: Arc::new(Mutex::new(HashMap::new())),
             history: Arc::new(Mutex::new(None)),
@@ -1882,6 +1884,28 @@ impl SessionManager {
         Ok(result)
     }
 
+    fn live_conversation(
+        &self,
+        tool_id: &str,
+        project_path: &str,
+        cli_id: &str,
+    ) -> Result<Option<SessionInfo>, String> {
+        if !is_valid_cli_session_id(tool_id, cli_id) {
+            return Err("无效的 CLI 会话标识".into());
+        }
+        let directory = normalize_project_dir(project_path)?;
+        let mut matching = self.list_live()?.into_iter().filter(|info| {
+            info.tool_id == tool_id
+                && std::path::Path::new(&info.project_path) == directory
+                && info.cli_session_id.as_deref() == Some(cli_id)
+        });
+        let first = matching.next();
+        if matching.next().is_some() {
+            return Err("原对话对应多个运行中的会话，请在会话页核对。".into());
+        }
+        Ok(first)
+    }
+
     pub fn acp_snapshot(&self, session_id: &str) -> Result<crate::acp::AcpSnapshot, String> {
         if let Some(session) = self.lock_acp()?.get(session_id) {
             return session.snapshot();
@@ -2213,6 +2237,19 @@ pub fn start_session(
     cli_session_id: Option<String>,
     title: Option<String>,
 ) -> Result<SessionInfo, String> {
+    // Two windows can read the same recovery record before either consumes it.
+    // Keep lookup and launch together, before issuing a new MCP bridge.
+    let _resume_guard;
+    if resume == Some(true) {
+        let cli_id = cli_session_id.as_deref().ok_or("恢复会话需要原对话标识")?;
+        _resume_guard = state
+            .resume_gate
+            .lock()
+            .map_err(|_| "无法核对正在恢复的会话")?;
+        if let Some(live) = state.live_conversation(&tool_id, &project_path, cli_id)? {
+            return Ok(live);
+        }
+    }
     // Reserve before the MCP bridge: a duplicate must not replace or revoke
     // the existing session's registration. Keep it through error cleanup.
     let reservation = Arc::new(state.reserve_start(&session_id)?);
@@ -3209,6 +3246,52 @@ mod tests {
                 .map(|session| session.id.as_str())
                 .collect::<Vec<_>>(),
             vec!["a-session", "b-session"]
+        );
+    }
+
+    #[test]
+    fn recovery_reuses_only_a_unique_live_conversation_in_the_same_project_and_tool() {
+        let manager = super::SessionManager::default();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().canonicalize().unwrap();
+        let project = path.to_str().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let cli_id = "2fb74c3a-5a26-4d06-aa73-9b9e7c0330dd";
+        for id in ["first", "second"] {
+            insert_fake_session(&manager, id, false);
+            {
+                let mut sessions = manager.sessions.lock().unwrap();
+                let info = &mut sessions.get_mut(id).unwrap().info;
+                info.project_path = project.to_owned();
+                info.cli_session_id = Some(cli_id.to_owned());
+            }
+            if id == "first" {
+                assert_eq!(
+                    manager
+                        .live_conversation("claude", project, cli_id)
+                        .unwrap()
+                        .unwrap()
+                        .id,
+                    id
+                );
+                assert!(
+                    manager
+                        .live_conversation("codex", project, cli_id)
+                        .unwrap()
+                        .is_none()
+                );
+                assert!(
+                    manager
+                        .live_conversation("claude", other.path().to_str().unwrap(), cli_id)
+                        .unwrap()
+                        .is_none()
+                );
+            }
+        }
+        assert!(
+            manager
+                .live_conversation("claude", project, cli_id)
+                .is_err()
         );
     }
 

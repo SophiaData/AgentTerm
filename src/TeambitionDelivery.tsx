@@ -9,6 +9,8 @@ import {
 import AcpRichText from "./acp/AcpRichText";
 import DeliveryIcon from "./DeliveryIcon";
 import WorkPaneResize, { useWorkPaneResize } from "./WorkPaneResize";
+import WorkInbox from "./WorkInbox";
+import SavedWorkViews from "./SavedWorkViews";
 import type { SearchResult } from "./SearchWorkspace";
 import { useLocalTaskHistory, type LocalHistoryItem } from "./LocalTaskHistory";
 import {
@@ -168,6 +170,7 @@ interface Entry {
 interface View {
   supported: boolean;
   enabled: boolean;
+  workspaceScope: string | null;
   configPath: string;
   settings: DeliverySettings | null;
   configError: string | null;
@@ -911,6 +914,10 @@ export default function TeambitionDelivery({
   );
   const [filter, setFilter] = useState<TaskFilter>("all");
   const [projectFilter, setProjectFilter] = useState<string | null>(null);
+  const [catalogScope, setCatalogScope] = useState<string | null>(null);
+  const [catalogHost, setCatalogHost] = useState<HTMLDivElement | null>(null);
+  const [savedViewName, setSavedViewName] = useState("");
+  const workScope = useRef<string | null | undefined>(undefined);
   const [display, setDisplay] = useState<DisplayMode>(storedDisplay);
   const chooseDisplay = (mode: DisplayMode) => {
     setDisplay(mode);
@@ -969,7 +976,7 @@ export default function TeambitionDelivery({
   const queue = useRef<HTMLElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const focusTarget = useRef<{
-    area: "list" | "detail" | "toolbar";
+    area: "list" | "detail" | "toolbar" | "catalog";
     id?: string;
   } | null>(null);
 
@@ -979,6 +986,24 @@ export default function TeambitionDelivery({
     try {
       const next = await invoke<View>("delivery_view");
       if (!mounted.current || id !== requestId.current) return;
+      if (
+        workScope.current !== undefined &&
+        workScope.current !== next.workspaceScope
+      ) {
+        setCatalogScope(null);
+        setSelectedId(null);
+        setLocalPage(null);
+        setCreating(false);
+        setRunSelection(undefined);
+        setSavedViewName("");
+        setQuery("");
+        setFilter("all");
+        setProjectFilter(null);
+        setLookupInput("");
+        setLookup(undefined);
+        setActionError("");
+      }
+      workScope.current = next.workspaceScope;
       setView(next);
       setHistoryRevision((prior) => prior + 1);
       setReadError("");
@@ -1007,6 +1032,14 @@ export default function TeambitionDelivery({
 
   useEffect(() => {
     const target = focusTarget.current;
+    if (
+      target?.area === "catalog" &&
+      !catalogHost?.contains(document.activeElement)
+    ) {
+      catalogHost
+        ?.querySelector<HTMLElement>("h2")
+        ?.focus({ preventScroll: true });
+    }
     const row =
       target?.id &&
       Array.from(
@@ -1033,7 +1066,14 @@ export default function TeambitionDelivery({
       toolTrigger.current = null;
     }
     focusTarget.current = null;
-  }, [toolPanel, selectedId, localPage, navigationToggle]);
+  }, [
+    toolPanel,
+    selectedId,
+    localPage,
+    navigationToggle,
+    catalogScope,
+    catalogHost,
+  ]);
 
   const needsView = visible || searching;
   useEffect(() => {
@@ -1114,7 +1154,7 @@ export default function TeambitionDelivery({
               if (entry.local?.history) return !history.error;
               if (entry.local) return !view.ledgerError;
               if (entry.submission) return !view.submissionError;
-              return !view.error;
+              return !view.error && !view.configError && !view.scanError;
             })
             .map((entry): SearchResult => {
               const issue = entry.task.registration.issue;
@@ -1138,6 +1178,8 @@ export default function TeambitionDelivery({
     view?.ledgerError ||
     view?.submissionError ||
     view?.error ||
+    view?.configError ||
+    view?.scanError ||
     history.error ||
     (history.unreadable ? "部分历史任务无法读取" : null);
   useEffect(() => {
@@ -1165,6 +1207,7 @@ export default function TeambitionDelivery({
     if (requestedAction.kind === "toggleNavigation") {
       setNavigationOpen(!navigationOpen);
     } else if (requestedAction.kind === "create") {
+      setCatalogScope(null);
       if (readError) setActionError("请先重新读取接单状态。");
       else if (view.submissions && view.settings) setCreating(true);
       else {
@@ -1176,6 +1219,7 @@ export default function TeambitionDelivery({
     } else {
       const task = tasks.find((entry) => entry.id === requestedAction.id);
       if (task) {
+        setCatalogScope(null);
         focusTarget.current = { area: "detail", id: task.id };
         setToolPanel(null);
         setRunSelection(undefined);
@@ -1245,8 +1289,13 @@ export default function TeambitionDelivery({
   }
   const projectName = (id: string) =>
     projects.find((project) => project.id === id)?.name ?? id;
-  const scopedProject =
-    projectFilter && projectCounts.has(projectFilter) ? projectFilter : null;
+  // An empty or removed project still scopes a saved view to zero tasks.
+  const scopedProject = projectFilter;
+  const catalogOpen =
+    catalogScope !== null &&
+    catalogScope === view.workspaceScope &&
+    !readError &&
+    !view.configError;
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const grouped = groups.map((group) => {
     const items = tasks.filter((item) => taskGroup(item, view) === group.id);
@@ -1430,9 +1479,6 @@ export default function TeambitionDelivery({
         : "active";
 
   const manual = occupancy && !occupancy.managed;
-  const inboxTasks = tasks.filter(
-    (entry) => taskGroup(entry, view) === "attention",
-  );
   const legacyRecovery =
     manual && occupancy.recoveryRequired && !localTask && !!onOpenManual;
   const waitingCount =
@@ -1455,6 +1501,7 @@ export default function TeambitionDelivery({
     selected && !selected.local && nextTaskStep(selected, view, occupantTitle);
 
   const selectTask = (id: string) => {
+    setCatalogScope(null);
     if (compactNavigation && navigationOpen) setNavigationOpen(false);
     const local = tasks.find((task) => task.id === id && task.local);
     if (local && !renderLocalTask) {
@@ -1479,6 +1526,7 @@ export default function TeambitionDelivery({
     setLocalPage(local ?? null);
   };
   const openLocalTask = () => {
+    setCatalogScope(null);
     if (!renderLocalTask) {
       onOpenManual?.();
       return;
@@ -1504,6 +1552,7 @@ export default function TeambitionDelivery({
     }
   };
   const showTool = (panel: Inspector, trigger?: HTMLElement) => {
+    setCatalogScope(null);
     if (toolPanel === panel) {
       closeInspector();
       return;
@@ -1558,6 +1607,7 @@ export default function TeambitionDelivery({
     if (selected) setRunSelection({ id: selected.id, key });
   };
   const clearFilters = () => {
+    setSavedViewName("");
     setQuery("");
     setFilter("all");
     setProjectFilter(null);
@@ -1565,10 +1615,22 @@ export default function TeambitionDelivery({
   };
 
   const currentViewLabel =
+    savedViewName ||
     (scopedProject && projectName(scopedProject)) ||
     groups.find((group) => group.id === filter)?.label ||
     "全部任务";
+  const closeCatalog = () => {
+    setCatalogScope(null);
+    const opener = navigationOpen
+      ? workSidebar.current?.querySelector<HTMLElement>(
+          '[aria-label="全部视图"]',
+        )
+      : navigationToggle.current;
+    opener?.focus();
+  };
   const chooseView = (next: TaskFilter, project: string | null = null) => {
+    setCatalogScope(null);
+    setSavedViewName("");
     setSelectedId(null);
     setLocalPage(null);
     setRunSelection(undefined);
@@ -1581,6 +1643,11 @@ export default function TeambitionDelivery({
     }
   };
   const focusSearch = () => {
+    setCatalogScope(null);
+    if (catalogOpen) {
+      focusTarget.current = { area: "list" };
+      return;
+    }
     if (!inspectorOpen) {
       search.current?.focus();
       return;
@@ -1640,7 +1707,8 @@ export default function TeambitionDelivery({
         if (compactNavigation && navigationOpen) {
           setNavigationOpen(false);
           navigationToggle.current?.focus();
-        } else if (inspectorOpen) closeInspector();
+        } else if (catalogOpen) closeCatalog();
+        else if (inspectorOpen) closeInspector();
       }}
     >
       {!appNavigation && (
@@ -1759,51 +1827,26 @@ export default function TeambitionDelivery({
         <div className="delivery-sidebar-title">
           <h2>工作</h2>
         </div>
-        <section className="delivery-inbox" aria-label="待处理收件箱">
-          <h3>收件箱</h3>
-          {legacyRecovery && (
-            <button
-              type="button"
-              onClick={onOpenManual}
-              aria-label="核实本地任务"
-            >
-              <StatusMark tone="waiting" />
-              <span title={occupantTitle}>{occupantTitle}</span>
-              <small>待核实</small>
-            </button>
-          )}
-          {inboxTasks.slice(0, 4).map((entry) => (
-            <button
-              key={entry.id}
-              type="button"
-              onClick={() => selectTask(entry.id)}
-              aria-current={selected?.id === entry.id ? "true" : undefined}
-              aria-label={`处理 ${entry.task.source.title}`}
-            >
-              <StatusMark tone={taskTone(entry, view)} />
-              <span title={entry.task.source.title}>
-                {entry.task.source.title}
-              </span>
-              <small>{taskStatus(entry, view)}</small>
-            </button>
-          ))}
-          {inboxTasks.length > 4 && (
-            <button
-              type="button"
-              onClick={() => {
-                setQuery("");
-                setCollapsed((prior) =>
-                  prior.filter((id) => id !== "attention"),
-                );
-                chooseView("attention");
-              }}
-            >
-              查看全部待处理（{inboxTasks.length}）
-              <DeliveryIcon name="right" />
-            </button>
-          )}
-          {!inboxTasks.length && !legacyRecovery && <p>暂无待处理事项</p>}
-        </section>
+        <WorkInbox
+          scope={view.workspaceScope}
+          visible={visible && navigationOpen}
+          sourceError={readError || view.configError}
+          onOpenTask={(id) => {
+            if (tasks.some((task) => task.id === id)) selectTask(id);
+            else setActionError("这条通知对应的任务已离开当前工作列表。");
+          }}
+        />
+        {legacyRecovery && (
+          <button
+            type="button"
+            onClick={onOpenManual}
+            aria-label="核实本地任务"
+          >
+            <StatusMark tone="waiting" />
+            <span title={occupantTitle}>{occupantTitle}</span>
+            <small>待核实</small>
+          </button>
+        )}
         <details className="delivery-sidebar-section" open>
           <summary>
             视图 <DeliveryIcon name="next" />
@@ -1812,7 +1855,12 @@ export default function TeambitionDelivery({
             <button
               type="button"
               aria-current={
-                filter === "all" && !scopedProject ? "page" : undefined
+                filter === "all" &&
+                !scopedProject &&
+                !catalogOpen &&
+                !savedViewName
+                  ? "page"
+                  : undefined
               }
               onClick={() => chooseView("all")}
             >
@@ -1825,7 +1873,12 @@ export default function TeambitionDelivery({
                 key={group.id}
                 type="button"
                 aria-current={
-                  filter === group.id && !scopedProject ? "page" : undefined
+                  filter === group.id &&
+                  !scopedProject &&
+                  !catalogOpen &&
+                  !savedViewName
+                    ? "page"
+                    : undefined
                 }
                 onClick={() => chooseView(group.id)}
               >
@@ -1837,6 +1890,32 @@ export default function TeambitionDelivery({
           </nav>
         </details>
 
+        {view.workspaceScope && !readError && !view.configError && (
+          <SavedWorkViews
+            scope={settings}
+            current={{ filter, projectFilter, query, display }}
+            catalogHost={catalogHost}
+            catalogOpen={catalogOpen}
+            onCloseCatalog={closeCatalog}
+            onOpenCatalog={() => {
+              focusTarget.current = { area: "catalog" };
+              setCatalogScope(view.workspaceScope);
+              setToolPanel(null);
+              setSelectedId(null);
+              setLocalPage(null);
+              if (compactNavigation) setNavigationOpen(false);
+            }}
+            onApply={(snapshot, name) => {
+              chooseView(snapshot.filter, snapshot.projectFilter);
+              if (catalogOpen) focusTarget.current = { area: "list" };
+              setSavedViewName(name);
+              setQuery(snapshot.query);
+              chooseDisplay(snapshot.display);
+              setCollapsed([]);
+            }}
+          />
+        )}
+
         <details className="delivery-sidebar-section" open>
           <summary>
             项目 <DeliveryIcon name="next" />
@@ -1847,7 +1926,11 @@ export default function TeambitionDelivery({
                 <button
                   key={id}
                   type="button"
-                  aria-current={scopedProject === id ? "page" : undefined}
+                  aria-current={
+                    scopedProject === id && !catalogOpen && !savedViewName
+                      ? "page"
+                      : undefined
+                  }
                   onClick={() => chooseView("all", id)}
                   title={projectName(id)}
                 >
@@ -1892,7 +1975,12 @@ export default function TeambitionDelivery({
         />
       )}
       <div className="delivery-main">
-        <header className="delivery-header" hidden={detailOpen}>
+        <div
+          className="work-view-catalog-host"
+          ref={setCatalogHost}
+          hidden={!catalogOpen}
+        />
+        <header className="delivery-header" hidden={detailOpen || catalogOpen}>
           <div className="delivery-heading">
             <div className="delivery-heading-copy">
               <DeliveryIcon name={scopedProject ? "folder" : "list"} />
@@ -2027,6 +2115,7 @@ export default function TeambitionDelivery({
 
         <div
           className="delivery-board"
+          hidden={catalogOpen}
           data-panel={detailOpen ? "task" : toolPanel ? "tool" : undefined}
           data-display={display}
         >

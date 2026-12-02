@@ -11,21 +11,49 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import TeambitionDelivery from "./TeambitionDelivery";
 
-const { invoke, listen, discussionRead } = vi.hoisted(() => ({
+const {
+  invoke,
+  listen,
+  discussionRead,
+  inboxRead,
+  inboxUpdate,
+  savedViewsRead,
+} = vi.hoisted(() => ({
   invoke: vi.fn(),
   listen: vi.fn(),
   discussionRead: vi.fn(),
+  inboxRead: vi.fn(),
+  inboxUpdate: vi.fn(),
+  savedViewsRead: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: (command: string, args: Record<string, unknown>) =>
-    command === "delivery_discussion"
-      ? (discussionRead(args) ??
+  invoke: (command: string, args: Record<string, unknown>) => {
+    if (command === "list_saved_work_views")
+      return Promise.resolve(
+        savedViewsRead(args) ?? { scope: args.scope, revision: 0, views: [] },
+      );
+    if (command === "work_inbox_view")
+      return Promise.resolve(
+        inboxRead(args) ?? {
+          scope: args.scope,
+          revision: 0,
+          notices: [],
+          sourceError: null,
+        },
+      );
+    if (command === "work_inbox_update")
+      return Promise.resolve(inboxUpdate(args));
+    if (command === "delivery_discussion")
+      return (
+        discussionRead(args) ??
         Promise.resolve({
           context: `discussion:${args.id}`,
           messages: [],
           inputs: [],
-        }))
-      : invoke(command, args),
+        })
+      );
+    return invoke(command, args);
+  },
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen }));
 
@@ -40,6 +68,30 @@ HTMLDialogElement.prototype.close = function () {
 const id = "012345678901234567890123";
 const sha = "a".repeat(40);
 const planVersion = "b".repeat(64);
+const scope = "d".repeat(64);
+
+function inboxWith(targetId: string, title: string, read = false) {
+  return {
+    scope,
+    revision: read ? 2 : 1,
+    sourceError: null,
+    notices: [
+      {
+        id: "a".repeat(64),
+        targetId,
+        title,
+        message: "待核实",
+        read,
+        revision: read ? 2 : 1,
+        archived: false,
+        current: true,
+        snoozedUntilMs: null,
+        createdAtMs: 50,
+        updatedAtMs: 50,
+      },
+    ],
+  };
+}
 const settings = {
   version: "c".repeat(64),
   previewOnly: false,
@@ -95,6 +147,7 @@ function view(stage: string, hold: string | null = null) {
   return {
     supported: true,
     enabled: true,
+    workspaceScope: scope,
     settings,
     configPath: "E:\\fixture\\delivery-config.json",
     configError: null,
@@ -131,6 +184,112 @@ afterEach(() => {
   localStorage.clear();
   vi.resetAllMocks();
 });
+
+it("opens the views directory in the main pane and applies its verified project and display", async () => {
+  listen.mockResolvedValue(() => {});
+  invoke.mockResolvedValue(view("planApproval"));
+  const original = {
+    id: "view-a129284e-9ca6-4a22-a368-30b9e8226991",
+    name: "排队交付",
+    revision: 1,
+    pinned: false,
+    archived: false,
+    snapshot: {
+      filter: "queued",
+      projectFilter: "fixture",
+      query: "联测",
+      display: "table",
+    },
+  };
+  const removed = {
+    ...original,
+    id: "view-5f8f6f4b-6386-43e8-ac95-02df45770007",
+    name: "原项目",
+    snapshot: { ...original.snapshot, projectFilter: "removed-project" },
+  };
+  savedViewsRead.mockImplementation(({ scope: binding }) => ({
+    scope: binding,
+    revision: 2,
+    views: [original, removed],
+  }));
+  render(
+    <TeambitionDelivery
+      projects={[{ id: "fixture", name: "数据仓库", path: "E:\\fixture" }]}
+      onChooseProject={() => {}}
+    />,
+  );
+  const trigger = await screen.findByRole("button", { name: "全部视图" });
+  fireEvent.click(trigger);
+  let directory = await screen.findByRole("region", { name: "全部视图" });
+  expect(directory.closest(".delivery-main")).toBeTruthy();
+  expect(document.activeElement).toBe(
+    within(directory).getByRole("heading", { name: "全部视图" }),
+  );
+  expect(screen.queryByRole("region", { name: "接单队列" })).toBeNull();
+  const open = await within(directory).findByRole("button", {
+    name: "排队交付",
+  });
+  await waitFor(() => expect((open as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(open);
+  expect(
+    await screen.findByRole("heading", { name: "排队交付", level: 1 }),
+  ).toBeTruthy();
+  const table = within(screen.getByRole("table", { name: "任务表格" }));
+  expect(
+    table.getByRole("button", { name: /联测 B/ }).getAttribute("data-task-id"),
+  ).toBe("second");
+  expect(table.queryByRole("button", { name: /联测 A/ })).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("searchbox"));
+
+  fireEvent.click(trigger);
+  directory = await screen.findByRole("region", { name: "全部视图" });
+  const missingProject = within(directory).getByRole("button", {
+    name: "原项目",
+  });
+  await waitFor(() =>
+    expect((missingProject as HTMLButtonElement).disabled).toBe(false),
+  );
+  fireEvent.click(missingProject);
+  expect(
+    await screen.findByRole("heading", { name: "原项目", level: 1 }),
+  ).toBeTruthy();
+  const queue = within(screen.getByRole("region", { name: "接单队列" }));
+  expect(queue.getByText("没有符合当前条件的任务。")).toBeTruthy();
+  expect(queue.queryByRole("button", { name: /联测/ })).toBeNull();
+  expect(invoke.mock.calls.every(([name]) => name === "delivery_view")).toBe(
+    true,
+  );
+});
+
+it.each([false, true])(
+  "returns from the views directory to a visible navigation control (compact = %s)",
+  async (compact) => {
+    listen.mockResolvedValue(() => {});
+    invoke.mockResolvedValue(view("planApproval"));
+    render(
+      <TeambitionDelivery
+        projects={[]}
+        onChooseProject={() => {}}
+        compactNavigation={compact}
+      />,
+    );
+    const work = await screen.findByRole("button", { name: "工作" });
+    if (compact) fireEvent.click(work);
+    const opener = screen.getByRole("button", { name: "全部视图" });
+    fireEvent.click(opener);
+    const directory = await screen.findByRole("region", { name: "全部视图" });
+    if (compact)
+      fireEvent.click(
+        within(directory).getByRole("button", { name: "返回工作列表" }),
+      );
+    else
+      fireEvent.keyDown(within(directory).getByRole("heading"), {
+        key: "Escape",
+      });
+    expect(screen.getByRole("region", { name: "接单队列" })).toBeTruthy();
+    expect(document.activeElement).toBe(compact ? work : opener);
+  },
+);
 
 it("opens a scanned child from its parent and creates another child with a separate draft", async () => {
   const base = view("planApproval");
@@ -288,6 +447,9 @@ it("keeps a local occupied task in the same list, inbox and project view with it
       title: "定位昨日有效单",
     },
   };
+  inboxRead.mockReturnValue(
+    inboxWith("local:12:local-order", "定位昨日有效单"),
+  );
   invoke.mockImplementation(async (command) =>
     command === "local_task_history"
       ? { items: [], before: null, unreadable: 0 }
@@ -306,9 +468,9 @@ it("keeps a local occupied task in the same list, inbox and project view with it
     name: "定位昨日有效单 · 待核实",
   });
   expect(row.getAttribute("data-task-id")).toBe("local:12:local-order");
-  const inbox = within(screen.getByRole("region", { name: "待处理收件箱" }));
+  const inbox = within(screen.getByRole("region", { name: "工作通知收件箱" }));
   expect(
-    inbox.getByRole("button", { name: "处理 定位昨日有效单" }),
+    await inbox.findByRole("button", { name: /打开任务 定位昨日有效单/ }),
   ).toBeTruthy();
   fireEvent.click(
     within(screen.getByRole("navigation", { name: "项目视图" })).getByRole(
@@ -354,8 +516,16 @@ it("keeps an opened local detail bound to its generation after occupancy changes
     },
   };
   let notify: (() => void) | undefined;
+  let notifyInbox: (() => void) | undefined;
+  inboxRead.mockImplementation(() =>
+    inboxWith(
+      `local:${current.occupancy.generation}:local-order`,
+      current.occupancy.title,
+    ),
+  );
   listen.mockImplementation((name, callback) => {
     if (name === "teambition-delivery-changed") notify = callback;
+    if (name === "work-inbox-changed") notifyInbox = callback;
     return Promise.resolve(() => {});
   });
   invoke.mockImplementation(async (command) =>
@@ -379,9 +549,10 @@ it("keeps an opened local detail bound to its generation after occupancy changes
     occupancy: { ...current.occupancy, generation: 13, title: "后来的任务" },
   };
   notify?.();
+  notifyInbox?.();
   await waitFor(() =>
     expect(
-      screen.getByRole("button", { name: "处理 后来的任务" }),
+      screen.getByRole("button", { name: /打开任务 后来的任务/ }),
     ).toBeTruthy(),
   );
   expect(renderLocal.mock.calls.at(-1)?.[0]?.generation).toBe(12);
@@ -512,13 +683,24 @@ it("opens the exact run from an activity, searches saved evidence and returns wi
 it("routes the inbox to the pending approval and can hide properties without hiding the decision", async () => {
   listen.mockResolvedValue(() => {});
   invoke.mockResolvedValue(view("planApproval"));
+  inboxRead.mockReturnValue(inboxWith(id, "联测 A"));
+  inboxUpdate.mockReturnValue(inboxWith(id, "联测 A", true));
   render(<TeambitionDelivery projects={[]} onChooseProject={() => {}} />);
   const inbox = within(
-    await screen.findByRole("region", { name: "待处理收件箱" }),
+    await screen.findByRole("region", { name: "工作通知收件箱" }),
   );
   expect(inbox.queryByRole("button", { name: /联测 B/ })).toBeNull();
-  fireEvent.click(inbox.getByRole("button", { name: "处理 联测 A" }));
-  const detail = within(screen.getByRole("region", { name: "联测 A" }));
+  fireEvent.click(
+    await inbox.findByRole("button", { name: /打开任务 联测 A/ }),
+  );
+  const detail = within(await screen.findByRole("region", { name: "联测 A" }));
+  expect(inboxUpdate).toHaveBeenCalledExactlyOnceWith({
+    scope,
+    request: expect.objectContaining({ id: "a".repeat(64), action: "read" }),
+  });
+  expect(
+    invoke.mock.calls.some(([command]) => command === "delivery_action"),
+  ).toBe(false);
   expect(detail.getByText("UTF-8")).toBeTruthy();
   expect(detail.getByText("合成工单")).toBeTruthy();
   fireEvent.click(detail.getByRole("button", { name: "切换任务属性" }));
@@ -751,7 +933,9 @@ it("keeps a failed scan and the saved queue visible until a newer scan succeeds"
   expect(await screen.findByText(failure)).toBeTruthy();
   expect(screen.getByRole("button", { name: /联测 B.*排队/ })).toBeTruthy();
   current = { ...current, scanError: "", lastScanAt: "2026-11-30T08:17:00Z" };
-  const notify = listen.mock.calls[0]![1] as () => void;
+  const notify = listen.mock.calls.find(
+    ([name]) => name === "teambition-delivery-changed",
+  )![1] as () => void;
   notify();
   await waitFor(() => expect(screen.queryByText(failure)).toBeNull());
   expect(screen.getByRole("button", { name: /联测 B.*排队/ })).toBeTruthy();
@@ -865,8 +1049,8 @@ it("keeps the selected task and evidence view when the same task changes group o
   const base = view("planApproval");
   let current = base;
   let notify: (() => void) | undefined;
-  listen.mockImplementation((_event, handler: () => void) => {
-    notify = handler;
+  listen.mockImplementation((event, handler: () => void) => {
+    if (event === "teambition-delivery-changed") notify = handler;
     return Promise.resolve(() => {});
   });
   invoke.mockImplementation(() => Promise.resolve(current));
@@ -949,8 +1133,8 @@ it("keeps the open task and evidence after a new task comes first", async () => 
     active: null,
   };
   let notify: (() => void) | undefined;
-  listen.mockImplementation((_event, handler: () => void) => {
-    notify = handler;
+  listen.mockImplementation((event, handler: () => void) => {
+    if (event === "teambition-delivery-changed") notify = handler;
     return Promise.resolve(() => {});
   });
   invoke.mockImplementation(() => Promise.resolve(current));

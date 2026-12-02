@@ -48,6 +48,22 @@ function fixture() {
 describe("independent CLI sessions", () => {
   afterEach(() => vi.useRealTimers());
 
+  it("selects the existing tab when the backend adopts a live conversation after a lost recovery receipt", async () => {
+    const { store, invoke } = fixture();
+    const options = {
+      resume: true,
+      cliSessionId: "2fb74c3a-5a26-4d06-aa73-9b9e7c0330dd",
+    };
+    await store.start(project, tool, options);
+    const first = store.getSnapshot().sessions[0];
+    await store.start(other, tool);
+    const originalTabs = store.getSnapshot().sessions;
+    invoke.mockResolvedValueOnce(first.info);
+    expect(await store.start(project, tool, options)).toBe(true);
+    expect(store.getSnapshot().sessions).toEqual(originalTabs);
+    expect(store.getSnapshot().activeId).toBe(first.info.id);
+  });
+
   it("bounds an unresponsive close, retains the unknown session and unlocks other operations", async () => {
     vi.useFakeTimers();
     const { store, invoke } = fixture();

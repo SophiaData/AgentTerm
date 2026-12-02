@@ -4,6 +4,7 @@ mod journal;
 mod local_squads;
 mod project_files;
 mod projects;
+mod saved_work_views;
 mod schedule_mcp;
 mod scheduled_tasks;
 mod session_history;
@@ -85,6 +86,8 @@ pub fn run() {
             local_squads::list_local_squads,
             local_squads::save_local_squad,
             local_squads::dissolve_local_squad,
+            saved_work_views::list_saved_work_views,
+            saved_work_views::mutate_saved_work_view,
             projects::list_projects,
             projects::add_project,
             projects::remove_project,
@@ -127,6 +130,8 @@ pub fn run() {
             task_commands::request_stop_controlled_task,
             task_commands::preview_task_artifact,
             delivery::delivery_view,
+            delivery::work_inbox::work_inbox_view,
+            delivery::work_inbox::work_inbox_update,
             delivery::delivery_discussion,
             delivery::post_delivery_message,
             delivery::setup_delivery,
