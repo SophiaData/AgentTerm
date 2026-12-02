@@ -1,5 +1,10 @@
 # Testing policy
 
+## 2026-12-02 · 取消 Agy 额度展示功能与 `v0.2.0-rc.19` 发布准备
+
+- 按用户明确指令，在 `fix/remove-agy-quota` 分支通过 `git revert -m 1 36a2bae` 完整回退 PR #120（移除顶栏 `workspace-quota-chip` 展示、`useAgyQuota` 轮询 Hook、`types.ts` 限额格式化函数、Rust 后端 `tools::get_agy_quota` 接口及相关前后端单测，共 8 个文件 `+2 / -706`）。
+- 同步将版本升至 `0.2.0-rc.19` 并更新 `CHANGELOG.md`、`docs/tasks.md`；在 `fix/remove-agy-quota`（产品提交 `6fed56e`）上本地运行 `$env:RUST_TEST_THREADS='1'; pnpm check` 全量 14 项通过：模板契约 15/15、Vitest 27 文件 259 passed、Rust `agentterm` 255 passed（4 ignored）与 `agentterm-tui` 18 passed、Prettier/ESLint/TypeScript/Clippy/Build 全绿。待 GitHub 三端 CI 通过后合入 `main`、触发打包并发布 `v0.2.0-rc.19` Pre-release，同时同步移除 `feat/teambition-delivery` 分支的额度展示代码。
+
 ## 2026-11-29 · DSH 第三轮 Windows 专项验收与窗口配置补修
 
 - 初始产品28d7a6d通过三端CI46258442546，Windows构建46261177353的两份artifact摘要匹配。

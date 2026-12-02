@@ -56,7 +56,6 @@ pub fn run() {
         .manage(updates::UpdateManager::default())
         .invoke_handler(tauri::generate_handler![
             tools::detect_tools,
-            tools::get_agy_quota,
             projects::list_projects,
             projects::add_project,
             projects::remove_project,
