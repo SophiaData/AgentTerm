@@ -1,5 +1,22 @@
 # Testing policy
 
+## 2026-12-03 M1 任务规格存储切片
+
+新增宿主保存/读取入口、通用工作项与依赖校验、任务/子项 Markdown、冻结脚本引用和初始 `specSaved` 日志。完整范围与未验边界见 [实现记录](specs/agentterm-m1-storage.md)。旧 delivery 放行规则没有放宽，本切片不返回验收通过。
+
+- `cargo test --manifest-path src-tauri/Cargo.toml managed_tasks --lib -- --test-threads=1`：Windows 14 passed，0 failed；Unix 链接用例留给 CI。
+- 跳过脚本摘要比较的变异被目标用例检出，恢复源码摘要后 14 项重跑通过；原型 5 项不计最终证据。
+- `python scripts/configure_project.py --name AgentTerm --stack mixed`：只读配置核对通过；`python scripts/verify_project.py` 与 15 项模板契约通过。Rust 格式已检查，完整质量门交 GitHub。
+- 本轮只有主代理单线程实施，未调用 cc 或独立模型验收。尚未进行 UI/实装/真实 Agent/真实验收脚本运行，不能从保存成功推导任务验收通过。
+
+GitHub 完整检查：待本切片提交后记录。
+
+## 2026-12-02 轻量多 Agent 首版规格（文档任务）
+
+本轮以 AgentTerm `a36e36f`、Multica `35b54a3`、Orca `33e2c0c` 为基线，完成核心机制研究和首版规格草案。用户已确认一个主任务内可并行；现有代码主要为结构化改动的串行交付，新增并行、依赖、集成与版本验收仍待实现。
+
+检查范围为新增文档、直接入口变更、引用、需求/验收映射和主代理自审，结果见 [文档自审](specs/agentterm-v1-review.md)。本轮不运行产品测试、不打包、不替换安装、不沿用历史 CI 冒充新功能通过。没有调用 cc 或独立 reviewer。v0.2 将模型复核从产品验收门槛移除，新增任务文档/日志与受信脚本契约；当前 15 项需求、27 项验收场景都是待实现目标。实际文档检查结果见自审记录，不是产品脚本验收通过。
+
 试用分支首次在推送 `aa38478` 后自动产出 Windows 安装包和桌面 npm 包、macOS DMG 和两端的 TUI。GitHub Windows runner 对本次桌面包执行项目登记、保存和冷重启试用通过。[自动打包与项目试用](https://github.com/SophiaData/AgentTerm/actions/runs/46857719355) · [三平台质量检查](https://github.com/SophiaData/AgentTerm/actions/runs/46857731026)
 
 ## 2026-12-02 Windows 试用包的项目登记和冷重启

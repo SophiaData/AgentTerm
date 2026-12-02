@@ -2,6 +2,7 @@ mod acp;
 mod delivery;
 mod journal;
 mod local_squads;
+mod managed_tasks;
 mod project_context;
 mod project_files;
 mod projects;
@@ -10,6 +11,7 @@ mod schedule_mcp;
 mod scheduled_tasks;
 mod session_history;
 mod sessions;
+mod task_acceptance;
 mod task_commands;
 mod task_dispatch;
 pub mod task_document;
@@ -82,6 +84,8 @@ pub fn run() {
         .manage(schedule_mcp::ScheduleMcp::default())
         .manage(updates::UpdateManager::default())
         .invoke_handler(tauri::generate_handler![
+            managed_tasks::save_managed_task_spec,
+            managed_tasks::read_managed_task_spec,
             tools::detect_tools,
             tools::get_agy_quota,
             local_squads::list_local_squads,
