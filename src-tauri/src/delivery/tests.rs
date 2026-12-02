@@ -699,6 +699,8 @@ fn project_snapshot_is_part_of_the_approved_plan_and_the_actual_agent_input() {
     let legacy_version = flow.plan_version(&entry.source).unwrap();
     let legacy: Workflow = serde_json::from_value(serde_json::to_value(&*flow).unwrap()).unwrap();
     assert_eq!(legacy.plan_version(&entry.source).unwrap(), legacy_version);
+    flow.plan_approval = Some(approval(&legacy_version));
+    assert!(flow.plan_is_approved(&entry.source));
     flow.project_context = Some(snapshot.clone());
     let frozen = flow.plan_version(&entry.source).unwrap();
     assert_ne!(legacy_version, frozen);
@@ -726,6 +728,18 @@ fn plan_and_release_approvals_require_the_present_version_and_verified_test_sha(
     let config = config(temp.path());
     let mut entry = task(Some(flow(&config, temp.path(), BASE)));
     let workflow = entry.flow.as_mut().unwrap();
+    let projects = ProjectStore::default();
+    let project = projects.add(temp.path().to_str().unwrap()).unwrap();
+    workflow.project_id = project.id;
+    workflow.project_context = Some(
+        crate::project_context::read_execution_context(
+            temp.path(),
+            &projects,
+            &workflow.project_id,
+            temp.path(),
+        )
+        .unwrap(),
+    );
     workflow.plan = Some(plan());
     workflow.plan_base = Some(BASE.into());
     workflow.stage = Stage::PlanApproval;
@@ -793,6 +807,94 @@ fn plan_and_release_approvals_require_the_present_version_and_verified_test_sha(
 }
 
 #[test]
+fn legacy_plan_requires_return_and_only_the_new_plan_cycle_gets_three_attempts() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("delivery.json");
+    let config = config(temp.path());
+    let mut entry = task(Some(flow(&config, temp.path(), BASE)));
+    let flow = entry.flow.as_mut().unwrap();
+    flow.plan = Some(plan());
+    flow.plan_base = Some(BASE.into());
+    flow.stage = Stage::PlanApproval;
+    flow.attempts = vec![
+        attempt("build-api", 1, Outcome::Failed),
+        attempt("plan", 1, Outcome::Failed),
+        attempt("plan", 2, Outcome::Failed),
+        attempt("plan", 3, Outcome::Passed),
+    ];
+    let version = flow.plan_version(&entry.source).unwrap();
+    let revision = flow.revision;
+    let mut db = load_db(&path).unwrap();
+    db.tasks.insert(ID.into(), entry);
+    let mut legacy = serde_json::to_value(&db).unwrap();
+    legacy["tasks"][ID]["flow"]
+        .as_object_mut()
+        .unwrap()
+        .remove("planCycleStart");
+    write_json(&path, &legacy).unwrap();
+
+    let decide = |action| {
+        transact(&path, |db| {
+            apply_verified_action(db, &request(&version, action, revision), approval(&version))
+        })
+    };
+    assert_eq!(
+        decide(Action::ConfirmPlan).unwrap_err(),
+        super::REPLAN_WITH_PROJECT
+    );
+    let saved = load_db(&path)
+        .unwrap()
+        .tasks
+        .remove(ID)
+        .unwrap()
+        .flow
+        .unwrap();
+    assert_eq!(saved.stage, Stage::PlanApproval);
+    assert_eq!(saved.tries("plan"), TRIES);
+    assert!(saved.plan_approval.is_none());
+    decide(Action::RepublishPlan).unwrap();
+    assert!(decide(Action::RepublishPlan).is_err());
+    let mut entry = load_db(&path).unwrap().tasks.remove(ID).unwrap();
+    let replanned = entry.flow.as_ref().unwrap();
+    assert_eq!(replanned.stage, Stage::Plan);
+    assert_eq!(replanned.tries("plan"), 0);
+    assert_eq!(replanned.tries("build-api"), 1);
+    assert_eq!(replanned.prior_plans[0].version, version);
+
+    let projects = ProjectStore::default();
+    let state = TaskLedgerState::default();
+    let engine = Engine {
+        root: temp.path(),
+        path: &path,
+        config: &config,
+        project: temp.path(),
+        projects: &projects,
+        state: &state,
+        now: &Utc::now,
+        stopping: &|| false,
+        changed: &|| {},
+        after_test_receipt: &|| Ok(()),
+    };
+    for n in 1..=TRIES {
+        let flow = entry.flow.as_mut().unwrap();
+        flow.attempts
+            .push(attempt("plan", TRIES + n, Outcome::Running));
+        engine.fail(&mut entry, "fixture failed".into()).unwrap();
+        entry = load_db(&path).unwrap().tasks.remove(ID).unwrap();
+        let flow = entry.flow.as_ref().unwrap();
+        assert_eq!(flow.tries("plan"), n);
+        assert_eq!(flow.hold.is_some(), n == TRIES);
+    }
+    let mut revised = entry.source.clone();
+    revised.note.push_str(" changed");
+    intake::refresh_source(&mut entry, revised).unwrap();
+    let flow = entry.flow.as_ref().unwrap();
+    assert_eq!(flow.tries("plan"), TRIES);
+    assert_eq!(flow.attempts.last().unwrap().number, 2 * TRIES);
+    assert_eq!(flow.attempts.len(), 1 + 2 * TRIES);
+}
+
+#[test]
 fn three_failures_are_persisted_and_a_second_task_holds_no_slot() {
     let temp = tempfile::tempdir().unwrap();
     let state = TaskLedgerState::default();
@@ -845,6 +947,64 @@ fn three_failures_are_persisted_and_a_second_task_holds_no_slot() {
         Phase::Reserved
     );
     assert_eq!(ledger.snapshot().unwrap().generation, snap.generation);
+}
+
+#[test]
+fn planning_retries_a_contended_project_registry_without_holding_or_starting_a_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = temp.path().join("work");
+    let other = temp.path().join("other");
+    fs::create_dir(&checkout).unwrap();
+    fs::create_dir(&other).unwrap();
+    let registry = temp.path().join("agentterm-projects.json");
+    let projects = ProjectStore::default();
+    projects.configure(registry.clone()).unwrap();
+    let project = projects.add(checkout.to_str().unwrap()).unwrap();
+    projects.add(other.to_str().unwrap()).unwrap();
+    let config = config(&checkout);
+    let state = TaskLedgerState::default();
+    let db_path = temp.path().join("delivery.json");
+    let engine = Engine {
+        root: temp.path(),
+        path: &db_path,
+        config: &config,
+        project: &checkout,
+        projects: &projects,
+        state: &state,
+        now: &|| time("2026-11-30T08:00:00+08:00"),
+        stopping: &|| false,
+        changed: &|| {},
+        after_test_receipt: &|| Ok(()),
+    };
+    let mut entry = task(Some(flow(&config, temp.path(), BASE)));
+    entry.flow.as_mut().unwrap().project_id = project.id.clone();
+    let before = entry.flow.as_ref().unwrap().revision;
+    {
+        // A context save on any other project holds the same OS registry lock.
+        let _other_writer =
+            crate::journal::lock(&crate::journal::companion(&registry, ".lock"), false).unwrap();
+        engine.run_step(&mut entry).unwrap();
+        let flow = entry.flow.as_ref().unwrap();
+        assert!(flow.hold.is_none());
+        assert!(flow.attempts.is_empty());
+        assert_eq!(flow.stage, Stage::Plan);
+        assert_eq!(flow.revision, before);
+        assert!(!db_path.exists());
+    }
+    let next = crate::project_context::read_execution_context(
+        temp.path(),
+        &projects,
+        &project.id,
+        &checkout,
+    )
+    .unwrap();
+    assert_eq!(next.project_id, project.id);
+    // A missing registration on a later cycle is a durable failure.
+    projects.remove(&project.id).unwrap();
+    engine.run_step(&mut entry).unwrap();
+    let flow = entry.flow.as_ref().unwrap();
+    assert!(flow.hold.as_deref().unwrap().contains("未登记"));
+    assert!(flow.attempts.is_empty());
 }
 
 #[test]

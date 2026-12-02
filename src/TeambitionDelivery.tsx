@@ -610,28 +610,36 @@ function TaskActions({
     !flow.hold &&
     (!lastRun ||
       !["running", "processing", "uncertain"].includes(lastRun.outcome));
-  const canApprovePlan =
+  const canReviewPlan =
     healthy && flow.stage === "planApproval" && entry.planVersion;
   const canApproveRelease = healthy && flow.stage === "releaseApproval";
   const canRelease = flow.stage === "approved" && !flow.hold;
   const canEnd = !!flow.hold || !eligible;
-  if (!canApprovePlan && !canApproveRelease && !canRelease && !canEnd)
+  if (!canReviewPlan && !canApproveRelease && !canRelease && !canEnd)
     return null;
   return (
     <div className="delivery-actions">
-      {canApprovePlan && (
+      {canReviewPlan && !flow.projectContext && (
+        <p>
+          这版方案缺少项目资料快照。退回后，规划 Agent
+          会按当前项目资料重新制定。
+        </p>
+      )}
+      {canReviewPlan && (
         <div className="delivery-links">
+          {flow.projectContext && (
+            <button
+              type="button"
+              className="primary-button"
+              disabled={disabled}
+              onClick={() => onAction("confirmPlan")}
+            >
+              确认这版方案
+            </button>
+          )}
           <button
             type="button"
-            className="primary-button"
-            disabled={disabled}
-            onClick={() => onAction("confirmPlan")}
-          >
-            确认这版方案
-          </button>
-          <button
-            type="button"
-            className="ghost-button"
+            className={flow.projectContext ? "ghost-button" : "primary-button"}
             disabled={disabled}
             onClick={() => onAction("republishPlan")}
           >
@@ -1313,36 +1321,50 @@ export default function TeambitionDelivery({
     onActionHandled,
   ]);
 
-  if (projectPage && (!view || !view.supported)) return projectWorkspace;
+  const projectPanel = projectWorkspace && (
+    <div key="project" className="delivery-main" hidden={!projectPage}>
+      {projectWorkspace}
+    </div>
+  );
   if (!view || !view.supported)
     return (
-      <div className="delivery-loading">
-        <p role={readError ? "alert" : "status"}>
-          {readError
-            ? `读取接单状态失败。${readError}`
-            : view
-              ? "Teambition 接单在 Windows 可用。"
-              : "正在读取接单状态…"}
-        </p>
-        {readError && (
-          <button
-            type="button"
-            className="ghost-button"
-            onClick={() => void refresh()}
-          >
-            重新读取接单状态
-          </button>
+      <section
+        className="delivery-workspace"
+        aria-label="Teambition 接单工作台"
+        data-navigation="closed"
+        data-app-navigation
+      >
+        {projectPanel}
+        {!projectPage && (
+          <div className="delivery-loading">
+            <p role={readError ? "alert" : "status"}>
+              {readError
+                ? `读取接单状态失败。${readError}`
+                : view
+                  ? "Teambition 接单在 Windows 可用。"
+                  : "正在读取接单状态…"}
+            </p>
+            {readError && (
+              <button
+                type="button"
+                className="ghost-button"
+                onClick={() => void refresh()}
+              >
+                重新读取接单状态
+              </button>
+            )}
+            {!appNavigation && onReturnToSessions && (
+              <button
+                type="button"
+                className="ghost-button"
+                onClick={onReturnToSessions}
+              >
+                返回会话
+              </button>
+            )}
+          </div>
         )}
-        {!appNavigation && onReturnToSessions && (
-          <button
-            type="button"
-            className="ghost-button"
-            onClick={onReturnToSessions}
-          >
-            返回会话
-          </button>
-        )}
-      </div>
+      </section>
     );
 
   const { settings, occupancy, active, entries } = view;
@@ -2085,11 +2107,7 @@ export default function TeambitionDelivery({
           controls="delivery-work-navigation"
         />
       )}
-      {projectWorkspace && (
-        <div className="delivery-main" hidden={!projectPage}>
-          {projectWorkspace}
-        </div>
-      )}
+      {projectPanel}
       <div className="delivery-main" hidden={projectPage}>
         <div
           className="work-view-catalog-host"

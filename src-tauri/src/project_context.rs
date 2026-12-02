@@ -316,6 +316,26 @@ fn registry_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
         .map_err(|_| "项目列表读取失败。".into())
 }
 
+const REGISTRY_BUSY: &str = "项目登记正在写入，稍后重试。";
+const REGISTRY_CHANGED: &str = "核对期间项目登记已更新，稍后重试。";
+// ProjectStore currently uses a single message for OS lock errors. Probe its
+// same lock to distinguish contention from e.g. denied access or a missing lock.
+const STORE_LOCK_ERROR: &str = "项目列表正被另一操作使用，请重试";
+
+pub(crate) fn retryable_context_read(error: &str) -> bool {
+    matches!(error, REGISTRY_BUSY | REGISTRY_CHANGED)
+}
+
+fn lock_error(error: std::io::Error) -> String {
+    if error.kind() == ErrorKind::WouldBlock
+        || cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33))
+    {
+        REGISTRY_BUSY.into()
+    } else {
+        "项目登记锁不可用，请核实本机存储。".into()
+    }
+}
+
 fn registry_lock(path: &Path) -> Result<Option<journal::JournalLock>, String> {
     let lock = journal::companion(path, ".lock");
     if !plain(&lock)? {
@@ -323,7 +343,7 @@ fn registry_lock(path: &Path) -> Result<Option<journal::JournalLock>, String> {
     }
     journal::lock_with_retry(&lock, false)
         .map(Some)
-        .map_err(|_| "项目列表正被更新，请重试。".into())
+        .map_err(lock_error)
 }
 
 // A re-registration at the same path has a different birth revision. Follow the
@@ -433,6 +453,42 @@ struct RegistrySnapshot<'a> {
     projects: Vec<Project>,
 }
 
+fn unique_registration(rows: &[Project], id: &str, compare_paths: bool) -> Result<Project, String> {
+    let requested = comparison_path(Path::new(id));
+    let mut matching = rows.iter().filter(|project| {
+        project.id == id || (compare_paths && comparison_path(Path::new(&project.id)) == requested)
+    });
+    let project = matching.next().ok_or(UNREGISTERED)?;
+    if matching.next().is_some() {
+        return Err("有多条登记对应同一工作流目录，请核实项目身份。".into());
+    }
+    Ok(project.clone())
+}
+
+/// Return the original stored id for a uniquely registered checkout. When a
+/// workflow already has an id, verify that it still identifies this checkout.
+pub(crate) fn registered_execution_project(
+    projects: &ProjectStore,
+    directory: &Path,
+    previous_id: Option<&str>,
+) -> Result<Project, String> {
+    let requested = directory
+        .to_str()
+        .filter(|_| directory.is_absolute())
+        .ok_or("工作流目录无效。")?;
+    let project = unique_registration(&projects.list()?, requested, true)?;
+    if previous_id
+        .is_some_and(|id| comparison_path(Path::new(id)) != comparison_path(Path::new(&project.id)))
+    {
+        return Err("已有工作流的项目身份与当前登记不一致。".into());
+    }
+    let actual = project_dir(&project)?;
+    if directory.canonicalize().ok().as_ref() != Some(&actual) {
+        return Err("工作流目录与项目登记不一致。".into());
+    }
+    Ok(project)
+}
+
 fn with_registration<T>(
     root: &Path,
     projects: &ProjectStore,
@@ -442,23 +498,26 @@ fn with_registration<T>(
 ) -> Result<T, String> {
     let registry = root.join(REGISTRY);
     let previous = registry_bytes(&registry)?;
-    let rows = projects.list()?;
-    let requested = comparison_path(Path::new(id));
-    let mut matching = rows.iter().filter(|p| {
-        p.id == id || (execution_lookup && comparison_path(Path::new(&p.id)) == requested)
-    });
-    let project = matching.next().ok_or(UNREGISTERED)?.clone();
-    if matching.next().is_some() {
-        return Err("有多条登记对应同一工作流目录，请核实项目身份。".into());
-    }
+    let rows = projects.list().map_err(|reason| {
+        if reason != STORE_LOCK_ERROR {
+            return reason;
+        }
+        match journal::lock(&journal::companion(&registry, ".lock"), false) {
+            Ok(_) => REGISTRY_CHANGED.into(),
+            Err(error) => lock_error(error),
+        }
+    })?;
+    let project = unique_registration(&rows, id, execution_lookup)?;
     let guard = registry_lock(&registry)?;
     let current = registry_bytes(&registry)?;
-    if previous != current
-        || (current.is_some() && guard.is_none())
+    if (current.is_some() && guard.is_none())
         || plain(&journal::companion(&registry, ".pending"))?
         || plain(&journal::companion(&registry, ".compacting"))?
     {
-        return Err("项目登记正在变化，请刷新项目列表再试。".into());
+        return Err("项目登记缺少锁或存在未完成写入，请核实原记录。".into());
+    }
+    if previous != current {
+        return Err(REGISTRY_CHANGED.into());
     }
     let (revision, stamp) = current
         .as_deref()
@@ -1141,16 +1200,7 @@ mod tests {
             name: f.project.name.clone(),
             path: plain.to_str().unwrap().into(),
         };
-        {
-            let registry = f.dir.path().join(REGISTRY);
-            let _lock = journal::lock(&journal::companion(&registry, ".lock"), false).unwrap();
-            let json = serde_json::json!({ "schema": 1, "projects": [&legacy] });
-            fs::write(registry, serde_json::to_vec(&json).unwrap()).unwrap();
-        }
-        let snapshot =
-            read_execution_context(f.dir.path(), &f.store, &f.project.id, canonical).unwrap();
-        assert_eq!(snapshot.project_id, legacy.id);
-        assert_eq!(snapshot.project_path, canonical);
+        check_legacy_execution_registration(f.dir.path(), &f.store, legacy, canonical);
     }
 
     #[cfg(target_os = "macos")]
@@ -1182,17 +1232,51 @@ mod tests {
             path: legacy_path.to_str().unwrap().into(),
         };
         let store = ProjectStore::default();
-        store.configure(registry.clone()).unwrap();
-        {
+        store.configure(registry).unwrap();
+        check_legacy_execution_registration(temp.path(), &store, legacy, &canonical);
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn check_legacy_execution_registration(
+        root: &Path,
+        store: &ProjectStore,
+        legacy: Project,
+        canonical: &Path,
+    ) {
+        let canonical_id = canonical.to_str().unwrap();
+        assert_ne!(legacy.id, canonical_id);
+        let registry = root.join(REGISTRY);
+        let write_rows = |rows: &[Project]| {
             let _lock = journal::lock(&journal::companion(&registry, ".lock"), true).unwrap();
-            let json = serde_json::json!({ "schema": 1, "projects": [&legacy] });
-            fs::write(registry, serde_json::to_vec(&json).unwrap()).unwrap();
+            let json = serde_json::json!({ "schema": 1, "projects": rows });
+            fs::write(&registry, serde_json::to_vec(&json).unwrap()).unwrap();
+        };
+        write_rows(std::slice::from_ref(&legacy));
+        for previous in [None, Some(legacy.id.as_str()), Some(canonical_id)] {
+            let selected = registered_execution_project(store, canonical, previous).unwrap();
+            assert_eq!(selected, legacy);
         }
-        let snapshot =
-            read_execution_context(temp.path(), &store, canonical.to_str().unwrap(), &canonical)
-                .unwrap();
+        assert_eq!(
+            registered_execution_project(store, Path::new(&legacy.path), None).unwrap(),
+            legacy
+        );
+        assert!(registered_execution_project(store, canonical, root.to_str()).is_err());
+        let snapshot = read_execution_context(root, store, canonical_id, canonical).unwrap();
         assert_eq!(snapshot.project_id, legacy.id);
         assert_eq!(snapshot.project_path, canonical);
+
+        let duplicate = Project {
+            id: canonical_id.into(),
+            path: canonical_id.into(),
+            name: legacy.name.clone(),
+        };
+        write_rows(&[legacy, duplicate]);
+        assert!(
+            registered_execution_project(store, canonical, Some(canonical_id))
+                .unwrap_err()
+                .contains("多条登记")
+        );
+        assert!(read_execution_context(root, store, canonical_id, canonical).is_err());
     }
 
     #[cfg(unix)]

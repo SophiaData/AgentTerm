@@ -323,10 +323,14 @@ impl Delivery {
             config.preview_only = request.preview_only;
             config.enabled = true;
             if let Some(project_id) = request.project_id.filter(|_| !request.preview_only) {
-                let project = projects.list()?.into_iter().find(|project| project.id == project_id)
-                    .ok_or("请先在 AgentTerm 项目列表添加目标 Git 仓库")?;
-                if config.project_dir.canonicalize().ok() != Some(PathBuf::from(&project.path)) {
-                    config.project_dir = PathBuf::from(project.path);
+                let selected = crate::project_context::registered_execution_project(
+                    projects, Path::new(&project_id), None,
+                )?;
+                let selected_dir = PathBuf::from(selected.path);
+                let canonical = selected_dir.canonicalize().map_err(|_| "选定的项目目录已不可访问。")?;
+                // Preserve the existing contract spelling when it still resolves to this checkout.
+                if !config.project_dir.is_absolute() || config.project_dir.canonicalize().ok().as_ref() != Some(&canonical) {
+                    config.project_dir = selected_dir;
                 }
             }
             if !request.preview_only {
@@ -345,9 +349,7 @@ impl Delivery {
                 }
                 config.validate()?;
                 external::verify_checks(&config)?;
-                if !projects.list()?.iter().any(|stored| Path::new(&stored.path) == project.as_path()) {
-                    return Err("请在 AgentTerm 中选择已登记的目标 Git 仓库".into());
-                }
+                crate::project_context::registered_execution_project(projects, &project, None)?;
                 let scope = if config.only_task_ids.is_empty() {
                     "符合条件的全部未完成子任务".to_owned()
                 } else {
@@ -860,6 +862,8 @@ pub(crate) struct Request {
     detail: String,
 }
 
+const REPLAN_WITH_PROJECT: &str = "这版方案缺少项目资料快照，请退回方案，按当前项目资料重新制定";
+
 fn validate_request(db: &Db, request: &Request) -> Result<Task, String> {
     let task = db.tasks.get(&request.id).ok_or("接单任务已变化，请刷新")?;
     let flow = task.flow.as_ref().ok_or("任务尚未领取")?;
@@ -875,6 +879,9 @@ fn validate_request(db: &Db, request: &Request) -> Result<Task, String> {
             .is_none_or(|attempt| !attempt.outcome.unresolved());
     let valid = match request.action {
         Action::ConfirmPlan => {
+            if flow.stage == Stage::PlanApproval && flow.project_context.is_none() {
+                return Err(REPLAN_WITH_PROJECT.into());
+            }
             healthy
                 && flow.stage == Stage::PlanApproval
                 && flow.plan_version(&task.source)? == request.target
@@ -1038,9 +1045,8 @@ impl Delivery {
             snapshot = engine.reown_with(&ledger, snapshot, &task, &api)?;
         }
         let persist_action = || transact(&path, |db| apply_verified_action(db, request, approval));
-        if matches!(request.action, Action::ConfirmPlan)
-            && let Some(planned) = flow.project_context.as_ref()
-        {
+        if matches!(request.action, Action::ConfirmPlan) {
+            let planned = flow.project_context.as_ref().ok_or(REPLAN_WITH_PROJECT)?;
             crate::project_context::with_current_execution_context(
                 engine.root,
                 engine.projects,
@@ -1096,6 +1102,7 @@ fn apply_verified_action(db: &mut Db, request: &Request, approval: Approval) -> 
         }
         Action::RepublishPlan => {
             intake::restart_plan(flow, &task.source);
+            flow.plan_cycle_start = flow.attempts.len();
             flow.feedback = Some("用户退回了原方案，请修订接口、任务项或验收清单".into());
         }
         Action::Abandon => {

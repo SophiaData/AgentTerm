@@ -151,11 +151,15 @@ function mockLauncher(
 }
 
 describe("App interactions", () => {
-  it("opens project details from search and the work navigation, then filters the work list without starting a CLI", async () => {
+  it("keeps a project draft across the first work receipt and returns to filtered work through the sidebar", async () => {
     vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
       "Windows NT 10.0",
     );
     const { start, close } = mockLauncher();
+    let finishRead!: () => void;
+    const firstWorkRead = new Promise<void>((resolve) => {
+      finishRead = resolve;
+    });
     const project = {
       id: "project-1",
       name: "AgentTerm",
@@ -172,7 +176,8 @@ describe("App interactions", () => {
           resources: [],
           members: [],
         };
-      if (command === "delivery_view")
+      if (command === "delivery_view") {
+        await firstWorkRead;
         return {
           supported: true,
           enabled: false,
@@ -181,6 +186,7 @@ describe("App interactions", () => {
           settings: null,
           occupancy: null,
         };
+      }
       if (command === "local_task_history")
         return { items: [], before: null, unreadable: 0 };
       throw Error("unexpected " + command);
@@ -199,9 +205,16 @@ describe("App interactions", () => {
       }),
     );
     await screen.findByText("项目资料核对");
-    expect(
-      screen.getByRole("complementary", { name: "工作导航" }),
-    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "编辑资料" }));
+    const description = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "项目说明",
+    });
+    await user.type(description, "，继续编辑");
+    finishRead();
+    await screen.findByRole("complementary", { name: "工作导航" });
+    expect(screen.getByRole("textbox", { name: "项目说明" })).toBe(description);
+    expect(description.value).toBe("项目资料核对，继续编辑");
+    await user.click(screen.getByRole("button", { name: "取消编辑" }));
     await user.click(screen.getByRole("button", { name: "查看项目工作" }));
     await screen.findByRole("heading", { level: 1, name: "AgentTerm" });
     await user.click(screen.getByRole("button", { name: "全部项目" }));

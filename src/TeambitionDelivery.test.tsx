@@ -132,6 +132,13 @@ function view(stage: string, hold: string | null = null) {
         revision: 9,
         head: sha,
         projectId: "fixture",
+        projectContext: {
+          version: "d".repeat(64),
+          description: "",
+          executionContext: "",
+          resources: [],
+          members: [],
+        },
         item: null,
         hold,
         disposition: null,
@@ -712,6 +719,38 @@ it("routes the inbox to the pending approval and can hide properties without hid
   expect(
     detail.getByRole("complementary", { name: "任务属性和执行日志" }),
   ).toBeTruthy();
+});
+
+it("lets an operator return a legacy plan missing the project snapshot", async () => {
+  const current = view("planApproval");
+  const active = current.active;
+  invoke.mockResolvedValue({
+    ...current,
+    active: {
+      ...active,
+      task: {
+        ...active.task,
+        flow: { ...active.task.flow, projectContext: undefined },
+      },
+    },
+  });
+  listen.mockResolvedValue(() => {});
+  render(<TeambitionDelivery projects={[]} onChooseProject={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "查看当前任务" }));
+  const detail = within(await screen.findByRole("region", { name: "联测 A" }));
+  expect(detail.queryByRole("button", { name: "确认这版方案" })).toBeNull();
+  expect(detail.getByText(/这版方案缺少项目资料快照/)).toBeTruthy();
+  fireEvent.click(detail.getByRole("button", { name: "退回方案" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("delivery_action", {
+      request: expect.objectContaining({
+        id,
+        target: planVersion,
+        revision: 9,
+        action: "republishPlan",
+      }),
+    }),
+  );
 });
 
 it("shows the queued task and sends only the displayed plan version for confirmation", async () => {

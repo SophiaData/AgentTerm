@@ -179,21 +179,18 @@ impl Engine<'_> {
             self.save(task)?;
         }
         api.verify_issue(task)?;
-        let path = self.project.to_string_lossy();
-        if !self
-            .projects
-            .list()?
-            .iter()
-            .any(|project| project.id == path)
-        {
-            return Err("请先在 AgentTerm 项目列表登记配置中的仓库".into());
-        }
+        let previous = task.flow.as_ref().map(|flow| flow.project_id.as_str());
+        let registration = crate::project_context::registered_execution_project(
+            self.projects,
+            self.project,
+            previous,
+        )?;
         if task.flow.is_none() {
             task.flow = Some(intake::initialize_task(
                 self.config.data_dir.as_deref().unwrap_or(self.root),
                 self.config,
                 self.project,
-                path.to_string(),
+                registration.id,
                 task,
             )?);
             self.save(task)?;
@@ -201,7 +198,8 @@ impl Engine<'_> {
         if !self.active_window() {
             return Ok(());
         }
-        match ledger.claim(&task.id(), &path, &self.state.owner_id) {
+        let project_id = &task.flow.as_ref().ok_or("缺少接单流程")?.project_id;
+        match ledger.claim(&task.id(), project_id, &self.state.owner_id) {
             Ok(snapshot) => {
                 task.flow.as_mut().ok_or("缺少接单流程")?.generation = snapshot.generation;
                 self.save(task)
@@ -426,6 +424,9 @@ impl Engine<'_> {
                 self.project,
             ) {
                 Ok(context) => Some(context),
+                Err(error) if crate::project_context::retryable_context_read(&error) => {
+                    return Ok(());
+                }
                 Err(error) => return self.hold(task, error),
             }
         } else {

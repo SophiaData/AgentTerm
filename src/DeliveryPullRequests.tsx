@@ -62,11 +62,19 @@ const shortTime = new Intl.DateTimeFormat("zh-CN", {
 });
 const sha = /^[a-f0-9]{40}$/;
 
+class StaleReceipt extends Error {
+  readonly kind = "stale";
+}
+
 function checked(value: Snapshot, source: Props, selection: Selection | null) {
   if (
     value?.scope !== source.scope ||
     value.taskId !== source.taskId ||
-    value.issue !== source.issue ||
+    value.issue !== source.issue
+  ) {
+    throw new StaleReceipt("GitHub 回执与当前任务不符。");
+  }
+  if (
     !Number.isFinite(Date.parse(value.checkedAt)) ||
     !Array.isArray(value.pulls) ||
     !value.pulls.every(
@@ -82,31 +90,38 @@ function checked(value: Snapshot, source: Props, selection: Selection | null) {
         sha.test(p.headRefOid),
     )
   ) {
-    throw Error("GitHub 回执与当前任务不符。");
+    throw Error("GitHub 返回的 PR 列表不完整，请重试。");
   }
   const s = value.section;
   if (!selection && s === null) return value;
   if (
-    selection &&
-    s &&
-    s.id === selection.id &&
-    s.head === selection.head &&
-    s.tab === selection.tab &&
-    value.pulls.some((p) => p.id === s.id && p.headRefOid === s.head) &&
-    Array.isArray(s.rows) &&
-    s.rows.every(
+    !selection ||
+    !s ||
+    s.id !== selection.id ||
+    s.head !== selection.head ||
+    s.tab !== selection.tab ||
+    !value.pulls.some((p) => p.id === s.id && p.headRefOid === s.head)
+  ) {
+    throw new StaleReceipt("PR 回执与所选提交不符。");
+  }
+  if (
+    !Array.isArray(s.rows) ||
+    !s.rows.every(
       (r) =>
         r &&
         typeof r.id === "string" &&
         typeof r.label === "string" &&
         (r.state === null || typeof r.state === "string") &&
         (r.at === null || Number.isFinite(Date.parse(r.at))) &&
-        (r.commit === null || sha.test(r.commit)) &&
-        (s.tab !== "checks" || r.commit === s.head),
+        (r.commit === null || sha.test(r.commit)),
     )
-  )
-    return value;
-  throw Error("PR 检查或评审回执与所选提交不符。");
+  ) {
+    throw Error("GitHub 返回的 PR 记录不完整，请重试。");
+  }
+  if (s.tab === "checks" && s.rows.some((r) => r.commit !== s.head)) {
+    throw new StaleReceipt("PR 检查回执与所选提交不符。");
+  }
+  return value;
 }
 
 export default function DeliveryPullRequests(props: Props) {
@@ -122,7 +137,8 @@ function BoundPullRequests(source: Props) {
   const [open, setOpen] = useState(false);
   const [data, setData] = useState<Snapshot>();
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState("");
+  const [readError, setReadError] = useState("");
+  const [openError, setOpenError] = useState("");
   const [desired, setDesired] = useState<Selection | null>(null);
   const ticket = useRef(0);
   useEffect(
@@ -132,11 +148,28 @@ function BoundPullRequests(source: Props) {
     [],
   );
 
+  function showFailure(reason: unknown, report: (message: string) => void) {
+    if (typeof reason === "object" && reason !== null) {
+      if ("kind" in reason && reason.kind === "stale") {
+        setData(undefined);
+        setDesired(null);
+        setReadError("");
+      }
+      if ("message" in reason && typeof reason.message === "string") {
+        report(reason.message);
+        return;
+      }
+    }
+    report(String(reason));
+  }
+
   async function read(selection: Selection | null) {
     const current = ++ticket.current;
     setDesired(selection);
     setPending(true);
-    setError("");
+    setReadError("");
+    setOpenError("");
+    setData((prior) => (prior?.section ? { ...prior, section: null } : prior));
     try {
       const result = await invoke<Snapshot>("delivery_pull_requests", {
         ...source,
@@ -145,10 +178,7 @@ function BoundPullRequests(source: Props) {
       if (ticket.current === current)
         setData(checked(result, source, selection));
     } catch (err) {
-      if (ticket.current === current) {
-        setData(undefined);
-        setError(String(err));
-      }
+      if (ticket.current === current) showFailure(err, setReadError);
     } finally {
       if (ticket.current === current) setPending(false);
     }
@@ -156,7 +186,7 @@ function BoundPullRequests(source: Props) {
   async function openPull(pull: Pull) {
     const current = ++ticket.current;
     setPending(true);
-    setError("");
+    setOpenError("");
     try {
       await invoke("open_delivery_pull_request", {
         ...source,
@@ -164,10 +194,7 @@ function BoundPullRequests(source: Props) {
         head: pull.headRefOid,
       });
     } catch (err) {
-      if (ticket.current === current) {
-        setData(undefined);
-        setError(String(err));
-      }
+      if (ticket.current === current) showFailure(err, setOpenError);
     } finally {
       if (ticket.current === current) setPending(false);
     }
@@ -192,7 +219,6 @@ function BoundPullRequests(source: Props) {
             ticket.current++;
             setPending(false);
           } else {
-            setData(undefined);
             void read(null);
           }
           setOpen(!open);
@@ -203,7 +229,9 @@ function BoundPullRequests(source: Props) {
       {open && (
         <>
           {pending && <p role="status">正在核对 GitHub…</p>}
-          {error && <p role="alert">{error}</p>}
+          {(openError || readError) && (
+            <p role="alert">{openError || readError}</p>
+          )}
           {data && (
             <p className="delivery-property-empty">
               上次核对{" "}
@@ -212,7 +240,9 @@ function BoundPullRequests(source: Props) {
               </time>
             </p>
           )}
-          {data && !data.pulls.length && <p>此 Issue 暂无关联 PR。</p>}
+          {data && !data.pulls.length && !readError && !pending && (
+            <p>此 Issue 暂无关联 PR。</p>
+          )}
           {data?.pulls.map((p) => (
             <div className="delivery-pr" key={p.id}>
               <button
@@ -287,9 +317,9 @@ function BoundPullRequests(source: Props) {
             type="button"
             className="delivery-text-button"
             disabled={pending}
-            onClick={() => void read(null)}
+            onClick={() => void read(readError ? desired : null)}
           >
-            刷新关联 PR
+            {readError && desired ? `重试${tabs[desired.tab]}` : "刷新关联 PR"}
           </button>
         </>
       )}

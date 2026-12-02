@@ -509,6 +509,9 @@ pub(super) struct Workflow {
     pub reported: Option<String>,
     pub report: Option<Report>,
     pub attempts: Vec<Attempt>,
+    /// Attempt log offset immediately after the last human rejection of a plan.
+    #[serde(default)]
+    pub plan_cycle_start: usize,
     pub feedback: Option<String>,
     pub hold: Option<String>,
     pub disposition: Option<String>,
@@ -545,6 +548,7 @@ impl Workflow {
             reported: None,
             report: None,
             attempts: Vec::new(),
+            plan_cycle_start: 0,
             feedback: None,
             hold: None,
             disposition: None,
@@ -628,7 +632,14 @@ impl Workflow {
     }
 
     pub(super) fn tries(&self, step: &str) -> usize {
+        let start = if step == "plan" {
+            self.plan_cycle_start
+        } else {
+            0
+        };
         self.attempts
+            .get(start..)
+            .unwrap_or(&self.attempts)
             .iter()
             .filter(|attempt| attempt.step == step && attempt.outcome != Outcome::Interrupted)
             .count()
