@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -751,6 +752,93 @@ it("lets an operator return a legacy plan missing the project snapshot", async (
       }),
     }),
   );
+});
+
+it("keeps the narrow task and its draft when opening properties or work navigation", async () => {
+  let narrow = true;
+  const media = new EventTarget();
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: narrow && query === "(max-width: 767px)",
+    addEventListener: media.addEventListener.bind(media),
+    removeEventListener: media.removeEventListener.bind(media),
+  }));
+  try {
+    listen.mockResolvedValue(() => {});
+    invoke.mockResolvedValue(view("planApproval"));
+    inboxRead.mockReturnValue(inboxWith(id, "联测 A"));
+    inboxUpdate.mockReturnValue(inboxWith(id, "联测 A", true));
+    render(
+      <TeambitionDelivery
+        compactNavigation
+        appNavigation
+        projects={[]}
+        onChooseProject={() => {}}
+      />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "查看当前任务" }),
+    );
+    const task = within(await screen.findByRole("region", { name: "联测 A" }));
+    const draft = await task.findByRole<HTMLTextAreaElement>("textbox", {
+      name: "留言内容",
+    });
+    fireEvent.change(draft, { target: { value: "这条留言还没发送" } });
+    const toggle = task.getByRole("button", { name: "切换任务属性" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      screen.queryByRole("dialog", { name: "任务属性和执行日志" }),
+    ).toBeNull();
+    toggle.focus();
+    fireEvent.click(toggle);
+    const sheet = screen.getByRole("dialog", { name: "任务属性和执行日志" });
+    expect(document.activeElement).toBe(
+      within(sheet).getByRole("button", { name: "关闭任务属性" }),
+    );
+    fireEvent(sheet, new Event("cancel", { bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    const opener = task.getByRole("button", { name: "展开工作导航" });
+    fireEvent.click(opener);
+    const sidebar = within(
+      screen.getByRole("complementary", { name: "工作导航" }),
+    );
+    fireEvent.keyDown(sidebar.getByRole("button", { name: "关闭工作导航" }), {
+      key: "Escape",
+    });
+    expect(document.activeElement).toBe(opener);
+    fireEvent.click(opener);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^打开任务 联测 A，/ }),
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        task.getByRole("heading", { name: "联测 A" }),
+      ),
+    );
+    opener.focus();
+    act(() => {
+      narrow = false;
+      media.dispatchEvent(new Event("change"));
+    });
+    expect(document.activeElement).toBe(
+      task.getByRole("button", { name: "返回队列" }),
+    );
+    act(() => {
+      narrow = true;
+      media.dispatchEvent(new Event("change"));
+    });
+    expect(document.activeElement).toBe(opener);
+    expect(task.getByRole("textbox", { name: "留言内容" })).toBe(draft);
+    expect(draft.value).toBe("这条留言还没发送");
+    fireEvent.click(task.getByLabelText("更多任务操作"));
+    fireEvent.click(task.getByRole("button", { name: "返回队列" }));
+    expect(screen.queryByRole("region", { name: "联测 A" })).toBeNull();
+    expect(
+      invoke.mock.calls.some(([command]) => command === "delivery_action"),
+    ).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("shows the queued task and sends only the displayed plan version for confirmation", async () => {

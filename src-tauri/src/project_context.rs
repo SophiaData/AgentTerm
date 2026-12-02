@@ -346,6 +346,16 @@ fn registry_lock(path: &Path) -> Result<Option<journal::JournalLock>, String> {
         .map_err(lock_error)
 }
 
+fn registry_bytes_before_list(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    // Writers keep this lock across both archive renames. Release it before
+    // ProjectStore::list takes the same lock to validate its own snapshot.
+    let Some(_guard) = registry_lock(path)? else {
+        // The store distinguishes first use from a persisted registry missing its lock.
+        return Ok(None);
+    };
+    registry_bytes(path)
+}
+
 // A re-registration at the same path has a different birth revision. Follow the
 // registry's contiguous archived snapshots if a compaction cut through this lifetime.
 struct Window {
@@ -497,7 +507,7 @@ fn with_registration<T>(
     use_project: impl FnOnce(Project, &str, RegistrySnapshot<'_>) -> Result<T, String>,
 ) -> Result<T, String> {
     let registry = root.join(REGISTRY);
-    let previous = registry_bytes(&registry)?;
+    let previous = registry_bytes_before_list(&registry)?;
     let rows = projects.list().map_err(|reason| {
         if reason != STORE_LOCK_ERROR {
             return reason;
@@ -1105,6 +1115,104 @@ mod tests {
                 .version,
             planned.version
         );
+    }
+
+    #[test]
+    fn planning_retries_between_archive_renames_and_reads_the_installed_snapshot() {
+        let f = Fixture::new();
+        let root = f.dir.path();
+        let registry = root.join(REGISTRY);
+        let checkout = Path::new(&f.project.path);
+        let read_plan = || read_execution_context(root, &f.store, &f.project.id, checkout);
+        let planned = read_plan().unwrap();
+        let candidate = journal::companion(&registry, ".compact-1.tmp");
+        let archive = journal::companion(&registry, ".archive-1");
+        let marker = journal::companion(&registry, ".compacting");
+        {
+            let _writer = journal::lock(&journal::companion(&registry, ".lock"), false).unwrap();
+            let projects = std::slice::from_ref(&f.project);
+            let revision = 2_u64;
+            let row = serde_json::json!({ "schema": 2, "revision": revision, "projects": projects,
+                "sha256": hash(&serde_json::to_vec(&(revision, projects)).unwrap()) });
+            let mut bytes = serde_json::to_vec(&row).unwrap();
+            bytes.push(b'\n');
+            fs::write(&candidate, bytes).unwrap();
+            fs::write(
+                &marker,
+                format!("{REGISTRY}.compact-1.tmp\n{REGISTRY}.archive-1\n"),
+            )
+            .unwrap();
+            // Reproduce the former reader's metadata check and open on opposite sides of the rename.
+            assert!(plain(&registry).unwrap());
+            fs::rename(&registry, &archive).unwrap();
+            assert_eq!(
+                journal::read_bytes(&registry, REGISTRY_LIMIT)
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::NotFound
+            );
+
+            assert_eq!(
+                registry_bytes_before_list(&registry).unwrap_err(),
+                REGISTRY_BUSY
+            );
+            assert!(retryable_context_read(&read_plan().unwrap_err()));
+            assert!(!registry.exists() && candidate.is_file() && archive.is_file());
+            journal::recover_interrupted(&registry).unwrap();
+        }
+        assert_eq!(read_plan().unwrap(), planned);
+    }
+
+    #[test]
+    fn missing_registry_missing_lock_and_unregistered_project_keep_their_errors() {
+        let f = Fixture::new();
+        let root = f.dir.path();
+        let registry = root.join(REGISTRY);
+        let checkout = Path::new(&f.project.path);
+        let read_plan = |id: &str| read_execution_context(root, &f.store, id, checkout);
+        assert_eq!(read_plan("absent").unwrap_err(), UNREGISTERED);
+
+        let lock = journal::companion(&registry, ".lock");
+        let saved_registry = root.join("saved-registry");
+        fs::rename(&registry, &saved_registry).unwrap();
+        assert_eq!(read_plan(&f.project.id).unwrap_err(), UNREGISTERED);
+        fs::rename(&lock, root.join("saved-lock")).unwrap();
+        assert_eq!(read_plan(&f.project.id).unwrap_err(), UNREGISTERED);
+        assert!(!registry.exists() && !lock.exists());
+
+        fs::rename(saved_registry, &registry).unwrap();
+        let error = read_plan(&f.project.id).unwrap_err();
+        assert!(error.contains("缺少锁文件"));
+        assert!(!retryable_context_read(&error));
+    }
+
+    #[test]
+    fn persistent_permission_errors_are_not_retryable() {
+        assert!(!retryable_context_read(&lock_error(
+            ErrorKind::PermissionDenied.into()
+        )));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let f = Fixture::new();
+            let path = f.dir.path().join(REGISTRY);
+            let original = fs::metadata(&path).unwrap().permissions();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+            // A privileged test runner can read mode-000 files.
+            if fs::File::open(&path).is_err_and(|error| error.kind() == ErrorKind::PermissionDenied)
+            {
+                let error = read_execution_context(
+                    f.dir.path(),
+                    &f.store,
+                    &f.project.id,
+                    Path::new(&f.project.path),
+                )
+                .unwrap_err();
+                assert_eq!(error, "项目列表读取失败。");
+                assert!(!retryable_context_read(&error));
+            }
+            fs::set_permissions(path, original).unwrap();
+        }
     }
 
     #[test]

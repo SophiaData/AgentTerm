@@ -3650,6 +3650,87 @@ h2 {
   padding: 12px clamp(14px, 1.25cqi, 24px);
 }
 
+.delivery-properties-sheet {
+  position: fixed;
+  inset: 0 0 0 auto;
+  box-sizing: border-box;
+  width: min(24rem, 88vw);
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 0;
+  border-left: 1px solid var(--delivery-divider);
+  background: var(--delivery-surface);
+  color: inherit;
+  font: inherit;
+}
+.delivery-properties-sheet::backdrop {
+  background: var(--color-backdrop);
+}
+.delivery-properties-close {
+  float: right;
+}
+.delivery-properties-sheet .delivery-property-section {
+  display: block;
+  padding-block-end: 12px;
+  margin-block-end: 12px;
+  border-bottom: 1px solid var(--delivery-divider);
+}
+
+@media (max-width: 767px) {
+  .agentterm-shell:has(.delivery-workspace[data-narrow-detail]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .agentterm-shell:has(.delivery-workspace[data-narrow-detail]) > .app-rail {
+    display: none;
+  }
+  .agentterm-shell:has(
+      .delivery-workspace[data-narrow-detail][data-navigation="open"]
+    )
+    > .app-rail {
+    display: flex;
+    position: absolute;
+    z-index: 8;
+    inset: 0 auto 0 0;
+    box-sizing: border-box;
+    width: 56px;
+  }
+  .delivery-workspace[data-narrow-detail] .delivery-sidebar {
+    inset: 0 auto 0 56px;
+    width: min(17.5rem, calc(100% - 68px));
+    max-width: none;
+    border-block: 0;
+    border-inline-start: 0;
+    border-radius: 0;
+  }
+  .delivery-workspace[data-narrow-detail] .delivery-sidebar-title {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .delivery-workspace[data-narrow-detail] .delivery-main {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+  }
+  .delivery-workspace[data-narrow-detail] .delivery-inspector[data-page] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .delivery-workspace[data-narrow-detail]
+    .delivery-detail-content
+    .delivery-inspector-scroll {
+    padding-inline: 22px;
+    padding-block-start: 22px;
+  }
+  .delivery-workspace[data-narrow-detail] .delivery-detail-content {
+    scrollbar-gutter: auto;
+  }
+}
+
 .delivery-property-section {
   padding: 0 0 12px;
   margin-bottom: 12px;

@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -40,6 +41,90 @@ import { displayPath } from "./projects/displayPath";
 import type { Project } from "./projects/types";
 import { badgeLabel, type ToolStatus } from "./tools/types";
 import { phaseLabels } from "./workbenchState";
+
+const narrowTaskQuery = "(max-width: 767px)";
+function subscribeTaskWidth(changed: () => void) {
+  const media = window.matchMedia?.(narrowTaskQuery);
+  media?.addEventListener("change", changed);
+  return () => media?.removeEventListener("change", changed);
+}
+const narrowTaskWidth = () =>
+  window.matchMedia?.(narrowTaskQuery).matches ?? false;
+
+function TaskProperties({
+  narrow,
+  open,
+  onClose,
+  children,
+}: {
+  narrow: boolean;
+  open: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const sheet = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    if (!narrow || !open || !sheet.current) return;
+    const dialog = sheet.current;
+    const trigger = document.activeElement;
+    dialog.showModal();
+    dialog.querySelector<HTMLButtonElement>("button")?.focus();
+    return () => {
+      dialog.close();
+      if (
+        trigger instanceof HTMLElement &&
+        trigger.isConnected &&
+        !trigger.closest("[hidden]")
+      ) {
+        trigger.focus({ preventScroll: true });
+      }
+    };
+  }, [narrow, open]);
+  const props = {
+    id: "delivery-task-properties",
+    "aria-label": "任务属性和执行日志",
+  };
+  if (!narrow)
+    return (
+      <aside {...props} className="delivery-detail-properties" hidden={!open}>
+        {children}
+      </aside>
+    );
+  return (
+    <dialog
+      {...props}
+      ref={sheet}
+      className="delivery-properties-sheet"
+      onKeyDown={(event) => event.stopPropagation()}
+      onCancel={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }}
+      onClick={(event) => {
+        if (event.target !== event.currentTarget) return;
+        const bounds = event.currentTarget.getBoundingClientRect();
+        if (
+          event.clientX < bounds.left ||
+          event.clientX >= bounds.right ||
+          event.clientY < bounds.top ||
+          event.clientY >= bounds.bottom
+        )
+          onClose();
+      }}
+    >
+      <button
+        type="button"
+        className="delivery-icon-button delivery-properties-close"
+        aria-label="关闭任务属性"
+        onClick={onClose}
+      >
+        <DeliveryIcon name="close" />
+      </button>
+      {children}
+    </dialog>
+  );
+}
 
 async function invoke<T>(
   command: string,
@@ -1006,8 +1091,18 @@ export default function TeambitionDelivery({
     setNavigation({ compact: compactNavigation, open });
   const localNavigationToggle = useRef<HTMLButtonElement>(null);
   const navigationToggle = appWorkButton ?? localNavigationToggle;
+  const detailNavigationToggle = useRef<HTMLButtonElement>(null);
+  const restoreNavigationFocus = useRef(false);
   const workSidebar = useRef<HTMLElement>(null);
   const panes = useWorkPaneResize();
+  useLayoutEffect(() => {
+    if (!navigationOpen && restoreNavigationFocus.current) {
+      restoreNavigationFocus.current = false;
+      (detailNavigationToggle.current ?? navigationToggle.current)?.focus({
+        preventScroll: true,
+      });
+    }
+  }, [navigationOpen, navigationToggle]);
   useEffect(() => {
     onNavigationChange?.(
       visible && view?.supported ? navigationOpen : undefined,
@@ -1030,6 +1125,31 @@ export default function TeambitionDelivery({
     key: string | null;
   }>();
   const [propertiesHidden, setPropertiesHidden] = useState(false);
+  const narrowTask = useSyncExternalStore(subscribeTaskWidth, narrowTaskWidth);
+  const [sheetTask, setSheetTask] = useState<string | null>(null);
+  useEffect(() => {
+    if (
+      sheetTask &&
+      (!visible ||
+        projectPage ||
+        !narrowTask ||
+        !compactNavigation ||
+        toolPanel ||
+        catalogScope ||
+        selectedId !== sheetTask)
+    ) {
+      setSheetTask(null);
+    }
+  }, [
+    sheetTask,
+    visible,
+    projectPage,
+    narrowTask,
+    compactNavigation,
+    toolPanel,
+    catalogScope,
+    selectedId,
+  ]);
   const taskMenu = useRef<HTMLDetailsElement>(null);
   const [lookup, setLookup] = useState<Lookup>();
   const requestId = useRef(0);
@@ -1136,6 +1256,7 @@ export default function TeambitionDelivery({
     toolPanel,
     selectedId,
     localPage,
+    navigationOpen,
     navigationToggle,
     catalogScope,
     catalogHost,
@@ -1273,6 +1394,8 @@ export default function TeambitionDelivery({
   useEffect(() => {
     if (!visible || !requestedAction || !view?.supported) return;
     if (requestedAction.kind === "toggleNavigation") {
+      if (navigationOpen && detailNavigationToggle.current)
+        restoreNavigationFocus.current = true;
       setNavigationOpen(!navigationOpen);
     } else if (requestedAction.kind === "create") {
       setCatalogScope(null);
@@ -1504,6 +1627,21 @@ export default function TeambitionDelivery({
   const localOpen = !!localPage && !toolPanel;
   const managedInspector =
     inspectorOpen && !localOpen && (!selected?.submission || toolPanel);
+  const narrowDetail =
+    narrowTask &&
+    compactNavigation &&
+    !!managedInspector &&
+    detailOpen &&
+    visible &&
+    !catalogOpen &&
+    !projectPage;
+  const propertiesOpen = narrowDetail
+    ? sheetTask === selected?.id
+    : !propertiesHidden;
+  const closeNavigation = () => {
+    restoreNavigationFocus.current = true;
+    setNavigationOpen(false);
+  };
   const issue = selected?.task.registration.issue;
   const lastRun = selectedFlow?.attempts.at(-1);
   const configuredAgent = assignedAgent(selectedFlow ?? null, settings);
@@ -1600,6 +1738,7 @@ export default function TeambitionDelivery({
     selected && !selected.local && nextTaskStep(selected, view, occupantTitle);
 
   const selectTask = (id: string) => {
+    setSheetTask(null);
     if (projectPage) onShowWork?.();
     setCatalogScope(null);
     if (compactNavigation && navigationOpen) setNavigationOpen(false);
@@ -1610,6 +1749,10 @@ export default function TeambitionDelivery({
     }
     if (taskMenu.current) taskMenu.current.open = false;
     if (id === selectedId && !toolPanel && !projectPage) {
+      if (compactNavigation && navigationOpen) {
+        focusTarget.current = { area: "detail", id };
+        return;
+      }
       if (inspectorScroll.current) inspectorScroll.current.scrollTop = 0;
       if (detailPage.current) detailPage.current.scrollTop = 0;
       (localPage ? localHeading.current : detailHeading.current)?.focus({
@@ -1641,6 +1784,7 @@ export default function TeambitionDelivery({
     }
   };
   const closeInspector = () => {
+    setSheetTask(null);
     focusTarget.current = {
       area: toolPanel ? (selected ? "detail" : "toolbar") : "list",
       id: selected?.id,
@@ -1800,6 +1944,7 @@ export default function TeambitionDelivery({
     <section
       className="delivery-workspace"
       {...panes.rootProps}
+      data-narrow-detail={narrowDetail || undefined}
       aria-label="Teambition 接单工作台"
       data-navigation={navigationOpen ? "open" : "closed"}
       data-compact={compactNavigation || undefined}
@@ -1808,8 +1953,7 @@ export default function TeambitionDelivery({
         if (event.defaultPrevented || event.nativeEvent.isComposing) return;
         if (event.key !== "Escape") return;
         if (compactNavigation && navigationOpen) {
-          setNavigationOpen(false);
-          navigationToggle.current?.focus();
+          closeNavigation();
         } else if (projectPage) return;
         else if (catalogOpen) closeCatalog();
         else if (inspectorOpen) closeInspector();
@@ -1915,10 +2059,7 @@ export default function TeambitionDelivery({
           type="button"
           className="delivery-navigation-backdrop"
           aria-label="收起工作导航"
-          onClick={() => {
-            setNavigationOpen(false);
-            navigationToggle.current?.focus();
-          }}
+          onClick={closeNavigation}
         />
       )}
       <aside
@@ -1930,6 +2071,16 @@ export default function TeambitionDelivery({
       >
         <div className="delivery-sidebar-title">
           <h2>工作</h2>
+          {narrowDetail && navigationOpen && (
+            <button
+              type="button"
+              className="delivery-icon-button"
+              aria-label="关闭工作导航"
+              onClick={closeNavigation}
+            >
+              <DeliveryIcon name="close" />
+            </button>
+          )}
         </div>
         <WorkInbox
           scope={view.workspaceScope}
@@ -2108,7 +2259,11 @@ export default function TeambitionDelivery({
         />
       )}
       {projectPanel}
-      <div className="delivery-main" hidden={projectPage}>
+      <div
+        className="delivery-main"
+        hidden={projectPage}
+        inert={(narrowDetail && navigationOpen) || undefined}
+      >
         <div
           className="work-view-catalog-host"
           ref={setCatalogHost}
@@ -2678,13 +2833,40 @@ export default function TeambitionDelivery({
               <div className="delivery-inspector-bar">
                 <button
                   type="button"
-                  className="delivery-toolbar-button delivery-back"
-                  aria-label={toolPanel ? "返回" : "返回队列"}
-                  title={toolPanel ? "返回" : "返回队列（Esc）"}
-                  onClick={closeInspector}
+                  ref={narrowDetail ? detailNavigationToggle : undefined}
+                  className={
+                    narrowDetail
+                      ? "delivery-icon-button"
+                      : "delivery-toolbar-button delivery-back"
+                  }
+                  aria-label={
+                    narrowDetail
+                      ? "展开工作导航"
+                      : toolPanel
+                        ? "返回"
+                        : "返回队列"
+                  }
+                  title={
+                    narrowDetail
+                      ? "展开工作导航"
+                      : toolPanel
+                        ? "返回"
+                        : "返回队列（Esc）"
+                  }
+                  aria-expanded={narrowDetail ? navigationOpen : undefined}
+                  aria-controls={
+                    narrowDetail ? "delivery-work-navigation" : undefined
+                  }
+                  onClick={
+                    narrowDetail
+                      ? () => setNavigationOpen(true)
+                      : closeInspector
+                  }
                 >
-                  <DeliveryIcon name="right" />
-                  <span>{toolPanel ? "返回" : currentViewLabel}</span>
+                  <DeliveryIcon name={narrowDetail ? "panel" : "right"} />
+                  {!narrowDetail && (
+                    <span>{toolPanel ? "返回" : currentViewLabel}</span>
+                  )}
                 </button>
                 {!toolPanel && selected && (
                   <>
@@ -2712,6 +2894,15 @@ export default function TeambitionDelivery({
                               taskMenu.current.open = false;
                           }}
                         >
+                          {narrowDetail && (
+                            <button
+                              type="button"
+                              className="delivery-text-button"
+                              onClick={closeInspector}
+                            >
+                              返回队列
+                            </button>
+                          )}
                           <div
                             className="delivery-neighbours"
                             aria-label="切换任务"
@@ -2754,8 +2945,13 @@ export default function TeambitionDelivery({
                         className="delivery-icon-button"
                         aria-label="切换任务属性"
                         title="切换任务属性"
-                        aria-expanded={!propertiesHidden}
-                        onClick={() => setPropertiesHidden(!propertiesHidden)}
+                        aria-expanded={propertiesOpen}
+                        aria-controls="delivery-task-properties"
+                        onClick={() => {
+                          if (narrowDetail)
+                            setSheetTask(propertiesOpen ? null : selected.id);
+                          else setPropertiesHidden(!propertiesHidden);
+                        }}
                       >
                         <DeliveryIcon name="panel" />
                       </button>
@@ -2916,7 +3112,7 @@ export default function TeambitionDelivery({
               ) : (
                 selected && (
                   <div className="delivery-detail-page" ref={detailPage}>
-                    {!propertiesHidden && (
+                    {!narrowDetail && !propertiesHidden && (
                       <WorkPaneResize
                         {...panes.properties}
                         controls="delivery-task-properties"
@@ -3120,11 +3316,10 @@ export default function TeambitionDelivery({
                         </section>
                       </div>
                     </div>
-                    <aside
-                      id="delivery-task-properties"
-                      className="delivery-detail-properties"
-                      aria-label="任务属性和执行日志"
-                      hidden={propertiesHidden}
+                    <TaskProperties
+                      narrow={narrowDetail}
+                      open={propertiesOpen}
+                      onClose={() => setSheetTask(null)}
                     >
                       <section className="delivery-property-section">
                         <h3>属性</h3>
@@ -3320,7 +3515,7 @@ export default function TeambitionDelivery({
                             issue={selected.task.registration.issue.number}
                           />
                         )}
-                    </aside>
+                    </TaskProperties>
                   </div>
                 )
               )}
