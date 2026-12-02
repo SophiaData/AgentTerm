@@ -2,6 +2,7 @@
 
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -17,6 +18,12 @@ import * as projectsModule from "./projects/useProjects";
 import * as updateRecoveryModule from "./updates/useUpdateRecovery";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
+HTMLDialogElement.prototype.showModal = function () {
+  this.open = true;
+};
+HTMLDialogElement.prototype.close = function () {
+  this.open = false;
+};
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 const swProps = vi.hoisted(() => ({
   latest: null as null | {
@@ -144,6 +151,68 @@ function mockLauncher(
 }
 
 describe("App interactions", () => {
+  it("opens the original task from global search and keeps it when switching modules", async () => {
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
+      "Windows NT 10.0",
+    );
+    const { start, close } = mockLauncher();
+    const item = {
+      id: "source-unique",
+      planVersion: null,
+      observedOnly: true,
+      task: {
+        source: { title: "搜索核对订单", note: "核对差额" },
+        eligible: true,
+        registration: { state: "linked", issue: { number: 72, closed: false } },
+        flow: null,
+      },
+    };
+    invoke.mockImplementation(async (command) => {
+      if (command === "delivery_view")
+        return {
+          supported: true,
+          enabled: false,
+          entries: [item],
+          active: null,
+          settings: null,
+          occupancy: null,
+        };
+      if (command === "local_task_history")
+        return { items: [], before: null, unreadable: 0 };
+      throw new Error("unexpected request " + command);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const rail = within(screen.getByRole("navigation", { name: "应用导航" }));
+    await user.click(rail.getByRole("button", { name: "团队" }));
+    fireEvent.keyDown(document, { key: "k", ctrlKey: true });
+    const popup = within(
+      await screen.findByRole("dialog", { name: "全局搜索" }),
+    );
+    const input = popup.getByRole("combobox");
+    await user.type(input, "#72");
+    await popup.findByRole("option", { name: /搜索核对订单/ });
+    await user.keyboard("{Enter}");
+    expect(
+      await screen.findByRole("heading", { name: "搜索核对订单" }),
+    ).toBeTruthy();
+    await user.click(rail.getByRole("button", { name: "设置" }));
+    await user.click(rail.getByRole("button", { name: "工作" }));
+    expect(
+      await screen.findByRole("heading", { name: "搜索核对订单" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("tablist", { name: "已打开的会话" })).toBeNull();
+    await user.click(rail.getByRole("button", { name: "返回会话" }));
+    expect(screen.getByRole("tab", { name: /Claude Code/ })).toBeTruthy();
+    expect(start).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    expect(
+      invoke.mock.calls.every(([cmd]) =>
+        ["local_task_history", "delivery_view"].includes(cmd),
+      ),
+    ).toBe(true);
+  });
+
   it("opens ended local work with its original history inside the same work navigation", async () => {
     vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
       "Windows NT 10.0",

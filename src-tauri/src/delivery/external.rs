@@ -154,6 +154,11 @@ struct TbTask {
     note: Option<String>,
 }
 
+pub(super) struct ListedTask {
+    pub source: Source,
+    pub parent_id: String,
+}
+
 impl TbTask {
     fn eligible(&self, config: &Config, identity: &Identity) -> bool {
         self.project_id == config.source_project
@@ -165,7 +170,7 @@ impl TbTask {
             && (config.only_task_ids.is_empty() || config.only_task_ids.contains(&self.task_id))
     }
 
-    fn source(self) -> Result<Source, String> {
+    fn listed(self) -> Result<ListedTask, String> {
         let note = self.note.unwrap_or_default();
         if !model::text(&self.content, 1024) || note.len() > 32 * 1024 {
             return Err("Teambition 任务标题或描述超出自动交付上限".into());
@@ -174,11 +179,17 @@ impl TbTask {
             "https://www.teambition.com/project/{}/tasks/scrum/task/{}",
             self.project_id, self.task_id
         );
-        Ok(Source {
-            id: self.task_id,
-            title: self.content,
-            note,
-            url,
+        Ok(ListedTask {
+            source: Source {
+                id: self.task_id,
+                title: self.content,
+                note,
+                url,
+            },
+            parent_id: self
+                .parent_task_id
+                .filter(|id| model::tb_id(id))
+                .ok_or("子任务缺少父任务编号")?,
         })
     }
 }
@@ -208,7 +219,7 @@ impl Sources<'_> {
         Ok(identity)
     }
 
-    pub(super) fn list(&self, identity: &Identity) -> Result<Vec<Source>, String> {
+    pub(super) fn list(&self, identity: &Identity) -> Result<Vec<ListedTask>, String> {
         let tql = format!(
             "projectId = \"{}\" AND executorId = me() AND isDone = false ORDER BY updated DESC",
             self.config.source_project
@@ -236,12 +247,12 @@ impl Sources<'_> {
             let previous = seen.len();
             for row in page.result {
                 if seen.insert(row.task_id.clone()) && row.eligible(self.config, identity) {
-                    eligible.push(row.source()?);
+                    eligible.push(row.listed()?);
                 }
             }
             token = page.next_page_token.filter(|value| !value.is_empty());
             if token.is_none() {
-                eligible.sort_by(|a, b| a.id.cmp(&b.id));
+                eligible.sort_by(|a, b| a.source.id.cmp(&b.source.id));
                 return Ok(eligible);
             }
             if seen.len() == previous {
@@ -279,17 +290,24 @@ impl Sources<'_> {
         Ok(page.result)
     }
 
-    pub(super) fn sources(&self, ids: &[&str], identity: &Identity) -> Result<Vec<Source>, String> {
+    pub(super) fn sources(
+        &self,
+        ids: &[&str],
+        identity: &Identity,
+    ) -> Result<Vec<ListedTask>, String> {
         let fields = format!("{TB_FIELDS},note");
         self.details(ids, &fields)?
             .into_iter()
             .filter(|row| row.eligible(self.config, identity))
-            .map(TbTask::source)
+            .map(TbTask::listed)
             .collect()
     }
 
     pub(super) fn source(&self, id: &str, identity: &Identity) -> Result<Option<Source>, String> {
-        Ok(self.sources(&[id], identity)?.pop())
+        Ok(self
+            .sources(&[id], identity)?
+            .pop()
+            .map(|entry| entry.source))
     }
 
     pub(super) fn inspect(&self, id: &str) -> Result<(String, Option<String>), String> {

@@ -757,4 +757,76 @@ describe("task workbench", () => {
     expect(html).toContain("此步骤未通过");
     expect(html).not.toContain("验收未通过");
   });
+  it("shows a submitted worker result and the outstanding independent review in the step navigator", () => {
+    const current = view();
+    current.document!.events = [end];
+    render(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    const nav = screen.getByRole("navigation", { name: "步骤导航" });
+    const labels = Array.from(nav.querySelectorAll("li"), (step) => [
+      step.querySelector(".step-progress-label")?.textContent,
+      step.querySelector(".step-progress-state")?.textContent,
+    ]);
+    expect(labels).toEqual([
+      ["任务计划", "已保存"],
+      ["执行", "结果已提交"],
+      ["独立验收", "尚未开始"],
+    ]);
+  });
+  it("surfaces the current phase, blocker and next step in the detail overview", () => {
+    const current = view();
+    current.ledger.active!.phase = "running";
+    current.document!.events = [
+      { ...start, state: "blocked", summary: "等待补充信息" },
+    ];
+    const html = renderToStaticMarkup(
+      <TaskCard
+        detail
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+      />,
+    );
+    expect(html).toContain("阶段概览");
+    expect(html).toContain("当前阶段");
+    expect(html).toContain("执行中");
+    expect(html).toContain("卡点");
+    expect(html).toContain("等待补充信息");
+    expect(html).toContain("下一步");
+  });
+  it("reports no known blocker when nothing is blocked or failed", () => {
+    const current = view();
+    current.ledger.active!.phase = "waitingInput";
+    const html = renderToStaticMarkup(
+      <TaskCard
+        detail
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+      />,
+    );
+    expect(html).toContain("无已知卡点");
+  });
+  it("reflects a failed step in both the navigator tone and the blocker summary", () => {
+    const current = view();
+    current.ledger.active!.phase = "running";
+    current.document!.events = [
+      { ...start, state: "failed", summary: "启动失败" },
+    ];
+    const html = renderToStaticMarkup(
+      <TaskCard
+        detail
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+      />,
+    );
+    expect(html).toContain("step-tone-failed");
+    expect(html).toContain("未通过");
+    expect(html).toContain("未通过，需重新执行或补充");
+  });
 });

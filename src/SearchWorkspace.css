@@ -1,0 +1,124 @@
+.search-palette {
+  position: fixed;
+  inset: 20dvh 0 auto;
+  margin: 0 auto;
+  padding: 0;
+  width: min(640px, calc(100vw - 24px));
+  max-width: none;
+  max-height: calc(80dvh - 12px);
+  overflow: auto;
+  color: var(--color-foreground);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  box-shadow: 0 16px 60px var(--color-shadow);
+}
+.search-palette::backdrop {
+  background: rgb(0 0 0 / 28%);
+}
+.search-line,
+.search-option,
+.search-keys,
+.search-alert {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.search-line {
+  padding: 0 14px;
+  height: 48px;
+  border-bottom: 1px solid var(--color-border);
+}
+.search-line input {
+  flex: 1;
+  min-width: 0;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  outline: none;
+  font: inherit;
+  font-size: 14px;
+}
+.search-line input:focus-visible {
+  outline: none;
+}
+.search-line:focus-within {
+  box-shadow: inset 0 -1px var(--color-accent-border);
+}
+.search-palette button {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.search-palette kbd {
+  padding: 1px 4px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  color: var(--color-muted);
+  font: inherit;
+  font-size: 11px;
+}
+.search-list {
+  max-height: min(440px, 55dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+}
+.search-group {
+  padding: 3px 0;
+}
+.search-group-title {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 4px 9px;
+  color: var(--color-muted);
+}
+.search-option {
+  min-height: 28px;
+  padding: 3px 8px;
+  gap: 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.search-option[aria-selected="true"] {
+  background: var(--color-surface-selected);
+}
+.search-option span,
+.search-option small {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.search-option span {
+  flex: 1;
+}
+.search-option small {
+  max-width: 42%;
+  font-size: 11px;
+  color: var(--color-muted);
+}
+.search-keys {
+  justify-content: flex-end;
+  border-top: 1px solid var(--color-border);
+  padding: 7px 12px;
+  font-size: 11px;
+  color: var(--color-muted);
+}
+.search-keys button,
+.search-alert span {
+  margin-right: auto;
+}
+.search-empty,
+.search-status,
+.search-alert {
+  margin: 0;
+  padding: 10px 14px;
+  font-size: 13px;
+  color: var(--color-muted);
+}
+.search-alert {
+  color: var(--color-danger-soft-text);
+}

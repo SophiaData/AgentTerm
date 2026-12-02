@@ -132,6 +132,67 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
+it("opens a scanned child from its parent and creates another child with a separate draft", async () => {
+  const base = view("planApproval");
+  const child = { ...base.entries[0], id: "e".repeat(24) };
+  const current = {
+    ...base,
+    entries: [child],
+    parentIds: { [child.id]: id },
+    submissions: { context: "fixture", entries: [] },
+  };
+  const rootDraft = JSON.stringify({
+    input: {
+      id: "d".repeat(32),
+      title: "全局待核对登记",
+      note: "",
+      parentId: "f".repeat(24),
+      typeId: "2".repeat(24),
+    },
+    typeName: "任务",
+    sent: true,
+  });
+  localStorage.setItem("agentterm-task-create:fixture", rootDraft);
+  invoke.mockImplementation(async (command) => {
+    if (command === "delivery_view") return current;
+    if (command === "task_creation_options")
+      return {
+        types: [{ id: "2".repeat(24), name: "任务", required: [] }],
+        parents: [],
+        nextPageToken: null,
+      };
+    throw Error(command);
+  });
+  listen.mockResolvedValue(() => {});
+  render(<TeambitionDelivery projects={[]} onChooseProject={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: /联测 A · #7/ }));
+  const related = within(await screen.findByRole("region", { name: "子任务" }));
+  fireEvent.click(related.getByRole("button", { name: /联测 B/ }));
+  expect(await screen.findByRole("heading", { name: "联测 B" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "父任务 · 联测 A" }));
+  fireEvent.click(screen.getByRole("button", { name: "添加子任务" }));
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "添加子任务" }),
+  );
+  const parent = dialog.getByRole("button", {
+    name: "选择父任务",
+  }) as HTMLButtonElement;
+  expect(parent.disabled).toBe(true);
+  expect(parent.textContent).toContain("联测 A");
+  fireEvent.change(dialog.getByRole("textbox", { name: "任务标题" }), {
+    target: { value: "校验金额" },
+  });
+  expect(
+    JSON.parse(
+      localStorage.getItem("agentterm-task-create:fixture:child:" + id)!,
+    ).input.parentId,
+  ).toBe(id);
+  expect(localStorage.getItem("agentterm-task-create:fixture")).toBe(rootDraft);
+  expect(
+    invoke.mock.calls.some(([cmd]) => cmd === "submit_delivery_task"),
+  ).toBe(false);
+});
+
 it("keeps new submissions in the work list while occupied and follows the one registered task", async () => {
   const source = view("planApproval");
   const originalOccupancy = JSON.stringify(source.occupancy);
@@ -1103,4 +1164,37 @@ it("switches list and board, navigates matching tasks and restores row focus", a
   );
   expect(screen.queryByRole("region", { name: "联测 B" })).toBeNull();
   expect(document.activeElement).toBe(boardRow);
+});
+
+it("keeps the same filtered identity across the table, project swimlanes and task detail", async () => {
+  listen.mockResolvedValue(() => {});
+  invoke.mockResolvedValue(view("planApproval"));
+  const page = render(
+    <TeambitionDelivery projects={[]} onChooseProject={() => {}} />,
+  );
+  const queue = within(await screen.findByRole("region", { name: "接单队列" }));
+  fireEvent.change(screen.getByRole("searchbox"), {
+    target: { value: "联测 B" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "任务表格" }));
+  const table = within(queue.getByRole("table", { name: "任务表格" }));
+  expect(
+    table.getByRole("button", { name: /联测 B/ }).getAttribute("data-task-id"),
+  ).toBe("second");
+  expect(table.queryByRole("button", { name: /联测 A/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "任务泳道" }));
+  const matrix = within(queue.getByRole("table", { name: "项目任务泳道" }));
+  expect(matrix.getByRole("columnheader", { name: "待接单" })).toBeTruthy();
+  const row = matrix.getByRole("button", { name: /联测 B/ });
+  fireEvent.click(row);
+  expect(screen.getByRole("region", { name: "联测 B" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "返回队列" }));
+  expect(document.activeElement?.getAttribute("data-task-id")).toBe("second");
+  page.unmount();
+  render(<TeambitionDelivery projects={[]} onChooseProject={() => {}} />);
+  expect(
+    (await screen.findByRole("button", { name: "任务泳道" })).getAttribute(
+      "aria-pressed",
+    ),
+  ).toBe("true");
 });

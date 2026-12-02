@@ -23,6 +23,7 @@ use model::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
         Mutex, OnceLock, TryLockError,
@@ -82,6 +83,7 @@ pub(crate) struct DeliveryView {
     ledger_error: Option<String>,
     active: Option<TaskView>,
     entries: Vec<TaskView>,
+    parent_ids: BTreeMap<String, String>,
     submissions: Option<submissions::View>,
     submission_error: Option<String>,
 }
@@ -701,7 +703,9 @@ impl Delivery {
                 entries.insert(id.clone(), TaskView::new(id, task));
             }
         }
+        let mut parent_ids = BTreeMap::new();
         if let Some(scan) = scan {
+            parent_ids = scan.parent_ids;
             for source in scan.entries {
                 if active_id != Some(source.id.as_str()) {
                     let issues = scan
@@ -738,6 +742,7 @@ impl Delivery {
             ledger_error,
             active,
             entries: entries.into_values().collect(),
+            parent_ids,
             submissions,
             submission_error: read_submission_error.or_else(|| {
                 self.submission_error

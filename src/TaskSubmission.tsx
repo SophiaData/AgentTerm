@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import DeliveryIcon from "./DeliveryIcon";
 import type { DeliverySettings } from "./DeliverySetup";
 import "./TaskSubmission.css";
@@ -34,6 +40,7 @@ interface Draft {
   sent: boolean;
   typeName: string;
 }
+export type SubmissionParent = { id: string; title: string };
 
 async function invoke<T>(
   command: string,
@@ -73,29 +80,34 @@ function parentId(value: string) {
     return "";
   }
 }
-function blank(): Draft {
+function blank(parent?: SubmissionParent): Draft {
   return {
     input: {
       id: crypto.randomUUID().replaceAll("-", ""),
       title: "",
       note: "",
-      parentId: "",
+      parentId: parent?.id ?? "",
+      ...(parent ? { parentTitle: parent.title } : {}),
       typeId: "",
     },
     sent: false,
     typeName: "",
   };
 }
-function readDraft(key: string): { draft: Draft; error: string } {
+function readDraft(
+  key: string,
+  parent?: SubmissionParent,
+): { draft: Draft; error: string } {
   try {
     const raw = localStorage.getItem(key);
-    if (raw === null) return { draft: blank(), error: "" };
+    if (raw === null) return { draft: blank(parent), error: "" };
     const parsed = JSON.parse(raw) as Draft;
     if (
       !parsed ||
       typeof parsed.sent !== "boolean" ||
       typeof parsed.typeName !== "string" ||
       !parsed.input ||
+      (parent && parsed.input.parentId !== parent.id) ||
       (parsed.input.parentTitle !== undefined &&
         typeof parsed.input.parentTitle !== "string") ||
       !/^[a-f0-9]{32}$/.test(parsed.input.id) ||
@@ -110,7 +122,7 @@ function readDraft(key: string): { draft: Draft; error: string } {
     return { draft: parsed, error: "" };
   } catch {
     return {
-      draft: blank(),
+      draft: blank(parent),
       error: "暂存记录无法读取，保留原记录。请核对登记列表后再新建。",
     };
   }
@@ -149,6 +161,7 @@ export function submissionStatus(
 }
 
 export function TaskCreateDialog({
+  parent,
   context,
   existing,
   settings,
@@ -157,6 +170,7 @@ export function TaskCreateDialog({
   onCreated,
   onLocalPlan,
 }: {
+  parent?: SubmissionParent;
   context: string;
   existing: Submission[];
   settings: DeliverySettings;
@@ -165,8 +179,8 @@ export function TaskCreateDialog({
   onCreated: (entry: Submission) => void;
   onLocalPlan: () => void;
 }) {
-  const storageKey = `agentterm-task-create:${context}`;
-  const [initial] = useState(() => readDraft(storageKey));
+  const storageKey = `agentterm-task-create:${context}${parent ? ":child:" + parent.id : ""}`;
+  const [initial] = useState(() => readDraft(storageKey, parent));
   const [draft, setDraft] = useState(initial.draft);
   const [error, setError] = useState(initial.error);
   const [storageFailed, setStorageFailed] = useState(!!initial.error);
@@ -295,7 +309,7 @@ export function TaskCreateDialog({
     }
     callbacks.current.onCreated(entry);
     if (continuous) {
-      setDraft(blank());
+      setDraft(blank(parent));
       setParentOpen(false);
       setParentQuery("");
       setError("");
@@ -328,11 +342,16 @@ export function TaskCreateDialog({
       setError("请填写标题，并选择父任务和任务类型。");
       return;
     }
-    if (chosen?.required.includes("note") && !input.note.trim()) {
+    if (
+      !draft.sent &&
+      chosen?.required.includes("note") &&
+      !input.note.trim()
+    ) {
       setError("此任务类型必须填写说明。");
       return;
     }
     if (
+      !draft.sent &&
       chosen?.required.some(
         (field) => !["content", "executor", "note"].includes(field),
       )
@@ -389,6 +408,18 @@ export function TaskCreateDialog({
         parent.title.toLowerCase().includes(parentQuery.trim().toLowerCase()) ||
         parent.id.includes(parentQuery.trim()),
     ) ?? [];
+  const hasBasics =
+    !!draft.input.title.trim() && (!noteRequired || !!draft.input.note.trim());
+  const hasTarget =
+    taskId.test(parentId(draft.input.parentId)) &&
+    taskId.test(draft.input.typeId);
+  const stageIndex = draft.sent ? 2 : !hasBasics ? 0 : !hasTarget ? 1 : 2;
+  const stage = draft.sent
+    ? "receipt"
+    : error || storageFailed || initial.error
+      ? "blocked"
+      : (["fill", "target", "review"] as const)[stageIndex];
+  const steps = ["填写标题与说明", "选择父任务与类型", "创建或核对回执"];
   return (
     <dialog
       ref={dialog}
@@ -407,7 +438,9 @@ export function TaskCreateDialog({
             <DeliveryIcon name="inbox" /> Teambition
           </span>
           <DeliveryIcon name="right" />
-          <span id="task-create-title">新建任务</span>
+          <span id="task-create-title">
+            {parent ? "添加子任务" : "新建任务"}
+          </span>
           <button
             type="button"
             className="delivery-icon-button"
@@ -461,7 +494,7 @@ export function TaskCreateDialog({
               aria-controls={
                 parentOpen ? "task-create-parent-picker" : undefined
               }
-              disabled={locked}
+              disabled={locked || !!parent}
               title={
                 chosenParent?.title ||
                 draft.input.parentTitle ||
@@ -477,7 +510,7 @@ export function TaskCreateDialog({
                   draft.input.parentId ||
                   "选择父任务"}
               </span>
-              <DeliveryIcon name="next" />
+              {!parent && <DeliveryIcon name="next" />}
             </button>
             <label>
               <DeliveryIcon name="local" />
@@ -532,6 +565,47 @@ export function TaskCreateDialog({
               </button>
             )}
           </div>
+          <ol
+            className="task-create-steps"
+            data-stage={stage}
+            aria-label="收单步骤"
+          >
+            {steps.map((label, index) => {
+              const state =
+                index < stageIndex
+                  ? "done"
+                  : index === stageIndex
+                    ? stage === "blocked"
+                      ? "blocked"
+                      : "current"
+                    : "upcoming";
+              return (
+                <li
+                  key={label}
+                  data-state={state}
+                  aria-current={index === stageIndex ? "step" : undefined}
+                >
+                  <span className="task-create-step-dot" aria-hidden="true">
+                    {index + 1}
+                  </span>
+                  <span className="task-create-step-label">{label}</span>
+                  <span className="task-create-step-state">
+                    {state === "done"
+                      ? "已完成"
+                      : state === "current"
+                        ? stage === "receipt"
+                          ? busy
+                            ? "等待回执"
+                            : "待核对"
+                          : "进行中"
+                        : state === "blocked"
+                          ? "需修正"
+                          : "待完成"}
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
           {parentOpen && (
             <div
               id="task-create-parent-picker"
@@ -671,6 +745,7 @@ export function TaskCreateDialog({
 }
 
 export function SubmissionDetail({
+  propertyDivider,
   entry,
   context,
   settings,
@@ -679,6 +754,7 @@ export function SubmissionDetail({
   onBack,
   onChanged,
 }: {
+  propertyDivider?: ReactNode;
   entry: Submission;
   context: string;
   settings: DeliverySettings | null;
@@ -721,6 +797,18 @@ export function SubmissionDetail({
   const status = submissionStatus(entry, settings, paused, enabled);
   const suspended = entry.status !== "registered" && entry.attempts >= 3;
   const awaitingReceipt = ["sending", "uncertain"].includes(entry.status);
+  // 只读展示：登记进度的可读阶段，与实际 status 一致；不绕过审批/占用/轮次。
+  const registered = entry.status === "registered";
+  const detailStages = [
+    { label: "已保存在本机", state: "done" as const },
+    registered
+      ? { label: "已登记到 Teambition", state: "done" as const }
+      : suspended
+        ? { label: "登记已挂起", state: "blocked" as const }
+        : awaitingReceipt
+          ? { label: "等待登记回执", state: "current" as const }
+          : { label: "等待扫描登记", state: "current" as const },
+  ];
   function timestamp(value: string) {
     return new Date(value).toLocaleString("zh-CN", {
       timeZone: "Asia/Shanghai",
@@ -746,6 +834,7 @@ export function SubmissionDetail({
         </span>
       </div>
       <div className="task-submission-layout">
+        {propertyDivider}
         <main className="task-submission-body">
           <h1 ref={heading} tabIndex={-1}>
             {entry.input.title}
@@ -753,6 +842,36 @@ export function SubmissionDetail({
           <p className="task-submission-description">
             {entry.input.note || "暂无说明"}
           </p>
+          <ol
+            className="task-create-steps task-submission-stages"
+            aria-label="登记进度"
+          >
+            {detailStages.map((item, index) => (
+              <li key={item.label} data-state={item.state}>
+                <span className="task-create-step-dot" aria-hidden="true">
+                  {index + 1}
+                </span>
+                <span className="task-create-step-label">{item.label}</span>
+                <span className="task-create-step-state">
+                  {item.state === "done"
+                    ? "已完成"
+                    : item.state === "current"
+                      ? "进行中"
+                      : item.state === "blocked"
+                        ? "需人工核对"
+                        : "待完成"}
+                </span>
+              </li>
+            ))}
+          </ol>
+          {(awaitingReceipt || suspended) && (
+            <p className="task-create-receipt" role="status">
+              <DeliveryIcon name="schedule" />
+              {suspended
+                ? "自动登记已达三次上限，需人工核对原请求的登记结果。"
+                : "正在等待原请求的登记回执，请勿重复创建。"}
+            </p>
+          )}
           <section>
             <h2>登记动态</h2>
             <ol className="task-submission-events">
@@ -808,7 +927,10 @@ export function SubmissionDetail({
             )}
           </section>
         </main>
-        <aside className="task-submission-properties">
+        <aside
+          className="task-submission-properties"
+          id="submission-properties"
+        >
           <h2>属性</h2>
           <dl>
             <dt>状态</dt>

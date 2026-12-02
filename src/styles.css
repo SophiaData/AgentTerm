@@ -1406,6 +1406,109 @@ h2 {
 }
 
 /* The primary surface is the agent's own terminal session. */
+.agentterm-shell {
+  display: grid;
+  height: 100dvh;
+  grid-template-columns: 56px minmax(0, 1fr);
+  overflow: hidden;
+}
+.app-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding: 8px 4px;
+  background: var(--color-sidebar);
+  border-right: 1px solid var(--color-border);
+  color: var(--color-muted);
+}
+.app-rail-brand {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin: 0 0 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: var(--color-foreground);
+  font-weight: 650;
+}
+.app-rail button {
+  position: relative;
+  display: grid;
+  flex: none;
+  width: 44px;
+  min-height: 34px;
+  place-content: center;
+  justify-items: center;
+  gap: 3px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.app-rail button:hover,
+.app-rail button[aria-current="page"] {
+  background: var(--color-surface-hover);
+  color: var(--color-foreground);
+}
+.app-rail button[aria-current="page"] {
+  background: var(--color-surface-selected);
+}
+.app-rail button:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+.app-rail-modules {
+  display: grid;
+  gap: 3px;
+  margin-top: 6px;
+}
+.app-rail-modules button {
+  min-height: 44px;
+}
+.app-rail small {
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.app-rail i {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-warning);
+}
+.app-rail-settings {
+  margin-top: auto;
+}
+.workspace-module {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.workspace-module[hidden],
+.workspace-splitter[hidden] {
+  display: none;
+}
+.delivery-workspace[data-app-navigation] {
+  --delivery-rail-width: 0px;
+  grid-template-columns: var(--delivery-sidebar-width) minmax(0, 1fr);
+}
+.delivery-workspace[data-app-navigation]:is(
+    [data-navigation="closed"],
+    [data-compact]
+  ) {
+  grid-template-columns: minmax(0, 1fr);
+}
 .session-workspace {
   display: grid;
   grid-template-columns: 204px 6px minmax(0, 1fr);
@@ -3392,6 +3495,64 @@ h2 {
 .delivery-row-agent {
   max-width: 150px;
 }
+.delivery-table,
+.delivery-swimlane {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 13px;
+}
+.delivery-table :is(th, td),
+.delivery-swimlane :is(th, td) {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--delivery-divider);
+  text-align: start;
+  font-weight: normal;
+}
+.delivery-table thead th,
+.delivery-swimlane th {
+  color: var(--color-muted);
+  font-size: 12px;
+}
+.delivery-table button {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  padding: 2px;
+  text-align: start;
+  background: transparent;
+  cursor: pointer;
+}
+.delivery-table small {
+  color: var(--color-muted);
+  margin-inline-end: 4px;
+}
+.delivery-table tr:hover {
+  background: var(--delivery-hover);
+}
+.delivery-swimlane {
+  width: max-content;
+  min-width: 100%;
+  table-layout: fixed;
+}
+.delivery-swimlane td {
+  min-width: 170px;
+  max-width: 280px;
+  border-left: 1px solid var(--delivery-divider);
+  vertical-align: top;
+}
+.delivery-swimlane .delivery-task-row {
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  padding: 7px 5px;
+}
+.delivery-swimlane .delivery-row-identifier,
+.delivery-swimlane .delivery-row-properties {
+  display: none;
+}
+.delivery-swimlane .delivery-row-title {
+  white-space: normal;
+}
 
 .delivery-inspector[data-page] {
   display: grid;
@@ -3424,6 +3585,44 @@ h2 {
   margin-inline: auto;
   padding: 30px var(--delivery-reading-gutter) 48px;
   overflow: visible;
+}
+.delivery-children {
+  margin: 20px 0;
+}
+.delivery-children h3 {
+  font-size: 13px;
+}
+.delivery-children h3 span,
+.delivery-children li small {
+  color: var(--color-muted);
+  font-weight: 400;
+}
+.delivery-children ul {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0;
+}
+.delivery-children li button {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  border: 0;
+  border-radius: 4px;
+  padding: 3px 6px;
+  background: transparent;
+  text-align: start;
+  color: inherit;
+}
+.delivery-children li button:hover {
+  background: var(--delivery-hover);
+}
+.delivery-children > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .delivery-detail-properties {
   grid-column: 2;

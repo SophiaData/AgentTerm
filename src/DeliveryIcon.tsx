@@ -1,4 +1,11 @@
 const paths = {
+  plus: "M12 5v14M5 12h14",
+  compose: "M14 5H5v14h14v-9M10 14l1-4 8-8 3 3-8 8-4 1Z",
+  team: "M3 4h12v9H9l-3 3v-3H3ZM17 8h4v11h-3v3l-4-3h-4v-3",
+  chat: "M4 4h16v13H9l-5 4V4Zm4 5h8m-8 4h5",
+  bolt: "M13 2 5 14h6l-1 8 9-13h-7l1-7Z",
+  table: "M3 5h18v14H3Zm0 5h18M9 5v14",
+  swimlane: "M3 5h18v14H3Zm0 7h18M8 5v14m6-14v7",
   terminal: "m5 7 4 5-4 5m7 0h7",
   list: "M9 6h11M9 12h11M9 18h11M4 6h1m-1 6h1m-1 6h1",
   search: "M10.5 17a6.5 6.5 0 1 1 0-13 6.5 6.5 0 0 1 0 13Zm5-2 4.5 4.5",

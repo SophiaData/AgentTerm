@@ -19,23 +19,36 @@ import {
 } from "./theme";
 import TaskWorkbench from "./TaskWorkbench";
 import { LocalTaskHistoryDetail } from "./LocalTaskHistory";
-import TeambitionDelivery from "./TeambitionDelivery";
+import TeambitionDelivery, {
+  type WorkIntent,
+  type WorkSearchIndex,
+} from "./TeambitionDelivery";
 import TeamWorkspace from "./TeamWorkspace";
 import SettingsWorkspace from "./SettingsWorkspace";
+import LocalAutomationWorkspace from "./LocalAutomationWorkspace";
+import SearchWorkspace, { type SearchResult } from "./SearchWorkspace";
+import LocalChatWorkspace from "./LocalChatWorkspace";
+import WorkspaceRail, {
+  destinations,
+  type WorkspacePage,
+} from "./WorkspaceRail";
+import { emptyPlan } from "./workbenchState";
 import ProjectFiles from "./files/ProjectFiles";
 import ScheduledTasks from "./schedule/ScheduledTasks";
 import { displayPath } from "./projects/displayPath";
 import { useProjects } from "./projects/useProjects";
+import type { Project } from "./projects/types";
 import SessionWorkspace from "./terminal/SessionWorkspace";
 import {
   historyDisplayTitle,
+  historyStatusText,
   historySubtitleText,
   installedToolForRecord,
   projectFromRecord,
   recentClosedHistory,
 } from "./terminal/sessionHistory";
 import { useLauncher, type ActiveSession } from "./terminal/useLauncher";
-import { agentBadgeLabel } from "./terminal/types";
+import { agentBadgeLabel, type SessionHistoryRecord } from "./terminal/types";
 import {
   activityLabel,
   useSessionActivity,
@@ -113,8 +126,43 @@ function resizeWithKeyboard(
     Math.min(invert ? 720 : 420, Math.max(invert ? 280 : 160, current + delta)),
   );
 }
-import { emptyPlan } from "./workbenchState";
 
+function sessionSearchResults(
+  sessions: ActiveSession[],
+  history: SessionHistoryRecord[],
+): SearchResult[] {
+  const active = sessions.map((session) => ({
+    id: `session:${session.info.id}`,
+    kind: "session" as const,
+    title: session.label,
+    subtitle: `${session.info.toolName} · ${displayPath(session.info.projectPath)}`,
+    detail: `当前状态：${session.statusUnknown ? "状态未知" : session.running ? "运行中" : "已结束"}`,
+  }));
+  const closed = history.map((record) => ({
+    id: `history:${record.id}`,
+    kind: "session" as const,
+    title: historyDisplayTitle(record),
+    subtitle: historySubtitleText(record),
+    detail: `${record.toolName}\n${displayPath(record.projectPath)}\n${historyStatusText(record)}`,
+  }));
+  return [...active, ...closed];
+}
+
+function localSearchResults(
+  projects: Project[],
+  sessions: ActiveSession[],
+  history: SessionHistoryRecord[],
+): SearchResult[] {
+  const projectResults = projects.map((project) => ({
+    id: `project:${project.id}`,
+    kind: "project" as const,
+    title: project.name,
+    subtitle: project.path,
+    detail: project.path,
+  }));
+  const sessionResults = sessionSearchResults(sessions, history);
+  return [...projectResults, ...sessionResults];
+}
 export default function App() {
   const tools = useTools();
   const projects = useProjects();
@@ -123,13 +171,32 @@ export default function App() {
   const updateRecovery = useUpdateRecovery();
   const [projectId, setProjectId] = useState<string | null>(null);
   const [toolId, setToolId] = useState<string | null>(null);
-  const [recordsPage, setRecordsPage] = useState<"delivery" | "manual" | null>(
-    null,
+  const [page, setPage] = useState<WorkspacePage>("sessions");
+  const workButton = useRef<HTMLButtonElement>(null);
+  const [workExpanded, setWorkExpanded] = useState<boolean>();
+  const [visited, setVisited] = useState<ReadonlySet<WorkspacePage>>(
+    () => new Set(),
   );
-  const [teamOpen, setTeamOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const recordsOpen = recordsPage !== null;
-  const deliveryOpen = recordsPage === "delivery";
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [workIntent, setWorkIntent] = useState<WorkIntent | null>(null);
+  const [workIndex, setWorkIndex] = useState<WorkSearchIndex>({
+    results: [],
+    loading: true,
+    error: null,
+    more: false,
+  });
+  const [searchRefresh, setSearchRefresh] = useState(0);
+  const [moreSearchHistory, setMoreSearchHistory] = useState(0);
+  const [historyTarget, setHistoryTarget] = useState<string | null>(null);
+  const deliveryOpen = page === "work";
+  const recordsOpen = deliveryOpen || page === "manual";
+  const recordsPage = deliveryOpen
+    ? "delivery"
+    : page === "manual"
+      ? "manual"
+      : null;
+  const sessionsOpen = page === "sessions";
+  const moduleOpen = !sessionsOpen && page !== "manual";
   const deliveryAvailable =
     typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
   const taskLabel = deliveryAvailable ? "任务与接单" : "任务记录";
@@ -211,13 +278,79 @@ export default function App() {
     [launcher.sessions],
   );
   const hasSidePanel =
-    !recordsOpen &&
-    !teamOpen &&
-    !settingsOpen &&
-    (scheduleOpen || (filesOpen && !!fileProject));
+    sessionsOpen && (scheduleOpen || (filesOpen && !!fileProject));
+  const searchData = useMemo(
+    () => [
+      ...(deliveryAvailable ? workIndex.results : []),
+      ...localSearchResults(
+        projects.error ? [] : projects.projects,
+        launcher.sessions,
+        history.error ? [] : closedHistory,
+      ),
+      ...destinations.map((item) => ({
+        id: "page:" + item.page,
+        kind: "page" as const,
+        title: item.label,
+        subtitle: null,
+        detail: null,
+      })),
+      {
+        id: "page:settings",
+        kind: "page" as const,
+        title: "设置",
+        subtitle: null,
+        detail: null,
+      },
+    ],
+    [
+      deliveryAvailable,
+      workIndex,
+      projects.projects,
+      projects.error,
+      launcher.sessions,
+      closedHistory,
+      history.error,
+    ],
+  );
   const historyReloaded = useRef(false);
   const closeTriggerFocus = useRef<HTMLElement | null>(null);
   const reloadHistory = history.reload;
+
+  useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if (
+        (!event.ctrlKey && !event.metaKey) ||
+        event.altKey ||
+        event.shiftKey ||
+        event.key.toLowerCase() !== "k" ||
+        event.isComposing ||
+        event.repeat
+      )
+        return;
+      if (
+        document.querySelector(
+          "dialog[open]:not(.search-palette), [role=alertdialog]",
+        )
+      )
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      setSearchOpen((open) => !open);
+    };
+    document.addEventListener("keydown", shortcut, true);
+    return () => document.removeEventListener("keydown", shortcut, true);
+  }, []);
+
+  useEffect(() => {
+    if (!sessionsOpen || !historyTarget || currentSession) return;
+    const row = Array.from(
+      document.querySelectorAll<HTMLElement>("[data-history-id]"),
+    ).find((item) => item.dataset.historyId === historyTarget);
+    row?.focus();
+    row?.scrollIntoView?.({ block: "center" });
+    setHistoryTarget(null);
+  }, [sessionsOpen, historyTarget, currentSession]);
+
   useEffect(() => {
     const storedTheme = loadStoredTheme();
     setThemeId(storedTheme);
@@ -506,18 +639,29 @@ export default function App() {
     }
   };
 
-  const showLauncher = () => {
-    setRecordsPage(null);
-    setTeamOpen(false);
-    setSettingsOpen(false);
+  const navigate = (
+    target: WorkspacePage,
+    intent: WorkIntent | null = null,
+  ) => {
+    const next = target === "work" && !deliveryAvailable ? "manual" : target;
+    setPage(next);
+    setVisited((prior) =>
+      prior.has(next) ? prior : new Set([...prior, next]),
+    );
+    setWorkIntent(next === "work" ? intent : null);
     setSidebarOpen(false);
+    setThemeMenuOpen(false);
+    setSearchOpen(false);
+  };
+  const showLauncher = () => {
+    navigate("sessions");
     launcher.showLauncher();
   };
-  const openRecords = () => {
-    setRecordsPage(deliveryAvailable ? "delivery" : "manual");
-    setTeamOpen(false);
-    setSettingsOpen(false);
-    setSidebarOpen(false);
+  const openRecords = () => navigate("work");
+  const openSchedule = () => {
+    navigate("sessions");
+    setFilesOpen(false);
+    setScheduleOpen(true);
   };
   const taskAttention = deliveryNotice && (
     <span
@@ -532,11 +676,49 @@ export default function App() {
       (p) => p.path === session.info.projectPath,
     );
     if (project) setProjectId(project.id);
-    setRecordsPage(null);
-    setTeamOpen(false);
-    setSettingsOpen(false);
+    navigate("sessions");
     launcher.select(session.info.id);
     setSidebarOpen(false);
+  };
+  const openProject = (project: Project) => {
+    setProjectId(project.id);
+    const latest = launcher.sessions
+      .filter((s) => s.info.projectPath === project.path)
+      .at(-1);
+    if (latest) selectSession(latest);
+    else showLauncher();
+  };
+  const openResult = (id: string) => {
+    if (id.startsWith("task:")) {
+      navigate("work", { kind: "task", id: id.slice(5) });
+      return;
+    }
+    if (id.startsWith("page:")) {
+      const target = [
+        ...destinations.map((item) => item.page),
+        "settings" as const,
+      ].find((key) => "page:" + key === id);
+      if (target) navigate(target);
+      return;
+    }
+    const project = projects.projects.find((p) => "project:" + p.id === id);
+    if (project) {
+      openProject(project);
+      return;
+    }
+    const session = launcher.sessions.find(
+      (s) => "session:" + s.info.id === id,
+    );
+    if (session) {
+      selectSession(session);
+      return;
+    }
+    const record = closedHistory.find((r) => "history:" + r.id === id);
+    if (record) {
+      setHistoryExpanded(true);
+      setHistoryTarget(record.id);
+      showLauncher();
+    }
   };
   const requestClose = (session: ActiveSession) => {
     closeTriggerFocus.current = document.activeElement as HTMLElement | null;
@@ -642,14 +824,14 @@ export default function App() {
     </div>
   );
 
-  return (
+  const workspace = (
     <main
       className={`session-workspace${hasSidePanel ? " has-side-panel" : ""}${sidebarOpen ? " is-sidebar-open" : ""}`}
       style={
         {
           "--sidebar-width": `${sidebarWidth}px`,
           "--side-panel-width": `${sideWidth}px`,
-          gridTemplateColumns: deliveryOpen
+          gridTemplateColumns: moduleOpen
             ? "minmax(0, 1fr)"
             : `${sidebarWidth}px 6px minmax(0, 1fr)${
                 hasSidePanel ? ` 6px ${sideWidth}px` : ""
@@ -669,22 +851,10 @@ export default function App() {
         className="workspace-sidebar"
         aria-label="项目与会话"
         aria-hidden={
-          (narrowLayout && !sidebarOpen) ||
-          deliveryOpen ||
-          teamOpen ||
-          settingsOpen
-            ? true
-            : undefined
+          (narrowLayout && !sidebarOpen) || moduleOpen ? true : undefined
         }
-        inert={
-          (narrowLayout && !sidebarOpen) ||
-          deliveryOpen ||
-          teamOpen ||
-          settingsOpen
-            ? true
-            : undefined
-        }
-        hidden={deliveryOpen || teamOpen || settingsOpen}
+        inert={(narrowLayout && !sidebarOpen) || moduleOpen ? true : undefined}
+        hidden={moduleOpen}
       >
         <div className="workspace-brand">
           <span className="workspace-brand-icon" aria-hidden="true">
@@ -704,41 +874,6 @@ export default function App() {
           </span>
           <span>{taskLabel}</span>
           {taskAttention}
-        </button>
-        <button
-          type="button"
-          className="workspace-project workspace-team-entry"
-          aria-current={teamOpen ? "page" : undefined}
-          onClick={() => {
-            setTeamOpen(true);
-            setRecordsPage(null);
-            setFilesOpen(false);
-            setScheduleOpen(false);
-            setSidebarOpen(false);
-          }}
-        >
-          <span className="workspace-task-entry-mark" aria-hidden="true">
-            ◉
-          </span>
-          <span>团队</span>
-        </button>
-        <button
-          type="button"
-          className="workspace-project workspace-team-entry"
-          aria-current={settingsOpen ? "page" : undefined}
-          onClick={() => {
-            setSettingsOpen(true);
-            setTeamOpen(false);
-            setRecordsPage(null);
-            setFilesOpen(false);
-            setScheduleOpen(false);
-            setSidebarOpen(false);
-          }}
-        >
-          <span className="workspace-task-entry-mark" aria-hidden="true">
-            ⚙
-          </span>
-          <span>设置</span>
         </button>
         <div className="sidebar-heading">
           <h2>项目</h2>
@@ -781,14 +916,7 @@ export default function App() {
                     : undefined
                 }
                 title={displayPath(project.path)}
-                onClick={() => {
-                  setProjectId(project.id);
-                  const recent = launcher.sessions
-                    .filter((s) => s.info.projectPath === project.path)
-                    .slice(-1)[0];
-                  if (recent) selectSession(recent);
-                  else showLauncher();
-                }}
+                onClick={() => openProject(project)}
               >
                 <span aria-hidden="true">▱</span>
                 <span>{project.name}</span>
@@ -943,7 +1071,7 @@ export default function App() {
         aria-valuemin={160}
         aria-valuemax={420}
         aria-valuenow={sidebarWidth}
-        hidden={deliveryOpen || teamOpen || settingsOpen}
+        hidden={moduleOpen}
         tabIndex={0}
         onPointerDown={(event) =>
           resizeWithPointer(event, sidebarWidth, setSidebarWidth, false)
@@ -956,19 +1084,14 @@ export default function App() {
       <section
         className="workspace-main"
         aria-label={
-          settingsOpen
-            ? "设置工作区"
-            : teamOpen
-              ? "团队工作区"
-              : recordsOpen
-                ? "任务工作区"
-                : "Agent 会话工作区"
+          recordsOpen
+            ? "任务工作区"
+            : sessionsOpen
+              ? "Agent 会话工作区"
+              : "当前模块"
         }
       >
-        <header
-          className="workspace-topbar"
-          hidden={deliveryOpen || teamOpen || settingsOpen}
-        >
+        <header className="workspace-topbar" hidden={moduleOpen}>
           <button
             type="button"
             className="workspace-mobile-sidebar-toggle"
@@ -978,7 +1101,7 @@ export default function App() {
           >
             ☰
           </button>
-          {!recordsOpen && !teamOpen && (
+          {sessionsOpen && (
             <button
               type="button"
               className="ghost-button workspace-task-toggle workspace-task-mobile"
@@ -1021,12 +1144,12 @@ export default function App() {
               <button
                 type="button"
                 className="ghost-button workspace-task-toggle"
-                onClick={() => setRecordsPage(null)}
+                onClick={() => navigate("sessions")}
               >
                 返回会话
               </button>
             )}
-            {!recordsOpen && !teamOpen && (
+            {sessionsOpen && (
               <>
                 <button
                   type="button"
@@ -1057,8 +1180,8 @@ export default function App() {
                 </button>
               </>
             )}
-            {!deliveryOpen && !teamOpen && appearance}
-            {!recordsOpen && !teamOpen && (
+            {!moduleOpen && appearance}
+            {sessionsOpen && (
               <>
                 <button
                   type="button"
@@ -1131,7 +1254,7 @@ export default function App() {
             )}
           </div>
         </header>
-        {!recordsOpen && launcher.sessions.length ? (
+        {sessionsOpen && launcher.sessions.length ? (
           <div
             className="workspace-tabs"
             role="tablist"
@@ -1239,7 +1362,7 @@ export default function App() {
             </button>
           </div>
         ) : null}
-        {!recordsOpen && (updateRecovery.error || updateRecovery.recovery) ? (
+        {sessionsOpen && (updateRecovery.error || updateRecovery.recovery) ? (
           <section
             className="workspace-recovery-banner"
             aria-label="更新后恢复"
@@ -1439,7 +1562,7 @@ export default function App() {
           </div>
         ) : null}
         <SessionWorkspace
-          visible={!recordsOpen && !teamOpen && !settingsOpen}
+          visible={sessionsOpen}
           sessions={launcher.sessions}
           activities={sessionActivities}
           themeId={themeId}
@@ -1472,9 +1595,18 @@ export default function App() {
               projects={projects.projects}
               tools={tools.tools}
               visible={deliveryOpen}
+              appNavigation
+              appWorkButton={workButton}
+              onNavigationChange={setWorkExpanded}
+              searching={searchOpen}
+              searchRefresh={searchRefresh}
+              moreSearchHistory={moreSearchHistory}
+              requestedAction={workIntent}
+              onActionHandled={() => setWorkIntent(null)}
+              onSearchIndex={setWorkIndex}
               compactNavigation={narrowLayout}
               appearance={deliveryOpen ? appearance : undefined}
-              onOpenManual={() => setRecordsPage("manual")}
+              onOpenManual={() => navigate("manual")}
               renderLocalTask={(identity, onChanged, onCreated) =>
                 identity?.history ? (
                   <LocalTaskHistoryDetail
@@ -1514,20 +1646,9 @@ export default function App() {
                   />
                 )
               }
-              onReturnToSessions={() => setRecordsPage(null)}
-              onOpenSchedule={() => {
-                setRecordsPage(null);
-                setFilesOpen(false);
-                setScheduleOpen(true);
-              }}
-              onChooseProject={(project) => {
-                setProjectId(project.id);
-                const recent = launcher.sessions.find(
-                  (session) => session.info.projectPath === project.path,
-                );
-                if (recent) selectSession(recent);
-                else showLauncher();
-              }}
+              onReturnToSessions={() => navigate("sessions")}
+              onOpenSchedule={openSchedule}
+              onChooseProject={openProject}
             />
           </div>
         )}
@@ -1547,45 +1668,64 @@ export default function App() {
             />
           </div>
         )}
-        {teamOpen && !settingsOpen && (
-          <TeamWorkspace
-            tools={tools.tools}
-            projects={projects.projects}
-            sessions={launcher.sessions}
-            loading={tools.loading || projects.loading}
-            error={tools.error || projects.error}
-          />
+        {visited.has("chat") && (
+          <div className="workspace-module" hidden={page !== "chat"}>
+            <LocalChatWorkspace
+              visible={page === "chat"}
+              sessions={launcher.sessions}
+              onOpenSession={(id) => {
+                const found = launcher.sessions.find((s) => s.info.id === id);
+                if (found) selectSession(found);
+              }}
+              onNewSession={showLauncher}
+            />
+          </div>
         )}
-        {settingsOpen && (
-          <SettingsWorkspace
-            themeId={themeId}
-            themes={THEMES}
-            onThemeChange={selectTheme}
-            projects={projects.projects}
-            projectLoading={projects.loading}
-            projectError={projects.error}
-            onAddProject={() => void projects.add()}
-            tools={tools.tools}
-            toolsLoading={tools.loading}
-            toolsError={tools.error}
-            onRefreshTools={() => void tools.refresh()}
-            onOpenSchedule={() => {
-              setSettingsOpen(false);
-              setScheduleOpen(true);
-            }}
-            onOpenDelivery={openRecords}
-            onOpenTeam={() => {
-              setSettingsOpen(false);
-              setTeamOpen(true);
-            }}
-            onCheckUpdate={() => void handleCheckUpdate()}
-            checkingUpdate={checkingUpdate}
-            updateMessage={
-              updateNotice?.kind === "status" ? updateNotice.text : null
-            }
-          />
+        {visited.has("automation") && (
+          <div className="workspace-module" hidden={page !== "automation"}>
+            <LocalAutomationWorkspace
+              visible={page === "automation"}
+              onManageSchedules={openSchedule}
+            />
+          </div>
         )}
-        {!recordsOpen && !teamOpen && !settingsOpen && !currentSession ? (
+        {visited.has("team") && (
+          <div className="workspace-module" hidden={page !== "team"}>
+            <TeamWorkspace
+              tools={tools.tools}
+              projects={projects.projects}
+              sessions={launcher.sessions}
+              loading={tools.loading || projects.loading}
+              error={tools.error || projects.error}
+            />
+          </div>
+        )}
+        {visited.has("settings") && (
+          <div className="workspace-module" hidden={page !== "settings"}>
+            <SettingsWorkspace
+              themeId={themeId}
+              themes={THEMES}
+              onThemeChange={selectTheme}
+              projects={projects.projects}
+              projectLoading={projects.loading}
+              projectError={projects.error}
+              onAddProject={() => void projects.add()}
+              tools={tools.tools}
+              toolsLoading={tools.loading}
+              toolsError={tools.error}
+              onRefreshTools={() => void tools.refresh()}
+              onOpenSchedule={openSchedule}
+              onOpenDelivery={openRecords}
+              onOpenTeam={() => navigate("team")}
+              onCheckUpdate={() => void handleCheckUpdate()}
+              checkingUpdate={checkingUpdate}
+              updateMessage={
+                updateNotice?.kind === "status" ? updateNotice.text : null
+              }
+            />
+          </div>
+        )}
+        {sessionsOpen && !currentSession ? (
           <div className="workspace-start">
             <div className="workspace-start-content">
               {launcher.startError ? (
@@ -1757,6 +1897,8 @@ export default function App() {
                             <li
                               key={record.id}
                               className="workspace-history-item"
+                              data-history-id={record.id}
+                              tabIndex={-1}
                             >
                               <div className="workspace-history-meta">
                                 <div className="workspace-history-title-row">
@@ -1861,18 +2003,14 @@ export default function App() {
           }
         />
       ) : null}
-      {!recordsOpen &&
-      !teamOpen &&
-      !settingsOpen &&
-      filesOpen &&
-      fileProject ? (
+      {sessionsOpen && filesOpen && fileProject ? (
         <ProjectFiles
           key={fileProject.id}
           project={fileProject}
           onClose={() => setFilesOpen(false)}
         />
       ) : null}
-      {!recordsOpen && !teamOpen && !settingsOpen && scheduleOpen ? (
+      {sessionsOpen && scheduleOpen ? (
         <ScheduledTasks
           onClose={() => setScheduleOpen(false)}
           onNotice={setTaskNotice}
@@ -2020,5 +2158,57 @@ export default function App() {
         </div>
       ) : null}
     </main>
+  );
+  return (
+    <div className="agentterm-shell">
+      <WorkspaceRail
+        page={page}
+        workButton={workButton}
+        workExpanded={workExpanded}
+        notice={deliveryNotice}
+        onNavigate={(target) =>
+          navigate(
+            target,
+            target === "work" && deliveryOpen
+              ? { kind: "toggleNavigation" }
+              : null,
+          )
+        }
+        onCreate={() => navigate("work", { kind: "create" })}
+        onSearch={() => setSearchOpen(true)}
+      />
+      {workspace}
+      {searchOpen && (
+        <SearchWorkspace
+          results={searchData}
+          loading={
+            projects.loading ||
+            history.loading ||
+            (deliveryAvailable && workIndex.loading)
+          }
+          error={
+            [
+              projects.error,
+              history.error,
+              deliveryAvailable && workIndex.error,
+            ]
+              .filter(Boolean)
+              .join(" · ") || null
+          }
+          onSelect={openResult}
+          onClose={() => setSearchOpen(false)}
+          onRetry={() => {
+            void projects.refresh();
+            void history.reload();
+            setSearchRefresh((n) => n + 1);
+          }}
+          onMore={
+            deliveryAvailable && workIndex.more
+              ? () => setMoreSearchHistory((n) => n + 1)
+              : undefined
+          }
+        />
+      )}
+    </div>
   );
 }

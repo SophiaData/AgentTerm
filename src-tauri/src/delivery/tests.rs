@@ -434,7 +434,7 @@ fn shows_manual_occupancy_alongside_preview_and_canonicalizes_task_links() {
     ledger.initialize().unwrap();
     ledger.claim("manual", "project", &state.owner_id).unwrap();
     let scan = json!({ "slot": 100, "binding": config.identity().unwrap(), "scope": config.intake_scope().unwrap(),
-        "executorId": ID, "entries": [task(None).source], "previewIssues": { (ID): [issue(17, true)] } });
+        "executorId": ID, "entries": [task(None).source], "parentIds": { (ID): SECOND }, "previewIssues": { (ID): [issue(17, true)] } });
     write_json(&root.path().join(SCAN_FILE), &scan).unwrap();
     let before = ledger.snapshot().unwrap();
     let view = delivery.view(&state).unwrap();
@@ -448,6 +448,7 @@ fn shows_manual_occupancy_alongside_preview_and_canonicalizes_task_links() {
     assert_eq!(view.entries.len(), 1);
     assert!(view.entries[0].observed_only);
     assert_eq!(view.entries[0].task.issue().unwrap().number, 17);
+    assert_eq!(view.parent_ids.get(ID).map(String::as_str), Some(SECOND));
     assert_eq!(ledger.snapshot().unwrap(), before);
     let url =
         format!("https://www.teambition.com/project/{ID}/tasks/scrum/task/{SECOND}?source=desktop");

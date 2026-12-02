@@ -1,5 +1,5 @@
 use super::{
-    external::Sources,
+    external::{ListedTask, Sources},
     model::{self, Db, Issue, PlanHistory, Registration, Source, Stage, Task, Workflow, transact},
     workspace,
 };
@@ -15,6 +15,8 @@ pub(super) struct Scan {
     pub scope: String,
     executor_id: String,
     pub entries: Vec<Source>,
+    #[serde(default)]
+    pub parent_ids: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub collected_at: Option<DateTime<Utc>>,
     #[serde(default)]
@@ -65,39 +67,54 @@ pub(super) fn collect(previous: &Db, api: &Sources<'_>, slot: i64) -> Result<Sca
         return Err("Teambition 账户 ID 已变化，暂停接单并保留历史记录".into());
     }
     let entries = api.list(&identity)?;
-    let (entries, preview_issues) = if api.config.preview_only {
-        let ids = entries.iter().map(|source| source.id.clone()).collect();
+    let (listed, preview_issues) = if api.config.preview_only {
+        let ids = entries
+            .iter()
+            .map(|entry| entry.source.id.clone())
+            .collect();
         (entries, api.issues(&ids)?)
     } else {
         let mut verified = Vec::new();
         let mut pending = Vec::new();
         for entry in &entries {
-            let saved = previous.tasks.get(&entry.id).filter(|task| {
+            let saved = previous.tasks.get(&entry.source.id).filter(|task| {
                 task.flow
                     .as_ref()
                     .is_some_and(|flow| matches!(flow.stage, Stage::Released | Stage::Abandoned))
             });
             if let Some(task) = saved {
-                verified.push(task.source.clone());
+                verified.push(ListedTask {
+                    source: task.source.clone(),
+                    parent_id: entry.parent_id.clone(),
+                });
             } else {
-                pending.push(entry.id.as_str());
+                pending.push(entry.source.id.as_str());
             }
         }
         for batch in pending.chunks(4) {
             verified.extend(api.sources(batch, &identity)?);
         }
-        verified.sort_by(|a, b| a.id.cmp(&b.id));
+        verified.sort_by(|a, b| a.source.id.cmp(&b.source.id));
         (verified, Default::default())
     };
     if (api.cancelled)() {
         return Err("Teambition 读取时段已结束，等待下个可执行时段".into());
     }
+    let mut parent_ids = std::collections::BTreeMap::new();
+    let entries = listed
+        .into_iter()
+        .map(|entry| {
+            parent_ids.insert(entry.source.id.clone(), entry.parent_id);
+            entry.source
+        })
+        .collect();
     Ok(Scan {
         slot,
         binding: api.config.identity()?,
         scope: api.config.intake_scope()?,
         executor_id: identity.user_id,
         entries,
+        parent_ids,
         collected_at: None,
         preview_issues,
         details: true,

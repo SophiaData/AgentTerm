@@ -22,6 +22,7 @@ import {
   requestOrder,
   recoveryObservationLabels,
   selectedProject,
+  type AttemptEvent,
   type PlanInput,
   type Preview,
   type WorkbenchView,
@@ -37,6 +38,21 @@ async function invoke<T>(
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+type StepDisplay = AttemptEvent["state"] | "notStarted";
+
+const stepDisplayLabels: Record<StepDisplay, string> = {
+  notStarted: "尚未开始",
+  ...attemptLabels,
+};
+const stepDisplayTone: Record<StepDisplay, string> = {
+  notStarted: "step-tone-idle",
+  running: "step-tone-active",
+  reported: "step-tone-active",
+  blocked: "step-tone-attention",
+  failed: "step-tone-failed",
+  unknown: "step-tone-attention",
+};
 
 export function TaskCard({
   view,
@@ -129,6 +145,37 @@ export function TaskCard({
       active.phase === "verifying" ||
       active.phase === "pausing");
   const attempts = latestAttempts(document?.events ?? []);
+  // Display-only phase rollup: current stage, whether a real blocker exists, and
+  // the real next step implied by recorded state. Never grants approval on its own.
+  const blockedStep = document?.plan.steps.find((step) =>
+    attempts.some(
+      (event) => event.stepId === step.id && event.state === "blocked",
+    ),
+  );
+  const failedStep = document?.plan.steps.find((step) =>
+    attempts.some(
+      (event) => event.stepId === step.id && event.state === "failed",
+    ),
+  );
+  const phaseSummary = {
+    label: active.recoveryRequired
+      ? "待核实"
+      : (phaseLabels[active.phase] ?? "未知状态 · 待核实"),
+    blocker: active.recoveryRequired
+      ? "执行状态无法直接确认，需先核实旧尝试。"
+      : blockedStep
+        ? `${blockedStep.title}等待补充信息。`
+        : failedStep
+          ? `${failedStep.title}未通过，需重新执行或补充。`
+          : null,
+    next: active.recoveryRequired
+      ? "核对执行尝试后，再决定接回或结束安排。"
+      : document
+        ? canDispatch
+          ? "关联会话就绪，可开始受控执行。"
+          : "整理计划与交付文件，等待可执行的会话。"
+        : "补全任务计划后继续。",
+  };
   return (
     <article className="task-card">
       <div className="task-heading">
@@ -154,6 +201,30 @@ export function TaskCard({
       {detail && document && (
         <section className="task-description" aria-label="任务描述">
           <p className="task-summary">{document.plan.scope}</p>
+        </section>
+      )}
+      {detail && (
+        <section className="task-phase-overview" aria-label="阶段概览">
+          <dl className="phase-overview-grid">
+            <div>
+              <dt>当前阶段</dt>
+              <dd>{phaseSummary.label}</dd>
+            </div>
+            <div>
+              <dt>卡点</dt>
+              <dd
+                className={
+                  phaseSummary.blocker ? "phase-blocker" : "phase-clear"
+                }
+              >
+                {phaseSummary.blocker ?? "无已知卡点"}
+              </dd>
+            </div>
+            <div>
+              <dt>下一步</dt>
+              <dd>{phaseSummary.next}</dd>
+            </div>
+          </dl>
         </section>
       )}
       {active.recoveryRequired ? (
@@ -377,6 +448,37 @@ export function TaskCard({
               <h3 id="progress-title">{detail ? "工作项" : "执行进度"}</h3>
               <span className="section-caption">执行与验收按顺序进行</span>
             </div>
+            <nav className="step-progress" aria-label="步骤导航">
+              <ol className="step-progress-track">
+                {!detail && (
+                  <li className="step-progress-node step-tone-done">
+                    <span className="step-progress-dot" aria-hidden="true" />
+                    <span className="step-progress-label">任务计划</span>
+                    <span className="step-progress-state">已保存</span>
+                  </li>
+                )}
+                {document.plan.steps.map((step, index) => {
+                  const latest = attempts
+                    .filter((event) => event.stepId === step.id)
+                    .at(-1);
+                  const display = latest?.state ?? "notStarted";
+                  return (
+                    <li
+                      className={`step-progress-node ${stepDisplayTone[display]}`}
+                      key={step.id}
+                    >
+                      <span className="step-progress-dot" aria-hidden="true">
+                        {String(index + (detail ? 1 : 2)).padStart(2, "0")}
+                      </span>
+                      <span className="step-progress-label">{step.title}</span>
+                      <span className="step-progress-state">
+                        {stepDisplayLabels[display]}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ol>
+            </nav>
             <ol className="task-steps">
               {!detail && (
                 <li className="step-saved">
@@ -402,7 +504,9 @@ export function TaskCard({
                       <strong>{step.title}</strong>
                       <p className="task-assignee">{step.assignee}</p>
                       {detail ? (
-                        <span className="local-step-status">
+                        <span
+                          className={`local-step-status ${stepDisplayTone[stepAttempts.at(-1)?.state ?? "notStarted"]}`}
+                        >
                           {stepAttempts.length
                             ? attemptLabels[stepAttempts.at(-1)!.state]
                             : "尚未开始"}

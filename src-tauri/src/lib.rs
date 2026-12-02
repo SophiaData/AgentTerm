@@ -1,6 +1,7 @@
 mod acp;
 mod delivery;
 mod journal;
+mod local_squads;
 mod project_files;
 mod projects;
 mod schedule_mcp;
@@ -80,6 +81,9 @@ pub fn run() {
         .manage(updates::UpdateManager::default())
         .invoke_handler(tauri::generate_handler![
             tools::detect_tools,
+            local_squads::list_local_squads,
+            local_squads::save_local_squad,
+            local_squads::dissolve_local_squad,
             projects::list_projects,
             projects::add_project,
             projects::remove_project,

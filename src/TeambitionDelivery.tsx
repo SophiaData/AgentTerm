@@ -1,12 +1,22 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import AcpRichText from "./acp/AcpRichText";
 import DeliveryIcon from "./DeliveryIcon";
-import { useLocalTaskHistory } from "./LocalTaskHistory";
+import WorkPaneResize, { useWorkPaneResize } from "./WorkPaneResize";
+import type { SearchResult } from "./SearchWorkspace";
+import { useLocalTaskHistory, type LocalHistoryItem } from "./LocalTaskHistory";
 import {
   TaskCreateDialog,
   SubmissionDetail,
   submissionStatus,
   type Submission,
+  type SubmissionParent,
   type SubmissionView,
 } from "./TaskSubmission";
 import {
@@ -46,7 +56,21 @@ type Action =
 type Inspector = "lookup" | "settings";
 type TaskGroup = "attention" | "active" | "queued" | "ended";
 type TaskFilter = TaskGroup | "all";
-type DisplayMode = "list" | "board";
+const displayModes = [
+  { id: "list", name: "任务列表", icon: "list" },
+  { id: "board", name: "状态看板", icon: "board" },
+  { id: "table", name: "任务表格", icon: "table" },
+  { id: "swimlane", name: "任务泳道", icon: "swimlane" },
+] as const;
+type DisplayMode = (typeof displayModes)[number]["id"];
+function storedDisplay(): DisplayMode {
+  try {
+    const value = localStorage.getItem("agentterm-work-display");
+    return displayModes.find((mode) => mode.id === value)?.id ?? "list";
+  } catch {
+    return "list";
+  }
+}
 
 const groups: { id: TaskGroup; label: string }[] = [
   { id: "attention", label: "待处理" },
@@ -166,6 +190,7 @@ interface View {
   } | null;
   active: Entry | null;
   entries: Entry[];
+  parentIds?: Record<string, string>;
   submissions?: SubmissionView | null;
   submissionError?: string | null;
 }
@@ -725,11 +750,99 @@ function TaskPlan({ entry }: { entry: Entry }) {
   );
 }
 
+function workEntries(view: View | undefined, localHistory: LocalHistoryItem[]) {
+  if (!view?.supported) return { localTask: null, tasks: [] as Entry[] };
+  const { active, occupancy, entries } = view;
+  const localTask: Entry | null =
+    occupancy &&
+    !occupancy.managed &&
+    occupancy.taskId &&
+    occupancy.projectId &&
+    Number.isSafeInteger(occupancy.generation)
+      ? {
+          id: `local:${occupancy.generation}:${occupancy.taskId}`,
+          local: {
+            taskId: occupancy.taskId,
+            generation: occupancy.generation!,
+            projectId: occupancy.projectId,
+            owner: occupancy.owner ?? null,
+          },
+          planVersion: null,
+          observedOnly: true,
+          task: {
+            source: { title: occupancy.title ?? "待补全的任务计划", note: "" },
+            eligible: true,
+            registration: { state: "local" },
+            flow: null,
+          },
+        }
+      : null;
+  const tasks = [
+    ...(localTask ? [localTask] : []),
+    ...(active ? [active] : []),
+    ...entries,
+    ...(view.submissions?.entries ?? [])
+      .filter(
+        (item) =>
+          !item.taskId ||
+          (active?.id !== item.taskId &&
+            !entries.some((entry) => entry.id === item.taskId)),
+      )
+      .map((item): Entry => ({
+        id: `submission:${item.input.id}`,
+        submission: item,
+        planVersion: null,
+        observedOnly: true,
+        task: {
+          source: { title: item.input.title, note: item.input.note },
+          eligible: true,
+          registration: { state: "submission" },
+          flow: null,
+        },
+      })),
+    ...localHistory
+      .filter((item) => item.generation !== occupancy?.generation)
+      .map((item): Entry => ({
+        id: `local:${item.generation}:${item.taskId}`,
+        local: { ...item, history: true },
+        observedOnly: true,
+        planVersion: null,
+        task: {
+          source: { title: item.title, note: "" },
+          eligible: true,
+          registration: { state: "local" },
+          flow: null,
+        },
+      })),
+  ];
+  return { localTask, tasks };
+}
+
+export type WorkIntent =
+  | { kind: "create" }
+  | { kind: "toggleNavigation" }
+  | { kind: "task"; id: string };
+export interface WorkSearchIndex {
+  results: SearchResult[];
+  loading: boolean;
+  error: string | null;
+  more: boolean;
+}
+
 export default function TeambitionDelivery({
   projects,
   tools = [],
   visible = true,
   compactNavigation = false,
+  appNavigation = false,
+  appWorkButton,
+  onNavigationChange,
+  searching = false,
+  requestedAction,
+  onActionHandled,
+  onSearchIndex,
+  searchRefresh = 0,
+  moreSearchHistory = 0,
   onChooseProject,
   onOpenManual,
   renderLocalTask,
@@ -741,6 +854,15 @@ export default function TeambitionDelivery({
   tools?: ToolStatus[];
   visible?: boolean;
   compactNavigation?: boolean;
+  appNavigation?: boolean;
+  appWorkButton?: RefObject<HTMLButtonElement | null>;
+  onNavigationChange?: (expanded: boolean | undefined) => void;
+  searching?: boolean;
+  requestedAction?: WorkIntent | null;
+  onActionHandled?: () => void;
+  onSearchIndex?: (index: WorkSearchIndex) => void;
+  searchRefresh?: number;
+  moreSearchHistory?: number;
   onChooseProject: (project: Project) => void;
   onOpenManual?: () => void;
   renderLocalTask?: (
@@ -755,10 +877,11 @@ export default function TeambitionDelivery({
   const [view, setView] = useState<View>();
   const [historyRevision, setHistoryRevision] = useState(0);
   const history = useLocalTaskHistory(
-    visible && !!renderLocalTask,
+    (visible || searching) && !!renderLocalTask,
     historyRevision,
   );
   const [readError, setReadError] = useState("");
+  const [readingView, setReadingView] = useState(false);
   const [actionError, setActionError] = useState("");
   const [scanActionError, setScanActionError] = useState<{
     message: string;
@@ -769,7 +892,7 @@ export default function TeambitionDelivery({
   const [lookupInput, setLookupInput] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [localPage, setLocalPage] = useState<Entry | "new" | null>(null);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState<boolean | SubmissionParent>(false);
   const discussionEntry =
     view?.active?.id === selectedId
       ? view.active
@@ -788,7 +911,15 @@ export default function TeambitionDelivery({
   );
   const [filter, setFilter] = useState<TaskFilter>("all");
   const [projectFilter, setProjectFilter] = useState<string | null>(null);
-  const [display, setDisplay] = useState<DisplayMode>("list");
+  const [display, setDisplay] = useState<DisplayMode>(storedDisplay);
+  const chooseDisplay = (mode: DisplayMode) => {
+    setDisplay(mode);
+    try {
+      localStorage.setItem("agentterm-work-display", mode);
+    } catch {
+      /* Window preferences are optional. */
+    }
+  };
   const [collapsed, setCollapsed] = useState<TaskGroup[]>([]);
   const [navigation, setNavigation] = useState<{
     compact: boolean;
@@ -800,7 +931,25 @@ export default function TeambitionDelivery({
       : !compactNavigation;
   const setNavigationOpen = (open: boolean) =>
     setNavigation({ compact: compactNavigation, open });
-  const navigationToggle = useRef<HTMLButtonElement>(null);
+  const localNavigationToggle = useRef<HTMLButtonElement>(null);
+  const navigationToggle = appWorkButton ?? localNavigationToggle;
+  const workSidebar = useRef<HTMLElement>(null);
+  const panes = useWorkPaneResize();
+  useEffect(() => {
+    onNavigationChange?.(
+      visible && view?.supported ? navigationOpen : undefined,
+    );
+    if (visible && compactNavigation && navigationOpen)
+      workSidebar.current
+        ?.querySelector<HTMLElement>("button:not(:disabled)")
+        ?.focus();
+  }, [
+    visible,
+    view?.supported,
+    navigationOpen,
+    compactNavigation,
+    onNavigationChange,
+  ]);
   const toolTrigger = useRef<HTMLElement | null>(null);
   const [query, setQuery] = useState("");
   const [runSelection, setRunSelection] = useState<{
@@ -826,6 +975,7 @@ export default function TeambitionDelivery({
 
   const refresh = async () => {
     const id = ++requestId.current;
+    setReadingView(true);
     try {
       const next = await invoke<View>("delivery_view");
       if (!mounted.current || id !== requestId.current) return;
@@ -835,6 +985,8 @@ export default function TeambitionDelivery({
     } catch (error) {
       if (mounted.current && id === requestId.current)
         setReadError(String(error));
+    } finally {
+      if (mounted.current && id === requestId.current) setReadingView(false);
     }
   };
   useEffect(() => {
@@ -881,11 +1033,19 @@ export default function TeambitionDelivery({
       toolTrigger.current = null;
     }
     focusTarget.current = null;
-  }, [toolPanel, selectedId, localPage]);
+  }, [toolPanel, selectedId, localPage, navigationToggle]);
 
+  const needsView = visible || searching;
   useEffect(() => {
-    if (visible) void refresh();
-  }, [visible]);
+    if (needsView) void refresh();
+  }, [needsView, searchRefresh]);
+
+  const previousMoreRequest = useRef(moreSearchHistory);
+  useEffect(() => {
+    if (previousMoreRequest.current === moreSearchHistory) return;
+    previousMoreRequest.current = moreSearchHistory;
+    if (searching) void history.more();
+  }, [moreSearchHistory, searching, history.more]);
 
   useEffect(() => {
     const registered = view?.submissions?.entries.find(
@@ -942,6 +1102,100 @@ export default function TeambitionDelivery({
     }
   };
 
+  const { localTask, tasks } = useMemo(
+    () => workEntries(view, history.items),
+    [view, history.items],
+  );
+  const searchItems = useMemo(
+    () =>
+      view && !readError && !readingView
+        ? tasks
+            .filter((entry) => {
+              if (entry.local?.history) return !history.error;
+              if (entry.local) return !view.ledgerError;
+              if (entry.submission) return !view.submissionError;
+              return !view.error;
+            })
+            .map((entry): SearchResult => {
+              const issue = entry.task.registration.issue;
+              const status = taskStatus(entry, view);
+              return {
+                id: "task:" + entry.id,
+                kind: "task",
+                title: entry.task.source.title,
+                subtitle: [issue && "#" + issue.number, status]
+                  .filter(Boolean)
+                  .join(" · "),
+                detail: entry.task.source.note || null,
+                ended: taskGroup(entry, view) === "ended",
+              };
+            })
+        : [],
+    [view, tasks, readError, readingView, history.error],
+  );
+  const searchError =
+    readError ||
+    view?.ledgerError ||
+    view?.submissionError ||
+    view?.error ||
+    history.error ||
+    (history.unreadable ? "部分历史任务无法读取" : null);
+  useEffect(() => {
+    if (searching)
+      onSearchIndex?.({
+        results: searchItems,
+        loading: (!view && !readError) || readingView || history.busy,
+        error: searchError,
+        more: history.before !== null,
+      });
+  }, [
+    searching,
+    onSearchIndex,
+    searchItems,
+    view,
+    readError,
+    history.busy,
+    history.before,
+    readingView,
+    searchError,
+  ]);
+
+  useEffect(() => {
+    if (!visible || !requestedAction || !view?.supported) return;
+    if (requestedAction.kind === "toggleNavigation") {
+      setNavigationOpen(!navigationOpen);
+    } else if (requestedAction.kind === "create") {
+      if (readError) setActionError("请先重新读取接单状态。");
+      else if (view.submissions && view.settings) setCreating(true);
+      else {
+        focusTarget.current = { area: "detail" };
+        setSelectedId(null);
+        setLocalPage("new");
+        setToolPanel(null);
+      }
+    } else {
+      const task = tasks.find((entry) => entry.id === requestedAction.id);
+      if (task) {
+        focusTarget.current = { area: "detail", id: task.id };
+        setToolPanel(null);
+        setRunSelection(undefined);
+        setSelectedId(task.id);
+        setLocalPage(task.local ? task : null);
+        if (compactNavigation) setNavigationOpen(false);
+      } else setActionError("该任务已从当前工作列表移出，请重新搜索。");
+    }
+    onActionHandled?.();
+  }, [
+    visible,
+    requestedAction,
+    view,
+    tasks,
+    readError,
+    compactNavigation,
+    navigationOpen,
+    onActionHandled,
+  ]);
+
   if (!view || !view.supported)
     return (
       <div className="delivery-loading">
@@ -961,7 +1215,7 @@ export default function TeambitionDelivery({
             重新读取接单状态
           </button>
         )}
-        {onReturnToSessions && (
+        {!appNavigation && onReturnToSessions && (
           <button
             type="button"
             className="ghost-button"
@@ -975,68 +1229,6 @@ export default function TeambitionDelivery({
 
   const { settings, occupancy, active, entries } = view;
   const controlsBusy = busy || !!readError;
-  const localTask: Entry | null =
-    occupancy &&
-    !occupancy.managed &&
-    occupancy.taskId &&
-    occupancy.projectId &&
-    Number.isSafeInteger(occupancy.generation)
-      ? {
-          id: `local:${occupancy.generation}:${occupancy.taskId}`,
-          local: {
-            taskId: occupancy.taskId,
-            generation: occupancy.generation!,
-            projectId: occupancy.projectId,
-            owner: occupancy.owner ?? null,
-          },
-          planVersion: null,
-          observedOnly: true,
-          task: {
-            source: { title: occupancy.title ?? "待补全的任务计划", note: "" },
-            eligible: true,
-            registration: { state: "local" },
-            flow: null,
-          },
-        }
-      : null;
-  const tasks = [
-    ...(localTask ? [localTask] : []),
-    ...(active ? [active] : []),
-    ...entries,
-    ...(view.submissions?.entries ?? [])
-      .filter(
-        (item) =>
-          !item.taskId ||
-          (active?.id !== item.taskId &&
-            !entries.some((entry) => entry.id === item.taskId)),
-      )
-      .map((item): Entry => ({
-        id: `submission:${item.input.id}`,
-        submission: item,
-        planVersion: null,
-        observedOnly: true,
-        task: {
-          source: { title: item.input.title, note: item.input.note },
-          eligible: true,
-          registration: { state: "submission" },
-          flow: null,
-        },
-      })),
-    ...history.items
-      .filter((item) => item.generation !== occupancy?.generation)
-      .map((item): Entry => ({
-        id: `local:${item.generation}:${item.taskId}`,
-        local: { ...item, history: true },
-        observedOnly: true,
-        planVersion: null,
-        task: {
-          source: { title: item.title, note: "" },
-          eligible: true,
-          registration: { state: "local" },
-          flow: null,
-        },
-      })),
-  ];
   const configuredProject = projects.find(
     (project) =>
       settings?.projectDir &&
@@ -1072,13 +1264,30 @@ export default function TeambitionDelivery({
     (group) => filter === "all" || group.id === filter,
   );
   const shownGroups =
-    display === "board"
+    display === "board" || display === "swimlane"
       ? availableGroups
       : availableGroups.filter((group) => group.matching.length > 0);
   const matchingTasks = shownGroups.flatMap((group) => group.matching);
-  const shownTasks = shownGroups.flatMap((group) =>
-    display === "list" && collapsed.includes(group.id) ? [] : group.matching,
-  );
+  const lanes = new Map<string | null, Map<TaskGroup, Entry[]>>();
+  if (display === "swimlane") {
+    for (const group of shownGroups)
+      for (const item of group.matching) {
+        const key = taskProjectId(item) ?? null;
+        const lane = lanes.get(key) ?? new Map<TaskGroup, Entry[]>();
+        const cell = lane.get(group.id) ?? [];
+        cell.push(item);
+        lane.set(group.id, cell);
+        lanes.set(key, lane);
+      }
+  }
+  const shownTasks =
+    display === "swimlane"
+      ? [...lanes.values()].flatMap((lane) => [...lane.values()].flat())
+      : shownGroups.flatMap((group) =>
+          display === "list" && collapsed.includes(group.id)
+            ? []
+            : group.matching,
+        );
   const selected =
     tasks.find((item) => item.id === selectedId) ??
     tasks.find((item) =>
@@ -1092,6 +1301,33 @@ export default function TeambitionDelivery({
   const selectedIndex = shownTasks.findIndex(
     (item) => item.id === selected?.id,
   );
+  const originalParents = new Map(
+    view.submissions?.entries
+      .filter((entry) => entry.taskId)
+      .map((entry) => [entry.taskId, entry.input.parentId]),
+  );
+  const parentFor = (entry: Entry) =>
+    entry.submission?.input.parentId ??
+    view.parentIds?.[entry.id] ??
+    originalParents.get(entry.id);
+  const children = selected
+    ? tasks.filter(
+        (entry) => entry.id !== selected.id && parentFor(entry) === selected.id,
+      )
+    : [];
+  const parentTask = selected
+    ? tasks.find((entry) => entry.id === parentFor(selected))
+    : undefined;
+  const canAddChild =
+    selected &&
+    !selected.local &&
+    !selected.submission &&
+    selected.task.eligible &&
+    /^[a-f0-9]{24}$/.test(selected.id) &&
+    view.submissions &&
+    settings &&
+    !readError &&
+    !view.submissionError;
   const previousTask =
     selectedIndex > 0 ? shownTasks[selectedIndex - 1] : undefined;
   const nextTask =
@@ -1132,9 +1368,18 @@ export default function TeambitionDelivery({
     ["running", "processing"].includes(lastRun.outcome);
   const selectedProjectId = selected && taskProjectId(selected);
   const project = projects.find((item) => item.id === selectedProjectId);
-  const scanTime =
-    view.lastScanAt ??
-    (view.lastScanSlot === null ? null : view.lastScanSlot * 3_600_000);
+  const recordedScan = view.lastScanAt
+    ? Date.parse(view.lastScanAt)
+    : Number.NaN;
+  const hourlyScan =
+    typeof view.lastScanSlot === "number"
+      ? new Date(view.lastScanSlot * 3_600_000).getTime()
+      : Number.NaN;
+  const scanTime = Number.isFinite(recordedScan)
+    ? recordedScan
+    : Number.isFinite(hourlyScan)
+      ? hourlyScan
+      : null;
   const scanFailure =
     view.scanError ||
     (scanActionError?.lastScanAt === (view.lastScanAt ?? null)
@@ -1384,9 +1629,11 @@ export default function TeambitionDelivery({
   return (
     <section
       className="delivery-workspace"
+      {...panes.rootProps}
       aria-label="Teambition 接单工作台"
       data-navigation={navigationOpen ? "open" : "closed"}
       data-compact={compactNavigation || undefined}
+      data-app-navigation={appNavigation || undefined}
       onKeyDown={(event) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing) return;
         if (event.key !== "Escape") return;
@@ -1396,98 +1643,100 @@ export default function TeambitionDelivery({
         } else if (inspectorOpen) closeInspector();
       }}
     >
-      <aside className="delivery-rail" aria-label="应用导航">
-        <div className="delivery-rail-workspace" title="AgentTerm">
-          <DeliveryIcon name="terminal" />
-        </div>
-        <div className="delivery-rail-actions">
-          {(view.submissions || renderLocalTask) && (
+      {!appNavigation && (
+        <aside className="delivery-rail" aria-label="应用导航">
+          <div className="delivery-rail-workspace" title="AgentTerm">
+            <DeliveryIcon name="terminal" />
+          </div>
+          <div className="delivery-rail-actions">
+            {(view.submissions || renderLocalTask) && (
+              <button
+                type="button"
+                aria-label="新建任务"
+                title="新建任务"
+                onClick={() => {
+                  if (view.submissions && settings) {
+                    setCreating(true);
+                    return;
+                  }
+                  focusTarget.current = { area: "detail" };
+                  setLocalPage("new");
+                  setSelectedId(null);
+                  setToolPanel(null);
+                }}
+              >
+                <DeliveryIcon name="local" />
+              </button>
+            )}
             <button
               type="button"
-              aria-label="新建任务"
-              title="新建任务"
-              onClick={() => {
-                if (view.submissions && settings) {
-                  setCreating(true);
-                  return;
-                }
-                focusTarget.current = { area: "detail" };
-                setLocalPage("new");
-                setSelectedId(null);
-                setToolPanel(null);
-              }}
+              aria-label="搜索任务"
+              title="搜索任务"
+              onClick={focusSearch}
             >
-              <DeliveryIcon name="local" />
+              <DeliveryIcon name="search" />
             </button>
-          )}
-          <button
-            type="button"
-            aria-label="搜索任务"
-            title="搜索任务"
-            onClick={focusSearch}
-          >
-            <DeliveryIcon name="search" />
-          </button>
-        </div>
-        <nav className="delivery-rail-nav" aria-label="工作区导航">
-          <button
-            ref={navigationToggle}
-            type="button"
-            aria-current="page"
-            aria-expanded={navigationOpen}
-            aria-controls="delivery-work-navigation"
-            title="展开或收起工作导航"
-            onClick={() => setNavigationOpen(!navigationOpen)}
-          >
-            <DeliveryIcon name="list" />
-            <small>工作</small>
-          </button>
-          {onOpenManual && !renderLocalTask && (
+          </div>
+          <nav className="delivery-rail-nav" aria-label="工作区导航">
+            <button
+              ref={navigationToggle}
+              type="button"
+              aria-current="page"
+              aria-expanded={navigationOpen}
+              aria-controls="delivery-work-navigation"
+              title="展开或收起工作导航"
+              onClick={() => setNavigationOpen(!navigationOpen)}
+            >
+              <DeliveryIcon name="list" />
+              <small>工作</small>
+            </button>
+            {onOpenManual && !renderLocalTask && (
+              <button
+                type="button"
+                onClick={onOpenManual}
+                aria-label="本地任务"
+                title="本地任务"
+              >
+                <DeliveryIcon name="local" />
+                <small>本地</small>
+              </button>
+            )}
+            {onReturnToSessions && (
+              <button
+                type="button"
+                onClick={onReturnToSessions}
+                aria-label="返回会话"
+                title="返回会话"
+              >
+                <DeliveryIcon name="terminal" />
+                <small>会话</small>
+              </button>
+            )}
+            {onOpenSchedule && (
+              <button
+                type="button"
+                onClick={onOpenSchedule}
+                aria-label="定时任务"
+                title="定时任务"
+              >
+                <DeliveryIcon name="schedule" />
+                <small>定时</small>
+              </button>
+            )}
+          </nav>
+          <div className="delivery-rail-bottom">
             <button
               type="button"
-              onClick={onOpenManual}
-              aria-label="本地任务"
-              title="本地任务"
+              aria-label="接单设置"
+              title="接单设置"
+              aria-expanded={toolPanel === "settings"}
+              onClick={(event) => showTool("settings", event.currentTarget)}
             >
-              <DeliveryIcon name="local" />
-              <small>本地</small>
+              <DeliveryIcon name="sliders" />
             </button>
-          )}
-          {onReturnToSessions && (
-            <button
-              type="button"
-              onClick={onReturnToSessions}
-              aria-label="返回会话"
-              title="返回会话"
-            >
-              <DeliveryIcon name="terminal" />
-              <small>会话</small>
-            </button>
-          )}
-          {onOpenSchedule && (
-            <button
-              type="button"
-              onClick={onOpenSchedule}
-              aria-label="定时任务"
-              title="定时任务"
-            >
-              <DeliveryIcon name="schedule" />
-              <small>定时</small>
-            </button>
-          )}
-        </nav>
-        <div className="delivery-rail-bottom">
-          <button
-            type="button"
-            aria-label="接单设置"
-            title="接单设置"
-            aria-expanded={toolPanel === "settings"}
-            onClick={(event) => showTool("settings", event.currentTarget)}
-          >
-            <DeliveryIcon name="sliders" />
-          </button>
-        </div>
-      </aside>
+          </div>
+        </aside>
+      )}
 
       {compactNavigation && navigationOpen && (
         <button
@@ -1501,6 +1750,7 @@ export default function TeambitionDelivery({
         />
       )}
       <aside
+        ref={workSidebar}
         className="delivery-sidebar"
         id="delivery-work-navigation"
         aria-label="工作导航"
@@ -1635,6 +1885,12 @@ export default function TeambitionDelivery({
         </footer>
       </aside>
 
+      {navigationOpen && !compactNavigation && (
+        <WorkPaneResize
+          {...panes.navigation}
+          controls="delivery-work-navigation"
+        />
+      )}
       <div className="delivery-main">
         <header className="delivery-header" hidden={detailOpen}>
           <div className="delivery-heading">
@@ -1697,26 +1953,19 @@ export default function TeambitionDelivery({
               role="group"
               aria-label="任务显示方式"
             >
-              <button
-                type="button"
-                className="delivery-icon-button"
-                aria-label="任务列表"
-                title="任务列表"
-                aria-pressed={display === "list"}
-                onClick={() => setDisplay("list")}
-              >
-                <DeliveryIcon name="list" />
-              </button>
-              <button
-                type="button"
-                className="delivery-icon-button"
-                aria-label="状态看板"
-                title="状态看板"
-                aria-pressed={display === "board"}
-                onClick={() => setDisplay("board")}
-              >
-                <DeliveryIcon name="board" />
-              </button>
+              {displayModes.map((mode) => (
+                <button
+                  type="button"
+                  key={mode.id}
+                  className="delivery-icon-button"
+                  aria-label={mode.name}
+                  title={mode.name}
+                  aria-pressed={display === mode.id}
+                  onClick={() => chooseDisplay(mode.id)}
+                >
+                  <DeliveryIcon name={mode.icon} />
+                </button>
+              ))}
             </div>
             {!settings && !view.configError && (
               <button
@@ -1887,58 +2136,131 @@ export default function TeambitionDelivery({
                 !query.trim() &&
                 filter === "all" &&
                 !scopedProject) ? (
-                <div className="delivery-groups">
-                  {shownGroups.map((group) => {
-                    const expanded =
-                      display === "board" || !collapsed.includes(group.id);
-                    const headingId = `delivery-group-${group.id}`;
-                    const itemsId = `${headingId}-items`;
-                    return (
-                      <section
-                        key={group.id}
-                        aria-labelledby={headingId}
-                        className="delivery-group"
-                        data-group={group.id}
-                      >
-                        <div className="delivery-group-heading">
-                          {display === "list" && (
-                            <button
-                              type="button"
-                              className="delivery-icon-button delivery-group-toggle"
-                              aria-label={`${expanded ? "收起" : "展开"}${group.label}`}
-                              aria-expanded={expanded}
-                              aria-controls={itemsId}
-                              onClick={() =>
-                                setCollapsed((prior) =>
-                                  expanded
-                                    ? [...prior, group.id]
-                                    : prior.filter((id) => id !== group.id),
-                                )
-                              }
-                            >
-                              <DeliveryIcon
-                                name={expanded ? "next" : "right"}
-                              />
-                            </button>
-                          )}
-                          <StatusMark tone={groupTone[group.id]} />
-                          <h2 id={headingId}>{group.label}</h2>
-                          <span className="delivery-count">
-                            {group.matching.length}
-                          </span>
-                        </div>
-                        <div id={itemsId} hidden={!expanded}>
-                          {expanded &&
-                            (group.matching.length ? (
-                              list(group.matching)
-                            ) : (
-                              <p className="delivery-group-empty">暂无任务</p>
-                            ))}
-                        </div>
-                      </section>
-                    );
-                  })}
-                </div>
+                display === "table" ? (
+                  <table className="delivery-table" aria-label="任务表格">
+                    <thead>
+                      <tr>
+                        {["任务", "状态", "负责人", "项目"].map((name) => (
+                          <th key={name} scope="col">
+                            {name}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {matchingTasks.map((item) => {
+                        const id = taskProjectId(item);
+                        const runner =
+                          item.id === view.active?.id &&
+                          assignedAgent(item.task.flow, view.settings);
+                        const issue = item.task.registration.issue;
+                        return (
+                          <tr key={item.id}>
+                            <th scope="row">
+                              <button
+                                type="button"
+                                data-task-id={item.id}
+                                onClick={() => selectTask(item.id)}
+                              >
+                                {issue && <small>#{issue.number} </small>}
+                                {item.task.source.title}
+                              </button>
+                            </th>
+                            <td>{taskStatus(item, view)}</td>
+                            <td>
+                              {item.local?.owner ||
+                                (runner ? agents[runner] : "—")}
+                            </td>
+                            <td>{id ? projectName(id) : "—"}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                ) : display === "swimlane" ? (
+                  <table
+                    className="delivery-swimlane"
+                    aria-label="项目任务泳道"
+                  >
+                    <thead>
+                      <tr>
+                        <th scope="col">项目</th>
+                        {shownGroups.map((group) => (
+                          <th scope="col" key={group.id}>
+                            {group.label}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[...lanes].map(([id, lane]) => (
+                        <tr key={id === null ? "none" : "project:" + id}>
+                          <th scope="row">{id ? projectName(id) : "无项目"}</th>
+                          {shownGroups.map((group) => (
+                            <td key={group.id}>
+                              {lane.has(group.id)
+                                ? list(lane.get(group.id)!)
+                                : "—"}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <div className="delivery-groups">
+                    {shownGroups.map((group) => {
+                      const expanded =
+                        display === "board" || !collapsed.includes(group.id);
+                      const headingId = `delivery-group-${group.id}`;
+                      const itemsId = `${headingId}-items`;
+                      return (
+                        <section
+                          key={group.id}
+                          aria-labelledby={headingId}
+                          className="delivery-group"
+                          data-group={group.id}
+                        >
+                          <div className="delivery-group-heading">
+                            {display === "list" && (
+                              <button
+                                type="button"
+                                className="delivery-icon-button delivery-group-toggle"
+                                aria-label={`${expanded ? "收起" : "展开"}${group.label}`}
+                                aria-expanded={expanded}
+                                aria-controls={itemsId}
+                                onClick={() =>
+                                  setCollapsed((prior) =>
+                                    expanded
+                                      ? [...prior, group.id]
+                                      : prior.filter((id) => id !== group.id),
+                                  )
+                                }
+                              >
+                                <DeliveryIcon
+                                  name={expanded ? "next" : "right"}
+                                />
+                              </button>
+                            )}
+                            <StatusMark tone={groupTone[group.id]} />
+                            <h2 id={headingId}>{group.label}</h2>
+                            <span className="delivery-count">
+                              {group.matching.length}
+                            </span>
+                          </div>
+                          <div id={itemsId} hidden={!expanded}>
+                            {expanded &&
+                              (group.matching.length ? (
+                                list(group.matching)
+                              ) : (
+                                <p className="delivery-group-empty">暂无任务</p>
+                              ))}
+                          </div>
+                        </section>
+                      );
+                    })}
+                  </div>
+                )
               ) : filter !== "all" || query.trim() || scopedProject ? (
                 <div className="delivery-list-empty">
                   <p>没有符合当前条件的任务。</p>
@@ -2009,6 +2331,7 @@ export default function TeambitionDelivery({
               data-properties={propertiesHidden ? "hidden" : undefined}
               aria-label="本地任务详情"
             >
+              {!propertiesHidden && <WorkPaneResize {...panes.properties} />}
               <div
                 className="delivery-inspector-bar"
                 ref={localHeading}
@@ -2072,6 +2395,12 @@ export default function TeambitionDelivery({
           {selected?.submission && !toolPanel && view.submissions && (
             <SubmissionDetail
               key={selected.id}
+              propertyDivider={
+                <WorkPaneResize
+                  {...panes.properties}
+                  controls="submission-properties"
+                />
+              }
               entry={selected.submission}
               context={view.submissions.context}
               settings={settings}
@@ -2364,6 +2693,12 @@ export default function TeambitionDelivery({
               ) : (
                 selected && (
                   <div className="delivery-detail-page" ref={detailPage}>
+                    {!propertiesHidden && (
+                      <WorkPaneResize
+                        {...panes.properties}
+                        controls="delivery-task-properties"
+                      />
+                    )}
                     <div
                       className="delivery-detail-content"
                       ref={inspectorScroll}
@@ -2389,6 +2724,51 @@ export default function TeambitionDelivery({
                             </p>
                           )}
                         </section>
+                        {(children.length > 0 || canAddChild) && (
+                          <section
+                            className="delivery-children"
+                            aria-label="子任务"
+                          >
+                            {children.length > 0 && (
+                              <>
+                                <h3>
+                                  子任务 <span>{children.length}</span>
+                                </h3>
+                                <ul>
+                                  {children.map((child) => (
+                                    <li key={child.id}>
+                                      <button
+                                        type="button"
+                                        onClick={() => selectTask(child.id)}
+                                      >
+                                        <StatusMark
+                                          tone={taskTone(child, view)}
+                                        />
+                                        <span>{child.task.source.title}</span>
+                                        <small>{taskStatus(child, view)}</small>
+                                      </button>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </>
+                            )}
+                            {canAddChild && (
+                              <button
+                                className="delivery-text-button"
+                                type="button"
+                                onClick={() =>
+                                  setCreating({
+                                    id: selected.id,
+                                    title: selected.task.source.title,
+                                  })
+                                }
+                              >
+                                <DeliveryIcon name="plus" />
+                                添加子任务
+                              </button>
+                            )}
+                          </section>
+                        )}
                         {selectedFlow?.plan ? (
                           <details
                             className="delivery-plan"
@@ -2518,6 +2898,7 @@ export default function TeambitionDelivery({
                       </div>
                     </div>
                     <aside
+                      id="delivery-task-properties"
                       className="delivery-detail-properties"
                       aria-label="任务属性和执行日志"
                       hidden={propertiesHidden}
@@ -2674,6 +3055,15 @@ export default function TeambitionDelivery({
                       </section>
                       <section className="delivery-property-section">
                         <h3>关联</h3>
+                        {parentTask && (
+                          <button
+                            type="button"
+                            className="delivery-text-button"
+                            onClick={() => selectTask(parentTask.id)}
+                          >
+                            父任务 · {parentTask.task.source.title}
+                          </button>
+                        )}
                         <TaskLinks
                           entry={selected}
                           project={project}
@@ -2711,7 +3101,11 @@ export default function TeambitionDelivery({
             )}
           {visible && creating && view.submissions && settings && (
             <TaskCreateDialog
-              key={view.submissions.context}
+              key={
+                view.submissions.context +
+                (typeof creating === "object" ? creating.id : "")
+              }
+              parent={typeof creating === "object" ? creating : undefined}
               context={view.submissions.context}
               existing={view.submissions.entries}
               settings={settings}

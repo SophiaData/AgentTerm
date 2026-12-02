@@ -1,11 +1,18 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { Project } from "./projects/types";
 import type { ToolStatus } from "./tools/types";
+import { detailText } from "./tools/types";
 import type { ThemeId, ThemePreset } from "./theme";
 import "./SettingsWorkspace.css";
 
 type SettingsSection =
-  "appearance" | "projects" | "tools" | "tasks" | "delivery" | "updates";
+  | "appearance"
+  | "projects"
+  | "tools"
+  | "tasks"
+  | "delivery"
+  | "connections"
+  | "updates";
 
 type SettingsWorkspaceProps = {
   themeId: ThemeId;
@@ -33,8 +40,13 @@ const sections: { id: SettingsSection; group: string; label: string }[] = [
   { id: "tools", group: "工作区", label: "工具状态" },
   { id: "tasks", group: "任务与工作流", label: "定时任务" },
   { id: "delivery", group: "任务与工作流", label: "接单与交付" },
+  { id: "connections", group: "连接与扩展", label: "连接与插件" },
   { id: "updates", group: "连接与扩展", label: "应用更新" },
 ];
+
+function toolStateText(tool: ToolStatus): string {
+  return `${tool.state.kind === "installed" ? "可用" : "不可用"} · ${detailText(tool.state)}`;
+}
 
 export default function SettingsWorkspace({
   themeId,
@@ -56,8 +68,52 @@ export default function SettingsWorkspace({
   updateMessage,
 }: SettingsWorkspaceProps) {
   const [section, setSection] = useState<SettingsSection>("appearance");
-  const groups = [...new Set(sections.map((item) => item.group))];
+  const [query, setQuery] = useState("");
   const current = sections.find((item) => item.id === section)!;
+
+  const normalizedQuery = query.trim().toLowerCase();
+  const visibleSections = useMemo(
+    () =>
+      normalizedQuery
+        ? sections.filter(
+            (item) =>
+              item.label.toLowerCase().includes(normalizedQuery) ||
+              item.group.toLowerCase().includes(normalizedQuery),
+          )
+        : sections,
+    [normalizedQuery],
+  );
+  const groups = [...new Set(visibleSections.map((item) => item.group))];
+  const noMatches = visibleSections.length === 0;
+
+  // 连接与插件：区分「已接入本机能力」与「未接入的云端/外部渠道」。
+  const connectedTools = tools;
+  const connectedProjects = projects;
+  const installedCount = connectedTools.filter(
+    (tool) => tool.state.kind === "installed",
+  ).length;
+  const unconnectedCapabilities = [
+    {
+      id: "cloud-sync",
+      label: "云端同步与账号",
+      detail: "未接入：本机模式不提供云端账号或跨设备同步。",
+    },
+    {
+      id: "oauth-apps",
+      label: "OAuth 连接应用",
+      detail: "未接入：外部渠道授权与回调尚未实现。",
+    },
+    {
+      id: "members",
+      label: "空间成员与邀请",
+      detail: "未接入：当前只有单人本机工作区。",
+    },
+    {
+      id: "agent-catalog",
+      label: "智能体市场",
+      detail: "未接入：仅展示本机检测到的 CLI。",
+    },
+  ];
 
   return (
     <section className="settings-workspace" aria-label="设置工作区">
@@ -66,12 +122,27 @@ export default function SettingsWorkspace({
           <h1>设置</h1>
           <span>本机</span>
         </header>
+        <label className="settings-search">
+          <span className="settings-search-label">搜索设置</span>
+          <input
+            type="search"
+            value={query}
+            placeholder="搜索设置项或分组"
+            aria-label="搜索设置项或分组"
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </label>
         <nav aria-label="设置">
+          {noMatches ? (
+            <p className="settings-nav-empty">
+              没有匹配「{query.trim()}」的设置项。
+            </p>
+          ) : null}
           {groups.map((group) => (
             <section key={group} className="settings-workspace-group">
               <h2>{group}</h2>
               <div className="settings-workspace-nav-list">
-                {sections
+                {visibleSections
                   .filter((item) => item.group === group)
                   .map((item) => (
                     <button
@@ -92,9 +163,8 @@ export default function SettingsWorkspace({
       <main className="settings-workspace-main">
         <header className="settings-workspace-header">
           <div>
-            <p className="settings-workspace-kicker">设置</p>
+            <p className="settings-workspace-kicker">设置 · {current.group}</p>
             <h2>{current.label}</h2>
-            <p>管理 AgentTerm 的本机工作区能力。</p>
           </div>
           <button type="button" className="ghost-button" onClick={onOpenTeam}>
             查看团队
@@ -227,6 +297,129 @@ export default function SettingsWorkspace({
             >
               打开任务与接单
             </button>
+          </section>
+        ) : null}
+
+        {section === "connections" ? (
+          <section
+            className="settings-card"
+            aria-labelledby="connections-title"
+          >
+            <h3 id="connections-title">连接与插件</h3>
+
+            <div className="settings-capability-block">
+              <div className="settings-card-heading">
+                <div>
+                  <h4>本机 CLI 工具</h4>
+                  <p>
+                    已检测到 {installedCount}/{connectedTools.length} 个可用工具
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={toolsLoading}
+                  onClick={onRefreshTools}
+                >
+                  {toolsLoading ? "检测中…" : "重新检测"}
+                </button>
+              </div>
+              {toolsError ? (
+                <p className="settings-inline-error" role="alert">
+                  {toolsError}
+                </p>
+              ) : null}
+              {connectedTools.length === 0 && !toolsLoading ? (
+                <p className="settings-inline-state">
+                  还没有检测到本机 CLI 工具。
+                </p>
+              ) : (
+                <ul className="settings-tool-list" aria-label="本机 CLI 工具">
+                  {connectedTools.map((tool) => (
+                    <li key={tool.id}>
+                      <span
+                        className={`settings-tool-dot is-${tool.state.kind}`}
+                      />
+                      <strong>{tool.name}</strong>
+                      <span>{toolStateText(tool)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="settings-capability-block">
+              <div className="settings-card-heading">
+                <div>
+                  <h4>本机项目</h4>
+                  <p>已登记 {connectedProjects.length} 个项目目录。</p>
+                </div>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  onClick={onAddProject}
+                >
+                  添加项目
+                </button>
+              </div>
+              {projectError ? (
+                <p className="settings-inline-error" role="alert">
+                  {projectError}
+                </p>
+              ) : null}
+              {connectedProjects.length === 0 && !projectLoading ? (
+                <p className="settings-inline-state">还没有登记项目。</p>
+              ) : (
+                <ul className="settings-project-list" aria-label="本机项目">
+                  {connectedProjects.map((project) => (
+                    <li key={project.id}>
+                      <strong>{project.name}</strong>
+                      <span>{project.path}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="settings-capability-block">
+              <div className="settings-card-heading">
+                <div>
+                  <h4>应用更新能力</h4>
+                  <p>更新会先检查并校验远程制品，运行中的会话需单独确认。</p>
+                </div>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={checkingUpdate}
+                  onClick={onCheckUpdate}
+                >
+                  {checkingUpdate ? "检查中…" : "检查更新"}
+                </button>
+              </div>
+              {updateMessage ? (
+                <p className="settings-inline-state" role="status">
+                  {updateMessage}
+                </p>
+              ) : null}
+            </div>
+
+            <div className="settings-capability-block">
+              <h4>未接入的能力</h4>
+              <ul
+                className="settings-unavailable-list"
+                aria-label="未接入的能力"
+              >
+                {unconnectedCapabilities.map((item) => (
+                  <li key={item.id}>
+                    <span className="settings-tool-dot is-missing" />
+                    <div>
+                      <strong>{item.label}</strong>
+                      <span>{item.detail}</span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
           </section>
         ) : null}
 

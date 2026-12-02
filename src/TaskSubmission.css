@@ -345,3 +345,181 @@
     padding: 24px 32px;
   }
 }
+
+/* 收单流程的可读步骤导航（只影响展示，保留原有持久 requestId/父任务/回执核对行为） */
+.delivery-workspace .task-create-steps {
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.delivery-workspace .task-create-steps li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  min-width: 0;
+}
+.delivery-workspace .task-create-step-dot {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--color-border);
+  color: var(--color-muted);
+  font-size: 10px;
+}
+.delivery-workspace .task-create-step-label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 180px;
+}
+.delivery-workspace .task-create-step-state {
+  color: var(--color-muted);
+  font-size: 11px;
+}
+.delivery-workspace
+  .task-create-steps
+  li[data-state="done"]
+  .task-create-step-dot {
+  background: var(--color-accent-surface);
+  color: var(--color-accent-text);
+}
+.delivery-workspace
+  .task-create-steps
+  li[data-state="current"]
+  .task-create-step-dot {
+  background: var(--color-accent-surface);
+  color: var(--color-accent-text);
+}
+.delivery-workspace
+  .task-create-steps
+  li[data-state="blocked"]
+  .task-create-step-dot {
+  background: var(--color-warning-surface);
+  color: var(--color-warning-text);
+}
+.delivery-workspace
+  .task-create-steps
+  li[data-state="blocked"]
+  .task-create-step-state,
+.delivery-workspace
+  .task-create-steps.task-submission-stages
+  li[data-state="blocked"]
+  .task-create-step-state {
+  color: var(--color-warning-text);
+}
+.delivery-workspace .task-submission-stages {
+  margin: 18px 0 0;
+}
+
+/* 任务工作台：阶段概览与步骤导航（Multica 风格增强，只影响展示，不改变审批/占用/轮次） */
+.delivery-workspace .task-phase-overview {
+  margin-top: 20px;
+  padding: 14px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-surface-subtle);
+}
+.delivery-workspace .phase-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 20px;
+  margin: 0;
+}
+.delivery-workspace .phase-overview-grid > div {
+  min-width: 0;
+}
+.delivery-workspace .phase-overview-grid dt {
+  margin-bottom: 4px;
+  color: var(--color-muted);
+  font-size: 12px;
+}
+.delivery-workspace .phase-overview-grid dd {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.delivery-workspace .phase-blocker {
+  color: var(--color-warning-text);
+}
+.delivery-workspace .step-progress {
+  margin: 4px 0 16px;
+}
+.delivery-workspace .step-progress-track {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.delivery-workspace .step-progress-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 4px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  font-size: 12px;
+  min-width: 0;
+}
+.delivery-workspace .step-progress-dot {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--color-border);
+  color: var(--color-muted);
+  font-size: 10px;
+}
+.delivery-workspace .step-progress-label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 160px;
+}
+.delivery-workspace .step-progress-state {
+  color: var(--color-muted);
+  font-size: 11px;
+}
+.delivery-workspace .step-tone-done .step-progress-dot {
+  background: var(--color-accent-surface);
+  color: var(--color-accent-text);
+}
+.delivery-workspace .step-tone-active .step-progress-dot {
+  background: var(--color-accent-surface);
+  color: var(--color-accent-text);
+}
+.delivery-workspace .step-tone-failed .step-progress-dot,
+.delivery-workspace .step-tone-attention .step-progress-dot {
+  background: var(--color-warning-surface);
+  color: var(--color-warning-text);
+}
+.delivery-workspace .step-tone-failed .step-progress-state,
+.delivery-workspace .step-tone-attention .step-progress-state {
+  color: var(--color-warning-text);
+}
+.delivery-workspace .local-step-status.step-tone-failed,
+.delivery-workspace .local-step-status.step-tone-attention {
+  color: var(--color-warning-text);
+}
+.delivery-workspace .local-step-status.step-tone-done,
+.delivery-workspace .local-step-status.step-tone-active {
+  color: var(--color-accent-text);
+}
+@container (max-width: 760px) {
+  .delivery-workspace .phase-overview-grid {
+    grid-template-columns: 1fr;
+  }
+}

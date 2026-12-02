@@ -123,6 +123,10 @@ it("registers a request without invoking occupancy or approval commands and prev
   expect(
     JSON.parse(localStorage.getItem("agentterm-task-create:fixture")!).sent,
   ).toBe(true);
+  expect(
+    screen.getByText("等待回执").closest("li")?.getAttribute("aria-current"),
+  ).toBe("step");
+  expect(callbacks.onCreated).not.toHaveBeenCalled();
   await act(async () => resolve(saved(input)));
   expect(callbacks.onCreated).toHaveBeenCalledWith(saved(input));
   expect(callbacks.onClose).toHaveBeenCalledOnce();
@@ -258,6 +262,12 @@ it("does not submit when storage fails or required description is missing", asyn
   fireEvent.change(screen.getByRole("textbox", { name: "任务说明" }), {
     target: { value: "" },
   });
+  expect(
+    screen
+      .getByText("填写标题与说明")
+      .closest("li")
+      ?.getAttribute("aria-current"),
+  ).toBe("step");
   fireEvent.click(screen.getByRole("button", { name: "创建任务" }));
   await screen.findByText("此任务类型必须填写说明。");
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
@@ -316,4 +326,98 @@ it("shows excluded submissions honestly and retries only the original registrati
       parent: true,
     }),
   );
+});
+it("shows a readable three-step navigator that advances with real form state", async () => {
+  invoke.mockResolvedValue(options);
+  render(<TaskCreateDialog {...props()} />);
+  await screen.findByRole("option", { name: "任务" });
+  const steps = () =>
+    Array.from(
+      document.querySelectorAll<HTMLLIElement>(".task-create-steps li"),
+    );
+  expect(steps()).toHaveLength(3);
+  // Nothing filled yet => first step current, others upcoming.
+  expect(steps()[0].getAttribute("data-state")).toBe("current");
+  await fill();
+  // Title + parent + type filled => third step (create/receipt) current.
+  expect(steps()[0].getAttribute("data-state")).toBe("done");
+  expect(steps()[2].getAttribute("data-state")).toBe("current");
+});
+it("marks the receipt stage while a saved request awaits reconciliation", () => {
+  const input = {
+    id: "a".repeat(32),
+    title: "合成需求",
+    note: "说明",
+    parentId: parent,
+    typeId: type,
+  };
+  localStorage.setItem(
+    "agentterm-task-create:fixture",
+    JSON.stringify({ input, sent: true, typeName: "任务" }),
+  );
+  invoke.mockResolvedValue(options);
+  render(<TaskCreateDialog {...props()} />);
+  expect(
+    document.querySelector(".task-create-steps")?.getAttribute("data-stage"),
+  ).toBe("receipt");
+  expect(
+    screen.getByText("待核对").closest("li")?.getAttribute("data-state"),
+  ).toBe("current");
+  expect(
+    screen.getByText("登记回执待核对。再次提交会沿用原请求。"),
+  ).toBeTruthy();
+});
+it("shows detail stages honestly for registered and suspended submissions", () => {
+  const entry = saved({
+    id: "a".repeat(32),
+    title: "合成需求",
+    note: "说明",
+    parentId: parent,
+    typeId: type,
+  });
+  render(
+    <SubmissionDetail
+      entry={{ ...entry, status: "registered", taskId: task }}
+      context="fixture"
+      settings={props().settings}
+      paused={false}
+      enabled
+      onBack={() => {}}
+      onChanged={() => {}}
+    />,
+  );
+  const registeredStages = Array.from(
+    document.querySelectorAll<HTMLLIElement>(".task-submission-stages li"),
+  ).map((li) => li.getAttribute("data-state"));
+  expect(registeredStages).toEqual(["done", "done"]);
+  expect(
+    Array.from(
+      document.querySelectorAll(
+        ".task-submission-stages .task-create-step-label",
+      ),
+    ).some((node) => node.textContent === "已登记到 Teambition"),
+  ).toBe(true);
+  cleanup();
+  render(
+    <SubmissionDetail
+      entry={{ ...entry, status: "uncertain", attempts: 3 }}
+      context="fixture"
+      settings={props().settings}
+      paused={false}
+      enabled
+      onBack={() => {}}
+      onChanged={() => {}}
+    />,
+  );
+  const suspendedStages = Array.from(
+    document.querySelectorAll<HTMLLIElement>(".task-submission-stages li"),
+  ).map((li) => li.getAttribute("data-state"));
+  expect(suspendedStages).toEqual(["done", "blocked"]);
+  expect(
+    Array.from(
+      document.querySelectorAll(
+        ".task-submission-stages .task-create-step-label",
+      ),
+    ).some((node) => node.textContent === "登记已挂起"),
+  ).toBe(true);
 });
