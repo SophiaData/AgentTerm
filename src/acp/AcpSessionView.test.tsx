@@ -639,4 +639,99 @@ describe("AcpSessionView", () => {
       }),
     );
   });
+
+  it("renders markdown tables, checkboxes, safe links, tool tags, unlocked draft while busy, and Alt+Y approval", async () => {
+    const tableSnapshot: AcpSnapshot = {
+      phase: "ready",
+      busy: true,
+      cliSessionId: "sess_table",
+      messages: [
+        {
+          id: "m1",
+          role: "assistant",
+          text: [
+            "| 模块 | 状态 |",
+            "| :--- | -: |",
+            "| `acp` | **已就绪** |",
+            "",
+            "- [x] 完成表格渲染",
+            "",
+            "参考 [Wiki](https://en.wikipedia.org/wiki/Foo_(bar)) 与 ~~旧逻辑~~",
+          ].join("\n"),
+        },
+      ],
+      toolCalls: [
+        {
+          id: "call-read",
+          title: "读取配置",
+          kind: "read",
+          status: "completed",
+          input: JSON.stringify({ file_path: "src/acp/AcpSessionView.tsx" }),
+          detail: "ok",
+        },
+        {
+          id: "call-web",
+          title: "web_search",
+          status: "completed",
+          input: JSON.stringify({ query: "claude ui" }),
+          detail: "ok",
+        },
+      ],
+      timeline: [
+        { kind: "tool", id: "call-read" },
+        { kind: "tool", id: "call-web" },
+        { kind: "message", id: "m1" },
+      ],
+      pendingPermission: {
+        requestId: "99",
+        title: "允许写入外部目录？",
+        options: [
+          { optionId: "allow-once", name: "允许一次", kind: "allow_once" },
+          { optionId: "reject-once", name: "拒绝", kind: "reject_once" },
+        ],
+      },
+      version: 1,
+    };
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "acp_snapshot") return tableSnapshot;
+      return undefined;
+    });
+
+    render(<AcpSessionView {...baseProps} />);
+    await screen.findByRole("table");
+    expect(screen.getByRole("columnheader", { name: "模块" })).toBeTruthy();
+    expect(screen.getByRole("cell", { name: "已就绪" })).toBeTruthy();
+    const wikiLink = screen.getByRole("link", { name: "Wiki" });
+    expect(wikiLink.getAttribute("href")).toBe(
+      "https://en.wikipedia.org/wiki/Foo_(bar)",
+    );
+    expect(wikiLink.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(screen.getByRole("checkbox", { checked: true })).toBeTruthy();
+    expect(screen.getByText("旧逻辑")).toBeTruthy();
+    expect(screen.getByText("src/acp/AcpSessionView.tsx")).toBeTruthy();
+    expect(screen.getByText("联网")).toBeTruthy();
+
+    // Draft remains editable while model is busy, and IME Enter does not submit
+    const input = screen.getByLabelText(
+      "发送消息给 DeepSeek Harness",
+    ) as HTMLTextAreaElement;
+    expect(input.disabled).toBe(false);
+    fireEvent.change(input, { target: { value: "下一条待发草稿" } });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      "acp_send_prompt",
+      expect.anything(),
+    );
+    expect(input.value).toBe("下一条待发草稿");
+
+    // Alt+Y (KeyY) triggers primary approval option
+    fireEvent.keyDown(window, { code: "KeyY", key: "y", altKey: true });
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("acp_respond_permission", {
+        sessionId: "acp-session-1",
+        requestId: "99",
+        optionId: "allow-once",
+      }),
+    );
+  });
 });

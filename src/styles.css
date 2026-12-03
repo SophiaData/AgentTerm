@@ -3271,97 +3271,305 @@ h2 {
   gap: 8px;
 }
 
-.acp-config-bar {
+.acp-status-bar {
+  min-height: 30px;
+  padding: 2px 12px;
+  border-bottom: 1px solid var(--color-border);
+  background: transparent;
+}
+
+.acp-status-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.acp-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--color-text-dim);
+}
+
+.acp-status-dot.is-ready {
+  background: var(--color-primary);
+}
+
+.acp-status-dot.is-busy {
+  background: var(--color-working-dot);
+  box-shadow: 0 0 0 0 var(--color-working-pulse-a);
+  animation: sessionPulse 1.6s ease-out infinite;
+}
+
+.acp-status-dot.is-connecting {
+  background: var(--color-warning-dot);
+}
+
+.acp-status-dot.is-error {
+  background: var(--color-danger-text);
+}
+
+.acp-status-text {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acp-turn-timer {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--color-accent-tint);
+  color: var(--color-primary);
+  font-family:
+    "Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.acp-workspace-chip {
+  font-family:
+    "Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-subtle);
+  color: var(--color-muted);
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acp-config-pills {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  padding: 6px 10px;
-  border: 1px solid var(--color-border);
-  border-radius: 6px;
-  background: var(--color-surface-subtle);
+  gap: 6px;
+  min-width: 0;
 }
 
 .acp-config-item {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--color-text-secondary);
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: 11px;
+  color: var(--color-muted);
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease;
+}
+
+.acp-config-item:hover {
+  background: var(--color-surface-hover);
+  border-color: var(--color-border);
+}
+
+.acp-config-label {
+  font-size: 10px;
+  color: var(--color-text-dim);
+  user-select: none;
 }
 
 .acp-config-select {
-  max-width: 260px;
-  padding: 3px 8px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: 5px;
-  background: var(--color-surface);
+  max-width: 210px;
+  padding: 1px 2px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
   color: var(--color-text-strong);
-  font-size: 12px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.acp-config-select option,
+.acp-config-select optgroup {
+  background: var(--color-surface);
+  color: var(--color-foreground);
+}
+
+.acp-config-select:focus-visible {
+  outline: 1px solid var(--color-focus-outline);
 }
 
 .acp-config-select:disabled {
-  opacity: 0.6;
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .acp-feed {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px;
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 20px max(20px, calc((100% - 820px) / 2)) 24px;
+  border: 0;
+  border-radius: 0;
   background: var(--color-background);
 }
 
 .acp-empty {
   margin: auto;
   padding: 24px 16px;
-  text-align: center;
+  max-width: 520px;
+  width: 100%;
   color: var(--color-muted);
   font-size: 13px;
+}
+
+.acp-welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 22px 24px;
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  background: var(--color-surface);
+}
+
+.acp-welcome-title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--color-foreground);
+}
+
+.acp-welcome-mark {
+  color: var(--color-primary);
+  font-size: 15px;
+}
+
+.acp-welcome-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--color-accent-border);
+  background: var(--color-accent-tint);
+  color: var(--color-primary);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.acp-welcome-copy {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--color-text-secondary);
+}
+
+.acp-welcome-path {
+  max-width: 100%;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  font-family:
+    "Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace;
+  font-size: 11px;
+  color: var(--color-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acp-welcome-hints {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--color-text-dim);
+}
+
+.acp-welcome-hints kbd {
+  padding: 1px 5px;
+  margin-right: 3px;
+  border-radius: 4px;
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface-subtle);
+  color: var(--color-text-secondary);
+  font-family:
+    "Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace;
+  font-size: 10px;
 }
 
 .acp-message {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--color-border);
-  background: var(--color-surface);
+  gap: 5px;
+  padding: 6px 4px;
+  border-radius: 10px;
 }
 
 .acp-message.is-user {
   align-self: flex-end;
-  max-width: 85%;
-  border-color: var(--color-accent-border);
-  background: var(--color-accent-surface);
+  width: fit-content;
+  max-width: min(82%, 680px);
+  padding: 10px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  background: var(--color-surface-elevated);
+}
+
+.acp-message.is-user .acp-message-role {
+  color: var(--color-text-dim);
 }
 
 .acp-message.is-assistant {
-  border-color: var(--color-border);
-  background: var(--color-surface);
+  padding: 4px 2px;
+  background: transparent;
+}
+
+.acp-message.is-assistant .acp-message-header {
+  min-height: 20px;
+}
+
+.acp-message.is-assistant .acp-copy-btn {
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.acp-message.is-assistant:hover .acp-copy-btn,
+.acp-message.is-assistant .acp-copy-btn:focus-visible {
+  opacity: 1;
 }
 
 .acp-message.is-system {
-  border-color: var(--color-warning-border);
+  border: 1px solid var(--color-warning-border);
+  border-radius: 10px;
   background: var(--color-warning-surface);
   color: var(--color-warning-text);
+  padding: 10px 14px;
 }
 
 .acp-message-role {
   font-size: 11px;
   font-weight: 600;
-  color: var(--color-muted);
+  color: var(--color-text-dim);
 }
 
 .acp-message-body {
-  font-size: 13px;
-  line-height: 1.55;
+  font-size: 13.5px;
+  line-height: 1.65;
   color: var(--color-foreground);
   white-space: pre-wrap;
   word-break: break-word;
@@ -3375,9 +3583,21 @@ h2 {
 
 .acp-tool-card {
   border: 1px solid var(--color-border);
-  border-radius: 6px;
+  border-radius: 10px;
   background: var(--color-surface-subtle);
-  padding: 6px 10px;
+  padding: 6px 12px;
+  transition:
+    border-color 0.14s ease,
+    background-color 0.14s ease;
+}
+
+.acp-tool-card:hover {
+  border-color: var(--color-border-strong);
+}
+
+.acp-tool-card[open] {
+  background: var(--color-surface);
+  padding-bottom: 10px;
 }
 
 .acp-tool-summary {
@@ -3385,29 +3605,86 @@ h2 {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px 8px;
   cursor: pointer;
   font-size: 12px;
   color: var(--color-text-strong);
+  list-style: none;
+  padding: 2px 0;
+}
+
+.acp-tool-summary::-webkit-details-marker {
+  display: none;
+}
+
+.acp-tool-summary:hover {
+  color: var(--color-foreground);
+}
+
+.acp-tool-summary-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.acp-tool-glyph {
+  flex: none;
+  width: 14px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+.acp-tool-glyph.is-in_progress,
+.acp-tool-glyph.is-running {
+  color: var(--color-primary);
+}
+
+.acp-tool-glyph.is-completed {
+  color: var(--color-success-text);
+}
+
+.acp-tool-glyph.is-failed,
+.acp-tool-glyph.is-error {
+  color: var(--color-danger-text);
+}
+
+.acp-tool-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
 }
 
 .acp-tool-title {
+  flex: none;
+  max-width: 45%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 500;
 }
 
-.acp-tool-title::before {
-  content: "▸";
-  margin-right: 6px;
-}
-
-.acp-tool-card[open] .acp-tool-title::before {
-  content: "▾";
+.acp-tool-target {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family:
+    "Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace;
+  font-size: 11px;
+  color: var(--color-muted);
 }
 
 .acp-tool-preview {
   grid-column: 1 / -1;
+  padding-left: 21px;
   color: var(--color-muted);
   font-size: 11px;
   line-height: 1.5;
@@ -3420,7 +3697,7 @@ h2 {
 
 .acp-tool-status {
   flex: none;
-  font-size: 11px;
+  font-size: 10px;
   padding: 1px 6px;
   border-radius: 999px;
   border: 1px solid var(--color-border);
@@ -3448,12 +3725,14 @@ h2 {
 }
 
 .acp-tool-detail {
-  margin: 8px 0 2px;
+  margin: 4px 0 2px;
   padding: 8px;
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--color-background);
   border: 1px solid var(--color-border);
   color: var(--color-text-secondary);
+  font-family:
+    "Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace;
   font-size: 11px;
   line-height: 1.45;
   overflow-x: auto;
@@ -3468,8 +3747,11 @@ h2 {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 12px;
-  border-radius: 8px;
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto 8px;
+  padding: 10px 14px;
+  border-radius: 10px;
   border: 1px solid var(--color-warning-border);
   background: var(--color-warning-surface);
 }
@@ -3501,38 +3783,70 @@ h2 {
 
 .acp-composer {
   display: flex;
-  gap: 8px;
-  align-items: flex-end;
-  padding: 8px;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px 8px;
   border: 1px solid var(--color-border-strong);
-  border-radius: 8px;
+  border-radius: 14px;
   background: var(--color-surface);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.acp-composer:focus-within {
+  border-color: var(--color-accent-border);
+  box-shadow: 0 0 0 2px var(--color-accent-tint);
+}
+
+.acp-composer-editor {
+  display: flex;
 }
 
 .acp-input {
   flex: 1;
   min-width: 0;
-  resize: vertical;
-  min-height: 44px;
+  resize: none;
+  min-height: 38px;
   max-height: 180px;
-  padding: 6px 8px;
-  border: 1px solid var(--color-border);
-  border-radius: 6px;
-  background: var(--color-background);
+  overflow-y: auto;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
   color: var(--color-foreground);
   font: inherit;
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 13.5px;
+  line-height: 1.5;
 }
 
-.acp-input:focus-visible {
-  outline: 1px solid var(--color-focus-outline);
-  border-color: var(--color-focus-outline);
+.acp-input:focus {
+  outline: none;
+}
+
+.acp-composer-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--color-border);
+}
+
+.acp-composer-footer-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
 }
 
 .acp-composer-actions {
   display: flex;
   flex: none;
+  align-items: center;
   gap: 6px;
 }
 
@@ -3568,24 +3882,38 @@ h2 {
 }
 
 .acp-thought-card {
-  border: 1px dashed var(--color-border-strong);
-  border-radius: 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
   background: var(--color-surface-subtle);
-  padding: 6px 10px;
+  padding: 6px 12px;
 }
 
 .acp-thought-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   cursor: pointer;
-  font-size: 11px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   color: var(--color-muted);
   user-select: none;
+  list-style: none;
+}
+
+.acp-thought-summary::-webkit-details-marker {
+  display: none;
+}
+
+.acp-thought-glyph {
+  font-family:
+    "Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace;
 }
 
 .acp-thought-body {
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--color-border);
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--color-surface-subtle);
   font-size: 12px;
   color: var(--color-text-secondary);
 }
@@ -3597,7 +3925,7 @@ h2 {
 .acp-rich {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .acp-rich-p {
@@ -3609,9 +3937,33 @@ h2 {
   padding-left: 20px;
 }
 
+.acp-rich-task {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.acp-rich-task.is-checked {
+  color: var(--color-muted);
+  text-decoration: line-through;
+}
+
+.acp-rich-task-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  border-radius: 3px;
+  border: 1px solid var(--color-border-strong);
+  font-size: 10px;
+  color: var(--color-primary);
+}
+
 .acp-rich-heading {
   font-weight: 600;
   color: var(--color-text-strong);
+  margin-top: 2px;
 }
 .acp-rich-heading.is-h1,
 .acp-rich-heading.is-h2 {
@@ -3624,9 +3976,76 @@ h2 {
 
 .acp-rich-quote {
   margin: 0;
-  padding: 2px 10px;
+  padding: 3px 10px;
   border-left: 2px solid var(--color-accent-border);
+  background: var(--color-surface-subtle);
+  border-radius: 0 4px 4px 0;
   color: var(--color-text-secondary);
+}
+
+.acp-rich-hr {
+  border: 0;
+  border-top: 1px solid var(--color-border);
+  margin: 4px 0;
+}
+
+.acp-rich-link {
+  color: var(--color-info-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.acp-rich-link:hover {
+  color: var(--color-primary);
+}
+
+.acp-rich-file-ref {
+  color: var(--color-accent-text);
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+
+.acp-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface-subtle);
+}
+
+.acp-rich-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.acp-rich-table th,
+.acp-rich-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--color-border);
+  border-right: 1px solid var(--color-border);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.acp-rich-table th:last-child,
+.acp-rich-table td:last-child {
+  border-right: 0;
+}
+
+.acp-rich-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.acp-rich-table th {
+  background: var(--color-surface);
+  color: var(--color-text-strong);
+  font-weight: 600;
+}
+
+.acp-rich-table tbody tr:nth-child(even) {
+  background: rgba(255, 255, 255, 0.02);
 }
 
 .acp-inline-code {
@@ -3733,6 +4152,10 @@ h2 {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto 8px;
+  padding: 0 12px;
 }
 
 .acp-popup {
@@ -3835,7 +4258,7 @@ h2 {
 }
 
 .acp-attach-btn {
-  padding: 6px 10px;
+  padding: 5px 10px;
   font-size: 12px;
 }
 

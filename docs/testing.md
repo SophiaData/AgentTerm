@@ -1,5 +1,11 @@
 # Testing policy
 
+## 2026-12-03 · Claude 风格 ACP 对话界面改版与 `v0.2.0-rc.20` 发布准备
+
+- 在基于 `origin/main`（`5c40bef`）的 `feat/claude-acp-ui` 分支完成 ACP 对话界面改版（`src/acp/AcpRichText.tsx`、`src/acp/AcpComposer.tsx`、`src/acp/AcpSessionView.tsx`、`src/acp/AcpSessionView.test.tsx`、`src/styles.css`），同步将版本升至 `0.2.0-rc.20` 并更新 `CHANGELOG.md` 与 `docs/tasks.md`。
+- 完整保留 `origin/main` 既有代码块原文复制、图片读取隔离、停止确认与折叠预览约束，新增 GFM 表格与列对齐、安全外链（含括号 URL）、复选框、分割线、删除线、斜体、多行引用、工具分类徽标/参数摘要、紧凑状态栏与轮次计时器、输入框自动高度调节及 `Alt+Y`/`Alt+N` 审批快捷键。
+- 本地运行 `pnpm format && pnpm check` 全量 14/14 项通过：模板契约 15/15、Prettier/ESLint/TypeScript/发行版版本校验全绿、Vitest 27 文件 260 passed、Rust `agentterm_lib` 255 passed（4 ignored）与 `agentterm-tui` 18 passed、Vite 59 模块与 release TUI 构建通过。未在真实桌面 GUI 直接人工点按，待合并 `main` 后触发 GitHub Actions 双端构建与实机验收。
+
 ## 2026-12-02 · 取消 Agy 额度展示功能与 `v0.2.0-rc.19` 发布准备
 
 - 按用户明确指令，在 `fix/remove-agy-quota` 分支通过 `git revert -m 1 36a2bae` 完整回退 PR #120（移除顶栏 `workspace-quota-chip` 展示、`useAgyQuota` 轮询 Hook、`types.ts` 限额格式化函数、Rust 后端 `tools::get_agy_quota` 接口及相关前后端单测，共 8 个文件 `+2 / -706`）。
