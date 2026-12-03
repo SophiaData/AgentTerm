@@ -15,7 +15,6 @@
 - 完整 `pnpm check`：14/14 项通过，Vitest 27 文件 260 passed，Rust `agentterm_lib` 257 passed（4 ignored），TUI 18 passed；本轮尚未重新生成 rc20 安装包，也未完成 Windows/macOS 实机 GUI 验收。
 - 已知残余：历史 End 写入失败仍只记录错误并继续，尚无持久 outbox；列为下一轮持久化可靠性债务，不以本轮通过替代。
 
-
 ## 2026-12-03 · Claude 风格 ACP 对话界面改版与 `v0.2.0-rc.20` 发布准备
 
 - 在基于 `origin/main`（`5c40bef`）的 `feat/claude-acp-ui` 分支完成 ACP 对话界面改版（`src/acp/AcpRichText.tsx`、`src/acp/AcpComposer.tsx`、`src/acp/AcpSessionView.tsx`、`src/acp/AcpSessionView.test.tsx`、`src/styles.css`），同步将版本升至 `0.2.0-rc.20` 并更新 `CHANGELOG.md` 与 `docs/tasks.md`。
