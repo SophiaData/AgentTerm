@@ -11,7 +11,7 @@ mod submissions;
 #[cfg(test)]
 mod tests;
 pub(crate) mod work_inbox;
-mod workspace;
+pub(crate) mod workspace;
 
 use crate::{
     projects::ProjectStore,
@@ -35,6 +35,77 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{Emitter, Manager};
+
+pub(crate) struct ManagedClaudeArtifact(model::Check);
+
+pub(crate) fn managed_script_binary() -> Result<PathBuf, String> {
+    external::executable("python")
+}
+
+impl ManagedClaudeArtifact {
+    pub(crate) fn resolve(
+        work: &Path,
+        artifacts: &[String],
+        writes: &[String],
+    ) -> Result<Self, String> {
+        let mut command = agents::command(model::Agent::Claude, work)?;
+        let position = command
+            .args
+            .iter()
+            .position(|argument| argument == "--json-schema")
+            .ok_or("Claude 结果格式参数缺失")?;
+        command.args[position + 1] = artifact_schema(artifacts, writes).to_string();
+        Ok(Self(command))
+    }
+
+    pub(crate) fn run(
+        self,
+        work: &Path,
+        input: Vec<u8>,
+        started: impl FnOnce(crate::task_document::ProcessIdentity) -> bool,
+    ) -> Result<crate::task_process::CapturedProcessOutput, String> {
+        external::tracked(
+            self.0,
+            work,
+            input,
+            Duration::from_secs(240),
+            &|| false,
+            started,
+        )
+        .map_err(|error| format!("CLI 运行异常：{error:?}"))
+    }
+}
+
+pub(crate) fn decode_managed_claude_artifact<T: serde::de::DeserializeOwned>(
+    output: &[u8],
+) -> Result<T, String> {
+    let response: serde_json::Value =
+        serde_json::from_slice(output).map_err(|_| "Claude 运行回执无法解析")?;
+    if response["type"] != "result"
+        || response["subtype"] != "success"
+        || response["is_error"] != false
+    {
+        return Err("Claude 未返回成功的结构化运行回执".into());
+    }
+    serde_json::from_value(response["structured_output"].clone())
+        .map_err(|_| "Claude 产物格式与约定不符".into())
+}
+
+fn artifact_schema(artifacts: &[String], writes: &[String]) -> serde_json::Value {
+    let files = |paths: &[String], minimum: usize| {
+        let path = if paths.is_empty() {
+            serde_json::json!({"type":"string"})
+        } else {
+            serde_json::json!({"type":"string","enum":paths})
+        };
+        serde_json::json!({"type":"array","minItems":minimum,"maxItems":paths.len(),"items":{
+            "type":"object","properties":{"path":path,"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false
+        }})
+    };
+    serde_json::json!({"type":"object","properties":{
+        "artifacts":files(artifacts,artifacts.len()),"edits":files(writes,usize::from(!writes.is_empty()))
+    },"required":["artifacts","edits"],"additionalProperties":false})
+}
 
 pub(crate) fn is_managed(task: &str) -> bool {
     task.starts_with(model::PREFIX)
@@ -134,6 +205,7 @@ struct Occupancy {
     project_id: String,
     owner: Option<String>,
     managed: bool,
+    plan_task: bool,
     phase: &'static str,
     title: Option<String>,
     recovery_required: bool,
@@ -680,7 +752,8 @@ impl Delivery {
             .as_ref()
             .filter(|_| active_id.is_none() || workspace_scope.is_some())
             .map(|task| {
-                let document = if active_id.is_none() {
+                let plan_task = task.plan_reservation.is_some();
+                let document = if !plan_task && active_id.is_none() {
                     ledger
                         .document_store(&task.task_id, snapshot.generation)
                         .ok()
@@ -698,7 +771,8 @@ impl Delivery {
                     generation: snapshot.generation,
                     project_id: task.project_id.clone(),
                     owner: document.map(|document| document.plan.owner),
-                    managed: active_id.is_some(),
+                    managed: active_id.is_some() || plan_task,
+                    plan_task,
                     phase: task.phase.name(),
                     title,
                     recovery_required: task.owner_id != ledger.owner_id

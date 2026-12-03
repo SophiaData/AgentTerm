@@ -2,6 +2,7 @@ mod acp;
 mod delivery;
 mod journal;
 mod local_squads;
+mod managed_tasks;
 mod project_context;
 mod project_files;
 mod projects;
@@ -10,6 +11,7 @@ mod schedule_mcp;
 mod scheduled_tasks;
 mod session_history;
 mod sessions;
+mod task_acceptance;
 mod task_commands;
 mod task_dispatch;
 pub mod task_document;
@@ -82,6 +84,28 @@ pub fn run() {
         .manage(schedule_mcp::ScheduleMcp::default())
         .manage(updates::UpdateManager::default())
         .invoke_handler(tauri::generate_handler![
+            managed_tasks::list_managed_task_specs,
+            managed_tasks::read_managed_task_file_digests,
+            managed_tasks::save_managed_task_spec,
+            managed_tasks::read_managed_task_spec,
+            managed_tasks::revise_managed_task_spec,
+            managed_tasks::confirm_managed_task_plan,
+            managed_tasks::read_managed_task_claim,
+            managed_tasks::claim_managed_task,
+            managed_tasks::recover_managed_task_claim,
+            managed_tasks::cancel_managed_task_claim,
+            managed_tasks::execution::start_managed_artifact_attempt,
+            managed_tasks::execution::read_managed_artifact_attempt,
+            managed_tasks::execution::read_managed_artifact_history,
+            managed_tasks::execution::finish_managed_artifact_preview,
+            managed_tasks::execution::pipeline::run_managed_plan,
+            managed_tasks::execution::pipeline::read_managed_plan_run,
+            managed_tasks::execution::pipeline::read_managed_plan_history,
+            managed_tasks::execution::pipeline::preview_managed_plan_file,
+            managed_tasks::execution::pipeline::accept_managed_plan_delivery,
+            managed_tasks::execution::pipeline::cancel_managed_plan_run,
+            managed_tasks::execution::pipeline::inspect_managed_plan_recovery,
+            managed_tasks::execution::pipeline::recover_managed_plan_run,
             tools::detect_tools,
             local_squads::list_local_squads,
             local_squads::save_local_squad,
@@ -257,6 +281,11 @@ pub fn run() {
         .expect("AgentTerm should build")
         .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                if let Err(error) = managed_tasks::execution::begin_exit() {
+                    api.prevent_exit();
+                    tray::report_shutdown_error(app, &error);
+                    return;
+                }
                 let update_mgr = app.state::<updates::UpdateManager>();
                 let sessions = app.state::<sessions::SessionManager>();
                 let tasks = app.state::<task_commands::TaskLedgerState>();
@@ -267,6 +296,7 @@ pub fn run() {
                     eprintln!("AgentTerm could not save exit session recovery: {error}");
                 }
                 if let Err(error) = sessions.stop_all() {
+                    managed_tasks::execution::cancel_exit();
                     api.prevent_exit();
                     tray::report_shutdown_error(app, &error);
                     return;
@@ -277,6 +307,7 @@ pub fn run() {
                 if let Err(error) =
                     tasks.stop_controlled_dispatches(std::time::Duration::from_secs(5))
                 {
+                    managed_tasks::execution::cancel_exit();
                     api.prevent_exit();
                     tray::report_shutdown_error(app, &error);
                     return;
@@ -288,6 +319,7 @@ pub fn run() {
                     .state::<scheduled_tasks::Scheduler>()
                     .shutdown(std::time::Duration::from_secs(10))
                 {
+                    managed_tasks::execution::cancel_exit();
                     api.prevent_exit();
                     tray::report_shutdown_error(app, &error);
                     return;
@@ -296,6 +328,7 @@ pub fn run() {
                     .state::<delivery::Delivery>()
                     .shutdown(std::time::Duration::from_secs(10))
                 {
+                    managed_tasks::execution::cancel_exit();
                     api.prevent_exit();
                     tray::report_shutdown_error(app, &error);
                     return;

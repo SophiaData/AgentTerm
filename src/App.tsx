@@ -18,6 +18,7 @@ import {
   type ThemeId,
 } from "./theme";
 import TaskWorkbench from "./TaskWorkbench";
+import ManagedPlans from "./ManagedPlans";
 import { LocalTaskHistoryDetail } from "./LocalTaskHistory";
 import TeambitionDelivery, {
   type WorkIntent,
@@ -194,7 +195,8 @@ export default function App() {
   const [historyTarget, setHistoryTarget] = useState<string | null>(null);
   const deliveryOpen = page === "work";
   const projectPage = page === "projects";
-  const recordsOpen = deliveryOpen || page === "manual";
+  const recordsOpen =
+    deliveryOpen || page === "manual" || page === "managedPlans";
   const recordsPage = deliveryOpen
     ? "delivery"
     : page === "manual"
@@ -1672,6 +1674,7 @@ export default function App() {
               projectPage={projectPage}
               projectWorkspace={projectWorkspace}
               onShowWork={() => navigate("work")}
+              onOpenManagedPlans={() => navigate("managedPlans")}
               appNavigation
               appWorkButton={workButton}
               onNavigationChange={setWorkExpanded}
@@ -1743,9 +1746,21 @@ export default function App() {
               onDraftChange={setDraft}
               onAddProject={projects.add}
               onRefreshProjects={projects.refresh}
+              onOpenManagedPlans={() => navigate("managedPlans")}
               currentSession={
                 currentSession?.running ? currentSession.info : null
               }
+            />
+          </div>
+        )}
+        {page === "managedPlans" && (
+          <div className="workspace-module">
+            <ManagedPlans
+              projects={projects.projects}
+              preferredProjectId={selectedProject?.id}
+              loading={projects.loading || projects.busy}
+              onAddProject={projects.add}
+              onBack={openRecords}
             />
           </div>
         )}

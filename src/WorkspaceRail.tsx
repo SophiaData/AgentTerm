@@ -5,6 +5,7 @@ export type WorkspacePage =
   | "sessions"
   | "work"
   | "manual"
+  | "managedPlans"
   | "projects"
   | "team"
   | "chat"
@@ -82,8 +83,11 @@ export default function WorkspaceRail({
             }
             title={item.page === "work" && notice ? notice : item.label}
             aria-current={
-              (page === "manual" || page === "projects" ? "work" : page) ===
-              item.page
+              (page === "manual" ||
+              page === "projects" ||
+              page === "managedPlans"
+                ? "work"
+                : page) === item.page
                 ? "page"
                 : undefined
             }

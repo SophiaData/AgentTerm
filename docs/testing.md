@@ -1,5 +1,84 @@
 # Testing policy
 
+## 2026-12-03 运行恢复判定与接回
+
+- 两路 `claude -p` 分别实现只读进程判定与恢复界面，主代理统一接入原领取、项目登记和账本事务。账本测试发现的返回类型错误已退回开发子会话按真实接口修正。
+- 前端组件、入口集成与既有方案测试合计 16 项通过。账本恢复 3 项通过，验证旧宿主退出、保持代次与方案、递增版本并拒绝旧票据；仍存活的旧宿主不允许接管。只读判定 4 项覆盖空集合、缺启动身份、PID 复用和未知状态。
+- 完整汇总尚未写盘或存在缺失退出回执时仍保留占用。本切片仅开放证据齐全后的接回，原生中断压力场景继续按完整首版验收矩阵处理。
+- 额外回归核对启动过但未写入汇总的 B 工作项，其缺失退出回执会阻断恢复。临时忽略 `terminal_exit` 时该测试失败，恢复原源码后通过。
+- 独立审核累计三次，后端全范围片段第一次超时，界面审核第二次 `PASS`，后端判定与账本迁移第三次 `PASS`。两条审核都记录了具体覆盖范围。
+- 完整检查曾因一处 Clippy 嵌套条件规范失败，已由开发子会话按反馈修正。最终产品提交 `e24064ef855daa2f2219ca53b69b3083fe8f7301` 的 [三平台检查](https://github.com/SophiaData/AgentTerm/actions/runs/47086800377) 和 [Windows 打包及桌面试用](https://github.com/SophiaData/AgentTerm/actions/runs/47088225154) 全部通过。
+- 最新便携程序位于 `E:/AgentTerm/demo-e24064e-20261203/app/agentterm.exe`，EXE 摘要与构建清单和试用进程一致。附带的并行 Demo 产物来自原产品 `f1121ac`，两种版本身份在目录内的 `manifest.json` 明确记录，导出候选再次验收通过。
+
+## 2026-12-03 Windows Demo 并行、集成与脚本验收
+
+- Claude 命令编写了判定、回执、验收和就绪选择模块，主代理审核、修正接口及证据漏查后整合。后续两个 `claude -p` 并发分别完成验收调用记录和候选清单校验，主代理统一审核并串行测试。
+- 本机完整合成测试验证 A/B 两个真实 Claude 进程有执行重叠，C 在两项结束并集成后读取上游。测试在 B 回执中注入总额 24，冻结脚本退出 0 时仍判失败。重做 B 和 C 后总额为 25，A 复用原派发身份，UI/TOTAL/DOC 三项断言全部通过。
+- 初始的提示词故障注入不稳定，已改为测试中的确定性注入。产物命名偏差使用受约束的输出 schema 和宿主完整清单比较防止复发。
+- 运行中断恢复、macOS 原生交互和用户实际接收整项交付尚未由该合成测试覆盖。最终打包及验证证据按固定提交单独记录。
+- 最终本机定向前端 28 项、受管任务 49 项通过，3 项真实 CLI 专项默认忽略，其中完整并行 Demo 已显式执行通过。最新候选为 `5cfc09e3fc7577b65584cf4103901d657bed45b0`，失败轮两个 worker PID 为 15772、44352，重做后的 A 沿用 15772 的原回执。产物与回执保存在 `backups/demo-pipeline-20261203/evidence-final/`。
+- 审核累计三次。首次交付判定片段审查为 `BLOCKED`，已补齐实际调用记录、非 Git 完整清单及确认后锁内复核。第二次后端增量审查为 `PASS`。第三次独立前端审查超时，前端暂无 Claude 结论，主代理已完成差异核对与定向交互测试。
+- 固定产品提交 `f1121ac0a2f7dd3ae8dc92905dbd0bfd352dab21` 的 [三平台完整检查](https://github.com/SophiaData/AgentTerm/actions/runs/47076074660) 全部通过；同一提交的 [Windows 打包与桌面试用](https://github.com/SophiaData/AgentTerm/actions/runs/47077901834) 通过。便携 EXE 已与构建清单和原生试用进程摘要比对，八张截图摘要一致。桌面试用覆盖登记、批准、领取、重启接回、取消和历史查看；真实完整运行证据来自本机合成专项。
+- Demo 目录为 `E:/AgentTerm/demo-f1121ac-20261203/`，包含便携程序、生成的页面和代码、两轮结果、冻结验收脚本与运行文档。导出产物再次执行验收脚本，三项断言通过，回执为 `local-recheck.json`。
+
+## 2026-12-03 M2 独立代码工作树
+
+- 本机真实 Claude 专项在独立工作树生成 `TOTAL = 25` 和文本产物，宿主核对独立提交的父提交、路径和摘要，原项目文件为 `TOTAL = 0`。工作树回归覆盖禁止越界和大小写变体，并使用长目录和 Windows 规范路径。旧交付的丢回执恢复回归通过。
+- 首次 Claude 审核因会话中断未取得结果，第二次审核批准和提交关键路径返回 `PASS`。对其提出的 Windows 大小写边界增加写入前拒绝与回归。
+
+## 2026-12-03 M2 首个文本产物工作项
+
+- Windows 定向前端 28 项与受管任务常规 Rust 30 项通过。另在本机显式运行需要 Claude 登录态的专项，真实 Claude 进程在隔离目录退出 0，宿主保存并核对了结果 `25`、进程和产物摘要。专项未用生产数据，脚本验收仍为 `notRun`。
+- Claude 首次只读审核产物范围、运行回执和释放条件返回 `PASS`。主代理核对进程启动回调先于输入、路径拒绝反斜杠和大小写重名、终态后读回新账本版本。产品界面交互另由定向测试覆盖。
+- 固定提交 `2c0dc60` 的 [三平台检查](https://github.com/SophiaData/AgentTerm/actions/runs/47043923610) 全部通过。
+
+## 2026-12-03 M1 领取与接回
+
+- Windows 定向前端 81 项，受管任务 28 项，既有账本 31 项通过、1 项忽略，以及收件箱占用回归 1 项通过。跨项目竞争只领取一项，同请求重试保持原派发身份，接回后的旧票据不能释放执行位置。去掉账本版本比较的变异被回归检出，恢复后 28 项通过。
+- Claude 首次审核整块产品差异超时，第二次审核领取和接回的五个关键函数，返回 `PASS`。主代理自检覆盖旧操作入口和界面。Windows 桌面试用核对首次领取、冷重启接回与取消领取。
+- 产品提交 `f6109d9` 的 [三平台检查](https://github.com/SophiaData/AgentTerm/actions/runs/47042182063) 和 [Windows 原生试用](https://github.com/SophiaData/AgentTerm/actions/runs/47042231012) 均通过。回执记录同一代次依次为 `reserved`、`recoveredReserved`、`idle`，接回保留原方案和派发身份材料，账本每次推进一个版本。
+
+## 2026-12-03 M1 领取前核对
+
+- Windows 前端定向 25 项、受管任务 Rust 定向 25 项及账本只读回归 1 项通过。覆盖未批准、历史和失效批准，以及其他项目占用、未初始化账本和未完成归档。检查通过时回执绑定方案、项目登记、冻结契约和观测到的账本版本。
+- 临时反转占用判断时，跨项目占用回归按预期失败。按摘要恢复源码后复跑通过。模板契约 15 项通过。
+- `claude` 第 1 次只读审核四份产品代码文件，返回 `PASS`，无阻塞项。主代理复核旧版和失效批准的状态、Tauri 注册、账本只读接口及归档标记路径。审核结论覆盖产品差异，运行结果按实际构建另行核对。
+- 产品提交 `5290bf84d4ff888b2dd8c4d37511d7428223b81e` 的 [三平台质量检查](https://github.com/SophiaData/AgentTerm/actions/runs/47031553059) 和 [Windows 打包与原生试用](https://github.com/SophiaData/AgentTerm/actions/runs/47032304860) 均通过。打包版的回执记录了原生批准后显示的空闲提示和无前置依赖的 `work` 工作项，并确认核对前后的账本文件一致。真实领取和执行属于后续切片。
+
+## 2026-12-03 M1 任务方案详情
+
+- 单 worker 定向前端回归通过 78 项，覆盖表单提交、工作区入口、当前版绑定、历史只读、取消确认、脚本变更失效与跨项目迟到回执。定向 Windows Rust 回归通过 22 项，新增宿主方案发现和受限文件摘要检查。
+- 临时允许历史版本显示编辑入口，历史只读回归按预期失败。变异命令误将范围扩大到单 worker 的全量前端测试，源码按摘要恢复后定向 78 项重新通过。
+- Windows 原生脚本接入打包产物试用流程，在隔离的合成项目中点按保存、系统对话框取消和批准，检测脚本变更，修订后冷重启并回看历史。脚本核对宿主记录、运行窗口和打包 EXE 的身份。证据以实际 GitHub 作业回执为准，合成审批用于功能验证。
+- 产品提交 `4d14ba5ca0f73f211b622d83d03bf22efb8bdcc6` 的 [三平台质量检查](https://github.com/SophiaData/AgentTerm/actions/runs/47017994836) 和 [Windows 打包与原生试用](https://github.com/SophiaData/AgentTerm/actions/runs/47018873335) 全部通过。已回读两个启动进程、原生取消和批准、脚本变更后旧批准失效、重新保存后的契约及历史记录。历史页显示本机原批准和文件差异说明，只有当前版本可编辑与确认。验证了两张截图与对应运行进程，验收状态始终为尚未执行。
+- Claude 命令试跑使用本机已装的 Claude Code 2.1.335。首次审核界面切片全部代码差异超时。第二次审核 `5e19abe` 至 `4d14ba5` 的历史文件提示及两处回归，返回 `PASS`。主代理复查了历史状态枚举、原生脚本要求匹配全部期望文本和试用夹具变更。结论覆盖此次送审的三个文件。
+
+## 2026-12-03 M1 方案修订与批准回执
+
+- Windows 单线程执行 `cargo test --manifest-path src-tauri/Cargo.toml managed_tasks --lib -- --test-threads=1`，20 项通过。新增 6 项覆盖历史批准保留、恢复同内容后仍拒绝旧版本批准、脚本契约修订、中断修订重试、摘要自洽的错误批准、同路径重新登记失效。
+- 临时跳过批准时的版本号比较，旧确认回归检出错误批准导致日志重放失败。按摘要恢复源码后，20 项重新通过。Rust 格式、修改文档的 Prettier、治理文件与 `git diff --check` 检查通过。
+- 证据覆盖宿主存储与身份校验，系统确认框的实际点按和任务详情操作待验。方案批准状态保持 `acceptanceStatus=notRun`。主代理串行自检。
+- 产品提交 `89ad4693114c41c826daa0ead643c3b01c3c41ce` 的 [GitHub 质量检查 47009087288](https://github.com/SophiaData/AgentTerm/actions/runs/47009087288) 在 Windows、macOS、Ubuntu 均通过。逐项日志确认 Windows 20 项受管任务测试，macOS 和 Ubuntu 各 21 项。跨项目回归也核对了同名项目在确认窗口中显示各自的目录。
+
+## 2026-12-03 M1 任务规格存储切片
+
+新增宿主保存/读取入口、通用工作项与依赖校验、任务/子项 Markdown、冻结脚本引用和初始 `specSaved` 日志。完整范围与未验边界见 [实现记录](specs/agentterm-m1-storage.md)。旧 delivery 放行规则没有放宽，本切片不返回验收通过。
+
+- `cargo test --manifest-path src-tauri/Cargo.toml managed_tasks --lib -- --test-threads=1`：Windows 14 passed，0 failed；Unix 链接用例留给 CI。
+- 跳过脚本摘要比较的变异被目标用例检出，恢复源码摘要后 14 项重跑通过；原型 5 项不计最终证据。
+- `python scripts/configure_project.py --name AgentTerm --stack mixed`：只读配置核对通过；`python scripts/verify_project.py` 与 15 项模板契约通过。Rust 格式已检查，完整质量门交 GitHub。
+- 本轮只有主代理单线程实施，未调用 cc 或独立模型验收。尚未进行 UI/实装/真实 Agent/真实验收脚本运行，不能从保存成功推导任务验收通过。
+
+GitHub 完整检查：[46923035551](https://github.com/SophiaData/AgentTerm/actions/runs/46923035551)，固定产品提交 `cc78cfe6b81480e5f485dc43a4496c6559d36cc6`，Windows、macOS、Ubuntu 全部 success。日志逐项读回新增测试：Windows 14 项、macOS/Linux 各 15 项（含链接拒绝）均通过。Rust 主库 Windows 360 passed/17 ignored、macOS/Linux 362 passed/4 ignored；已有忽略的原生/真实 CLI 专项未计通过。草稿 [PR #122](https://github.com/SophiaData/AgentTerm/pull/122) 基于 PR #117 分支。
+
+此后的收尾提交只更新文档证据，产品文件与 `cc78cfe` 相同，不重跑完整构建、不宣称文档提交另外取得产品测试。没有打包、覆盖安装或合并。
+
+## 2026-12-02 轻量多 Agent 首版规格（文档任务）
+
+本轮以 AgentTerm `a36e36f`、Multica `35b54a3`、Orca `33e2c0c` 为基线，完成核心机制研究和首版规格草案。用户已确认一个主任务内可并行；现有代码主要为结构化改动的串行交付，新增并行、依赖、集成与版本验收仍待实现。
+
+检查范围为新增文档、直接入口变更、引用、需求/验收映射和主代理自审，结果见 [文档自审](specs/agentterm-v1-review.md)。本轮不运行产品测试、不打包、不替换安装、不沿用历史 CI 冒充新功能通过。没有调用 cc 或独立 reviewer。v0.2 将模型复核从产品验收门槛移除，新增任务文档/日志与受信脚本契约；当前 15 项需求、27 项验收场景都是待实现目标。实际文档检查结果见自审记录，不是产品脚本验收通过。
+
 试用分支首次在推送 `aa38478` 后自动产出 Windows 安装包和桌面 npm 包、macOS DMG 和两端的 TUI。GitHub Windows runner 对本次桌面包执行项目登记、保存和冷重启试用通过。[自动打包与项目试用](https://github.com/SophiaData/AgentTerm/actions/runs/46857719355) · [三平台质量检查](https://github.com/SophiaData/AgentTerm/actions/runs/46857731026)
 
 ## 2026-12-02 Windows 试用包的项目登记和冷重启

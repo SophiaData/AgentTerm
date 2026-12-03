@@ -547,6 +547,23 @@ fn with_registration<T>(
     )
 }
 
+/// Keep a registered path and its identity stable through a local task write.
+pub(crate) fn with_registered_task_project<T>(
+    root: &Path,
+    projects: &ProjectStore,
+    id: &str,
+    operation: impl FnOnce(&Path, &str, &str) -> Result<T, String>,
+) -> Result<T, String> {
+    with_registration(root, projects, id, false, |project, registration, _| {
+        crate::task_acceptance::no_link(Path::new(&project.path), true)?;
+        let path = project_dir(&project)?;
+        if path.to_str() != Some(id) {
+            return Err("项目真实路径已变化".into());
+        }
+        operation(&path, &project.name, registration)
+    })
+}
+
 fn receipt(
     project: Project,
     registration: &str,

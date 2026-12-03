@@ -81,7 +81,7 @@ from pywinauto.controls.hwndwrapper import HwndWrapper
 from pywinauto.uia_defines import NoPatternInterfaceError
 
 
-exe, evidence, work, saved_view_script = map(Path, sys.argv[1:])
+exe, evidence, work, saved_view_script, managed_plans_script = map(Path, sys.argv[1:])
 receipt = evidence / "receipt.json"
 state = json.loads(receipt.read_text(encoding="utf-8-sig"))
 state.update(processes=[], checks=[], screenshots=[], searches=[])
@@ -472,6 +472,7 @@ def verify_details():
 
 try:
     saved_view_trial = runpy.run_path(str(saved_view_script))
+    managed_plans_trial = runpy.run_path(str(managed_plans_script))
     driver = sys.modules[__name__]
     stage("interactive-desktop")
     verify_desktop()
@@ -509,6 +510,7 @@ try:
     click(control(detail, "返回项目列表", "Button"), main)
     control(control(wrapper(main), "项目目录"), project.name, "Button")
     saved_view_trial["save_before_restart"](driver)
+    managed_plans_trial["save_before_restart"](driver, saved_view_trial)
     stage("cold-restart")
     stop()
     start()
@@ -524,6 +526,7 @@ try:
     verify_details()
     check("persisted-after-restart", description=description, executionContext=context, displayedText=reopened)
     saved_view_trial["verify_after_restart"](driver)
+    managed_plans_trial["verify_after_restart"](driver, saved_view_trial)
     stage("finish")
     stop()
     state["status"] = "passed"
@@ -553,7 +556,8 @@ if state["status"] != "passed":
     $launch.UseShellExecute = $false
     $launch.CreateNoWindow = $true
     $savedViewScript = (Get-Item -LiteralPath (Join-Path $PSScriptRoot 'windows-trial-saved-view.py')).FullName
-    foreach ($arg in @('-I', '-X', 'utf8', $driverPath, $exe, $evidence, $trial, $savedViewScript)) {
+    $managedPlansScript = (Get-Item -LiteralPath (Join-Path $PSScriptRoot 'windows-trial-managed-plans.py')).FullName
+    foreach ($arg in @('-I', '-X', 'utf8', $driverPath, $exe, $evidence, $trial, $savedViewScript, $managedPlansScript)) {
         $launch.ArgumentList.Add($arg)
     }
     $driverProcess = [Diagnostics.Process]::Start($launch)
@@ -572,8 +576,8 @@ if state["status"] != "passed":
         $driverProcess.Dispose()
     }
     $verified = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
-    $firstWindowShots = @('01-registered.png', '02-saved.png', 'p06-01-saved-view.png')
-    $expectedShots = $firstWindowShots + @('03-search-after-restart.png', '04-reopened.png', 'p06-02-applied-view.png')
+    $firstWindowShots = @('01-registered.png', '02-saved.png', 'p06-01-saved-view.png', 'm1-01-revised.png')
+    $expectedShots = $firstWindowShots + @('03-search-after-restart.png', '04-reopened.png', 'p06-02-applied-view.png', 'm1-02-history.png')
     if ($verified.status -ne 'passed' -or $verified.processes.Count -ne 2 -or $verified.searches.Count -ne 2 -or
         $verified.processes[0].created -eq $verified.processes[1].created -or
         ($verified.checks.name -join ',') -cne 'empty-directory,registered-directory,saved-values,persisted-after-restart' -or
@@ -587,6 +591,11 @@ if state["status"] != "passed":
         $viewTrial.reopened.disk.fileSha256 -cne $viewTrial.saved.disk.fileSha256 -or
         $viewTrial.reopened.query -cne $viewTrial.expected.query) {
         throw 'The saved-view receipt does not identify the original view across both launches.'
+    }
+    $planTrial = $verified.m1ManagedPlans
+    if ($planTrial.status -cne 'passed' -or $planTrial.first.process.pid -ne $verified.processes[0].pid -or
+        $planTrial.reopened.process.pid -ne $verified.processes[1].pid) {
+        throw 'The managed-plan receipt does not identify both packaged processes.'
     }
     $expectedQueries = @('全部项目', [IO.Path]::GetFileName($verified.project))
     foreach ($i in 0..1) {
@@ -625,7 +634,7 @@ if state["status"] != "passed":
             throw 'Screenshot, process or executable identity mismatch.'
         }
     }
-    Write-Host "Project and saved-view native trials passed for $($verified.commit), executable SHA-256 $($verified.exeSha256)."
+    Write-Host "Project, saved-view and managed-plan native trials passed for $($verified.commit), executable SHA-256 $($verified.exeSha256)."
 } catch {
     $lastReceipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json -AsHashtable
     $lastReceipt.status = 'failed'

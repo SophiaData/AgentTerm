@@ -30,9 +30,9 @@ fn git_path(path: &Path) -> Result<String, String> {
     Ok(path.into())
 }
 
-fn verify_installed_files(flow: &Workflow, paths: &[FileChange]) -> Result<(), String> {
+fn verify_installed_files(worktree: &Path, paths: &[FileChange]) -> Result<(), String> {
     for change in paths {
-        let actual = read_text(&flow.worktree, &change.path)?;
+        let actual = read_text(worktree, &change.path)?;
         if actual
             .as_deref()
             .is_none_or(|value| model::digest(value.as_bytes()) != change.digest)
@@ -55,11 +55,13 @@ fn git(cwd: &Path, args: &[&str], input: Vec<u8>, index: Option<&Path>) -> Resul
         "protocol.file.allow=never",
         "-c",
         "core.autocrlf=false",
+        "-c",
+        "core.longpaths=true",
     ]);
     flags.extend(external::strings(args));
     let mut env = vec![("GIT_TERMINAL_PROMPT".into(), OsString::from("0"))];
     if let Some(path) = index {
-        env.push(("GIT_INDEX_FILE".into(), path.as_os_str().into()));
+        env.push(("GIT_INDEX_FILE".into(), OsString::from(git_path(path)?)));
     }
     let output = task_process::run_tracked(
         ProcessSpec {
@@ -166,35 +168,36 @@ pub(super) fn branch(task: &str) -> String {
 }
 
 pub(super) fn prepare(project: &Path, task: &str, flow: &Workflow) -> Result<(), String> {
-    if !flow.worktree.exists() {
-        let directory = flow.worktree.parent().ok_or("交付工作树目录无效")?;
+    prepare_worktree(project, task, &flow.worktree, &flow.base)?;
+    verify(flow, task, true)
+}
+
+fn prepare_worktree(project: &Path, task: &str, worktree: &Path, base: &str) -> Result<(), String> {
+    if !worktree.exists() {
+        let directory = worktree.parent().ok_or("交付工作树目录无效")?;
         fs::create_dir_all(directory).map_err(|_| "无法创建专用交付工作树目录")?;
-        let path = git_path(&flow.worktree)?;
+        let path = git_path(worktree)?;
         git(
             project,
-            &[
-                "worktree",
-                "add",
-                "-b",
-                &branch(task),
-                "--",
-                &path,
-                &flow.base,
-            ],
+            &["worktree", "add", "-b", &branch(task), "--", &path, base],
             vec![],
             None,
         )?;
     }
-    verify(flow, task, true)
+    Ok(())
 }
 
 pub(super) fn symbolic_head(flow: &Workflow, task: &str) -> Result<(), String> {
-    let worktree = flow
-        .worktree
-        .canonicalize()
-        .map_err(|_| "交付工作树不存在")?;
-    let root = crate::projects::normalize_project_dir(&flow.project_id)?;
-    let config_dir = flow.worktree.parent().ok_or("交付工作树目录无效")?;
+    verify_worktree_branch(
+        &crate::projects::normalize_project_dir(&flow.project_id)?,
+        &flow.worktree,
+        task,
+    )
+}
+
+fn verify_worktree_branch(root: &Path, path: &Path, task: &str) -> Result<(), String> {
+    let worktree = path.canonicalize().map_err(|_| "交付工作树不存在")?;
+    let config_dir = path.parent().ok_or("交付工作树目录无效")?;
     if worktree.parent()
         != Some(
             config_dir
@@ -202,7 +205,7 @@ pub(super) fn symbolic_head(flow: &Workflow, task: &str) -> Result<(), String> {
                 .map_err(|_| "工作树父目录不明")?
                 .as_path(),
         )
-        || !flow.worktree.join(".git").is_file()
+        || !path.join(".git").is_file()
     {
         return Err("交付工作树不在原登记位置".into());
     }
@@ -213,7 +216,7 @@ pub(super) fn symbolic_head(flow: &Workflow, task: &str) -> Result<(), String> {
         None,
     )?)?;
     let expected = utf8(git(
-        &root,
+        root,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         vec![],
         None,
@@ -241,15 +244,15 @@ pub(super) fn head(flow: &Workflow) -> Result<String, String> {
 
 pub(super) fn verify(flow: &Workflow, task: &str, clean: bool) -> Result<(), String> {
     symbolic_head(flow, task)?;
-    if head(flow)? != flow.head || (clean && !changes(flow)?.is_empty()) {
+    if head(flow)? != flow.head || (clean && !changes(&flow.worktree)?.is_empty()) {
         return Err("工作树 SHA 或内容已变化，交付暂停以核实原执行".into());
     }
     Ok(())
 }
 
-fn changes(flow: &Workflow) -> Result<BTreeSet<String>, String> {
+fn changes(worktree: &Path) -> Result<BTreeSet<String>, String> {
     let index = git(
-        &flow.worktree,
+        worktree,
         &["diff", "--cached", "--name-only", "-z", "--"],
         vec![],
         None,
@@ -258,7 +261,7 @@ fn changes(flow: &Workflow) -> Result<BTreeSet<String>, String> {
         return Err("交付工作树含未知的暂存改动".into());
     }
     let paths = utf8(git(
-        &flow.worktree,
+        worktree,
         &[
             "ls-files",
             "-z",
@@ -273,10 +276,10 @@ fn changes(flow: &Workflow) -> Result<BTreeSet<String>, String> {
     let mut changed = BTreeSet::new();
     for path in paths.split_terminator('\0').collect::<BTreeSet<_>>() {
         let key = format!("HEAD:{path}");
-        let actual = read_text(&flow.worktree, path).ok().flatten();
+        let actual = read_text(worktree, path).ok().flatten();
         if let (Some(actual), Ok(expected)) = (
             actual,
-            git(&flow.worktree, &["cat-file", "blob", &key], vec![], None),
+            git(worktree, &["cat-file", "blob", &key], vec![], None),
         ) {
             // Earlier worktrees can contain checkout-converted CRLF bytes.
             // Files previously installed from an Agent receipt still match
@@ -337,9 +340,13 @@ pub(super) fn read_text(root: &Path, path: &str) -> Result<Option<String>, Strin
 }
 
 pub(super) fn inventory(flow: &Workflow, paths: &[String]) -> Result<String, String> {
+    file_inventory(&flow.worktree, paths)
+}
+
+pub(crate) fn file_inventory(worktree: &Path, paths: &[String]) -> Result<String, String> {
     let mut context = String::new();
     for path in paths {
-        let text = read_text(&flow.worktree, path)?.unwrap_or_else(|| "<尚未创建>".into());
+        let text = read_text(worktree, path)?.unwrap_or_else(|| "<尚未创建>".into());
         context.push_str(&format!("\n文件 {path}:\n{text}\n"));
     }
     if context.len() > 128 * 1024 {
@@ -370,6 +377,14 @@ pub(super) fn validate_edits(
     allowed: &[String],
     edits: &[FileEdit],
 ) -> Result<Vec<FileChange>, String> {
+    validate_text_edits(&flow.worktree, allowed, edits)
+}
+
+fn validate_text_edits(
+    worktree: &Path,
+    allowed: &[String],
+    edits: &[FileEdit],
+) -> Result<Vec<FileChange>, String> {
     let mut seen = BTreeSet::new();
     if edits.is_empty()
         || edits.len() > allowed.len()
@@ -382,9 +397,27 @@ pub(super) fn validate_edits(
     {
         return Err("开发结果缺少变更或包含方案范围外的文件".into());
     }
+    let tracked = utf8(git(
+        worktree,
+        &["ls-tree", "-r", "-z", "--name-only", "HEAD"],
+        vec![],
+        None,
+    )?)?;
+    for edit in edits {
+        for existing in tracked.split_terminator('\0') {
+            for (proposed_part, actual_part) in edit.path.split('/').zip(existing.split('/')) {
+                if proposed_part.to_lowercase() != actual_part.to_lowercase() {
+                    break;
+                }
+                if proposed_part != actual_part {
+                    return Err("变更路径大小写与已有 Git 路径不一致，请使用原路径".into());
+                }
+            }
+        }
+    }
     let mut changes = Vec::new();
     for edit in edits {
-        if read_text(&flow.worktree, &edit.path)?.as_deref() != Some(&edit.content) {
+        if read_text(worktree, &edit.path)?.as_deref() != Some(&edit.content) {
             changes.push(FileChange {
                 path: edit.path.clone(),
                 digest: model::digest(edit.content.as_bytes()),
@@ -456,9 +489,9 @@ pub(super) fn patch_receipt(path: &Path, changes: &[FileChange]) -> Result<Vec<F
     Ok(edits)
 }
 
-fn changed_paths(flow: &Workflow, before: &str, after: &str) -> Result<BTreeSet<String>, String> {
+fn changed_paths(worktree: &Path, before: &str, after: &str) -> Result<BTreeSet<String>, String> {
     let output = utf8(git(
-        &flow.worktree,
+        worktree,
         &[
             "diff-tree",
             "--no-commit-id",
@@ -476,27 +509,27 @@ fn changed_paths(flow: &Workflow, before: &str, after: &str) -> Result<BTreeSet<
 }
 
 fn check_commit(
-    flow: &Workflow,
+    worktree: &Path,
     commit_id: &str,
     changes: &[FileChange],
     parent: &str,
     marker: &str,
 ) -> Result<(), String> {
     let info = utf8(git(
-        &flow.worktree,
+        worktree,
         &["show", "-s", "--format=%P%n%s", commit_id, "--"],
         vec![],
         None,
     )?)?;
     let expected: BTreeSet<_> = changes.iter().map(|change| change.path.clone()).collect();
     if info.trim_end() != format!("{parent}\n{marker}")
-        || changed_paths(flow, parent, commit_id)? != expected
+        || changed_paths(worktree, parent, commit_id)? != expected
     {
         return Err("已存在提交的父提交、尝试标识或文件集合不匹配".into());
     }
     for change in changes {
         let key = format!("{commit_id}:{}", change.path);
-        let bytes = git(&flow.worktree, &["cat-file", "blob", &key], vec![], None)?;
+        let bytes = git(worktree, &["cat-file", "blob", &key], vec![], None)?;
         if model::digest(&bytes) != change.digest {
             return Err("Git 提交中的文件与开发回执摘要不一致".into());
         }
@@ -514,22 +547,32 @@ pub(super) fn apply_or_recover(
     marker: &str,
 ) -> Result<String, String> {
     symbolic_head(flow, task)?;
+    apply_bound_patch(&flow.worktree, &flow.head, receipt, expected, marker)
+}
+
+fn apply_bound_patch(
+    worktree: &Path,
+    base: &str,
+    receipt: &Path,
+    expected: &[FileChange],
+    marker: &str,
+) -> Result<String, String> {
     let edits = patch_receipt(receipt, expected)?;
-    let ref_head = head(flow)?;
-    if ref_head != flow.head {
-        check_commit(flow, &ref_head, expected, &flow.head, marker)?;
-        verify_installed_files(flow, expected)?;
+    let ref_head = commit(worktree, "HEAD")?;
+    if ref_head != base {
+        check_commit(worktree, &ref_head, expected, base, marker)?;
+        verify_installed_files(worktree, expected)?;
         // A crash after updating HEAD and before syncing the working index
         // can leave the index at the recorded parent. Accept only that index.
-        sync_index(flow, &ref_head)?;
-        if !changes(flow)?.is_empty() {
+        sync_index(worktree, base, &ref_head)?;
+        if !changes(worktree)?.is_empty() {
             return Err("已存在提交，工作树仍有其他改动，需核实".into());
         }
         return Ok(ref_head);
     }
-    let dirty = changes(flow)?;
+    let dirty = changes(worktree)?;
     for path in &dirty {
-        let actual = read_text(&flow.worktree, path)?.ok_or("工作树文件被删除，需核实")?;
+        let actual = read_text(worktree, path)?.ok_or("工作树文件被删除，需核实")?;
         if !expected
             .iter()
             .any(|change| &change.path == path && change.digest == model::digest(actual.as_bytes()))
@@ -537,26 +580,15 @@ pub(super) fn apply_or_recover(
             return Err("工作树中已有不属于原尝试的改动，需核实".into());
         }
     }
-    let index = tempfile::tempdir_in(receipt.parent().ok_or("改动回执目录无效")?)
+    let index = tempfile::tempdir_in(worktree.parent().ok_or("工作树目录无效")?)
         .map_err(|_| "不能创建交付索引")?;
     let index_path = index.path().join("index");
-    git(
-        &flow.worktree,
-        &["read-tree", &flow.head],
-        vec![],
-        Some(&index_path),
-    )?;
+    git(worktree, &["read-tree", base], vec![], Some(&index_path))?;
     for edit in &edits {
-        let file = regular_path(&flow.worktree, &edit.path)?;
-        install_file(&file, edit.content.as_bytes())?;
+        let file = regular_path(worktree, &edit.path)?;
         let old = utf8(git(
-            &flow.worktree,
-            &[
-                "ls-tree",
-                &flow.head,
-                "--",
-                &format!(":(literal){}", edit.path),
-            ],
+            worktree,
+            &["ls-tree", base, "--", &format!(":(literal){}", edit.path)],
             vec![],
             None,
         )?)?;
@@ -564,28 +596,24 @@ pub(super) fn apply_or_recover(
         if !matches!(mode, "100644" | "100755") {
             return Err("禁止修改 Git 链接或特殊文件".into());
         }
+        install_file(&file, edit.content.as_bytes())?;
         let blob = utf8(git(
-            &flow.worktree,
+            worktree,
             &["hash-object", "-w", "--stdin"],
             edit.content.as_bytes().to_vec(),
             None,
         )?)?;
         let entry = format!("{mode},{},{}", blob.trim(), edit.path);
         git(
-            &flow.worktree,
+            worktree,
             &["update-index", "--add", "--cacheinfo", &entry],
             vec![],
             Some(&index_path),
         )?;
     }
-    let tree = utf8(git(
-        &flow.worktree,
-        &["write-tree"],
-        vec![],
-        Some(&index_path),
-    )?)?;
+    let tree = utf8(git(worktree, &["write-tree"], vec![], Some(&index_path))?)?;
     let id = utf8(git(
-        &flow.worktree,
+        worktree,
         &[
             "-c",
             "user.name=AgentTerm",
@@ -594,7 +622,7 @@ pub(super) fn apply_or_recover(
             "commit-tree",
             tree.trim(),
             "-p",
-            &flow.head,
+            base,
             "-m",
             marker,
         ],
@@ -605,24 +633,19 @@ pub(super) fn apply_or_recover(
     if !model::sha(&id) {
         return Err("Git 未回传有效的产物 SHA".into());
     }
-    check_commit(flow, &id, expected, &flow.head, marker)?;
-    git(
-        &flow.worktree,
-        &["update-ref", "HEAD", &id, &flow.head],
-        vec![],
-        None,
-    )?;
-    sync_index(flow, &id)?;
-    if !changes(flow)?.is_empty() {
+    check_commit(worktree, &id, expected, base, marker)?;
+    git(worktree, &["update-ref", "HEAD", &id, base], vec![], None)?;
+    sync_index(worktree, base, &id)?;
+    if !changes(worktree)?.is_empty() {
         return Err("提交后仍有工作树改动，需核实".into());
     }
     Ok(id)
 }
 
-fn sync_index(flow: &Workflow, new_head: &str) -> Result<(), String> {
-    let index_tree = utf8(git(&flow.worktree, &["write-tree"], vec![], None)?)?;
+fn sync_index(worktree: &Path, base: &str, new_head: &str) -> Result<(), String> {
+    let index_tree = utf8(git(worktree, &["write-tree"], vec![], None)?)?;
     let new_tree = utf8(git(
-        &flow.worktree,
+        worktree,
         &["rev-parse", &format!("{new_head}^{{tree}}")],
         vec![],
         None,
@@ -631,16 +654,359 @@ fn sync_index(flow: &Workflow, new_head: &str) -> Result<(), String> {
         return Ok(());
     }
     let old_tree = utf8(git(
-        &flow.worktree,
-        &["rev-parse", &format!("{}^{{tree}}", flow.head)],
+        worktree,
+        &["rev-parse", &format!("{base}^{{tree}}")],
         vec![],
         None,
     )?)?;
     if index_tree.trim() != old_tree.trim() {
         return Err("Git 暂存区已有其他改动，需核实".into());
     }
-    git(&flow.worktree, &["read-tree", new_head], vec![], None)?;
+    git(worktree, &["read-tree", new_head], vec![], None)?;
     Ok(())
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ManagedPatch {
+    pub before: String,
+    pub after: String,
+    pub files: Vec<ManagedPatchFile>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ManagedPatchFile {
+    pub path: String,
+    pub sha256: String,
+}
+
+impl ManagedPatch {
+    pub(crate) fn contents(&self, root: &Path) -> Result<Vec<(String, String)>, String> {
+        self.files
+            .iter()
+            .map(|file| {
+                let raw = git(
+                    root,
+                    &["cat-file", "blob", &format!("{}:{}", self.after, file.path)],
+                    vec![],
+                    None,
+                )?;
+                if model::digest(&raw) != file.sha256 {
+                    return Err("提交产物摘要不一致".into());
+                }
+                Ok((file.path.clone(), utf8(raw)?))
+            })
+            .collect()
+    }
+    pub(crate) fn verify(
+        &self,
+        root: &Path,
+        worktree: &Path,
+        dispatch_id: &str,
+        expected_base: &str,
+        allowed: &[String],
+    ) -> Result<(), String> {
+        let mut unique = BTreeSet::new();
+        if self.before != expected_base
+            || !model::sha(&self.after)
+            || self.files.is_empty()
+            || self.files.iter().any(|file| {
+                !allowed.contains(&file.path)
+                    || !crate::task_acceptance::digest(&file.sha256)
+                    || !unique.insert(file.path.to_lowercase())
+            })
+        {
+            return Err("提交回执与冻结基线或批准文件不一致".into());
+        }
+        crate::task_acceptance::no_link(worktree, true)?;
+        verify_worktree_branch(root, worktree, dispatch_id)?;
+        if commit(worktree, "HEAD")? != self.after {
+            return Err("独立工作树的提交已变化".into());
+        }
+        let changes: Vec<_> = self
+            .files
+            .iter()
+            .map(|file| FileChange {
+                path: file.path.clone(),
+                digest: file.sha256.clone(),
+            })
+            .collect();
+        check_commit(
+            worktree,
+            &self.after,
+            &changes,
+            expected_base,
+            &format!("AgentTerm {dispatch_id}"),
+        )
+    }
+}
+
+pub(crate) struct ManagedWorktree {
+    root: PathBuf,
+    path: PathBuf,
+    dispatch_id: String,
+    base: String,
+}
+
+impl ManagedWorktree {
+    pub(crate) fn open(
+        root: &Path,
+        path: &Path,
+        dispatch_id: &str,
+        base: &str,
+    ) -> Result<Self, String> {
+        let root_prefix = utf8(git(root, &["rev-parse", "--show-prefix"], vec![], None)?)?;
+        if !root_prefix.trim().is_empty() || commit(root, base)? != base {
+            return Err("代码工作项需要登记 Git 仓库根目录及有效基线提交".into());
+        }
+        if path.exists() {
+            crate::task_acceptance::no_link(path, true)?;
+        }
+        prepare_worktree(root, dispatch_id, path, base)?;
+        verify_worktree_branch(root, path, dispatch_id)?;
+        if commit(path, "HEAD")? != base || !changes(path)?.is_empty() {
+            return Err("工作树基线或内容已变化，请核实".into());
+        }
+        Ok(Self {
+            root: root.into(),
+            path: path.into(),
+            dispatch_id: dispatch_id.into(),
+            base: base.into(),
+        })
+    }
+
+    pub(crate) fn inventory(&self, paths: &[String]) -> Result<String, String> {
+        file_inventory(&self.path, paths)
+    }
+
+    pub(crate) fn apply(
+        &self,
+        allowed: &[String],
+        edits: Vec<(String, String)>,
+        receipt: &Path,
+    ) -> Result<ManagedPatch, String> {
+        let edits: Vec<_> = edits
+            .into_iter()
+            .map(|(path, content)| FileEdit { path, content })
+            .collect();
+        verify_worktree_branch(&self.root, &self.path, &self.dispatch_id)?;
+        if commit(&self.path, "HEAD")? != self.base || !changes(&self.path)?.is_empty() {
+            return Err("应用改动前工作树已变化，请核实".into());
+        }
+        for edit in &edits {
+            let mut lower = edit.path.to_lowercase();
+            while let Some((prefix, _)) = lower.rsplit_once('/') {
+                if edits
+                    .iter()
+                    .any(|candidate| candidate.path.to_lowercase() == prefix)
+                {
+                    return Err("代码改动的文件与目录路径重叠".into());
+                }
+                lower = prefix.to_owned();
+            }
+        }
+        let expected = validate_text_edits(&self.path, allowed, &edits)?;
+        for change in &expected {
+            let old = utf8(git(
+                &self.path,
+                &[
+                    "ls-tree",
+                    &self.base,
+                    "--",
+                    &format!(":(literal){}", change.path),
+                ],
+                vec![],
+                None,
+            )?)?;
+            if !matches!(
+                old.split_whitespace().next().unwrap_or("100644"),
+                "100644" | "100755"
+            ) {
+                return Err("禁止修改 Git 链接或特殊文件".into());
+            }
+        }
+        save_patch(receipt, &edits, &expected)?;
+        let marker = format!("AgentTerm {}", self.dispatch_id);
+        let after = apply_bound_patch(&self.path, &self.base, receipt, &expected, &marker)?;
+        Ok(ManagedPatch {
+            before: self.base.clone(),
+            after,
+            files: expected
+                .into_iter()
+                .map(|file| ManagedPatchFile {
+                    path: file.path,
+                    sha256: file.digest,
+                })
+                .collect(),
+        })
+    }
+}
+
+pub(crate) fn managed_git_base(root: &Path) -> Result<String, String> {
+    if !utf8(git(root, &["rev-parse", "--show-prefix"], vec![], None)?)?
+        .trim()
+        .is_empty()
+    {
+        return Err("请登记 Git 仓库根目录以批准代码工作项".into());
+    }
+    commit(root, "HEAD")
+}
+
+pub(crate) fn verify_managed_candidate(
+    worktree: &Path,
+    expected: &str,
+    artifacts: &BTreeSet<String>,
+) -> Result<(), String> {
+    if commit(worktree, "HEAD")? != expected
+        || !git(
+            worktree,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "HEAD",
+                "--name-only",
+                "--",
+            ],
+            vec![],
+            None,
+        )?
+        .is_empty()
+    {
+        return Err("集成候选的提交或跟踪文件已变化".into());
+    }
+    let extra = utf8(git(
+        worktree,
+        &["ls-files", "--others", "-z"],
+        vec![],
+        None,
+    )?)?;
+    if extra
+        .split_terminator('\0')
+        .any(|path| !artifacts.contains(path))
+    {
+        return Err("候选目录出现未知文件".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn managed_commit_is_valid(commit: &str) -> bool {
+    model::sha(commit)
+}
+
+#[cfg(test)]
+mod managed_tests {
+    use super::*;
+
+    #[test]
+    fn managed_worktree_applies_only_approved_files_to_the_frozen_base() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("repo");
+        fs::create_dir(&project).unwrap();
+        git(&project, &["init", "-q"], vec![], None).unwrap();
+        fs::write(project.join("main.py"), "VALUE = 12\n").unwrap();
+        git(&project, &["add", "--", "main.py"], vec![], None).unwrap();
+        git(
+            &project,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+                "commit",
+                "-qm",
+                "initial",
+            ],
+            vec![],
+            None,
+        )
+        .unwrap();
+        let base = managed_git_base(&project).unwrap();
+        fs::write(project.join("main.py"), "VALUE = 99\n").unwrap();
+        let worktree_path = temp.path().join("attempt").join("worktree");
+        fs::create_dir_all(worktree_path.parent().unwrap()).unwrap();
+        let worktree_path = worktree_path
+            .parent()
+            .unwrap()
+            .canonicalize()
+            .unwrap()
+            .join("worktree");
+        let checkout =
+            ManagedWorktree::open(&project, &worktree_path, "dispatch-fixture", &base).unwrap();
+        let receipt_dir = temp
+            .path()
+            .join("records")
+            .join("a".repeat(64))
+            .join("b".repeat(64))
+            .join("c".repeat(48));
+        fs::create_dir_all(&receipt_dir).unwrap();
+        let receipt = receipt_dir.join("patch.json");
+        let allowed = vec!["main.py".into()];
+        assert!(checkout.inventory(&allowed).unwrap().contains("VALUE = 12"));
+        assert!(
+            checkout
+                .apply(
+                    &allowed,
+                    vec![("unauthorized.txt".into(), "denied".into())],
+                    &receipt
+                )
+                .is_err()
+        );
+        assert!(!receipt.exists());
+        assert!(
+            checkout
+                .apply(
+                    &["MAIN.py".into()],
+                    vec![("MAIN.py".into(), "VALUE = 25\n".into())],
+                    &receipt
+                )
+                .is_err()
+        );
+        assert!(!receipt.exists());
+        let packet = checkout
+            .apply(
+                &allowed,
+                vec![("main.py".into(), "VALUE = 25\n".into())],
+                &receipt,
+            )
+            .unwrap();
+        assert_eq!(packet.before, base);
+        assert_ne!(packet.after, base);
+        assert_eq!(managed_git_base(&project).unwrap(), base);
+        assert_eq!(
+            fs::read_to_string(project.join("main.py")).unwrap(),
+            "VALUE = 99\n"
+        );
+        assert_eq!(
+            fs::read_to_string(worktree_path.join("main.py")).unwrap(),
+            "VALUE = 25\n"
+        );
+        packet
+            .verify(
+                &project,
+                &worktree_path,
+                "dispatch-fixture",
+                &base,
+                &allowed,
+            )
+            .unwrap();
+        assert!(
+            packet
+                .verify(
+                    &project,
+                    &worktree_path,
+                    "dispatch-fixture",
+                    &base,
+                    &["other.py".into()]
+                )
+                .is_err()
+        );
+        assert_eq!(
+            changed_paths(&worktree_path, &base, &packet.after).unwrap(),
+            BTreeSet::from(["main.py".into()])
+        );
+    }
 }
 
 pub(super) fn diff(flow: &Workflow) -> Result<String, String> {

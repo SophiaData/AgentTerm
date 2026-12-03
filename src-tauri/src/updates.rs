@@ -797,6 +797,14 @@ pub async fn install_update(
             if snapshot
                 .active
                 .as_ref()
+                .is_some_and(|task| task.plan_reservation.is_some()) =>
+        {
+            return Err("请先在任务方案中核实并释放当前领取，再安装更新".into());
+        }
+        Ok(snapshot)
+            if snapshot
+                .active
+                .as_ref()
                 .is_some_and(|task| crate::delivery::is_managed(&task.task_id)) =>
         {
             return Err("请先在接单工作台核实并释放当前交付任务，再安装更新".into());

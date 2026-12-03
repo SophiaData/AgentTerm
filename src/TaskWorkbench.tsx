@@ -934,6 +934,7 @@ export default function TaskWorkbench({
   expectedTask,
   onChanged,
   onCreated,
+  onOpenManagedPlans,
 }: {
   projects: Project[];
   projectBusy: boolean;
@@ -947,6 +948,7 @@ export default function TaskWorkbench({
   expectedTask?: { taskId: string; generation: number } | null;
   onChanged?: () => void;
   onCreated?: (snapshot: WorkbenchView) => void;
+  onOpenManagedPlans?: () => void;
 }) {
   const [view, setView] = useState<WorkbenchView | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
@@ -1127,6 +1129,7 @@ export default function TaskWorkbench({
         view.ledger.generation !== expectedTask.generation);
   const canPlan =
     !!view &&
+    !active?.managedPlan &&
     (!active ||
       (!view.document &&
         isReservation(active.phase) &&
@@ -1148,6 +1151,15 @@ export default function TaskWorkbench({
         </p>
       </div>
       <div className="workbench-toolbar">
+        {onOpenManagedPlans && (
+          <button
+            type="button"
+            className="ghost-button"
+            onClick={onOpenManagedPlans}
+          >
+            任务方案
+          </button>
+        )}
         <span className="occupancy">
           <span className={`status-dot ${active ? "occupied" : ""}`} />
           {readError || !view
@@ -1271,6 +1283,7 @@ export default function TaskWorkbench({
           )}
           {view &&
             !identityChanged &&
+            !active?.managedPlan &&
             !active?.taskId.startsWith("teambition-") && (
               <TaskCard
                 key={active?.taskId ?? "idle"}
@@ -1375,6 +1388,11 @@ export default function TaskWorkbench({
                 </button>
               </div>
             )}
+          {active?.managedPlan && (
+            <p role="status">
+              当前已有任务方案领取执行位置，可在任务方案中核实或取消领取。
+            </p>
+          )}
           {canPlan && !identityChanged && (
             <PlanForm
               projects={projects}
