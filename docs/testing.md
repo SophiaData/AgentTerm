@@ -1,5 +1,12 @@
 # Testing policy
 
+## 2026-12-03 · 会话项目授权与 Agy 配置写入安全修复（GitHub 验证待执行）
+
+- 修复 `start_session` 后端未校验项目登记的问题：启动前重新规范化并核对 `ProjectStore`，授权锁覆盖后续 MCP/PTY 启动副作用，未登记、已移除或路径变化的项目在 MCP token、Agy 配置和 PTY 启动前失败；已授权的 canonical 路径直接传入启动流程，文件浏览复用同一登记路径校验。
+- 修复 Agy MCP 配置写入的固定临时文件竞态：拒绝目标及全部祖先路径中的链接与 Windows reparse point，使用随机同目录 `create_new` 临时文件、写入同步；Windows 已存在目标使用 `ReplaceFileW` 尽量保留目标 ACL，首次创建才使用 `MoveFileExW`；保留原配置失败关闭。
+- 新增登记路径生命周期、固定 `.agentterm.tmp` 不被覆盖、Unix 符号链接目标拒绝回归。曾误在本地运行 Rust 单测与 Windows 目标编译，但**不作为本轮验收证据**；按用户要求必须由 GitHub Actions `quality.yml` 的 Linux/macOS/Windows 工作流验证。
+- 未执行真实桌面 GUI、安装包、跨进程竞态、Windows junction/reparse 与生产配置验收；CI 通过也不能替代这些验收。
+
 ## 2026-12-03 · Claude 风格 ACP 对话界面改版与 `v0.2.0-rc.20` 发布准备
 
 - 在基于 `origin/main`（`5c40bef`）的 `feat/claude-acp-ui` 分支完成 ACP 对话界面改版（`src/acp/AcpRichText.tsx`、`src/acp/AcpComposer.tsx`、`src/acp/AcpSessionView.tsx`、`src/acp/AcpSessionView.test.tsx`、`src/styles.css`），同步将版本升至 `0.2.0-rc.20` 并更新 `CHANGELOG.md` 与 `docs/tasks.md`。

@@ -1,4 +1,4 @@
-use crate::projects::{ProjectStore, normalize_project_dir};
+use crate::projects::{ProjectStore, registered_project_dir};
 use serde::Serialize;
 use std::fs::{self, File, Metadata};
 use std::io::Read;
@@ -40,16 +40,10 @@ pub struct FilePreview {
 }
 
 fn registered_root(projects: &ProjectStore, project_id: &str) -> Result<PathBuf, String> {
-    let project = projects
-        .list()?
-        .into_iter()
-        .find(|project| project.id == project_id)
-        .ok_or_else(|| "项目已移除，请重新选择项目".to_string())?;
-    let root = normalize_project_dir(&project.path)?;
-    if root != Path::new(&project.path) {
-        return Err("项目位置已变化，请重新添加项目".into());
-    }
-    Ok(root)
+    registered_project_dir(projects, project_id).map_err(|error| match error.as_str() {
+        "项目未登记或已移除，请先添加项目" => "项目已移除，请重新选择项目".into(),
+        other => other.to_string(),
+    })
 }
 
 fn ordinary_component(name: &str) -> bool {
