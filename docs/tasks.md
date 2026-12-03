@@ -46,6 +46,8 @@
 
 方案确认后验收状态仍为 `notRun`。下一项冻结 `Dispatch` 身份，并在领取前核对项目登记、当前已批准方案、契约摘要和原有单任务占用。实际 CLI 派发及脚本验收运行器留给对应阶段。
 
+首个 Demo 按 Windows 合成摘要任务推进。两个真实 Agent 分别做页面和汇总，集成后由脚本校验合计和分组。成功与故障两轮均留日志和回执。演示标准见 [首版验收计划](specs/agentterm-v1-acceptance.md#1-windows-首个-demo)。
+
 参考 Multica/Orca 的 [研究结论](research/multica-orca-core.md) 已明确采用与延期范围。现有 structured_patch 串行链可复用，但独立子项工作树、派发身份、依赖与集成属于新目标。此前 5–8 个工作日的串行收尾粗估不再作为本首版日期承诺。
 
 前一项项目/保存视图验收和原任务运行轮次/关联 PR 的后续核对保留在 [测试记录](testing.md)，不因本次规格调整改判通过。旧[全面对齐清单](multica-alignment-plan.md) 仅作历史索引。

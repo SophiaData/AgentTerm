@@ -3,7 +3,7 @@
 1. **Plan**: inspect the repository and task; document scope, non-goals, risks and acceptance criteria.
 2. **Implement**: change the smallest possible surface in a feature branch/worktree; add tests and docs.
 3. **Verify**: run relevant checks configured in `project-policy.json`; record exact results.
-4. **Review**: current user direction (2026-11-20) forbids development/review subagents. The lead checks actual diffs, security, compatibility and evidence serially and labels the result lead self-review, not independent review. Product runtime reviewer roles are a separate capability.
+4. **Review**: the lead checks the actual diff and test evidence, then runs the read-only Claude CLI closeout review described in the [workflow](workflow.md#4-主-agent-自检与-claude-只读审核). The lead handles fixes and retesting serially.
 5. **Deliver**: use the PR template; wait for CI and authorized human review before merge.
 
 Do not automatically publish, release, deploy or alter production services. An AI `PASS` is not an authorized merge.
