@@ -343,7 +343,7 @@ pub(super) fn inventory(flow: &Workflow, paths: &[String]) -> Result<String, Str
     file_inventory(&flow.worktree, paths)
 }
 
-fn file_inventory(worktree: &Path, paths: &[String]) -> Result<String, String> {
+pub(crate) fn file_inventory(worktree: &Path, paths: &[String]) -> Result<String, String> {
     let mut context = String::new();
     for path in paths {
         let text = read_text(worktree, path)?.unwrap_or_else(|| "<尚未创建>".into());
@@ -682,6 +682,23 @@ pub(crate) struct ManagedPatchFile {
 }
 
 impl ManagedPatch {
+    pub(crate) fn contents(&self, root: &Path) -> Result<Vec<(String, String)>, String> {
+        self.files
+            .iter()
+            .map(|file| {
+                let raw = git(
+                    root,
+                    &["cat-file", "blob", &format!("{}:{}", self.after, file.path)],
+                    vec![],
+                    None,
+                )?;
+                if model::digest(&raw) != file.sha256 {
+                    return Err("提交产物摘要不一致".into());
+                }
+                Ok((file.path.clone(), utf8(raw)?))
+            })
+            .collect()
+    }
     pub(crate) fn verify(
         &self,
         root: &Path,
@@ -834,6 +851,44 @@ pub(crate) fn managed_git_base(root: &Path) -> Result<String, String> {
         return Err("请登记 Git 仓库根目录以批准代码工作项".into());
     }
     commit(root, "HEAD")
+}
+
+pub(crate) fn verify_managed_candidate(
+    worktree: &Path,
+    expected: &str,
+    artifacts: &BTreeSet<String>,
+) -> Result<(), String> {
+    if commit(worktree, "HEAD")? != expected
+        || !git(
+            worktree,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "HEAD",
+                "--name-only",
+                "--",
+            ],
+            vec![],
+            None,
+        )?
+        .is_empty()
+    {
+        return Err("集成候选的提交或跟踪文件已变化".into());
+    }
+    let extra = utf8(git(
+        worktree,
+        &["ls-files", "--others", "-z"],
+        vec![],
+        None,
+    )?)?;
+    if extra
+        .split_terminator('\0')
+        .any(|path| !artifacts.contains(path))
+    {
+        return Err("候选目录出现未知文件".into());
+    }
+    Ok(())
 }
 
 pub(crate) fn managed_commit_is_valid(commit: &str) -> bool {

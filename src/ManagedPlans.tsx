@@ -7,6 +7,8 @@ import {
 } from "react";
 import ManagedPlanEditor from "./ManagedPlanEditor";
 import {
+  acceptPlanDelivery,
+  cancelPlanRun,
   cancelManagedClaim,
   claimPlan,
   confirmPlan,
@@ -14,13 +16,17 @@ import {
   finishManagedAttempt,
   listPlans,
   planError,
+  previewPlanFile,
   readManagedAttempt,
   readManagedAttemptHistory,
   readManagedClaim,
   readPlan,
+  readPlanRun,
+  readPlanRunHistory,
   recoverManagedClaim,
   savePlan,
-  startManagedAttempt,
+  runPlan,
+  type PlanRun,
   type ManagedAttempt,
   type PlanDraft,
   type ManagedClaim,
@@ -38,7 +44,7 @@ const statuses: Record<PlanView["state"], string> = {
   superseded: "历史版本",
 };
 
-function PlanDetails({ view }: { view: PlanView }) {
+function PlanDetails({ view, run }: { view: PlanView; run?: PlanRun | null }) {
   const { goal, scope, criteria, items, acceptance } = view.spec.input;
   const claimCheck = view.state === "approved" ? view.claimCheck : undefined;
   const confirmed = view.events.find(
@@ -51,7 +57,15 @@ function PlanDetails({ view }: { view: PlanView }) {
     <>
       <div className="managed-plan-status" role="status" aria-label="方案状态">
         <strong>{statuses[view.state]}</strong>
-        <span>脚本验收尚未执行</span>
+        <span>
+          {run?.status === "passed"
+            ? "脚本验收已通过"
+            : run?.status === "failed"
+              ? "脚本验收未通过"
+              : run?.status === "blocked"
+                ? "脚本验收待核实"
+                : "脚本验收尚未执行"}
+        </span>
         {view.approval && confirmed && (
           <span>
             本机确认于{" "}
@@ -174,10 +188,12 @@ function ProjectPlans({
   onBack,
   claim,
   attempt,
+  pipeline,
   claimPanel,
   claimChange,
   onClaim,
   onStartAttempt,
+  onRetry,
 }: {
   project: Project;
   projects: Project[];
@@ -185,16 +201,23 @@ function ProjectPlans({
   onBack: () => void;
   claim: ManagedClaim | null;
   attempt: ManagedAttempt | null;
+  pipeline: PlanRun | null;
   claimPanel: ReactNode;
   claimChange: number;
   onClaim: (projectId: string, view: PlanView) => Promise<void>;
   onStartAttempt: (ticket: ManagedClaim["ticket"]) => Promise<void>;
+  onRetry: (ticket: ManagedClaim["ticket"], itemId: string) => Promise<void>;
 }) {
   const [reloadList, setReloadList] = useState(0);
   const [catalog, setCatalog] = useState<PlanList | null>(null);
   const [catalogError, setCatalogError] = useState("");
   const [view, setView] = useState<PlanView | null>(null);
   const [pastAttempt, setPastAttempt] = useState<ManagedAttempt | null>(null);
+  const [pastPipeline, setPastPipeline] = useState<PlanRun | null>(null);
+  const [preview, setPreview] = useState<{
+    path: string;
+    content: string;
+  } | null>(null);
   const [draft, setDraft] = useState<PlanDraft | null>(null);
   const [rereadFiles, setRereadFiles] = useState(false);
   const [error, setError] = useState("");
@@ -215,6 +238,16 @@ function ProjectPlans({
       ? claim
       : null;
   const visibleAttempt = matchingClaim ? attempt : pastAttempt;
+  const selectedPipeline =
+    pipeline?.taskId === view?.spec.taskId &&
+    pipeline?.planRevision === view?.planRevision
+      ? pipeline
+      : pastPipeline;
+  const currentPipeline =
+    selectedPipeline?.taskId === view?.spec.taskId &&
+    selectedPipeline?.planRevision === view?.planRevision
+      ? selectedPipeline
+      : null;
   const currentAttempt =
     visibleAttempt?.identity.taskId === view?.spec.taskId &&
     visibleAttempt?.identity.planRevision === view?.planRevision
@@ -272,6 +305,7 @@ function ProjectPlans({
       )
         throw new Error("任务或版本身份不一致，请重新读取。");
       setView(loaded);
+      setPreview(null);
       setNeedsReload(false);
     }, true);
   }
@@ -353,6 +387,9 @@ function ProjectPlans({
 
   function openExecutionHistory(requestId: string, revision: number) {
     void run(async () => {
+      const prior = await readPlanRunHistory(projectId, requestId, revision);
+      setPastPipeline(prior);
+      if (prior) return;
       const history = await readManagedAttemptHistory(
         projectId,
         requestId,
@@ -366,6 +403,8 @@ function ProjectPlans({
   function closeDetail() {
     setView(null);
     setPastAttempt(null);
+    setPastPipeline(null);
+    setPreview(null);
     setDraft(null);
     setError("");
     setFeedback("");
@@ -526,7 +565,7 @@ function ProjectPlans({
                             )
                           }
                         >
-                          运行首个工作项
+                          运行任务
                         </button>
                       )}
                   </>
@@ -539,7 +578,113 @@ function ProjectPlans({
               </p>
             )}
             {feedback && <p role="status">{feedback}</p>}
-            <PlanDetails view={view} />
+            <PlanDetails view={view} run={currentPipeline} />
+            {currentPipeline && (
+              <section
+                className="managed-plan-section"
+                aria-label="任务运行结果"
+              >
+                <h2>任务运行 · 第 {currentPipeline.round} 轮</h2>
+                {currentPipeline.diagnostic && (
+                  <p role="alert">{currentPipeline.diagnostic}</p>
+                )}
+                {currentPipeline.candidateDigest && (
+                  <div className="action-row">
+                    {Array.from(
+                      new Set(
+                        view.spec.input.items.flatMap((item) => [
+                          ...item.writePaths,
+                          ...item.outputs,
+                        ]),
+                      ),
+                    ).map((path) => (
+                      <button
+                        key={path}
+                        type="button"
+                        className="ghost-button"
+                        disabled={busy}
+                        onClick={() =>
+                          void run(async () =>
+                            setPreview({
+                              path,
+                              content: await previewPlanFile(
+                                projectId,
+                                view.spec.input.requestId,
+                                currentPipeline,
+                                path,
+                              ),
+                            }),
+                          )
+                        }
+                      >
+                        查看 {path}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {preview && (
+                  <details open>
+                    <summary>{preview.path}</summary>
+                    <pre className="task-summary">{preview.content}</pre>
+                  </details>
+                )}
+                <ul>
+                  {currentPipeline.attempts.map((item) => (
+                    <li key={item.identity.dispatchId}>
+                      {item.identity.itemId} ·{" "}
+                      {item.outcome?.status === "reported"
+                        ? "已收到产物"
+                        : "待核实"}
+                      {item.process && ` · 进程 ${item.process.pid}`}
+                    </li>
+                  ))}
+                </ul>
+                {currentPipeline.acceptance?.checks
+                  .flatMap((check) => check.assertions)
+                  .map((assertion) => (
+                    <p key={assertion.criterionId}>
+                      {assertion.criterionId} ·{" "}
+                      {assertion.status === "passed" ? "通过" : "未通过"}
+                      {assertion.status !== "passed" &&
+                        ` · 实际 ${JSON.stringify(assertion.observed)}，要求 ${JSON.stringify(assertion.expected)}`}
+                    </p>
+                  ))}
+                {currentPipeline.status === "failed" &&
+                  currentPipeline.round < 3 &&
+                  matchingClaim && (
+                    <div className="action-row">
+                      {view.spec.input.items
+                        .filter((item) =>
+                          currentPipeline.acceptance?.checks.some((check) =>
+                            check.assertions.some(
+                              (assertion) =>
+                                assertion.status === "failed" &&
+                                item.criterionIds.includes(
+                                  assertion.criterionId,
+                                ),
+                            ),
+                          ),
+                        )
+                        .map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            className="ghost-button"
+                            disabled={busy}
+                            onClick={() =>
+                              void run(
+                                () => onRetry(matchingClaim.ticket, item.id),
+                                true,
+                              )
+                            }
+                          >
+                            重做 {item.id} 及其下游
+                          </button>
+                        ))}
+                    </div>
+                  )}
+              </section>
+            )}
             {currentAttempt && (
               <section
                 className="managed-plan-section"
@@ -663,6 +808,9 @@ export default function ManagedPlans({
   const [projectId, setProjectId] = useState(preferredProjectId);
   const [claim, setClaim] = useState<ManagedClaim | null>(null);
   const [attempt, setAttempt] = useState<ManagedAttempt | null>(null);
+  const [pipeline, setPipeline] = useState<PlanRun | null>(null);
+  const [delivered, setDelivered] = useState(false);
+  const [runActive, setRunActive] = useState(false);
   const [attemptError, setAttemptError] = useState("");
   const [claimError, setClaimError] = useState("");
   const [claimBusy, setClaimBusy] = useState(false);
@@ -690,14 +838,19 @@ export default function ManagedPlans({
   useEffect(() => {
     if (!claim || claim.reserved) return;
     let current = true;
-    void readManagedAttempt(claim.ticket).then(
-      (value) => {
-        if (current) setAttempt(value);
-      },
-      (error: unknown) => {
-        if (current) setAttemptError(planError(error));
-      },
-    );
+    void readPlanRun()
+      .then(async (result) => {
+        if (current) setPipeline(result);
+        return result ? null : readManagedAttempt(claim.ticket);
+      })
+      .then(
+        (value) => {
+          if (current) setAttempt(value);
+        },
+        (error: unknown) => {
+          if (current) setAttemptError(planError(error));
+        },
+      );
     return () => {
       current = false;
     };
@@ -740,16 +893,37 @@ export default function ManagedPlans({
   }
 
   async function runClaim(ticket: ManagedClaim["ticket"]) {
-    await changeClaim(async () => {
-      setAttemptError("");
-      const done = await startManagedAttempt(ticket);
-      if (mounted.current) setAttempt(done);
-      return readManagedClaim();
-    }, true);
+    setRunActive(true);
+    try {
+      await changeClaim(async () => {
+        setAttemptError("");
+        setDelivered(false);
+        const done = await runPlan(ticket);
+        if (mounted.current) setPipeline(done);
+        return readManagedClaim();
+      }, true);
+    } finally {
+      if (mounted.current) setRunActive(false);
+    }
   }
 
-  const claimPanel = (claim || claimError || attemptError) && (
+  async function retryClaim(ticket: ManagedClaim["ticket"], item: string) {
+    setRunActive(true);
+    try {
+      await changeClaim(async () => {
+        const done = await runPlan(ticket, item);
+        if (mounted.current) setPipeline(done);
+        return readManagedClaim();
+      }, true);
+    } finally {
+      if (mounted.current) setRunActive(false);
+    }
+  }
+
+  const claimPanel = (claim || claimError || attemptError || delivered) && (
     <section className="task-notice" aria-label="本机领取记录">
+      {runActive && <p role="status">正在执行工作项并收集脚本验收结果…</p>}
+      {delivered && <p role="status">已接收本次交付</p>}
       {claim && (
         <>
           <p role="status">
@@ -815,6 +989,42 @@ export default function ManagedPlans({
               重新读取运行状态
             </button>
           )}
+          {pipeline?.taskId === claim.ticket.taskId &&
+            pipeline.generation === claim.ticket.generation &&
+            pipeline.status !== "running" && (
+              <div className="action-row">
+                {pipeline.status === "passed" && (
+                  <button
+                    type="button"
+                    className="primary-button"
+                    disabled={claimBusy}
+                    onClick={() =>
+                      void changeClaim(async () => {
+                        if (await acceptPlanDelivery(claim.ticket)) {
+                          setDelivered(true);
+                          return null;
+                        }
+                        return readManagedClaim();
+                      }).catch(() => {})
+                    }
+                  >
+                    接收交付
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={claimBusy}
+                  onClick={() =>
+                    void changeClaim(() => cancelPlanRun(claim.ticket)).catch(
+                      () => {},
+                    )
+                  }
+                >
+                  结束本次运行
+                </button>
+              </div>
+            )}
         </>
       )}
       {claimError && (
@@ -850,10 +1060,12 @@ export default function ManagedPlans({
         onBack={onBack}
         claim={claim}
         attempt={attempt}
+        pipeline={pipeline}
         claimChange={claimChange}
         claimPanel={claimPanel}
         onClaim={(id, plan) => changeClaim(() => claimPlan(id, plan), true)}
         onStartAttempt={runClaim}
+        onRetry={retryClaim}
       />
     );
   return (

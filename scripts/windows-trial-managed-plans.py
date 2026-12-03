@@ -133,6 +133,7 @@ def save_before_restart(driver, helpers):
     driver.require_text(detail, "方案已批准", "核对时本机执行位置空闲。")
     _click(driver, detail, "领取任务")
     driver.require_text(region, "任务方案已领取 · 版本 2")
+    driver.control(detail, "运行任务", "Button")
     ledger_file = file.parent / "agentterm-main-task-ledger.log"
     claim = _occupancy(ledger_file)
     if (claim["phase"] != "reserved" or claim["plan"]["planRevision"] != 2

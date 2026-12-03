@@ -792,6 +792,73 @@ fn managed_claim_reopens_and_recovers_the_same_dispatch_without_reusing_old_tick
 }
 
 #[test]
+fn running_managed_task_cannot_release_before_a_terminal_phase() {
+    let (_dir, data, project, input) = fixture();
+    let store = SpecStore::at(&data).unwrap();
+    let state = TaskLedgerState::default();
+    state.configure(data.join("ledger.log")).unwrap();
+    let saved = store.save(&project, input.clone()).unwrap();
+    let registration = "a".repeat(64);
+    store
+        .approve(
+            &project,
+            &input.request_id,
+            &saved.version(),
+            &registration,
+            None,
+        )
+        .unwrap();
+    let claim = store
+        .claim(
+            &project,
+            &registration,
+            &state,
+            &ClaimRequest {
+                request_id: input.request_id,
+                expected: saved.version(),
+                observed_ledger_revision: 0,
+                observed_generation: 0,
+            },
+        )
+        .unwrap();
+    let ledger = state.ledger().unwrap();
+    let running = ledger
+        .set_phase(
+            &state.owner_id,
+            &claim.ticket.task_id,
+            claim.ticket.generation,
+            claim.ticket.ledger_revision,
+            crate::task_ledger::Phase::Running,
+        )
+        .unwrap();
+    let mut ticket = claim.ticket;
+    ticket.ledger_revision = running.revision;
+    assert!(matches!(
+        ledger.release_managed_run(&ticket),
+        Err(LedgerError::CannotRelease)
+    ));
+    assert_eq!(ledger.history_snapshot().unwrap(), running);
+    let stopped = ledger
+        .set_phase(
+            &state.owner_id,
+            &ticket.task_id,
+            ticket.generation,
+            ticket.ledger_revision,
+            crate::task_ledger::Phase::WaitingInput,
+        )
+        .unwrap();
+    ticket.ledger_revision = stopped.revision;
+    assert!(
+        ledger
+            .release_managed_run(&ticket)
+            .unwrap()
+            .active
+            .is_none()
+    );
+    assert!(ledger.history_snapshot().unwrap().active.is_none());
+}
+
+#[test]
 fn two_approved_projects_cannot_claim_the_same_ledger_version() {
     let (_dir, data, project, input) = fixture();
     let other = data.join("other");

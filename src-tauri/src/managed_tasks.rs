@@ -417,33 +417,49 @@ impl SpecView {
     }
 }
 
+fn dispatch_identity(
+    task_id: &str,
+    generation: u64,
+    plan_revision: u32,
+    plan_digest: &str,
+    item_id: &str,
+    attempt_no: u32,
+) -> DispatchIdentity {
+    let identity = hash(
+        format!(
+            "v1\0{task_id}\0{generation}\0{plan_revision}\0{plan_digest}\0{item_id}\0{attempt_no}"
+        )
+        .as_bytes(),
+    );
+    DispatchIdentity {
+        dispatch_id: format!("dispatch-{identity}"),
+        request_id: format!("request-{identity}"),
+        task_id: task_id.into(),
+        item_id: item_id.into(),
+        generation,
+        plan_revision,
+        attempt_no,
+    }
+}
+
 fn claim_view(snapshot: &Snapshot, owner: &str) -> Option<ManagedClaimView> {
     let active = snapshot.active.as_ref()?;
     let plan = active.plan_reservation.as_ref()?;
     let task_id = &active.task_id;
     let generation = snapshot.generation;
     let plan_revision = plan.plan_revision;
-    let attempt_no = 1;
     let dispatches = plan
         .initial_item_ids
         .iter()
-        .map(|item_id| {
-            let identity = hash(
-                format!(
-                    "v1\0{task_id}\0{generation}\0{plan_revision}\0{}\0{item_id}\0{attempt_no}",
-                    plan.plan_digest,
-                )
-                .as_bytes(),
-            );
-            DispatchIdentity {
-                dispatch_id: format!("dispatch-{identity}"),
-                request_id: format!("request-{identity}"),
-                task_id: task_id.clone(),
-                item_id: item_id.clone(),
+        .map(|item| {
+            dispatch_identity(
+                task_id,
                 generation,
                 plan_revision,
-                attempt_no,
-            }
+                &plan.plan_digest,
+                item,
+                1,
+            )
         })
         .collect();
     Some(ManagedClaimView {

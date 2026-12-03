@@ -84,6 +84,83 @@ export interface ManagedAttempt {
   } | null;
 }
 
+export interface PlanRun {
+  taskId: string;
+  generation: number;
+  planRevision: number;
+  round: number;
+  status: "running" | "passed" | "failed" | "blocked";
+  attempts: ManagedAttempt[];
+  candidateCommit: string | null;
+  candidateDigest: string | null;
+  acceptance: {
+    status: "passed" | "failed" | "blocked";
+    checks: {
+      checkId: string;
+      status: string;
+      exitCode: number | null;
+      assertions: {
+        criterionId: string;
+        status: string;
+        observed: unknown;
+        expected: unknown;
+        message: string;
+      }[];
+    }[];
+  } | null;
+  diagnostic: string | null;
+}
+
+export function runPlan(
+  ticket: ManagedClaim["ticket"],
+  retryItem: string | null = null,
+) {
+  return invoke<PlanRun>("run_managed_plan", { ticket, retryItem });
+}
+
+export function readPlanRun() {
+  return invoke<PlanRun | null>("read_managed_plan_run", {});
+}
+
+export function readPlanRunHistory(
+  projectId: string,
+  requestId: string,
+  revision: number,
+) {
+  return invoke<PlanRun | null>("read_managed_plan_history", {
+    projectId,
+    requestId,
+    revision,
+  });
+}
+
+export function previewPlanFile(
+  projectId: string,
+  requestId: string,
+  run: PlanRun,
+  path: string,
+) {
+  return invoke<string>("preview_managed_plan_file", {
+    request: {
+      projectId,
+      requestId,
+      revision: run.planRevision,
+      generation: run.generation,
+      round: run.round,
+      path,
+    },
+  });
+}
+
+export async function cancelPlanRun(ticket: ManagedClaim["ticket"]) {
+  await invoke<void>("cancel_managed_plan_run", { ticket });
+  return null;
+}
+
+export function acceptPlanDelivery(ticket: ManagedClaim["ticket"]) {
+  return invoke<boolean>("accept_managed_plan_delivery", { ticket });
+}
+
 export interface PlanView {
   spec: {
     taskId: string;

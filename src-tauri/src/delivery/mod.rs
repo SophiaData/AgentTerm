@@ -38,9 +38,24 @@ use tauri::{Emitter, Manager};
 
 pub(crate) struct ManagedClaudeArtifact(model::Check);
 
+pub(crate) fn managed_script_binary() -> Result<PathBuf, String> {
+    external::executable("python")
+}
+
 impl ManagedClaudeArtifact {
-    pub(crate) fn resolve(work: &Path) -> Result<Self, String> {
-        agents::command(model::Agent::Claude, work).map(Self)
+    pub(crate) fn resolve(
+        work: &Path,
+        artifacts: &[String],
+        writes: &[String],
+    ) -> Result<Self, String> {
+        let mut command = agents::command(model::Agent::Claude, work)?;
+        let position = command
+            .args
+            .iter()
+            .position(|argument| argument == "--json-schema")
+            .ok_or("Claude 结果格式参数缺失")?;
+        command.args[position + 1] = artifact_schema(artifacts, writes).to_string();
+        Ok(Self(command))
     }
 
     pub(crate) fn run(
@@ -64,7 +79,32 @@ impl ManagedClaudeArtifact {
 pub(crate) fn decode_managed_claude_artifact<T: serde::de::DeserializeOwned>(
     output: &[u8],
 ) -> Result<T, String> {
-    agents::payload(model::Agent::Claude, output)
+    let response: serde_json::Value =
+        serde_json::from_slice(output).map_err(|_| "Claude 运行回执无法解析")?;
+    if response["type"] != "result"
+        || response["subtype"] != "success"
+        || response["is_error"] != false
+    {
+        return Err("Claude 未返回成功的结构化运行回执".into());
+    }
+    serde_json::from_value(response["structured_output"].clone())
+        .map_err(|_| "Claude 产物格式与约定不符".into())
+}
+
+fn artifact_schema(artifacts: &[String], writes: &[String]) -> serde_json::Value {
+    let files = |paths: &[String], minimum: usize| {
+        let path = if paths.is_empty() {
+            serde_json::json!({"type":"string"})
+        } else {
+            serde_json::json!({"type":"string","enum":paths})
+        };
+        serde_json::json!({"type":"array","minItems":minimum,"maxItems":paths.len(),"items":{
+            "type":"object","properties":{"path":path,"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false
+        }})
+    };
+    serde_json::json!({"type":"object","properties":{
+        "artifacts":files(artifacts,artifacts.len()),"edits":files(writes,usize::from(!writes.is_empty()))
+    },"required":["artifacts","edits"],"additionalProperties":false})
 }
 
 pub(crate) fn is_managed(task: &str) -> bool {

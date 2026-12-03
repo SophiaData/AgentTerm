@@ -424,7 +424,7 @@ it("can release a retained reservation even when its project is no longer regist
   expect(invoke).toHaveBeenCalledWith("cancel_managed_task_claim", { ticket });
 });
 
-it("shows a sealed execution receipt separately from script acceptance and retains history", async () => {
+it("shows script failure, repairs the affected item and requires delivery confirmation", async () => {
   const approved = { ...snapshot(), state: "approved" as const };
   const plan = {
     taskId: approved.spec.taskId,
@@ -440,67 +440,79 @@ it("shows a sealed execution receipt separately from script acceptance and retai
     recoveryRequired: false,
   };
   let claim: ManagedClaim | null = initial;
-  const run = {
-    identity: {
-      dispatchId: "dispatch-a",
-      taskId: plan.taskId,
-      itemId: "work",
-      generation: 1,
-      planRevision: 1,
+  let passed = false;
+  let accepted = false;
+  const pipeline = () => ({
+    taskId: plan.taskId,
+    generation: 1,
+    planRevision: 1,
+    round: passed ? 2 : 1,
+    status: passed ? "passed" : "failed",
+    attempts: [],
+    candidateCommit: "c".repeat(40),
+    acceptance: {
+      status: passed ? "passed" : "failed",
+      checks: [
+        {
+          checkId: "check",
+          assertions: [
+            {
+              criterionId: "C1",
+              status: passed ? "passed" : "failed",
+              observed: passed ? 25 : 24,
+              expected: 25,
+            },
+          ],
+        },
+      ],
     },
-    process: { pid: 25 },
-    outcome: {
-      exitCode: 0,
-      status: "reported",
-      artifacts: [{ path: "summary.md", bytes: 3, sha256: "a".repeat(64) }],
-    },
-  };
-  invoke.mockImplementation(async (command: string) => {
+  });
+  invoke.mockImplementation(async (command: string, args) => {
     if (command === "list_managed_task_specs") return catalog();
     if (command === "read_managed_task_claim") return claim;
     if (command === "read_managed_task_spec")
       return { ...approved, approval: { plan } };
-    if (command === "start_managed_artifact_attempt") {
+    if (command === "read_managed_plan_run") return pipeline();
+    if (command === "run_managed_plan") {
+      passed = args.retryItem === "work";
       claim = {
         ...initial,
         reserved: false,
-        ticket: { ...initial.ticket, ledgerRevision: 3 },
+        ticket: { ...initial.ticket, ledgerRevision: passed ? 5 : 3 },
       };
-      return run;
+      return pipeline();
     }
-    if (
-      [
-        "read_managed_artifact_attempt",
-        "read_managed_artifact_history",
-      ].includes(command)
-    )
-      return run;
-    if (command === "finish_managed_artifact_preview") {
-      claim = null;
-      return null;
+    if (command === "accept_managed_plan_delivery") {
+      if (accepted) {
+        claim = null;
+        return true;
+      }
+      accepted = true;
+      return false;
     }
     throw new Error(command);
   });
   mount();
   await open();
+  fireEvent.click(await screen.findByRole("button", { name: "运行任务" }));
+  expect(await screen.findByText("脚本验收未通过")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "接收交付" })).toBeNull();
   fireEvent.click(
-    await screen.findByRole("button", { name: "运行首个工作项" }),
+    await screen.findByRole("button", { name: "重做 work 及其下游" }),
   );
-  expect(await screen.findByText("work · 已收到产物")).toBeDefined();
-  expect(screen.getByText("脚本验收尚未执行")).toBeDefined();
-  expect(invoke).toHaveBeenCalledWith("start_managed_artifact_attempt", {
-    ticket: initial.ticket,
+  expect(await screen.findByText("脚本验收已通过")).toBeDefined();
+  expect(invoke).toHaveBeenCalledWith("run_managed_plan", {
+    ticket: { ...initial.ticket, ledgerRevision: 3 },
+    retryItem: "work",
   });
-  fireEvent.click(
-    await screen.findByRole("button", { name: "结束试运行并释放位置" }),
+  fireEvent.click(await screen.findByRole("button", { name: "接收交付" }));
+  await waitFor(() =>
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "接收交付" })
+        .disabled,
+    ).toBe(false),
   );
-  fireEvent.click(
-    await screen.findByRole("button", { name: "读取最近运行记录" }),
-  );
-  expect(await screen.findByText("退出码 0")).toBeDefined();
-  expect(invoke).toHaveBeenCalledWith("read_managed_artifact_history", {
-    projectId: first.id,
-    requestId: input.requestId,
-    revision: 1,
-  });
+  expect(screen.queryByText("已接收本次交付")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "接收交付" }));
+  expect(await screen.findByText("已接收本次交付")).toBeDefined();
 });

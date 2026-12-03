@@ -13,6 +13,31 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
+#[test]
+fn managed_output_schema_uses_only_the_approved_artifact_and_edit_paths() {
+    let schema = super::artifact_schema(&["report.txt".into()], &["src/main.py".into()]);
+    assert_eq!(
+        schema["properties"]["artifacts"]["items"]["properties"]["path"]["enum"],
+        json!(["report.txt"])
+    );
+    assert_eq!(
+        schema["properties"]["edits"]["items"]["properties"]["path"]["enum"],
+        json!(["src/main.py"])
+    );
+    assert_eq!(schema["properties"]["artifacts"]["minItems"], 1);
+    assert_eq!(schema["properties"]["artifacts"]["maxItems"], 1);
+    assert_eq!(
+        super::artifact_schema(&["report.txt".into()], &[])["properties"]["edits"]["maxItems"],
+        0
+    );
+    let invalid =
+        json!({"type":"result","subtype":"success","is_error":true,"structured_output":{}});
+    assert!(
+        super::decode_managed_claude_artifact::<Value>(&serde_json::to_vec(&invalid).unwrap())
+            .is_err()
+    );
+}
+
 const ID: &str = "012345678901234567890123";
 const SECOND: &str = "012345678901234567890124";
 const BASE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

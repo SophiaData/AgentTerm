@@ -448,9 +448,7 @@ impl Ledger {
             {
                 return Err(LedgerError::Stale);
             }
-            if active.plan_reservation.is_none()
-                || !matches!(active.phase, Phase::Running | Phase::WaitingInput)
-            {
+            if active.plan_reservation.is_none() || active.phase != Phase::WaitingInput {
                 return Err(LedgerError::CannotRelease);
             }
             state.active = None;

@@ -4,7 +4,7 @@ Applies to GPT, Claude Code, Codex, DSH and other coding assistants working on t
 
 - Read `docs/architecture.md`, `docs/development.md` and `docs/testing.md` before substantive changes.
 - Follow the project plan and acceptance criteria; inspect source and tests before editing.
-- The lead performs planning, implementation, verification and self-review serially. Keep development with the lead and follow the read-only Claude CLI closeout review in `docs/workflow.md`.
+- The lead owns planning, progress, interfaces, testing and integration. Two `claude -p` workers develop disjoint modules, and independent Claude sessions review their results before integration. Test execution stays serial. Follow `docs/workflow.md` for the three-round review limit and regression requirements.
 - The target product has an application-wide single-main-task limit across projects and windows. The occupancy ledger, native relay core, task page and artifact references are implemented; managed CLI dispatch, queue, safe recovery and evidence-based completion remain pending. See `docs/tasks.md` and `docs/architecture.md`.
 - Prefer existing components and public interfaces. Keep changes scoped; avoid speculative refactors.
 - Do not record credentials, tokens, cookies, or local environment secrets in code, logs or PRs.

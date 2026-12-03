@@ -1,9 +1,9 @@
 # Development workflow
 
 1. **Plan**: inspect the repository and task; document scope, non-goals, risks and acceptance criteria.
-2. **Implement**: change the smallest possible surface in a feature branch/worktree; add tests and docs.
+2. **Implement**: change the smallest possible surface in a feature branch/worktree; use two concurrent `claude -p` workers for disjoint scoped modules with exact interfaces. The lead reviews, integrates and runs tests serially.
 3. **Verify**: run relevant checks configured in `project-policy.json`; record exact results.
-4. **Review**: the lead checks the actual diff and test evidence, then runs the read-only Claude CLI closeout review described in the [workflow](workflow.md#4-主-agent-自检与-claude-只读审核). The lead handles fixes and retesting serially.
+4. **Review**: independent Claude sessions review the implementation under the [workflow](workflow.md#4-主-agent-自检与-claude-只读审核). Findings return to the corresponding worker, and the lead checks the fixes and runs the tests serially before integration.
 5. **Deliver**: use the PR template; wait for CI and authorized human review before merge.
 
 Do not automatically publish, release, deploy or alter production services. An AI `PASS` is not an authorized merge.
