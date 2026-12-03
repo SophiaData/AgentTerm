@@ -359,7 +359,6 @@ pub struct SpawnedPty {
 pub struct SessionLaunch<'a> {
     pub session_id: &'a str,
     pub tool_id: &'a str,
-    pub project_path: &'a str,
     pub project_dir: PathBuf,
     pub rows: u16,
     pub cols: u16,
@@ -2312,7 +2311,6 @@ pub fn start_session(
             SessionLaunch {
                 session_id: &session_id,
                 tool_id: &tool_id,
-                project_path: &project_path,
                 project_dir,
                 rows,
                 cols,
