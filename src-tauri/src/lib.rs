@@ -86,6 +86,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             managed_tasks::save_managed_task_spec,
             managed_tasks::read_managed_task_spec,
+            managed_tasks::revise_managed_task_spec,
+            managed_tasks::confirm_managed_task_plan,
             tools::detect_tools,
             tools::get_agy_quota,
             local_squads::list_local_squads,

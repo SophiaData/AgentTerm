@@ -105,7 +105,7 @@ pub(crate) fn no_link(path: &Path, directory: bool) -> Result<(), String> {
 
 impl ScriptContract {
     pub fn validate(&self, criteria: &[String]) -> Result<(), String> {
-        if self.revision != 1
+        if self.revision == 0
             || criteria.is_empty()
             || criteria.len() > 24
             || self.checks.is_empty()

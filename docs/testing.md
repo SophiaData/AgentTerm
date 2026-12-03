@@ -1,5 +1,11 @@
 # Testing policy
 
+## 2026-12-03 M1 方案修订与批准回执
+
+- Windows 单线程执行 `cargo test --manifest-path src-tauri/Cargo.toml managed_tasks --lib -- --test-threads=1`，20 项通过。新增 6 项覆盖历史批准保留、恢复同内容后仍拒绝旧版本批准、脚本契约修订、中断修订重试、摘要自洽的错误批准、同路径重新登记失效。
+- 临时跳过批准时的版本号比较，旧确认回归检出错误批准导致日志重放失败。按摘要恢复源码后，20 项重新通过。Rust 格式、修改文档的 Prettier、治理文件与 `git diff --check` 检查通过。
+- 证据覆盖宿主存储与身份校验，系统确认框的实际点按和任务详情操作待验。方案批准状态保持 `acceptanceStatus=notRun`。主代理串行自检。
+
 ## 2026-12-03 M1 任务规格存储切片
 
 新增宿主保存/读取入口、通用工作项与依赖校验、任务/子项 Markdown、冻结脚本引用和初始 `specSaved` 日志。完整范围与未验边界见 [实现记录](specs/agentterm-m1-storage.md)。旧 delivery 放行规则没有放宽，本切片不返回验收通过。

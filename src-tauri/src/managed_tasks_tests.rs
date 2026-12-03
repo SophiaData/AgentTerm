@@ -58,7 +58,7 @@ fn non_git_task_round_trips_documents_contract_and_log() {
         .unwrap();
     let read = SpecStore::at(&data)
         .unwrap()
-        .read(&project, &input.request_id)
+        .read(&project, &input.request_id, None)
         .unwrap();
     assert_eq!(saved.spec, read.spec);
     assert_eq!(read.events.len(), 1);
@@ -91,7 +91,7 @@ fn retry_is_idempotent_and_conflicting_payload_cannot_overwrite() {
             .contains("拒绝覆盖")
     );
     assert_eq!(
-        store.read(&project, &input.request_id).unwrap().spec,
+        store.read(&project, &input.request_id, None).unwrap().spec,
         first.spec
     );
 }
@@ -104,7 +104,7 @@ fn read_missing_state_does_not_initialize_storage_or_legacy_ledger() {
     assert!(
         SpecStore::at(&data)
             .unwrap()
-            .read(&project, &input.request_id)
+            .read(&project, &input.request_id, None)
             .is_err()
     );
     assert!(!data.join("agentterm-managed-tasks").exists());
@@ -119,11 +119,11 @@ fn missing_or_modified_committed_document_is_not_silently_repaired() {
     let saved = store.save(&project, input.clone()).unwrap();
     let path = directory(&data, &saved).join("task.md");
     fs::rename(&path, path.with_extension("original")).unwrap();
-    assert!(store.read(&project, &input.request_id).is_err());
+    assert!(store.read(&project, &input.request_id, None).is_err());
     assert!(store.save(&project, input.clone()).is_err());
     assert!(!path.exists());
     fs::write(&path, "假的成功文档").unwrap();
-    assert!(store.read(&project, &input.request_id).is_err());
+    assert!(store.read(&project, &input.request_id, None).is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), "假的成功文档");
 }
 
@@ -135,7 +135,7 @@ fn interrupted_save_can_finish_only_its_exact_missing_files() {
     let dir = directory(&data, &saved);
     fs::rename(dir.join("ready"), dir.join("ready.interrupted")).unwrap();
     fs::rename(dir.join("task.md"), dir.join("task.original")).unwrap();
-    assert!(store.read(&project, &input.request_id).is_err());
+    assert!(store.read(&project, &input.request_id, None).is_err());
     let recovered = store.save(&project, input).unwrap();
     assert_eq!(recovered.spec, saved.spec);
     assert_eq!(recovered.events, saved.events);
@@ -147,7 +147,7 @@ fn changed_script_is_visible_without_running_or_reapproving_it() {
     let store = SpecStore::at(&data).unwrap();
     let saved = store.save(&project, input.clone()).unwrap();
     fs::write(project.join("check.py"), "raise SystemExit(0)\n").unwrap();
-    let read = store.read(&project, &input.request_id).unwrap();
+    let read = store.read(&project, &input.request_id, None).unwrap();
     assert!(!read.contract_files_current);
     assert_eq!(read.acceptance_status, "notRun");
     assert_eq!(read.spec, saved.spec);
@@ -218,7 +218,7 @@ fn malformed_log_tail_wrong_identity_and_unknown_schema_preserve_original() {
     let original = fs::read(&log_path).unwrap();
     let truncated = &original[..original.len() - 1];
     fs::write(&log_path, truncated).unwrap();
-    assert!(store.read(&project, &input.request_id).is_err());
+    assert!(store.read(&project, &input.request_id, None).is_err());
     assert_eq!(fs::read(&log_path).unwrap(), truncated);
     let mut record: LogRecord = serde_json::from_slice(&original).unwrap();
     record.event.task_id = "other-task".into();
@@ -226,7 +226,7 @@ fn malformed_log_tail_wrong_identity_and_unknown_schema_preserve_original() {
     let mut changed = bytes(&record).unwrap();
     changed.push(b'\n');
     fs::write(&log_path, &changed).unwrap();
-    assert!(store.read(&project, &input.request_id).is_err());
+    assert!(store.read(&project, &input.request_id, None).is_err());
     fs::write(&log_path, original).unwrap();
     let record_path = dir.join("spec.json");
     let mut spec: Record = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
@@ -234,7 +234,7 @@ fn malformed_log_tail_wrong_identity_and_unknown_schema_preserve_original() {
     spec.sha256 = hash(&bytes(&spec.spec).unwrap());
     let unknown = bytes(&spec).unwrap();
     fs::write(&record_path, &unknown).unwrap();
-    assert!(store.read(&project, &input.request_id).is_err());
+    assert!(store.read(&project, &input.request_id, None).is_err());
     assert_eq!(fs::read(&record_path).unwrap(), unknown);
 }
 
@@ -257,7 +257,7 @@ fn dependencies_and_fixtures_are_pinned_as_well_as_the_script() {
     let store = SpecStore::at(&data).unwrap();
     let saved = store.save(&project, input.clone()).unwrap();
     fs::write(project.join("baseline.json"), "{\"total\":5}").unwrap();
-    let current = store.read(&project, &input.request_id).unwrap();
+    let current = store.read(&project, &input.request_id, None).unwrap();
     assert!(!current.contract_files_current);
     assert_eq!(current.spec, saved.spec);
 }
@@ -286,7 +286,7 @@ fn duplicate_request_is_scoped_to_its_registered_project() {
     let next = store.save(&second, input.clone()).unwrap();
     assert_ne!(original.spec.task_id, next.spec.task_id);
     assert_eq!(
-        store.read(&project, &input.request_id).unwrap().spec,
+        store.read(&project, &input.request_id, None).unwrap().spec,
         original.spec
     );
 }
@@ -298,9 +298,287 @@ fn missing_lock_with_existing_data_is_not_implicitly_recreated() {
     store.save(&project, input.clone()).unwrap();
     let lock = data.join("agentterm-managed-tasks/store.lock");
     fs::rename(&lock, lock.with_extension("missing")).unwrap();
-    assert!(store.read(&project, &input.request_id).is_err());
+    assert!(store.read(&project, &input.request_id, None).is_err());
     assert!(store.save(&project, input).is_err());
     assert!(!lock.exists());
+}
+
+#[test]
+fn revision_reopens_the_draft_and_preserves_the_approved_snapshot() {
+    let (_dir, data, project, input) = fixture();
+    let store = SpecStore::at(&data).unwrap();
+    let initial = store.save(&project, input.clone()).unwrap();
+    let dir = directory(&data, &initial);
+    let spec_bytes = fs::read(dir.join("spec.json")).unwrap();
+    let approval = store
+        .approve(
+            &project,
+            &input.request_id,
+            &initial.version(),
+            &"a".repeat(64),
+        )
+        .unwrap();
+    assert_eq!(approval.state, "approved");
+    assert_eq!(approval.acceptance_status, "notRun");
+    assert_eq!(approval.events.len(), 2);
+    let repeat = store
+        .approve(
+            &project,
+            &input.request_id,
+            &initial.version(),
+            &"a".repeat(64),
+        )
+        .unwrap();
+    assert_eq!(repeat.events, approval.events);
+
+    let mut edit = input.clone();
+    edit.goal = "更新目标与交接要求".into();
+    let revised = store
+        .revise(&project, &initial.version(), edit.clone())
+        .unwrap();
+    assert_eq!(revised.state, "saved");
+    assert_eq!(revised.latest_revision, 2);
+    assert_eq!(revised.spec.task_id, initial.spec.task_id);
+    assert!(revised.approval.is_none());
+    assert!(revised.task_document.contains(&edit.goal));
+    assert_eq!(fs::read(dir.join("spec.json")).unwrap(), spec_bytes);
+    assert_eq!(revised.events[2].kind, "specRevised");
+    assert_eq!(
+        store
+            .revise(&project, &initial.version(), edit)
+            .unwrap()
+            .events,
+        revised.events
+    );
+    let reopened = SpecStore::at(&data).unwrap();
+    let history = reopened.read(&project, &input.request_id, Some(1)).unwrap();
+    assert_eq!(history.state, "superseded");
+    assert_eq!(history.plan_revision, 1);
+    assert_eq!(history.latest_revision, 2);
+    assert_eq!(history.task_document, initial.task_document);
+    assert_eq!(history.approval, approval.approval);
+    assert_eq!(
+        reopened
+            .read(&project, &input.request_id, None)
+            .unwrap()
+            .spec,
+        revised.spec
+    );
+    assert!(reopened.read(&project, &input.request_id, Some(3)).is_err());
+    assert_eq!(reopened.save(&project, input).unwrap().spec, revised.spec);
+}
+
+#[test]
+fn stale_confirmation_cannot_approve_a_plan_even_after_its_content_is_restored() {
+    let (_dir, data, project, input) = fixture();
+    let store = SpecStore::at(&data).unwrap();
+    let initial = store.save(&project, input.clone()).unwrap();
+    let mut edit = input.clone();
+    edit.title = "临时更名".into();
+    let revised = store.revise(&project, &initial.version(), edit).unwrap();
+    let restored = store
+        .revise(&project, &revised.version(), input.clone())
+        .unwrap();
+    assert_eq!(restored.spec.plan_digest, initial.spec.plan_digest);
+    assert_eq!(restored.plan_revision, 3);
+    assert_eq!(
+        store
+            .approve(
+                &project,
+                &input.request_id,
+                &initial.version(),
+                &"a".repeat(64)
+            )
+            .unwrap_err(),
+        PLAN_CONFLICT
+    );
+    let mut wrong_task = restored.version();
+    wrong_task.task_id = "managed-other-task".into();
+    assert_eq!(
+        store
+            .approve(&project, &input.request_id, &wrong_task, &"a".repeat(64))
+            .unwrap_err(),
+        PLAN_CONFLICT
+    );
+    assert_eq!(
+        store
+            .read(&project, &input.request_id, None)
+            .unwrap()
+            .events
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn script_drift_requires_an_explicit_contract_revision_and_a_new_confirmation() {
+    let (_dir, data, project, input) = fixture();
+    let store = SpecStore::at(&data).unwrap();
+    let saved = store.save(&project, input.clone()).unwrap();
+    let registration = "b".repeat(64);
+    store
+        .approve(&project, &input.request_id, &saved.version(), &registration)
+        .unwrap();
+    let script = b"assert 3 + 3 == 6\n";
+    fs::write(project.join("check.py"), script).unwrap();
+    let stale = store.read(&project, &input.request_id, None).unwrap();
+    assert_eq!(stale.state, "approvalStale");
+    assert!(stale.approval.is_some());
+    assert!(
+        store
+            .approve(&project, &input.request_id, &saved.version(), &registration)
+            .is_err()
+    );
+
+    let mut edit = input.clone();
+    edit.acceptance.checks[0].script.sha256 = hash(script);
+    assert!(
+        store
+            .revise(&project, &saved.version(), edit.clone())
+            .is_err()
+    );
+    edit.acceptance.revision = 3;
+    assert!(
+        store
+            .revise(&project, &saved.version(), edit.clone())
+            .is_err()
+    );
+    edit.acceptance.revision = 2;
+    let revised = store
+        .revise(&project, &saved.version(), edit.clone())
+        .unwrap();
+    assert!(revised.contract_files_current);
+    assert!(revised.approval.is_none());
+    assert!(
+        store
+            .approve(&project, &input.request_id, &saved.version(), &registration)
+            .is_err()
+    );
+    let approved = store
+        .approve(
+            &project,
+            &input.request_id,
+            &revised.version(),
+            &registration,
+        )
+        .unwrap();
+    let receipt = approved.approval.unwrap();
+    assert_eq!(
+        receipt.contract_digest,
+        hash(&bytes(&edit.acceptance).unwrap())
+    );
+    assert_eq!(receipt.contract_revision, 2);
+    assert_eq!(approved.acceptance_status, "notRun");
+}
+
+#[test]
+fn interrupted_revision_can_resume_only_with_the_same_snapshot() {
+    let (_dir, data, project, input) = fixture();
+    let store = SpecStore::at(&data).unwrap();
+    let initial = store.save(&project, input.clone()).unwrap();
+    let dir = directory(&data, &initial);
+    let snapshot = dir.join("revisions/2");
+    fs::create_dir_all(&snapshot).unwrap();
+    let mut edit = input.clone();
+    edit.scope = "核对固定样本".into();
+    let record = make_record(initial.spec.project_id.clone(), edit.clone()).unwrap();
+    install_exact(&snapshot.join("spec.json"), &bytes(&record).unwrap()).unwrap();
+    assert_eq!(
+        store
+            .read(&project, &input.request_id, None)
+            .unwrap()
+            .plan_revision,
+        1
+    );
+    let mut different = edit.clone();
+    different.title = "不匹配的重试".into();
+    assert!(
+        store
+            .revise(&project, &initial.version(), different)
+            .is_err()
+    );
+    let revised = store.revise(&project, &initial.version(), edit).unwrap();
+    assert_eq!(revised.spec, record.spec);
+    assert_eq!(revised.plan_revision, 2);
+    assert_eq!(revised.events.len(), 2);
+}
+
+#[test]
+fn forged_approval_binding_is_rejected_even_with_a_matching_log_checksum() {
+    let (_dir, data, project, input) = fixture();
+    let store = SpecStore::at(&data).unwrap();
+    let initial = store.save(&project, input.clone()).unwrap();
+    let registration = "c".repeat(64);
+    let approved = store
+        .approve(
+            &project,
+            &input.request_id,
+            &initial.version(),
+            &registration,
+        )
+        .unwrap();
+    let path = directory(&data, &initial).join("events.jsonl");
+    let mut event = approved.events[1].clone();
+    let Some(PlanChange::Approval { receipt }) = &mut event.change else {
+        panic!("expected approval");
+    };
+    receipt.contract_digest = "d".repeat(64);
+    let mut forged = log_line(approved.events[0].clone()).unwrap();
+    forged.extend(log_line(event).unwrap());
+    fs::write(&path, &forged).unwrap();
+    assert!(store.read(&project, &input.request_id, None).is_err());
+    assert_eq!(fs::read(&path).unwrap(), forged);
+}
+
+#[test]
+fn registration_change_invalidates_approval_at_the_same_project_path() {
+    let (_dir, data, project, input) = fixture();
+    let projects = ProjectStore::default();
+    projects
+        .configure(data.join("agentterm-projects.json"))
+        .unwrap();
+    let registered = projects.add(project.to_str().unwrap()).unwrap();
+    let store = SpecStore::at(&data).unwrap();
+    let read_registration = || {
+        crate::project_context::with_registered_task_project(
+            &data,
+            &projects,
+            &registered.id,
+            |_, _, registration| Ok(registration.to_owned()),
+        )
+        .unwrap()
+    };
+    let original_registration = read_registration();
+    let saved = store.save(&project, input.clone()).unwrap();
+    store
+        .approve(
+            &project,
+            &input.request_id,
+            &saved.version(),
+            &original_registration,
+        )
+        .unwrap();
+
+    projects.remove(&registered.id).unwrap();
+    projects.add(project.to_str().unwrap()).unwrap();
+    let new_registration = read_registration();
+    assert_ne!(original_registration, new_registration);
+    let current = store
+        .read(&project, &input.request_id, None)
+        .unwrap()
+        .for_registration(&new_registration);
+    assert_eq!(current.state, "approvalStale");
+    assert!(
+        store
+            .approve(
+                &project,
+                &input.request_id,
+                &saved.version(),
+                &new_registration
+            )
+            .is_err()
+    );
+    assert_eq!(current.events.len(), 2);
 }
 
 #[cfg(unix)]
@@ -313,7 +591,7 @@ fn evidence_and_task_document_symlinks_are_rejected() {
     let moved = path.with_extension("original");
     fs::rename(&path, &moved).unwrap();
     std::os::unix::fs::symlink(&moved, &path).unwrap();
-    assert!(store.read(&project, &input.request_id).is_err());
+    assert!(store.read(&project, &input.request_id, None).is_err());
     fs::rename(project.join("check.py"), project.join("check.original")).unwrap();
     std::os::unix::fs::symlink(project.join("check.original"), project.join("check.py")).unwrap();
     assert!(input.acceptance.verify_files(&project).is_err());

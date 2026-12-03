@@ -7,11 +7,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use tauri::Manager;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 const RECORD_LIMIT: u64 = 1024 * 1024;
 const LOG_LIMIT: u64 = 1024 * 1024;
 const TASK_LIMIT: usize = 1000;
+const PLAN_LIMIT: u32 = 32;
+const PLAN_CONFLICT: &str = "方案已变化，请重新读取当前版本";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -140,6 +144,50 @@ pub struct HostEvent {
     pub at: String,
     pub kind: String,
     pub previous_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    change: Option<PlanChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum PlanChange {
+    Revision {
+        revision: u32,
+        snapshot_digest: String,
+        previous_plan_digest: String,
+    },
+    Approval {
+        receipt: PlanApproval,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PlanApproval {
+    plan: PlanVersion,
+    project_registration_id: String,
+    contract_revision: u32,
+    contract_digest: String,
+    source: ApprovalSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum ApprovalSource {
+    LocalNativeDialog,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PlanVersion {
+    task_id: String,
+    revision: u32,
+    plan_digest: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -160,12 +208,38 @@ struct Record {
 #[serde(rename_all = "camelCase")]
 pub struct SpecView {
     pub spec: TaskSpec,
+    pub plan_revision: u32,
+    pub latest_revision: u32,
     pub task_document: String,
     pub item_documents: BTreeMap<String, String>,
     pub events: Vec<HostEvent>,
     pub state: &'static str,
     pub acceptance_status: &'static str,
     pub contract_files_current: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approval: Option<PlanApproval>,
+}
+
+impl SpecView {
+    fn version(&self) -> PlanVersion {
+        PlanVersion {
+            task_id: self.spec.task_id.clone(),
+            revision: self.plan_revision,
+            plan_digest: self.spec.plan_digest.clone(),
+        }
+    }
+
+    fn for_registration(mut self, registration: &str) -> Self {
+        if self.state == "approved"
+            && self
+                .approval
+                .as_ref()
+                .is_some_and(|approval| approval.project_registration_id != registration)
+        {
+            self.state = "approvalStale";
+        }
+        self
+    }
 }
 
 pub struct SpecStore {
@@ -226,6 +300,60 @@ fn task_identity(project: &str, request: &str) -> String {
     format!(
         "managed-{}",
         hash(format!("{project}\0{request}").as_bytes())
+    )
+}
+
+fn contract_follows(previous: &TaskSpecInput, next: &TaskSpecInput) -> bool {
+    let changed =
+        previous.criteria != next.criteria || previous.acceptance.checks != next.acceptance.checks;
+    previous.acceptance.revision.checked_add(u32::from(changed)) == Some(next.acceptance.revision)
+}
+
+fn make_record(project_id: String, input: TaskSpecInput) -> Result<Record, String> {
+    let spec = TaskSpec {
+        schema_version: 2,
+        task_id: task_identity(&project_id, &input.request_id),
+        project_id,
+        plan_digest: hash(&bytes(&input)?),
+        created_at: chrono::Utc::now().to_rfc3339(),
+        input,
+    };
+    Ok(Record {
+        sha256: hash(&bytes(&spec)?),
+        spec,
+    })
+}
+
+fn log_line(event: HostEvent) -> Result<Vec<u8>, String> {
+    let mut encoded = bytes(&LogRecord {
+        sha256: hash(&bytes(&event)?),
+        event,
+    })?;
+    encoded.push(b'\n');
+    Ok(encoded)
+}
+
+fn write_snapshot(dir: &Path, record: &Record) -> Result<(), String> {
+    let encoded = bytes(record)?;
+    if encoded.len() as u64 > RECORD_LIMIT {
+        return Err("任务规格超出容量".into());
+    }
+    install_exact(&dir.join("spec.json"), &encoded)?;
+    install_exact(
+        &dir.join("task.md"),
+        document(&record.spec, None).as_bytes(),
+    )?;
+    let items = dir.join("items");
+    ensure_directory(&items)?;
+    for item in &record.spec.input.items {
+        install_exact(
+            &items.join(format!("{}.md", item.id)),
+            document(&record.spec, Some(item)).as_bytes(),
+        )?;
+    }
+    install_exact(
+        &dir.join("acceptance-contract.json"),
+        &bytes(&record.spec.input.acceptance)?,
     )
 }
 
@@ -312,6 +440,9 @@ impl SpecStore {
 
     pub fn save(&self, project: &Path, input: TaskSpecInput) -> Result<SpecView, String> {
         input.validate()?;
+        if input.acceptance.revision != 1 {
+            return Err("初始验收契约必须从版本 1 开始".into());
+        }
         no_link(project, true)?;
         let project = project.canonicalize().map_err(storage_error)?;
         let project_id = project.to_string_lossy().into_owned();
@@ -343,65 +474,30 @@ impl SpecStore {
             // Check declared files before the first intent is durable. No
             // scripts, model processes, sources or execution slots are touched.
             input.acceptance.verify_files(&project)?;
-            let spec = TaskSpec {
-                schema_version: 2,
-                task_id: id.clone(),
-                project_id,
-                plan_digest: hash(&bytes(&input)?),
-                created_at: chrono::Utc::now().to_rfc3339(),
-                input,
-            };
-            Record {
-                sha256: hash(&bytes(&spec)?),
-                spec,
-            }
+            make_record(project_id, input)?
         };
         if present(&dir.join("ready"))? {
-            return self.read_locked(&dir, &record.spec);
+            return Self::read_locked(&dir, record.spec, None);
         }
         record.spec.input.acceptance.verify_files(&project)?;
-        let encoded = bytes(&record)?;
-        if encoded.len() as u64 > RECORD_LIMIT {
-            return Err("任务规格超出容量".into());
-        }
-        install_exact(&record_path, &encoded)?;
-        install_exact(
-            &dir.join("task.md"),
-            document(&record.spec, None).as_bytes(),
-        )?;
-        let items = dir.join("items");
-        ensure_directory(&items)?;
-        for item in &record.spec.input.items {
-            install_exact(
-                &items.join(format!("{}.md", item.id)),
-                document(&record.spec, Some(item)).as_bytes(),
-            )?;
-        }
-        install_exact(
-            &dir.join("acceptance-contract.json"),
-            &bytes(&record.spec.input.acceptance)?,
-        )?;
-        let event = HostEvent {
+        write_snapshot(&dir, &record)?;
+        let log = log_line(HostEvent {
             sequence: 1,
             task_id: id,
             plan_digest: record.spec.plan_digest.clone(),
             at: record.spec.created_at.clone(),
             kind: "specSaved".into(),
             previous_digest: "0".repeat(64),
-        };
-        let mut log = bytes(&LogRecord {
-            sha256: hash(&bytes(&event)?),
-            event,
+            change: None,
         })?;
-        log.push(b'\n');
         install_exact(&dir.join("events.jsonl"), &log)?;
         // Final marker commits the multi-file snapshot. Its absence is an
         // incomplete save, never an empty/successful task.
         install_exact(&dir.join("ready"), record.sha256.as_bytes())?;
-        self.read_locked(&dir, &record.spec)
+        Self::read_locked(&dir, record.spec, None)
     }
 
-    pub fn read(&self, project: &Path, request_id: &str) -> Result<SpecView, String> {
+    fn base(&self, project: &Path, request_id: &str) -> Result<(PathBuf, TaskSpec), String> {
         if !token(request_id) {
             return Err("任务请求标识无效".into());
         }
@@ -411,79 +507,337 @@ impl SpecStore {
             .map_err(storage_error)?
             .to_string_lossy()
             .into_owned();
-        let _lock = self.locked(false)?;
         let dir = self.directory.join(task_identity(&project_id, request_id));
         no_link(&dir, true)?;
         let record = read_record(&dir.join("spec.json"))?;
-        if record.spec.project_id != project_id || record.spec.input.request_id != request_id {
+        if record.spec.project_id != project_id
+            || record.spec.input.request_id != request_id
+            || record.spec.input.acceptance.revision != 1
+        {
             return Err("任务与项目或请求身份不一致".into());
         }
-        self.read_locked(&dir, &record.spec)
+        Ok((dir, record.spec))
     }
 
-    fn read_locked(&self, dir: &Path, spec: &TaskSpec) -> Result<SpecView, String> {
-        no_link(dir, true)?;
-        if regular_bytes(&dir.join("ready"), 64)? != hash(&bytes(spec)?).as_bytes() {
-            return Err("任务保存未完成或确认摘要不一致".into());
-        }
-        let task_document = document(spec, None);
-        if regular_bytes(&dir.join("task.md"), RECORD_LIMIT)? != task_document.as_bytes()
-            || regular_bytes(&dir.join("acceptance-contract.json"), RECORD_LIMIT)?
-                != bytes(&spec.input.acceptance)?
-        {
-            return Err("任务文档或冻结验收契约已缺失或改变".into());
-        }
-        let items = dir.join("items");
-        no_link(&items, true)?;
-        let mut item_documents = BTreeMap::new();
-        for item in &spec.input.items {
-            let expected = document(spec, Some(item));
-            if regular_bytes(&items.join(format!("{}.md", item.id)), RECORD_LIMIT)?
-                != expected.as_bytes()
+    pub fn read(
+        &self,
+        project: &Path,
+        request_id: &str,
+        revision: Option<u32>,
+    ) -> Result<SpecView, String> {
+        let _lock = self.locked(false)?;
+        let (dir, spec) = self.base(project, request_id)?;
+        Self::read_locked(&dir, spec, revision)
+    }
+
+    fn revise(
+        &self,
+        project: &Path,
+        expected: &PlanVersion,
+        input: TaskSpecInput,
+    ) -> Result<SpecView, String> {
+        input.validate()?;
+        let _lock = self.locked(false)?;
+        let (dir, base) = self.base(project, &input.request_id)?;
+        let current = Self::read_locked(&dir, base.clone(), None)?;
+        if current.version() != *expected {
+            // A lost response can be recovered only for the immediate
+            // transition from the exact original version and payload.
+            if current.spec.task_id == expected.task_id
+                && current.spec.input == input
+                && expected.revision.checked_add(1) == Some(current.plan_revision)
+                && current.events.iter().any(|event| {
+                    matches!(&event.change,
+                        Some(PlanChange::Revision { revision, previous_plan_digest, .. })
+                            if *revision == current.plan_revision
+                                && previous_plan_digest == &expected.plan_digest)
+                })
             {
-                return Err("子任务文档已缺失或改变".into());
+                return Ok(current);
             }
-            item_documents.insert(item.id.clone(), expected);
+            return Err(PLAN_CONFLICT.into());
         }
-        let raw = regular_bytes(&dir.join("events.jsonl"), LOG_LIMIT)?;
-        let log = std::str::from_utf8(&raw).map_err(storage_error)?;
-        if !log.ends_with('\n') {
-            return Err("任务日志存在未完成尾部".into());
+        if current.spec.input == input {
+            return Ok(current);
         }
-        let mut events = Vec::new();
-        let mut previous = "0".repeat(64);
-        for (index, line) in log.split_terminator('\n').enumerate() {
-            let record: LogRecord = serde_json::from_str(line).map_err(storage_error)?;
-            if record.event.sequence != index as u64 + 1
-                || record.event.task_id != spec.task_id
-                || record.event.plan_digest != spec.plan_digest
-                || record.event.previous_digest != previous
-                || record.sha256 != hash(&bytes(&record.event)?)
-                || record.event.kind != "specSaved"
-                || record.event.at != spec.created_at
-            {
-                return Err("任务日志身份、序号或摘要不一致".into());
+        if !contract_follows(&current.spec.input, &input) {
+            return Err("变更验收条件或脚本时，契约版本必须递增一次".into());
+        }
+        if current.plan_revision == PLAN_LIMIT {
+            return Err("任务方案已达修订上限，请归档后建立新任务".into());
+        }
+        input.acceptance.verify_files(project)?;
+        let revision = current.plan_revision + 1;
+        let revisions = dir.join("revisions");
+        ensure_directory(&revisions)?;
+        let snapshot = revisions.join(revision.to_string());
+        ensure_directory(&snapshot)?;
+        let record_path = snapshot.join("spec.json");
+        let record = if present(&record_path)? {
+            let record = read_record(&record_path)?;
+            if record.spec.input != input || record.spec.project_id != base.project_id {
+                return Err("存在不同的未提交修订，保留原件待核实".into());
             }
-            previous = record.sha256;
-            events.push(record.event);
+            record
+        } else {
+            make_record(base.project_id.clone(), input)?
+        };
+        let candidate = record.spec.plan_digest.clone();
+        write_snapshot(&snapshot, &record)?;
+        install_exact(&snapshot.join("ready"), record.sha256.as_bytes())?;
+        append_event(
+            &dir,
+            &current,
+            candidate,
+            "specRevised",
+            record.spec.created_at,
+            PlanChange::Revision {
+                revision,
+                snapshot_digest: record.sha256,
+                previous_plan_digest: expected.plan_digest.clone(),
+            },
+        )?;
+        Self::read_locked(&dir, base, None)
+    }
+
+    fn approve(
+        &self,
+        project: &Path,
+        request_id: &str,
+        expected: &PlanVersion,
+        registration: &str,
+    ) -> Result<SpecView, String> {
+        let _lock = self.locked(false)?;
+        let (dir, base) = self.base(project, request_id)?;
+        let current = Self::read_locked(&dir, base.clone(), None)?;
+        check_approval(&current, expected, registration)?;
+        if current.approval.is_some() {
+            return Ok(current);
         }
-        if events.len() != 1 {
-            return Err("任务日志缺失或包含未知生命周期事件".into());
+        let acceptance = &current.spec.input.acceptance;
+        let receipt = PlanApproval {
+            plan: expected.clone(),
+            project_registration_id: registration.into(),
+            contract_revision: acceptance.revision,
+            contract_digest: hash(&bytes(acceptance)?),
+            source: ApprovalSource::LocalNativeDialog,
+        };
+        append_event(
+            &dir,
+            &current,
+            expected.plan_digest.clone(),
+            "planApproved",
+            chrono::Utc::now().to_rfc3339(),
+            PlanChange::Approval { receipt },
+        )?;
+        Self::read_locked(&dir, base, None)
+    }
+
+    fn read_locked(
+        dir: &Path,
+        mut spec: TaskSpec,
+        requested_revision: Option<u32>,
+    ) -> Result<SpecView, String> {
+        verify_ready(dir, &spec)?;
+        let mut snapshot = dir.to_path_buf();
+        let mut revision = 1;
+        let mut approval = None;
+        let mut requested = None;
+        let events = read_events(dir, &spec)?;
+        for event in events.iter().skip(1) {
+            match (&*event.kind, &event.change) {
+                (
+                    "specRevised",
+                    Some(PlanChange::Revision {
+                        revision: next,
+                        snapshot_digest,
+                        previous_plan_digest,
+                    }),
+                ) if *next == revision + 1
+                    && *next <= PLAN_LIMIT
+                    && previous_plan_digest == &spec.plan_digest =>
+                {
+                    let documents = read_documents(&snapshot, &spec)?;
+                    if requested_revision == Some(revision) {
+                        requested = Some((spec.clone(), approval.take(), documents));
+                    }
+                    let revisions = dir.join("revisions");
+                    no_link(&revisions, true)?;
+                    snapshot = revisions.join(next.to_string());
+                    no_link(&snapshot, true)?;
+                    let record = read_record(&snapshot.join("spec.json"))?;
+                    if &record.sha256 != snapshot_digest
+                        || record.spec.task_id != spec.task_id
+                        || record.spec.project_id != spec.project_id
+                        || record.spec.input.request_id != spec.input.request_id
+                        || record.spec.input == spec.input
+                        || record.spec.plan_digest != event.plan_digest
+                        || record.spec.created_at != event.at
+                        || !contract_follows(&spec.input, &record.spec.input)
+                    {
+                        return Err("任务修订身份或验收契约版本损坏".into());
+                    }
+                    verify_ready(&snapshot, &record.spec)?;
+                    spec = record.spec;
+                    revision = *next;
+                    approval = None;
+                }
+                ("planApproved", Some(PlanChange::Approval { receipt }))
+                    if approval.is_none()
+                        && receipt.plan.task_id == spec.task_id
+                        && receipt.plan.revision == revision
+                        && receipt.plan.plan_digest == spec.plan_digest
+                        && event.plan_digest == spec.plan_digest
+                        && digest(&receipt.project_registration_id)
+                        && receipt.contract_revision == spec.input.acceptance.revision
+                        && receipt.contract_digest == hash(&bytes(&spec.input.acceptance)?) =>
+                {
+                    approval = Some(receipt.clone());
+                }
+                _ => return Err("任务日志包含错误版本或未知生命周期事件".into()),
+            }
         }
+        let latest_revision = revision;
+        let plan_revision = requested_revision.unwrap_or(revision);
+        let documents = read_documents(&snapshot, &spec)?;
+        let (spec, approval, (task_document, item_documents)) = if plan_revision == revision {
+            (spec, approval, documents)
+        } else {
+            requested.ok_or("指定任务版本不存在")?
+        };
+        let contract_files_current = spec
+            .input
+            .acceptance
+            .verify_files(Path::new(&spec.project_id))
+            .is_ok();
+        let state = match (plan_revision == latest_revision, approval.is_some()) {
+            (false, _) => "superseded",
+            (true, true) if !contract_files_current => "approvalStale",
+            (true, true) => "approved",
+            (true, false) => "saved",
+        };
         Ok(SpecView {
-            spec: spec.clone(),
+            spec,
+            plan_revision,
+            latest_revision,
             task_document,
             item_documents,
             events,
-            state: "saved",
+            state,
             acceptance_status: "notRun",
-            contract_files_current: spec
-                .input
-                .acceptance
-                .verify_files(Path::new(&spec.project_id))
-                .is_ok(),
+            contract_files_current,
+            approval,
         })
     }
+}
+
+fn check_approval(
+    view: &SpecView,
+    expected: &PlanVersion,
+    registration: &str,
+) -> Result<(), String> {
+    if view.version() != *expected {
+        return Err(PLAN_CONFLICT.into());
+    }
+    if !view.contract_files_current {
+        return Err("验收文件未匹配冻结契约，请核实后再批准".into());
+    }
+    if !digest(registration)
+        || view
+            .approval
+            .as_ref()
+            .is_some_and(|approval| approval.project_registration_id != registration)
+    {
+        return Err("项目登记身份已变化，请修订方案后重新批准".into());
+    }
+    Ok(())
+}
+
+fn verify_ready(dir: &Path, spec: &TaskSpec) -> Result<(), String> {
+    if regular_bytes(&dir.join("ready"), 64)? != hash(&bytes(spec)?).as_bytes() {
+        return Err("任务保存未完成或确认摘要不一致".into());
+    }
+    Ok(())
+}
+
+fn read_documents(
+    dir: &Path,
+    spec: &TaskSpec,
+) -> Result<(String, BTreeMap<String, String>), String> {
+    let task_document = document(spec, None);
+    if regular_bytes(&dir.join("task.md"), RECORD_LIMIT)? != task_document.as_bytes()
+        || regular_bytes(&dir.join("acceptance-contract.json"), RECORD_LIMIT)?
+            != bytes(&spec.input.acceptance)?
+    {
+        return Err("任务文档或冻结验收契约已缺失或改变".into());
+    }
+    let items = dir.join("items");
+    no_link(&items, true)?;
+    let mut item_documents = BTreeMap::new();
+    for item in &spec.input.items {
+        let expected = document(spec, Some(item));
+        if regular_bytes(&items.join(format!("{}.md", item.id)), RECORD_LIMIT)?
+            != expected.as_bytes()
+        {
+            return Err("子任务文档已缺失或改变".into());
+        }
+        item_documents.insert(item.id.clone(), expected);
+    }
+    Ok((task_document, item_documents))
+}
+
+fn read_events(dir: &Path, base: &TaskSpec) -> Result<Vec<HostEvent>, String> {
+    let raw = regular_bytes(&dir.join("events.jsonl"), LOG_LIMIT)?;
+    let log = std::str::from_utf8(&raw).map_err(storage_error)?;
+    if !log.ends_with('\n') {
+        return Err("任务日志存在未完成尾部".into());
+    }
+    let mut events = Vec::new();
+    let mut previous = "0".repeat(64);
+    for (index, line) in log.split_terminator('\n').enumerate() {
+        let record: LogRecord = serde_json::from_str(line).map_err(storage_error)?;
+        if record.event.sequence != index as u64 + 1
+            || index >= 2 * PLAN_LIMIT as usize
+            || record.event.task_id != base.task_id
+            || record.event.previous_digest != previous
+            || record.sha256 != hash(&bytes(&record.event)?)
+            || chrono::DateTime::parse_from_rfc3339(&record.event.at).is_err()
+        {
+            return Err("任务日志身份、序号或摘要不一致".into());
+        }
+        previous = record.sha256;
+        events.push(record.event);
+    }
+    if !events.first().is_some_and(|first| {
+        first.kind == "specSaved"
+            && first.change.is_none()
+            && first.plan_digest == base.plan_digest
+            && first.at == base.created_at
+    }) {
+        return Err("任务日志缺少有效的初始保存事件".into());
+    }
+    Ok(events)
+}
+
+fn append_event(
+    dir: &Path,
+    current: &SpecView,
+    plan_digest: String,
+    kind: &str,
+    at: String,
+    change: PlanChange,
+) -> Result<(), String> {
+    let previous = current.events.last().ok_or("任务日志缺少初始事件")?;
+    let line = log_line(HostEvent {
+        sequence: previous.sequence + 1,
+        task_id: current.spec.task_id.clone(),
+        plan_digest,
+        at,
+        kind: kind.into(),
+        previous_digest: hash(&bytes(previous)?),
+        change: Some(change),
+    })?;
+    journal::append(&dir.join("events.jsonl"), &line, false).map_err(storage_error)
 }
 
 fn read_record(path: &Path) -> Result<Record, String> {
@@ -502,21 +856,6 @@ fn read_record(path: &Path) -> Result<Record, String> {
     Ok(record)
 }
 
-fn project_path(projects: &ProjectStore, id: &str) -> Result<PathBuf, String> {
-    let project = projects
-        .list()?
-        .into_iter()
-        .find(|p| p.id == id)
-        .ok_or("项目未登记")?;
-    let path = Path::new(&project.path);
-    no_link(path, true)?;
-    let canonical = path.canonicalize().map_err(storage_error)?;
-    if canonical.to_string_lossy() != id {
-        return Err("项目真实路径已变化".into());
-    }
-    Ok(canonical)
-}
-
 #[tauri::command(async)]
 pub fn save_managed_task_spec(
     app: tauri::AppHandle,
@@ -524,8 +863,17 @@ pub fn save_managed_task_spec(
     project_id: String,
     input: TaskSpecInput,
 ) -> Result<SpecView, String> {
-    let project = project_path(&projects, &project_id)?;
-    SpecStore::at(&app.path().local_data_dir().map_err(storage_error)?)?.save(&project, input)
+    let root = app.path().local_data_dir().map_err(storage_error)?;
+    crate::project_context::with_registered_task_project(
+        &root,
+        &projects,
+        &project_id,
+        |path, _, registration| {
+            Ok(SpecStore::at(&root)?
+                .save(path, input)?
+                .for_registration(registration))
+        },
+    )
 }
 
 #[tauri::command(async)]
@@ -534,9 +882,127 @@ pub fn read_managed_task_spec(
     projects: tauri::State<'_, ProjectStore>,
     project_id: String,
     request_id: String,
+    revision: Option<u32>,
 ) -> Result<SpecView, String> {
-    let project = project_path(&projects, &project_id)?;
-    SpecStore::at(&app.path().local_data_dir().map_err(storage_error)?)?.read(&project, &request_id)
+    let root = app.path().local_data_dir().map_err(storage_error)?;
+    crate::project_context::with_registered_task_project(
+        &root,
+        &projects,
+        &project_id,
+        |path, _, registration| {
+            Ok(SpecStore::at(&root)?
+                .read(path, &request_id, revision)?
+                .for_registration(registration))
+        },
+    )
+}
+
+#[tauri::command(async)]
+pub fn revise_managed_task_spec(
+    app: tauri::AppHandle,
+    projects: tauri::State<'_, ProjectStore>,
+    project_id: String,
+    expected: PlanVersion,
+    input: TaskSpecInput,
+) -> Result<SpecView, String> {
+    let root = app.path().local_data_dir().map_err(storage_error)?;
+    crate::project_context::with_registered_task_project(
+        &root,
+        &projects,
+        &project_id,
+        |path, _, registration| {
+            Ok(SpecStore::at(&root)?
+                .revise(path, &expected, input)?
+                .for_registration(registration))
+        },
+    )
+}
+
+#[tauri::command]
+pub async fn confirm_managed_task_plan(
+    window: tauri::WebviewWindow,
+    project_id: String,
+    request_id: String,
+    expected: PlanVersion,
+) -> Result<Option<SpecView>, String> {
+    if window.label() != "main" {
+        return Err("请在 AgentTerm 主窗口确认方案".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        // Do not hold storage or registry locks while awaiting a human answer.
+        // A second request cannot open another approval prompt over this one.
+        static CONFIRMATION: Mutex<()> = Mutex::new(());
+        let _dialog = CONFIRMATION
+            .try_lock()
+            .map_err(|_| "已有方案确认窗口，请先处理")?;
+        let app = window.app_handle();
+        let root = app.path().local_data_dir().map_err(storage_error)?;
+        let projects = app.state::<ProjectStore>();
+        let store = SpecStore::at(&root)?;
+        let (view, name, registration) = crate::project_context::with_registered_task_project(
+            &root,
+            &projects,
+            &project_id,
+            |path, name, registration| {
+                let view = store.read(path, &request_id, None)?;
+                check_approval(&view, &expected, registration)?;
+                Ok((view, name.to_owned(), registration.to_owned()))
+            },
+        )?;
+        if view.approval.is_some() {
+            return Ok(Some(view));
+        }
+        let approved = app
+            .dialog()
+            .message(confirmation_message(&view, &name))
+            .title("AgentTerm 方案确认")
+            .parent(&window)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "批准方案".into(),
+                "取消".into(),
+            ))
+            .blocking_show();
+        if !approved {
+            return Ok(None);
+        }
+        crate::project_context::with_registered_task_project(
+            &root,
+            &projects,
+            &project_id,
+            |path, _, current_registration| {
+                if registration != current_registration {
+                    return Err("确认期间项目登记已变化，请重新读取方案".into());
+                }
+                store
+                    .approve(path, &request_id, &expected, current_registration)
+                    .map(Some)
+            },
+        )
+    })
+    .await
+    .map_err(storage_error)?
+}
+
+fn confirmation_message(view: &SpecView, project_name: &str) -> String {
+    let title = view
+        .spec
+        .input
+        .title
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let project = project_name
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "请确认是否批准当前任务方案。\n\n\
+         项目：{project}\n任务：{title}\n请求：{}\n方案版本：{}\n验收契约版本：{}\n方案摘要：{}",
+        view.spec.input.request_id,
+        view.plan_revision,
+        view.spec.input.acceptance.revision,
+        view.spec.plan_digest,
+    )
 }
 
 #[cfg(test)]

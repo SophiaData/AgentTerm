@@ -1,8 +1,8 @@
-# M1 第一切片：任务规格、文档与脚本契约存储
+# M1 宿主任务规格、文档与方案批准
 
 日期：2026-12-03。分支 `codex/managed-task-foundation`，基础提交 `a36e36f`。这是 [SPEC-AT-001 v0.2](agentterm-v1.md) 的首个宿主实现切片，当前完整 CI 状态见 [测试记录](../testing.md)。
 
-## 已实现入口
+## 第一切片的入口
 
 在 Tauri 宿主注册 `save_managed_task_spec(projectId, input)` 与 `read_managed_task_spec(projectId, requestId)`。项目须已在应用登记，使用核实后的本机目录；非 Git 项目也可保存。
 
@@ -32,7 +32,7 @@ spec.json 保存 schemaVersion 2、任务/项目身份、输入摘要和创建�
 
 最多保存 1,000 个任务目录，读取单文件上限 1 MiB，路径/工作项/验收项有独立上限。达到容量时停止新增，本切片不提供自动归档或删除。历史任务账本和已有 delivery 数据不改写。
 
-## 返回值与权限边界
+## 第一切片的返回值与权限边界
 
 返回任务规格、主/子项文档和事件，以及固定 `state=saved`、`acceptanceStatus=notRun`。`contractFilesCurrent` 表示当前脚本/依赖/基准是否仍与冻结引用匹配；读取失败或内容变化返回 false，不自动更新契约。
 
@@ -48,4 +48,12 @@ Windows 本地定向测试 14 项通过：非 Git 重启读回、重复请求、
 
 故意跳过脚本摘要比较后，`changed_script_is_visible_without_running_or_reapproving_it` 失败；恢复原字节后 14 项重跑通过。首次原型的 5 条判定器用例不属于最终实现，未列入有效测试数。
 
-当前还没有 UI 编辑/列表入口、受管执行、原始执行日志、真正验收运行器或并行调度。M1 的请求/存储和依赖验证部分取得代码证据，整个 M1 及 A01–A27 均不能据此标为全部完成。下一切片接通任务编辑/读取与批准身份，再按计划推进执行。
+## 第二切片：修订、历史回读和方案批准
+
+- `revise_managed_task_spec(projectId, expected, input)` 接收原任务请求和所见方案版本。`expected` 包含 `taskId`、`revision` 和 `planDigest`。实质变更生成新修订，原版本及其确认记录仍可读取。相同版本的重复内容保持幂等。变更验收条件或脚本检查时，契约版本递增一次。
+- `read_managed_task_spec(projectId, requestId, revision?)` 默认返回当前版本。指定旧版本时返回该版本的主/子项文档及确认记录，状态为 `superseded`。响应也包含当前最新版本号和任务事件。旧有版本 1 数据沿原目录读回。
+- `confirm_managed_task_plan(projectId, requestId, expected)` 从主窗口发起，宿主显示系统确认对话框。明确点选批准后，宿主重新核对任务/方案身份、项目登记和脚本文件摘要。确认记录来自本机对话框，代表本机用户操作。对话框取消返回空结果。同一版本重复确认返回原回执。
+- 修订落为 `revisions/<revision>/` 下的完整快照。快照写完后才向 `events.jsonl` 追加 `specRevised`。中断时可以用相同输入补齐尚未提交的快照，冲突、日志截断和身份异常保留原件。每项任务最多保存 32 个方案版本。
+- `planApproved` 事件绑定任务/方案版本、项目登记、验收契约版本与摘要。重新登记同路径的项目会使旧批准失效。脚本摘要偏离期间，读取状态为 `approvalStale`，恢复完全相同的冻结字节可重新匹配原契约。修订后必须重新确认。
+
+方案批准后的 `acceptanceStatus` 仍为 `notRun`。任务编辑界面、原生点按验证、受管执行、运行日志及验收脚本运行器继续按 [任务台账](../tasks.md) 推进。
