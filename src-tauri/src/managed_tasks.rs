@@ -2,6 +2,10 @@
 //! Saving a specification grants neither execution nor approval. Legacy tasks
 //! and the global execution ledger are deliberately not migrated here.
 use crate::{journal, projects::ProjectStore, task_acceptance::*};
+use crate::{
+    task_commands::TaskLedgerState,
+    task_ledger::{LedgerError, Snapshot},
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
@@ -218,6 +222,30 @@ pub struct SpecView {
     pub contract_files_current: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     approval: Option<PlanApproval>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    claim_check: Option<ClaimCheck>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+enum ClaimCheck {
+    Available { binding: ClaimBinding },
+    Occupied,
+    Unavailable { reason: String },
+}
+
+/// Version and ledger observation for a later claim. No generation has been
+/// allocated, and this snapshot cannot authorize a dispatch.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClaimBinding {
+    plan: PlanVersion,
+    project_registration_id: String,
+    contract_revision: u32,
+    contract_digest: String,
+    observed_ledger_revision: u64,
+    observed_generation: u64,
+    initial_item_ids: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -245,16 +273,49 @@ impl SpecView {
         }
     }
 
-    fn for_registration(mut self, registration: &str) -> Self {
-        if self.state == "approved"
-            && self
-                .approval
-                .as_ref()
-                .is_some_and(|approval| approval.project_registration_id != registration)
-        {
+    fn for_registration(mut self, registration: &str, ledger: &TaskLedgerState) -> Self {
+        let Some(approval) = self.approval.as_ref().filter(|_| self.state == "approved") else {
+            return self;
+        };
+        if approval.project_registration_id != registration {
             self.state = "approvalStale";
+            return self;
         }
+        self.claim_check = Some(match observed_occupancy(ledger) {
+            Ok(snapshot) if snapshot.active.is_some() => ClaimCheck::Occupied,
+            Ok(snapshot) => {
+                let mut initial_item_ids = self
+                    .spec
+                    .input
+                    .items
+                    .iter()
+                    .filter(|item| item.depends_on.is_empty())
+                    .map(|item| item.id.clone())
+                    .collect::<Vec<_>>();
+                initial_item_ids.sort_unstable();
+                ClaimCheck::Available {
+                    binding: ClaimBinding {
+                        plan: approval.plan.clone(),
+                        project_registration_id: registration.into(),
+                        contract_revision: approval.contract_revision,
+                        contract_digest: approval.contract_digest.clone(),
+                        observed_ledger_revision: snapshot.revision,
+                        observed_generation: snapshot.generation,
+                        initial_item_ids,
+                    },
+                }
+            }
+            Err(reason) => ClaimCheck::Unavailable { reason },
+        });
         self
+    }
+}
+
+fn observed_occupancy(ledger: &TaskLedgerState) -> Result<Snapshot, String> {
+    match ledger.ledger()?.history_snapshot() {
+        Ok(snapshot) => Ok(snapshot),
+        Err(LedgerError::NotInitialized) => Ok(Snapshot::default()),
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -777,6 +838,7 @@ impl SpecStore {
             acceptance_status: "notRun",
             contract_files_current,
             approval,
+            claim_check: None,
         })
     }
 }
@@ -1007,6 +1069,7 @@ pub fn read_managed_task_file_digests(
 pub fn save_managed_task_spec(
     app: tauri::AppHandle,
     projects: tauri::State<'_, ProjectStore>,
+    ledger: tauri::State<'_, TaskLedgerState>,
     project_id: String,
     input: TaskSpecInput,
 ) -> Result<SpecView, String> {
@@ -1018,7 +1081,7 @@ pub fn save_managed_task_spec(
         |path, _, registration| {
             Ok(SpecStore::at(&root)?
                 .save(path, input)?
-                .for_registration(registration))
+                .for_registration(registration, &ledger))
         },
     )
 }
@@ -1027,6 +1090,7 @@ pub fn save_managed_task_spec(
 pub fn read_managed_task_spec(
     app: tauri::AppHandle,
     projects: tauri::State<'_, ProjectStore>,
+    ledger: tauri::State<'_, TaskLedgerState>,
     project_id: String,
     request_id: String,
     revision: Option<u32>,
@@ -1039,7 +1103,7 @@ pub fn read_managed_task_spec(
         |path, _, registration| {
             Ok(SpecStore::at(&root)?
                 .read(path, &request_id, revision)?
-                .for_registration(registration))
+                .for_registration(registration, &ledger))
         },
     )
 }
@@ -1048,6 +1112,7 @@ pub fn read_managed_task_spec(
 pub fn revise_managed_task_spec(
     app: tauri::AppHandle,
     projects: tauri::State<'_, ProjectStore>,
+    ledger: tauri::State<'_, TaskLedgerState>,
     project_id: String,
     expected: PlanVersion,
     input: TaskSpecInput,
@@ -1060,7 +1125,7 @@ pub fn revise_managed_task_spec(
         |path, _, registration| {
             Ok(SpecStore::at(&root)?
                 .revise(path, &expected, input)?
-                .for_registration(registration))
+                .for_registration(registration, &ledger))
         },
     )
 }
@@ -1085,6 +1150,7 @@ pub async fn confirm_managed_task_plan(
         let app = window.app_handle();
         let root = app.path().local_data_dir().map_err(storage_error)?;
         let projects = app.state::<ProjectStore>();
+        let ledger = app.state::<TaskLedgerState>();
         let store = SpecStore::at(&root)?;
         let (view, name, registration) = crate::project_context::with_registered_task_project(
             &root,
@@ -1093,7 +1159,11 @@ pub async fn confirm_managed_task_plan(
             |path, name, registration| {
                 let view = store.read(path, &request_id, None)?;
                 check_approval(&view, &expected, registration)?;
-                Ok((view, name.to_owned(), registration.to_owned()))
+                Ok((
+                    view.for_registration(registration, &ledger),
+                    name.to_owned(),
+                    registration.to_owned(),
+                ))
             },
         )?;
         if view.approval.is_some() {
@@ -1122,7 +1192,7 @@ pub async fn confirm_managed_task_plan(
                 }
                 store
                     .approve(path, &request_id, &expected, current_registration)
-                    .map(Some)
+                    .map(|view| Some(view.for_registration(current_registration, &ledger)))
             },
         )
     })

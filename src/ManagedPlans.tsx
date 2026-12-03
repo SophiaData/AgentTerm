@@ -24,6 +24,7 @@ const statuses: Record<PlanView["state"], string> = {
 
 function PlanDetails({ view }: { view: PlanView }) {
   const { goal, scope, criteria, items, acceptance } = view.spec.input;
+  const claimCheck = view.state === "approved" ? view.claimCheck : undefined;
   const confirmed = view.events.find(
     (event) =>
       event.kind === "planApproved" &&
@@ -44,6 +45,23 @@ function PlanDetails({ view }: { view: PlanView }) {
           </span>
         )}
       </div>
+      {claimCheck && (
+        <div className="task-summary" role="status" aria-label="领取前核对">
+          {claimCheck.status === "available" && (
+            <>
+              <p>核对时本机执行位置空闲。</p>
+              <p>
+                无前置依赖的工作项：
+                {claimCheck.binding.initialItemIds.join("、")}
+              </p>
+            </>
+          )}
+          {claimCheck.status === "occupied" && <p>已有主任务占用执行位置。</p>}
+          {claimCheck.status === "unavailable" && (
+            <p>暂时无法核对执行位置。{claimCheck.reason}</p>
+          )}
+        </div>
+      )}
       {!view.contractFilesCurrent &&
         (view.state === "superseded" ? (
           <p>项目中的验收文件已与此历史版本的记录不同。</p>

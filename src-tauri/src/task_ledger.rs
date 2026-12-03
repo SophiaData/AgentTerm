@@ -206,8 +206,17 @@ impl Ledger {
     pub(crate) fn history_snapshot(&self) -> Result<Snapshot, LedgerError> {
         let read = || {
             let _guard = match self.operation_guard(false) {
-                Err(LedgerError::NotInitialized) if fs::symlink_metadata(&self.path).is_ok() => {
-                    return Err(LedgerError::InvalidData);
+                Err(LedgerError::NotInitialized) => {
+                    // A missing guard is an empty ledger only if neither the
+                    // live file nor a compaction intent exists.
+                    for path in [&self.path, &journal::companion(&self.path, ".compacting")] {
+                        match fs::symlink_metadata(path) {
+                            Ok(_) => return Err(LedgerError::InvalidData),
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
+                    return Err(LedgerError::NotInitialized);
                 }
                 result => result?,
             };

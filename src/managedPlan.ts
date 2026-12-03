@@ -39,6 +39,22 @@ export interface PlanVersion {
   planDigest: string;
 }
 
+export type ClaimCheck =
+  | {
+      status: "available";
+      binding: {
+        plan: PlanVersion;
+        projectRegistrationId: string;
+        contractRevision: number;
+        contractDigest: string;
+        observedLedgerRevision: number;
+        observedGeneration: number;
+        initialItemIds: string[];
+      };
+    }
+  | { status: "occupied" }
+  | { status: "unavailable"; reason: string };
+
 export interface PlanView {
   spec: {
     taskId: string;
@@ -52,6 +68,7 @@ export interface PlanView {
   acceptanceStatus: "notRun";
   contractFilesCurrent: boolean;
   approval?: { plan: PlanVersion };
+  claimCheck?: ClaimCheck;
   events: {
     sequence: number;
     at: string;

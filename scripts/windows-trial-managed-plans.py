@@ -20,6 +20,11 @@ def _events(task):
     return [json.loads(line)["event"] for line in raw.splitlines()]
 
 
+def _ledger_files(driver, root):
+    return {path.name: driver.sha256(path)
+            for path in root.glob("agentterm-main-task-ledger.log*")}
+
+
 def _choose_confirmation(driver, detail, old_title, action):
     _click(driver, detail, "确认方案")
     hwnd = driver.wait("AgentTerm native plan confirmation", lambda:
@@ -82,8 +87,12 @@ def save_before_restart(driver, helpers):
         raise ValueError("Canceling the system dialog changed the task log")
 
     driver.stage("m1-approve-synthetic-plan")
+    ledger_before = _ledger_files(driver, file.parent)
     approved = _choose_confirmation(driver, detail, name, "批准方案")
     driver.require_text(detail, "方案已批准", "脚本验收尚未执行")
+    claim_check = driver.require_text(detail, "核对时本机执行位置空闲。", "无前置依赖的工作项：work")
+    if _ledger_files(driver, file.parent) != ledger_before:
+        raise ValueError("Inspecting the execution slot changed the task ledger")
     approval_events = _events(task)
     if len(approval_events) != 2 or approval_events[0] != initial_events[0]:
         raise ValueError("Approval did not append exactly one event")
@@ -118,7 +127,8 @@ def save_before_restart(driver, helpers):
                                   taskId=task.name, firstDigest=first_digest,
                                   revisionDigest=driver.sha256(revised_path),
                                   eventDigest=driver.sha256(task / "events.jsonl"),
-                                  cancellationDialog=canceled, approvalDialog=approved))
+                                  cancellationDialog=canceled, approvalDialog=approved,
+                                  claimCheckDisplayed=claim_check))
     driver.persist()
 
 

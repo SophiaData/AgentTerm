@@ -182,7 +182,22 @@ it("revises with the version shown, retains the frozen contract, and opens histo
 
 it("leaves a canceled confirmation pending, then shows the host approval and its later invalidation", async () => {
   const saved = snapshot();
-  const approved: PlanView = { ...saved, state: "approved" };
+  const approved: PlanView = {
+    ...saved,
+    state: "approved",
+    claimCheck: {
+      status: "available",
+      binding: {
+        plan: { taskId: "managed-test", revision: 1, planDigest: "digest-1" },
+        projectRegistrationId: "registered-a",
+        contractRevision: 1,
+        contractDigest: "b".repeat(64),
+        observedLedgerRevision: 0,
+        observedGeneration: 0,
+        initialItemIds: ["work"],
+      },
+    },
+  };
   let decisions = 0;
   let reads = 0;
   invoke.mockImplementation(async (command: string) => {
@@ -200,8 +215,11 @@ it("leaves a canceled confirmation pending, then shows the host approval and its
   fireEvent.click(button("确认方案"));
   expect(await screen.findByText("已取消方案确认")).toBeDefined();
   expect(screen.getByText("待批准")).toBeDefined();
+  expect(screen.queryByRole("status", { name: "领取前核对" })).toBeNull();
   fireEvent.click(button("确认方案"));
   expect(await screen.findByText("方案已批准")).toBeDefined();
+  expect(screen.getByText("核对时本机执行位置空闲。")).toBeDefined();
+  expect(screen.getByText("无前置依赖的工作项：work")).toBeDefined();
   expect(screen.getByText("脚本验收尚未执行")).toBeDefined();
   expect(invoke).toHaveBeenLastCalledWith("confirm_managed_task_plan", {
     projectId: first.id,
@@ -210,11 +228,36 @@ it("leaves a canceled confirmation pending, then shows the host approval and its
   });
   fireEvent.click(button("重新读取当前方案"));
   expect(await screen.findByText("方案批准已失效")).toBeDefined();
+  expect(screen.queryByRole("status", { name: "领取前核对" })).toBeNull();
   expect(screen.getByRole("alert")).toHaveProperty(
     "textContent",
     "验收文件与当前方案记录不同。请核对文件，或在编辑中重新读取文件摘要并保存修订。",
   );
   expect(screen.queryByRole("button", { name: "确认方案" })).toBeNull();
+});
+
+it("refreshes occupancy and distinguishes an occupied slot from a failed check", async () => {
+  let reads = 0;
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "list_managed_task_specs") return catalog();
+    if (command === "read_managed_task_spec") {
+      const approved: PlanView = { ...snapshot(), state: "approved" };
+      approved.claimCheck =
+        ++reads === 1
+          ? { status: "occupied" }
+          : { status: "unavailable", reason: "账本记录损坏" };
+      return approved;
+    }
+    throw new Error(command);
+  });
+  mount();
+  await open();
+  expect(screen.getByText("已有主任务占用执行位置。")).toBeDefined();
+  fireEvent.click(button("重新读取当前方案"));
+  expect(
+    await screen.findByText("暂时无法核对执行位置。账本记录损坏"),
+  ).toBeDefined();
+  expect(screen.queryByText("已有主任务占用执行位置。")).toBeNull();
 });
 
 it("blocks repeated confirmation after a stale response and increments a refreshed contract only once", async () => {

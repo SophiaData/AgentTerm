@@ -572,8 +572,9 @@ fn registration_change_invalidates_approval_at_the_same_project_path() {
     let current = store
         .read(&project, &input.request_id, None)
         .unwrap()
-        .for_registration(&new_registration);
+        .for_registration(&new_registration, &TaskLedgerState::default());
     assert_eq!(current.state, "approvalStale");
+    assert!(current.claim_check.is_none());
     assert!(
         store
             .approve(
@@ -585,6 +586,144 @@ fn registration_change_invalidates_approval_at_the_same_project_path() {
             .is_err()
     );
     assert_eq!(current.events.len(), 2);
+}
+
+#[test]
+fn claim_check_binds_the_current_approval_without_creating_occupancy() {
+    let (_dir, data, project, mut input) = fixture();
+    let ledger_path = data.join("agentterm-main-task-ledger.log");
+    let ledger = TaskLedgerState::default();
+    ledger.configure(ledger_path.clone()).unwrap();
+    let registration = "a".repeat(64);
+    let mut independent = input.items[0].clone();
+    independent.id = "before-analysis".into();
+    let mut dependent = independent.clone();
+    dependent.id = "summary".into();
+    dependent.depends_on = vec!["analysis".into(), independent.id.clone()];
+    input.items.extend([dependent, independent]);
+    let store = SpecStore::at(&data).unwrap();
+    let saved = store.save(&project, input.clone()).unwrap();
+    let expected = saved.version();
+    assert!(
+        saved
+            .for_registration(&registration, &ledger)
+            .claim_check
+            .is_none()
+    );
+    let approved = store
+        .approve(&project, &input.request_id, &expected, &registration)
+        .unwrap();
+    let event_path = directory(&data, &approved).join("events.jsonl");
+    let events = fs::read(&event_path).unwrap();
+    let contract_digest = approved.approval.as_ref().unwrap().contract_digest.clone();
+    let view = approved.for_registration(&registration, &ledger);
+    assert_eq!(view.acceptance_status, "notRun");
+    assert_eq!(
+        view.claim_check,
+        Some(ClaimCheck::Available {
+            binding: ClaimBinding {
+                plan: expected.clone(),
+                project_registration_id: registration.clone(),
+                contract_revision: input.acceptance.revision,
+                contract_digest,
+                observed_ledger_revision: 0,
+                observed_generation: 0,
+                initial_item_ids: vec!["analysis".into(), "before-analysis".into()],
+            }
+        })
+    );
+    assert!(!ledger_path.exists());
+    assert!(!ledger_path.with_extension("log.lock").exists());
+    assert_eq!(fs::read(event_path).unwrap(), events);
+
+    let mut edited = input.clone();
+    edited.title = "新方案".into();
+    store.revise(&project, &expected, edited).unwrap();
+    let historic = store
+        .read(&project, &input.request_id, Some(1))
+        .unwrap()
+        .for_registration(&registration, &ledger);
+    assert_eq!(historic.state, "superseded");
+    assert!(historic.approval.is_some());
+    assert!(historic.claim_check.is_none());
+}
+
+#[test]
+fn claim_check_respects_another_projects_reservation_and_retains_ledger_version() {
+    let (_dir, data, project, input) = fixture();
+    let ledger_path = data.join("ledger.log");
+    let state = TaskLedgerState::default();
+    state.configure(ledger_path.clone()).unwrap();
+    let ledger = state.ledger().unwrap();
+    ledger.initialize().unwrap();
+    let other = ledger
+        .claim("other-task", "other-project", "other-owner")
+        .unwrap();
+    let registration = "b".repeat(64);
+    let store = SpecStore::at(&data).unwrap();
+    let saved = store.save(&project, input.clone()).unwrap();
+    let approved = store
+        .approve(&project, &input.request_id, &saved.version(), &registration)
+        .unwrap();
+    let before = fs::read(&ledger_path).unwrap();
+    let occupied = approved.for_registration(&registration, &state);
+    assert_eq!(occupied.claim_check, Some(ClaimCheck::Occupied));
+    assert_eq!(fs::read(&ledger_path).unwrap(), before);
+    let released = ledger
+        .cancel_reservation(
+            "other-owner",
+            "other-task",
+            other.generation,
+            other.revision,
+        )
+        .unwrap();
+    let checked = store
+        .read(&project, &input.request_id, None)
+        .unwrap()
+        .for_registration(&registration, &state);
+    let Some(ClaimCheck::Available { binding }) = checked.claim_check else {
+        panic!("expected an available slot after the owner released it");
+    };
+    assert_eq!(binding.observed_generation, other.generation);
+    assert_eq!(binding.observed_ledger_revision, released.revision);
+    assert_eq!(ledger.history_snapshot().unwrap(), released);
+}
+
+#[test]
+fn claim_check_reports_interrupted_ledger_and_ignores_drifted_approval() {
+    let (_dir, data, project, input) = fixture();
+    let path = data.join("ledger.log");
+    let state = TaskLedgerState::default();
+    state.configure(path.clone()).unwrap();
+    let interrupted = path.with_extension("log.compacting");
+    fs::write(&interrupted, "unresolved compaction intent").unwrap();
+    let registration = "c".repeat(64);
+    let store = SpecStore::at(&data).unwrap();
+    let saved = store.save(&project, input.clone()).unwrap();
+    let approved = store
+        .approve(&project, &input.request_id, &saved.version(), &registration)
+        .unwrap();
+    let checked = approved.for_registration(&registration, &state);
+    assert_eq!(checked.state, "approved");
+    assert_eq!(
+        checked.claim_check,
+        Some(ClaimCheck::Unavailable {
+            reason: LedgerError::InvalidData.to_string()
+        })
+    );
+    assert!(!path.exists());
+    assert_eq!(
+        fs::read_to_string(interrupted).unwrap(),
+        "unresolved compaction intent"
+    );
+
+    fs::write(project.join("check.py"), "script drift\n").unwrap();
+    let stale = store
+        .read(&project, &input.request_id, None)
+        .unwrap()
+        .for_registration(&registration, &state);
+    assert_eq!(stale.state, "approvalStale");
+    assert!(stale.claim_check.is_none());
 }
 
 #[test]
