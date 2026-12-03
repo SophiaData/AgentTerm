@@ -5,6 +5,7 @@
 - Windows 单线程执行 `cargo test --manifest-path src-tauri/Cargo.toml managed_tasks --lib -- --test-threads=1`，20 项通过。新增 6 项覆盖历史批准保留、恢复同内容后仍拒绝旧版本批准、脚本契约修订、中断修订重试、摘要自洽的错误批准、同路径重新登记失效。
 - 临时跳过批准时的版本号比较，旧确认回归检出错误批准导致日志重放失败。按摘要恢复源码后，20 项重新通过。Rust 格式、修改文档的 Prettier、治理文件与 `git diff --check` 检查通过。
 - 证据覆盖宿主存储与身份校验，系统确认框的实际点按和任务详情操作待验。方案批准状态保持 `acceptanceStatus=notRun`。主代理串行自检。
+- 产品提交 `89ad4693114c41c826daa0ead643c3b01c3c41ce` 的 [GitHub 质量检查 47009087288](https://github.com/SophiaData/AgentTerm/actions/runs/47009087288) 在 Windows、macOS、Ubuntu 均通过。逐项日志确认 Windows 20 项受管任务测试，macOS 和 Ubuntu 各 21 项。跨项目回归也核对了同名项目在确认窗口中显示各自的目录。
 
 ## 2026-12-03 M1 任务规格存储切片
 
