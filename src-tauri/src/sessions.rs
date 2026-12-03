@@ -1529,7 +1529,6 @@ impl SessionManager {
         let SessionLaunch {
             session_id,
             tool_id,
-            project_path,
             project_dir,
             rows,
             cols,
