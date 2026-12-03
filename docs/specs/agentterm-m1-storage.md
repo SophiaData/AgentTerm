@@ -52,7 +52,7 @@ Windows 本地定向测试 14 项通过：非 Git 重启读回、重复请求、
 
 - `revise_managed_task_spec(projectId, expected, input)` 接收原任务请求和所见方案版本。`expected` 包含 `taskId`、`revision` 和 `planDigest`。实质变更生成新修订，原版本及其确认记录仍可读取。相同版本的重复内容保持幂等。变更验收条件或脚本检查时，契约版本递增一次。
 - `read_managed_task_spec(projectId, requestId, revision?)` 默认返回当前版本。指定旧版本时返回该版本的主/子项文档及确认记录，状态为 `superseded`。响应也包含当前最新版本号和任务事件。旧有版本 1 数据沿原目录读回。
-- `confirm_managed_task_plan(projectId, requestId, expected)` 从主窗口发起，宿主显示系统确认对话框。明确点选批准后，宿主重新核对任务/方案身份、项目登记和脚本文件摘要。确认记录来自本机对话框，代表本机用户操作。对话框取消返回空结果。同一版本重复确认返回原回执。
+- `confirm_managed_task_plan(projectId, requestId, expected)` 从主窗口发起，宿主在系统对话框显示项目目录、任务和方案版本。明确点选批准后，宿主重新核对任务/方案身份、项目登记和脚本文件摘要。确认记录来自本机对话框，代表本机用户操作。对话框取消返回空结果。同一版本重复确认返回原回执。
 - 修订落为 `revisions/<revision>/` 下的完整快照。快照写完后才向 `events.jsonl` 追加 `specRevised`。中断时可以用相同输入补齐尚未提交的快照，冲突、日志截断和身份异常保留原件。每项任务最多保存 32 个方案版本。
 - `planApproved` 事件绑定任务/方案版本、项目登记、验收契约版本与摘要。重新登记同路径的项目会使旧批准失效。脚本摘要偏离期间，读取状态为 `approvalStale`，恢复完全相同的冻结字节可重新匹配原契约。修订后必须重新确认。
 

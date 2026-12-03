@@ -995,9 +995,11 @@ fn confirmation_message(view: &SpecView, project_name: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
+    let directory = view.spec.project_id.replace(['\r', '\n', '\t'], " ");
     format!(
         "请确认是否批准当前任务方案。\n\n\
-         项目：{project}\n任务：{title}\n请求：{}\n方案版本：{}\n验收契约版本：{}\n方案摘要：{}",
+         项目：{project}\n目录：{directory}\n任务：{title}\n请求：{}\n方案版本：{}\n\
+         验收契约版本：{}\n方案摘要：{}",
         view.spec.input.request_id,
         view.plan_revision,
         view.spec.input.acceptance.revision,

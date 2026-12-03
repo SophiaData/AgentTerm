@@ -285,6 +285,12 @@ fn duplicate_request_is_scoped_to_its_registered_project() {
     fs::write(second.join("check.py"), "assert 2 + 2 == 4\n").unwrap();
     let next = store.save(&second, input.clone()).unwrap();
     assert_ne!(original.spec.task_id, next.spec.task_id);
+    assert_eq!(original.spec.plan_digest, next.spec.plan_digest);
+    let original_prompt = confirmation_message(&original, "同名项目");
+    let next_prompt = confirmation_message(&next, "同名项目");
+    assert!(original_prompt.contains(&original.spec.project_id));
+    assert!(next_prompt.contains(&next.spec.project_id));
+    assert_ne!(original_prompt, next_prompt);
     assert_eq!(
         store.read(&project, &input.request_id, None).unwrap().spec,
         original.spec
