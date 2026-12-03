@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use tauri::{AppHandle, Emitter};
 
 use crate::projects::ProjectStore;
@@ -91,6 +91,45 @@ struct OutputBuffer {
     data: String,
     /// Total bytes appended since the session started, before any trimming.
     end_offset: u64,
+}
+
+struct FinalizationSignal {
+    done: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl FinalizationSignal {
+    fn new() -> Self {
+        Self {
+            done: Mutex::new(false),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn complete(&self) {
+        if let Ok(mut done) = self.done.lock() {
+            *done = true;
+            self.changed.notify_all();
+        }
+    }
+
+    fn wait(&self, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        let Ok(mut done) = self.done.lock() else {
+            return false;
+        };
+        while !*done {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            match self.changed.wait_timeout(done, remaining) {
+                Ok((guard, _)) => done = guard,
+                Err(_) => return false,
+            }
+        }
+        true
+    }
 }
 
 /// Upper bound for replayable scrollback per session. Enough for a full-screen
@@ -298,6 +337,12 @@ struct PtySession {
     /// before the listener attached (e.g. Claude Code's first screen) is not
     /// lost, and so snapshot + live events can be stitched without overlap.
     buffer: Arc<Mutex<OutputBuffer>>,
+    /// Shared with the watcher so an explicit stop owns the persisted end
+    /// reason even when the child exits concurrently.
+    stop_reason: Option<Arc<Mutex<Option<String>>>>,
+    /// Real PTY sessions are finalized by their watcher. Test-only fake sessions
+    /// omit this signal and retain the old direct-stop behavior.
+    finalized: Option<Arc<FinalizationSignal>>,
 }
 
 /// A freshly spawned PTY with all handles still separated, so the caller can
@@ -1644,6 +1689,8 @@ impl SessionManager {
 
         #[cfg(unix)]
         let pgid = master.process_group_leader();
+        let stop_reason = Arc::new(Mutex::new(None));
+        let finalized = Arc::new(FinalizationSignal::new());
         let session = PtySession {
             info: info.clone(),
             master,
@@ -1654,6 +1701,8 @@ impl SessionManager {
             child,
             writer: SessionWriter::spawn(writer),
             buffer: Arc::new(Mutex::new(OutputBuffer::default())),
+            stop_reason: Some(Arc::clone(&stop_reason)),
+            finalized: Some(Arc::clone(&finalized)),
         };
         let buffer = Arc::clone(&session.buffer);
 
@@ -1693,6 +1742,8 @@ impl SessionManager {
         let app_output = app.clone();
         let app_exit = app;
         let history_writer = Arc::clone(&self.history);
+        let stop_reason_watcher = Arc::clone(&stop_reason);
+        let finalized_watcher = Arc::clone(&finalized);
         let schedule_guard_exit = schedule_guard;
 
         // Reader thread: streams PTY output to the frontend as UTF-8 text and
@@ -1730,7 +1781,10 @@ impl SessionManager {
                 };
 
                 if let Some(status) = finished {
-                    let reason = format!("{status}");
+                    // A stop request is recorded before the kill, so a concurrent
+                    // watcher cannot replace the user's explicit reason with an
+                    // ordinary process-exit status.
+                    let natural_reason = format!("{status}");
                     // Wait for the reader thread to drain the PTY before
                     // archiving, so the archived snapshot includes the final
                     // output (e.g. an error printed right before exit) — #9.
@@ -1773,7 +1827,7 @@ impl SessionManager {
 
                             let archived_data = buffer_guard.data.clone();
                             let archived_offset = buffer_guard.end_offset;
-                            archived_bytes = Some(buffer_guard.data.len() as u64);
+                            archived_bytes = Some(buffer_guard.end_offset);
                             drop(buffer_guard);
                             sessions_guard.remove(&exit_id);
                             if let Ok(mut done) = finished_buffers.lock() {
@@ -1785,6 +1839,11 @@ impl SessionManager {
                             sessions_guard.remove(&exit_id);
                         }
                     }
+                    let reason = stop_reason_watcher
+                        .lock()
+                        .ok()
+                        .and_then(|guard| guard.clone())
+                        .unwrap_or(natural_reason);
                     if let Ok(history_guard) = history_writer.lock()
                         && let Some(history) = history_guard.as_ref()
                     {
@@ -1800,6 +1859,7 @@ impl SessionManager {
                         }
                         resolve_single_session_on_exit(history, &exit_id);
                     }
+                    finalized_watcher.complete();
                     break reason;
                 }
 
@@ -2078,17 +2138,39 @@ impl SessionManager {
                 return Ok(());
             }
         }
-        // Kill first, only then drop the record. Removing before a successful
-        // kill lost the session on failure, leaving the process alive with no
-        // handle to retry from (#17).
-        {
+        // Mark the explicit reason before killing the child. The watcher remains
+        // the single owner of finalization, so it can drain the reader, preserve
+        // the finished snapshot, and write one End event with this reason.
+        let finalized = {
             let mut sessions = self.lock()?;
             let session = sessions
                 .get_mut(session_id)
                 .ok_or_else(|| "会话不存在或已结束".to_string())?;
+            let marked_stop = if let Some(stop_reason) = session.stop_reason.as_ref() {
+                let mut requested = stop_reason
+                    .lock()
+                    .map_err(|_| "会话状态暂时不可用，请重试".to_string())?;
+                if requested.is_none() {
+                    *requested = Some(reason.to_string());
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
             // A failed kill returns early here, leaving the session in the map so
-            // the user can retry (#17).
-            terminate_child(&mut *session.child)?;
+            // the user can retry (#17). Roll back only the intent written by this
+            // call; the watcher cannot observe the session while this lock is held.
+            if let Err(error) = terminate_child(&mut *session.child) {
+                if marked_stop
+                    && let Some(stop_reason) = session.stop_reason.as_ref()
+                    && let Ok(mut requested) = stop_reason.lock()
+                {
+                    *requested = None;
+                }
+                return Err(error);
+            }
             #[cfg(unix)]
             kill_process_group(session.pgid);
             #[cfg(windows)]
@@ -2096,34 +2178,25 @@ impl SessionManager {
                 job.terminate();
             }
             session.writer.block();
+            session.finalized.clone()
+        };
+
+        if let Some(finalized) = finalized {
+            if !finalized.wait(DRAIN_TIMEOUT + std::time::Duration::from_secs(1)) {
+                return Err("会话已停止，但输出收尾尚未确认，请重新连接核实".to_string());
+            }
+            return Ok(());
         }
 
-        // Kill succeeded (or the process was already gone): now release it.
-        // Read the byte count under the same lock: if the watcher already
-        // archived the session, fall back to that buffer instead of recording
-        // "stopped" with no byte count or dropping its replay data.
+        // Test-only sessions without a watcher retain the direct cleanup path.
         let (session, output_bytes) = {
             let mut sessions = self.lock()?;
             let session = sessions.remove(session_id);
             let bytes = session
                 .as_ref()
-                .and_then(|session| {
-                    session
-                        .buffer
-                        .lock()
-                        .ok()
-                        .map(|buffer| buffer.data.len() as u64)
-                })
-                .or_else(|| {
-                    self.finished
-                        .lock()
-                        .ok()
-                        .and_then(|done| done.get(session_id).map(|(data, _)| data.len() as u64))
-                });
+                .and_then(|session| session.buffer.lock().ok().map(|buffer| buffer.end_offset));
             (session, bytes)
         };
-        // Only clear the finished buffer when this path owned the live session;
-        // a watcher-owned archive is left for replay until it is forgotten.
         if let (true, Ok(mut done)) = (session.is_some(), self.finished.lock()) {
             done.remove(session_id);
         }
@@ -2525,6 +2598,8 @@ mod tests {
                 }),
                 writer: super::SessionWriter::spawn(writer),
                 buffer: std::sync::Arc::new(super::Mutex::new(super::OutputBuffer::default())),
+                stop_reason: None,
+                finalized: None,
             },
         );
     }
@@ -3328,6 +3403,17 @@ mod tests {
         }
         assert_eq!(buffer.end_offset, 15);
         assert_eq!(buffer.data, "abcabcabcabcabc");
+    }
+
+    #[test]
+    fn output_buffer_total_bytes_survive_scrollback_trim() {
+        let mut buffer = super::OutputBuffer::default();
+        let total = super::MAX_BUFFER_CHARS + 123;
+        buffer.end_offset = total as u64;
+        buffer.data = "x".repeat(total);
+        super::trim_buffer_front(&mut buffer.data, super::MAX_BUFFER_CHARS);
+        assert_eq!(buffer.end_offset, total as u64);
+        assert!(buffer.data.len() <= super::MAX_BUFFER_CHARS);
     }
 
     #[cfg(unix)]
