@@ -1538,6 +1538,7 @@ impl SessionManager {
             schedule_guard,
             cli_session_id,
             title,
+            ..
         } = request;
         if let Some(id) = cli_session_id.as_deref()
             && !is_valid_cli_session_id(tool_id, id)
