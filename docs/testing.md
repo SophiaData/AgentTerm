@@ -7,6 +7,8 @@
 - 完整汇总尚未写盘或存在缺失退出回执时仍保留占用。本切片仅开放证据齐全后的接回，原生中断压力场景继续按完整首版验收矩阵处理。
 - 额外回归核对启动过但未写入汇总的 B 工作项，其缺失退出回执会阻断恢复。临时忽略 `terminal_exit` 时该测试失败，恢复原源码后通过。
 - 独立审核累计三次，后端全范围片段第一次超时，界面审核第二次 `PASS`，后端判定与账本迁移第三次 `PASS`。两条审核都记录了具体覆盖范围。
+- 完整检查曾因一处 Clippy 嵌套条件规范失败，已由开发子会话按反馈修正。最终产品提交 `e24064ef855daa2f2219ca53b69b3083fe8f7301` 的 [三平台检查](https://github.com/SophiaData/AgentTerm/actions/runs/47086800377) 和 [Windows 打包及桌面试用](https://github.com/SophiaData/AgentTerm/actions/runs/47088225154) 全部通过。
+- 最新便携程序位于 `E:/AgentTerm/demo-e24064e-20261203/app/agentterm.exe`，EXE 摘要与构建清单和试用进程一致。附带的并行 Demo 产物来自原产品 `f1121ac`，两种版本身份在目录内的 `manifest.json` 明确记录，导出候选再次验收通过。
 
 ## 2026-12-03 Windows Demo 并行、集成与脚本验收
 
