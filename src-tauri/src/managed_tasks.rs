@@ -92,6 +92,20 @@ impl TaskSpecInput {
                     return Err("工作项文件路径无效或大小写重名".into());
                 }
             }
+            for check in &self.acceptance.checks {
+                for file in std::iter::once(&check.script)
+                    .chain(&check.dependencies)
+                    .chain(&check.fixtures)
+                {
+                    if item
+                        .write_paths
+                        .iter()
+                        .any(|path| paths_overlap(path, &file.path))
+                    {
+                        return Err("工作项不能修改验收脚本、依赖或基准文件，请调整可写范围".into());
+                    }
+                }
+            }
             let mut dependencies = BTreeSet::new();
             if item
                 .depends_on
@@ -127,6 +141,14 @@ impl TaskSpecInput {
             }
         }
     }
+}
+
+fn paths_overlap(left: &str, right: &str) -> bool {
+    let left = left.to_lowercase();
+    let right = right.to_lowercase();
+    left == right
+        || left.starts_with(&format!("{right}/"))
+        || right.starts_with(&format!("{left}/"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +201,8 @@ struct PlanApproval {
     contract_revision: u32,
     contract_digest: String,
     source: ApprovalSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base_commit: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,6 +323,16 @@ struct SpecListEntry {
 }
 
 impl SpecView {
+    fn git_base(&self) -> Result<Option<String>, String> {
+        self.spec
+            .input
+            .items
+            .iter()
+            .any(|item| !item.write_paths.is_empty())
+            .then(|| crate::delivery::workspace::managed_git_base(Path::new(&self.spec.project_id)))
+            .transpose()
+    }
+
     fn initial_item_ids(&self) -> Vec<String> {
         let mut ids = self
             .spec
@@ -358,6 +392,16 @@ impl SpecView {
             .as_ref()
             .filter(|_| self.state == "approved")
             .ok_or("请确认当前方案后再领取任务")?;
+        if self
+            .spec
+            .input
+            .items
+            .iter()
+            .any(|item| !item.write_paths.is_empty())
+            && approval.base_commit.is_none()
+        {
+            return Err("此批准未固定 Git 基线，请保存方案修订后重新批准".into());
+        }
         Ok(PlanReservation {
             schema_version: 1,
             spec_request_id: self.spec.input.request_id.clone(),
@@ -368,6 +412,7 @@ impl SpecView {
             contract_digest: approval.contract_digest.clone(),
             observed_ledger_revision,
             initial_item_ids: self.initial_item_ids(),
+            base_commit: approval.base_commit.clone(),
         })
     }
 }
@@ -882,6 +927,7 @@ impl SpecStore {
         request_id: &str,
         expected: &PlanVersion,
         registration: &str,
+        base_commit: Option<String>,
     ) -> Result<SpecView, String> {
         let _lock = self.locked(false)?;
         let (dir, base) = self.base(project, request_id)?;
@@ -890,6 +936,9 @@ impl SpecStore {
         if current.approval.is_some() {
             return Ok(current);
         }
+        if current.git_base()? != base_commit {
+            return Err("确认期间 Git 基线已变化，请重新确认方案".into());
+        }
         let acceptance = &current.spec.input.acceptance;
         let receipt = PlanApproval {
             plan: expected.clone(),
@@ -897,6 +946,7 @@ impl SpecStore {
             contract_revision: acceptance.revision,
             contract_digest: hash(&bytes(acceptance)?),
             source: ApprovalSource::LocalNativeDialog,
+            base_commit,
         };
         append_event(
             &dir,
@@ -966,7 +1016,11 @@ impl SpecStore {
                         && event.plan_digest == spec.plan_digest
                         && digest(&receipt.project_registration_id)
                         && receipt.contract_revision == spec.input.acceptance.revision
-                        && receipt.contract_digest == hash(&bytes(&spec.input.acceptance)?) =>
+                        && receipt.contract_digest == hash(&bytes(&spec.input.acceptance)?)
+                        && receipt
+                            .base_commit
+                            .as_deref()
+                            .is_none_or(crate::delivery::workspace::managed_commit_is_valid) =>
                 {
                     approval = Some(receipt.clone());
                 }
@@ -1385,26 +1439,36 @@ pub async fn confirm_managed_task_plan(
         let projects = app.state::<ProjectStore>();
         let ledger = app.state::<TaskLedgerState>();
         let store = SpecStore::at(&root)?;
-        let (view, name, registration) = crate::project_context::with_registered_task_project(
-            &root,
-            &projects,
-            &project_id,
-            |path, name, registration| {
-                let view = store.read(path, &request_id, None)?;
-                check_approval(&view, &expected, registration)?;
-                Ok((
-                    view.for_registration(registration, &ledger),
-                    name.to_owned(),
-                    registration.to_owned(),
-                ))
-            },
-        )?;
+        let (view, name, registration, base_commit) =
+            crate::project_context::with_registered_task_project(
+                &root,
+                &projects,
+                &project_id,
+                |path, name, registration| {
+                    let view = store.read(path, &request_id, None)?;
+                    check_approval(&view, &expected, registration)?;
+                    let base_commit = if view.approval.is_none() {
+                        view.git_base()?
+                    } else {
+                        None
+                    };
+                    Ok((
+                        view.for_registration(registration, &ledger),
+                        name.to_owned(),
+                        registration.to_owned(),
+                        base_commit,
+                    ))
+                },
+            )?;
         if view.approval.is_some() {
             return Ok(Some(view));
         }
         let approved = app
             .dialog()
-            .message(confirmation_message(&view, &name))
+            .message(match &base_commit {
+                Some(base) => format!("{}\nGit 基线：{base}", confirmation_message(&view, &name)),
+                None => confirmation_message(&view, &name),
+            })
             .title("AgentTerm 方案确认")
             .parent(&window)
             .buttons(MessageDialogButtons::OkCancelCustom(
@@ -1424,7 +1488,13 @@ pub async fn confirm_managed_task_plan(
                     return Err("确认期间项目登记已变化，请重新读取方案".into());
                 }
                 store
-                    .approve(path, &request_id, &expected, current_registration)
+                    .approve(
+                        path,
+                        &request_id,
+                        &expected,
+                        current_registration,
+                        base_commit,
+                    )
                     .map(|view| Some(view.for_registration(current_registration, &ledger)))
             },
         )

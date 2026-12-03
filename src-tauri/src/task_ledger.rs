@@ -85,6 +85,8 @@ pub(crate) struct PlanReservation {
     pub contract_digest: String,
     pub observed_ledger_revision: u64,
     pub initial_item_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_commit: Option<String>,
 }
 
 impl PlanReservation {
@@ -97,6 +99,12 @@ impl PlanReservation {
             && digest(&self.plan_digest)
             && digest(&self.project_registration_id)
             && digest(&self.contract_digest)
+            && self.base_commit.as_ref().is_none_or(|sha| {
+                sha.len() == 40
+                    && sha
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            })
             && (1..=8).contains(&self.initial_item_ids.len())
             && self.initial_item_ids.iter().all(|id| token(id))
             && self

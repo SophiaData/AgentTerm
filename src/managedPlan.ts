@@ -80,6 +80,7 @@ export interface ManagedAttempt {
     status: "reported" | "failed" | "unknown";
     diagnostic: string | null;
     artifacts: { path: string; sha256: string; bytes: number }[];
+    patch?: { before: string; after: string };
   } | null;
 }
 
@@ -95,7 +96,7 @@ export interface PlanView {
   state: "saved" | "approved" | "approvalStale" | "superseded";
   acceptanceStatus: "notRun";
   contractFilesCurrent: boolean;
-  approval?: { plan: PlanVersion };
+  approval?: { plan: PlanVersion; baseCommit?: string };
   claimCheck?: ClaimCheck;
   events: {
     sequence: number;

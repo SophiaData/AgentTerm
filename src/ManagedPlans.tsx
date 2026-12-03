@@ -61,6 +61,9 @@ function PlanDetails({ view }: { view: PlanView }) {
           </span>
         )}
       </div>
+      {view.approval?.baseCommit && (
+        <p className="task-path">已批准的代码基线 {view.approval.baseCommit}</p>
+      )}
       {claimCheck && (
         <div className="task-summary" role="status" aria-label="领取前核对">
           {claimCheck.status === "available" && (
@@ -211,9 +214,6 @@ function ProjectPlans({
     claim.ticket.taskId === view?.spec.taskId
       ? claim
       : null;
-  const initialArtifactItem = view?.spec.input.items
-    .filter((item) => item.dependsOn.length === 0)
-    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
   const visibleAttempt = matchingClaim ? attempt : pastAttempt;
   const currentAttempt =
     visibleAttempt?.identity.taskId === view?.spec.taskId &&
@@ -514,8 +514,7 @@ function ProjectPlans({
                     {matchingClaim?.reserved &&
                       !matchingClaim.recoveryRequired &&
                       matchingClaim.planRevision === view.planRevision &&
-                      view.state === "approved" &&
-                      initialArtifactItem?.writePaths.length === 0 && (
+                      view.state === "approved" && (
                         <button
                           type="button"
                           className="primary-button"
@@ -564,6 +563,11 @@ function ProjectPlans({
                   )}
                 {currentAttempt.outcome?.diagnostic && (
                   <p role="status">{currentAttempt.outcome.diagnostic}</p>
+                )}
+                {currentAttempt.outcome?.patch && (
+                  <p className="task-path">
+                    工作区提交 {currentAttempt.outcome.patch.after}
+                  </p>
                 )}
                 {!!currentAttempt.outcome?.artifacts.length && (
                   <ul>

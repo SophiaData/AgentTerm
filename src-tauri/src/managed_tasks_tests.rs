@@ -209,6 +209,20 @@ fn paths_and_case_aliases_cannot_escape_or_overwrite_task_files() {
 }
 
 #[test]
+fn writable_paths_cannot_cover_frozen_acceptance_files() {
+    let (_dir, _data, _project, original) = fixture();
+    for path in ["check.py", "CHECK.PY", "check.py/output.txt", "fixtures"] {
+        let mut input = original.clone();
+        input.acceptance.checks[0].fixtures.push(FileReference {
+            path: "fixtures/data.json".into(),
+            sha256: "a".repeat(64),
+        });
+        input.items[0].write_paths = vec![path.into()];
+        assert!(input.validate().unwrap_err().contains("验收脚本"));
+    }
+}
+
+#[test]
 fn malformed_log_tail_wrong_identity_and_unknown_schema_preserve_original() {
     let (_dir, data, project, input) = fixture();
     let store = SpecStore::at(&data).unwrap();
@@ -322,6 +336,7 @@ fn revision_reopens_the_draft_and_preserves_the_approved_snapshot() {
             &input.request_id,
             &initial.version(),
             &"a".repeat(64),
+            None,
         )
         .unwrap();
     assert_eq!(approval.state, "approved");
@@ -333,6 +348,7 @@ fn revision_reopens_the_draft_and_preserves_the_approved_snapshot() {
             &input.request_id,
             &initial.version(),
             &"a".repeat(64),
+            None,
         )
         .unwrap();
     assert_eq!(repeat.events, approval.events);
@@ -393,7 +409,8 @@ fn stale_confirmation_cannot_approve_a_plan_even_after_its_content_is_restored()
                 &project,
                 &input.request_id,
                 &initial.version(),
-                &"a".repeat(64)
+                &"a".repeat(64),
+                None,
             )
             .unwrap_err(),
         PLAN_CONFLICT
@@ -402,7 +419,13 @@ fn stale_confirmation_cannot_approve_a_plan_even_after_its_content_is_restored()
     wrong_task.task_id = "managed-other-task".into();
     assert_eq!(
         store
-            .approve(&project, &input.request_id, &wrong_task, &"a".repeat(64))
+            .approve(
+                &project,
+                &input.request_id,
+                &wrong_task,
+                &"a".repeat(64),
+                None
+            )
             .unwrap_err(),
         PLAN_CONFLICT
     );
@@ -423,7 +446,13 @@ fn script_drift_requires_an_explicit_contract_revision_and_a_new_confirmation() 
     let saved = store.save(&project, input.clone()).unwrap();
     let registration = "b".repeat(64);
     store
-        .approve(&project, &input.request_id, &saved.version(), &registration)
+        .approve(
+            &project,
+            &input.request_id,
+            &saved.version(),
+            &registration,
+            None,
+        )
         .unwrap();
     let script = b"assert 3 + 3 == 6\n";
     fs::write(project.join("check.py"), script).unwrap();
@@ -432,7 +461,13 @@ fn script_drift_requires_an_explicit_contract_revision_and_a_new_confirmation() 
     assert!(stale.approval.is_some());
     assert!(
         store
-            .approve(&project, &input.request_id, &saved.version(), &registration)
+            .approve(
+                &project,
+                &input.request_id,
+                &saved.version(),
+                &registration,
+                None
+            )
             .is_err()
     );
 
@@ -457,7 +492,13 @@ fn script_drift_requires_an_explicit_contract_revision_and_a_new_confirmation() 
     assert!(revised.approval.is_none());
     assert!(
         store
-            .approve(&project, &input.request_id, &saved.version(), &registration)
+            .approve(
+                &project,
+                &input.request_id,
+                &saved.version(),
+                &registration,
+                None
+            )
             .is_err()
     );
     let approved = store
@@ -466,6 +507,7 @@ fn script_drift_requires_an_explicit_contract_revision_and_a_new_confirmation() 
             &input.request_id,
             &revised.version(),
             &registration,
+            None,
         )
         .unwrap();
     let receipt = approved.approval.unwrap();
@@ -521,6 +563,7 @@ fn forged_approval_binding_is_rejected_even_with_a_matching_log_checksum() {
             &input.request_id,
             &initial.version(),
             &registration,
+            None,
         )
         .unwrap();
     let path = directory(&data, &initial).join("events.jsonl");
@@ -562,6 +605,7 @@ fn registration_change_invalidates_approval_at_the_same_project_path() {
             &input.request_id,
             &saved.version(),
             &original_registration,
+            None,
         )
         .unwrap();
 
@@ -581,7 +625,8 @@ fn registration_change_invalidates_approval_at_the_same_project_path() {
                 &project,
                 &input.request_id,
                 &saved.version(),
-                &new_registration
+                &new_registration,
+                None,
             )
             .is_err()
     );
@@ -610,7 +655,13 @@ fn managed_claim_is_atomic_idempotent_and_uses_the_shared_execution_slot() {
     );
     assert!(!ledger_path.exists());
     store
-        .approve(&project, &input.request_id, &request.expected, &registered)
+        .approve(
+            &project,
+            &input.request_id,
+            &request.expected,
+            &registered,
+            None,
+        )
         .unwrap();
     assert!(
         store
@@ -686,7 +737,13 @@ fn managed_claim_reopens_and_recovers_the_same_dispatch_without_reusing_old_tick
     let registration = "a".repeat(64);
     let saved = store.save(&project, input.clone()).unwrap();
     let approved = store
-        .approve(&project, &input.request_id, &saved.version(), &registration)
+        .approve(
+            &project,
+            &input.request_id,
+            &saved.version(),
+            &registration,
+            None,
+        )
         .unwrap();
     let plan = approved
         .approved_reservation(&saved.version(), &registration, 0)
@@ -747,7 +804,7 @@ fn two_approved_projects_cannot_claim_the_same_ledger_version() {
     let prepare = |path: &Path| {
         let saved = store.save(path, input.clone()).unwrap();
         store
-            .approve(path, &input.request_id, &saved.version(), &reg)
+            .approve(path, &input.request_id, &saved.version(), &reg, None)
             .unwrap();
         ClaimRequest {
             request_id: input.request_id.clone(),
@@ -792,7 +849,7 @@ fn claim_check_binds_the_current_approval_without_creating_occupancy() {
             .is_none()
     );
     let approved = store
-        .approve(&project, &input.request_id, &expected, &registration)
+        .approve(&project, &input.request_id, &expected, &registration, None)
         .unwrap();
     let event_path = directory(&data, &approved).join("events.jsonl");
     let events = fs::read(&event_path).unwrap();
@@ -844,7 +901,13 @@ fn claim_check_respects_another_projects_reservation_and_retains_ledger_version(
     let store = SpecStore::at(&data).unwrap();
     let saved = store.save(&project, input.clone()).unwrap();
     let approved = store
-        .approve(&project, &input.request_id, &saved.version(), &registration)
+        .approve(
+            &project,
+            &input.request_id,
+            &saved.version(),
+            &registration,
+            None,
+        )
         .unwrap();
     let before = fs::read(&ledger_path).unwrap();
     let occupied = approved.for_registration(&registration, &state);
@@ -882,7 +945,13 @@ fn claim_check_reports_interrupted_ledger_and_ignores_drifted_approval() {
     let store = SpecStore::at(&data).unwrap();
     let saved = store.save(&project, input.clone()).unwrap();
     let approved = store
-        .approve(&project, &input.request_id, &saved.version(), &registration)
+        .approve(
+            &project,
+            &input.request_id,
+            &saved.version(),
+            &registration,
+            None,
+        )
         .unwrap();
     let checked = approved.for_registration(&registration, &state);
     assert_eq!(checked.state, "approved");

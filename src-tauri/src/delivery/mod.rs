@@ -11,7 +11,7 @@ mod submissions;
 #[cfg(test)]
 mod tests;
 pub(crate) mod work_inbox;
-mod workspace;
+pub(crate) mod workspace;
 
 use crate::{
     projects::ProjectStore,
