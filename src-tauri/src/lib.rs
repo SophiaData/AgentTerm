@@ -104,6 +104,8 @@ pub fn run() {
             managed_tasks::execution::pipeline::preview_managed_plan_file,
             managed_tasks::execution::pipeline::accept_managed_plan_delivery,
             managed_tasks::execution::pipeline::cancel_managed_plan_run,
+            managed_tasks::execution::pipeline::inspect_managed_plan_recovery,
+            managed_tasks::execution::pipeline::recover_managed_plan_run,
             tools::detect_tools,
             tools::get_agy_quota,
             local_squads::list_local_squads,

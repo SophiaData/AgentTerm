@@ -161,6 +161,17 @@ export function acceptPlanDelivery(ticket: ManagedClaim["ticket"]) {
   return invoke<boolean>("accept_managed_plan_delivery", { ticket });
 }
 
+export function inspectPlanRecovery(ticket: ManagedClaim["ticket"]) {
+  return invoke<import("./ManagedRunRecovery").RecoveryStatus>(
+    "inspect_managed_plan_recovery",
+    { ticket },
+  );
+}
+
+export function recoverPlanRun(ticket: ManagedClaim["ticket"]) {
+  return invoke<ManagedClaim>("recover_managed_plan_run", { ticket });
+}
+
 export interface PlanView {
   spec: {
     taskId: string;

@@ -458,6 +458,44 @@ impl Ledger {
         })
     }
 
+    /// Caller has verified durable terminal receipts and live process probes.
+    /// Claim identity and the old coordinator are checked again under the lock.
+    pub(crate) fn reclaim_terminal_plan(
+        &self,
+        owner: &str,
+        ticket: &ManagedClaimTicket,
+    ) -> Result<Snapshot, LedgerError> {
+        validate_field(owner)?;
+        self.with_locked(|file| {
+            let mut state = read_snapshot(file)?;
+            let active = state.active.as_mut().ok_or(LedgerError::Stale)?;
+            if active.task_id != ticket.task_id
+                || state.generation != ticket.generation
+                || state.revision != ticket.ledger_revision
+                || active.plan_reservation.is_none()
+            {
+                return Err(LedgerError::Stale);
+            }
+            if !matches!(
+                active.phase,
+                Phase::Running | Phase::WaitingInput | Phase::RecoveryRequired
+            ) {
+                return Err(LedgerError::RecoveryRequired);
+            }
+            if active.owner_id != owner && !owner_has_exited(&active.owner_id) {
+                return Err(LedgerError::RecoveryRequired);
+            }
+            if active.owner_id == owner && active.phase == Phase::WaitingInput {
+                return Ok(state);
+            }
+            active.owner_id = owner.into();
+            active.phase = Phase::WaitingInput;
+            state.revision = next(state.revision)?;
+            append(file, &state)?;
+            Ok(state)
+        })
+    }
+
     /// Native dispatcher integration only. Never exposed as a frontend command:
     /// an adapter must record intent before it starts any process/external job.
     pub fn set_phase(
@@ -968,6 +1006,12 @@ fn validate_transition(before: &Snapshot, after: &Snapshot) -> Result<(), Ledger
                 && old.plan_reservation == new.plan_reservation
                 && (((old.phase == Phase::RecoveryRequired || old.owner_id != new.owner_id)
                     && new.phase == Phase::RecoveredReserved)
+                    || (old.plan_reservation.is_some()
+                        && matches!(
+                            old.phase,
+                            Phase::Running | Phase::WaitingInput | Phase::RecoveryRequired
+                        )
+                        && new.phase == Phase::WaitingInput)
                     || (old.owner_id == new.owner_id
                         && old.phase != Phase::RecoveryRequired
                         && !new.phase.is_reserved()))
@@ -1019,6 +1063,10 @@ fn append(file: &mut File, state: &Snapshot) -> Result<(), LedgerError> {
     file.sync_all()?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "managed_recovery_ledger_tests.rs"]
+mod managed_recovery_tests;
 
 #[cfg(test)]
 mod tests {

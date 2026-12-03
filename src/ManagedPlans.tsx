@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import ManagedPlanEditor from "./ManagedPlanEditor";
+import ManagedRunRecovery, { type RecoveryStatus } from "./ManagedRunRecovery";
 import {
   acceptPlanDelivery,
   cancelPlanRun,
@@ -24,6 +25,8 @@ import {
   readPlanRun,
   readPlanRunHistory,
   recoverManagedClaim,
+  inspectPlanRecovery,
+  recoverPlanRun,
   savePlan,
   runPlan,
   type PlanRun,
@@ -811,6 +814,9 @@ export default function ManagedPlans({
   const [pipeline, setPipeline] = useState<PlanRun | null>(null);
   const [delivered, setDelivered] = useState(false);
   const [runActive, setRunActive] = useState(false);
+  const [recovery, setRecovery] = useState<RecoveryStatus | null>(null);
+  const [recoveryError, setRecoveryError] = useState("");
+  const [inspecting, setInspecting] = useState(false);
   const [attemptError, setAttemptError] = useState("");
   const [claimError, setClaimError] = useState("");
   const [claimBusy, setClaimBusy] = useState(false);
@@ -865,6 +871,8 @@ export default function ManagedPlans({
     claimRead.current++;
     setClaimBusy(true);
     setClaimError("");
+    setRecovery(null);
+    setRecoveryError("");
     try {
       const updated = await action();
       if (mounted.current) {
@@ -889,6 +897,24 @@ export default function ManagedPlans({
     } finally {
       changing.current = false;
       if (mounted.current) setClaimBusy(false);
+    }
+  }
+
+  async function inspectRecovery(ticket: ManagedClaim["ticket"]) {
+    if (changing.current) return;
+    changing.current = true;
+    const read = ++claimRead.current;
+    setInspecting(true);
+    setRecoveryError("");
+    try {
+      const observed = await inspectPlanRecovery(ticket);
+      if (mounted.current && read === claimRead.current) setRecovery(observed);
+    } catch (reason) {
+      if (mounted.current && read === claimRead.current)
+        setRecoveryError(planError(reason));
+    } finally {
+      changing.current = false;
+      if (mounted.current) setInspecting(false);
     }
   }
 
@@ -988,6 +1014,19 @@ export default function ManagedPlans({
             >
               重新读取运行状态
             </button>
+          )}
+          {!claim.reserved && claim.recoveryRequired && (
+            <ManagedRunRecovery
+              status={recovery}
+              busy={claimBusy || inspecting}
+              error={recoveryError}
+              onInspect={() => void inspectRecovery(claim.ticket)}
+              onRecover={() =>
+                void changeClaim(() => recoverPlanRun(claim.ticket)).catch(
+                  () => {},
+                )
+              }
+            />
           )}
           {pipeline?.taskId === claim.ticket.taskId &&
             pipeline.generation === claim.ticket.generation &&

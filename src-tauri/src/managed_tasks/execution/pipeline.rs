@@ -39,6 +39,185 @@ struct Candidate {
     artifacts: BTreeSet<String>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryStatus {
+    assessment: super::recovery::Assessment,
+    recoverable: bool,
+    reason: Option<String>,
+}
+
+fn recovery_status(store: &SpecStore, claim: &ManagedClaimView) -> Result<RecoveryStatus, String> {
+    use super::recovery::{AttemptEvidence, assess};
+    let report = current_report(store, claim)?;
+    let mut evidence = Vec::new();
+    let mut terminal_report = false;
+    if let Some(report) = &report {
+        terminal_report = matches!(report.status.as_str(), "passed" | "failed" | "blocked")
+            && !report.attempts.is_empty();
+        let (_, base) = store.base(Path::new(&claim.project_id), &claim.request_id)?;
+        let spec_dir = store.directory.join(&claim.ticket.task_id);
+        let view = SpecStore::read_locked(&spec_dir, base, Some(claim.plan_revision))?;
+        let executions = spec_dir.join("execution");
+        if present(&executions)? {
+            no_link(&executions, true)?;
+        }
+        for round in 1..=report.round {
+            for item in &view.spec.input.items {
+                let identity = dispatch_identity(
+                    &claim.ticket.task_id,
+                    claim.ticket.generation,
+                    claim.plan_revision,
+                    &view.spec.plan_digest,
+                    &item.id,
+                    round,
+                );
+                let directory = fixed_path(store, &identity);
+                if !present(&directory)? {
+                    continue;
+                }
+                no_link(&directory, true)?;
+                if !present(&directory.join("intent.json"))? {
+                    if present(&directory.join("process.json"))?
+                        || present(&directory.join("outcome.json"))?
+                    {
+                        return Err("执行记录缺少对应的启动意图".into());
+                    }
+                    continue;
+                }
+                let verified = read_attempt_inner(&directory, &identity, false)?;
+                evidence.push(AttemptEvidence {
+                    item_id: format!("{} · 第 {} 轮", item.id, round),
+                    dispatch_id: identity.dispatch_id,
+                    terminal_exit: verified
+                        .outcome
+                        .as_ref()
+                        .is_some_and(|outcome| outcome.exit_code.is_some()),
+                    process: verified.process,
+                });
+            }
+            let acceptance_dir = root(store, &claim.ticket.task_id, claim.ticket.generation)
+                .join(round.to_string())
+                .join("acceptance");
+            if !present(&acceptance_dir)? {
+                continue;
+            }
+            no_link(&acceptance_dir, true)?;
+            for check in &view.spec.input.acceptance.checks {
+                if !token(&check.id) || !relative_path(&check.id) {
+                    return Err("验收检查编号无效".into());
+                }
+                let path = acceptance_dir.join(&check.id);
+                if !present(&path)? {
+                    continue;
+                }
+                no_link(&path, true)?;
+                let receipt: Option<super::acceptance::CheckReceipt> =
+                    if present(&path.join("receipt.json"))? {
+                        Some(read_json(&path.join("receipt.json"))?)
+                    } else {
+                        None
+                    };
+                let process: Option<ProcessIdentity> = if present(&path.join("process.json"))? {
+                    Some(read_json(&path.join("process.json"))?)
+                } else {
+                    None
+                };
+                if let Some(receipt) = &receipt {
+                    if receipt.check_id != check.id || receipt.process != process {
+                        return Err("验收进程恢复记录不一致".into());
+                    }
+                }
+                if process.is_none() && !present(&path.join("invocation.json"))? {
+                    continue;
+                }
+                evidence.push(AttemptEvidence {
+                    item_id: format!("验收 {} · 第 {} 轮", check.id, round),
+                    dispatch_id: format!("check-{round}-{}", check.id),
+                    process,
+                    terminal_exit: receipt.is_some_and(|receipt| {
+                        receipt.exit_confirmed && receipt.exit_code.is_some()
+                    }),
+                });
+            }
+        }
+    }
+    let assessment = assess(&evidence);
+    let recoverable = terminal_report && assessment.all_terminal;
+    let reason = if !terminal_report {
+        Some("完整退出回执尚未保存，保留当前执行位置等待核实。".into())
+    } else if !assessment.all_terminal {
+        Some("进程或退出记录仍有未核实项，继续保留当前执行位置。".into())
+    } else {
+        None
+    };
+    Ok(RecoveryStatus {
+        assessment,
+        recoverable,
+        reason,
+    })
+}
+
+#[tauri::command(async)]
+pub fn inspect_managed_plan_recovery(
+    app: tauri::AppHandle,
+    ledger: tauri::State<'_, TaskLedgerState>,
+    ticket: ManagedClaimTicket,
+) -> Result<RecoveryStatus, String> {
+    let snapshot = observed_occupancy(&ledger)?;
+    claimed(&snapshot, &ticket)?;
+    let claim = claim_view(&snapshot, &ledger.owner_id).ok_or("缺少当前任务")?;
+    let store = SpecStore::at(&app.path().local_data_dir().map_err(storage_error)?)?;
+    let _guard = store.locked(false)?;
+    recovery_status(&store, &claim)
+}
+
+#[tauri::command(async)]
+pub fn recover_managed_plan_run(
+    app: tauri::AppHandle,
+    ledger: tauri::State<'_, TaskLedgerState>,
+    projects: tauri::State<'_, ProjectStore>,
+    ticket: ManagedClaimTicket,
+) -> Result<ManagedClaimView, String> {
+    let _active = ActiveExecution::begin()?;
+    let snapshot = observed_occupancy(&ledger)?;
+    let plan = claimed(&snapshot, &ticket)?;
+    let claim = claim_view(&snapshot, &ledger.owner_id).ok_or("缺少当前任务")?;
+    if claim.reserved {
+        return Err("请从尚未执行的领取入口接回".into());
+    }
+    let data = app.path().local_data_dir().map_err(storage_error)?;
+    let store = SpecStore::at(&data)?;
+    crate::project_context::with_registered_task_project(
+        &data,
+        &projects,
+        &claim.project_id,
+        |project, _, registration| {
+            let _guard = store.locked(false)?;
+            let (path, base) = store.base(project, &plan.spec_request_id)?;
+            let view = SpecStore::read_locked(&path, base, None)?;
+            let expected = PlanVersion {
+                task_id: claim.ticket.task_id.clone(),
+                revision: claim.plan_revision,
+                plan_digest: plan.plan_digest.clone(),
+            };
+            if view.approved_reservation(&expected, registration, plan.observed_ledger_revision)?
+                != *plan
+            {
+                return Err("方案或契约已改变，请核实原任务".into());
+            }
+            if !recovery_status(&store, &claim)?.recoverable {
+                return Err("旧执行和退出回执尚未全部核实，不能接回".into());
+            }
+            let recovered = ledger
+                .ledger()?
+                .reclaim_terminal_plan(&ledger.owner_id, &ticket)
+                .map_err(|error| error.to_string())?;
+            claim_view(&recovered, &ledger.owner_id).ok_or("接回后领取记录缺失".into())
+        },
+    )
+}
+
 fn root(store: &SpecStore, task: &str, generation: u64) -> PathBuf {
     store
         .directory
@@ -1038,6 +1217,10 @@ pub fn cancel_managed_plan_run(
         .map(|_| ())
         .map_err(|error| error.to_string())
 }
+
+#[cfg(test)]
+#[path = "pipeline_recovery_tests.rs"]
+mod recovery_tests;
 
 #[cfg(test)]
 mod tests {

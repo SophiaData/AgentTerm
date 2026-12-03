@@ -8,6 +8,7 @@ mod acceptance;
 mod candidate;
 mod invocation;
 pub(crate) mod pipeline;
+mod recovery;
 mod response;
 mod scheduling;
 mod verdict;
