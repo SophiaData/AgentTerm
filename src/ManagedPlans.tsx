@@ -44,11 +44,14 @@ function PlanDetails({ view }: { view: PlanView }) {
           </span>
         )}
       </div>
-      {!view.contractFilesCurrent && (
-        <p role="alert" className="inline-error">
-          验收文件与此版本的摘要不匹配。确认当前方案前，请核对文件或保存新的验收契约。
-        </p>
-      )}
+      {!view.contractFilesCurrent &&
+        (view.state === "superseded" ? (
+          <p>项目中的验收文件已与此历史版本的记录不同。</p>
+        ) : (
+          <p role="alert" className="inline-error">
+            验收文件与当前方案记录不同。请核对文件，或在编辑中重新读取文件摘要并保存修订。
+          </p>
+        ))}
       <section className="managed-plan-section" aria-label="目标与范围">
         <h2>目标</h2>
         <p className="task-summary">{goal}</p>

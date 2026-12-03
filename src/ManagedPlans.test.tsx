@@ -144,7 +144,9 @@ it("revises with the version shown, retains the frozen contract, and opens histo
   invoke.mockImplementation(async (command: string, args) => {
     if (command === "list_managed_task_specs") return catalog();
     if (command === "read_managed_task_spec")
-      return args.revision === 1 ? snapshot(input, 1, 2) : snapshot();
+      return args.revision === 1
+        ? { ...snapshot(input, 1, 2), contractFilesCurrent: false }
+        : snapshot();
     if (command === "revise_managed_task_spec") return snapshot(updated, 2);
     throw new Error(command);
   });
@@ -170,6 +172,10 @@ it("revises with the version shown, retains the frozen contract, and opens histo
     target: { value: "1" },
   });
   expect(await screen.findByText("历史版本")).toBeDefined();
+  expect(
+    screen.getByText("项目中的验收文件已与此历史版本的记录不同。"),
+  ).toBeDefined();
+  expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.queryByRole("button", { name: "确认方案" })).toBeNull();
   expect(screen.queryByRole("button", { name: "编辑方案" })).toBeNull();
 });
@@ -204,6 +210,10 @@ it("leaves a canceled confirmation pending, then shows the host approval and its
   });
   fireEvent.click(button("重新读取当前方案"));
   expect(await screen.findByText("方案批准已失效")).toBeDefined();
+  expect(screen.getByRole("alert")).toHaveProperty(
+    "textContent",
+    "验收文件与当前方案记录不同。请核对文件，或在编辑中重新读取文件摘要并保存修订。",
+  );
   expect(screen.queryByRole("button", { name: "确认方案" })).toBeNull();
 });
 

@@ -137,7 +137,8 @@ def verify_after_restart(driver, helpers):
     combo.element_info.element.SetFocus()
     driver.keyboard.send_keys("{END}", vk_packet=False)
     driver.require_text(region, saved["title"])
-    displayed = driver.require_text(detail, "历史版本", "验收契约 · 版本 1", "脚本验收尚未执行")
+    displayed = driver.require_text(detail, "历史版本", "验收契约 · 版本 1", "脚本验收尚未执行",
+                                    "项目中的验收文件已与此历史版本的记录不同。")
     if any(item.is_visible() for name in ("确认方案", "编辑方案")
            for item in detail.descendants(title=name, control_type="Button")):
         raise RuntimeError("A historical revision exposed editing or confirmation")
