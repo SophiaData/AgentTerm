@@ -53,6 +53,104 @@ function toolStatusLabel(status: string): string {
   }
 }
 
+function toolStatusGlyph(status: string): string {
+  switch (status) {
+    case "pending":
+    case "in_progress":
+    case "running":
+      return "◌";
+    case "completed":
+      return "✓";
+    case "failed":
+    case "error":
+      return "✗";
+    default:
+      return "•";
+  }
+}
+
+function classifyToolCall(call: AcpToolCall): {
+  tag: string;
+  targetHint: string | null;
+} {
+  const safeKind = (call.kind ?? "").trim().toLowerCase();
+  const safeName = (call.name ?? "").trim().toLowerCase();
+  const safeTitle = call.title ?? "";
+
+  let tag = "工具";
+  if (safeKind === "read") tag = "读取";
+  else if (safeKind === "edit" || safeKind === "delete" || safeKind === "move")
+    tag = "编辑";
+  else if (safeKind === "execute") tag = "执行";
+  else if (safeKind === "search") tag = "搜索";
+  else if (safeKind === "fetch") tag = "联网";
+  else {
+    const hint = `${safeName} ${safeTitle}`.toLowerCase();
+    if (
+      /(?:^|[^a-z])(web_?search|web_?fetch|fetch|http|crawl|url)(?:$|[^a-z])/.test(
+        hint,
+      )
+    ) {
+      tag = "联网";
+    } else if (
+      /(?:^|[^a-z])(read|read_file|view|get_file|cat|list_dir|list_directory)(?:$|[^a-z])/.test(
+        hint,
+      )
+    ) {
+      tag = "读取";
+    } else if (
+      /(?:^|[^a-z])(edit|write|patch|replace|delete|remove|move)(?:$|[^a-z])/.test(
+        hint,
+      )
+    ) {
+      tag = "编辑";
+    } else if (
+      /(?:^|[^a-z])(pwsh|bash|shell|exec|terminal|cmd|run_command)(?:$|[^a-z])/.test(
+        hint,
+      )
+    ) {
+      tag = "执行";
+    } else if (
+      /(?:^|[^a-z])(search|grep|find|rg|glob|ripgrep)(?:$|[^a-z])/.test(hint)
+    ) {
+      tag = "搜索";
+    }
+  }
+
+  let targetHint: string | null = null;
+  if (call.input) {
+    try {
+      const parsed = JSON.parse(call.input) as Record<string, unknown>;
+      if (parsed && typeof parsed === "object") {
+        const candidate =
+          parsed.file_path ??
+          parsed.path ??
+          parsed.command ??
+          parsed.script ??
+          parsed.query ??
+          parsed.pattern ??
+          parsed.url;
+        if (typeof candidate === "string") {
+          const rawLines = candidate.replace(/\r\n?/g, "\n").split("\n");
+          const firstLine = rawLines[0].trim();
+          if (firstLine && firstLine !== safeTitle.trim()) {
+            const truncated =
+              firstLine.length > 64 ? `${firstLine.slice(0, 61)}…` : firstLine;
+            targetHint =
+              rawLines.length > 1
+                ? `${truncated} (+${rawLines.length - 1}行)`
+                : truncated;
+          }
+        }
+      }
+    } catch {
+      // 非 JSON 参数仅保留标题展示
+    }
+  }
+
+  return { tag, targetHint };
+}
+
 function formatTokens(count: number): string {
   if (count >= 1000) {
     return `${(count / 1000).toFixed(count >= 100_000 ? 0 : 1)}k`;
@@ -64,6 +162,12 @@ function formatUsageLabel(usage?: AcpUsage | null): string | null {
   if (!usage || usage.size <= 0) return null;
   const pct = Math.min(100, Math.round((usage.used / usage.size) * 100));
   return `上下文 ${formatTokens(usage.used)} / ${formatTokens(usage.size)} (${pct}%)`;
+}
+
+function formatProjectTail(projectPath: string): string {
+  const clean = projectPath.replace(/[\\/]+$/, "");
+  const parts = clean.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? projectPath;
 }
 
 type FeedEntry =
@@ -112,6 +216,7 @@ const AcpToolCard = memo(function AcpToolCard({ call }: { call: AcpToolCall }) {
     () => extractToolDiff(call.title, call.input, call.detail),
     [call.title, call.input, call.detail],
   );
+  const { tag, targetHint } = useMemo(() => classifyToolCall(call), [call]);
   const failed = call.status === "failed" || call.status === "error";
   const resultPreview = useMemo(() => {
     const text = call.detail?.replace(/\s+/g, " ").trim();
@@ -130,7 +235,23 @@ const AcpToolCard = memo(function AcpToolCard({ call }: { call: AcpToolCall }) {
       onToggle={(event) => setExpanded(event.currentTarget.open)}
     >
       <summary className="acp-tool-summary">
-        <span className="acp-tool-title">{call.title}</span>
+        <span className="acp-tool-summary-main">
+          <span
+            className={`acp-tool-glyph is-${call.status}`}
+            aria-hidden="true"
+          >
+            {toolStatusGlyph(call.status)}
+          </span>
+          <span className="acp-tool-tag" aria-hidden="true">
+            {tag}
+          </span>
+          <span className="acp-tool-title">{call.title}</span>
+          {targetHint ? (
+            <span className="acp-tool-target" title={targetHint}>
+              {targetHint}
+            </span>
+          ) : null}
+        </span>
         <span className={`acp-tool-status is-${call.status}`}>
           {toolStatusLabel(call.status)}
         </span>
@@ -190,6 +311,9 @@ const AcpMessageRow = memo(function AcpMessageRow({
         onToggle={(event) => setExpanded(event.currentTarget.open)}
       >
         <summary className="acp-thought-summary">
+          <span className="acp-thought-glyph" aria-hidden="true">
+            {isActiveThought ? "◌" : expanded ? "▾" : "▸"}
+          </span>
           <span>{isActiveThought ? "正在思考…" : "思考过程"}</span>
         </summary>
         <div className="acp-thought-body">
@@ -254,6 +378,7 @@ export default function AcpSessionView({
   const [actionError, setActionError] = useState<string | null>(null);
   const [respondingPerm, setRespondingPerm] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [cancelIntent, setCancelIntent] = useState<CancelIntent | null>(null);
   const [expiredCancel, setExpiredCancel] = useState<string | null>(null);
   const cancelIntentRef = useRef<CancelIntent | null>(null);
@@ -554,24 +679,91 @@ export default function AcpSessionView({
     firstConfigSelectRef.current?.focus();
   }, []);
 
-  async function respondPermission(optionId: string | null) {
-    const perm = snapshot.pendingPermission;
-    if (!perm || respondingPerm || stopping || cancelIntentRef.current) return;
-    setRespondingPerm(true);
-    setActionError(null);
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("acp_respond_permission", {
-        sessionId: session.id,
-        requestId: perm.requestId,
-        optionId,
-      });
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setRespondingPerm(false);
+  const respondPermission = useCallback(
+    async (optionId: string | null) => {
+      const perm = snapshot.pendingPermission;
+      if (!perm || respondingPerm || stopping || cancelIntentRef.current)
+        return;
+      setRespondingPerm(true);
+      setActionError(null);
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("acp_respond_permission", {
+          sessionId: session.id,
+          requestId: perm.requestId,
+          optionId,
+        });
+      } catch (error) {
+        setActionError(error instanceof Error ? error.message : String(error));
+      } finally {
+        setRespondingPerm(false);
+      }
+    },
+    [snapshot.pendingPermission, respondingPerm, stopping, session.id],
+  );
+
+  useEffect(() => {
+    if (!snapshot.busy || !running) {
+      setElapsedSec(0);
+      return;
     }
-  }
+    const startedAt = Date.now();
+    setElapsedSec(0);
+    const timer = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [snapshot.busy, running]);
+
+  useEffect(() => {
+    const perm = snapshot.pendingPermission;
+    if (
+      !visible ||
+      !focused ||
+      !perm ||
+      respondingPerm ||
+      stopping ||
+      cancelIntentRef.current
+    ) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        !event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.repeat ||
+        event.isComposing ||
+        event.keyCode === 229
+      ) {
+        return;
+      }
+      if (event.code === "KeyY") {
+        const approveOpt =
+          perm.options.find((opt) => !opt.kind.startsWith("reject")) ??
+          perm.options[0];
+        if (approveOpt) {
+          event.preventDefault();
+          void respondPermission(approveOpt.optionId);
+        }
+      } else if (event.code === "KeyN") {
+        const rejectOpt = perm.options.find((opt) =>
+          opt.kind.startsWith("reject"),
+        );
+        event.preventDefault();
+        void respondPermission(rejectOpt ? rejectOpt.optionId : null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    visible,
+    focused,
+    snapshot.pendingPermission,
+    respondingPerm,
+    stopping,
+    respondPermission,
+  ]);
 
   const switchingConfig = Object.keys(pendingConfigValues).length > 0;
 
@@ -597,6 +789,10 @@ export default function AcpSessionView({
   }
 
   const usageLabel = formatUsageLabel(snapshot.usage);
+  const projectName = useMemo(
+    () => formatProjectTail(session.projectPath),
+    [session.projectPath],
+  );
   const feedEntries = useMemo(() => resolveFeedEntries(snapshot), [snapshot]);
   const lastAssistantText = useMemo(() => {
     for (let i = snapshot.messages.length - 1; i >= 0; i -= 1) {
@@ -624,6 +820,96 @@ export default function AcpSessionView({
                 ? "Agent 正在思考与执行工具…（Esc 停止）"
                 : "ACP 已就绪 · Enter 发送 · Shift+Enter 换行 · ↑↓ 历史指令";
 
+  const statusTone =
+    snapshot.phase === "error"
+      ? "is-error"
+      : !running || snapshot.phase === "exited"
+        ? "is-exited"
+        : snapshot.phase === "connecting"
+          ? "is-connecting"
+          : snapshot.busy
+            ? "is-busy"
+            : "is-ready";
+
+  const configControls = snapshot.configOptions?.length ? (
+    <div className="acp-config-pills" role="group" aria-label="ACP 会话配置">
+      {snapshot.configOptions.map((option, optIdx) => {
+        const activeValue =
+          pendingConfigValues[option.id] ?? option.currentValue;
+        const activeChoice = option.choices.find(
+          (choice) => choice.value === activeValue,
+        );
+        const ungrouped = option.choices.filter((c) => !c.group);
+        const groupOrder: string[] = [];
+        const byGroup = new Map<string, typeof option.choices>();
+        for (const choice of option.choices) {
+          if (!choice.group) continue;
+          if (!byGroup.has(choice.group)) {
+            groupOrder.push(choice.group);
+            byGroup.set(choice.group, []);
+          }
+          byGroup.get(choice.group)!.push(choice);
+        }
+        return (
+          <label key={option.id} className="acp-config-item">
+            <span className="acp-config-label">
+              {option.category === "model"
+                ? "模型"
+                : option.category === "thought_level"
+                  ? "思考"
+                  : option.name}
+            </span>
+            <select
+              ref={optIdx === 0 ? firstConfigSelectRef : undefined}
+              className="acp-config-select"
+              aria-label={option.name}
+              title={activeChoice?.name ?? activeValue}
+              value={activeValue}
+              disabled={
+                !running ||
+                busy ||
+                switchingConfig ||
+                snapshot.phase !== "ready" ||
+                snapshot.busy
+              }
+              onChange={(event) =>
+                void changeConfigOption(option.id, event.target.value)
+              }
+            >
+              {!activeChoice && activeValue ? (
+                <option key={`cur-${activeValue}`} value={activeValue}>
+                  {activeValue}
+                </option>
+              ) : null}
+              {ungrouped.map((choice) => (
+                <option
+                  key={`opt-${choice.value}`}
+                  value={choice.value}
+                  title={choice.description ?? undefined}
+                >
+                  {choice.name}
+                </option>
+              ))}
+              {groupOrder.map((group) => (
+                <optgroup key={`grp-${group}`} label={group}>
+                  {byGroup.get(group)!.map((choice) => (
+                    <option
+                      key={`opt-${choice.value}`}
+                      value={choice.value}
+                      title={choice.description ?? undefined}
+                    >
+                      {choice.name}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          </label>
+        );
+      })}
+    </div>
+  ) : null;
+
   return (
     <div
       className="acp-view"
@@ -640,109 +926,29 @@ export default function AcpSessionView({
         }
       }}
     >
-      <div className="terminal-toolbar">
-        <span role="status">{statusText}</span>
+      <div className="terminal-toolbar acp-status-bar">
+        <div className="acp-status-left">
+          <span className={`acp-status-dot ${statusTone}`} aria-hidden="true" />
+          <span className="acp-status-text" role="status">
+            {statusText}
+          </span>
+          {snapshot.busy && running && elapsedSec > 0 ? (
+            <span className="acp-turn-timer" aria-label="本轮已耗时">
+              {elapsedSec}s
+            </span>
+          ) : null}
+        </div>
         <div className="terminal-actions">
+          <span className="acp-workspace-chip" title={session.projectPath}>
+            {projectName}
+          </span>
           {usageLabel ? (
             <span className="acp-usage-badge" aria-label="上下文占用">
               {usageLabel}
             </span>
           ) : null}
-          {snapshot.busy && running ? (
-            <button
-              type="button"
-              className="danger-button"
-              disabled={stopping}
-              onClick={() => void handleCancelTurn()}
-            >
-              {stopping
-                ? stopUnconfirmed
-                  ? "等待停止确认"
-                  : "正在停止…"
-                : "停止本轮"}
-            </button>
-          ) : null}
         </div>
       </div>
-
-      {snapshot.configOptions?.length ? (
-        <div className="acp-config-bar" role="group" aria-label="ACP 会话配置">
-          {snapshot.configOptions.map((option, optIdx) => {
-            const activeValue =
-              pendingConfigValues[option.id] ?? option.currentValue;
-            const activeChoice = option.choices.find(
-              (choice) => choice.value === activeValue,
-            );
-            const ungrouped = option.choices.filter((c) => !c.group);
-            const groupOrder: string[] = [];
-            const byGroup = new Map<string, typeof option.choices>();
-            for (const choice of option.choices) {
-              if (!choice.group) continue;
-              if (!byGroup.has(choice.group)) {
-                groupOrder.push(choice.group);
-                byGroup.set(choice.group, []);
-              }
-              byGroup.get(choice.group)!.push(choice);
-            }
-            return (
-              <label key={option.id} className="acp-config-item">
-                <span>
-                  {option.category === "model"
-                    ? "模型"
-                    : option.category === "thought_level"
-                      ? "思考强度"
-                      : option.name}
-                </span>
-                <select
-                  ref={optIdx === 0 ? firstConfigSelectRef : undefined}
-                  className="acp-config-select"
-                  aria-label={option.name}
-                  title={activeChoice?.name ?? activeValue}
-                  value={activeValue}
-                  disabled={
-                    !running ||
-                    busy ||
-                    switchingConfig ||
-                    snapshot.phase !== "ready" ||
-                    snapshot.busy
-                  }
-                  onChange={(event) =>
-                    void changeConfigOption(option.id, event.target.value)
-                  }
-                >
-                  {!activeChoice && activeValue ? (
-                    <option key={`cur-${activeValue}`} value={activeValue}>
-                      {activeValue}
-                    </option>
-                  ) : null}
-                  {ungrouped.map((choice) => (
-                    <option
-                      key={`opt-${choice.value}`}
-                      value={choice.value}
-                      title={choice.description ?? undefined}
-                    >
-                      {choice.name}
-                    </option>
-                  ))}
-                  {groupOrder.map((group) => (
-                    <optgroup key={`grp-${group}`} label={group}>
-                      {byGroup.get(group)!.map((choice) => (
-                        <option
-                          key={`opt-${choice.value}`}
-                          value={choice.value}
-                          title={choice.description ?? undefined}
-                        >
-                          {choice.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
-              </label>
-            );
-          })}
-        </div>
-      ) : null}
 
       {snapshot.error || actionError ? (
         <div className="terminal-problem" role="alert">
@@ -782,12 +988,47 @@ export default function AcpSessionView({
           {!feedEntries.length ? (
             <div className="acp-empty">
               {snapshot.phase === "connecting" ? (
-                <p>正在初始化 DeepSeek Harness ACP 会话…</p>
+                <div className="acp-welcome">
+                  <div className="acp-welcome-title">
+                    <span className="acp-welcome-mark" aria-hidden="true">
+                      ✦
+                    </span>
+                    <span>正在连接 {session.toolName}</span>
+                  </div>
+                  <p className="acp-welcome-copy">
+                    正在初始化原生 ACP 会话与沙箱上下文…
+                  </p>
+                </div>
               ) : (
-                <p>
-                  已通过原生 ACP 协议连接 {session.toolName}
-                  ，直接输入任务即可开始协作。
-                </p>
+                <div className="acp-welcome">
+                  <div className="acp-welcome-title">
+                    <span className="acp-welcome-mark" aria-hidden="true">
+                      ✦
+                    </span>
+                    <span>{session.toolName}</span>
+                    <span className="acp-welcome-badge">ACP</span>
+                  </div>
+                  <p className="acp-welcome-copy">
+                    直接在下方描述需求，模型可读取、检索与修改当前项目文件。
+                  </p>
+                  <div className="acp-welcome-path" title={session.projectPath}>
+                    工作目录：{session.projectPath}
+                  </div>
+                  <div className="acp-welcome-hints">
+                    <span>
+                      <kbd>/</kbd> 斜杠命令
+                    </span>
+                    <span>
+                      <kbd>@</kbd> 引用文件
+                    </span>
+                    <span>
+                      <kbd>Ctrl+V</kbd> 粘贴截图
+                    </span>
+                    <span>
+                      <kbd>Esc</kbd> 中断执行
+                    </span>
+                  </div>
+                </div>
               )}
             </div>
           ) : null}
@@ -876,6 +1117,9 @@ export default function AcpSessionView({
         focusRequest={focusRequest}
         availableCommands={snapshot.availableCommands ?? []}
         lastAssistantText={lastAssistantText}
+        footerLeft={configControls}
+        stopping={stopping}
+        stopUnconfirmed={stopUnconfirmed}
         onSendPrompt={handleSendPrompt}
         onCancelTurn={handleCancelTurn}
         onFocusConfig={handleFocusConfig}

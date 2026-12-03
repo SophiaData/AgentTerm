@@ -6,6 +6,7 @@ import {
   type ClipboardEvent as ReactClipboardEvent,
   type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
 } from "react";
 import { copyToClipboard } from "./AcpRichText";
 import type { AcpCommandSpec, AcpImageAttachment, AcpPhase } from "./types";
@@ -92,6 +93,9 @@ type Props = {
   focusRequest: number;
   availableCommands: AcpCommandSpec[];
   lastAssistantText: string | null;
+  footerLeft?: ReactNode;
+  stopping?: boolean;
+  stopUnconfirmed?: boolean;
   onSendPrompt: (
     text: string,
     images: AcpImageAttachment[],
@@ -112,6 +116,9 @@ const AcpComposer = memo(function AcpComposer({
   focusRequest,
   availableCommands,
   lastAssistantText,
+  footerLeft,
+  stopping = false,
+  stopUnconfirmed = false,
   onSendPrompt,
   onCancelTurn,
   onFocusConfig,
@@ -190,6 +197,27 @@ const AcpComposer = memo(function AcpComposer({
       inputRef.current?.focus();
     }
   }, [visible, focused, focusRequest, phase]);
+
+  useEffect(() => {
+    if (composingRef.current) return;
+    let raf = 0;
+    const syncHeight = () => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.style.height = "auto";
+      el.style.height = `${Math.min(180, Math.max(38, el.scrollHeight))}px`;
+    };
+    if (typeof requestAnimationFrame === "function") {
+      raf = requestAnimationFrame(syncHeight);
+    } else {
+      syncHeight();
+    }
+    return () => {
+      if (raf && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(raf);
+      }
+    };
+  }, [draft, visible, phase]);
 
   const slashMatch = draft.match(/^\/([^\s]*)$/);
   const atMatch = slashMatch ? null : detectAtMention(draft, caretPos);
@@ -680,55 +708,86 @@ const AcpComposer = memo(function AcpComposer({
             event.target.value = "";
           }}
         />
-        <textarea
-          ref={inputRef}
-          className="acp-input"
-          rows={3}
-          aria-label="发送消息给 DeepSeek Harness"
-          placeholder={
-            phase === "connecting"
-              ? "等待 ACP 就绪…"
-              : !running
-                ? "会话已结束"
-                : "输入需求（/ 命令 · @ 引用文件 · 粘贴/拖入图片 · Enter 发送）…"
-          }
-          value={draft}
-          disabled={!running || phase !== "ready" || busy}
-          onChange={(event) => {
-            const nextVal = event.target.value;
-            updateDraft(nextVal);
-            setCaretPos(event.target.selectionStart ?? nextVal.length);
-            setPopupIndex(0);
-            setPopupDismissedKey(null);
-          }}
-          onClick={(event) =>
-            setCaretPos(event.currentTarget.selectionStart ?? draft.length)
-          }
-          onKeyUp={(event) =>
-            setCaretPos(event.currentTarget.selectionStart ?? draft.length)
-          }
-          onPaste={handlePaste}
-          onKeyDown={handleKeyDown}
-          onCompositionStart={() => {
-            composingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            composingRef.current = false;
-          }}
-        />
-        <div className="acp-composer-actions">
-          <button
-            type="button"
-            className="ghost-button acp-attach-btn"
+        <div className="acp-composer-editor">
+          <textarea
+            ref={inputRef}
+            className="acp-input"
+            rows={1}
+            aria-label="发送消息给 DeepSeek Harness"
+            placeholder={
+              phase === "connecting"
+                ? "等待 ACP 就绪…"
+                : !running
+                  ? "会话已结束"
+                  : modelBusy
+                    ? "Agent 执行中… 可先编辑下一条草稿，按 Esc 停止本轮"
+                    : "输入需求（/ 命令 · @ 引用文件 · 粘贴/拖入图片 · Enter 发送）…"
+            }
+            value={draft}
             disabled={!running || phase !== "ready" || busy}
-            title="上传图片（也可直接粘贴截图或拖入图片）"
-            onClick={() => fileInputRef.current?.click()}
-          >
-            + 图片
-          </button>
-          <button type="submit" className="primary-button" disabled={!canSend}>
-            {sending ? "发送中…" : modelBusy ? "执行中…" : "发送"}
-          </button>
+            onChange={(event) => {
+              const nextVal = event.target.value;
+              updateDraft(nextVal);
+              setCaretPos(event.target.selectionStart ?? nextVal.length);
+              setPopupIndex(0);
+              setPopupDismissedKey(null);
+            }}
+            onClick={(event) =>
+              setCaretPos(event.currentTarget.selectionStart ?? draft.length)
+            }
+            onKeyUp={(event) =>
+              setCaretPos(event.currentTarget.selectionStart ?? draft.length)
+            }
+            onPaste={handlePaste}
+            onKeyDown={handleKeyDown}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+              const el = inputRef.current;
+              if (el) {
+                el.style.height = "auto";
+                el.style.height = `${Math.min(180, Math.max(38, el.scrollHeight))}px`;
+              }
+            }}
+          />
+        </div>
+        <div className="acp-composer-footer">
+          <div className="acp-composer-footer-left">{footerLeft}</div>
+          <div className="acp-composer-actions">
+            <button
+              type="button"
+              className="ghost-button acp-attach-btn"
+              disabled={!running || phase !== "ready" || busy}
+              title="上传图片（也可直接粘贴截图或拖入图片）"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              + 图片
+            </button>
+            {modelBusy && running ? (
+              <button
+                type="button"
+                className="danger-button"
+                disabled={stopping}
+                onClick={() => void onCancelTurn()}
+              >
+                {stopping
+                  ? stopUnconfirmed
+                    ? "等待停止确认"
+                    : "正在停止…"
+                  : "停止本轮"}
+              </button>
+            ) : (
+              <button
+                type="submit"
+                className="primary-button"
+                disabled={!canSend}
+              >
+                {sending ? "发送中…" : "发送"}
+              </button>
+            )}
+          </div>
         </div>
       </form>
     </div>

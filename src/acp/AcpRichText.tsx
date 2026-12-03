@@ -64,9 +64,16 @@ function splitCodeFences(source: string): Segment[] {
   return segments;
 }
 
+type TableAlign = "left" | "center" | "right";
+
+function isSafeLinkHref(rawUrl: string): boolean {
+  return /^(?:https?:\/\/|mailto:)/i.test(rawUrl.trim());
+}
+
 function renderInline(text: string): ReactNode[] {
   const nodes: ReactNode[] = [];
-  const tokenRegex = /(`[^`\n]+`|\*\*[^*\n]+\*\*)/g;
+  const tokenRegex =
+    /(`[^`\n]+`|\[[^\]\n]+\]\((?:[^()\s\n]|\([^()\s\n]*\))+\)|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^\s*\n](?:[^*\n]*[^\s*\n])?\*)/g;
   let lastIndex = 0;
   let key = 0;
   for (const match of text.matchAll(tokenRegex)) {
@@ -81,8 +88,40 @@ function renderInline(text: string): ReactNode[] {
           {token.slice(1, -1)}
         </code>,
       );
+    } else if (token.startsWith("[")) {
+      const linkMatch = token.match(
+        /^\[([^\]\n]+)\]\(((?:[^()\s\n]|\([^()\s\n]*\))+)\)$/,
+      );
+      const href = linkMatch?.[2].trim() ?? "";
+      if (linkMatch && isSafeLinkHref(href)) {
+        nodes.push(
+          <a
+            key={`lk-${key++}`}
+            className="acp-rich-link"
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            referrerPolicy="no-referrer"
+            title={href}
+          >
+            {linkMatch[1]}
+          </a>,
+        );
+      } else if (linkMatch) {
+        nodes.push(
+          <span key={`lk-${key++}`} className="acp-rich-file-ref" title={href}>
+            {linkMatch[1]}
+          </span>,
+        );
+      } else {
+        nodes.push(token);
+      }
     } else if (token.startsWith("**") && token.endsWith("**")) {
       nodes.push(<strong key={`b-${key++}`}>{token.slice(2, -2)}</strong>);
+    } else if (token.startsWith("~~") && token.endsWith("~~")) {
+      nodes.push(<del key={`d-${key++}`}>{token.slice(2, -2)}</del>);
+    } else if (token.startsWith("*") && token.endsWith("*")) {
+      nodes.push(<em key={`em-${key++}`}>{token.slice(1, -1)}</em>);
     }
     lastIndex = start + token.length;
   }
@@ -92,12 +131,78 @@ function renderInline(text: string): ReactNode[] {
   return nodes;
 }
 
+function splitTableCells(line: string): string[] {
+  let trimmed = line.trim();
+  if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith("|")) trimmed = trimmed.slice(0, -1);
+
+  const cells: string[] = [];
+  let current = "";
+  let inCode = false;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (ch === "\\" && i + 1 < trimmed.length && trimmed[i + 1] === "|") {
+      current += "|";
+      i += 1;
+      continue;
+    }
+    if (ch === "`") {
+      inCode = !inCode;
+      current += ch;
+      continue;
+    }
+    if (ch === "|" && !inCode) {
+      cells.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function parseTableSeparator(line: string): TableAlign[] | null {
+  if (!line.includes("|")) return null;
+  const cells = splitTableCells(line);
+  if (cells.length === 0) return null;
+  const aligns: TableAlign[] = [];
+  for (const cell of cells) {
+    if (!/^:?-{1,}:?$/.test(cell)) return null;
+    if (cell.startsWith(":") && cell.endsWith(":")) aligns.push("center");
+    else if (cell.endsWith(":")) aligns.push("right");
+    else aligns.push("left");
+  }
+  return aligns;
+}
+
+function renderListItem(item: string): ReactNode {
+  const trimmed = item.trim();
+  const taskMatch = trimmed.match(/^\[([ xX])\]\s+([\s\S]*)$/);
+  if (!taskMatch) return renderInline(item);
+  const checked = taskMatch[1].toLowerCase() === "x";
+  return (
+    <span className={`acp-rich-task${checked ? " is-checked" : ""}`}>
+      <span
+        className="acp-rich-task-box"
+        role="checkbox"
+        aria-checked={checked}
+        aria-label={checked ? "已完成" : "未完成"}
+      >
+        {checked ? "✓" : ""}
+      </span>
+      <span>{renderInline(taskMatch[2])}</span>
+    </span>
+  );
+}
+
 function renderTextBlocks(text: string, blockKeyPrefix: string): ReactNode[] {
   const lines = text.split("\n");
   const blocks: ReactNode[] = [];
   let listType: "ul" | "ol" | null = null;
   let listItems: string[] = [];
   let paraLines: string[] = [];
+  let quoteLines: string[] = [];
   let index = 0;
 
   const flushParagraph = () => {
@@ -121,7 +226,7 @@ function renderTextBlocks(text: string, blockKeyPrefix: string): ReactNode[] {
     blocks.push(
       <Tag key={`${blockKeyPrefix}-l-${index++}`} className="acp-rich-list">
         {listItems.map((item, itemIdx) => (
-          <li key={itemIdx}>{renderInline(item)}</li>
+          <li key={itemIdx}>{renderListItem(item)}</li>
         ))}
       </Tag>,
     );
@@ -129,11 +234,102 @@ function renderTextBlocks(text: string, blockKeyPrefix: string): ReactNode[] {
     listItems = [];
   };
 
-  for (const line of lines) {
+  const flushQuote = () => {
+    if (quoteLines.length === 0) return;
+    blocks.push(
+      <blockquote
+        key={`${blockKeyPrefix}-q-${index++}`}
+        className="acp-rich-quote"
+      >
+        {quoteLines.map((line, lineIdx) => (
+          <Fragment key={lineIdx}>
+            {lineIdx > 0 ? <br /> : null}
+            {renderInline(line)}
+          </Fragment>
+        ))}
+      </blockquote>,
+    );
+    quoteLines = [];
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+
+    // GFM Markdown table: header row + separator row
+    if (line.includes("|") && i + 1 < lines.length) {
+      const aligns = parseTableSeparator(lines[i + 1]);
+      if (aligns) {
+        const headers = splitTableCells(line);
+        if (headers.length === aligns.length) {
+          flushParagraph();
+          flushList();
+          flushQuote();
+          const rows: string[][] = [];
+          let rowIdx = i + 2;
+          while (rowIdx < lines.length) {
+            const candidate = lines[rowIdx];
+            if (candidate.trim() === "" || !candidate.includes("|")) break;
+            rows.push(splitTableCells(candidate));
+            rowIdx += 1;
+          }
+          i = rowIdx - 1;
+          blocks.push(
+            <div
+              key={`${blockKeyPrefix}-t-${index++}`}
+              className="acp-table-wrap"
+            >
+              <table className="acp-rich-table">
+                <thead>
+                  <tr>
+                    {headers.map((cell, cIdx) => (
+                      <th
+                        key={cIdx}
+                        style={{ textAlign: aligns[cIdx] ?? "left" }}
+                      >
+                        {renderInline(cell)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                {rows.length > 0 ? (
+                  <tbody>
+                    {rows.map((row, rIdx) => (
+                      <tr key={rIdx}>
+                        {headers.map((_, cIdx) => (
+                          <td
+                            key={cIdx}
+                            style={{ textAlign: aligns[cIdx] ?? "left" }}
+                          >
+                            {renderInline(row[cIdx] ?? "")}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                ) : null}
+              </table>
+            </div>,
+          );
+          continue;
+        }
+      }
+    }
+
+    if (/^\s*(?:[-*_]){3,}\s*$/.test(line)) {
+      flushParagraph();
+      flushList();
+      flushQuote();
+      blocks.push(
+        <hr key={`${blockKeyPrefix}-hr-${index++}`} className="acp-rich-hr" />,
+      );
+      continue;
+    }
+
     const heading = line.match(/^(#{1,4})\s+(.+)$/);
     if (heading) {
       flushParagraph();
       flushList();
+      flushQuote();
       blocks.push(
         <div
           key={`${blockKeyPrefix}-h-${index++}`}
@@ -148,6 +344,7 @@ function renderTextBlocks(text: string, blockKeyPrefix: string): ReactNode[] {
     const bullet = line.match(/^\s*[-*]\s+(.+)$/);
     if (bullet) {
       flushParagraph();
+      flushQuote();
       if (listType === "ol") flushList();
       listType = "ul";
       listItems.push(bullet[1]);
@@ -157,6 +354,7 @@ function renderTextBlocks(text: string, blockKeyPrefix: string): ReactNode[] {
     const ordered = line.match(/^\s*\d+\.\s+(.+)$/);
     if (ordered) {
       flushParagraph();
+      flushQuote();
       if (listType === "ul") flushList();
       listType = "ol";
       listItems.push(ordered[1]);
@@ -167,29 +365,25 @@ function renderTextBlocks(text: string, blockKeyPrefix: string): ReactNode[] {
     if (quote) {
       flushParagraph();
       flushList();
-      blocks.push(
-        <blockquote
-          key={`${blockKeyPrefix}-q-${index++}`}
-          className="acp-rich-quote"
-        >
-          {renderInline(quote[1])}
-        </blockquote>,
-      );
+      quoteLines.push(quote[1]);
       continue;
     }
 
     if (line.trim() === "") {
       flushParagraph();
       flushList();
+      flushQuote();
       continue;
     }
 
     flushList();
+    flushQuote();
     paraLines.push(line);
   }
 
   flushParagraph();
   flushList();
+  flushQuote();
   return blocks;
 }
 
