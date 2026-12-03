@@ -134,6 +134,7 @@ struct Occupancy {
     project_id: String,
     owner: Option<String>,
     managed: bool,
+    plan_task: bool,
     phase: &'static str,
     title: Option<String>,
     recovery_required: bool,
@@ -680,7 +681,8 @@ impl Delivery {
             .as_ref()
             .filter(|_| active_id.is_none() || workspace_scope.is_some())
             .map(|task| {
-                let document = if active_id.is_none() {
+                let plan_task = task.plan_reservation.is_some();
+                let document = if !plan_task && active_id.is_none() {
                     ledger
                         .document_store(&task.task_id, snapshot.generation)
                         .ok()
@@ -698,7 +700,8 @@ impl Delivery {
                     generation: snapshot.generation,
                     project_id: task.project_id.clone(),
                     owner: document.map(|document| document.plan.owner),
-                    managed: active_id.is_some(),
+                    managed: active_id.is_some() || plan_task,
+                    plan_task,
                     phase: task.phase.name(),
                     title,
                     recovery_required: task.owner_id != ledger.owner_id

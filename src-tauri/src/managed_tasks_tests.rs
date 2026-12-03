@@ -589,6 +589,187 @@ fn registration_change_invalidates_approval_at_the_same_project_path() {
 }
 
 #[test]
+fn managed_claim_is_atomic_idempotent_and_uses_the_shared_execution_slot() {
+    let (_dir, data, project, input) = fixture();
+    let store = SpecStore::at(&data).unwrap();
+    let state = TaskLedgerState::default();
+    let ledger_path = data.join("ledger.log");
+    state.configure(ledger_path.clone()).unwrap();
+    let registered = "a".repeat(64);
+    let saved = store.save(&project, input.clone()).unwrap();
+    let request = ClaimRequest {
+        request_id: input.request_id.clone(),
+        expected: saved.version(),
+        observed_ledger_revision: 0,
+        observed_generation: 0,
+    };
+    assert!(
+        store
+            .claim(&project, &registered, &state, &request)
+            .is_err()
+    );
+    assert!(!ledger_path.exists());
+    store
+        .approve(&project, &input.request_id, &request.expected, &registered)
+        .unwrap();
+    assert!(
+        store
+            .claim(&project, &"b".repeat(64), &state, &request)
+            .is_err()
+    );
+    let ledger = state.ledger().unwrap();
+    ledger.initialize().unwrap();
+    let wrong_revision = ClaimRequest {
+        request_id: request.request_id.clone(),
+        expected: request.expected.clone(),
+        observed_ledger_revision: 99,
+        observed_generation: 0,
+    };
+    assert!(
+        store
+            .claim(&project, &registered, &state, &wrong_revision)
+            .is_err()
+    );
+    assert!(ledger.history_snapshot().unwrap().active.is_none());
+    let first = store
+        .claim(&project, &registered, &state, &request)
+        .unwrap();
+    let raw = fs::read(&ledger_path).unwrap();
+    assert_eq!(first.ticket.generation, 1);
+    assert_eq!(first.dispatches.len(), 1);
+    assert_eq!(first.dispatches[0].attempt_no, 1);
+    assert_eq!(
+        first,
+        store
+            .claim(&project, &registered, &state, &request)
+            .unwrap()
+    );
+    assert_eq!(raw, fs::read(&ledger_path).unwrap());
+
+    assert!(matches!(
+        ledger.claim("other", "other-project", &state.owner_id),
+        Err(LedgerError::Occupied)
+    ));
+    assert!(
+        ledger
+            .cancel_reservation(
+                &state.owner_id,
+                &first.ticket.task_id,
+                1,
+                first.ticket.ledger_revision
+            )
+            .is_err()
+    );
+    assert!(
+        state
+            .current_store(&first.ticket.task_id, 1, first.ticket.ledger_revision, true)
+            .is_err()
+    );
+    ledger
+        .change_plan_reservation(&state.owner_id, &first.ticket, true)
+        .unwrap();
+    assert!(
+        store
+            .claim(&project, &registered, &state, &request)
+            .is_err()
+    );
+    assert!(observed_occupancy(&state).unwrap().active.is_none());
+}
+
+#[test]
+fn managed_claim_reopens_and_recovers_the_same_dispatch_without_reusing_old_ticket() {
+    let (_dir, data, project, input) = fixture();
+    let store = SpecStore::at(&data).unwrap();
+    let state = TaskLedgerState::default();
+    let path = data.join("ledger.log");
+    state.configure(path.clone()).unwrap();
+    let registration = "a".repeat(64);
+    let saved = store.save(&project, input.clone()).unwrap();
+    let approved = store
+        .approve(&project, &input.request_id, &saved.version(), &registration)
+        .unwrap();
+    let plan = approved
+        .approved_reservation(&saved.version(), &registration, 0)
+        .unwrap();
+    let gone_owner = "2147483647-1";
+    let before = state
+        .ledger()
+        .unwrap()
+        .claim_plan(
+            &saved.spec.task_id,
+            &saved.spec.project_id,
+            gone_owner,
+            0,
+            plan.clone(),
+        )
+        .unwrap();
+    let original = claim_view(&before, gone_owner).unwrap();
+    let restarted = TaskLedgerState::default();
+    restarted.configure(path.clone()).unwrap();
+    let after_restart = claim_view(
+        &observed_occupancy(&restarted).unwrap(),
+        &restarted.owner_id,
+    )
+    .unwrap();
+    assert!(after_restart.recovery_required);
+    assert_eq!(after_restart.ticket, original.ticket);
+    assert_eq!(after_restart.dispatches, original.dispatches);
+
+    let recovered = store
+        .recover_claim(&project, &registration, &restarted, &original.ticket, &plan)
+        .unwrap();
+    assert!(!recovered.recovery_required);
+    assert_eq!(recovered.ticket.generation, original.ticket.generation);
+    assert_eq!(recovered.dispatches, original.dispatches);
+    let ledger = restarted.ledger().unwrap();
+    assert!(
+        ledger
+            .change_plan_reservation(&restarted.owner_id, &original.ticket, true)
+            .is_err()
+    );
+    assert!(
+        ledger
+            .change_plan_reservation(&restarted.owner_id, &recovered.ticket, true)
+            .is_ok()
+    );
+}
+
+#[test]
+fn two_approved_projects_cannot_claim_the_same_ledger_version() {
+    let (_dir, data, project, input) = fixture();
+    let other = data.join("other");
+    fs::create_dir(&other).unwrap();
+    fs::copy(project.join("check.py"), other.join("check.py")).unwrap();
+    let store = SpecStore::at(&data).unwrap();
+    let state = TaskLedgerState::default();
+    state.configure(data.join("ledger.log")).unwrap();
+    let reg = "a".repeat(64);
+    let prepare = |path: &Path| {
+        let saved = store.save(path, input.clone()).unwrap();
+        store
+            .approve(path, &input.request_id, &saved.version(), &reg)
+            .unwrap();
+        ClaimRequest {
+            request_id: input.request_id.clone(),
+            expected: saved.version(),
+            observed_ledger_revision: 0,
+            observed_generation: 0,
+        }
+    };
+    let first_request = prepare(&project);
+    let second_request = prepare(&other);
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| store.claim(&project, &reg, &state, &first_request));
+        let second = scope.spawn(|| store.claim(&other, &reg, &state, &second_request));
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    assert_ne!(first.is_ok(), second.is_ok());
+    let occupied = observed_occupancy(&state).unwrap();
+    assert_eq!(occupied.generation, 1);
+    assert_eq!(occupied.revision, 1);
+}
+
+#[test]
 fn claim_check_binds_the_current_approval_without_creating_occupancy() {
     let (_dir, data, project, mut input) = fixture();
     let ledger_path = data.join("agentterm-main-task-ledger.log");

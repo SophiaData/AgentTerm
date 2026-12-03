@@ -55,6 +55,15 @@ export type ClaimCheck =
   | { status: "occupied" }
   | { status: "unavailable"; reason: string };
 
+export interface ManagedClaim {
+  ticket: { taskId: string; generation: number; ledgerRevision: number };
+  projectId: string;
+  requestId: string;
+  planRevision: number;
+  recoveryRequired: boolean;
+  reserved: boolean;
+}
+
 export interface PlanView {
   spec: {
     taskId: string;
@@ -132,6 +141,35 @@ export function confirmPlan(projectId: string, view: PlanView) {
     requestId: view.spec.input.requestId,
     expected: version(view),
   });
+}
+
+export function readManagedClaim() {
+  return invoke<ManagedClaim | null>("read_managed_task_claim", {});
+}
+
+export function claimPlan(projectId: string, view: PlanView) {
+  const check = view.claimCheck;
+  if (view.state !== "approved" || check?.status !== "available") {
+    throw new Error("请重新核对当前方案和执行位置。");
+  }
+  return invoke<ManagedClaim>("claim_managed_task", {
+    projectId,
+    request: {
+      requestId: view.spec.input.requestId,
+      expected: version(view),
+      observedLedgerRevision: check.binding.observedLedgerRevision,
+      observedGeneration: check.binding.observedGeneration,
+    },
+  });
+}
+
+export function recoverManagedClaim(ticket: ManagedClaim["ticket"]) {
+  return invoke<ManagedClaim>("recover_managed_task_claim", { ticket });
+}
+
+export async function cancelManagedClaim(ticket: ManagedClaim["ticket"]) {
+  await invoke<void>("cancel_managed_task_claim", { ticket });
+  return null;
 }
 
 export const planError = (error: unknown) =>

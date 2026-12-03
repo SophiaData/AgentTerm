@@ -3,6 +3,7 @@ export type MainTask = {
   projectId: string;
   phase: string;
   recoveryRequired: boolean;
+  managedPlan?: boolean;
 };
 export type Step = { id: string; title: string; assignee: string };
 export type AttemptEvent = {

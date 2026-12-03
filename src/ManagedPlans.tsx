@@ -1,13 +1,24 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import ManagedPlanEditor from "./ManagedPlanEditor";
 import {
+  cancelManagedClaim,
+  claimPlan,
   confirmPlan,
   createDraft,
   listPlans,
   planError,
+  readManagedClaim,
   readPlan,
+  recoverManagedClaim,
   savePlan,
   type PlanDraft,
+  type ManagedClaim,
   type PlanList,
   type PlanView,
 } from "./managedPlan";
@@ -153,11 +164,19 @@ function ProjectPlans({
   projects,
   onProject,
   onBack,
+  claim,
+  claimPanel,
+  claimChange,
+  onClaim,
 }: {
   project: Project;
   projects: Project[];
   onProject: (id: string) => void;
   onBack: () => void;
+  claim: ManagedClaim | null;
+  claimPanel: ReactNode;
+  claimChange: number;
+  onClaim: (projectId: string, view: PlanView) => Promise<void>;
 }) {
   const [reloadList, setReloadList] = useState(0);
   const [catalog, setCatalog] = useState<PlanList | null>(null);
@@ -172,6 +191,7 @@ function ProjectPlans({
   const inFlight = useRef(false);
   const region = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const lastClaimChange = useRef(claimChange);
   const projectId = project.id;
   const requestId = view?.spec.input.requestId;
   const isEditing = !!draft;
@@ -231,6 +251,13 @@ function ProjectPlans({
     }, true);
   }
 
+  useEffect(() => {
+    if (lastClaimChange.current !== claimChange && !inFlight.current) {
+      lastClaimChange.current = claimChange;
+      if (view && !draft) open(view.spec.input.requestId);
+    }
+  });
+
   function edit(input = view?.spec.input) {
     setError("");
     setFeedback("");
@@ -285,6 +312,20 @@ function ProjectPlans({
     }, true);
   }
 
+  function claimCurrent(plan: PlanView) {
+    if (needsReload || claim || plan.claimCheck?.status !== "available") return;
+    void run(async () => {
+      await onClaim(projectId, plan);
+      const refreshed = await readPlan(projectId, plan.spec.input.requestId);
+      if (
+        refreshed.spec.taskId !== plan.spec.taskId ||
+        refreshed.spec.projectId !== projectId
+      )
+        throw new Error("领取后读取的任务身份不一致，请重新读取。");
+      setView(refreshed);
+    }, true);
+  }
+
   function closeDetail() {
     setView(null);
     setDraft(null);
@@ -329,6 +370,7 @@ function ProjectPlans({
             </button>
           )}
         </header>
+        {claimPanel}
         {draft ? (
           <ManagedPlanEditor
             draft={draft}
@@ -385,7 +427,11 @@ function ProjectPlans({
                     <button
                       type="button"
                       className="ghost-button"
-                      disabled={busy || needsReload}
+                      disabled={
+                        busy ||
+                        needsReload ||
+                        claim?.ticket.taskId === view.spec.taskId
+                      }
                       onClick={() => edit()}
                     >
                       编辑方案
@@ -400,6 +446,16 @@ function ProjectPlans({
                         onClick={() => approve(view)}
                       >
                         确认方案
+                      </button>
+                    )}
+                    {view.claimCheck?.status === "available" && !claim && (
+                      <button
+                        type="button"
+                        className="primary-button"
+                        disabled={busy || needsReload}
+                        onClick={() => claimCurrent(view)}
+                      >
+                        领取任务
                       </button>
                     )}
                   </>
@@ -494,6 +550,120 @@ export default function ManagedPlans({
   loading: boolean;
 }) {
   const [projectId, setProjectId] = useState(preferredProjectId);
+  const [claim, setClaim] = useState<ManagedClaim | null>(null);
+  const [claimError, setClaimError] = useState("");
+  const [claimBusy, setClaimBusy] = useState(false);
+  const [claimChange, setClaimChange] = useState(0);
+  const claimRead = useRef(0);
+  const changing = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    const id = ++claimRead.current;
+    void readManagedClaim().then(
+      (value) => {
+        if (id === claimRead.current) setClaim(value);
+      },
+      (error: unknown) => {
+        if (id === claimRead.current) setClaimError(planError(error));
+      },
+    );
+    return () => {
+      mounted.current = false;
+      claimRead.current++;
+    };
+  }, []);
+
+  async function changeClaim(
+    action: () => Promise<ManagedClaim | null>,
+    fromDetail = false,
+  ) {
+    if (changing.current) throw new Error("正在核对本次领取，请稍等。");
+    changing.current = true;
+    claimRead.current++;
+    setClaimBusy(true);
+    setClaimError("");
+    try {
+      const updated = await action();
+      if (mounted.current) {
+        setClaim(updated);
+        if (!fromDetail) setClaimChange((change) => change + 1);
+      }
+    } catch (error) {
+      if (mounted.current) {
+        setClaimError(planError(error));
+        try {
+          const current = await readManagedClaim();
+          if (mounted.current) setClaim(current);
+        } catch {
+          // Preserve the most recently verified claim when the readback fails.
+        }
+      }
+      throw error;
+    } finally {
+      changing.current = false;
+      if (mounted.current) setClaimBusy(false);
+    }
+  }
+
+  const claimPanel = (claim || claimError) && (
+    <section className="task-notice" aria-label="本机领取记录">
+      {claim && (
+        <>
+          <p role="status">
+            {claim.recoveryRequired ? "上次领取待核实" : "任务方案已领取"}
+            {" · 版本 "}
+            {claim.planRevision}
+          </p>
+          {claim.reserved && (
+            <div className="action-row">
+              {claim.recoveryRequired && (
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={claimBusy}
+                  onClick={() =>
+                    void changeClaim(() =>
+                      recoverManagedClaim(claim.ticket),
+                    ).catch(() => {})
+                  }
+                >
+                  接回领取
+                </button>
+              )}
+              <button
+                type="button"
+                className="ghost-button"
+                disabled={claimBusy}
+                onClick={() =>
+                  void changeClaim(() =>
+                    cancelManagedClaim(claim.ticket),
+                  ).catch(() => {})
+                }
+              >
+                取消领取
+              </button>
+            </div>
+          )}
+        </>
+      )}
+      {claimError && (
+        <>
+          <p className="inline-error" role="alert">
+            {claimError}
+          </p>
+          <button
+            type="button"
+            className="ghost-button"
+            disabled={claimBusy}
+            onClick={() => void changeClaim(readManagedClaim).catch(() => {})}
+          >
+            重新读取领取状态
+          </button>
+        </>
+      )}
+    </section>
+  );
   const project = projects.find((item) => item.id === projectId) ?? projects[0];
   if (project)
     return (
@@ -503,6 +673,10 @@ export default function ManagedPlans({
         projects={projects}
         onProject={setProjectId}
         onBack={onBack}
+        claim={claim}
+        claimChange={claimChange}
+        claimPanel={claimPanel}
+        onClaim={(id, plan) => changeClaim(() => claimPlan(id, plan), true)}
       />
     );
   return (
@@ -512,6 +686,7 @@ export default function ManagedPlans({
           返回工作
         </button>
         <h1>任务方案</h1>
+        {claimPanel}
         {loading ? (
           <p role="status">正在读取项目…</p>
         ) : (

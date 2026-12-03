@@ -1218,6 +1218,7 @@ mod tests {
             project_id: "project".into(),
             owner: None,
             managed: false,
+            plan_task: false,
             phase: "waitingInput",
             title: None,
             recovery_required: false,

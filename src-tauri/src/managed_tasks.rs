@@ -1,10 +1,9 @@
 //! M1 task specifications: immutable documents, script contracts and host logs.
-//! Saving a specification grants neither execution nor approval. Legacy tasks
-//! and the global execution ledger are deliberately not migrated here.
+//! Saving a specification grants neither execution nor approval.
 use crate::{journal, projects::ProjectStore, task_acceptance::*};
 use crate::{
     task_commands::TaskLedgerState,
-    task_ledger::{LedgerError, Snapshot},
+    task_ledger::{LedgerError, ManagedClaimTicket, PlanReservation, Snapshot},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,7 +17,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 const RECORD_LIMIT: u64 = 1024 * 1024;
 const LOG_LIMIT: u64 = 1024 * 1024;
 const TASK_LIMIT: usize = 1000;
-const PLAN_LIMIT: u32 = 32;
+pub(crate) const PLAN_LIMIT: u32 = 32;
 const PLAN_CONFLICT: &str = "方案已变化，请重新读取当前版本";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,6 +247,39 @@ struct ClaimBinding {
     initial_item_ids: Vec<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClaimRequest {
+    request_id: String,
+    expected: PlanVersion,
+    observed_ledger_revision: u64,
+    observed_generation: u64,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedClaimView {
+    ticket: ManagedClaimTicket,
+    project_id: String,
+    request_id: String,
+    plan_revision: u32,
+    recovery_required: bool,
+    reserved: bool,
+    dispatches: Vec<DispatchIdentity>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DispatchIdentity {
+    dispatch_id: String,
+    task_id: String,
+    item_id: String,
+    generation: u64,
+    plan_revision: u32,
+    attempt_no: u32,
+    request_id: String,
+}
+
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpecList {
@@ -265,6 +297,19 @@ struct SpecListEntry {
 }
 
 impl SpecView {
+    fn initial_item_ids(&self) -> Vec<String> {
+        let mut ids = self
+            .spec
+            .input
+            .items
+            .iter()
+            .filter(|item| item.depends_on.is_empty())
+            .map(|item| item.id.clone())
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids
+    }
+
     fn version(&self) -> PlanVersion {
         PlanVersion {
             task_id: self.spec.task_id.clone(),
@@ -283,32 +328,90 @@ impl SpecView {
         }
         self.claim_check = Some(match observed_occupancy(ledger) {
             Ok(snapshot) if snapshot.active.is_some() => ClaimCheck::Occupied,
-            Ok(snapshot) => {
-                let mut initial_item_ids = self
-                    .spec
-                    .input
-                    .items
-                    .iter()
-                    .filter(|item| item.depends_on.is_empty())
-                    .map(|item| item.id.clone())
-                    .collect::<Vec<_>>();
-                initial_item_ids.sort_unstable();
-                ClaimCheck::Available {
-                    binding: ClaimBinding {
-                        plan: approval.plan.clone(),
-                        project_registration_id: registration.into(),
-                        contract_revision: approval.contract_revision,
-                        contract_digest: approval.contract_digest.clone(),
-                        observed_ledger_revision: snapshot.revision,
-                        observed_generation: snapshot.generation,
-                        initial_item_ids,
-                    },
-                }
-            }
+            Ok(snapshot) => ClaimCheck::Available {
+                binding: ClaimBinding {
+                    plan: approval.plan.clone(),
+                    project_registration_id: registration.into(),
+                    contract_revision: approval.contract_revision,
+                    contract_digest: approval.contract_digest.clone(),
+                    observed_ledger_revision: snapshot.revision,
+                    observed_generation: snapshot.generation,
+                    initial_item_ids: self.initial_item_ids(),
+                },
+            },
             Err(reason) => ClaimCheck::Unavailable { reason },
         });
         self
     }
+
+    fn approved_reservation(
+        &self,
+        expected: &PlanVersion,
+        registration: &str,
+        observed_ledger_revision: u64,
+    ) -> Result<PlanReservation, String> {
+        check_approval(self, expected, registration)?;
+        let approval = self
+            .approval
+            .as_ref()
+            .filter(|_| self.state == "approved")
+            .ok_or("请确认当前方案后再领取任务")?;
+        Ok(PlanReservation {
+            schema_version: 1,
+            spec_request_id: self.spec.input.request_id.clone(),
+            plan_revision: approval.plan.revision,
+            plan_digest: approval.plan.plan_digest.clone(),
+            project_registration_id: approval.project_registration_id.clone(),
+            contract_revision: approval.contract_revision,
+            contract_digest: approval.contract_digest.clone(),
+            observed_ledger_revision,
+            initial_item_ids: self.initial_item_ids(),
+        })
+    }
+}
+
+fn claim_view(snapshot: &Snapshot, owner: &str) -> Option<ManagedClaimView> {
+    let active = snapshot.active.as_ref()?;
+    let plan = active.plan_reservation.as_ref()?;
+    let task_id = &active.task_id;
+    let generation = snapshot.generation;
+    let plan_revision = plan.plan_revision;
+    let attempt_no = 1;
+    let dispatches = plan
+        .initial_item_ids
+        .iter()
+        .map(|item_id| {
+            let identity = hash(
+                format!(
+                    "v1\0{task_id}\0{generation}\0{plan_revision}\0{}\0{item_id}\0{attempt_no}",
+                    plan.plan_digest,
+                )
+                .as_bytes(),
+            );
+            DispatchIdentity {
+                dispatch_id: format!("dispatch-{identity}"),
+                request_id: format!("request-{identity}"),
+                task_id: task_id.clone(),
+                item_id: item_id.clone(),
+                generation,
+                plan_revision,
+                attempt_no,
+            }
+        })
+        .collect();
+    Some(ManagedClaimView {
+        ticket: ManagedClaimTicket {
+            task_id: task_id.clone(),
+            generation,
+            ledger_revision: snapshot.revision,
+        },
+        project_id: active.project_id.clone(),
+        request_id: plan.spec_request_id.clone(),
+        plan_revision,
+        recovery_required: active.owner_id != owner,
+        reserved: active.phase.is_reserved(),
+        dispatches,
+    })
 }
 
 fn observed_occupancy(ledger: &TaskLedgerState) -> Result<Snapshot, String> {
@@ -373,7 +476,7 @@ fn install_exact(path: &Path, contents: &[u8]) -> Result<(), String> {
     journal::sync_parent(path).map_err(storage_error)
 }
 
-fn task_identity(project: &str, request: &str) -> String {
+pub(crate) fn task_identity(project: &str, request: &str) -> String {
     format!(
         "managed-{}",
         hash(format!("{project}\0{request}").as_bytes())
@@ -605,6 +708,65 @@ impl SpecStore {
         let _lock = self.locked(false)?;
         let (dir, spec) = self.base(project, request_id)?;
         Self::read_locked(&dir, spec, revision)
+    }
+
+    fn claim(
+        &self,
+        project: &Path,
+        registration: &str,
+        ledger: &TaskLedgerState,
+        request: &ClaimRequest,
+    ) -> Result<ManagedClaimView, String> {
+        let _lock = self.locked(false)?;
+        let (dir, spec) = self.base(project, &request.request_id)?;
+        let view = Self::read_locked(&dir, spec, None)?;
+        let plan = view.approved_reservation(
+            &request.expected,
+            registration,
+            request.observed_ledger_revision,
+        )?;
+        let snapshot = ledger
+            .ledger()?
+            .claim_plan(
+                &view.spec.task_id,
+                &view.spec.project_id,
+                &ledger.owner_id,
+                request.observed_generation,
+                plan,
+            )
+            .map_err(|error| error.to_string())?;
+        claim_view(&snapshot, &ledger.owner_id).ok_or("领取回执缺失，请重新读取".into())
+    }
+
+    fn recover_claim(
+        &self,
+        project: &Path,
+        registration: &str,
+        ledger: &TaskLedgerState,
+        ticket: &ManagedClaimTicket,
+        stored_plan: &PlanReservation,
+    ) -> Result<ManagedClaimView, String> {
+        let _lock = self.locked(false)?;
+        let (dir, spec) = self.base(project, &stored_plan.spec_request_id)?;
+        let view = Self::read_locked(&dir, spec, None)?;
+        let expected = PlanVersion {
+            task_id: ticket.task_id.clone(),
+            revision: stored_plan.plan_revision,
+            plan_digest: stored_plan.plan_digest.clone(),
+        };
+        if &view.approved_reservation(
+            &expected,
+            registration,
+            stored_plan.observed_ledger_revision,
+        )? != stored_plan
+        {
+            return Err("原领取的方案或验收契约已变化，请核实后取消原领取".into());
+        }
+        let snapshot = ledger
+            .ledger()?
+            .change_plan_reservation(&ledger.owner_id, ticket, false)
+            .map_err(|error| error.to_string())?;
+        claim_view(&snapshot, &ledger.owner_id).ok_or("接回回执缺失，请重新读取".into())
     }
 
     fn list(&self, project: &Path) -> Result<SpecList, String> {
@@ -1128,6 +1290,74 @@ pub fn revise_managed_task_spec(
                 .for_registration(registration, &ledger))
         },
     )
+}
+
+#[tauri::command(async)]
+pub fn read_managed_task_claim(
+    ledger: tauri::State<'_, TaskLedgerState>,
+) -> Result<Option<ManagedClaimView>, String> {
+    Ok(claim_view(&observed_occupancy(&ledger)?, &ledger.owner_id))
+}
+
+#[tauri::command(async)]
+pub fn claim_managed_task(
+    app: tauri::AppHandle,
+    projects: tauri::State<'_, ProjectStore>,
+    ledger: tauri::State<'_, TaskLedgerState>,
+    project_id: String,
+    request: ClaimRequest,
+) -> Result<ManagedClaimView, String> {
+    let root = app.path().local_data_dir().map_err(storage_error)?;
+    crate::project_context::with_registered_task_project(
+        &root,
+        &projects,
+        &project_id,
+        |path, _, registration| SpecStore::at(&root)?.claim(path, registration, &ledger, &request),
+    )
+}
+
+#[tauri::command(async)]
+pub fn recover_managed_task_claim(
+    app: tauri::AppHandle,
+    projects: tauri::State<'_, ProjectStore>,
+    ledger: tauri::State<'_, TaskLedgerState>,
+    ticket: ManagedClaimTicket,
+) -> Result<ManagedClaimView, String> {
+    let snapshot = observed_occupancy(&ledger)?;
+    let active = snapshot
+        .active
+        .as_ref()
+        .filter(|active| {
+            active.task_id == ticket.task_id
+                && snapshot.generation == ticket.generation
+                && snapshot.revision == ticket.ledger_revision
+        })
+        .ok_or("领取状态已变化，请重新读取")?;
+    let stored_plan = active
+        .plan_reservation
+        .as_ref()
+        .ok_or("找不到已领取的任务方案")?;
+    let root = app.path().local_data_dir().map_err(storage_error)?;
+    crate::project_context::with_registered_task_project(
+        &root,
+        &projects,
+        &active.project_id,
+        |path, _, registration| {
+            SpecStore::at(&root)?.recover_claim(path, registration, &ledger, &ticket, stored_plan)
+        },
+    )
+}
+
+#[tauri::command(async)]
+pub fn cancel_managed_task_claim(
+    ledger: tauri::State<'_, TaskLedgerState>,
+    ticket: ManagedClaimTicket,
+) -> Result<(), String> {
+    ledger
+        .ledger()?
+        .change_plan_reservation(&ledger.owner_id, &ticket, true)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]

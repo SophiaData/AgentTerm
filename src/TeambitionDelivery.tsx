@@ -282,6 +282,7 @@ interface View {
     projectId?: string;
     owner?: string | null;
     managed: boolean;
+    planTask?: boolean;
     phase: string;
     title: string | null;
     recoveryRequired: boolean;
@@ -1734,12 +1735,16 @@ export default function TeambitionDelivery({
   const occupantTitle =
     active?.task.source.title ??
     occupancy?.title ??
-    (manual ? "本地任务" : "Teambition 任务");
+    (occupancy?.planTask
+      ? "已领取的任务方案"
+      : manual
+        ? "本地任务"
+        : "Teambition 任务");
   const occupantStatus = occupancy?.recoveryRequired
     ? "重启后待核实"
     : active
       ? taskStatus(active, view)
-      : occupancy?.managed
+      : occupancy?.managed && !occupancy.planTask
         ? "状态待核实"
         : occupancy
           ? (phaseLabels[occupancy.phase] ?? occupancy.phase)
@@ -2494,6 +2499,15 @@ export default function TeambitionDelivery({
                   >
                     查看本地任务
                     <DeliveryIcon name="right" />
+                  </button>
+                )}
+                {occupancy?.planTask && onOpenManagedPlans && (
+                  <button
+                    type="button"
+                    className="delivery-toolbar-button"
+                    onClick={onOpenManagedPlans}
+                  >
+                    查看任务方案
                   </button>
                 )}
                 {active && (

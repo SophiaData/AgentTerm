@@ -25,16 +25,22 @@ def _ledger_files(driver, root):
             for path in root.glob("agentterm-main-task-ledger.log*")}
 
 
-def _choose_confirmation(driver, detail, old_title, action):
+def _choose_confirmation(driver, detail, old_title, action, version=1):
     _click(driver, detail, "确认方案")
     hwnd = driver.wait("AgentTerm native plan confirmation", lambda:
                        driver.find_window("AgentTerm 方案确认", picker=True))
     dialog = driver.wrapper(hwnd)
-    fields = driver.require_text(dialog, f"任务：{old_title}", "方案版本：1")
+    fields = driver.require_text(dialog, f"任务：{old_title}", f"方案版本：{version}")
     driver.click(driver.control(dialog, action, "Button"), hwnd)
     driver.wait("native plan confirmation closes", lambda:
                 driver.find_window("AgentTerm 方案确认", picker=True) is None)
     return fields
+
+
+def _occupancy(path):
+    fields = path.read_text(encoding="utf-8").splitlines()[-1].split("\t")
+    return dict(revision=int(fields[0]), generation=int(fields[1]), phase=fields[2],
+                plan=json.loads(fields[6]) if len(fields) == 8 else None)
 
 
 def save_before_restart(driver, helpers):
@@ -122,13 +128,24 @@ def save_before_restart(driver, helpers):
             or revised["input"]["acceptance"]["checks"][0]["script"]["sha256"] != driver.sha256(script)):
         raise ValueError("Revising did not preserve the original plan and freeze the current file")
     driver.screenshot("m1-01-revised", driver.main)
+    driver.stage("m1-claim-approved-revision")
+    _choose_confirmation(driver, detail, revised_name, "批准方案", 2)
+    driver.require_text(detail, "方案已批准", "核对时本机执行位置空闲。")
+    _click(driver, detail, "领取任务")
+    driver.require_text(region, "任务方案已领取 · 版本 2")
+    ledger_file = file.parent / "agentterm-main-task-ledger.log"
+    claim = _occupancy(ledger_file)
+    if (claim["phase"] != "reserved" or claim["plan"]["planRevision"] != 2
+            or claim["plan"]["planDigest"] != revised["planDigest"]
+            or claim["plan"]["initialItemIds"] != ["work"]):
+        raise ValueError("Shared ledger failed to reserve the approved plan")
     driver.state["m1ManagedPlans"] = dict(
         status="saved", first=dict(process=owner, title=name, revisedTitle=revised_name,
                                   taskId=task.name, firstDigest=first_digest,
                                   revisionDigest=driver.sha256(revised_path),
                                   eventDigest=driver.sha256(task / "events.jsonl"),
                                   cancellationDialog=canceled, approvalDialog=approved,
-                                  claimCheckDisplayed=claim_check))
+                                  claimCheckDisplayed=claim_check, claim=claim))
     driver.persist()
 
 
@@ -141,7 +158,22 @@ def verify_after_restart(driver, helpers):
     region = _open_plans(driver, helpers)
     _click(driver, region, saved["revisedTitle"])
     detail = driver.control(region, "任务方案详情")
-    driver.require_text(detail, "待批准", "验收契约 · 版本 2")
+    driver.require_text(detail, "方案已批准", "验收契约 · 版本 2")
+    driver.require_text(region, "上次领取待核实 · 版本 2")
+    ledger_file = file.parent / "agentterm-main-task-ledger.log"
+    if _occupancy(ledger_file) != saved["claim"]:
+        raise ValueError("Restart changed the retained claim")
+    _click(driver, region, "接回领取")
+    driver.require_text(region, "任务方案已领取 · 版本 2")
+    recovered = _occupancy(ledger_file)
+    if recovered != dict(saved["claim"], phase="recoveredReserved",
+                         revision=saved["claim"]["revision"] + 1):
+        raise ValueError("Recovery did not keep the original generation and plan")
+    _click(driver, region, "取消领取")
+    driver.require_text(detail, "核对时本机执行位置空闲。")
+    canceled = _occupancy(ledger_file)
+    if canceled != dict(recovered, phase="idle", plan=None, revision=recovered["revision"] + 1):
+        raise ValueError("Canceling the claim did not release its execution slot")
     combo = driver.control(detail, "方案版本", "ComboBox")
     driver.foreground(driver.main)
     combo.element_info.element.SetFocus()
@@ -157,5 +189,6 @@ def verify_after_restart(driver, helpers):
             or driver.sha256(task / "events.jsonl") != saved["eventDigest"]):
         raise ValueError("Opening history changed the saved snapshots or events")
     driver.screenshot("m1-02-history", driver.main)
-    receipt.update(status="passed", reopened=dict(process=owner, displayed=displayed))
+    receipt.update(status="passed", reopened=dict(process=owner, displayed=displayed,
+                                                   recovered=recovered, canceled=canceled))
     driver.persist()

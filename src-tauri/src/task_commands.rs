@@ -39,6 +39,7 @@ pub struct ActiveTaskView {
     pub project_id: String,
     pub phase: String,
     pub recovery_required: bool,
+    pub managed_plan: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -204,6 +205,7 @@ impl TaskLedgerState {
                     project_id: task.project_id,
                     phase: task.phase.name().to_string(),
                     recovery_required,
+                    managed_plan: task.plan_reservation.is_some(),
                 }
             }),
         }
@@ -250,11 +252,9 @@ impl TaskLedgerState {
         let snapshot = ledger
             .snapshot_with_retry()
             .map_err(|error| error.to_string())?;
-        if snapshot
-            .active
-            .as_ref()
-            .is_some_and(|active| crate::delivery::is_managed(&active.task_id))
-        {
+        if snapshot.active.as_ref().is_some_and(|active| {
+            active.plan_reservation.is_some() || crate::delivery::is_managed(&active.task_id)
+        }) {
             return Ok(WorkbenchView {
                 ledger: self.view(snapshot),
                 document: None,
@@ -580,6 +580,9 @@ impl TaskLedgerState {
             || snapshot.revision != revision
         {
             return Err("任务代次或版本已变化，请刷新".into());
+        }
+        if active.plan_reservation.is_some() {
+            return Err("请在任务方案中核对此项领取".into());
         }
         if require_owner
             && (active.owner_id != self.owner_id || active.phase == Phase::RecoveryRequired)
@@ -955,6 +958,7 @@ mod tests {
                 project_id: "project-1".to_string(),
                 owner_id: "previous-process".to_string(),
                 phase: Phase::Reserved,
+                plan_reservation: None,
             }),
         });
         assert!(result.active.unwrap().recovery_required);
@@ -1567,6 +1571,7 @@ mod tests {
                     project_id: project_path.clone(),
                     owner_id: "owner".into(),
                     phase: Phase::Reserved,
+                    plan_reservation: None,
                 }),
             },
             Document {

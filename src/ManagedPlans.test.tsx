@@ -11,7 +11,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import ManagedPlans from "./ManagedPlans";
-import type { PlanInput, PlanView } from "./managedPlan";
+import type { ManagedClaim, PlanInput, PlanView } from "./managedPlan";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -105,6 +105,7 @@ afterEach(() => {
 
 it("creates a project task through the form and reads only the requested script hash", async () => {
   invoke.mockImplementation(async (command: string, args) => {
+    if (command === "read_managed_task_claim") return null;
     if (command === "list_managed_task_specs")
       return { entries: [], unavailable: 0 };
     if (command === "read_managed_task_file_digests")
@@ -142,6 +143,7 @@ it("creates a project task through the form and reads only the requested script 
 it("revises with the version shown, retains the frozen contract, and opens history as read-only", async () => {
   const updated = { ...input, title: "新标题" };
   invoke.mockImplementation(async (command: string, args) => {
+    if (command === "read_managed_task_claim") return null;
     if (command === "list_managed_task_specs") return catalog();
     if (command === "read_managed_task_spec")
       return args.revision === 1
@@ -201,6 +203,7 @@ it("leaves a canceled confirmation pending, then shows the host approval and its
   let decisions = 0;
   let reads = 0;
   invoke.mockImplementation(async (command: string) => {
+    if (command === "read_managed_task_claim") return null;
     if (command === "list_managed_task_specs") return catalog();
     if (command === "read_managed_task_spec")
       return ++reads === 1
@@ -239,6 +242,7 @@ it("leaves a canceled confirmation pending, then shows the host approval and its
 it("refreshes occupancy and distinguishes an occupied slot from a failed check", async () => {
   let reads = 0;
   invoke.mockImplementation(async (command: string) => {
+    if (command === "read_managed_task_claim") return null;
     if (command === "list_managed_task_specs") return catalog();
     if (command === "read_managed_task_spec") {
       const approved: PlanView = { ...snapshot(), state: "approved" };
@@ -263,6 +267,7 @@ it("refreshes occupancy and distinguishes an occupied slot from a failed check",
 it("blocks repeated confirmation after a stale response and increments a refreshed contract only once", async () => {
   let reads = 0;
   invoke.mockImplementation(async (command: string, args) => {
+    if (command === "read_managed_task_claim") return null;
     if (command === "list_managed_task_specs") return catalog();
     if (command === "read_managed_task_spec") return snapshot(input, ++reads);
     if (command === "confirm_managed_task_plan")
@@ -308,12 +313,14 @@ it("blocks repeated confirmation after a stale response and increments a refresh
 
 it("ignores a list response that arrives after switching to a different project", async () => {
   let oldList: (value: ReturnType<typeof catalog>) => void = () => {};
-  invoke.mockImplementation(async (_command: string, args) =>
-    args.projectId === first.id
-      ? new Promise((resolve) => {
-          oldList = resolve;
-        })
-      : catalog({ ...input, title: "第二个项目的方案" }),
+  invoke.mockImplementation(async (command: string, args) =>
+    command === "read_managed_task_claim"
+      ? null
+      : args.projectId === first.id
+        ? new Promise((resolve) => {
+            oldList = resolve;
+          })
+        : catalog({ ...input, title: "第二个项目的方案" }),
   );
   mount([first, second]);
   await waitFor(() =>
@@ -329,4 +336,90 @@ it("ignores a list response that arrives after switching to a different project"
   ).toBeDefined();
   await act(async () => oldList(catalog()));
   expect(screen.queryByRole("button", { name: input.title })).toBeNull();
+});
+
+it("claims the observed version and releases only the returned ticket", async () => {
+  const plan = { taskId: "managed-test", revision: 1, planDigest: "digest-1" };
+  const claim: ManagedClaim = {
+    ticket: { taskId: plan.taskId, generation: 1, ledgerRevision: 1 },
+    projectId: first.id,
+    requestId: input.requestId,
+    planRevision: 1,
+    reserved: true,
+    recoveryRequired: false,
+  };
+  let active = false;
+  let ledgerRevision = 0;
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "read_managed_task_claim") return active ? claim : null;
+    if (command === "list_managed_task_specs") return catalog();
+    if (command === "claim_managed_task") {
+      active = true;
+      return claim;
+    }
+    if (command === "cancel_managed_task_claim") {
+      active = false;
+      ledgerRevision = 2;
+      return null;
+    }
+    if (command === "read_managed_task_spec") {
+      const result: PlanView = { ...snapshot(), state: "approved" };
+      result.claimCheck = active
+        ? { status: "occupied" }
+        : {
+            status: "available",
+            binding: {
+              plan,
+              projectRegistrationId: "registered-a",
+              contractRevision: 1,
+              contractDigest: "b".repeat(64),
+              observedLedgerRevision: ledgerRevision,
+              observedGeneration: ledgerRevision ? 1 : 0,
+              initialItemIds: ["work"],
+            },
+          };
+      return result;
+    }
+    throw new Error(command);
+  });
+  mount();
+  await open();
+  fireEvent.click(button("领取任务"));
+  expect(await screen.findByText("任务方案已领取 · 版本 1")).toBeDefined();
+  expect(invoke).toHaveBeenCalledWith("claim_managed_task", {
+    projectId: first.id,
+    request: {
+      requestId: input.requestId,
+      expected: plan,
+      observedLedgerRevision: 0,
+      observedGeneration: 0,
+    },
+  });
+  expect(button("编辑方案").disabled).toBe(true);
+  fireEvent.click(button("取消领取"));
+  expect(await screen.findByRole("button", { name: "领取任务" })).toBeDefined();
+  expect(invoke).toHaveBeenCalledWith("cancel_managed_task_claim", {
+    ticket: claim.ticket,
+  });
+});
+
+it("can release a retained reservation even when its project is no longer registered", async () => {
+  const ticket = { taskId: "retained", generation: 4, ledgerRevision: 11 };
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "read_managed_task_claim")
+      return {
+        ticket,
+        projectId: "removed-project",
+        requestId: "original",
+        planRevision: 1,
+        reserved: true,
+        recoveryRequired: true,
+      } satisfies ManagedClaim;
+    if (command === "cancel_managed_task_claim") return null;
+    throw new Error(command);
+  });
+  mount([]);
+  fireEvent.click(await screen.findByRole("button", { name: "取消领取" }));
+  await waitFor(() => expect(screen.queryByText(/上次领取待核实/)).toBeNull());
+  expect(invoke).toHaveBeenCalledWith("cancel_managed_task_claim", { ticket });
 });

@@ -10,10 +10,13 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::journal;
+use crate::task_acceptance::{digest, token};
+use serde::{Deserialize, Serialize};
 
 const HEADER: &[u8] = b"AGENTTERM_TASK_LEDGER\t1\n";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_FIELD_BYTES: usize = 1024;
+const MAX_PLAN_RESERVATION_BYTES: usize = 2048;
 const COMPACT_MARGIN: u64 = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +70,48 @@ pub struct ActiveTask {
     pub project_id: String,
     pub owner_id: String,
     pub phase: Phase,
+    pub(crate) plan_reservation: Option<PlanReservation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PlanReservation {
+    pub schema_version: u32,
+    pub spec_request_id: String,
+    pub plan_revision: u32,
+    pub plan_digest: String,
+    pub project_registration_id: String,
+    pub contract_revision: u32,
+    pub contract_digest: String,
+    pub observed_ledger_revision: u64,
+    pub initial_item_ids: Vec<String>,
+}
+
+impl PlanReservation {
+    fn valid_for(&self, task_id: &str, project_id: &str) -> bool {
+        self.schema_version == 1
+            && token(&self.spec_request_id)
+            && task_id == crate::managed_tasks::task_identity(project_id, &self.spec_request_id)
+            && (1..=crate::managed_tasks::PLAN_LIMIT).contains(&self.plan_revision)
+            && (1..=self.plan_revision).contains(&self.contract_revision)
+            && digest(&self.plan_digest)
+            && digest(&self.project_registration_id)
+            && digest(&self.contract_digest)
+            && (1..=8).contains(&self.initial_item_ids.len())
+            && self.initial_item_ids.iter().all(|id| token(id))
+            && self
+                .initial_item_ids
+                .windows(2)
+                .all(|pair| pair[0] < pair[1])
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManagedClaimTicket {
+    pub task_id: String,
+    pub generation: u64,
+    pub ledger_revision: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -273,10 +318,110 @@ impl Ledger {
                     project_id: project_id.to_string(),
                     owner_id: owner_id.to_string(),
                     phase: Phase::Reserved,
+                    plan_reservation: None,
                 }),
             };
             append(file, &after)?;
             Ok(after)
+        })
+    }
+
+    pub(crate) fn claim_plan(
+        &self,
+        task_id: &str,
+        project_id: &str,
+        owner_id: &str,
+        observed_generation: u64,
+        plan: PlanReservation,
+    ) -> Result<Snapshot, LedgerError> {
+        validate_field(task_id)?;
+        validate_field(project_id)?;
+        validate_field(owner_id)?;
+        if !plan.valid_for(task_id, project_id) {
+            return Err(LedgerError::InvalidInput);
+        }
+        match self.history_snapshot() {
+            Err(LedgerError::NotInitialized)
+                if observed_generation == 0 && plan.observed_ledger_revision == 0 =>
+            {
+                self.initialize()?;
+            }
+            Ok(_) => {}
+            Err(error) => return Err(error),
+        }
+        let generation = next(observed_generation)?;
+        self.with_locked(|file| {
+            let before = read_snapshot(file)?;
+            if let Some(active) = &before.active {
+                if before.generation == generation
+                    && active.task_id == task_id
+                    && active.project_id == project_id
+                    && active.plan_reservation.as_ref() == Some(&plan)
+                {
+                    return Ok(before);
+                }
+                return Err(LedgerError::Occupied);
+            }
+            if before.generation != observed_generation
+                || before.revision != plan.observed_ledger_revision
+            {
+                return Err(LedgerError::Stale);
+            }
+            let after = Snapshot {
+                revision: next(before.revision)?,
+                generation,
+                active: Some(ActiveTask {
+                    task_id: task_id.into(),
+                    project_id: project_id.into(),
+                    owner_id: owner_id.into(),
+                    phase: Phase::Reserved,
+                    plan_reservation: Some(plan),
+                }),
+            };
+            append(file, &after)?;
+            Ok(after)
+        })
+    }
+
+    /// A plan in this phase has a reservation and stable dispatch identities,
+    /// but no launch intent. Once its phase changes, only runtime recovery may
+    /// release or recover it.
+    pub(crate) fn change_plan_reservation(
+        &self,
+        owner_id: &str,
+        ticket: &ManagedClaimTicket,
+        release: bool,
+    ) -> Result<Snapshot, LedgerError> {
+        validate_field(owner_id)?;
+        self.with_locked(|file| {
+            let mut state = read_snapshot(file)?;
+            let old = state.active.as_ref().ok_or(LedgerError::Stale)?;
+            if state.generation != ticket.generation
+                || state.revision != ticket.ledger_revision
+                || old.task_id != ticket.task_id
+                || old.plan_reservation.is_none()
+            {
+                return Err(LedgerError::Stale);
+            }
+            if !old.phase.is_reserved() {
+                return Err(LedgerError::CannotRelease);
+            }
+            if old.owner_id == owner_id && !release {
+                return Ok(state);
+            }
+            if old.owner_id != owner_id && !owner_has_exited(&old.owner_id) {
+                return Err(LedgerError::RecoveryRequired);
+            }
+            if release {
+                state.active = None;
+            } else {
+                let task = state.active.as_mut().ok_or(LedgerError::Stale)?;
+                task.owner_id = owner_id.into();
+                task.phase = Phase::RecoveredReserved;
+            }
+            state.revision = next(state.revision)?;
+            append(file, &state)?;
+            Ok(state)
         })
     }
 
@@ -378,13 +523,8 @@ impl Ledger {
         self.with_locked(|file| {
             let mut state = read_snapshot(file)?;
             require_owner(&state, owner_id, task_id, generation, expected_revision)?;
-            if !state
-                .active
-                .as_ref()
-                .ok_or(LedgerError::Stale)?
-                .phase
-                .is_reserved()
-            {
+            let task = state.active.as_ref().ok_or(LedgerError::Stale)?;
+            if task.plan_reservation.is_some() || !task.phase.is_reserved() {
                 return Err(LedgerError::CannotRelease);
             }
             state.active = None;
@@ -467,7 +607,7 @@ impl Ledger {
             {
                 return Err(LedgerError::Stale);
             }
-            if !old.phase.is_reserved() {
+            if old.plan_reservation.is_some() || !old.phase.is_reserved() {
                 return Err(LedgerError::CannotRelease);
             }
             if old.owner_id == new_owner || !stopped(&old.owner_id) {
@@ -691,7 +831,7 @@ fn checksum(bytes: &[u8]) -> u64 {
 }
 
 fn record(state: &Snapshot) -> String {
-    let payload = match &state.active {
+    let mut payload = match &state.active {
         Some(task) => format!(
             "{}\t{}\t{}\t{}\t{}\t{}",
             state.revision,
@@ -703,6 +843,14 @@ fn record(state: &Snapshot) -> String {
         ),
         None => format!("{}\t{}\tidle\t\t\t", state.revision, state.generation),
     };
+    if let Some(plan) = state
+        .active
+        .as_ref()
+        .and_then(|task| task.plan_reservation.as_ref())
+    {
+        payload.push('\t');
+        payload.push_str(&serde_json::to_string(plan).expect("plain reservation data serializes"));
+    }
     format!("{payload}\t{:016x}\n", checksum(payload.as_bytes()))
 }
 
@@ -712,23 +860,39 @@ fn parse_record(line: &str) -> Result<Snapshot, LedgerError> {
         return Err(LedgerError::InvalidData);
     }
     let fields: Vec<_> = payload.split('\t').collect();
-    if fields.len() != 6 {
+    if !(6..=7).contains(&fields.len()) {
         return Err(LedgerError::InvalidData);
     }
     let revision = fields[0].parse().map_err(|_| LedgerError::InvalidData)?;
     let generation = fields[1].parse().map_err(|_| LedgerError::InvalidData)?;
     let active = if fields[2] == "idle" {
-        if fields[3..].iter().any(|field| !field.is_empty()) {
+        if fields.len() != 6 || fields[3..].iter().any(|field| !field.is_empty()) {
             return Err(LedgerError::InvalidData);
         }
         None
     } else {
-        Some(ActiveTask {
+        let mut task = ActiveTask {
             task_id: decode(fields[3])?,
             project_id: decode(fields[4])?,
             owner_id: decode(fields[5])?,
             phase: Phase::parse(fields[2])?,
-        })
+            plan_reservation: None,
+        };
+        if let Some(encoded) = fields.get(6) {
+            if encoded.len() > MAX_PLAN_RESERVATION_BYTES {
+                return Err(LedgerError::InvalidData);
+            }
+            let plan: PlanReservation =
+                serde_json::from_str(encoded).map_err(|_| LedgerError::InvalidData)?;
+            if !plan.valid_for(&task.task_id, &task.project_id)
+                || revision <= plan.observed_ledger_revision
+                || generation == 0
+            {
+                return Err(LedgerError::InvalidData);
+            }
+            task.plan_reservation = Some(plan);
+        }
+        Some(task)
     };
     let state = Snapshot {
         revision,
@@ -749,6 +913,10 @@ fn validate_transition(before: &Snapshot, after: &Snapshot) -> Result<(), Ledger
         (None, Some(task)) => {
             before.generation.checked_add(1) == Some(after.generation)
                 && task.phase == Phase::Reserved
+                && task
+                    .plan_reservation
+                    .as_ref()
+                    .is_none_or(|plan| plan.observed_ledger_revision == before.revision)
         }
         (Some(task), None) => {
             before.generation == after.generation
@@ -764,6 +932,7 @@ fn validate_transition(before: &Snapshot, after: &Snapshot) -> Result<(), Ledger
             before.generation == after.generation
                 && old.task_id == new.task_id
                 && old.project_id == new.project_id
+                && old.plan_reservation == new.plan_reservation
                 && (((old.phase == Phase::RecoveryRequired || old.owner_id != new.owner_id)
                     && new.phase == Phase::RecoveredReserved)
                     || (old.owner_id == new.owner_id
@@ -917,6 +1086,7 @@ mod tests {
                     project_id: "fixture".into(),
                     owner_id: "fixture-owner".into(),
                     phase: Phase::Reserved,
+                    plan_reservation: None,
                 });
             } else {
                 current.active = None;
@@ -1539,6 +1709,7 @@ mod tests {
                 project_id: long.clone(),
                 owner_id: long,
                 phase: Phase::Reserved,
+                plan_reservation: None,
             }),
         };
         let mut bytes = HEADER.to_vec();
