@@ -1205,7 +1205,7 @@ mod tests {
 
     #[test]
     fn agy_config_merge_preserves_other_servers_and_removes_only_agentterm() {
-        let path = std::env::temp_dir().join(format!(
+        let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
             "agentterm-agy-mcp-{}-{}.json",
             std::process::id(),
             super::random_token()
@@ -1243,7 +1243,7 @@ mod tests {
 
     #[test]
     fn atomic_config_write_does_not_touch_the_legacy_fixed_temp_path() {
-        let path = std::env::temp_dir().join(format!(
+        let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
             "agentterm-agy-atomic-{}-{}.json",
             std::process::id(),
             super::random_token()
@@ -1293,7 +1293,7 @@ mod tests {
             "agentterm-agy-multi-store-{}-{suffix}.json",
             std::process::id(),
         ));
-        let mcp_path = std::env::temp_dir().join(format!(
+        let mcp_path = std::env::temp_dir().canonicalize().unwrap().join(format!(
             "agentterm-agy-multi-mcp-{}-{suffix}.json",
             std::process::id(),
         ));
