@@ -1,5 +1,13 @@
 # Testing policy
 
+## 2026-12-03 · rc20 会话结束竞态补修与验收准备
+
+- 主代理复核发现真实 P1：显式 stop 与 PTY watcher 没有统一最终化所有权，stop 可能先移除 live session，导致 reader 尾输出、finished 快照和用户停止原因丢失；同时历史 `output_bytes` 取可裁剪 scrollback 长度而非累计字节。
+- 修复限定在 `src-tauri/src/sessions.rs` 与 `src-tauri/src/session_history.rs`：stop 先登记显式原因，由 watcher 统一等待读取收尾、封存 finished 快照并只写一次 End；历史字节统一使用 `OutputBuffer.end_offset`；重复 End 先校验载荷再按 first-wins 忽略。
+- 新增回归：累计输出超过 scrollback 上限仍保留总字节计数；带有效摘要但非法字段的重复 End fail-closed。定向 Rust 回归通过：sessions 48 passed / 1 ignored，session history 17 passed；新增两条均通过。
+- 完整 `pnpm check`：14/14 项通过，Vitest 27 文件 260 passed，Rust `agentterm_lib` 257 passed（4 ignored），TUI 18 passed；本轮尚未重新生成 rc20 安装包，也未完成 Windows/macOS 实机 GUI 验收。
+- 已知残余：历史 End 写入失败仍只记录错误并继续，尚无持久 outbox；列为下一轮持久化可靠性债务，不以本轮通过替代。
+
 ## 2026-12-03 · Claude 风格 ACP 对话界面改版与 `v0.2.0-rc.20` 发布准备
 
 - 在基于 `origin/main`（`5c40bef`）的 `feat/claude-acp-ui` 分支完成 ACP 对话界面改版（`src/acp/AcpRichText.tsx`、`src/acp/AcpComposer.tsx`、`src/acp/AcpSessionView.tsx`、`src/acp/AcpSessionView.test.tsx`、`src/styles.css`），同步将版本升至 `0.2.0-rc.20` 并更新 `CHANGELOG.md` 与 `docs/tasks.md`。

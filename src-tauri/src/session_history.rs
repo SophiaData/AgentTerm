@@ -317,16 +317,18 @@ fn apply_event(
                 .iter_mut()
                 .find(|existing| existing.id == id)
                 .ok_or_else(|| "会话历史记录不存在".to_string())?;
+            let mut updated = record.clone();
+            updated.ended_at_ms = Some(ended_at_ms);
+            updated.exit_reason = exit_reason;
+            updated.output_bytes = output_bytes;
+            // Validate duplicate End payloads too. A late valid duplicate is
+            // ignored, but a checksummed malformed event must still fail closed.
+            validate_record(&updated)?;
             // First end wins: a late duplicate from the exit watcher must not
             // overwrite the explicit stop reason or the captured output size.
             if record.ended_at_ms.is_some() {
                 return Ok(false);
             }
-            let mut updated = record.clone();
-            updated.ended_at_ms = Some(ended_at_ms);
-            updated.exit_reason = exit_reason;
-            updated.output_bytes = output_bytes;
-            validate_record(&updated)?;
             *record = updated;
             Ok(true)
         }
@@ -713,6 +715,40 @@ mod tests {
             listed[0].cli_session_id.as_deref(),
             Some("01234567-89ab-4cde-8123-456789abcdef")
         );
+    }
+
+    #[test]
+    fn malformed_duplicate_end_fails_closed_before_first_wins() {
+        let path = temp_store("duplicate-end-invalid");
+        let history = SessionHistory::configure(path.clone()).unwrap();
+        history.record_start(record("s1", 10)).unwrap();
+        history
+            .record_end("s1", 20, Some("已停止".to_string()), Some(42))
+            .unwrap();
+
+        let revision = 3;
+        let event = super::HistoryEvent::End {
+            id: "s1".to_string(),
+            ended_at_ms: 30,
+            exit_reason: Some("非法\n原因".to_string()),
+            output_bytes: None,
+        };
+        let mut row = serde_json::to_vec(&super::HistoryLine {
+            schema: 2,
+            revision,
+            sha256: super::history_hash(revision, &event).unwrap(),
+            event,
+        })
+        .unwrap();
+        row.push(b'\n');
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(&row)
+            .unwrap();
+        let error = SessionHistory::configure(path).unwrap().list().unwrap_err();
+        assert!(error.contains("记录无效或重复"), "got: {error}");
     }
 
     #[test]
