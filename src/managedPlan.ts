@@ -64,6 +64,25 @@ export interface ManagedClaim {
   reserved: boolean;
 }
 
+export interface ManagedAttempt {
+  identity: {
+    dispatchId: string;
+    taskId: string;
+    itemId: string;
+    generation: number;
+    planRevision: number;
+  };
+  startedAt: string;
+  process: { pid: number } | null;
+  outcome: {
+    finishedAt: string;
+    exitCode: number | null;
+    status: "reported" | "failed" | "unknown";
+    diagnostic: string | null;
+    artifacts: { path: string; sha256: string; bytes: number }[];
+  } | null;
+}
+
 export interface PlanView {
   spec: {
     taskId: string;
@@ -169,6 +188,37 @@ export function recoverManagedClaim(ticket: ManagedClaim["ticket"]) {
 
 export async function cancelManagedClaim(ticket: ManagedClaim["ticket"]) {
   await invoke<void>("cancel_managed_task_claim", { ticket });
+  return null;
+}
+
+export function startManagedAttempt(ticket: ManagedClaim["ticket"]) {
+  return invoke<ManagedAttempt>("start_managed_artifact_attempt", { ticket });
+}
+
+export function readManagedAttempt({
+  taskId,
+  generation,
+}: ManagedClaim["ticket"]) {
+  return invoke<ManagedAttempt | null>("read_managed_artifact_attempt", {
+    taskId,
+    generation,
+  });
+}
+
+export function readManagedAttemptHistory(
+  projectId: string,
+  requestId: string,
+  revision: number,
+) {
+  return invoke<ManagedAttempt | null>("read_managed_artifact_history", {
+    projectId,
+    requestId,
+    revision,
+  });
+}
+
+export async function finishManagedAttempt(ticket: ManagedClaim["ticket"]) {
+  await invoke<void>("finish_managed_artifact_preview", { ticket });
   return null;
 }
 

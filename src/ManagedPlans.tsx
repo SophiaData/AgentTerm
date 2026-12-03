@@ -11,12 +11,17 @@ import {
   claimPlan,
   confirmPlan,
   createDraft,
+  finishManagedAttempt,
   listPlans,
   planError,
+  readManagedAttempt,
+  readManagedAttemptHistory,
   readManagedClaim,
   readPlan,
   recoverManagedClaim,
   savePlan,
+  startManagedAttempt,
+  type ManagedAttempt,
   type PlanDraft,
   type ManagedClaim,
   type PlanList,
@@ -165,23 +170,28 @@ function ProjectPlans({
   onProject,
   onBack,
   claim,
+  attempt,
   claimPanel,
   claimChange,
   onClaim,
+  onStartAttempt,
 }: {
   project: Project;
   projects: Project[];
   onProject: (id: string) => void;
   onBack: () => void;
   claim: ManagedClaim | null;
+  attempt: ManagedAttempt | null;
   claimPanel: ReactNode;
   claimChange: number;
   onClaim: (projectId: string, view: PlanView) => Promise<void>;
+  onStartAttempt: (ticket: ManagedClaim["ticket"]) => Promise<void>;
 }) {
   const [reloadList, setReloadList] = useState(0);
   const [catalog, setCatalog] = useState<PlanList | null>(null);
   const [catalogError, setCatalogError] = useState("");
   const [view, setView] = useState<PlanView | null>(null);
+  const [pastAttempt, setPastAttempt] = useState<ManagedAttempt | null>(null);
   const [draft, setDraft] = useState<PlanDraft | null>(null);
   const [rereadFiles, setRereadFiles] = useState(false);
   const [error, setError] = useState("");
@@ -195,6 +205,21 @@ function ProjectPlans({
   const projectId = project.id;
   const requestId = view?.spec.input.requestId;
   const isEditing = !!draft;
+  const matchingClaim =
+    claim &&
+    claim.projectId === projectId &&
+    claim.ticket.taskId === view?.spec.taskId
+      ? claim
+      : null;
+  const initialArtifactItem = view?.spec.input.items
+    .filter((item) => item.dependsOn.length === 0)
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
+  const visibleAttempt = matchingClaim ? attempt : pastAttempt;
+  const currentAttempt =
+    visibleAttempt?.identity.taskId === view?.spec.taskId &&
+    visibleAttempt?.identity.planRevision === view?.planRevision
+      ? visibleAttempt
+      : null;
   useEffect(() => {
     if (region.current) region.current.scrollTop = 0;
     heading.current?.focus({ preventScroll: true });
@@ -326,8 +351,21 @@ function ProjectPlans({
     }, true);
   }
 
+  function openExecutionHistory(requestId: string, revision: number) {
+    void run(async () => {
+      const history = await readManagedAttemptHistory(
+        projectId,
+        requestId,
+        revision,
+      );
+      setPastAttempt(history);
+      if (!history) setFeedback("此任务还没有运行记录");
+    });
+  }
+
   function closeDetail() {
     setView(null);
+    setPastAttempt(null);
     setDraft(null);
     setError("");
     setFeedback("");
@@ -422,6 +460,21 @@ function ProjectPlans({
                 >
                   重新读取当前方案
                 </button>
+                {!matchingClaim && view.approval && (
+                  <button
+                    type="button"
+                    className="ghost-button"
+                    disabled={busy}
+                    onClick={() =>
+                      openExecutionHistory(
+                        view.spec.input.requestId,
+                        view.planRevision,
+                      )
+                    }
+                  >
+                    读取最近运行记录
+                  </button>
+                )}
                 {view.planRevision === view.latestRevision && (
                   <>
                     <button
@@ -458,6 +511,25 @@ function ProjectPlans({
                         领取任务
                       </button>
                     )}
+                    {matchingClaim?.reserved &&
+                      !matchingClaim.recoveryRequired &&
+                      matchingClaim.planRevision === view.planRevision &&
+                      view.state === "approved" &&
+                      initialArtifactItem?.writePaths.length === 0 && (
+                        <button
+                          type="button"
+                          className="primary-button"
+                          disabled={busy || needsReload}
+                          onClick={() =>
+                            void run(
+                              () => onStartAttempt(matchingClaim.ticket),
+                              true,
+                            )
+                          }
+                        >
+                          运行首个工作项
+                        </button>
+                      )}
                   </>
                 )}
               </div>
@@ -469,6 +541,41 @@ function ProjectPlans({
             )}
             {feedback && <p role="status">{feedback}</p>}
             <PlanDetails view={view} />
+            {currentAttempt && (
+              <section
+                className="managed-plan-section"
+                aria-label="工作项运行记录"
+              >
+                <h2>工作项运行记录</h2>
+                <p>
+                  {currentAttempt.identity.itemId} ·{" "}
+                  {currentAttempt.outcome?.status === "reported"
+                    ? "已收到产物"
+                    : currentAttempt.outcome?.status === "failed"
+                      ? "执行未通过"
+                      : "等待核实运行结果"}
+                </p>
+                {currentAttempt.process && (
+                  <p>进程编号 {currentAttempt.process.pid}</p>
+                )}
+                {currentAttempt.outcome?.exitCode !== null &&
+                  currentAttempt.outcome?.exitCode !== undefined && (
+                    <p>退出码 {currentAttempt.outcome.exitCode}</p>
+                  )}
+                {currentAttempt.outcome?.diagnostic && (
+                  <p role="status">{currentAttempt.outcome.diagnostic}</p>
+                )}
+                {!!currentAttempt.outcome?.artifacts.length && (
+                  <ul>
+                    {currentAttempt.outcome.artifacts.map((file) => (
+                      <li key={file.path}>
+                        {file.path} · {file.bytes} 字节
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )}
           </article>
         ) : (
           <>
@@ -551,6 +658,8 @@ export default function ManagedPlans({
 }) {
   const [projectId, setProjectId] = useState(preferredProjectId);
   const [claim, setClaim] = useState<ManagedClaim | null>(null);
+  const [attempt, setAttempt] = useState<ManagedAttempt | null>(null);
+  const [attemptError, setAttemptError] = useState("");
   const [claimError, setClaimError] = useState("");
   const [claimBusy, setClaimBusy] = useState(false);
   const [claimChange, setClaimChange] = useState(0);
@@ -574,6 +683,22 @@ export default function ManagedPlans({
     };
   }, []);
 
+  useEffect(() => {
+    if (!claim || claim.reserved) return;
+    let current = true;
+    void readManagedAttempt(claim.ticket).then(
+      (value) => {
+        if (current) setAttempt(value);
+      },
+      (error: unknown) => {
+        if (current) setAttemptError(planError(error));
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [claim, claimChange]);
+
   async function changeClaim(
     action: () => Promise<ManagedClaim | null>,
     fromDetail = false,
@@ -587,6 +712,10 @@ export default function ManagedPlans({
       const updated = await action();
       if (mounted.current) {
         setClaim(updated);
+        if (!updated || updated.reserved) {
+          setAttempt(null);
+          setAttemptError("");
+        }
         if (!fromDetail) setClaimChange((change) => change + 1);
       }
     } catch (error) {
@@ -606,12 +735,25 @@ export default function ManagedPlans({
     }
   }
 
-  const claimPanel = (claim || claimError) && (
+  async function runClaim(ticket: ManagedClaim["ticket"]) {
+    await changeClaim(async () => {
+      setAttemptError("");
+      const done = await startManagedAttempt(ticket);
+      if (mounted.current) setAttempt(done);
+      return readManagedClaim();
+    }, true);
+  }
+
+  const claimPanel = (claim || claimError || attemptError) && (
     <section className="task-notice" aria-label="本机领取记录">
       {claim && (
         <>
           <p role="status">
-            {claim.recoveryRequired ? "上次领取待核实" : "任务方案已领取"}
+            {claim.recoveryRequired
+              ? "上次领取待核实"
+              : claim.reserved
+                ? "任务方案已领取"
+                : "任务已进入运行流程"}
             {" · 版本 "}
             {claim.planRevision}
           </p>
@@ -645,6 +787,30 @@ export default function ManagedPlans({
               </button>
             </div>
           )}
+          {!claim.reserved && attempt?.outcome?.exitCode != null && (
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={claimBusy}
+              onClick={() =>
+                void changeClaim(() =>
+                  finishManagedAttempt(claim.ticket),
+                ).catch(() => {})
+              }
+            >
+              结束试运行并释放位置
+            </button>
+          )}
+          {!claim.reserved && (
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={claimBusy}
+              onClick={() => void changeClaim(readManagedClaim).catch(() => {})}
+            >
+              重新读取运行状态
+            </button>
+          )}
         </>
       )}
       {claimError && (
@@ -662,6 +828,11 @@ export default function ManagedPlans({
           </button>
         </>
       )}
+      {attemptError && (
+        <p className="inline-error" role="alert">
+          {attemptError}
+        </p>
+      )}
     </section>
   );
   const project = projects.find((item) => item.id === projectId) ?? projects[0];
@@ -674,9 +845,11 @@ export default function ManagedPlans({
         onProject={setProjectId}
         onBack={onBack}
         claim={claim}
+        attempt={attempt}
         claimChange={claimChange}
         claimPanel={claimPanel}
         onClaim={(id, plan) => changeClaim(() => claimPlan(id, plan), true)}
+        onStartAttempt={runClaim}
       />
     );
   return (

@@ -425,6 +425,33 @@ impl Ledger {
         })
     }
 
+    /// Release an attempt that produced a durable terminal process receipt.
+    /// The managed execution module verifies that receipt before calling this.
+    pub(crate) fn release_managed_run(
+        &self,
+        ticket: &ManagedClaimTicket,
+    ) -> Result<Snapshot, LedgerError> {
+        self.with_locked(|file| {
+            let mut state = read_snapshot(file)?;
+            let active = state.active.as_ref().ok_or(LedgerError::Stale)?;
+            if state.generation != ticket.generation
+                || state.revision != ticket.ledger_revision
+                || active.task_id != ticket.task_id
+            {
+                return Err(LedgerError::Stale);
+            }
+            if active.plan_reservation.is_none()
+                || !matches!(active.phase, Phase::Running | Phase::WaitingInput)
+            {
+                return Err(LedgerError::CannotRelease);
+            }
+            state.active = None;
+            state.revision = next(state.revision)?;
+            append(file, &state)?;
+            Ok(state)
+        })
+    }
+
     /// Native dispatcher integration only. Never exposed as a frontend command:
     /// an adapter must record intent before it starts any process/external job.
     pub fn set_phase(

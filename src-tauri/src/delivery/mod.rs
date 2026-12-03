@@ -36,6 +36,37 @@ use std::{
 };
 use tauri::{Emitter, Manager};
 
+pub(crate) struct ManagedClaudeArtifact(model::Check);
+
+impl ManagedClaudeArtifact {
+    pub(crate) fn resolve(work: &Path) -> Result<Self, String> {
+        agents::command(model::Agent::Claude, work).map(Self)
+    }
+
+    pub(crate) fn run(
+        self,
+        work: &Path,
+        input: Vec<u8>,
+        started: impl FnOnce(crate::task_document::ProcessIdentity) -> bool,
+    ) -> Result<crate::task_process::CapturedProcessOutput, String> {
+        external::tracked(
+            self.0,
+            work,
+            input,
+            Duration::from_secs(240),
+            &|| false,
+            started,
+        )
+        .map_err(|error| format!("CLI 运行异常：{error:?}"))
+    }
+}
+
+pub(crate) fn decode_managed_claude_artifact<T: serde::de::DeserializeOwned>(
+    output: &[u8],
+) -> Result<T, String> {
+    agents::payload(model::Agent::Claude, output)
+}
+
 pub(crate) fn is_managed(task: &str) -> bool {
     task.starts_with(model::PREFIX)
 }

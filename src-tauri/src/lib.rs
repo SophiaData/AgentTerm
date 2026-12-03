@@ -94,6 +94,10 @@ pub fn run() {
             managed_tasks::claim_managed_task,
             managed_tasks::recover_managed_task_claim,
             managed_tasks::cancel_managed_task_claim,
+            managed_tasks::execution::start_managed_artifact_attempt,
+            managed_tasks::execution::read_managed_artifact_attempt,
+            managed_tasks::execution::read_managed_artifact_history,
+            managed_tasks::execution::finish_managed_artifact_preview,
             tools::detect_tools,
             tools::get_agy_quota,
             local_squads::list_local_squads,
@@ -270,6 +274,11 @@ pub fn run() {
         .expect("AgentTerm should build")
         .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                if let Err(error) = managed_tasks::execution::begin_exit() {
+                    api.prevent_exit();
+                    tray::report_shutdown_error(app, &error);
+                    return;
+                }
                 let update_mgr = app.state::<updates::UpdateManager>();
                 let sessions = app.state::<sessions::SessionManager>();
                 let tasks = app.state::<task_commands::TaskLedgerState>();
@@ -280,6 +289,7 @@ pub fn run() {
                     eprintln!("AgentTerm could not save exit session recovery: {error}");
                 }
                 if let Err(error) = sessions.stop_all() {
+                    managed_tasks::execution::cancel_exit();
                     api.prevent_exit();
                     tray::report_shutdown_error(app, &error);
                     return;
@@ -290,6 +300,7 @@ pub fn run() {
                 if let Err(error) =
                     tasks.stop_controlled_dispatches(std::time::Duration::from_secs(5))
                 {
+                    managed_tasks::execution::cancel_exit();
                     api.prevent_exit();
                     tray::report_shutdown_error(app, &error);
                     return;
@@ -301,6 +312,7 @@ pub fn run() {
                     .state::<scheduled_tasks::Scheduler>()
                     .shutdown(std::time::Duration::from_secs(10))
                 {
+                    managed_tasks::execution::cancel_exit();
                     api.prevent_exit();
                     tray::report_shutdown_error(app, &error);
                     return;
@@ -309,6 +321,7 @@ pub fn run() {
                     .state::<delivery::Delivery>()
                     .shutdown(std::time::Duration::from_secs(10))
                 {
+                    managed_tasks::execution::cancel_exit();
                     api.prevent_exit();
                     tray::report_shutdown_error(app, &error);
                     return;

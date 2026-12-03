@@ -14,6 +14,8 @@ use std::sync::Mutex;
 use tauri::Manager;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
+pub(crate) mod execution;
+
 const RECORD_LIMIT: u64 = 1024 * 1024;
 const LOG_LIMIT: u64 = 1024 * 1024;
 const TASK_LIMIT: usize = 1000;
@@ -268,9 +270,9 @@ pub struct ManagedClaimView {
     dispatches: Vec<DispatchIdentity>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DispatchIdentity {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DispatchIdentity {
     dispatch_id: String,
     task_id: String,
     item_id: String,
@@ -408,7 +410,8 @@ fn claim_view(snapshot: &Snapshot, owner: &str) -> Option<ManagedClaimView> {
         project_id: active.project_id.clone(),
         request_id: plan.spec_request_id.clone(),
         plan_revision,
-        recovery_required: active.owner_id != owner,
+        recovery_required: active.owner_id != owner
+            || active.phase == crate::task_ledger::Phase::RecoveryRequired,
         reserved: active.phase.is_reserved(),
         dispatches,
     })

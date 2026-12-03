@@ -423,3 +423,84 @@ it("can release a retained reservation even when its project is no longer regist
   await waitFor(() => expect(screen.queryByText(/上次领取待核实/)).toBeNull());
   expect(invoke).toHaveBeenCalledWith("cancel_managed_task_claim", { ticket });
 });
+
+it("shows a sealed execution receipt separately from script acceptance and retains history", async () => {
+  const approved = { ...snapshot(), state: "approved" as const };
+  const plan = {
+    taskId: approved.spec.taskId,
+    revision: 1,
+    planDigest: approved.spec.planDigest,
+  };
+  const initial: ManagedClaim = {
+    ticket: { taskId: plan.taskId, generation: 1, ledgerRevision: 1 },
+    projectId: first.id,
+    requestId: input.requestId,
+    planRevision: 1,
+    reserved: true,
+    recoveryRequired: false,
+  };
+  let claim: ManagedClaim | null = initial;
+  const run = {
+    identity: {
+      dispatchId: "dispatch-a",
+      taskId: plan.taskId,
+      itemId: "work",
+      generation: 1,
+      planRevision: 1,
+    },
+    process: { pid: 25 },
+    outcome: {
+      exitCode: 0,
+      status: "reported",
+      artifacts: [{ path: "summary.md", bytes: 3, sha256: "a".repeat(64) }],
+    },
+  };
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "list_managed_task_specs") return catalog();
+    if (command === "read_managed_task_claim") return claim;
+    if (command === "read_managed_task_spec")
+      return { ...approved, approval: { plan } };
+    if (command === "start_managed_artifact_attempt") {
+      claim = {
+        ...initial,
+        reserved: false,
+        ticket: { ...initial.ticket, ledgerRevision: 3 },
+      };
+      return run;
+    }
+    if (
+      [
+        "read_managed_artifact_attempt",
+        "read_managed_artifact_history",
+      ].includes(command)
+    )
+      return run;
+    if (command === "finish_managed_artifact_preview") {
+      claim = null;
+      return null;
+    }
+    throw new Error(command);
+  });
+  mount();
+  await open();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "运行首个工作项" }),
+  );
+  expect(await screen.findByText("work · 已收到产物")).toBeDefined();
+  expect(screen.getByText("脚本验收尚未执行")).toBeDefined();
+  expect(invoke).toHaveBeenCalledWith("start_managed_artifact_attempt", {
+    ticket: initial.ticket,
+  });
+  fireEvent.click(
+    await screen.findByRole("button", { name: "结束试运行并释放位置" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "读取最近运行记录" }),
+  );
+  expect(await screen.findByText("退出码 0")).toBeDefined();
+  expect(invoke).toHaveBeenCalledWith("read_managed_artifact_history", {
+    projectId: first.id,
+    requestId: input.requestId,
+    revision: 1,
+  });
+});
