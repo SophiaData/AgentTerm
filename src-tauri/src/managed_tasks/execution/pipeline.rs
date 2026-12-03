@@ -123,10 +123,10 @@ fn recovery_status(store: &SpecStore, claim: &ManagedClaimView) -> Result<Recove
                 } else {
                     None
                 };
-                if let Some(receipt) = &receipt {
-                    if receipt.check_id != check.id || receipt.process != process {
-                        return Err("验收进程恢复记录不一致".into());
-                    }
+                if let Some(receipt) = &receipt
+                    && (receipt.check_id != check.id || receipt.process != process)
+                {
+                    return Err("验收进程恢复记录不一致".into());
                 }
                 if process.is_none() && !present(&path.join("invocation.json"))? {
                     continue;
