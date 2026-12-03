@@ -1003,6 +1003,7 @@ export default function TeambitionDelivery({
   projectPage = false,
   projectWorkspace,
   onShowWork,
+  onOpenManagedPlans,
   onOpenManual,
   renderLocalTask,
   onReturnToSessions,
@@ -1027,6 +1028,7 @@ export default function TeambitionDelivery({
   projectPage?: boolean;
   projectWorkspace?: ReactNode;
   onShowWork?: () => void;
+  onOpenManagedPlans?: () => void;
   onOpenManual?: () => void;
   renderLocalTask?: (
     identity: NonNullable<Entry["local"]> | null,
@@ -2133,6 +2135,12 @@ export default function TeambitionDelivery({
               <span>全部任务</span>
               <span className="delivery-count">{tasks.length}</span>
             </button>
+            {onOpenManagedPlans && (
+              <button type="button" onClick={onOpenManagedPlans}>
+                <DeliveryIcon name="local" />
+                <span>任务方案</span>
+              </button>
+            )}
             {grouped.map((group) => (
               <button
                 key={group.id}

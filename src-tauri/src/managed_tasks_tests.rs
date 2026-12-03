@@ -587,6 +587,52 @@ fn registration_change_invalidates_approval_at_the_same_project_path() {
     assert_eq!(current.events.len(), 2);
 }
 
+#[test]
+fn catalog_lists_revised_titles_and_keeps_projects_and_pending_saves_apart() {
+    let (_dir, data, project, mut input) = fixture();
+    let project = project.canonicalize().unwrap();
+    let store = SpecStore::at(&data).unwrap();
+    assert!(store.list(&project).unwrap().entries.is_empty());
+    assert!(!data.join("agentterm-managed-tasks").exists());
+    let initial = store.save(&project, input.clone()).unwrap();
+    let other = data.join("other-project");
+    fs::create_dir(&other).unwrap();
+    fs::copy(project.join("check.py"), other.join("check.py")).unwrap();
+    store.save(&other, input.clone()).unwrap();
+    input.title = "修订后的目录标题".into();
+    let updated = store
+        .revise(&project, &initial.version(), input.clone())
+        .unwrap();
+    // A broken source script affects detail/approval, not discovery.
+    fs::write(project.join("check.py"), "different fixture\n").unwrap();
+    let mut partial = input.clone();
+    partial.request_id = "pending-request".into();
+    assert!(store.save(&project, partial).is_err());
+    let catalog = store.list(&project).unwrap();
+    assert_eq!(catalog.entries.len(), 1);
+    assert_eq!(catalog.entries[0].title, input.title);
+    assert_eq!(catalog.entries[0].request_id, input.request_id);
+    assert_eq!(catalog.unavailable, 0);
+
+    let entry = directory(&data, &updated);
+    fs::write(entry.join("revisions/2/ready"), "corrupt-marker").unwrap();
+    let catalog = store.list(&project).unwrap();
+    assert!(catalog.entries.is_empty());
+    assert_eq!(catalog.unavailable, 1);
+}
+
+#[test]
+fn project_digest_returns_raw_byte_hash_and_rejects_outside_or_sensitive_paths() {
+    let (_dir, _data, project, _input) = fixture();
+    let project = project.canonicalize().unwrap();
+    let raw = b"first\r\nsecond\n";
+    fs::write(project.join("baseline.txt"), raw).unwrap();
+    assert_eq!(file_digest(&project, "baseline.txt").unwrap(), hash(raw));
+    assert!(file_digest(&project, "../baseline.txt").is_err());
+    assert!(file_digest(&project, ".env").is_err());
+    assert!(file_digest(&project, "missing.txt").is_err());
+}
+
 #[cfg(unix)]
 #[test]
 fn evidence_and_task_document_symlinks_are_rejected() {
@@ -601,4 +647,5 @@ fn evidence_and_task_document_symlinks_are_rejected() {
     fs::rename(project.join("check.py"), project.join("check.original")).unwrap();
     std::os::unix::fs::symlink(project.join("check.original"), project.join("check.py")).unwrap();
     assert!(input.acceptance.verify_files(&project).is_err());
+    assert!(file_digest(&project, "check.py").is_err());
 }

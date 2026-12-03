@@ -84,6 +84,8 @@ pub fn run() {
         .manage(schedule_mcp::ScheduleMcp::default())
         .manage(updates::UpdateManager::default())
         .invoke_handler(tauri::generate_handler![
+            managed_tasks::list_managed_task_specs,
+            managed_tasks::read_managed_task_file_digests,
             managed_tasks::save_managed_task_spec,
             managed_tasks::read_managed_task_spec,
             managed_tasks::revise_managed_task_spec,

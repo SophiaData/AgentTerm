@@ -151,6 +151,40 @@ function mockLauncher(
 }
 
 describe("App interactions", () => {
+  it("opens local task plans from Windows work and returns to the work list", async () => {
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
+      "Windows NT 10.0",
+    );
+    mockLauncher();
+    invoke.mockImplementation(async (command) => {
+      if (command === "delivery_view")
+        return {
+          supported: true,
+          enabled: false,
+          entries: [],
+          active: null,
+          settings: null,
+          occupancy: null,
+        };
+      if (command === "local_task_history")
+        return { items: [], before: null, unreadable: 0 };
+      if (command === "list_managed_task_specs")
+        return { entries: [], unavailable: 0 };
+      throw Error("unexpected " + command);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const rail = within(screen.getByRole("navigation", { name: "应用导航" }));
+    await user.click(rail.getByRole("button", { name: "工作" }));
+    await user.click(await screen.findByRole("button", { name: "任务方案" }));
+    await screen.findByText("此项目还没有任务方案。");
+    expect(invoke).toHaveBeenCalledWith("list_managed_task_specs", {
+      projectId: "project-1",
+    });
+    await user.click(screen.getByRole("button", { name: "返回工作" }));
+    await screen.findByRole("complementary", { name: "工作导航" });
+  });
+
   it("keeps a project draft across the first work receipt and returns to filtered work through the sidebar", async () => {
     vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
       "Windows NT 10.0",

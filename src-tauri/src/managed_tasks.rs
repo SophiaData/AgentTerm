@@ -220,6 +220,22 @@ pub struct SpecView {
     approval: Option<PlanApproval>,
 }
 
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpecList {
+    entries: Vec<SpecListEntry>,
+    unavailable: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SpecListEntry {
+    request_id: String,
+    title: String,
+    #[serde(skip)]
+    updated_at: String,
+}
+
 impl SpecView {
     fn version(&self) -> PlanVersion {
         PlanVersion {
@@ -530,6 +546,40 @@ impl SpecStore {
         Self::read_locked(&dir, spec, revision)
     }
 
+    fn list(&self, project: &Path) -> Result<SpecList, String> {
+        let mut list = SpecList::default();
+        if !present(&self.directory)? {
+            return Ok(list);
+        }
+        let _lock = self.locked(false)?;
+        let project_id = project.to_str().ok_or("项目目录无效")?;
+        let directories = fs::read_dir(&self.directory).map_err(storage_error)?;
+        for (index, entry) in directories.enumerate() {
+            if index > TASK_LIMIT {
+                return Err("任务目录超出容量，无法读取完整列表".into());
+            }
+            let entry = entry.map_err(storage_error)?;
+            let name = entry.file_name();
+            let Some(id) = name
+                .to_str()
+                .filter(|name| name.strip_prefix("managed-").is_some_and(digest))
+            else {
+                continue;
+            };
+            match list_entry(&entry.path(), id, project_id) {
+                Ok(Some(entry)) => list.entries.push(entry),
+                Ok(None) => {}
+                Err(_) => list.unavailable += 1,
+            }
+        }
+        list.entries.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then(a.request_id.cmp(&b.request_id))
+        });
+        Ok(list)
+    }
+
     fn revise(
         &self,
         project: &Path,
@@ -731,6 +781,57 @@ impl SpecStore {
     }
 }
 
+fn list_entry(dir: &Path, id: &str, project_id: &str) -> Result<Option<SpecListEntry>, String> {
+    no_link(dir, true)?;
+    if !present(&dir.join("ready"))? {
+        return Ok(None);
+    }
+    let base = read_record(&dir.join("spec.json"))?.spec;
+    if base.project_id != project_id {
+        return Ok(None);
+    }
+    if base.task_id != id || base.input.acceptance.revision != 1 {
+        return Err(storage_error("task directory identity"));
+    }
+    verify_ready(dir, &base)?;
+    let events = read_events(dir, &base)?;
+    let spec = if let Some((revision, checksum, event_digest)) =
+        events.iter().rev().find_map(|event| match &event.change {
+            Some(PlanChange::Revision {
+                revision,
+                snapshot_digest,
+                ..
+            }) => Some((*revision, snapshot_digest, &event.plan_digest)),
+            _ => None,
+        }) {
+        if !(2..=PLAN_LIMIT).contains(&revision) {
+            return Err(storage_error("task revision"));
+        }
+        let revisions = dir.join("revisions");
+        no_link(&revisions, true)?;
+        let snapshot = revisions.join(revision.to_string());
+        no_link(&snapshot, true)?;
+        let record = read_record(&snapshot.join("spec.json"))?;
+        if &record.sha256 != checksum
+            || &record.spec.plan_digest != event_digest
+            || record.spec.task_id != id
+            || record.spec.project_id != project_id
+            || record.spec.input.request_id != base.input.request_id
+        {
+            return Err(storage_error("task revision identity"));
+        }
+        verify_ready(&snapshot, &record.spec)?;
+        record.spec
+    } else {
+        base
+    };
+    Ok(Some(SpecListEntry {
+        request_id: spec.input.request_id,
+        title: spec.input.title,
+        updated_at: spec.created_at,
+    }))
+}
+
 fn check_approval(
     view: &SpecView,
     expected: &PlanVersion,
@@ -854,6 +955,52 @@ fn read_record(path: &Path) -> Result<Record, String> {
     }
     record.spec.input.validate()?;
     Ok(record)
+}
+
+#[tauri::command(async)]
+pub fn list_managed_task_specs(
+    app: tauri::AppHandle,
+    projects: tauri::State<'_, ProjectStore>,
+    project_id: String,
+) -> Result<SpecList, String> {
+    let root = app.path().local_data_dir().map_err(storage_error)?;
+    crate::project_context::with_registered_task_project(
+        &root,
+        &projects,
+        &project_id,
+        |path, _, _| SpecStore::at(&root)?.list(path),
+    )
+}
+
+#[tauri::command(async)]
+pub fn read_managed_task_file_digests(
+    app: tauri::AppHandle,
+    projects: tauri::State<'_, ProjectStore>,
+    project_id: String,
+    paths: Vec<String>,
+) -> Result<BTreeMap<String, String>, String> {
+    // 24 checks, each with a script, up to 16 dependencies and 16 fixtures.
+    if paths.len() > 24 * 33 || paths.iter().any(|path| !relative_path(path)) {
+        return Err("验收文件清单过长或含无效路径".into());
+    }
+    let root = app.path().local_data_dir().map_err(storage_error)?;
+    crate::project_context::with_registered_task_project(
+        &root,
+        &projects,
+        &project_id,
+        |root, _, _| {
+            paths
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(|path| {
+                    let sha256 =
+                        file_digest(root, &path).map_err(|reason| format!("{path}：{reason}"))?;
+                    Ok((path, sha256))
+                })
+                .collect()
+        },
+    )
 }
 
 #[tauri::command(async)]

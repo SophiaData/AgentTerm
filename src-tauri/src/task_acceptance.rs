@@ -172,22 +172,30 @@ impl ScriptContract {
                 .chain(&check.dependencies)
                 .chain(&check.fixtures)
             {
-                if !relative_path(&reference.path) || !digest(&reference.sha256) {
+                if !digest(&reference.sha256) {
                     return Err("验收文件引用无效".into());
                 }
-                let mut path = root.clone();
-                let parts: Vec<_> = reference.path.split('/').collect();
-                for (i, part) in parts.iter().enumerate() {
-                    path.push(part);
-                    no_link(&path, i + 1 != parts.len())?;
-                }
-                let bytes = crate::journal::read_bytes(&path, 1024 * 1024)
-                    .map_err(|_| "验收文件不可读或超出容量")?;
-                if hash(&bytes) != reference.sha256 {
+                if file_digest(&root, &reference.path)? != reference.sha256 {
                     return Err("验收脚本、依赖或基准数据已变化，必须重新确认契约".into());
                 }
             }
         }
         Ok(())
     }
+}
+
+/// The caller supplies a canonical, verified project root.
+pub(crate) fn file_digest(root: &Path, relative: &str) -> Result<String, String> {
+    if !relative_path(relative) {
+        return Err("验收文件引用无效".into());
+    }
+    let mut path = root.to_path_buf();
+    let mut parts = relative.split('/').peekable();
+    while let Some(part) = parts.next() {
+        path.push(part);
+        no_link(&path, parts.peek().is_some())?;
+    }
+    let bytes =
+        crate::journal::read_bytes(&path, 1024 * 1024).map_err(|_| "验收文件不可读或超出容量")?;
+    Ok(hash(&bytes))
 }

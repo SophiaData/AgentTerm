@@ -1,0 +1,159 @@
+.managed-plans {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+.managed-plans-content {
+  width: min(100%, 920px);
+  margin: 0 auto;
+  padding: clamp(16px, 4vw, 40px);
+}
+
+.managed-plans h1,
+.managed-plans h2,
+.managed-plans h3 {
+  overflow-wrap: anywhere;
+}
+
+.managed-plans h1 {
+  margin: 16px 0 4px;
+  font-size: 24px;
+}
+
+.managed-plans h1:focus {
+  outline: none;
+}
+
+.managed-plans-header,
+.managed-plan-controls,
+.managed-plan-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.managed-plans-header {
+  justify-content: space-between;
+}
+
+.managed-plan-controls label {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+}
+
+.managed-plan-controls select {
+  max-width: 100%;
+  min-height: 36px;
+  padding: 4px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-background);
+  color: var(--color-foreground);
+  font: inherit;
+}
+
+.managed-plan-list {
+  margin: 16px 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--color-border);
+}
+
+.managed-plan-list button {
+  width: 100%;
+  padding: 12px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--color-border);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.managed-plan-list button:hover {
+  background: var(--color-accent-surface);
+}
+
+.managed-plan-status {
+  align-items: baseline;
+  color: var(--color-muted);
+  font-size: 13px;
+}
+
+.managed-plan-status strong {
+  color: var(--color-foreground);
+}
+
+.managed-plan-section {
+  padding: 12px 0;
+  border-top: 1px solid var(--color-border);
+  overflow-wrap: anywhere;
+}
+
+.managed-plan-section h2 {
+  font-size: 17px;
+}
+
+.managed-plan-facts h3 {
+  font-size: 14px;
+}
+
+.managed-plan-file-row {
+  display: contents;
+}
+
+.managed-plan-file-row small {
+  display: block;
+}
+
+.managed-plan-editor fieldset {
+  min-width: 0;
+}
+
+.managed-plan-fields,
+.managed-plan-group,
+.managed-plan-row {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+}
+
+.managed-plan-fields {
+  padding: 0;
+  border: 0;
+}
+
+.managed-plan-group,
+.managed-plan-row {
+  padding: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.managed-plan-group legend,
+.managed-plan-row legend {
+  padding: 0 6px;
+  font-size: 13px;
+}
+
+.managed-plan-group > button,
+.managed-plan-row > button {
+  justify-self: start;
+}
+
+.managed-plan-editor .managed-plan-reread {
+  display: flex;
+  align-items: center;
+}
+
+.managed-plan-editor .managed-plan-reread input {
+  width: auto;
+  min-height: 0;
+}

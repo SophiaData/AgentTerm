@@ -1,0 +1,510 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import ManagedPlanEditor from "./ManagedPlanEditor";
+import {
+  confirmPlan,
+  createDraft,
+  listPlans,
+  planError,
+  readPlan,
+  savePlan,
+  type PlanDraft,
+  type PlanList,
+  type PlanView,
+} from "./managedPlan";
+import { displayPath } from "./projects/displayPath";
+import type { Project } from "./projects/types";
+import "./ManagedPlans.css";
+
+const statuses: Record<PlanView["state"], string> = {
+  saved: "待批准",
+  approved: "方案已批准",
+  approvalStale: "方案批准已失效",
+  superseded: "历史版本",
+};
+
+function PlanDetails({ view }: { view: PlanView }) {
+  const { goal, scope, criteria, items, acceptance } = view.spec.input;
+  const confirmed = view.events.find(
+    (event) =>
+      event.kind === "planApproved" &&
+      event.change?.type === "approval" &&
+      event.change.receipt.plan.revision === view.planRevision,
+  );
+  return (
+    <>
+      <div className="managed-plan-status" role="status" aria-label="方案状态">
+        <strong>{statuses[view.state]}</strong>
+        <span>脚本验收尚未执行</span>
+        {view.approval && confirmed && (
+          <span>
+            本机确认于{" "}
+            <time dateTime={confirmed.at}>
+              {new Date(confirmed.at).toLocaleString("zh-CN")}
+            </time>
+          </span>
+        )}
+      </div>
+      {!view.contractFilesCurrent && (
+        <p role="alert" className="inline-error">
+          验收文件与此版本的摘要不匹配。确认当前方案前，请核对文件或保存新的验收契约。
+        </p>
+      )}
+      <section className="managed-plan-section" aria-label="目标与范围">
+        <h2>目标</h2>
+        <p className="task-summary">{goal}</p>
+        <h2>范围</h2>
+        <p className="task-summary">{scope}</p>
+      </section>
+      <section className="managed-plan-section">
+        <h2>验收条件</h2>
+        <ul>
+          {Object.entries(criteria).map(([id, description]) => (
+            <li key={id}>
+              <code>{id}</code> {description}
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section className="managed-plan-section">
+        <h2>任务分工</h2>
+        {items.map((item) => (
+          <div key={item.id} className="managed-plan-facts">
+            <h3>
+              {item.id} · {item.role}
+            </h3>
+            <p className="task-summary">{item.goal}</p>
+            <dl className="task-facts">
+              {item.dependsOn.length > 0 && (
+                <>
+                  <dt>依赖</dt>
+                  <dd>{item.dependsOn.join("、")}</dd>
+                </>
+              )}
+              <dt>允许写入</dt>
+              <dd>{item.writePaths.join("、") || "只读"}</dd>
+              <dt>产物</dt>
+              <dd>{item.outputs.join("、")}</dd>
+              <dt>验收条件</dt>
+              <dd>{item.criterionIds.join("、")}</dd>
+            </dl>
+          </div>
+        ))}
+      </section>
+      <section className="managed-plan-section">
+        <h2>验收契约 · 版本 {acceptance.revision}</h2>
+        {acceptance.checks.map((check) => (
+          <div key={check.id} className="managed-plan-facts">
+            <h3>
+              {check.id} · {check.timeoutSeconds} 秒
+            </h3>
+            <p className="task-summary">{check.assertion}</p>
+            <p>覆盖条件 {check.criterionIds.join("、")}</p>
+            <dl className="task-facts">
+              {[
+                { label: "脚本", files: [check.script] },
+                { label: "依赖文件", files: check.dependencies },
+                { label: "基准文件", files: check.fixtures },
+              ]
+                .filter(({ files }) => files.length > 0)
+                .map(({ label, files }) => (
+                  <div key={label} className="managed-plan-file-row">
+                    <dt>{label}</dt>
+                    <dd>
+                      {files.map((file) => (
+                        <div key={file.path}>
+                          <code>{file.path}</code>
+                          <small className="task-path">{file.sha256}</small>
+                        </div>
+                      ))}
+                    </dd>
+                  </div>
+                ))}
+            </dl>
+          </div>
+        ))}
+      </section>
+    </>
+  );
+}
+
+function ProjectPlans({
+  project,
+  projects,
+  onProject,
+  onBack,
+}: {
+  project: Project;
+  projects: Project[];
+  onProject: (id: string) => void;
+  onBack: () => void;
+}) {
+  const [reloadList, setReloadList] = useState(0);
+  const [catalog, setCatalog] = useState<PlanList | null>(null);
+  const [catalogError, setCatalogError] = useState("");
+  const [view, setView] = useState<PlanView | null>(null);
+  const [draft, setDraft] = useState<PlanDraft | null>(null);
+  const [rereadFiles, setRereadFiles] = useState(false);
+  const [error, setError] = useState("");
+  const [feedback, setFeedback] = useState("");
+  const [needsReload, setNeedsReload] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+  const region = useRef<HTMLElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const projectId = project.id;
+  const requestId = view?.spec.input.requestId;
+  const isEditing = !!draft;
+  useEffect(() => {
+    if (region.current) region.current.scrollTop = 0;
+    heading.current?.focus({ preventScroll: true });
+  }, [requestId, isEditing]);
+  useEffect(() => {
+    let obsolete = false;
+    void listPlans(projectId).then(
+      (value) => {
+        if (!obsolete) setCatalog(value);
+      },
+      (reason: unknown) => {
+        if (!obsolete) setCatalogError(planError(reason));
+      },
+    );
+    return () => {
+      obsolete = true;
+    };
+  }, [projectId, reloadList]);
+
+  async function run(action: () => Promise<void>, blockOnError = false) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setError("");
+    setFeedback("");
+    try {
+      await action();
+    } catch (reason) {
+      setError(planError(reason));
+      if (blockOnError) setNeedsReload(true);
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+
+  function refreshCatalog() {
+    setCatalogError("");
+    setCatalog(null);
+    setReloadList((count) => count + 1);
+  }
+
+  function open(request: string, revision?: number) {
+    void run(async () => {
+      const loaded = await readPlan(projectId, request, revision);
+      if (
+        loaded.spec.projectId !== projectId ||
+        loaded.spec.input.requestId !== request ||
+        (revision !== undefined && loaded.planRevision !== revision)
+      )
+        throw new Error("任务或版本身份不一致，请重新读取。");
+      setView(loaded);
+      setNeedsReload(false);
+    }, true);
+  }
+
+  function edit(input = view?.spec.input) {
+    setError("");
+    setFeedback("");
+    setRereadFiles(false);
+    setDraft(createDraft(input));
+  }
+
+  function onSave(event: FormEvent) {
+    event.preventDefault();
+    if (
+      !draft ||
+      (view && (needsReload || view.planRevision !== view.latestRevision))
+    )
+      return;
+    void run(async () => {
+      const saved = await savePlan(projectId, draft, view, rereadFiles);
+      if (
+        saved.spec.projectId !== projectId ||
+        saved.spec.input.requestId !== draft.requestId
+      )
+        throw new Error("保存回执的任务身份不一致，请返回列表核对。");
+      setView(saved);
+      setDraft(null);
+      setNeedsReload(false);
+      setFeedback("任务方案已保存");
+    });
+  }
+
+  function approve(plan: PlanView) {
+    if (
+      needsReload ||
+      plan.state !== "saved" ||
+      plan.planRevision !== plan.latestRevision ||
+      !plan.contractFilesCurrent
+    )
+      return;
+    void run(async () => {
+      const approved = await confirmPlan(projectId, plan);
+      if (approved === null) {
+        setFeedback("已取消方案确认");
+        return;
+      }
+      if (
+        approved.spec.projectId !== projectId ||
+        approved.spec.taskId !== plan.spec.taskId ||
+        approved.spec.input.requestId !== plan.spec.input.requestId ||
+        approved.planRevision !== plan.planRevision ||
+        approved.spec.planDigest !== plan.spec.planDigest
+      )
+        throw new Error("批准回执的版本已变化，请重新读取。");
+      setView(approved);
+    }, true);
+  }
+
+  function closeDetail() {
+    setView(null);
+    setDraft(null);
+    setError("");
+    setFeedback("");
+    setNeedsReload(false);
+    refreshCatalog();
+  }
+
+  return (
+    <section ref={region} className="managed-plans" aria-label="任务方案">
+      <div className="managed-plans-content">
+        <header className="managed-plans-header">
+          <div>
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={busy || !!draft}
+              onClick={view ? closeDetail : onBack}
+            >
+              {view ? "返回方案列表" : "返回工作"}
+            </button>
+            <h1 ref={heading} tabIndex={-1}>
+              {draft
+                ? view
+                  ? "编辑任务方案"
+                  : "新建任务方案"
+                : (view?.spec.input.title ?? "任务方案")}
+            </h1>
+            {(view || draft) && (
+              <p className="task-path">{displayPath(project.path)}</p>
+            )}
+          </div>
+          {!view && !draft && (
+            <button
+              type="button"
+              className="primary-button"
+              disabled={busy}
+              onClick={() => edit()}
+            >
+              新建任务方案
+            </button>
+          )}
+        </header>
+        {draft ? (
+          <ManagedPlanEditor
+            draft={draft}
+            onChange={setDraft}
+            editing={!!view}
+            rereadFiles={rereadFiles}
+            onRereadFiles={setRereadFiles}
+            error={error}
+            disabled={!!view && needsReload}
+            busy={busy}
+            onSubmit={onSave}
+            onCancel={() => {
+              setDraft(null);
+              setError("");
+            }}
+          />
+        ) : view ? (
+          <article aria-label="任务方案详情">
+            <div className="managed-plan-controls">
+              <label>
+                <span>方案版本</span>
+                <select
+                  value={view.planRevision}
+                  disabled={busy}
+                  onChange={(event) =>
+                    open(
+                      view.spec.input.requestId,
+                      Number(event.currentTarget.value),
+                    )
+                  }
+                >
+                  {Array.from(
+                    { length: view.latestRevision },
+                    (_, index) => view.latestRevision - index,
+                  ).map((number) => (
+                    <option value={number} key={number}>
+                      版本 {number}
+                      {number === view.latestRevision ? "（当前）" : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="action-row">
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={busy}
+                  onClick={() => open(view.spec.input.requestId)}
+                >
+                  重新读取当前方案
+                </button>
+                {view.planRevision === view.latestRevision && (
+                  <>
+                    <button
+                      type="button"
+                      className="ghost-button"
+                      disabled={busy || needsReload}
+                      onClick={() => edit()}
+                    >
+                      编辑方案
+                    </button>
+                    {view.state === "saved" && (
+                      <button
+                        type="button"
+                        className="primary-button"
+                        disabled={
+                          busy || needsReload || !view.contractFilesCurrent
+                        }
+                        onClick={() => approve(view)}
+                      >
+                        确认方案
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+            {error && (
+              <p className="inline-error" role="alert">
+                {error}
+              </p>
+            )}
+            {feedback && <p role="status">{feedback}</p>}
+            <PlanDetails view={view} />
+          </article>
+        ) : (
+          <>
+            <div className="managed-plan-controls">
+              <label>
+                <span>项目</span>
+                <select
+                  disabled={busy}
+                  value={projectId}
+                  onChange={(event) => onProject(event.currentTarget.value)}
+                >
+                  {projects.map((item) => (
+                    <option value={item.id} key={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <span className="task-path">{displayPath(project.path)}</span>
+              <button
+                type="button"
+                className="ghost-button"
+                disabled={busy}
+                onClick={refreshCatalog}
+              >
+                刷新方案列表
+              </button>
+            </div>
+            {catalogError && (
+              <p className="inline-error" role="alert">
+                {catalogError}
+              </p>
+            )}
+            {error && (
+              <p className="inline-error" role="alert">
+                {error}
+              </p>
+            )}
+            {!catalog && !catalogError && <p role="status">正在读取方案…</p>}
+            {!!catalog?.unavailable && (
+              <p role="status">
+                有 {catalog.unavailable} 条本机方案记录暂时无法读取。
+              </p>
+            )}
+            {catalog?.entries.length === 0 && <p>此项目还没有任务方案。</p>}
+            {!!catalog?.entries.length && (
+              <ul className="managed-plan-list" aria-label="项目方案列表">
+                {catalog.entries.map((entry) => (
+                  <li key={entry.requestId}>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => open(entry.requestId)}
+                    >
+                      {entry.title}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export default function ManagedPlans({
+  projects,
+  preferredProjectId,
+  onBack,
+  onAddProject,
+  loading,
+}: {
+  projects: Project[];
+  preferredProjectId?: string | null;
+  onBack: () => void;
+  onAddProject: () => void;
+  loading: boolean;
+}) {
+  const [projectId, setProjectId] = useState(preferredProjectId);
+  const project = projects.find((item) => item.id === projectId) ?? projects[0];
+  if (project)
+    return (
+      <ProjectPlans
+        key={project.id}
+        project={project}
+        projects={projects}
+        onProject={setProjectId}
+        onBack={onBack}
+      />
+    );
+  return (
+    <section className="managed-plans" aria-label="任务方案">
+      <div className="managed-plans-content">
+        <button type="button" className="ghost-button" onClick={onBack}>
+          返回工作
+        </button>
+        <h1>任务方案</h1>
+        {loading ? (
+          <p role="status">正在读取项目…</p>
+        ) : (
+          <p>登记项目目录后即可新建任务方案。</p>
+        )}
+        <button
+          type="button"
+          className="primary-button"
+          disabled={loading}
+          onClick={onAddProject}
+        >
+          添加项目
+        </button>
+      </div>
+    </section>
+  );
+}
