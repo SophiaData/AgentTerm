@@ -1044,6 +1044,9 @@ mod tests {
     fn evidence_is_bound_to_attempts_and_artifacts_and_expires_on_change() {
         let (store, plan) = fixture();
         store.create(plan).unwrap();
+        let evidence_path = Path::new(&plan.output_dir).join("evidence.md");
+        std::fs::write(&evidence_path, "original").unwrap();
+        store.reference("evidence.md", "证据文件").unwrap();
         store.record(event(false)).unwrap();
         store.record(event(true)).unwrap();
         let evidenced = store
@@ -1052,8 +1055,7 @@ mod tests {
         assert!(evidenced.evidence.is_some());
         assert!(evidenced.evidence_valid("evidence-gate-v1"));
         assert!(!evidenced.evidence_valid("evidence-gate-v2"));
-        let path = Path::new(&evidenced.plan.output_dir).join("evidence.md");
-        std::fs::write(&path, "changed").unwrap();
+        std::fs::write(&evidence_path, "changed").unwrap();
         assert!(!store.snapshot().unwrap().evidence_valid("evidence-gate-v1"));
     }
 
