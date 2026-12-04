@@ -1,19 +1,31 @@
 # Development workflow
 
 1. **Plan**: inspect the repository and task; document scope, non-goals, risks and acceptance criteria.
-2. **Implement**: change the smallest possible surface in a feature branch/worktree; add tests and docs.
+2. **Implement**: assign one task/session to one worktree and branch, record scope/ownership in `docs/handoffs/<task>.md`, and change the smallest possible surface; add tests and docs. Independent user-authorized sessions may work concurrently; integration is serial.
 3. **Verify**: run relevant checks configured in `project-policy.json`; record exact results.
-4. **Review**: current user direction (2026-11-20) forbids development/review subagents. The lead checks actual diffs, security, compatibility and evidence serially and labels the result lead self-review, not independent review. Product runtime reviewer roles are a separate capability.
+4. **Review**: each session checks actual diffs, security, compatibility and evidence serially and labels lead self-review accurately. Parallel sessions do not authorize automatic subagent/session spawning. Product runtime reviewer roles are a separate capability.
 5. **Deliver**: use the PR template; wait for CI and authorized human review before merge.
 
 Do not automatically publish, release, deploy or alter production services. An AI `PASS` is not an authorized merge.
 
-Follow the single next task and phase dependencies in [tasks](tasks.md). Update
-that ledger and [testing](testing.md) when evidence, blockers or status change;
-update PRD/architecture/workflow when their respective decisions change. Existing
+Follow the integration priorities in [tasks](tasks.md) and the single next step
+in your task's handoff. Keep task evidence current; the integration owner serially
+consolidates shared task/testing/changelog/monthly-log updates from task branches.
+Update PRD/architecture/workflow when their respective decisions change. Existing
 acceptance criteria remain frozen unless a change is explicitly called out.
 Documentation-only work must preserve the commit and environment of historical
 runtime evidence instead of claiming those checks ran on a new application build.
+
+Checkpoint after meaningful steps, before long checks or handoff, and at the next
+safe opportunity when edits accumulate for about 30 minutes. Inspect the branch
+and staged diff, commit explicit task-owned paths, push to the task branch, and
+verify the remote SHA. Unfinished or failing work may be saved as `wip: ...` with
+truthful gaps in the handoff; delivery/merge still requires the full quality gate.
+Never force-push or push directly to the default branch. A failed push leaves a
+local-only checkpoint and must be reported. Full checks run preferably in GitHub
+Actions; the current workflow requires a PR (a draft is sufficient) for task
+branches. See [workflow](workflow.md) sections 1 and 6 for shared resources,
+ownership conflicts, interruption recovery and adoption of rule changes.
 
 Test execution stays serial to keep results deterministic: `pnpm test` uses one
 worker without file parallelism, and CI keeps `RUST_TEST_THREADS=1` (use the
