@@ -2301,7 +2301,7 @@ h2 {
 }
 @media (max-width: 1100px) {
   .session-workspace.has-side-panel {
-    grid-template-columns: var(--sidebar-width, 204px) 6px minmax(0, 1fr) !important;
+    grid-template-columns: var(--sidebar-width, 228px) 6px minmax(0, 1fr) !important;
   }
   .workspace-side-panel-splitter {
     display: none;
@@ -2313,7 +2313,7 @@ h2 {
     right: 0;
     top: 0;
     bottom: 0;
-    width: min(var(--side-panel-width, 390px), 100vw);
+    width: min(var(--side-panel-width, 420px), 100vw);
     z-index: 30;
     box-shadow: -15px 0 35px var(--color-shadow);
   }
@@ -2562,6 +2562,179 @@ h2 {
   margin: auto;
   color: var(--color-muted);
   font-size: 12px;
+}
+
+/* First-release workbench pass: make the host feel like an agent workspace,
+   not an administration console. Keep the existing tokens and behavior, but
+   sharpen hierarchy around the current session and task context. */
+.session-workspace {
+  width: 100%;
+  background:
+    radial-gradient(
+      circle at 72% -20%,
+      var(--color-accent-tint),
+      transparent 34%
+    ),
+    var(--color-background);
+}
+.workspace-sidebar {
+  padding: 16px 10px 10px;
+  background: color-mix(
+    in srgb,
+    var(--color-sidebar) 92%,
+    var(--color-background)
+  );
+}
+.workspace-brand {
+  padding: 2px 10px 20px;
+}
+.workspace-brand-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--color-accent-tint);
+}
+.workspace-new-session {
+  margin: 0 6px 16px;
+  min-height: 38px;
+  border-color: var(--color-accent-border);
+  border-radius: 8px;
+  background: var(--color-accent-surface);
+  color: var(--color-accent-text);
+  font-weight: 600;
+}
+.workspace-project,
+.workspace-session-link {
+  border-radius: 8px;
+}
+.workspace-project {
+  padding: 9px 10px;
+}
+.workspace-session-link {
+  padding: 8px 10px 8px 22px;
+}
+.workspace-project[aria-current="true"],
+.workspace-session-link[aria-current="true"] {
+  background: var(--color-surface-selected);
+  border-color: var(--color-accent-border);
+}
+.workspace-main {
+  background: var(--color-background);
+}
+.workspace-topbar {
+  height: 52px;
+  padding: 0 18px;
+  background: color-mix(
+    in srgb,
+    var(--color-background) 82%,
+    var(--color-panel)
+  );
+}
+.workspace-context {
+  font-size: 13px;
+}
+.workspace-context strong {
+  font-weight: 650;
+}
+.workspace-tabs {
+  min-height: 44px;
+  padding-left: 8px;
+  background: var(--color-panel);
+}
+.workspace-tab,
+.workspace-tab-add {
+  padding: 11px 16px;
+}
+.workspace-terminal-stage {
+  background: var(--color-surface-sunken);
+}
+.workspace-records {
+  padding: 0 20px;
+  border-left-color: var(--color-accent-border);
+  background: color-mix(
+    in srgb,
+    var(--color-panel) 88%,
+    var(--color-background)
+  );
+}
+.workspace-records-heading {
+  min-height: 66px;
+  height: auto;
+  padding: 12px 0;
+  align-items: center;
+}
+.workspace-records-title {
+  display: grid;
+  gap: 3px;
+}
+.workspace-panel-kicker {
+  color: var(--color-primary);
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.workspace-records-heading strong {
+  font-size: 15px;
+  font-weight: 650;
+}
+.workspace-records-note {
+  margin: 14px 0 4px;
+  padding: 11px 12px;
+  border: 1px solid var(--color-accent-border);
+  border-radius: 8px;
+  background: var(--color-accent-tint);
+  color: var(--color-accent-text);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.workspace-records .workbench {
+  padding: 16px 0 28px;
+}
+.workspace-records .workbench-header {
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.workspace-records .workbench-header h1 {
+  font-size: 20px;
+}
+.workspace-records .sync-status {
+  margin: 4px 0 14px;
+}
+.workspace-records .task-card,
+.workspace-records .task-form,
+.workspace-records .setup-card {
+  margin-top: 10px;
+  padding: 16px;
+  border-color: var(--color-border-strong);
+  border-radius: 10px;
+  background: var(--color-surface);
+}
+.workspace-records .task-heading h2 {
+  font-size: 18px;
+  line-height: 1.4;
+}
+.workspace-records .task-section {
+  margin-top: 18px;
+  padding-top: 18px;
+}
+.workspace-records .task-steps {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.workspace-records .task-steps li {
+  padding: 11px 12px;
+  background: var(--color-surface-subtle);
+}
+.workspace-records .task-notice,
+.workspace-records .confirmation-panel {
+  padding: 13px 14px;
+}
+.workspace-records .primary-button {
+  width: 100%;
+}
+.workspace-records .plan-guide {
+  display: none;
 }
 
 /* Issue #13: shared workbench status language. */
@@ -4289,4 +4462,195 @@ h2 {
 
 .acp-float-scroll:hover {
   background: var(--color-accent-tint);
+}
+
+/* First-release workspace: project + agent sessions stay primary, with task
+   context as a calm companion panel rather than a second dashboard. */
+.session-workspace {
+  width: 100%;
+  background: var(--color-background);
+}
+.workspace-sidebar {
+  padding: 16px 10px 12px;
+  background: color-mix(
+    in srgb,
+    var(--color-sidebar) 92%,
+    var(--color-background)
+  );
+}
+.workspace-brand {
+  padding: 2px 10px 20px;
+}
+.workspace-brand-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--color-accent-tint);
+}
+.workspace-new-session {
+  min-height: 38px;
+  margin: 0 6px 16px;
+  border-color: var(--color-accent-border);
+  border-radius: 8px;
+  background: var(--color-accent-surface);
+  color: var(--color-accent-text);
+  font-weight: 600;
+}
+.workspace-project,
+.workspace-session-link {
+  border-radius: 8px;
+}
+.workspace-project {
+  padding: 9px 10px;
+}
+.workspace-session-link {
+  padding: 8px 10px 8px 22px;
+}
+.workspace-project[aria-current="true"],
+.workspace-session-link[aria-current="true"] {
+  border-color: var(--color-accent-border);
+  background: var(--color-surface-selected);
+}
+.workspace-main {
+  background: var(--color-background);
+}
+.workspace-topbar {
+  height: 52px;
+  padding: 0 18px;
+  background: color-mix(
+    in srgb,
+    var(--color-background) 84%,
+    var(--color-panel)
+  );
+}
+.workspace-context {
+  font-size: 13px;
+}
+.workspace-context strong {
+  font-weight: 650;
+}
+.workspace-tabs {
+  min-height: 44px;
+  padding-left: 8px;
+  background: var(--color-panel);
+}
+.workspace-tab,
+.workspace-tab-add {
+  padding: 11px 16px;
+}
+.workspace-records {
+  padding: 0 18px;
+  border-left-color: var(--color-accent-border);
+  background: color-mix(
+    in srgb,
+    var(--color-panel) 88%,
+    var(--color-background)
+  );
+}
+.workspace-records-heading {
+  min-height: 66px;
+  height: auto;
+  padding: 12px 0;
+}
+.workspace-records-title {
+  display: grid;
+  gap: 3px;
+}
+.workspace-panel-kicker {
+  color: var(--color-primary);
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.workspace-records-heading strong {
+  font-size: 15px;
+  font-weight: 650;
+}
+.workspace-records-note {
+  margin: 14px 0 4px;
+  padding: 11px 12px;
+  border: 1px solid var(--color-accent-border);
+  border-radius: 8px;
+  background: var(--color-accent-tint);
+  color: var(--color-accent-text);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.workspace-records .workbench {
+  padding: 16px 0 28px;
+}
+.workspace-records .workbench-header {
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.workspace-records .workbench-header h1 {
+  font-size: 20px;
+}
+.workspace-records .sync-status {
+  margin: 4px 0 12px;
+}
+.workspace-records .task-card,
+.workspace-records .task-form {
+  margin-top: 10px;
+  padding: 16px;
+  border-color: var(--color-border-strong);
+  border-radius: 10px;
+  background: var(--color-surface);
+}
+.workspace-records .setup-card {
+  margin: 16px 0;
+  padding: 22px 18px;
+  border-radius: 10px;
+}
+.workspace-records .task-heading h2 {
+  font-size: 18px;
+  line-height: 1.4;
+}
+.workspace-records .task-section {
+  margin-top: 18px;
+  padding-top: 18px;
+}
+.workspace-records .task-steps {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.workspace-records .task-steps li {
+  padding: 11px 12px;
+  border-radius: 8px;
+  background: var(--color-surface-subtle);
+}
+.workspace-records .task-notice,
+.workspace-records .confirmation-panel {
+  padding: 13px 14px;
+  border-radius: 8px;
+}
+.workspace-records .primary-button {
+  width: 100%;
+}
+.workspace-records .plan-guide {
+  display: none;
+}
+.workspace-records .artifact-form {
+  grid-template-columns: minmax(0, 1fr);
+}
+.workspace-records .artifact-form small {
+  grid-column: auto;
+}
+.workspace-records .artifact-add > summary {
+  color: var(--color-accent-text);
+}
+
+@media (max-width: 650px) {
+  .workspace-records {
+    padding: 0 14px;
+  }
+  .workspace-records .task-card,
+  .workspace-records .task-form,
+  .workspace-records .setup-card {
+    padding: 14px;
+  }
+  .workspace-records .workbench-header {
+    align-items: flex-start;
+  }
 }

@@ -1151,8 +1151,8 @@ export default function TaskWorkbench({
     >
       <div className="workbench-header">
         <div>
-          <h1 id="workbench-title">任务工作台</h1>
-          <p className="tool-detail">整理计划，跟进执行，核对每一次交付。</p>
+          <h1 id="workbench-title">任务</h1>
+          <p className="tool-detail">计划、执行和交付都在这里。</p>
         </div>
         <div className="workbench-toolbar">
           <span className="occupancy">
