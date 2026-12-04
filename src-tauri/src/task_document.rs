@@ -478,10 +478,7 @@ impl DocumentStore {
     }
 
     pub fn evidence_valid(&self, checker_version: &str) -> bool {
-        let Ok(document) = self.snapshot() else {
-            return false;
-        };
-        let Some(evidence) = &document.evidence else {
+        let Some(evidence) = &self.evidence else {
             return false;
         };
         if evidence.checker_version != checker_version
@@ -491,10 +488,10 @@ impl DocumentStore {
         {
             return false;
         }
-        let Ok(plan) = serde_json::to_vec(&document.plan) else {
+        let Ok(plan) = serde_json::to_vec(&self.plan) else {
             return false;
         };
-        let Ok(attempts) = document
+        let Ok(attempts) = self
             .events
             .iter()
             .map(serde_json::to_vec)
@@ -502,7 +499,7 @@ impl DocumentStore {
         else {
             return false;
         };
-        let Ok(artifacts) = document
+        let Ok(artifacts) = self
             .artifacts
             .iter()
             .map(serde_json::to_vec)
@@ -516,11 +513,19 @@ impl DocumentStore {
         {
             return false;
         }
-        document.artifacts.iter().all(|artifact| {
-            artifact_bytes(&document.plan, &artifact.relative_path)
-                .map(|(_, bytes)| hash(&bytes) == artifact.sha256)
-                .unwrap_or(false)
-        })
+    }
+
+    pub fn evidence_valid(&self, checker_version: &str) -> bool {
+        self.snapshot()
+            .map(|document| {
+                document.evidence_valid(checker_version)
+                    && document.artifacts.iter().all(|artifact| {
+                        artifact_bytes(&document.plan, &artifact.relative_path)
+                            .map(|(_, bytes)| hash(&bytes) == artifact.sha256)
+                            .unwrap_or(false)
+                    })
+            })
+            .unwrap_or(false)
     }
 
     pub fn preview(&self, id: &str) -> Result<ArtifactPreview, String> {
