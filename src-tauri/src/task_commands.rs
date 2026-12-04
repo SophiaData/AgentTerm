@@ -338,6 +338,10 @@ impl TaskLedgerState {
         {
             return Err("任务计划与当前账本不匹配，不能释放".into());
         }
+        const CHECKER_VERSION: &str = "evidence-gate-v1";
+        if active.phase == Phase::WaitingInput && !document.evidence_valid(CHECKER_VERSION) {
+            return Err("任务证据缺失或已失效，需重新核对执行结果、产物和检查器版本".into());
+        }
         let assessment = crate::task_relay::assess_recovery(&document);
         match active.phase {
             Phase::WaitingInput => {
@@ -1342,6 +1346,7 @@ mod tests {
                 },
                 events: vec![],
                 artifacts: vec![],
+                evidence: None,
                 session_link: link,
                 session_link_history: Vec::new(),
             },

@@ -21,8 +21,18 @@ export type Artifact = {
   version: number;
   label: string;
 };
+export type EvidenceGate = {
+  checkerVersion: string;
+  planSha256: string;
+  attemptSha256: string;
+  artifactSha256: string;
+  generatedAtMs: number;
+  workerPassed: boolean;
+  reviewerPassed: boolean;
+};
 export type TaskDocument = {
   revision: number;
+  evidence?: EvidenceGate | null;
   plan: {
     taskId: string;
     generation: number;

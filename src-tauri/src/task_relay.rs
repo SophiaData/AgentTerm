@@ -706,6 +706,20 @@ fn run_observed_with_start(
                 break;
             }
         }
+        const CHECKER_VERSION: &str = "evidence-gate-v1";
+        let worker_passed = outcome
+            .worker
+            .as_ref()
+            .is_some_and(|report| report.status == ReportStatus::Ready);
+        let reviewer_passed = outcome
+            .reviewer
+            .as_ref()
+            .is_some_and(|report| report.status == ReportStatus::Pass);
+        if worker_passed && reviewer_passed {
+            store
+                .record_evidence(CHECKER_VERSION, worker_passed, reviewer_passed)
+                .map_err(RelayError::Document)?;
+        }
         outcome.snapshot = phase(ledger, ticket, &outcome.snapshot, Phase::WaitingInput)?;
         Ok(())
     })();
