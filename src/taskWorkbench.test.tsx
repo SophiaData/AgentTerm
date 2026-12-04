@@ -164,9 +164,10 @@ describe("task workbench", () => {
         requestId: "request-1",
       }),
     );
-    expect(screen.getByRole("button", { name: "正在取消排队…" }).disabled).toBe(
-      true,
-    );
+    const pendingButton = screen.getByRole("button", {
+      name: "正在取消排队…",
+    }) as HTMLButtonElement;
+    expect(pendingButton.disabled).toBe(true);
   });
 
   it("scopes cancellation progress to task and request identity", async () => {
@@ -229,7 +230,9 @@ describe("task workbench", () => {
         onCancel={onCancel}
       />,
     );
-    const button = screen.getByRole("button", { name: "取消排队" });
+    const button = screen.getByRole("button", {
+      name: "取消排队",
+    }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     button.click();
     expect(onCancel).not.toHaveBeenCalled();
@@ -254,9 +257,10 @@ describe("task workbench", () => {
     await act(async () => {
       screen.getByRole("button", { name: "补全计划并预留" }).click();
     });
-    expect(screen.getByRole("button", { name: "正在预留…" }).disabled).toBe(
-      true,
-    );
+    const promotingButton = screen.getByRole("button", {
+      name: "正在预留…",
+    }) as HTMLButtonElement;
+    expect(promotingButton.disabled).toBe(true);
     await act(async () => {
       rerender(<QueueList queue={[]} onPromote={onPromote} />);
     });
