@@ -411,7 +411,9 @@ export function TaskCard({
               结果已提交不代表主任务完成，仍需核对验收结果。
             </p>
             <section className="task-notice" aria-label="证据闸门">
-              <strong>{document.evidence ? "证据已绑定" : "尚未生成证据闸门"}</strong>
+              <strong>
+                {document.evidence ? "证据已绑定" : "尚未生成证据闸门"}
+              </strong>
               <p>
                 {document.evidence
                   ? `检查器 ${document.evidence.checkerVersion} · 执行与验收均已通过；产物变化后会自动失效。`
