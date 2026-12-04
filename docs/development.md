@@ -1,22 +1,27 @@
 # Development workflow
 
+Context selection and documentation writes follow [AGENTS.md](../AGENTS.md).
+Use the [project index](../PROJECT_INDEX.md) only when routing is needed. These
+procedures do not authorize commands or override the user's current task scope.
+
 1. **Plan**: inspect the repository and task; document scope, non-goals, risks and acceptance criteria.
 2. **Implement**: assign one task/session to one worktree and branch, record scope/ownership in `docs/handoffs/<task>.md`, and change the smallest possible surface; add tests and docs. Independent user-authorized sessions may work concurrently; integration is serial.
-3. **Verify**: run relevant checks configured in `project-policy.json`; record exact results.
+3. **Verify**: run relevant, authorized checks configured in `project-policy.json`; report actual results. Documentation-only tasks inspect only their changes and direct links, without automatically building, installing dependencies or running services.
 4. **Review**: each session checks actual diffs, security, compatibility and evidence serially and labels lead self-review accurately. Parallel sessions do not authorize automatic subagent/session spawning. Product runtime reviewer roles are a separate capability.
 5. **Deliver**: use the PR template; wait for CI and authorized human review before merge.
 
 Do not automatically publish, release, deploy or alter production services. An AI `PASS` is not an authorized merge.
 
-Follow the integration priorities in [tasks](tasks.md) and the single next step
-in your task's handoff. Keep task evidence current; the integration owner serially
+When continuing work, locate the relevant integration priority in [tasks](tasks.md)
+and your task's handoff. Update evidence only when writes are permitted and facts
+change; read-only tasks do not update records. The integration owner serially
 consolidates shared task/testing/changelog/monthly-log updates from task branches.
 Update PRD/architecture/workflow when their respective decisions change. Existing
 acceptance criteria remain frozen unless a change is explicitly called out.
 Documentation-only work must preserve the commit and environment of historical
 runtime evidence instead of claiming those checks ran on a new application build.
 
-Checkpoint after meaningful steps, before long checks or handoff, and at the next
+When Git writes are permitted, checkpoint after meaningful steps, before long checks or handoff, and at the next
 safe opportunity when edits accumulate for about 30 minutes. Inspect the branch
 and staged diff, commit explicit task-owned paths, push to the task branch, and
 verify the remote SHA. Unfinished or failing work may be saved as `wip: ...` with
@@ -26,6 +31,18 @@ local-only checkpoint and must be reported. Full checks run preferably in GitHub
 Actions; the current workflow requires a PR (a draft is sufficient) for task
 branches. See [workflow](workflow.md) sections 1 and 6 for shared resources,
 ownership conflicts, interruption recovery and adoption of rule changes.
+
+## 操作前提与验证
+
+本节承担 RUNBOOK 职责。2026-12-04 仅核对已有文档和命令配置入口，下面的开发、构建和安装命令本轮均未执行；配置存在不代表成功。执行某项操作前只读该行及其直接前置，先确认授权、平台和共享资源归属。
+
+| 操作       | 前置条件与入口                                                                                                                 | 验证方式                                                                   |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| 本地开发   | 按 [README](../README.md#本地开发) 确认工具链；只有获准安装/运行时才执行安装及 `pnpm dev:app`                                  | 实际应用启动与对应操作结果；不能用启动命令存在替代冒烟                     |
+| 应用质量门 | 已准备工具链，任务允许执行；命令和检查类别以 [project-policy.json](../project-policy.json) 为准；`pnpm check`，完整检查优先 CI | 核对目标提交、每项退出结果和未验证项；相关证据按对象写入 testing           |
+| 纯文档校验 | 仅本次修改和直接链接；不需要安装依赖或运行服务                                                                                 | 检查 diff、职责与规则一致性、链接存在及必要锚点；不声称应用测试通过        |
+| 安装包生成 | 按下方 Packaging 及 [packages workflow](../.github/workflows/packages.yml) 确认输入、目标和授权                                | 核对对应提交、工作流结果与产物；构建成功不代表安装验证、用户验收或发布授权 |
+| 中断恢复   | 按 [workflow 第 6 节](workflow.md#6-会话与成本纪律) 核对本任务 handoff、工作区和共享资源归属                                   | 明确当前改动、检查结果与下一步；远端未回读则不声称已同步                   |
 
 Test execution stays serial to keep results deterministic: `pnpm test` uses one
 worker without file parallelism, and CI keeps `RUST_TEST_THREADS=1` (use the
@@ -40,6 +57,8 @@ or parallel test workers.
 For a new stack, configure real test/typecheck/lint commands in `project-policy.json` before shipping source.
 
 ## Packaging
+
+以下是构建方法与历史参数示例，不是本轮执行记录；示例版本和输入文件必须按目标候选核对，不可直接作为最新发布指令。
 
 The package workflow builds the desktop and TUI artifacts independently after a
 quality-gated commit. The Windows desktop job also runs:

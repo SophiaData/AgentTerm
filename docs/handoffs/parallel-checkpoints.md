@@ -1,11 +1,13 @@
-# 并行开发与中断保存规则
+# 项目规则与基础文档交接
 
-- 负责人：本次 Codex 主会话；任务标识 `parallel-checkpoints`。
-- Worktree：`E:/AgentTerm/worktrees/collaboration-rules-20261204`；分支：`docs/parallel-checkpoints`；基准：`origin/main` 的 `fe505b660abf0fd4cb05c6d13677ee88bf5fae69`。
-- 修改范围：`AGENTS.md`、`CLAUDE.md`、`docs/workflow.md`、`docs/development.md`，以及本任务 handoff、tasks/testing/CHANGELOG/月度日志的文档增量。产品代码、CI 配置和其他 worktree 不在范围内。
-- 已完成：规则统一为会话内串行、独立 worktree 并行、集成串行；增加 WIP 提交推送、失败说明、共享资源归属及中断恢复要求。入口、开发手册及公共记录增量已同步，主会话已读实际 diff 自审。
-- 验证：`git diff --check` 通过；`python scripts/verify_project.py` 的 21 个必需文件校验通过；`python scripts/run_contract_tests.py` 的 15 项通过；本次 9 个 Markdown 文件的 Prettier 检查通过；旧的全项目单任务和全绿才可提交条款在四份规则入口中已无匹配。规则候选 `5a3718790e4c0edc480ebf9528dd5d5bf8dd6d68` 的 [完整 CI 47285942900](https://github.com/SophiaData/AgentTerm/actions/runs/47285942900) 已在 Linux/macOS/Windows 三端通过 `pnpm check`；此后仅补验证记录，最新记录提交的 CI 以 PR 检查为准。未做原生验收。
-- 远端：`origin/docs/parallel-checkpoints`；规则正文提交 `870f19a7154ddb00ab985b8cc310f9b0a1a2c93c` 已推送并回读远端 SHA 一致。草稿 PR：[SophiaData/AgentTerm#127](https://github.com/SophiaData/AgentTerm/pull/127)。后续当前提交、同步及 CI 状态以 Git/远端和 PR 检查回读为准。
-- 共享资源：仅本 worktree 文件；原文件已备份到本 worktree 的 `backups/parallel-checkpoints-20261204/`；不占用应用、CLI 配置或原生测试环境。
-- 未完成：授权集成；合并前须核对 PR 最新提交的质量门。其他活跃会话尚未应用这份规则，未合并主线。
-- 唯一下一步：核对 PR #127 最新提交检查，取得合并授权后由集成负责人合入规则；随后已有会话在各自安全断点更新主线规则。
+- 核验日期与范围：2026-12-04，本地文档、直接链接及关联 PR 的集成状态；负责人为本次 Codex 主会话，任务标识 `parallel-checkpoints`。
+- 当前目标：将已整理的基础文档、条件路由与信息归属规则通过关联 PR 集成进主线，让后续会话按需读取并接续；长期规则只维护于 AGENTS.md。
+- 分支与基准：`docs/parallel-checkpoints`，本轮开始时 HEAD 为 `9aefecb`；worktree 根通过 `git rev-parse --show-toplevel` 现场定位，不固化个人路径。
+- 修改范围：AGENTS/CLAUDE/README/项目索引、现有专题的职责与导航、当前状态及本任务交接、必要历史归档和简短变更摘要；业务代码、依赖、服务、CI 配置和其他 worktree 均不在范围。
+- 已完成：补齐条件索引；同步读写边界和授权例外；沿用现有 NOW/MAP/RUNBOOK/DECISIONS/RISKS 等价结构；状态页旧过程已归档并移除个人安装路径。
+- 文档验证：上一轮限定检查的 14 个文档、97 个本地链接及 15 个锚点通过；归档正文除声明的路径省略和相对链接调整外与原段一致，原产品状态/下一项及风险条目保持不变，新增文档无个人设备路径。集成前核对格式、当前差异和直接链接；完整质量门以关联 PR 当前 head 和合并后 main 的 GitHub Actions 为准，不沿用旧提交通过。未执行安装或实机验收。
+- 阻塞与待核实：无已知合并冲突；旧产品快照、技术债当前状态、既有 ADR 原始审批来源及实际安装/发布状态仍未核实。本记录不是这些事项的验收结论。
+- 保存与授权：用户在文档整理之后明确授权提交、推送及检查通过后合并，覆盖上一轮仅本地保存的限制；未授权安装、部署、发布或删除。原文备份位于 `backups/context-foundation-20261204/`；集成阶段更新前的记录位于 `backups/context-integration-20261204/`。
+- 集成证据：[PR #127](https://github.com/SophiaData/AgentTerm/pull/127) 的 head、检查和 mergedAt/merge commit 是实时权威来源；手写快照不替代它。接续时先核对 PR：若未合并，继续当前候选检查与授权合并；若已合并，核对对应 main 检查，不重复提交或合并。其他会话是否已读取新规则须由各会话确认，不能从 PR 合并推断。
+- 历史证据入口：前一阶段验证按 [testing](../testing.md#2026-12-04--并行开发与中断保存规则) 的对象和提交定位，其他过程见 [历史索引](../context/history/README.md)；不在当前断点复制历史结果。
+- 唯一下一步：完成关联 PR 的当前候选检查与授权集成，并核对 main 结果；已有会话在各自安全断点更新主线规则，不自动覆盖其他 worktree 或扩大到产品开发。
