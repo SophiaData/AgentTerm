@@ -1931,7 +1931,10 @@ mod tests {
             .unwrap()
             .write_all(record(&invalid).as_bytes())
             .unwrap();
-        assert!(matches!(ledger.queue_snapshot(), Err(LedgerError::InvalidData)));
+        assert!(matches!(
+            ledger.queue_snapshot(),
+            Err(LedgerError::InvalidData)
+        ));
     }
 
     #[test]
@@ -2075,7 +2078,11 @@ mod tests {
             .unwrap();
         assert_eq!(second.revision, first.revision + 1);
         assert_eq!(
-            second.queue.iter().map(|item| item.task_id.as_str()).collect::<Vec<_>>(),
+            second
+                .queue
+                .iter()
+                .map(|item| item.task_id.as_str())
+                .collect::<Vec<_>>(),
             vec!["queued-1", "queued-2"]
         );
 
@@ -2190,16 +2197,16 @@ mod tests {
                 let expected = queued.queue[0].clone();
                 std::thread::spawn(move || {
                     barrier.wait();
-                    ledger.promote_next(
-                        &format!("owner-{index}"),
-                        revision,
-                        &expected,
-                        |_, _| Ok(()),
-                    )
+                    ledger.promote_next(&format!("owner-{index}"), revision, &expected, |_, _| {
+                        Ok(())
+                    })
                 })
             })
             .collect();
-        let results: Vec<_> = threads.into_iter().map(|thread| thread.join().unwrap()).collect();
+        let results: Vec<_> = threads
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .collect();
         assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
         assert!(results.iter().all(|result| matches!(
             result,
@@ -2215,16 +2222,15 @@ mod tests {
         let path = fresh_path();
         let ledger = Ledger::at(&path).unwrap();
         ledger.initialize().unwrap();
+        let reserved = ledger.claim("active", "project", "owner").unwrap();
         let queued = ledger
             .enqueue("queued-1", "project", "request-1", "first")
             .unwrap();
         let reopened = Ledger::at(&path).unwrap();
         assert_eq!(reopened.queue_snapshot().unwrap(), queued);
-
-        let reserved = reopened.claim("active", "project", "owner").unwrap();
         let long = "x".repeat(900);
         let mut state = LedgerState {
-            revision: reserved.revision,
+            revision: queued.revision,
             generation: reserved.generation,
             active: Some(ActiveTask {
                 task_id: long.clone(),
@@ -2232,18 +2238,30 @@ mod tests {
                 owner_id: long,
                 phase: Phase::Reserved,
             }),
-            queue: reserved.queue,
+            queue: queued.queue.clone(),
         };
         let mut bytes = HEADER.to_vec();
         bytes.extend_from_slice(record(&state).as_bytes());
-        for revision in (state.revision + 1)..=(state.revision + 1541) {
+        loop {
+            let previous_revision = state.revision;
+            let previous_phase = state.active.as_ref().unwrap().phase;
+            let revision = previous_revision + 1;
             state.revision = revision;
             state.active.as_mut().unwrap().phase = if revision % 2 == 0 {
                 Phase::Running
             } else {
                 Phase::Verifying
             };
-            bytes.extend_from_slice(record(&state).as_bytes());
+            let encoded = record(&state);
+            if bytes.len() as u64 + encoded.len() as u64 > MAX_BYTES {
+                state.revision = previous_revision;
+                state.active.as_mut().unwrap().phase = previous_phase;
+                break;
+            }
+            bytes.extend_from_slice(encoded.as_bytes());
+            if bytes.len() as u64 + COMPACT_MARGIN > MAX_BYTES {
+                break;
+            }
         }
         fs::write(&path, &bytes).unwrap();
         let updated = reopened
@@ -2256,7 +2274,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(updated.revision, state.revision + 1);
-        assert_eq!(updated.active.unwrap().task_id, state.active.unwrap().task_id);
+        assert_eq!(
+            updated.active.unwrap().task_id,
+            state.active.unwrap().task_id
+        );
         assert_eq!(reopened.queue_snapshot().unwrap().queue, queued.queue);
     }
 

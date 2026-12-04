@@ -196,9 +196,7 @@ impl TaskLedgerState {
 
     pub(crate) fn workbench(&self) -> Result<WorkbenchView, String> {
         let ledger = self.ledger()?;
-        let queue_snapshot = ledger
-            .queue_snapshot()
-            .map_err(|error| error.to_string())?;
+        let queue_snapshot = ledger.queue_snapshot().map_err(|error| error.to_string())?;
         let snapshot = Snapshot {
             revision: queue_snapshot.revision,
             generation: queue_snapshot.generation,
@@ -539,6 +537,7 @@ impl TaskLedgerState {
         Ok((snapshot, store))
     }
 
+    #[cfg(test)]
     fn enqueue(
         &self,
         projects: &ProjectStore,
@@ -567,13 +566,7 @@ impl TaskLedgerState {
             return Err("项目未登记，请先选择已有项目".to_string());
         }
         self.ledger()?
-            .enqueue_with_source(
-                task_id,
-                project_id,
-                request_id,
-                summary,
-                source_session_id,
-            )
+            .enqueue_with_source(task_id, project_id, request_id, summary, source_session_id)
             .map_err(|error| error.to_string())?;
         self.workbench()
     }
@@ -587,9 +580,7 @@ impl TaskLedgerState {
         input: PlanInput,
     ) -> Result<WorkbenchView, String> {
         let ledger = self.ledger()?;
-        let snapshot = ledger
-            .queue_snapshot()
-            .map_err(|error| error.to_string())?;
+        let snapshot = ledger.queue_snapshot().map_err(|error| error.to_string())?;
         let expected_item = snapshot
             .queue
             .iter()
@@ -601,7 +592,8 @@ impl TaskLedgerState {
         }
         ledger
             .with_queue_front(expected_revision, &expected_item, |item, generation| {
-                let plan = self.plan_input(projects, input, item.task_id.clone(), generation)
+                let plan = self
+                    .plan_input(projects, input, item.task_id.clone(), generation)
                     .map_err(|_| LedgerError::DocumentGate)?;
                 self.document_store(&item.task_id, generation)
                     .map_err(|_| LedgerError::DocumentGate)?
@@ -658,9 +650,7 @@ impl TaskLedgerState {
 
     fn promote_next(&self, expected_revision: u64) -> Result<WorkbenchView, String> {
         let ledger = self.ledger()?;
-        let snapshot = ledger
-            .queue_snapshot()
-            .map_err(|error| error.to_string())?;
+        let snapshot = ledger.queue_snapshot().map_err(|error| error.to_string())?;
         if snapshot.revision != expected_revision {
             return Err("任务代次或版本已变化，请刷新".into());
         }
@@ -808,6 +798,7 @@ pub fn create_workbench_task(
 }
 
 #[tauri::command(async)]
+#[allow(clippy::too_many_arguments)] // Tauri injects state beside the IPC args.
 pub fn enqueue_workbench_task(
     state: tauri::State<'_, TaskLedgerState>,
     projects: tauri::State<'_, ProjectStore>,
@@ -858,13 +849,7 @@ pub fn attach_queued_task_plan(
     expected_revision: u64,
     input: PlanInput,
 ) -> Result<WorkbenchView, String> {
-    state.attach_queued_plan(
-        &projects,
-        &task_id,
-        &request_id,
-        expected_revision,
-        input,
-    )
+    state.attach_queued_plan(&projects, &task_id, &request_id, expected_revision, input)
 }
 
 #[tauri::command(async)]
@@ -1153,9 +1138,9 @@ mod tests {
     fn configured() -> (TaskLedgerState, ProjectStore, String) {
         let state = TaskLedgerState::default();
         let root = std::env::temp_dir().canonicalize().unwrap();
-        state
-            .configure(root.join(format!("workbench-command-{}.log", state.owner_id)))
-            .unwrap();
+        let directory = root.join(format!("workbench-command-{}", state.owner_id));
+        std::fs::create_dir_all(&directory).unwrap();
+        state.configure(directory.join("ledger.log")).unwrap();
         state.ledger().unwrap().initialize().unwrap();
         let projects = ProjectStore::default();
         let project = projects.add(&root.to_string_lossy()).unwrap();
@@ -1194,8 +1179,8 @@ mod tests {
         let view = state
             .prepare_and_promote(&projects, 1, input(project.clone()))
             .unwrap();
-        assert_eq!(view.ledger.active.unwrap().task_id, task_id);
-        assert_eq!(view.ledger.active.unwrap().phase, "reserved");
+        assert_eq!(view.ledger.active.as_ref().unwrap().task_id, task_id);
+        assert_eq!(view.ledger.active.as_ref().unwrap().phase, "reserved");
         assert!(!view.dispatch_active);
         assert!(view.document.is_some());
     }
@@ -1207,7 +1192,11 @@ mod tests {
             .enqueue(&projects, "queued-task", &project, "request-1", "queued")
             .unwrap();
         let before = state.ledger().unwrap().queue_snapshot().unwrap();
-        assert!(state.prepare_and_promote(&projects, before.revision - 1, input(project)).is_err());
+        assert!(
+            state
+                .prepare_and_promote(&projects, before.revision - 1, input(project))
+                .is_err()
+        );
         assert!(!state.document_store("queued-task", 1).unwrap().exists());
         assert_eq!(state.ledger().unwrap().queue_snapshot().unwrap(), before);
     }
@@ -1219,7 +1208,9 @@ mod tests {
             .enqueue(&projects, "queued-task", &project, "request-1", "queued")
             .unwrap();
         let plan = input(project.clone());
-        let first = state.attach_queued_plan(&projects, "queued-task", "request-1", 1, plan).unwrap();
+        let first = state
+            .attach_queued_plan(&projects, "queued-task", "request-1", 1, plan)
+            .unwrap();
         let revision = first.ledger.revision;
         let second = state.attach_queued_plan(
             &projects,
@@ -1259,7 +1250,11 @@ mod tests {
         let plan = state
             .plan_input(&projects, input(project.clone()), task_id.into(), 1)
             .unwrap();
-        state.document_store(task_id, 1).unwrap().create(plan).unwrap();
+        state
+            .document_store(task_id, 1)
+            .unwrap()
+            .create(plan)
+            .unwrap();
 
         let view = state.promote_next(1).unwrap();
         let active = view.ledger.active.unwrap();

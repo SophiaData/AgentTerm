@@ -1,11 +1,12 @@
 # Testing policy
 
-## 2026-12-05 · 第一版 Agent 工作区 UI 主线纠偏（未执行质量门）
+## 2026-12-05 · 第一版 Agent 工作区 UI 主线纠偏（本地质量门通过，CI/桌面待验）
 
 - 按用户反馈暂停后端终局扩展，第一版聚焦本机项目/会话工作区：真实 CLI 会话为中心，默认任务上下文侧栏，项目文件与任务面板互斥；统一项目栏、标签、面板间距和 Slate/单一运行强调色。
-- 本轮实现只涉及 `App.tsx`、`TaskWorkbench.tsx`、`styles.css` 与 `App.test.tsx`：默认显示任务上下文而非文件面板；调整任务面板文案和层级；增加首屏面板与 splitter 回归。未改变 IPC、后端状态机或 CLI 权限。
-- 尝试通过共享 Playwright 服务观察首屏，但扩展未连接（Profile 32）；未启动独立浏览器，未完成实际截图/交互验收。
-- 未运行本地测试或 `pnpm check`。GitHub Actions run `47397676787`（提交 `9bfaaea`）的 Windows/macOS job 因未配置 matcher 类型而在 TypeScript 阶段失败；run `47398855397`（提交 `15f7ae5`）继续在类型检查失败；run `47401177274`（提交 `3f28d07`）类型检查通过并进入 Vitest，Windows/macOS 均报告 267/268 条测试通过，唯一失败为 QueueList 测试取到的父节点未包含对应按钮。已补 App 默认合法空快照、统一 cleanup、拆分交互步骤，现将断言改为检查同一队列 `<li>` 行，等待下一次 CI 复验。第一版 UI 尚未完成，不宣称可发布。
+- 首屏切片默认显示任务上下文而非文件面板，调整任务面板文案和层级，增加首屏与 splitter 回归；未改变 IPC、后端状态机或 CLI 权限。
+- 曾尝试通过共享 Playwright 服务观察首屏，但扩展未连接（Profile 32）；未启动独立浏览器，未完成实际截图/交互验收。
+- 修复 GitHub Actions run `47405684282`（提交 `ddca4fb`）暴露的 Rust 格式差异；本地 `pnpm check` 随后发现并修复 Rust 测试编译问题、跨测试共享文档目录及账本压缩夹具问题。最终本地完整质量门 14/14 通过：模板契约 15/15、Vitest 27 文件 268 passed、`agentterm_lib` 278 passed（4 ignored）、TUI 18 passed、前端与 release 构建通过。
+- 上述代码修复仍待 GitHub Actions 复验；真实桌面首屏视觉/交互也未验。第一版 UI 尚未完成，不宣称可发布。
 
 ## 2026-12-04 · 分发工作台持久队列身份 CAS 切片（未执行）
 
