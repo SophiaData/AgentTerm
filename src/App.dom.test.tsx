@@ -12,6 +12,12 @@ import * as updateRecoveryModule from "./updates/useUpdateRecovery";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+const emptyWorkbenchSnapshot = {
+  ledger: { revision: 0, generation: 0, active: null },
+  document: null,
+  dispatchActive: false,
+  queue: [],
+};
 const swProps = vi.hoisted(() => ({
   latest: null as null | {
     activities?: Record<string, string>;
@@ -49,6 +55,7 @@ const session = {
 };
 
 beforeEach(() => {
+  invoke.mockResolvedValue(emptyWorkbenchSnapshot);
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
     value: () => ({
@@ -156,7 +163,7 @@ describe("App interactions", () => {
 
   it("shows the authoritative update result", async () => {
     mockLauncher();
-    invoke.mockResolvedValueOnce({
+    invoke.mockResolvedValueOnce(emptyWorkbenchSnapshot).mockResolvedValueOnce({
       currentVersion: "0.2.0-rc.14",
       latestVersion: "0.2.0-rc.14",
       updateAvailable: false,
@@ -179,6 +186,7 @@ describe("App interactions", () => {
   it("renders an inline update card when a new version is available", async () => {
     mockLauncher(vi.fn(), []);
     invoke
+      .mockResolvedValueOnce(emptyWorkbenchSnapshot)
       .mockResolvedValueOnce({
         currentVersion: "0.2.0-rc.14",
         latestVersion: "0.2.0-rc.15",
@@ -267,6 +275,7 @@ describe("App interactions", () => {
   it("detects running sessions before updating and allows download-only without exiting", async () => {
     mockLauncher();
     invoke
+      .mockResolvedValueOnce(emptyWorkbenchSnapshot)
       .mockResolvedValueOnce({
         currentVersion: "0.2.0-rc.14",
         latestVersion: "0.2.0-rc.15",
@@ -319,6 +328,7 @@ describe("App interactions", () => {
   it("blocks exit when active work appears during download", async () => {
     mockLauncher(vi.fn(), []);
     invoke
+      .mockResolvedValueOnce(emptyWorkbenchSnapshot)
       .mockResolvedValueOnce({
         currentVersion: "0.2.0-rc.14",
         latestVersion: "0.2.0-rc.15",

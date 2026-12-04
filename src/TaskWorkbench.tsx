@@ -39,6 +39,20 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function isWorkbenchSnapshot(value: unknown): value is WorkbenchView {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<WorkbenchView>;
+  return (
+    !!candidate.ledger &&
+    typeof candidate.ledger.revision === "number" &&
+    typeof candidate.ledger.generation === "number" &&
+    Object.prototype.hasOwnProperty.call(candidate.ledger, "active") &&
+    (candidate.queue === undefined ||
+      candidate.queue === null ||
+      Array.isArray(candidate.queue))
+  );
+}
+
 export function TaskCard({
   view,
   busy,
@@ -998,8 +1012,11 @@ export default function TaskWorkbench({
     setLoading(true);
     setPreview(null);
     try {
-      const next = await invoke<WorkbenchView>("workbench_snapshot");
+      const next: unknown = await invoke<WorkbenchView>("workbench_snapshot");
       if (!mounted.current || !order.current.current(request)) return false;
+      if (!isWorkbenchSnapshot(next)) {
+        throw new Error("任务状态返回格式无效，请重新读取");
+      }
       setView((previous) => acceptSnapshot(previous, next));
       setReadError(null);
       setUpdated(
@@ -1038,8 +1055,11 @@ export default function TaskWorkbench({
     const request = order.current.next();
     statusPollInFlight.current = true;
     try {
-      const next = await invoke<WorkbenchView>("workbench_snapshot");
+      const next: unknown = await invoke<WorkbenchView>("workbench_snapshot");
       if (mounted.current && order.current.current(request)) {
+        if (!isWorkbenchSnapshot(next)) {
+          throw new Error("任务状态返回格式无效，请重新读取");
+        }
         setView((previous) => acceptSnapshot(previous, next));
         setReadError(null);
       }

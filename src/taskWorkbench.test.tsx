@@ -2,7 +2,7 @@
 
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import TaskWorkbench, { PlanForm, QueueList, TaskCard } from "./TaskWorkbench";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -76,6 +76,11 @@ const end: AttemptEvent = {
   state: "reported",
   summary: "结果已提交",
 };
+afterEach(() => {
+  cleanup();
+  invoke.mockReset();
+});
+
 const callbacks = {
   onReference: () => {},
   onPreview: () => {},
@@ -183,14 +188,14 @@ describe("task workbench", () => {
           {
             position: 1,
             state: "queued",
-            taskId: "same-task",
+            taskId: "task-a",
             requestId: "request-a",
             summary: "旧请求",
           },
           {
             position: 2,
             state: "queued",
-            taskId: "same-task",
+            taskId: "task-b",
             requestId: "request-b",
             summary: "新请求",
           },
@@ -201,6 +206,8 @@ describe("task workbench", () => {
 
     await act(async () => {
       screen.getAllByRole("button", { name: "取消排队" })[0].click();
+    });
+    await act(async () => {
       screen.getByRole("button", { name: "确认取消排队" }).click();
     });
     expect(
