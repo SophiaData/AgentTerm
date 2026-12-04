@@ -613,7 +613,9 @@ export function QueueList({
   onCancel?: (
     item: QueueItem,
   ) => Promise<boolean | undefined> | boolean | undefined;
-  onPromote?: (item: QueueItem) => Promise<boolean | undefined> | boolean | undefined;
+  onPromote?: (
+    item: QueueItem,
+  ) => Promise<boolean | undefined> | boolean | undefined;
 }) {
   const items = queue ?? [];
   const [confirmation, setConfirmation] = useState<QueueItem | null>(null);
@@ -641,7 +643,8 @@ export function QueueList({
   }, [items, pendingKey, promotingKey]);
 
   function requestPromote(item: QueueItem) {
-    if (busy || item.position !== 1 || item.state !== "queued" || !onPromote) return;
+    if (busy || item.position !== 1 || item.state !== "queued" || !onPromote)
+      return;
     const key = queueKey(item);
     setPromotingKey(key);
     void Promise.resolve(onPromote(item)).then(
@@ -690,7 +693,8 @@ export function QueueList({
             const pending = pendingKey === queueKey(item);
             const promoting = promotingKey === queueKey(item);
             const cancellable = item.state === "queued" && !!onCancel;
-            const promotable = item.position === 1 && item.state === "queued" && !!onPromote;
+            const promotable =
+              item.position === 1 && item.state === "queued" && !!onPromote;
             const displayedState = pending ? "cancelling" : item.state;
             return (
               <li key={`${item.position}-${item.taskId}-${item.requestId}`}>
