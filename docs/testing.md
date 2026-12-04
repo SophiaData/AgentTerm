@@ -1,12 +1,12 @@
 # Testing policy
 
-## 2026-12-05 · 第一版 Agent 工作区 UI 主线纠偏（本地质量门通过，CI/桌面待验）
+## 2026-12-05 · 第一版 Agent 工作区 UI 主线纠偏（Windows/macOS CI通过，桌面待验）
 
 - 按用户反馈暂停后端终局扩展，第一版聚焦本机项目/会话工作区：真实 CLI 会话为中心，默认任务上下文侧栏，项目文件与任务面板互斥；统一项目栏、标签、面板间距和 Slate/单一运行强调色。
 - 首屏切片默认显示任务上下文而非文件面板，调整任务面板文案和层级，增加首屏与 splitter 回归；未改变 IPC、后端状态机或 CLI 权限。
 - 曾尝试通过共享 Playwright 服务观察首屏，但扩展未连接（Profile 32）；未启动独立浏览器，未完成实际截图/交互验收。
 - 修复 GitHub Actions run `47405684282`（提交 `ddca4fb`）暴露的 Rust 格式差异；本地 `pnpm check` 随后发现并修复 Rust 测试编译问题、跨测试共享文档目录及账本压缩夹具问题。最终本地完整质量门 14/14 通过：模板契约 15/15、Vitest 27 文件 268 passed、`agentterm_lib` 278 passed（4 ignored）、TUI 18 passed、前端与 release 构建通过。
-- 上述代码修复仍待 GitHub Actions 复验；真实桌面首屏视觉/交互也未验。第一版 UI 尚未完成，不宣称可发布。
+- 提交 `22e22d1` 的 GitHub Actions run `47412110401` attempt 2 通过：Windows 与 macOS 两个 job 均成功；首次 attempt 的 macOS job 未执行步骤即被取消，重跑后通过。真实桌面首屏视觉/交互仍未验。第一版 UI 尚未完成，不宣称可发布。
 
 ## 2026-12-04 · 分发工作台持久队列身份 CAS 切片（未执行）
 
