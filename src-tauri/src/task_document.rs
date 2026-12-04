@@ -478,7 +478,10 @@ impl DocumentStore {
     }
 
     pub fn evidence_valid(&self, checker_version: &str) -> bool {
-        let Some(evidence) = &self.evidence else {
+        let Ok(document) = self.snapshot() else {
+            return false;
+        };
+        let Some(evidence) = &document.evidence else {
             return false;
         };
         if evidence.checker_version != checker_version
@@ -488,10 +491,10 @@ impl DocumentStore {
         {
             return false;
         }
-        let Ok(plan) = serde_json::to_vec(&self.plan) else {
+        let Ok(plan) = serde_json::to_vec(&document.plan) else {
             return false;
         };
-        let Ok(attempts) = self
+        let Ok(attempts) = document
             .events
             .iter()
             .map(serde_json::to_vec)
@@ -499,7 +502,7 @@ impl DocumentStore {
         else {
             return false;
         };
-        let Ok(artifacts) = self
+        let Ok(artifacts) = document
             .artifacts
             .iter()
             .map(serde_json::to_vec)
@@ -513,8 +516,8 @@ impl DocumentStore {
         {
             return false;
         }
-        self.artifacts.iter().all(|artifact| {
-            artifact_bytes(&self.plan, &artifact.relative_path)
+        document.artifacts.iter().all(|artifact| {
+            artifact_bytes(&document.plan, &artifact.relative_path)
                 .map(|(_, bytes)| hash(&bytes) == artifact.sha256)
                 .unwrap_or(false)
         })
