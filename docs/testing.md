@@ -1,5 +1,12 @@
 # Testing policy
 
+## 2026-12-04 · 并行开发与中断保存规则
+
+- 本轮仅修订开发文档；检查结果与后续 CI 见 [任务交接记录](handoffs/parallel-checkpoints.md)。历史代码测试、安装包与实机验收结论不据此升级。
+- 前一阶段规则候选提交 `5a3718790e4c0edc480ebf9528dd5d5bf8dd6d68` 的 [GitHub Actions 47285942900](https://github.com/SophiaData/AgentTerm/actions/runs/47285942900) 三个 job 均成功，Linux/macOS/Windows 完整 `pnpm check` 通过；该阶段本地仅做文档格式、结构与 15 项契约检查。后续基础文档和导航有实质变更，必须核对 [PR #127](https://github.com/SophiaData/AgentTerm/pull/127) 当前候选及合并后主线的检查，旧结果不覆盖新变更。
+- 阶段性 WIP 提交允许检查未完成或失败，必须如实记录；交付/合并仍以候选提交的完整 `pnpm check` 为准。当前普通任务分支推送不触发质量门，通过草稿 PR 获取 GitHub Actions 验证。
+- 主会话顺序自审，无子代理或独立 cc PASS；合并状态以关联 PR 为准，未宣称其他活跃会话已经读取执行。
+
 ## 2026-12-03 · rc20 会话结束竞态补修与验收准备
 
 - 主代理复核发现真实 P1：显式 stop 与 PTY watcher 没有统一最终化所有权，stop 可能先移除 live session，导致 reader 尾输出、finished 快照和用户停止原因丢失；同时历史 `output_bytes` 取可裁剪 scrollback 长度而非累计字节。
