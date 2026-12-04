@@ -365,7 +365,7 @@ fn run_recorded_with_control_with_binaries(
     {
         return Err(RelayError::InvalidPlan);
     }
-    run_observed_with_start(
+    let outcome = run_observed_with_start(
         ledger,
         ticket,
         plan,
@@ -397,7 +397,22 @@ fn run_recorded_with_control_with_binaries(
                 .map(|_| ())
                 .map_err(RelayError::Document)
         },
-    )
+    )?;
+    const CHECKER_VERSION: &str = "evidence-gate-v1";
+    if outcome
+        .worker
+        .as_ref()
+        .is_some_and(|report| report.status == ReportStatus::Ready)
+        && outcome
+            .reviewer
+            .as_ref()
+            .is_some_and(|report| report.status == ReportStatus::Pass)
+    {
+        store
+            .record_evidence(CHECKER_VERSION, true, true)
+            .map_err(RelayError::Document)?;
+    }
+    Ok(outcome)
 }
 
 fn ensure_stop_request(store: &DocumentStore, event_id: &str) -> bool {
@@ -705,20 +720,6 @@ fn run_observed_with_start(
             if blocked {
                 break;
             }
-        }
-        const CHECKER_VERSION: &str = "evidence-gate-v1";
-        let worker_passed = outcome
-            .worker
-            .as_ref()
-            .is_some_and(|report| report.status == ReportStatus::Ready);
-        let reviewer_passed = outcome
-            .reviewer
-            .as_ref()
-            .is_some_and(|report| report.status == ReportStatus::Pass);
-        if worker_passed && reviewer_passed {
-            store
-                .record_evidence(CHECKER_VERSION, worker_passed, reviewer_passed)
-                .map_err(RelayError::Document)?;
         }
         outcome.snapshot = phase(ledger, ticket, &outcome.snapshot, Phase::WaitingInput)?;
         Ok(())

@@ -478,47 +478,9 @@ impl DocumentStore {
     }
 
     pub fn evidence_valid(&self, checker_version: &str) -> bool {
-        let Some(evidence) = &self.evidence else {
-            return false;
-        };
-        if evidence.checker_version != checker_version
-            || evidence.generated_at_ms == 0
-            || !evidence.worker_passed
-            || !evidence.reviewer_passed
-        {
-            return false;
-        }
-        let Ok(plan) = serde_json::to_vec(&self.plan) else {
-            return false;
-        };
-        let Ok(attempts) = self
-            .events
-            .iter()
-            .map(serde_json::to_vec)
-            .collect::<Result<Vec<_>, _>>()
-        else {
-            return false;
-        };
-        let Ok(artifacts) = self
-            .artifacts
-            .iter()
-            .map(serde_json::to_vec)
-            .collect::<Result<Vec<_>, _>>()
-        else {
-            return false;
-        };
-        if evidence.plan_sha256 != hash(&plan)
-            || evidence.attempt_sha256 != hash(&serde_json::to_vec(&attempts).unwrap_or_default())
-            || evidence.artifact_sha256 != hash(&serde_json::to_vec(&artifacts).unwrap_or_default())
-        {
-            return false;
-        }
-    }
-
-    pub fn evidence_valid(&self, checker_version: &str) -> bool {
         self.snapshot()
             .map(|document| {
-                document.evidence_valid(checker_version)
+                evidence_valid_document(&document, checker_version)
                     && document.artifacts.iter().all(|artifact| {
                         artifact_bytes(&document.plan, &artifact.relative_path)
                             .map(|(_, bytes)| hash(&bytes) == artifact.sha256)
@@ -545,6 +507,47 @@ impl DocumentStore {
             content: String::from_utf8(bytes).map_err(io_error)?,
         })
     }
+}
+
+impl Document {
+    pub fn evidence_valid(&self, checker_version: &str) -> bool {
+        evidence_valid_document(self, checker_version)
+    }
+}
+
+fn evidence_valid_document(document: &Document, checker_version: &str) -> bool {
+    let Some(evidence) = &document.evidence else {
+        return false;
+    };
+    if evidence.checker_version != checker_version
+        || evidence.generated_at_ms == 0
+        || !evidence.worker_passed
+        || !evidence.reviewer_passed
+    {
+        return false;
+    }
+    let Ok(plan) = serde_json::to_vec(&document.plan) else {
+        return false;
+    };
+    let Ok(attempts) = document
+        .events
+        .iter()
+        .map(serde_json::to_vec)
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return false;
+    };
+    let Ok(artifacts) = document
+        .artifacts
+        .iter()
+        .map(serde_json::to_vec)
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return false;
+    };
+    evidence.plan_sha256 == hash(&plan)
+        && evidence.attempt_sha256 == hash(&serde_json::to_vec(&attempts).unwrap_or_default())
+        && evidence.artifact_sha256 == hash(&serde_json::to_vec(&artifacts).unwrap_or_default())
 }
 
 pub fn validate_new_plan(plan: &TaskPlan) -> Result<(), String> {
