@@ -1056,7 +1056,7 @@ mod tests {
         assert!(evidenced.evidence_valid("evidence-gate-v1"));
         assert!(!evidenced.evidence_valid("evidence-gate-v2"));
         std::fs::write(&evidence_path, "changed").unwrap();
-        assert!(!store.snapshot().unwrap().evidence_valid("evidence-gate-v1"));
+        assert!(!store.evidence_valid("evidence-gate-v1"));
     }
 
     #[test]
