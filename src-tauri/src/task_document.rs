@@ -217,6 +217,12 @@ impl DocumentStore {
     pub fn exists(&self) -> bool {
         self.path.exists() || fs::symlink_metadata(&self.path).is_ok()
     }
+
+    #[cfg(test)]
+    pub(crate) fn path_for_test(&self) -> &Path {
+        &self.path
+    }
+
     pub fn create(&self, plan: TaskPlan) -> Result<Document, String> {
         validate_plan(&plan)?;
         validate_roots(&plan)?;
@@ -479,15 +485,17 @@ impl DocumentStore {
 
     pub fn evidence_valid(&self, checker_version: &str) -> bool {
         self.snapshot()
-            .map(|document| {
-                evidence_valid_document(&document, checker_version)
-                    && document.artifacts.iter().all(|artifact| {
-                        artifact_bytes(&document.plan, &artifact.relative_path)
-                            .map(|(_, bytes)| hash(&bytes) == artifact.sha256)
-                            .unwrap_or(false)
-                    })
-            })
+            .map(|document| self.evidence_valid_document(&document, checker_version))
             .unwrap_or(false)
+    }
+
+    pub fn evidence_valid_document(&self, document: &Document, checker_version: &str) -> bool {
+        evidence_valid_document(document, checker_version)
+            && document.artifacts.iter().all(|artifact| {
+                artifact_bytes(&document.plan, &artifact.relative_path)
+                    .map(|(_, bytes)| hash(&bytes) == artifact.sha256)
+                    .unwrap_or(false)
+            })
     }
 
     pub fn preview(&self, id: &str) -> Result<ArtifactPreview, String> {

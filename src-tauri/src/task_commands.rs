@@ -2,7 +2,7 @@ use crate::projects::ProjectStore;
 use crate::sessions::SessionManager;
 use crate::task_dispatch::DispatchRuntime;
 use crate::task_document::{ArtifactPreview, Document, DocumentStore, SessionLink, Step, TaskPlan};
-use crate::task_ledger::{Ledger, Phase, Snapshot};
+use crate::task_ledger::{Ledger, LedgerError, Phase, QueueSnapshot, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -51,11 +51,24 @@ pub struct TaskLedgerView {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct QueueItemView {
+    pub position: usize,
+    pub state: &'static str,
+    pub task_id: String,
+    pub request_id: String,
+    pub request_source_session_id: Option<String>,
+    pub owner: Option<String>,
+    pub summary: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct WorkbenchView {
     pub ledger: TaskLedgerView,
     pub document: Option<Document>,
     pub recovery: Option<RecoveryView>,
     pub dispatch_active: bool,
+    pub queue: Vec<QueueItemView>,
 }
 
 #[derive(Debug, Serialize)]
@@ -127,6 +140,25 @@ impl TaskLedgerState {
         }
     }
 
+    fn queue_items(snapshot: &QueueSnapshot) -> Vec<QueueItemView> {
+        snapshot
+            .queue
+            .iter()
+            .enumerate()
+            .map(|(index, item)| QueueItemView {
+                position: index + 1,
+                state: "queued",
+                task_id: item.task_id.clone(),
+                request_id: item.request_id.clone(),
+                request_source_session_id: item.request_source_session_id.clone(),
+                // Queue entries are requests, not active ownership claims. The
+                // promoting backend becomes the owner only at Reserved.
+                owner: None,
+                summary: item.summary.clone(),
+            })
+            .collect()
+    }
+
     fn claim(
         &self,
         projects: &ProjectStore,
@@ -164,7 +196,14 @@ impl TaskLedgerState {
 
     pub(crate) fn workbench(&self) -> Result<WorkbenchView, String> {
         let ledger = self.ledger()?;
-        let snapshot = ledger.snapshot().map_err(|error| error.to_string())?;
+        let queue_snapshot = ledger
+            .queue_snapshot()
+            .map_err(|error| error.to_string())?;
+        let snapshot = Snapshot {
+            revision: queue_snapshot.revision,
+            generation: queue_snapshot.generation,
+            active: queue_snapshot.active.clone(),
+        };
         let document = if let Some(task) = &snapshot.active {
             let store = self.document_store(&task.task_id, snapshot.generation)?;
             if store.exists() {
@@ -183,7 +222,7 @@ impl TaskLedgerState {
             None
         };
         // Never combine an old document with a new task from another window.
-        if ledger.snapshot().map_err(|error| error.to_string())? != snapshot {
+        if ledger.queue_snapshot().map_err(|error| error.to_string())? != queue_snapshot {
             return Err("任务状态已变化，请刷新".into());
         }
         let dispatch_active = self
@@ -240,6 +279,7 @@ impl TaskLedgerState {
             document,
             recovery,
             dispatch_active,
+            queue: Self::queue_items(&queue_snapshot),
         })
     }
 
@@ -318,11 +358,7 @@ impl TaskLedgerState {
         generation: u64,
         revision: u64,
     ) -> Result<WorkbenchView, String> {
-        let (snapshot, store) = self.current_store(task_id, generation, revision, false)?;
-        let active = snapshot
-            .active
-            .as_ref()
-            .ok_or_else(|| "没有当前主任务".to_string())?;
+        let store = self.document_store(task_id, generation)?;
         let runtime = self
             .runtime
             .active
@@ -331,44 +367,55 @@ impl TaskLedgerState {
         if runtime.is_some() {
             return Err("受控执行仍在运行，不能释放任务占用".into());
         }
-        let document = store.snapshot()?;
-        if document.plan.task_id != task_id
-            || document.plan.generation != generation
-            || document.plan.project_id != active.project_id
-        {
-            return Err("任务计划与当前账本不匹配，不能释放".into());
-        }
         const CHECKER_VERSION: &str = "evidence-gate-v1";
-        if active.phase == Phase::WaitingInput && !store.evidence_valid(CHECKER_VERSION) {
-            return Err("任务证据缺失或已失效，需重新核对执行结果、产物和检查器版本".into());
-        }
-        let assessment = crate::task_relay::assess_recovery(&document);
-        match active.phase {
-            Phase::WaitingInput => {
-                if assessment.is_empty()
-                    || assessment.iter().any(|attempt| {
-                        attempt.observation != crate::task_relay::RecoveryObservation::Exited
-                    })
-                {
-                    return Err("执行进程尚未全部确认退出，任务继续占用".into());
-                }
-            }
-            Phase::RecoveryRequired => {
-                if assessment.iter().any(|attempt| {
-                    matches!(
-                        attempt.observation,
-                        crate::task_relay::RecoveryObservation::Alive
-                            | crate::task_relay::RecoveryObservation::Reused
-                            | crate::task_relay::RecoveryObservation::Unknown
-                    )
-                }) {
-                    return Err("仍有存活或无法确认的进程，任务继续占用".into());
-                }
-            }
-            _ => return Err("当前任务尚未到完成或待核实的释放阶段".into()),
-        }
         self.ledger()?
-            .release_completed_or_recovered(&self.owner_id, task_id, generation, revision)
+            .release_completed_or_recovered_checked(
+                &self.owner_id,
+                task_id,
+                generation,
+                revision,
+                |active| {
+                    let document = store.snapshot().map_err(|_| LedgerError::DocumentGate)?;
+                    if document.plan.task_id != task_id
+                        || document.plan.generation != generation
+                        || document.plan.project_id != active.project_id
+                    {
+                        return Err(LedgerError::DocumentGate);
+                    }
+                    if active.phase == Phase::WaitingInput
+                        && !store.evidence_valid_document(&document, CHECKER_VERSION)
+                    {
+                        return Err(LedgerError::DocumentGate);
+                    }
+                    let assessment = crate::task_relay::assess_recovery(&document);
+                    match active.phase {
+                        Phase::WaitingInput => {
+                            if assessment.is_empty()
+                                || assessment.iter().any(|attempt| {
+                                    attempt.observation
+                                        != crate::task_relay::RecoveryObservation::Exited
+                                })
+                            {
+                                return Err(LedgerError::DocumentGate);
+                            }
+                        }
+                        Phase::RecoveryRequired => {
+                            if assessment.iter().any(|attempt| {
+                                matches!(
+                                    attempt.observation,
+                                    crate::task_relay::RecoveryObservation::Alive
+                                        | crate::task_relay::RecoveryObservation::Reused
+                                        | crate::task_relay::RecoveryObservation::Unknown
+                                )
+                            }) {
+                                return Err(LedgerError::DocumentGate);
+                            }
+                        }
+                        _ => return Err(LedgerError::CannotRelease),
+                    }
+                    Ok(())
+                },
+            )
             .map_err(|error| error.to_string())?;
         drop(runtime);
         self.workbench()
@@ -492,6 +539,169 @@ impl TaskLedgerState {
         Ok((snapshot, store))
     }
 
+    fn enqueue(
+        &self,
+        projects: &ProjectStore,
+        task_id: &str,
+        project_id: &str,
+        request_id: &str,
+        summary: &str,
+    ) -> Result<WorkbenchView, String> {
+        self.enqueue_with_source(projects, None, task_id, project_id, request_id, summary)
+    }
+
+    fn enqueue_with_source(
+        &self,
+        projects: &ProjectStore,
+        source_session_id: Option<&str>,
+        task_id: &str,
+        project_id: &str,
+        request_id: &str,
+        summary: &str,
+    ) -> Result<WorkbenchView, String> {
+        if !projects
+            .list()?
+            .iter()
+            .any(|project| project.id == project_id)
+        {
+            return Err("项目未登记，请先选择已有项目".to_string());
+        }
+        self.ledger()?
+            .enqueue_with_source(
+                task_id,
+                project_id,
+                request_id,
+                summary,
+                source_session_id,
+            )
+            .map_err(|error| error.to_string())?;
+        self.workbench()
+    }
+
+    fn attach_queued_plan(
+        &self,
+        projects: &ProjectStore,
+        task_id: &str,
+        request_id: &str,
+        expected_revision: u64,
+        input: PlanInput,
+    ) -> Result<WorkbenchView, String> {
+        let ledger = self.ledger()?;
+        let snapshot = ledger
+            .queue_snapshot()
+            .map_err(|error| error.to_string())?;
+        let expected_item = snapshot
+            .queue
+            .iter()
+            .find(|item| item.task_id == task_id && item.request_id == request_id)
+            .cloned()
+            .ok_or_else(|| "排队任务不存在或已被取消".to_string())?;
+        if expected_item.project_id != input.project_id {
+            return Err("排队任务与计划项目不匹配，不能补全计划".into());
+        }
+        ledger
+            .with_queue_front(expected_revision, &expected_item, |item, generation| {
+                let plan = self.plan_input(projects, input, item.task_id.clone(), generation)
+                    .map_err(|_| LedgerError::DocumentGate)?;
+                self.document_store(&item.task_id, generation)
+                    .map_err(|_| LedgerError::DocumentGate)?
+                    .create(plan)
+                    .map_err(|_| LedgerError::DocumentGate)?;
+                Ok(())
+            })
+            .map_err(|error| error.to_string())?;
+        self.workbench()
+    }
+
+    fn prepare_and_promote(
+        &self,
+        projects: &ProjectStore,
+        expected_revision: u64,
+        input: PlanInput,
+    ) -> Result<WorkbenchView, String> {
+        let snapshot = self
+            .ledger()?
+            .queue_snapshot()
+            .map_err(|error| error.to_string())?;
+        if snapshot.revision != expected_revision {
+            return Err("任务代次或版本已变化，请刷新".into());
+        }
+        let item = snapshot
+            .queue
+            .first()
+            .ok_or_else(|| "排队任务不存在或已被取消".to_string())?;
+        self.attach_queued_plan(
+            projects,
+            &item.task_id,
+            &item.request_id,
+            expected_revision,
+            input,
+        )?;
+        let after_plan = self
+            .ledger()?
+            .queue_snapshot()
+            .map_err(|error| error.to_string())?;
+        self.promote_next(after_plan.revision)
+    }
+
+    fn cancel_queued(
+        &self,
+        task_id: &str,
+        request_id: &str,
+        expected_revision: u64,
+    ) -> Result<WorkbenchView, String> {
+        self.ledger()?
+            .cancel_queued(task_id, request_id, expected_revision)
+            .map_err(|error| error.to_string())?;
+        self.workbench()
+    }
+
+    fn promote_next(&self, expected_revision: u64) -> Result<WorkbenchView, String> {
+        let ledger = self.ledger()?;
+        let snapshot = ledger
+            .queue_snapshot()
+            .map_err(|error| error.to_string())?;
+        if snapshot.revision != expected_revision {
+            return Err("任务代次或版本已变化，请刷新".into());
+        }
+        let expected_item = snapshot
+            .queue
+            .first()
+            .cloned()
+            .ok_or_else(|| "排队任务不存在或已被取消".to_string())?;
+        let document_directory = {
+            let configured = self
+                .path
+                .lock()
+                .map_err(|_| "任务文档位置不可用".to_string())?;
+            configured
+                .as_ref()
+                .and_then(|path| path.parent())
+                .ok_or_else(|| "任务文档位置不可用".to_string())?
+                .to_owned()
+        };
+        ledger
+            .promote_next(
+                &self.owner_id,
+                expected_revision,
+                &expected_item,
+                |queued, generation| {
+                    let store = DocumentStore::at(&document_directory, &queued.task_id, generation)
+                        .map_err(|_| LedgerError::DocumentGate)?;
+                    let document = store.snapshot().map_err(|_| LedgerError::DocumentGate)?;
+                    if document.plan.task_id != queued.task_id
+                        || document.plan.project_id != queued.project_id
+                        || document.plan.generation != generation
+                    {
+                        return Err(LedgerError::DocumentGate);
+                    }
+                    Ok(())
+                },
+            )
+            .map_err(|error| error.to_string())?;
+        self.workbench()
+    }
+
     fn recover(
         &self,
         projects: &ProjectStore,
@@ -595,6 +805,84 @@ pub fn create_workbench_task(
     input: PlanInput,
 ) -> Result<WorkbenchView, String> {
     state.create_task(&projects, input)
+}
+
+#[tauri::command(async)]
+pub fn enqueue_workbench_task(
+    state: tauri::State<'_, TaskLedgerState>,
+    projects: tauri::State<'_, ProjectStore>,
+    sessions: tauri::State<'_, SessionManager>,
+    task_id: String,
+    project_id: String,
+    request_id: String,
+    summary: String,
+    source_session_id: Option<String>,
+) -> Result<WorkbenchView, String> {
+    let source_session_id = source_session_id
+        .map(|session_id| {
+            let info = sessions
+                .session_info(&session_id)
+                .map_err(|_| "来源会话不存在或已经结束，不能排队".to_string())?;
+            if info.project_path != project_id {
+                return Err("来源会话不属于当前项目，不能排队".to_string());
+            }
+            Ok(info.id)
+        })
+        .transpose()?;
+    state.enqueue_with_source(
+        &projects,
+        source_session_id.as_deref(),
+        &task_id,
+        &project_id,
+        &request_id,
+        &summary,
+    )
+}
+
+#[tauri::command(async)]
+pub fn prepare_and_promote_next_queued_workbench_task(
+    state: tauri::State<'_, TaskLedgerState>,
+    projects: tauri::State<'_, ProjectStore>,
+    expected_revision: u64,
+    input: PlanInput,
+) -> Result<WorkbenchView, String> {
+    state.prepare_and_promote(&projects, expected_revision, input)
+}
+
+#[tauri::command(async)]
+pub fn attach_queued_task_plan(
+    state: tauri::State<'_, TaskLedgerState>,
+    projects: tauri::State<'_, ProjectStore>,
+    task_id: String,
+    request_id: String,
+    expected_revision: u64,
+    input: PlanInput,
+) -> Result<WorkbenchView, String> {
+    state.attach_queued_plan(
+        &projects,
+        &task_id,
+        &request_id,
+        expected_revision,
+        input,
+    )
+}
+
+#[tauri::command(async)]
+pub fn cancel_queued_workbench_task(
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    request_id: String,
+    expected_revision: u64,
+) -> Result<WorkbenchView, String> {
+    state.cancel_queued(&task_id, &request_id, expected_revision)
+}
+
+#[tauri::command(async)]
+pub fn promote_next_queued_workbench_task(
+    state: tauri::State<'_, TaskLedgerState>,
+    expected_revision: u64,
+) -> Result<WorkbenchView, String> {
+    state.promote_next(expected_revision)
 }
 
 #[tauri::command(async)]
@@ -817,6 +1105,7 @@ mod tests {
     use crate::task_dispatch::{ActiveDispatch, validate_controlled_dispatch};
     use crate::task_ledger::ActiveTask;
     use crate::task_relay::Cli;
+    use std::io::Write;
 
     #[test]
     fn restarted_backend_marks_existing_owner_as_needing_recovery() {
@@ -895,6 +1184,127 @@ mod tests {
             view.document.unwrap()
         );
     }
+    #[test]
+    fn queued_plan_attach_allows_explicit_promotion_without_starting_cli() {
+        let (state, projects, project) = configured();
+        let task_id = "queued-task";
+        state
+            .enqueue(&projects, task_id, &project, "request-1", "queued")
+            .unwrap();
+        let view = state
+            .prepare_and_promote(&projects, 1, input(project.clone()))
+            .unwrap();
+        assert_eq!(view.ledger.active.unwrap().task_id, task_id);
+        assert_eq!(view.ledger.active.unwrap().phase, "reserved");
+        assert!(!view.dispatch_active);
+        assert!(view.document.is_some());
+    }
+
+    #[test]
+    fn queued_prepare_rejects_stale_revision_without_creating_document() {
+        let (state, projects, project) = configured();
+        state
+            .enqueue(&projects, "queued-task", &project, "request-1", "queued")
+            .unwrap();
+        let before = state.ledger().unwrap().queue_snapshot().unwrap();
+        assert!(state.prepare_and_promote(&projects, before.revision - 1, input(project)).is_err());
+        assert!(!state.document_store("queued-task", 1).unwrap().exists());
+        assert_eq!(state.ledger().unwrap().queue_snapshot().unwrap(), before);
+    }
+
+    #[test]
+    fn queued_prepare_is_idempotent_for_the_same_plan_after_retry() {
+        let (state, projects, project) = configured();
+        state
+            .enqueue(&projects, "queued-task", &project, "request-1", "queued")
+            .unwrap();
+        let plan = input(project.clone());
+        let first = state.attach_queued_plan(&projects, "queued-task", "request-1", 1, plan).unwrap();
+        let revision = first.ledger.revision;
+        let second = state.attach_queued_plan(
+            &projects,
+            "queued-task",
+            "request-1",
+            revision,
+            input(project),
+        );
+        assert!(second.is_ok());
+        assert_eq!(second.unwrap().ledger.revision, revision);
+    }
+
+    #[test]
+    fn queued_promotion_requires_a_matching_task_document() {
+        let (state, projects, project) = configured();
+        let task_id = "queued-task";
+        state
+            .enqueue(&projects, task_id, &project, "request-1", "queued")
+            .unwrap();
+        let before = state.ledger().unwrap().queue_snapshot().unwrap();
+        let bytes = std::fs::read(state.path.lock().unwrap().as_ref().unwrap()).unwrap();
+        assert!(state.promote_next(before.revision).is_err());
+        assert_eq!(state.ledger().unwrap().queue_snapshot().unwrap(), before);
+        assert_eq!(
+            std::fs::read(state.path.lock().unwrap().as_ref().unwrap()).unwrap(),
+            bytes
+        );
+    }
+
+    #[test]
+    fn queued_promotion_accepts_a_matching_document_and_binds_new_generation() {
+        let (state, projects, project) = configured();
+        let task_id = "queued-task";
+        state
+            .enqueue(&projects, task_id, &project, "request-1", "queued")
+            .unwrap();
+        let plan = state
+            .plan_input(&projects, input(project.clone()), task_id.into(), 1)
+            .unwrap();
+        state.document_store(task_id, 1).unwrap().create(plan).unwrap();
+
+        let view = state.promote_next(1).unwrap();
+        let active = view.ledger.active.unwrap();
+        assert_eq!(active.task_id, task_id);
+        assert_eq!(view.ledger.generation, 1);
+        assert_eq!(view.document.unwrap().plan.generation, 1);
+    }
+
+    #[test]
+    fn queued_promotion_rejects_document_identity_generation_and_checksum_damage() {
+        for damage in ["task", "generation", "checksum"] {
+            let (state, projects, project) = configured();
+            let task_id = "queued-task";
+            state
+                .enqueue(&projects, task_id, &project, "request-1", "queued")
+                .unwrap();
+            let mut plan = state
+                .plan_input(&projects, input(project.clone()), task_id.into(), 1)
+                .unwrap();
+            if damage == "task" {
+                plan.task_id = "different-task".into();
+            } else if damage == "generation" {
+                plan.generation = 2;
+            }
+            let store = state.document_store(task_id, 1).unwrap();
+            store.create(plan).unwrap();
+            if damage == "checksum" {
+                std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(store.path_for_test())
+                    .unwrap()
+                    .write_all(b"broken")
+                    .unwrap();
+            }
+            let before = state.ledger().unwrap().queue_snapshot().unwrap();
+            let bytes = std::fs::read(state.path.lock().unwrap().as_ref().unwrap()).unwrap();
+            assert!(state.promote_next(before.revision).is_err());
+            assert_eq!(state.ledger().unwrap().queue_snapshot().unwrap(), before);
+            assert_eq!(
+                std::fs::read(state.path.lock().unwrap().as_ref().unwrap()).unwrap(),
+                bytes
+            );
+        }
+    }
+
     #[test]
     fn invalid_plan_or_output_directory_does_not_claim_occupancy() {
         let (state, projects, project) = configured();

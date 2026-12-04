@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 
 use crate::journal;
 
-const HEADER: &[u8] = b"AGENTTERM_TASK_LEDGER\t1\n";
+const HEADER: &[u8] = b"AGENTTERM_TASK_LEDGER\t2\n";
+const LEGACY_HEADER: &[u8] = b"AGENTTERM_TASK_LEDGER\t1\n";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_FIELD_BYTES: usize = 1024;
+const MAX_QUEUE_ITEMS: usize = 64;
 const COMPACT_MARGIN: u64 = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,11 +71,61 @@ pub struct ActiveTask {
     pub phase: Phase,
 }
 
+/// A durable FIFO entry waiting for the single main-task slot.
+///
+/// `request_id` is the caller's idempotency key. `summary` is retained as an
+/// immutable human-readable digest; changing it for an existing task/request
+/// is rejected rather than silently overwriting the queue entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedTask {
+    pub task_id: String,
+    pub project_id: String,
+    pub request_id: String,
+    pub summary: String,
+    /// Source session for audit only; this is never the active execution session.
+    pub request_source_session_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Snapshot {
     pub revision: u64,
     pub generation: u64,
     pub active: Option<ActiveTask>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct QueueSnapshot {
+    pub revision: u64,
+    pub generation: u64,
+    pub active: Option<ActiveTask>,
+    pub queue: Vec<QueuedTask>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct LedgerState {
+    revision: u64,
+    generation: u64,
+    active: Option<ActiveTask>,
+    queue: Vec<QueuedTask>,
+}
+
+impl LedgerState {
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            revision: self.revision,
+            generation: self.generation,
+            active: self.active.clone(),
+        }
+    }
+
+    fn queue_snapshot(&self) -> QueueSnapshot {
+        QueueSnapshot {
+            revision: self.revision,
+            generation: self.generation,
+            active: self.active.clone(),
+            queue: self.queue.clone(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -88,6 +140,12 @@ pub enum LedgerError {
     Stale,
     RecoveryRequired,
     CannotRelease,
+    QueueConflict,
+    QueueIdentityMismatch,
+    QueueNotFound,
+    QueuePending,
+    ActiveTaskConflict,
+    DocumentGate,
     Capacity,
     Io(std::io::Error),
 }
@@ -105,6 +163,12 @@ impl fmt::Display for LedgerError {
             Self::Stale => "任务代次或版本已变化，请重新读取",
             Self::RecoveryRequired => "原执行归属当前进程之外，需先核实，禁止自动释放",
             Self::CannotRelease => "任务已进入执行流程，不能通过取消预留释放",
+            Self::QueueConflict => "相同任务或请求的摘要已经变化，拒绝覆盖排队项",
+            Self::QueueIdentityMismatch => "队首排队身份已变化，拒绝越过 FIFO 或使用旧票据",
+            Self::QueueNotFound => "排队任务不存在或已被取消",
+            Self::QueuePending => "已有排队任务，必须按 FIFO 顺序处理",
+            Self::ActiveTaskConflict => "当前任务已占用执行位置，不能重复排队",
+            Self::DocumentGate => "队首任务文档缺失、损坏或身份不匹配；保持队列不变",
             Self::Capacity => "账本已达到容量上限，需人工归档后继续",
             Self::Io(_) => "账本读写失败；不能假定操作未执行，请先重新核实",
         };
@@ -192,14 +256,19 @@ impl Ledger {
                 Ok(Snapshot::default())
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                self.with_data_locked(read_snapshot)
+                self.with_data_locked(|file| Ok(read_state(file)?.snapshot()))
             }
             Err(error) => Err(error.into()),
         }
     }
 
     pub fn snapshot(&self) -> Result<Snapshot, LedgerError> {
-        self.with_locked(read_snapshot)
+        self.with_locked(|file| Ok(read_state(file)?.snapshot()))
+    }
+
+    /// Read the complete durable state, including queued work.
+    pub fn queue_snapshot(&self) -> Result<QueueSnapshot, LedgerError> {
+        self.with_locked(|file| Ok(read_state(file)?.queue_snapshot()))
     }
 
     pub fn claim(
@@ -212,11 +281,14 @@ impl Ledger {
         validate_field(project_id)?;
         validate_field(owner_id)?;
         self.with_locked(|file| {
-            let before = read_snapshot(file)?;
+            let before = read_state(file)?;
             if before.active.is_some() {
                 return Err(LedgerError::Occupied);
             }
-            let after = Snapshot {
+            if !before.queue.is_empty() {
+                return Err(LedgerError::QueuePending);
+            }
+            let after = LedgerState {
                 revision: next(before.revision)?,
                 generation: next(before.generation)?,
                 active: Some(ActiveTask {
@@ -225,9 +297,201 @@ impl Ledger {
                     owner_id: owner_id.to_string(),
                     phase: Phase::Reserved,
                 }),
+                queue: before.queue.clone(),
             };
             append(file, &after)?;
-            Ok(after)
+            Ok(after.snapshot())
+        })
+    }
+
+    /// Add a bounded FIFO entry while retaining the active task, if any.
+    ///
+    /// The exact same `(task_id, project_id, request_id, summary)` is
+    /// idempotent and returns the existing queue snapshot without a new revision.
+    /// Reusing a task or request key with any changed field is a hard conflict.
+    pub fn enqueue(
+        &self,
+        task_id: &str,
+        project_id: &str,
+        request_id: &str,
+        summary: &str,
+    ) -> Result<QueueSnapshot, LedgerError> {
+        self.enqueue_with_source(task_id, project_id, request_id, summary, None)
+    }
+
+    pub fn enqueue_with_source(
+        &self,
+        task_id: &str,
+        project_id: &str,
+        request_id: &str,
+        summary: &str,
+        request_source_session_id: Option<&str>,
+    ) -> Result<QueueSnapshot, LedgerError> {
+        validate_field(task_id)?;
+        validate_field(project_id)?;
+        validate_field(request_id)?;
+        validate_field(summary)?;
+        if let Some(session_id) = request_source_session_id {
+            validate_field(session_id)?;
+        }
+        self.with_locked(|file| {
+            let before = read_state(file)?;
+            if before
+                .active
+                .as_ref()
+                .is_some_and(|active| active.task_id == task_id)
+            {
+                return Err(LedgerError::ActiveTaskConflict);
+            }
+            if let Some(existing) = before
+                .queue
+                .iter()
+                .find(|item| item.task_id == task_id || item.request_id == request_id)
+            {
+                if existing.task_id == task_id
+                    && existing.project_id == project_id
+                    && existing.request_id == request_id
+                    && existing.summary == summary
+                    && existing.request_source_session_id.as_deref() == request_source_session_id
+                {
+                    return Ok(before.queue_snapshot());
+                }
+                return Err(LedgerError::QueueConflict);
+            }
+            if before.queue.len() >= MAX_QUEUE_ITEMS {
+                return Err(LedgerError::Capacity);
+            }
+            let mut queue = before.queue.clone();
+            queue.push(QueuedTask {
+                task_id: task_id.to_owned(),
+                project_id: project_id.to_owned(),
+                request_id: request_id.to_owned(),
+                summary: summary.to_owned(),
+                request_source_session_id: request_source_session_id.map(str::to_owned),
+            });
+            let after = LedgerState {
+                revision: next(before.revision)?,
+                generation: before.generation,
+                active: before.active.clone(),
+                queue,
+            };
+            append(file, &after)?;
+            Ok(after.queue_snapshot())
+        })
+    }
+
+    /// Cancel one queued entry with a revision CAS. Active work is untouched.
+    pub fn cancel_queued(
+        &self,
+        task_id: &str,
+        request_id: &str,
+        expected_revision: u64,
+    ) -> Result<QueueSnapshot, LedgerError> {
+        validate_field(task_id)?;
+        validate_field(request_id)?;
+        self.with_locked(|file| {
+            let before = read_state(file)?;
+            if before.revision != expected_revision {
+                return Err(LedgerError::Stale);
+            }
+            let index = before
+                .queue
+                .iter()
+                .position(|item| item.task_id == task_id && item.request_id == request_id)
+                .ok_or(LedgerError::QueueNotFound)?;
+            let mut queue = before.queue.clone();
+            queue.remove(index);
+            let after = LedgerState {
+                revision: next(before.revision)?,
+                generation: before.generation,
+                active: before.active.clone(),
+                queue,
+            };
+            append(file, &after)?;
+            Ok(after.queue_snapshot())
+        })
+    }
+
+    /// Run a queue-front preparation under the same revision/FIFO lock used by
+    /// promotion. The callback may create the matching task document, but this
+    /// method never changes the ledger state itself.
+    pub fn with_queue_front<T, F>(
+        &self,
+        expected_revision: u64,
+        expected_item: &QueuedTask,
+        operation: F,
+    ) -> Result<T, LedgerError>
+    where
+        F: FnOnce(&QueuedTask, u64) -> Result<T, LedgerError>,
+    {
+        validate_field(&expected_item.task_id)?;
+        validate_field(&expected_item.project_id)?;
+        validate_field(&expected_item.request_id)?;
+        validate_field(&expected_item.summary)?;
+        self.with_locked_without_compaction(|file| {
+            let before = read_state(file)?;
+            if before.revision != expected_revision {
+                return Err(LedgerError::Stale);
+            }
+            if before.active.is_some() {
+                return Err(LedgerError::Occupied);
+            }
+            let next_item = before.queue.first().ok_or(LedgerError::QueueNotFound)?;
+            if next_item != expected_item {
+                return Err(LedgerError::QueueIdentityMismatch);
+            }
+            operation(next_item, next(before.generation)?)
+        })
+    }
+
+    /// Promote the oldest queued task into the single active slot.
+    ///
+    /// Promotion is deliberately only a ledger transition to `Reserved`; it
+    /// never starts a CLI or external job. An active task blocks promotion.
+    pub fn promote_next<F>(
+        &self,
+        owner_id: &str,
+        expected_revision: u64,
+        expected_item: &QueuedTask,
+        validate_document: F,
+    ) -> Result<QueueSnapshot, LedgerError>
+    where
+        F: FnOnce(&QueuedTask, u64) -> Result<(), LedgerError>,
+    {
+        validate_field(owner_id)?;
+        validate_field(&expected_item.task_id)?;
+        validate_field(&expected_item.project_id)?;
+        validate_field(&expected_item.request_id)?;
+        validate_field(&expected_item.summary)?;
+        self.with_locked_without_compaction(|file| {
+            let before = read_state(file)?;
+            if before.revision != expected_revision {
+                return Err(LedgerError::Stale);
+            }
+            if before.active.is_some() {
+                return Err(LedgerError::Occupied);
+            }
+            let next_item = before.queue.first().ok_or(LedgerError::QueueNotFound)?;
+            if next_item != expected_item {
+                return Err(LedgerError::QueueIdentityMismatch);
+            }
+            let next_generation = next(before.generation)?;
+            validate_document(next_item, next_generation)?;
+            let mut queue = before.queue.clone();
+            let item = queue.remove(0);
+            let after = LedgerState {
+                revision: next(before.revision)?,
+                generation: next_generation,
+                active: Some(ActiveTask {
+                    task_id: item.task_id,
+                    project_id: item.project_id,
+                    owner_id: owner_id.to_owned(),
+                    phase: Phase::Reserved,
+                }),
+                queue,
+            };
+            append(file, &after)?;
+            Ok(after.queue_snapshot())
         })
     }
 
@@ -242,7 +506,7 @@ impl Ledger {
         phase: Phase,
     ) -> Result<Snapshot, LedgerError> {
         self.with_locked(|file| {
-            let mut state = read_snapshot(file)?;
+            let mut state = read_state(file)?;
             require_owner(&state, owner_id, task_id, generation, expected_revision)?;
             let task = state.active.as_mut().ok_or(LedgerError::Stale)?;
             if phase.is_reserved() || task.phase == Phase::RecoveryRequired {
@@ -251,7 +515,7 @@ impl Ledger {
             task.phase = phase;
             state.revision = next(state.revision)?;
             append(file, &state)?;
-            Ok(state)
+            Ok(state.snapshot())
         })
     }
 
@@ -267,7 +531,7 @@ impl Ledger {
     ) -> Result<Snapshot, LedgerError> {
         validate_field(new_owner)?;
         self.with_locked(|file| {
-            let mut state = read_snapshot(file)?;
+            let mut state = read_state(file)?;
             let task = state.active.as_mut().ok_or(LedgerError::Stale)?;
             if state.generation != generation
                 || state.revision != expected_revision
@@ -288,7 +552,7 @@ impl Ledger {
             task.phase = Phase::RecoveredReserved;
             state.revision = next(state.revision)?;
             append(file, &state)?;
-            Ok(state)
+            Ok(state.snapshot())
         })
     }
 
@@ -303,7 +567,7 @@ impl Ledger {
         apply: impl FnOnce() -> T,
     ) -> Result<T, LedgerError> {
         self.with_locked(|file| {
-            let state = read_snapshot(file)?;
+            let state = read_state(file)?;
             require_owner(&state, owner_id, task_id, generation, revision)?;
             if state
                 .active
@@ -327,7 +591,7 @@ impl Ledger {
         expected_revision: u64,
     ) -> Result<Snapshot, LedgerError> {
         self.with_locked(|file| {
-            let mut state = read_snapshot(file)?;
+            let mut state = read_state(file)?;
             require_owner(&state, owner_id, task_id, generation, expected_revision)?;
             if !state
                 .active
@@ -341,7 +605,7 @@ impl Ledger {
             state.active = None;
             state.revision = next(state.revision)?;
             append(file, &state)?;
-            Ok(state)
+            Ok(state.snapshot())
         })
     }
 
@@ -357,10 +621,30 @@ impl Ledger {
         generation: u64,
         expected_revision: u64,
     ) -> Result<Snapshot, LedgerError> {
+        self.release_completed_or_recovered_checked(
+            new_owner,
+            task_id,
+            generation,
+            expected_revision,
+            |_| Ok(()),
+        )
+    }
+
+    pub fn release_completed_or_recovered_checked<F>(
+        &self,
+        new_owner: &str,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        verify: F,
+    ) -> Result<Snapshot, LedgerError>
+    where
+        F: FnOnce(&ActiveTask) -> Result<(), LedgerError>,
+    {
         validate_field(new_owner)?;
         self.with_locked(|file| {
-            let mut state = read_snapshot(file)?;
-            let task = state.active.as_ref().ok_or(LedgerError::Stale)?;
+            let mut state = read_state(file)?;
+            let task = state.active.clone().ok_or(LedgerError::Stale)?;
             if state.generation != generation
                 || state.revision != expected_revision
                 || task.task_id != task_id
@@ -371,10 +655,11 @@ impl Ledger {
             if task.owner_id != new_owner && !owner_has_exited(&task.owner_id) {
                 return Err(LedgerError::RecoveryRequired);
             }
+            verify(&task)?;
             state.active = None;
             state.revision = next(state.revision)?;
             append(file, &state)?;
-            Ok(state)
+            Ok(state.snapshot())
         })
     }
 
@@ -410,7 +695,7 @@ impl Ledger {
     ) -> Result<Snapshot, LedgerError> {
         validate_field(new_owner)?;
         self.with_locked(|file| {
-            let mut state = read_snapshot(file)?;
+            let mut state = read_state(file)?;
             let old = state.active.as_ref().ok_or(LedgerError::Stale)?;
             if state.generation != generation
                 || state.revision != revision
@@ -433,7 +718,7 @@ impl Ledger {
             }
             state.revision = next(state.revision)?;
             append(file, &state)?;
-            Ok(state)
+            Ok(state.snapshot())
         })
     }
 
@@ -443,6 +728,20 @@ impl Ledger {
     ) -> Result<T, LedgerError> {
         let _guard = self.operation_guard(false)?;
         self.with_data_locked(operation)
+    }
+
+    fn with_locked_without_compaction<T>(
+        &self,
+        operation: impl FnOnce(&mut File) -> Result<T, LedgerError>,
+    ) -> Result<T, LedgerError> {
+        let _guard = self.operation_guard(false)?;
+        journal::recover_interrupted(&self.path)?;
+        validate_file_path(&self.path)?;
+        let mut file = OpenOptions::new().read(true).write(true).open(&self.path)?;
+        lock(&file)?;
+        let _ = read_state(&mut file)?;
+        let data = DataGuard(&mut file);
+        operation(data.0)
     }
 
     fn operation_guard(&self, create: bool) -> Result<OperationGuard, LedgerError> {
@@ -482,9 +781,13 @@ impl Ledger {
         validate_file_path(&self.path)?;
         let mut file = OpenOptions::new().read(true).write(true).open(&self.path)?;
         lock(&file)?;
-        let current = read_snapshot(&mut file)?;
+        let current = read_state(&mut file)?;
+        file.seek(SeekFrom::Start(0))?;
+        let mut header = vec![0_u8; LEGACY_HEADER.len()];
+        file.read_exact(&mut header)?;
+        let needs_migration = header == LEGACY_HEADER;
         let file_len = file.metadata()?.len();
-        if file_len.saturating_add(COMPACT_MARGIN) > MAX_BYTES {
+        if needs_migration || file_len.saturating_add(COMPACT_MARGIN) > MAX_BYTES {
             let mut compacted = HEADER.to_vec();
             compacted.extend_from_slice(record(&current).as_bytes());
             drop(file);
@@ -586,7 +889,7 @@ fn next(value: u64) -> Result<u64, LedgerError> {
 }
 
 fn require_owner(
-    state: &Snapshot,
+    state: &LedgerState,
     owner_id: &str,
     task_id: &str,
     generation: u64,
@@ -638,7 +941,121 @@ fn checksum(bytes: &[u8]) -> u64 {
     })
 }
 
-fn record(state: &Snapshot) -> String {
+fn encode_queue(queue: &[QueuedTask]) -> String {
+    queue
+        .iter()
+        .map(|item| {
+            format!(
+                "{}.{}.{}.{}.{}",
+                encode(&item.task_id),
+                encode(&item.project_id),
+                encode(&item.request_id),
+                encode(&item.summary),
+                item.request_source_session_id
+                    .as_deref()
+                    .map(encode)
+                    .unwrap_or_else(|| "-".into())
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn encode_queue_v1(queue: &[QueuedTask]) -> String {
+    queue
+        .iter()
+        .map(|item| {
+            format!(
+                "{}.{}.{}.{}",
+                encode(&item.task_id),
+                encode(&item.project_id),
+                encode(&item.request_id),
+                encode(&item.summary)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn decode_queue(value: &str) -> Result<(Vec<QueuedTask>, bool), LedgerError> {
+    if value.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+    let mut queue = Vec::new();
+    let mut legacy = false;
+    for entry in value.split(',') {
+        let fields: Vec<_> = entry.split('.').collect();
+        let source = match fields.len() {
+            4 => {
+                legacy = true;
+                None
+            }
+            5 => {
+                if fields[4] == "-" {
+                    None
+                } else {
+                    Some(decode(fields[4])?)
+                }
+            }
+            _ => return Err(LedgerError::InvalidData),
+        };
+        queue.push(QueuedTask {
+            task_id: decode(fields[0])?,
+            project_id: decode(fields[1])?,
+            request_id: decode(fields[2])?,
+            summary: decode(fields[3])?,
+            request_source_session_id: source,
+        });
+    }
+    validate_queue(&queue)?;
+    Ok((queue, legacy))
+}
+
+fn record(state: &LedgerState) -> String {
+    let payload = match &state.active {
+        Some(task) => format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            state.revision,
+            state.generation,
+            task.phase.name(),
+            encode(&task.task_id),
+            encode(&task.project_id),
+            encode(&task.owner_id),
+            encode_queue(&state.queue)
+        ),
+        None => format!(
+            "{}\t{}\tidle\t\t\t\t{}",
+            state.revision,
+            state.generation,
+            encode_queue(&state.queue)
+        ),
+    };
+    format!("{payload}\t{:016x}\n", checksum(payload.as_bytes()))
+}
+
+fn record_v1(state: &LedgerState) -> String {
+    let payload = match &state.active {
+        Some(task) => format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            state.revision,
+            state.generation,
+            task.phase.name(),
+            encode(&task.task_id),
+            encode(&task.project_id),
+            encode(&task.owner_id),
+            encode_queue_v1(&state.queue)
+        ),
+        None => format!(
+            "{}\t{}\tidle\t\t\t\t{}",
+            state.revision,
+            state.generation,
+            encode_queue_v1(&state.queue)
+        ),
+    };
+    format!("{payload}\t{:016x}\n", checksum(payload.as_bytes()))
+}
+
+fn legacy_record(state: &LedgerState) -> String {
     let payload = match &state.active {
         Some(task) => format!(
             "{}\t{}\t{}\t{}\t{}\t{}",
@@ -654,19 +1071,24 @@ fn record(state: &Snapshot) -> String {
     format!("{payload}\t{:016x}\n", checksum(payload.as_bytes()))
 }
 
-fn parse_record(line: &str) -> Result<Snapshot, LedgerError> {
+fn parse_record(line: &str) -> Result<LedgerState, LedgerError> {
     let (payload, hash) = line.rsplit_once('\t').ok_or(LedgerError::InvalidData)?;
     if hash != format!("{:016x}", checksum(payload.as_bytes())) {
         return Err(LedgerError::InvalidData);
     }
     let fields: Vec<_> = payload.split('\t').collect();
-    if fields.len() != 6 {
+    if fields.len() != 6 && fields.len() != 7 {
         return Err(LedgerError::InvalidData);
     }
     let revision = fields[0].parse().map_err(|_| LedgerError::InvalidData)?;
     let generation = fields[1].parse().map_err(|_| LedgerError::InvalidData)?;
+    let (queue, legacy_queue) = if fields.len() == 7 {
+        decode_queue(fields[6])?
+    } else {
+        (Vec::new(), false)
+    };
     let active = if fields[2] == "idle" {
-        if fields[3..].iter().any(|field| !field.is_empty()) {
+        if fields[3..6].iter().any(|field| !field.is_empty()) {
             return Err(LedgerError::InvalidData);
         }
         None
@@ -678,22 +1100,55 @@ fn parse_record(line: &str) -> Result<Snapshot, LedgerError> {
             phase: Phase::parse(fields[2])?,
         })
     };
-    let state = Snapshot {
+    let state = LedgerState {
         revision,
         generation,
         active,
+        queue,
     };
-    if record(&state).trim_end_matches('\n') != line {
+    let canonical = if fields.len() == 6 {
+        legacy_record(&state)
+    } else if legacy_queue {
+        record_v1(&state)
+    } else {
+        record(&state)
+    };
+    if canonical.trim_end_matches('\n') != line {
         return Err(LedgerError::InvalidData);
     }
     Ok(state)
 }
 
-fn validate_transition(before: &Snapshot, after: &Snapshot) -> Result<(), LedgerError> {
+fn validate_queue(queue: &[QueuedTask]) -> Result<(), LedgerError> {
+    if queue.len() > MAX_QUEUE_ITEMS {
+        return Err(LedgerError::Capacity);
+    }
+    for item in queue {
+        validate_field(&item.task_id).map_err(|_| LedgerError::InvalidData)?;
+        validate_field(&item.project_id).map_err(|_| LedgerError::InvalidData)?;
+        validate_field(&item.request_id).map_err(|_| LedgerError::InvalidData)?;
+        validate_field(&item.summary).map_err(|_| LedgerError::InvalidData)?;
+        if let Some(session_id) = &item.request_source_session_id {
+            validate_field(session_id).map_err(|_| LedgerError::InvalidData)?;
+        }
+    }
+    for (index, item) in queue.iter().enumerate() {
+        if queue[index + 1..]
+            .iter()
+            .any(|other| other.task_id == item.task_id || other.request_id == item.request_id)
+        {
+            return Err(LedgerError::InvalidData);
+        }
+    }
+    Ok(())
+}
+
+fn validate_transition(before: &LedgerState, after: &LedgerState) -> Result<(), LedgerError> {
     if before.revision.checked_add(1) != Some(after.revision) {
         return Err(LedgerError::InvalidData);
     }
-    let valid = match (&before.active, &after.active) {
+    validate_queue(&after.queue)?;
+    let valid_active = match (&before.active, &after.active) {
         (None, Some(task)) => {
             before.generation.checked_add(1) == Some(after.generation)
                 && task.phase == Phase::Reserved
@@ -715,19 +1170,19 @@ fn validate_transition(before: &Snapshot, after: &Snapshot) -> Result<(), Ledger
                 && (((old.phase == Phase::RecoveryRequired || old.owner_id != new.owner_id)
                     && new.phase == Phase::RecoveredReserved)
                     || (old.owner_id == new.owner_id
-                        && old.phase != Phase::RecoveryRequired
-                        && !new.phase.is_reserved()))
+                        && ((!new.phase.is_reserved() && old.phase != Phase::RecoveryRequired)
+                            || (old.phase == new.phase && before.queue != after.queue))))
         }
-        (None, None) => false,
+        (None, None) => before.generation == after.generation,
     };
-    if valid {
+    if valid_active {
         Ok(())
     } else {
         Err(LedgerError::InvalidData)
     }
 }
 
-fn read_snapshot(file: &mut File) -> Result<Snapshot, LedgerError> {
+fn read_state(file: &mut File) -> Result<LedgerState, LedgerError> {
     if file.metadata()?.len() > MAX_BYTES {
         return Err(LedgerError::Capacity);
     }
@@ -737,11 +1192,18 @@ fn read_snapshot(file: &mut File) -> Result<Snapshot, LedgerError> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(LedgerError::Capacity);
     }
-    if !bytes.starts_with(HEADER) || !bytes.ends_with(b"\n") {
+    let header_len = if bytes.starts_with(HEADER) {
+        HEADER.len()
+    } else if bytes.starts_with(LEGACY_HEADER) {
+        LEGACY_HEADER.len()
+    } else {
+        return Err(LedgerError::InvalidData);
+    };
+    if !bytes.ends_with(b"\n") {
         return Err(LedgerError::InvalidData);
     }
-    let body = std::str::from_utf8(&bytes[HEADER.len()..]).map_err(|_| LedgerError::InvalidData)?;
-    let mut state: Option<Snapshot> = None;
+    let body = std::str::from_utf8(&bytes[header_len..]).map_err(|_| LedgerError::InvalidData)?;
+    let mut state: Option<LedgerState> = None;
     for line in body.split_terminator('\n') {
         let after = parse_record(line)?;
         if after.revision == 0 {
@@ -755,7 +1217,7 @@ fn read_snapshot(file: &mut File) -> Result<Snapshot, LedgerError> {
     Ok(state.unwrap_or_default())
 }
 
-fn append(file: &mut File, state: &Snapshot) -> Result<(), LedgerError> {
+fn append(file: &mut File, state: &LedgerState) -> Result<(), LedgerError> {
     let encoded = record(state);
     let size = file.seek(SeekFrom::End(0))?;
     if size + encoded.len() as u64 > MAX_BYTES {
@@ -961,6 +1423,32 @@ mod tests {
     }
 
     #[test]
+    fn checked_release_keeps_occupancy_when_document_gate_fails() {
+        let ledger = fresh();
+        let state = ledger
+            .set_phase(
+                "owner",
+                "task",
+                1,
+                ledger.claim("task", "project", "owner").unwrap().revision,
+                Phase::WaitingInput,
+            )
+            .unwrap();
+        let original = ledger.queue_snapshot().unwrap();
+        assert!(matches!(
+            ledger.release_completed_or_recovered_checked(
+                "owner",
+                "task",
+                1,
+                state.revision,
+                |_| Err(LedgerError::DocumentGate),
+            ),
+            Err(LedgerError::DocumentGate)
+        ));
+        assert_eq!(ledger.queue_snapshot().unwrap(), original);
+    }
+
+    #[test]
     fn explicit_recovery_resume_fences_old_owner_and_returns_reserved_slot() {
         let ledger = fresh();
         let mut old = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1069,7 +1557,7 @@ mod tests {
     fn unknown_empty_and_corrupt_data_fail_closed_without_repair() {
         for bytes in [
             Vec::new(),
-            b"AGENTTERM_TASK_LEDGER\t2\n".to_vec(),
+            b"AGENTTERM_TASK_LEDGER\t3\n".to_vec(),
             [HEADER, b"partial record"].concat(),
             [HEADER, b"1\t1\tidle\t\t\t\t0000000000000000\n"].concat(),
         ] {
@@ -1107,9 +1595,12 @@ mod tests {
         let ledger = fresh();
         let original = ledger.claim("a", "one", "owner").unwrap();
         // A valid checksum cannot legitimize an illegal duplicate generation.
-        let mut invalid = original;
-        invalid.revision = 2;
-        invalid.generation = 2;
+        let invalid = LedgerState {
+            revision: 2,
+            generation: 2,
+            active: original.active,
+            queue: Vec::new(),
+        };
         OpenOptions::new()
             .append(true)
             .open(&ledger.path)
@@ -1423,10 +1914,357 @@ mod tests {
     }
 
     #[test]
+    fn idle_queue_mutation_cannot_change_generation() {
+        let ledger = fresh();
+        let queued = ledger
+            .enqueue("queued-1", "project", "request-1", "first")
+            .unwrap();
+        let invalid = LedgerState {
+            revision: queued.revision + 1,
+            generation: queued.generation + 1,
+            active: None,
+            queue: queued.queue.clone(),
+        };
+        OpenOptions::new()
+            .append(true)
+            .open(&ledger.path)
+            .unwrap()
+            .write_all(record(&invalid).as_bytes())
+            .unwrap();
+        assert!(matches!(ledger.queue_snapshot(), Err(LedgerError::InvalidData)));
+    }
+
+    #[test]
+    fn recovery_required_queue_mutation_remains_readable() {
+        let ledger = fresh();
+        ledger.claim("active", "project", "owner").unwrap();
+        ledger
+            .set_phase("owner", "active", 1, 1, Phase::RecoveryRequired)
+            .unwrap();
+        let queued = ledger
+            .enqueue("queued-1", "project", "request-1", "first")
+            .unwrap();
+        assert_eq!(queued.queue.len(), 1);
+        let cancelled = ledger
+            .cancel_queued("queued-1", "request-1", queued.revision)
+            .unwrap();
+        assert!(cancelled.queue.is_empty());
+        assert_eq!(ledger.queue_snapshot().unwrap(), cancelled);
+    }
+
+    #[test]
+    fn claim_cannot_bypass_existing_fifo_queue() {
+        let ledger = fresh();
+        let queued = ledger
+            .enqueue("queued-1", "project", "request-1", "first")
+            .unwrap();
+        let before = ledger.queue_snapshot().unwrap();
+        let bytes = fs::read(&ledger.path).unwrap();
+        assert!(matches!(
+            ledger.claim("new-active", "project", "owner"),
+            Err(LedgerError::QueuePending)
+        ));
+        assert_eq!(ledger.queue_snapshot().unwrap(), before);
+        assert_eq!(fs::read(&ledger.path).unwrap(), bytes);
+        assert_eq!(queued.queue, before.queue);
+    }
+
+    #[test]
+    fn active_task_cannot_be_enqueued_again_under_the_ledger_lock() {
+        let ledger = fresh();
+        ledger.claim("active", "project", "owner").unwrap();
+        let before = ledger.queue_snapshot().unwrap();
+        let bytes = fs::read(&ledger.path).unwrap();
+        assert!(matches!(
+            ledger.enqueue("active", "project", "request-1", "duplicate"),
+            Err(LedgerError::ActiveTaskConflict)
+        ));
+        assert_eq!(ledger.queue_snapshot().unwrap(), before);
+        assert_eq!(fs::read(&ledger.path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn legacy_queue_is_readable_and_migrates_on_first_write() {
+        let path = fresh_path();
+        let ledger = Ledger::at(&path).unwrap();
+        ledger.initialize().unwrap();
+        let state = LedgerState {
+            revision: 1,
+            generation: 0,
+            active: None,
+            queue: vec![QueuedTask {
+                task_id: "legacy-task".into(),
+                project_id: "project".into(),
+                request_id: "legacy-request".into(),
+                summary: "legacy".into(),
+                request_source_session_id: None,
+            }],
+        };
+        let mut bytes = LEGACY_HEADER.to_vec();
+        bytes.extend_from_slice(record_v1(&state).as_bytes());
+        fs::write(&path, bytes).unwrap();
+        let before = ledger.queue_snapshot().unwrap();
+        assert_eq!(before.queue[0].request_source_session_id, None);
+        ledger
+            .enqueue("new-task", "project", "new-request", "new")
+            .unwrap();
+        let migrated = fs::read(&path).unwrap();
+        assert!(migrated.starts_with(HEADER));
+        assert_eq!(ledger.queue_snapshot().unwrap().queue.len(), 2);
+    }
+
+    #[test]
+    fn queue_source_session_is_audit_only_and_legacy_queue_stays_readable() {
+        let ledger = fresh();
+        let queued = ledger
+            .enqueue_with_source(
+                "queued-source",
+                "project",
+                "request-source",
+                "source",
+                Some("session-a"),
+            )
+            .unwrap();
+        assert_eq!(
+            queued.queue[0].request_source_session_id.as_deref(),
+            Some("session-a")
+        );
+        let duplicate = ledger
+            .enqueue_with_source(
+                "queued-source",
+                "project",
+                "request-source",
+                "source",
+                Some("session-a"),
+            )
+            .unwrap();
+        assert_eq!(duplicate, queued);
+        assert!(matches!(
+            ledger.enqueue_with_source(
+                "queued-source",
+                "project",
+                "request-source",
+                "source",
+                Some("session-b"),
+            ),
+            Err(LedgerError::QueueConflict)
+        ));
+        let promoted = ledger
+            .promote_next("owner", queued.revision, &queued.queue[0], |_, _| Ok(()))
+            .unwrap();
+        assert_eq!(promoted.active.unwrap().owner_id, "owner");
+        assert!(promoted.queue.is_empty());
+    }
+
+    #[test]
+    fn queue_is_fifo_idempotent_and_revision_guarded() {
+        let ledger = fresh();
+        let active = ledger.claim("active", "project", "owner").unwrap();
+
+        let first = ledger
+            .enqueue("queued-1", "project-a", "request-1", "first")
+            .unwrap();
+        assert_eq!(first.revision, active.revision + 1);
+        assert_eq!(first.generation, active.generation);
+        assert_eq!(first.active, active.active);
+        assert_eq!(first.queue.len(), 1);
+        assert_eq!(first.queue[0].task_id, "queued-1");
+
+        let second = ledger
+            .enqueue("queued-2", "project-b", "request-2", "second")
+            .unwrap();
+        assert_eq!(second.revision, first.revision + 1);
+        assert_eq!(
+            second.queue.iter().map(|item| item.task_id.as_str()).collect::<Vec<_>>(),
+            vec!["queued-1", "queued-2"]
+        );
+
+        let duplicate = ledger
+            .enqueue("queued-1", "project-a", "request-1", "first")
+            .unwrap();
+        assert_eq!(duplicate, second);
+        assert!(matches!(
+            ledger.enqueue("queued-1", "project-a", "request-1", "changed"),
+            Err(LedgerError::QueueConflict)
+        ));
+        assert!(matches!(
+            ledger.enqueue("other-task", "project-a", "request-2", "second"),
+            Err(LedgerError::QueueConflict)
+        ));
+        assert_eq!(ledger.queue_snapshot().unwrap(), second);
+
+        assert!(matches!(
+            ledger.cancel_queued("queued-1", "request-1", first.revision),
+            Err(LedgerError::Stale)
+        ));
+        let after_cancel = ledger
+            .cancel_queued("queued-1", "request-1", second.revision)
+            .unwrap();
+        assert_eq!(after_cancel.revision, second.revision + 1);
+        assert_eq!(after_cancel.queue.len(), 1);
+        assert_eq!(after_cancel.queue[0].task_id, "queued-2");
+        assert!(matches!(
+            ledger.cancel_queued("queued-1", "request-1", after_cancel.revision),
+            Err(LedgerError::QueueNotFound)
+        ));
+        assert_eq!(after_cancel.active, second.active);
+    }
+
+    #[test]
+    fn queue_promotion_is_strict_fifo_and_blocked_by_active_work() {
+        let ledger = fresh();
+        let first = ledger
+            .enqueue("queued-1", "project-a", "request-1", "first")
+            .unwrap();
+        let second = ledger
+            .enqueue("queued-2", "project-b", "request-2", "second")
+            .unwrap();
+
+        assert!(matches!(
+            ledger.promote_next("owner", first.revision, &first.queue[0], |_, _| Ok(())),
+            Err(LedgerError::Stale)
+        ));
+        let promoted = ledger
+            .promote_next("owner", second.revision, &second.queue[0], |_, _| Ok(()))
+            .unwrap();
+        let active = promoted.active.as_ref().unwrap();
+        assert_eq!(active.task_id, "queued-1");
+        assert_eq!(active.project_id, "project-a");
+        assert_eq!(active.owner_id, "owner");
+        assert_eq!(active.phase, Phase::Reserved);
+        assert_eq!(promoted.generation, 1);
+        assert_eq!(promoted.queue.len(), 1);
+        assert_eq!(promoted.queue[0].task_id, "queued-2");
+
+        assert!(matches!(
+            ledger.promote_next(
+                "other-owner",
+                promoted.revision,
+                &promoted.queue[0],
+                |_, _| Ok(()),
+            ),
+            Err(LedgerError::Occupied)
+        ));
+        assert_eq!(ledger.queue_snapshot().unwrap(), promoted);
+    }
+
+    #[test]
+    fn queue_promotion_rejects_stale_queue_identity_without_appending() {
+        let ledger = fresh();
+        let queued = ledger
+            .enqueue("queued-1", "project", "request-1", "first")
+            .unwrap();
+        let before = ledger.queue_snapshot().unwrap();
+        let bytes = fs::read(&ledger.path).unwrap();
+
+        let mutations: [fn(&mut QueuedTask); 4] = [
+            |item| item.task_id = "other-task".into(),
+            |item| item.project_id = "other-project".into(),
+            |item| item.request_id = "other-request".into(),
+            |item| item.summary = "other-summary".into(),
+        ];
+        for mutate in mutations {
+            let mut expected = queued.queue[0].clone();
+            mutate(&mut expected);
+            assert!(matches!(
+                ledger.promote_next("owner", queued.revision, &expected, |_, _| Ok(())),
+                Err(LedgerError::QueueIdentityMismatch)
+            ));
+            assert_eq!(ledger.queue_snapshot().unwrap(), before);
+            assert_eq!(fs::read(&ledger.path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn queue_promotion_allows_only_one_concurrent_contender() {
+        let ledger = fresh();
+        let queued = ledger
+            .enqueue("queued-1", "project", "request-1", "first")
+            .unwrap();
+        let barrier = Arc::new(Barrier::new(6));
+        let threads: Vec<_> = (0..6)
+            .map(|index| {
+                let ledger = ledger.clone();
+                let barrier = barrier.clone();
+                let revision = queued.revision;
+                let expected = queued.queue[0].clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    ledger.promote_next(
+                        &format!("owner-{index}"),
+                        revision,
+                        &expected,
+                        |_, _| Ok(()),
+                    )
+                })
+            })
+            .collect();
+        let results: Vec<_> = threads.into_iter().map(|thread| thread.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        assert!(results.iter().all(|result| matches!(
+            result,
+            Ok(_) | Err(LedgerError::Occupied | LedgerError::Stale | LedgerError::LockUnavailable)
+        )));
+        let snapshot = ledger.queue_snapshot().unwrap();
+        assert_eq!(snapshot.queue, Vec::<QueuedTask>::new());
+        assert_eq!(snapshot.active.unwrap().task_id, "queued-1");
+    }
+
+    #[test]
+    fn queued_work_survives_reopen_and_compaction() {
+        let path = fresh_path();
+        let ledger = Ledger::at(&path).unwrap();
+        ledger.initialize().unwrap();
+        let queued = ledger
+            .enqueue("queued-1", "project", "request-1", "first")
+            .unwrap();
+        let reopened = Ledger::at(&path).unwrap();
+        assert_eq!(reopened.queue_snapshot().unwrap(), queued);
+
+        let reserved = reopened.claim("active", "project", "owner").unwrap();
+        let long = "x".repeat(900);
+        let mut state = LedgerState {
+            revision: reserved.revision,
+            generation: reserved.generation,
+            active: Some(ActiveTask {
+                task_id: long.clone(),
+                project_id: long.clone(),
+                owner_id: long,
+                phase: Phase::Reserved,
+            }),
+            queue: reserved.queue,
+        };
+        let mut bytes = HEADER.to_vec();
+        bytes.extend_from_slice(record(&state).as_bytes());
+        for revision in (state.revision + 1)..=(state.revision + 1541) {
+            state.revision = revision;
+            state.active.as_mut().unwrap().phase = if revision % 2 == 0 {
+                Phase::Running
+            } else {
+                Phase::Verifying
+            };
+            bytes.extend_from_slice(record(&state).as_bytes());
+        }
+        fs::write(&path, &bytes).unwrap();
+        let updated = reopened
+            .set_phase(
+                &state.active.as_ref().unwrap().owner_id,
+                &state.active.as_ref().unwrap().task_id,
+                state.generation,
+                state.revision,
+                Phase::WaitingInput,
+            )
+            .unwrap();
+        assert_eq!(updated.revision, state.revision + 1);
+        assert_eq!(updated.active.unwrap().task_id, state.active.unwrap().task_id);
+        assert_eq!(reopened.queue_snapshot().unwrap().queue, queued.queue);
+    }
+
+    #[test]
     fn append_compaction_archives_history_and_allows_the_next_transition() {
         let ledger = fresh();
         let long = "x".repeat(900);
-        let mut state = Snapshot {
+        let mut state = LedgerState {
             revision: 1,
             generation: 1,
             active: Some(ActiveTask {
@@ -1435,6 +2273,7 @@ mod tests {
                 owner_id: long,
                 phase: Phase::Reserved,
             }),
+            queue: Vec::new(),
         };
         let mut bytes = HEADER.to_vec();
         bytes.extend_from_slice(record(&state).as_bytes());
