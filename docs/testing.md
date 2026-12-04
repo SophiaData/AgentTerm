@@ -3,6 +3,7 @@
 ## 2026-12-04 · 并行开发与中断保存规则
 
 - 本轮仅修订开发文档；检查结果与后续 CI 见 [任务交接记录](handoffs/parallel-checkpoints.md)。历史代码测试、安装包与实机验收结论不据此升级。
+- 规则候选提交 `5a3718790e4c0edc480ebf9528dd5d5bf8dd6d68` 的 [GitHub Actions 47285942900](https://github.com/SophiaData/AgentTerm/actions/runs/47285942900) 三个 job 均成功，Linux/macOS/Windows 完整 `pnpm check` 通过；本地仅做文档格式、结构与 15 项契约检查。后续仅补验证记录，最终提交检查以 PR #127 为准。
 - 阶段性 WIP 提交允许检查未完成或失败，必须如实记录；交付/合并仍以候选提交的完整 `pnpm check` 为准。当前普通任务分支推送不触发质量门，通过草稿 PR 获取 GitHub Actions 验证。
 - 主会话顺序自审，无子代理或独立 cc PASS。规则尚待合入，未宣称其他活跃会话已经读取执行。
 
