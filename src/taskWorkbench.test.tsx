@@ -151,7 +151,7 @@ describe("task workbench", () => {
       screen.getByRole("button", { name: "取消排队" }).click();
     });
     expect(onCancel).not.toHaveBeenCalled();
-    expect(screen.getByRole("alert")).toHaveTextContent(
+    expect(screen.getByRole("alert").textContent).toContain(
       "不删除任务文档、产物或历史记录",
     );
 
@@ -164,9 +164,9 @@ describe("task workbench", () => {
         requestId: "request-1",
       }),
     );
-    expect(
-      screen.getByRole("button", { name: "正在取消排队…" }),
-    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: "正在取消排队…" }).disabled).toBe(
+      true,
+    );
   });
 
   it("scopes cancellation progress to task and request identity", async () => {
@@ -202,12 +202,12 @@ describe("task workbench", () => {
       screen.getAllByRole("button", { name: "取消排队" })[0].click();
       screen.getByRole("button", { name: "确认取消排队" }).click();
     });
-    expect(screen.getByText("旧请求").parentElement).toHaveTextContent(
-      "正在取消排队…",
-    );
-    expect(screen.getByText("新请求").parentElement).not.toHaveTextContent(
-      "正在取消排队…",
-    );
+    expect(
+      screen.getByText("旧请求").parentElement?.textContent ?? "",
+    ).toContain("正在取消排队…");
+    expect(
+      screen.getByText("新请求").parentElement?.textContent ?? "",
+    ).not.toContain("正在取消排队…");
 
     await act(async () => resolveFirst(false));
     expect(screen.getAllByRole("button", { name: "取消排队" })).toHaveLength(2);
@@ -230,7 +230,7 @@ describe("task workbench", () => {
       />,
     );
     const button = screen.getByRole("button", { name: "取消排队" });
-    expect(button).toBeDisabled();
+    expect(button.disabled).toBe(true);
     button.click();
     expect(onCancel).not.toHaveBeenCalled();
   });
@@ -254,7 +254,9 @@ describe("task workbench", () => {
     await act(async () => {
       screen.getByRole("button", { name: "补全计划并预留" }).click();
     });
-    expect(screen.getByRole("button", { name: "正在预留…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "正在预留…" }).disabled).toBe(
+      true,
+    );
     await act(async () => {
       rerender(<QueueList queue={[]} onPromote={onPromote} />);
     });

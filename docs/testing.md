@@ -5,7 +5,7 @@
 - 按用户反馈暂停后端终局扩展，第一版聚焦本机项目/会话工作区：真实 CLI 会话为中心，默认任务上下文侧栏，项目文件与任务面板互斥；统一项目栏、标签、面板间距和 Slate/单一运行强调色。
 - 本轮实现只涉及 `App.tsx`、`TaskWorkbench.tsx`、`styles.css` 与 `App.test.tsx`：默认显示任务上下文而非文件面板；调整任务面板文案和层级；增加首屏面板与 splitter 回归。未改变 IPC、后端状态机或 CLI 权限。
 - 尝试通过共享 Playwright 服务观察首屏，但扩展未连接（Profile 32）；未启动独立浏览器，未完成实际截图/交互验收。
-- 未运行本地测试或 `pnpm check`；Windows/macOS GitHub Actions 尚未对本次 UI 切片验证。第一版 UI 尚未完成，不宣称可发布。
+- 未运行本地测试或 `pnpm check`。GitHub Actions run `47397676787`（提交 `9bfaaea`）的 Windows 与 macOS job 均在 TypeScript 阶段失败：`taskWorkbench.test.tsx` 使用了未配置类型扩展的 `toBeDisabled` / `toHaveTextContent` matcher；已改为原生 DOM `disabled`/`textContent` 断言，等待下一次 CI 复验。第一版 UI 尚未完成，不宣称可发布。
 
 ## 2026-12-04 · 分发工作台持久队列身份 CAS 切片（未执行）
 
