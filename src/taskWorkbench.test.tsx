@@ -211,10 +211,10 @@ describe("task workbench", () => {
       screen.getByRole("button", { name: "确认取消排队" }).click();
     });
     expect(
-      screen.getByText("旧请求").parentElement?.textContent ?? "",
+      screen.getByText("旧请求").closest("li")?.textContent ?? "",
     ).toContain("正在取消排队…");
     expect(
-      screen.getByText("新请求").parentElement?.textContent ?? "",
+      screen.getByText("新请求").closest("li")?.textContent ?? "",
     ).not.toContain("正在取消排队…");
 
     await act(async () => resolveFirst(false));

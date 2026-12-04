@@ -5,7 +5,7 @@
 - 按用户反馈暂停后端终局扩展，第一版聚焦本机项目/会话工作区：真实 CLI 会话为中心，默认任务上下文侧栏，项目文件与任务面板互斥；统一项目栏、标签、面板间距和 Slate/单一运行强调色。
 - 本轮实现只涉及 `App.tsx`、`TaskWorkbench.tsx`、`styles.css` 与 `App.test.tsx`：默认显示任务上下文而非文件面板；调整任务面板文案和层级；增加首屏面板与 splitter 回归。未改变 IPC、后端状态机或 CLI 权限。
 - 尝试通过共享 Playwright 服务观察首屏，但扩展未连接（Profile 32）；未启动独立浏览器，未完成实际截图/交互验收。
-- 未运行本地测试或 `pnpm check`。GitHub Actions run `47397676787`（提交 `9bfaaea`）的 Windows/macOS job 因未配置 matcher 类型而在 TypeScript 阶段失败；run `47398855397`（提交 `15f7ae5`）修复类型后进入 Vitest，27 个文件中 25 通过、6 条断言失败：App DOM 测试的默认任务侧栏消耗了原有 invoke fixture，QueueList 测试缺少测试间 cleanup 且在单个 act 内连续点击。现已为 App DOM 测试添加合法空快照 fixture，为队列测试添加 afterEach cleanup 并分开交互步骤，等待下一次 CI 复验。第一版 UI 尚未完成，不宣称可发布。
+- 未运行本地测试或 `pnpm check`。GitHub Actions run `47397676787`（提交 `9bfaaea`）的 Windows/macOS job 因未配置 matcher 类型而在 TypeScript 阶段失败；run `47398855397`（提交 `15f7ae5`）继续在类型检查失败；run `47401177274`（提交 `3f28d07`）类型检查通过并进入 Vitest，Windows/macOS 均报告 267/268 条测试通过，唯一失败为 QueueList 测试取到的父节点未包含对应按钮。已补 App 默认合法空快照、统一 cleanup、拆分交互步骤，现将断言改为检查同一队列 `<li>` 行，等待下一次 CI 复验。第一版 UI 尚未完成，不宣称可发布。
 
 ## 2026-12-04 · 分发工作台持久队列身份 CAS 切片（未执行）
 
