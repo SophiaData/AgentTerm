@@ -1277,7 +1277,7 @@ export default function TaskWorkbench({
               "已取消排队，任务文档和历史记录仍然保留。",
             )
           }
-          onPromote={(item) =>
+          onPromote={() =>
             act(
               "prepare_and_promote_next_queued_workbench_task",
               {
