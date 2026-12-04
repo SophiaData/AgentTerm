@@ -1043,7 +1043,7 @@ mod tests {
     #[test]
     fn evidence_is_bound_to_attempts_and_artifacts_and_expires_on_change() {
         let (store, plan) = fixture();
-        store.create(plan).unwrap();
+        store.create(plan.clone()).unwrap();
         let evidence_path = Path::new(&plan.output_dir).join("evidence.md");
         std::fs::write(&evidence_path, "original").unwrap();
         store.reference("evidence.md", "证据文件").unwrap();
