@@ -11,9 +11,17 @@
 - 真实 Tauri 源码版通过临时 identifier `com.sophiadata.agentterm.dev` 启动，窗口路径为 `src-tauri/target/debug/agentterm.exe`。1100×720 窗口截图确认项目/会话左栏、中间启动台/CLI 主舞台、默认任务上下文右栏均可见，右栏约 420px，启动台 CTA 和任务刷新/重读入口可达。旧安装版未关闭，源码开发进程已停止。
 - 720×520 最小窗口截图受 Windows 窗口层级/屏幕采集干扰，未取得可信画面；未将其记为通过。真实 CLI 输入、审批、会话切换、任务创建和文件面板互斥也未完成完整手动验收。第一版 UI 尚未完成，不宣称可发布。
 
+## 2026-12-04 · 并行开发与中断保存规则
+
+- 本轮仅修订开发文档；检查结果与后续 CI 见 [任务交接记录](handoffs/parallel-checkpoints.md)。历史代码测试、安装包与实机验收结论不据此升级。
+- 前一阶段规则候选提交 `5a3718790e4c0edc480ebf9528dd5d5bf8dd6d68` 的 [GitHub Actions 47285942900](https://github.com/SophiaData/AgentTerm/actions/runs/47285942900) 三个 job 均成功，Linux/macOS/Windows 完整 `pnpm check` 通过；该阶段本地仅做文档格式、结构与 15 项契约检查。后续基础文档和导航有实质变更，必须核对 [PR #127](https://github.com/SophiaData/AgentTerm/pull/127) 当前候选及合并后主线的检查，旧结果不覆盖新变更。
+- 阶段性 WIP 提交允许检查未完成或失败，必须如实记录；交付/合并仍以候选提交的完整 `pnpm check` 为准。当前普通任务分支推送不触发质量门，通过草稿 PR 获取 GitHub Actions 验证。
+- 主会话顺序自审，无子代理或独立 cc PASS；合并状态以关联 PR 为准，未宣称其他活跃会话已经读取执行。
+
 ## 2026-12-04 · 分发工作台持久队列身份 CAS 切片（未执行）
 
 - 队首 promotion 现在必须携带并在同一账本锁内匹配完整队列身份 `(task_id, project_id, request_id, summary)`；旧 revision、队首身份错配和并发竞争不能越过 FIFO，拒绝路径不追加账本记录。
+
 - 修正账本状态机：空闲队列变更不得漂移 `generation`；`RecoveryRequired` 期间允许安全队列变更，避免写入下一次读取即损坏的记录；普通 `claim` 不能越过已有队列，active 任务不能在锁外竞态下重复入队。
 - 已补 Rust 回归断言：四字段身份错配保持队列/active/文件字节不变、空闲 generation 漂移 fail-closed、RecoveryRequired 队列变更后账本仍可读、已有队列阻断新 claim、active 重复入队保持账本不变。尚未运行这些用例、`pnpm check` 或 GitHub Actions，不能宣称编译或测试通过。
 - 已补 promotion 文档 gate 回归：缺失文档、task_id/generation 错配和 journal 损坏均拒绝 promotion，并断言账本队列/active/revision/原始字节保持不变；匹配文档才允许绑定新 generation。尚未运行这些用例、`pnpm check` 或 GitHub Actions，不能宣称编译或测试通过。
