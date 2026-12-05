@@ -4654,3 +4654,89 @@ h2 {
     align-items: flex-start;
   }
 }
+
+/* First-release UI density: keep the CLI stage primary on wide windows. */
+@media (min-width: 651px) {
+  .workspace-start {
+    place-items: start center;
+    padding: clamp(20px, 4vh, 32px) clamp(24px, 4vw, 64px);
+  }
+  .workspace-start-content {
+    width: min(100%, 720px);
+  }
+  .workspace-start-mark {
+    margin-bottom: 18px;
+  }
+  .workspace-start h1 {
+    margin: 8px 0 12px;
+  }
+  .workspace-start-description {
+    margin-bottom: 18px;
+    line-height: 1.7;
+  }
+  .workspace-agent-options {
+    margin-bottom: 18px;
+  }
+  .workspace-history {
+    margin-top: 20px;
+    padding-top: 16px;
+  }
+}
+
+.workspace-records-heading {
+  min-height: 54px;
+  padding: 8px 0;
+}
+.workspace-records-note {
+  margin: 8px 0 2px;
+  padding: 8px 10px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.workspace-records .workbench {
+  padding: 10px 0 20px;
+}
+.workspace-records .workbench-header {
+  margin-bottom: 12px;
+}
+.workspace-records .sync-status {
+  margin: 4px 0 10px;
+}
+.workspace-records .task-card,
+.workspace-records .task-form,
+.workspace-records .setup-card {
+  padding: 12px;
+}
+.workspace-records .task-section {
+  margin-top: 14px;
+  padding-top: 14px;
+}
+.workspace-records .task-notice,
+.workspace-records .confirmation-panel {
+  padding: 10px 12px;
+}
+.workspace-records .feedback-bridge-unavailable {
+  margin: 8px 0;
+  padding: 9px 10px;
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-subtle);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.workspace-records .feedback-bridge-unavailable strong {
+  color: var(--color-text-strong);
+}
+.workspace-records .feedback-bridge-unavailable details {
+  margin-top: 6px;
+}
+.workspace-records .feedback-bridge-unavailable .ghost-button {
+  min-height: 28px;
+  margin-top: 8px;
+}
+.workspace-error-bar {
+  max-width: 720px;
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  font-size: 11px;
+}

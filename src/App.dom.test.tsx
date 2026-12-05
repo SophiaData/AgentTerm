@@ -145,6 +145,35 @@ function mockLauncher(
 }
 
 describe("App interactions", () => {
+  it("marks a missing Tauri bridge without claiming task status succeeded", async () => {
+    mockLauncher();
+    invoke.mockRejectedValueOnce(
+      new Error("Cannot read properties of undefined (reading 'invoke')"),
+    );
+    render(<App />);
+
+    const panel = screen.getByRole("complementary", {
+      name: "任务上下文与交付",
+    });
+    const alert = await screen.findByRole("alert");
+    expect(alert.getAttribute("data-bridge-unavailable")).toBe("true");
+    expect(panel.textContent).toContain("暂时无法确认任务状态");
+    expect(panel.textContent).not.toContain("可以安排新任务");
+    expect(screen.getByRole("button", { name: "重新读取状态" })).toBeTruthy();
+  });
+
+  it("keeps a real task backend error prominent and retryable", async () => {
+    mockLauncher();
+    invoke.mockRejectedValueOnce(new Error("后端任务服务不可用"));
+    render(<App />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.getAttribute("data-bridge-unavailable")).toBeNull();
+    expect(alert.textContent).toContain("暂时无法确认任务状态");
+    expect(screen.getByText("后端任务服务不可用")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "重新读取状态" })).toBeTruthy();
+  });
+
   it("requires confirmation before closing a running tab and supports Escape", async () => {
     const { close } = mockLauncher();
     const user = userEvent.setup();

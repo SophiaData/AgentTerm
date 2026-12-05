@@ -39,6 +39,10 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function isTauriBridgeUnavailable(error: string): boolean {
+  return /reading ['"]invoke['"]/.test(error);
+}
+
 function isWorkbenchSnapshot(value: unknown): value is WorkbenchView {
   if (!value || typeof value !== "object") return false;
   const candidate = value as Partial<WorkbenchView>;
@@ -1163,6 +1167,8 @@ export default function TaskWorkbench({
         !active.recoveryRequired));
   const blocked = actionsBlocked(busy, loading, readError);
   const needsSetup = readError?.includes("尚未初始化");
+  const bridgeUnavailable =
+    readError !== null && isTauriBridgeUnavailable(readError);
   return (
     <section
       className="workbench"
@@ -1229,7 +1235,13 @@ export default function TaskWorkbench({
         </section>
       ) : (
         readError && (
-          <section className="feedback feedback-error" role="alert">
+          <section
+            className={`feedback feedback-error${
+              bridgeUnavailable ? " feedback-bridge-unavailable" : ""
+            }`}
+            data-bridge-unavailable={bridgeUnavailable ? "true" : undefined}
+            role="alert"
+          >
             <strong>暂时无法确认任务状态</strong>
             <p>已暂停任务操作，请重新读取后继续。</p>
             <details>
