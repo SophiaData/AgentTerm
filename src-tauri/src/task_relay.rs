@@ -365,7 +365,7 @@ fn run_recorded_with_control_with_binaries(
     {
         return Err(RelayError::InvalidPlan);
     }
-    run_observed_with_start(
+    let outcome = run_observed_with_start(
         ledger,
         ticket,
         plan,
@@ -397,7 +397,22 @@ fn run_recorded_with_control_with_binaries(
                 .map(|_| ())
                 .map_err(RelayError::Document)
         },
-    )
+    )?;
+    const CHECKER_VERSION: &str = "evidence-gate-v1";
+    if outcome
+        .worker
+        .as_ref()
+        .is_some_and(|report| report.status == ReportStatus::Ready)
+        && outcome
+            .reviewer
+            .as_ref()
+            .is_some_and(|report| report.status == ReportStatus::Pass)
+    {
+        store
+            .record_evidence(CHECKER_VERSION, true, true)
+            .map_err(RelayError::Document)?;
+    }
+    Ok(outcome)
 }
 
 fn ensure_stop_request(store: &DocumentStore, event_id: &str) -> bool {

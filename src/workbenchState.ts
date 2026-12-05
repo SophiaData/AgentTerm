@@ -21,8 +21,18 @@ export type Artifact = {
   version: number;
   label: string;
 };
+export type EvidenceGate = {
+  checkerVersion: string;
+  planSha256: string;
+  attemptSha256: string;
+  artifactSha256: string;
+  generatedAtMs: number;
+  workerPassed: boolean;
+  reviewerPassed: boolean;
+};
 export type TaskDocument = {
   revision: number;
+  evidence?: EvidenceGate | null;
   plan: {
     taskId: string;
     generation: number;
@@ -44,11 +54,22 @@ export type SessionLink = {
   toolName: string;
   projectPath: string;
 };
+export type QueueItem = {
+  position: number;
+  state: string;
+  taskId: string;
+  requestId: string;
+  requestSourceSessionId?: string | null;
+  owner?: string | null;
+  summary?: string | null;
+};
 export type WorkbenchView = {
   ledger: { revision: number; generation: number; active: MainTask | null };
   document: TaskDocument | null;
   recovery?: RecoveryView | null;
   dispatchActive?: boolean;
+  /** Added by newer backends; old snapshots omit it. */
+  queue?: QueueItem[] | null;
 };
 export type RecoveryAttempt = {
   attemptId: string;
@@ -131,6 +152,16 @@ export const phaseMessages: Record<string, string> = {
   recoveryRequired: "执行状态无法直接确认，系统保留占用，需先核实旧尝试。",
 };
 
+export const queueStateLabels: Record<string, string> = {
+  queued: "排队中",
+  cancelling: "正在取消排队",
+  cancelled: "已取消排队",
+};
+
+export function queueStateLabel(state: string): string {
+  return queueStateLabels[state] ?? "未知状态 · 待核实";
+}
+
 export function isReservation(phase: string): boolean {
   return phase === "reserved" || phase === "recoveredReserved";
 }
@@ -172,12 +203,41 @@ export function acceptSnapshot(
 ): WorkbenchView {
   if (!previous) return incoming;
   if (incoming.ledger.revision < previous.ledger.revision) return previous;
-  if (
+  const sameLedgerVersion =
     incoming.ledger.revision === previous.ledger.revision &&
-    incoming.ledger.generation === previous.ledger.generation &&
+    incoming.ledger.generation === previous.ledger.generation;
+  if (
+    sameLedgerVersion &&
     (incoming.document?.revision ?? 0) < (previous.document?.revision ?? 0)
   )
     return previous;
+  if (
+    sameLedgerVersion &&
+    (incoming.document?.revision ?? 0) === (previous.document?.revision ?? 0) &&
+    previous.queue != null &&
+    incoming.queue == null
+  ) {
+    return previous;
+  }
+  if (
+    sameLedgerVersion &&
+    (incoming.document?.revision ?? 0) === (previous.document?.revision ?? 0) &&
+    previous.queue != null &&
+    incoming.queue != null &&
+    (previous.queue.length !== incoming.queue.length ||
+      previous.queue.some((item, index) => {
+        const next = incoming.queue?.[index];
+        return (
+          !next ||
+          item.position !== next.position ||
+          item.state !== next.state ||
+          item.taskId !== next.taskId ||
+          item.requestId !== next.requestId
+        );
+      }))
+  ) {
+    return previous;
+  }
   return incoming;
 }
 

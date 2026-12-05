@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::journal;
 
@@ -110,11 +111,25 @@ pub struct SessionLink {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EvidenceGate {
+    pub checker_version: String,
+    pub plan_sha256: String,
+    pub attempt_sha256: String,
+    pub artifact_sha256: String,
+    pub generated_at_ms: u64,
+    pub worker_passed: bool,
+    pub reviewer_passed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Document {
     pub revision: u64,
     pub plan: TaskPlan,
     pub events: Vec<AttemptEvent>,
     pub artifacts: Vec<Artifact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<EvidenceGate>,
     #[serde(default)]
     pub session_link: Option<SessionLink>,
     /// Previous bindings are appended only after explicit recovery. Omit the
@@ -202,6 +217,12 @@ impl DocumentStore {
     pub fn exists(&self) -> bool {
         self.path.exists() || fs::symlink_metadata(&self.path).is_ok()
     }
+
+    #[cfg(test)]
+    pub(crate) fn path_for_test(&self) -> &Path {
+        &self.path
+    }
+
     pub fn create(&self, plan: TaskPlan) -> Result<Document, String> {
         validate_plan(&plan)?;
         validate_roots(&plan)?;
@@ -218,6 +239,7 @@ impl DocumentStore {
             plan,
             events: vec![],
             artifacts: vec![],
+            evidence: None,
             session_link: None,
             session_link_history: Vec::new(),
         };
@@ -242,6 +264,7 @@ impl DocumentStore {
             Some(_) => Err("任务已经关联其他会话，不能静默换绑".into()),
             None => {
                 document.session_link = Some(link);
+                document.evidence = None;
                 Ok(true)
             }
         })
@@ -289,6 +312,7 @@ impl DocumentStore {
             }
             document.session_link_history.push(previous.clone());
             document.session_link = Some(link);
+            document.evidence = None;
             Ok(true)
         })
     }
@@ -312,6 +336,7 @@ impl DocumentStore {
             }
             document.events.push(event);
             document.events.sort_by_key(|item| item.sequence);
+            document.evidence = None;
             Ok(true)
         })
     }
@@ -337,6 +362,7 @@ impl DocumentStore {
                 Some(_) => Err("启动事件已有不同进程身份，拒绝覆盖".into()),
                 None => {
                     event.process_identity = Some(identity);
+                    document.evidence = None;
                     Ok(true)
                 }
             }
@@ -371,6 +397,7 @@ impl DocumentStore {
                         confirmed: false,
                         reason: reason.into(),
                     });
+                    document.evidence = None;
                     Ok(true)
                 }
             }
@@ -415,9 +442,62 @@ impl DocumentStore {
                 version,
                 label: label.into(),
             });
+            document.evidence = None;
             Ok(true)
         })
     }
+    pub fn record_evidence(
+        &self,
+        checker_version: &str,
+        worker_passed: bool,
+        reviewer_passed: bool,
+    ) -> Result<Document, String> {
+        if !text(checker_version, 120) || !worker_passed || !reviewer_passed {
+            return Err("证据闸门必须包含通过的执行与验收结果".into());
+        }
+        self.update(|document| {
+            let encoded_plan = serde_json::to_vec(&document.plan).map_err(io_error)?;
+            let attempt_payload = document
+                .events
+                .iter()
+                .map(|event| serde_json::to_vec(event).map_err(io_error))
+                .collect::<Result<Vec<_>, _>>()?;
+            let artifact_payload = document
+                .artifacts
+                .iter()
+                .map(|artifact| serde_json::to_vec(artifact).map_err(io_error))
+                .collect::<Result<Vec<_>, _>>()?;
+            document.evidence = Some(EvidenceGate {
+                checker_version: checker_version.into(),
+                plan_sha256: hash(&encoded_plan),
+                attempt_sha256: hash(&serde_json::to_vec(&attempt_payload).map_err(io_error)?),
+                artifact_sha256: hash(&serde_json::to_vec(&artifact_payload).map_err(io_error)?),
+                generated_at_ms: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64,
+                worker_passed,
+                reviewer_passed,
+            });
+            Ok(true)
+        })
+    }
+
+    pub fn evidence_valid(&self, checker_version: &str) -> bool {
+        self.snapshot()
+            .map(|document| self.evidence_valid_document(&document, checker_version))
+            .unwrap_or(false)
+    }
+
+    pub fn evidence_valid_document(&self, document: &Document, checker_version: &str) -> bool {
+        evidence_valid_document(document, checker_version)
+            && document.artifacts.iter().all(|artifact| {
+                artifact_bytes(&document.plan, &artifact.relative_path)
+                    .map(|(_, bytes)| hash(&bytes) == artifact.sha256)
+                    .unwrap_or(false)
+            })
+    }
+
     pub fn preview(&self, id: &str) -> Result<ArtifactPreview, String> {
         let document = self.snapshot()?;
         let artifact = document
@@ -435,6 +515,47 @@ impl DocumentStore {
             content: String::from_utf8(bytes).map_err(io_error)?,
         })
     }
+}
+
+impl Document {
+    pub fn evidence_valid(&self, checker_version: &str) -> bool {
+        evidence_valid_document(self, checker_version)
+    }
+}
+
+fn evidence_valid_document(document: &Document, checker_version: &str) -> bool {
+    let Some(evidence) = &document.evidence else {
+        return false;
+    };
+    if evidence.checker_version != checker_version
+        || evidence.generated_at_ms == 0
+        || !evidence.worker_passed
+        || !evidence.reviewer_passed
+    {
+        return false;
+    }
+    let Ok(plan) = serde_json::to_vec(&document.plan) else {
+        return false;
+    };
+    let Ok(attempts) = document
+        .events
+        .iter()
+        .map(serde_json::to_vec)
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return false;
+    };
+    let Ok(artifacts) = document
+        .artifacts
+        .iter()
+        .map(serde_json::to_vec)
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return false;
+    };
+    evidence.plan_sha256 == hash(&plan)
+        && evidence.attempt_sha256 == hash(&serde_json::to_vec(&attempts).unwrap_or_default())
+        && evidence.artifact_sha256 == hash(&serde_json::to_vec(&artifacts).unwrap_or_default())
 }
 
 pub fn validate_new_plan(plan: &TaskPlan) -> Result<(), String> {
@@ -549,6 +670,26 @@ fn validate_document(document: &Document) -> Result<(), String> {
         || document.events.len() > 128
         || document.artifacts.len() > 32
         || document.session_link_history.len() > 32
+    {
+        return Err(invalid());
+    }
+    if let Some(evidence) = &document.evidence
+        && (!text(&evidence.checker_version, 120)
+            || evidence.generated_at_ms == 0
+            || !evidence.worker_passed
+            || !evidence.reviewer_passed
+            || ![
+                &evidence.plan_sha256,
+                &evidence.attempt_sha256,
+                &evidence.artifact_sha256,
+            ]
+            .iter()
+            .all(|value| {
+                value.len() == 64
+                    && value
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            }))
     {
         return Err(invalid());
     }
@@ -907,6 +1048,25 @@ mod tests {
         rewritten.session_link_history.clear();
         assert!(!session_link_history_preserved(&updated, &rewritten));
     }
+    #[test]
+    fn evidence_is_bound_to_attempts_and_artifacts_and_expires_on_change() {
+        let (store, plan) = fixture();
+        store.create(plan.clone()).unwrap();
+        let evidence_path = Path::new(&plan.output_dir).join("evidence.md");
+        std::fs::write(&evidence_path, "original").unwrap();
+        store.reference("evidence.md", "证据文件").unwrap();
+        store.record(event(false)).unwrap();
+        store.record(event(true)).unwrap();
+        let evidenced = store
+            .record_evidence("evidence-gate-v1", true, true)
+            .unwrap();
+        assert!(evidenced.evidence.is_some());
+        assert!(evidenced.evidence_valid("evidence-gate-v1"));
+        assert!(!evidenced.evidence_valid("evidence-gate-v2"));
+        std::fs::write(&evidence_path, "changed").unwrap();
+        assert!(!store.evidence_valid("evidence-gate-v1"));
+    }
+
     #[test]
     fn duplicate_and_out_of_order_events_are_idempotent() {
         let (store, plan) = fixture();

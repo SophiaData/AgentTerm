@@ -2,8 +2,8 @@
 
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
-import TaskWorkbench, { PlanForm, TaskCard } from "./TaskWorkbench";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import TaskWorkbench, { PlanForm, QueueList, TaskCard } from "./TaskWorkbench";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -76,6 +76,11 @@ const end: AttemptEvent = {
   state: "reported",
   summary: "结果已提交",
 };
+afterEach(() => {
+  cleanup();
+  invoke.mockReset();
+});
+
 const callbacks = {
   onReference: () => {},
   onPreview: () => {},
@@ -91,10 +96,247 @@ const callbacks = {
 };
 
 describe("task workbench", () => {
+  it("renders a separate FIFO queue slice without bypass actions", () => {
+    const html = renderToStaticMarkup(
+      <QueueList
+        queue={[
+          {
+            position: 1,
+            state: "queued",
+            taskId: "queued-1",
+            requestId: "request-1",
+            owner: "数据工程师",
+            summary: "等待核对广告数据",
+          },
+          {
+            position: 2,
+            state: "future-state",
+            taskId: "queued-2",
+            requestId: "request-2",
+            summary: "",
+          },
+        ]}
+      />,
+    );
+    expect(html).toContain("排队任务");
+    expect(html).toContain("等待核对广告数据");
+    expect(html).toContain("队列位置 1");
+    expect(html).toContain("负责人 · 数据工程师");
+    expect(html).toContain("未知状态 · 待核实");
+    expect(html).toContain("取消排队");
+    expect(html).not.toContain("立即执行");
+    expect(html).not.toContain("请求停止");
+  });
+
+  it("renders an empty queue safely", () => {
+    expect(renderToStaticMarkup(<QueueList />)).toContain("当前没有排队任务。");
+    expect(renderToStaticMarkup(<QueueList queue={null} />)).toContain(
+      "当前没有排队任务。",
+    );
+  });
+
+  it("requires confirmation before cancelling and preserves queue identity", async () => {
+    const onCancel = vi.fn().mockResolvedValue(true);
+    render(
+      <QueueList
+        queue={[
+          {
+            position: 1,
+            state: "queued",
+            taskId: "queued-1",
+            requestId: "request-1",
+            summary: "等待核对广告数据",
+          },
+        ]}
+        onCancel={onCancel}
+      />,
+    );
+
+    await act(async () => {
+      screen.getByRole("button", { name: "取消排队" }).click();
+    });
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "不删除任务文档、产物或历史记录",
+    );
+
+    await act(async () => {
+      screen.getByRole("button", { name: "确认取消排队" }).click();
+    });
+    expect(onCancel).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskId: "queued-1",
+        requestId: "request-1",
+      }),
+    );
+    const pendingButton = screen.getByRole("button", {
+      name: "正在取消排队…",
+    }) as HTMLButtonElement;
+    expect(pendingButton.disabled).toBe(true);
+  });
+
+  it("scopes cancellation progress to task and request identity", async () => {
+    let resolveFirst!: (value: boolean) => void;
+    const onCancel = vi.fn().mockReturnValue(
+      new Promise<boolean>((resolve) => {
+        resolveFirst = resolve;
+      }),
+    );
+    render(
+      <QueueList
+        queue={[
+          {
+            position: 1,
+            state: "queued",
+            taskId: "task-a",
+            requestId: "request-a",
+            summary: "旧请求",
+          },
+          {
+            position: 2,
+            state: "queued",
+            taskId: "task-b",
+            requestId: "request-b",
+            summary: "新请求",
+          },
+        ]}
+        onCancel={onCancel}
+      />,
+    );
+
+    await act(async () => {
+      screen.getAllByRole("button", { name: "取消排队" })[0].click();
+    });
+    await act(async () => {
+      screen.getByRole("button", { name: "确认取消排队" }).click();
+    });
+    expect(
+      screen.getByText("旧请求").closest("li")?.textContent ?? "",
+    ).toContain("正在取消排队…");
+    expect(
+      screen.getByText("新请求").closest("li")?.textContent ?? "",
+    ).not.toContain("正在取消排队…");
+
+    await act(async () => resolveFirst(false));
+    expect(screen.getAllByRole("button", { name: "取消排队" })).toHaveLength(2);
+  });
+
+  it("disables cancellation for unknown queue states", () => {
+    const onCancel = vi.fn();
+    render(
+      <QueueList
+        queue={[
+          {
+            position: 1,
+            state: "future-state",
+            taskId: "unknown-task",
+            requestId: "request-unknown",
+            summary: "待核实",
+          },
+        ]}
+        onCancel={onCancel}
+      />,
+    );
+    const button = screen.getByRole("button", {
+      name: "取消排队",
+    }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    button.click();
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+
+  it("clears promotion progress after the queue item is consumed", async () => {
+    const onPromote = vi.fn().mockResolvedValue(true);
+    const { rerender } = render(
+      <QueueList
+        queue={[
+          {
+            position: 1,
+            state: "queued",
+            taskId: "queued-promote",
+            requestId: "request-promote",
+            summary: "准备预留",
+          },
+        ]}
+        onPromote={onPromote}
+      />,
+    );
+    await act(async () => {
+      screen.getByRole("button", { name: "补全计划并预留" }).click();
+    });
+    const promotingButton = screen.getByRole("button", {
+      name: "正在预留…",
+    }) as HTMLButtonElement;
+    expect(promotingButton.disabled).toBe(true);
+    await act(async () => {
+      rerender(<QueueList queue={[]} onPromote={onPromote} />);
+    });
+    expect(screen.getByText("当前没有排队任务。")).toBeTruthy();
+  });
+
+  it("sends the explicit queue promotion IPC with the current revision and plan", async () => {
+    const queued = view();
+    queued.ledger.revision = 7;
+    queued.ledger.generation = 0;
+    queued.ledger.active = null;
+    queued.document = null;
+    queued.queue = [
+      {
+        position: 1,
+        state: "queued",
+        taskId: "queued-ipc",
+        requestId: "request-ipc",
+        summary: "等待补全计划",
+      },
+    ];
+    const plan = emptyPlan();
+    invoke
+      .mockResolvedValueOnce(queued)
+      .mockResolvedValueOnce(queued)
+      .mockResolvedValueOnce(queued);
+    await act(async () => {
+      render(
+        <TaskWorkbench
+          projects={[]}
+          projectBusy={false}
+          projectError={null}
+          draft={plan}
+          onDraftChange={() => {}}
+          onAddProject={() => {}}
+          onRefreshProjects={() => {}}
+          currentSession={null}
+        />,
+      );
+    });
+    await act(async () => {
+      screen.getByRole("button", { name: "补全计划并预留" }).click();
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "prepare_and_promote_next_queued_workbench_task",
+      { expectedRevision: 7, input: plan },
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      "dispatch_controlled_task",
+      expect.anything(),
+    );
+  });
+
   it("clears a transient read error after polling succeeds", async () => {
     vi.useFakeTimers();
     try {
-      const active = { ...view(), dispatchActive: true };
+      const active = {
+        ...view(),
+        dispatchActive: true,
+        queue: [
+          {
+            position: 1,
+            state: "queued",
+            taskId: "stale-queue",
+            requestId: "stale-request",
+            summary: "旧队列不应继续展示",
+          },
+        ],
+      };
       invoke
         .mockResolvedValueOnce(active)
         .mockRejectedValueOnce(new Error("fixture read failure"))
@@ -115,6 +357,7 @@ describe("task workbench", () => {
       });
       await act(async () => vi.advanceTimersByTimeAsync(350));
       expect(screen.getByText("fixture read failure")).toBeTruthy();
+      expect(screen.queryByText("旧队列不应继续展示")).toBeNull();
       await act(async () => vi.advanceTimersByTimeAsync(350));
       expect(screen.queryByText("fixture read failure")).toBeNull();
       expect(invoke).toHaveBeenCalledTimes(3);
@@ -220,6 +463,30 @@ describe("task workbench", () => {
     newer.document!.revision = 5;
     expect(acceptSnapshot(current, newer)).toBe(newer);
   });
+  it("rejects a same-version snapshot with a different queue identity", () => {
+    const current = view();
+    current.queue = [
+      {
+        position: 1,
+        state: "queued",
+        taskId: "queue-current",
+        requestId: "request-current",
+        summary: "当前队列",
+      },
+    ];
+    const late = view();
+    late.queue = [
+      {
+        position: 1,
+        state: "queued",
+        taskId: "queue-old",
+        requestId: "request-old",
+        summary: "迟到队列",
+      },
+    ];
+    expect(acceptSnapshot(current, late)).toBe(current);
+  });
+
   it("accepts a newer task and discards old request completions", () => {
     const order = requestOrder();
     const first = order.next();

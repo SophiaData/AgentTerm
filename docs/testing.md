@@ -1,11 +1,45 @@
 # Testing policy
 
+## 2026-12-05 · 第一版 Agent 工作区 UI 主线纠偏（Windows/macOS CI通过，桌面待验）
+
+- 按用户反馈暂停后端终局扩展，第一版聚焦本机项目/会话工作区：真实 CLI 会话为中心，默认任务上下文侧栏，项目文件与任务面板互斥；统一项目栏、标签、面板间距和 Slate/单一运行强调色。
+- 首屏 UI 收敛切片：宽屏启动台改为顶部对齐、受控 720px 内容宽度并收紧纵向间距；任务右栏保持 420px 与现有 overlay/单列断点，仅压缩标题、说明、卡片和错误提示间距。
+- 浏览器缺少 Tauri bridge 时，任务读取错误增加纯展示标记并使用紧凑中性提示；仍保留 `role=alert`、错误详情、重读入口和操作阻断，真实后端错误仍保持普通醒目错误态。未改变 IPC、后端状态机或 CLI 权限。
+- 新增 2 条 DOM 回归：bridge 缺失不冒充任务成功，真实后端错误仍可见且可重试；受影响的 `App.dom.test.tsx` 15 条通过。
+- 本轮本地 `pnpm check` 14/14 通过：前端 27 文件 270 passed，Rust/TUI/build 通过。共享 Playwright 预览确认 2560×1215 下启动台内容从 y=155 开始、宽度 720px，任务右栏仍为 420px；浏览器仍因缺少 Tauri `invoke` 显示诊断错误，未将其当作桌面验收。
+- 提交 `e47b235` 的 GitHub Actions run `47465332576` attempt 2 已通过：Windows 与 macOS 两个 job 均成功；首次 attempt 的 macOS 既有 `AcpComposer` 用例出现一次性失败，重跑后通过。
+- 真实 Tauri 源码版通过临时 identifier `com.sophiadata.agentterm.dev` 启动，窗口路径为 `src-tauri/target/debug/agentterm.exe`。1100×720 窗口截图确认项目/会话左栏、中间启动台/CLI 主舞台、默认任务上下文右栏均可见，右栏约 420px，启动台 CTA 和任务刷新/重读入口可达。旧安装版未关闭，源码开发进程已停止。
+- 720×520 最小窗口截图受 Windows 窗口层级/屏幕采集干扰，未取得可信画面；未将其记为通过。
+- 通过 Windows UI Automation 在源码版窗口完成一条真实主路径：已登记 `AgentTerm` 项目 → 选择 Claude Code → 打开真实 Claude CLI 会话 → 窗口出现会话标签、终端区、运行中状态和任务关联区 → 行内确认结束 → 标签变为“已结束 · 已停止”，测试会话对应 CLI 进程退出。未发送业务提示词，未验真实输入/审批/输出内容；文件面板互斥、最小窗口和完整任务创建仍未验。第一版 UI 尚未完成，不宣称可发布。
+
 ## 2026-12-04 · 并行开发与中断保存规则
 
 - 本轮仅修订开发文档；检查结果与后续 CI 见 [任务交接记录](handoffs/parallel-checkpoints.md)。历史代码测试、安装包与实机验收结论不据此升级。
 - 前一阶段规则候选提交 `5a3718790e4c0edc480ebf9528dd5d5bf8dd6d68` 的 [GitHub Actions 47285942900](https://github.com/SophiaData/AgentTerm/actions/runs/47285942900) 三个 job 均成功，Linux/macOS/Windows 完整 `pnpm check` 通过；该阶段本地仅做文档格式、结构与 15 项契约检查。后续基础文档和导航有实质变更，必须核对 [PR #127](https://github.com/SophiaData/AgentTerm/pull/127) 当前候选及合并后主线的检查，旧结果不覆盖新变更。
 - 阶段性 WIP 提交允许检查未完成或失败，必须如实记录；交付/合并仍以候选提交的完整 `pnpm check` 为准。当前普通任务分支推送不触发质量门，通过草稿 PR 获取 GitHub Actions 验证。
 - 主会话顺序自审，无子代理或独立 cc PASS；合并状态以关联 PR 为准，未宣称其他活跃会话已经读取执行。
+
+## 2026-12-04 · 分发工作台持久队列身份 CAS 切片（未执行）
+
+- 队首 promotion 现在必须携带并在同一账本锁内匹配完整队列身份 `(task_id, project_id, request_id, summary)`；旧 revision、队首身份错配和并发竞争不能越过 FIFO，拒绝路径不追加账本记录。
+
+- 修正账本状态机：空闲队列变更不得漂移 `generation`；`RecoveryRequired` 期间允许安全队列变更，避免写入下一次读取即损坏的记录；普通 `claim` 不能越过已有队列，active 任务不能在锁外竞态下重复入队。
+- 已补 Rust 回归断言：四字段身份错配保持队列/active/文件字节不变、空闲 generation 漂移 fail-closed、RecoveryRequired 队列变更后账本仍可读、已有队列阻断新 claim、active 重复入队保持账本不变。尚未运行这些用例、`pnpm check` 或 GitHub Actions，不能宣称编译或测试通过。
+- 已补 promotion 文档 gate 回归：缺失文档、task_id/generation 错配和 journal 损坏均拒绝 promotion，并断言账本队列/active/revision/原始字节保持不变；匹配文档才允许绑定新 generation。尚未运行这些用例、`pnpm check` 或 GitHub Actions，不能宣称编译或测试通过。
+- 已补前端 QueueList 回归：同 `taskId` 不同 `requestId` 的取消状态隔离、取消失败清理、未知状态按钮禁用；React key 和 pending 状态均按请求身份区分。尚未运行组件测试或 `pnpm check`。
+- queued 请求现可独立保存 `requestSourceSessionId`：旧 4-token 队列记录读取为来源未知，首次写入迁移到新格式；来源 session 只作审计元数据，不复用 active owner 或执行 `sessionLink`。新增显式 `attach_queued_task_plan` 命令，在队首 revision/FIFO 锁内补建匹配计划；只有补建计划后才允许显式 promotion，仍不会启动 CLI。尚未运行迁移/命令回归。
+- 工作台现提供队首“补全计划并预留”显式入口：提交 `PlanInput` 后只执行计划 gate 与 `Reserved` promotion，不启动 CLI；队列释放后的自动 promotion 仍未启用。已有文档不会覆盖，重复相同计划可幂等读取；队首被消费后前端会清理“正在预留”状态；同 ledger revision/generation 下队列身份不一致的迟到快照会被拒绝。
+- `release_completed` 现在在账本 CAS 锁内重新读取任务文档，核对计划、证据、产物摘要和进程退出状态，再释放 active；文档/证据在核验后变化时不会释放；新增 callback 失败保持 active 的账本回归。尚未运行释放竞态回归。
+- 前端快照接收会拒绝同 ledger revision/generation、同文档 revision 下缺失或身份不同的旧队列数据；旧后端省略 queue 时不会覆盖已读取的新队列。尚未运行组件回归。
+- “补全计划并预留”采用两阶段失败关闭：先在队首 CAS 下幂等保存计划，再用最新账本 revision promotion；文档已保存但 promotion 未知时，队列仍保留，重读同一计划即可核实，不自动重建或重复派发。已补前端 IPC 回归断言：传递当前 revision/计划且不调用 `dispatch_controlled_task`；尚未执行该回归。
+- 尚未验证来源 session 的真实 Tauri IPC、该入口的真实桌面 IPC、未知结果恢复、真实 CLI 派发/停止/超时/恢复，以及 Windows/macOS 无残留进程验收。
+
+## 2026-12-03 · 会话项目授权与 Agy 配置写入安全修复（GitHub 验证待执行）
+
+- 修复 `start_session` 后端未校验项目登记的问题：启动前重新规范化并核对 `ProjectStore`，授权锁覆盖后续 MCP/PTY 启动副作用，未登记、已移除或路径变化的项目在 MCP token、Agy 配置和 PTY 启动前失败；已授权的 canonical 路径直接传入启动流程，文件浏览复用同一登记路径校验。
+- 修复 Agy MCP 配置写入的固定临时文件竞态：拒绝目标及全部祖先路径中的链接与 Windows reparse point，使用随机同目录 `create_new` 临时文件、写入同步；Windows 已存在目标使用 `ReplaceFileW` 尽量保留目标 ACL，首次创建才使用 `MoveFileExW`；保留原配置失败关闭。
+- 新增登记路径生命周期、固定 `.agentterm.tmp` 不被覆盖、Unix 符号链接目标拒绝回归。曾误在本地运行 Rust 单测与 Windows 目标编译，但**不作为本轮验收证据**；按用户要求由 GitHub Actions `quality.yml` 的 macOS/Windows 工作流验证，Ubuntu 不纳入本阶段门禁。
+- 未执行真实桌面 GUI、安装包、跨进程竞态、Windows junction/reparse 与生产配置验收；CI 通过也不能替代这些验收。
 
 ## 2026-12-03 · rc20 会话结束竞态补修与验收准备
 

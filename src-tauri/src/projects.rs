@@ -77,6 +77,34 @@ impl ProjectStore {
             None => remove_project_from_list(&mut data.projects, id),
         }
     }
+
+    /// Hold the in-memory project lock while the caller performs a launch
+    /// side effect, so removal cannot race the authorization decision.
+    pub fn with_registered_project<T>(
+        &self,
+        raw_path: &str,
+        operation: impl FnOnce(PathBuf, String) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let data = self.lock()?;
+        let requested = normalize_project_dir(raw_path)?;
+        let requested_text = requested.display().to_string();
+        let projects = match &data.path {
+            Some(path) => persisted(path, false, |projects| Ok(projects.clone()))?,
+            None => data.projects.clone(),
+        };
+        let project = projects
+            .into_iter()
+            .find(|project| project.id == requested_text && project.path == requested_text)
+            .ok_or_else(|| "项目未登记或已移除，请先添加项目".to_string())?;
+        let registered = normalize_project_dir(&project.path)?;
+        if registered != requested
+            || registered.display().to_string() != project.id
+            || project.path != project.id
+        {
+            return Err("项目位置已变化，请重新添加项目".into());
+        }
+        operation(requested, requested_text)
+    }
 }
 
 // The valid 200-project snapshot can exceed 1 MiB when every registered path
@@ -262,6 +290,12 @@ pub fn normalize_project_dir(raw_path: &str) -> Result<PathBuf, String> {
     std::fs::canonicalize(&path).map_err(|error| format!("无法读取项目目录：{error}"))
 }
 
+/// Resolve a launch path only when it is still an unchanged registered project.
+/// The caller must use the returned canonical path for all subsequent side effects.
+pub fn registered_project_dir(store: &ProjectStore, raw_path: &str) -> Result<PathBuf, String> {
+    store.with_registered_project(raw_path, |path, _| Ok(path))
+}
+
 pub fn project_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -317,10 +351,11 @@ pub fn remove_project(
 
 #[cfg(test)]
 mod tests {
+    use super::companion;
     use super::{
-        Project, add_project_to_list, normalize_project_dir, project_name, remove_project_from_list,
+        Project, ProjectStore, add_project_to_list, normalize_project_dir, project_name,
+        registered_project_dir, remove_project_from_list,
     };
-    use super::{ProjectStore, companion};
     use std::path::PathBuf;
 
     struct TempDir(PathBuf);
@@ -401,6 +436,23 @@ mod tests {
 
         assert!(error.contains("已在项目列表中"));
         assert_eq!(projects.len(), 1);
+    }
+
+    #[test]
+    fn registered_project_dir_accepts_only_an_unchanged_registered_directory() {
+        let dir = TempDir::new("registered");
+        let sibling = TempDir::new("unregistered");
+        let store = ProjectStore::default();
+
+        assert!(registered_project_dir(&store, &dir.path_string()).is_err());
+        let project = store.add(&dir.path_string()).unwrap();
+        assert_eq!(
+            registered_project_dir(&store, &dir.path_string()).unwrap(),
+            normalize_project_dir(&project.path).unwrap()
+        );
+        assert!(registered_project_dir(&store, &sibling.path_string()).is_err());
+        store.remove(&project.id).unwrap();
+        assert!(registered_project_dir(&store, &dir.path_string()).is_err());
     }
 
     #[test]

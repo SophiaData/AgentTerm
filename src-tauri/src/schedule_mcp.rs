@@ -5,7 +5,7 @@ use crate::scheduled_tasks::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -667,7 +667,7 @@ fn write_agy_mcp_config_at(path: &Path, endpoint: &str) -> Result<(), String> {
 }
 
 fn remove_agy_mcp_config_at(path: &Path) -> Result<(), String> {
-    if !path.exists() {
+    if !regular_or_missing(path)? {
         return Ok(());
     }
     let mut root = read_agy_mcp_config(path)?;
@@ -683,14 +683,53 @@ fn remove_agy_mcp_config_at(path: &Path) -> Result<(), String> {
     write_json_atomic(path, &Value::Object(root))
 }
 
+fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn regular_or_missing(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !is_link_or_reparse(&metadata) => Ok(true),
+        Ok(metadata) if metadata.is_dir() && !is_link_or_reparse(&metadata) => {
+            Err("Agy MCP 配置路径不能是目录".into())
+        }
+        Ok(_) => Err("Agy MCP 配置不能是链接或重解析点".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("无法读取 Agy MCP 配置：{error}")),
+    }
+}
+
+fn validate_directory_chain(path: &Path) -> Result<(), String> {
+    for ancestor in path.ancestors() {
+        match fs::symlink_metadata(ancestor) {
+            Ok(metadata) if metadata.is_dir() && !is_link_or_reparse(&metadata) => {}
+            Ok(_) => return Err("Agy MCP 配置路径的祖先不能是链接、重解析点或文件".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("无法读取 Agy MCP 配置路径：{error}")),
+        }
+    }
+    Ok(())
+}
+
 fn read_agy_mcp_config(path: &Path) -> Result<serde_json::Map<String, Value>, String> {
-    if !path.exists() {
+    if !regular_or_missing(path)? {
         return Ok(serde_json::Map::new());
     }
     let metadata =
-        std::fs::metadata(path).map_err(|error| format!("无法读取 Agy MCP 配置：{error}"))?;
-    if !metadata.is_file() || metadata.len() > AI_CONFIG_LIMIT {
-        return Err("Agy MCP 配置不是普通文件或超过 1 MiB".into());
+        fs::symlink_metadata(path).map_err(|error| format!("无法读取 Agy MCP 配置：{error}"))?;
+    if metadata.len() > AI_CONFIG_LIMIT {
+        return Err("Agy MCP 配置超过 1 MiB".into());
     }
     let text =
         std::fs::read_to_string(path).map_err(|error| format!("无法读取 Agy MCP 配置：{error}"))?;
@@ -704,26 +743,120 @@ fn read_agy_mcp_config(path: &Path) -> Result<serde_json::Map<String, Value>, St
         .ok_or_else(|| "Agy MCP 配置顶层必须是对象".to_string())
 }
 
+fn replace_json_file(temporary: &Path, path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        fs::rename(temporary, path)?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("Agy MCP 配置路径无效"))?;
+        let directory = fs::File::open(parent)?;
+        if let Err(error) = directory.sync_all() {
+            eprintln!("AgentTerm replaced Agy MCP config but could not sync its parent: {error}");
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+            REPLACEFILE_WRITE_THROUGH, ReplaceFileW,
+        };
+        let from: Vec<u16> = temporary
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let to: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let result = if path.exists() {
+            unsafe {
+                ReplaceFileW(
+                    to.as_ptr(),
+                    from.as_ptr(),
+                    std::ptr::null(),
+                    REPLACEFILE_WRITE_THROUGH,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                )
+            }
+        } else {
+            unsafe {
+                MoveFileExW(
+                    from.as_ptr(),
+                    to.as_ptr(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+            }
+        };
+        if result == 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+}
+
 fn write_json_atomic(path: &Path, value: &Value) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| "Agy MCP 配置路径无效".to_string())?;
-    std::fs::create_dir_all(parent)
-        .map_err(|error| format!("无法创建 Agy MCP 配置目录：{error}"))?;
-    let mut temporary: OsString = path.as_os_str().to_owned();
-    temporary.push(".agentterm.tmp");
-    let temporary = PathBuf::from(temporary);
+    validate_directory_chain(parent)?;
+    fs::create_dir_all(parent).map_err(|error| format!("无法创建 Agy MCP 配置目录：{error}"))?;
+    validate_directory_chain(parent)?;
+    let parent_metadata = fs::symlink_metadata(parent)
+        .map_err(|error| format!("无法读取 Agy MCP 配置目录：{error}"))?;
+    if !parent_metadata.is_dir() || is_link_or_reparse(&parent_metadata) {
+        return Err("Agy MCP 配置目录不能是链接或重解析点".into());
+    }
+    if regular_or_missing(path).is_err() {
+        return Err("Agy MCP 配置不能是链接、目录或其他非普通文件".into());
+    }
     let mut body =
         serde_json::to_vec_pretty(value).map_err(|_| "无法编码 Agy MCP 配置".to_string())?;
     body.push(b'\n');
-    std::fs::write(&temporary, body).map_err(|error| format!("无法写入 Agy MCP 配置：{error}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600))
-            .map_err(|error| format!("无法保护 Agy MCP 配置：{error}"))?;
+
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "Agy MCP 配置文件名无效".to_string())?;
+    let mut temporary = None;
+    for _ in 0..8 {
+        let candidate = parent.join(format!(".{file_name}.agentterm-{}.tmp", random_token()));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                temporary = Some((candidate, file));
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("无法创建 Agy MCP 临时配置：{error}")),
+        }
     }
-    std::fs::rename(&temporary, path).map_err(|error| format!("无法替换 Agy MCP 配置：{error}"))
+    let (temporary_path, mut file) =
+        temporary.ok_or_else(|| "无法创建唯一的 Agy MCP 临时配置".to_string())?;
+    let result = (|| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(&body)?;
+        file.sync_all()?;
+        drop(file);
+        replace_json_file(&temporary_path, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary_path);
+    }
+    result.map_err(|error| format!("无法替换 Agy MCP 配置：{error}"))
 }
 
 fn tool_definitions() -> Vec<Value> {
@@ -938,6 +1071,7 @@ mod tests {
     use crate::scheduled_tasks::Scheduler;
     use serde_json::{Value, json};
     use std::collections::HashMap;
+    use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
     #[test]
@@ -1071,7 +1205,7 @@ mod tests {
 
     #[test]
     fn agy_config_merge_preserves_other_servers_and_removes_only_agentterm() {
-        let path = std::env::temp_dir().join(format!(
+        let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
             "agentterm-agy-mcp-{}-{}.json",
             std::process::id(),
             super::random_token()
@@ -1108,13 +1242,58 @@ mod tests {
     }
 
     #[test]
+    fn atomic_config_write_does_not_touch_the_legacy_fixed_temp_path() {
+        let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "agentterm-agy-atomic-{}-{}.json",
+            std::process::id(),
+            super::random_token()
+        ));
+        let legacy_temp = PathBuf::from(format!("{}.agentterm.tmp", path.display()));
+        std::fs::write(&legacy_temp, b"must remain untouched").unwrap();
+
+        super::write_json_atomic(
+            &path,
+            &json!({"mcpServers": {"new": {"url": "http://127.0.0.1"}}}),
+        )
+        .unwrap();
+
+        assert_eq!(
+            std::fs::read(&legacy_temp).unwrap(),
+            b"must remain untouched"
+        );
+        let configured: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(configured["mcpServers"]["new"]["url"], "http://127.0.0.1");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_config_write_rejects_a_symlink_target_without_touching_its_destination() {
+        use std::os::unix::fs::symlink;
+
+        let directory = std::env::temp_dir();
+        let suffix = super::random_token();
+        let destination = directory.join(format!("agentterm-agy-link-destination-{suffix}.json"));
+        let path = directory.join(format!("agentterm-agy-link-{suffix}.json"));
+        std::fs::write(&destination, b"destination must remain untouched").unwrap();
+        symlink(&destination, &path).unwrap();
+
+        let error = super::write_json_atomic(&path, &json!({"changed": true})).unwrap_err();
+
+        assert!(error.contains("链接"));
+        assert_eq!(
+            std::fs::read(&destination).unwrap(),
+            b"destination must remain untouched"
+        );
+    }
+
+    #[test]
     fn multiple_agy_sessions_share_mcp_config_until_the_last_one_exits() {
         let suffix = super::random_token();
         let store_path = std::env::temp_dir().join(format!(
             "agentterm-agy-multi-store-{}-{suffix}.json",
             std::process::id(),
         ));
-        let mcp_path = std::env::temp_dir().join(format!(
+        let mcp_path = std::env::temp_dir().canonicalize().unwrap().join(format!(
             "agentterm-agy-multi-mcp-{}-{suffix}.json",
             std::process::id(),
         ));
