@@ -7,7 +7,7 @@
 - 浏览器缺少 Tauri bridge 时，任务读取错误增加纯展示标记并使用紧凑中性提示；仍保留 `role=alert`、错误详情、重读入口和操作阻断，真实后端错误仍保持普通醒目错误态。未改变 IPC、后端状态机或 CLI 权限。
 - 新增 2 条 DOM 回归：bridge 缺失不冒充任务成功，真实后端错误仍可见且可重试；受影响的 `App.dom.test.tsx` 15 条通过。
 - 本轮本地 `pnpm check` 14/14 通过：前端 27 文件 270 passed，Rust/TUI/build 通过。共享 Playwright 预览确认 2560×1215 下启动台内容从 y=155 开始、宽度 720px，任务右栏仍为 420px；浏览器仍因缺少 Tauri `invoke` 显示诊断错误，未将其当作桌面验收。
-- 本轮代码尚未提交 GitHub Actions 复验；真实 Tauri 桌面首屏视觉/交互仍未验。第一版 UI 尚未完成，不宣称可发布。
+- 提交 `e47b235` 的 GitHub Actions run `47465332576` attempt 2 已通过：Windows 与 macOS 两个 job 均成功；首次 attempt 的 macOS 既有 `AcpComposer` 用例出现一次性失败，重跑后通过。真实 Tauri 桌面首屏视觉/交互仍未验。第一版 UI 尚未完成，不宣称可发布。
 
 ## 2026-12-04 · 分发工作台持久队列身份 CAS 切片（未执行）
 
