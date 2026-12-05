@@ -7,7 +7,9 @@
 - 浏览器缺少 Tauri bridge 时，任务读取错误增加纯展示标记并使用紧凑中性提示；仍保留 `role=alert`、错误详情、重读入口和操作阻断，真实后端错误仍保持普通醒目错误态。未改变 IPC、后端状态机或 CLI 权限。
 - 新增 2 条 DOM 回归：bridge 缺失不冒充任务成功，真实后端错误仍可见且可重试；受影响的 `App.dom.test.tsx` 15 条通过。
 - 本轮本地 `pnpm check` 14/14 通过：前端 27 文件 270 passed，Rust/TUI/build 通过。共享 Playwright 预览确认 2560×1215 下启动台内容从 y=155 开始、宽度 720px，任务右栏仍为 420px；浏览器仍因缺少 Tauri `invoke` 显示诊断错误，未将其当作桌面验收。
-- 提交 `e47b235` 的 GitHub Actions run `47465332576` attempt 2 已通过：Windows 与 macOS 两个 job 均成功；首次 attempt 的 macOS 既有 `AcpComposer` 用例出现一次性失败，重跑后通过。真实 Tauri 桌面首屏视觉/交互仍未验。第一版 UI 尚未完成，不宣称可发布。
+- 提交 `e47b235` 的 GitHub Actions run `47465332576` attempt 2 已通过：Windows 与 macOS 两个 job 均成功；首次 attempt 的 macOS 既有 `AcpComposer` 用例出现一次性失败，重跑后通过。
+- 真实 Tauri 源码版通过临时 identifier `com.sophiadata.agentterm.dev` 启动，窗口路径为 `src-tauri/target/debug/agentterm.exe`。1100×720 窗口截图确认项目/会话左栏、中间启动台/CLI 主舞台、默认任务上下文右栏均可见，右栏约 420px，启动台 CTA 和任务刷新/重读入口可达。旧安装版未关闭，源码开发进程已停止。
+- 720×520 最小窗口截图受 Windows 窗口层级/屏幕采集干扰，未取得可信画面；未将其记为通过。真实 CLI 输入、审批、会话切换、任务创建和文件面板互斥也未完成完整手动验收。第一版 UI 尚未完成，不宣称可发布。
 
 ## 2026-12-04 · 分发工作台持久队列身份 CAS 切片（未执行）
 
