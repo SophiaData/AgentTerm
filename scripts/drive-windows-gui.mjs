@@ -132,7 +132,11 @@ try {
     "//button[normalize-space()='打开任务控制台']",
   );
   if (!consoleButton.id) {
-    record("window", "missing-console-button", consoleButton.body.slice(0, 400));
+    record(
+      "window",
+      "missing-console-button",
+      consoleButton.body.slice(0, 400),
+    );
     throw new Error("AgentTerm window did not expose 打开任务控制台");
   }
   record("window", "visible");
@@ -173,7 +177,10 @@ try {
     record("enable-ledger", "clicked");
     await sleep(1000);
     source = await pageText(session);
-  } else if (source.includes("安排下一项工作") || source.includes("保存任务计划")) {
+  } else if (
+    source.includes("安排下一项工作") ||
+    source.includes("保存任务计划")
+  ) {
     record("enable-ledger", "already-enabled");
   } else {
     record("enable-ledger", "not-found");
@@ -243,18 +250,36 @@ try {
   }
 
   const performed = {
-    create: steps.some((step) => step.name === "create-task" && step.result === "saved"),
-    link: steps.some((step) => step.name === "link-session" && step.result === "clicked"),
-    click: steps.some((step) => step.name === "click-node" && step.result.startsWith("selected")),
-    trigger: steps.some((step) => step.name === "trigger" && step.result === "clicked"),
+    create: steps.some(
+      (step) => step.name === "create-task" && step.result === "saved",
+    ),
+    link: steps.some(
+      (step) => step.name === "link-session" && step.result === "clicked",
+    ),
+    click: steps.some(
+      (step) =>
+        step.name === "click-node" && step.result.startsWith("selected"),
+    ),
+    trigger: steps.some(
+      (step) => step.name === "trigger" && step.result === "clicked",
+    ),
   };
   console.log(
     `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger}`,
   );
-  exitCode = performed.create && performed.link && performed.click && performed.trigger ? 0 : 2;
+  exitCode =
+    performed.create && performed.link && performed.click && performed.trigger
+      ? 0
+      : 2;
 } catch (error) {
-  record("drive", "error", error instanceof Error ? error.message : String(error));
-  console.log(`GUI_ACCEPTANCE create=false link=false click=false trigger=false`);
+  record(
+    "drive",
+    "error",
+    error instanceof Error ? error.message : String(error),
+  );
+  console.log(
+    `GUI_ACCEPTANCE create=false link=false click=false trigger=false`,
+  );
   exitCode = 1;
 } finally {
   if (session) {
