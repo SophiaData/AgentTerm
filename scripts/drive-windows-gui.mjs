@@ -134,18 +134,30 @@ try {
     throw new Error("webdriver session was not created");
   }
   record("session", "opened", session);
-  await wd("POST", `/session/${session}/timeouts`, { implicit: 8000 });
+  await wd("POST", `/session/${session}/timeouts`, { implicit: 1000 });
 
-  const consoleButton = await find(
-    session,
-    "xpath",
-    "//button[normalize-space()='打开任务控制台']",
-  );
-  if (!consoleButton.id) {
+  let consoleButton = null;
+  const consoleDeadline = Date.now() + 30000;
+  while (Date.now() < consoleDeadline) {
+    consoleButton = await find(
+      session,
+      "xpath",
+      "//button[normalize-space()='打开任务控制台']",
+    );
+    if (consoleButton.id) break;
+    await sleep(1000);
+  }
+  if (!consoleButton?.id) {
+    const title = await wd("GET", `/session/${session}/title`);
+    const source = await wd("GET", `/session/${session}/source`);
+    const visible = (source.text || "")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .slice(0, 400);
     record(
       "window",
       "missing-console-button",
-      consoleButton.body.slice(0, 400),
+      `title=${JSON.stringify(title.json?.value ?? title.text).slice(0, 120)} text=${visible}`,
     );
     throw new Error("AgentTerm window did not expose 打开任务控制台");
   }
