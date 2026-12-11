@@ -121,27 +121,16 @@ Write-Output "DLG_ITEM edit=$($edit.Handle.ToInt64()) class=$($edit.Class) accep
 $readBack = New-Object System.Text.StringBuilder 4096
 [void][AgentTermWindows]::GetText($edit.Handle, 0x000D, $readBack.Capacity, $readBack)
 $applied = $readBack.ToString()
-$canAccept = $false
 if ($applied -eq $Folder) {
-    Write-Output "PATH_APPLIED"
-    $canAccept = $true
+    Write-Output "PATH_APPLIED filename-text-is-not-the-selected-folder"
 } else {
     Write-Output "PATH_NOT_APPLIED length=$($applied.Length)"
-    Add-Type -AssemblyName System.Windows.Forms
-    $foreground = [AgentTermWindows]::SetForegroundWindow($chosen.Handle)
-    Write-Output "FOREGROUND $foreground"
-    if ($foreground) {
-        Start-Sleep -Milliseconds 300
-        [System.Windows.Forms.SendKeys]::SendWait("%d")
-        Start-Sleep -Milliseconds 200
-        [System.Windows.Forms.SendKeys]::SendWait($Folder)
-        [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-        Start-Sleep -Milliseconds 800
-        Write-Output "ADDRESS_SENT"
-        $canAccept = $true
-    }
 }
-if (-not $canAccept) {
+# A folder picker returns the folder it is showing. Navigate there, then accept.
+Add-Type -AssemblyName System.Windows.Forms
+$foreground = [AgentTermWindows]::SetForegroundWindow($chosen.Handle)
+Write-Output "FOREGROUND $foreground"
+if (-not $foreground) {
     $cancel = $children | Where-Object { $_.Id -eq 2 -and $_.Class -eq "Button" } | Select-Object -First 1
     if ($cancel) {
         [void][AgentTermWindows]::SendMessage($cancel.Handle, 0x00F5, [IntPtr]::Zero, $null)
@@ -149,6 +138,18 @@ if (-not $canAccept) {
     }
     Write-Output "PREPARED_FOLDER_NOT_SELECTED"
     exit 1
+}
+Start-Sleep -Milliseconds 300
+[System.Windows.Forms.SendKeys]::SendWait("%d")
+Start-Sleep -Milliseconds 200
+[System.Windows.Forms.SendKeys]::SendWait("^a")
+[System.Windows.Forms.SendKeys]::SendWait($Folder)
+[System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+Start-Sleep -Milliseconds 1000
+Write-Output "ADDRESS_SENT"
+if (-not [AgentTermWindows]::IsWindowVisible($chosen.Handle)) {
+    Write-Output "DIALOG_CLOSED_BY_NAVIGATION"
+    exit 0
 }
 [void][AgentTermWindows]::SendMessage($accept.Handle, 0x00F5, [IntPtr]::Zero, $null)
 $closed = $false

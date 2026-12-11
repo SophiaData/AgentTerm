@@ -427,18 +427,16 @@ try {
           `/session/${session}/execute/sync`,
           {
             script:
-              "return document.body ? document.body.innerText.slice(0, 600) : '';",
+              "const text = document.body ? document.body.innerText : ''; return text.includes('Bot 工作流已保存') ? 'saved' : 'missing';",
             args: [],
           },
         );
-        const workflowVisible = String(workflowText.json?.value || "");
         record(
           "save-workflow",
-          workflow.status === 200 &&
-            workflowVisible.includes("Bot 工作流已保存")
+          workflow.status === 200 && workflowText.json?.value === "saved"
             ? "saved"
             : "not-saved",
-          `http=${workflow.status} ${workflowVisible.replace(/\s+/g, " ").slice(0, 240)}`,
+          `click=${workflow.status} notice=${workflowText.json?.value ?? ""}`,
         );
       }
     }
@@ -592,7 +590,7 @@ try {
   while (Date.now() < executionDeadline) {
     const execution = await wd("POST", `/session/${session}/execute/sync`, {
       script:
-        "return document.body ? document.body.innerText.slice(0, 1600) : '';",
+        "const text = document.body ? document.body.innerText : ''; const at = text.indexOf('当前任务'); const card = at >= 0 ? text.slice(at, at + 900) : text.slice(-900); const marks = ['待核实','结果待核实','执行中','此步骤未通过','需要人工核实'].filter((item) => text.includes(item)); return marks.join(',') + ' || ' + card;",
       args: [],
     });
     executionText = String(execution.json?.value || "").replace(/\s+/g, " ");
