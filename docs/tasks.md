@@ -51,7 +51,7 @@
 
 **完成第一版桌面 Agent 工作区：重做项目/会话左栏、中间真实 CLI 主舞台、默认任务上下文右栏和新建任务主路径；对齐 TaroBird 的清晰 Agent 交互，但不实现 Agent Bus、跨主机 handoff 或移动端。之后由 GitHub Actions Windows/macOS 质量门验证，并完成桌面主流程验收。**
 
-当前 IM 与 Bot 工作流视图保存在 `feat/agentterm-im-ui` 本地工作树：首页为账本驱动的 Bot 画布，可新增/选中/删除节点、编辑名称/角色/CLI、建立有向连线并保存到任务文档；无图任务仍执行固定 Worker → Reviewer，有图任务按拓扑串行执行并在下游注入上游报告，失败进入待核实。前端 27 文件 274 测试、Rust library 281 测试、ESLint、TypeScript 及 Vite build 通过。当前仍是单主任务、本机、串行只读执行，未实现并行汇聚、拖拽布局、持久 Watch 或跨主机；真实 Tauri 界面与真实 CLI 跑自定义图仍待验收，有图路径尚未产出 evidence gate 证据。隔离启动退出码 `0xC0000139` 对应 Windows 加载器在缺少 Common Controls v6 清单时无法解析 `TaskDialogIndirect`。仓库和 CI 没有 2026-12-11 的工具链或 DLL 拷贝记录；非 MSVC 的 Windows 构建原先会丢掉这份清单，现已改为保留 tauri 默认清单。Windows CI run `48758764051` 已确认 MSVC 主程序嵌入 Common Controls v6 且不导入 `WebView2Loader.dll`，程序未启动，这不是 GUI 验收。云端无法启动 WebView2，真实界面仍未跑，有图路径因此不补 evidence gate。达到用户验收前不合并、不发布；未知执行结果继续失败关闭。
+当前 IM 与 Bot 工作流视图保存在 `feat/agentterm-im-ui` 本地工作树：首页为账本驱动的 Bot 画布，可新增/选中/删除节点、编辑名称/角色/CLI、建立有向连线并保存到任务文档；无图任务仍执行固定 Worker → Reviewer，有图任务按拓扑串行执行并在下游注入上游报告，失败进入待核实。前端 27 文件 274 测试、Rust library 281 测试、ESLint、TypeScript 及 Vite build 通过。当前仍是单主任务、本机、串行只读执行，未实现并行汇聚、拖拽布局、持久 Watch 或跨主机；真实 Tauri 界面与真实 CLI 跑自定义图仍待验收，有图路径尚未产出 evidence gate 证据。隔离启动退出码 `0xC0000139` 对应 Windows 加载器在缺少 Common Controls v6 清单时无法解析 `TaskDialogIndirect`。仓库和 CI 没有 2026-12-11 的工具链或 DLL 拷贝记录；非 MSVC 的 Windows 构建原先会丢掉这份清单，现已改为保留 tauri 默认清单。Windows CI run `48758764051` 已确认 MSVC 主程序嵌入 Common Controls v6 且不导入 `WebView2Loader.dll`，程序未启动，这不是 GUI 验收。macOS 上「发送中…」那次失败是测试在发送结束前就再次查找「发送」；产品在失败时保留草稿。Windows 调试程序的隔离启动检查已放进 CI，新的作业结果还没读到。真实界面的建单、关联、点击和触发仍未跑。有图路径因此不补 evidence gate。达到用户验收前不合并、不发布；未知执行结果继续失败关闭。
 
 ## 历史入口
 
