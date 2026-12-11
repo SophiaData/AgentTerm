@@ -100,6 +100,57 @@ async function pageText(session) {
   return source.text || "";
 }
 
+function stopProcess(child) {
+  if (!child?.pid) return;
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], {
+      stdio: "ignore",
+    });
+    return;
+  }
+  child.kill();
+}
+
+// Debug cargo builds do not enable tauri's custom-protocol feature, so the
+// window loads devUrl (http://localhost:1420) instead of the embedded files.
+const vite = spawn(
+  process.platform === "win32" ? "pnpm.cmd" : "pnpm",
+  ["exec", "vite", "--host", "localhost", "--port", "1420", "--strictPort"],
+  {
+    env,
+    cwd: process.cwd(),
+    stdio: ["ignore", "pipe", "pipe"],
+    shell: process.platform === "win32",
+  },
+);
+let viteLog = "";
+vite.stdout?.on("data", (chunk) => {
+  viteLog += chunk.toString();
+});
+vite.stderr?.on("data", (chunk) => {
+  viteLog += chunk.toString();
+});
+vite.on("error", (error) => {
+  viteLog += `spawn error: ${error.message}\n`;
+});
+
+async function waitForFrontend() {
+  const deadline = Date.now() + 40000;
+  let last = "not-requested";
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch("http://localhost:1420/");
+      const text = await response.text();
+      if (response.status === 200 && text.includes('id="root"')) return;
+      last = `http=${response.status}`;
+    } catch (error) {
+      last = error instanceof Error ? error.message : String(error);
+    }
+    await sleep(500);
+  }
+  throw new Error(`vite did not serve http://localhost:1420 (${last})`);
+}
+
 const driver = spawn(driverBin, [], {
   env,
   stdio: ["ignore", "pipe", "pipe"],
@@ -119,6 +170,12 @@ let session = null;
 let exitCode = 1;
 try {
   if (!fs.existsSync(exe)) throw new Error(`missing ${exe}`);
+  await waitForFrontend();
+  record(
+    "frontend",
+    "dev-server",
+    "debug build loads http://localhost:1420; vite is serving the repository frontend",
+  );
   await waitForDriver();
   const created = await wd("POST", "/session", {
     capabilities: {
@@ -463,10 +520,15 @@ try {
   if (session) {
     await wd("DELETE", `/session/${session}`).catch(() => {});
   }
-  driver.kill();
+  stopProcess(driver);
+  stopProcess(vite);
   if (driverLog.trim()) {
     console.log("---- tauri-driver ----");
     console.log(driverLog.slice(-4000));
+  }
+  if (viteLog.trim()) {
+    console.log("---- vite ----");
+    console.log(viteLog.slice(-2000));
   }
 }
 process.exit(exitCode);
