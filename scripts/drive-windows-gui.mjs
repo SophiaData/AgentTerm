@@ -14,12 +14,19 @@ fs.mkdirSync(path.join(root, "webview"), { recursive: true });
 fs.mkdirSync(path.join(root, "localappdata"), { recursive: true });
 fs.mkdirSync(path.join(root, "appdata"), { recursive: true });
 
+const fixtureDir = path.resolve("scripts/ci-fixture-cli");
 const env = {
   ...process.env,
   LOCALAPPDATA: path.join(root, "localappdata"),
   APPDATA: path.join(root, "appdata"),
   WEBVIEW2_USER_DATA_FOLDER: path.join(root, "webview"),
 };
+if (process.platform === "win32") {
+  const currentPath = env.Path || env.PATH || "";
+  const withFixture = `${fixtureDir}${path.delimiter}${currentPath}`;
+  env.Path = withFixture;
+  env.PATH = withFixture;
+}
 
 const steps = [];
 function record(name, result, detail = "") {
@@ -208,6 +215,16 @@ let session = null;
 let exitCode = 1;
 try {
   if (!fs.existsSync(exe)) throw new Error(`missing ${exe}`);
+  const fixtureCli = path.join(fixtureDir, "claude.cmd");
+  if (process.platform === "win32" && fs.existsSync(fixtureCli)) {
+    record(
+      "fixture-cli",
+      "on-path",
+      "claude.cmd answers --version then waits. It is not Claude Code and does not finish a task.",
+    );
+  } else {
+    record("fixture-cli", "missing", fixtureCli);
+  }
   await waitForFrontend();
   record(
     "frontend",
@@ -424,6 +441,20 @@ try {
     shown.status === 200 ? "read" : "failed",
     `http=${shown.status} ${shownText.slice(0, 300)}`,
   );
+  if (
+    shownText.includes(projectDir) ||
+    shownText.toLowerCase().includes(projectDir.toLowerCase())
+  ) {
+    record("project-path", "prepared-folder", projectDir);
+  } else if (shownText.includes("Documents")) {
+    record(
+      "project-path",
+      "documents-not-prepared-folder",
+      `prepared=${projectDir}`,
+    );
+  } else {
+    record("project-path", "unseen", shownText.slice(0, 180));
+  }
   await sleep(1500);
   source = `${shownText}\n${await pageText(session)}`;
   const claude = await find(
@@ -440,39 +471,59 @@ try {
     claudeEnabled = enabled.json?.value === true;
     record(
       "claude-tool",
-      claudeEnabled ? "installed" : "not-installed",
-      `http=${enabled.status}`,
+      claudeEnabled ? "fixture-installed" : "not-installed",
+      `http=${enabled.status} fixture claude.cmd on PATH, not a real Claude Code install`,
     );
   } else if (source.includes("尚未找到可用 CLI")) {
-    record("claude-tool", "not-installed", "尚未找到可用 CLI");
+    record(
+      "claude-tool",
+      "not-installed",
+      "尚未找到可用 CLI; fixture was not discovered",
+    );
   } else {
     record("claude-tool", "not-shown", source.slice(0, 240));
   }
 
   if (claudeEnabled) {
-    const picked = await click(session, claude.id);
-    const start = await find(
+    const picked = await clickButton(
       session,
-      "xpath",
+      "//button[.//strong[normalize-space()='Claude Code']]",
+    );
+    const started = await clickButton(
+      session,
       "//button[contains(normalize-space(),'打开 Claude Code 会话')]",
     );
-    if (picked.status === 200 && start.id) {
-      const started = await click(session, start.id);
-      record(
-        "start-session",
-        started.status === 200 ? "clicked" : "click-failed",
-        `http=${started.status}`,
-      );
-      await sleep(4000);
-    } else {
-      record("start-session", "start-missing", `pick=${picked.status}`);
-    }
-    const back = await find(
-      session,
-      "xpath",
-      "//button[normalize-space()='打开任务控制台']",
+    record(
+      "start-session",
+      started.status === 200 ? "fixture-clicked" : "click-failed",
+      `pick=${picked.status} http=${started.status} fixture, not a real model`,
     );
-    if (back.id) await click(session, back.id);
+    await sleep(4000);
+    const startedText = await wd("POST", `/session/${session}/execute/sync`, {
+      script:
+        "return document.body ? document.body.innerText.slice(0, 800) : '';",
+      args: [],
+    });
+    const startedVisible = String(startedText.json?.value || "").replace(
+      /\s+/g,
+      " ",
+    );
+    record(
+      "session-text",
+      startedVisible.includes("fixture-cli")
+        ? "fixture-visible"
+        : "no-fixture-text",
+      startedVisible.slice(0, 300),
+    );
+    const panel = await clickButton(
+      session,
+      "//button[contains(@class,'im-inspector-trigger') and contains(normalize-space(),'任务')]",
+    );
+    record(
+      "open-task-panel",
+      panel.status === 200 ? "clicked" : "click-failed",
+      `http=${panel.status}`,
+    );
     await sleep(1000);
   } else if (
     steps.some(
@@ -482,7 +533,7 @@ try {
     record(
       "start-session",
       "blocked",
-      "this runner has no installed Claude Code CLI; no session was started",
+      "fixture claude.cmd was not accepted as an installed CLI; no session was started",
     );
   } else {
     record(
@@ -492,55 +543,48 @@ try {
     );
   }
 
-  source = await pageText(session);
-  if (source.includes("关联当前会话")) {
-    const link = await find(
-      session,
-      "xpath",
-      "//button[normalize-space()='关联当前会话']",
-    );
-    if (link.id) {
-      const linked = await click(session, link.id);
-      record(
-        "link-session",
-        linked.status === 200 ? "clicked" : "click-failed",
-        `http=${linked.status}`,
-      );
-    } else {
-      record("link-session", "text-without-button");
-    }
-  } else {
-    record(
-      "link-session",
-      "not-shown",
-      "no running same-project CLI session on this runner",
-    );
-  }
+  const link = await clickButton(
+    session,
+    "//button[normalize-space()='关联当前会话']",
+  );
+  record(
+    "link-session",
+    link.status === 200 ? "clicked" : "not-clicked",
+    `how=${link.how} http=${link.status} ${link.body}`,
+  );
+  await sleep(1000);
 
-  source = await pageText(session);
-  if (source.includes("开始受控执行")) {
-    const trigger = await find(
-      session,
-      "xpath",
-      "//button[contains(normalize-space(),'开始受控执行')]",
-    );
-    if (trigger.id) {
-      const triggered = await click(session, trigger.id);
-      record(
-        "trigger",
-        triggered.status === 200 ? "clicked" : "click-failed",
-        `http=${triggered.status}`,
-      );
-    } else {
-      record("trigger", "text-without-button");
-    }
-  } else {
-    record(
-      "trigger",
-      "not-shown",
-      "受控执行 requires a linked running Claude Code session",
-    );
+  const trigger = await clickButton(
+    session,
+    "//button[contains(normalize-space(),'开始受控执行')]",
+  );
+  record(
+    "trigger",
+    trigger.status === 200 ? "clicked" : "not-clicked",
+    `how=${trigger.how} http=${trigger.status} ${trigger.body}`,
+  );
+  await sleep(8000);
+  const execution = await wd("POST", `/session/${session}/execute/sync`, {
+    script:
+      "return document.body ? document.body.innerText.slice(0, 1200) : '';",
+    args: [],
+  });
+  const executionText = String(execution.json?.value || "").replace(
+    /\s+/g,
+    " ",
+  );
+  let executionResult = "not-observed";
+  if (executionText.includes("待核实") || executionText.includes("未知")) {
+    executionResult = "unknown";
+  } else if (executionText.includes("失败") || executionText.includes("受阻")) {
+    executionResult = "failed";
+  } else if (
+    executionText.includes("执行中") ||
+    executionText.includes("受控执行已提交")
+  ) {
+    executionResult = "running";
   }
+  record("execution", executionResult, executionText.slice(0, 400));
 
   const performed = {
     create: steps.some(
