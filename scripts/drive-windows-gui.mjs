@@ -319,7 +319,7 @@ try {
   fs.mkdirSync(projectDir, { recursive: true });
   const requested = await clickButton(
     session,
-    "//button[normalize-space()='添加项目']",
+    "//button[normalize-space()='添加项目' and not(ancestor::*[@hidden])]",
   );
   if (requested.status !== 200) {
     record(
@@ -343,7 +343,20 @@ try {
       .replace(/\s+/g, " ")
       .slice(0, 700);
     if (dialog.status !== 0) {
-      record("add-project", "dialog-not-completed", dialogText);
+      const page = (await pageText(session))
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ");
+      const notice = page.includes("无法添加项目")
+        ? page.slice(
+            page.indexOf("无法添加项目"),
+            page.indexOf("无法添加项目") + 180,
+          )
+        : "";
+      record(
+        "add-project",
+        "dialog-not-completed",
+        `how=${requested.how} ${dialogText} ${notice}`,
+      );
       record(
         "create-task",
         "blocked",
