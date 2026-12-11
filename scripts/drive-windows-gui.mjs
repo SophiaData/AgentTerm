@@ -241,15 +241,32 @@ let session = null;
 let exitCode = 1;
 try {
   if (!fs.existsSync(exe)) throw new Error(`missing ${exe}`);
-  const fixtureCli = path.join(fixtureDir, "claude.cmd");
-  if (process.platform === "win32" && fs.existsSync(fixtureCli)) {
+  const fixtureExe = path.join(fixtureDir, "claude.exe");
+  if (process.platform === "win32") {
+    const compiled = spawnSync(
+      "rustc",
+      [path.join(fixtureDir, "main.rs"), "-o", fixtureExe],
+      { encoding: "utf8" },
+    );
+    if (compiled.status !== 0 || !fs.existsSync(fixtureExe)) {
+      record(
+        "fixture-cli",
+        "compile-failed",
+        `${compiled.stderr || compiled.stdout || ""}`.slice(0, 400),
+      );
+      throw new Error("fixture claude.exe was not compiled");
+    }
     record(
       "fixture-cli",
-      "on-path",
-      "claude.cmd answers --version, waits, then exits 1. It is not Claude Code and does not finish a task.",
+      "exe-on-path",
+      "claude.exe answers --version, waits, then exits 1. The relay rejects claude.cmd. This is not Claude Code and does not finish a task.",
     );
   } else {
-    record("fixture-cli", "missing", fixtureCli);
+    record(
+      "fixture-cli",
+      "skipped",
+      "windows fixture exe is compiled on the runner",
+    );
   }
   await waitForFrontend();
   record(
@@ -686,7 +703,7 @@ try {
     const states =
       file.text.match(/"state":"(unknown|failed|running|reported|blocked)"/g) ||
       [];
-    return `${file.name} phases=${[...new Set(phases)].join("|") || "none"} states=${states.join("|") || "none"} workflow=${file.text.includes('"workflow"')}`;
+    return `${file.name} phases=${[...new Set(phases)].join("|") || "none"} states=${states.join("|") || "none"} nodes=${file.text.includes('"nodes"')}`;
   });
   let ledgerDetail = ledgerNotes.join(" ; ");
   if (!ledgerNotes.length) {
