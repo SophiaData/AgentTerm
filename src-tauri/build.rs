@@ -12,7 +12,9 @@ fn main() {
 
 #[cfg(windows)]
 fn embed_windows_manifest() {
-    use windows_manifest_plan::{WindowsManifestPlan, windows_manifest_plan};
+    use windows_manifest_plan::{
+        WindowsManifestPlan, manifest_declares_common_controls_v6, windows_manifest_plan,
+    };
 
     let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let plan = windows_manifest_plan(&target_env);
@@ -31,9 +33,15 @@ fn embed_windows_manifest() {
         std::env::var_os("CARGO_MANIFEST_DIR").expect("manifest directory"),
     )
     .join("windows-app-manifest.xml");
-    if !manifest.is_file() {
+    let xml = std::fs::read_to_string(&manifest).unwrap_or_else(|error| {
         panic!(
-            "Windows manifest {} is missing; without Common Controls v6 the executable exits 0xC0000139",
+            "Windows manifest {} cannot be read ({error}); without Common Controls v6 the executable exits 0xC0000139",
+            manifest.display()
+        )
+    });
+    if !manifest_declares_common_controls_v6(&xml) {
+        panic!(
+            "Windows manifest {} does not request Common Controls v6; the executable would exit 0xC0000139",
             manifest.display()
         );
     }
