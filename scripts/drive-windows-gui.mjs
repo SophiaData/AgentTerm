@@ -1,6 +1,6 @@
 // Drive the debug AgentTerm window through WebDriver.
 // Records each UI action. Does not treat a missing control as success.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -62,15 +62,13 @@ async function waitForDriver() {
   throw new Error("tauri-driver did not open port 4444");
 }
 
-function elementId(json) {
-  const value = json?.value;
-  if (!value || typeof value !== "object") return null;
-  return (
-    value["element-6066-11e4-a52e-4f735466cecf"] ||
-    value.ELEMENT ||
-    Object.values(value)[0] ||
-    null
-  );
+function elementId(found) {
+  if (found.status !== 200) return null;
+  const value = found.json?.value;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const id =
+    value["element-6066-11e4-a52e-4f735466cecf"] || value.ELEMENT || null;
+  return typeof id === "string" && id.length > 0 ? id : null;
 }
 
 async function find(session, using, value) {
@@ -78,11 +76,23 @@ async function find(session, using, value) {
     using,
     value,
   });
-  return { status: found.status, id: elementId(found.json), body: found.text };
+  return { status: found.status, id: elementId(found), body: found.text };
 }
 
 async function click(session, id) {
-  return wd("POST", `/session/${session}/element/${id}/click`, {});
+  return wd(
+    "POST",
+    `/session/${session}/element/${encodeURIComponent(id)}/click`,
+    {},
+  );
+}
+
+async function typeInto(session, id, text) {
+  return wd(
+    "POST",
+    `/session/${session}/element/${encodeURIComponent(id)}/value`,
+    { text },
+  );
 }
 
 async function pageText(session) {
@@ -141,29 +151,37 @@ try {
   }
   record("window", "visible");
 
+  const editorQuery = "//*[@aria-label='Bot 节点属性']";
+  const editorBefore = await find(session, "xpath", editorQuery);
   const worker = await find(
     session,
     "xpath",
     "//button[.//strong[normalize-space()='执行 Bot']]",
   );
   if (!worker.id) {
-    record("click-node", "not-found");
-  } else {
-    const clicked = await click(session, worker.id);
-    const editor = await find(
-      session,
-      "xpath",
-      "//*[@aria-label='Bot 节点属性']",
-    );
     record(
       "click-node",
-      editor.id ? "selected-canvas-node" : "clicked-without-editor",
-      `http=${clicked.status}`,
+      "not-found",
+      `editor-before=${Boolean(editorBefore.id)}`,
+    );
+  } else {
+    const clicked = await click(session, worker.id);
+    const editorAfter = await find(session, "xpath", editorQuery);
+    const openedByClick =
+      clicked.status === 200 && !editorBefore.id && Boolean(editorAfter.id);
+    record(
+      "click-node",
+      openedByClick ? "selected-canvas-node" : "click-failed",
+      `http=${clicked.status} editor-before=${Boolean(editorBefore.id)} editor-after=${Boolean(editorAfter.id)} body=${(clicked.text || "").slice(0, 180)}`,
     );
   }
 
-  await click(session, consoleButton.id);
-  record("open-console", "clicked");
+  const opened = await click(session, consoleButton.id);
+  record(
+    "open-console",
+    opened.status === 200 ? "clicked" : "click-failed",
+    `http=${opened.status}`,
+  );
   await sleep(1000);
   let source = await pageText(session);
 
@@ -173,8 +191,12 @@ try {
     "//button[normalize-space()='启用任务记录']",
   );
   if (enable.id) {
-    await click(session, enable.id);
-    record("enable-ledger", "clicked");
+    const enabled = await click(session, enable.id);
+    record(
+      "enable-ledger",
+      enabled.status === 200 ? "clicked" : "click-failed",
+      `http=${enabled.status}`,
+    );
     await sleep(1000);
     source = await pageText(session);
   } else if (
@@ -186,6 +208,8 @@ try {
     record("enable-ledger", "not-found");
   }
 
+  const projectDir = path.join(root, "project");
+  fs.mkdirSync(projectDir, { recursive: true });
   const addProject = await find(
     session,
     "xpath",
@@ -194,16 +218,150 @@ try {
   if (!addProject.id) {
     record("create-task", "no-add-project");
   } else {
-    await click(session, addProject.id);
+    const requested = await click(session, addProject.id);
+    if (requested.status !== 200) {
+      record("add-project", "click-failed", `http=${requested.status}`);
+      record("create-task", "blocked", "添加项目 was not clicked");
+    } else {
+      const dialog = spawnSync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-File",
+          path.join(process.cwd(), "scripts", "complete-folder-dialog.ps1"),
+          projectDir,
+        ],
+        { encoding: "utf8", timeout: 20000 },
+      );
+      const dialogText = `${dialog.stdout || ""}\n${dialog.stderr || ""}`
+        .replace(/\s+/g, " ")
+        .slice(0, 700);
+      if (dialog.status !== 0) {
+        record("add-project", "dialog-not-completed", dialogText);
+        record(
+          "create-task",
+          "blocked",
+          "native folder dialog was not completed",
+        );
+      } else {
+        record("add-project", "dialog-completed", dialogText);
+        await sleep(1500);
+        const goal = await find(session, "xpath", "//textarea[@name='goal']");
+        const scope = await find(session, "xpath", "//textarea[@name='scope']");
+        if (!goal.id || !scope.id) {
+          record(
+            "create-task",
+            "form-missing",
+            `goal=${goal.status} scope=${scope.status}`,
+          );
+        } else {
+          const goalTyped = await typeInto(
+            session,
+            goal.id,
+            "核对界面是否能保存任务",
+          );
+          const scopeTyped = await typeInto(
+            session,
+            scope.id,
+            "只读检查，不改用户文件",
+          );
+          const save = await find(
+            session,
+            "xpath",
+            "//button[normalize-space()='保存任务计划']",
+          );
+          if (!save.id) {
+            record(
+              "create-task",
+              "save-missing",
+              `goal=${goalTyped.status} scope=${scopeTyped.status}`,
+            );
+          } else {
+            const saved = await click(session, save.id);
+            await sleep(1500);
+            const after = await pageText(session);
+            const savedText = after.includes("任务计划已保存");
+            record(
+              "create-task",
+              saved.status === 200 && savedText ? "saved" : "save-failed",
+              `http=${saved.status} goal=${goalTyped.status} scope=${scopeTyped.status} notice=${savedText}`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  const home = await find(
+    session,
+    "xpath",
+    "//button[contains(normalize-space(),'新建会话')]",
+  );
+  if (home.id) {
+    const openedHome = await click(session, home.id);
     record(
-      "add-project",
-      "native-dialog-requested",
-      "folder picker is outside the WebView; this drive does not complete it",
+      "open-home",
+      openedHome.status === 200 ? "clicked" : "click-failed",
+      `http=${openedHome.status}`,
     );
+    await sleep(1500);
+  } else {
+    record("open-home", "not-found");
+  }
+  source = await pageText(session);
+  const claude = await find(
+    session,
+    "xpath",
+    "//button[.//strong[normalize-space()='Claude Code']]",
+  );
+  let claudeEnabled = false;
+  if (claude.id) {
+    const enabled = await wd(
+      "GET",
+      `/session/${session}/element/${encodeURIComponent(claude.id)}/enabled`,
+    );
+    claudeEnabled = enabled.json?.value === true;
     record(
-      "create-task",
+      "claude-tool",
+      claudeEnabled ? "installed" : "not-installed",
+      `http=${enabled.status}`,
+    );
+  } else if (source.includes("尚未找到可用 CLI")) {
+    record("claude-tool", "not-installed", "尚未找到可用 CLI");
+  } else {
+    record("claude-tool", "not-shown", source.slice(0, 240));
+  }
+
+  if (claudeEnabled) {
+    const picked = await click(session, claude.id);
+    const start = await find(
+      session,
+      "xpath",
+      "//button[contains(normalize-space(),'打开 Claude Code 会话')]",
+    );
+    if (picked.status === 200 && start.id) {
+      const started = await click(session, start.id);
+      record(
+        "start-session",
+        started.status === 200 ? "clicked" : "click-failed",
+        `http=${started.status}`,
+      );
+      await sleep(4000);
+    } else {
+      record("start-session", "start-missing", `pick=${picked.status}`);
+    }
+    const back = await find(
+      session,
+      "xpath",
+      "//button[normalize-space()='打开任务控制台']",
+    );
+    if (back.id) await click(session, back.id);
+    await sleep(1000);
+  } else {
+    record(
+      "start-session",
       "blocked",
-      "保存任务计划 stays disabled until a project exists",
+      "this runner has no installed Claude Code CLI; no session was started",
     );
   }
 
@@ -215,8 +373,12 @@ try {
       "//button[normalize-space()='关联当前会话']",
     );
     if (link.id) {
-      await click(session, link.id);
-      record("link-session", "clicked");
+      const linked = await click(session, link.id);
+      record(
+        "link-session",
+        linked.status === 200 ? "clicked" : "click-failed",
+        `http=${linked.status}`,
+      );
     } else {
       record("link-session", "text-without-button");
     }
@@ -236,8 +398,12 @@ try {
       "//button[contains(normalize-space(),'开始受控执行')]",
     );
     if (trigger.id) {
-      await click(session, trigger.id);
-      record("trigger", "clicked");
+      const triggered = await click(session, trigger.id);
+      record(
+        "trigger",
+        triggered.status === 200 ? "clicked" : "click-failed",
+        `http=${triggered.status}`,
+      );
     } else {
       record("trigger", "text-without-button");
     }
