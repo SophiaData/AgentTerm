@@ -131,7 +131,9 @@ jobs:
           $driverDir = Join-Path $env:RUNNER_TEMP "msedgedriver"
           New-Item -ItemType Directory -Force -Path $driverDir | Out-Null
           $zip = Join-Path $driverDir "edgedriver.zip"
-          Invoke-WebRequest -Uri "https://msedgedriver.azureedge.net/$edge/edgedriver_win64.zip" -OutFile $zip
+          $driverUrl = "https://msedgedriver.microsoft.com/$edge/edgedriver_win64.zip"
+          Write-Output "EDGE_DRIVER_URL $driverUrl"
+          Invoke-WebRequest -Uri $driverUrl -OutFile $zip
           Expand-Archive -Path $zip -DestinationPath $driverDir -Force
           $env:Path = "$driverDir;$env:USERPROFILE\.cargo\bin;" + $env:Path
           cargo install tauri-driver --version 2.1.0 --locked
