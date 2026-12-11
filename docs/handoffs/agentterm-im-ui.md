@@ -97,7 +97,7 @@
 
 ### 建议下一步
 
-1. 非 MSVC 的 Windows 构建不再丢掉 v6 清单。run `48789795818` 的文件夹对话框进入 `D:\a\_temp\agentterm-gui-drive\project` 后关闭，任务保存在这个目录。`claude.exe` 夹具被受控执行拉起后以非零退出，账本从 `reserved` 到 `running` 再到 `recoveryRequired`，执行状态是 `unknown`，摘要 `Process(NonZero)`，验收尚未开始。这不是真实 Claude，也不是成功。
+1. 非 MSVC 的 Windows 构建不再丢掉 v6 清单。run `48794676044` 的任务文档保存了执行 Bot → 审查 Bot 图。夹具 `claude.exe` 跑的是这条已保存的图：`worker` 为 `unknown` / `Process(NonZero)`，`reviewer` 没有事件。账本到 `recoveryRequired`。没有证据闸门。这不是真实 Claude，也不是成功。
 2. 用真实 Claude CLI 跑一次自定义图，核对事件与结果回写。
 3. 有图路径本轮不补 evidence gate。没有真实图执行时不把夹具结果写成验收证据；未知结果继续失败关闭。
 4. 再评估并行执行与拖拽布局，避免在未验证执行链路前扩大画布能力。
