@@ -354,7 +354,7 @@ try {
         path.join(process.cwd(), "scripts", "complete-folder-dialog.ps1"),
         projectDir,
       ],
-      { encoding: "utf8", timeout: 20000 },
+      { encoding: "utf8", timeout: 35000 },
     );
     const dialogText = `${dialog.stdout || ""}\n${dialog.stderr || ""}`
       .replace(/\s+/g, " ")
@@ -416,6 +416,29 @@ try {
           "create-task",
           saved.status === 200 && savedText ? "saved" : "save-failed",
           `how=${saved.how} http=${saved.status} goal=${goalTyped.status} scope=${scopeTyped.status} notice=${savedText} ${saved.body}`,
+        );
+        const workflow = await clickButton(
+          session,
+          "//button[normalize-space()='保存工作流']",
+        );
+        await sleep(1000);
+        const workflowText = await wd(
+          "POST",
+          `/session/${session}/execute/sync`,
+          {
+            script:
+              "return document.body ? document.body.innerText.slice(0, 600) : '';",
+            args: [],
+          },
+        );
+        const workflowVisible = String(workflowText.json?.value || "");
+        record(
+          "save-workflow",
+          workflow.status === 200 &&
+            workflowVisible.includes("Bot 工作流已保存")
+            ? "saved"
+            : "not-saved",
+          `http=${workflow.status} ${workflowVisible.replace(/\s+/g, " ").slice(0, 240)}`,
         );
       }
     }
@@ -563,33 +586,59 @@ try {
     trigger.status === 200 ? "clicked" : "not-clicked",
     `how=${trigger.how} http=${trigger.status} ${trigger.body}`,
   );
-  await sleep(8000);
-  const execution = await wd("POST", `/session/${session}/execute/sync`, {
-    script:
-      "return document.body ? document.body.innerText.slice(0, 1200) : '';",
-    args: [],
-  });
-  const executionText = String(execution.json?.value || "").replace(
-    /\s+/g,
-    " ",
-  );
   let executionResult = "not-observed";
-  if (executionText.includes("待核实") || executionText.includes("未知")) {
-    executionResult = "unknown";
-  } else if (executionText.includes("失败") || executionText.includes("受阻")) {
-    executionResult = "failed";
-  } else if (
-    executionText.includes("执行中") ||
-    executionText.includes("受控执行已提交")
-  ) {
-    executionResult = "running";
+  let executionText = "";
+  const executionDeadline = Date.now() + 50000;
+  while (Date.now() < executionDeadline) {
+    const execution = await wd("POST", `/session/${session}/execute/sync`, {
+      script:
+        "return document.body ? document.body.innerText.slice(0, 1600) : '';",
+      args: [],
+    });
+    executionText = String(execution.json?.value || "").replace(/\s+/g, " ");
+    if (
+      executionText.includes("待核实") ||
+      executionText.includes("结果待核实")
+    ) {
+      executionResult = "recovery-required";
+      break;
+    }
+    if (
+      executionText.includes("此步骤未通过") ||
+      executionText.includes("失败")
+    ) {
+      executionResult = "failed";
+      break;
+    }
+    await sleep(3000);
   }
-  record("execution", executionResult, executionText.slice(0, 400));
+  if (executionResult === "not-observed") {
+    executionResult = executionText.includes("执行中")
+      ? "still-running"
+      : "not-observed";
+  }
+  record("execution", executionResult, executionText.slice(0, 500));
+  const workerAt = executionText.indexOf("执行 Bot");
+  const reviewerAt = executionText.indexOf("审查 Bot");
+  record(
+    "graph-nodes",
+    steps.some(
+      (step) => step.name === "save-workflow" && step.result === "saved",
+    )
+      ? "saved-graph"
+      : "default-path",
+    `worker=${workerAt >= 0 ? executionText.slice(workerAt, workerAt + 80) : "absent"} reviewer=${reviewerAt >= 0 ? executionText.slice(reviewerAt, reviewerAt + 80) : "absent"}`,
+  );
 
   const performed = {
-    create: steps.some(
-      (step) => step.name === "create-task" && step.result === "saved",
-    ),
+    create:
+      steps.some(
+        (step) => step.name === "create-task" && step.result === "saved",
+      ) &&
+      steps.some(
+        (step) =>
+          step.name === "project-path" && step.result === "prepared-folder",
+      ),
     link: steps.some(
       (step) => step.name === "link-session" && step.result === "clicked",
     ),
@@ -601,11 +650,18 @@ try {
       (step) => step.name === "trigger" && step.result === "clicked",
     ),
   };
+  const failClosed = ["recovery-required", "unknown", "failed"].includes(
+    executionResult,
+  );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger}`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=${failClosed} outcome=${executionResult}`,
   );
   exitCode =
-    performed.create && performed.link && performed.click && performed.trigger
+    performed.create &&
+    performed.link &&
+    performed.click &&
+    performed.trigger &&
+    failClosed
       ? 0
       : 2;
 } catch (error) {

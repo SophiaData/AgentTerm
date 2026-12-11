@@ -25,7 +25,9 @@ public class AgentTermWindows {
   [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hDlg, int nIDDlgItem);
   [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hWnd, EnumProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessage")] public static extern int GetText(IntPtr hWnd, int msg, int wParam, StringBuilder lParam);
   public static List<string> Children(IntPtr parent) {
     var lines = new List<string>();
     EnumProc callback = null;
@@ -101,17 +103,53 @@ foreach ($child in $children) {
         Write-Output "CHILD id=$($child.Id) class=$($child.Class) hwnd=$($child.Handle.ToInt64())"
     }
 }
-$edit = $children | Where-Object { $_.Id -eq 1148 } | Select-Object -First 1
-if (-not $edit) {
-    $edit = $children | Where-Object { $_.Class -match "^ComboBox" } | Select-Object -Last 1
+$combo = $children | Where-Object { $_.Class -eq "ComboBox" } | Select-Object -Last 1
+$edit = $null
+if ($combo) {
+    $edit = $children | Where-Object { $_.Class -eq "Edit" -and $_.Id -eq $combo.Id } | Select-Object -First 1
 }
-$accept = $children | Where-Object { $_.Id -eq 1 } | Select-Object -First 1
+if (-not $edit) {
+    $edit = $children | Where-Object { $_.Id -eq 1148 -and $_.Class -eq "Edit" } | Select-Object -First 1
+}
+$accept = $children | Where-Object { $_.Id -eq 1 -and $_.Class -eq "Button" } | Select-Object -First 1
 if (-not $edit -or -not $accept) {
     Write-Output "DLG_ITEM_MISSING edit=$([bool]$edit) accept=$([bool]$accept)"
     exit 1
 }
 Write-Output "DLG_ITEM edit=$($edit.Handle.ToInt64()) class=$($edit.Class) accept=$($accept.Handle.ToInt64())"
 [void][AgentTermWindows]::SendMessage($edit.Handle, 0x000C, [IntPtr]::Zero, $Folder)
+$readBack = New-Object System.Text.StringBuilder 4096
+[void][AgentTermWindows]::GetText($edit.Handle, 0x000D, $readBack.Capacity, $readBack)
+$applied = $readBack.ToString()
+$canAccept = $false
+if ($applied -eq $Folder) {
+    Write-Output "PATH_APPLIED"
+    $canAccept = $true
+} else {
+    Write-Output "PATH_NOT_APPLIED length=$($applied.Length)"
+    Add-Type -AssemblyName System.Windows.Forms
+    $foreground = [AgentTermWindows]::SetForegroundWindow($chosen.Handle)
+    Write-Output "FOREGROUND $foreground"
+    if ($foreground) {
+        Start-Sleep -Milliseconds 300
+        [System.Windows.Forms.SendKeys]::SendWait("%d")
+        Start-Sleep -Milliseconds 200
+        [System.Windows.Forms.SendKeys]::SendWait($Folder)
+        [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+        Start-Sleep -Milliseconds 800
+        Write-Output "ADDRESS_SENT"
+        $canAccept = $true
+    }
+}
+if (-not $canAccept) {
+    $cancel = $children | Where-Object { $_.Id -eq 2 -and $_.Class -eq "Button" } | Select-Object -First 1
+    if ($cancel) {
+        [void][AgentTermWindows]::SendMessage($cancel.Handle, 0x00F5, [IntPtr]::Zero, $null)
+        Write-Output "DIALOG_CANCELLED"
+    }
+    Write-Output "PREPARED_FOLDER_NOT_SELECTED"
+    exit 1
+}
 [void][AgentTermWindows]::SendMessage($accept.Handle, 0x00F5, [IntPtr]::Zero, $null)
 $closed = $false
 $closeDeadline = (Get-Date).AddSeconds(5)

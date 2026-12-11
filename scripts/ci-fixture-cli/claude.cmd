@@ -7,6 +7,5 @@ if /I "%~1"=="--version" (
 )
 echo fixture-cli: no model. This process stays open so a session can be linked.
 echo fixture-cli: it does not run a task and does not report success.
-:wait
-ping -n 31 127.0.0.1 >nul
-goto wait
+ping -n 26 127.0.0.1 >nul
+exit /b 1
