@@ -95,6 +95,44 @@ async function typeInto(session, id, text) {
   );
 }
 
+async function isEnabled(session, id) {
+  const found = await wd(
+    "GET",
+    `/session/${session}/element/${encodeURIComponent(id)}/enabled`,
+  );
+  return found.json?.value === true;
+}
+
+async function clickButton(session, xpath) {
+  const deadline = Date.now() + 15000;
+  let last = null;
+  while (Date.now() < deadline) {
+    const found = await find(session, "xpath", xpath);
+    if (found.id && (await isEnabled(session, found.id))) {
+      const pointer = await click(session, found.id);
+      if (pointer.status === 200) {
+        return { status: 200, how: "pointer", body: pointer.text || "" };
+      }
+      const script = await wd("POST", `/session/${session}/execute/sync`, {
+        script: "arguments[0].click(); return true;",
+        args: [{ "element-6066-11e4-a52e-4f735466cecf": found.id }],
+      });
+      return {
+        status: script.status,
+        how: "script",
+        body: `pointer=${pointer.status} ${(pointer.text || "").slice(0, 240)} script=${(script.text || "").slice(0, 180)}`,
+      };
+    }
+    last = found;
+    await sleep(500);
+  }
+  return {
+    status: last?.status ?? 0,
+    how: "not-enabled",
+    body: (last?.body || "").slice(0, 240),
+  };
+}
+
 async function pageText(session) {
   const source = await wd("GET", `/session/${session}/source`);
   return source.text || "";
@@ -279,104 +317,90 @@ try {
 
   const projectDir = path.join(root, "project");
   fs.mkdirSync(projectDir, { recursive: true });
-  const addProject = await find(
+  const requested = await clickButton(
     session,
-    "xpath",
     "//button[normalize-space()='添加项目']",
   );
-  if (!addProject.id) {
-    record("create-task", "no-add-project");
+  if (requested.status !== 200) {
+    record(
+      "add-project",
+      "click-failed",
+      `how=${requested.how} http=${requested.status} ${requested.body}`,
+    );
+    record("create-task", "blocked", "添加项目 was not clicked");
   } else {
-    const requested = await click(session, addProject.id);
-    if (requested.status !== 200) {
-      record("add-project", "click-failed", `http=${requested.status}`);
-      record("create-task", "blocked", "添加项目 was not clicked");
-    } else {
-      const dialog = spawnSync(
-        "powershell.exe",
-        [
-          "-NoProfile",
-          "-File",
-          path.join(process.cwd(), "scripts", "complete-folder-dialog.ps1"),
-          projectDir,
-        ],
-        { encoding: "utf8", timeout: 20000 },
+    const dialog = spawnSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-File",
+        path.join(process.cwd(), "scripts", "complete-folder-dialog.ps1"),
+        projectDir,
+      ],
+      { encoding: "utf8", timeout: 20000 },
+    );
+    const dialogText = `${dialog.stdout || ""}\n${dialog.stderr || ""}`
+      .replace(/\s+/g, " ")
+      .slice(0, 700);
+    if (dialog.status !== 0) {
+      record("add-project", "dialog-not-completed", dialogText);
+      record(
+        "create-task",
+        "blocked",
+        "native folder dialog was not completed",
       );
-      const dialogText = `${dialog.stdout || ""}\n${dialog.stderr || ""}`
-        .replace(/\s+/g, " ")
-        .slice(0, 700);
-      if (dialog.status !== 0) {
-        record("add-project", "dialog-not-completed", dialogText);
+    } else {
+      record(
+        "add-project",
+        "dialog-completed",
+        `how=${requested.how} ${dialogText}`,
+      );
+      await sleep(1500);
+      const goal = await find(session, "xpath", "//textarea[@name='goal']");
+      const scope = await find(session, "xpath", "//textarea[@name='scope']");
+      if (!goal.id || !scope.id) {
         record(
           "create-task",
-          "blocked",
-          "native folder dialog was not completed",
+          "form-missing",
+          `goal=${goal.status} scope=${scope.status}`,
         );
       } else {
-        record("add-project", "dialog-completed", dialogText);
+        const goalTyped = await typeInto(
+          session,
+          goal.id,
+          "核对界面是否能保存任务",
+        );
+        const scopeTyped = await typeInto(
+          session,
+          scope.id,
+          "只读检查，不改用户文件",
+        );
+        const saved = await clickButton(
+          session,
+          "//button[normalize-space()='保存任务计划']",
+        );
         await sleep(1500);
-        const goal = await find(session, "xpath", "//textarea[@name='goal']");
-        const scope = await find(session, "xpath", "//textarea[@name='scope']");
-        if (!goal.id || !scope.id) {
-          record(
-            "create-task",
-            "form-missing",
-            `goal=${goal.status} scope=${scope.status}`,
-          );
-        } else {
-          const goalTyped = await typeInto(
-            session,
-            goal.id,
-            "核对界面是否能保存任务",
-          );
-          const scopeTyped = await typeInto(
-            session,
-            scope.id,
-            "只读检查，不改用户文件",
-          );
-          const save = await find(
-            session,
-            "xpath",
-            "//button[normalize-space()='保存任务计划']",
-          );
-          if (!save.id) {
-            record(
-              "create-task",
-              "save-missing",
-              `goal=${goalTyped.status} scope=${scopeTyped.status}`,
-            );
-          } else {
-            const saved = await click(session, save.id);
-            await sleep(1500);
-            const after = await pageText(session);
-            const savedText = after.includes("任务计划已保存");
-            record(
-              "create-task",
-              saved.status === 200 && savedText ? "saved" : "save-failed",
-              `http=${saved.status} goal=${goalTyped.status} scope=${scopeTyped.status} notice=${savedText}`,
-            );
-          }
-        }
+        const after = await pageText(session);
+        const savedText = after.includes("任务计划已保存");
+        record(
+          "create-task",
+          saved.status === 200 && savedText ? "saved" : "save-failed",
+          `how=${saved.how} http=${saved.status} goal=${goalTyped.status} scope=${scopeTyped.status} notice=${savedText} ${saved.body}`,
+        );
       }
     }
   }
 
-  const home = await find(
+  const openedHome = await clickButton(
     session,
-    "xpath",
     "//button[contains(normalize-space(),'新建会话')]",
   );
-  if (home.id) {
-    const openedHome = await click(session, home.id);
-    record(
-      "open-home",
-      openedHome.status === 200 ? "clicked" : "click-failed",
-      `http=${openedHome.status}`,
-    );
-    await sleep(1500);
-  } else {
-    record("open-home", "not-found");
-  }
+  record(
+    "open-home",
+    openedHome.status === 200 ? "clicked" : "click-failed",
+    `how=${openedHome.how} http=${openedHome.status} ${openedHome.body}`,
+  );
+  if (openedHome.status === 200) await sleep(1500);
   source = await pageText(session);
   const claude = await find(
     session,
@@ -426,11 +450,21 @@ try {
     );
     if (back.id) await click(session, back.id);
     await sleep(1000);
-  } else {
+  } else if (
+    steps.some(
+      (step) => step.name === "claude-tool" && step.result === "not-installed",
+    )
+  ) {
     record(
       "start-session",
       "blocked",
       "this runner has no installed Claude Code CLI; no session was started",
+    );
+  } else {
+    record(
+      "start-session",
+      "not-reached",
+      "the CLI picker was not opened, so no session was started",
     );
   }
 
