@@ -226,6 +226,8 @@ describe("App interactions", () => {
     await user.click(screen.getByRole("button", { name: "连接到选中节点" }));
     expect(screen.getByText("3 个 Bot · 2 条连线")).toBeTruthy();
     expect(screen.getByRole("button", { name: "保存工作流" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "保存工作流" }));
+    expect(await screen.findByText("Bot 工作流已保存")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "删除自定义 Bot" }));
     expect(screen.getByText("2 个 Bot · 1 条连线")).toBeTruthy();
   });

@@ -1,0 +1,880 @@
+// Drive the debug AgentTerm window through WebDriver.
+// Records each UI action. Does not treat a missing control as success.
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+const exe = path.resolve("src-tauri/target/debug/agentterm.exe");
+const driverBin = process.env.TAURI_DRIVER || "tauri-driver";
+const root = path.join(
+  process.env.RUNNER_TEMP || process.env.TEMP || ".",
+  "agentterm-gui-drive",
+);
+fs.mkdirSync(path.join(root, "webview"), { recursive: true });
+fs.mkdirSync(path.join(root, "localappdata"), { recursive: true });
+fs.mkdirSync(path.join(root, "appdata"), { recursive: true });
+
+const fixtureDir = path.resolve("scripts/ci-fixture-cli");
+const env = {
+  ...process.env,
+  LOCALAPPDATA: path.join(root, "localappdata"),
+  APPDATA: path.join(root, "appdata"),
+  WEBVIEW2_USER_DATA_FOLDER: path.join(root, "webview"),
+};
+if (process.platform === "win32") {
+  const currentPath = env.Path || env.PATH || "";
+  const withFixture = `${fixtureDir}${path.delimiter}${currentPath}`;
+  env.Path = withFixture;
+  env.PATH = withFixture;
+}
+
+const steps = [];
+function record(name, result, detail = "") {
+  const line = `GUI_STEP name=${name} result=${result}${detail ? ` detail=${detail}` : ""}`;
+  steps.push({ name, result, detail });
+  console.log(line);
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function latestTaskDocuments(files) {
+  const documents = [];
+  for (const file of files) {
+    if (
+      !file.name.startsWith("agentterm-task-") ||
+      file.name.endsWith(".lock")
+    ) {
+      continue;
+    }
+    const lines = file.text.split("\n").filter((line) => line.startsWith("{"));
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      try {
+        const document = JSON.parse(lines[index]).document;
+        if (document) documents.push({ name: file.name, document });
+        break;
+      } catch {
+        // A torn tail is ignored; the previous complete line is used.
+      }
+    }
+  }
+  return documents;
+}
+
+function persistedTaskFiles(dir) {
+  const found = [];
+  const walk = (current, depth) => {
+    if (depth > 6) return;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) walk(full, depth + 1);
+      else if (/^agentterm-(main-task-ledger|task-)/.test(entry.name)) {
+        try {
+          found.push({ name: entry.name, text: fs.readFileSync(full, "utf8") });
+        } catch {
+          found.push({ name: entry.name, text: "" });
+        }
+      }
+    }
+  };
+  walk(dir, 0);
+  return found;
+}
+
+async function wd(method, pathname, body) {
+  const response = await fetch(`http://127.0.0.1:4444${pathname}`, {
+    method,
+    headers: body ? { "content-type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await response.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = { raw: text };
+  }
+  return { status: response.status, json, text };
+}
+
+async function waitForDriver() {
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    try {
+      const status = await wd("GET", "/status");
+      if (status.status === 200) return;
+    } catch {
+      // driver still starting
+    }
+    await sleep(500);
+  }
+  throw new Error("tauri-driver did not open port 4444");
+}
+
+function elementId(found) {
+  if (found.status !== 200) return null;
+  const value = found.json?.value;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const id =
+    value["element-6066-11e4-a52e-4f735466cecf"] || value.ELEMENT || null;
+  return typeof id === "string" && id.length > 0 ? id : null;
+}
+
+async function find(session, using, value) {
+  const found = await wd("POST", `/session/${session}/element`, {
+    using,
+    value,
+  });
+  return { status: found.status, id: elementId(found), body: found.text };
+}
+
+async function click(session, id) {
+  return wd(
+    "POST",
+    `/session/${session}/element/${encodeURIComponent(id)}/click`,
+    {},
+  );
+}
+
+async function typeInto(session, id, text) {
+  return wd(
+    "POST",
+    `/session/${session}/element/${encodeURIComponent(id)}/value`,
+    { text },
+  );
+}
+
+async function isEnabled(session, id) {
+  const found = await wd(
+    "GET",
+    `/session/${session}/element/${encodeURIComponent(id)}/enabled`,
+  );
+  return found.json?.value === true;
+}
+
+async function clickButton(session, xpath) {
+  const deadline = Date.now() + 15000;
+  let last = null;
+  while (Date.now() < deadline) {
+    const found = await find(session, "xpath", xpath);
+    if (found.id && (await isEnabled(session, found.id))) {
+      const pointer = await click(session, found.id);
+      if (pointer.status === 200) {
+        return { status: 200, how: "pointer", body: pointer.text || "" };
+      }
+      const script = await wd("POST", `/session/${session}/execute/sync`, {
+        script: "arguments[0].click(); return true;",
+        args: [{ "element-6066-11e4-a52e-4f735466cecf": found.id }],
+      });
+      return {
+        status: script.status,
+        how: "script",
+        body: `pointer=${pointer.status} ${(pointer.text || "").slice(0, 240)} script=${(script.text || "").slice(0, 180)}`,
+      };
+    }
+    last = found;
+    await sleep(500);
+  }
+  return {
+    status: last?.status ?? 0,
+    how: "not-enabled",
+    body: (last?.body || "").slice(0, 240),
+  };
+}
+
+async function pageText(session) {
+  const source = await wd("GET", `/session/${session}/source`);
+  return source.text || "";
+}
+
+function stopProcess(child) {
+  if (!child?.pid) return;
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], {
+      stdio: "ignore",
+    });
+    return;
+  }
+  child.kill();
+}
+
+// Debug cargo builds do not enable tauri's custom-protocol feature, so the
+// window loads devUrl (http://localhost:1420) instead of the embedded files.
+const vite = spawn(
+  process.platform === "win32" ? "pnpm.cmd" : "pnpm",
+  ["exec", "vite", "--host", "localhost", "--port", "1420", "--strictPort"],
+  {
+    env,
+    cwd: process.cwd(),
+    stdio: ["ignore", "pipe", "pipe"],
+    shell: process.platform === "win32",
+  },
+);
+let viteLog = "";
+vite.stdout?.on("data", (chunk) => {
+  viteLog += chunk.toString();
+});
+vite.stderr?.on("data", (chunk) => {
+  viteLog += chunk.toString();
+});
+vite.on("error", (error) => {
+  viteLog += `spawn error: ${error.message}\n`;
+});
+
+async function waitForFrontend() {
+  const deadline = Date.now() + 40000;
+  let last = "not-requested";
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch("http://localhost:1420/");
+      const text = await response.text();
+      if (response.status === 200 && text.includes('id="root"')) return;
+      last = `http=${response.status}`;
+    } catch (error) {
+      last = error instanceof Error ? error.message : String(error);
+    }
+    await sleep(500);
+  }
+  throw new Error(`vite did not serve http://localhost:1420 (${last})`);
+}
+
+const driver = spawn(driverBin, [], {
+  env,
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let driverLog = "";
+driver.stdout.on("data", (chunk) => {
+  driverLog += chunk.toString();
+});
+driver.stderr.on("data", (chunk) => {
+  driverLog += chunk.toString();
+});
+driver.on("error", (error) => {
+  driverLog += `spawn error: ${error.message}\n`;
+});
+
+let session = null;
+let exitCode = 1;
+try {
+  if (!fs.existsSync(exe)) throw new Error(`missing ${exe}`);
+  const fixtureExe = path.join(fixtureDir, "claude.exe");
+  if (process.platform === "win32") {
+    const compiled = spawnSync(
+      "rustc",
+      [path.join(fixtureDir, "main.rs"), "-o", fixtureExe],
+      { encoding: "utf8" },
+    );
+    if (compiled.status !== 0 || !fs.existsSync(fixtureExe)) {
+      record(
+        "fixture-cli",
+        "compile-failed",
+        `${compiled.stderr || compiled.stdout || ""}`.slice(0, 400),
+      );
+      throw new Error("fixture claude.exe was not compiled");
+    }
+    record(
+      "fixture-cli",
+      "exe-on-path",
+      "claude.exe answers --version, waits, then exits 1. The relay rejects claude.cmd. This is not Claude Code and does not finish a task.",
+    );
+  } else {
+    record(
+      "fixture-cli",
+      "skipped",
+      "windows fixture exe is compiled on the runner",
+    );
+  }
+  await waitForFrontend();
+  record(
+    "frontend",
+    "dev-server",
+    "debug build loads http://localhost:1420; vite is serving the repository frontend",
+  );
+  await waitForDriver();
+  const created = await wd("POST", "/session", {
+    capabilities: {
+      alwaysMatch: {
+        browserName: "wry",
+        "tauri:options": { application: exe },
+      },
+    },
+  });
+  session = created.json?.value?.sessionId || created.json?.sessionId;
+  if (!session) {
+    record("session", "failed", JSON.stringify(created.json).slice(0, 500));
+    throw new Error("webdriver session was not created");
+  }
+  record("session", "opened", session);
+  await wd("POST", `/session/${session}/timeouts`, { implicit: 1000 });
+
+  let consoleButton = null;
+  const consoleDeadline = Date.now() + 30000;
+  while (Date.now() < consoleDeadline) {
+    consoleButton = await find(
+      session,
+      "xpath",
+      "//button[normalize-space()='打开任务控制台']",
+    );
+    if (consoleButton.id) break;
+    await sleep(1000);
+  }
+  if (!consoleButton?.id) {
+    const title = await wd("GET", `/session/${session}/title`);
+    const source = await wd("GET", `/session/${session}/source`);
+    const visible = (source.text || "")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .slice(0, 400);
+    record(
+      "window",
+      "missing-console-button",
+      `title=${JSON.stringify(title.json?.value ?? title.text).slice(0, 120)} text=${visible}`,
+    );
+    throw new Error("AgentTerm window did not expose 打开任务控制台");
+  }
+  record("window", "visible");
+
+  const editorQuery = "//*[@aria-label='Bot 节点属性']";
+  const editorBefore = await find(session, "xpath", editorQuery);
+  const worker = await find(
+    session,
+    "xpath",
+    "//button[.//strong[normalize-space()='执行 Bot']]",
+  );
+  if (!worker.id) {
+    record(
+      "click-node",
+      "not-found",
+      `editor-before=${Boolean(editorBefore.id)}`,
+    );
+  } else {
+    const clicked = await click(session, worker.id);
+    const editorAfter = await find(session, "xpath", editorQuery);
+    const openedByClick =
+      clicked.status === 200 && !editorBefore.id && Boolean(editorAfter.id);
+    record(
+      "click-node",
+      openedByClick ? "selected-canvas-node" : "click-failed",
+      `http=${clicked.status} editor-before=${Boolean(editorBefore.id)} editor-after=${Boolean(editorAfter.id)} body=${(clicked.text || "").slice(0, 180)}`,
+    );
+  }
+
+  const opened = await click(session, consoleButton.id);
+  record(
+    "open-console",
+    opened.status === 200 ? "clicked" : "click-failed",
+    `http=${opened.status}`,
+  );
+  await sleep(1000);
+  let source = await pageText(session);
+
+  const enable = await find(
+    session,
+    "xpath",
+    "//button[normalize-space()='启用任务记录']",
+  );
+  if (enable.id) {
+    const enabled = await click(session, enable.id);
+    record(
+      "enable-ledger",
+      enabled.status === 200 ? "clicked" : "click-failed",
+      `http=${enabled.status}`,
+    );
+    await sleep(1000);
+    source = await pageText(session);
+  } else if (
+    source.includes("安排下一项工作") ||
+    source.includes("保存任务计划")
+  ) {
+    record("enable-ledger", "already-enabled");
+  } else {
+    record("enable-ledger", "not-found");
+  }
+
+  const projectDir = path.join(root, "project");
+  fs.mkdirSync(projectDir, { recursive: true });
+  const requested = await clickButton(
+    session,
+    "//button[normalize-space()='添加项目' and not(ancestor::*[@hidden])]",
+  );
+  if (requested.status !== 200) {
+    record(
+      "add-project",
+      "click-failed",
+      `how=${requested.how} http=${requested.status} ${requested.body}`,
+    );
+    record("create-task", "blocked", "添加项目 was not clicked");
+  } else {
+    const dialog = spawnSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-File",
+        path.join(process.cwd(), "scripts", "complete-folder-dialog.ps1"),
+        projectDir,
+      ],
+      { encoding: "utf8", timeout: 35000 },
+    );
+    const dialogText = `${dialog.stdout || ""}\n${dialog.stderr || ""}`
+      .replace(/\s+/g, " ")
+      .slice(-1200);
+    if (dialog.status !== 0) {
+      const page = (await pageText(session))
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ");
+      const notice = page.includes("无法添加项目")
+        ? page.slice(
+            page.indexOf("无法添加项目"),
+            page.indexOf("无法添加项目") + 180,
+          )
+        : "";
+      record(
+        "add-project",
+        "dialog-not-completed",
+        `how=${requested.how} ${dialogText} ${notice}`,
+      );
+      record(
+        "create-task",
+        "blocked",
+        "native folder dialog was not completed",
+      );
+    } else {
+      record(
+        "add-project",
+        "dialog-completed",
+        `how=${requested.how} ${dialogText}`,
+      );
+      await sleep(1500);
+      const goal = await find(session, "xpath", "//textarea[@name='goal']");
+      const scope = await find(session, "xpath", "//textarea[@name='scope']");
+      if (!goal.id || !scope.id) {
+        record(
+          "create-task",
+          "form-missing",
+          `goal=${goal.status} scope=${scope.status}`,
+        );
+      } else {
+        const goalTyped = await typeInto(
+          session,
+          goal.id,
+          "核对界面是否能保存任务",
+        );
+        const scopeTyped = await typeInto(
+          session,
+          scope.id,
+          "只读检查，不改用户文件",
+        );
+        const saved = await clickButton(
+          session,
+          "//button[normalize-space()='保存任务计划']",
+        );
+        await sleep(1500);
+        const after = await pageText(session);
+        const savedText = after.includes("任务计划已保存");
+        record(
+          "create-task",
+          saved.status === 200 && savedText ? "saved" : "save-failed",
+          `how=${saved.how} http=${saved.status} goal=${goalTyped.status} scope=${scopeTyped.status} notice=${savedText} ${saved.body}`,
+        );
+        await clickButton(
+          session,
+          "//button[contains(normalize-space(),'最近会话')]",
+        );
+        await sleep(400);
+        await clickButton(
+          session,
+          "//button[contains(normalize-space(),'Bot 工作流')]",
+        );
+        await sleep(800);
+        const workflow = await clickButton(
+          session,
+          "//button[normalize-space()='保存工作流']",
+        );
+        await sleep(1000);
+        const workflowText = await wd(
+          "POST",
+          `/session/${session}/execute/sync`,
+          {
+            script:
+              "const text = document.body ? document.body.innerText : ''; const alert = [...document.querySelectorAll('[role=alert]')].map((node) => node.innerText).join(' | '); return JSON.stringify({saved: text.includes('Bot 工作流已保存'), alert: alert.slice(0, 300), how: ''});",
+            args: [],
+          },
+        );
+        record(
+          "save-workflow",
+          workflow.status === 200 &&
+            String(workflowText.json?.value || "").includes('"saved":true')
+            ? "saved"
+            : "not-saved",
+          `click=${workflow.status} how=${workflow.how} detail=${String(workflowText.json?.value || "").slice(0, 300)}`,
+        );
+      }
+    }
+  }
+
+  const openedHome = await clickButton(
+    session,
+    "//button[contains(normalize-space(),'新建会话')]",
+  );
+  record(
+    "open-home",
+    openedHome.status === 200 ? "clicked" : "click-failed",
+    `how=${openedHome.how} http=${openedHome.status} ${openedHome.body}`,
+  );
+  const shown = await wd("POST", `/session/${session}/execute/sync`, {
+    script:
+      "const button = document.querySelector('button.workspace-new-session'); if (button) button.click(); return document.body ? document.body.innerText.slice(0, 500) : '';",
+    args: [],
+  });
+  const shownText = String(shown.json?.value || "").replace(/\s+/g, " ");
+  record(
+    "open-home-text",
+    shown.status === 200 ? "read" : "failed",
+    `http=${shown.status} ${shownText.slice(0, 300)}`,
+  );
+  if (
+    shownText.includes(projectDir) ||
+    shownText.toLowerCase().includes(projectDir.toLowerCase())
+  ) {
+    record("project-path", "prepared-folder", projectDir);
+  } else if (shownText.includes("Documents")) {
+    record(
+      "project-path",
+      "documents-not-prepared-folder",
+      `prepared=${projectDir}`,
+    );
+  } else {
+    record("project-path", "unseen", shownText.slice(0, 180));
+  }
+  await sleep(1500);
+  source = `${shownText}\n${await pageText(session)}`;
+  const claude = await find(
+    session,
+    "xpath",
+    "//button[.//strong[normalize-space()='Claude Code']]",
+  );
+  let claudeEnabled = false;
+  if (claude.id) {
+    const enabled = await wd(
+      "GET",
+      `/session/${session}/element/${encodeURIComponent(claude.id)}/enabled`,
+    );
+    claudeEnabled = enabled.json?.value === true;
+    record(
+      "claude-tool",
+      claudeEnabled ? "fixture-installed" : "not-installed",
+      `http=${enabled.status} fixture claude.exe on PATH, not a Claude Code install`,
+    );
+  } else if (source.includes("尚未找到可用 CLI")) {
+    record(
+      "claude-tool",
+      "not-installed",
+      "尚未找到可用 CLI; fixture was not discovered",
+    );
+  } else {
+    record("claude-tool", "not-shown", source.slice(0, 240));
+  }
+
+  if (claudeEnabled) {
+    const picked = await clickButton(
+      session,
+      "//button[.//strong[normalize-space()='Claude Code']]",
+    );
+    const started = await clickButton(
+      session,
+      "//button[contains(normalize-space(),'打开 Claude Code 会话')]",
+    );
+    record(
+      "start-session",
+      started.status === 200 ? "fixture-clicked" : "click-failed",
+      `pick=${picked.status} http=${started.status} fixture, not a real model`,
+    );
+    await sleep(4000);
+    const startedText = await wd("POST", `/session/${session}/execute/sync`, {
+      script:
+        "return document.body ? document.body.innerText.slice(0, 800) : '';",
+      args: [],
+    });
+    const startedVisible = String(startedText.json?.value || "").replace(
+      /\s+/g,
+      " ",
+    );
+    record(
+      "session-text",
+      startedVisible.includes("fixture-cli")
+        ? "fixture-visible"
+        : "no-fixture-text",
+      startedVisible.slice(0, 300),
+    );
+    const panel = await clickButton(
+      session,
+      "//button[contains(@class,'im-inspector-trigger') and contains(normalize-space(),'任务')]",
+    );
+    record(
+      "open-task-panel",
+      panel.status === 200 ? "clicked" : "click-failed",
+      `http=${panel.status}`,
+    );
+    await sleep(1000);
+  } else if (
+    steps.some(
+      (step) => step.name === "claude-tool" && step.result === "not-installed",
+    )
+  ) {
+    record(
+      "start-session",
+      "blocked",
+      "fixture claude.exe was not accepted as an installed CLI; no session was started",
+    );
+  } else {
+    record(
+      "start-session",
+      "not-reached",
+      "the CLI picker was not opened, so no session was started",
+    );
+  }
+
+  const link = await clickButton(
+    session,
+    "//button[normalize-space()='关联当前会话']",
+  );
+  record(
+    "link-session",
+    link.status === 200 ? "clicked" : "not-clicked",
+    `how=${link.how} http=${link.status} ${link.body}`,
+  );
+  await sleep(1000);
+
+  const trigger = await clickButton(
+    session,
+    "//button[contains(normalize-space(),'开始受控执行')]",
+  );
+  record(
+    "trigger",
+    trigger.status === 200 ? "clicked" : "not-clicked",
+    `how=${trigger.how} http=${trigger.status} ${trigger.body}`,
+  );
+  let executionResult = "not-observed";
+  let executionText = "";
+  const executionDeadline = Date.now() + 50000;
+  while (Date.now() < executionDeadline) {
+    const execution = await wd("POST", `/session/${session}/execute/sync`, {
+      script:
+        "const text = document.body ? document.body.innerText : ''; const at = text.indexOf('当前任务'); const card = at >= 0 ? text.slice(at, at + 900) : text.slice(-900); const marks = ['待核实','结果待核实','执行中','此步骤未通过','需要人工核实'].filter((item) => text.includes(item)); return marks.join(',') + ' || ' + card;",
+      args: [],
+    });
+    executionText = String(execution.json?.value || "").replace(/\s+/g, " ");
+    if (
+      executionText.includes("待核实") ||
+      executionText.includes("结果待核实")
+    ) {
+      executionResult = "recovery-required";
+      break;
+    }
+    if (
+      executionText.includes("此步骤未通过") ||
+      executionText.includes("失败")
+    ) {
+      executionResult = "failed";
+      break;
+    }
+    await sleep(3000);
+  }
+  if (executionResult === "not-observed") {
+    executionResult = executionText.includes("执行中")
+      ? "still-running"
+      : "not-observed";
+  }
+  await clickButton(session, "//button[normalize-space()='刷新状态']");
+  await sleep(1000);
+  const refreshed = await wd("POST", `/session/${session}/execute/sync`, {
+    script:
+      "const text = document.body ? document.body.innerText : ''; const at = text.indexOf('当前任务'); const card = at >= 0 ? text.slice(at, at + 900) : ''; const marks = ['待核实','结果待核实','执行中','此步骤未通过','需要人工核实','尚未开始'].filter((item) => text.includes(item)); return marks.join(',') + ' || ' + card;",
+    args: [],
+  });
+  executionText = String(refreshed.json?.value || executionText).replace(
+    /\s+/g,
+    " ",
+  );
+  if (
+    executionText.includes("待核实") ||
+    executionText.includes("结果待核实")
+  ) {
+    executionResult = "recovery-required";
+  } else if (executionText.includes("此步骤未通过")) {
+    executionResult = "failed";
+  } else if (executionText.includes("尚未开始")) {
+    executionResult = "not-started";
+  }
+  record("execution", executionResult, executionText.slice(0, 700));
+  const ledgerFiles = [
+    ...persistedTaskFiles(path.join(root, "localappdata")),
+    ...persistedTaskFiles(path.join(root, "appdata")),
+    ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Local"),
+    ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Roaming"),
+  ];
+  const ledgerNotes = ledgerFiles.map((file) => {
+    const phases =
+      file.text.match(/recoveryRequired|waitingInput|running|reserved/g) || [];
+    const states =
+      file.text.match(/"state":"(unknown|failed|running|reported|blocked)"/g) ||
+      [];
+    return `${file.name} phases=${[...new Set(phases)].join("|") || "none"} states=${states.join("|") || "none"} nodes=${file.text.includes('"nodes"')}`;
+  });
+  let ledgerDetail = ledgerNotes.join(" ; ");
+  if (!ledgerNotes.length) {
+    const tops = ["localappdata", "appdata"].map((name) => {
+      try {
+        return `${name}=${fs.readdirSync(path.join(root, name)).slice(0, 12).join(",")}`;
+      } catch (error) {
+        return `${name}=${error instanceof Error ? error.message : "unreadable"}`;
+      }
+    });
+    ledgerDetail = tops.join(" ");
+  }
+  record(
+    "ledger",
+    ledgerNotes.length ? "read" : "missing",
+    ledgerDetail.slice(0, 700),
+  );
+  if (
+    executionResult === "not-observed" ||
+    executionResult === "still-running"
+  ) {
+    const ledgerText = ledgerFiles
+      .filter(
+        (file) =>
+          file.name === "agentterm-main-task-ledger.log" ||
+          file.text.includes("核对界面是否能保存任务") ||
+          file.text.includes("agentterm-gui-drive"),
+      )
+      .map((file) => file.text)
+      .join("\n");
+    if (
+      ledgerText.includes("recoveryRequired") ||
+      ledgerText.includes('"state":"unknown"')
+    ) {
+      executionResult = ledgerText.includes("recoveryRequired")
+        ? "recovery-required"
+        : "unknown";
+    } else if (ledgerText.includes('"state":"failed"')) {
+      executionResult = "failed";
+    }
+    record(
+      "execution-ledger",
+      executionResult,
+      "taken from the persisted task record",
+    );
+  }
+  const storedDocuments = latestTaskDocuments(ledgerFiles).filter(
+    ({ document }) => {
+      const plan = JSON.stringify(document.plan || {});
+      return (
+        plan.includes("核对界面是否能保存任务") ||
+        plan.includes("agentterm-gui-drive")
+      );
+    },
+  );
+  const quotes = storedDocuments.map(({ name, document }) => {
+    const events = Array.isArray(document.events) ? document.events : [];
+    const states = events
+      .map(
+        (event) =>
+          `${event.stepId || "none"}=${event.state || "none"}:${event.summary || ""}`,
+      )
+      .join(" | ");
+    return `${name} workflow=${JSON.stringify(document.workflow ?? null)} events=${states || "none"}`;
+  });
+  const savedGraph = storedDocuments.find(
+    ({ document }) =>
+      document.workflow &&
+      Array.isArray(document.workflow.nodes) &&
+      document.workflow.nodes.length > 0,
+  );
+  record(
+    "stored-workflow",
+    savedGraph ? "saved-graph" : "absent",
+    (quotes.join(" || ") || "no-task-document").slice(0, 1400),
+  );
+  record(
+    "graph-nodes",
+    savedGraph ? "saved-graph" : "default-worker-reviewer-path",
+    savedGraph
+      ? savedGraph.document.workflow.nodes
+          .map((node) => {
+            const event = [...(savedGraph.document.events || [])]
+              .reverse()
+              .find((item) => item.stepId === node.id);
+            return `${node.id}(${node.role})=${event ? `${event.state}:${event.summary || ""}` : "no-event"}`;
+          })
+          .join(" ")
+      : "no stored workflow; the fixed Worker to Reviewer path runs when workflow is absent",
+  );
+
+  const performed = {
+    create:
+      steps.some(
+        (step) => step.name === "create-task" && step.result === "saved",
+      ) &&
+      steps.some(
+        (step) =>
+          step.name === "project-path" && step.result === "prepared-folder",
+      ),
+    link: steps.some(
+      (step) => step.name === "link-session" && step.result === "clicked",
+    ),
+    click: steps.some(
+      (step) =>
+        step.name === "click-node" && step.result.startsWith("selected"),
+    ),
+    trigger: steps.some(
+      (step) => step.name === "trigger" && step.result === "clicked",
+    ),
+  };
+  const failClosed = ["recovery-required", "unknown", "failed"].includes(
+    executionResult,
+  );
+  console.log(
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} model-success=false`,
+  );
+  exitCode =
+    performed.create &&
+    performed.link &&
+    performed.click &&
+    performed.trigger &&
+    failClosed
+      ? 0
+      : 2;
+} catch (error) {
+  record(
+    "drive",
+    "error",
+    error instanceof Error ? error.message : String(error),
+  );
+  console.log(
+    `GUI_ACCEPTANCE create=false link=false click=false trigger=false`,
+  );
+  exitCode = 1;
+} finally {
+  if (session) {
+    await wd("DELETE", `/session/${session}`).catch(() => {});
+  }
+  stopProcess(driver);
+  stopProcess(vite);
+  if (driverLog.trim()) {
+    console.log("---- tauri-driver ----");
+    console.log(driverLog.slice(-4000));
+  }
+  if (viteLog.trim()) {
+    console.log("---- vite ----");
+    console.log(viteLog.slice(-2000));
+  }
+}
+process.exit(exitCode);

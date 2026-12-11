@@ -229,6 +229,10 @@ pub fn run() {
 }
 
 #[cfg(test)]
+#[path = "../windows_manifest_plan.rs"]
+mod windows_manifest_plan;
+
+#[cfg(test)]
 mod tests {
     use super::PRODUCT_NAME;
 

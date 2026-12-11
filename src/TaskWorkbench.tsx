@@ -1519,6 +1519,17 @@ export default function TaskWorkbench({
             </button>
           </div>
         ) : null}
+        {actionError && (
+          <section className="feedback feedback-error" role="alert">
+            <strong>这次操作未能确认成功</strong>
+            <p>{actionError}</p>
+          </section>
+        )}
+        {notice && !readError && (
+          <p className="feedback feedback-success" role="status">
+            {notice}
+          </p>
+        )}
       </section>
     );
   }
