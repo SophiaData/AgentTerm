@@ -138,7 +138,25 @@ jobs:
           $env:Path = "$driverDir;$env:USERPROFILE\.cargo\bin;" + $env:Path
           cargo install tauri-driver --version 2.1.0 --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/drive-windows-gui.mjs
+          Write-Output "---- integrity before drive ----"
+          whoami /groups | Select-String "Integrity"
+          # GitHub-hosted Windows runs elevated. WebView2 150+ ignores
+          # WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS in a high-integrity process,
+          # so msedgedriver never gets --remote-debugging-port and reports
+          # "DevToolsActivePort file doesn't exist".
+          # https://github.com/MicrosoftEdge/WebView2Feedback/issues/5645
+          # https://github.com/tauri-apps/tauri/blob/dev/.github/workflows/test-api-e2e.yml
+          winget install --id gerardog.gsudo --exact --accept-source-agreements --accept-package-agreements
+          icacls "$env:GITHUB_WORKSPACE" /grant "Everyone:(OI)(CI)F" | Out-Null
+          icacls "$env:RUNNER_TEMP" /grant "Everyone:(OI)(CI)F" | Out-Null
+          icacls "$env:USERPROFILE\.cargo" /grant "Everyone:(OI)(CI)F" | Out-Null
+          $gsudo = Join-Path $env:ProgramFiles "gsudo\Current\gsudo.exe"
+          if (-not (Test-Path -LiteralPath $gsudo)) {
+            $found = Get-Command gsudo -ErrorAction SilentlyContinue
+            if (-not $found) { throw "gsudo.exe was not installed" }
+            $gsudo = $found.Source
+          }
+          & $gsudo --integrity Medium node scripts/drive-windows-gui.mjs
           exit $LASTEXITCODE
 
       - name: Upload frontend for interaction acceptance
