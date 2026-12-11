@@ -123,6 +123,22 @@ jobs:
         shell: pwsh
         run: pwsh -NoProfile -File scripts/launch-windows-debug.ps1
 
+      - name: Drive Windows Tauri window
+        shell: pwsh
+        run: |
+          $edge = (Get-Item "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe").VersionInfo.ProductVersion
+          Write-Output "EDGE_VERSION $edge"
+          $driverDir = Join-Path $env:RUNNER_TEMP "msedgedriver"
+          New-Item -ItemType Directory -Force -Path $driverDir | Out-Null
+          $zip = Join-Path $driverDir "edgedriver.zip"
+          Invoke-WebRequest -Uri "https://msedgedriver.azureedge.net/$edge/edgedriver_win64.zip" -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $driverDir -Force
+          $env:Path = "$driverDir;$env:USERPROFILE\.cargo\bin;" + $env:Path
+          cargo install tauri-driver --version 2.1.0 --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/drive-windows-gui.mjs
+          exit $LASTEXITCODE
+
       - name: Upload frontend for interaction acceptance
         # actions/upload-artifact v4
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
