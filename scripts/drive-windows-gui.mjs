@@ -463,16 +463,17 @@ try {
           `/session/${session}/execute/sync`,
           {
             script:
-              "const text = document.body ? document.body.innerText : ''; return text.includes('Bot 工作流已保存') ? 'saved' : 'missing';",
+              "const text = document.body ? document.body.innerText : ''; const alert = [...document.querySelectorAll('[role=alert]')].map((node) => node.innerText).join(' | '); return JSON.stringify({saved: text.includes('Bot 工作流已保存'), alert: alert.slice(0, 300), how: ''});",
             args: [],
           },
         );
         record(
           "save-workflow",
-          workflow.status === 200 && workflowText.json?.value === "saved"
+          workflow.status === 200 &&
+            String(workflowText.json?.value || "").includes('"saved":true')
             ? "saved"
             : "not-saved",
-          `click=${workflow.status} notice=${workflowText.json?.value ?? ""}`,
+          `click=${workflow.status} how=${workflow.how} detail=${String(workflowText.json?.value || "").slice(0, 300)}`,
         );
       }
     }
@@ -651,10 +652,33 @@ try {
       ? "still-running"
       : "not-observed";
   }
+  await clickButton(session, "//button[normalize-space()='刷新状态']");
+  await sleep(1000);
+  const refreshed = await wd("POST", `/session/${session}/execute/sync`, {
+    script:
+      "const text = document.body ? document.body.innerText : ''; const at = text.indexOf('当前任务'); const card = at >= 0 ? text.slice(at, at + 900) : ''; const marks = ['待核实','结果待核实','执行中','此步骤未通过','需要人工核实','尚未开始'].filter((item) => text.includes(item)); return marks.join(',') + ' || ' + card;",
+    args: [],
+  });
+  executionText = String(refreshed.json?.value || executionText).replace(
+    /\s+/g,
+    " ",
+  );
+  if (
+    executionText.includes("待核实") ||
+    executionText.includes("结果待核实")
+  ) {
+    executionResult = "recovery-required";
+  } else if (executionText.includes("此步骤未通过")) {
+    executionResult = "failed";
+  } else if (executionText.includes("尚未开始")) {
+    executionResult = "not-started";
+  }
   record("execution", executionResult, executionText.slice(0, 700));
   const ledgerFiles = [
     ...persistedTaskFiles(path.join(root, "localappdata")),
     ...persistedTaskFiles(path.join(root, "appdata")),
+    ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Local"),
+    ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Roaming"),
   ];
   const ledgerNotes = ledgerFiles.map((file) => {
     const phases =
