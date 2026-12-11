@@ -413,8 +413,19 @@ try {
     openedHome.status === 200 ? "clicked" : "click-failed",
     `how=${openedHome.how} http=${openedHome.status} ${openedHome.body}`,
   );
-  if (openedHome.status === 200) await sleep(1500);
-  source = await pageText(session);
+  const shown = await wd("POST", `/session/${session}/execute/sync`, {
+    script:
+      "const button = document.querySelector('button.workspace-new-session'); if (button) button.click(); return document.body ? document.body.innerText.slice(0, 500) : '';",
+    args: [],
+  });
+  const shownText = String(shown.json?.value || "").replace(/\s+/g, " ");
+  record(
+    "open-home-text",
+    shown.status === 200 ? "read" : "failed",
+    `http=${shown.status} ${shownText.slice(0, 300)}`,
+  );
+  await sleep(1500);
+  source = `${shownText}\n${await pageText(session)}`;
   const claude = await find(
     session,
     "xpath",

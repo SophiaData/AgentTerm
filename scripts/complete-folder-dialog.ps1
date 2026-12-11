@@ -7,7 +7,6 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-Add-Type -AssemblyName UIAutomationClient
 if (-not (Test-Path -LiteralPath $Folder)) {
     New-Item -ItemType Directory -Force -Path $Folder | Out-Null
 }
@@ -23,6 +22,8 @@ public class AgentTermWindows {
   [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
   [DllImport("user32.dll")] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hDlg, int nIDDlgItem);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
   public static List<string> TopLevel() {
     var lines = new List<string>();
     EnumProc callback = (hWnd, lParam) => {
@@ -73,74 +74,29 @@ if (-not $chosen) {
 }
 
 Write-Output "DIALOG_HWND $($chosen.Handle.ToInt64()) class=$($chosen.Class) codes=$($chosen.Codes)"
-$dialog = [System.Windows.Automation.AutomationElement]::FromHandle($chosen.Handle)
-$buttonType = [System.Windows.Automation.ControlType]::Button
-$editType = [System.Windows.Automation.ControlType]::Edit
-$buttons = $dialog.FindAll(
-    [System.Windows.Automation.TreeScope]::Descendants,
-    (New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-        $buttonType
-    ))
-)
-$edits = $dialog.FindAll(
-    [System.Windows.Automation.TreeScope]::Descendants,
-    (New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-        $editType
-    ))
-)
-foreach ($button in $buttons) {
-    $codes = -join ($button.Current.Name.ToCharArray() | ForEach-Object { '{0:X4}.' -f [int]$_ })
-    Write-Output "BUTTON codes=$codes"
+# 1148 is the file-name control and 1 is the accept button on a #32770 dialog.
+# The visible UIA names were column headers and Search, not Select Folder.
+$edit = [AgentTermWindows]::GetDlgItem($chosen.Handle, 1148)
+$accept = [AgentTermWindows]::GetDlgItem($chosen.Handle, 1)
+Write-Output "DLG_ITEM edit=$($edit.ToInt64()) accept=$($accept.ToInt64())"
+if ($edit -eq [IntPtr]::Zero -or $accept -eq [IntPtr]::Zero) {
+    Write-Output "DLG_ITEM_MISSING"
+    exit 1
 }
-foreach ($edit in $edits) {
-    $codes = -join ($edit.Current.Name.ToCharArray() | ForEach-Object { '{0:X4}.' -f [int]$_ })
-    Write-Output "EDIT codes=$codes"
-}
-
-$filename = $null
-foreach ($edit in $edits) {
-    $editName = $edit.Current.Name
-    if ($editName -match "File name|Folder") {
-        $filename = $edit
+[void][AgentTermWindows]::SendMessage($edit, 0x000C, [IntPtr]::Zero, $Folder)
+[void][AgentTermWindows]::SendMessage($accept, 0x00F5, [IntPtr]::Zero, $null)
+$closed = $false
+$closeDeadline = (Get-Date).AddSeconds(5)
+while ((Get-Date) -lt $closeDeadline) {
+    if (-not [AgentTermWindows]::IsWindowVisible($chosen.Handle)) {
+        $closed = $true
         break
     }
+    Start-Sleep -Milliseconds 200
 }
-if (-not $filename -and $edits.Count -gt 0) {
-    $filename = $edits.Item($edits.Count - 1)
-}
-if (-not $filename) {
-    Write-Output "FILENAME_EDIT_NOT_FOUND"
+if (-not $closed) {
+    Write-Output "DIALOG_STILL_OPEN"
     exit 1
 }
-
-$valuePattern = $filename.GetCurrentPattern(
-    [System.Windows.Automation.ValuePattern]::Pattern
-)
-try {
-    $valuePattern.SetValue($Folder)
-    Write-Output "FILENAME_SET"
-} catch {
-    Write-Output "FILENAME_SET_FAILED $($_.Exception.Message)"
-    exit 1
-}
-
-$select = $null
-foreach ($button in $buttons) {
-    $plain = ($button.Current.Name -replace '&', '').Trim()
-    if ($plain -match '^(Select Folder|Choose Folder|Open|OK)$') {
-        $select = $button
-        break
-    }
-}
-if (-not $select) {
-    Write-Output "SELECT_BUTTON_NOT_FOUND"
-    exit 1
-}
-$invoke = $select.GetCurrentPattern(
-    [System.Windows.Automation.InvokePattern]::Pattern
-)
-$invoke.Invoke()
-Write-Output "DIALOG_INVOKED"
+Write-Output "DIALOG_CLOSED"
 exit 0
