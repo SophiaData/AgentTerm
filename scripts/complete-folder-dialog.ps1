@@ -26,6 +26,9 @@ public class AgentTermWindows {
   [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hWnd, EnumProc lpEnumFunc, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr SetFocus(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetWindowText")] public static extern int GetWindowTextW(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
   [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessage")] public static extern int GetText(IntPtr hWnd, int msg, int wParam, StringBuilder lParam);
   public static List<string> Children(IntPtr parent) {
@@ -39,6 +42,25 @@ public class AgentTermWindows {
     };
     EnumChildWindows(parent, callback, IntPtr.Zero);
     return lines;
+  }
+  public static List<string> ChildLabels(IntPtr parent) {
+    var lines = new List<string>();
+    EnumProc callback = (hWnd, lParam) => {
+      var klass = new StringBuilder(128);
+      var title = new StringBuilder(512);
+      GetClassName(hWnd, klass, klass.Capacity);
+      GetWindowTextW(hWnd, title, title.Capacity);
+      var text = title.ToString();
+      if (text.Length > 0) lines.Add(klass + "\t" + text);
+      return true;
+    };
+    EnumChildWindows(parent, callback, IntPtr.Zero);
+    return lines;
+  }
+  public static void PressEnter(IntPtr hWnd) {
+    SetFocus(hWnd);
+    PostMessage(hWnd, 0x0100, (IntPtr)0x0D, IntPtr.Zero);
+    PostMessage(hWnd, 0x0101, (IntPtr)0x0D, IntPtr.Zero);
   }
   public static List<string> TopLevel() {
     var lines = new List<string>();
@@ -122,34 +144,45 @@ $readBack = New-Object System.Text.StringBuilder 4096
 [void][AgentTermWindows]::GetText($edit.Handle, 0x000D, $readBack.Capacity, $readBack)
 $applied = $readBack.ToString()
 if ($applied -eq $Folder) {
-    Write-Output "PATH_APPLIED filename-text-is-not-the-selected-folder"
+    Write-Output "PATH_APPLIED"
 } else {
     Write-Output "PATH_NOT_APPLIED length=$($applied.Length)"
 }
-# A folder picker returns the folder it is showing. Navigate there, then accept.
-Add-Type -AssemblyName System.Windows.Forms
-$foreground = [AgentTermWindows]::SetForegroundWindow($chosen.Handle)
-Write-Output "FOREGROUND $foreground"
-if (-not $foreground) {
-    $cancel = $children | Where-Object { $_.Id -eq 2 -and $_.Class -eq "Button" } | Select-Object -First 1
-    if ($cancel) {
-        [void][AgentTermWindows]::SendMessage($cancel.Handle, 0x00F5, [IntPtr]::Zero, $null)
-        Write-Output "DIALOG_CANCELLED"
+# Enter on a path ending in a backslash asks the folder picker to show that
+# folder. Accept only after reading what the dialog is showing, and always
+# close it. Do not use the address-bar shortcut; that left the dialog open.
+function Write-Locations($handle) {
+    foreach ($label in [AgentTermWindows]::ChildLabels($handle)) {
+        if ($label -match "project|Documents|temp|:[\\/]") {
+            Write-Output "LOCATION $label"
+        }
     }
-    Write-Output "PREPARED_FOLDER_NOT_SELECTED"
-    exit 1
 }
-Start-Sleep -Milliseconds 300
-[System.Windows.Forms.SendKeys]::SendWait("%d")
-Start-Sleep -Milliseconds 200
-[System.Windows.Forms.SendKeys]::SendWait("^a")
-[System.Windows.Forms.SendKeys]::SendWait($Folder)
-[System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-Start-Sleep -Milliseconds 1000
-Write-Output "ADDRESS_SENT"
+[void][AgentTermWindows]::SetForegroundWindow($chosen.Handle)
+[void][AgentTermWindows]::SendMessage($edit.Handle, 0x000C, [IntPtr]::Zero, ($Folder + "\"))
+[AgentTermWindows]::PressEnter($edit.Handle)
+Start-Sleep -Milliseconds 1200
 if (-not [AgentTermWindows]::IsWindowVisible($chosen.Handle)) {
-    Write-Output "DIALOG_CLOSED_BY_NAVIGATION"
+    Write-Output "DIALOG_CLOSED_BY_ENTER"
     exit 0
+}
+Write-Locations $chosen.Handle
+$navigated = @([AgentTermWindows]::ChildLabels($chosen.Handle) | Where-Object { $_ -like "*$Folder*" })
+if ($navigated.Count -eq 0) {
+    [void][AgentTermWindows]::SendMessage($edit.Handle, 0x000C, [IntPtr]::Zero, $Folder)
+    [AgentTermWindows]::PressEnter($edit.Handle)
+    Start-Sleep -Milliseconds 1200
+    if (-not [AgentTermWindows]::IsWindowVisible($chosen.Handle)) {
+        Write-Output "DIALOG_CLOSED_BY_SECOND_ENTER"
+        exit 0
+    }
+    Write-Locations $chosen.Handle
+    $navigated = @([AgentTermWindows]::ChildLabels($chosen.Handle) | Where-Object { $_ -like "*$Folder*" })
+}
+if ($navigated.Count -gt 0) {
+    Write-Output "NAVIGATED"
+} else {
+    Write-Output "NAVIGATION_FAILED"
 }
 [void][AgentTermWindows]::SendMessage($accept.Handle, 0x00F5, [IntPtr]::Zero, $null)
 $closed = $false

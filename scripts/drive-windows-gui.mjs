@@ -39,6 +39,32 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function persistedTaskFiles(dir) {
+  const found = [];
+  const walk = (current, depth) => {
+    if (depth > 6) return;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) walk(full, depth + 1);
+      else if (/^agentterm-(main-task-ledger|task-)/.test(entry.name)) {
+        try {
+          found.push({ name: entry.name, text: fs.readFileSync(full, "utf8") });
+        } catch {
+          found.push({ name: entry.name, text: "" });
+        }
+      }
+    }
+  };
+  walk(dir, 0);
+  return found;
+}
+
 async function wd(method, pathname, body) {
   const response = await fetch(`http://127.0.0.1:4444${pathname}`, {
     method,
@@ -220,7 +246,7 @@ try {
     record(
       "fixture-cli",
       "on-path",
-      "claude.cmd answers --version then waits. It is not Claude Code and does not finish a task.",
+      "claude.cmd answers --version, waits, then exits 1. It is not Claude Code and does not finish a task.",
     );
   } else {
     record("fixture-cli", "missing", fixtureCli);
@@ -615,7 +641,42 @@ try {
       ? "still-running"
       : "not-observed";
   }
-  record("execution", executionResult, executionText.slice(0, 500));
+  record("execution", executionResult, executionText.slice(0, 700));
+  const ledgerFiles = persistedTaskFiles(path.join(root, "localappdata"));
+  const ledgerNotes = ledgerFiles.map((file) => {
+    const phases =
+      file.text.match(/recoveryRequired|waitingInput|running|reserved/g) || [];
+    const states =
+      file.text.match(/"state":"(unknown|failed|running|reported|blocked)"/g) ||
+      [];
+    return `${file.name} phases=${[...new Set(phases)].join("|") || "none"} states=${states.join("|") || "none"} workflow=${file.text.includes('"workflow"')}`;
+  });
+  record(
+    "ledger",
+    ledgerNotes.length ? "read" : "missing",
+    ledgerNotes.join(" ; ").slice(0, 700),
+  );
+  if (
+    executionResult === "not-observed" ||
+    executionResult === "still-running"
+  ) {
+    const ledgerText = ledgerFiles.map((file) => file.text).join("\n");
+    if (
+      ledgerText.includes("recoveryRequired") ||
+      ledgerText.includes('"state":"unknown"')
+    ) {
+      executionResult = ledgerText.includes("recoveryRequired")
+        ? "recovery-required"
+        : "unknown";
+    } else if (ledgerText.includes('"state":"failed"')) {
+      executionResult = "failed";
+    }
+    record(
+      "execution-ledger",
+      executionResult,
+      "taken from the persisted task record",
+    );
+  }
   const workerAt = executionText.indexOf("执行 Bot");
   const reviewerAt = executionText.indexOf("审查 Bot");
   record(
@@ -652,7 +713,7 @@ try {
     executionResult,
   );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=${failClosed} outcome=${executionResult}`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} model-success=false`,
   );
   exitCode =
     performed.create &&
