@@ -339,9 +339,9 @@ try {
       ],
       { encoding: "utf8", timeout: 20000 },
     );
-    const dialogText = `${dialog.stdout || ""}\n${dialog.stderr || ""}`
-      .replace(/\s+/g, " ")
-      .slice(0, 700);
+      const dialogText = `${dialog.stdout || ""}\n${dialog.stderr || ""}`
+        .replace(/\s+/g, " ")
+        .slice(-1200);
     if (dialog.status !== 0) {
       const page = (await pageText(session))
         .replace(/<[^>]+>/g, " ")

@@ -118,15 +118,18 @@ if (-not $filename) {
 $valuePattern = $filename.GetCurrentPattern(
     [System.Windows.Automation.ValuePattern]::Pattern
 )
-$valuePattern.SetValue($Folder)
-Write-Output "FILENAME_SET"
+try {
+    $valuePattern.SetValue($Folder)
+    Write-Output "FILENAME_SET"
+} catch {
+    Write-Output "FILENAME_SET_FAILED $($_.Exception.Message)"
+    exit 1
+}
 
 $select = $null
 foreach ($button in $buttons) {
-    $buttonName = $button.Current.Name
-    # 9009 62E9 6587 4EF6 5939 is the Chinese label. Select Folder is the English label.
-    $codes = -join ($buttonName.ToCharArray() | ForEach-Object { '{0:X4}' -f [int]$_ })
-    if ($buttonName -eq "Select Folder" -or $codes -eq "900962E965874EF65939") {
+    $plain = ($button.Current.Name -replace '&', '').Trim()
+    if ($plain -match '^(Select Folder|Choose Folder|Open|OK)$') {
         $select = $button
         break
     }
