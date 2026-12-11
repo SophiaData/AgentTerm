@@ -326,12 +326,19 @@ const AcpMessageRow = memo(function AcpMessageRow({
   return (
     <article className={`acp-message is-${message.role}`}>
       <header className="acp-message-header">
-        <span className="acp-message-role">
-          {message.role === "user"
-            ? "你"
-            : message.role === "assistant"
-              ? toolName
-              : "系统"}
+        <span className="acp-message-author">
+          {message.role === "assistant" ? (
+            <span className="acp-author-avatar" aria-hidden="true">
+              {toolName.slice(0, 1).toUpperCase()}
+            </span>
+          ) : null}
+          <span className="acp-message-role">
+            {message.role === "user"
+              ? "你"
+              : message.role === "assistant"
+                ? toolName
+                : "系统"}
+          </span>
         </span>
         {message.role === "assistant" ? (
           <AcpCopyButton text={message.text} />

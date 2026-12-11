@@ -1,7 +1,9 @@
 use crate::projects::ProjectStore;
 use crate::sessions::SessionManager;
 use crate::task_dispatch::DispatchRuntime;
-use crate::task_document::{ArtifactPreview, Document, DocumentStore, SessionLink, Step, TaskPlan};
+use crate::task_document::{
+    ArtifactPreview, Document, DocumentStore, SessionLink, Step, TaskPlan, WorkflowSpec,
+};
 use crate::task_ledger::{Ledger, LedgerError, Phase, QueueSnapshot, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -868,6 +870,19 @@ pub fn promote_next_queued_workbench_task(
     expected_revision: u64,
 ) -> Result<WorkbenchView, String> {
     state.promote_next(expected_revision)
+}
+
+#[tauri::command(async)]
+pub fn set_workbench_workflow(
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    workflow: WorkflowSpec,
+) -> Result<WorkbenchView, String> {
+    let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
+    store.set_workflow(workflow)?;
+    state.workbench()
 }
 
 #[tauri::command(async)]
@@ -1747,8 +1762,20 @@ mod tests {
                     owner: "owner".into(),
                     scope: "只读".into(),
                     output_dir: project_path.clone(),
-                    steps: vec![],
+                    steps: vec![
+                        Step {
+                            id: "worker".into(),
+                            title: "Worker".into(),
+                            assignee: "worker".into(),
+                        },
+                        Step {
+                            id: "reviewer".into(),
+                            title: "Reviewer".into(),
+                            assignee: "reviewer".into(),
+                        },
+                    ],
                 },
+                workflow: None,
                 events: vec![],
                 artifacts: vec![],
                 evidence: None,

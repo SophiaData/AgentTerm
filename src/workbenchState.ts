@@ -30,8 +30,21 @@ export type EvidenceGate = {
   workerPassed: boolean;
   reviewerPassed: boolean;
 };
+export type WorkflowNode = {
+  id: string;
+  name: string;
+  role: string;
+  cli?: string;
+};
+export type WorkflowEdge = { from: string; to: string };
+export type WorkflowSpec = {
+  nodes: WorkflowNode[];
+  edges: WorkflowEdge[];
+  mode?: string;
+};
 export type TaskDocument = {
   revision: number;
+  workflow?: WorkflowSpec | null;
   evidence?: EvidenceGate | null;
   plan: {
     taskId: string;

@@ -101,79 +101,84 @@ export default function SessionPanel({
   return (
     <section className="session-panel" aria-label="终端会话" hidden={!visible}>
       <div className="session-header">
-        <div className="session-title-group">
-          {editingTitle ? (
-            <form
-              className="session-rename-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void submitRename();
-              }}
-            >
-              <input
-                type="text"
-                className="session-rename-input"
-                aria-label="编辑会话名称"
-                value={draftTitle}
-                maxLength={SESSION_TITLE_MAX_CHARS}
-                disabled={savingTitle}
-                autoFocus
-                onFocus={(event) => event.currentTarget.select()}
-                onChange={(event) => setDraftTitle(event.target.value)}
-                onBlur={() => {
-                  if (canceling.current) {
-                    canceling.current = false;
-                    return;
-                  }
+        <div className="session-header-main">
+          <div className="session-title-group">
+            {editingTitle ? (
+              <form
+                className="session-rename-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
                   void submitRename();
                 }}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    cancelRename();
-                    event.currentTarget.blur();
-                  }
-                }}
-              />
-            </form>
-          ) : (
-            <button
-              type="button"
-              className="session-title"
-              title={`${sessionTitle(session)} · 点击修改名称`}
-              onClick={beginRename}
+              >
+                <input
+                  type="text"
+                  className="session-rename-input"
+                  aria-label="编辑会话名称"
+                  value={draftTitle}
+                  maxLength={SESSION_TITLE_MAX_CHARS}
+                  disabled={savingTitle}
+                  autoFocus
+                  onFocus={(event) => event.currentTarget.select()}
+                  onChange={(event) => setDraftTitle(event.target.value)}
+                  onBlur={() => {
+                    if (canceling.current) {
+                      canceling.current = false;
+                      return;
+                    }
+                    void submitRename();
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      cancelRename();
+                      event.currentTarget.blur();
+                    }
+                  }}
+                />
+              </form>
+            ) : (
+              <button
+                type="button"
+                className="session-title"
+                title={`${sessionTitle(session)} · 点击修改名称`}
+                onClick={beginRename}
+              >
+                {label}
+              </button>
+            )}
+            <span
+              className="session-agent-tag"
+              data-agent={session.toolId}
+              title={session.toolName}
             >
-              {label}
-            </button>
-          )}
-          <span
-            className="session-agent-tag"
-            data-agent={session.toolId}
-            title={session.toolName}
-          >
-            {agentBadgeLabel(session.toolId, session.toolName)}
-          </span>
-          <span
-            className={`badge ${
-              !running
-                ? ""
-                : statusUnknown
-                  ? "badge-attention"
-                  : activity === "working"
-                    ? "badge-working"
-                    : "badge-installed"
-            }`}
-          >
-            {running
-              ? activityLabel(activity, running, statusUnknown)
-              : exitReason
-                ? `已退出：${exitReason}`
-                : "已结束"}
-          </span>
+              {agentBadgeLabel(session.toolId, session.toolName)}
+            </span>
+            <span
+              className={`badge ${
+                !running
+                  ? ""
+                  : statusUnknown
+                    ? "badge-attention"
+                    : activity === "working"
+                      ? "badge-working"
+                      : "badge-installed"
+              }`}
+            >
+              {running
+                ? activityLabel(activity, running, statusUnknown)
+                : exitReason
+                  ? `已退出：${exitReason}`
+                  : "已结束"}
+            </span>
+          </div>
+          <p className="session-context" title={readablePath}>
+            {readablePath}
+          </p>
         </div>
         <button
           type="button"
-          className="ghost-button"
+          className="ghost-button session-close-button"
           onClick={() => (running ? setConfirmClose(true) : onClose())}
           disabled={busy}
         >
@@ -191,9 +196,6 @@ export default function SessionPanel({
           {renameError}
         </p>
       ) : null}
-      <p className="session-context" title={readablePath}>
-        {readablePath}
-      </p>
       {confirmClose && running ? (
         <div className="session-confirm" role="group" aria-label="确认结束会话">
           <span>结束会停止这个 CLI。尚未提交的输入可能丢失。</span>

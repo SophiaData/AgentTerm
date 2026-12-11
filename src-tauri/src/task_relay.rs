@@ -1,7 +1,9 @@
 //! Native-only sequential relay. No frontend dispatch command is enabled yet:
 //! real CLI permission profiles and desktop interaction still need acceptance.
 //! Reports are untrusted proposals, never production approval or task completion.
-use crate::task_document::{AttemptEvent, AttemptState, Document, DocumentStore, StopEvidence};
+use crate::task_document::{
+    AttemptEvent, AttemptState, Document, DocumentStore, StopEvidence, WorkflowSpec,
+};
 use crate::task_ledger::{Ledger, Phase, Snapshot};
 use crate::task_process::{self, ProcessControl, ProcessError, ProcessObservation, ProcessSpec};
 use serde::{Deserialize, Serialize};
@@ -365,6 +367,9 @@ fn run_recorded_with_control_with_binaries(
     {
         return Err(RelayError::InvalidPlan);
     }
+    if let Some(workflow) = document.workflow.as_ref() {
+        return run_recorded_workflow(ledger, ticket, plan, store, workflow, binaries, control);
+    }
     let outcome = run_observed_with_start(
         ledger,
         ticket,
@@ -411,6 +416,223 @@ fn run_recorded_with_control_with_binaries(
         store
             .record_evidence(CHECKER_VERSION, true, true)
             .map_err(RelayError::Document)?;
+    }
+    Ok(outcome)
+}
+
+fn run_recorded_workflow(
+    ledger: &Ledger,
+    ticket: &Ticket,
+    plan: &Plan,
+    store: &DocumentStore,
+    workflow: &WorkflowSpec,
+    binaries: &[PathBuf; 2],
+    control: ProcessControl,
+) -> Result<Outcome, RelayError> {
+    let before = ledger.snapshot().map_err(ledger_error)?;
+    if before.revision != ticket.revision
+        || !before
+            .active
+            .as_ref()
+            .is_some_and(|active| active.phase.is_reserved())
+    {
+        return Err(RelayError::Stale);
+    }
+    let snapshot = phase(ledger, ticket, &before, Phase::Running)?;
+    let mut indegree = workflow
+        .nodes
+        .iter()
+        .map(|node| (node.id.clone(), 0usize))
+        .collect::<std::collections::HashMap<_, _>>();
+    for edge in &workflow.edges {
+        *indegree.get_mut(&edge.to).ok_or(RelayError::InvalidPlan)? += 1;
+    }
+    let mut ready = indegree
+        .iter()
+        .filter(|(_, degree)| **degree == 0)
+        .map(|(id, _)| id.clone())
+        .collect::<Vec<_>>();
+    let mut reports = std::collections::HashMap::<String, Report>::new();
+    let mut sessions = std::collections::HashSet::new();
+    let mut outcome = Outcome {
+        worker: None,
+        reviewer: None,
+        issue: None,
+        snapshot,
+    };
+    while let Some(node_id) = ready.pop() {
+        let node = workflow
+            .nodes
+            .iter()
+            .find(|node| node.id == node_id)
+            .ok_or(RelayError::InvalidPlan)?;
+        let index = workflow
+            .nodes
+            .iter()
+            .position(|item| item.id == node.id)
+            .ok_or(RelayError::InvalidPlan)?;
+        let dispatch = format!(
+            "{}:{}:{index}",
+            ticket.generation, outcome.snapshot.revision
+        );
+        let event_sequence = outcome
+            .snapshot
+            .revision
+            .checked_mul(256)
+            .and_then(|v| v.checked_add((index as u64) * 2))
+            .ok_or(RelayError::InvalidPlan)?;
+        let start = AttemptEvent {
+            id: format!("{dispatch}:start"),
+            sequence: event_sequence,
+            attempt_id: dispatch.clone(),
+            step_id: node.id.clone(),
+            state: AttemptState::Running,
+            summary: "已记录工作流节点执行意图".into(),
+            process_identity: None,
+            stop: None,
+        };
+        store.record(start).map_err(RelayError::Document)?;
+        let role = if node.role.eq_ignore_ascii_case("reviewer") {
+            Role::Reviewer
+        } else {
+            Role::Worker
+        };
+        let upstream = workflow
+            .edges
+            .iter()
+            .filter(|edge| edge.to == node.id)
+            .filter_map(|edge| reports.get(&edge.from))
+            .map(|report| report.summary.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let base_prompt = prompt(ticket, plan, role, &dispatch, None);
+        let prompt_text = base_prompt.replace(
+            "response_contract=",
+            &format!("上游节点报告：{}\nresponse_contract=", upstream),
+        );
+        let cli = if node.cli.eq_ignore_ascii_case("cursor") {
+            Cli::Cursor
+        } else {
+            Cli::Claude
+        };
+        let binary = if cli == Cli::Cursor {
+            &binaries[1]
+        } else {
+            &binaries[0]
+        };
+        let mut identity_error = None;
+        let process_result = task_process::run_with_start_control(
+            cli.spec(binary, &plan.project_dir, prompt_text),
+            plan.timeout,
+            control.clone(),
+            |identity| match store.record_process_identity(&format!("{dispatch}:start"), identity) {
+                Ok(_) => true,
+                Err(error) => {
+                    identity_error = Some(RelayError::Document(error));
+                    false
+                }
+            },
+            || ensure_stop_request(store, &format!("{dispatch}:start")),
+        )
+        .map_err(RelayError::Process);
+        let result = if let Some(error) = identity_error {
+            Err(error)
+        } else {
+            process_result.and_then(|bytes| parse(&bytes, ticket, role, &dispatch))
+        };
+        let (report, session) = match result {
+            Ok(value) => value,
+            Err(error) => {
+                outcome.snapshot = phase_from_current(ledger, ticket, Phase::RecoveryRequired)?;
+                store
+                    .record(AttemptEvent {
+                        id: format!("{dispatch}:result"),
+                        sequence: event_sequence + 1,
+                        attempt_id: dispatch.clone(),
+                        step_id: node.id.clone(),
+                        state: AttemptState::Unknown,
+                        summary: format!("结果待核实：{error:?}"),
+                        process_identity: None,
+                        stop: Some(stop_evidence(&error)),
+                    })
+                    .map_err(RelayError::Document)?;
+                outcome.issue = Some(error);
+                return Ok(outcome);
+            }
+        };
+        if !sessions.insert(session) {
+            outcome.snapshot = phase_from_current(ledger, ticket, Phase::RecoveryRequired)?;
+            store
+                .record(AttemptEvent {
+                    id: format!("{dispatch}:result"),
+                    sequence: event_sequence + 1,
+                    attempt_id: dispatch.clone(),
+                    step_id: node.id.clone(),
+                    state: AttemptState::Unknown,
+                    summary: "节点复用了已有会话，不能作为独立执行".into(),
+                    process_identity: None,
+                    stop: Some(StopEvidence {
+                        requested: false,
+                        confirmed: false,
+                        reason: "节点会话身份重复，状态需核实".into(),
+                    }),
+                })
+                .map_err(RelayError::Document)?;
+            outcome.issue = Some(RelayError::ReusedSession);
+            return Ok(outcome);
+        }
+        let blocked = report.status == ReportStatus::Blocked;
+        let state = match report.status {
+            ReportStatus::Blocked => AttemptState::Blocked,
+            ReportStatus::Fail => AttemptState::Failed,
+            _ => AttemptState::Reported,
+        };
+        store
+            .record(AttemptEvent {
+                id: format!("{dispatch}:result"),
+                sequence: event_sequence + 1,
+                attempt_id: dispatch,
+                step_id: node.id.clone(),
+                state,
+                summary: report.summary.clone(),
+                process_identity: None,
+                stop: Some(StopEvidence {
+                    requested: false,
+                    confirmed: true,
+                    reason: "进程正常退出，工作流节点完成".into(),
+                }),
+            })
+            .map_err(RelayError::Document)?;
+        if role == Role::Worker && outcome.worker.is_none() {
+            outcome.worker = Some(report.clone());
+        }
+        if role == Role::Reviewer && outcome.reviewer.is_none() {
+            outcome.reviewer = Some(report.clone());
+        }
+        reports.insert(node.id.clone(), report);
+        if blocked {
+            break;
+        }
+        for edge in workflow.edges.iter().filter(|edge| edge.from == node.id) {
+            let degree = indegree.get_mut(&edge.to).ok_or(RelayError::InvalidPlan)?;
+            *degree -= 1;
+            if *degree == 0 {
+                ready.push(edge.to.clone());
+            }
+        }
+    }
+    if reports.len() != workflow.nodes.len() {
+        if outcome.issue.is_some()
+            || reports.values().any(|report| {
+                report.status == ReportStatus::Blocked || report.status == ReportStatus::Fail
+            })
+        {
+            outcome.snapshot = phase_from_current(ledger, ticket, Phase::RecoveryRequired)?;
+        } else {
+            return Err(RelayError::InvalidPlan);
+        }
+    } else {
+        outcome.snapshot = phase(ledger, ticket, &outcome.snapshot, Phase::WaitingInput)?;
     }
     Ok(outcome)
 }
@@ -1343,6 +1565,86 @@ fn main() {
         assert_eq!(
             ledger.snapshot().unwrap().active.unwrap().phase,
             Phase::RecoveryRequired
+        );
+    }
+
+    #[test]
+    fn recorded_workflow_runs_topology_and_passes_upstream_report() {
+        let (ledger, ticket, mut plan, _) = fixture();
+        let root = plan.project_dir.canonicalize().unwrap();
+        plan.reviewer = Cli::Cursor;
+        let store = DocumentStore::at(&root, &ticket.task_id, ticket.generation).unwrap();
+        store
+            .create(crate::task_document::TaskPlan {
+                task_id: ticket.task_id.clone(),
+                generation: ticket.generation,
+                project_id: root.to_string_lossy().into_owned(),
+                goal: plan.goal.clone(),
+                owner: "owner".into(),
+                scope: "local".into(),
+                output_dir: root.to_string_lossy().into_owned(),
+                steps: vec![
+                    crate::task_document::Step {
+                        id: "worker".into(),
+                        title: "worker".into(),
+                        assignee: "worker".into(),
+                    },
+                    crate::task_document::Step {
+                        id: "reviewer".into(),
+                        title: "reviewer".into(),
+                        assignee: "reviewer".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        store
+            .set_workflow(WorkflowSpec {
+                nodes: vec![
+                    crate::task_document::WorkflowNode {
+                        id: "worker".into(),
+                        name: "Worker".into(),
+                        role: "Worker".into(),
+                        cli: "claude".into(),
+                    },
+                    crate::task_document::WorkflowNode {
+                        id: "reviewer".into(),
+                        name: "Reviewer".into(),
+                        role: "Reviewer".into(),
+                        cli: "cursor".into(),
+                    },
+                ],
+                edges: vec![crate::task_document::WorkflowEdge {
+                    from: "worker".into(),
+                    to: "reviewer".into(),
+                }],
+                mode: "serial".into(),
+            })
+            .unwrap();
+        let binary = native_fixture();
+        let outcome = run_recorded_with_control_with_binaries(
+            &ledger,
+            &ticket,
+            &plan,
+            &store,
+            &[binary.clone(), binary],
+            ProcessControl::new(),
+        )
+        .unwrap();
+        assert!(outcome.issue.is_none());
+        assert!(outcome.worker.is_some());
+        assert!(outcome.reviewer.is_some());
+        let document = store.snapshot().unwrap();
+        assert_eq!(
+            document
+                .events
+                .iter()
+                .map(|event| event.step_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["worker", "worker", "reviewer", "reviewer"]
+        );
+        assert_eq!(
+            ledger.snapshot().unwrap().active.unwrap().phase,
+            Phase::WaitingInput
         );
     }
 

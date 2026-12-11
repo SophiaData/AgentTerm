@@ -1,0 +1,103 @@
+# AgentTerm Multica/TaroBird IM 工作台返工
+
+- 任务：将第一版 Agent 工作区从工程控制台风返工为 IM 工作台
+- 分支：`feat/agentterm-im-ui`
+- 基线：`c6487c8`
+- 主代理 worktree：本目录
+- Gemini 前端子代理：仅在本 worktree 执行白名单前端实现；未提交、未推送
+- 旧控制台 worktree：`feat/agentterm-ui-multica-orca`，未提交内容未触碰
+
+## 本轮实现
+
+- 默认两栏：左侧项目/Agent 会话联系人列表，中间会话主舞台。
+- 右侧任务/文件/定时 Inspector 默认收起，按需打开；任务/文件/定时互斥。
+- 窄屏 Inspector 从顶栏下方展开，带遮罩和 Escape 关闭；左/右抽屉互斥。
+- 启动空态改为 IM 欢迎卡、Agent 选择卡和项目入口，移除 `>_` / `AGENT WORKSPACE` 主视觉。
+- ACP 消息、工具调用、思考、权限确认和 Composer 使用更轻的 IM 卡片/气泡视觉；底层数据流、审批、停止、IME、滚动和复制逻辑未改。
+- 非 ACP 工具继续使用真实 `TerminalView`；`SessionWorkspace` 保持全部会话挂载，仅 `hidden` 切换。
+- Inspector 使用统一 segmented header；任务状态机、错误降级、恢复和队列逻辑保持原语义。
+- 5 套主题补齐 `--color-surface-sunken`，新增暖灰/中性 IM 表面、圆角、低对比分隔线和 Composer 样式。
+
+## 已验证
+
+- `pnpm install --offline`：成功，仅在本 worktree 链接依赖。
+- `pnpm typecheck`：通过。
+- `pnpm lint`：通过。
+- `pnpm format:check`：通过。
+- 全量前端 Vitest：27 个测试文件、270 条通过。
+- `pnpm build`：通过，Vite 59 modules 构建成功。
+- `pnpm check`：14/14 配置检查通过；Rust/TUI/模板契约均通过。
+- 布局测试已同步到默认 Inspector 收起和 IM 会话列表语义；ACP/终端/任务状态测试保持通过。
+
+## 刻意未验
+
+- 未运行真实 Tauri GUI 截图验收。
+- 未完成 `1100×720` / `720×520` 前台窗口视觉核对。
+- 未完成真实 Claude Code 输入/审批/结束和 DSH ACP 实机验收。
+- 未创建提交、未推送、未合并、未安装。
+
+## 剩余风险
+
+- `src/styles.css` 仍保留历史样式段，IM 覆盖层已生效但后续可再做无行为的样式清理；本轮不扩大范围。
+- 真实 CLI 输入回显/拼接异常仍需桌面复验；若确认属于 Rust/ConPTY/PTY，另开后端任务，不在本 UI 返工中修改。
+
+## Multica 看板候选（2026-12-08，当前工作树）
+
+当前默认首页为浅色任务看板，模块导航、项目树和任务卡片对应真实工作区功能。新建会话入口保留 IM 欢迎页。本次验证以此节为准。
+
+- Windows 前台调试窗口的程序路径已核对到本工作树。实测客户区 1100×720 与 720×520，宽屏读取到一项受阻任务，窄屏定时面板与遮罩位于顶栏下方。
+- 真实窗口已走通两条路径：从项目树打开任务详情再关闭；新建 Claude Code 会话、返回看板、再切回同一会话标签。
+- 新增窄屏 DOM 回归覆盖左右抽屉双向互斥及各自的 Escape 关闭。类型检查、串行 Vitest（27 个文件、272 条测试）通过。此前同一应用代码通过 ESLint 和 Vite 构建。
+- 用户视觉验收、窄屏左右抽屉互斥的实机确认、真实 CLI 输入回显、ACP 审批及任务执行到交付仍待验证。后续复现须避开用户桌面的鼠标、键盘和前台焦点。本地改动未提交、推送、合并或安装。
+- 最后一次抽屉样式修正后，样式解析核对了 720px 宽时左右抽屉及遮罩的 48px 顶部偏移，以及 1100px 宽时右抽屉及遮罩的 56px 顶部偏移。Vite 构建和 17 条界面交互测试通过，最终样式仍待真实窗口点击复验。
+- Windows 原生库串行测试通过 278 项，失败 0 项，忽略 4 项。ACP 握手与权限应答用例向协议状态机喂入测试消息；子进程退出与停止用例启动本地测试程序。任务接力覆盖执行受阻、审核失败保留占用等分支。独立 ConPTY 行读取探针收到完整分段输入和普通退格编辑后的中英文；Ctrl+退格的结果仅限该探针。以上未验证真实 Agent 审批、Claude Code 的输入显示或实际任务交付。
+
+## 单机 Bot 接力视图（2026-12-10）
+
+默认工作区已切换为 Bot 工作流视图。视图读取现有任务账本与文档事件，显示 Worker → Reviewer → 任务结果；节点点击进入任务控制台，沿用现有关联 CLI、受控接力、停止、恢复与人工完成流程。队列显示账本中的排队项。
+
+当前后端固定为本机单主任务顺序接力：同一已关联 Claude Code CLI 引擎启动两个独立只读调用，Reviewer 读取 Worker 报告；不支持 Bot 人设/引擎分别配置、图编辑、多 Worker 并行、跨主机授权或持久 Watch。没有执行本机真实 Agent 工作流；本轮通过 ESLint、TypeScript、Vite build 和串行 Vitest（27 个文件、273 条测试）。现有运行状态、CLI 输入/审批与任务交付仍需端到端验收。
+
+- 2026-12-11 真实验收：隔离 Tauri WebView2 未创建主窗口，GUI 建单/关联/点击路径未验收；未操作用户桌面。直接真实 Claude 单次探针曾返回不符合 Report JSON 的结果。随后临时账本调用现有 run_recorded 成功完成 Worker→Reviewer：4 个 Running/Reported 事件、两个报告均解析成功、终态 WaitingInput。临时测试代码已移除；task_relay 测试 24/24 通过。
+- 2026-12-11 工作流闭环切片：任务文档新增受校验的 WorkflowSpec（节点、CLI、连线、串行模式），支持保存/回读；DAG 拒绝重复节点、非法边和环。受控 relay 按拓扑顺序执行有图任务，把上游报告摘要放入下游提示，并为每节点记录 Running/Reported 或 Unknown；失败进入 RecoveryRequired，旧无图任务仍走兼容 Worker → Reviewer。前端画布支持新增/选中/删除自定义 Bot、编辑名称/角色/CLI、建立连线和保存工作流。Rust library 281 passed、前端 274 passed，Lint、TypeScript、Vite build 通过。
+
+## 会话交接（2026-12-11）
+
+工作树 `E:\AgentTerm\worktrees\agentterm-im-ui`，分支 `feat/agentterm-im-ui`，基线 `c6487c8`。全部改动未暂存、未提交、未推送、未安装。禁止触碰 `E:\AgentTerm\source` 与 `agentterm-ui-multica-orca` 工作树。
+
+### 本轮完成的实现
+
+后端（`src-tauri/src/`）：
+
+- `task_document.rs`：`Document` 新增可选 `workflow` 字段（`WorkflowSpec`：nodes/edges/mode）。`validate_workflow` 限制 2–32 节点、≤128 连线，校验 ID 唯一、边不悬空、无自环、无环。`DocumentStore::workflow()` / `set_workflow()` 支持幂等保存并清除 evidence。
+- `task_document.rs::validate_event`：有图时按 `revision*256 + index*2 + end` 生成事件序号，`step_id` 匹配节点 ID；无图时保持旧的 `revision*2 + end` 且仅允许 `worker`/`reviewer`，旧文档可继续读取。
+- `task_commands.rs`：新增命令 `set_workbench_workflow(taskId, generation, expectedRevision, workflow)`，复用 `current_store` 的归属与版本校验。
+- `lib.rs`：注册 `task_commands::set_workbench_workflow`。
+- `task_relay.rs`：`run_recorded_with_control_with_binaries` 在文档含 `workflow` 时改走 `run_recorded_workflow`——按拓扑顺序执行节点，把上游报告 summary 注入下游提示的 `response_contract` 之前；每节点写 Running/Reported 事件，失败或会话复用写 Unknown 并进入 `RecoveryRequired`，`blocked` 中断下游；旧无图任务不受影响。
+
+前端（`src/`）：
+
+- `workbenchState.ts`：新增 `WorkflowNode` / `WorkflowEdge` / `WorkflowSpec` 类型，`TaskDocument.workflow` 可选。
+- `TaskWorkbench.tsx`：画布支持新增、选中、删除自定义 Bot；选中节点编辑名称/角色/CLI；建立有向连线；`保存工作流` 调用 `set_workbench_workflow`；读取到 `document.workflow` 时回填画布。
+- `styles.css`：新增 `.bot-workflow-actions`、`.bot-canvas*`、`.bot-node-editor` 及窄屏规则。
+- `App.dom.test.tsx`：覆盖画布增删节点、连线、属性编辑、保存入口，以及真实 Worker/Reviewer 节点进入任务控制台。
+
+### 已验证（同一工作树状态）
+
+- `cargo test --manifest-path src-tauri/Cargo.toml --lib --offline -- --test-threads=1`：281 passed，0 failed，4 ignored。含新增 `recorded_workflow_runs_topology_and_passes_upstream_report`（原生 fixture 走两节点图，断言事件顺序为 worker/worker/reviewer/reviewer，终态 `WaitingInput`）、`workflow_survives_reopen_and_rejects_cycles`、`workflow_rejects_cycles_and_accepts_dag`。
+- `pnpm lint`、`pnpm typecheck`、`pnpm exec vitest run --maxWorkers=1`（27 文件 274 条）、`pnpm build`、`git diff --check` 全部通过。
+
+### 未验证 / 已知缺口
+
+- 真实 Tauri GUI 未验收：隔离实例 WebView2 初始化失败（`0xC0000139`，无主窗口），所以建单、关联会话、点击节点、从界面触发执行均未走通。
+- 自定义工作流只在原生 fixture 桩程序上跑通，没有用真实 Claude/Cursor CLI 跑过自定义图；真实 CLI 的旧两节点接力曾单独跑通。
+- 有图执行路径不写 evidence gate（`record_evidence` 仅在旧两节点路径触发），因此不能视作通过验收。
+- 未实现：并行/汇聚语义（当前串行按拓扑逐个执行）、拖拽布局、持久 Watch、跨主机。
+- 前端保存后依赖 `workbench_snapshot` 回读；未做乐观更新失败回滚的 UI 提示验证。
+
+### 建议下一步
+
+1. 修复隔离 Tauri 启动（WebView2 数据目录/依赖），在不动用户桌面前提下完成 GUI 端到端。
+2. 用真实 Claude CLI 跑一次自定义图，核对事件与结果回写。
+3. 为有图路径补 evidence gate 或明确在产品上标注“不产出验收证据”。
+4. 再评估并行执行与拖拽布局，避免在未验证执行链路前扩大画布能力。

@@ -1304,3 +1304,23 @@ PR30最终文档CI44704655402成功；ace5f3ba仅更改串行/可选平台打包
 回显首屏、中文输入、切回任务页再返回后PID和输出保留、结束确认及停止后PID消失有原生UIA/截图证据。两次ASCII输入分别预期CLI_TEST_123、ASCII_1234567890，但截图分别显示CLI_TEST_23、ASCII_234567890：存在缺字符，原因尚未定位，不能将全部输入验收标PASS；也没有真实AI CLI审批/快捷键/恢复证据。用户纠正产品方向后停止测试应用和回显进程。
 
 新的项目/CLI会话工作区修改默认入口，任务记录改辅助抽屉；本轮默认入口与外部会话边界回归已通过，合计前端51项；CI44719966384两端成功，实际包和真实CLI仍待验收。旧布局截图和回显不冒充新工作区验收。全程主Agent顺序实施与自检，无子Agent；已知ASCII问题和已有会话接管仍明确未解决。
+
+## 2026-12-10 · 单机 Worker → Reviewer Bot 工作流视图
+
+- 默认工作区将任务列界面替换为真实账本驱动的单机接力流程：Worker、Reviewer、结果节点从 `workbench_snapshot` 的 active phase、queue 与 document.events 读状态，点击节点进入已有任务控制台；空队列显示建单入口。没有新增执行状态或 Rust 接口。
+- 后端现有 runner 顺序启动 Worker 与 Reviewer 两个独立 CLI 进程，传入只读无工具请求并记录 step_id=worker/reviewer 事件；受控派发目前只接受同项目已关联的 Claude Code 会话，且单主任务占用不释放直至人工核验。
+- UI 回归覆盖节点状态映射和节点进入任务控制台；全量前端 Vitest 27 文件 273 条通过，ESLint、TypeScript、Vite build 和 git diff --check 通过。本轮未运行真实 Tauri 工作流，未验证真实 CLI 审批、写文件或最终交付；未改 Rust。
+- 能力边界：固定单机 Worker→Reviewer 顺序接力与任务队列可视化；没有 Bot 独立人设/引擎配置、自由画布/DAG、并行 worker、跨主机授权或后台 Watch。
+
+## 2026-12-11 · 真实 Bot 接力验收
+
+- 隔离 Tauri 副本已成功编译，但 WebView2 初始化未创建主窗口，因此没有操作用户窗口、鼠标、键盘或桌面焦点；GUI 建单、会话关联和界面触发路径未验收。
+- 直接使用 AgentTerm 实际 Claude 受限参数的单次探针返回了 success envelope，但结果文本不符合本地 `task_relay::parse` 的严格 Report JSON 契约，单次探针因此未进入 Reviewer。
+- 随后使用同一真实 Claude CLI 和临时账本调用现有 `run_recorded`：Worker 与 Reviewer 均返回合规报告，账本持久记录了 `worker`/`reviewer` 各自的 Running、Reported 事件共 4 条，最终主任务阶段为 `WaitingInput`，测试通过。临时验收测试已从源码移除，未修改产品 Rust 代码。
+- 结论：真实本机 Worker → Reviewer runner 已通过；完整 Tauri GUI 建单、关联会话、点击触发到交付仍未验收。
+
+## 2026-12-11 · 可编辑 Bot 画布切片
+
+- 默认 Bot 工作流页新增会话内可编辑画布：可新增、选中、删除自定义 Bot，并从选中节点建立本地有向连线；真实 Worker/Reviewer 节点和任务控制台入口保留。
+- 画布状态当前只在页面会话内保存，后端 runner 仍固定执行 Worker → Reviewer，不执行自定义节点或自定义连线；没有冒充已实现持久化 DAG、并行运行或跨主机协作。
+- 4 条画布/流程入口定向测试通过；完整前端 27 个文件、274 条测试通过，ESLint、TypeScript、Vite build 和 diff 检查通过。

@@ -10,8 +10,14 @@ import * as toolsModule from "./tools/useTools";
 import * as projectsModule from "./projects/useProjects";
 import * as updateRecoveryModule from "./updates/useUpdateRecovery";
 
-const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+const { invoke, snapshot } = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  snapshot: vi.fn(),
+}));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (command: string, ...args: unknown[]) =>
+    command === "workbench_snapshot" ? snapshot() : invoke(command, ...args),
+}));
 const emptyWorkbenchSnapshot = {
   ledger: { revision: 0, generation: 0, active: null },
   document: null,
@@ -55,6 +61,7 @@ const session = {
 };
 
 beforeEach(() => {
+  snapshot.mockResolvedValue(emptyWorkbenchSnapshot);
   invoke.mockResolvedValue(emptyWorkbenchSnapshot);
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
@@ -145,14 +152,191 @@ function mockLauncher(
 }
 
 describe("App interactions", () => {
+  it("keeps narrow drawers mutually exclusive and closes each with Escape", async () => {
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: () => ({
+        matches: true,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+    });
+    mockLauncher(vi.fn(), []);
+    const user = userEvent.setup();
+    render(<App />);
+    const left = screen.getByRole("button", { name: "打开项目与会话栏" });
+    const right = () =>
+      screen.queryByRole("button", { name: "收起右侧辅助面板" });
+    await user.click(left);
+    expect(left.getAttribute("aria-expanded")).toBe("true");
+    await user.click(screen.getByRole("button", { name: "任务" }));
+    expect(left.getAttribute("aria-expanded")).toBe("false");
+    expect(right()).toBeTruthy();
+    await user.click(left);
+    expect(left.getAttribute("aria-expanded")).toBe("true");
+    expect(right()).toBeNull();
+    await user.keyboard("{Escape}");
+    expect(left.getAttribute("aria-expanded")).toBe("false");
+    await user.click(screen.getByRole("button", { name: "任务" }));
+    expect(right()).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(right()).toBeNull();
+  });
+
+  it("edits Bot nodes and connections without changing the real relay status", async () => {
+    mockLauncher(vi.fn(), []);
+    snapshot.mockResolvedValue({
+      ...emptyWorkbenchSnapshot,
+      ledger: {
+        revision: 4,
+        generation: 2,
+        active: {
+          taskId: "task-42",
+          projectId: "E:\\AgentTerm",
+          phase: "running",
+          recoveryRequired: false,
+        },
+      },
+      document: {
+        revision: 1,
+        plan: {
+          taskId: "task-42",
+          generation: 2,
+          projectId: "E:\\AgentTerm",
+          goal: "检查登录流程",
+          owner: "主 Agent",
+          scope: "只读",
+          outputDir: ".",
+          steps: [],
+        },
+        events: [],
+        artifacts: [],
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByText("2 个 Bot · 1 条连线")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "＋ 添加 Bot" }));
+    expect(screen.getByText("3 个 Bot · 1 条连线")).toBeTruthy();
+    expect(screen.getByText("新 Bot")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /新 Bot/ }));
+    await user.clear(screen.getByLabelText("名称"));
+    await user.type(screen.getByLabelText("名称"), "汇总 Bot");
+    expect(screen.getByText("汇总 Bot")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "连接到选中节点" }));
+    expect(screen.getByText("3 个 Bot · 2 条连线")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "保存工作流" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "删除自定义 Bot" }));
+    expect(screen.getByText("2 个 Bot · 1 条连线")).toBeTruthy();
+  });
+
+  it("shows the real sequential worker-reviewer Bot workflow and opens its control panel", async () => {
+    mockLauncher(vi.fn(), []);
+    snapshot.mockResolvedValue({
+      ...emptyWorkbenchSnapshot,
+      ledger: {
+        revision: 4,
+        generation: 2,
+        active: {
+          taskId: "task-42",
+          projectId: "E:\\AgentTerm",
+          phase: "verifying",
+          recoveryRequired: false,
+        },
+      },
+      document: {
+        revision: 3,
+        plan: {
+          taskId: "task-42",
+          generation: 2,
+          projectId: "E:\\AgentTerm",
+          goal: "检查登录流程",
+          owner: "主 Agent",
+          scope: "只读检查",
+          outputDir: ".",
+          steps: [],
+        },
+        events: [
+          {
+            id: "w1",
+            sequence: 1,
+            attemptId: "w1",
+            stepId: "worker",
+            state: "reported",
+            summary: "已列出登录边界",
+          },
+          {
+            id: "r1",
+            sequence: 3,
+            attemptId: "r1",
+            stepId: "reviewer",
+            state: "running",
+            summary: "正在核对执行报告",
+          },
+        ],
+        artifacts: [],
+        sessionLink: {
+          id: "s1",
+          toolId: "claude",
+          toolName: "Claude Code",
+          projectPath: "E:\\AgentTerm",
+        },
+      },
+    });
+    const user = userEvent.setup();
+    const rendered = render(<App />);
+    await waitFor(() => expect(snapshot).toHaveBeenCalled());
+    expect(
+      (await screen.findAllByText("检查登录流程")).length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(rendered.container.querySelector(".bot-flow")).toBeTruthy();
+    expect(screen.getAllByText("执行 Bot").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("审查 Bot").length).toBeGreaterThan(0);
+    expect(screen.getByText("执行意图已登记")).toBeTruthy();
+    expect(screen.getByText(/Reviewer · 新进程/)).toBeTruthy();
+    await user.click(screen.getAllByRole("button", { name: /审查 Bot/ })[1]);
+    expect(
+      await screen.findByRole("complementary", { name: "任务上下文与交付" }),
+    ).toBeTruthy();
+  });
+
+  it("shows queued workflow tasks and switches between workflow and conversations", async () => {
+    mockLauncher(vi.fn(), []);
+    snapshot.mockResolvedValue({
+      ...emptyWorkbenchSnapshot,
+      queue: [
+        {
+          position: 1,
+          state: "queued",
+          requestId: "q1",
+          taskId: "t1",
+          summary: "核对报表",
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    expect(
+      await screen.findByRole("region", { name: "Bot 工作流" }),
+    ).toBeTruthy();
+    expect(screen.getByText("核对报表")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "新建会话" }));
+    expect(screen.queryByRole("region", { name: "Bot 工作流" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Bot 工作流" }));
+    expect(
+      await screen.findByRole("region", { name: "Bot 工作流" }),
+    ).toBeTruthy();
+  });
   it("marks a missing Tauri bridge without claiming task status succeeded", async () => {
     mockLauncher();
-    invoke.mockRejectedValueOnce(
+    snapshot.mockRejectedValueOnce(
       new Error("Cannot read properties of undefined (reading 'invoke')"),
     );
     render(<App />);
 
-    const panel = screen.getByRole("complementary", {
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "任务" }));
+    const panel = await screen.findByRole("complementary", {
       name: "任务上下文与交付",
     });
     const alert = await screen.findByRole("alert");
@@ -164,9 +348,11 @@ describe("App interactions", () => {
 
   it("keeps a real task backend error prominent and retryable", async () => {
     mockLauncher();
-    invoke.mockRejectedValueOnce(new Error("后端任务服务不可用"));
+    snapshot.mockRejectedValueOnce(new Error("后端任务服务不可用"));
     render(<App />);
 
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "任务" }));
     const alert = await screen.findByRole("alert");
     expect(alert.getAttribute("data-bridge-unavailable")).toBeNull();
     expect(alert.textContent).toContain("暂时无法确认任务状态");
@@ -192,7 +378,7 @@ describe("App interactions", () => {
 
   it("shows the authoritative update result", async () => {
     mockLauncher();
-    invoke.mockResolvedValueOnce(emptyWorkbenchSnapshot).mockResolvedValueOnce({
+    invoke.mockResolvedValueOnce({
       currentVersion: "0.2.0-rc.14",
       latestVersion: "0.2.0-rc.14",
       updateAvailable: false,
@@ -215,7 +401,6 @@ describe("App interactions", () => {
   it("renders an inline update card when a new version is available", async () => {
     mockLauncher(vi.fn(), []);
     invoke
-      .mockResolvedValueOnce(emptyWorkbenchSnapshot)
       .mockResolvedValueOnce({
         currentVersion: "0.2.0-rc.14",
         latestVersion: "0.2.0-rc.15",
@@ -290,7 +475,7 @@ describe("App interactions", () => {
       render(<App />);
       expect(swProps.latest?.onOutputActivity).toBeTruthy();
       swProps.latest?.onOutputActivity?.(session.info.id, "正在输出…");
-      expect(await screen.findAllByText("输出中")).toHaveLength(2);
+      expect(await screen.findAllByText("输出中")).toHaveLength(1);
       await waitFor(() => {}, { timeout: 10 });
       vi.advanceTimersByTime(4000);
       await waitFor(() => expect(screen.queryByText("输出中")).toBeNull());
@@ -304,7 +489,6 @@ describe("App interactions", () => {
   it("detects running sessions before updating and allows download-only without exiting", async () => {
     mockLauncher();
     invoke
-      .mockResolvedValueOnce(emptyWorkbenchSnapshot)
       .mockResolvedValueOnce({
         currentVersion: "0.2.0-rc.14",
         latestVersion: "0.2.0-rc.15",
@@ -357,7 +541,6 @@ describe("App interactions", () => {
   it("blocks exit when active work appears during download", async () => {
     mockLauncher(vi.fn(), []);
     invoke
-      .mockResolvedValueOnce(emptyWorkbenchSnapshot)
       .mockResolvedValueOnce({
         currentVersion: "0.2.0-rc.14",
         latestVersion: "0.2.0-rc.15",
@@ -509,20 +692,20 @@ describe("App interactions", () => {
     const user = userEvent.setup();
     const firstRender = render(<App />);
 
-    expect(document.documentElement.dataset.theme).toBe("dark");
-    await user.click(screen.getByRole("button", { name: /切换皮肤/ }));
-    await user.click(screen.getByRole("menuitemradio", { name: /清爽浅白/ }));
-
     expect(document.documentElement.dataset.theme).toBe("light");
-    expect(localStorage.getItem("agentterm-theme")).toBe("light");
-    expect(swProps.latest?.themeId).toBe("light");
+    await user.click(screen.getByRole("button", { name: /切换皮肤/ }));
+    await user.click(screen.getByRole("menuitemradio", { name: /深墨/ }));
+
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(localStorage.getItem("agentterm-theme")).toBe("dark");
+    expect(swProps.latest?.themeId).toBe("dark");
 
     firstRender.unmount();
     render(<App />);
     await waitFor(() =>
-      expect(document.documentElement.dataset.theme).toBe("light"),
+      expect(document.documentElement.dataset.theme).toBe("dark"),
     );
-    expect(swProps.latest?.themeId).toBe("light");
+    expect(swProps.latest?.themeId).toBe("dark");
   });
 
   it("shows DeepSeek Harness ACP action and gates resume on cliSessionId", async () => {
@@ -574,6 +757,7 @@ describe("App interactions", () => {
     const user = userEvent.setup();
     render(<App />);
 
+    await user.click(screen.getByRole("button", { name: "新建会话" }));
     expect(
       screen.getByRole("button", { name: /DeepSeek Harness.*打开 ACP 对话/ }),
     ).toBeTruthy();
@@ -638,6 +822,7 @@ describe("App interactions", () => {
     const user = userEvent.setup();
     render(<App />);
 
+    await user.click(screen.getByRole("button", { name: "新建会话" }));
     expect(screen.getAllByRole("button", { name: "接续对话" })).toHaveLength(
       20,
     );
@@ -678,7 +863,7 @@ describe("App interactions", () => {
     expect(screen.getByRole("button", { name: "展开全部（22）" })).toBeTruthy();
   });
 
-  it("renders agent tags on active sidebar links and workspace tabs", () => {
+  it("renders agent tags on active conversation links", () => {
     mockLauncher(vi.fn(), [
       {
         ...session,
@@ -695,9 +880,7 @@ describe("App interactions", () => {
     const sidebarTag = document.querySelector(
       ".workspace-session-link .session-agent-tag",
     );
-    const tabTag = document.querySelector(".workspace-tab .session-agent-tag");
     expect(sidebarTag?.textContent).toBe("DSH");
-    expect(tabTag?.textContent).toBe("DSH");
-    expect(screen.getAllByText("自定义标题").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("自定义标题").length).toBeGreaterThanOrEqual(1);
   });
 });

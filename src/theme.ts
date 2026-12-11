@@ -11,7 +11,7 @@ export type ThemePreset = {
 };
 
 export const THEME_STORAGE_KEY = "agentterm-theme";
-export const DEFAULT_THEME_ID: ThemeId = "dark";
+export const DEFAULT_THEME_ID: ThemeId = "light";
 
 export const THEMES: readonly ThemePreset[] = [
   {

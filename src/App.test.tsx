@@ -39,35 +39,31 @@ describe("AgentTerm application shell", () => {
     expect(project.id).toBe(path);
   });
 
-  it("starts with projects, agent sessions, and task context in the first-release workspace", () => {
+  it("starts with an IM conversation workspace and a closed Inspector", () => {
     const html = renderToStaticMarkup(<App />);
 
     expect(html).toContain(PRODUCT_NAME);
     expect(html).toContain("项目与会话");
     expect(html).toContain("Agent 会话工作区");
     expect(html).toContain("从一个项目开始");
-    expect(html).toContain("任务上下文");
-    expect(html).toContain('class="ghost-button workspace-icon-action"');
+    expect(html).toContain(">任务</button>");
     expect(html).toContain('aria-label="定时任务"');
-    expect(html).toContain('title="查看或管理 Agent 创建的定时任务"');
     expect(html).toContain("工具状态");
     expect(html).toContain("重新检测 CLI 工具");
-    expect(html.match(/role="separator"/g)).toHaveLength(2);
+    expect(html.match(/role="separator"/g)).toHaveLength(1);
     expect(html).toContain('aria-label="调整项目栏宽度"');
-    expect(html).toContain('aria-label="调整右侧面板宽度"');
-    expect(html).toContain('tabindex="0"');
+    expect(html).not.toContain('aria-label="调整右侧面板宽度"');
+    expect(html).not.toContain('aria-label="任务上下文与交付"');
     expect(html).not.toContain("启用任务记录");
     expect(html).not.toContain("保存任务计划");
-    expect(html).toContain("正在读取任务");
     expect(html).not.toContain("Tauri 2");
   });
 
-  it("keeps external sessions explicit and makes task context the default side panel", () => {
+  it("keeps external sessions explicit and makes task Inspector opt-in", () => {
     const html = renderToStaticMarkup(<App />);
     expect(html).toContain("外部终端中的已有会话尚未接管");
-    expect(html).toContain('aria-label="任务上下文与交付"');
-    expect(html).toContain('aria-label="关闭任务记录"');
-    expect(html).toContain("任务上下文");
+    expect(html).toContain(">任务</button>");
+    expect(html).not.toContain('aria-label="任务上下文与交付"');
     expect(html).not.toContain('aria-label="项目文件"');
   });
 
@@ -121,11 +117,9 @@ describe("AgentTerm application shell", () => {
       `id="pane-${second.info.id}" role="tabpanel" aria-labelledby="tab-${second.info.id}"`,
     );
     expect(html.match(/aria-selected="true"/g)).toHaveLength(1);
-    expect(html.match(/class="workspace-tab-item"/g)).toHaveLength(2);
-    expect(html.match(/class="workspace-tab-close"/g)).toHaveLength(2);
-    expect(html).not.toContain(
-      '<span class="workspace-tab-close" role="button"',
-    );
+    expect(html.match(/role="tab"/g)).toHaveLength(2);
+    expect(html).toContain('class="im-thread-row');
+    expect(html).toContain('class="im-thread-close"');
     expect(html).toContain('aria-label="打开项目与会话栏"');
     store.showLauncher();
     const launcherHtml = render();

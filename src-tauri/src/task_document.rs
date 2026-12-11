@@ -123,9 +123,37 @@ pub struct EvidenceGate {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkflowNode {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    #[serde(default)]
+    pub cli: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkflowEdge {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkflowSpec {
+    pub nodes: Vec<WorkflowNode>,
+    pub edges: Vec<WorkflowEdge>,
+    #[serde(default)]
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Document {
     pub revision: u64,
     pub plan: TaskPlan,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<WorkflowSpec>,
     pub events: Vec<AttemptEvent>,
     pub artifacts: Vec<Artifact>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -237,6 +265,7 @@ impl DocumentStore {
         let document = Document {
             revision: 1,
             plan,
+            workflow: None,
             events: vec![],
             artifacts: vec![],
             evidence: None,
@@ -253,6 +282,20 @@ impl DocumentStore {
     pub fn snapshot(&self) -> Result<Document, String> {
         let _guard = self.lock(false)?;
         read(&mut self.open()?)
+    }
+    pub fn workflow(&self) -> Result<Option<WorkflowSpec>, String> {
+        Ok(self.snapshot()?.workflow)
+    }
+    pub fn set_workflow(&self, workflow: WorkflowSpec) -> Result<Document, String> {
+        validate_workflow(&workflow)?;
+        self.update(|document| {
+            if document.workflow.as_ref() == Some(&workflow) {
+                return Ok(false);
+            }
+            document.workflow = Some(workflow);
+            document.evidence = None;
+            Ok(true)
+        })
     }
 
     /// Associates one real AgentTerm session with the task record. The link is
@@ -319,7 +362,7 @@ impl DocumentStore {
     /// Native scheduler only. Renderer commands cannot inject run/report events.
     pub fn record(&self, event: AttemptEvent) -> Result<Document, String> {
         self.update(|document| {
-            validate_event(&event, &document.plan)?;
+            validate_event(&event, &document.plan, document.workflow.as_ref())?;
             if let Some(existing) = document.events.iter().find(|item| item.id == event.id) {
                 if existing == &event {
                     return Ok(false);
@@ -583,6 +626,59 @@ fn validate_plan(plan: &TaskPlan) -> Result<(), String> {
     }
     Ok(())
 }
+fn validate_workflow(workflow: &WorkflowSpec) -> Result<(), String> {
+    if workflow.nodes.len() < 2 || workflow.nodes.len() > 32 || workflow.edges.len() > 128 {
+        return Err(invalid());
+    }
+    let ids = workflow
+        .nodes
+        .iter()
+        .map(|node| node.id.as_str())
+        .collect::<std::collections::HashSet<_>>();
+    if ids.len() != workflow.nodes.len()
+        || workflow.nodes.iter().any(|node| {
+            !text(&node.id, 120)
+                || !text(&node.name, 240)
+                || !text(&node.role, 120)
+                || (!node.cli.is_empty() && !text(&node.cli, 120))
+        })
+        || workflow.edges.iter().any(|edge| {
+            edge.from == edge.to
+                || !ids.contains(edge.from.as_str())
+                || !ids.contains(edge.to.as_str())
+        })
+    {
+        return Err(invalid());
+    }
+    let mut indegree = ids
+        .iter()
+        .map(|id| ((*id).to_string(), 0usize))
+        .collect::<std::collections::HashMap<_, _>>();
+    for edge in &workflow.edges {
+        *indegree.get_mut(&edge.to).ok_or_else(invalid)? += 1;
+    }
+    let mut queue = indegree
+        .iter()
+        .filter(|(_, degree)| **degree == 0)
+        .map(|(id, _)| id.clone())
+        .collect::<Vec<_>>();
+    let mut visited = 0usize;
+    while let Some(id) = queue.pop() {
+        visited += 1;
+        for edge in workflow.edges.iter().filter(|edge| edge.from == id) {
+            let degree = indegree.get_mut(&edge.to).ok_or_else(invalid)?;
+            *degree -= 1;
+            if *degree == 0 {
+                queue.push(edge.to.clone());
+            }
+        }
+    }
+    if visited != ids.len() {
+        return Err("工作流连线不能形成循环".into());
+    }
+    Ok(())
+}
+
 fn validate_roots(plan: &TaskPlan) -> Result<PathBuf, String> {
     let project = Path::new(&plan.project_id);
     let output = Path::new(&plan.output_dir);
@@ -598,28 +694,54 @@ fn validate_roots(plan: &TaskPlan) -> Result<PathBuf, String> {
     }
     Ok(output.to_path_buf())
 }
-fn validate_event(event: &AttemptEvent, plan: &TaskPlan) -> Result<(), String> {
+fn validate_event(
+    event: &AttemptEvent,
+    plan: &TaskPlan,
+    workflow: Option<&WorkflowSpec>,
+) -> Result<(), String> {
     let parts: Vec<&str> = event.attempt_id.split(':').collect();
     if parts.len() != 3
         || parts[0].parse::<u64>().ok() != Some(plan.generation)
-        || !matches!(event.step_id.as_str(), "worker" | "reviewer")
         || !text(&event.summary, 8192)
     {
         return Err(invalid());
     }
     let revision = parts[1].parse::<u64>().map_err(|_| invalid())?;
-    let role = if event.step_id == "worker" { "0" } else { "1" };
+    let index = parts[2].parse::<usize>().map_err(|_| invalid())?;
     let end = event.state != AttemptState::Running;
-    let sequence = revision
-        .checked_mul(2)
-        .and_then(|v| v.checked_add(u64::from(end)))
-        .ok_or_else(invalid)?;
+    let sequence = if let Some(spec) = workflow {
+        let node_index = spec
+            .nodes
+            .iter()
+            .position(|node| node.id == event.step_id)
+            .ok_or_else(invalid)?;
+        if node_index != index {
+            return Err(invalid());
+        }
+        revision
+            .checked_mul(256)
+            .and_then(|v| v.checked_add((index as u64).checked_mul(2)?))
+            .and_then(|v| v.checked_add(u64::from(end)))
+            .ok_or_else(invalid)?
+    } else {
+        if !matches!(event.step_id.as_str(), "worker" | "reviewer") {
+            return Err(invalid());
+        }
+        let expected = if event.step_id == "worker" { 0 } else { 1 };
+        if index != expected {
+            return Err(invalid());
+        }
+        revision
+            .checked_mul(2)
+            .and_then(|v| v.checked_add(u64::from(end)))
+            .ok_or_else(invalid)?
+    };
     let id = format!(
         "{}:{}",
         event.attempt_id,
         if end { "result" } else { "start" }
     );
-    if revision == 0 || parts[2] != role || event.sequence != sequence || event.id != id {
+    if revision == 0 || event.sequence != sequence || event.id != id {
         return Err(invalid());
     }
     if let Some(identity) = &event.process_identity {
@@ -666,6 +788,9 @@ fn validate_session_link(link: &SessionLink) -> Result<(), String> {
 }
 fn validate_document(document: &Document) -> Result<(), String> {
     validate_plan(&document.plan)?;
+    if let Some(workflow) = &document.workflow {
+        validate_workflow(workflow)?;
+    }
     if document.revision == 0
         || document.events.len() > 128
         || document.artifacts.len() > 32
@@ -712,7 +837,7 @@ fn validate_document(document: &Document) -> Result<(), String> {
     }
     let mut previous = 0;
     for event in &document.events {
-        validate_event(event, &document.plan)?;
+        validate_event(event, &document.plan, document.workflow.as_ref())?;
         if event.sequence <= previous {
             return Err(invalid());
         }
@@ -913,6 +1038,50 @@ fn artifact_bytes(plan: &TaskPlan, relative: &str) -> Result<(PathBuf, Vec<u8>),
 mod tests {
     use super::*;
     use std::io::Write;
+    #[test]
+    fn workflow_rejects_cycles_and_accepts_dag() {
+        let valid = WorkflowSpec {
+            nodes: vec![
+                WorkflowNode {
+                    id: "a".into(),
+                    name: "A".into(),
+                    role: "worker".into(),
+                    cli: "claude".into(),
+                },
+                WorkflowNode {
+                    id: "b".into(),
+                    name: "B".into(),
+                    role: "reviewer".into(),
+                    cli: "claude".into(),
+                },
+                WorkflowNode {
+                    id: "c".into(),
+                    name: "C".into(),
+                    role: "result".into(),
+                    cli: "claude".into(),
+                },
+            ],
+            edges: vec![
+                WorkflowEdge {
+                    from: "a".into(),
+                    to: "b".into(),
+                },
+                WorkflowEdge {
+                    from: "b".into(),
+                    to: "c".into(),
+                },
+            ],
+            mode: "manual".into(),
+        };
+        assert!(validate_workflow(&valid).is_ok());
+        let mut cyclic = valid.clone();
+        cyclic.edges.push(WorkflowEdge {
+            from: "c".into(),
+            to: "a".into(),
+        });
+        assert!(validate_workflow(&cyclic).is_err());
+    }
+
     fn fixture() -> (DocumentStore, TaskPlan) {
         let root = std::env::temp_dir().canonicalize().unwrap();
         let id = format!(
@@ -962,6 +1131,55 @@ mod tests {
             stop: None,
         }
     }
+    #[test]
+    fn workflow_survives_reopen_and_rejects_cycles() {
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        let workflow = WorkflowSpec {
+            nodes: vec![
+                WorkflowNode {
+                    id: "worker".into(),
+                    name: "执行".into(),
+                    role: "Worker".into(),
+                    cli: "claude".into(),
+                },
+                WorkflowNode {
+                    id: "reviewer".into(),
+                    name: "审查".into(),
+                    role: "Reviewer".into(),
+                    cli: "claude".into(),
+                },
+                WorkflowNode {
+                    id: "result".into(),
+                    name: "结果".into(),
+                    role: "Result".into(),
+                    cli: "claude".into(),
+                },
+            ],
+            edges: vec![
+                WorkflowEdge {
+                    from: "worker".into(),
+                    to: "reviewer".into(),
+                },
+                WorkflowEdge {
+                    from: "reviewer".into(),
+                    to: "result".into(),
+                },
+            ],
+            mode: "manual".into(),
+        };
+        let saved = store.set_workflow(workflow.clone()).unwrap();
+        assert_eq!(saved.workflow, Some(workflow));
+        assert_eq!(
+            DocumentStore::at(store.path.parent().unwrap(), &saved.plan.task_id, 1)
+                .unwrap()
+                .snapshot()
+                .unwrap()
+                .workflow,
+            saved.workflow
+        );
+    }
+
     #[test]
     fn plan_survives_reopen_and_cannot_be_overwritten() {
         let (store, plan) = fixture();

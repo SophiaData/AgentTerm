@@ -986,7 +986,13 @@ export default function TaskWorkbench({
   onAddProject,
   onRefreshProjects,
   currentSession,
+  onOpenBoardCard,
+  onBoardView,
+  boardPaused = false,
 }: {
+  boardPaused?: boolean;
+  onBoardView?: (snapshot: WorkbenchView | null) => void;
+  onOpenBoardCard?: () => void;
   projects: Project[];
   projectBusy: boolean;
   projectError: string | null;
@@ -998,12 +1004,99 @@ export default function TaskWorkbench({
 }) {
   const [view, setView] = useState<WorkbenchView | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
+  useEffect(() => {
+    onBoardView?.(readError ? null : view);
+  }, [view, readError, onBoardView]);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [updated, setUpdated] = useState<string | null>(null);
+  const [botNodes, setBotNodes] = useState(() => [
+    { id: "worker", name: "执行 Bot", role: "Worker" },
+    { id: "reviewer", name: "审查 Bot", role: "Reviewer" },
+  ]);
+  const [botEdges, setBotEdges] = useState(() => [
+    { from: "worker", to: "reviewer" },
+  ]);
+  const [selectedBot, setSelectedBot] = useState<string | null>(null);
+  const [botDraft, setBotDraft] = useState({
+    name: "",
+    role: "自定义",
+    cli: "claude",
+  });
+  useEffect(() => {
+    const node = botNodes.find((item) => item.id === selectedBot);
+    if (node) setBotDraft({ name: node.name, role: node.role, cli: "claude" });
+  }, [selectedBot, botNodes]);
+  useEffect(() => {
+    if (!view?.document?.workflow) return;
+    setBotNodes(
+      view.document.workflow.nodes.map((node) => ({
+        id: node.id,
+        name: node.name,
+        role: node.role,
+        cli: node.cli || "claude",
+      })),
+    );
+    setBotEdges(view.document.workflow.edges);
+  }, [view?.document?.revision]);
+  const addBot = () => {
+    const id = `bot-${Date.now()}`;
+    setBotNodes((nodes) => [...nodes, { id, name: "新 Bot", role: "自定义" }]);
+    setSelectedBot(id);
+  };
+  const connectSelected = () => {
+    if (!selectedBot) return;
+    const target = botNodes.find((node) => node.id !== selectedBot);
+    if (
+      !target ||
+      botEdges.some(
+        (edge) => edge.from === selectedBot && edge.to === target.id,
+      )
+    )
+      return;
+    setBotEdges((edges) => [...edges, { from: selectedBot, to: target.id }]);
+  };
+  const removeBot = () => {
+    if (!selectedBot || selectedBot === "worker" || selectedBot === "reviewer")
+      return;
+    setBotNodes((nodes) => nodes.filter((node) => node.id !== selectedBot));
+    setBotEdges((edges) =>
+      edges.filter(
+        (edge) => edge.from !== selectedBot && edge.to !== selectedBot,
+      ),
+    );
+    setSelectedBot(null);
+  };
+  const updateBotDraft = (field: "name" | "role" | "cli", value: string) => {
+    if (!selectedBot) return;
+    setBotDraft((draft) => ({ ...draft, [field]: value }));
+    setBotNodes((nodes) =>
+      nodes.map((node) =>
+        node.id === selectedBot ? { ...node, [field]: value } : node,
+      ),
+    );
+  };
+  const saveWorkflow = async () => {
+    if (!view?.ledger.active) return;
+    setBusy(true);
+    try {
+      const next = await invoke<WorkbenchView>("set_workbench_workflow", {
+        taskId: view.ledger.active.taskId,
+        generation: view.ledger.generation,
+        expectedRevision: view.ledger.revision,
+        workflow: { nodes: botNodes, edges: botEdges, mode: "serial" },
+      });
+      setView(next);
+      setNotice("Bot 工作流已保存");
+    } catch (cause) {
+      setActionError(message(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
   const order = useRef(requestOrder());
   const mutation = useRef(false);
   const reading = useRef(false);
@@ -1011,12 +1104,21 @@ export default function TaskWorkbench({
   const statusPoll = useRef<ReturnType<typeof setInterval> | null>(null);
   const statusPollInFlight = useRef(false);
   const load = useCallback(async (): Promise<boolean> => {
+    if (boardPaused) return false;
     const request = order.current.next();
     reading.current = true;
     setLoading(true);
     setPreview(null);
     try {
-      const next: unknown = await invoke<WorkbenchView>("workbench_snapshot");
+      let next: unknown;
+      try {
+        next = await invoke<WorkbenchView>("workbench_snapshot");
+      } catch (cause) {
+        if (!message(cause).includes("账本正在被另一操作占用")) throw cause;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        if (!mounted.current || !order.current.current(request)) return false;
+        next = await invoke<WorkbenchView>("workbench_snapshot");
+      }
       if (!mounted.current || !order.current.current(request)) return false;
       if (!isWorkbenchSnapshot(next)) {
         throw new Error("任务状态返回格式无效，请重新读取");
@@ -1041,7 +1143,7 @@ export default function TaskWorkbench({
         setLoading(false);
       }
     }
-  }, []);
+  }, [boardPaused]);
   const stopStatusPolling = useCallback(() => {
     if (statusPoll.current !== null) {
       clearInterval(statusPoll.current);
@@ -1074,9 +1176,10 @@ export default function TaskWorkbench({
       statusPollInFlight.current = false;
     }
   }, []);
-  const pollingTask = view?.dispatchActive
-    ? view.ledger.active?.taskId
-    : undefined;
+  const pollingTask =
+    !boardPaused && view?.dispatchActive
+      ? view.ledger.active?.taskId
+      : undefined;
   useEffect(() => {
     if (!pollingTask) return;
     statusPoll.current = setInterval(() => void pollStatus(), 350);
@@ -1169,6 +1272,256 @@ export default function TaskWorkbench({
   const needsSetup = readError?.includes("尚未初始化");
   const bridgeUnavailable =
     readError !== null && isTauriBridgeUnavailable(readError);
+  if (onOpenBoardCard) {
+    const document = view?.document;
+    const attempts = latestAttempts(document?.events ?? []);
+    const latest = (stepId: string) =>
+      attempts.filter((event) => event.stepId === stepId).at(-1);
+    const stateLabel = (stepId: string, fallback: string) => {
+      const event = latest(stepId);
+      return event ? attemptLabels[event.state] : fallback;
+    };
+    const stateSummary = (stepId: string) => latest(stepId)?.summary;
+    const reviewerFallback =
+      latest("worker")?.state === "blocked"
+        ? "执行 Bot 受阻 · 审查未启动"
+        : active?.phase === "verifying"
+          ? "等待执行结果"
+          : "等待执行 Bot";
+    const queue = view?.queue ?? [];
+    return (
+      <section
+        className="bot-workflow"
+        aria-label="Bot 工作流"
+        aria-busy={loading}
+      >
+        <header className="bot-workflow-head">
+          <div>
+            <p className="eyebrow">Bot 工作流</p>
+            <h1>
+              {document?.plan.goal ||
+                (active ? active.taskId : "把任务交给两个 Bot 顺序完成")}
+            </h1>
+            <p>
+              同一 Claude Code 引擎分两次独立只读调用：Worker →
+              Reviewer；结果回写同一任务记录。
+            </p>
+          </div>
+          <div className="bot-workflow-actions">
+            <button className="ghost-button" onClick={addBot}>
+              ＋ 添加 Bot
+            </button>
+            <button
+              className="ghost-button"
+              disabled={!selectedBot}
+              onClick={connectSelected}
+            >
+              连接到选中节点
+            </button>
+            <button
+              className="ghost-button"
+              disabled={
+                !selectedBot ||
+                selectedBot === "worker" ||
+                selectedBot === "reviewer"
+              }
+              onClick={removeBot}
+            >
+              删除自定义 Bot
+            </button>
+            <button
+              className="ghost-button"
+              disabled={!active || busy}
+              onClick={() => void saveWorkflow()}
+            >
+              保存工作流
+            </button>
+            <button className="primary-button" onClick={onOpenBoardCard}>
+              打开任务控制台
+            </button>
+          </div>
+        </header>
+        {readError ? (
+          <div className="board-error" role="status" title={readError}>
+            {needsSetup ? "任务记录尚未初始化" : "工作流读取失败"}
+            <button onClick={() => void load()}>重试</button>
+          </div>
+        ) : null}
+        {!active && queue.length === 0 ? (
+          <div className="bot-workflow-empty">
+            <strong>还没有运行中的 Bot 工作流</strong>
+            <span>
+              打开任务控制台，保存目标后即可关联当前 CLI 会话并开始执行。
+            </span>
+          </div>
+        ) : null}
+        {queue.length > 0 ? (
+          <section className="bot-queue" aria-label="排队中的 Bot 任务">
+            <strong>排队中</strong>
+            {queue.map((item) => (
+              <button key={item.requestId} onClick={onOpenBoardCard}>
+                <span>{item.summary || item.taskId}</span>
+                <small>{queueStateLabel(item.state)}</small>
+              </button>
+            ))}
+          </section>
+        ) : null}
+        <section className="bot-canvas" aria-label="可编辑 Bot 画布">
+          <div className="bot-canvas-toolbar">
+            <span>拖拽式工作流 · 当前运行器固定执行 Worker → Reviewer</span>
+            <small>
+              {botNodes.length} 个 Bot · {botEdges.length} 条连线
+            </small>
+          </div>
+          <div className="bot-canvas-nodes">
+            {botNodes.map((node) => {
+              const isCore = node.id === "worker" || node.id === "reviewer";
+              const summary = stateSummary(node.id);
+              return (
+                <button
+                  key={node.id}
+                  className={`bot-node bot-node-canvas ${node.id === "worker" ? "bot-node-source" : node.id === "reviewer" ? "bot-node-review" : "bot-node-custom"} ${selectedBot === node.id ? "bot-node-selected" : ""}`}
+                  onClick={() => setSelectedBot(node.id)}
+                  aria-pressed={selectedBot === node.id}
+                >
+                  <span className="bot-avatar">{node.role.slice(0, 1)}</span>
+                  <div>
+                    <small>
+                      {node.role}
+                      {isCore ? " · 真实接力" : " · 可编辑"}
+                    </small>
+                    <strong>{node.name}</strong>
+                    <span>
+                      {summary ||
+                        (isCore
+                          ? stateLabel(node.id, "等待运行")
+                          : "未绑定运行器")}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+          {selectedBot ? (
+            <div className="bot-node-editor" aria-label="Bot 节点属性">
+              <label>
+                名称
+                <input
+                  value={botDraft.name}
+                  onChange={(event) =>
+                    updateBotDraft("name", event.target.value)
+                  }
+                />
+              </label>
+              <label>
+                角色
+                <input
+                  value={botDraft.role}
+                  onChange={(event) =>
+                    updateBotDraft("role", event.target.value)
+                  }
+                />
+              </label>
+              <label>
+                CLI
+                <select
+                  value={botDraft.cli}
+                  onChange={(event) =>
+                    updateBotDraft("cli", event.target.value)
+                  }
+                >
+                  <option value="claude">Claude</option>
+                  <option value="cursor">Cursor</option>
+                </select>
+              </label>
+            </div>
+          ) : null}
+          <div className="bot-canvas-edges" aria-label="Bot 连线">
+            {botEdges.map((edge) => (
+              <span key={`${edge.from}-${edge.to}`} className="bot-canvas-edge">
+                {botNodes.find((node) => node.id === edge.from)?.name ||
+                  edge.from}{" "}
+                <b>→</b>{" "}
+                {botNodes.find((node) => node.id === edge.to)?.name || edge.to}
+              </span>
+            ))}
+          </div>
+        </section>
+        {active ? (
+          <div className="bot-flow" aria-label="Bot 执行链路">
+            <button
+              className="bot-node bot-node-source"
+              onClick={onOpenBoardCard}
+            >
+              <span className="bot-avatar">主</span>
+              <div>
+                <small>
+                  Bot 01 · Worker ·{" "}
+                  {document?.sessionLink?.toolName || "本机 CLI"}
+                </small>
+                <strong>执行 Bot</strong>
+                <span>
+                  {stateLabel(
+                    "worker",
+                    isReservation(active.phase) ? "等待开始" : "执行任务",
+                  )}
+                </span>
+                {stateSummary("worker") ? (
+                  <span className="bot-node-summary">
+                    {stateSummary("worker")}
+                  </span>
+                ) : null}
+              </div>
+            </button>
+            <span className="bot-edge" aria-hidden="true">
+              →
+            </span>
+            <button
+              className="bot-node bot-node-review"
+              onClick={onOpenBoardCard}
+            >
+              <span className="bot-avatar">审</span>
+              <div>
+                <small>Bot 02 · Reviewer · 新进程</small>
+                <strong>审查 Bot</strong>
+                <span>{stateLabel("reviewer", reviewerFallback)}</span>
+                {stateSummary("reviewer") ? (
+                  <span className="bot-node-summary">
+                    {stateSummary("reviewer")}
+                  </span>
+                ) : null}
+              </div>
+            </button>
+            <span className="bot-edge" aria-hidden="true">
+              →
+            </span>
+            <button
+              className="bot-node bot-node-result"
+              onClick={onOpenBoardCard}
+            >
+              <span className="bot-avatar">✓</span>
+              <div>
+                <small>任务结果</small>
+                <strong>{phaseLabels[active.phase] || active.phase}</strong>
+                <span>
+                  {active.recoveryRequired
+                    ? "需要人工核实"
+                    : document
+                      ? "结果写入任务记录"
+                      : "等待计划"}
+                </span>
+                {stateSummary("reviewer") || stateSummary("worker") ? (
+                  <span className="bot-node-summary">
+                    {stateSummary("reviewer") || stateSummary("worker")}
+                  </span>
+                ) : null}
+              </div>
+            </button>
+          </div>
+        ) : null}
+      </section>
+    );
+  }
   return (
     <section
       className="workbench"
@@ -1176,19 +1529,21 @@ export default function TaskWorkbench({
       aria-busy={loading || busy}
     >
       <div className="workbench-header">
-        <div>
-          <h1 id="workbench-title">任务</h1>
+        <div className="workbench-header-copy">
+          <div className="workbench-header-title-row">
+            <h1 id="workbench-title">任务</h1>
+            <span className="occupancy">
+              <span className={`status-dot ${active ? "occupied" : ""}`} />
+              {readError || !view
+                ? "状态待确认"
+                : active
+                  ? "1 项当前任务"
+                  : "可以安排新任务"}
+            </span>
+          </div>
           <p className="tool-detail">计划、执行和交付都在这里。</p>
         </div>
         <div className="workbench-toolbar">
-          <span className="occupancy">
-            <span className={`status-dot ${active ? "occupied" : ""}`} />
-            {readError || !view
-              ? "状态待确认"
-              : active
-                ? "1 项当前任务"
-                : "可以安排新任务"}
-          </span>
           <button
             className="ghost-button"
             disabled={busy || loading}
