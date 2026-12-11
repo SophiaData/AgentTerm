@@ -748,7 +748,15 @@ try {
     executionResult === "not-observed" ||
     executionResult === "still-running"
   ) {
-    const ledgerText = ledgerFiles.map((file) => file.text).join("\n");
+    const ledgerText = ledgerFiles
+      .filter(
+        (file) =>
+          file.name === "agentterm-main-task-ledger.log" ||
+          file.text.includes("核对界面是否能保存任务") ||
+          file.text.includes("agentterm-gui-drive"),
+      )
+      .map((file) => file.text)
+      .join("\n");
     if (
       ledgerText.includes("recoveryRequired") ||
       ledgerText.includes('"state":"unknown"')
@@ -765,7 +773,15 @@ try {
       "taken from the persisted task record",
     );
   }
-  const storedDocuments = latestTaskDocuments(ledgerFiles);
+  const storedDocuments = latestTaskDocuments(ledgerFiles).filter(
+    ({ document }) => {
+      const plan = JSON.stringify(document.plan || {});
+      return (
+        plan.includes("核对界面是否能保存任务") ||
+        plan.includes("agentterm-gui-drive")
+      );
+    },
+  );
   const quotes = storedDocuments.map(({ name, document }) => {
     const events = Array.isArray(document.events) ? document.events : [];
     const states = events

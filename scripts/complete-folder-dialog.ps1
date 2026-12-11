@@ -162,14 +162,24 @@ Add-Type -AssemblyName System.Windows.Forms
 $foreground = [AgentTermWindows]::SetForegroundWindow($chosen.Handle)
 Write-Output "FOREGROUND $foreground"
 if ($foreground) {
-    Start-Sleep -Milliseconds 300
-    [System.Windows.Forms.SendKeys]::SendWait("%d")
-    Start-Sleep -Milliseconds 200
-    [System.Windows.Forms.SendKeys]::SendWait("^a")
-    [System.Windows.Forms.SendKeys]::SendWait($Folder)
-    [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-    Start-Sleep -Milliseconds 1500
-    Write-Output "ADDRESS_ENTER"
+    $keys = {
+        param($FolderPath)
+        Add-Type -AssemblyName System.Windows.Forms
+        Start-Sleep -Milliseconds 300
+        [System.Windows.Forms.SendKeys]::SendWait("%d")
+        Start-Sleep -Milliseconds 200
+        [System.Windows.Forms.SendKeys]::SendWait("^a")
+        [System.Windows.Forms.SendKeys]::SendWait($FolderPath)
+        [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+    }
+    $job = Start-Job -ScriptBlock $keys -ArgumentList $Folder
+    if (Wait-Job $job -Timeout 8) {
+        Write-Output "ADDRESS_ENTER"
+    } else {
+        Stop-Job $job
+        Write-Output "ADDRESS_TIMEOUT"
+    }
+    Remove-Job $job -Force
 }
 if (-not [AgentTermWindows]::IsWindowVisible($chosen.Handle)) {
     Write-Output "DIALOG_CLOSED_BY_NAVIGATION"
