@@ -23,7 +23,21 @@ public class AgentTermWindows {
   [DllImport("user32.dll")] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hDlg, int nIDDlgItem);
+  [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hWnd, EnumProc lpEnumFunc, IntPtr lParam);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+  public static List<string> Children(IntPtr parent) {
+    var lines = new List<string>();
+    EnumProc callback = null;
+    callback = (hWnd, lParam) => {
+      var klass = new StringBuilder(256);
+      GetClassName(hWnd, klass, klass.Capacity);
+      lines.Add(hWnd.ToInt64().ToString() + "\t" + GetDlgCtrlID(hWnd).ToString() + "\t" + klass);
+      return true;
+    };
+    EnumChildWindows(parent, callback, IntPtr.Zero);
+    return lines;
+  }
   public static List<string> TopLevel() {
     var lines = new List<string>();
     EnumProc callback = (hWnd, lParam) => {
@@ -74,17 +88,31 @@ if (-not $chosen) {
 }
 
 Write-Output "DIALOG_HWND $($chosen.Handle.ToInt64()) class=$($chosen.Class) codes=$($chosen.Codes)"
-# 1148 is the file-name control and 1 is the accept button on a #32770 dialog.
-# The visible UIA names were column headers and Search, not Select Folder.
-$edit = [AgentTermWindows]::GetDlgItem($chosen.Handle, 1148)
-$accept = [AgentTermWindows]::GetDlgItem($chosen.Handle, 1)
-Write-Output "DLG_ITEM edit=$($edit.ToInt64()) accept=$($accept.ToInt64())"
-if ($edit -eq [IntPtr]::Zero -or $accept -eq [IntPtr]::Zero) {
-    Write-Output "DLG_ITEM_MISSING"
+$children = @([AgentTermWindows]::Children($chosen.Handle) | ForEach-Object {
+    $parts = $_ -split "`t", 3
+    [pscustomobject]@{
+        Handle = [IntPtr][int64]$parts[0]
+        Id = [int]$parts[1]
+        Class = $parts[2]
+    }
+})
+foreach ($child in $children) {
+    if ($child.Class -match "Edit|ComboBox|Button") {
+        Write-Output "CHILD id=$($child.Id) class=$($child.Class) hwnd=$($child.Handle.ToInt64())"
+    }
+}
+$edit = $children | Where-Object { $_.Id -eq 1148 } | Select-Object -First 1
+if (-not $edit) {
+    $edit = $children | Where-Object { $_.Class -match "^ComboBox" } | Select-Object -Last 1
+}
+$accept = $children | Where-Object { $_.Id -eq 1 } | Select-Object -First 1
+if (-not $edit -or -not $accept) {
+    Write-Output "DLG_ITEM_MISSING edit=$([bool]$edit) accept=$([bool]$accept)"
     exit 1
 }
-[void][AgentTermWindows]::SendMessage($edit, 0x000C, [IntPtr]::Zero, $Folder)
-[void][AgentTermWindows]::SendMessage($accept, 0x00F5, [IntPtr]::Zero, $null)
+Write-Output "DLG_ITEM edit=$($edit.Handle.ToInt64()) class=$($edit.Class) accept=$($accept.Handle.ToInt64())"
+[void][AgentTermWindows]::SendMessage($edit.Handle, 0x000C, [IntPtr]::Zero, $Folder)
+[void][AgentTermWindows]::SendMessage($accept.Handle, 0x00F5, [IntPtr]::Zero, $null)
 $closed = $false
 $closeDeadline = (Get-Date).AddSeconds(5)
 while ((Get-Date) -lt $closeDeadline) {
