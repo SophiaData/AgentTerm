@@ -443,6 +443,16 @@ try {
           saved.status === 200 && savedText ? "saved" : "save-failed",
           `how=${saved.how} http=${saved.status} goal=${goalTyped.status} scope=${scopeTyped.status} notice=${savedText} ${saved.body}`,
         );
+        await clickButton(
+          session,
+          "//button[contains(normalize-space(),'最近会话')]",
+        );
+        await sleep(400);
+        await clickButton(
+          session,
+          "//button[contains(normalize-space(),'Bot 工作流')]",
+        );
+        await sleep(800);
         const workflow = await clickButton(
           session,
           "//button[normalize-space()='保存工作流']",
@@ -642,7 +652,10 @@ try {
       : "not-observed";
   }
   record("execution", executionResult, executionText.slice(0, 700));
-  const ledgerFiles = persistedTaskFiles(path.join(root, "localappdata"));
+  const ledgerFiles = [
+    ...persistedTaskFiles(path.join(root, "localappdata")),
+    ...persistedTaskFiles(path.join(root, "appdata")),
+  ];
   const ledgerNotes = ledgerFiles.map((file) => {
     const phases =
       file.text.match(/recoveryRequired|waitingInput|running|reserved/g) || [];
@@ -651,10 +664,21 @@ try {
       [];
     return `${file.name} phases=${[...new Set(phases)].join("|") || "none"} states=${states.join("|") || "none"} workflow=${file.text.includes('"workflow"')}`;
   });
+  let ledgerDetail = ledgerNotes.join(" ; ");
+  if (!ledgerNotes.length) {
+    const tops = ["localappdata", "appdata"].map((name) => {
+      try {
+        return `${name}=${fs.readdirSync(path.join(root, name)).slice(0, 12).join(",")}`;
+      } catch (error) {
+        return `${name}=${error instanceof Error ? error.message : "unreadable"}`;
+      }
+    });
+    ledgerDetail = tops.join(" ");
+  }
   record(
     "ledger",
     ledgerNotes.length ? "read" : "missing",
-    ledgerNotes.join(" ; ").slice(0, 700),
+    ledgerDetail.slice(0, 700),
   );
   if (
     executionResult === "not-observed" ||

@@ -148,9 +148,9 @@ if ($applied -eq $Folder) {
 } else {
     Write-Output "PATH_NOT_APPLIED length=$($applied.Length)"
 }
-# Enter on a path ending in a backslash asks the folder picker to show that
-# folder. Accept only after reading what the dialog is showing, and always
-# close it. Do not use the address-bar shortcut; that left the dialog open.
+# The previous Enter closed the dialog while it was still showing Documents.
+# Navigate with the address bar, read the shown folder, then press the accept
+# button that closed the dialog before. If it stays open, close it explicitly.
 function Write-Locations($handle) {
     foreach ($label in [AgentTermWindows]::ChildLabels($handle)) {
         if ($label -match "project|Documents|temp|:[\\/]") {
@@ -158,32 +158,26 @@ function Write-Locations($handle) {
         }
     }
 }
-[void][AgentTermWindows]::SetForegroundWindow($chosen.Handle)
-[void][AgentTermWindows]::SendMessage($edit.Handle, 0x000C, [IntPtr]::Zero, ($Folder + "\"))
-[AgentTermWindows]::PressEnter($edit.Handle)
-Start-Sleep -Milliseconds 1200
+Add-Type -AssemblyName System.Windows.Forms
+$foreground = [AgentTermWindows]::SetForegroundWindow($chosen.Handle)
+Write-Output "FOREGROUND $foreground"
+if ($foreground) {
+    Start-Sleep -Milliseconds 300
+    [System.Windows.Forms.SendKeys]::SendWait("%d")
+    Start-Sleep -Milliseconds 200
+    [System.Windows.Forms.SendKeys]::SendWait("^a")
+    [System.Windows.Forms.SendKeys]::SendWait($Folder)
+    [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+    Start-Sleep -Milliseconds 1500
+    Write-Output "ADDRESS_ENTER"
+}
 if (-not [AgentTermWindows]::IsWindowVisible($chosen.Handle)) {
-    Write-Output "DIALOG_CLOSED_BY_ENTER"
+    Write-Output "DIALOG_CLOSED_BY_NAVIGATION"
     exit 0
 }
 Write-Locations $chosen.Handle
 $navigated = @([AgentTermWindows]::ChildLabels($chosen.Handle) | Where-Object { $_ -like "*$Folder*" })
-if ($navigated.Count -eq 0) {
-    [void][AgentTermWindows]::SendMessage($edit.Handle, 0x000C, [IntPtr]::Zero, $Folder)
-    [AgentTermWindows]::PressEnter($edit.Handle)
-    Start-Sleep -Milliseconds 1200
-    if (-not [AgentTermWindows]::IsWindowVisible($chosen.Handle)) {
-        Write-Output "DIALOG_CLOSED_BY_SECOND_ENTER"
-        exit 0
-    }
-    Write-Locations $chosen.Handle
-    $navigated = @([AgentTermWindows]::ChildLabels($chosen.Handle) | Where-Object { $_ -like "*$Folder*" })
-}
-if ($navigated.Count -gt 0) {
-    Write-Output "NAVIGATED"
-} else {
-    Write-Output "NAVIGATION_FAILED"
-}
+if ($navigated.Count -gt 0) { Write-Output "NAVIGATED" } else { Write-Output "NAVIGATION_FAILED" }
 [void][AgentTermWindows]::SendMessage($accept.Handle, 0x00F5, [IntPtr]::Zero, $null)
 $closed = $false
 $closeDeadline = (Get-Date).AddSeconds(5)
@@ -195,8 +189,18 @@ while ((Get-Date) -lt $closeDeadline) {
     Start-Sleep -Milliseconds 200
 }
 if (-not $closed) {
-    Write-Output "DIALOG_STILL_OPEN"
-    exit 1
+    $cancel = $children | Where-Object { $_.Id -eq 2 -and $_.Class -eq "Button" } | Select-Object -First 1
+    if ($cancel) {
+        [void][AgentTermWindows]::SendMessage($cancel.Handle, 0x00F5, [IntPtr]::Zero, $null)
+    }
+    [void][AgentTermWindows]::PostMessage($chosen.Handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 500
+    if ([AgentTermWindows]::IsWindowVisible($chosen.Handle)) {
+        Write-Output "DIALOG_STILL_OPEN"
+        exit 1
+    }
+    Write-Output "DIALOG_FORCE_CLOSED"
+    exit 0
 }
 Write-Output "DIALOG_CLOSED"
 exit 0
