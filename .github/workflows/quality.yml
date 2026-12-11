@@ -115,6 +115,10 @@ jobs:
       - name: Run all project quality checks on Windows
         run: pnpm check
 
+      - name: Inspect Windows executable manifest
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/inspect-windows-manifest.ps1
+
       - name: Upload frontend for interaction acceptance
         # actions/upload-artifact v4
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -97,29 +97,32 @@
 
 ### 建议下一步
 
-1. 隔离启动的 `0xC0000139` 已在下方调查中核对。当前环境不能启动 Windows WebView2，GUI 端到端仍未做。
+1. 非 MSVC 的 Windows 构建不再丢掉 v6 清单。Windows CI 会检查 MSVC 主程序清单，这不是 GUI 验收。真实窗口仍未启动。
 2. 用真实 Claude CLI 跑一次自定义图，核对事件与结果回写。
 3. 有图路径本轮不补 evidence gate。没有真实图执行时不把夹具结果写成验收证据；未知结果继续失败关闭。
 4. 再评估并行执行与拖拽布局，避免在未验证执行链路前扩大画布能力。
 
 ## 隔离启动调查（2026-12-11，云端 Linux）
 
-工作分支从 `feat/agentterm-im-ui` 的 `d534e5f` 拉出。没有改 Rust 或前端。没有启动 Windows 或 Linux 的 Tauri 窗口。
+### 当天怎么编译、怎么启动
 
-### 原因
+仓库、脚本和 CI 都没有 2026-12-11 隔离副本的工具链、exe 路径或 `WebView2Loader.dll` 拷贝记录。能对上的材料是：
 
-`0xC0000139` 是 Windows 加载器状态 `STATUS_ENTRYPOINT_NOT_FOUND`。本仓库已经把同一状态记成：进程链接了 Tauri，可执行文件却没有 Common Controls v6 清单，加载 `TaskDialogIndirect` 失败，窗口尚未创建进程就退出。出处是 `src-tauri/build.rs` 的注释，以及 [testing.md](../testing.md) 2026-11-24 记录。Tauri 问题 [tauri#13419](https://github.com/tauri-apps/tauri/issues/13419) 描述的是同一退出码。
+- [testing.md](../testing.md) 只写「隔离 Tauri 副本已成功编译」，没有命令。
+- 2026-12-05 曾成功打开的源码窗口是 `src-tauri/target/debug/agentterm.exe`，identifier 临时改成 `com.sophiadata.agentterm.dev`。这个 identifier 不在 `src-tauri/tauri.conf.json`，全库也没有第二处。
+- `.github/workflows/quality.yml` 的 Windows job 用 `windows-latest` 和 rust 1.90.0，没有指定 `x86_64-pc-windows-gnu`。它跑 `pnpm check`，不启动窗口，原先也不读取 exe 清单。
+- `.github/workflows/packages.yml` 的 Windows 包产物是 `src-tauri/target/release/agentterm.exe`，没有拷贝 `WebView2Loader.dll`。MSVC 下 `webview2-com-sys` 0.39.1 静态链接 `WebView2LoaderStatic`。
 
-这次锁定的 wry `0.57.2`（`src-tauri/Cargo.lock`，随 tauri `2.12.6`）在 `src/webview2/mod.rs` 里不识别 `0xC0000139`。WebView2 在用户数据目录被另一环境占用或选项不一致时返回的是 `HRESULT 0x8007139F`。交接里「数据目录或缺少依赖」对不上这次记录的退出码。
+`0xC0000139` 是加载器状态 `STATUS_ENTRYPOINT_NOT_FOUND`。本仓库和 [testing.md](../testing.md) 2026-11-24 记录把它对应到缺少 Common Controls v6 清单、`TaskDialogIndirect` 解析失败。wry `0.57.2` 不识别这个码。用户数据目录冲突的 WebView2 返回码是 `HRESULT 0x8007139F`。
 
-MSVC 主程序目前会嵌入清单：`build.rs` 在 `CARGO_CFG_TARGET_ENV=msvc` 时用 `/MANIFEST:EMBED` 链入 `windows-app-manifest.xml`，并关掉 tauri-build 只打进主程序的资源清单。同一套嵌入之后的 rc.5/rc.6 曾打开真实窗口，本次记录的 Rust library 测试进程也能启动。因此不能把「当前 MSVC 主程序一启动必然是 `0xC0000139`」写成原因。
+修复前的 `build.rs` 对所有 Windows 目标调用 `new_without_app_manifest()`，却只在 `CARGO_CFG_TARGET_ENV=msvc` 时用 `/MANIFEST:EMBED` 把清单加回去。`windows-gnu` 主程序因此没有 v6 清单，加载即 `0xC0000139`。非 MSVC 还动态链接 `WebView2Loader.dll`，隔离拷贝漏带该 DLL 时同样是这个退出码。当天现场用的是不是 GNU，仓库里没有证据。MSVC 主程序这条路径在 rc.5/rc.6 打开过窗口。
 
-仓库里确实存在一条会得到同一退出码的构建配置：所有 Windows 目标都调用 `new_without_app_manifest()`，清单回填却只发生在 MSVC。`windows-gnu` 主程序因此没有 v6 清单。`webview2-com-sys` 0.39.1 对非 MSVC 改为动态链接 `WebView2Loader.dll`，隔离拷贝若没带上该 DLL，加载同样是 `0xC0000139`。2026-12-11 那次的工具链和实际启动的文件名没有记在仓库里，所以这是仓库内的缺口，不是已经证实的现场原因。单实例插件会让第二个同标识进程不创建窗口，它的正常退出码不是 `0xC0000139`。
+### 这次改了什么
+
+`windows_manifest_plan` 规定：只有 MSVC 才去掉资源清单并改用链接器嵌入；其他 Windows 目标保留 tauri-build 的默认清单。清单文件缺失时 MSVC 构建直接失败。Windows CI 在 `pnpm check` 之后执行 `scripts/inspect-windows-manifest.ps1`：编译 `agentterm.exe`，用 `mt.exe` 确认清单含 Common Controls 6.0.0.0，并用 `dumpbin /DEPENDENTS` 确认没有导入 `WebView2Loader.dll`。该脚本不启动程序。
+
+有图执行仍不写 evidence gate。没有真实 GUI，也没有真实 CLI 图。
 
 ### 本环境
 
-`uname -srm` 为 `Linux 6.12.115+ x86_64`，Ubuntu 24.04.5。没有 `wine`，也没有 `msedgewebview2`。`rustc 1.83.0` 低于 `src-tauri/Cargo.toml` 的 `rust-version = "1.90"`，这里编不出这个程序。`libwebkit2gtk` 未安装。`DISPLAY=:1` 存在，但不能代替 Windows WebView2。
-
-### 本轮决定
-
-不改启动代码。MSVC 清单路径已经能打开已发布窗口，在无法链接 Windows 目标时改这条路径没有可核对的修复。有图执行仍不调用 `task_relay.rs` 里旧两节点路径上的 `record_evidence`。GUI 和真实 CLI 图都没跑，本轮不补 evidence gate。
+`uname -srm` 为 `Linux 6.12.115+ x86_64`。没有 `wine`，也没有 `msedgewebview2`。本地用 `rustc +1.90.0` 跑了 Rust library 测试。没有启动 Windows 或 Linux 的 Tauri 窗口。
