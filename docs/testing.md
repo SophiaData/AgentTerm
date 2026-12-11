@@ -1321,6 +1321,18 @@ PR30最终文档CI44704655402成功；ace5f3ba仅更改串行/可选平台打包
 
 ## 2026-12-11 · 可编辑 Bot 画布切片
 
+本段是持久化 DAG 合入前的切片。当前行为以同日 handoff 与 `d534e5f` 为准：工作流写入任务文档，有图任务按拓扑串行执行。
+
 - 默认 Bot 工作流页新增会话内可编辑画布：可新增、选中、删除自定义 Bot，并从选中节点建立本地有向连线；真实 Worker/Reviewer 节点和任务控制台入口保留。
-- 画布状态当前只在页面会话内保存，后端 runner 仍固定执行 Worker → Reviewer，不执行自定义节点或自定义连线；没有冒充已实现持久化 DAG、并行运行或跨主机协作。
+- 写本段时画布状态只在页面会话内保存，后端 runner 仍固定执行 Worker → Reviewer。
 - 4 条画布/流程入口定向测试通过；完整前端 27 个文件、274 条测试通过，ESLint、TypeScript、Vite build 和 diff 检查通过。
+
+## 2026-12-11 · 隔离 Tauri 启动失败核对
+
+- 环境命令：`uname -srm` 得到 `Linux 6.12.115+ x86_64`；`/etc/os-release` 为 Ubuntu 24.04.5。`command -v wine`、`wine64`、`msedgewebview2` 均无结果。`rustc --version` 为 `1.83.0`，低于 `src-tauri/Cargo.toml` 的 `rust-version = "1.90"`。`ldconfig -p` 没有 `webkit2gtk`。`DISPLAY=:1`，`Xvfb` 存在。没有编译，也没有启动 Tauri。
+- `0xC0000139` 是 `STATUS_ENTRYPOINT_NOT_FOUND`。本仓库 `src-tauri/build.rs` 与上文 2026-11-24 记录已把该状态对应到缺少 Common Controls v6 清单、加载 `TaskDialogIndirect` 失败。进程在创建窗口前退出。
+- `src-tauri/Cargo.lock` 中的 wry `0.57.2` 不处理这个状态码。WebView2 文档对用户数据目录冲突给出的失败码是 `HRESULT 0x8007139F`。
+- MSVC 的 `build.rs` 会用 `/MANIFEST:EMBED` 嵌入 `src-tauri/windows-app-manifest.xml`。rc.5/rc.6 曾用同一嵌入打开真实窗口，本次记录的 Rust library 测试进程也能启动。这不能解释成当前所有 MSVC 主程序必然以 `0xC0000139` 退出。
+- 非 MSVC 的 Windows 目标仍会 `new_without_app_manifest()`，且不回填清单。`webview2-com-sys` 0.39.1 对非 MSVC 动态链接 `WebView2Loader.dll`。这种产物或漏带 DLL 的隔离拷贝会在加载时得到 `0xC0000139`。当天启动的文件名和工具链没有留在仓库中，所以这只是仓库内的缺口。
+- 单实例插件会阻止第二个同标识进程创建窗口，其正常退出码不是 `0xC0000139`。
+- 本轮未改产品代码，未跑 GUI 建单、关联会话、点击节点或界面触发。有图路径仍不写 evidence gate；没有真实图执行，不补这条写入。
