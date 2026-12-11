@@ -39,6 +39,31 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function latestTaskDocument(files) {
+  let best = null;
+  for (const file of files) {
+    if (
+      !file.name.startsWith("agentterm-task-") ||
+      file.name.endsWith(".lock")
+    ) {
+      continue;
+    }
+    const lines = file.text.split("\n").filter((line) => line.startsWith("{"));
+    const last = lines.at(-1);
+    if (!last) continue;
+    try {
+      const document = JSON.parse(last).document;
+      if (!document) continue;
+      if (!best || (document.revision || 0) >= best.revision) {
+        best = { revision: document.revision || 0, document };
+      }
+    } catch {
+      // A torn tail is ignored; earlier complete lines still parse.
+    }
+  }
+  return best;
+}
+
 function persistedTaskFiles(dir) {
   const found = [];
   const walk = (current, depth) => {
@@ -547,7 +572,7 @@ try {
     record(
       "claude-tool",
       claudeEnabled ? "fixture-installed" : "not-installed",
-      `http=${enabled.status} fixture claude.cmd on PATH, not a real Claude Code install`,
+      `http=${enabled.status} fixture claude.exe on PATH, not a Claude Code install`,
     );
   } else if (source.includes("尚未找到可用 CLI")) {
     record(
@@ -608,7 +633,7 @@ try {
     record(
       "start-session",
       "blocked",
-      "fixture claude.cmd was not accepted as an installed CLI; no session was started",
+      "fixture claude.exe was not accepted as an installed CLI; no session was started",
     );
   } else {
     record(
@@ -742,16 +767,38 @@ try {
       "taken from the persisted task record",
     );
   }
-  const workerAt = executionText.indexOf("执行 Bot");
-  const reviewerAt = executionText.indexOf("审查 Bot");
+  const stored = latestTaskDocument(ledgerFiles);
+  const workflow = stored?.document?.workflow ?? null;
+  const hasGraph =
+    workflow && Array.isArray(workflow.nodes) && workflow.nodes.length > 0;
+  record(
+    "stored-workflow",
+    hasGraph ? "saved-graph" : "absent",
+    JSON.stringify(workflow),
+  );
+  const events = Array.isArray(stored?.document?.events)
+    ? stored.document.events
+    : [];
+  const latestByStep = new Map();
+  for (const event of events) {
+    if (event?.stepId) {
+      latestByStep.set(
+        event.stepId,
+        `${event.state || "none"}:${event.summary || ""}`,
+      );
+    }
+  }
+  const nodeStates = hasGraph
+    ? workflow.nodes
+        .map((node) => `${node.id}=${latestByStep.get(node.id) || "no-event"}`)
+        .join(" ")
+    : [...latestByStep.entries()]
+        .map(([id, value]) => `${id}=${value}`)
+        .join(" ");
   record(
     "graph-nodes",
-    steps.some(
-      (step) => step.name === "save-workflow" && step.result === "saved",
-    )
-      ? "saved-graph"
-      : "default-path",
-    `worker=${workerAt >= 0 ? executionText.slice(workerAt, workerAt + 80) : "absent"} reviewer=${reviewerAt >= 0 ? executionText.slice(reviewerAt, reviewerAt + 80) : "absent"}`,
+    hasGraph ? "saved-graph" : "default-worker-reviewer-path",
+    nodeStates.slice(0, 700) || "no-events",
   );
 
   const performed = {
