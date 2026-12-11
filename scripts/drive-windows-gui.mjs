@@ -39,8 +39,8 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function latestTaskDocument(files) {
-  let best = null;
+function latestTaskDocuments(files) {
+  const documents = [];
   for (const file of files) {
     if (
       !file.name.startsWith("agentterm-task-") ||
@@ -49,19 +49,17 @@ function latestTaskDocument(files) {
       continue;
     }
     const lines = file.text.split("\n").filter((line) => line.startsWith("{"));
-    const last = lines.at(-1);
-    if (!last) continue;
-    try {
-      const document = JSON.parse(last).document;
-      if (!document) continue;
-      if (!best || (document.revision || 0) >= best.revision) {
-        best = { revision: document.revision || 0, document };
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      try {
+        const document = JSON.parse(lines[index]).document;
+        if (document) documents.push({ name: file.name, document });
+        break;
+      } catch {
+        // A torn tail is ignored; the previous complete line is used.
       }
-    } catch {
-      // A torn tail is ignored; earlier complete lines still parse.
     }
   }
-  return best;
+  return documents;
 }
 
 function persistedTaskFiles(dir) {
@@ -767,38 +765,41 @@ try {
       "taken from the persisted task record",
     );
   }
-  const stored = latestTaskDocument(ledgerFiles);
-  const workflow = stored?.document?.workflow ?? null;
-  const hasGraph =
-    workflow && Array.isArray(workflow.nodes) && workflow.nodes.length > 0;
+  const storedDocuments = latestTaskDocuments(ledgerFiles);
+  const quotes = storedDocuments.map(({ name, document }) => {
+    const events = Array.isArray(document.events) ? document.events : [];
+    const states = events
+      .map(
+        (event) =>
+          `${event.stepId || "none"}=${event.state || "none"}:${event.summary || ""}`,
+      )
+      .join(" | ");
+    return `${name} workflow=${JSON.stringify(document.workflow ?? null)} events=${states || "none"}`;
+  });
+  const savedGraph = storedDocuments.find(
+    ({ document }) =>
+      document.workflow &&
+      Array.isArray(document.workflow.nodes) &&
+      document.workflow.nodes.length > 0,
+  );
   record(
     "stored-workflow",
-    hasGraph ? "saved-graph" : "absent",
-    JSON.stringify(workflow),
+    savedGraph ? "saved-graph" : "absent",
+    (quotes.join(" || ") || "no-task-document").slice(0, 1400),
   );
-  const events = Array.isArray(stored?.document?.events)
-    ? stored.document.events
-    : [];
-  const latestByStep = new Map();
-  for (const event of events) {
-    if (event?.stepId) {
-      latestByStep.set(
-        event.stepId,
-        `${event.state || "none"}:${event.summary || ""}`,
-      );
-    }
-  }
-  const nodeStates = hasGraph
-    ? workflow.nodes
-        .map((node) => `${node.id}=${latestByStep.get(node.id) || "no-event"}`)
-        .join(" ")
-    : [...latestByStep.entries()]
-        .map(([id, value]) => `${id}=${value}`)
-        .join(" ");
   record(
     "graph-nodes",
-    hasGraph ? "saved-graph" : "default-worker-reviewer-path",
-    nodeStates.slice(0, 700) || "no-events",
+    savedGraph ? "saved-graph" : "default-worker-reviewer-path",
+    savedGraph
+      ? savedGraph.document.workflow.nodes
+          .map((node) => {
+            const event = [...(savedGraph.document.events || [])]
+              .reverse()
+              .find((item) => item.stepId === node.id);
+            return `${node.id}(${node.role})=${event ? `${event.state}:${event.summary || ""}` : "no-event"}`;
+          })
+          .join(" ")
+      : "no stored workflow; the fixed Worker to Reviewer path runs when workflow is absent",
   );
 
   const performed = {
