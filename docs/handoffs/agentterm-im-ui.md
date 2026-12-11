@@ -97,7 +97,7 @@
 
 ### 建议下一步
 
-1. 非 MSVC 的 Windows 构建不再丢掉 v6 清单。run `48763443868` 启动了调试程序：进程保持运行且 `MainWindowHandle=131590`，没有读取窗口标题，也没有做建单、关联、点击或触发。macOS 质量检查在该 run 通过。
+1. 非 MSVC 的 Windows 构建不再丢掉 v6 清单。run `48763443868` 启动了调试程序：进程保持运行且 `MainWindowHandle=131590`。run `48767488675` 的 WebDriver 会话失败，原因是 `DevToolsActivePort file doesn't exist`；建单、关联、点击和触发都没有执行。
 2. 用真实 Claude CLI 跑一次自定义图，核对事件与结果回写。
 3. 有图路径本轮不补 evidence gate。没有真实图执行时不把夹具结果写成验收证据；未知结果继续失败关闭。
 4. 再评估并行执行与拖拽布局，避免在未验证执行链路前扩大画布能力。
