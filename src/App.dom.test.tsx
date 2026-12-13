@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
@@ -230,6 +236,48 @@ describe("App interactions", () => {
     expect(await screen.findByText("Bot 工作流已保存")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "删除自定义 Bot" }));
     expect(screen.getByText("2 个 Bot · 1 条连线")).toBeTruthy();
+  });
+
+  it("drags a canvas node to a saved position without inventing a run", async () => {
+    mockLauncher(vi.fn(), []);
+    snapshot.mockResolvedValue({
+      ...emptyWorkbenchSnapshot,
+      ledger: {
+        revision: 4,
+        generation: 2,
+        active: {
+          taskId: "task-42",
+          projectId: "E:\\AgentTerm",
+          phase: "running",
+          recoveryRequired: false,
+        },
+      },
+      document: {
+        revision: 1,
+        plan: {
+          taskId: "task-42",
+          generation: 2,
+          projectId: "E:\\AgentTerm",
+          goal: "检查登录流程",
+          owner: "主 Agent",
+          scope: "只读",
+          outputDir: ".",
+          steps: [],
+        },
+        events: [],
+        artifacts: [],
+      },
+    });
+    render(<App />);
+    expect(await screen.findByText("2 个 Bot · 1 条连线")).toBeTruthy();
+    const canvas = document.querySelector(".bot-canvas-nodes");
+    const worker = canvas?.querySelector("button");
+    expect(worker).toBeTruthy();
+    fireEvent.pointerDown(worker!, { button: 0, clientX: 10, clientY: 12 });
+    fireEvent.pointerMove(worker!, { button: 0, clientX: 48, clientY: 40 });
+    expect((worker as HTMLButtonElement).style.left).toBe("38px");
+    expect((worker as HTMLButtonElement).style.top).toBe("28px");
+    expect(screen.queryByText("证据已绑定")).toBeNull();
   });
 
   it("shows the real sequential worker-reviewer Bot workflow and opens its control panel", async () => {

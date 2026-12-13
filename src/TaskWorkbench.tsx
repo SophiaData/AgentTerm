@@ -1249,7 +1249,17 @@ export default function TaskWorkbench({
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [updated, setUpdated] = useState<string | null>(null);
-  const [botNodes, setBotNodes] = useState(() => [
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const [botNodes, setBotNodes] = useState<
+    {
+      id: string;
+      name: string;
+      role: string;
+      cli?: string;
+      x?: number;
+      y?: number;
+    }[]
+  >(() => [
     { id: "worker", name: "执行 Bot", role: "Worker" },
     { id: "reviewer", name: "审查 Bot", role: "Reviewer" },
   ]);
@@ -1274,6 +1284,8 @@ export default function TaskWorkbench({
         name: node.name,
         role: node.role,
         cli: node.cli || "claude",
+        x: node.x,
+        y: node.y,
       })),
     );
     setBotEdges(view.document.workflow.edges);
@@ -1609,16 +1621,54 @@ export default function TaskWorkbench({
               {botNodes.length} 个 Bot · {botEdges.length} 条连线
             </small>
           </div>
-          <div className="bot-canvas-nodes">
+          <div className="bot-canvas-nodes" ref={canvasRef}>
             {botNodes.map((node) => {
               const isCore = node.id === "worker" || node.id === "reviewer";
               const summary = stateSummary(node.id);
+              const placed =
+                typeof node.x === "number" && typeof node.y === "number";
               return (
                 <button
                   key={node.id}
-                  className={`bot-node bot-node-canvas ${node.id === "worker" ? "bot-node-source" : node.id === "reviewer" ? "bot-node-review" : "bot-node-custom"} ${selectedBot === node.id ? "bot-node-selected" : ""}`}
+                  className={`bot-node bot-node-canvas ${placed ? "bot-node-placed" : ""} ${node.id === "worker" ? "bot-node-source" : node.id === "reviewer" ? "bot-node-review" : "bot-node-custom"} ${selectedBot === node.id ? "bot-node-selected" : ""}`}
+                  style={placed ? { left: node.x, top: node.y } : undefined}
                   onClick={() => setSelectedBot(node.id)}
                   aria-pressed={selectedBot === node.id}
+                  onPointerDown={(event) => {
+                    if (event.button !== 0) return;
+                    if (!canvasRef.current) return;
+                    const startX = event.clientX;
+                    const startY = event.clientY;
+                    const originX = node.x ?? event.currentTarget.offsetLeft;
+                    const originY = node.y ?? event.currentTarget.offsetTop;
+                    const target = event.currentTarget;
+                    const move = (next: PointerEvent) => {
+                      const dx = next.clientX - startX;
+                      const dy = next.clientY - startY;
+                      if (Math.abs(dx) + Math.abs(dy) < 4) return;
+                      const x = Math.max(
+                        0,
+                        Math.min(2000, Math.round(originX + dx)),
+                      );
+                      const y = Math.max(
+                        0,
+                        Math.min(2000, Math.round(originY + dy)),
+                      );
+                      setBotNodes((nodes) =>
+                        nodes.map((item) =>
+                          item.id === node.id ? { ...item, x, y } : item,
+                        ),
+                      );
+                    };
+                    const stop = () => {
+                      target.removeEventListener("pointermove", move);
+                      target.removeEventListener("pointerup", stop);
+                      target.removeEventListener("pointercancel", stop);
+                    };
+                    target.addEventListener("pointermove", move);
+                    target.addEventListener("pointerup", stop);
+                    target.addEventListener("pointercancel", stop);
+                  }}
                 >
                   <span className="bot-avatar">{node.role.slice(0, 1)}</span>
                   <div>

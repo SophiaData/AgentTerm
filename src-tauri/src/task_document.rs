@@ -129,6 +129,11 @@ pub struct WorkflowNode {
     pub role: String,
     #[serde(default)]
     pub cli: String,
+    /// Canvas position in pixels. Missing means the node stays in the normal row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -713,6 +718,8 @@ fn validate_workflow(workflow: &WorkflowSpec) -> Result<(), String> {
                 || !text(&node.name, 240)
                 || !text(&node.role, 120)
                 || (!node.cli.is_empty() && !text(&node.cli, 120))
+                || node.x.is_some_and(|value| !(0..=2000).contains(&value))
+                || node.y.is_some_and(|value| !(0..=2000).contains(&value))
         })
         || workflow.edges.iter().any(|edge| {
             edge.from == edge.to
@@ -1119,18 +1126,24 @@ mod tests {
                     name: "A".into(),
                     role: "worker".into(),
                     cli: "claude".into(),
+                    x: None,
+                    y: None,
                 },
                 WorkflowNode {
                     id: "b".into(),
                     name: "B".into(),
                     role: "reviewer".into(),
                     cli: "claude".into(),
+                    x: None,
+                    y: None,
                 },
                 WorkflowNode {
                     id: "c".into(),
                     name: "C".into(),
                     role: "result".into(),
                     cli: "claude".into(),
+                    x: None,
+                    y: None,
                 },
             ],
             edges: vec![
@@ -1152,6 +1165,14 @@ mod tests {
             to: "a".into(),
         });
         assert!(validate_workflow(&cyclic).is_err());
+        let mut placed = valid.clone();
+        placed.nodes[0].x = Some(40);
+        placed.nodes[0].y = Some(80);
+        assert!(validate_workflow(&placed).is_ok());
+        placed.nodes[0].x = Some(-1);
+        assert!(validate_workflow(&placed).is_err());
+        placed.nodes[0].x = Some(2001);
+        assert!(validate_workflow(&placed).is_err());
     }
 
     fn fixture() -> (DocumentStore, TaskPlan) {
@@ -1214,18 +1235,24 @@ mod tests {
                     name: "执行".into(),
                     role: "Worker".into(),
                     cli: "claude".into(),
+                    x: None,
+                    y: None,
                 },
                 WorkflowNode {
                     id: "reviewer".into(),
                     name: "审查".into(),
                     role: "Reviewer".into(),
                     cli: "claude".into(),
+                    x: None,
+                    y: None,
                 },
                 WorkflowNode {
                     id: "result".into(),
                     name: "结果".into(),
                     role: "Result".into(),
                     cli: "claude".into(),
+                    x: None,
+                    y: None,
                 },
             ],
             edges: vec![

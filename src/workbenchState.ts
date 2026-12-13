@@ -35,6 +35,8 @@ export type WorkflowNode = {
   name: string;
   role: string;
   cli?: string;
+  x?: number;
+  y?: number;
 };
 export type WorkflowEdge = { from: string; to: string };
 export type WorkflowSpec = {
