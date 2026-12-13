@@ -263,23 +263,12 @@ impl Ledger {
     }
 
     pub fn snapshot(&self) -> Result<Snapshot, LedgerError> {
-        Ok(self.visible_state()?.snapshot())
+        self.with_locked(|file| Ok(read_state(file)?.snapshot()))
     }
 
     /// Read the complete durable state, including queued work.
     pub fn queue_snapshot(&self) -> Result<QueueSnapshot, LedgerError> {
-        Ok(self.visible_state()?.queue_snapshot())
-    }
-
-    /// The last complete snapshot, even when a crash left a partial next line.
-    /// Mutations keep the strict reader and still refuse that file.
-    fn visible_state(&self) -> Result<LedgerState, LedgerError> {
-        let _guard = self.operation_guard(false)?;
-        journal::recover_interrupted(&self.path)?;
-        validate_file_path(&self.path)?;
-        let mut file = OpenOptions::new().read(true).open(&self.path)?;
-        lock(&file)?;
-        read_state_inner(&mut file, true)
+        self.with_locked(|file| Ok(read_state(file)?.queue_snapshot()))
     }
 
     pub fn claim(
@@ -1194,10 +1183,6 @@ fn validate_transition(before: &LedgerState, after: &LedgerState) -> Result<(), 
 }
 
 fn read_state(file: &mut File) -> Result<LedgerState, LedgerError> {
-    read_state_inner(file, false)
-}
-
-fn read_state_inner(file: &mut File, allow_torn_tail: bool) -> Result<LedgerState, LedgerError> {
     if file.metadata()?.len() > MAX_BYTES {
         return Err(LedgerError::Capacity);
     }
@@ -1214,18 +1199,10 @@ fn read_state_inner(file: &mut File, allow_torn_tail: bool) -> Result<LedgerStat
     } else {
         return Err(LedgerError::InvalidData);
     };
-    let mut end = bytes.len();
     if !bytes.ends_with(b"\n") {
-        if !allow_torn_tail {
-            return Err(LedgerError::InvalidData);
-        }
-        match bytes.iter().rposition(|byte| *byte == b'\n') {
-            Some(newline) if newline + 1 >= header_len => end = newline + 1,
-            _ => return Err(LedgerError::InvalidData),
-        }
+        return Err(LedgerError::InvalidData);
     }
-    let body =
-        std::str::from_utf8(&bytes[header_len..end]).map_err(|_| LedgerError::InvalidData)?;
+    let body = std::str::from_utf8(&bytes[header_len..]).map_err(|_| LedgerError::InvalidData)?;
     let mut state: Option<LedgerState> = None;
     for line in body.split_terminator('\n') {
         let after = parse_record(line)?;
@@ -1606,17 +1583,11 @@ mod tests {
             .unwrap()
             .write_all(b"2\t")
             .unwrap();
-        let visible = ledger.snapshot().unwrap();
-        assert_eq!(visible.active.unwrap().task_id, "a");
-        assert_eq!(
-            ledger.queue_snapshot().unwrap().active.unwrap().task_id,
-            "a"
-        );
+        assert!(matches!(ledger.snapshot(), Err(LedgerError::InvalidData)));
         assert!(matches!(
             ledger.claim("b", "two", "owner"),
             Err(LedgerError::InvalidData)
         ));
-        assert_eq!(ledger.snapshot().unwrap().active.unwrap().task_id, "a");
     }
 
     #[test]

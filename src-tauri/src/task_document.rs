@@ -344,7 +344,7 @@ impl DocumentStore {
     }
     pub fn snapshot(&self) -> Result<Document, String> {
         let _guard = self.lock(false)?;
-        read_visible(&mut self.open()?)
+        read(&mut self.open()?)
     }
     pub fn workflow(&self) -> Result<Option<WorkflowSpec>, String> {
         Ok(self.snapshot()?.workflow)
@@ -1040,16 +1040,6 @@ fn validate_document(document: &Document) -> Result<(), String> {
     Ok(())
 }
 fn read(file: &mut File) -> Result<Document, String> {
-    read_with(file, false)
-}
-
-/// A trailing partial line is ignored so a crash during the next append does
-/// not hide the last complete document. A damaged complete line still fails.
-fn read_visible(file: &mut File) -> Result<Document, String> {
-    read_with(file, true)
-}
-
-fn read_with(file: &mut File, allow_torn_tail: bool) -> Result<Document, String> {
     if file.metadata().map_err(io_error)?.len() > JOURNAL_LIMIT {
         return Err(invalid());
     }
@@ -1058,20 +1048,10 @@ fn read_with(file: &mut File, allow_torn_tail: bool) -> Result<Document, String>
     file.take(JOURNAL_LIMIT + 1)
         .read_to_end(&mut bytes)
         .map_err(io_error)?;
-    if bytes.len() as u64 > JOURNAL_LIMIT || !bytes.starts_with(HEADER.as_bytes()) {
+    let text = std::str::from_utf8(&bytes).map_err(io_error)?;
+    if bytes.len() as u64 > JOURNAL_LIMIT || !text.starts_with(HEADER) || !text.ends_with('\n') {
         return Err(invalid());
     }
-    let mut end = bytes.len();
-    if !bytes.ends_with(b"\n") {
-        if !allow_torn_tail {
-            return Err(invalid());
-        }
-        match bytes.iter().rposition(|byte| *byte == b'\n') {
-            Some(newline) if newline + 1 >= HEADER.len() => end = newline + 1,
-            _ => return Err(invalid()),
-        }
-    }
-    let text = std::str::from_utf8(&bytes[..end]).map_err(io_error)?;
     let mut last: Option<Document> = None;
     for line in text[HEADER.len()..].lines() {
         if line.len() > RECORD_LIMIT {
@@ -1351,25 +1331,6 @@ mod tests {
             .write_all(&line)
             .unwrap();
         assert!(store.snapshot().is_err());
-    }
-
-    #[test]
-    fn torn_tail_stays_visible_and_cannot_be_revised() {
-        let (store, plan) = fixture();
-        store.create(plan).unwrap();
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&store.path)
-            .unwrap()
-            .write_all(b"{\"torn\":")
-            .unwrap();
-        assert_eq!(store.snapshot().unwrap().plan.goal, "核对草稿");
-        assert!(
-            store
-                .revise_plan_text("修订后的目标只留在这项任务", "修订范围不派发")
-                .is_err()
-        );
-        assert_eq!(store.snapshot().unwrap().plan.goal, "核对草稿");
     }
 
     fn fixture() -> (DocumentStore, TaskPlan) {
