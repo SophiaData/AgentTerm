@@ -1058,6 +1058,48 @@ export function QueueList({
   );
 }
 
+export function QueueRegistration({
+  busy,
+  onRegister,
+}: {
+  busy: boolean;
+  onRegister: (summary: string) => void;
+}) {
+  const [summary, setSummary] = useState("");
+  return (
+    <form
+      className="task-form"
+      aria-label="登记下一项"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const text = summary.trim();
+        if (!text) return;
+        onRegister(text);
+        setSummary("");
+      }}
+    >
+      <h3>登记下一项</h3>
+      <p>只进入队列，不占用当前执行位置，也不开始执行。</p>
+      <label>
+        下一项要做什么
+        <textarea
+          name="next-goal"
+          value={summary}
+          maxLength={2000}
+          onChange={(event) => setSummary(event.target.value)}
+        />
+      </label>
+      <button
+        type="submit"
+        className="ghost-button"
+        disabled={busy || summary.trim().length === 0}
+      >
+        登记到队列，不开始执行
+      </button>
+    </form>
+  );
+}
+
 export function PlanForm({
   projects,
   busy,
@@ -2000,6 +2042,24 @@ export default function TaskWorkbench({
               "队首计划已核对并预留，尚未启动 CLI。",
             )
           }
+        />
+      )}
+      {view && active && view.document && (
+        <QueueRegistration
+          busy={blocked}
+          onRegister={(summary) => {
+            void act(
+              "enqueue_workbench_task",
+              {
+                taskId: `queued-${Date.now()}`,
+                projectId: active.projectId,
+                requestId: `request-${Date.now()}`,
+                summary,
+                sourceSessionId: null,
+              },
+              "已登记到队列。当前任务仍占用执行位置，没有开始执行。",
+            );
+          }}
         />
       )}
       {view && (

@@ -1058,6 +1058,47 @@ try {
     watchKept ? "kept" : "missing",
     `http=${watchClick.status} ${String(watchAfter.watch || "").slice(0, 240)} gate=${String(watchAfter.gate || "").slice(0, 160)}`,
   );
+  const nextGoal = "下一项只登记不执行";
+  const queuedTyped = await wd("POST", `/session/${session}/execute/sync`, {
+    script: `const el = document.querySelector('textarea[name="next-goal"]'); if (!el) return false; const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set; setter.call(el, ${JSON.stringify(nextGoal)}); el.dispatchEvent(new Event('input', { bubbles: true })); return true;`,
+    args: [],
+  });
+  const queuedClick = await clickButton(
+    session,
+    "//button[normalize-space()='登记到队列，不开始执行']",
+  );
+  let queuedText = "";
+  const queuedDeadline = Date.now() + 10000;
+  while (Date.now() < queuedDeadline) {
+    const read = await wd("POST", `/session/${session}/execute/sync`, {
+      script:
+        "return document.body ? document.body.innerText.replace(/\\s+/g, ' ') : '';",
+      args: [],
+    });
+    queuedText = String(read.json?.value || "");
+    if (queuedText.includes(nextGoal) && queuedText.includes("没有开始执行")) {
+      break;
+    }
+    await sleep(400);
+  }
+  await clickButton(session, "//button[normalize-space()='刷新状态']");
+  await sleep(800);
+  const queuedReload = await wd("POST", `/session/${session}/execute/sync`, {
+    script:
+      "return document.body ? document.body.innerText.replace(/\\s+/g, ' ') : '';",
+    args: [],
+  });
+  const queuedAfter = String(queuedReload.json?.value || "");
+  const queuedKept =
+    queuedClick.status === 200 &&
+    queuedAfter.includes(nextGoal) &&
+    queuedAfter.includes("核对界面是否能保存任务") &&
+    !queuedAfter.includes("证据已绑定");
+  record(
+    "queue-register",
+    queuedKept ? "queued" : "not-queued",
+    `http=${queuedTyped.status}/${queuedClick.status} kept=${queuedAfter.includes(nextGoal)}`,
+  );
   const ledgerFiles = [
     ...persistedTaskFiles(path.join(root, "localappdata")),
     ...persistedTaskFiles(path.join(root, "appdata")),
@@ -1228,6 +1269,17 @@ try {
     watchFileKept ? "stored" : "missing",
     `watch=${JSON.stringify(savedGraph?.document.watch || null)} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
   );
+  const queueFileKept =
+    ledgerFiles.some((file) => file.text.includes(nextGoal)) &&
+    String(savedGraph?.document.plan?.goal || "").includes(
+      "核对界面是否能保存任务",
+    ) &&
+    !savedGraph?.document.evidence;
+  record(
+    "queue-file",
+    queueFileKept ? "stored" : "missing",
+    `queued=${ledgerFiles.some((file) => file.text.includes(nextGoal))} active=${String(savedGraph?.document.plan?.goal || "")} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
+  );
 
   const performed = {
     create:
@@ -1320,8 +1372,14 @@ try {
   const watchStored = steps.some(
     (step) => step.name === "watch-file" && step.result === "stored",
   );
+  const queueRegistered = steps.some(
+    (step) => step.name === "queue-register" && step.result === "queued",
+  );
+  const queueStored = steps.some(
+    (step) => step.name === "queue-file" && step.result === "stored",
+  );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-file=${watchStored} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-file=${watchStored} queue=${queueRegistered} queue-file=${queueStored} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -1345,7 +1403,9 @@ try {
     dragStored &&
     joinOrdered &&
     watchReloaded &&
-    watchStored
+    watchStored &&
+    queueRegistered &&
+    queueStored
       ? 0
       : 2;
 } catch (error) {

@@ -9,7 +9,12 @@ import {
 } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import TaskWorkbench, { PlanForm, QueueList, TaskCard } from "./TaskWorkbench";
+import TaskWorkbench, {
+  PlanForm,
+  QueueList,
+  QueueRegistration,
+  TaskCard,
+} from "./TaskWorkbench";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -381,6 +386,24 @@ describe("task workbench", () => {
       screen.getByRole("button", { name: "停止留意" }).click();
     });
     expect(onWatch).toHaveBeenCalledWith(false);
+  });
+
+  it("registers the next item without starting execution", () => {
+    const onRegister = vi.fn();
+    render(<QueueRegistration busy={false} onRegister={onRegister} />);
+    expect(
+      screen.getByText("只进入队列，不占用当前执行位置，也不开始执行。"),
+    ).toBeTruthy();
+    act(() => {
+      fireEvent.change(screen.getByLabelText("下一项要做什么"), {
+        target: { value: "下一项只登记不执行" },
+      });
+    });
+    act(() => {
+      screen.getByRole("button", { name: "登记到队列，不开始执行" }).click();
+    });
+    expect(onRegister).toHaveBeenCalledWith("下一项只登记不执行");
+    expect(screen.queryByRole("button", { name: "开始受控执行" })).toBeNull();
   });
 
   it("renders a separate FIFO queue slice without bypass actions", () => {
