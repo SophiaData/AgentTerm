@@ -431,19 +431,16 @@ try {
 
   const projectDir = path.join(root, "project");
   fs.mkdirSync(projectDir, { recursive: true });
-  const requested = await clickButton(
-    session,
-    "//button[normalize-space()='添加项目' and not(ancestor::*[@hidden])]",
-  );
-  if (requested.status !== 200) {
-    record(
-      "add-project",
-      "click-failed",
-      `how=${requested.how} http=${requested.status} ${requested.body}`,
+  let requested = { status: 0, how: "", body: "" };
+  let dialog = null;
+  let dialogText = "";
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    requested = await clickButton(
+      session,
+      "//button[normalize-space()='添加项目' and not(ancestor::*[@hidden])]",
     );
-    record("create-task", "blocked", "添加项目 was not clicked");
-  } else {
-    const dialog = spawnSync(
+    if (requested.status !== 200) break;
+    dialog = spawnSync(
       "powershell.exe",
       [
         "-NoProfile",
@@ -453,11 +450,21 @@ try {
       ],
       { encoding: "utf8", timeout: 70000 },
     );
-    const dialogText =
-      `${dialog.stdout || ""}\n${dialog.stderr || ""}\nstatus=${dialog.status} error=${dialog.error ? dialog.error.message : ""}`
+    dialogText =
+      `${dialog.stdout || ""}\n${dialog.stderr || ""}\nstatus=${dialog.status} error=${dialog.error ? dialog.error.message : ""} attempt=${attempt + 1}`
         .replace(/\s+/g, " ")
         .slice(-1200);
-    if (dialog.status !== 0) {
+    if (dialog.status === 0) break;
+    await sleep(800);
+  }
+  if (requested.status !== 200) {
+    record(
+      "add-project",
+      "click-failed",
+      `how=${requested.how} http=${requested.status} ${requested.body}`,
+    );
+    record("create-task", "blocked", "添加项目 was not clicked");
+  } else if (!dialog || dialog.status !== 0) {
       const page = (await pageText(session))
         .replace(/<[^>]+>/g, " ")
         .replace(/\s+/g, " ");
@@ -676,7 +683,6 @@ try {
         );
       }
     }
-  }
 
   const openedHome = await clickButton(
     session,
