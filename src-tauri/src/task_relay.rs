@@ -1167,7 +1167,12 @@ fn main() {
                 let output = std::process::Command::new(
                     std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()),
                 )
-                .args(["--edition", "2024", "--crate-name", "agentterm_exit_fixture"])
+                .args([
+                    "--edition",
+                    "2024",
+                    "--crate-name",
+                    "agentterm_exit_fixture",
+                ])
                 .arg(&source)
                 .arg("-o")
                 .arg(&binary)
@@ -1768,13 +1773,18 @@ fn main() {
         assert!(outcome.issue.is_some());
         let document = store.snapshot().unwrap();
         assert!(document.evidence.is_none());
-        assert!(document.events.iter().any(|event| {
-            event.step_id == "worker" && event.state == AttemptState::Unknown
-        }));
-        assert!(!document
-            .events
-            .iter()
-            .any(|event| event.step_id == "reviewer" && event.state == AttemptState::Reported));
+        assert!(
+            document
+                .events
+                .iter()
+                .any(|event| { event.step_id == "worker" && event.state == AttemptState::Unknown })
+        );
+        assert!(
+            !document
+                .events
+                .iter()
+                .any(|event| event.step_id == "reviewer" && event.state == AttemptState::Reported)
+        );
         assert_eq!(
             ledger.snapshot().unwrap().active.unwrap().phase,
             Phase::RecoveryRequired
