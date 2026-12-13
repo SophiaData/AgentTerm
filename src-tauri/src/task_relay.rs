@@ -159,6 +159,7 @@ struct Envelope {
 pub enum RelayError {
     InvalidPlan,
     CliUnavailable,
+    RejectedCli,
     NativeBinaryRequired,
     Stale,
     RecoveryNotSafe(String),
@@ -536,10 +537,26 @@ fn run_recorded_workflow(
             "response_contract=",
             &format!("上游节点报告：{}\nresponse_contract=", upstream),
         );
-        let cli = if node.cli.eq_ignore_ascii_case("cursor") {
-            Cli::Cursor
-        } else {
-            Cli::Claude
+        let Some(cli) = known_cli(&node.cli) else {
+            outcome.snapshot = phase_from_current(ledger, ticket, Phase::RecoveryRequired)?;
+            store
+                .record(AttemptEvent {
+                    id: format!("{dispatch}:result"),
+                    sequence: event_sequence + 1,
+                    attempt_id: dispatch,
+                    step_id: node.id.clone(),
+                    state: AttemptState::Unknown,
+                    summary: refused_cli_summary(&node.cli),
+                    process_identity: None,
+                    stop: Some(StopEvidence {
+                        requested: false,
+                        confirmed: true,
+                        reason: "没有启动进程。".into(),
+                    }),
+                })
+                .map_err(RelayError::Document)?;
+            outcome.issue = Some(RelayError::RejectedCli);
+            return Ok(outcome);
         };
         let binary = if cli == Cli::Cursor {
             &binaries[1]
@@ -1024,6 +1041,27 @@ fn stop_evidence(error: &RelayError) -> StopEvidence {
             format!("进程停止状态待核实：{error:?}")
         },
     }
+}
+
+fn known_cli(value: &str) -> Option<Cli> {
+    let value = value.trim();
+    if value.is_empty() || value.eq_ignore_ascii_case("claude") {
+        Some(Cli::Claude)
+    } else if value.eq_ignore_ascii_case("cursor") {
+        Some(Cli::Cursor)
+    } else {
+        None
+    }
+}
+
+fn refused_cli_summary(value: &str) -> String {
+    let shown: String = value
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(40)
+        .collect();
+    format!("节点指定的执行者「{shown}」不在允许范围内，没有启动进程。")
 }
 
 fn prompt(
@@ -2056,6 +2094,97 @@ fn main() {
                     .is_some_and(|stop| stop.reason == "验收未通过，已退回")
         }));
         assert!(!document.events.iter().any(|event| event.step_id == "later"));
+        assert_eq!(
+            ledger.snapshot().unwrap().active.unwrap().phase,
+            Phase::RecoveryRequired
+        );
+    }
+
+    #[test]
+    fn recorded_workflow_unknown_cli_does_not_start_a_process() {
+        let (ledger, ticket, plan, _) = fixture();
+        let root = plan.project_dir.canonicalize().unwrap();
+        let store = DocumentStore::at(&root, &ticket.task_id, ticket.generation).unwrap();
+        store
+            .create(crate::task_document::TaskPlan {
+                task_id: ticket.task_id.clone(),
+                generation: ticket.generation,
+                project_id: root.to_string_lossy().into_owned(),
+                goal: plan.goal.clone(),
+                owner: "owner".into(),
+                scope: "local".into(),
+                output_dir: root.to_string_lossy().into_owned(),
+                steps: vec![
+                    crate::task_document::Step {
+                        id: "worker".into(),
+                        title: "worker".into(),
+                        assignee: "worker".into(),
+                    },
+                    crate::task_document::Step {
+                        id: "reviewer".into(),
+                        title: "reviewer".into(),
+                        assignee: "reviewer".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        store
+            .set_workflow(WorkflowSpec {
+                nodes: vec![
+                    crate::task_document::WorkflowNode {
+                        id: "custom".into(),
+                        name: "自定义".into(),
+                        role: "自定义".into(),
+                        cli: "agy".into(),
+                        x: None,
+                        y: None,
+                    },
+                    crate::task_document::WorkflowNode {
+                        id: "next".into(),
+                        name: "下一步".into(),
+                        role: "Worker".into(),
+                        cli: "claude".into(),
+                        x: None,
+                        y: None,
+                    },
+                ],
+                edges: vec![crate::task_document::WorkflowEdge {
+                    from: "custom".into(),
+                    to: "next".into(),
+                }],
+                mode: "serial".into(),
+                squad: None,
+            })
+            .unwrap();
+        let missing = PathBuf::from("missing-cli-should-not-run");
+        let outcome = run_recorded_with_control_with_binaries(
+            &ledger,
+            &ticket,
+            &plan,
+            &store,
+            &[missing.clone(), missing],
+            ProcessControl::new(),
+        )
+        .unwrap();
+        assert!(matches!(outcome.issue, Some(RelayError::RejectedCli)));
+        let document = store.snapshot().unwrap();
+        assert!(document.evidence.is_none());
+        let result = document
+            .events
+            .iter()
+            .find(|event| event.step_id == "custom" && event.id.ends_with(":result"))
+            .unwrap();
+        assert_eq!(result.state, AttemptState::Unknown);
+        assert_eq!(
+            result.summary,
+            "节点指定的执行者「agy」不在允许范围内，没有启动进程。"
+        );
+        assert_eq!(
+            result.stop.as_ref().map(|stop| stop.reason.as_str()),
+            Some("没有启动进程。")
+        );
+        assert!(result.process_identity.is_none());
+        assert!(!document.events.iter().any(|event| event.step_id == "next"));
         assert_eq!(
             ledger.snapshot().unwrap().active.unwrap().phase,
             Phase::RecoveryRequired
