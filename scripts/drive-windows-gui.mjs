@@ -1902,6 +1902,10 @@ try {
         boardFilterKept &&
         openedRecord.status === 200 &&
         openedText.includes("记录的结果") &&
+        (openedText.includes("启动进程") ||
+          openedText.includes("这次记录没有记下启动进程")) &&
+        (openedText.includes("停止记录") ||
+          openedText.includes("这次记录没有停下进程的记录")) &&
         openedText.includes("这次记录没有工具级步骤、耗时或费用。") &&
         !openedText.includes("耗时：") &&
         !openedText.includes("费用：");

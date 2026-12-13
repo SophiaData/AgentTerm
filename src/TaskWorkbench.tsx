@@ -188,6 +188,11 @@ export function BoardRecord({
                 {opened ? (
                   <section aria-label="画布上的本次记录">
                     <p>记录的结果：{attempt.summary}</p>
+                    <LaunchIdentity
+                      events={events}
+                      attemptId={attempt.attemptId}
+                    />
+                    <StopRecord stop={attempt.stop} />
                     <p>这次记录没有工具级步骤、耗时或费用。</p>
                   </section>
                 ) : null}

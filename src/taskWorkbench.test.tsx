@@ -647,6 +647,11 @@ describe("task workbench", () => {
             stepId: "bot-1",
             state: "running",
             summary: "已记录工作流节点执行意图",
+            processIdentity: {
+              pid: 42,
+              executable: "claude.exe",
+              startToken: "token-1",
+            },
           },
           {
             id: "1:1:1:result",
@@ -655,6 +660,11 @@ describe("task workbench", () => {
             stepId: "bot-1",
             state: "reported",
             summary: "汇总已提交",
+            stop: {
+              requested: false,
+              confirmed: true,
+              reason: "进程正常退出，工作流节点完成。",
+            },
           },
         ]}
       />,
@@ -664,6 +674,8 @@ describe("task workbench", () => {
     );
     const opened = screen.getByLabelText("画布上的本次记录").textContent ?? "";
     expect(opened).toContain("记录的结果：汇总已提交");
+    expect(opened).toContain("启动进程：claude.exe");
+    expect(opened).toContain("停止记录：没有请求停止");
     expect(opened).toContain("这次记录没有工具级步骤、耗时或费用。");
     expect(opened).not.toContain("耗时：");
   });
