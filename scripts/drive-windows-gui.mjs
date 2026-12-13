@@ -881,6 +881,9 @@ try {
     runRecordText.includes("启动进程：") &&
     runRecordText.includes("claude.exe") &&
     /进程号 \d+/.test(runRecordText) &&
+    runRecordText.includes("没有请求停止") &&
+    runRecordText.includes("已确认退出") &&
+    runRecordText.includes("原因：进程正常退出，工作流节点完成") &&
     runRecordText.includes("这次记录没有工具级步骤、耗时或费用");
   record(
     "run-record",
@@ -1366,6 +1369,20 @@ try {
     launchEvent ? "stored" : "missing",
     `identity=${JSON.stringify(launchEvent?.processIdentity || null)} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
   );
+  const finishedEvent = (savedGraph?.document.events || []).find(
+    (event) =>
+      event.stepId === summaryNode?.id &&
+      event.state === "reported" &&
+      event.stop &&
+      event.stop.requested === false &&
+      event.stop.confirmed === true &&
+      event.stop.reason === "进程正常退出，工作流节点完成",
+  );
+  record(
+    "run-stop",
+    finishedEvent ? "stored" : "missing",
+    `stop=${JSON.stringify(finishedEvent?.stop || null)} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
+  );
   record(
     "stored-workflow",
     savedGraph ? "saved-graph" : "absent",
@@ -1648,8 +1665,11 @@ try {
   const launchStored = steps.some(
     (step) => step.name === "run-process" && step.result === "stored",
   );
+  const stopStored = steps.some(
+    (step) => step.name === "run-stop" && step.result === "stored",
+  );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-file=${watchStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-file=${watchStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -1661,6 +1681,7 @@ try {
     sentBack &&
     openedRecord &&
     launchStored &&
+    stopStored &&
     runReturned &&
     runFiltered &&
     noteReloaded &&

@@ -232,6 +232,11 @@ describe("task workbench", () => {
         stepId: "reviewer",
         state: "failed",
         summary: "验收不通过：依据不足，退回执行",
+        stop: {
+          requested: false,
+          confirmed: true,
+          reason: "验收未通过，已退回",
+        },
       },
     ];
     render(
@@ -251,6 +256,9 @@ describe("task workbench", () => {
       "启动进程：C:\\fixture\\claude.exe。进程号 4242。",
     );
     expect(record.textContent).not.toContain("启动标记");
+    expect(record.textContent).toContain(
+      "停止记录：没有请求停止。已确认退出。原因：验收未通过，已退回。",
+    );
     expect(record.textContent).toContain(
       "这次记录没有工具级步骤、耗时或费用。",
     );

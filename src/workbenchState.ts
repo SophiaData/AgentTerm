@@ -10,6 +10,11 @@ export type ProcessIdentity = {
   executable: string;
   startToken?: string | null;
 };
+export type StopEvidence = {
+  requested: boolean;
+  confirmed: boolean;
+  reason: string;
+};
 export type AttemptEvent = {
   id: string;
   sequence: number;
@@ -18,6 +23,7 @@ export type AttemptEvent = {
   state: "running" | "reported" | "blocked" | "failed" | "unknown";
   summary: string;
   processIdentity?: ProcessIdentity | null;
+  stop?: StopEvidence | null;
 };
 export type Artifact = {
   id: string;

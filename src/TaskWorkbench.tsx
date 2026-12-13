@@ -28,6 +28,7 @@ import {
   type Preview,
   type ProcessIdentity,
   type QueueItem,
+  type StopEvidence,
   type WorkbenchView,
 } from "./workbenchState";
 
@@ -87,6 +88,18 @@ function LaunchIdentity({
     <p>
       启动进程：{launch.processIdentity.executable}。进程号{" "}
       {launch.processIdentity.pid}。{token ? `启动标记：${token}。` : ""}
+    </p>
+  );
+}
+
+function StopRecord({ stop }: { stop?: StopEvidence | null }) {
+  if (!stop || typeof stop.reason !== "string") {
+    return <p>这次记录没有停下进程的记录。</p>;
+  }
+  return (
+    <p>
+      停止记录：{stop.requested ? "已请求停止" : "没有请求停止"}。
+      {stop.confirmed ? "已确认退出" : "尚未确认退出"}。原因：{stop.reason}。
     </p>
   );
 }
@@ -607,6 +620,7 @@ export function TaskCard({
                           events={document.events}
                           attemptId={openAttempt.attemptId}
                         />
+                        <StopRecord stop={openAttempt.stop} />
                         <p>这次记录没有工具级步骤、耗时或费用。</p>
                         <button
                           type="button"
