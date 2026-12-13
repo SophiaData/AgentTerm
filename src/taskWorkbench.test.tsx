@@ -332,6 +332,10 @@ describe("task workbench", () => {
         "正在留意这项任务。留意不会启动执行，也不会生成证据闸门。",
       ),
     ).toBeTruthy();
+    expect(await screen.findByLabelText("画布上的证据")).toHaveProperty(
+      "textContent",
+      "尚未生成证据闸门",
+    );
     fireEvent.change(await screen.findByRole("textbox", { name: "补充留言" }), {
       target: { value: "画布上补的一句" },
     });

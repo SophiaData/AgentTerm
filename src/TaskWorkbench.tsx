@@ -2501,6 +2501,11 @@ export default function TaskWorkbench({
             ))}
           </section>
         ) : null}
+        {document ? (
+          <p aria-label="画布上的证据">
+            {document.evidence ? "证据已绑定" : "尚未生成证据闸门"}
+          </p>
+        ) : null}
         <SavedDiscussion
           notes={document?.notes ?? []}
           busy={busy}
