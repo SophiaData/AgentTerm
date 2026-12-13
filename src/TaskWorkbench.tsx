@@ -132,7 +132,13 @@ export function BoardRecord({
     const started = events.find(
       (event) => event.stepId === node.id && event.state === "running",
     );
-    return [node.name, started?.summary ?? "", attempt?.summary ?? ""]
+    return [
+      node.name,
+      started?.summary ?? "",
+      started?.processIdentity?.executable ?? "",
+      attempt?.summary ?? "",
+      attempt?.stop?.reason ?? "",
+    ]
       .join(" ")
       .toLowerCase()
       .includes(needle);

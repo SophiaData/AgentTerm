@@ -732,6 +732,13 @@ describe("task workbench", () => {
       screen.getByLabelText("筛选后的执行记录").textContent ?? "";
     expect(filtered).toContain("汇总 Bot");
     expect(filtered).not.toContain("执行 Bot");
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "搜索已保存的执行记录" }),
+      { target: { value: "上游已报告：bot-1" } },
+    );
+    const byStop = screen.getByLabelText("筛选后的执行记录").textContent ?? "";
+    expect(byStop).toContain("执行 Bot");
+    expect(byStop).not.toContain("汇总已提交");
     expect(filtered).toContain("记录的开始：已记录工作流节点执行意图");
     expect(filtered).not.toContain("耗时");
   });
