@@ -1269,8 +1269,9 @@ try {
     watchFileKept ? "stored" : "missing",
     `watch=${JSON.stringify(savedGraph?.document.watch || null)} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
   );
+  const queuedHex = Buffer.from(nextGoal, "utf8").toString("hex");
   const queueFileKept =
-    ledgerFiles.some((file) => file.text.includes(nextGoal)) &&
+    ledgerFiles.some((file) => file.text.includes(queuedHex)) &&
     String(savedGraph?.document.plan?.goal || "").includes(
       "核对界面是否能保存任务",
     ) &&
@@ -1278,7 +1279,7 @@ try {
   record(
     "queue-file",
     queueFileKept ? "stored" : "missing",
-    `queued=${ledgerFiles.some((file) => file.text.includes(nextGoal))} active=${String(savedGraph?.document.plan?.goal || "")} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
+    `queued-hex=${ledgerFiles.some((file) => file.text.includes(queuedHex))} active=${String(savedGraph?.document.plan?.goal || "")} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
   );
 
   const performed = {
