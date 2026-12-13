@@ -14,6 +14,7 @@ import {
   acceptSnapshot,
   actionsBlocked,
   attemptLabels,
+  recordedTiming,
   emptyPlan,
   latestAttempts,
   recordedReportOrder,
@@ -209,7 +210,7 @@ export function BoardRecord({
                       attemptId={attempt.attemptId}
                     />
                     <StopRecord stop={attempt.stop} />
-                    <p>这次记录没有工具级步骤、耗时或费用。</p>
+                    <p>{recordedTiming(attempt, started)}</p>
                     {onFileResult && attempt.summary.trim() ? (
                       <button
                         type="button"
@@ -897,7 +898,7 @@ export function TaskCard({
                           attemptId={openAttempt.attemptId}
                         />
                         <StopRecord stop={openAttempt.stop} />
-                        <p>这次记录没有工具级步骤、耗时或费用。</p>
+                        <p>{recordedTiming(openAttempt, started)}</p>
                         <button
                           type="button"
                           className="ghost-button"

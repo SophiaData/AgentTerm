@@ -978,6 +978,43 @@ describe("task workbench", () => {
     expect(filed).toEqual(["已保存结果 汇总 Bot：汇总已提交"]);
   });
 
+  it("shows a duration only when both recorded times are stored", () => {
+    render(
+      <BoardRecord
+        nodes={[{ id: "bot-1", name: "汇总 Bot" }]}
+        events={[
+          {
+            id: "1:1:1:start",
+            sequence: 1,
+            attemptId: "1:1:1",
+            stepId: "bot-1",
+            state: "running",
+            summary: "已记录工作流节点执行意图",
+            startedAtMs: 1_000,
+          },
+          {
+            id: "1:1:1:result",
+            sequence: 2,
+            attemptId: "1:1:1",
+            stepId: "bot-1",
+            state: "reported",
+            summary: "汇总已提交",
+            startedAtMs: 1_000,
+            finishedAtMs: 3_500,
+          },
+        ]}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "查看汇总 Bot的已保存记录" }),
+    );
+    const opened = screen.getByLabelText("画布上的本次记录").textContent ?? "";
+    expect(opened).toContain("没有工具级步骤或费用");
+    expect(opened).toContain("已记录耗时 2500 毫秒");
+    expect(opened).not.toContain("费用：");
+    expect(opened).not.toContain("工具步骤：");
+  });
+
   it("filters the saved board order by stored text", () => {
     const events = [
       {

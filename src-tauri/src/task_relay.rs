@@ -515,6 +515,8 @@ fn run_recorded_workflow(
             step_id: node.id.clone(),
             state: AttemptState::Running,
             summary,
+            started_at_ms: None,
+            finished_at_ms: None,
             process_identity: None,
             stop: None,
         };
@@ -547,6 +549,8 @@ fn run_recorded_workflow(
                     step_id: node.id.clone(),
                     state: AttemptState::Unknown,
                     summary: refused_cli_summary(&node.cli),
+                    started_at_ms: None,
+                    finished_at_ms: None,
                     process_identity: None,
                     stop: Some(StopEvidence {
                         requested: false,
@@ -583,6 +587,7 @@ fn run_recorded_workflow(
         } else {
             process_result.and_then(|bytes| parse(&bytes, ticket, role, &dispatch))
         };
+        let (started_at_ms, finished_at_ms) = observed_bounds(store, &format!("{dispatch}:start"));
         let (report, session) = match result {
             Ok(value) => value,
             Err(error) => {
@@ -595,6 +600,8 @@ fn run_recorded_workflow(
                         step_id: node.id.clone(),
                         state: AttemptState::Unknown,
                         summary: format!("结果待核实：{error:?}"),
+                        started_at_ms,
+                        finished_at_ms,
                         process_identity: None,
                         stop: Some(stop_evidence(&error)),
                     })
@@ -613,6 +620,8 @@ fn run_recorded_workflow(
                     step_id: node.id.clone(),
                     state: AttemptState::Unknown,
                     summary: "节点复用了已有会话，不能作为独立执行".into(),
+                    started_at_ms,
+                    finished_at_ms,
                     process_identity: None,
                     stop: Some(StopEvidence {
                         requested: false,
@@ -639,6 +648,8 @@ fn run_recorded_workflow(
                 step_id: node.id.clone(),
                 state,
                 summary: report.summary.clone(),
+                started_at_ms,
+                finished_at_ms,
                 process_identity: None,
                 stop: Some(StopEvidence {
                     requested: false,
@@ -699,6 +710,21 @@ fn run_recorded_workflow(
         outcome.snapshot = phase_from_current(ledger, ticket, Phase::RecoveryRequired)?;
     }
     Ok(outcome)
+}
+
+fn observed_bounds(store: &DocumentStore, start_id: &str) -> (Option<u64>, Option<u64>) {
+    let started = store.snapshot().ok().and_then(|document| {
+        document
+            .events
+            .iter()
+            .find(|event| event.id == start_id)
+            .and_then(|event| event.started_at_ms)
+    });
+    let finished = started.and_then(|start| {
+        let now = crate::task_document::observed_millis();
+        (now > 0 && now >= start).then_some(now)
+    });
+    (started, finished)
 }
 
 fn ensure_stop_request(store: &DocumentStore, event_id: &str) -> bool {
@@ -917,6 +943,8 @@ fn run_observed_with_start(
                 step_id: step.into(),
                 state: AttemptState::Running,
                 summary: "已记录执行意图，等待进程结果".into(),
+                started_at_ms: None,
+                finished_at_ms: None,
                 process_identity: None,
                 stop: None,
             };
@@ -947,6 +975,8 @@ fn run_observed_with_start(
                         step_id: step.into(),
                         state: AttemptState::Unknown,
                         summary: format!("结果待核实：{error:?}"),
+                        started_at_ms: None,
+                        finished_at_ms: None,
                         process_identity: None,
                         stop: Some(stop_evidence(&error)),
                     })?;
@@ -963,6 +993,8 @@ fn run_observed_with_start(
                     step_id: step.into(),
                     state: AttemptState::Unknown,
                     summary: "审查复用了执行会话，不能作为独立验收".into(),
+                    started_at_ms: None,
+                    finished_at_ms: None,
                     process_identity: None,
                     stop: Some(StopEvidence {
                         requested: false,
@@ -985,6 +1017,8 @@ fn run_observed_with_start(
                     _ => AttemptState::Reported,
                 },
                 summary: report.summary.clone(),
+                started_at_ms: None,
+                finished_at_ms: None,
                 process_identity: None,
                 stop: Some(StopEvidence {
                     requested: false,
@@ -1902,6 +1936,15 @@ fn main() {
                 .collect::<Vec<_>>(),
             vec!["worker", "worker", "reviewer", "reviewer"]
         );
+        for event in document
+            .events
+            .iter()
+            .filter(|event| event.state != AttemptState::Running)
+        {
+            let start = event.started_at_ms.expect("进程启动时间已记下");
+            let finish = event.finished_at_ms.expect("进程结束时间已记下");
+            assert!(start > 0 && finish >= start);
+        }
         assert_eq!(
             ledger.snapshot().unwrap().active.unwrap().phase,
             Phase::WaitingInput
@@ -2202,6 +2245,8 @@ fn main() {
             Some("没有启动进程。")
         );
         assert!(result.process_identity.is_none());
+        assert!(result.started_at_ms.is_none());
+        assert!(result.finished_at_ms.is_none());
         assert!(!document.events.iter().any(|event| event.step_id == "next"));
         assert_eq!(
             ledger.snapshot().unwrap().active.unwrap().phase,
@@ -2570,6 +2615,8 @@ fn main() {
                 step_id: "worker".into(),
                 state: AttemptState::Running,
                 summary: "未记录进程身份".into(),
+                started_at_ms: None,
+                finished_at_ms: None,
                 process_identity: None,
                 stop: None,
             })
@@ -2582,6 +2629,8 @@ fn main() {
                 step_id: "reviewer".into(),
                 state: AttemptState::Running,
                 summary: "身份已记录".into(),
+                started_at_ms: None,
+                finished_at_ms: None,
                 process_identity: Some(crate::task_document::ProcessIdentity {
                     pid,
                     executable: std::env::current_exe()
@@ -2653,6 +2702,8 @@ fn main() {
                 step_id: "worker".into(),
                 state: AttemptState::Running,
                 summary: "旧尝试已停止，等待人工核实".into(),
+                started_at_ms: None,
+                finished_at_ms: None,
                 process_identity: Some(crate::task_document::ProcessIdentity {
                     pid: exited_pid,
                     executable: std::env::current_exe()
@@ -2756,6 +2807,8 @@ fn main() {
                 step_id: "worker".into(),
                 state: AttemptState::Running,
                 summary: "仍有活跃进程".into(),
+                started_at_ms: None,
+                finished_at_ms: None,
                 process_identity: Some(crate::task_document::ProcessIdentity {
                     pid,
                     executable: std::env::current_exe()

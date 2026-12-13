@@ -2249,6 +2249,8 @@ mod tests {
                 step_id: "worker".into(),
                 state: crate::task_document::AttemptState::Running,
                 summary: "intent".into(),
+                started_at_ms: None,
+                finished_at_ms: None,
                 process_identity: None,
                 stop: None,
             })
@@ -2284,6 +2286,8 @@ mod tests {
                 step_id: "worker".into(),
                 state: crate::task_document::AttemptState::Running,
                 summary: "intent".into(),
+                started_at_ms: None,
+                finished_at_ms: None,
                 process_identity: None,
                 stop: None,
             })
@@ -2318,6 +2322,8 @@ mod tests {
                     step_id: "worker".into(),
                     state: crate::task_document::AttemptState::Running,
                     summary: "intent".into(),
+                    started_at_ms: None,
+                    finished_at_ms: None,
                     process_identity: Some(crate::task_document::ProcessIdentity {
                         pid,
                         executable: "fixture".into(),
@@ -2373,6 +2379,8 @@ mod tests {
                 step_id: "worker".into(),
                 state: crate::task_document::AttemptState::Running,
                 summary: "intent".into(),
+                started_at_ms: None,
+                finished_at_ms: None,
                 process_identity: None,
                 stop: None,
             })
@@ -2402,6 +2410,8 @@ mod tests {
                 step_id: "worker".into(),
                 state: crate::task_document::AttemptState::Running,
                 summary: "intent".into(),
+                started_at_ms: None,
+                finished_at_ms: None,
                 process_identity: None,
                 stop: None,
             })
@@ -2448,6 +2458,8 @@ mod tests {
                 step_id: "worker".into(),
                 state: crate::task_document::AttemptState::Running,
                 summary: "intent".into(),
+                started_at_ms: None,
+                finished_at_ms: None,
                 process_identity: Some(crate::task_document::ProcessIdentity {
                     pid,
                     executable: std::env::current_exe().unwrap().to_string_lossy().into(),
@@ -2494,6 +2506,8 @@ mod tests {
                     step_id: "worker".into(),
                     state: crate::task_document::AttemptState::Running,
                     summary: "intent".into(),
+                    started_at_ms: None,
+                    finished_at_ms: None,
                     process_identity: Some(crate::task_document::ProcessIdentity {
                         pid,
                         executable: "fixture".into(),

@@ -50,6 +50,48 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function recordedDurations(events) {
+  return (events || [])
+    .filter(
+      (event) =>
+        Number.isInteger(event?.startedAtMs) &&
+        Number.isInteger(event?.finishedAtMs) &&
+        event.startedAtMs > 0 &&
+        event.finishedAtMs >= event.startedAtMs,
+    )
+    .map((event) => event.finishedAtMs - event.startedAtMs);
+}
+
+function savedDocument() {
+  const files = [
+    ...persistedTaskFiles(path.join(root, "localappdata")),
+    ...persistedTaskFiles(path.join(root, "appdata")),
+    ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Local"),
+    ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Roaming"),
+  ];
+  return latestTaskDocuments(files).at(-1)?.document ?? null;
+}
+
+function durationsForNode(nodeName) {
+  const document = savedDocument();
+  const node = document?.workflow?.nodes?.find(
+    (item) => item.name === nodeName,
+  );
+  const events = node
+    ? (document.events || []).filter((event) => event.stepId === node.id)
+    : [];
+  return recordedDurations(events);
+}
+
+function timingTextKept(text, durations) {
+  if (!text.includes("没有工具级步骤")) return false;
+  if (text.includes("工具步骤：") || text.includes("费用：")) return false;
+  const shown = text.match(/已记录耗时 (\d+) 毫秒/);
+  if (shown) return durations.includes(Number(shown[1]));
+  if (durations.length > 0) return false;
+  return text.includes("这次记录没有工具级步骤、耗时或费用");
+}
+
 function latestTaskDocuments(files) {
   const documents = [];
   for (const file of files) {
@@ -953,7 +995,7 @@ try {
     runRecordText.includes("没有请求停止") &&
     runRecordText.includes("已确认退出") &&
     runRecordText.includes("原因：进程正常退出，工作流节点完成") &&
-    runRecordText.includes("这次记录没有工具级步骤、耗时或费用");
+    timingTextKept(runRecordText, durationsForNode("汇总 Bot"));
   record(
     "run-record",
     runOpened ? "opened" : "not-opened",
@@ -1971,7 +2013,13 @@ try {
           args: [],
         });
         openedText = String(read.json?.value || "");
-        if (openedText.includes("这次记录没有工具级步骤、耗时或费用。")) break;
+        if (
+          openedText.includes("没有工具级步骤") &&
+          (openedText.includes("已记录耗时") ||
+            openedText.includes("这次记录没有工具级步骤、耗时或费用"))
+        ) {
+          break;
+        }
         await sleep(400);
       }
       boardOpenKept =
@@ -1982,9 +2030,7 @@ try {
           openedText.includes("这次记录没有记下启动进程")) &&
         (openedText.includes("停止记录") ||
           openedText.includes("这次记录没有停下进程的记录")) &&
-        openedText.includes("这次记录没有工具级步骤、耗时或费用。") &&
-        !openedText.includes("耗时：") &&
-        !openedText.includes("费用：");
+        timingTextKept(openedText, durationsForNode("旁路 Bot"));
       record(
         "board-open",
         boardOpenKept ? "kept" : "missing",

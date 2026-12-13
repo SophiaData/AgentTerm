@@ -24,7 +24,29 @@ export type AttemptEvent = {
   summary: string;
   processIdentity?: ProcessIdentity | null;
   stop?: StopEvidence | null;
+  startedAtMs?: number | null;
+  finishedAtMs?: number | null;
 };
+
+export function recordedTiming(
+  event: AttemptEvent,
+  started?: AttemptEvent | null,
+): string {
+  const start = event.startedAtMs ?? started?.startedAtMs;
+  const finish = event.finishedAtMs;
+  if (start == null && finish == null) {
+    return "这次记录没有工具级步骤、耗时或费用。";
+  }
+  if (
+    typeof start === "number" &&
+    typeof finish === "number" &&
+    start > 0 &&
+    finish >= start
+  ) {
+    return `这次记录没有工具级步骤或费用。已记录耗时 ${finish - start} 毫秒。`;
+  }
+  return "这次记录没有工具级步骤或费用。起止时间不完整，不能算出耗时。";
+}
 export type Artifact = {
   id: string;
   relativePath: string;

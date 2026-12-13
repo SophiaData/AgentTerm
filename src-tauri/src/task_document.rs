@@ -87,6 +87,21 @@ pub struct AttemptEvent {
     /// requested, and to the terminal event when the outcome is known.
     #[serde(default)]
     pub stop: Option<StopEvidence>,
+    /// Wall time when the OS accepted the process. Missing means that moment
+    /// was not observed. Never filled in after the fact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<u64>,
+    /// Wall time when that same process attempt returned. Missing means the
+    /// end was not observed, so a duration must not be shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at_ms: Option<u64>,
+}
+
+pub(crate) fn observed_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(0))
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -551,6 +566,12 @@ impl DocumentStore {
                 Some(_) => Err("启动事件已有不同进程身份，拒绝覆盖".into()),
                 None => {
                     event.process_identity = Some(identity);
+                    if event.started_at_ms.is_none() {
+                        let now = observed_millis();
+                        if now > 0 {
+                            event.started_at_ms = Some(now);
+                        }
+                    }
                     document.evidence = None;
                     Ok(true)
                 }
@@ -909,6 +930,14 @@ fn validate_event(
     let revision = parts[1].parse::<u64>().map_err(|_| invalid())?;
     let index = parts[2].parse::<usize>().map_err(|_| invalid())?;
     let end = event.state != AttemptState::Running;
+    if event.started_at_ms == Some(0) || event.finished_at_ms == Some(0) {
+        return Err(invalid());
+    }
+    if let (Some(start), Some(finish)) = (event.started_at_ms, event.finished_at_ms) {
+        if finish < start {
+            return Err(invalid());
+        }
+    }
     let sequence = if let Some(spec) = workflow {
         let node_index = spec
             .nodes
@@ -1486,6 +1515,8 @@ mod tests {
                 AttemptState::Running
             },
             summary: "证据说明".into(),
+            started_at_ms: None,
+            finished_at_ms: None,
             process_identity: None,
             stop: None,
         }
