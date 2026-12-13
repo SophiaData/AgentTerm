@@ -26,6 +26,7 @@ import {
   selectedProject,
   type PlanInput,
   type Preview,
+  type ProcessIdentity,
   type QueueItem,
   type WorkbenchView,
 } from "./workbenchState";
@@ -56,6 +57,37 @@ function isWorkbenchSnapshot(value: unknown): value is WorkbenchView {
     (candidate.queue === undefined ||
       candidate.queue === null ||
       Array.isArray(candidate.queue))
+  );
+}
+
+function LaunchIdentity({
+  events,
+  attemptId,
+}: {
+  events: {
+    attemptId: string;
+    state: string;
+    processIdentity?: ProcessIdentity | null;
+  }[];
+  attemptId: string;
+}) {
+  const launch = events.find(
+    (event) =>
+      event.attemptId === attemptId &&
+      event.state === "running" &&
+      event.processIdentity &&
+      event.processIdentity.pid > 0 &&
+      event.processIdentity.executable.trim().length > 0,
+  );
+  if (!launch?.processIdentity) {
+    return <p>这次记录没有记下启动进程。</p>;
+  }
+  const token = launch.processIdentity.startToken?.trim();
+  return (
+    <p>
+      启动进程：{launch.processIdentity.executable}。进程号{" "}
+      {launch.processIdentity.pid}。{token ? `启动标记：${token}。` : ""}
+    </p>
   );
 }
 
@@ -571,6 +603,10 @@ export function TaskCard({
                         <p>{attemptLabels[openAttempt.state]}</p>
                         <p className="task-summary">{openAttempt.summary}</p>
                         <small>尝试 {openAttempt.attemptId}</small>
+                        <LaunchIdentity
+                          events={document.events}
+                          attemptId={openAttempt.attemptId}
+                        />
                         <p>这次记录没有工具级步骤、耗时或费用。</p>
                         <button
                           type="button"

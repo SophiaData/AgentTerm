@@ -197,6 +197,19 @@ describe("task workbench", () => {
     };
     current.document!.events = [
       {
+        id: "1:1:2:start",
+        sequence: 5,
+        attemptId: "1:1:2",
+        stepId: "reviewer",
+        state: "running",
+        summary: "已记录工作流节点执行意图",
+        processIdentity: {
+          pid: 4242,
+          executable: "C:\\fixture\\claude.exe",
+          startToken: null,
+        },
+      },
+      {
         id: "1:1:0:result",
         sequence: 2,
         attemptId: "1:1:0",
@@ -234,6 +247,10 @@ describe("task workbench", () => {
     expect(record.textContent).toContain("审查 Bot");
     expect(record.textContent).toContain("验收不通过：依据不足，退回执行");
     expect(record.textContent).toContain("尝试 1:1:2");
+    expect(record.textContent).toContain(
+      "启动进程：C:\\fixture\\claude.exe。进程号 4242。",
+    );
+    expect(record.textContent).not.toContain("启动标记");
     expect(record.textContent).toContain(
       "这次记录没有工具级步骤、耗时或费用。",
     );

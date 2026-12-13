@@ -5,6 +5,11 @@ export type MainTask = {
   recoveryRequired: boolean;
 };
 export type Step = { id: string; title: string; assignee: string };
+export type ProcessIdentity = {
+  pid: number;
+  executable: string;
+  startToken?: string | null;
+};
 export type AttemptEvent = {
   id: string;
   sequence: number;
@@ -12,6 +17,7 @@ export type AttemptEvent = {
   stepId: string;
   state: "running" | "reported" | "blocked" | "failed" | "unknown";
   summary: string;
+  processIdentity?: ProcessIdentity | null;
 };
 export type Artifact = {
   id: string;
