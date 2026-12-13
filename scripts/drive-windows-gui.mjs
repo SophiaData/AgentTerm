@@ -1741,6 +1741,7 @@ try {
     (step) => step.name === "watch-reload" && step.result === "kept",
   );
   let watchRestarted = false;
+  let queueRestarted = false;
   if (!watchWasKept) {
     record(
       "watch-restart",
@@ -1793,18 +1794,41 @@ try {
       await wd("POST", `/session/${session}/timeouts`, { implicit: 1000 });
       const loadedDeadline = Date.now() + 30000;
       let taskLoaded = false;
+      let reopenedBoard = "";
       while (Date.now() < loadedDeadline) {
         const read = await wd("POST", `/session/${session}/execute/sync`, {
           script:
             "return document.body ? document.body.innerText.replace(/\\s+/g, ' ') : '';",
           args: [],
         });
-        if (String(read.json?.value || "").includes(revisedGoal)) {
+        reopenedBoard = String(read.json?.value || "");
+        if (
+          reopenedBoard.includes(revisedGoal) &&
+          reopenedBoard.includes(nextGoal) &&
+          reopenedBoard.includes("排队中")
+        ) {
           taskLoaded = true;
           break;
         }
         await sleep(500);
       }
+      const queueAt = reopenedBoard.indexOf(nextGoal);
+      const queueSlice =
+        queueAt >= 0
+          ? reopenedBoard.slice(queueAt, queueAt + nextGoal.length + 8)
+          : "";
+      queueRestarted =
+        taskLoaded &&
+        reopenedBoard.includes(revisedGoal) &&
+        reopenedBoard.includes(nextGoal) &&
+        reopenedBoard.includes("排队中");
+      record(
+        "queue-restart",
+        queueRestarted ? "kept" : "missing",
+        queueRestarted
+          ? `${queueSlice} 排队中`
+          : `unloaded=${reopenedBoard.slice(0, 180)}`,
+      );
       let consoleAgain = null;
       const consoleAgainDeadline = Date.now() + 30000;
       if (taskLoaded) {
@@ -2012,7 +2036,7 @@ try {
     (step) => step.name === "run-stop" && step.result === "stored",
   );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -2040,6 +2064,7 @@ try {
     watchReloaded &&
     watchRestarted &&
     watchStored &&
+    queueRestarted &&
     artifactRecorded &&
     artifactContent &&
     artifactStored &&
