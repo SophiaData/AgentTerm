@@ -636,6 +636,7 @@ describe("task workbench", () => {
   });
 
   it("opens a saved board record without inventing tool steps", () => {
+    const filed: string[] = [];
     render(
       <BoardRecord
         nodes={[{ id: "bot-1", name: "汇总 Bot" }]}
@@ -667,6 +668,7 @@ describe("task workbench", () => {
             },
           },
         ]}
+        onFileResult={(body) => filed.push(body)}
       />,
     );
     fireEvent.click(
@@ -678,6 +680,10 @@ describe("task workbench", () => {
     expect(opened).toContain("停止记录：没有请求停止");
     expect(opened).toContain("这次记录没有工具级步骤、耗时或费用。");
     expect(opened).not.toContain("耗时：");
+    fireEvent.click(
+      screen.getByRole("button", { name: "把汇总 Bot的结果记进留言" }),
+    );
+    expect(filed).toEqual(["已保存结果 汇总 Bot：汇总已提交"]);
   });
 
   it("filters the saved board order by stored text", () => {

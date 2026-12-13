@@ -116,9 +116,11 @@ export function SavedDiscussion({
 export function BoardRecord({
   nodes,
   events,
+  onFileResult,
 }: {
   nodes: { id: string; name: string }[];
   events: AttemptEvent[];
+  onFileResult?: (body: string) => void;
 }) {
   const [query, setQuery] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
@@ -200,6 +202,18 @@ export function BoardRecord({
                     />
                     <StopRecord stop={attempt.stop} />
                     <p>这次记录没有工具级步骤、耗时或费用。</p>
+                    {onFileResult && attempt.summary.trim() ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onFileResult(
+                            `已保存结果 ${node.name}：${attempt.summary}`,
+                          )
+                        }
+                      >
+                        把{node.name}的结果记进留言
+                      </button>
+                    ) : null}
                   </section>
                 ) : null}
               </li>
@@ -2590,6 +2604,7 @@ export default function TaskWorkbench({
         <BoardRecord
           nodes={document?.workflow?.nodes ?? []}
           events={document?.events ?? []}
+          onFileResult={(body) => void saveBoardNote(body)}
         />
         <section className="bot-canvas" aria-label="可编辑 Bot 画布">
           <div className="bot-canvas-toolbar">

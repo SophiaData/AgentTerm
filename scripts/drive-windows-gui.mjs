@@ -1753,6 +1753,7 @@ try {
   let boardUnwatchKept = false;
   let boardFilterKept = false;
   let boardOpenKept = false;
+  let boardResultNoteKept = false;
   let boardManualRunKept = false;
   let runLinesKept = false;
   if (!watchWasKept) {
@@ -1915,6 +1916,46 @@ try {
         boardOpenKept
           ? "这次记录没有工具级步骤、耗时或费用。"
           : `http=${openedRecord.status} opened=${openedText.slice(0, 180)}`,
+      );
+      const resultNoteBody = "已保存结果 旁路 Bot：";
+      const resultNoteClick = await clickButton(
+        session,
+        "//button[normalize-space()='把旁路 Bot的结果记进留言']",
+      );
+      let resultNoteSeen = "";
+      const resultNoteDeadline = Date.now() + 10000;
+      while (Date.now() < resultNoteDeadline) {
+        const read = await wd("POST", `/session/${session}/execute/sync`, {
+          script:
+            "const note = document.querySelector('[aria-label=\"任务留言\"]'); return note ? note.innerText.replace(/\\s+/g, ' ') : '';",
+          args: [],
+        });
+        resultNoteSeen = String(read.json?.value || "");
+        if (resultNoteSeen.includes(resultNoteBody)) break;
+        await sleep(400);
+      }
+      const resultNoteFiles = [
+        ...persistedTaskFiles(path.join(root, "localappdata")),
+        ...persistedTaskFiles(path.join(root, "appdata")),
+        ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Local"),
+        ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Roaming"),
+      ];
+      const resultNoteDocument = latestTaskDocuments(resultNoteFiles).find(
+        ({ document }) =>
+          JSON.stringify(document.notes || "").includes(resultNoteBody),
+      );
+      boardResultNoteKept =
+        boardOpenKept &&
+        resultNoteClick.status === 200 &&
+        resultNoteSeen.includes(resultNoteBody) &&
+        Boolean(resultNoteDocument) &&
+        !resultNoteDocument.document.evidence;
+      record(
+        "board-result-note",
+        boardResultNoteKept ? "kept" : "missing",
+        boardResultNoteKept
+          ? `${resultNoteBody} evidence=null`
+          : `http=${resultNoteClick.status} seen=${resultNoteSeen.slice(0, 180)} file=${resultNoteDocument ? "stored" : "missing"}`,
       );
       record(
         "board-filter",
@@ -2537,7 +2578,7 @@ try {
     (step) => step.name === "run-stop" && step.result === "stored",
   );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} note-restart=${noteRestarted} board-note=${boardNoteRestarted} board-reply=${boardReplyRestarted} board-lines=${boardLinesKept} board-cancel=${boardCancelKept} board-file=${boardFileKept} board-unwatch=${boardUnwatchKept} board-filter=${boardFilterKept} board-open=${boardOpenKept} board-manual-run=${boardManualRunKept} run-lines=${runLinesKept} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} note-restart=${noteRestarted} board-note=${boardNoteRestarted} board-reply=${boardReplyRestarted} board-lines=${boardLinesKept} board-cancel=${boardCancelKept} board-file=${boardFileKept} board-unwatch=${boardUnwatchKept} board-filter=${boardFilterKept} board-open=${boardOpenKept} board-result-note=${boardResultNoteKept} board-manual-run=${boardManualRunKept} run-lines=${runLinesKept} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -2575,6 +2616,7 @@ try {
     boardUnwatchKept &&
     boardFilterKept &&
     boardOpenKept &&
+    boardResultNoteKept &&
     boardManualRunKept &&
     runLinesKept &&
     artifactRecorded &&
