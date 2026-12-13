@@ -1141,6 +1141,8 @@ fn parse(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     fn fixture() -> (Ledger, Ticket, Plan, [PathBuf; 2]) {
@@ -2135,7 +2137,7 @@ fn main() {
                         id: "custom".into(),
                         name: "自定义".into(),
                         role: "自定义".into(),
-                        cli: "agy".into(),
+                        cli: "claude".into(),
                         x: None,
                         y: None,
                     },
@@ -2155,6 +2157,22 @@ fn main() {
                 mode: "serial".into(),
                 squad: None,
             })
+            .unwrap();
+        let mut changed = store.snapshot().unwrap();
+        changed.revision += 1;
+        changed.workflow.as_mut().unwrap().nodes[0].cli = "agy".into();
+        let encoded = serde_json::to_vec(&changed).unwrap();
+        let mut line = serde_json::to_vec(&serde_json::json!({
+            "document": &changed,
+            "sha256": format!("{:x}", Sha256::digest(&encoded)),
+        }))
+        .unwrap();
+        line.push(b'\n');
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(store.path_for_test())
+            .unwrap()
+            .write_all(&line)
             .unwrap();
         let missing = PathBuf::from("missing-cli-should-not-run");
         let outcome = run_recorded_with_control_with_binaries(
