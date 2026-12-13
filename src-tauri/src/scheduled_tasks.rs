@@ -270,15 +270,6 @@ impl Scheduler {
         }
     }
 
-    /// Run a due schedule only when the primary task is not executing.
-    pub fn consider_due(&self, primary_busy: bool) -> Result<(), String> {
-        self.apply_due_action(if primary_busy {
-            DueAction::Defer
-        } else {
-            DueAction::Run
-        })
-    }
-
     /// Consume one due occurrence without starting a process.
     /// The schedule stays enabled and its next slot moves forward.
     pub fn defer_due(&self) -> Result<(), String> {
@@ -1357,7 +1348,7 @@ mod tests {
         assert!(held.enabled);
         assert!(held.runs.is_empty());
         assert_eq!(held.next_run_at_ms, 1);
-        scheduler.consider_due(true).unwrap();
+        scheduler.apply_due_action(DueAction::Defer).unwrap();
         let saved = scheduler.list().unwrap().remove(0);
         assert!(saved.enabled);
         assert_eq!(saved.runs.len(), 1);
@@ -1366,7 +1357,7 @@ mod tests {
         assert_eq!(saved.runs[0].output, "主任务还在执行，这一次没有启动。");
         assert!(saved.next_run_at_ms > super::now_ms());
         scheduler
-            .consider_due(true)
+            .apply_due_action(DueAction::Defer)
             .expect("the moved slot must not be deferred again");
         assert_eq!(scheduler.list().unwrap()[0].runs.len(), 1);
     }

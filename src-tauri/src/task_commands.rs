@@ -134,10 +134,6 @@ impl TaskLedgerState {
         }
     }
 
-    pub(crate) fn schedule_must_wait(&self) -> bool {
-        self.schedule_decision() == DueAction::Defer
-    }
-
     pub(crate) fn primary_execution_blocks_schedule(&self) -> Result<bool, String> {
         let snapshot = self
             .ledger()?
@@ -1552,7 +1548,6 @@ mod tests {
     fn a_running_primary_task_blocks_a_scheduled_process() {
         let fresh = TaskLedgerState::default();
         assert_eq!(fresh.schedule_decision(), DueAction::Run);
-        assert!(!fresh.schedule_must_wait());
         let (state, projects, project) = configured();
         let view = state.create_task(&projects, input(project)).unwrap();
         let active = view.ledger.active.as_ref().unwrap();
@@ -1581,12 +1576,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(state.schedule_decision(), DueAction::Defer);
-        assert!(state.schedule_must_wait());
         let broken = configured().0;
         let ledger_path = broken.path.lock().unwrap().clone().unwrap();
         std::fs::write(&ledger_path, b"broken").unwrap();
         assert_eq!(broken.schedule_decision(), DueAction::Hold);
-        assert!(!broken.schedule_must_wait());
     }
 
     #[test]
