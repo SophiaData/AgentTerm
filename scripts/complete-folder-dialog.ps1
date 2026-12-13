@@ -208,7 +208,25 @@ if ($navigated.Count -eq 0) {
     Write-Output "DIALOG_CANCELLED_WITHOUT_FOLDER"
     exit 1
 }
-[void][AgentTermWindows]::SendMessage($accept.Handle, 0x00F5, [IntPtr]::Zero, $null)
+$acceptNow = $null
+foreach ($row in [AgentTermWindows]::Children($chosen.Handle)) {
+    $parts = $row -split "`t", 3
+    if ($parts.Length -ge 3 -and $parts[1] -eq "1" -and $parts[2] -eq "Button") {
+        $acceptNow = [IntPtr][int64]$parts[0]
+        break
+    }
+}
+if (-not $acceptNow) {
+    Write-Output "ACCEPT_MISSING"
+    exit 1
+}
+try {
+    [void][AgentTermWindows]::SendMessage($acceptNow, 0x00F5, [IntPtr]::Zero, $null)
+    Write-Output "ACCEPT_CLICKED"
+} catch {
+    Write-Output "ACCEPT_FAILED $($_.Exception.Message)"
+    exit 1
+}
 $closed = $false
 $closeDeadline = (Get-Date).AddSeconds(5)
 while ((Get-Date) -lt $closeDeadline) {
