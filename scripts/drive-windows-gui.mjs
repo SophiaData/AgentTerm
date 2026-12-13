@@ -465,224 +465,216 @@ try {
     );
     record("create-task", "blocked", "添加项目 was not clicked");
   } else if (!dialog || dialog.status !== 0) {
-      const page = (await pageText(session))
-        .replace(/<[^>]+>/g, " ")
-        .replace(/\s+/g, " ");
-      const notice = page.includes("无法添加项目")
-        ? page.slice(
-            page.indexOf("无法添加项目"),
-            page.indexOf("无法添加项目") + 180,
-          )
-        : "";
-      record(
-        "add-project",
-        "dialog-not-completed",
-        `how=${requested.how} ${dialogText} ${notice}`,
-      );
+    const page = (await pageText(session))
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ");
+    const notice = page.includes("无法添加项目")
+      ? page.slice(
+          page.indexOf("无法添加项目"),
+          page.indexOf("无法添加项目") + 180,
+        )
+      : "";
+    record(
+      "add-project",
+      "dialog-not-completed",
+      `how=${requested.how} ${dialogText} ${notice}`,
+    );
+    record("create-task", "blocked", "native folder dialog was not completed");
+  } else {
+    record(
+      "add-project",
+      "dialog-completed",
+      `how=${requested.how} ${dialogText}`,
+    );
+    await sleep(1500);
+    const goal = await find(session, "xpath", "//textarea[@name='goal']");
+    const scope = await find(session, "xpath", "//textarea[@name='scope']");
+    if (!goal.id || !scope.id) {
       record(
         "create-task",
-        "blocked",
-        "native folder dialog was not completed",
+        "form-missing",
+        `goal=${goal.status} scope=${scope.status}`,
       );
     } else {
-      record(
-        "add-project",
-        "dialog-completed",
-        `how=${requested.how} ${dialogText}`,
+      const goalTyped = await typeInto(
+        session,
+        goal.id,
+        "核对界面是否能保存任务",
+      );
+      const scopeTyped = await typeInto(
+        session,
+        scope.id,
+        "只读检查，不改用户文件",
+      );
+      const saved = await clickButton(
+        session,
+        "//button[normalize-space()='保存任务计划']",
       );
       await sleep(1500);
-      const goal = await find(session, "xpath", "//textarea[@name='goal']");
-      const scope = await find(session, "xpath", "//textarea[@name='scope']");
-      if (!goal.id || !scope.id) {
-        record(
-          "create-task",
-          "form-missing",
-          `goal=${goal.status} scope=${scope.status}`,
-        );
+      const after = await pageText(session);
+      const savedText = after.includes("任务计划已保存");
+      record(
+        "create-task",
+        saved.status === 200 && savedText ? "saved" : "save-failed",
+        `how=${saved.how} http=${saved.status} goal=${goalTyped.status} scope=${scopeTyped.status} notice=${savedText} ${saved.body}`,
+      );
+      await clickButton(
+        session,
+        "//button[contains(normalize-space(),'最近会话')]",
+      );
+      await sleep(400);
+      await clickButton(
+        session,
+        "//button[contains(normalize-space(),'Bot 工作流')]",
+      );
+      await sleep(800);
+      const added = await clickButton(
+        session,
+        "//button[normalize-space()='＋ 添加 Bot']",
+      );
+      record(
+        "add-bot",
+        added.status === 200 ? "clicked" : "click-failed",
+        `http=${added.status} how=${added.how}`,
+      );
+      await sleep(500);
+      const name = await find(
+        session,
+        "xpath",
+        "//*[@aria-label='Bot 节点属性']//input",
+      );
+      if (!name.id) {
+        record("rename-bot", "input-missing", `http=${name.status}`);
       } else {
-        const goalTyped = await typeInto(
-          session,
-          goal.id,
-          "核对界面是否能保存任务",
-        );
-        const scopeTyped = await typeInto(
-          session,
-          scope.id,
-          "只读检查，不改用户文件",
-        );
-        const saved = await clickButton(
-          session,
-          "//button[normalize-space()='保存任务计划']",
-        );
-        await sleep(1500);
-        const after = await pageText(session);
-        const savedText = after.includes("任务计划已保存");
-        record(
-          "create-task",
-          saved.status === 200 && savedText ? "saved" : "save-failed",
-          `how=${saved.how} http=${saved.status} goal=${goalTyped.status} scope=${scopeTyped.status} notice=${savedText} ${saved.body}`,
-        );
-        await clickButton(
-          session,
-          "//button[contains(normalize-space(),'最近会话')]",
-        );
-        await sleep(400);
-        await clickButton(
-          session,
-          "//button[contains(normalize-space(),'Bot 工作流')]",
-        );
-        await sleep(800);
-        const added = await clickButton(
-          session,
-          "//button[normalize-space()='＋ 添加 Bot']",
-        );
-        record(
-          "add-bot",
-          added.status === 200 ? "clicked" : "click-failed",
-          `http=${added.status} how=${added.how}`,
-        );
-        await sleep(500);
-        const name = await find(
-          session,
-          "xpath",
-          "//*[@aria-label='Bot 节点属性']//input",
-        );
-        if (!name.id) {
-          record("rename-bot", "input-missing", `http=${name.status}`);
-        } else {
-          await wd(
-            "POST",
-            `/session/${session}/element/${encodeURIComponent(name.id)}/clear`,
-            {},
-          );
-          const typed = await typeInto(session, name.id, "汇总 Bot");
-          record(
-            "rename-bot",
-            typed.status === 200 ? "typed" : "type-failed",
-            `http=${typed.status}`,
-          );
-        }
-        const connected = await clickButton(
-          session,
-          "//button[normalize-space()='连接到选中节点']",
-        );
-        record(
-          "connect-bot",
-          connected.status === 200 ? "clicked" : "click-failed",
-          `http=${connected.status} how=${connected.how}`,
-        );
-        const addedSide = await clickButton(
-          session,
-          "//button[normalize-space()='＋ 添加 Bot']",
-        );
-        await sleep(400);
-        const sideName = await find(
-          session,
-          "xpath",
-          "//*[@aria-label='Bot 节点属性']//input",
-        );
-        if (sideName.id) {
-          await wd(
-            "POST",
-            `/session/${session}/element/${encodeURIComponent(sideName.id)}/clear`,
-            {},
-          );
-          await typeInto(session, sideName.id, "旁路 Bot");
-        }
-        const sideConnected = await clickButton(
-          session,
-          "//button[normalize-space()='连接到选中节点']",
-        );
-        record(
-          "add-side",
-          addedSide.status === 200 && sideConnected.status === 200
-            ? "connected"
-            : "not-connected",
-          `add=${addedSide.status} connect=${sideConnected.status}`,
-        );
-        const dragged = await wd("POST", `/session/${session}/execute/sync`, {
-          script:
-            "const canvas = document.querySelector('.bot-canvas-nodes'); const button = canvas ? [...canvas.querySelectorAll('button')].find((item) => item.innerText.includes('汇总 Bot')) : null; if (!button) return ''; const startX = 40; const startY = 36; const down = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: startX, clientY: startY, pointerId: 1 }); const move = new PointerEvent('pointermove', { bubbles: true, cancelable: true, button: 0, clientX: startX + 72, clientY: startY + 48, pointerId: 1 }); const up = new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, clientX: startX + 72, clientY: startY + 48, pointerId: 1 }); button.dispatchEvent(down); button.dispatchEvent(move); button.dispatchEvent(up); return 'sent';",
-          args: [],
-        });
-        await sleep(400);
-        const dragRead = await wd("POST", `/session/${session}/execute/sync`, {
-          script:
-            "const canvas = document.querySelector('.bot-canvas-nodes'); const button = canvas ? [...canvas.querySelectorAll('button')].find((item) => item.innerText.includes('汇总 Bot')) : null; if (!button) return ''; return button.style.left + ' ' + button.style.top;",
-          args: [],
-        });
-        const dragStyle = String(dragRead.json?.value || "");
-        const dragMoved = /^\d+px \d+px$/.test(dragStyle.trim());
-        record(
-          "drag-move",
-          dragMoved ? "moved" : "not-moved",
-          `http=${dragged.status} style=${dragStyle}`,
-        );
-        const squadName = "本机核对小队";
-        const squadTyped = await wd(
+        await wd(
           "POST",
-          `/session/${session}/execute/sync`,
-          {
-            script: `const el = document.querySelector('input[name="squad-name"]'); if (!el) return false; const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set; setter.call(el, ${JSON.stringify(squadName)}); el.dispatchEvent(new Event('input', { bubbles: true })); return true;`,
-            args: [],
-          },
+          `/session/${session}/element/${encodeURIComponent(name.id)}/clear`,
+          {},
         );
-        const squadClick = await clickButton(
-          session,
-          "//button[normalize-space()='收成小队']",
-        );
+        const typed = await typeInto(session, name.id, "汇总 Bot");
         record(
-          "squad-form",
-          squadTyped.status === 200 && squadClick.status === 200
-            ? "formed"
-            : "not-formed",
-          `http=${squadTyped.status}/${squadClick.status}`,
-        );
-        const workflow = await clickButton(
-          session,
-          "//button[normalize-space()='保存工作流']",
-        );
-        await sleep(1000);
-        const workflowText = await wd(
-          "POST",
-          `/session/${session}/execute/sync`,
-          {
-            script:
-              "const text = document.body ? document.body.innerText : ''; const alert = [...document.querySelectorAll('[role=alert]')].map((node) => node.innerText).join(' | '); return JSON.stringify({saved: text.includes('Bot 工作流已保存'), alert: alert.slice(0, 300), how: ''});",
-            args: [],
-          },
-        );
-        record(
-          "save-workflow",
-          workflow.status === 200 &&
-            String(workflowText.json?.value || "").includes('"saved":true')
-            ? "saved"
-            : "not-saved",
-          `click=${workflow.status} how=${workflow.how} detail=${String(workflowText.json?.value || "").slice(0, 300)}`,
-        );
-        await sleep(500);
-        const dragKept = await wd("POST", `/session/${session}/execute/sync`, {
-          script:
-            "const canvas = document.querySelector('.bot-canvas-nodes'); const button = canvas ? [...canvas.querySelectorAll('button')].find((item) => item.innerText.includes('汇总 Bot')) : null; const gate = document.querySelector('[aria-label=\"证据闸门\"]'); return JSON.stringify({ style: button ? button.style.left + ' ' + button.style.top : '', gate: gate ? gate.innerText.replace(/\\s+/g, ' ') : '' });",
-          args: [],
-        });
-        let dragAfter = { style: "", gate: "" };
-        try {
-          dragAfter = JSON.parse(String(dragKept.json?.value || "{}"));
-        } catch {
-          dragAfter = { style: "", gate: "" };
-        }
-        const dragReloaded =
-          String(dragAfter.style || "").trim() === dragStyle.trim() &&
-          dragMoved &&
-          !String(dragAfter.gate || "").includes("证据已绑定");
-        record(
-          "drag-reload",
-          dragReloaded ? "kept" : "missing",
-          `style=${dragAfter.style} gate=${String(dragAfter.gate || "").slice(0, 160)}`,
+          "rename-bot",
+          typed.status === 200 ? "typed" : "type-failed",
+          `http=${typed.status}`,
         );
       }
+      const connected = await clickButton(
+        session,
+        "//button[normalize-space()='连接到选中节点']",
+      );
+      record(
+        "connect-bot",
+        connected.status === 200 ? "clicked" : "click-failed",
+        `http=${connected.status} how=${connected.how}`,
+      );
+      const addedSide = await clickButton(
+        session,
+        "//button[normalize-space()='＋ 添加 Bot']",
+      );
+      await sleep(400);
+      const sideName = await find(
+        session,
+        "xpath",
+        "//*[@aria-label='Bot 节点属性']//input",
+      );
+      if (sideName.id) {
+        await wd(
+          "POST",
+          `/session/${session}/element/${encodeURIComponent(sideName.id)}/clear`,
+          {},
+        );
+        await typeInto(session, sideName.id, "旁路 Bot");
+      }
+      const sideConnected = await clickButton(
+        session,
+        "//button[normalize-space()='连接到选中节点']",
+      );
+      record(
+        "add-side",
+        addedSide.status === 200 && sideConnected.status === 200
+          ? "connected"
+          : "not-connected",
+        `add=${addedSide.status} connect=${sideConnected.status}`,
+      );
+      const dragged = await wd("POST", `/session/${session}/execute/sync`, {
+        script:
+          "const canvas = document.querySelector('.bot-canvas-nodes'); const button = canvas ? [...canvas.querySelectorAll('button')].find((item) => item.innerText.includes('汇总 Bot')) : null; if (!button) return ''; const startX = 40; const startY = 36; const down = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: startX, clientY: startY, pointerId: 1 }); const move = new PointerEvent('pointermove', { bubbles: true, cancelable: true, button: 0, clientX: startX + 72, clientY: startY + 48, pointerId: 1 }); const up = new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, clientX: startX + 72, clientY: startY + 48, pointerId: 1 }); button.dispatchEvent(down); button.dispatchEvent(move); button.dispatchEvent(up); return 'sent';",
+        args: [],
+      });
+      await sleep(400);
+      const dragRead = await wd("POST", `/session/${session}/execute/sync`, {
+        script:
+          "const canvas = document.querySelector('.bot-canvas-nodes'); const button = canvas ? [...canvas.querySelectorAll('button')].find((item) => item.innerText.includes('汇总 Bot')) : null; if (!button) return ''; return button.style.left + ' ' + button.style.top;",
+        args: [],
+      });
+      const dragStyle = String(dragRead.json?.value || "");
+      const dragMoved = /^\d+px \d+px$/.test(dragStyle.trim());
+      record(
+        "drag-move",
+        dragMoved ? "moved" : "not-moved",
+        `http=${dragged.status} style=${dragStyle}`,
+      );
+      const squadName = "本机核对小队";
+      const squadTyped = await wd("POST", `/session/${session}/execute/sync`, {
+        script: `const el = document.querySelector('input[name="squad-name"]'); if (!el) return false; const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set; setter.call(el, ${JSON.stringify(squadName)}); el.dispatchEvent(new Event('input', { bubbles: true })); return true;`,
+        args: [],
+      });
+      const squadClick = await clickButton(
+        session,
+        "//button[normalize-space()='收成小队']",
+      );
+      record(
+        "squad-form",
+        squadTyped.status === 200 && squadClick.status === 200
+          ? "formed"
+          : "not-formed",
+        `http=${squadTyped.status}/${squadClick.status}`,
+      );
+      const workflow = await clickButton(
+        session,
+        "//button[normalize-space()='保存工作流']",
+      );
+      await sleep(1000);
+      const workflowText = await wd(
+        "POST",
+        `/session/${session}/execute/sync`,
+        {
+          script:
+            "const text = document.body ? document.body.innerText : ''; const alert = [...document.querySelectorAll('[role=alert]')].map((node) => node.innerText).join(' | '); return JSON.stringify({saved: text.includes('Bot 工作流已保存'), alert: alert.slice(0, 300), how: ''});",
+          args: [],
+        },
+      );
+      record(
+        "save-workflow",
+        workflow.status === 200 &&
+          String(workflowText.json?.value || "").includes('"saved":true')
+          ? "saved"
+          : "not-saved",
+        `click=${workflow.status} how=${workflow.how} detail=${String(workflowText.json?.value || "").slice(0, 300)}`,
+      );
+      await sleep(500);
+      const dragKept = await wd("POST", `/session/${session}/execute/sync`, {
+        script:
+          "const canvas = document.querySelector('.bot-canvas-nodes'); const button = canvas ? [...canvas.querySelectorAll('button')].find((item) => item.innerText.includes('汇总 Bot')) : null; const gate = document.querySelector('[aria-label=\"证据闸门\"]'); return JSON.stringify({ style: button ? button.style.left + ' ' + button.style.top : '', gate: gate ? gate.innerText.replace(/\\s+/g, ' ') : '' });",
+        args: [],
+      });
+      let dragAfter = { style: "", gate: "" };
+      try {
+        dragAfter = JSON.parse(String(dragKept.json?.value || "{}"));
+      } catch {
+        dragAfter = { style: "", gate: "" };
+      }
+      const dragReloaded =
+        String(dragAfter.style || "").trim() === dragStyle.trim() &&
+        dragMoved &&
+        !String(dragAfter.gate || "").includes("证据已绑定");
+      record(
+        "drag-reload",
+        dragReloaded ? "kept" : "missing",
+        `style=${dragAfter.style} gate=${String(dragAfter.gate || "").slice(0, 160)}`,
+      );
     }
+  }
 
   const openedHome = await clickButton(
     session,
