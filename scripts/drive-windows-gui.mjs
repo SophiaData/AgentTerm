@@ -837,6 +837,61 @@ try {
     cardReturned ? "returned" : "not-returned",
     `check=${String(verdictText.check || "").slice(0, 240)} gate=${String(verdictText.gate || "").slice(0, 240)}`,
   );
+  const noteBody = "这条留言只属于当前任务";
+  const noteTyped = await wd("POST", `/session/${session}/execute/sync`, {
+    script: `const el = document.querySelector('textarea[name="note"]'); if (!el) return false; const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set; setter.call(el, ${JSON.stringify(noteBody)}); el.dispatchEvent(new Event('input', { bubbles: true })); return true;`,
+    args: [],
+  });
+  const noteClick = await clickButton(
+    session,
+    "//button[normalize-space()='保存留言']",
+  );
+  const readNote = async () => {
+    const read = await wd("POST", `/session/${session}/execute/sync`, {
+      script:
+        "const note = document.querySelector('[aria-label=\"本地留言\"]'); const gate = document.querySelector('[aria-label=\"证据闸门\"]'); return JSON.stringify({ note: note ? note.innerText.replace(/\\s+/g, ' ') : '', gate: gate ? gate.innerText.replace(/\\s+/g, ' ') : '' });",
+      args: [],
+    });
+    try {
+      return JSON.parse(String(read.json?.value || "{}"));
+    } catch {
+      return { note: "", gate: "" };
+    }
+  };
+  let savedNote = { note: "", gate: "" };
+  const noteDeadline = Date.now() + 10000;
+  while (Date.now() < noteDeadline) {
+    savedNote = await readNote();
+    if (String(savedNote.note || "").includes(noteBody)) break;
+    await sleep(400);
+  }
+  record(
+    "note-save",
+    noteClick.status === 200 && String(savedNote.note || "").includes(noteBody)
+      ? "saved"
+      : "not-saved",
+    `http=${noteTyped.status}/${noteClick.status} ${String(savedNote.note || "").slice(0, 240)}`,
+  );
+  await clickButton(session, "//button[normalize-space()='刷新状态']");
+  await sleep(1000);
+  const reloadedNote = await readNote();
+  const noteText = String(reloadedNote.note || "");
+  const noteGateText = String(reloadedNote.gate || "");
+  const noteKept =
+    noteText.includes(noteBody) &&
+    noteText.includes("note-1") &&
+    noteGateText.includes("尚未生成证据闸门") &&
+    !noteGateText.includes("证据已绑定");
+  record("note-reload", noteKept ? "kept" : "missing", noteText.slice(0, 300));
+  record(
+    "note-gate",
+    noteGateText.includes("证据已绑定")
+      ? "bound"
+      : noteGateText.includes("尚未生成证据闸门")
+        ? "absent"
+        : "unseen",
+    noteGateText.slice(0, 240),
+  );
   const ledgerFiles = [
     ...persistedTaskFiles(path.join(root, "localappdata")),
     ...persistedTaskFiles(path.join(root, "appdata")),
@@ -940,6 +995,17 @@ try {
           .join(" ")
       : "no stored workflow; the fixed Worker to Reviewer path runs when workflow is absent",
   );
+  const storedNotes = Array.isArray(savedGraph?.document.notes)
+    ? savedGraph.document.notes
+    : [];
+  const noteFileKept =
+    storedNotes.some((note) => String(note.body || "").includes(noteBody)) &&
+    !savedGraph?.document.evidence;
+  record(
+    "note-file",
+    noteFileKept ? "stored" : "missing",
+    `notes=${JSON.stringify(storedNotes)} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
+  );
 
   const performed = {
     create:
@@ -1000,8 +1066,15 @@ try {
   const runFiltered = steps.some(
     (step) => step.name === "run-search" && step.result === "filtered",
   );
+  const noteReloaded = steps.some(
+    (step) => step.name === "note-reload" && step.result === "kept",
+  );
+  const noteStored = steps.some(
+    (step) => step.name === "note-file" && step.result === "stored",
+  );
+  const noteGate = steps.find((step) => step.name === "note-gate")?.result;
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -1013,7 +1086,10 @@ try {
     sentBack &&
     openedRecord &&
     runReturned &&
-    runFiltered
+    runFiltered &&
+    noteReloaded &&
+    noteStored &&
+    noteGate === "absent"
       ? 0
       : 2;
 } catch (error) {
