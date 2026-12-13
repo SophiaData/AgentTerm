@@ -188,6 +188,7 @@ export function TaskCard({
   onWatch,
   onSaveAutomation,
   onRunAutomation,
+  onRevisePlan,
   boundSchedule,
 }: {
   view: WorkbenchView;
@@ -211,6 +212,7 @@ export function TaskCard({
   onWatch?: (enabled: boolean) => void;
   onSaveAutomation?: (name: string) => void;
   onRunAutomation?: () => void;
+  onRevisePlan?: (goal: string, scope: string) => void;
   boundSchedule?: ScheduledTask | null;
 }) {
   const [confirmation, setConfirmation] = useState<
@@ -534,6 +536,42 @@ export function TaskCard({
       )}
       {document ? (
         <>
+          {active.phase === "recoveredReserved" && onRevisePlan ? (
+            <form
+              className="task-section"
+              aria-label="修订计划"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const form = new FormData(event.currentTarget);
+                const goal = String(form.get("revised-goal") ?? "").trim();
+                const scope = String(form.get("revised-scope") ?? "").trim();
+                if (!goal || !scope) return;
+                onRevisePlan(goal, scope);
+              }}
+            >
+              <h3>修订接回后的计划</h3>
+              <p>保存修订不会派发，也不会生成证据闸门。</p>
+              <label>
+                修订后的目标
+                <input
+                  name="revised-goal"
+                  defaultValue={document.plan.goal}
+                  maxLength={2000}
+                />
+              </label>
+              <label>
+                修订后的范围
+                <input
+                  name="revised-scope"
+                  defaultValue={document.plan.scope}
+                  maxLength={2000}
+                />
+              </label>
+              <button type="submit" className="ghost-button" disabled={busy}>
+                保存修订，不派发
+              </button>
+            </form>
+          ) : null}
           <section className="task-section" aria-labelledby="scope-title">
             <h3 id="scope-title">工作范围</h3>
             <p className="task-summary">{document.plan.scope}</p>
@@ -2453,6 +2491,13 @@ export default function TaskWorkbench({
               }
             })();
           }}
+          onRevisePlan={(goal, scope) =>
+            void act(
+              "revise_recovered_task_plan",
+              { ...ticket(), goal, scope },
+              "计划已修订。没有派发。",
+            )
+          }
           onDispatch={() =>
             void act(
               "dispatch_controlled_task",

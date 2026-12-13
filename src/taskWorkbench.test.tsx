@@ -1257,6 +1257,39 @@ describe("task workbench", () => {
     });
     expect(onResumeAfterRecovery).toHaveBeenCalledOnce();
   });
+  it("revises the plan after take-back without offering dispatch", () => {
+    const onRevisePlan = vi.fn();
+    const current = view();
+    current.ledger.active!.phase = "recoveredReserved";
+    current.ledger.active!.recoveryRequired = false;
+    render(
+      <TaskCard
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        onRevisePlan={onRevisePlan}
+      />,
+    );
+    expect(
+      screen.getByRole("form", { name: "修订计划" }).textContent,
+    ).toContain("保存修订不会派发");
+    act(() => {
+      fireEvent.change(screen.getByLabelText("修订后的目标"), {
+        target: { value: "修订后的目标只留在这项任务" },
+      });
+      fireEvent.change(screen.getByLabelText("修订后的范围"), {
+        target: { value: "修订范围不派发" },
+      });
+    });
+    act(() => {
+      screen.getByRole("button", { name: "保存修订，不派发" }).click();
+    });
+    expect(onRevisePlan).toHaveBeenCalledWith(
+      "修订后的目标只留在这项任务",
+      "修订范围不派发",
+    );
+  });
   it("offers an explicit completed-task release and launch-uncertain manual exit", () => {
     const completed = view();
     completed.ledger.active!.phase = "waitingInput";

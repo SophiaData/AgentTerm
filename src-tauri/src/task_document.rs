@@ -589,6 +589,24 @@ impl DocumentStore {
             }
         })
     }
+    /// Change only the saved goal and scope. Does not start execution.
+    pub fn revise_plan_text(&self, goal: &str, scope: &str) -> Result<Document, String> {
+        let goal = goal.trim();
+        let scope = scope.trim();
+        if !text(goal, 8192) || !text(scope, 4096) {
+            return Err("计划目标或范围无效".into());
+        }
+        self.update(|document| {
+            if document.plan.goal == goal && document.plan.scope == scope {
+                return Ok(false);
+            }
+            document.plan.goal = goal.to_string();
+            document.plan.scope = scope.to_string();
+            document.evidence = None;
+            Ok(true)
+        })
+    }
+
     pub fn reference(&self, relative_path: &str, label: &str) -> Result<Document, String> {
         if !text(label, 120) {
             return Err("请输入不超过120字节的产物名称".into());
@@ -1261,6 +1279,20 @@ mod tests {
             members: vec!["a".into(), "b".into()],
         });
         assert!(validate_workflow(&squad).is_ok());
+    }
+
+    #[test]
+    fn revise_plan_text_keeps_the_same_task_and_drops_evidence() {
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        store.record_evidence("evidence-gate-v1", true, true).ok();
+        let revised = store
+            .revise_plan_text("修订后的目标只留在这项任务", "修订范围不派发")
+            .unwrap();
+        assert_eq!(revised.plan.goal, "修订后的目标只留在这项任务");
+        assert_eq!(revised.plan.scope, "修订范围不派发");
+        assert!(revised.evidence.is_none());
+        assert!(store.revise_plan_text("  ", "修订范围不派发").is_err());
     }
 
     fn fixture() -> (DocumentStore, TaskPlan) {

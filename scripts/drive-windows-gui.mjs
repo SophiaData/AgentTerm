@@ -7,6 +7,8 @@ import path from "node:path";
 
 const artifactBody = "这条交付只属于当前任务\n";
 const artifactLabel = "界面核对记录";
+const revisedGoal = "修订后的目标只留在这项任务";
+const revisedScope = "修订范围不派发";
 const artifactSha = createHash("sha256").update(artifactBody).digest("hex");
 const artifactBytes = Buffer.byteLength(artifactBody);
 
@@ -1345,7 +1347,7 @@ try {
   while (Date.now() < resumeDeadline) {
     const read = await wd("POST", `/session/${session}/execute/sync`, {
       script:
-        "const card = document.querySelector('[aria-label=\"任务卡片\"]') || document.body; const gate = document.querySelector('[aria-label=\"证据闸门\"]'); return JSON.stringify({ text: card ? card.innerText.replace(/\\s+/g, ' ') : '', gate: gate ? gate.innerText.replace(/\\s+/g, ' ') : '' });",
+        "const card = document.querySelector('.task-card') || document.body; const gate = document.querySelector('[aria-label=\"证据闸门\"]'); return JSON.stringify({ text: card ? card.innerText.replace(/\\s+/g, ' ') : '', gate: gate ? gate.innerText.replace(/\\s+/g, ' ') : '' });",
       args: [],
     });
     try {
@@ -1365,10 +1367,61 @@ try {
     resumeText.includes("未开始执行") &&
     resumeGate.includes("尚未生成证据闸门") &&
     !resumeGate.includes("证据已绑定");
+  const resumeAt = resumeText.indexOf("已接回任务");
+  const resumeShown =
+    resumeAt >= 0
+      ? resumeText.slice(resumeAt, resumeAt + 40)
+      : resumeText.slice(0, 280);
   record(
     "resume-task",
     taskResumed ? "returned" : "missing",
-    `http=${resumeClick.status} ${resumeText.slice(0, 280)} gate=${resumeGate.slice(0, 120)}`,
+    `http=${resumeClick.status} ${resumeShown} gate=${resumeGate.slice(0, 120)}`,
+  );
+  const reviseTyped = await wd("POST", `/session/${session}/execute/sync`, {
+    script: `const goal = document.querySelector('input[name="revised-goal"]'); const scope = document.querySelector('input[name="revised-scope"]'); if (!goal || !scope) return false; const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set; setter.call(goal, ${JSON.stringify(revisedGoal)}); setter.call(scope, ${JSON.stringify(revisedScope)}); goal.dispatchEvent(new Event('input', { bubbles: true })); scope.dispatchEvent(new Event('input', { bubbles: true })); return true;`,
+    args: [],
+  });
+  const reviseClick = await clickButton(
+    session,
+    "//button[normalize-space()='保存修订，不派发']",
+  );
+  let reviseText = "";
+  const reviseDeadline = Date.now() + 10000;
+  while (Date.now() < reviseDeadline) {
+    const read = await wd("POST", `/session/${session}/execute/sync`, {
+      script:
+        "const card = document.querySelector('.task-card'); return card ? card.innerText.replace(/\\s+/g, ' ') : '';",
+      args: [],
+    });
+    reviseText = String(read.json?.value || "");
+    if (
+      reviseText.includes(revisedGoal) &&
+      reviseText.includes("已接回任务") &&
+      reviseText.includes("未开始执行")
+    ) {
+      break;
+    }
+    await sleep(400);
+  }
+  const planRevised =
+    reviseTyped.json?.value === true &&
+    reviseClick.status === 200 &&
+    reviseText.includes(revisedGoal) &&
+    reviseText.includes(revisedScope) &&
+    reviseText.includes("已接回任务") &&
+    reviseText.includes("未开始执行");
+  const reviseAt = reviseText.indexOf(revisedGoal);
+  const reviseShown =
+    reviseAt >= 0
+      ? reviseText.slice(
+          Math.max(0, reviseAt - 24),
+          reviseAt + revisedGoal.length + 24,
+        )
+      : reviseText.slice(0, 280);
+  record(
+    "revise-plan",
+    planRevised ? "stored" : "missing",
+    `http=${reviseTyped.status}/${reviseClick.status} ${reviseShown}`,
   );
   const ledgerFiles = [
     ...persistedTaskFiles(path.join(root, "localappdata")),
@@ -1584,6 +1637,15 @@ try {
     "squad-file",
     squadFileKept ? "stored" : "missing",
     `squad=${JSON.stringify(storedSquad || null)} worker-start=${workerStartSummary} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
+  );
+  const planRevisedOnFile =
+    savedGraph?.document.plan?.goal === revisedGoal &&
+    savedGraph?.document.plan?.scope === revisedScope &&
+    !savedGraph?.document.evidence;
+  record(
+    "revise-file",
+    planRevisedOnFile ? "stored" : "missing",
+    `goal=${String(savedGraph?.document.plan?.goal || "")} scope=${String(savedGraph?.document.plan?.scope || "")} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
   );
   const storedArtifact = (savedGraph?.document.artifacts || []).find(
     (item) => item.label === artifactLabel,
@@ -1863,6 +1925,12 @@ try {
   const resumeStored = steps.some(
     (step) => step.name === "resume-file" && step.result === "stored",
   );
+  const planReviseKept = steps.some(
+    (step) => step.name === "revise-plan" && step.result === "stored",
+  );
+  const reviseStored = steps.some(
+    (step) => step.name === "revise-file" && step.result === "stored",
+  );
   const watchStored = steps.some(
     (step) => step.name === "watch-file" && step.result === "stored",
   );
@@ -1894,7 +1962,7 @@ try {
     (step) => step.name === "run-stop" && step.result === "stored",
   );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -1927,6 +1995,8 @@ try {
     artifactStored &&
     resumeReturned &&
     resumeStored &&
+    planReviseKept &&
+    reviseStored &&
     queueRegistered &&
     queueStored &&
     dispatchIsSeparate &&

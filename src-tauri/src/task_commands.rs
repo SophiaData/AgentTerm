@@ -354,6 +354,52 @@ impl TaskLedgerState {
         self.workbench()
     }
 
+    /// Revise the saved goal and scope after take-back. Does not dispatch.
+    pub(crate) fn revise_recovered_plan(
+        &self,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        goal: &str,
+        scope: &str,
+    ) -> Result<WorkbenchView, String> {
+        let (snapshot, store) =
+            self.current_store(task_id, generation, expected_revision, false)?;
+        let active = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?;
+        if active.owner_id != self.owner_id {
+            return Err("任务归属待核实，当前仅可查看".into());
+        }
+        if active.phase != Phase::RecoveredReserved {
+            return Err("只有接回后、尚未再次派发的任务可以修订计划".into());
+        }
+        let dispatch_active = self
+            .runtime
+            .active
+            .lock()
+            .map_err(|_| "受控派发状态不可用".to_string())?
+            .as_ref()
+            .is_some_and(|dispatch| {
+                dispatch.task_id == active.task_id && dispatch.generation == snapshot.generation
+            });
+        if dispatch_active {
+            return Err("受控执行仍在进行，不能修订计划".into());
+        }
+        store.revise_plan_text(goal, scope)?;
+        let view = self.workbench()?;
+        if view
+            .ledger
+            .active
+            .as_ref()
+            .is_none_or(|active| active.phase != "recoveredReserved")
+        {
+            return Err("修订计划不能改变任务阶段".into());
+        }
+        Ok(view)
+    }
+
     fn release_completed(
         &self,
         task_id: &str,
@@ -888,6 +934,18 @@ pub fn resume_main_task_after_recovery(
 }
 
 #[tauri::command(async)]
+pub fn revise_recovered_task_plan(
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    goal: String,
+    scope: String,
+) -> Result<WorkbenchView, String> {
+    state.revise_recovered_plan(&task_id, generation, expected_revision, &goal, &scope)
+}
+
+#[tauri::command(async)]
 pub fn release_completed_task(
     state: tauri::State<'_, TaskLedgerState>,
     task_id: String,
@@ -1411,6 +1469,19 @@ mod tests {
         assert!(!tasks[0].enabled);
         assert!(tasks[0].runs.is_empty());
         assert!(state.create_task(&projects, input(project)).is_err());
+        assert_eq!(
+            state.workbench().unwrap().document.unwrap().plan.goal,
+            "检查草稿"
+        );
+        let current = state.workbench().unwrap();
+        let refused = state.revise_recovered_plan(
+            &active.task_id,
+            current.ledger.generation,
+            current.ledger.revision,
+            "修订后的目标只留在这项任务",
+            "修订范围不派发",
+        );
+        assert!(refused.is_err());
         assert_eq!(
             state.workbench().unwrap().document.unwrap().plan.goal,
             "检查草稿"

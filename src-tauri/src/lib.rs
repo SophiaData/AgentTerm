@@ -84,6 +84,7 @@ pub fn run() {
             task_commands::cancel_main_task_reservation,
             task_commands::recover_main_task_reservation,
             task_commands::resume_main_task_after_recovery,
+            task_commands::revise_recovered_task_plan,
             task_commands::release_completed_task,
             task_commands::workbench_snapshot,
             task_commands::create_workbench_task,
