@@ -68,8 +68,11 @@ export function SavedDiscussion({
               <form
                 onSubmit={(event) => {
                   event.preventDefault();
-                  const body = draft.trim();
-                  if (!body || busy) return;
+                  const field = event.currentTarget.querySelector("textarea");
+                  const body = (
+                    field instanceof HTMLTextAreaElement ? field.value : draft
+                  ).trim();
+                  if (!body) return;
                   onReply(note.id, body);
                   setDraft("");
                   setReplyTo(null);
@@ -1817,6 +1820,7 @@ export default function TaskWorkbench({
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [boardNote, setBoardNote] = useState("");
+  const [boardRunLine, setBoardRunLine] = useState("");
   const [cancelRequestId, setCancelRequestId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -2110,6 +2114,60 @@ export default function TaskWorkbench({
           : "已停止留意。没有启动执行，也没有生成证据闸门。",
       );
       await load();
+    } catch (cause) {
+      if (mounted.current) setActionError(message(cause));
+    } finally {
+      mutation.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+  async function runBoardAutomation() {
+    if (mutation.current) return;
+    mutation.current = true;
+    setBusy(true);
+    setActionError(null);
+    setNotice(null);
+    order.current.next();
+    try {
+      const fresh: unknown = await invoke("workbench_snapshot");
+      if (!mounted.current) return;
+      if (!isWorkbenchSnapshot(fresh) || !fresh.ledger.active) {
+        setActionError("没有当前主任务");
+        return;
+      }
+      const automation = fresh.document?.automation;
+      if (!automation || automation.enabled) {
+        setActionError("当前任务没有暂停的自动化");
+        return;
+      }
+      await invoke("run_bound_task_automation", {
+        taskId: fresh.ledger.active.taskId,
+        generation: fresh.ledger.generation,
+        expectedRevision: fresh.ledger.revision,
+      });
+      const deadline = Date.now() + 20000;
+      let line = "";
+      while (Date.now() < deadline && mounted.current) {
+        const [tasks] = await invoke<[ScheduledTask[], string | null]>(
+          "scheduled_tasks_snapshot",
+        );
+        const match = tasks.find((task) => task.id === automation.scheduleId);
+        const latest = match?.runs[0];
+        if (match && !match.enabled && latest) {
+          const output = latest.output.trim().slice(0, 160);
+          line = `定时仍是关闭的。状态：${latest.status}。输出：${output}`;
+          setBoundSchedule(match);
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      if (!mounted.current) return;
+      if (!line) {
+        setActionError("这一次没有留下关闭定时的运行记录");
+        return;
+      }
+      setBoardRunLine(line);
+      setNotice("已手动跑一次。定时仍是关闭的。");
     } catch (cause) {
       if (mounted.current) setActionError(message(cause));
     } finally {
@@ -2445,13 +2503,34 @@ export default function TaskWorkbench({
             </button>
           </section>
         ) : null}
+        {document?.automation && !document.automation.enabled ? (
+          <section aria-label="画布上的暂停自动化">
+            <p>
+              已保存暂停自动化 {document.automation.name}
+              。不会自动执行，也没有因此派发。
+            </p>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void runBoardAutomation()}
+            >
+              在画布手动跑一次
+            </button>
+            {boardRunLine ? <p>{boardRunLine}</p> : null}
+          </section>
+        ) : null}
         {document && active ? (
           <form
             aria-label="在画布写留言"
             onSubmit={(event) => {
               event.preventDefault();
-              const body = boardNote.trim();
-              if (!body || busy) return;
+              const field = event.currentTarget.querySelector(
+                'textarea[name="board-note"]',
+              );
+              const body = (
+                field instanceof HTMLTextAreaElement ? field.value : boardNote
+              ).trim();
+              if (!body) return;
               void saveBoardNote(body);
             }}
           >

@@ -1753,6 +1753,7 @@ try {
   let boardUnwatchKept = false;
   let boardFilterKept = false;
   let boardOpenKept = false;
+  let boardManualRunKept = false;
   let runLinesKept = false;
   if (!watchWasKept) {
     record(
@@ -1954,7 +1955,7 @@ try {
       let boardSeen = "";
       if (boardReady) {
         boardTyped = await wd("POST", `/session/${session}/execute/sync`, {
-          script: `const el = document.querySelector('textarea[name="board-note"]'); if (!el) return false; const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set; setter.call(el, ${JSON.stringify(boardNoteBody)}); el.dispatchEvent(new Event('input', { bubbles: true })); return true;`,
+          script: `const el = document.querySelector('textarea[name="board-note"]'); if (!el) return false; const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set; setter.call(el, ${JSON.stringify(boardNoteBody)}); el.dispatchEvent(new Event('input', { bubbles: true })); const form = el.closest('form'); if (form) form.requestSubmit(); return el.value === ${JSON.stringify(boardNoteBody)};`,
           args: [],
         });
         boardClick = await clickButton(
@@ -1986,23 +1987,33 @@ try {
       boardNoteRestarted =
         boardReady &&
         boardTyped.status === 200 &&
+        boardTyped.json?.value === true &&
         boardClick.status === 200 &&
         boardSeen.includes(boardNoteBody) &&
         Boolean(boardDocument) &&
         !boardDocument.document.evidence;
+      let boardNoteError = "";
+      if (!boardNoteRestarted) {
+        const errorRead = await wd("POST", `/session/${session}/execute/sync`, {
+          script:
+            "const node = document.querySelector('.feedback-error'); return node ? node.innerText.replace(/\\s+/g, ' ').slice(0, 180) : '';",
+          args: [],
+        });
+        boardNoteError = String(errorRead.json?.value || "");
+      }
       record(
         "board-note",
         boardNoteRestarted ? "kept" : "missing",
         boardNoteRestarted
           ? `${boardNoteBody} evidence=null`
-          : `ready=${boardReady} http=${boardTyped.status}/${boardClick.status} seen=${boardSeen.slice(0, 180)} file=${boardDocument ? "stored" : "missing"}`,
+          : `ready=${boardReady} http=${boardTyped.status}/${boardClick.status} value=${String(boardTyped.json?.value)} seen=${boardSeen.slice(0, 180)} file=${boardDocument ? "stored" : "missing"} error=${boardNoteError}`,
       );
       const replyOpen = await clickButton(
         session,
         "//button[normalize-space()='在画布回复note-1']",
       );
       const replyTyped = await wd("POST", `/session/${session}/execute/sync`, {
-        script: `const el = document.querySelector('textarea[name="board-reply-note-1"]'); if (!el) return false; el.scrollIntoView(); const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set; setter.call(el, ${JSON.stringify(boardReplyBody)}); el.dispatchEvent(new Event('input', { bubbles: true })); return true;`,
+        script: `const el = document.querySelector('textarea[name="board-reply-note-1"]'); if (!el) return false; el.scrollIntoView(); const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set; setter.call(el, ${JSON.stringify(boardReplyBody)}); el.dispatchEvent(new Event('input', { bubbles: true })); const form = el.closest('form'); if (form) form.requestSubmit(); return el.value === ${JSON.stringify(boardReplyBody)};`,
         args: [],
       });
       const replySaved = await clickButton(
@@ -2034,6 +2045,7 @@ try {
       boardReplyRestarted =
         replyOpen.status === 200 &&
         replyTyped.status === 200 &&
+        replyTyped.json?.value === true &&
         replySaved.status === 200 &&
         replySeen.includes(boardReplyBody) &&
         Boolean(replyDocument) &&
@@ -2275,6 +2287,102 @@ try {
         Boolean(unwatchDocument) &&
         !unwatchDocument.document.watch?.watching &&
         !unwatchDocument.document.evidence;
+      const scheduleRuns = (text) => {
+        const lines = String(text || "")
+          .split(/\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.startsWith("{"));
+        for (let index = lines.length - 1; index >= 0; index -= 1) {
+          try {
+            const parsed = JSON.parse(lines[index]);
+            const task = parsed?.tasks?.find(
+              (item) => item?.name === "暂停核对",
+            );
+            if (task) return task;
+          } catch {
+            // An older torn line is not the current schedule.
+          }
+        }
+        return null;
+      };
+      const readSchedule = () => {
+        const found = [
+          root,
+          path.join(root, "localappdata"),
+          path.join(root, "appdata"),
+          "C:\\Users\\runneradmin\\AppData\\Local",
+          "C:\\Users\\runneradmin\\AppData\\Roaming",
+        ]
+          .map((dir) => findNamedFile(dir, "agentterm-scheduled-tasks.json"))
+          .find(Boolean);
+        if (!found) return "";
+        try {
+          return fs.readFileSync(found, "utf8");
+        } catch {
+          return "";
+        }
+      };
+      const beforeTask = scheduleRuns(readSchedule());
+      const beforeRuns = Array.isArray(beforeTask?.runs)
+        ? beforeTask.runs.length
+        : 0;
+      const manual = await clickButton(
+        session,
+        "//button[normalize-space()='在画布手动跑一次']",
+      );
+      let manualSeen = "";
+      let afterTask = null;
+      const manualDeadline = Date.now() + 20000;
+      while (Date.now() < manualDeadline) {
+        const read = await wd("POST", `/session/${session}/execute/sync`, {
+          script:
+            "const node = document.querySelector('[aria-label=\"画布上的暂停自动化\"]'); return node ? node.innerText.replace(/\\s+/g, ' ') : '';",
+          args: [],
+        });
+        manualSeen = String(read.json?.value || "");
+        afterTask = scheduleRuns(readSchedule());
+        const afterRuns = Array.isArray(afterTask?.runs)
+          ? afterTask.runs.length
+          : 0;
+        if (
+          manual.status === 200 &&
+          afterTask?.enabled === false &&
+          afterRuns > beforeRuns &&
+          manualSeen.includes("定时仍是关闭的") &&
+          manualSeen.includes("fixture-cli: session holder, not Claude Code")
+        ) {
+          break;
+        }
+        await sleep(400);
+      }
+      const manualDocs = [
+        ...persistedTaskFiles(path.join(root, "localappdata")),
+        ...persistedTaskFiles(path.join(root, "appdata")),
+        ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Local"),
+        ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Roaming"),
+      ];
+      const manualDocument = latestTaskDocuments(manualDocs).find(
+        ({ document }) =>
+          String(document.plan?.goal || "").includes(revisedGoal),
+      );
+      const afterRuns = Array.isArray(afterTask?.runs)
+        ? afterTask.runs.length
+        : 0;
+      boardManualRunKept =
+        manual.status === 200 &&
+        afterTask?.enabled === false &&
+        afterRuns > beforeRuns &&
+        manualSeen.includes("定时仍是关闭的") &&
+        manualSeen.includes("fixture-cli: session holder, not Claude Code") &&
+        Boolean(manualDocument) &&
+        !manualDocument.document.evidence;
+      record(
+        "board-manual-run",
+        boardManualRunKept ? "kept" : "missing",
+        boardManualRunKept
+          ? "定时仍是关闭的 fixture-cli evidence=null"
+          : `http=${manual.status} runs=${beforeRuns}->${afterRuns} enabled=${String(afterTask?.enabled)} seen=${manualSeen.slice(0, 180)}`,
+      );
       record(
         "board-unwatch",
         boardUnwatchKept ? "kept" : "missing",
@@ -2425,7 +2533,7 @@ try {
     (step) => step.name === "run-stop" && step.result === "stored",
   );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} note-restart=${noteRestarted} board-note=${boardNoteRestarted} board-reply=${boardReplyRestarted} board-lines=${boardLinesKept} board-cancel=${boardCancelKept} board-file=${boardFileKept} board-unwatch=${boardUnwatchKept} board-filter=${boardFilterKept} board-open=${boardOpenKept} run-lines=${runLinesKept} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} note-restart=${noteRestarted} board-note=${boardNoteRestarted} board-reply=${boardReplyRestarted} board-lines=${boardLinesKept} board-cancel=${boardCancelKept} board-file=${boardFileKept} board-unwatch=${boardUnwatchKept} board-filter=${boardFilterKept} board-open=${boardOpenKept} board-manual-run=${boardManualRunKept} run-lines=${runLinesKept} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -2463,6 +2571,7 @@ try {
     boardUnwatchKept &&
     boardFilterKept &&
     boardOpenKept &&
+    boardManualRunKept &&
     runLinesKept &&
     artifactRecorded &&
     artifactContent &&

@@ -142,6 +142,99 @@ describe("task workbench", () => {
     expect(html).toContain("尚未开始");
   });
 
+  it("runs the paused automation once from the board without enabling it", async () => {
+    const stale = view();
+    stale.ledger.revision = 5;
+    stale.document!.automation = {
+      scheduleId: "sched-1",
+      name: "暂停核对",
+      enabled: false,
+    };
+    const fresh = view();
+    fresh.ledger.revision = 8;
+    fresh.document!.automation = stale.document!.automation;
+    let ran = false;
+    let snapshots = 0;
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "run_bound_task_automation") {
+        ran = true;
+        return fresh;
+      }
+      if (command === "scheduled_tasks_snapshot") {
+        return [
+          [
+            {
+              id: "sched-1",
+              name: "暂停核对",
+              projectPath: "/project",
+              toolId: "claude",
+              model: null,
+              prompt: "",
+              timeoutMinutes: 5,
+              enabled: false,
+              nextRunAtMs: 0,
+              runs: ran
+                ? [
+                    {
+                      startedAtMs: 1,
+                      finishedAtMs: 2,
+                      status: "成功",
+                      exitCode: 0,
+                      output: "fixture-cli: session holder, not Claude Code",
+                    },
+                  ]
+                : [],
+            },
+          ],
+          null,
+        ];
+      }
+      if (command === "workbench_snapshot") {
+        snapshots += 1;
+        return snapshots === 1 ? stale : fresh;
+      }
+      return fresh;
+    });
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    const runOnce = await screen.findByRole("button", {
+      name: "在画布手动跑一次",
+    });
+    await act(async () => {
+      fireEvent.click(runOnce);
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "run_bound_task_automation",
+      expect.objectContaining({
+        taskId: "task-1",
+        generation: 1,
+        expectedRevision: 8,
+      }),
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      "run_bound_task_automation",
+      expect.objectContaining({ expectedRevision: 5 }),
+    );
+    expect(
+      await screen.findByText(/定时仍是关闭的。状态：成功。/),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/fixture-cli: session holder, not Claude Code/),
+    ).toBeTruthy();
+    expect(screen.queryByText("证据已绑定")).toBeNull();
+  });
+
   it("stops watching from the board with the revision read at that moment", async () => {
     const stale = view();
     stale.ledger.revision = 5;
