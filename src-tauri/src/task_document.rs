@@ -150,6 +150,17 @@ pub struct WorkflowSpec {
     pub edges: Vec<WorkflowEdge>,
     #[serde(default)]
     pub mode: String,
+    /// One local group of the nodes on this graph. It does not add a machine
+    /// or start a run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub squad: Option<WorkflowSquad>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkflowSquad {
+    pub name: String,
+    pub members: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -754,6 +765,16 @@ fn validate_workflow(workflow: &WorkflowSpec) -> Result<(), String> {
                 || !ids.contains(edge.from.as_str())
                 || !ids.contains(edge.to.as_str())
         })
+        || workflow.squad.as_ref().is_some_and(|squad| {
+            let member_ids = squad
+                .members
+                .iter()
+                .collect::<std::collections::HashSet<_>>();
+            !text(&squad.name, 80)
+                || squad.members.len() < 2
+                || member_ids.len() != squad.members.len()
+                || squad.members.iter().any(|id| !ids.contains(id.as_str()))
+        })
     {
         return Err(invalid());
     }
@@ -1185,6 +1206,7 @@ mod tests {
                 },
             ],
             mode: "manual".into(),
+            squad: None,
         };
         assert!(validate_workflow(&valid).is_ok());
         let mut cyclic = valid.clone();
@@ -1201,6 +1223,17 @@ mod tests {
         assert!(validate_workflow(&placed).is_err());
         placed.nodes[0].x = Some(2001);
         assert!(validate_workflow(&placed).is_err());
+        let mut squad = valid.clone();
+        squad.squad = Some(WorkflowSquad {
+            name: "本机核对小队".into(),
+            members: vec!["a".into(), "missing".into()],
+        });
+        assert!(validate_workflow(&squad).is_err());
+        squad.squad = Some(WorkflowSquad {
+            name: "本机核对小队".into(),
+            members: vec!["a".into(), "b".into()],
+        });
+        assert!(validate_workflow(&squad).is_ok());
     }
 
     fn fixture() -> (DocumentStore, TaskPlan) {
@@ -1294,6 +1327,7 @@ mod tests {
                 },
             ],
             mode: "manual".into(),
+            squad: None,
         };
         let saved = store.set_workflow(workflow.clone()).unwrap();
         assert_eq!(saved.workflow, Some(workflow));

@@ -487,14 +487,26 @@ fn run_recorded_workflow(
             .filter(|edge| edge.to == node.id && reports.contains_key(&edge.from))
             .map(|edge| edge.from.as_str())
             .collect::<Vec<_>>();
-        let summary = if reported_upstream.is_empty() {
-            "已记录工作流节点执行意图".into()
+        let mut summary = if reported_upstream.is_empty() {
+            "已记录工作流节点执行意图".to_string()
         } else {
             format!(
                 "已记录工作流节点执行意图，上游已报告：{}",
                 reported_upstream.join("、")
             )
         };
+        if workflow
+            .squad
+            .as_ref()
+            .is_some_and(|squad| squad.members.iter().any(|member| member == &node.id))
+        {
+            let name = workflow
+                .squad
+                .as_ref()
+                .map(|squad| squad.name.as_str())
+                .unwrap_or("");
+            summary.push_str(&format!("，本机小队：{name}"));
+        }
         let start = AttemptEvent {
             id: format!("{dispatch}:start"),
             sequence: event_sequence,
@@ -1825,6 +1837,7 @@ fn main() {
                     to: "reviewer".into(),
                 }],
                 mode: "serial".into(),
+                squad: None,
             })
             .unwrap();
         let binary = native_fixture();
@@ -1915,6 +1928,7 @@ fn main() {
                     to: "reviewer".into(),
                 }],
                 mode: "serial".into(),
+                squad: None,
             })
             .unwrap();
         let binary = exiting_fixture();
@@ -2015,6 +2029,7 @@ fn main() {
                     },
                 ],
                 mode: "serial".into(),
+                squad: None,
             })
             .unwrap();
         let binary = rejecting_fixture();
@@ -2086,6 +2101,7 @@ fn main() {
                 },
             ],
             mode: "serial".into(),
+            squad: None,
         }
     }
 
@@ -2117,7 +2133,12 @@ fn main() {
                 ],
             })
             .unwrap();
-        store.set_workflow(join_spec()).unwrap();
+        let mut spec = join_spec();
+        spec.squad = Some(crate::task_document::WorkflowSquad {
+            name: "本机核对小队".into(),
+            members: vec!["left".into(), "right".into(), "join".into()],
+        });
+        store.set_workflow(spec).unwrap();
         let binary = rejecting_fixture();
         let outcome = run_recorded_with_control_with_binaries(
             &ledger,
@@ -2151,6 +2172,11 @@ fn main() {
             .find(|event| event.step_id == "left" && event.state == AttemptState::Running)
             .unwrap();
         assert!(!left_start.summary.contains("上游已报告"));
+        assert!(
+            join_start.summary.contains("本机小队：本机核对小队"),
+            "{}",
+            join_start.summary
+        );
         assert_eq!(
             document
                 .evidence

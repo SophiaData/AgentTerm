@@ -1359,6 +1359,8 @@ export default function TaskWorkbench({
   const [botEdges, setBotEdges] = useState(() => [
     { from: "worker", to: "reviewer" },
   ]);
+  const [squadName, setSquadName] = useState("");
+  const [squadMembers, setSquadMembers] = useState<string[] | null>(null);
   const [selectedBot, setSelectedBot] = useState<string | null>(null);
   const [botDraft, setBotDraft] = useState({
     name: "",
@@ -1382,6 +1384,8 @@ export default function TaskWorkbench({
       })),
     );
     setBotEdges(view.document.workflow.edges);
+    setSquadName(view.document.workflow.squad?.name ?? "");
+    setSquadMembers(view.document.workflow.squad?.members ?? null);
   }, [view?.document?.revision]);
   const addBot = () => {
     const id = `bot-${Date.now()}`;
@@ -1428,7 +1432,15 @@ export default function TaskWorkbench({
         taskId: view.ledger.active.taskId,
         generation: view.ledger.generation,
         expectedRevision: view.ledger.revision,
-        workflow: { nodes: botNodes, edges: botEdges, mode: "serial" },
+        workflow: {
+          nodes: botNodes,
+          edges: botEdges,
+          mode: "serial",
+          squad:
+            squadMembers && squadName.trim()
+              ? { name: squadName.trim(), members: squadMembers }
+              : null,
+        },
       });
       setView(next);
       setNotice("Bot 工作流已保存");
@@ -1716,6 +1728,29 @@ export default function TaskWorkbench({
         ) : null}
         <section className="bot-canvas" aria-label="可编辑 Bot 画布">
           <div className="bot-canvas-toolbar">
+            <label>
+              小队名称
+              <input
+                name="squad-name"
+                value={squadName}
+                maxLength={80}
+                onChange={(event) => setSquadName(event.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={botNodes.length < 2 || squadName.trim().length === 0}
+              onClick={() => setSquadMembers(botNodes.map((node) => node.id))}
+            >
+              收成小队
+            </button>
+            {squadMembers ? (
+              <span>
+                本机小队 {squadName.trim()}：{squadMembers.length}{" "}
+                个节点，一次只执行一个
+              </span>
+            ) : null}
             <span>拖拽式工作流 · 当前运行器固定执行 Worker → Reviewer</span>
             <small>
               {botNodes.length} 个 Bot · {botEdges.length} 条连线

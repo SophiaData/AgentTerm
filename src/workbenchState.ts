@@ -39,10 +39,12 @@ export type WorkflowNode = {
   y?: number;
 };
 export type WorkflowEdge = { from: string; to: string };
+export type WorkflowSquad = { name: string; members: string[] };
 export type WorkflowSpec = {
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
   mode?: string;
+  squad?: WorkflowSquad | null;
 };
 export type TaskDocument = {
   revision: number;

@@ -582,6 +582,26 @@ try {
           dragMoved ? "moved" : "not-moved",
           `http=${dragged.status} style=${dragStyle}`,
         );
+        const squadName = "本机核对小队";
+        const squadTyped = await wd(
+          "POST",
+          `/session/${session}/execute/sync`,
+          {
+            script: `const el = document.querySelector('input[name="squad-name"]'); if (!el) return false; const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set; setter.call(el, ${JSON.stringify(squadName)}); el.dispatchEvent(new Event('input', { bubbles: true })); return true;`,
+            args: [],
+          },
+        );
+        const squadClick = await clickButton(
+          session,
+          "//button[normalize-space()='收成小队']",
+        );
+        record(
+          "squad-form",
+          squadTyped.status === 200 && squadClick.status === 200
+            ? "formed"
+            : "not-formed",
+          `http=${squadTyped.status}/${squadClick.status}`,
+        );
         const workflow = await clickButton(
           session,
           "//button[normalize-space()='保存工作流']",
@@ -1275,6 +1295,18 @@ try {
     joinWaited ? "waited" : "not-waited",
     `worker-start=${workerStartSummary} parents=${joinParents.join(",")}`,
   );
+  const storedSquad = savedGraph?.document.workflow?.squad;
+  const squadFileKept =
+    storedSquad?.name === "本机核对小队" &&
+    Array.isArray(storedSquad.members) &&
+    storedSquad.members.length >= 2 &&
+    workerStartSummary.includes("本机小队：本机核对小队") &&
+    !savedGraph?.document.evidence;
+  record(
+    "squad-file",
+    squadFileKept ? "stored" : "missing",
+    `squad=${JSON.stringify(storedSquad || null)} worker-start=${workerStartSummary} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
+  );
   const watchFileKept =
     savedGraph?.document.watch?.watching === true &&
     !savedGraph?.document.evidence;
@@ -1396,8 +1428,11 @@ try {
   const dispatchIsSeparate = steps.some(
     (step) => step.name === "create-dispatch" && step.result === "separate",
   );
+  const squadStored = steps.some(
+    (step) => step.name === "squad-file" && step.result === "stored",
+  );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-file=${watchStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-file=${watchStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -1424,7 +1459,8 @@ try {
     watchStored &&
     queueRegistered &&
     queueStored &&
-    dispatchIsSeparate
+    dispatchIsSeparate &&
+    squadStored
       ? 0
       : 2;
 } catch (error) {
