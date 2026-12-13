@@ -94,6 +94,15 @@ struct SchedulerInner {
     cancel: Arc<AtomicBool>,
 }
 
+/// What to do with a due schedule on this tick.
+/// Hold leaves the slot where it is: no process, and no 未启动 record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DueAction {
+    Run,
+    Defer,
+    Hold,
+}
+
 impl Scheduler {
     pub fn handle(&self) -> Scheduler {
         Scheduler {
@@ -251,13 +260,23 @@ impl Scheduler {
         self.tick_with(execute_task_with_cancel)
     }
 
+    /// Run, defer, or leave a due schedule untouched.
+    /// Hold does not launch a process and does not consume the slot.
+    pub fn apply_due_action(&self, action: DueAction) -> Result<(), String> {
+        match action {
+            DueAction::Run => self.tick(),
+            DueAction::Defer => self.defer_due(),
+            DueAction::Hold => Ok(()),
+        }
+    }
+
     /// Run a due schedule only when the primary task is not executing.
     pub fn consider_due(&self, primary_busy: bool) -> Result<(), String> {
-        if primary_busy {
-            self.defer_due()
+        self.apply_due_action(if primary_busy {
+            DueAction::Defer
         } else {
-            self.tick()
-        }
+            DueAction::Run
+        })
     }
 
     /// Consume one due occurrence without starting a process.
@@ -997,7 +1016,7 @@ fn storage_error(error: std::io::Error) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ScheduleSpec, ScheduledTaskDraft, Scheduler};
+    use super::{DueAction, ScheduleSpec, ScheduledTaskDraft, Scheduler};
     use chrono::{TimeZone, Timelike};
     use serde::Serialize;
     use sha2::{Digest, Sha256};
@@ -1333,6 +1352,11 @@ mod tests {
         super::write_store(&path, std::slice::from_ref(&task)).unwrap();
         let scheduler = Scheduler::default();
         scheduler.configure(path).unwrap();
+        scheduler.apply_due_action(DueAction::Hold).unwrap();
+        let held = scheduler.list().unwrap().remove(0);
+        assert!(held.enabled);
+        assert!(held.runs.is_empty());
+        assert_eq!(held.next_run_at_ms, 1);
         scheduler.consider_due(true).unwrap();
         let saved = scheduler.list().unwrap().remove(0);
         assert!(saved.enabled);
@@ -1666,10 +1690,11 @@ pub fn run_scheduled_task_now(
     tasks: tauri::State<'_, crate::task_commands::TaskLedgerState>,
     id: String,
 ) -> Result<ScheduledTask, String> {
-    if tasks.schedule_must_wait() {
-        return Err("主任务还在执行，不能同时跑自动化".into());
+    match tasks.schedule_decision() {
+        DueAction::Run => scheduler.run_now(&id),
+        DueAction::Defer => Err("主任务还在执行，不能同时跑自动化".into()),
+        DueAction::Hold => Err("任务账本读不出来，这次不启动定时任务".into()),
     }
-    scheduler.run_now(&id)
 }
 
 #[tauri::command(async)]

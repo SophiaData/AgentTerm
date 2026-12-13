@@ -1,5 +1,5 @@
 use crate::projects::ProjectStore;
-use crate::scheduled_tasks::{ScheduleSpec, ScheduledTaskDraft, Scheduler};
+use crate::scheduled_tasks::{DueAction, ScheduleSpec, ScheduledTaskDraft, Scheduler};
 use crate::sessions::SessionManager;
 use crate::task_dispatch::DispatchRuntime;
 use crate::task_document::{
@@ -117,22 +117,25 @@ impl TaskLedgerState {
         Ok(())
     }
 
-    /// True when a scheduled process must not start. A ledger that cannot be
-    /// read also waits, except when this process has no ledger path yet.
-    pub(crate) fn schedule_must_wait(&self) -> bool {
+    /// Missing state is not this method. Callers must treat `None` as Hold.
+    /// A missing ledger path runs. An unreadable ledger holds the slot.
+    /// A running primary task defers that occurrence.
+    pub(crate) fn schedule_decision(&self) -> DueAction {
         match self.primary_execution_blocks_schedule() {
-            Ok(blocked) => blocked,
+            Ok(true) => DueAction::Defer,
+            Ok(false) => DueAction::Run,
+            Err(error) if error.contains("账本位置不可用") => DueAction::Run,
             Err(error) => {
-                if error.contains("账本位置不可用") {
-                    false
-                } else {
-                    eprintln!(
-                        "AgentTerm could not read the primary task before a scheduled run: {error}"
-                    );
-                    true
-                }
+                eprintln!(
+                    "AgentTerm could not read the primary task before a scheduled run: {error}"
+                );
+                DueAction::Hold
             }
         }
+    }
+
+    pub(crate) fn schedule_must_wait(&self) -> bool {
+        self.schedule_decision() == DueAction::Defer
     }
 
     pub(crate) fn primary_execution_blocks_schedule(&self) -> Result<bool, String> {
@@ -1548,10 +1551,12 @@ mod tests {
     #[test]
     fn a_running_primary_task_blocks_a_scheduled_process() {
         let fresh = TaskLedgerState::default();
+        assert_eq!(fresh.schedule_decision(), DueAction::Run);
         assert!(!fresh.schedule_must_wait());
         let (state, projects, project) = configured();
         let view = state.create_task(&projects, input(project)).unwrap();
         let active = view.ledger.active.as_ref().unwrap();
+        assert_eq!(state.schedule_decision(), DueAction::Run);
         assert!(!state.primary_execution_blocks_schedule().unwrap());
         *state.runtime.active.lock().unwrap() = Some(crate::task_dispatch::ActiveDispatch {
             token: 1,
@@ -1559,8 +1564,10 @@ mod tests {
             generation: view.ledger.generation,
             control: crate::task_process::ProcessControl::new(),
         });
+        assert_eq!(state.schedule_decision(), DueAction::Defer);
         assert!(state.primary_execution_blocks_schedule().unwrap());
         *state.runtime.active.lock().unwrap() = None;
+        assert_eq!(state.schedule_decision(), DueAction::Run);
         assert!(!state.primary_execution_blocks_schedule().unwrap());
         state
             .ledger()
@@ -1573,7 +1580,13 @@ mod tests {
                 Phase::Running,
             )
             .unwrap();
+        assert_eq!(state.schedule_decision(), DueAction::Defer);
         assert!(state.schedule_must_wait());
+        let broken = configured().0;
+        let ledger_path = broken.path.lock().unwrap().clone().unwrap();
+        std::fs::write(&ledger_path, b"broken").unwrap();
+        assert_eq!(broken.schedule_decision(), DueAction::Hold);
+        assert!(!broken.schedule_must_wait());
     }
 
     #[test]

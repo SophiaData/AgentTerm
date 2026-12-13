@@ -153,10 +153,11 @@ pub fn run() {
             std::thread::spawn(move || {
                 let (lock, cvar) = &*ticker_signal;
                 loop {
-                    let primary_busy = app_handle
-                        .try_state::<task_commands::TaskLedgerState>()
-                        .is_none_or(|tasks| tasks.schedule_must_wait());
-                    if let Err(error) = scheduler.consider_due(primary_busy) {
+                    let action = match app_handle.try_state::<task_commands::TaskLedgerState>() {
+                        Some(tasks) => tasks.schedule_decision(),
+                        None => scheduled_tasks::DueAction::Hold,
+                    };
+                    if let Err(error) = scheduler.apply_due_action(action) {
                         eprintln!("AgentTerm scheduled task tick failed: {error}");
                     }
                     let Ok(guard) = lock.lock() else {
