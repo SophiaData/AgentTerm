@@ -66,6 +66,7 @@ export type TaskDocument = {
   sessionLinkHistory?: SessionLink[];
   notes?: TaskNote[];
   watch?: { watching: boolean } | null;
+  automation?: { scheduleId: string; name: string; enabled: boolean } | null;
 };
 export type TaskReply = {
   id: string;

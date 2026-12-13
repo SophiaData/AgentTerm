@@ -1234,6 +1234,27 @@ mod tests {
     }
 
     #[test]
+    fn a_paused_saved_task_is_not_due() {
+        let path = std::env::temp_dir().join(format!(
+            "agentterm-schedule-paused-{}-{}.json",
+            std::process::id(),
+            super::now_ms()
+        ));
+        let scheduler = Scheduler::default();
+        scheduler.configure(path).unwrap();
+        let mut draft = draft("有效指令");
+        draft.enabled = false;
+        scheduler.save(draft).unwrap();
+        scheduler.lock().unwrap().tasks[0].next_run_at_ms = 1;
+        scheduler
+            .tick_with(|_, _| panic!("paused automation must not run"))
+            .unwrap();
+        let saved = scheduler.list().unwrap().remove(0);
+        assert!(!saved.enabled);
+        assert!(saved.runs.is_empty());
+    }
+
+    #[test]
     fn a_pending_task_cannot_be_run_through_ipc() {
         let mut task = super::normalize_draft(draft("有效指令"), None).unwrap();
         task.id = "task-pending-run".into();

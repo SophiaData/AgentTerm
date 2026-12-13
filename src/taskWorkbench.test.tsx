@@ -406,6 +406,40 @@ describe("task workbench", () => {
     expect(screen.queryByRole("button", { name: "开始受控执行" })).toBeNull();
   });
 
+  it("saves a paused automation without treating it as a run", () => {
+    const current = view();
+    current.document!.automation = {
+      scheduleId: "sched-1",
+      name: "暂停核对",
+      enabled: false,
+    };
+    const html = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(html).toContain("已保存暂停自动化 暂停核对");
+    expect(html).toContain("不会自动执行");
+    expect(html).not.toContain("证据已绑定");
+    const onSaveAutomation = vi.fn();
+    render(
+      <TaskCard
+        view={view()}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        onSaveAutomation={onSaveAutomation}
+      />,
+    );
+    act(() => {
+      fireEvent.change(screen.getByLabelText("自动化名称"), {
+        target: { value: "暂停核对" },
+      });
+    });
+    act(() => {
+      screen.getByRole("button", { name: "保存暂停的自动化" }).click();
+    });
+    expect(onSaveAutomation).toHaveBeenCalledWith("暂停核对");
+  });
+
   it("renders a separate FIFO queue slice without bypass actions", () => {
     const html = renderToStaticMarkup(
       <QueueList

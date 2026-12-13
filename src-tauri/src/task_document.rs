@@ -188,6 +188,18 @@ pub struct Document {
     /// evidence gate. Absent means the task is not being watched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<TaskWatch>,
+    /// A paused local schedule bound to this task. Enabled automations are
+    /// rejected here so saving one cannot start a run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation: Option<TaskAutomation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskAutomation {
+    pub schedule_id: String,
+    pub name: String,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -321,6 +333,7 @@ impl DocumentStore {
             session_link_history: Vec::new(),
             notes: Vec::new(),
             watch: None,
+            automation: None,
         };
         let line = encoded_record(&document)?;
         let mut bytes = Vec::with_capacity(HEADER.len() + line.len());
@@ -399,6 +412,20 @@ impl DocumentStore {
 
     /// Turns local attention on or off. Does not change the ledger phase,
     /// start a run, or write an evidence gate.
+    pub fn set_automation(&self, automation: TaskAutomation) -> Result<Document, String> {
+        if automation.enabled || !text(&automation.name, 80) || !text(&automation.schedule_id, 120)
+        {
+            return Err("只能绑定已暂停、不会自动执行的自动化".into());
+        }
+        self.update(|document| {
+            if document.automation.as_ref() == Some(&automation) {
+                return Ok(false);
+            }
+            document.automation = Some(automation);
+            Ok(true)
+        })
+    }
+
     pub fn set_watch(&self, enabled: bool) -> Result<Document, String> {
         self.update(|document| {
             let next = if enabled {
@@ -1397,6 +1424,32 @@ mod tests {
         let stopped = store.set_watch(false).unwrap();
         assert!(stopped.watch.is_none());
         assert!(stopped.evidence.is_none());
+        assert!(
+            store
+                .set_automation(TaskAutomation {
+                    schedule_id: "sched-1".into(),
+                    name: "暂停核对".into(),
+                    enabled: true,
+                })
+                .is_err()
+        );
+        let bound = store
+            .set_automation(TaskAutomation {
+                schedule_id: "sched-1".into(),
+                name: "暂停核对".into(),
+                enabled: false,
+            })
+            .unwrap();
+        assert!(!bound.automation.as_ref().unwrap().enabled);
+        assert!(bound.evidence.is_none());
+        assert_eq!(
+            DocumentStore::at(store.path.parent().unwrap(), &bound.plan.task_id, 1)
+                .unwrap()
+                .snapshot()
+                .unwrap()
+                .automation,
+            bound.automation
+        );
     }
 
     #[test]

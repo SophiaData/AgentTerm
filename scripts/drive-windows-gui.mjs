@@ -65,6 +65,26 @@ function latestTaskDocuments(files) {
   return documents;
 }
 
+function findNamedFile(dir, fileName, depth = 0) {
+  if (!dir || depth > 6) return null;
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      const found = findNamedFile(full, fileName, depth + 1);
+      if (found) return found;
+    } else if (entry.name === fileName) {
+      return full;
+    }
+  }
+  return null;
+}
+
 function persistedTaskFiles(dir) {
   const found = [];
   const walk = (current, depth) => {
@@ -1133,6 +1153,59 @@ try {
     dispatchSeparate ? "separate" : "unclear",
     createDispatchText.slice(0, 240),
   );
+  const automationName = "暂停核对";
+  const automationTyped = await wd("POST", `/session/${session}/execute/sync`, {
+    script: `const el = document.querySelector('input[name="automation-name"]'); if (!el) return false; const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set; setter.call(el, ${JSON.stringify(automationName)}); el.dispatchEvent(new Event('input', { bubbles: true })); return true;`,
+    args: [],
+  });
+  const automationClick = await clickButton(
+    session,
+    "//button[normalize-space()='保存暂停的自动化']",
+  );
+  let automationText = "";
+  const automationDeadline = Date.now() + 10000;
+  while (Date.now() < automationDeadline) {
+    const read = await wd("POST", `/session/${session}/execute/sync`, {
+      script:
+        "const node = document.querySelector('[aria-label=\"任务自动化\"]'); return node ? node.innerText.replace(/\\s+/g, ' ') : '';",
+      args: [],
+    });
+    automationText = String(read.json?.value || "");
+    if (
+      automationText.includes("已保存暂停自动化") &&
+      automationText.includes("不会自动执行")
+    ) {
+      break;
+    }
+    await sleep(400);
+  }
+  await clickButton(session, "//button[normalize-space()='刷新状态']");
+  await sleep(800);
+  const automationReload = await wd(
+    "POST",
+    `/session/${session}/execute/sync`,
+    {
+      script:
+        "const node = document.querySelector('[aria-label=\"任务自动化\"]'); const gate = document.querySelector('[aria-label=\"证据闸门\"]'); return JSON.stringify({ text: node ? node.innerText.replace(/\\s+/g, ' ') : '', gate: gate ? gate.innerText.replace(/\\s+/g, ' ') : '' });",
+      args: [],
+    },
+  );
+  let automationAfter = { text: "", gate: "" };
+  try {
+    automationAfter = JSON.parse(String(automationReload.json?.value || "{}"));
+  } catch {
+    automationAfter = { text: "", gate: "" };
+  }
+  const automationKept =
+    automationClick.status === 200 &&
+    String(automationAfter.text || "").includes("已保存暂停自动化 暂停核对") &&
+    String(automationAfter.text || "").includes("不会自动执行") &&
+    !String(automationAfter.gate || "").includes("证据已绑定");
+  record(
+    "automation-reload",
+    automationKept ? "kept" : "missing",
+    `http=${automationTyped.status}/${automationClick.status} ${String(automationAfter.text || "").slice(0, 240)}`,
+  );
   const ledgerFiles = [
     ...persistedTaskFiles(path.join(root, "localappdata")),
     ...persistedTaskFiles(path.join(root, "appdata")),
@@ -1327,6 +1400,36 @@ try {
     queueFileKept ? "stored" : "missing",
     `queued-hex=${ledgerFiles.some((file) => file.text.includes(queuedHex))} active=${String(savedGraph?.document.plan?.goal || "")} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
   );
+  const schedulePath = [
+    root,
+    path.join(root, "localappdata"),
+    path.join(root, "appdata"),
+    "C:\\Users\\runneradmin\\AppData\\Local",
+    "C:\\Users\\runneradmin\\AppData\\Roaming",
+  ]
+    .map((dir) => findNamedFile(dir, "agentterm-scheduled-tasks.json"))
+    .find(Boolean);
+  let scheduleText = "";
+  if (schedulePath) {
+    try {
+      scheduleText = fs.readFileSync(schedulePath, "utf8");
+    } catch {
+      scheduleText = "";
+    }
+  }
+  const storedAutomation = savedGraph?.document.automation;
+  const automationFileKept =
+    storedAutomation?.enabled === false &&
+    storedAutomation?.name === "暂停核对" &&
+    scheduleText.includes("暂停核对") &&
+    scheduleText.includes('"enabled":false') &&
+    scheduleText.includes('"runs":[]') &&
+    !savedGraph?.document.evidence;
+  record(
+    "automation-file",
+    automationFileKept ? "stored" : "missing",
+    `automation=${JSON.stringify(storedAutomation || null)} schedule=${schedulePath || "missing"} enabled=false runs=empty evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
+  );
 
   const performed = {
     create:
@@ -1431,8 +1534,14 @@ try {
   const squadStored = steps.some(
     (step) => step.name === "squad-file" && step.result === "stored",
   );
+  const automationReloaded = steps.some(
+    (step) => step.name === "automation-reload" && step.result === "kept",
+  );
+  const automationStored = steps.some(
+    (step) => step.name === "automation-file" && step.result === "stored",
+  );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-file=${watchStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-file=${watchStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -1460,7 +1569,9 @@ try {
     queueRegistered &&
     queueStored &&
     dispatchIsSeparate &&
-    squadStored
+    squadStored &&
+    automationReloaded &&
+    automationStored
       ? 0
       : 2;
 } catch (error) {

@@ -77,6 +77,7 @@ export function TaskCard({
   onAddNote,
   onReply,
   onWatch,
+  onSaveAutomation,
 }: {
   view: WorkbenchView;
   busy: boolean;
@@ -97,6 +98,7 @@ export function TaskCard({
   onAddNote?: (body: string) => void;
   onReply?: (noteId: string, body: string) => void;
   onWatch?: (enabled: boolean) => void;
+  onSaveAutomation?: (name: string) => void;
 }) {
   const [confirmation, setConfirmation] = useState<
     "cancel" | "release" | "complete" | null
@@ -104,6 +106,7 @@ export function TaskCard({
   const [openRunId, setOpenRunId] = useState<string | null>(null);
   const [runQuery, setRunQuery] = useState("");
   const [noteDraft, setNoteDraft] = useState("");
+  const [automationName, setAutomationName] = useState("");
   const [replyTo, setReplyTo] = useState<string | null>(null);
   const [replyDraft, setReplyDraft] = useState("");
   const confirmationRef = useRef<HTMLElement>(null);
@@ -707,6 +710,46 @@ export function TaskCard({
                 </button>
               </form>
             ) : null}
+          </section>
+          <section className="task-section" aria-label="任务自动化">
+            <div className="section-heading">
+              <h3>暂停的自动化</h3>
+            </div>
+            {document.automation && !document.automation.enabled ? (
+              <p>
+                已保存暂停自动化 {document.automation.name}
+                。不会自动执行，也没有因此派发。
+              </p>
+            ) : onSaveAutomation ? (
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const name = automationName.trim();
+                  if (!name) return;
+                  onSaveAutomation(name);
+                  setAutomationName("");
+                }}
+              >
+                <label>
+                  自动化名称
+                  <input
+                    name="automation-name"
+                    value={automationName}
+                    maxLength={80}
+                    onChange={(event) => setAutomationName(event.target.value)}
+                  />
+                </label>
+                <button
+                  type="submit"
+                  className="ghost-button"
+                  disabled={busy || automationName.trim().length === 0}
+                >
+                  保存暂停的自动化
+                </button>
+              </form>
+            ) : (
+              <p>还没有绑定暂停的自动化。</p>
+            )}
           </section>
           <section className="task-section" aria-label="任务留意">
             <div className="section-heading">
@@ -2216,6 +2259,13 @@ export default function TaskWorkbench({
               "set_task_watch",
               { ...ticket(), enabled },
               enabled ? "已开始留意这项任务。" : "已停止留意这项任务。",
+            )
+          }
+          onSaveAutomation={(name) =>
+            void act(
+              "save_paused_task_automation",
+              { ...ticket(), name },
+              "已保存暂停的自动化。不会自动执行。",
             )
           }
           onDispatch={() =>

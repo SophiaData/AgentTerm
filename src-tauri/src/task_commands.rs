@@ -1,8 +1,10 @@
 use crate::projects::ProjectStore;
+use crate::scheduled_tasks::{ScheduleSpec, ScheduledTaskDraft, Scheduler};
 use crate::sessions::SessionManager;
 use crate::task_dispatch::DispatchRuntime;
 use crate::task_document::{
-    ArtifactPreview, Document, DocumentStore, SessionLink, Step, TaskPlan, WorkflowSpec,
+    ArtifactPreview, Document, DocumentStore, SessionLink, Step, TaskAutomation, TaskPlan,
+    WorkflowSpec,
 };
 use crate::task_ledger::{Ledger, LedgerError, Phase, QueueSnapshot, Snapshot};
 use serde::{Deserialize, Serialize};
@@ -509,6 +511,57 @@ impl TaskLedgerState {
         self.workbench()
     }
 
+    pub(crate) fn save_paused_automation(
+        &self,
+        scheduler: &Scheduler,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        name: &str,
+    ) -> Result<WorkbenchView, String> {
+        let (snapshot, store) =
+            self.current_store(task_id, generation, expected_revision, false)?;
+        let active = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?;
+        if active.owner_id != self.owner_id {
+            return Err("任务归属待核实，当前仅可查看".into());
+        }
+        let document = store.snapshot()?;
+        if let Some(existing) = &document.automation {
+            if existing.enabled {
+                return Err("已有会自动执行的自动化，不能再绑一个".into());
+            }
+            return self.workbench();
+        }
+        let prompt = document.plan.goal.trim();
+        if prompt.is_empty() || prompt.starts_with('-') {
+            return Err("当前任务目标不能作为暂停的自动化指令".into());
+        }
+        let saved = scheduler.save(ScheduledTaskDraft {
+            name: name.trim().to_string(),
+            project_path: document.plan.project_id.clone(),
+            tool_id: "claude".into(),
+            model: None,
+            prompt: prompt.to_string(),
+            schedule: ScheduleSpec::Interval { minutes: 60 },
+            timeout_minutes: 10,
+            enabled: false,
+            approval_pending: false,
+            source_session_id: None,
+        })?;
+        if saved.enabled || !saved.runs.is_empty() {
+            return Err("暂停的自动化不能处于可执行状态".into());
+        }
+        store.set_automation(TaskAutomation {
+            schedule_id: saved.id,
+            name: saved.name,
+            enabled: false,
+        })?;
+        self.workbench()
+    }
+
     pub(crate) fn current_store(
         &self,
         task_id: &str,
@@ -947,6 +1000,18 @@ pub fn set_task_watch(
 }
 
 #[tauri::command(async)]
+pub fn save_paused_task_automation(
+    state: tauri::State<'_, TaskLedgerState>,
+    scheduler: tauri::State<'_, Scheduler>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    name: String,
+) -> Result<WorkbenchView, String> {
+    state.save_paused_automation(&scheduler, &task_id, generation, expected_revision, &name)
+}
+
+#[tauri::command(async)]
 pub fn attach_task_plan(
     state: tauri::State<'_, TaskLedgerState>,
     projects: tauri::State<'_, ProjectStore>,
@@ -1239,10 +1304,44 @@ mod tests {
             .unwrap();
         assert_eq!(view.document.as_ref().unwrap().plan.goal, "检查草稿");
         assert_eq!(view.ledger.active.as_ref().unwrap().phase, "reserved");
+        let scheduler = Scheduler::default();
+        let schedule_path = std::env::temp_dir().join(format!(
+            "agentterm-bind-automation-{}-{}.json",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        scheduler.configure(schedule_path).unwrap();
+        let active = view.ledger.active.as_ref().unwrap();
+        let bound = state
+            .save_paused_automation(
+                &scheduler,
+                &active.task_id,
+                view.ledger.generation,
+                view.ledger.revision,
+                "暂停核对",
+            )
+            .unwrap();
+        let automation = bound
+            .document
+            .as_ref()
+            .unwrap()
+            .automation
+            .as_ref()
+            .unwrap();
+        assert!(!automation.enabled);
+        assert!(bound.document.as_ref().unwrap().evidence.is_none());
+        assert_eq!(bound.ledger.active.as_ref().unwrap().phase, "reserved");
+        let tasks = scheduler.list().unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert!(!tasks[0].enabled);
+        assert!(tasks[0].runs.is_empty());
         assert!(state.create_task(&projects, input(project)).is_err());
         assert_eq!(
-            state.workbench().unwrap().document.unwrap(),
-            view.document.unwrap()
+            state.workbench().unwrap().document.unwrap().plan.goal,
+            "检查草稿"
         );
     }
     #[test]
@@ -1844,6 +1943,7 @@ mod tests {
                 session_link_history: Vec::new(),
                 notes: Vec::new(),
                 watch: None,
+                automation: None,
             },
             SessionInfo {
                 id: "session-controlled".into(),

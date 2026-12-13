@@ -97,6 +97,7 @@ pub fn run() {
             task_commands::add_task_note,
             task_commands::add_task_note_reply,
             task_commands::set_task_watch,
+            task_commands::save_paused_task_automation,
             task_commands::reference_task_artifact,
             task_commands::associate_task_session,
             task_commands::reassociate_task_session_after_recovery,
