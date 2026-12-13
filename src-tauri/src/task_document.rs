@@ -933,10 +933,10 @@ fn validate_event(
     if event.started_at_ms == Some(0) || event.finished_at_ms == Some(0) {
         return Err(invalid());
     }
-    if let (Some(start), Some(finish)) = (event.started_at_ms, event.finished_at_ms) {
-        if finish < start {
-            return Err(invalid());
-        }
+    if let (Some(start), Some(finish)) = (event.started_at_ms, event.finished_at_ms)
+        && finish < start
+    {
+        return Err(invalid());
     }
     let sequence = if let Some(spec) = workflow {
         let node_index = spec
