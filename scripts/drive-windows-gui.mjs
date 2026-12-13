@@ -1222,6 +1222,44 @@ try {
     automationKept ? "kept" : "missing",
     `http=${automationTyped.status}/${automationClick.status} ${String(automationAfter.text || "").slice(0, 240)}`,
   );
+  const automationRunClick = await clickButton(
+    session,
+    "//button[normalize-space()='运行这一次']",
+  );
+  let automationRanText = "";
+  const automationRunDeadline = Date.now() + 45000;
+  while (Date.now() < automationRunDeadline) {
+    const read = await wd("POST", `/session/${session}/execute/sync`, {
+      script:
+        "const node = document.querySelector('[aria-label=\"任务自动化\"]'); return node ? node.innerText.replace(/\\s+/g, ' ') : '';",
+      args: [],
+    });
+    automationRanText = String(read.json?.value || "");
+    if (
+      automationRanText.includes("已有运行记录") &&
+      automationRanText.includes("退出码：0") &&
+      automationRanText.includes(
+        "fixture-cli: session holder, not Claude Code",
+      ) &&
+      automationRanText.includes("定时仍是关闭的")
+    ) {
+      break;
+    }
+    await sleep(500);
+  }
+  const automationRan =
+    automationRunClick.status === 200 &&
+    automationRanText.includes("已有运行记录") &&
+    automationRanText.includes("退出码：0") &&
+    automationRanText.includes(
+      "fixture-cli: session holder, not Claude Code",
+    ) &&
+    automationRanText.includes("定时仍是关闭的");
+  record(
+    "automation-run",
+    automationRan ? "recorded" : "missing",
+    `http=${automationRunClick.status} ${automationRanText.slice(0, 320)}`,
+  );
   const ledgerFiles = [
     ...persistedTaskFiles(path.join(root, "localappdata")),
     ...persistedTaskFiles(path.join(root, "appdata")),
@@ -1439,14 +1477,17 @@ try {
     storedAutomation?.name === "暂停核对" &&
     scheduleText.includes("暂停核对") &&
     scheduleText.includes('"enabled":false') &&
-    scheduleText.includes('"runs":[]') &&
     scheduleText.includes('"toolId":"claude"') &&
     scheduleText.includes('"minutes":60') &&
+    scheduleText.includes('"status":"成功"') &&
+    scheduleText.includes('"exitCode":0') &&
+    scheduleText.includes("fixture-cli: session holder, not Claude Code") &&
+    !scheduleText.includes('"runs":[]') &&
     !savedGraph?.document.evidence;
   record(
     "automation-file",
     automationFileKept ? "stored" : "missing",
-    `automation=${JSON.stringify(storedAutomation || null)} schedule=${schedulePath || "missing"} enabled=false runs=empty evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
+    `automation=${JSON.stringify(storedAutomation || null)} schedule=${schedulePath || "missing"} enabled=false runs=recorded evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
   );
 
   const performed = {
@@ -1558,8 +1599,11 @@ try {
   const automationStored = steps.some(
     (step) => step.name === "automation-file" && step.result === "stored",
   );
+  const automationExecuted = steps.some(
+    (step) => step.name === "automation-run" && step.result === "recorded",
+  );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-file=${watchStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-file=${watchStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -1589,7 +1633,8 @@ try {
     dispatchIsSeparate &&
     squadStored &&
     automationReloaded &&
-    automationStored
+    automationStored &&
+    automationExecuted
       ? 0
       : 2;
 } catch (error) {

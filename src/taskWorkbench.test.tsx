@@ -447,7 +447,70 @@ describe("task workbench", () => {
     expect(stored).toContain("执行者：Claude Code");
     expect(stored).toContain("项目：D:\\project");
     expect(stored).toContain("还没有运行记录");
+    expect(stored).not.toContain("运行这一次");
     expect(stored).not.toContain("证据已绑定");
+    const ran = renderToStaticMarkup(
+      <TaskCard
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        boundSchedule={{
+          id: "sched-1",
+          name: "暂停核对",
+          projectPath: "D:\\project",
+          toolId: "claude",
+          model: null,
+          prompt: "核对界面是否能保存任务",
+          intervalMinutes: 60,
+          schedule: { kind: "interval", minutes: 60 },
+          timeoutMinutes: 10,
+          enabled: false,
+          nextRunAtMs: 1,
+          runs: [
+            {
+              startedAtMs: 10,
+              finishedAtMs: 20,
+              status: "失败",
+              exitCode: null,
+              output: "未安装所选工具",
+            },
+          ],
+        }}
+      />,
+    );
+    expect(ran).toContain("已有运行记录。状态：失败。退出码：没有。");
+    expect(ran).toContain("输出：未安装所选工具。");
+    expect(ran).toContain("定时仍是关闭的。");
+    expect(ran).not.toContain("运行这一次");
+    const onRunAutomation = vi.fn();
+    render(
+      <TaskCard
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        onRunAutomation={onRunAutomation}
+        boundSchedule={{
+          id: "sched-1",
+          name: "暂停核对",
+          projectPath: "D:\\project",
+          toolId: "claude",
+          model: null,
+          prompt: "核对界面是否能保存任务",
+          intervalMinutes: 60,
+          schedule: { kind: "interval", minutes: 60 },
+          timeoutMinutes: 10,
+          enabled: false,
+          nextRunAtMs: 1,
+          runs: [],
+        }}
+      />,
+    );
+    act(() => {
+      screen.getByRole("button", { name: "运行这一次" }).click();
+    });
+    expect(onRunAutomation).toHaveBeenCalledOnce();
     const onSaveAutomation = vi.fn();
     render(
       <TaskCard

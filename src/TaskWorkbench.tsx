@@ -67,8 +67,12 @@ function storedToolLabel(id: string): string {
 
 function PausedScheduleFacts({
   schedule,
+  busy,
+  onRun,
 }: {
   schedule?: ScheduledTask | null;
+  busy: boolean;
+  onRun?: () => void;
 }) {
   if (schedule === undefined) {
     return <p>正在读取这条自动化的调度记录。</p>;
@@ -76,8 +80,8 @@ function PausedScheduleFacts({
   if (schedule === null) {
     return <p>调度记录里没有这条自动化。</p>;
   }
-  if (schedule.enabled || schedule.runs.length > 0) {
-    return <p>调度记录和暂停状态不一致，没有按可执行记录展示。</p>;
+  if (schedule.enabled) {
+    return <p>调度记录是启用的，和任务上的暂停不一致。</p>;
   }
   const trigger = scheduleLabel(
     schedule.schedule ??
@@ -85,11 +89,35 @@ function PausedScheduleFacts({
         ? { kind: "interval", minutes: schedule.intervalMinutes }
         : null),
   );
+  const latest = schedule.runs[0];
+  const output = latest?.output.trim() ?? "";
   return (
-    <p>
-      触发：{trigger}。执行者：{storedToolLabel(schedule.toolId)}。项目：
-      {displayPath(schedule.projectPath)}。还没有运行记录。
-    </p>
+    <>
+      <p>
+        触发：{trigger}。执行者：{storedToolLabel(schedule.toolId)}。项目：
+        {displayPath(schedule.projectPath)}。
+      </p>
+      {latest ? (
+        <p>
+          已有运行记录。状态：{latest.status}。退出码：
+          {latest.exitCode ?? "没有"}。
+          {output ? `输出：${output.slice(0, 160)}。` : ""}
+          定时仍是关闭的。
+        </p>
+      ) : (
+        <p>还没有运行记录。</p>
+      )}
+      {!latest && onRun ? (
+        <button
+          type="button"
+          className="ghost-button"
+          disabled={busy}
+          onClick={onRun}
+        >
+          运行这一次
+        </button>
+      ) : null}
+    </>
   );
 }
 
@@ -114,6 +142,7 @@ export function TaskCard({
   onReply,
   onWatch,
   onSaveAutomation,
+  onRunAutomation,
   boundSchedule,
 }: {
   view: WorkbenchView;
@@ -136,6 +165,7 @@ export function TaskCard({
   onReply?: (noteId: string, body: string) => void;
   onWatch?: (enabled: boolean) => void;
   onSaveAutomation?: (name: string) => void;
+  onRunAutomation?: () => void;
   boundSchedule?: ScheduledTask | null;
 }) {
   const [confirmation, setConfirmation] = useState<
@@ -759,7 +789,11 @@ export function TaskCard({
                   已保存暂停自动化 {document.automation.name}
                   。不会自动执行，也没有因此派发。
                 </p>
-                <PausedScheduleFacts schedule={boundSchedule} />
+                <PausedScheduleFacts
+                  schedule={boundSchedule}
+                  busy={busy}
+                  onRun={onRunAutomation}
+                />
               </>
             ) : onSaveAutomation ? (
               <form
@@ -2340,6 +2374,35 @@ export default function TaskWorkbench({
               "已保存暂停的自动化。不会自动执行。",
             )
           }
+          onRunAutomation={() => {
+            const schedule = scheduleId;
+            void (async () => {
+              const started = await act(
+                "run_bound_task_automation",
+                ticket(),
+                "已开始运行这一次。定时仍是关闭的。",
+              );
+              if (!started || !schedule) return;
+              const deadline = Date.now() + 45_000;
+              while (Date.now() < deadline) {
+                try {
+                  const { invoke } = await import("@tauri-apps/api/core");
+                  const [tasks] = await invoke<
+                    [ScheduledTask[], string | null]
+                  >("scheduled_tasks_snapshot");
+                  const match =
+                    tasks.find((task) => task.id === schedule) ?? null;
+                  if (match && !match.enabled && match.runs.length > 0) {
+                    setBoundSchedule(match);
+                    return;
+                  }
+                } catch {
+                  // A missed read is not a recorded run.
+                }
+                await new Promise((resolve) => setTimeout(resolve, 500));
+              }
+            })();
+          }}
           onDispatch={() =>
             void act(
               "dispatch_controlled_task",
