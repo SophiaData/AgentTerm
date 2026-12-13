@@ -2470,6 +2470,11 @@ export default function TaskWorkbench({
             <button onClick={() => void load()}>重试</button>
           </div>
         ) : null}
+        {active ? (
+          <p aria-label="画布上的任务状态">
+            {phaseLabels[active.phase] ?? "未知状态 · 待核实"}
+          </p>
+        ) : null}
         {!active && queue.length === 0 ? (
           <div className="bot-workflow-empty">
             <strong>还没有运行中的 Bot 工作流</strong>

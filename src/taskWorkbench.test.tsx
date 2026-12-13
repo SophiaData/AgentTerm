@@ -142,6 +142,32 @@ describe("task workbench", () => {
     expect(html).toContain("尚未开始");
   });
 
+  it("shows the stored phase on the reopened board", async () => {
+    const current = view();
+    current.ledger.active!.phase = "recoveredReserved";
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "workbench_snapshot") return current;
+      return current;
+    });
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    expect(
+      (await screen.findByLabelText("画布上的任务状态")).textContent,
+    ).toBe("已接回任务 · 未开始执行");
+    expect(screen.queryByText("证据已绑定")).toBeNull();
+  });
+
   it("shows a stored paused run on the reopened board", async () => {
     const current = view();
     current.document!.automation = {
