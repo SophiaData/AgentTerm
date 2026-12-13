@@ -443,11 +443,12 @@ try {
         path.join(process.cwd(), "scripts", "complete-folder-dialog.ps1"),
         projectDir,
       ],
-      { encoding: "utf8", timeout: 35000 },
+      { encoding: "utf8", timeout: 70000 },
     );
-    const dialogText = `${dialog.stdout || ""}\n${dialog.stderr || ""}`
-      .replace(/\s+/g, " ")
-      .slice(-1200);
+    const dialogText =
+      `${dialog.stdout || ""}\n${dialog.stderr || ""}\nstatus=${dialog.status} error=${dialog.error ? dialog.error.message : ""}`
+        .replace(/\s+/g, " ")
+        .slice(-1200);
     if (dialog.status !== 0) {
       const page = (await pageText(session))
         .replace(/<[^>]+>/g, " ")
@@ -1550,77 +1551,89 @@ try {
     `automation=${JSON.stringify(storedAutomation || null)} schedule=${schedulePath || "missing"} scheduleEnabled=${String(scheduledTask?.enabled)} run=${JSON.stringify(scheduledRun || null)} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
   );
 
-  await wd("DELETE", `/session/${session}`).catch(() => {});
-  session = null;
-  await sleep(3000);
-  let restartedId = null;
-  for (let attempt = 0; attempt < 3 && !restartedId; attempt += 1) {
-    const createdAgain = await wd("POST", "/session", {
-      capabilities: {
-        alwaysMatch: {
-          browserName: "wry",
-          "tauri:options": { application: exe },
-        },
-      },
-    });
-    restartedId =
-      createdAgain.json?.value?.sessionId || createdAgain.json?.sessionId;
-    if (!restartedId) await sleep(2000);
-  }
-  let restartWatch = "";
-  let restartGate = "";
-  let restartStatus = 0;
-  if (restartedId) {
-    session = restartedId;
-    await wd("POST", `/session/${session}/timeouts`, { implicit: 1000 });
-    let consoleAgain = null;
-    const consoleAgainDeadline = Date.now() + 30000;
-    while (Date.now() < consoleAgainDeadline) {
-      consoleAgain = await find(
-        session,
-        "xpath",
-        "//button[normalize-space()='打开任务控制台']",
-      );
-      if (consoleAgain.id) break;
-      await sleep(1000);
-    }
-    if (consoleAgain?.id) {
-      const openedAgain = await clickButton(
-        session,
-        "//button[normalize-space()='打开任务控制台']",
-      );
-      restartStatus = openedAgain.status;
-    }
-    const restartDeadline = Date.now() + 15000;
-    while (Date.now() < restartDeadline) {
-      const read = await wd("POST", `/session/${session}/execute/sync`, {
-        script:
-          "const watch = document.querySelector('[aria-label=\"任务留意\"]'); const gate = document.querySelector('[aria-label=\"证据闸门\"]'); return JSON.stringify({ watch: watch ? watch.innerText.replace(/\\s+/g, ' ') : '', gate: gate ? gate.innerText.replace(/\\s+/g, ' ') : '' });",
-        args: [],
-      });
-      try {
-        const parsed = JSON.parse(String(read.json?.value || "{}"));
-        restartWatch = String(parsed.watch || "");
-        restartGate = String(parsed.gate || "");
-      } catch {
-        restartWatch = "";
-        restartGate = "";
-      }
-      if (restartWatch.includes("正在留意这项任务")) break;
-      await sleep(500);
-    }
-  }
-  const watchRestarted =
-    Boolean(restartedId) &&
-    restartStatus === 200 &&
-    restartWatch.includes("正在留意这项任务") &&
-    restartGate.includes("尚未生成证据闸门") &&
-    !restartGate.includes("证据已绑定");
-  record(
-    "watch-restart",
-    watchRestarted ? "kept" : "missing",
-    `session=${restartedId || "none"} http=${restartStatus} ${restartWatch.slice(0, 180)} gate=${restartGate.slice(0, 120)}`,
+  const watchWasKept = steps.some(
+    (step) => step.name === "watch-reload" && step.result === "kept",
   );
+  let watchRestarted = false;
+  if (!watchWasKept) {
+    record(
+      "watch-restart",
+      "skipped",
+      "the same-window watch was not saved, so the app was not closed",
+    );
+  } else {
+    await wd("DELETE", `/session/${session}`).catch(() => {});
+    session = null;
+    await sleep(3000);
+    let restartedId = null;
+    for (let attempt = 0; attempt < 3 && !restartedId; attempt += 1) {
+      const createdAgain = await wd("POST", "/session", {
+        capabilities: {
+          alwaysMatch: {
+            browserName: "wry",
+            "tauri:options": { application: exe },
+          },
+        },
+      });
+      restartedId =
+        createdAgain.json?.value?.sessionId || createdAgain.json?.sessionId;
+      if (!restartedId) await sleep(2000);
+    }
+    let restartWatch = "";
+    let restartGate = "";
+    let restartStatus = 0;
+    if (restartedId) {
+      session = restartedId;
+      await wd("POST", `/session/${session}/timeouts`, { implicit: 1000 });
+      let consoleAgain = null;
+      const consoleAgainDeadline = Date.now() + 30000;
+      while (Date.now() < consoleAgainDeadline) {
+        consoleAgain = await find(
+          session,
+          "xpath",
+          "//button[normalize-space()='打开任务控制台']",
+        );
+        if (consoleAgain.id) break;
+        await sleep(1000);
+      }
+      if (consoleAgain?.id) {
+        const openedAgain = await clickButton(
+          session,
+          "//button[normalize-space()='打开任务控制台']",
+        );
+        restartStatus = openedAgain.status;
+      }
+      const restartDeadline = Date.now() + 15000;
+      while (Date.now() < restartDeadline) {
+        const read = await wd("POST", `/session/${session}/execute/sync`, {
+          script:
+            "const watch = document.querySelector('[aria-label=\"任务留意\"]'); const gate = document.querySelector('[aria-label=\"证据闸门\"]'); return JSON.stringify({ watch: watch ? watch.innerText.replace(/\\s+/g, ' ') : '', gate: gate ? gate.innerText.replace(/\\s+/g, ' ') : '' });",
+          args: [],
+        });
+        try {
+          const parsed = JSON.parse(String(read.json?.value || "{}"));
+          restartWatch = String(parsed.watch || "");
+          restartGate = String(parsed.gate || "");
+        } catch {
+          restartWatch = "";
+          restartGate = "";
+        }
+        if (restartWatch.includes("正在留意这项任务")) break;
+        await sleep(500);
+      }
+    }
+    watchRestarted =
+      Boolean(restartedId) &&
+      restartStatus === 200 &&
+      restartWatch.includes("正在留意这项任务") &&
+      restartGate.includes("尚未生成证据闸门") &&
+      !restartGate.includes("证据已绑定");
+    record(
+      "watch-restart",
+      watchRestarted ? "kept" : "missing",
+      `session=${restartedId || "none"} http=${restartStatus} ${restartWatch.slice(0, 180)} gate=${restartGate.slice(0, 120)}`,
+    );
+  }
 
   const performed = {
     create:

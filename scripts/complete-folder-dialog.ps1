@@ -7,6 +7,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+function Emit([string]$Message) {
+    [Console]::Out.WriteLine($Message)
+    [Console]::Out.Flush()
+}
 if (-not (Test-Path -LiteralPath $Folder)) {
     New-Item -ItemType Directory -Force -Path $Folder | Out-Null
 }
@@ -106,12 +110,12 @@ while ((Get-Date) -lt $deadline -and -not $chosen) {
 }
 
 if (-not $chosen) {
-    foreach ($line in [AgentTermWindows]::TopLevel()) { Write-Output "WIN $line" }
-    Write-Output "DIALOG_NOT_FOUND"
+    foreach ($line in [AgentTermWindows]::TopLevel()) { Emit "WIN $line" }
+    Emit "DIALOG_NOT_FOUND"
     exit 1
 }
 
-Write-Output "DIALOG_HWND $($chosen.Handle.ToInt64()) class=$($chosen.Class) codes=$($chosen.Codes)"
+Emit "DIALOG_HWND $($chosen.Handle.ToInt64()) class=$($chosen.Class) codes=$($chosen.Codes)"
 $children = @([AgentTermWindows]::Children($chosen.Handle) | ForEach-Object {
     $parts = $_ -split "`t", 3
     [pscustomobject]@{
@@ -122,7 +126,7 @@ $children = @([AgentTermWindows]::Children($chosen.Handle) | ForEach-Object {
 })
 foreach ($child in $children) {
     if ($child.Class -match "Edit|ComboBox|Button") {
-        Write-Output "CHILD id=$($child.Id) class=$($child.Class) hwnd=$($child.Handle.ToInt64())"
+        Emit "CHILD id=$($child.Id) class=$($child.Class) hwnd=$($child.Handle.ToInt64())"
     }
 }
 $combo = $children | Where-Object { $_.Class -eq "ComboBox" } | Select-Object -Last 1
@@ -135,18 +139,18 @@ if (-not $edit) {
 }
 $accept = $children | Where-Object { $_.Id -eq 1 -and $_.Class -eq "Button" } | Select-Object -First 1
 if (-not $edit -or -not $accept) {
-    Write-Output "DLG_ITEM_MISSING edit=$([bool]$edit) accept=$([bool]$accept)"
+    Emit "DLG_ITEM_MISSING edit=$([bool]$edit) accept=$([bool]$accept)"
     exit 1
 }
-Write-Output "DLG_ITEM edit=$($edit.Handle.ToInt64()) class=$($edit.Class) accept=$($accept.Handle.ToInt64())"
+Emit "DLG_ITEM edit=$($edit.Handle.ToInt64()) class=$($edit.Class) accept=$($accept.Handle.ToInt64())"
 [void][AgentTermWindows]::SendMessage($edit.Handle, 0x000C, [IntPtr]::Zero, $Folder)
 $readBack = New-Object System.Text.StringBuilder 4096
 [void][AgentTermWindows]::GetText($edit.Handle, 0x000D, $readBack.Capacity, $readBack)
 $applied = $readBack.ToString()
 if ($applied -eq $Folder) {
-    Write-Output "PATH_APPLIED"
+    Emit "PATH_APPLIED"
 } else {
-    Write-Output "PATH_NOT_APPLIED length=$($applied.Length)"
+    Emit "PATH_NOT_APPLIED length=$($applied.Length)"
 }
 # The previous Enter closed the dialog while it was still showing Documents.
 # Navigate with the address bar, read the shown folder, then press the accept
@@ -154,13 +158,13 @@ if ($applied -eq $Folder) {
 function Write-Locations($handle) {
     foreach ($label in [AgentTermWindows]::ChildLabels($handle)) {
         if ($label -match "project|Documents|temp|:[\\/]") {
-            Write-Output "LOCATION $label"
+            Emit "LOCATION $label"
         }
     }
 }
 Add-Type -AssemblyName System.Windows.Forms
 $foreground = [AgentTermWindows]::SetForegroundWindow($chosen.Handle)
-Write-Output "FOREGROUND $foreground"
+Emit "FOREGROUND $foreground"
 function Send-Address {
     param($FolderPath, $IsForeground)
     if (-not $IsForeground) { return }
@@ -176,28 +180,28 @@ function Send-Address {
     }
     $job = Start-Job -ScriptBlock $keys -ArgumentList $FolderPath
     if (Wait-Job $job -Timeout 8) {
-        Write-Output "ADDRESS_ENTER"
+        Emit "ADDRESS_ENTER"
     } else {
         Stop-Job $job
-        Write-Output "ADDRESS_TIMEOUT"
+        Emit "ADDRESS_TIMEOUT"
     }
     Remove-Job $job -Force
 }
 Send-Address $Folder $foreground
 if (-not [AgentTermWindows]::IsWindowVisible($chosen.Handle)) {
-    Write-Output "DIALOG_CLOSED_BY_NAVIGATION"
+    Emit "DIALOG_CLOSED_BY_NAVIGATION"
     exit 0
 }
 Write-Locations $chosen.Handle
 $navigated = @([AgentTermWindows]::ChildLabels($chosen.Handle) | Where-Object { $_ -like "*$Folder*" })
 if ($navigated.Count -eq 0 -and [AgentTermWindows]::IsWindowVisible($chosen.Handle)) {
-    Write-Output "NAVIGATION_RETRY"
+    Emit "NAVIGATION_RETRY"
     Send-Address $Folder $foreground
     Start-Sleep -Milliseconds 400
     Write-Locations $chosen.Handle
     $navigated = @([AgentTermWindows]::ChildLabels($chosen.Handle) | Where-Object { $_ -like "*$Folder*" })
 }
-if ($navigated.Count -gt 0) { Write-Output "NAVIGATED" } else { Write-Output "NAVIGATION_FAILED" }
+if ($navigated.Count -gt 0) { Emit "NAVIGATED" } else { Emit "NAVIGATION_FAILED" }
 if ($navigated.Count -eq 0) {
     $cancel = $children | Where-Object { $_.Id -eq 2 -and $_.Class -eq "Button" } | Select-Object -First 1
     if ($cancel) {
@@ -205,7 +209,7 @@ if ($navigated.Count -eq 0) {
     }
     [void][AgentTermWindows]::PostMessage($chosen.Handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 400
-    Write-Output "DIALOG_CANCELLED_WITHOUT_FOLDER"
+    Emit "DIALOG_CANCELLED_WITHOUT_FOLDER"
     exit 1
 }
 $acceptNow = $null
@@ -217,14 +221,14 @@ foreach ($row in [AgentTermWindows]::Children($chosen.Handle)) {
     }
 }
 if (-not $acceptNow) {
-    Write-Output "ACCEPT_MISSING"
+    Emit "ACCEPT_MISSING"
     exit 1
 }
 try {
     [void][AgentTermWindows]::SendMessage($acceptNow, 0x00F5, [IntPtr]::Zero, $null)
-    Write-Output "ACCEPT_CLICKED"
+    Emit "ACCEPT_CLICKED"
 } catch {
-    Write-Output "ACCEPT_FAILED $($_.Exception.Message)"
+    Emit "ACCEPT_FAILED $($_.Exception.Message)"
     exit 1
 }
 $closed = $false
@@ -244,11 +248,11 @@ if (-not $closed) {
     [void][AgentTermWindows]::PostMessage($chosen.Handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 500
     if ([AgentTermWindows]::IsWindowVisible($chosen.Handle)) {
-        Write-Output "DIALOG_STILL_OPEN"
+        Emit "DIALOG_STILL_OPEN"
         exit 1
     }
-    Write-Output "DIALOG_FORCE_CLOSED"
+    Emit "DIALOG_FORCE_CLOSED"
     exit 0
 }
-Write-Output "DIALOG_CLOSED"
+Emit "DIALOG_CLOSED"
 exit 0
