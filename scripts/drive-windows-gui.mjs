@@ -1771,49 +1771,65 @@ try {
     if (restartedId) {
       session = restartedId;
       await wd("POST", `/session/${session}/timeouts`, { implicit: 1000 });
-      let consoleAgain = null;
-      const consoleAgainDeadline = Date.now() + 30000;
-      while (Date.now() < consoleAgainDeadline) {
-        consoleAgain = await find(
-          session,
-          "xpath",
-          "//button[normalize-space()='打开任务控制台']",
-        );
-        if (consoleAgain.id) break;
-        await sleep(1000);
-      }
-      if (consoleAgain?.id) {
-        const openedAgain = await clickButton(
-          session,
-          "//button[normalize-space()='打开任务控制台']",
-        );
-        restartStatus = openedAgain.status;
-      }
-      const restartDeadline = Date.now() + 25000;
-      while (Date.now() < restartDeadline) {
+      const loadedDeadline = Date.now() + 30000;
+      let taskLoaded = false;
+      while (Date.now() < loadedDeadline) {
         const read = await wd("POST", `/session/${session}/execute/sync`, {
           script:
-            "const watch = document.querySelector('[aria-label=\"任务留意\"]'); const gate = document.querySelector('[aria-label=\"证据闸门\"]'); return JSON.stringify({ watch: watch ? watch.innerText.replace(/\\s+/g, ' ') : '', gate: gate ? gate.innerText.replace(/\\s+/g, ' ') : '' });",
+            "return document.body ? document.body.innerText.replace(/\\s+/g, ' ') : '';",
           args: [],
         });
-        try {
-          const parsed = JSON.parse(String(read.json?.value || "{}"));
-          restartWatch = String(parsed.watch || "");
-          restartGate = String(parsed.gate || "");
-        } catch {
-          restartWatch = "";
-          restartGate = "";
+        if (String(read.json?.value || "").includes(revisedGoal)) {
+          taskLoaded = true;
+          break;
         }
-        if (restartWatch.includes("正在留意这项任务")) break;
         await sleep(500);
       }
-      if (!restartWatch) {
-        const body = await wd("POST", `/session/${session}/execute/sync`, {
-          script:
-            "const card = document.querySelector('.task-card'); const text = card ? card.innerText : (document.body ? document.body.innerText : ''); return text.replace(/\\s+/g, ' ').slice(0, 240);",
-          args: [],
-        });
-        restartWatch = `card=${String(body.json?.value || "")}`;
+      let consoleAgain = null;
+      const consoleAgainDeadline = Date.now() + 30000;
+      if (taskLoaded) {
+        while (Date.now() < consoleAgainDeadline) {
+          consoleAgain = await find(
+            session,
+            "xpath",
+            "//button[normalize-space()='打开任务控制台']",
+          );
+          if (consoleAgain.id) break;
+          await sleep(1000);
+        }
+        if (consoleAgain?.id) {
+          const openedAgain = await clickButton(
+            session,
+            "//button[normalize-space()='打开任务控制台']",
+          );
+          restartStatus = openedAgain.status;
+        }
+        const restartDeadline = Date.now() + 25000;
+        while (Date.now() < restartDeadline) {
+          const read = await wd("POST", `/session/${session}/execute/sync`, {
+            script:
+              "const watch = document.querySelector('[aria-label=\"任务留意\"]'); const gate = document.querySelector('[aria-label=\"证据闸门\"]'); return JSON.stringify({ watch: watch ? watch.innerText.replace(/\\s+/g, ' ') : '', gate: gate ? gate.innerText.replace(/\\s+/g, ' ') : '' });",
+            args: [],
+          });
+          try {
+            const parsed = JSON.parse(String(read.json?.value || "{}"));
+            restartWatch = String(parsed.watch || "");
+            restartGate = String(parsed.gate || "");
+          } catch {
+            restartWatch = "";
+            restartGate = "";
+          }
+          if (restartWatch.includes("正在留意这项任务")) break;
+          await sleep(500);
+        }
+        if (!restartWatch) {
+          const body = await wd("POST", `/session/${session}/execute/sync`, {
+            script:
+              "const card = document.querySelector('.task-card'); const text = card ? card.innerText : (document.body ? document.body.innerText : ''); return text.replace(/\\s+/g, ' ').slice(0, 240);",
+            args: [],
+          });
+          restartWatch = `card=${String(body.json?.value || "")}`;
+        }
       }
     }
     watchRestarted =
