@@ -62,25 +62,43 @@ function recordedDurations(events) {
     .map((event) => event.finishedAtMs - event.startedAtMs);
 }
 
-function savedDocument() {
+function durationsForNode(nodeName) {
   const files = [
     ...persistedTaskFiles(path.join(root, "localappdata")),
     ...persistedTaskFiles(path.join(root, "appdata")),
     ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Local"),
     ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Roaming"),
   ];
-  return latestTaskDocuments(files).at(-1)?.document ?? null;
-}
-
-function durationsForNode(nodeName) {
-  const document = savedDocument();
-  const node = document?.workflow?.nodes?.find(
-    (item) => item.name === nodeName,
-  );
-  const events = node
-    ? (document.events || []).filter((event) => event.stepId === node.id)
-    : [];
-  return recordedDurations(events);
+  const durations = [];
+  for (const { document } of latestTaskDocuments(files)) {
+    const node = document?.workflow?.nodes?.find(
+      (item) => item.name === nodeName,
+    );
+    if (!node) continue;
+    const events = (document.events || []).filter(
+      (event) => event.stepId === node.id,
+    );
+    for (const event of events) {
+      if (event.state === "running") continue;
+      const started = events.find(
+        (item) =>
+          item.attemptId === event.attemptId &&
+          item.state === "running" &&
+          item.id !== event.id,
+      );
+      const start = event.startedAtMs ?? started?.startedAtMs;
+      const finish = event.finishedAtMs;
+      if (
+        Number.isInteger(start) &&
+        Number.isInteger(finish) &&
+        start > 0 &&
+        finish >= start
+      ) {
+        durations.push(finish - start);
+      }
+    }
+  }
+  return durations;
 }
 
 function fixtureNotModelKept(text) {
@@ -994,6 +1012,7 @@ try {
     args: [],
   });
   const runRecordText = String(runRecord.json?.value || "");
+  const runDurations = durationsForNode("汇总 Bot");
   const runOpened =
     openRun.status === 200 &&
     runRecordText.includes("汇总 Bot") &&
@@ -1003,12 +1022,12 @@ try {
     runRecordText.includes("没有请求停止") &&
     runRecordText.includes("已确认退出") &&
     runRecordText.includes("原因：进程正常退出，工作流节点完成") &&
-    timingTextKept(runRecordText, durationsForNode("汇总 Bot")) &&
+    timingTextKept(runRecordText, runDurations) &&
     fixtureNotModelKept(runRecordText);
   record(
     "run-record",
     runOpened ? "opened" : "not-opened",
-    `http=${openRun.status} ${runRecordText.slice(0, 400)}`,
+    `http=${openRun.status} durations=${runDurations.join(",") || "none"} ${runRecordText.slice(0, 400)}`,
   );
   const backToTask = await clickButton(
     session,
@@ -2031,6 +2050,7 @@ try {
         }
         await sleep(400);
       }
+      const openedDurations = durationsForNode("旁路 Bot");
       boardOpenKept =
         boardFilterKept &&
         openedRecord.status === 200 &&
@@ -2039,14 +2059,14 @@ try {
           openedText.includes("这次记录没有记下启动进程")) &&
         (openedText.includes("停止记录") ||
           openedText.includes("这次记录没有停下进程的记录")) &&
-        timingTextKept(openedText, durationsForNode("旁路 Bot")) &&
+        timingTextKept(openedText, openedDurations) &&
         fixtureNotModelKept(openedText);
       record(
         "board-open",
         boardOpenKept ? "kept" : "missing",
         boardOpenKept
-          ? "这次记录没有工具级步骤、耗时或费用。"
-          : `http=${openedRecord.status} opened=${openedText.slice(0, 180)}`,
+          ? "已记录耗时与文件一致，没有工具步骤或费用"
+          : `http=${openedRecord.status} durations=${openedDurations.join(",") || "none"} opened=${openedText.slice(0, 220)}`,
       );
       const resultNoteBody = "已保存结果 旁路 Bot：";
       const resultNoteClick = await clickButton(
