@@ -284,7 +284,9 @@ describe("App interactions", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    expect(await screen.findByText("已保存的工作流一次只执行一个")).toBeTruthy();
+    expect(
+      await screen.findByText("已保存的工作流一次只执行一个"),
+    ).toBeTruthy();
     const canvas = screen.getByRole("region", { name: "可编辑 Bot 画布" });
     await user.click(within(canvas).getByRole("button", { name: /审查 Bot/ }));
     const cli = screen.getByLabelText("CLI") as HTMLSelectElement;
