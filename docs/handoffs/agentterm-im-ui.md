@@ -128,8 +128,8 @@
 分支 `cursor/isolated-startup-cause-e4af`，基准 `feat/agentterm-im-ui`。未合并、未发布、未安装。本机没有 `claude` 可执行文件，自定义图还没有用真实 Claude CLI 跑过。节点仍是一次一个；非 serial/manual 的已保存图不启动进程。
 
 - `12333bd` 的检查 [49124981990](https://github.com/SophiaData/AgentTerm/actions/runs/49124981990)：macOS 通过。Windows 窗口驱动失败。界面已经写出「已记录耗时 18 毫秒。」，检查只读了最后一个任务文件，对不上这个数。`run-record` 与 `board-open` 因此没过。没有工具步骤或费用。
-- `3a33b01` 改为按界面同一套起止标记，到每个已保存任务文件里核对。界面上的毫秒数仍必须等于文件里的差值。检查 [49125814688](https://github.com/SophiaData/AgentTerm/actions/runs/49125814688) 进行中，还不能说耗时步骤已通过。
-- 选中画布节点时，属性里的执行者不再被改成 Claude，保留节点上已保存的值。同时，没有上游的节点按保存顺序一个接一个跑，不再跟着哈希表的顺序。两项都还在本地，窗口驱动还没结束，尚未推送。本机库测试 `recorded_workflow_runs_ready_roots_in_saved_order` 与原有拓扑测试通过。夹具回显不是模型成功。
+- `3a33b01` 的检查 [49125814688](https://github.com/SophiaData/AgentTerm/actions/runs/49125814688) 已通过。macOS job `151117197071` 在 15:10:53Z 通过。Windows job `151117196755` 在 15:15:51Z 通过，窗口驱动 15:12:37Z 到 15:15:45Z。库测试 `ok. 305 passed; 0 failed`。`GUI_STEP name=run-record result=opened`，原文含「已记录耗时 19 毫秒」和「这次启动的是检查夹具，不是模型成功。」`durations=19`。`GUI_STEP name=board-open result=kept detail=已记录耗时与文件一致，没有工具步骤或费用`。`GUI_STEP name=board-result-note result=kept detail=已保存结果 旁路 Bot： evidence=null`。验收行 `model-success=false`。耗时来自已保存的起止标记，没有补造工具步骤或费用。
+- `6fcec5b` 选中画布节点时保留已保存的执行者。`be0263b` 让没有上游的节点按保存顺序一个接一个跑。本机测试通过。这两项还没经过 Windows 窗口。夹具回显不是模型成功。
 
 ### 本环境
 
