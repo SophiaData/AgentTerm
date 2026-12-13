@@ -1472,22 +1472,43 @@ try {
     }
   }
   const storedAutomation = savedGraph?.document.automation;
+  const scheduleLines = scheduleText
+    .split(/\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  let latestSchedule = null;
+  for (let index = scheduleLines.length - 1; index >= 0; index -= 1) {
+    try {
+      const parsed = JSON.parse(scheduleLines[index]);
+      if (parsed && Array.isArray(parsed.tasks)) {
+        latestSchedule = parsed;
+        break;
+      }
+    } catch {
+      // An older torn line is not the current schedule.
+    }
+  }
+  const scheduledTask = latestSchedule?.tasks?.find(
+    (task) => task?.name === "暂停核对",
+  );
+  const scheduledRun = scheduledTask?.runs?.[0];
   const automationFileKept =
     storedAutomation?.enabled === false &&
     storedAutomation?.name === "暂停核对" &&
-    scheduleText.includes("暂停核对") &&
-    scheduleText.includes('"enabled":false') &&
-    scheduleText.includes('"toolId":"claude"') &&
-    scheduleText.includes('"minutes":60') &&
-    scheduleText.includes('"status":"成功"') &&
-    scheduleText.includes('"exitCode":0') &&
-    scheduleText.includes("fixture-cli: session holder, not Claude Code") &&
-    !scheduleText.includes('"runs":[]') &&
+    scheduledTask?.enabled === false &&
+    scheduledTask?.toolId === "claude" &&
+    (scheduledTask?.schedule?.minutes === 60 ||
+      scheduledTask?.intervalMinutes === 60) &&
+    scheduledRun?.status === "成功" &&
+    scheduledRun?.exitCode === 0 &&
+    String(scheduledRun?.output || "").includes(
+      "fixture-cli: session holder, not Claude Code",
+    ) &&
     !savedGraph?.document.evidence;
   record(
     "automation-file",
     automationFileKept ? "stored" : "missing",
-    `automation=${JSON.stringify(storedAutomation || null)} schedule=${schedulePath || "missing"} enabled=false runs=recorded evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
+    `automation=${JSON.stringify(storedAutomation || null)} schedule=${schedulePath || "missing"} enabled=${scheduledTask?.enabled === false} run=${JSON.stringify(scheduledRun || null)} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
   );
 
   const performed = {
