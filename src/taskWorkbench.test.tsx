@@ -162,9 +162,9 @@ describe("task workbench", () => {
         currentSession={null}
       />,
     );
-    expect(
-      (await screen.findByLabelText("画布上的任务状态")).textContent,
-    ).toBe("已接回任务 · 未开始执行");
+    expect((await screen.findByLabelText("画布上的任务状态")).textContent).toBe(
+      "已接回任务 · 未开始执行",
+    );
     expect(screen.queryByText("证据已绑定")).toBeNull();
   });
 

@@ -75,7 +75,6 @@ export function SavedDiscussion({
                   ).trim();
                   if (!body || busy) return;
                   onReply(note.id, body);
-                  if (field instanceof HTMLTextAreaElement) field.value = "";
                   setDrafts((current) => ({ ...current, [note.id]: "" }));
                 }}
               >
@@ -2184,12 +2183,20 @@ export default function TaskWorkbench({
         setActionError("当前任务没有暂停的自动化");
         return;
       }
+      const [beforeTasks] = await invoke<[ScheduledTask[], string | null]>(
+        "scheduled_tasks_snapshot",
+      );
+      const before = beforeTasks.find(
+        (task) => task.id === automation.scheduleId,
+      );
+      const beforeCount = before?.runs.length ?? 0;
+      const beforeStarted = before?.runs[0]?.startedAtMs ?? 0;
       await invoke("run_bound_task_automation", {
         taskId: fresh.ledger.active.taskId,
         generation: fresh.ledger.generation,
         expectedRevision: fresh.ledger.revision,
       });
-      const deadline = Date.now() + 20000;
+      const deadline = Date.now() + 60000;
       let line = "";
       while (Date.now() < deadline && mounted.current) {
         const [tasks] = await invoke<[ScheduledTask[], string | null]>(
@@ -2197,7 +2204,11 @@ export default function TaskWorkbench({
         );
         const match = tasks.find((task) => task.id === automation.scheduleId);
         const latest = match?.runs[0];
-        if (match && !match.enabled && latest) {
+        const newer =
+          match !== undefined &&
+          match.runs.length > beforeCount &&
+          (latest?.startedAtMs ?? 0) > beforeStarted;
+        if (match && !match.enabled && latest && newer) {
           const output = latest.output.trim().slice(0, 160);
           line = `定时仍是关闭的。状态：${latest.status}。输出：${output}`;
           setBoundSchedule(match);

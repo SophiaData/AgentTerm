@@ -2111,7 +2111,7 @@ try {
         "//button[normalize-space()='在画布回复note-1']",
       );
       const replyTyped = await wd("POST", `/session/${session}/execute/sync`, {
-        script: `const el = document.querySelector('textarea[name="board-reply-note-1"]'); if (!el) return false; el.scrollIntoView(); const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set; setter.call(el, ${JSON.stringify(boardReplyBody)}); el.dispatchEvent(new Event('input', { bubbles: true })); const form = el.closest('form'); if (form) form.requestSubmit(); return el.value === ${JSON.stringify(boardReplyBody)};`,
+        script: `const el = document.querySelector('textarea[name="board-reply-note-1"]'); if (!el) return false; el.scrollIntoView(); const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set; setter.call(el, ${JSON.stringify(boardReplyBody)}); el.dispatchEvent(new Event('input', { bubbles: true })); const ready = el.value === ${JSON.stringify(boardReplyBody)}; const form = el.closest('form'); if (ready && form) form.requestSubmit(); return ready;`,
         args: [],
       });
       const replySaved = await clickButton(
@@ -2519,7 +2519,7 @@ try {
       );
       let manualSeen = "";
       let afterTask = null;
-      const manualDeadline = Date.now() + 20000;
+      const manualDeadline = Date.now() + 60000;
       while (Date.now() < manualDeadline) {
         const read = await wd("POST", `/session/${session}/execute/sync`, {
           script:
