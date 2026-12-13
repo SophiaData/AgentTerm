@@ -251,6 +251,55 @@ impl Scheduler {
         self.tick_with(execute_task_with_cancel)
     }
 
+    /// Run a due schedule only when the primary task is not executing.
+    pub fn consider_due(&self, primary_busy: bool) -> Result<(), String> {
+        if primary_busy {
+            self.defer_due()
+        } else {
+            self.tick()
+        }
+    }
+
+    /// Consume one due occurrence without starting a process.
+    /// The schedule stays enabled and its next slot moves forward.
+    pub fn defer_due(&self) -> Result<(), String> {
+        let mut inner = self.lock()?;
+        load_if_configured(&mut inner)?;
+        if inner.running {
+            return Ok(());
+        }
+        let now = now_ms();
+        let task_id = inner
+            .tasks
+            .iter()
+            .filter(|task| task.enabled && !task.approval_pending && task.next_run_at_ms <= now)
+            .min_by_key(|task| task.next_run_at_ms)
+            .map(|task| task.id.clone());
+        let Some(task_id) = task_id else {
+            return Ok(());
+        };
+        let task = inner
+            .tasks
+            .iter_mut()
+            .find(|task| task.id == task_id)
+            .ok_or_else(|| "定时任务不存在".to_string())?;
+        let schedule = effective_schedule(task);
+        task.schedule = Some(schedule.clone());
+        task.next_run_at_ms = next_run(&schedule, now)?;
+        task.runs.insert(
+            0,
+            ScheduledRun {
+                started_at_ms: now,
+                finished_at_ms: now,
+                status: "未启动".into(),
+                exit_code: None,
+                output: "主任务还在执行，这一次没有启动。".into(),
+            },
+        );
+        task.runs.truncate(RUN_LIMIT);
+        persist(&inner)
+    }
+
     fn tick_with(
         &self,
         execute: impl FnOnce(&ScheduledTask, &AtomicBool) -> ScheduledRun,
@@ -1271,6 +1320,34 @@ mod tests {
     }
 
     #[test]
+    fn a_due_task_is_not_started_when_the_primary_task_is_executing() {
+        let path = std::env::temp_dir().join(format!(
+            "agentterm-schedule-defer-{}-{}.json",
+            std::process::id(),
+            super::now_ms()
+        ));
+        let mut task = super::normalize_draft(draft("有效指令"), None).unwrap();
+        task.id = "task-due".into();
+        task.enabled = true;
+        task.next_run_at_ms = 1;
+        super::write_store(&path, std::slice::from_ref(&task)).unwrap();
+        let scheduler = Scheduler::default();
+        scheduler.configure(path).unwrap();
+        scheduler.consider_due(true).unwrap();
+        let saved = scheduler.list().unwrap().remove(0);
+        assert!(saved.enabled);
+        assert_eq!(saved.runs.len(), 1);
+        assert_eq!(saved.runs[0].status, "未启动");
+        assert_eq!(saved.runs[0].exit_code, None);
+        assert_eq!(saved.runs[0].output, "主任务还在执行，这一次没有启动。");
+        assert!(saved.next_run_at_ms > super::now_ms());
+        scheduler
+            .consider_due(true)
+            .expect("the moved slot must not be deferred again");
+        assert_eq!(scheduler.list().unwrap()[0].runs.len(), 1);
+    }
+
+    #[test]
     fn tick_runs_one_due_task_and_advances_its_next_schedule() {
         let path = std::env::temp_dir().join(format!(
             "agentterm-schedule-tick-{}-{}.json",
@@ -1585,10 +1662,14 @@ pub fn remove_scheduled_task(state: tauri::State<'_, Scheduler>, id: String) -> 
 /// offers "停止运行" while the task is executing.
 #[tauri::command(async)]
 pub fn run_scheduled_task_now(
-    state: tauri::State<'_, Scheduler>,
+    scheduler: tauri::State<'_, Scheduler>,
+    tasks: tauri::State<'_, crate::task_commands::TaskLedgerState>,
     id: String,
 ) -> Result<ScheduledTask, String> {
-    state.run_now(&id)
+    if tasks.schedule_must_wait() {
+        return Err("主任务还在执行，不能同时跑自动化".into());
+    }
+    scheduler.run_now(&id)
 }
 
 #[tauri::command(async)]

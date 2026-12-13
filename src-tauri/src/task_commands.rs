@@ -117,6 +117,49 @@ impl TaskLedgerState {
         Ok(())
     }
 
+    /// True when a scheduled process must not start. A ledger that cannot be
+    /// read also waits, except when this process has no ledger path yet.
+    pub(crate) fn schedule_must_wait(&self) -> bool {
+        match self.primary_execution_blocks_schedule() {
+            Ok(blocked) => blocked,
+            Err(error) => {
+                if error.contains("账本位置不可用") {
+                    false
+                } else {
+                    eprintln!(
+                        "AgentTerm could not read the primary task before a scheduled run: {error}"
+                    );
+                    true
+                }
+            }
+        }
+    }
+
+    pub(crate) fn primary_execution_blocks_schedule(&self) -> Result<bool, String> {
+        let snapshot = self
+            .ledger()?
+            .snapshot()
+            .map_err(|error| error.to_string())?;
+        let phase_busy = snapshot.active.as_ref().is_some_and(|active| {
+            matches!(
+                active.phase,
+                Phase::Running | Phase::Verifying | Phase::Pausing
+            )
+        });
+        let dispatch_active = self
+            .runtime
+            .active
+            .lock()
+            .map_err(|_| "受控派发状态不可用".to_string())?
+            .as_ref()
+            .is_some_and(|dispatch| {
+                snapshot.active.as_ref().is_some_and(|task| {
+                    dispatch.task_id == task.task_id && dispatch.generation == snapshot.generation
+                })
+            });
+        Ok(phase_busy || dispatch_active)
+    }
+
     pub(crate) fn ledger(&self) -> Result<Ledger, String> {
         let path = self
             .path
@@ -1500,6 +1543,37 @@ mod tests {
         ));
         scheduler.configure(schedule_path.clone()).unwrap();
         (scheduler, schedule_path)
+    }
+
+    #[test]
+    fn a_running_primary_task_blocks_a_scheduled_process() {
+        let fresh = TaskLedgerState::default();
+        assert!(!fresh.schedule_must_wait());
+        let (state, projects, project) = configured();
+        let view = state.create_task(&projects, input(project)).unwrap();
+        let active = view.ledger.active.as_ref().unwrap();
+        assert!(!state.primary_execution_blocks_schedule().unwrap());
+        *state.runtime.active.lock().unwrap() = Some(crate::task_dispatch::ActiveDispatch {
+            token: 1,
+            task_id: active.task_id.clone(),
+            generation: view.ledger.generation,
+            control: crate::task_process::ProcessControl::new(),
+        });
+        assert!(state.primary_execution_blocks_schedule().unwrap());
+        *state.runtime.active.lock().unwrap() = None;
+        assert!(!state.primary_execution_blocks_schedule().unwrap());
+        state
+            .ledger()
+            .unwrap()
+            .set_phase(
+                &state.owner_id,
+                &active.task_id,
+                view.ledger.generation,
+                view.ledger.revision,
+                Phase::Running,
+            )
+            .unwrap();
+        assert!(state.schedule_must_wait());
     }
 
     #[test]

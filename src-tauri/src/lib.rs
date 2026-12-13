@@ -149,10 +149,14 @@ pub fn run() {
             let ticker_stop = SchedulerTickerStop::new();
             let ticker_signal = Arc::clone(&ticker_stop.0);
             app.manage(ticker_stop);
+            let app_handle = app.handle().clone();
             std::thread::spawn(move || {
                 let (lock, cvar) = &*ticker_signal;
                 loop {
-                    if let Err(error) = scheduler.tick() {
+                    let primary_busy = app_handle
+                        .try_state::<task_commands::TaskLedgerState>()
+                        .is_none_or(|tasks| tasks.schedule_must_wait());
+                    if let Err(error) = scheduler.consider_due(primary_busy) {
                         eprintln!("AgentTerm scheduled task tick failed: {error}");
                     }
                     let Ok(guard) = lock.lock() else {
