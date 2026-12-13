@@ -819,6 +819,7 @@ describe("task workbench", () => {
         ]}
       />,
     );
+    expect(returned).toContain("此步骤未通过");
     expect(returned).toContain("验收未通过，已退回");
     expect(returned).not.toContain("证据已绑定");
     expect(html).not.toContain("耗时");

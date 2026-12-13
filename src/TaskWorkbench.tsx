@@ -48,8 +48,7 @@ export function SavedDiscussion({
   busy?: boolean;
   onReply?: (noteId: string, body: string) => void;
 }) {
-  const [replyTo, setReplyTo] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   if (notes.length === 0) return null;
   return (
     <section className="bot-discussion" aria-label="任务留言">
@@ -64,18 +63,20 @@ export function SavedDiscussion({
                 {reply.author}：{reply.body}
               </p>
             ))}
-            {onReply && replyTo === note.id ? (
+            {onReply ? (
               <form
                 onSubmit={(event) => {
                   event.preventDefault();
                   const field = event.currentTarget.querySelector("textarea");
                   const body = (
-                    field instanceof HTMLTextAreaElement ? field.value : draft
+                    field instanceof HTMLTextAreaElement
+                      ? field.value
+                      : (drafts[note.id] ?? "")
                   ).trim();
-                  if (!body) return;
+                  if (!body || busy) return;
                   onReply(note.id, body);
-                  setDraft("");
-                  setReplyTo(null);
+                  if (field instanceof HTMLTextAreaElement) field.value = "";
+                  setDrafts((current) => ({ ...current, [note.id]: "" }));
                 }}
               >
                 <label>
@@ -83,28 +84,30 @@ export function SavedDiscussion({
                   <textarea
                     name={`board-reply-${note.id}`}
                     maxLength={2000}
-                    value={draft}
-                    onChange={(event) => setDraft(event.target.value)}
+                    value={drafts[note.id] ?? ""}
+                    onChange={(event) =>
+                      setDrafts((current) => ({
+                        ...current,
+                        [note.id]: event.target.value,
+                      }))
+                    }
                   />
                 </label>
-                <button
-                  type="submit"
-                  disabled={busy || draft.trim().length === 0}
-                >
+                <button type="submit" disabled={busy}>
                   记上这条回复
                 </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={(event) => {
+                    const field =
+                      event.currentTarget.form?.querySelector("textarea");
+                    if (field instanceof HTMLTextAreaElement) field.focus();
+                  }}
+                >
+                  在画布回复{note.id}
+                </button>
               </form>
-            ) : onReply ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  setReplyTo(note.id);
-                  setDraft("");
-                }}
-              >
-                在画布回复{note.id}
-              </button>
             ) : null}
           </li>
         ))}
@@ -139,6 +142,7 @@ export function BoardRecord({
       started?.summary ?? "",
       started?.processIdentity?.executable ?? "",
       attempt?.summary ?? "",
+      attempt ? attemptLabels[attempt.state] : "",
       attempt?.stop?.reason ?? "",
     ]
       .join(" ")
@@ -175,6 +179,7 @@ export function BoardRecord({
             return (
               <li key={node.id}>
                 <strong>{node.name}</strong>
+                <p>{attempt ? attemptLabels[attempt.state] : "尚未开始"}</p>
                 {started ? <p>记录的开始：{started.summary}</p> : null}
                 {attempt && attempt.state !== "running" ? (
                   <p>记录的结果：{attempt.summary}</p>

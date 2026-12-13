@@ -1756,6 +1756,7 @@ try {
   let boardResultNoteKept = false;
   let boardEvidenceKept = false;
   let boardReturnKept = false;
+  let boardStateKept = false;
   let boardManualRunKept = false;
   let runLinesKept = false;
   if (!watchWasKept) {
@@ -1882,6 +1883,16 @@ try {
         boardLineText.includes("记录的结果") &&
         boardLineText.includes("一次只执行一个");
       boardReturnKept = boardLineText.includes("验收未通过，已退回");
+      boardStateKept =
+        boardLineText.includes("此步骤未通过") &&
+        boardLineText.includes("结果已提交");
+      record(
+        "board-state",
+        boardStateKept ? "kept" : "missing",
+        boardStateKept
+          ? "此步骤未通过 结果已提交"
+          : `board=${boardLineText.slice(0, 180)}`,
+      );
       record(
         "board-return",
         boardReturnKept ? "kept" : "missing",
@@ -2130,7 +2141,7 @@ try {
         boardReplyRestarted ? "kept" : "missing",
         boardReplyRestarted
           ? `${boardReplyBody} evidence=null`
-          : `http=${replyOpen.status}/${replyTyped.status}/${replySaved.status} seen=${replySeen.slice(0, 180)} file=${replyDocument ? "stored" : "missing"}`,
+          : `http=${replyOpen.status}/${replyTyped.status}/${replySaved.status} value=${String(replyTyped.json?.value)} seen=${replySeen.slice(0, 180)} file=${replyDocument ? "stored" : "missing"}`,
       );
       const cancelOpen = await clickButton(
         session,
@@ -2608,7 +2619,7 @@ try {
     (step) => step.name === "run-stop" && step.result === "stored",
   );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} note-restart=${noteRestarted} board-note=${boardNoteRestarted} board-reply=${boardReplyRestarted} board-lines=${boardLinesKept} board-cancel=${boardCancelKept} board-file=${boardFileKept} board-unwatch=${boardUnwatchKept} board-filter=${boardFilterKept} board-open=${boardOpenKept} board-result-note=${boardResultNoteKept} board-evidence=${boardEvidenceKept} board-return=${boardReturnKept} board-manual-run=${boardManualRunKept} run-lines=${runLinesKept} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} note-restart=${noteRestarted} board-note=${boardNoteRestarted} board-reply=${boardReplyRestarted} board-lines=${boardLinesKept} board-cancel=${boardCancelKept} board-file=${boardFileKept} board-unwatch=${boardUnwatchKept} board-filter=${boardFilterKept} board-open=${boardOpenKept} board-result-note=${boardResultNoteKept} board-evidence=${boardEvidenceKept} board-return=${boardReturnKept} board-state=${boardStateKept} board-manual-run=${boardManualRunKept} run-lines=${runLinesKept} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -2649,6 +2660,7 @@ try {
     boardResultNoteKept &&
     boardEvidenceKept &&
     boardReturnKept &&
+    boardStateKept &&
     boardManualRunKept &&
     runLinesKept &&
     artifactRecorded &&

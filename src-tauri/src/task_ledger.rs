@@ -806,6 +806,10 @@ impl Ledger {
 
 /// PID reuse is conservative: any live process at that PID blocks recovery,
 /// regardless of the embedded lifetime timestamp. Only absence/exit is proof.
+pub(crate) fn previous_process_exited(owner: &str) -> bool {
+    owner_has_exited(owner)
+}
+
 fn owner_has_exited(owner: &str) -> bool {
     let Some((pid, lifetime)) = owner.split_once('-') else {
         return false;
