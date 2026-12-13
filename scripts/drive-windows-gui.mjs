@@ -20,6 +20,9 @@ const env = {
   LOCALAPPDATA: path.join(root, "localappdata"),
   APPDATA: path.join(root, "appdata"),
   WEBVIEW2_USER_DATA_FOLDER: path.join(root, "webview"),
+  // The relay child inherits this. Reviewer reports come back as fail.
+  // That is a fixture send-back, not a model decision and not a passing gate.
+  AGENTTERM_FIXTURE_MODE: "reject",
 };
 if (process.platform === "win32") {
   const currentPath = env.Path || env.PATH || "";
@@ -282,7 +285,7 @@ try {
     record(
       "fixture-cli",
       "exe-on-path",
-      "claude.exe answers --version, waits, then exits 1. The relay rejects claude.cmd. This is not Claude Code and does not finish a task.",
+      "claude.exe is a fixture. Reviewer reports are rewritten to fail. This is not Claude Code and is not a model success.",
     );
   } else {
     record(
@@ -814,6 +817,26 @@ try {
     searchFiltered ? "filtered" : "not-filtered",
     `http=${typed.status} summary=${Boolean(summaryVisible.id)} reviewer=${Boolean(reviewerHidden.id)}`,
   );
+  const verdict = await wd("POST", `/session/${session}/execute/sync`, {
+    script:
+      "const gate = document.querySelector('[aria-label=\"证据闸门\"]'); const check = document.querySelector('[aria-label=\"核实任务状态\"]'); return JSON.stringify({ gate: gate ? gate.innerText.replace(/\\s+/g, ' ') : '', check: check ? check.innerText.replace(/\\s+/g, ' ') : '' });",
+    args: [],
+  });
+  let verdictText = { gate: "", check: "" };
+  try {
+    verdictText = JSON.parse(String(verdict.json?.value || "{}"));
+  } catch {
+    verdictText = { gate: "", check: "" };
+  }
+  const cardReturned =
+    String(verdictText.check || "").includes("验收未通过，已退回") &&
+    String(verdictText.gate || "").includes("尚未生成证据闸门") &&
+    !String(verdictText.gate || "").includes("证据已绑定");
+  record(
+    "send-back",
+    cardReturned ? "returned" : "not-returned",
+    `check=${String(verdictText.check || "").slice(0, 240)} gate=${String(verdictText.gate || "").slice(0, 240)}`,
+  );
   const ledgerFiles = [
     ...persistedTaskFiles(path.join(root, "localappdata")),
     ...persistedTaskFiles(path.join(root, "appdata")),
@@ -949,17 +972,25 @@ try {
   );
   const nodeDetail =
     steps.find((step) => step.name === "graph-nodes")?.detail || "";
-  const everyNodeReported =
+  const reviewerFailed =
     customGraph &&
-    nodeDetail.includes("reported") &&
+    nodeDetail.includes("worker(Worker)=reported") &&
+    nodeDetail.includes("(自定义)=reported") &&
+    nodeDetail.includes("reviewer(Reviewer)=failed") &&
+    nodeDetail.includes("退回执行") &&
     !nodeDetail.includes("no-event") &&
     !nodeDetail.includes("unknown");
-  const evidenceText = executionText.includes("证据已绑定")
+  const gateDetail =
+    steps.find((step) => step.name === "send-back")?.detail || "";
+  const evidenceText = gateDetail.includes("证据已绑定")
     ? "bound"
-    : executionText.includes("尚未生成证据闸门")
+    : gateDetail.includes("尚未生成证据闸门")
       ? "absent"
       : "unseen";
   record("evidence-gate", evidenceText);
+  const sentBack = steps.some(
+    (step) => step.name === "send-back" && step.result === "returned",
+  );
   const openedRecord = steps.some(
     (step) => step.name === "run-record" && step.result === "opened",
   );
@@ -970,16 +1001,16 @@ try {
     (step) => step.name === "run-search" && step.result === "filtered",
   );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${everyNodeReported} evidence=${evidenceText} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} model-success=false`,
   );
   exitCode =
     performed.create &&
     performed.link &&
     performed.click &&
     performed.trigger &&
-    customGraph &&
-    everyNodeReported &&
-    evidenceText === "bound" &&
+    reviewerFailed &&
+    evidenceText === "absent" &&
+    sentBack &&
     openedRecord &&
     runReturned &&
     runFiltered

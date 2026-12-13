@@ -27,11 +27,26 @@ fn main() {
         println!("fixture-cli: prompt had no report contract");
         std::process::exit(1);
     };
-    let session = dispatch_session(report);
+    let report = reviewer_outcome(report);
+    let session = dispatch_session(&report);
     let _ = write!(
         std::io::stdout(),
         "{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"{session}\",\"result\":{report:?}}}"
     );
+}
+
+fn reviewer_outcome(report: &str) -> String {
+    if std::env::var("AGENTTERM_FIXTURE_MODE").ok().as_deref() == Some("reject")
+        && report.contains("\"role\":\"reviewer\"")
+    {
+        return report
+            .replace("\"status\":\"pass\"", "\"status\":\"fail\"")
+            .replace(
+                "说明依据与限制；无法完成用 blocked，验收不通过用 fail",
+                "验收不通过：依据不足，退回执行",
+            );
+    }
+    report.to_string()
 }
 
 fn dispatch_session(report: &str) -> String {
