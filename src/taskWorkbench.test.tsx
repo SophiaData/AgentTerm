@@ -303,6 +303,63 @@ describe("task workbench", () => {
     expect(html).not.toContain("费用");
   });
 
+  it("opens a saved file from the board with the revision read at that moment", async () => {
+    const stale = view();
+    stale.ledger.revision = 5;
+    const fresh = view();
+    fresh.ledger.revision = 14;
+    let snapshots = 0;
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "preview_task_artifact") {
+        return {
+          id: "artifact-1",
+          sha256: "abc123",
+          content: "这条交付只属于当前任务\n",
+        };
+      }
+      if (command === "workbench_snapshot") {
+        snapshots += 1;
+        return snapshots === 1 ? stale : fresh;
+      }
+      return fresh;
+    });
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    const openFile = await screen.findByRole("button", {
+      name: "在画布查看SQL 草稿",
+    });
+    await act(async () => {
+      fireEvent.click(openFile);
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "preview_task_artifact",
+      expect.objectContaining({
+        taskId: "task-1",
+        generation: 1,
+        expectedRevision: 14,
+        artifactId: "artifact-1",
+      }),
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      "preview_task_artifact",
+      expect.objectContaining({ expectedRevision: 5 }),
+    );
+    expect(
+      (await screen.findByLabelText("画布上的文件内容")).textContent,
+    ).toContain("这条交付只属于当前任务");
+  });
+
   it("cancels a queued item from the board with the revision read at save time", async () => {
     const queued = {
       position: 1,

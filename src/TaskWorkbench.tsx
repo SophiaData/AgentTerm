@@ -2168,6 +2168,36 @@ export default function TaskWorkbench({
       if (mounted.current) setBusy(false);
     }
   }
+  async function openBoardArtifact(artifactId: string) {
+    if (mutation.current || reading.current) return;
+    mutation.current = true;
+    setBusy(true);
+    setActionError(null);
+    setNotice(null);
+    setPreview(null);
+    order.current.next();
+    try {
+      const fresh: unknown = await invoke("workbench_snapshot");
+      if (!mounted.current) return;
+      if (!isWorkbenchSnapshot(fresh) || !fresh.ledger.active) {
+        setActionError("没有当前主任务");
+        return;
+      }
+      const value = await invoke<Preview>("preview_task_artifact", {
+        taskId: fresh.ledger.active.taskId,
+        generation: fresh.ledger.generation,
+        expectedRevision: fresh.ledger.revision,
+        artifactId,
+      });
+      if (!mounted.current) return;
+      setPreview(value);
+    } catch (cause) {
+      if (mounted.current) setActionError(message(cause));
+    } finally {
+      mutation.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
   const active = view?.ledger.active;
   const canPlan =
     !!view &&
@@ -2342,6 +2372,31 @@ export default function TaskWorkbench({
               记到这项任务
             </button>
           </form>
+        ) : null}
+        {(document?.artifacts.length ?? 0) > 0 ? (
+          <section aria-label="画布上的交付文件">
+            <h2>已保存的交付文件</h2>
+            <ul>
+              {document?.artifacts.map((artifact) => (
+                <li key={artifact.id}>
+                  <strong>{artifact.label}</strong>
+                  <p>
+                    {artifact.relativePath} · v{artifact.version}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void openBoardArtifact(artifact.id)}
+                  >
+                    在画布查看{artifact.label}
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {preview ? (
+              <pre aria-label="画布上的文件内容">{preview.content}</pre>
+            ) : null}
+          </section>
         ) : null}
         <BoardRecord
           nodes={document?.workflow?.nodes ?? []}

@@ -1749,6 +1749,7 @@ try {
   let boardReplyRestarted = false;
   let boardLinesKept = false;
   let boardCancelKept = false;
+  let boardFileKept = false;
   let runLinesKept = false;
   if (!watchWasKept) {
     record(
@@ -2041,6 +2042,53 @@ try {
           ? "已取消排队 evidence=null"
           : `http=${cancelOpen.status}/${cancelConfirm.status} seen=${cancelSeen.slice(0, 180)} latestHasQueue=${latestLedger.includes(queuedHex)}`,
       );
+      const fileOpen = await clickButton(
+        session,
+        `//button[normalize-space()='在画布查看${artifactLabel}']`,
+      );
+      let fileSeen = "";
+      const fileDeadline = Date.now() + 10000;
+      while (Date.now() < fileDeadline) {
+        const read = await wd("POST", `/session/${session}/execute/sync`, {
+          script:
+            "const node = document.querySelector('[aria-label=\"画布上的文件内容\"]'); const gate = document.querySelector('[aria-label=\"证据闸门\"]'); return JSON.stringify({ file: node ? node.innerText.replace(/\\s+/g, ' ') : '', gate: gate ? gate.innerText.replace(/\\s+/g, ' ') : '' });",
+          args: [],
+        });
+        try {
+          const parsed = JSON.parse(String(read.json?.value || "{}"));
+          fileSeen = String(parsed.file || "");
+          if (
+            fileSeen.includes("这条交付只属于当前任务") &&
+            !String(parsed.gate || "").includes("证据已绑定")
+          ) {
+            break;
+          }
+        } catch {
+          fileSeen = "";
+        }
+        await sleep(400);
+      }
+      const fileDocs = [
+        ...persistedTaskFiles(path.join(root, "localappdata")),
+        ...persistedTaskFiles(path.join(root, "appdata")),
+        ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Local"),
+        ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Roaming"),
+      ];
+      const fileDocument = latestTaskDocuments(fileDocs).find(({ document }) =>
+        String(document.plan?.goal || "").includes(revisedGoal),
+      );
+      boardFileKept =
+        fileOpen.status === 200 &&
+        fileSeen.includes("这条交付只属于当前任务") &&
+        Boolean(fileDocument) &&
+        !fileDocument.document.evidence;
+      record(
+        "board-file",
+        boardFileKept ? "kept" : "missing",
+        boardFileKept
+          ? "这条交付只属于当前任务 evidence=null"
+          : `http=${fileOpen.status} seen=${fileSeen.slice(0, 180)} evidence=${fileDocument?.document.evidence ? "present" : "null"}`,
+      );
       let consoleAgain = null;
       const consoleAgainDeadline = Date.now() + 30000;
       if (taskLoaded) {
@@ -2266,7 +2314,7 @@ try {
     (step) => step.name === "run-stop" && step.result === "stored",
   );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} note-restart=${noteRestarted} board-note=${boardNoteRestarted} board-reply=${boardReplyRestarted} board-lines=${boardLinesKept} board-cancel=${boardCancelKept} run-lines=${runLinesKept} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} note-restart=${noteRestarted} board-note=${boardNoteRestarted} board-reply=${boardReplyRestarted} board-lines=${boardLinesKept} board-cancel=${boardCancelKept} board-file=${boardFileKept} run-lines=${runLinesKept} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -2300,6 +2348,7 @@ try {
     boardReplyRestarted &&
     boardLinesKept &&
     boardCancelKept &&
+    boardFileKept &&
     runLinesKept &&
     artifactRecorded &&
     artifactContent &&
