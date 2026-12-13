@@ -439,6 +439,15 @@ fn run_recorded_workflow(
     {
         return Err(RelayError::Stale);
     }
+    let mode = workflow.mode.trim();
+    if !mode.is_empty() && mode != "serial" && mode != "manual" {
+        return Ok(Outcome {
+            worker: None,
+            reviewer: None,
+            issue: Some(RelayError::InvalidPlan),
+            snapshot: before,
+        });
+    }
     let snapshot = phase(ledger, ticket, &before, Phase::Running)?;
     let mut indegree = workflow
         .nodes
@@ -2042,6 +2051,97 @@ fn main() {
         assert_eq!(
             ledger.snapshot().unwrap().active.unwrap().phase,
             Phase::RecoveryRequired
+        );
+    }
+
+    #[test]
+    fn recorded_workflow_non_serial_mode_does_not_start_a_process() {
+        let (ledger, ticket, plan, binaries) = fixture();
+        let root = plan.project_dir.canonicalize().unwrap();
+        let store = DocumentStore::at(&root, &ticket.task_id, ticket.generation).unwrap();
+        store
+            .create(crate::task_document::TaskPlan {
+                task_id: ticket.task_id.clone(),
+                generation: ticket.generation,
+                project_id: root.to_string_lossy().into_owned(),
+                goal: plan.goal.clone(),
+                owner: "owner".into(),
+                scope: "local".into(),
+                output_dir: root.to_string_lossy().into_owned(),
+                steps: vec![
+                    crate::task_document::Step {
+                        id: "worker".into(),
+                        title: "worker".into(),
+                        assignee: "worker".into(),
+                    },
+                    crate::task_document::Step {
+                        id: "reviewer".into(),
+                        title: "reviewer".into(),
+                        assignee: "reviewer".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        store
+            .set_workflow(WorkflowSpec {
+                nodes: vec![
+                    crate::task_document::WorkflowNode {
+                        id: "worker".into(),
+                        name: "Worker".into(),
+                        role: "Worker".into(),
+                        cli: "claude".into(),
+                        x: None,
+                        y: None,
+                    },
+                    crate::task_document::WorkflowNode {
+                        id: "reviewer".into(),
+                        name: "Reviewer".into(),
+                        role: "Reviewer".into(),
+                        cli: "claude".into(),
+                        x: None,
+                        y: None,
+                    },
+                ],
+                edges: vec![crate::task_document::WorkflowEdge {
+                    from: "worker".into(),
+                    to: "reviewer".into(),
+                }],
+                mode: "serial".into(),
+                squad: None,
+            })
+            .unwrap();
+        let mut changed = store.snapshot().unwrap();
+        changed.revision += 1;
+        changed.workflow.as_mut().unwrap().mode = "parallel".into();
+        let encoded = serde_json::to_vec(&changed).unwrap();
+        let mut line = serde_json::to_vec(&serde_json::json!({
+            "document": &changed,
+            "sha256": format!("{:x}", Sha256::digest(&encoded)),
+        }))
+        .unwrap();
+        line.push(b'\n');
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(store.path_for_test())
+            .unwrap()
+            .write_all(&line)
+            .unwrap();
+        let outcome = run_recorded_with_control_with_binaries(
+            &ledger,
+            &ticket,
+            &plan,
+            &store,
+            &binaries,
+            ProcessControl::new(),
+        )
+        .unwrap();
+        assert_eq!(outcome.issue, Some(RelayError::InvalidPlan));
+        let document = store.snapshot().unwrap();
+        assert!(document.evidence.is_none());
+        assert!(document.events.is_empty());
+        assert_eq!(
+            ledger.snapshot().unwrap().active.unwrap().phase,
+            Phase::Reserved
         );
     }
 
