@@ -535,6 +535,35 @@ try {
           connected.status === 200 ? "clicked" : "click-failed",
           `http=${connected.status} how=${connected.how}`,
         );
+        const addedSide = await clickButton(
+          session,
+          "//button[normalize-space()='＋ 添加 Bot']",
+        );
+        await sleep(400);
+        const sideName = await find(
+          session,
+          "xpath",
+          "//*[@aria-label='Bot 节点属性']//input",
+        );
+        if (sideName.id) {
+          await wd(
+            "POST",
+            `/session/${session}/element/${encodeURIComponent(sideName.id)}/clear`,
+            {},
+          );
+          await typeInto(session, sideName.id, "旁路 Bot");
+        }
+        const sideConnected = await clickButton(
+          session,
+          "//button[normalize-space()='连接到选中节点']",
+        );
+        record(
+          "add-side",
+          addedSide.status === 200 && sideConnected.status === 200
+            ? "connected"
+            : "not-connected",
+          `add=${addedSide.status} connect=${sideConnected.status}`,
+        );
         const dragged = await wd("POST", `/session/${session}/execute/sync`, {
           script:
             "const canvas = document.querySelector('.bot-canvas-nodes'); const button = canvas ? [...canvas.querySelectorAll('button')].find((item) => item.innerText.includes('汇总 Bot')) : null; if (!button) return ''; const startX = 40; const startY = 36; const down = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: startX, clientY: startY, pointerId: 1 }); const move = new PointerEvent('pointermove', { bubbles: true, cancelable: true, button: 0, clientX: startX + 72, clientY: startY + 48, pointerId: 1 }); const up = new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, clientX: startX + 72, clientY: startY + 48, pointerId: 1 }); button.dispatchEvent(down); button.dispatchEvent(move); button.dispatchEvent(up); return 'sent';",
@@ -1128,6 +1157,30 @@ try {
     dragFileKept ? "stored" : "missing",
     `node=${JSON.stringify(placedNode || null)} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
   );
+  const joinEvents = Array.isArray(savedGraph?.document.events)
+    ? savedGraph.document.events
+    : [];
+  const joinParents = (savedGraph?.document.workflow?.nodes || [])
+    .filter((node) => node.role === "自定义")
+    .map((node) => node.id);
+  const joinAt = joinEvents.findIndex((event) => event.stepId === "worker");
+  const joinWaited =
+    joinParents.length >= 2 &&
+    joinAt > 0 &&
+    joinParents.every((id) =>
+      joinEvents
+        .slice(0, joinAt)
+        .some((event) => event.stepId === id && event.state === "reported"),
+    ) &&
+    !joinEvents.slice(0, joinAt).some((event) => event.stepId === "reviewer");
+  record(
+    "join-order",
+    joinWaited ? "waited" : "not-waited",
+    joinEvents
+      .map((event) => `${event.stepId}=${event.state}`)
+      .join(" | ")
+      .slice(0, 500),
+  );
 
   const performed = {
     create:
@@ -1211,8 +1264,11 @@ try {
   const dragStored = steps.some(
     (step) => step.name === "drag-file" && step.result === "stored",
   );
+  const joinOrdered = steps.some(
+    (step) => step.name === "join-order" && step.result === "waited",
+  );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -1233,7 +1289,8 @@ try {
     replyGate === "absent" &&
     dragMoved &&
     dragReloaded &&
-    dragStored
+    dragStored &&
+    joinOrdered
       ? 0
       : 2;
 } catch (error) {
