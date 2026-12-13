@@ -110,6 +110,46 @@ export function SavedDiscussion({
   );
 }
 
+export function BoardRecord({
+  nodes,
+  events,
+}: {
+  nodes: { id: string; name: string }[];
+  events: AttemptEvent[];
+}) {
+  const ordered = recordedReportOrder(nodes, events);
+  if (ordered.length === 0) return null;
+  const attempts = latestAttempts(events);
+  return (
+    <section aria-label="画布上的执行记录">
+      <h2>已保存的执行顺序</h2>
+      <p>
+        已保存的顺序：{ordered.map((node) => node.name).join(" → ")}
+        ，一次只执行一个
+      </p>
+      <ol>
+        {ordered.map((node) => {
+          const attempt = attempts
+            .filter((event) => event.stepId === node.id)
+            .at(-1);
+          const started = events.find(
+            (event) => event.stepId === node.id && event.state === "running",
+          );
+          return (
+            <li key={node.id}>
+              <strong>{node.name}</strong>
+              {started ? <p>记录的开始：{started.summary}</p> : null}
+              {attempt && attempt.state !== "running" ? (
+                <p>记录的结果：{attempt.summary}</p>
+              ) : null}
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}
+
 function recordedStart(
   events: AttemptEvent[],
   attemptId: string,
@@ -2228,6 +2268,10 @@ export default function TaskWorkbench({
             </button>
           </form>
         ) : null}
+        <BoardRecord
+          nodes={document?.workflow?.nodes ?? []}
+          events={document?.events ?? []}
+        />
         <section className="bot-canvas" aria-label="可编辑 Bot 画布">
           <div className="bot-canvas-toolbar">
             <label>
@@ -2253,7 +2297,11 @@ export default function TaskWorkbench({
                 个节点，一次只执行一个
               </span>
             ) : null}
-            <span>拖拽式工作流 · 当前运行器固定执行 Worker → Reviewer</span>
+            <span>
+              {document?.workflow?.nodes?.length
+                ? "已保存的工作流一次只执行一个"
+                : "拖拽式工作流 · 当前运行器固定执行 Worker → Reviewer"}
+            </span>
             <small>
               {botNodes.length} 个 Bot · {botEdges.length} 条连线
             </small>

@@ -10,6 +10,7 @@ import {
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import TaskWorkbench, {
+  BoardRecord,
   PlanForm,
   QueueList,
   QueueRegistration,
@@ -298,6 +299,61 @@ describe("task workbench", () => {
     );
     expect(html).toContain("这条留言只属于当前任务");
     expect(html).toContain("这条回复挂在同一条留言下");
+    expect(html).not.toContain("耗时");
+    expect(html).not.toContain("费用");
+  });
+
+  it("shows the saved execution order on the board", () => {
+    const html = renderToStaticMarkup(
+      <BoardRecord
+        nodes={[
+          { id: "worker", name: "执行 Bot" },
+          { id: "bot-1", name: "汇总 Bot" },
+          { id: "reviewer", name: "审查 Bot" },
+        ]}
+        events={[
+          {
+            id: "1:1:1:start",
+            sequence: 3,
+            attemptId: "1:1:1",
+            stepId: "bot-1",
+            state: "running",
+            summary: "已记录工作流节点执行意图",
+          },
+          {
+            id: "1:1:1:result",
+            sequence: 4,
+            attemptId: "1:1:1",
+            stepId: "bot-1",
+            state: "reported",
+            summary: "汇总已提交",
+          },
+          {
+            id: "1:1:0:start",
+            sequence: 1,
+            attemptId: "1:1:0",
+            stepId: "worker",
+            state: "running",
+            summary: "已记录工作流节点执行意图，上游已报告：bot-1",
+          },
+          {
+            id: "1:1:0:result",
+            sequence: 2,
+            attemptId: "1:1:0",
+            stepId: "worker",
+            state: "reported",
+            summary: "执行已提交",
+          },
+        ]}
+      />,
+    );
+    const summary = html.indexOf("汇总 Bot");
+    const worker = html.indexOf("执行 Bot");
+    expect(summary).toBeGreaterThan(-1);
+    expect(worker).toBeGreaterThan(summary);
+    expect(html).toContain("记录的开始：已记录工作流节点执行意图");
+    expect(html).toContain("记录的结果：汇总已提交");
+    expect(html).toContain("一次只执行一个");
     expect(html).not.toContain("耗时");
     expect(html).not.toContain("费用");
   });
