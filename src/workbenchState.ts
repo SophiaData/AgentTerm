@@ -63,6 +63,7 @@ export type TaskDocument = {
   sessionLink?: SessionLink | null;
   sessionLinkHistory?: SessionLink[];
   notes?: TaskNote[];
+  watch?: { watching: boolean } | null;
 };
 export type TaskReply = {
   id: string;

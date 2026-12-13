@@ -353,6 +353,36 @@ describe("task workbench", () => {
     expect(onReply).toHaveBeenCalledWith("note-1", "再补一条依据。");
   });
 
+  it("keeps local attention on the task without an evidence gate", () => {
+    const current = view();
+    const empty = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(empty).toContain("还没有留意这项任务");
+    expect(empty).toContain("尚未生成证据闸门");
+    current.document!.watch = { watching: true };
+    const html = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(html).toContain("正在留意这项任务");
+    expect(html).toContain("不会生成证据闸门");
+    expect(html).not.toContain("证据已绑定");
+    const onWatch = vi.fn();
+    render(
+      <TaskCard
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        onWatch={onWatch}
+      />,
+    );
+    act(() => {
+      screen.getByRole("button", { name: "停止留意" }).click();
+    });
+    expect(onWatch).toHaveBeenCalledWith(false);
+  });
+
   it("renders a separate FIFO queue slice without bypass actions", () => {
     const html = renderToStaticMarkup(
       <QueueList

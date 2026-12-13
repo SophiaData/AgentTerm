@@ -1014,6 +1014,50 @@ try {
         : "unseen",
     replyGateText.slice(0, 240),
   );
+  const watchClick = await clickButton(
+    session,
+    "//button[normalize-space()='留意这项任务']",
+  );
+  let watchText = "";
+  const watchDeadline = Date.now() + 10000;
+  while (Date.now() < watchDeadline) {
+    const read = await wd("POST", `/session/${session}/execute/sync`, {
+      script:
+        "const watch = document.querySelector('[aria-label=\"任务留意\"]'); const gate = document.querySelector('[aria-label=\"证据闸门\"]'); return JSON.stringify({ watch: watch ? watch.innerText.replace(/\\s+/g, ' ') : '', gate: gate ? gate.innerText.replace(/\\s+/g, ' ') : '' });",
+      args: [],
+    });
+    try {
+      const parsed = JSON.parse(String(read.json?.value || "{}"));
+      watchText = String(parsed.watch || "");
+      if (watchText.includes("正在留意这项任务")) break;
+    } catch {
+      watchText = "";
+    }
+    await sleep(400);
+  }
+  await clickButton(session, "//button[normalize-space()='刷新状态']");
+  await sleep(1000);
+  const watchReload = await wd("POST", `/session/${session}/execute/sync`, {
+    script:
+      "const watch = document.querySelector('[aria-label=\"任务留意\"]'); const gate = document.querySelector('[aria-label=\"证据闸门\"]'); return JSON.stringify({ watch: watch ? watch.innerText.replace(/\\s+/g, ' ') : '', gate: gate ? gate.innerText.replace(/\\s+/g, ' ') : '' });",
+    args: [],
+  });
+  let watchAfter = { watch: "", gate: "" };
+  try {
+    watchAfter = JSON.parse(String(watchReload.json?.value || "{}"));
+  } catch {
+    watchAfter = { watch: "", gate: "" };
+  }
+  const watchKept =
+    watchClick.status === 200 &&
+    String(watchAfter.watch || "").includes("正在留意这项任务") &&
+    String(watchAfter.gate || "").includes("尚未生成证据闸门") &&
+    !String(watchAfter.gate || "").includes("证据已绑定");
+  record(
+    "watch-reload",
+    watchKept ? "kept" : "missing",
+    `http=${watchClick.status} ${String(watchAfter.watch || "").slice(0, 240)} gate=${String(watchAfter.gate || "").slice(0, 160)}`,
+  );
   const ledgerFiles = [
     ...persistedTaskFiles(path.join(root, "localappdata")),
     ...persistedTaskFiles(path.join(root, "appdata")),
@@ -1176,6 +1220,14 @@ try {
     joinWaited ? "waited" : "not-waited",
     `worker-start=${workerStartSummary} parents=${joinParents.join(",")}`,
   );
+  const watchFileKept =
+    savedGraph?.document.watch?.watching === true &&
+    !savedGraph?.document.evidence;
+  record(
+    "watch-file",
+    watchFileKept ? "stored" : "missing",
+    `watch=${JSON.stringify(savedGraph?.document.watch || null)} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
+  );
 
   const performed = {
     create:
@@ -1262,8 +1314,14 @@ try {
   const joinOrdered = steps.some(
     (step) => step.name === "join-order" && step.result === "waited",
   );
+  const watchReloaded = steps.some(
+    (step) => step.name === "watch-reload" && step.result === "kept",
+  );
+  const watchStored = steps.some(
+    (step) => step.name === "watch-file" && step.result === "stored",
+  );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-file=${watchStored} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -1285,7 +1343,9 @@ try {
     dragMoved &&
     dragReloaded &&
     dragStored &&
-    joinOrdered
+    joinOrdered &&
+    watchReloaded &&
+    watchStored
       ? 0
       : 2;
 } catch (error) {

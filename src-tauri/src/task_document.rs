@@ -173,6 +173,16 @@ pub struct Document {
     /// never create an evidence gate.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<TaskNote>,
+    /// Local attention on this task. It does not start execution or write an
+    /// evidence gate. Absent means the task is not being watched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<TaskWatch>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskWatch {
+    pub watching: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -299,6 +309,7 @@ impl DocumentStore {
             session_link: None,
             session_link_history: Vec::new(),
             notes: Vec::new(),
+            watch: None,
         };
         let line = encoded_record(&document)?;
         let mut bytes = Vec::with_capacity(HEADER.len() + line.len());
@@ -371,6 +382,23 @@ impl DocumentStore {
                 author,
                 body: body.to_string(),
             });
+            Ok(true)
+        })
+    }
+
+    /// Turns local attention on or off. Does not change the ledger phase,
+    /// start a run, or write an evidence gate.
+    pub fn set_watch(&self, enabled: bool) -> Result<Document, String> {
+        self.update(|document| {
+            let next = if enabled {
+                Some(TaskWatch { watching: true })
+            } else {
+                None
+            };
+            if document.watch == next {
+                return Ok(false);
+            }
+            document.watch = next;
             Ok(true)
         })
     }
@@ -1314,6 +1342,27 @@ mod tests {
             .unwrap();
         assert_eq!(reread.notes[0].replies, replied.notes[0].replies);
         assert!(reread.evidence.is_none());
+    }
+
+    #[test]
+    fn watch_persists_without_writing_evidence() {
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        let watched = store.set_watch(true).unwrap();
+        assert_eq!(watched.watch, Some(TaskWatch { watching: true }));
+        assert!(watched.evidence.is_none());
+        assert!(watched.events.is_empty());
+        let again = store.set_watch(true).unwrap();
+        assert_eq!(again.revision, watched.revision);
+        let reopened = DocumentStore::at(store.path.parent().unwrap(), &again.plan.task_id, 1)
+            .unwrap()
+            .snapshot()
+            .unwrap();
+        assert_eq!(reopened.watch, Some(TaskWatch { watching: true }));
+        assert!(reopened.evidence.is_none());
+        let stopped = store.set_watch(false).unwrap();
+        assert!(stopped.watch.is_none());
+        assert!(stopped.evidence.is_none());
     }
 
     #[test]

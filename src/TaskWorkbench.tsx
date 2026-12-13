@@ -76,6 +76,7 @@ export function TaskCard({
   onStop,
   onAddNote,
   onReply,
+  onWatch,
 }: {
   view: WorkbenchView;
   busy: boolean;
@@ -95,6 +96,7 @@ export function TaskCard({
   onStop: () => void;
   onAddNote?: (body: string) => void;
   onReply?: (noteId: string, body: string) => void;
+  onWatch?: (enabled: boolean) => void;
 }) {
   const [confirmation, setConfirmation] = useState<
     "cancel" | "release" | "complete" | null
@@ -675,6 +677,26 @@ export function TaskCard({
                   保存留言
                 </button>
               </form>
+            ) : null}
+          </section>
+          <section className="task-section" aria-label="任务留意">
+            <div className="section-heading">
+              <h3>任务留意</h3>
+            </div>
+            <p>
+              {document.watch?.watching
+                ? "正在留意这项任务。留意不会启动执行，也不会生成证据闸门。"
+                : "还没有留意这项任务。"}
+            </p>
+            {onWatch ? (
+              <button
+                type="button"
+                className="ghost-button"
+                disabled={busy}
+                onClick={() => onWatch(!document.watch?.watching)}
+              >
+                {document.watch?.watching ? "停止留意" : "留意这项任务"}
+              </button>
             ) : null}
           </section>
           <section className="task-section" aria-labelledby="artifacts-title">
@@ -1428,11 +1450,18 @@ export default function TaskWorkbench({
     !boardPaused && view?.dispatchActive
       ? view.ledger.active?.taskId
       : undefined;
+  const watchedTask =
+    !boardPaused && view?.document?.watch?.watching
+      ? view.ledger.active?.taskId
+      : undefined;
   useEffect(() => {
-    if (!pollingTask) return;
-    statusPoll.current = setInterval(() => void pollStatus(), 350);
+    if (!pollingTask && !watchedTask) return;
+    statusPoll.current = setInterval(
+      () => void pollStatus(),
+      pollingTask ? 350 : 2000,
+    );
     return stopStatusPolling;
-  }, [pollingTask, pollStatus, stopStatusPolling]);
+  }, [pollingTask, watchedTask, pollStatus, stopStatusPolling]);
   useEffect(() => {
     mounted.current = true;
     void load();
@@ -2056,6 +2085,13 @@ export default function TaskWorkbench({
               "add_task_note_reply",
               { ...ticket(), noteId, body },
               "回复已保存在这条留言下。",
+            )
+          }
+          onWatch={(enabled) =>
+            void act(
+              "set_task_watch",
+              { ...ticket(), enabled },
+              enabled ? "已开始留意这项任务。" : "已停止留意这项任务。",
             )
           }
           onDispatch={() =>
