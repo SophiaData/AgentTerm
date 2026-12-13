@@ -142,6 +142,39 @@ describe("task workbench", () => {
     expect(html).toContain("尚未开始");
   });
 
+  it("shows the saved squad on the reopened board", async () => {
+    const current = view();
+    current.document!.workflow = {
+      nodes: [
+        { id: "worker", name: "执行 Bot", role: "Worker", cli: "claude" },
+        { id: "reviewer", name: "审查 Bot", role: "Reviewer", cli: "claude" },
+      ],
+      edges: [{ from: "worker", to: "reviewer" }],
+      mode: "serial",
+      squad: { name: "本机核对小队", members: ["worker", "reviewer"] },
+    };
+    invoke.mockImplementation(async () => current);
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    expect(await screen.findByText(/本机小队 本机核对小队/)).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "小队名称" })).toHaveProperty(
+      "value",
+      "本机核对小队",
+    );
+    expect(screen.queryByText("证据已绑定")).toBeNull();
+  });
+
   it("shows the saved scope on the reopened board", async () => {
     const current = view();
     current.document!.plan.scope = "修订范围不派发";
