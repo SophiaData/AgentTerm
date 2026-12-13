@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import TaskWorkbench, { PlanForm, QueueList, TaskCard } from "./TaskWorkbench";
@@ -168,6 +174,93 @@ describe("task workbench", () => {
     expect(html).toContain("尝试 1:1:1");
     expect(html).not.toContain("证据已绑定");
     expect(html).not.toContain("结果待核实");
+  });
+
+  it("opens one saved run and returns to the same task", () => {
+    const current = view();
+    current.document!.workflow = {
+      nodes: [
+        { id: "worker", name: "执行 Bot", role: "Worker", cli: "" },
+        { id: "bot-1", name: "汇总 Bot", role: "自定义", cli: "" },
+        { id: "reviewer", name: "审查 Bot", role: "Reviewer", cli: "" },
+      ],
+      edges: [
+        { from: "bot-1", to: "worker" },
+        { from: "worker", to: "reviewer" },
+      ],
+      mode: "serial",
+    };
+    current.document!.events = [
+      {
+        id: "1:1:0:result",
+        sequence: 2,
+        attemptId: "1:1:0",
+        stepId: "worker",
+        state: "reported",
+        summary: "执行已提交",
+      },
+      {
+        id: "1:1:1:result",
+        sequence: 4,
+        attemptId: "1:1:1",
+        stepId: "bot-1",
+        state: "reported",
+        summary: "汇总已提交",
+      },
+      {
+        id: "1:1:2:result",
+        sequence: 6,
+        attemptId: "1:1:2",
+        stepId: "reviewer",
+        state: "failed",
+        summary: "验收不通过：依据不足，退回执行",
+      },
+    ];
+    render(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toContain(
+      "核对 SQL 草稿",
+    );
+    act(() => {
+      screen.getByRole("button", { name: "查看审查 Bot的本次记录" }).click();
+    });
+    const record = screen.getByRole("region", { name: "本次执行记录" });
+    expect(record.textContent).toContain("审查 Bot");
+    expect(record.textContent).toContain("验收不通过：依据不足，退回执行");
+    expect(record.textContent).toContain("尝试 1:1:2");
+    expect(record.textContent).toContain(
+      "这次记录没有工具级步骤、耗时或费用。",
+    );
+    expect(
+      screen.queryByRole("button", { name: "查看执行 Bot的本次记录" }),
+    ).toBeNull();
+    act(() => {
+      screen.getByRole("button", { name: "返回任务" }).click();
+    });
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toContain(
+      "核对 SQL 草稿",
+    );
+    expect(
+      screen.getByRole("button", { name: "查看执行 Bot的本次记录" }),
+    ).toBeTruthy();
+    act(() => {
+      fireEvent.change(screen.getByLabelText("搜索执行记录"), {
+        target: { value: "依据不足" },
+      });
+    });
+    expect(
+      screen.queryByRole("button", { name: "查看执行 Bot的本次记录" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "查看审查 Bot的本次记录" }),
+    ).toBeTruthy();
+    act(() => {
+      fireEvent.change(screen.getByLabelText("搜索执行记录"), {
+        target: { value: "不存在的记录" },
+      });
+    });
+    expect(screen.getByText("没有匹配的执行记录")).toBeTruthy();
   });
 
   it("renders a separate FIFO queue slice without bypass actions", () => {

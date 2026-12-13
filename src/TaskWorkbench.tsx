@@ -95,6 +95,8 @@ export function TaskCard({
   const [confirmation, setConfirmation] = useState<
     "cancel" | "release" | "complete" | null
   >(null);
+  const [openRunId, setOpenRunId] = useState<string | null>(null);
+  const [runQuery, setRunQuery] = useState("");
   const confirmationRef = useRef<HTMLElement>(null);
   useEffect(() => {
     if (confirmation) confirmationRef.current?.focus();
@@ -444,32 +446,106 @@ export function TaskCard({
             {document.workflow?.nodes?.length ? (
               <section aria-label="工作流节点记录">
                 <h4>工作流节点</h4>
-                <ol>
-                  {document.workflow.nodes.map((node) => {
+                {(() => {
+                  const openAttempt = attempts.find(
+                    (event) => event.attemptId === openRunId,
+                  );
+                  const openNode = openAttempt
+                    ? document.workflow?.nodes.find(
+                        (node) => node.id === openAttempt.stepId,
+                      )
+                    : undefined;
+                  if (openAttempt && openNode) {
+                    return (
+                      <section aria-label="本次执行记录">
+                        <h5>{openNode.name}</h5>
+                        <p>{attemptLabels[openAttempt.state]}</p>
+                        <p className="task-summary">{openAttempt.summary}</p>
+                        <small>尝试 {openAttempt.attemptId}</small>
+                        <p>这次记录没有工具级步骤、耗时或费用。</p>
+                        <button
+                          type="button"
+                          className="ghost-button"
+                          onClick={() => setOpenRunId(null)}
+                        >
+                          返回任务
+                        </button>
+                      </section>
+                    );
+                  }
+                  const query = runQuery.trim().toLowerCase();
+                  const visible = document.workflow!.nodes.filter((node) => {
                     const attempt = attempts
                       .filter((event) => event.stepId === node.id)
                       .at(-1);
-                    return (
-                      <li key={node.id}>
-                        <strong>{node.name}</strong>
-                        <span>{node.role}</span>
-                        <p>
-                          {attempt ? attemptLabels[attempt.state] : "尚未开始"}
-                        </p>
-                        {attempt?.state === "failed" &&
-                        node.role.toLowerCase() === "reviewer" ? (
-                          <p>验收未通过，已退回</p>
-                        ) : null}
-                        {attempt ? (
-                          <p className="task-summary">{attempt.summary}</p>
-                        ) : null}
-                        {attempt ? (
-                          <small>尝试 {attempt.attemptId}</small>
-                        ) : null}
-                      </li>
-                    );
-                  })}
-                </ol>
+                    if (!query) return true;
+                    return [
+                      node.name,
+                      node.role,
+                      attempt ? attemptLabels[attempt.state] : "尚未开始",
+                      attempt?.summary ?? "",
+                    ]
+                      .join(" ")
+                      .toLowerCase()
+                      .includes(query);
+                  });
+                  return (
+                    <>
+                      <label>
+                        搜索执行记录
+                        <input
+                          value={runQuery}
+                          onChange={(event) => setRunQuery(event.target.value)}
+                        />
+                      </label>
+                      {visible.length === 0 ? (
+                        <p>没有匹配的执行记录</p>
+                      ) : (
+                        <ol>
+                          {visible.map((node) => {
+                            const attempt = attempts
+                              .filter((event) => event.stepId === node.id)
+                              .at(-1);
+                            return (
+                              <li key={node.id}>
+                                <strong>{node.name}</strong>
+                                <span>{node.role}</span>
+                                <p>
+                                  {attempt
+                                    ? attemptLabels[attempt.state]
+                                    : "尚未开始"}
+                                </p>
+                                {attempt?.state === "failed" &&
+                                node.role.toLowerCase() === "reviewer" ? (
+                                  <p>验收未通过，已退回</p>
+                                ) : null}
+                                {attempt ? (
+                                  <p className="task-summary">
+                                    {attempt.summary}
+                                  </p>
+                                ) : null}
+                                {attempt ? (
+                                  <small>尝试 {attempt.attemptId}</small>
+                                ) : null}
+                                {attempt ? (
+                                  <button
+                                    type="button"
+                                    className="ghost-button"
+                                    onClick={() =>
+                                      setOpenRunId(attempt.attemptId)
+                                    }
+                                  >
+                                    查看{node.name}的本次记录
+                                  </button>
+                                ) : null}
+                              </li>
+                            );
+                          })}
+                        </ol>
+                      )}
+                    </>
+                  );
+                })()}
               </section>
             ) : null}
             <p className="tool-detail">
