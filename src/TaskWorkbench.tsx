@@ -1809,8 +1809,11 @@ export default function TaskWorkbench({
     setPreview(null);
     order.current.next();
     try {
-      await invoke(command, args);
+      const result: unknown = await invoke(command, args);
       if (!mounted.current) return;
+      if (isWorkbenchSnapshot(result)) {
+        setView((previous) => acceptSnapshot(previous, result));
+      }
       if (await load()) {
         setNotice(success);
         return true;

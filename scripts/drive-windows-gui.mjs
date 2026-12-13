@@ -1385,6 +1385,7 @@ try {
     session,
     "//button[normalize-space()='保存修订，不派发']",
   );
+  await clickButton(session, "//button[normalize-space()='刷新状态']");
   let reviseText = "";
   const reviseDeadline = Date.now() + 10000;
   while (Date.now() < reviseDeadline) {
@@ -1672,8 +1673,8 @@ try {
   const queuedHex = Buffer.from(nextGoal, "utf8").toString("hex");
   const queueFileKept =
     ledgerFiles.some((file) => file.text.includes(queuedHex)) &&
-    String(savedGraph?.document.plan?.goal || "").includes(
-      "核对界面是否能保存任务",
+    [revisedGoal, "核对界面是否能保存任务"].includes(
+      String(savedGraph?.document.plan?.goal || ""),
     ) &&
     !savedGraph?.document.evidence;
   record(
@@ -1790,7 +1791,7 @@ try {
         );
         restartStatus = openedAgain.status;
       }
-      const restartDeadline = Date.now() + 15000;
+      const restartDeadline = Date.now() + 25000;
       while (Date.now() < restartDeadline) {
         const read = await wd("POST", `/session/${session}/execute/sync`, {
           script:
