@@ -146,6 +146,14 @@ export function TaskCard({
       active.phase === "verifying" ||
       active.phase === "pausing");
   const attempts = latestAttempts(document?.events ?? []);
+  const reviewerReturned =
+    !attempts.some((event) => event.state === "unknown") &&
+    (document?.workflow?.nodes ?? []).some((node) => {
+      if (node.role.toLowerCase() !== "reviewer") return false;
+      return attempts.some(
+        (event) => event.stepId === node.id && event.state === "failed",
+      );
+    });
   return (
     <article className="task-card">
       <div className="task-heading">
@@ -224,9 +232,13 @@ export function TaskCard({
           className="task-notice notice-attention"
           aria-label="核实任务状态"
         >
-          <h3>先确认这项任务的状态</h3>
+          <h3>
+            {reviewerReturned ? "验收未通过，已退回" : "先确认这项任务的状态"}
+          </h3>
           <p>
-            任务来自另一个窗口或上次运行。核实前会保留当前任务，避免重复执行。
+            {reviewerReturned
+              ? "审查节点给出了不通过结论。任务仍占用执行位置，证据闸门不会通过。"
+              : "任务来自另一个窗口或上次运行。核实前会保留当前任务，避免重复执行。"}
           </p>
           {canRecover ? (
             <>
@@ -253,7 +265,9 @@ export function TaskCard({
           ) : (
             <>
               <p>
-                这是一次受管执行的待核实状态。系统会读取已记录的进程身份；只在全部旧尝试确认退出后，才允许接回任务。
+                {reviewerReturned
+                  ? "这不是结果不明。确认相关进程已经退出后，才能结束本次安排。"
+                  : "这是一次受管执行的待核实状态。系统会读取已记录的进程身份；只在全部旧尝试确认退出后，才允许接回任务。"}
               </p>
               {recovery?.attempts.length ? (
                 <ul className="recovery-attempts">
@@ -442,8 +456,15 @@ export function TaskCard({
                         <p>
                           {attempt ? attemptLabels[attempt.state] : "尚未开始"}
                         </p>
+                        {attempt?.state === "failed" &&
+                        node.role.toLowerCase() === "reviewer" ? (
+                          <p>验收未通过，已退回</p>
+                        ) : null}
                         {attempt ? (
                           <p className="task-summary">{attempt.summary}</p>
+                        ) : null}
+                        {attempt ? (
+                          <small>尝试 {attempt.attemptId}</small>
                         ) : null}
                       </li>
                     );
@@ -461,7 +482,9 @@ export function TaskCard({
               <p>
                 {document.evidence
                   ? `检查器 ${document.evidence.checkerVersion} · 执行与验收均已通过；产物变化后会自动失效。`
-                  : "只有执行、验收、计划和交付文件版本一致时，系统才允许释放任务。"}
+                  : reviewerReturned
+                    ? "审查退回不会生成通过的证据闸门。"
+                    : "只有执行、验收、计划和交付文件版本一致时，系统才允许释放任务。"}
               </p>
             </section>
           </section>

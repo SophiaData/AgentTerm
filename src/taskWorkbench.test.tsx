@@ -129,6 +129,47 @@ describe("task workbench", () => {
     expect(html).toContain("尚未开始");
   });
 
+  it("shows a reviewer rejection as send-back without an evidence gate", () => {
+    const current = view();
+    current.ledger.active!.phase = "recoveryRequired";
+    current.ledger.active!.recoveryRequired = true;
+    current.document!.workflow = {
+      nodes: [
+        { id: "worker", name: "执行 Bot", role: "Worker", cli: "" },
+        { id: "reviewer", name: "审查 Bot", role: "Reviewer", cli: "" },
+      ],
+      edges: [{ from: "worker", to: "reviewer" }],
+      mode: "serial",
+    };
+    current.document!.events = [
+      {
+        id: "1:1:0:result",
+        sequence: 2,
+        attemptId: "1:1:0",
+        stepId: "worker",
+        state: "reported",
+        summary: "执行已提交",
+      },
+      {
+        id: "1:1:1:result",
+        sequence: 4,
+        attemptId: "1:1:1",
+        stepId: "reviewer",
+        state: "failed",
+        summary: "验收不通过：依据不足，退回执行",
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(html).toContain("验收未通过，已退回");
+    expect(html).toContain("证据闸门不会通过");
+    expect(html).toContain("尚未生成证据闸门");
+    expect(html).toContain("尝试 1:1:1");
+    expect(html).not.toContain("证据已绑定");
+    expect(html).not.toContain("结果待核实");
+  });
+
   it("renders a separate FIFO queue slice without bypass actions", () => {
     const html = renderToStaticMarkup(
       <QueueList

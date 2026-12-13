@@ -582,6 +582,7 @@ fn run_recorded_workflow(
             return Ok(outcome);
         }
         let blocked = report.status == ReportStatus::Blocked;
+        let rejected = role == Role::Reviewer && report.status == ReportStatus::Fail;
         let state = match report.status {
             ReportStatus::Blocked => AttemptState::Blocked,
             ReportStatus::Fail => AttemptState::Failed,
@@ -599,7 +600,11 @@ fn run_recorded_workflow(
                 stop: Some(StopEvidence {
                     requested: false,
                     confirmed: true,
-                    reason: "进程正常退出，工作流节点完成".into(),
+                    reason: if rejected {
+                        "验收未通过，已退回".into()
+                    } else {
+                        "进程正常退出，工作流节点完成".into()
+                    },
                 }),
             })
             .map_err(RelayError::Document)?;
@@ -610,7 +615,7 @@ fn run_recorded_workflow(
             outcome.reviewer = Some(report.clone());
         }
         reports.insert(node.id.clone(), report);
-        if blocked {
+        if blocked || rejected {
             break;
         }
         for edge in workflow.edges.iter().filter(|edge| edge.from == node.id) {
@@ -1181,6 +1186,73 @@ fn main() {
                 assert!(
                     output.status.success(),
                     "exit fixture compile: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                binary
+            })
+            .clone()
+    }
+    fn rejecting_fixture() -> PathBuf {
+        static BINARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        BINARY
+            .get_or_init(|| {
+                let name = format!(
+                    "agentterm-reject-fixture-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos()
+                );
+                let source = std::env::temp_dir().join(format!("{name}.rs"));
+                let binary = source.with_extension(if cfg!(windows) { "exe" } else { "bin" });
+                std::fs::write(
+                    &source,
+                    r#"
+use std::io::{Read, Write};
+fn main() {
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input).unwrap();
+    let mut report = input.rsplit_once("response_contract=").unwrap().1.trim().to_string();
+    if report.contains("\"role\":\"reviewer\"") {
+        report = report
+            .replace("\"status\":\"pass\"", "\"status\":\"fail\"")
+            .replace(
+                "说明依据与限制；无法完成用 blocked，验收不通过用 fail",
+                "验收不通过：依据不足，退回执行",
+            );
+    }
+    let session = report
+        .split("\"dispatch_id\":\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap();
+    write!(
+        std::io::stdout(),
+        "{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"{session}\",\"result\":{report:?}}}"
+    )
+    .unwrap();
+}
+"#,
+                )
+                .unwrap();
+                let output = std::process::Command::new(
+                    std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()),
+                )
+                .args([
+                    "--edition",
+                    "2024",
+                    "--crate-name",
+                    "agentterm_reject_fixture",
+                ])
+                .arg(&source)
+                .arg("-o")
+                .arg(&binary)
+                .output()
+                .unwrap();
+                assert!(
+                    output.status.success(),
+                    "reject fixture compile: {}",
                     String::from_utf8_lossy(&output.stderr)
                 );
                 binary
@@ -1785,6 +1857,99 @@ fn main() {
                 .iter()
                 .any(|event| event.step_id == "reviewer" && event.state == AttemptState::Reported)
         );
+        assert_eq!(
+            ledger.snapshot().unwrap().active.unwrap().phase,
+            Phase::RecoveryRequired
+        );
+    }
+
+    #[test]
+    fn recorded_workflow_reviewer_fail_returns_work_without_evidence() {
+        let (ledger, ticket, plan, _) = fixture();
+        let root = plan.project_dir.canonicalize().unwrap();
+        let store = DocumentStore::at(&root, &ticket.task_id, ticket.generation).unwrap();
+        store
+            .create(crate::task_document::TaskPlan {
+                task_id: ticket.task_id.clone(),
+                generation: ticket.generation,
+                project_id: root.to_string_lossy().into_owned(),
+                goal: plan.goal.clone(),
+                owner: "owner".into(),
+                scope: "local".into(),
+                output_dir: root.to_string_lossy().into_owned(),
+                steps: vec![
+                    crate::task_document::Step {
+                        id: "worker".into(),
+                        title: "worker".into(),
+                        assignee: "worker".into(),
+                    },
+                    crate::task_document::Step {
+                        id: "reviewer".into(),
+                        title: "reviewer".into(),
+                        assignee: "reviewer".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        store
+            .set_workflow(WorkflowSpec {
+                nodes: vec![
+                    crate::task_document::WorkflowNode {
+                        id: "worker".into(),
+                        name: "Worker".into(),
+                        role: "Worker".into(),
+                        cli: "claude".into(),
+                    },
+                    crate::task_document::WorkflowNode {
+                        id: "reviewer".into(),
+                        name: "Reviewer".into(),
+                        role: "Reviewer".into(),
+                        cli: "claude".into(),
+                    },
+                    crate::task_document::WorkflowNode {
+                        id: "later".into(),
+                        name: "Later".into(),
+                        role: "Worker".into(),
+                        cli: "claude".into(),
+                    },
+                ],
+                edges: vec![
+                    crate::task_document::WorkflowEdge {
+                        from: "worker".into(),
+                        to: "reviewer".into(),
+                    },
+                    crate::task_document::WorkflowEdge {
+                        from: "reviewer".into(),
+                        to: "later".into(),
+                    },
+                ],
+                mode: "serial".into(),
+            })
+            .unwrap();
+        let binary = rejecting_fixture();
+        let outcome = run_recorded_with_control_with_binaries(
+            &ledger,
+            &ticket,
+            &plan,
+            &store,
+            &[binary.clone(), binary],
+            ProcessControl::new(),
+        )
+        .unwrap();
+        assert!(outcome.issue.is_none());
+        assert_eq!(outcome.reviewer.unwrap().status, ReportStatus::Fail);
+        let document = store.snapshot().unwrap();
+        assert!(document.evidence.is_none());
+        assert!(document.events.iter().any(|event| {
+            event.step_id == "reviewer"
+                && event.state == AttemptState::Failed
+                && event.summary.contains("退回执行")
+                && event
+                    .stop
+                    .as_ref()
+                    .is_some_and(|stop| stop.reason == "验收未通过，已退回")
+        }));
+        assert!(!document.events.iter().any(|event| event.step_id == "later"));
         assert_eq!(
             ledger.snapshot().unwrap().active.unwrap().phase,
             Phase::RecoveryRequired
