@@ -823,6 +823,16 @@ fn validate_workflow(workflow: &WorkflowSpec) -> Result<(), String> {
     {
         return Err(invalid());
     }
+    if workflow
+        .nodes
+        .iter()
+        .any(|node| !allowed_node_cli(&node.cli))
+    {
+        return Err("节点执行者只能是 Claude 或 Cursor。".into());
+    }
+    if !allowed_workflow_mode(&workflow.mode) {
+        return Err("当前只接受串行工作流。".into());
+    }
     let mut indegree = ids
         .iter()
         .map(|id| ((*id).to_string(), 0usize))
@@ -850,6 +860,16 @@ fn validate_workflow(workflow: &WorkflowSpec) -> Result<(), String> {
         return Err("工作流连线不能形成循环".into());
     }
     Ok(())
+}
+
+fn allowed_node_cli(value: &str) -> bool {
+    let value = value.trim();
+    value.is_empty() || value.eq_ignore_ascii_case("claude") || value.eq_ignore_ascii_case("cursor")
+}
+
+fn allowed_workflow_mode(value: &str) -> bool {
+    let value = value.trim();
+    value.is_empty() || value == "serial" || value == "manual"
 }
 
 fn validate_roots(plan: &TaskPlan) -> Result<PathBuf, String> {
@@ -1270,6 +1290,21 @@ mod tests {
             to: "a".into(),
         });
         assert!(validate_workflow(&cyclic).is_err());
+        let mut other_cli = valid.clone();
+        other_cli.nodes[0].cli = "agy".into();
+        assert_eq!(
+            validate_workflow(&other_cli).unwrap_err(),
+            "节点执行者只能是 Claude 或 Cursor。"
+        );
+        let mut parallel = valid.clone();
+        parallel.mode = "parallel".into();
+        assert_eq!(
+            validate_workflow(&parallel).unwrap_err(),
+            "当前只接受串行工作流。"
+        );
+        other_cli.nodes[0].cli = "Cursor".into();
+        other_cli.mode = "serial".into();
+        assert!(validate_workflow(&other_cli).is_ok());
         let mut placed = valid.clone();
         placed.nodes[0].x = Some(40);
         placed.nodes[0].y = Some(80);
