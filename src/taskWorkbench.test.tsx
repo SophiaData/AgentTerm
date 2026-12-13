@@ -1135,6 +1135,35 @@ describe("task workbench", () => {
     });
     expect(onDispatch).toHaveBeenCalledTimes(1);
   });
+  it("saves a delivery file version from the reserved task", () => {
+    const onReference = vi.fn();
+    const current = view();
+    current.ledger.active!.phase = "reserved";
+    current.ledger.active!.recoveryRequired = false;
+    current.document!.artifacts = [];
+    render(
+      <TaskCard
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        onReference={onReference}
+      />,
+    );
+    expect(screen.getByText("还没有交付文件")).toBeTruthy();
+    act(() => {
+      fireEvent.change(screen.getByLabelText("文件路径"), {
+        target: { value: "check.md" },
+      });
+      fireEvent.change(screen.getByLabelText("显示名称"), {
+        target: { value: "界面核对记录" },
+      });
+    });
+    act(() => {
+      screen.getByRole("button", { name: "保存文件版本" }).click();
+    });
+    expect(onReference).toHaveBeenCalledWith("check.md", "界面核对记录");
+  });
   it("recovery keeps read access but hides reference and cancellation actions", () => {
     const current = view();
     current.ledger.active!.recoveryRequired = true;

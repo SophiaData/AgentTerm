@@ -1,8 +1,14 @@
 // Drive the debug AgentTerm window through WebDriver.
 // Records each UI action. Does not treat a missing control as success.
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+
+const artifactBody = "这条交付只属于当前任务\n";
+const artifactLabel = "界面核对记录";
+const artifactSha = createHash("sha256").update(artifactBody).digest("hex");
+const artifactBytes = Buffer.byteLength(artifactBody);
 
 const exe = path.resolve("src-tauri/target/debug/agentterm.exe");
 const driverBin = process.env.TAURI_DRIVER || "tauri-driver";
@@ -792,6 +798,68 @@ try {
     );
   }
 
+  fs.writeFileSync(path.join(projectDir, "check.md"), artifactBody, "utf8");
+  const artifactTyped = await wd("POST", `/session/${session}/execute/sync`, {
+    script: `const pathInput = document.querySelector('input[name="path"]'); const labelInput = document.querySelector('input[name="label"]'); if (!pathInput || !labelInput) return false; const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set; setter.call(pathInput, 'check.md'); setter.call(labelInput, ${JSON.stringify(artifactLabel)}); pathInput.dispatchEvent(new Event('input', { bubbles: true })); labelInput.dispatchEvent(new Event('input', { bubbles: true })); return true;`,
+    args: [],
+  });
+  const artifactClick = await clickButton(
+    session,
+    "//button[normalize-space()='保存文件版本']",
+  );
+  let artifactText = "";
+  const artifactDeadline = Date.now() + 10000;
+  while (Date.now() < artifactDeadline) {
+    const read = await wd("POST", `/session/${session}/execute/sync`, {
+      script:
+        "const node = document.querySelector('[aria-labelledby=\"artifacts-title\"]'); return node ? node.innerText.replace(/\\s+/g, ' ') : '';",
+      args: [],
+    });
+    artifactText = String(read.json?.value || "");
+    if (
+      artifactText.includes(artifactLabel) &&
+      artifactText.includes("v1") &&
+      artifactText.includes("check.md")
+    ) {
+      break;
+    }
+    await sleep(400);
+  }
+  const artifactSaved =
+    artifactTyped.json?.value === true &&
+    artifactClick.status === 200 &&
+    artifactText.includes(artifactLabel) &&
+    artifactText.includes("check.md");
+  record(
+    "artifact-save",
+    artifactSaved ? "stored" : "missing",
+    `http=${artifactTyped.status}/${artifactClick.status} ${artifactText.slice(0, 240)}`,
+  );
+  const artifactOpen = await clickButton(
+    session,
+    "//button[normalize-space()='查看内容']",
+  );
+  let artifactPreview = "";
+  const previewDeadline = Date.now() + 10000;
+  while (Date.now() < previewDeadline) {
+    const read = await wd("POST", `/session/${session}/execute/sync`, {
+      script:
+        "const node = document.querySelector('[aria-label=\"文件内容\"]'); return node ? node.innerText.replace(/\\s+/g, ' ') : '';",
+      args: [],
+    });
+    artifactPreview = String(read.json?.value || "");
+    if (artifactPreview.includes("这条交付只属于当前任务")) break;
+    await sleep(400);
+  }
+  const artifactOpened =
+    artifactOpen.status === 200 &&
+    artifactPreview.includes("这条交付只属于当前任务");
+  record(
+    "artifact-open",
+    artifactOpened ? "opened" : "missing",
+    `http=${artifactOpen.status} ${artifactPreview.slice(0, 240)}`,
+  );
+
   const link = await clickButton(
     session,
     "//button[normalize-space()='关联当前会话']",
@@ -1474,6 +1542,20 @@ try {
     squadFileKept ? "stored" : "missing",
     `squad=${JSON.stringify(storedSquad || null)} worker-start=${workerStartSummary} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
   );
+  const storedArtifact = (savedGraph?.document.artifacts || []).find(
+    (item) => item.label === artifactLabel,
+  );
+  const artifactFileKept =
+    storedArtifact?.relativePath === "check.md" &&
+    storedArtifact?.version === 1 &&
+    storedArtifact?.bytes === artifactBytes &&
+    storedArtifact?.sha256 === artifactSha &&
+    !savedGraph?.document.evidence;
+  record(
+    "artifact-file",
+    artifactFileKept ? "stored" : "missing",
+    `artifact=${JSON.stringify(storedArtifact || null)} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
+  );
   const watchFileKept =
     savedGraph?.document.watch?.watching === true &&
     !savedGraph?.document.evidence;
@@ -1723,6 +1805,15 @@ try {
   const watchReloaded = steps.some(
     (step) => step.name === "watch-reload" && step.result === "kept",
   );
+  const artifactRecorded = steps.some(
+    (step) => step.name === "artifact-save" && step.result === "stored",
+  );
+  const artifactContent = steps.some(
+    (step) => step.name === "artifact-open" && step.result === "opened",
+  );
+  const artifactStored = steps.some(
+    (step) => step.name === "artifact-file" && step.result === "stored",
+  );
   const watchStored = steps.some(
     (step) => step.name === "watch-file" && step.result === "stored",
   );
@@ -1754,7 +1845,7 @@ try {
     (step) => step.name === "run-stop" && step.result === "stored",
   );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -1782,6 +1873,9 @@ try {
     watchReloaded &&
     watchRestarted &&
     watchStored &&
+    artifactRecorded &&
+    artifactContent &&
+    artifactStored &&
     queueRegistered &&
     queueStored &&
     dispatchIsSeparate &&
