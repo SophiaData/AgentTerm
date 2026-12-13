@@ -118,6 +118,7 @@ export function BoardRecord({
   events: AttemptEvent[];
 }) {
   const [query, setQuery] = useState("");
+  const [openId, setOpenId] = useState<string | null>(null);
   const ordered = recordedReportOrder(nodes, events);
   if (ordered.length === 0) return null;
   const attempts = latestAttempts(events);
@@ -159,12 +160,33 @@ export function BoardRecord({
             const started = events.find(
               (event) => event.stepId === node.id && event.state === "running",
             );
+            const opened = openId === node.id && attempt;
             return (
               <li key={node.id}>
                 <strong>{node.name}</strong>
                 {started ? <p>记录的开始：{started.summary}</p> : null}
                 {attempt && attempt.state !== "running" ? (
                   <p>记录的结果：{attempt.summary}</p>
+                ) : null}
+                {attempt && attempt.state !== "running" ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setOpenId((current) =>
+                        current === node.id ? null : node.id,
+                      )
+                    }
+                  >
+                    {opened
+                      ? `收起${node.name}的已保存记录`
+                      : `查看${node.name}的已保存记录`}
+                  </button>
+                ) : null}
+                {opened ? (
+                  <section aria-label="画布上的本次记录">
+                    <p>记录的结果：{attempt.summary}</p>
+                    <p>这次记录没有工具级步骤、耗时或费用。</p>
+                  </section>
                 ) : null}
               </li>
             );

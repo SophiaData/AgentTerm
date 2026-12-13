@@ -542,6 +542,39 @@ describe("task workbench", () => {
     ).toBeTruthy();
   });
 
+  it("opens a saved board record without inventing tool steps", () => {
+    render(
+      <BoardRecord
+        nodes={[{ id: "bot-1", name: "汇总 Bot" }]}
+        events={[
+          {
+            id: "1:1:1:start",
+            sequence: 1,
+            attemptId: "1:1:1",
+            stepId: "bot-1",
+            state: "running",
+            summary: "已记录工作流节点执行意图",
+          },
+          {
+            id: "1:1:1:result",
+            sequence: 2,
+            attemptId: "1:1:1",
+            stepId: "bot-1",
+            state: "reported",
+            summary: "汇总已提交",
+          },
+        ]}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "查看汇总 Bot的已保存记录" }),
+    );
+    const opened = screen.getByLabelText("画布上的本次记录").textContent ?? "";
+    expect(opened).toContain("记录的结果：汇总已提交");
+    expect(opened).toContain("这次记录没有工具级步骤、耗时或费用。");
+    expect(opened).not.toContain("耗时：");
+  });
+
   it("filters the saved board order by stored text", () => {
     const events = [
       {
