@@ -753,6 +753,67 @@ try {
     executionResult = "not-started";
   }
   record("execution", executionResult, executionText.slice(0, 700));
+  const openRun = await clickButton(
+    session,
+    "//button[normalize-space()='查看汇总 Bot的本次记录']",
+  );
+  await sleep(500);
+  const runRecord = await wd("POST", `/session/${session}/execute/sync`, {
+    script:
+      "const region = document.querySelector('[aria-label=\"本次执行记录\"]'); return region ? region.innerText.replace(/\\s+/g, ' ') : '';",
+    args: [],
+  });
+  const runRecordText = String(runRecord.json?.value || "");
+  const runOpened =
+    openRun.status === 200 &&
+    runRecordText.includes("汇总 Bot") &&
+    runRecordText.includes("这次记录没有工具级步骤、耗时或费用");
+  record(
+    "run-record",
+    runOpened ? "opened" : "not-opened",
+    `http=${openRun.status} ${runRecordText.slice(0, 400)}`,
+  );
+  const backToTask = await clickButton(
+    session,
+    "//section[@aria-label='本次执行记录']//button[normalize-space()='返回任务']",
+  );
+  await sleep(500);
+  const returned = await find(
+    session,
+    "xpath",
+    "//button[normalize-space()='查看汇总 Bot的本次记录']",
+  );
+  record(
+    "run-return",
+    backToTask.status === 200 && returned.id ? "returned" : "not-returned",
+    `http=${backToTask.status}`,
+  );
+  const search = await find(
+    session,
+    "xpath",
+    "//label[contains(.,'搜索执行记录')]//input",
+  );
+  const typed = search.id
+    ? await typeInto(session, search.id, "汇总 Bot")
+    : { status: 0 };
+  await sleep(300);
+  const summaryVisible = await find(
+    session,
+    "xpath",
+    "//button[normalize-space()='查看汇总 Bot的本次记录']",
+  );
+  const reviewerHidden = await find(
+    session,
+    "xpath",
+    "//button[normalize-space()='查看审查 Bot的本次记录']",
+  );
+  const searchFiltered =
+    typed.status === 200 && summaryVisible.id && !reviewerHidden.id;
+  record(
+    "run-search",
+    searchFiltered ? "filtered" : "not-filtered",
+    `http=${typed.status} summary=${Boolean(summaryVisible.id)} reviewer=${Boolean(reviewerHidden.id)}`,
+  );
   const ledgerFiles = [
     ...persistedTaskFiles(path.join(root, "localappdata")),
     ...persistedTaskFiles(path.join(root, "appdata")),
@@ -899,8 +960,17 @@ try {
       ? "absent"
       : "unseen";
   record("evidence-gate", evidenceText);
+  const openedRecord = steps.some(
+    (step) => step.name === "run-record" && step.result === "opened",
+  );
+  const runReturned = steps.some(
+    (step) => step.name === "run-return" && step.result === "returned",
+  );
+  const runFiltered = steps.some(
+    (step) => step.name === "run-search" && step.result === "filtered",
+  );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${everyNodeReported} evidence=${evidenceText} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${everyNodeReported} evidence=${evidenceText} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -909,7 +979,10 @@ try {
     performed.trigger &&
     customGraph &&
     everyNodeReported &&
-    evidenceText === "bound"
+    evidenceText === "bound" &&
+    openedRecord &&
+    runReturned &&
+    runFiltered
       ? 0
       : 2;
 } catch (error) {
