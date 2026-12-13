@@ -892,6 +892,60 @@ try {
         : "unseen",
     noteGateText.slice(0, 240),
   );
+  const replyBody = "这条回复挂在同一条留言下";
+  const openReply = await clickButton(
+    session,
+    "//button[normalize-space()='回复note-1']",
+  );
+  const replyTyped = await wd("POST", `/session/${session}/execute/sync`, {
+    script: `const el = document.querySelector('textarea[name="reply"]'); if (!el) return false; const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set; setter.call(el, ${JSON.stringify(replyBody)}); el.dispatchEvent(new Event('input', { bubbles: true })); return true;`,
+    args: [],
+  });
+  const replyClick = await clickButton(
+    session,
+    "//button[normalize-space()='保存回复']",
+  );
+  let savedReply = { note: "", gate: "" };
+  const replyDeadline = Date.now() + 10000;
+  while (Date.now() < replyDeadline) {
+    savedReply = await readNote();
+    if (String(savedReply.note || "").includes(replyBody)) break;
+    await sleep(400);
+  }
+  record(
+    "reply-save",
+    openReply.status === 200 &&
+      replyClick.status === 200 &&
+      String(savedReply.note || "").includes(replyBody)
+      ? "saved"
+      : "not-saved",
+    `http=${openReply.status}/${replyTyped.status}/${replyClick.status} ${String(savedReply.note || "").slice(0, 240)}`,
+  );
+  await clickButton(session, "//button[normalize-space()='刷新状态']");
+  await sleep(1000);
+  const reloadedReply = await readNote();
+  const replyText = String(reloadedReply.note || "");
+  const replyGateText = String(reloadedReply.gate || "");
+  const replyKept =
+    replyText.includes(noteBody) &&
+    replyText.includes(replyBody) &&
+    replyText.includes("note-1-reply-1") &&
+    replyGateText.includes("尚未生成证据闸门") &&
+    !replyGateText.includes("证据已绑定");
+  record(
+    "reply-reload",
+    replyKept ? "kept" : "missing",
+    replyText.slice(0, 320),
+  );
+  record(
+    "reply-gate",
+    replyGateText.includes("证据已绑定")
+      ? "bound"
+      : replyGateText.includes("尚未生成证据闸门")
+        ? "absent"
+        : "unseen",
+    replyGateText.slice(0, 240),
+  );
   const ledgerFiles = [
     ...persistedTaskFiles(path.join(root, "localappdata")),
     ...persistedTaskFiles(path.join(root, "appdata")),
@@ -1006,6 +1060,19 @@ try {
     noteFileKept ? "stored" : "missing",
     `notes=${JSON.stringify(storedNotes)} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
   );
+  const replyFileKept =
+    storedNotes.some((note) =>
+      (Array.isArray(note.replies) ? note.replies : []).some(
+        (reply) =>
+          reply.id === "note-1-reply-1" &&
+          String(reply.body || "").includes(replyBody),
+      ),
+    ) && !savedGraph?.document.evidence;
+  record(
+    "reply-file",
+    replyFileKept ? "stored" : "missing",
+    `notes=${JSON.stringify(storedNotes)} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
+  );
 
   const performed = {
     create:
@@ -1073,8 +1140,15 @@ try {
     (step) => step.name === "note-file" && step.result === "stored",
   );
   const noteGate = steps.find((step) => step.name === "note-gate")?.result;
+  const replyReloaded = steps.some(
+    (step) => step.name === "reply-reload" && step.result === "kept",
+  );
+  const replyStored = steps.some(
+    (step) => step.name === "reply-file" && step.result === "stored",
+  );
+  const replyGate = steps.find((step) => step.name === "reply-gate")?.result;
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -1089,7 +1163,10 @@ try {
     runFiltered &&
     noteReloaded &&
     noteStored &&
-    noteGate === "absent"
+    noteGate === "absent" &&
+    replyReloaded &&
+    replyStored &&
+    replyGate === "absent"
       ? 0
       : 2;
 } catch (error) {
