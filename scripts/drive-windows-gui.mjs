@@ -1508,7 +1508,7 @@ try {
   record(
     "automation-file",
     automationFileKept ? "stored" : "missing",
-    `automation=${JSON.stringify(storedAutomation || null)} schedule=${schedulePath || "missing"} enabled=${scheduledTask?.enabled === false} run=${JSON.stringify(scheduledRun || null)} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
+    `automation=${JSON.stringify(storedAutomation || null)} schedule=${schedulePath || "missing"} scheduleEnabled=${String(scheduledTask?.enabled)} run=${JSON.stringify(scheduledRun || null)} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
   );
 
   const performed = {
