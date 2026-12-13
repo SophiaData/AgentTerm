@@ -457,11 +457,14 @@ fn run_recorded_workflow(
     for edge in &workflow.edges {
         *indegree.get_mut(&edge.to).ok_or(RelayError::InvalidPlan)? += 1;
     }
-    let mut ready = indegree
+    // Saved node order, one at a time. Hash map order would pick a different
+    // root on each run. Parallel execution is not implemented.
+    let mut ready = workflow
+        .nodes
         .iter()
-        .filter(|(_, degree)| **degree == 0)
-        .map(|(id, _)| id.clone())
-        .collect::<Vec<_>>();
+        .filter(|node| indegree.get(&node.id).copied() == Some(0))
+        .map(|node| node.id.clone())
+        .collect::<std::collections::VecDeque<_>>();
     let mut reports = std::collections::HashMap::<String, Report>::new();
     let mut sessions = std::collections::HashSet::new();
     let mut outcome = Outcome {
@@ -470,7 +473,7 @@ fn run_recorded_workflow(
         issue: None,
         snapshot,
     };
-    while let Some(node_id) = ready.pop() {
+    while let Some(node_id) = ready.pop_front() {
         let node = workflow
             .nodes
             .iter()
@@ -685,7 +688,7 @@ fn run_recorded_workflow(
             let degree = indegree.get_mut(&edge.to).ok_or(RelayError::InvalidPlan)?;
             *degree -= 1;
             if *degree == 0 {
-                ready.push(edge.to.clone());
+                ready.push_back(edge.to.clone());
             }
         }
     }
@@ -1964,6 +1967,94 @@ fn main() {
                 .as_ref()
                 .map(|gate| gate.checker_version.as_str()),
             Some("evidence-gate-v1")
+        );
+    }
+
+    #[test]
+    fn recorded_workflow_runs_ready_roots_in_saved_order() {
+        let (ledger, ticket, plan, _) = fixture();
+        let root = plan.project_dir.canonicalize().unwrap();
+        let store = DocumentStore::at(&root, &ticket.task_id, ticket.generation).unwrap();
+        store
+            .create(crate::task_document::TaskPlan {
+                task_id: ticket.task_id.clone(),
+                generation: ticket.generation,
+                project_id: root.to_string_lossy().into_owned(),
+                goal: plan.goal.clone(),
+                owner: "owner".into(),
+                scope: "local".into(),
+                output_dir: root.to_string_lossy().into_owned(),
+                steps: vec![
+                    crate::task_document::Step {
+                        id: "worker".into(),
+                        title: "worker".into(),
+                        assignee: "worker".into(),
+                    },
+                    crate::task_document::Step {
+                        id: "reviewer".into(),
+                        title: "reviewer".into(),
+                        assignee: "reviewer".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        store
+            .set_workflow(WorkflowSpec {
+                nodes: vec![
+                    crate::task_document::WorkflowNode {
+                        id: "root-b".into(),
+                        name: "Later name".into(),
+                        role: "Worker".into(),
+                        cli: "claude".into(),
+                        x: None,
+                        y: None,
+                    },
+                    crate::task_document::WorkflowNode {
+                        id: "root-a".into(),
+                        name: "Earlier name".into(),
+                        role: "Worker".into(),
+                        cli: "cursor".into(),
+                        x: None,
+                        y: None,
+                    },
+                ],
+                edges: Vec::new(),
+                mode: "serial".into(),
+                squad: None,
+            })
+            .unwrap();
+        let binary = native_fixture();
+        let outcome = run_recorded_with_control_with_binaries(
+            &ledger,
+            &ticket,
+            &plan,
+            &store,
+            &[binary.clone(), binary],
+            ProcessControl::new(),
+        )
+        .unwrap();
+        assert!(outcome.issue.is_none());
+        let document = store.snapshot().unwrap();
+        let steps = document
+            .events
+            .iter()
+            .map(|event| event.step_id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(steps, vec!["root-b", "root-b", "root-a", "root-a"]);
+        let first_done = document
+            .events
+            .iter()
+            .position(|event| event.step_id == "root-b" && event.state != AttemptState::Running)
+            .expect("第一个节点先返回");
+        let second_start = document
+            .events
+            .iter()
+            .position(|event| event.step_id == "root-a" && event.state == AttemptState::Running)
+            .expect("第二个节点随后启动");
+        assert!(first_done < second_start);
+        assert_eq!(
+            ledger.snapshot().unwrap().active.unwrap().phase,
+            Phase::WaitingInput
         );
     }
 
