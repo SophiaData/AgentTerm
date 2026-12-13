@@ -203,6 +203,80 @@ describe("task workbench", () => {
     );
   });
 
+  it("replies on the board with the revision read at save time", async () => {
+    const stale = view();
+    stale.ledger.revision = 5;
+    stale.document!.notes = [
+      {
+        id: "note-1",
+        author: "数据工程师",
+        body: "这条留言只属于当前任务",
+        replies: [],
+      },
+    ];
+    const fresh = view();
+    fresh.ledger.revision = 12;
+    fresh.document!.notes = [
+      {
+        id: "note-1",
+        author: "数据工程师",
+        body: "这条留言只属于当前任务",
+        replies: [
+          {
+            id: "note-1-reply-2",
+            author: "数据工程师",
+            body: "这条回复写在重新打开后的画布上",
+          },
+        ],
+      },
+    ];
+    let snapshots = 0;
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "add_task_note_reply") return fresh;
+      if (command === "workbench_snapshot") {
+        snapshots += 1;
+        return snapshots === 1 ? stale : fresh;
+      }
+      return fresh;
+    });
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "在画布回复note-1" }),
+    );
+    fireEvent.change(screen.getByRole("textbox", { name: "回复note-1" }), {
+      target: { value: "这条回复写在重新打开后的画布上" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "记上这条回复" }));
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "add_task_note_reply",
+      expect.objectContaining({
+        taskId: "task-1",
+        generation: 1,
+        expectedRevision: 12,
+        noteId: "note-1",
+        body: "这条回复写在重新打开后的画布上",
+      }),
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      "add_task_note_reply",
+      expect.objectContaining({ expectedRevision: 5 }),
+    );
+  });
+
   it("shows the saved discussion on the task board", () => {
     const html = renderToStaticMarkup(
       <SavedDiscussion

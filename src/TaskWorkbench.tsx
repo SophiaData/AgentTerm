@@ -36,6 +36,8 @@ import {
 
 export function SavedDiscussion({
   notes,
+  busy = false,
+  onReply,
 }: {
   notes: {
     id: string;
@@ -43,7 +45,11 @@ export function SavedDiscussion({
     body: string;
     replies?: { id: string; author: string; body: string }[];
   }[];
+  busy?: boolean;
+  onReply?: (noteId: string, body: string) => void;
 }) {
+  const [replyTo, setReplyTo] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
   if (notes.length === 0) return null;
   return (
     <section className="bot-discussion" aria-label="任务留言">
@@ -58,6 +64,45 @@ export function SavedDiscussion({
                 {reply.author}：{reply.body}
               </p>
             ))}
+            {onReply && replyTo === note.id ? (
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const body = draft.trim();
+                  if (!body || busy) return;
+                  onReply(note.id, body);
+                  setDraft("");
+                  setReplyTo(null);
+                }}
+              >
+                <label>
+                  回复{note.id}
+                  <textarea
+                    name={`board-reply-${note.id}`}
+                    maxLength={2000}
+                    value={draft}
+                    onChange={(event) => setDraft(event.target.value)}
+                  />
+                </label>
+                <button
+                  type="submit"
+                  disabled={busy || draft.trim().length === 0}
+                >
+                  记上这条回复
+                </button>
+              </form>
+            ) : onReply ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setReplyTo(note.id);
+                  setDraft("");
+                }}
+              >
+                在画布回复{note.id}
+              </button>
+            ) : null}
           </li>
         ))}
       </ol>
@@ -1981,6 +2026,40 @@ export default function TaskWorkbench({
       if (mounted.current) setBusy(false);
     }
   }
+  async function saveBoardReply(noteId: string, body: string) {
+    if (mutation.current || reading.current) return;
+    mutation.current = true;
+    setBusy(true);
+    setActionError(null);
+    setNotice(null);
+    order.current.next();
+    try {
+      const fresh: unknown = await invoke("workbench_snapshot");
+      if (!mounted.current) return;
+      if (!isWorkbenchSnapshot(fresh) || !fresh.ledger.active) {
+        setActionError("没有当前主任务");
+        return;
+      }
+      const result: unknown = await invoke("add_task_note_reply", {
+        taskId: fresh.ledger.active.taskId,
+        generation: fresh.ledger.generation,
+        expectedRevision: fresh.ledger.revision,
+        noteId,
+        body,
+      });
+      if (!mounted.current) return;
+      if (isWorkbenchSnapshot(result)) {
+        setView((previous) => acceptSnapshot(previous, result));
+      }
+      setNotice("回复已记在这条留言下。");
+      await load();
+    } catch (cause) {
+      if (mounted.current) setActionError(message(cause));
+    } finally {
+      mutation.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
   async function showPreview(id: string) {
     if (mutation.current || reading.current) return;
     mutation.current = true;
@@ -2110,7 +2189,15 @@ export default function TaskWorkbench({
             ))}
           </section>
         ) : null}
-        <SavedDiscussion notes={document?.notes ?? []} />
+        <SavedDiscussion
+          notes={document?.notes ?? []}
+          busy={busy}
+          onReply={
+            document && active
+              ? (noteId, body) => void saveBoardReply(noteId, body)
+              : undefined
+          }
+        />
         {document?.watch?.watching ? (
           <p>正在留意这项任务。留意不会启动执行，也不会生成证据闸门。</p>
         ) : null}

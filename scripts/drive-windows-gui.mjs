@@ -1022,6 +1022,7 @@ try {
   );
   const noteBody = "这条留言只属于当前任务";
   const boardNoteBody = "这条留言写在重新打开前的画布上";
+  const boardReplyBody = "这条回复写在重新打开后的画布上";
   const noteTyped = await wd("POST", `/session/${session}/execute/sync`, {
     script: `const el = document.querySelector('textarea[name="note"]'); if (!el) return false; const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set; setter.call(el, ${JSON.stringify(noteBody)}); el.dispatchEvent(new Event('input', { bubbles: true })); return true;`,
     args: [],
@@ -1745,6 +1746,7 @@ try {
   let queueRestarted = false;
   let noteRestarted = false;
   let boardNoteRestarted = false;
+  let boardReplyRestarted = false;
   let runLinesKept = false;
   if (!watchWasKept) {
     record(
@@ -1903,6 +1905,54 @@ try {
         boardNoteRestarted
           ? `${boardNoteBody} evidence=null`
           : `ready=${boardReady} http=${boardTyped.status}/${boardClick.status} seen=${boardSeen.slice(0, 180)} file=${boardDocument ? "stored" : "missing"}`,
+      );
+      const replyOpen = await clickButton(
+        session,
+        "//button[normalize-space()='在画布回复note-1']",
+      );
+      const replyTyped = await wd("POST", `/session/${session}/execute/sync`, {
+        script: `const el = document.querySelector('textarea[name="board-reply-note-1"]'); if (!el) return false; el.scrollIntoView(); const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set; setter.call(el, ${JSON.stringify(boardReplyBody)}); el.dispatchEvent(new Event('input', { bubbles: true })); return true;`,
+        args: [],
+      });
+      const replySaved = await clickButton(
+        session,
+        "//button[normalize-space()='记上这条回复']",
+      );
+      let replySeen = "";
+      const replyDeadline = Date.now() + 10000;
+      while (Date.now() < replyDeadline) {
+        const read = await wd("POST", `/session/${session}/execute/sync`, {
+          script:
+            "const note = document.querySelector('[aria-label=\"任务留言\"]'); return note ? note.innerText.replace(/\\s+/g, ' ') : '';",
+          args: [],
+        });
+        replySeen = String(read.json?.value || "");
+        if (replySeen.includes(boardReplyBody)) break;
+        await sleep(400);
+      }
+      const replyFiles = [
+        ...persistedTaskFiles(path.join(root, "localappdata")),
+        ...persistedTaskFiles(path.join(root, "appdata")),
+        ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Local"),
+        ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Roaming"),
+      ];
+      const replyDocument = latestTaskDocuments(replyFiles).find(
+        ({ document }) =>
+          JSON.stringify(document.notes || "").includes(boardReplyBody),
+      );
+      boardReplyRestarted =
+        replyOpen.status === 200 &&
+        replyTyped.status === 200 &&
+        replySaved.status === 200 &&
+        replySeen.includes(boardReplyBody) &&
+        Boolean(replyDocument) &&
+        !replyDocument.document.evidence;
+      record(
+        "board-reply",
+        boardReplyRestarted ? "kept" : "missing",
+        boardReplyRestarted
+          ? `${boardReplyBody} evidence=null`
+          : `http=${replyOpen.status}/${replyTyped.status}/${replySaved.status} seen=${replySeen.slice(0, 180)} file=${replyDocument ? "stored" : "missing"}`,
       );
       let consoleAgain = null;
       const consoleAgainDeadline = Date.now() + 30000;
@@ -2129,7 +2179,7 @@ try {
     (step) => step.name === "run-stop" && step.result === "stored",
   );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} note-restart=${noteRestarted} board-note=${boardNoteRestarted} run-lines=${runLinesKept} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} note-restart=${noteRestarted} board-note=${boardNoteRestarted} board-reply=${boardReplyRestarted} run-lines=${runLinesKept} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -2160,6 +2210,7 @@ try {
     queueRestarted &&
     noteRestarted &&
     boardNoteRestarted &&
+    boardReplyRestarted &&
     runLinesKept &&
     artifactRecorded &&
     artifactContent &&
