@@ -123,6 +123,14 @@
 
 有图执行仍不写 evidence gate。没有真实 GUI，也没有真实 CLI 图。
 
+## 当前断点（2026-12-13）
+
+分支 `cursor/isolated-startup-cause-e4af`，基准 `feat/agentterm-im-ui`。未合并、未发布、未安装。本机没有 `claude` 可执行文件，自定义图还没有用真实 Claude CLI 跑过。节点仍是一次一个；非 serial/manual 的已保存图不启动进程。
+
+- `12333bd` 的检查 [49124981990](https://github.com/SophiaData/AgentTerm/actions/runs/49124981990)：macOS 通过。Windows 窗口驱动失败。界面已经写出「已记录耗时 18 毫秒。」，检查只读了最后一个任务文件，对不上这个数。`run-record` 与 `board-open` 因此没过。没有工具步骤或费用。
+- `3a33b01` 改为按界面同一套起止标记，到每个已保存任务文件里核对。界面上的毫秒数仍必须等于文件里的差值。检查 [49125814688](https://github.com/SophiaData/AgentTerm/actions/runs/49125814688) 进行中，还不能说耗时步骤已通过。
+- 选中画布节点时，属性里的执行者不再被改成 Claude，保留节点上已保存的值。这项还在本地，检查进行中，尚未推送。
+
 ### 本环境
 
 `uname -srm` 为 `Linux 6.12.115+ x86_64`。没有 `wine`，也没有 `msedgewebview2`。本地用 `rustc +1.90.0` 跑了 Rust library 测试。没有启动 Windows 或 Linux 的 Tauri 窗口。

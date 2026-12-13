@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -236,6 +237,72 @@ describe("App interactions", () => {
     expect(await screen.findByText("Bot 工作流已保存")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "删除自定义 Bot" }));
     expect(screen.getByText("2 个 Bot · 1 条连线")).toBeTruthy();
+  });
+
+  it("keeps a saved Cursor CLI selected on a custom graph node", async () => {
+    mockLauncher(vi.fn(), []);
+    snapshot.mockResolvedValue({
+      ...emptyWorkbenchSnapshot,
+      ledger: {
+        revision: 4,
+        generation: 2,
+        active: {
+          taskId: "task-42",
+          projectId: "E:\\AgentTerm",
+          phase: "reserved",
+          recoveryRequired: false,
+        },
+      },
+      document: {
+        revision: 3,
+        plan: {
+          taskId: "task-42",
+          generation: 2,
+          projectId: "E:\\AgentTerm",
+          goal: "检查登录流程",
+          owner: "主 Agent",
+          scope: "只读",
+          outputDir: ".",
+          steps: [],
+        },
+        events: [],
+        artifacts: [],
+        workflow: {
+          nodes: [
+            { id: "worker", name: "执行 Bot", role: "Worker", cli: "claude" },
+            {
+              id: "reviewer",
+              name: "审查 Bot",
+              role: "Reviewer",
+              cli: "cursor",
+            },
+          ],
+          edges: [{ from: "worker", to: "reviewer" }],
+          mode: "serial",
+        },
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByText("已保存的工作流一次只执行一个")).toBeTruthy();
+    const canvas = screen.getByRole("region", { name: "可编辑 Bot 画布" });
+    await user.click(within(canvas).getByRole("button", { name: /审查 Bot/ }));
+    const cli = screen.getByLabelText("CLI") as HTMLSelectElement;
+    expect(cli.value).toBe("cursor");
+    await user.clear(screen.getByLabelText("名称"));
+    await user.type(screen.getByLabelText("名称"), "核对 Bot");
+    expect((screen.getByLabelText("CLI") as HTMLSelectElement).value).toBe(
+      "cursor",
+    );
+    await user.click(screen.getByRole("button", { name: "保存工作流" }));
+    expect(await screen.findByText("Bot 工作流已保存")).toBeTruthy();
+    const save = invoke.mock.calls.find(
+      (call) => call[0] === "set_workbench_workflow",
+    );
+    const nodes = (
+      save?.[1] as { workflow?: { nodes?: { id: string; cli?: string }[] } }
+    )?.workflow?.nodes;
+    expect(nodes?.find((node) => node.id === "reviewer")?.cli).toBe("cursor");
   });
 
   it("drags a canvas node to a saved position without inventing a run", async () => {

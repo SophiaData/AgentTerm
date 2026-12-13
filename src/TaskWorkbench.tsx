@@ -1901,7 +1901,13 @@ export default function TaskWorkbench({
   });
   useEffect(() => {
     const node = botNodes.find((item) => item.id === selectedBot);
-    if (node) setBotDraft({ name: node.name, role: node.role, cli: "claude" });
+    if (node) {
+      setBotDraft({
+        name: node.name,
+        role: node.role,
+        cli: node.cli?.trim() || "claude",
+      });
+    }
   }, [selectedBot, botNodes]);
   useEffect(() => {
     if (!view?.document?.workflow) return;
