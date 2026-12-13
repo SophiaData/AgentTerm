@@ -1099,6 +1099,20 @@ try {
     queuedKept ? "queued" : "not-queued",
     `http=${queuedTyped.status}/${queuedClick.status} kept=${queuedAfter.includes(nextGoal)}`,
   );
+  const createDispatch = await wd("POST", `/session/${session}/execute/sync`, {
+    script:
+      "const node = document.querySelector('[aria-label=\"创建与派发\"]'); return node ? node.innerText.replace(/\\s+/g, ' ') : '';",
+    args: [],
+  });
+  const createDispatchText = String(createDispatch.json?.value || "");
+  const dispatchSeparate =
+    createDispatchText.includes("保存计划不会派发") &&
+    createDispatchText.includes("登记到队列不是派发");
+  record(
+    "create-dispatch",
+    dispatchSeparate ? "separate" : "unclear",
+    createDispatchText.slice(0, 240),
+  );
   const ledgerFiles = [
     ...persistedTaskFiles(path.join(root, "localappdata")),
     ...persistedTaskFiles(path.join(root, "appdata")),
@@ -1379,8 +1393,11 @@ try {
   const queueStored = steps.some(
     (step) => step.name === "queue-file" && step.result === "stored",
   );
+  const dispatchIsSeparate = steps.some(
+    (step) => step.name === "create-dispatch" && step.result === "separate",
+  );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-file=${watchStored} queue=${queueRegistered} queue-file=${queueStored} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-file=${watchStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -1406,7 +1423,8 @@ try {
     watchReloaded &&
     watchStored &&
     queueRegistered &&
-    queueStored
+    queueStored &&
+    dispatchIsSeparate
       ? 0
       : 2;
 } catch (error) {

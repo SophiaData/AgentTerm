@@ -238,6 +238,19 @@ export function TaskCard({
           ) : null}
         </section>
       ) : null}
+      {document ? (
+        <section className="task-notice" aria-label="创建与派发">
+          <h3>创建与派发</h3>
+          <p>创建：计划已保存。保存计划不会派发。</p>
+          <p>
+            派发：
+            {isReservation(active.phase)
+              ? "尚未开始。受控执行要单独确认。"
+              : "已经离开未开始状态。这不是再创建一项任务。"}
+            登记到队列不是派发。
+          </p>
+        </section>
+      ) : null}
       {active.recoveryRequired ? (
         <section
           className="task-notice notice-attention"

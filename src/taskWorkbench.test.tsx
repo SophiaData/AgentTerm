@@ -936,6 +936,8 @@ describe("task workbench", () => {
       />,
     );
     expect(html).toContain("开始受控执行");
+    expect(html).toContain("保存计划不会派发");
+    expect(html).toContain("登记到队列不是派发");
     expect(html).toContain("当前终端不会被接管");
 
     const codexHtml = renderToStaticMarkup(
