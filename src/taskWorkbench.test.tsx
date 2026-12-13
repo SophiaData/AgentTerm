@@ -140,6 +140,68 @@ describe("task workbench", () => {
     expect(html).toContain("尚未开始");
   });
 
+  it("lists saved reports by the stored upstream ids", () => {
+    const current = view();
+    current.document!.workflow = {
+      nodes: [
+        { id: "worker", name: "执行 Bot", role: "Worker", cli: "" },
+        { id: "bot-1", name: "汇总 Bot", role: "自定义", cli: "" },
+        { id: "reviewer", name: "审查 Bot", role: "Reviewer", cli: "" },
+      ],
+      edges: [
+        { from: "bot-1", to: "worker" },
+        { from: "worker", to: "reviewer" },
+      ],
+      mode: "serial",
+    };
+    current.document!.events = [
+      {
+        id: "1:1:1:start",
+        sequence: 3,
+        attemptId: "1:1:1",
+        stepId: "bot-1",
+        state: "running",
+        summary: "已记录工作流节点执行意图",
+      },
+      {
+        id: "1:1:1:result",
+        sequence: 4,
+        attemptId: "1:1:1",
+        stepId: "bot-1",
+        state: "reported",
+        summary: "汇总已提交",
+      },
+      {
+        id: "1:1:0:start",
+        sequence: 1,
+        attemptId: "1:1:0",
+        stepId: "worker",
+        state: "running",
+        summary: "已记录工作流节点执行意图，上游已报告：bot-1",
+      },
+      {
+        id: "1:1:0:result",
+        sequence: 2,
+        attemptId: "1:1:0",
+        stepId: "worker",
+        state: "reported",
+        summary: "执行已提交",
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    const section = html.slice(html.indexOf("已保存的上游报告"));
+    const summaryAt = section.indexOf("汇总 Bot");
+    const workerAt = section.indexOf("执行 Bot");
+    expect(summaryAt).toBeGreaterThanOrEqual(0);
+    expect(workerAt).toBeGreaterThan(summaryAt);
+    expect(section).toContain("上游已报告：bot-1");
+    expect(section).toContain("记录的结果：执行已提交");
+    expect(section).not.toContain("耗时");
+    expect(section).not.toContain("费用");
+  });
+
   it("shows a reviewer rejection as send-back without an evidence gate", () => {
     const current = view();
     current.ledger.active!.phase = "recoveryRequired";

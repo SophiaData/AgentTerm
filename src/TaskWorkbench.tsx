@@ -16,6 +16,7 @@ import {
   attemptLabels,
   emptyPlan,
   latestAttempts,
+  recordedReportOrder,
   isReservation,
   phaseLabels,
   phaseMessages,
@@ -722,8 +723,40 @@ export function TaskCard({
                       .toLowerCase()
                       .includes(query);
                   });
+                  const recorded = recordedReportOrder(
+                    document.workflow!.nodes,
+                    document.events,
+                  );
                   return (
                     <>
+                      {recorded.length > 0 ? (
+                        <section aria-label="已保存的上游报告">
+                          <h4>已保存的上游报告</h4>
+                          <ol>
+                            {recorded.map((node) => {
+                              const attempt = attempts
+                                .filter((event) => event.stepId === node.id)
+                                .at(-1);
+                              const started = document.events.find(
+                                (event) =>
+                                  event.stepId === node.id &&
+                                  event.state === "running",
+                              );
+                              return (
+                                <li key={node.id}>
+                                  <strong>{node.name}</strong>
+                                  {started ? (
+                                    <p>记录的开始：{started.summary}</p>
+                                  ) : null}
+                                  {attempt && attempt.state !== "running" ? (
+                                    <p>记录的结果：{attempt.summary}</p>
+                                  ) : null}
+                                </li>
+                              );
+                            })}
+                          </ol>
+                        </section>
+                      ) : null}
                       <label>
                         搜索执行记录
                         <input

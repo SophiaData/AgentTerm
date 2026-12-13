@@ -228,6 +228,74 @@ export const recoveryObservationLabels: Record<
 };
 
 /** Derived display only; never advances the main task or grants approval. */
+export function recordedUpstreamIds(summary: string): string[] {
+  const marker = "上游已报告：";
+  const at = summary.indexOf(marker);
+  if (at < 0) return [];
+  let rest = summary.slice(at + marker.length);
+  const squad = rest.indexOf("，本机小队：");
+  if (squad >= 0) rest = rest.slice(0, squad);
+  return rest
+    .split("、")
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0);
+}
+
+export function recordedReportOrder<T extends { id: string }>(
+  nodes: T[],
+  events: AttemptEvent[],
+): T[] {
+  const known = new Set(nodes.map((node) => node.id));
+  const involved = nodes.filter((node) =>
+    events.some((event) => event.stepId === node.id),
+  );
+  const parents = new Map<string, string[]>();
+  for (const node of involved) {
+    const start = events.find(
+      (event) => event.stepId === node.id && event.state === "running",
+    );
+    parents.set(
+      node.id,
+      (start ? recordedUpstreamIds(start.summary) : []).filter((id) =>
+        known.has(id),
+      ),
+    );
+  }
+  const indegree = new Map(involved.map((node) => [node.id, 0]));
+  const children = new Map<string, string[]>();
+  for (const [id, upstream] of parents) {
+    indegree.set(id, upstream.length);
+    for (const parent of upstream) {
+      const next = children.get(parent) ?? [];
+      next.push(id);
+      children.set(parent, next);
+    }
+  }
+  const queue = involved
+    .map((node) => node.id)
+    .filter((id) => (indegree.get(id) ?? 0) === 0);
+  const ordered: string[] = [];
+  while (queue.length > 0) {
+    const id = queue.shift();
+    if (!id) break;
+    ordered.push(id);
+    for (const child of children.get(id) ?? []) {
+      const left = (indegree.get(child) ?? 1) - 1;
+      indegree.set(child, left);
+      if (left === 0) queue.push(child);
+    }
+  }
+  const ids =
+    ordered.length === involved.length
+      ? ordered
+      : involved.map((node) => node.id);
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  return ids.flatMap((id) => {
+    const node = byId.get(id);
+    return node ? [node] : [];
+  });
+}
+
 export function latestAttempts(events: AttemptEvent[]): AttemptEvent[] {
   const latest = new Map<string, AttemptEvent>();
   for (const event of events) {
