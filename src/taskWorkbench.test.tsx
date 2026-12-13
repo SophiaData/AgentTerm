@@ -204,6 +204,68 @@ describe("task workbench", () => {
     );
   });
 
+  it("saves a board note while a focus refresh is still reading", async () => {
+    const base = view();
+    base.ledger.revision = 4;
+    const saved = view();
+    saved.ledger.revision = 5;
+    saved.document!.notes = [
+      {
+        id: "note-1",
+        author: "数据工程师",
+        body: "这条留言写在重新打开前的画布上",
+        replies: [],
+      },
+    ];
+    let snapshots = 0;
+    let releaseRead: (() => void) | null = null;
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "add_task_note") return saved;
+      if (command === "workbench_snapshot") {
+        snapshots += 1;
+        if (snapshots === 1) return base;
+        if (snapshots === 2) {
+          return new Promise((resolve) => {
+            releaseRead = () => resolve(base);
+          });
+        }
+        return saved;
+      }
+      return saved;
+    });
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    fireEvent.change(await screen.findByRole("textbox", { name: "补充留言" }), {
+      target: { value: "这条留言写在重新打开前的画布上" },
+    });
+    window.dispatchEvent(new Event("focus"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "记到这项任务" }));
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "add_task_note",
+      expect.objectContaining({
+        expectedRevision: 5,
+        body: "这条留言写在重新打开前的画布上",
+      }),
+    );
+    releaseRead?.();
+  });
+
   it("replies on the board with the revision read at save time", async () => {
     const stale = view();
     stale.ledger.revision = 5;

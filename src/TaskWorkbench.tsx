@@ -2034,7 +2034,7 @@ export default function TaskWorkbench({
     };
   }
   async function saveBoardNote(body: string) {
-    if (mutation.current || reading.current) return;
+    if (mutation.current) return;
     mutation.current = true;
     setBusy(true);
     setActionError(null);
@@ -2068,7 +2068,7 @@ export default function TaskWorkbench({
     }
   }
   async function saveBoardReply(noteId: string, body: string) {
-    if (mutation.current || reading.current) return;
+    if (mutation.current) return;
     mutation.current = true;
     setBusy(true);
     setActionError(null);
@@ -2102,7 +2102,7 @@ export default function TaskWorkbench({
     }
   }
   async function saveBoardCancel(item: QueueItem) {
-    if (mutation.current || reading.current || item.state !== "queued") return;
+    if (mutation.current || item.state !== "queued") return;
     mutation.current = true;
     setBusy(true);
     setActionError(null);
@@ -2169,7 +2169,7 @@ export default function TaskWorkbench({
     }
   }
   async function openBoardArtifact(artifactId: string) {
-    if (mutation.current || reading.current) return;
+    if (mutation.current) return;
     mutation.current = true;
     setBusy(true);
     setActionError(null);
