@@ -535,6 +535,24 @@ try {
           connected.status === 200 ? "clicked" : "click-failed",
           `http=${connected.status} how=${connected.how}`,
         );
+        const dragged = await wd("POST", `/session/${session}/execute/sync`, {
+          script:
+            "const canvas = document.querySelector('.bot-canvas-nodes'); const button = canvas ? [...canvas.querySelectorAll('button')].find((item) => item.innerText.includes('汇总 Bot')) : null; if (!button) return ''; const startX = 40; const startY = 36; const down = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: startX, clientY: startY, pointerId: 1 }); const move = new PointerEvent('pointermove', { bubbles: true, cancelable: true, button: 0, clientX: startX + 72, clientY: startY + 48, pointerId: 1 }); const up = new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, clientX: startX + 72, clientY: startY + 48, pointerId: 1 }); button.dispatchEvent(down); button.dispatchEvent(move); button.dispatchEvent(up); return 'sent';",
+          args: [],
+        });
+        await sleep(400);
+        const dragRead = await wd("POST", `/session/${session}/execute/sync`, {
+          script:
+            "const canvas = document.querySelector('.bot-canvas-nodes'); const button = canvas ? [...canvas.querySelectorAll('button')].find((item) => item.innerText.includes('汇总 Bot')) : null; if (!button) return ''; return button.style.left + ' ' + button.style.top;",
+          args: [],
+        });
+        const dragStyle = String(dragRead.json?.value || "");
+        const dragMoved = /^\d+px \d+px$/.test(dragStyle.trim());
+        record(
+          "drag-move",
+          dragMoved ? "moved" : "not-moved",
+          `http=${dragged.status} style=${dragStyle}`,
+        );
         const workflow = await clickButton(
           session,
           "//button[normalize-space()='保存工作流']",
@@ -556,6 +574,27 @@ try {
             ? "saved"
             : "not-saved",
           `click=${workflow.status} how=${workflow.how} detail=${String(workflowText.json?.value || "").slice(0, 300)}`,
+        );
+        await sleep(500);
+        const dragKept = await wd("POST", `/session/${session}/execute/sync`, {
+          script:
+            "const canvas = document.querySelector('.bot-canvas-nodes'); const button = canvas ? [...canvas.querySelectorAll('button')].find((item) => item.innerText.includes('汇总 Bot')) : null; const gate = document.querySelector('[aria-label=\"证据闸门\"]'); return JSON.stringify({ style: button ? button.style.left + ' ' + button.style.top : '', gate: gate ? gate.innerText.replace(/\\s+/g, ' ') : '' });",
+          args: [],
+        });
+        let dragAfter = { style: "", gate: "" };
+        try {
+          dragAfter = JSON.parse(String(dragKept.json?.value || "{}"));
+        } catch {
+          dragAfter = { style: "", gate: "" };
+        }
+        const dragReloaded =
+          String(dragAfter.style || "").trim() === dragStyle.trim() &&
+          dragMoved &&
+          !String(dragAfter.gate || "").includes("证据已绑定");
+        record(
+          "drag-reload",
+          dragReloaded ? "kept" : "missing",
+          `style=${dragAfter.style} gate=${String(dragAfter.gate || "").slice(0, 160)}`,
         );
       }
     }
@@ -1073,6 +1112,22 @@ try {
     replyFileKept ? "stored" : "missing",
     `notes=${JSON.stringify(storedNotes)} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
   );
+  const placedNode = (savedGraph?.document.workflow?.nodes || []).find(
+    (node) => node.name === "汇总 Bot",
+  );
+  const dragFileKept =
+    Number.isInteger(placedNode?.x) &&
+    Number.isInteger(placedNode?.y) &&
+    placedNode.x >= 0 &&
+    placedNode.x <= 2000 &&
+    placedNode.y >= 0 &&
+    placedNode.y <= 2000 &&
+    !savedGraph?.document.evidence;
+  record(
+    "drag-file",
+    dragFileKept ? "stored" : "missing",
+    `node=${JSON.stringify(placedNode || null)} evidence=${savedGraph?.document.evidence ? "present" : "null"}`,
+  );
 
   const performed = {
     create:
@@ -1147,8 +1202,17 @@ try {
     (step) => step.name === "reply-file" && step.result === "stored",
   );
   const replyGate = steps.find((step) => step.name === "reply-gate")?.result;
+  const dragMoved = steps.some(
+    (step) => step.name === "drag-move" && step.result === "moved",
+  );
+  const dragReloaded = steps.some(
+    (step) => step.name === "drag-reload" && step.result === "kept",
+  );
+  const dragStored = steps.some(
+    (step) => step.name === "drag-file" && step.result === "stored",
+  );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -1166,7 +1230,10 @@ try {
     noteGate === "absent" &&
     replyReloaded &&
     replyStored &&
-    replyGate === "absent"
+    replyGate === "absent" &&
+    dragMoved &&
+    dragReloaded &&
+    dragStored
       ? 0
       : 2;
 } catch (error) {
