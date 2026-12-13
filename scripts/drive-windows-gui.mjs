@@ -1750,7 +1750,27 @@ try {
   } else {
     await wd("DELETE", `/session/${session}`).catch(() => {});
     session = null;
-    await sleep(3000);
+    if (process.platform === "win32") {
+      spawnSync("taskkill.exe", ["/F", "/IM", "agentterm.exe"], {
+        encoding: "utf8",
+      });
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        const listed = spawnSync(
+          "tasklist.exe",
+          ["/FI", "IMAGENAME eq agentterm.exe"],
+          { encoding: "utf8" },
+        );
+        if (
+          !String(listed.stdout || "")
+            .toLowerCase()
+            .includes("agentterm.exe")
+        ) {
+          break;
+        }
+        await sleep(500);
+      }
+    }
+    await sleep(1500);
     let restartedId = null;
     for (let attempt = 0; attempt < 3 && !restartedId; attempt += 1) {
       const createdAgain = await wd("POST", "/session", {
@@ -1787,47 +1807,56 @@ try {
       }
       let consoleAgain = null;
       const consoleAgainDeadline = Date.now() + 30000;
-      while (Date.now() < consoleAgainDeadline) {
-        consoleAgain = await find(
-          session,
-          "xpath",
-          "//button[normalize-space()='打开任务控制台']",
-        );
-        if (consoleAgain.id) break;
-        await sleep(1000);
-      }
-      if (consoleAgain?.id) {
-        const openedAgain = await clickButton(
-          session,
-          "//button[normalize-space()='打开任务控制台']",
-        );
-        restartStatus = openedAgain.status;
-      }
-      const restartDeadline = Date.now() + 25000;
-      while (Date.now() < restartDeadline) {
-        const read = await wd("POST", `/session/${session}/execute/sync`, {
-          script:
-            "const watch = document.querySelector('[aria-label=\"任务留意\"]'); const gate = document.querySelector('[aria-label=\"证据闸门\"]'); return JSON.stringify({ watch: watch ? watch.innerText.replace(/\\s+/g, ' ') : '', gate: gate ? gate.innerText.replace(/\\s+/g, ' ') : '' });",
-          args: [],
-        });
-        try {
-          const parsed = JSON.parse(String(read.json?.value || "{}"));
-          restartWatch = String(parsed.watch || "");
-          restartGate = String(parsed.gate || "");
-        } catch {
-          restartWatch = "";
-          restartGate = "";
+      if (taskLoaded) {
+        while (Date.now() < consoleAgainDeadline) {
+          consoleAgain = await find(
+            session,
+            "xpath",
+            "//button[normalize-space()='打开任务控制台']",
+          );
+          if (consoleAgain.id) break;
+          await sleep(1000);
         }
-        if (restartWatch.includes("正在留意这项任务")) break;
-        await sleep(500);
-      }
-      if (!restartWatch) {
+        if (consoleAgain?.id) {
+          const openedAgain = await clickButton(
+            session,
+            "//button[normalize-space()='打开任务控制台']",
+          );
+          restartStatus = openedAgain.status;
+        }
+        const restartDeadline = Date.now() + 25000;
+        while (Date.now() < restartDeadline) {
+          const read = await wd("POST", `/session/${session}/execute/sync`, {
+            script:
+              "const watch = document.querySelector('[aria-label=\"任务留意\"]'); const gate = document.querySelector('[aria-label=\"证据闸门\"]'); return JSON.stringify({ watch: watch ? watch.innerText.replace(/\\s+/g, ' ') : '', gate: gate ? gate.innerText.replace(/\\s+/g, ' ') : '' });",
+            args: [],
+          });
+          try {
+            const parsed = JSON.parse(String(read.json?.value || "{}"));
+            restartWatch = String(parsed.watch || "");
+            restartGate = String(parsed.gate || "");
+          } catch {
+            restartWatch = "";
+            restartGate = "";
+          }
+          if (restartWatch.includes("正在留意这项任务")) break;
+          await sleep(500);
+        }
+        if (!restartWatch) {
+          const body = await wd("POST", `/session/${session}/execute/sync`, {
+            script:
+              "const card = document.querySelector('.task-card'); const text = card ? card.innerText : (document.body ? document.body.innerText : ''); return text.replace(/\\s+/g, ' ').slice(0, 240);",
+            args: [],
+          });
+          restartWatch = `card=${String(body.json?.value || "")}`;
+        }
+      } else {
         const body = await wd("POST", `/session/${session}/execute/sync`, {
           script:
-            "const card = document.querySelector('.task-card'); const text = card ? card.innerText : (document.body ? document.body.innerText : ''); return text.replace(/\\s+/g, ' ').slice(0, 240);",
+            "return document.body ? document.body.innerText.replace(/\\s+/g, ' ').slice(0, 240) : '';",
           args: [],
         });
-        restartWatch = `card=${String(body.json?.value || "")}`;
+        restartWatch = `unloaded=${String(body.json?.value || "")}`;
       }
     }
     watchRestarted =
@@ -2009,6 +2038,7 @@ try {
     dragStored &&
     joinOrdered &&
     watchReloaded &&
+    watchRestarted &&
     watchStored &&
     artifactRecorded &&
     artifactContent &&
