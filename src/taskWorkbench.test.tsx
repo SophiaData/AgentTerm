@@ -418,7 +418,36 @@ describe("task workbench", () => {
     );
     expect(html).toContain("已保存暂停自动化 暂停核对");
     expect(html).toContain("不会自动执行");
+    expect(html).toContain("正在读取这条自动化的调度记录");
+    expect(html).not.toContain("每 1 小时");
     expect(html).not.toContain("证据已绑定");
+    const stored = renderToStaticMarkup(
+      <TaskCard
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        boundSchedule={{
+          id: "sched-1",
+          name: "暂停核对",
+          projectPath: "D:\\project",
+          toolId: "claude",
+          model: null,
+          prompt: "核对界面是否能保存任务",
+          intervalMinutes: 60,
+          schedule: { kind: "interval", minutes: 60 },
+          timeoutMinutes: 10,
+          enabled: false,
+          nextRunAtMs: 1,
+          runs: [],
+        }}
+      />,
+    );
+    expect(stored).toContain("触发：每 1 小时");
+    expect(stored).toContain("执行者：Claude Code");
+    expect(stored).toContain("项目：D:\\project");
+    expect(stored).toContain("还没有运行记录");
+    expect(stored).not.toContain("证据已绑定");
     const onSaveAutomation = vi.fn();
     render(
       <TaskCard

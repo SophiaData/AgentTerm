@@ -7,6 +7,8 @@ import {
 } from "react";
 import type { Project } from "./projects/types";
 import { displayPath } from "./projects/displayPath";
+import { scheduleLabel } from "./schedule/parseSchedule";
+import type { ScheduledTask } from "./schedule/types";
 import type { SessionInfo } from "./terminal/types";
 import {
   acceptSnapshot,
@@ -57,6 +59,40 @@ function isWorkbenchSnapshot(value: unknown): value is WorkbenchView {
   );
 }
 
+function storedToolLabel(id: string): string {
+  if (id === "claude") return "Claude Code";
+  if (id === "codex") return "Codex";
+  return id;
+}
+
+function PausedScheduleFacts({
+  schedule,
+}: {
+  schedule?: ScheduledTask | null;
+}) {
+  if (schedule === undefined) {
+    return <p>正在读取这条自动化的调度记录。</p>;
+  }
+  if (schedule === null) {
+    return <p>调度记录里没有这条自动化。</p>;
+  }
+  if (schedule.enabled || schedule.runs.length > 0) {
+    return <p>调度记录和暂停状态不一致，没有按可执行记录展示。</p>;
+  }
+  const trigger = scheduleLabel(
+    schedule.schedule ??
+      (schedule.intervalMinutes
+        ? { kind: "interval", minutes: schedule.intervalMinutes }
+        : null),
+  );
+  return (
+    <p>
+      触发：{trigger}。执行者：{storedToolLabel(schedule.toolId)}。项目：
+      {displayPath(schedule.projectPath)}。还没有运行记录。
+    </p>
+  );
+}
+
 export function TaskCard({
   view,
   busy,
@@ -78,6 +114,7 @@ export function TaskCard({
   onReply,
   onWatch,
   onSaveAutomation,
+  boundSchedule,
 }: {
   view: WorkbenchView;
   busy: boolean;
@@ -99,6 +136,7 @@ export function TaskCard({
   onReply?: (noteId: string, body: string) => void;
   onWatch?: (enabled: boolean) => void;
   onSaveAutomation?: (name: string) => void;
+  boundSchedule?: ScheduledTask | null;
 }) {
   const [confirmation, setConfirmation] = useState<
     "cancel" | "release" | "complete" | null
@@ -716,10 +754,13 @@ export function TaskCard({
               <h3>暂停的自动化</h3>
             </div>
             {document.automation && !document.automation.enabled ? (
-              <p>
-                已保存暂停自动化 {document.automation.name}
-                。不会自动执行，也没有因此派发。
-              </p>
+              <>
+                <p>
+                  已保存暂停自动化 {document.automation.name}
+                  。不会自动执行，也没有因此派发。
+                </p>
+                <PausedScheduleFacts schedule={boundSchedule} />
+              </>
             ) : onSaveAutomation ? (
               <form
                 onSubmit={(event) => {
@@ -1375,6 +1416,36 @@ export default function TaskWorkbench({
   currentSession: SessionInfo | null;
 }) {
   const [view, setView] = useState<WorkbenchView | null>(null);
+  const [boundSchedule, setBoundSchedule] = useState<
+    ScheduledTask | null | undefined
+  >(undefined);
+  const scheduleId =
+    view?.document?.automation && !view.document.automation.enabled
+      ? view.document.automation.scheduleId
+      : null;
+  useEffect(() => {
+    if (!scheduleId) {
+      setBoundSchedule(undefined);
+      return;
+    }
+    let cancelled = false;
+    setBoundSchedule(undefined);
+    void (async () => {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const [tasks] = await invoke<[ScheduledTask[], string | null]>(
+          "scheduled_tasks_snapshot",
+        );
+        if (cancelled) return;
+        setBoundSchedule(tasks.find((task) => task.id === scheduleId) ?? null);
+      } catch {
+        if (!cancelled) setBoundSchedule(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [scheduleId]);
   const [readError, setReadError] = useState<string | null>(null);
   useEffect(() => {
     onBoardView?.(readError ? null : view);
@@ -2261,6 +2332,7 @@ export default function TaskWorkbench({
               enabled ? "已开始留意这项任务。" : "已停止留意这项任务。",
             )
           }
+          boundSchedule={scheduleId ? boundSchedule : undefined}
           onSaveAutomation={(name) =>
             void act(
               "save_paused_task_automation",

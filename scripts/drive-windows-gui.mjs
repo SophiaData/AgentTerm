@@ -1180,26 +1180,42 @@ try {
     await sleep(400);
   }
   await clickButton(session, "//button[normalize-space()='刷新状态']");
-  await sleep(800);
-  const automationReload = await wd(
-    "POST",
-    `/session/${session}/execute/sync`,
-    {
-      script:
-        "const node = document.querySelector('[aria-label=\"任务自动化\"]'); const gate = document.querySelector('[aria-label=\"证据闸门\"]'); return JSON.stringify({ text: node ? node.innerText.replace(/\\s+/g, ' ') : '', gate: gate ? gate.innerText.replace(/\\s+/g, ' ') : '' });",
-      args: [],
-    },
-  );
   let automationAfter = { text: "", gate: "" };
-  try {
-    automationAfter = JSON.parse(String(automationReload.json?.value || "{}"));
-  } catch {
-    automationAfter = { text: "", gate: "" };
+  const automationReadDeadline = Date.now() + 10000;
+  while (Date.now() < automationReadDeadline) {
+    const automationReload = await wd(
+      "POST",
+      `/session/${session}/execute/sync`,
+      {
+        script:
+          "const node = document.querySelector('[aria-label=\"任务自动化\"]'); const gate = document.querySelector('[aria-label=\"证据闸门\"]'); return JSON.stringify({ text: node ? node.innerText.replace(/\\s+/g, ' ') : '', gate: gate ? gate.innerText.replace(/\\s+/g, ' ') : '' });",
+        args: [],
+      },
+    );
+    try {
+      automationAfter = JSON.parse(
+        String(automationReload.json?.value || "{}"),
+      );
+    } catch {
+      automationAfter = { text: "", gate: "" };
+    }
+    const text = String(automationAfter.text || "");
+    if (
+      text.includes("已保存暂停自动化 暂停核对") &&
+      text.includes("触发：每 1 小时") &&
+      text.includes("还没有运行记录")
+    ) {
+      break;
+    }
+    await sleep(400);
   }
   const automationKept =
     automationClick.status === 200 &&
     String(automationAfter.text || "").includes("已保存暂停自动化 暂停核对") &&
     String(automationAfter.text || "").includes("不会自动执行") &&
+    String(automationAfter.text || "").includes("触发：每 1 小时") &&
+    String(automationAfter.text || "").includes("执行者：Claude Code") &&
+    String(automationAfter.text || "").includes("还没有运行记录") &&
     !String(automationAfter.gate || "").includes("证据已绑定");
   record(
     "automation-reload",
@@ -1424,6 +1440,8 @@ try {
     scheduleText.includes("暂停核对") &&
     scheduleText.includes('"enabled":false') &&
     scheduleText.includes('"runs":[]') &&
+    scheduleText.includes('"toolId":"claude"') &&
+    scheduleText.includes('"minutes":60') &&
     !savedGraph?.document.evidence;
   record(
     "automation-file",
