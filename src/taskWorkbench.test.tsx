@@ -306,6 +306,53 @@ describe("task workbench", () => {
     expect(onAddNote).toHaveBeenCalledWith("第二条只属于这项任务");
   });
 
+  it("saves a reply under one note without writing an evidence gate", () => {
+    const current = view();
+    current.document!.notes = [
+      {
+        id: "note-1",
+        author: "数据工程师",
+        body: "先核对依据",
+        replies: [
+          {
+            id: "note-1-reply-1",
+            author: "数据工程师",
+            body: "同意先核对依据。",
+          },
+        ],
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(html).toContain("同意先核对依据。");
+    expect(html).toContain("note-1-reply-1");
+    expect(html).toContain("尚未生成证据闸门");
+    expect(html).not.toContain("证据已绑定");
+    const onReply = vi.fn();
+    render(
+      <TaskCard
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        onReply={onReply}
+      />,
+    );
+    act(() => {
+      screen.getByRole("button", { name: "回复note-1" }).click();
+    });
+    act(() => {
+      fireEvent.change(screen.getByLabelText("回复这条留言"), {
+        target: { value: "再补一条依据。" },
+      });
+    });
+    act(() => {
+      screen.getByRole("button", { name: "保存回复" }).click();
+    });
+    expect(onReply).toHaveBeenCalledWith("note-1", "再补一条依据。");
+  });
+
   it("renders a separate FIFO queue slice without bypass actions", () => {
     const html = renderToStaticMarkup(
       <QueueList

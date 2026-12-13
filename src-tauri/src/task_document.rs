@@ -176,6 +176,16 @@ pub struct TaskNote {
     pub id: String,
     pub author: String,
     pub body: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<TaskReply>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskReply {
+    pub id: String,
+    pub author: String,
+    pub body: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -326,6 +336,34 @@ impl DocumentStore {
             document.notes.push(TaskNote {
                 id,
                 author: document.plan.owner.clone(),
+                body: body.to_string(),
+                replies: Vec::new(),
+            });
+            Ok(true)
+        })
+    }
+
+    /// Appends a reply under one existing note. A missing note or a blank body
+    /// stores nothing. Replies do not write an evidence gate.
+    pub fn add_reply(&self, note_id: &str, body: &str) -> Result<Document, String> {
+        let body = body.trim();
+        if !text(note_id, 120) || !text(body, 2000) {
+            return Err("回复不能为空，也不能超过 2000 字节".into());
+        }
+        self.update(|document| {
+            let author = document.plan.owner.clone();
+            let note = document
+                .notes
+                .iter_mut()
+                .find(|note| note.id == note_id)
+                .ok_or_else(|| "找不到要回复的留言".to_string())?;
+            if note.replies.len() >= 20 {
+                return Err("这条留言的回复已经达到 20 条".into());
+            }
+            let id = format!("{}-reply-{}", note.id, note.replies.len() + 1);
+            note.replies.push(TaskReply {
+                id,
+                author,
                 body: body.to_string(),
             });
             Ok(true)
@@ -1235,6 +1273,20 @@ mod tests {
             .unwrap();
         assert_eq!(reopened.notes, again.notes);
         assert!(reopened.evidence.is_none());
+        assert!(store.add_reply("missing", "回复").is_err());
+        assert!(store.add_reply("note-1", " ").is_err());
+        let replied = store.add_reply("note-1", " 同意先核对依据。 ").unwrap();
+        assert!(replied.evidence.is_none());
+        assert_eq!(replied.notes[0].replies.len(), 1);
+        assert_eq!(replied.notes[0].replies[0].id, "note-1-reply-1");
+        assert_eq!(replied.notes[0].replies[0].body, "同意先核对依据。");
+        assert!(replied.notes[1].replies.is_empty());
+        let reread = DocumentStore::at(store.path.parent().unwrap(), &replied.plan.task_id, 1)
+            .unwrap()
+            .snapshot()
+            .unwrap();
+        assert_eq!(reread.notes[0].replies, replied.notes[0].replies);
+        assert!(reread.evidence.is_none());
     }
 
     #[test]

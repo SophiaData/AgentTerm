@@ -906,6 +906,27 @@ pub fn add_task_note(
 }
 
 #[tauri::command(async)]
+pub fn add_task_note_reply(
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    note_id: String,
+    body: String,
+) -> Result<WorkbenchView, String> {
+    let (snapshot, store) = state.current_store(&task_id, generation, expected_revision, false)?;
+    let active = snapshot
+        .active
+        .as_ref()
+        .ok_or_else(|| "没有当前主任务".to_string())?;
+    if active.owner_id != state.owner_id {
+        return Err("任务归属待核实，当前仅可查看".into());
+    }
+    store.add_reply(&note_id, &body)?;
+    state.workbench()
+}
+
+#[tauri::command(async)]
 pub fn attach_task_plan(
     state: tauri::State<'_, TaskLedgerState>,
     projects: tauri::State<'_, ProjectStore>,

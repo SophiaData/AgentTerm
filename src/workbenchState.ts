@@ -62,10 +62,16 @@ export type TaskDocument = {
   sessionLinkHistory?: SessionLink[];
   notes?: TaskNote[];
 };
+export type TaskReply = {
+  id: string;
+  author: string;
+  body: string;
+};
 export type TaskNote = {
   id: string;
   author: string;
   body: string;
+  replies?: TaskReply[];
 };
 export type SessionLink = {
   id: string;

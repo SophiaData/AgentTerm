@@ -75,6 +75,7 @@ export function TaskCard({
   onDispatch,
   onStop,
   onAddNote,
+  onReply,
 }: {
   view: WorkbenchView;
   busy: boolean;
@@ -93,6 +94,7 @@ export function TaskCard({
   onDispatch: () => void;
   onStop: () => void;
   onAddNote?: (body: string) => void;
+  onReply?: (noteId: string, body: string) => void;
 }) {
   const [confirmation, setConfirmation] = useState<
     "cancel" | "release" | "complete" | null
@@ -100,6 +102,8 @@ export function TaskCard({
   const [openRunId, setOpenRunId] = useState<string | null>(null);
   const [runQuery, setRunQuery] = useState("");
   const [noteDraft, setNoteDraft] = useState("");
+  const [replyTo, setReplyTo] = useState<string | null>(null);
+  const [replyDraft, setReplyDraft] = useState("");
   const confirmationRef = useRef<HTMLElement>(null);
   useEffect(() => {
     if (confirmation) confirmationRef.current?.focus();
@@ -582,6 +586,62 @@ export function TaskCard({
                     <strong>{note.author}</strong>
                     <p>{note.body}</p>
                     <small>{note.id}</small>
+                    {note.replies?.length ? (
+                      <ul>
+                        {note.replies.map((reply) => (
+                          <li key={reply.id}>
+                            <strong>{reply.author}</strong>
+                            <p>{reply.body}</p>
+                            <small>{reply.id}</small>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                    {onReply ? (
+                      replyTo === note.id ? (
+                        <form
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            const body = replyDraft.trim();
+                            if (!body) return;
+                            onReply(note.id, body);
+                            setReplyDraft("");
+                            setReplyTo(null);
+                          }}
+                        >
+                          <label>
+                            回复这条留言
+                            <textarea
+                              name="reply"
+                              maxLength={1000}
+                              value={replyDraft}
+                              onChange={(event) =>
+                                setReplyDraft(event.target.value)
+                              }
+                            />
+                          </label>
+                          <button
+                            type="submit"
+                            className="ghost-button"
+                            disabled={busy || replyDraft.trim().length === 0}
+                          >
+                            保存回复
+                          </button>
+                        </form>
+                      ) : (
+                        <button
+                          type="button"
+                          className="ghost-button"
+                          disabled={busy}
+                          onClick={() => {
+                            setReplyTo(note.id);
+                            setReplyDraft("");
+                          }}
+                        >
+                          回复{note.id}
+                        </button>
+                      )
+                    ) : null}
                   </li>
                 ))}
               </ol>
@@ -1939,6 +1999,13 @@ export default function TaskWorkbench({
               "add_task_note",
               { ...ticket(), body },
               "留言已保存在这项任务上。",
+            )
+          }
+          onReply={(noteId, body) =>
+            void act(
+              "add_task_note_reply",
+              { ...ticket(), noteId, body },
+              "回复已保存在这条留言下。",
             )
           }
           onDispatch={() =>

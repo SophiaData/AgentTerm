@@ -95,6 +95,7 @@ pub fn run() {
             task_commands::attach_task_plan,
             task_commands::set_workbench_workflow,
             task_commands::add_task_note,
+            task_commands::add_task_note_reply,
             task_commands::reference_task_artifact,
             task_commands::associate_task_session,
             task_commands::reassociate_task_session_after_recovery,
