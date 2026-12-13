@@ -164,6 +164,18 @@ pub struct Document {
     /// empty field so hashes of documents written by older versions still match.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub session_link_history: Vec<SessionLink>,
+    /// Local remarks bound to this task. They are not execution records and
+    /// never create an evidence gate.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<TaskNote>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskNote {
+    pub id: String,
+    pub author: String,
+    pub body: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -271,6 +283,7 @@ impl DocumentStore {
             evidence: None,
             session_link: None,
             session_link_history: Vec::new(),
+            notes: Vec::new(),
         };
         let line = encoded_record(&document)?;
         let mut bytes = Vec::with_capacity(HEADER.len() + line.len());
@@ -294,6 +307,27 @@ impl DocumentStore {
             }
             document.workflow = Some(workflow);
             document.evidence = None;
+            Ok(true)
+        })
+    }
+
+    /// Appends one local remark. Does not change the ledger phase or write an
+    /// evidence gate. A blank or oversized body is rejected and nothing is stored.
+    pub fn add_note(&self, body: &str) -> Result<Document, String> {
+        let body = body.trim();
+        if !text(body, 2000) {
+            return Err("留言不能为空，也不能超过 2000 字节".into());
+        }
+        self.update(|document| {
+            if document.notes.len() >= 50 {
+                return Err("这项任务的留言已经达到 50 条".into());
+            }
+            let id = format!("note-{}", document.notes.len() + 1);
+            document.notes.push(TaskNote {
+                id,
+                author: document.plan.owner.clone(),
+                body: body.to_string(),
+            });
             Ok(true)
         })
     }
@@ -1178,6 +1212,29 @@ mod tests {
                 .workflow,
             saved.workflow
         );
+    }
+
+    #[test]
+    fn note_is_bound_to_the_task_and_does_not_write_evidence() {
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        assert!(store.add_note("  ").is_err());
+        assert!(store.add_note(&"x".repeat(2001)).is_err());
+        let saved = store.add_note("  先核对依据，再决定是否重做。  ").unwrap();
+        assert!(saved.evidence.is_none());
+        assert_eq!(saved.notes.len(), 1);
+        assert_eq!(saved.notes[0].id, "note-1");
+        assert_eq!(saved.notes[0].author, "owner");
+        assert_eq!(saved.notes[0].body, "先核对依据，再决定是否重做。");
+        let again = store.add_note("第二条只属于这项任务").unwrap();
+        assert_eq!(again.notes[1].id, "note-2");
+        assert!(again.evidence.is_none());
+        let reopened = DocumentStore::at(store.path.parent().unwrap(), &again.plan.task_id, 1)
+            .unwrap()
+            .snapshot()
+            .unwrap();
+        assert_eq!(reopened.notes, again.notes);
+        assert!(reopened.evidence.is_none());
     }
 
     #[test]

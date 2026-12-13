@@ -263,6 +263,49 @@ describe("task workbench", () => {
     expect(screen.getByText("没有匹配的执行记录")).toBeTruthy();
   });
 
+  it("shows a note bound to this task and does not treat it as evidence", () => {
+    const current = view();
+    const saved = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(saved).toContain("还没有留给这项任务的话");
+    expect(saved).toContain("这不是执行记录，也不会让证据闸门通过");
+    expect(saved).toContain("尚未生成证据闸门");
+    current.document!.notes = [
+      {
+        id: "note-1",
+        author: "数据工程师",
+        body: "先核对依据，再决定是否重做。",
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(html).toContain("先核对依据，再决定是否重做。");
+    expect(html).toContain("note-1");
+    expect(html).toContain("尚未生成证据闸门");
+    expect(html).not.toContain("证据已绑定");
+    const onAddNote = vi.fn();
+    render(
+      <TaskCard
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        onAddNote={onAddNote}
+      />,
+    );
+    act(() => {
+      fireEvent.change(screen.getByLabelText("留给这项任务的话"), {
+        target: { value: "第二条只属于这项任务" },
+      });
+    });
+    act(() => {
+      screen.getByRole("button", { name: "保存留言" }).click();
+    });
+    expect(onAddNote).toHaveBeenCalledWith("第二条只属于这项任务");
+  });
+
   it("renders a separate FIFO queue slice without bypass actions", () => {
     const html = renderToStaticMarkup(
       <QueueList

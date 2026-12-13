@@ -74,6 +74,7 @@ export function TaskCard({
   onReassociateSession,
   onDispatch,
   onStop,
+  onAddNote,
 }: {
   view: WorkbenchView;
   busy: boolean;
@@ -91,12 +92,14 @@ export function TaskCard({
   onReassociateSession: () => void;
   onDispatch: () => void;
   onStop: () => void;
+  onAddNote?: (body: string) => void;
 }) {
   const [confirmation, setConfirmation] = useState<
     "cancel" | "release" | "complete" | null
   >(null);
   const [openRunId, setOpenRunId] = useState<string | null>(null);
   const [runQuery, setRunQuery] = useState("");
+  const [noteDraft, setNoteDraft] = useState("");
   const confirmationRef = useRef<HTMLElement>(null);
   useEffect(() => {
     if (confirmation) confirmationRef.current?.focus();
@@ -563,6 +566,56 @@ export function TaskCard({
                     : "只有执行、验收、计划和交付文件版本一致时，系统才允许释放任务。"}
               </p>
             </section>
+          </section>
+          <section className="task-section" aria-label="本地留言">
+            <div className="section-heading">
+              <h3>本地留言</h3>
+              <span className="section-caption">只属于这项任务</span>
+            </div>
+            <p className="tool-detail">
+              这不是执行记录，也不会让证据闸门通过。
+            </p>
+            {document.notes?.length ? (
+              <ol>
+                {document.notes.map((note) => (
+                  <li key={note.id}>
+                    <strong>{note.author}</strong>
+                    <p>{note.body}</p>
+                    <small>{note.id}</small>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <p>还没有留给这项任务的话</p>
+            )}
+            {onAddNote ? (
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const body = noteDraft.trim();
+                  if (!body) return;
+                  onAddNote(body);
+                  setNoteDraft("");
+                }}
+              >
+                <label>
+                  留给这项任务的话
+                  <textarea
+                    name="note"
+                    maxLength={1000}
+                    value={noteDraft}
+                    onChange={(event) => setNoteDraft(event.target.value)}
+                  />
+                </label>
+                <button
+                  type="submit"
+                  className="ghost-button"
+                  disabled={busy || noteDraft.trim().length === 0}
+                >
+                  保存留言
+                </button>
+              </form>
+            ) : null}
           </section>
           <section className="task-section" aria-labelledby="artifacts-title">
             <div className="section-heading">
@@ -1879,6 +1932,13 @@ export default function TaskWorkbench({
                 sessionId: currentSession?.id,
               },
               "已关联当前会话，原关联记录保留；可明确启动新的执行尝试。",
+            )
+          }
+          onAddNote={(body) =>
+            void act(
+              "add_task_note",
+              { ...ticket(), body },
+              "留言已保存在这项任务上。",
             )
           }
           onDispatch={() =>

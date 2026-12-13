@@ -60,6 +60,12 @@ export type TaskDocument = {
   artifacts: Artifact[];
   sessionLink?: SessionLink | null;
   sessionLinkHistory?: SessionLink[];
+  notes?: TaskNote[];
+};
+export type TaskNote = {
+  id: string;
+  author: string;
+  body: string;
 };
 export type SessionLink = {
   id: string;
