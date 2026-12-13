@@ -344,7 +344,7 @@ impl DocumentStore {
     }
     pub fn snapshot(&self) -> Result<Document, String> {
         let _guard = self.lock(false)?;
-        read(&mut self.open()?)
+        read_visible(&mut self.open()?)
     }
     pub fn workflow(&self) -> Result<Option<WorkflowSpec>, String> {
         Ok(self.snapshot()?.workflow)
@@ -1040,6 +1040,16 @@ fn validate_document(document: &Document) -> Result<(), String> {
     Ok(())
 }
 fn read(file: &mut File) -> Result<Document, String> {
+    read_with(file, false)
+}
+
+/// A trailing partial line is ignored so a crash during the next append does
+/// not hide the last complete document. A damaged complete line still fails.
+fn read_visible(file: &mut File) -> Result<Document, String> {
+    read_with(file, true)
+}
+
+fn read_with(file: &mut File, allow_torn_tail: bool) -> Result<Document, String> {
     if file.metadata().map_err(io_error)?.len() > JOURNAL_LIMIT {
         return Err(invalid());
     }
@@ -1048,10 +1058,20 @@ fn read(file: &mut File) -> Result<Document, String> {
     file.take(JOURNAL_LIMIT + 1)
         .read_to_end(&mut bytes)
         .map_err(io_error)?;
-    let text = std::str::from_utf8(&bytes).map_err(io_error)?;
-    if bytes.len() as u64 > JOURNAL_LIMIT || !text.starts_with(HEADER) || !text.ends_with('\n') {
+    if bytes.len() as u64 > JOURNAL_LIMIT || !bytes.starts_with(HEADER.as_bytes()) {
         return Err(invalid());
     }
+    let mut end = bytes.len();
+    if !bytes.ends_with(b"\n") {
+        if !allow_torn_tail {
+            return Err(invalid());
+        }
+        match bytes.iter().rposition(|byte| *byte == b'\n') {
+            Some(newline) if newline + 1 >= HEADER.len() => end = newline + 1,
+            _ => return Err(invalid()),
+        }
+    }
+    let text = std::str::from_utf8(&bytes[..end]).map_err(io_error)?;
     let mut last: Option<Document> = None;
     for line in text[HEADER.len()..].lines() {
         if line.len() > RECORD_LIMIT {
@@ -1065,7 +1085,7 @@ fn read(file: &mut File) -> Result<Document, String> {
         }
         if let Some(before) = &last {
             if record.document.revision != before.revision + 1
-                || record.document.plan != before.plan
+                || !plan_identity_preserved(&before.plan, &record.document.plan)
                 || !session_link_history_preserved(before, &record.document)
                 || !before.events.iter().all(|old| {
                     record
@@ -1091,6 +1111,16 @@ fn read(file: &mut File) -> Result<Document, String> {
     }
     last.ok_or_else(invalid)
 }
+/// Goal and scope can be revised. The task, project, owner, output, and steps stay.
+fn plan_identity_preserved(before: &TaskPlan, current: &TaskPlan) -> bool {
+    before.task_id == current.task_id
+        && before.generation == current.generation
+        && before.project_id == current.project_id
+        && before.owner == current.owner
+        && before.output_dir == current.output_dir
+        && before.steps == current.steps
+}
+
 fn session_link_history_preserved(old: &Document, current: &Document) -> bool {
     if old.session_link == current.session_link {
         return old.session_link_history == current.session_link_history;
@@ -1292,7 +1322,54 @@ mod tests {
         assert_eq!(revised.plan.goal, "修订后的目标只留在这项任务");
         assert_eq!(revised.plan.scope, "修订范围不派发");
         assert!(revised.evidence.is_none());
+        let reread = store.snapshot().unwrap();
+        assert_eq!(reread.plan.goal, "修订后的目标只留在这项任务");
+        assert_eq!(reread.plan.scope, "修订范围不派发");
+        assert_eq!(reread.plan.task_id, revised.plan.task_id);
+        assert!(reread.evidence.is_none());
         assert!(store.revise_plan_text("  ", "修订范围不派发").is_err());
+    }
+
+    #[test]
+    fn reread_rejects_a_line_that_changes_the_task() {
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        let mut changed = store.snapshot().unwrap();
+        changed.revision += 1;
+        changed.plan.task_id = "other-task".into();
+        let encoded = serde_json::to_vec(&changed).unwrap();
+        let mut line = serde_json::to_vec(&serde_json::json!({
+            "document": changed,
+            "sha256": hash(&encoded),
+        }))
+        .unwrap();
+        line.push(b'\n');
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&store.path)
+            .unwrap()
+            .write_all(&line)
+            .unwrap();
+        assert!(store.snapshot().is_err());
+    }
+
+    #[test]
+    fn torn_tail_stays_visible_and_cannot_be_revised() {
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&store.path)
+            .unwrap()
+            .write_all(b"{\"torn\":")
+            .unwrap();
+        assert_eq!(store.snapshot().unwrap().plan.goal, "核对草稿");
+        assert!(
+            store
+                .revise_plan_text("修订后的目标只留在这项任务", "修订范围不派发")
+                .is_err()
+        );
+        assert_eq!(store.snapshot().unwrap().plan.goal, "核对草稿");
     }
 
     fn fixture() -> (DocumentStore, TaskPlan) {
