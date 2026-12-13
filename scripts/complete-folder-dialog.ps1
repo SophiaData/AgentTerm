@@ -161,18 +161,20 @@ function Write-Locations($handle) {
 Add-Type -AssemblyName System.Windows.Forms
 $foreground = [AgentTermWindows]::SetForegroundWindow($chosen.Handle)
 Write-Output "FOREGROUND $foreground"
-if ($foreground) {
+function Send-Address {
+    param($FolderPath, $IsForeground)
+    if (-not $IsForeground) { return }
     $keys = {
-        param($FolderPath)
+        param($Path)
         Add-Type -AssemblyName System.Windows.Forms
         Start-Sleep -Milliseconds 300
         [System.Windows.Forms.SendKeys]::SendWait("%d")
         Start-Sleep -Milliseconds 200
         [System.Windows.Forms.SendKeys]::SendWait("^a")
-        [System.Windows.Forms.SendKeys]::SendWait($FolderPath)
+        [System.Windows.Forms.SendKeys]::SendWait($Path)
         [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
     }
-    $job = Start-Job -ScriptBlock $keys -ArgumentList $Folder
+    $job = Start-Job -ScriptBlock $keys -ArgumentList $FolderPath
     if (Wait-Job $job -Timeout 8) {
         Write-Output "ADDRESS_ENTER"
     } else {
@@ -181,13 +183,31 @@ if ($foreground) {
     }
     Remove-Job $job -Force
 }
+Send-Address $Folder $foreground
 if (-not [AgentTermWindows]::IsWindowVisible($chosen.Handle)) {
     Write-Output "DIALOG_CLOSED_BY_NAVIGATION"
     exit 0
 }
 Write-Locations $chosen.Handle
 $navigated = @([AgentTermWindows]::ChildLabels($chosen.Handle) | Where-Object { $_ -like "*$Folder*" })
+if ($navigated.Count -eq 0 -and [AgentTermWindows]::IsWindowVisible($chosen.Handle)) {
+    Write-Output "NAVIGATION_RETRY"
+    Send-Address $Folder $foreground
+    Start-Sleep -Milliseconds 400
+    Write-Locations $chosen.Handle
+    $navigated = @([AgentTermWindows]::ChildLabels($chosen.Handle) | Where-Object { $_ -like "*$Folder*" })
+}
 if ($navigated.Count -gt 0) { Write-Output "NAVIGATED" } else { Write-Output "NAVIGATION_FAILED" }
+if ($navigated.Count -eq 0) {
+    $cancel = $children | Where-Object { $_.Id -eq 2 -and $_.Class -eq "Button" } | Select-Object -First 1
+    if ($cancel) {
+        [void][AgentTermWindows]::SendMessage($cancel.Handle, 0x00F5, [IntPtr]::Zero, $null)
+    }
+    [void][AgentTermWindows]::PostMessage($chosen.Handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 400
+    Write-Output "DIALOG_CANCELLED_WITHOUT_FOLDER"
+    exit 1
+}
 [void][AgentTermWindows]::SendMessage($accept.Handle, 0x00F5, [IntPtr]::Zero, $null)
 $closed = $false
 $closeDeadline = (Get-Date).AddSeconds(5)
