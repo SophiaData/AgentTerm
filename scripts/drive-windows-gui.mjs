@@ -83,6 +83,14 @@ function durationsForNode(nodeName) {
   return recordedDurations(events);
 }
 
+function fixtureNotModelKept(text) {
+  const fixture = text.includes("ci-fixture-cli");
+  const label = text.includes("这次启动的是检查夹具，不是模型成功。");
+  if (text.includes("模型已成功")) return false;
+  if (fixture) return label;
+  return !label;
+}
+
 function timingTextKept(text, durations) {
   if (!text.includes("没有工具级步骤")) return false;
   if (text.includes("工具步骤：") || text.includes("费用：")) return false;
@@ -995,7 +1003,8 @@ try {
     runRecordText.includes("没有请求停止") &&
     runRecordText.includes("已确认退出") &&
     runRecordText.includes("原因：进程正常退出，工作流节点完成") &&
-    timingTextKept(runRecordText, durationsForNode("汇总 Bot"));
+    timingTextKept(runRecordText, durationsForNode("汇总 Bot")) &&
+    fixtureNotModelKept(runRecordText);
   record(
     "run-record",
     runOpened ? "opened" : "not-opened",
@@ -2030,7 +2039,8 @@ try {
           openedText.includes("这次记录没有记下启动进程")) &&
         (openedText.includes("停止记录") ||
           openedText.includes("这次记录没有停下进程的记录")) &&
-        timingTextKept(openedText, durationsForNode("旁路 Bot"));
+        timingTextKept(openedText, durationsForNode("旁路 Bot")) &&
+        fixtureNotModelKept(openedText);
       record(
         "board-open",
         boardOpenKept ? "kept" : "missing",

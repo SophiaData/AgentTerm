@@ -299,11 +299,15 @@ function LaunchIdentity({
     return <p>这次记录没有记下启动进程。</p>;
   }
   const token = launch.processIdentity.startToken?.trim();
+  const fixture = launch.processIdentity.executable.includes("ci-fixture-cli");
   return (
-    <p>
-      启动进程：{launch.processIdentity.executable}。进程号{" "}
-      {launch.processIdentity.pid}。{token ? `启动标记：${token}。` : ""}
-    </p>
+    <>
+      <p>
+        启动进程：{launch.processIdentity.executable}。进程号{" "}
+        {launch.processIdentity.pid}。{token ? `启动标记：${token}。` : ""}
+      </p>
+      {fixture ? <p>这次启动的是检查夹具，不是模型成功。</p> : null}
+    </>
   );
 }
 
