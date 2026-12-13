@@ -1742,6 +1742,8 @@ try {
   );
   let watchRestarted = false;
   let queueRestarted = false;
+  let noteRestarted = false;
+  let runLinesKept = false;
   if (!watchWasKept) {
     record(
       "watch-restart",
@@ -1822,11 +1824,20 @@ try {
         reopenedBoard.includes(revisedGoal) &&
         reopenedBoard.includes(nextGoal) &&
         reopenedBoard.includes("排队中");
+      noteRestarted =
+        reopenedBoard.includes(noteBody) && reopenedBoard.includes(replyBody);
       record(
         "queue-restart",
         queueRestarted ? "kept" : "missing",
         queueRestarted
           ? `${queueSlice} 排队中`
+          : `unloaded=${reopenedBoard.slice(0, 180)}`,
+      );
+      record(
+        "note-restart",
+        noteRestarted ? "kept" : "missing",
+        noteRestarted
+          ? `${noteBody} ${replyBody}`
           : `unloaded=${reopenedBoard.slice(0, 180)}`,
       );
       let consoleAgain = null;
@@ -1866,6 +1877,24 @@ try {
           if (restartWatch.includes("正在留意这项任务")) break;
           await sleep(500);
         }
+        const lines = await wd("POST", `/session/${session}/execute/sync`, {
+          script:
+            "const card = document.querySelector('.task-card'); return card ? card.innerText.replace(/\\s+/g, ' ') : '';",
+          args: [],
+        });
+        const lineText = String(lines.json?.value || "");
+        runLinesKept =
+          lineText.includes("记录的开始") && lineText.includes("记录的结果");
+        record(
+          "run-lines",
+          runLinesKept ? "kept" : "missing",
+          runLinesKept
+            ? lineText.slice(
+                Math.max(0, lineText.indexOf("记录的开始")),
+                Math.max(0, lineText.indexOf("记录的开始")) + 80,
+              )
+            : `card=${lineText.slice(0, 180)}`,
+        );
         if (!restartWatch) {
           const body = await wd("POST", `/session/${session}/execute/sync`, {
             script:
@@ -2036,7 +2065,7 @@ try {
     (step) => step.name === "run-stop" && step.result === "stored",
   );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} note-restart=${noteRestarted} run-lines=${runLinesKept} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -2065,6 +2094,8 @@ try {
     watchRestarted &&
     watchStored &&
     queueRestarted &&
+    noteRestarted &&
+    runLinesKept &&
     artifactRecorded &&
     artifactContent &&
     artifactStored &&

@@ -34,6 +34,37 @@ import {
   type WorkbenchView,
 } from "./workbenchState";
 
+export function SavedDiscussion({
+  notes,
+}: {
+  notes: {
+    id: string;
+    author: string;
+    body: string;
+    replies?: { id: string; author: string; body: string }[];
+  }[];
+}) {
+  if (notes.length === 0) return null;
+  return (
+    <section className="bot-discussion" aria-label="任务留言">
+      <h2>本地留言</h2>
+      <ol>
+        {notes.map((note) => (
+          <li key={note.id}>
+            <strong>{note.author}</strong>
+            <p>{note.body}</p>
+            {note.replies?.map((reply) => (
+              <p key={reply.id}>
+                {reply.author}：{reply.body}
+              </p>
+            ))}
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
 function recordedStart(
   events: AttemptEvent[],
   attemptId: string,
@@ -2044,6 +2075,7 @@ export default function TaskWorkbench({
             ))}
           </section>
         ) : null}
+        <SavedDiscussion notes={document?.notes ?? []} />
         <section className="bot-canvas" aria-label="可编辑 Bot 画布">
           <div className="bot-canvas-toolbar">
             <label>

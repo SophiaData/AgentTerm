@@ -13,6 +13,7 @@ import TaskWorkbench, {
   PlanForm,
   QueueList,
   QueueRegistration,
+  SavedDiscussion,
   TaskCard,
 } from "./TaskWorkbench";
 
@@ -138,6 +139,31 @@ describe("task workbench", () => {
     expect(html).toContain("汇总 Bot");
     expect(html).toContain("结果待核实");
     expect(html).toContain("尚未开始");
+  });
+
+  it("shows the saved discussion on the task board", () => {
+    const html = renderToStaticMarkup(
+      <SavedDiscussion
+        notes={[
+          {
+            id: "note-1",
+            author: "主 Agent",
+            body: "这条留言只属于当前任务",
+            replies: [
+              {
+                id: "note-1-reply-1",
+                author: "主 Agent",
+                body: "这条回复挂在同一条留言下",
+              },
+            ],
+          },
+        ]}
+      />,
+    );
+    expect(html).toContain("这条留言只属于当前任务");
+    expect(html).toContain("这条回复挂在同一条留言下");
+    expect(html).not.toContain("耗时");
+    expect(html).not.toContain("费用");
   });
 
   it("lists saved reports by the stored upstream ids", () => {
