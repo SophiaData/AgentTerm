@@ -303,6 +303,68 @@ describe("task workbench", () => {
     expect(html).not.toContain("费用");
   });
 
+  it("cancels a queued item from the board with the revision read at save time", async () => {
+    const queued = {
+      position: 1,
+      state: "queued",
+      taskId: "task-2",
+      requestId: "request-2",
+      summary: "下一项只登记不执行",
+    };
+    const stale = view();
+    stale.ledger.revision = 5;
+    stale.queue = [queued];
+    const fresh = view();
+    fresh.ledger.revision = 11;
+    fresh.queue = [queued];
+    const cleared = view();
+    cleared.ledger.revision = 12;
+    cleared.queue = [];
+    let snapshots = 0;
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "cancel_queued_workbench_task") return cleared;
+      if (command === "workbench_snapshot") {
+        snapshots += 1;
+        return snapshots === 1 ? stale : fresh;
+      }
+      return fresh;
+    });
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "取消这项排队" }),
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "确认取消这项排队" }));
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "cancel_queued_workbench_task",
+      expect.objectContaining({
+        taskId: "task-2",
+        requestId: "request-2",
+        expectedRevision: 11,
+      }),
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      "cancel_queued_workbench_task",
+      expect.objectContaining({ expectedRevision: 5 }),
+    );
+    expect(
+      screen.getByText("已取消排队，任务文档和历史记录仍然保留。"),
+    ).toBeTruthy();
+  });
+
   it("shows the saved execution order on the board", () => {
     const html = renderToStaticMarkup(
       <BoardRecord

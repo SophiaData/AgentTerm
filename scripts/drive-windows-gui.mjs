@@ -1748,6 +1748,7 @@ try {
   let boardNoteRestarted = false;
   let boardReplyRestarted = false;
   let boardLinesKept = false;
+  let boardCancelKept = false;
   let runLinesKept = false;
   if (!watchWasKept) {
     record(
@@ -1979,6 +1980,67 @@ try {
           ? `${boardReplyBody} evidence=null`
           : `http=${replyOpen.status}/${replyTyped.status}/${replySaved.status} seen=${replySeen.slice(0, 180)} file=${replyDocument ? "stored" : "missing"}`,
       );
+      const cancelOpen = await clickButton(
+        session,
+        "//button[normalize-space()='取消这项排队']",
+      );
+      const cancelConfirm = await clickButton(
+        session,
+        "//button[normalize-space()='确认取消这项排队']",
+      );
+      let cancelSeen = "";
+      const cancelDeadline = Date.now() + 10000;
+      while (Date.now() < cancelDeadline) {
+        const read = await wd("POST", `/session/${session}/execute/sync`, {
+          script:
+            "return document.body ? document.body.innerText.replace(/\\s+/g, ' ') : '';",
+          args: [],
+        });
+        cancelSeen = String(read.json?.value || "");
+        if (
+          cancelSeen.includes("已取消排队") &&
+          !cancelSeen.includes(nextGoal)
+        ) {
+          break;
+        }
+        await sleep(400);
+      }
+      const cancelFiles = [
+        ...persistedTaskFiles(path.join(root, "localappdata")),
+        ...persistedTaskFiles(path.join(root, "appdata")),
+        ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Local"),
+        ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Roaming"),
+      ];
+      const ledger = cancelFiles.find(
+        (file) => file.name === "agentterm-main-task-ledger.log",
+      );
+      const ledgerLines = String(ledger?.text || "")
+        .split(/\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.includes("\t"));
+      const latestLedger = ledgerLines.at(-1) || "";
+      const primaryAfterCancel = latestTaskDocuments(cancelFiles).find(
+        ({ document }) =>
+          String(document.plan?.goal || "").includes(revisedGoal),
+      );
+      boardCancelKept =
+        queueRestarted &&
+        cancelOpen.status === 200 &&
+        cancelConfirm.status === 200 &&
+        cancelSeen.includes("已取消排队，任务文档和历史记录仍然保留。") &&
+        cancelSeen.includes(revisedGoal) &&
+        !cancelSeen.includes(nextGoal) &&
+        ledgerLines.some((line) => line.includes(queuedHex)) &&
+        !latestLedger.includes(queuedHex) &&
+        Boolean(primaryAfterCancel) &&
+        !primaryAfterCancel.document.evidence;
+      record(
+        "board-cancel",
+        boardCancelKept ? "kept" : "missing",
+        boardCancelKept
+          ? "已取消排队 evidence=null"
+          : `http=${cancelOpen.status}/${cancelConfirm.status} seen=${cancelSeen.slice(0, 180)} latestHasQueue=${latestLedger.includes(queuedHex)}`,
+      );
       let consoleAgain = null;
       const consoleAgainDeadline = Date.now() + 30000;
       if (taskLoaded) {
@@ -2204,7 +2266,7 @@ try {
     (step) => step.name === "run-stop" && step.result === "stored",
   );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} note-restart=${noteRestarted} board-note=${boardNoteRestarted} board-reply=${boardReplyRestarted} board-lines=${boardLinesKept} run-lines=${runLinesKept} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} note-restart=${noteRestarted} board-note=${boardNoteRestarted} board-reply=${boardReplyRestarted} board-lines=${boardLinesKept} board-cancel=${boardCancelKept} run-lines=${runLinesKept} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -2237,6 +2299,7 @@ try {
     boardNoteRestarted &&
     boardReplyRestarted &&
     boardLinesKept &&
+    boardCancelKept &&
     runLinesKept &&
     artifactRecorded &&
     artifactContent &&

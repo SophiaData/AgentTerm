@@ -1770,6 +1770,7 @@ export default function TaskWorkbench({
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [boardNote, setBoardNote] = useState("");
+  const [cancelRequestId, setCancelRequestId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -2100,6 +2101,49 @@ export default function TaskWorkbench({
       if (mounted.current) setBusy(false);
     }
   }
+  async function saveBoardCancel(item: QueueItem) {
+    if (mutation.current || reading.current || item.state !== "queued") return;
+    mutation.current = true;
+    setBusy(true);
+    setActionError(null);
+    setNotice(null);
+    order.current.next();
+    try {
+      const fresh: unknown = await invoke("workbench_snapshot");
+      if (!mounted.current) return;
+      if (!isWorkbenchSnapshot(fresh)) {
+        setActionError("没有当前任务状态");
+        return;
+      }
+      const still = (fresh.queue ?? []).find(
+        (queued) =>
+          queued.taskId === item.taskId &&
+          queued.requestId === item.requestId &&
+          queued.state === "queued",
+      );
+      if (!still) {
+        setActionError("这项排队已经不在");
+        return;
+      }
+      const result: unknown = await invoke("cancel_queued_workbench_task", {
+        taskId: still.taskId,
+        requestId: still.requestId,
+        expectedRevision: fresh.ledger.revision,
+      });
+      if (!mounted.current) return;
+      if (isWorkbenchSnapshot(result)) {
+        setView((previous) => acceptSnapshot(previous, result));
+      }
+      setCancelRequestId(null);
+      setNotice("已取消排队，任务文档和历史记录仍然保留。");
+      await load();
+    } catch (cause) {
+      if (mounted.current) setActionError(message(cause));
+    } finally {
+      mutation.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
   async function showPreview(id: string) {
     if (mutation.current || reading.current) return;
     mutation.current = true;
@@ -2222,10 +2266,41 @@ export default function TaskWorkbench({
           <section className="bot-queue" aria-label="排队中的 Bot 任务">
             <strong>排队中</strong>
             {queue.map((item) => (
-              <button key={item.requestId} onClick={onOpenBoardCard}>
-                <span>{item.summary || item.taskId}</span>
-                <small>{queueStateLabel(item.state)}</small>
-              </button>
+              <div key={item.requestId}>
+                <button type="button" onClick={onOpenBoardCard}>
+                  <span>{item.summary || item.taskId}</span>
+                  <small>{queueStateLabel(item.state)}</small>
+                </button>
+                {item.state === "queued" ? (
+                  cancelRequestId === item.requestId ? (
+                    <div aria-label="取消这项排队确认">
+                      <p>只取消这项排队，不删除任务文档，也不启动执行。</p>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setCancelRequestId(null)}
+                      >
+                        仍保留排队
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void saveBoardCancel(item)}
+                      >
+                        确认取消这项排队
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setCancelRequestId(item.requestId)}
+                    >
+                      取消这项排队
+                    </button>
+                  )
+                ) : null}
+              </div>
             ))}
           </section>
         ) : null}
