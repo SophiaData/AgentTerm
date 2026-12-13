@@ -951,6 +951,39 @@ describe("task workbench", () => {
     );
     expect(codexHtml).not.toContain("开始受控执行");
   });
+  it("starts controlled execution from the create-and-dispatch steps", () => {
+    const onDispatch = vi.fn();
+    const current = view();
+    current.ledger.active!.phase = "reserved";
+    current.document!.sessionLink = {
+      id: "session-1",
+      toolId: "claude",
+      toolName: "Claude Code",
+      projectPath: "/project",
+    };
+    render(
+      <TaskCard
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        currentSession={{
+          id: "session-1",
+          toolId: "claude",
+          toolName: "Claude Code",
+          projectPath: "/project",
+        }}
+        onDispatch={onDispatch}
+      />,
+    );
+    const panel = screen.getByRole("region", { name: "创建与派发" });
+    expect(panel.textContent).toContain("保存计划不会派发");
+    expect(panel.textContent).toContain("登记到队列不是派发");
+    act(() => {
+      screen.getByRole("button", { name: "开始受控执行" }).click();
+    });
+    expect(onDispatch).toHaveBeenCalledTimes(1);
+  });
   it("recovery keeps read access but hides reference and cancellation actions", () => {
     const current = view();
     current.ledger.active!.recoveryRequired = true;

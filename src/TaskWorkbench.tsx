@@ -199,16 +199,6 @@ export function TaskCard({
                   : "打开同一项目下的 CLI 会话后，可在这里明确关联。"}
             </p>
           </div>
-          {canAssociateSession ? (
-            <button
-              type="button"
-              className="ghost-button"
-              disabled={busy}
-              onClick={onAssociateSession}
-            >
-              关联当前会话
-            </button>
-          ) : null}
           {canReassociate ? (
             <div>
               <p>
@@ -241,14 +231,49 @@ export function TaskCard({
       {document ? (
         <section className="task-notice" aria-label="创建与派发">
           <h3>创建与派发</h3>
-          <p>创建：计划已保存。保存计划不会派发。</p>
-          <p>
-            派发：
-            {isReservation(active.phase)
-              ? "尚未开始。受控执行要单独确认。"
-              : "已经离开未开始状态。这不是再创建一项任务。"}
-            登记到队列不是派发。
-          </p>
+          <ol>
+            <li>
+              <strong>创建</strong>
+              <p>计划已保存。保存计划不会派发。</p>
+            </li>
+            <li>
+              <strong>关联</strong>
+              {canAssociateSession ? (
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={busy}
+                  onClick={onAssociateSession}
+                >
+                  关联当前会话
+                </button>
+              ) : sessionLink ? (
+                <p>已关联 {sessionLink.toolName}。关联不会派发。</p>
+              ) : (
+                <p>先打开同一项目的 CLI 会话，再关联。关联不会派发。</p>
+              )}
+            </li>
+            <li>
+              <strong>派发</strong>
+              {canDispatch ? (
+                <>
+                  <button
+                    type="button"
+                    className="primary-button"
+                    disabled={busy}
+                    onClick={onDispatch}
+                  >
+                    {busy ? "正在执行受控接力…" : "开始受控执行"}
+                  </button>
+                  <p>登记到队列不是派发。</p>
+                </>
+              ) : isReservation(active.phase) ? (
+                <p>尚未派发。登记到队列不是派发。</p>
+              ) : (
+                <p>已经离开未开始状态。登记到队列不是派发。</p>
+              )}
+            </li>
+          </ol>
         </section>
       ) : null}
       {active.recoveryRequired ? (
@@ -381,19 +406,10 @@ export function TaskCard({
               ? "受控执行会按执行 Agent → 验收 Agent 顺序运行，只使用受限的本地只读 relay；当前终端不会被接管。"
               : "你可以在这里查看计划、添加已有文件并核对版本。"}
           </p>
-          {canDispatch ? (
-            <div className="action-row">
-              <button
-                type="button"
-                className="primary-button"
-                disabled={busy}
-                onClick={onDispatch}
-              >
-                {busy ? "正在执行受控接力…" : "开始受控执行"}
-              </button>
-              <span>执行结果会回写任务记录，仍需人工核对验收意见。</span>
-            </div>
-          ) : document && sessionLink && isReservation(active.phase) ? (
+          {document &&
+          sessionLink &&
+          isReservation(active.phase) &&
+          !canDispatch ? (
             <p className="tool-detail">
               选择已关联且仍运行中的 Claude Code 会话后，才会显示受控执行入口。
             </p>
