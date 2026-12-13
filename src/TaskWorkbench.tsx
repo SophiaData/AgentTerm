@@ -1684,6 +1684,7 @@ export default function TaskWorkbench({
   }, [view, readError, onBoardView]);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [boardNote, setBoardNote] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -1946,6 +1947,40 @@ export default function TaskWorkbench({
       expectedRevision: view.ledger.revision,
     };
   }
+  async function saveBoardNote(body: string) {
+    if (mutation.current || reading.current) return;
+    mutation.current = true;
+    setBusy(true);
+    setActionError(null);
+    setNotice(null);
+    order.current.next();
+    try {
+      const fresh: unknown = await invoke("workbench_snapshot");
+      if (!mounted.current) return;
+      if (!isWorkbenchSnapshot(fresh) || !fresh.ledger.active) {
+        setActionError("没有当前主任务");
+        return;
+      }
+      const result: unknown = await invoke("add_task_note", {
+        taskId: fresh.ledger.active.taskId,
+        generation: fresh.ledger.generation,
+        expectedRevision: fresh.ledger.revision,
+        body,
+      });
+      if (!mounted.current) return;
+      if (isWorkbenchSnapshot(result)) {
+        setView((previous) => acceptSnapshot(previous, result));
+      }
+      setBoardNote("");
+      setNotice("留言已记在这项任务上。");
+      await load();
+    } catch (cause) {
+      if (mounted.current) setActionError(message(cause));
+    } finally {
+      mutation.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
   async function showPreview(id: string) {
     if (mutation.current || reading.current) return;
     mutation.current = true;
@@ -2076,6 +2111,36 @@ export default function TaskWorkbench({
           </section>
         ) : null}
         <SavedDiscussion notes={document?.notes ?? []} />
+        {document?.watch?.watching ? (
+          <p>正在留意这项任务。留意不会启动执行，也不会生成证据闸门。</p>
+        ) : null}
+        {document && active ? (
+          <form
+            aria-label="在画布写留言"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const body = boardNote.trim();
+              if (!body || busy) return;
+              void saveBoardNote(body);
+            }}
+          >
+            <label>
+              补充留言
+              <textarea
+                name="board-note"
+                maxLength={2000}
+                value={boardNote}
+                onChange={(event) => setBoardNote(event.target.value)}
+              />
+            </label>
+            <button
+              type="submit"
+              disabled={busy || boardNote.trim().length === 0}
+            >
+              记到这项任务
+            </button>
+          </form>
+        ) : null}
         <section className="bot-canvas" aria-label="可编辑 Bot 画布">
           <div className="bot-canvas-toolbar">
             <label>

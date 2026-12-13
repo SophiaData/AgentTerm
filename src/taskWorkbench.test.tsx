@@ -141,6 +141,68 @@ describe("task workbench", () => {
     expect(html).toContain("尚未开始");
   });
 
+  it("writes a board note with the revision read at save time", async () => {
+    const stale = view();
+    stale.ledger.revision = 5;
+    stale.document!.watch = { watching: true };
+    const fresh = view();
+    fresh.ledger.revision = 9;
+    fresh.document!.notes = [
+      {
+        id: "note-3",
+        author: "数据工程师",
+        body: "画布上补的一句",
+        replies: [],
+      },
+    ];
+    let snapshots = 0;
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "add_task_note") return fresh;
+      if (command === "workbench_snapshot") {
+        snapshots += 1;
+        return snapshots === 1 ? stale : fresh;
+      }
+      return fresh;
+    });
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    expect(
+      await screen.findByText(
+        "正在留意这项任务。留意不会启动执行，也不会生成证据闸门。",
+      ),
+    ).toBeTruthy();
+    fireEvent.change(await screen.findByRole("textbox", { name: "补充留言" }), {
+      target: { value: "画布上补的一句" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "记到这项任务" }));
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "add_task_note",
+      expect.objectContaining({
+        taskId: "task-1",
+        generation: 1,
+        expectedRevision: 9,
+        body: "画布上补的一句",
+      }),
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      "add_task_note",
+      expect.objectContaining({ expectedRevision: 5 }),
+    );
+  });
+
   it("shows the saved discussion on the task board", () => {
     const html = renderToStaticMarkup(
       <SavedDiscussion
