@@ -2436,9 +2436,12 @@ export default function TaskWorkbench({
               {document?.plan.goal ||
                 (active ? active.taskId : "把任务交给两个 Bot 顺序完成")}
             </h1>
-            <p>
-              同一 Claude Code 引擎分两次独立只读调用：Worker →
-              Reviewer；结果回写同一任务记录。
+            <p aria-label="画布上的任务范围">
+              {document?.plan.scope
+                ? `范围：${document.plan.scope}。${
+                    document.workflow?.nodes?.length ? "一次只执行一个。" : ""
+                  }`
+                : "同一 Claude Code 引擎分两次独立只读调用：Worker → Reviewer；结果回写同一任务记录。"}
             </p>
           </div>
           <div className="bot-workflow-actions">

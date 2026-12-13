@@ -142,6 +142,36 @@ describe("task workbench", () => {
     expect(html).toContain("尚未开始");
   });
 
+  it("shows the saved scope on the reopened board", async () => {
+    const current = view();
+    current.document!.plan.scope = "修订范围不派发";
+    current.document!.workflow = {
+      nodes: [
+        { id: "worker", name: "执行 Bot", role: "Worker", cli: "claude" },
+      ],
+      edges: [],
+      mode: "serial",
+    };
+    invoke.mockImplementation(async () => current);
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    const scope = await screen.findByLabelText("画布上的任务范围");
+    expect(scope.textContent).toContain("修订范围不派发");
+    expect(scope.textContent).toContain("一次只执行一个");
+    expect(scope.textContent).not.toContain("固定执行 Worker");
+  });
+
   it("shows the stored phase on the reopened board", async () => {
     const current = view();
     current.ledger.active!.phase = "recoveredReserved";
