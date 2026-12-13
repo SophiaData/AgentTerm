@@ -631,8 +631,24 @@ fn run_recorded_workflow(
         } else {
             return Err(RelayError::InvalidPlan);
         }
-    } else {
+    } else if workflow.nodes.iter().all(|node| {
+        let Some(report) = reports.get(&node.id) else {
+            return false;
+        };
+        if node.role.eq_ignore_ascii_case("reviewer") {
+            report.status == ReportStatus::Pass
+        } else {
+            report.status == ReportStatus::Ready
+        }
+    }) {
         outcome.snapshot = phase(ledger, ticket, &outcome.snapshot, Phase::WaitingInput)?;
+        // Every node returned its own report. An unknown or missing node never
+        // reaches this branch, so it cannot receive a passing evidence gate.
+        store
+            .record_evidence("evidence-gate-v1", true, true)
+            .map_err(RelayError::Document)?;
+    } else {
+        outcome.snapshot = phase_from_current(ledger, ticket, Phase::RecoveryRequired)?;
     }
     Ok(outcome)
 }
@@ -1132,6 +1148,39 @@ fn main() {
             assert!(output.status.success(), "fixture compile: {}", String::from_utf8_lossy(&output.stderr));
             binary
         }).clone()
+    }
+    fn exiting_fixture() -> PathBuf {
+        static BINARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        BINARY
+            .get_or_init(|| {
+                let name = format!(
+                    "agentterm-exit-fixture-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos()
+                );
+                let source = std::env::temp_dir().join(format!("{name}.rs"));
+                let binary = source.with_extension(if cfg!(windows) { "exe" } else { "bin" });
+                std::fs::write(&source, "fn main() { std::process::exit(1); }\n").unwrap();
+                let output = std::process::Command::new(
+                    std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()),
+                )
+                .args(["--edition", "2024", "--crate-name", "agentterm_exit_fixture"])
+                .arg(&source)
+                .arg("-o")
+                .arg(&binary)
+                .output()
+                .unwrap();
+                assert!(
+                    output.status.success(),
+                    "exit fixture compile: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                binary
+            })
+            .clone()
     }
     fn request(spec: &ProcessSpec) -> String {
         if spec.input.is_empty() {
@@ -1645,6 +1694,90 @@ fn main() {
         assert_eq!(
             ledger.snapshot().unwrap().active.unwrap().phase,
             Phase::WaitingInput
+        );
+        assert_eq!(
+            document
+                .evidence
+                .as_ref()
+                .map(|gate| gate.checker_version.as_str()),
+            Some("evidence-gate-v1")
+        );
+    }
+
+    #[test]
+    fn recorded_workflow_unknown_exit_does_not_write_evidence() {
+        let (ledger, ticket, plan, _) = fixture();
+        let root = plan.project_dir.canonicalize().unwrap();
+        let store = DocumentStore::at(&root, &ticket.task_id, ticket.generation).unwrap();
+        store
+            .create(crate::task_document::TaskPlan {
+                task_id: ticket.task_id.clone(),
+                generation: ticket.generation,
+                project_id: root.to_string_lossy().into_owned(),
+                goal: plan.goal.clone(),
+                owner: "owner".into(),
+                scope: "local".into(),
+                output_dir: root.to_string_lossy().into_owned(),
+                steps: vec![
+                    crate::task_document::Step {
+                        id: "worker".into(),
+                        title: "worker".into(),
+                        assignee: "worker".into(),
+                    },
+                    crate::task_document::Step {
+                        id: "reviewer".into(),
+                        title: "reviewer".into(),
+                        assignee: "reviewer".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        store
+            .set_workflow(WorkflowSpec {
+                nodes: vec![
+                    crate::task_document::WorkflowNode {
+                        id: "worker".into(),
+                        name: "Worker".into(),
+                        role: "Worker".into(),
+                        cli: "claude".into(),
+                    },
+                    crate::task_document::WorkflowNode {
+                        id: "reviewer".into(),
+                        name: "Reviewer".into(),
+                        role: "Reviewer".into(),
+                        cli: "claude".into(),
+                    },
+                ],
+                edges: vec![crate::task_document::WorkflowEdge {
+                    from: "worker".into(),
+                    to: "reviewer".into(),
+                }],
+                mode: "serial".into(),
+            })
+            .unwrap();
+        let binary = exiting_fixture();
+        let outcome = run_recorded_with_control_with_binaries(
+            &ledger,
+            &ticket,
+            &plan,
+            &store,
+            &[binary.clone(), binary],
+            ProcessControl::new(),
+        )
+        .unwrap();
+        assert!(outcome.issue.is_some());
+        let document = store.snapshot().unwrap();
+        assert!(document.evidence.is_none());
+        assert!(document.events.iter().any(|event| {
+            event.step_id == "worker" && event.state == AttemptState::Unknown
+        }));
+        assert!(!document
+            .events
+            .iter()
+            .any(|event| event.step_id == "reviewer" && event.state == AttemptState::Reported));
+        assert_eq!(
+            ledger.snapshot().unwrap().active.unwrap().phase,
+            Phase::RecoveryRequired
         );
     }
 

@@ -886,16 +886,30 @@ try {
       step.detail.includes("汇总 Bot") &&
       step.detail.includes("自定义"),
   );
+  const nodeDetail =
+    steps.find((step) => step.name === "graph-nodes")?.detail || "";
+  const everyNodeReported =
+    customGraph &&
+    nodeDetail.includes("reported") &&
+    !nodeDetail.includes("no-event") &&
+    !nodeDetail.includes("unknown");
+  const evidenceText = executionText.includes("证据已绑定")
+    ? "bound"
+    : executionText.includes("尚未生成证据闸门")
+      ? "absent"
+      : "unseen";
+  record("evidence-gate", evidenceText);
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${everyNodeReported} evidence=${evidenceText} model-success=false`,
   );
   exitCode =
     performed.create &&
     performed.link &&
     performed.click &&
     performed.trigger &&
-    failClosed &&
-    customGraph
+    customGraph &&
+    everyNodeReported &&
+    evidenceText === "bound"
       ? 0
       : 2;
 } catch (error) {
