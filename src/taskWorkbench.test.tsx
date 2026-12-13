@@ -420,6 +420,76 @@ describe("task workbench", () => {
     ).toBeTruthy();
   });
 
+  it("starts watching again from the board after it was stopped", async () => {
+    const stale = view();
+    stale.ledger.revision = 5;
+    stale.document!.watch = { watching: true };
+    const fresh = view();
+    fresh.ledger.revision = 8;
+    fresh.document!.watch = { watching: true };
+    const stopped = view();
+    stopped.ledger.revision = 9;
+    stopped.document!.watch = null;
+    const watchedAgain = view();
+    watchedAgain.ledger.revision = 10;
+    watchedAgain.document!.watch = { watching: true };
+    let snapshots = 0;
+    let latest = fresh;
+    invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "set_task_watch") {
+        const enabled = (args as { enabled?: boolean } | undefined)?.enabled;
+        latest = enabled ? watchedAgain : stopped;
+        return latest;
+      }
+      if (command === "workbench_snapshot") {
+        snapshots += 1;
+        return snapshots === 1 ? stale : latest;
+      }
+      return latest;
+    });
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    const stopWatch = await screen.findByRole("button", {
+      name: "在画布停止留意",
+    });
+    await act(async () => {
+      fireEvent.click(stopWatch);
+    });
+    const watchAgain = await screen.findByRole("button", {
+      name: "在画布留意这项任务",
+    });
+    await act(async () => {
+      fireEvent.click(watchAgain);
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "set_task_watch",
+      expect.objectContaining({
+        expectedRevision: 9,
+        enabled: true,
+      }),
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      "set_task_watch",
+      expect.objectContaining({ expectedRevision: 5, enabled: true }),
+    );
+    expect(
+      screen.getByText("已开始留意这项任务。留意不会启动执行。"),
+    ).toBeTruthy();
+    expect(screen.getByText(/正在留意这项任务/)).toBeTruthy();
+    expect(screen.queryByText("证据已绑定")).toBeNull();
+  });
+
   it("writes a board note with the revision read at save time", async () => {
     const stale = view();
     stale.ledger.revision = 5;

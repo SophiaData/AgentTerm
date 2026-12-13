@@ -1751,6 +1751,7 @@ try {
   let boardCancelKept = false;
   let boardFileKept = false;
   let boardUnwatchKept = false;
+  let boardRewatchKept = false;
   let boardFilterKept = false;
   let boardOpenKept = false;
   let boardResultNoteKept = false;
@@ -2374,6 +2375,50 @@ try {
         Boolean(unwatchDocument) &&
         !unwatchDocument.document.watch?.watching &&
         !unwatchDocument.document.evidence;
+      const rewatch = await clickButton(
+        session,
+        "//button[normalize-space()='在画布留意这项任务']",
+      );
+      let rewatchSeen = "";
+      const rewatchDeadline = Date.now() + 10000;
+      while (Date.now() < rewatchDeadline) {
+        const read = await wd("POST", `/session/${session}/execute/sync`, {
+          script:
+            "const node = document.querySelector('[aria-label=\"画布上的留意\"]'); return node ? node.innerText.replace(/\\s+/g, ' ') : '';",
+          args: [],
+        });
+        rewatchSeen = String(read.json?.value || "");
+        if (
+          rewatchSeen.includes("正在留意这项任务") &&
+          rewatchSeen.includes("在画布停止留意")
+        ) {
+          break;
+        }
+        await sleep(400);
+      }
+      const rewatchFiles = [
+        ...persistedTaskFiles(path.join(root, "localappdata")),
+        ...persistedTaskFiles(path.join(root, "appdata")),
+        ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Local"),
+        ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Roaming"),
+      ];
+      const rewatchDocument = latestTaskDocuments(rewatchFiles).find(
+        ({ document }) =>
+          String(document.plan?.goal || "").includes(revisedGoal),
+      );
+      boardRewatchKept =
+        boardUnwatchKept &&
+        rewatch.status === 200 &&
+        rewatchSeen.includes("正在留意这项任务") &&
+        rewatchDocument?.document.watch?.watching === true &&
+        !rewatchDocument.document.evidence;
+      record(
+        "board-rewatch",
+        boardRewatchKept ? "kept" : "missing",
+        boardRewatchKept
+          ? "正在留意这项任务 evidence=null"
+          : `http=${rewatch.status} seen=${rewatchSeen.slice(0, 180)} file=${rewatchDocument?.document.watch ? "watching" : "absent"}`,
+      );
       const scheduleRuns = (text) => {
         const lines = String(text || "")
           .split(/\n/)
@@ -2665,7 +2710,7 @@ try {
     (step) => step.name === "run-stop" && step.result === "stored",
   );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} note-restart=${noteRestarted} board-note=${boardNoteRestarted} board-reply=${boardReplyRestarted} board-lines=${boardLinesKept} board-cancel=${boardCancelKept} board-file=${boardFileKept} board-unwatch=${boardUnwatchKept} board-filter=${boardFilterKept} board-open=${boardOpenKept} board-result-note=${boardResultNoteKept} board-evidence=${boardEvidenceKept} board-return=${boardReturnKept} board-state=${boardStateKept} board-stored-run=${boardStoredRunKept} board-manual-run=${boardManualRunKept} run-lines=${runLinesKept} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} note-restart=${noteRestarted} board-note=${boardNoteRestarted} board-reply=${boardReplyRestarted} board-lines=${boardLinesKept} board-cancel=${boardCancelKept} board-file=${boardFileKept} board-unwatch=${boardUnwatchKept} board-rewatch=${boardRewatchKept} board-filter=${boardFilterKept} board-open=${boardOpenKept} board-result-note=${boardResultNoteKept} board-evidence=${boardEvidenceKept} board-return=${boardReturnKept} board-state=${boardStateKept} board-stored-run=${boardStoredRunKept} board-manual-run=${boardManualRunKept} run-lines=${runLinesKept} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -2701,6 +2746,7 @@ try {
     boardCancelKept &&
     boardFileKept &&
     boardUnwatchKept &&
+    boardRewatchKept &&
     boardFilterKept &&
     boardOpenKept &&
     boardResultNoteKept &&
