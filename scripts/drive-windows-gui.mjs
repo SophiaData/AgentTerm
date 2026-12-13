@@ -1758,6 +1758,7 @@ try {
   let boardReturnKept = false;
   let boardStateKept = false;
   let boardManualRunKept = false;
+  let boardStoredRunKept = false;
   let runLinesKept = false;
   if (!watchWasKept) {
     record(
@@ -2412,6 +2413,51 @@ try {
       const beforeRuns = Array.isArray(beforeTask?.runs)
         ? beforeTask.runs.length
         : 0;
+      let storedSeen = "";
+      const storedDeadline = Date.now() + 10000;
+      while (Date.now() < storedDeadline) {
+        const read = await wd("POST", `/session/${session}/execute/sync`, {
+          script:
+            "const node = document.querySelector('[aria-label=\"画布上的暂停自动化\"]'); return node ? node.innerText.replace(/\\s+/g, ' ') : '';",
+          args: [],
+        });
+        storedSeen = String(read.json?.value || "");
+        if (
+          beforeTask?.enabled === false &&
+          beforeRuns >= 1 &&
+          storedSeen.includes(`共 ${beforeRuns} 次`) &&
+          storedSeen.includes("定时仍是关闭的") &&
+          storedSeen.includes("fixture-cli: session holder, not Claude Code")
+        ) {
+          break;
+        }
+        await sleep(400);
+      }
+      const storedDocs = [
+        ...persistedTaskFiles(path.join(root, "localappdata")),
+        ...persistedTaskFiles(path.join(root, "appdata")),
+        ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Local"),
+        ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Roaming"),
+      ];
+      const storedDocument = latestTaskDocuments(storedDocs).find(
+        ({ document }) =>
+          String(document.plan?.goal || "").includes(revisedGoal),
+      );
+      boardStoredRunKept =
+        beforeTask?.enabled === false &&
+        beforeRuns >= 1 &&
+        storedSeen.includes(`共 ${beforeRuns} 次`) &&
+        storedSeen.includes("定时仍是关闭的") &&
+        storedSeen.includes("fixture-cli: session holder, not Claude Code") &&
+        Boolean(storedDocument) &&
+        !storedDocument.document.evidence;
+      record(
+        "board-stored-run",
+        boardStoredRunKept ? "kept" : "missing",
+        boardStoredRunKept
+          ? `共 ${beforeRuns} 次 定时仍是关闭的 evidence=null`
+          : `runs=${beforeRuns} enabled=${String(beforeTask?.enabled)} seen=${storedSeen.slice(0, 180)}`,
+      );
       const manual = await clickButton(
         session,
         "//button[normalize-space()='在画布手动跑一次']",
@@ -2619,7 +2665,7 @@ try {
     (step) => step.name === "run-stop" && step.result === "stored",
   );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} note-restart=${noteRestarted} board-note=${boardNoteRestarted} board-reply=${boardReplyRestarted} board-lines=${boardLinesKept} board-cancel=${boardCancelKept} board-file=${boardFileKept} board-unwatch=${boardUnwatchKept} board-filter=${boardFilterKept} board-open=${boardOpenKept} board-result-note=${boardResultNoteKept} board-evidence=${boardEvidenceKept} board-return=${boardReturnKept} board-state=${boardStateKept} board-manual-run=${boardManualRunKept} run-lines=${runLinesKept} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} note-restart=${noteRestarted} board-note=${boardNoteRestarted} board-reply=${boardReplyRestarted} board-lines=${boardLinesKept} board-cancel=${boardCancelKept} board-file=${boardFileKept} board-unwatch=${boardUnwatchKept} board-filter=${boardFilterKept} board-open=${boardOpenKept} board-result-note=${boardResultNoteKept} board-evidence=${boardEvidenceKept} board-return=${boardReturnKept} board-state=${boardStateKept} board-stored-run=${boardStoredRunKept} board-manual-run=${boardManualRunKept} run-lines=${runLinesKept} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -2661,6 +2707,7 @@ try {
     boardEvidenceKept &&
     boardReturnKept &&
     boardStateKept &&
+    boardStoredRunKept &&
     boardManualRunKept &&
     runLinesKept &&
     artifactRecorded &&

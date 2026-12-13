@@ -325,6 +325,16 @@ function storedToolLabel(id: string): string {
   return id;
 }
 
+function storedPausedRun(schedule: ScheduledTask | null | undefined): string {
+  if (schedule === undefined) return "正在读取这条自动化的调度记录。";
+  if (schedule === null) return "调度记录里没有这条自动化。";
+  if (schedule.enabled) return "调度记录是启用的，和任务上的暂停不一致。";
+  const latest = schedule.runs[0];
+  if (!latest) return "还没有运行记录。";
+  const output = latest.output.trim().slice(0, 160);
+  return `已有运行记录。共 ${schedule.runs.length} 次。状态：${latest.status}。退出码：${latest.exitCode ?? "没有"}。${output ? `输出：${output}。` : ""}定时仍是关闭的。`;
+}
+
 function PausedScheduleFacts({
   schedule,
   busy,
@@ -2548,6 +2558,7 @@ export default function TaskWorkbench({
               已保存暂停自动化 {document.automation.name}
               。不会自动执行，也没有因此派发。
             </p>
+            <p>{storedPausedRun(boundSchedule)}</p>
             <button
               type="button"
               disabled={busy}

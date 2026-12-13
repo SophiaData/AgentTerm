@@ -142,6 +142,134 @@ describe("task workbench", () => {
     expect(html).toContain("尚未开始");
   });
 
+  it("shows a stored paused run on the reopened board", async () => {
+    const current = view();
+    current.document!.automation = {
+      scheduleId: "sched-1",
+      name: "暂停核对",
+      enabled: false,
+    };
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "scheduled_tasks_snapshot") {
+        return [
+          [
+            {
+              id: "sched-1",
+              name: "暂停核对",
+              projectPath: "/project",
+              toolId: "claude",
+              model: null,
+              prompt: "",
+              timeoutMinutes: 5,
+              enabled: false,
+              nextRunAtMs: 0,
+              runs: [
+                {
+                  startedAtMs: 1,
+                  finishedAtMs: 2,
+                  status: "成功",
+                  exitCode: 0,
+                  output: "fixture-cli: session holder, not Claude Code",
+                },
+              ],
+            },
+          ],
+          null,
+        ];
+      }
+      if (command === "workbench_snapshot") return current;
+      return current;
+    });
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    expect(await screen.findByText(/已有运行记录。共 1 次。/)).toBeTruthy();
+    expect(screen.getByText(/状态：成功。退出码：0。/)).toBeTruthy();
+    expect(
+      screen.getByText(/fixture-cli: session holder, not Claude Code/),
+    ).toBeTruthy();
+    expect(screen.getByText(/定时仍是关闭的。/)).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "在画布手动跑一次" }),
+    ).toBeTruthy();
+    expect(screen.queryByText("证据已绑定")).toBeNull();
+    expect(invoke).not.toHaveBeenCalledWith(
+      "run_bound_task_automation",
+      expect.anything(),
+    );
+  });
+
+  it("shows a failed stored run without binding an evidence gate", async () => {
+    const current = view();
+    current.document!.automation = {
+      scheduleId: "sched-1",
+      name: "暂停核对",
+      enabled: false,
+    };
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "scheduled_tasks_snapshot") {
+        return [
+          [
+            {
+              id: "sched-1",
+              name: "暂停核对",
+              projectPath: "/project",
+              toolId: "claude",
+              model: null,
+              prompt: "",
+              timeoutMinutes: 5,
+              enabled: false,
+              nextRunAtMs: 0,
+              runs: [
+                {
+                  startedAtMs: 1,
+                  finishedAtMs: 2,
+                  status: "失败",
+                  exitCode: null,
+                  output: "未安装",
+                },
+              ],
+            },
+          ],
+          null,
+        ];
+      }
+      if (command === "workbench_snapshot") return current;
+      return current;
+    });
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    expect(
+      await screen.findByText(/状态：失败。退出码：没有。输出：未安装。/),
+    ).toBeTruthy();
+    expect(screen.getByText(/定时仍是关闭的。/)).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "在画布手动跑一次" }),
+    ).toBeTruthy();
+    expect(screen.queryByText("证据已绑定")).toBeNull();
+  });
+
   it("runs the paused automation once from the board without enabling it", async () => {
     const stale = view();
     stale.ledger.revision = 5;
@@ -230,8 +358,9 @@ describe("task workbench", () => {
       await screen.findByText(/定时仍是关闭的。状态：成功。/),
     ).toBeTruthy();
     expect(
-      screen.getByText(/fixture-cli: session holder, not Claude Code/),
-    ).toBeTruthy();
+      screen.getAllByText(/fixture-cli: session holder, not Claude Code/)
+        .length,
+    ).toBeGreaterThan(0);
     expect(screen.queryByText("证据已绑定")).toBeNull();
   });
 
