@@ -1809,6 +1809,14 @@ try {
         if (restartWatch.includes("正在留意这项任务")) break;
         await sleep(500);
       }
+      if (!restartWatch) {
+        const body = await wd("POST", `/session/${session}/execute/sync`, {
+          script:
+            "const card = document.querySelector('.task-card'); const text = card ? card.innerText : (document.body ? document.body.innerText : ''); return text.replace(/\\s+/g, ' ').slice(0, 240);",
+          args: [],
+        });
+        restartWatch = `card=${String(body.json?.value || "")}`;
+      }
     }
     watchRestarted =
       Boolean(restartedId) &&

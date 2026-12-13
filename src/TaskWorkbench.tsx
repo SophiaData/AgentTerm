@@ -222,6 +222,8 @@ export function TaskCard({
   const [runQuery, setRunQuery] = useState("");
   const [noteDraft, setNoteDraft] = useState("");
   const [automationName, setAutomationName] = useState("");
+  const [pendingGoal, setPendingGoal] = useState<string | null>(null);
+  const [pendingScope, setPendingScope] = useState<string | null>(null);
   const [replyTo, setReplyTo] = useState<string | null>(null);
   const [replyDraft, setReplyDraft] = useState("");
   const confirmationRef = useRef<HTMLElement>(null);
@@ -288,7 +290,7 @@ export function TaskCard({
       <div className="task-heading">
         <div>
           <p className="eyebrow">当前任务</p>
-          <h2>{document?.plan.goal ?? "待补全的任务计划"}</h2>
+          <h2>{pendingGoal ?? document?.plan.goal ?? "待补全的任务计划"}</h2>
         </div>
         <span
           className={`badge ${active.recoveryRequired ? "badge-attention" : "badge-installed"}`}
@@ -546,6 +548,8 @@ export function TaskCard({
                 const goal = String(form.get("revised-goal") ?? "").trim();
                 const scope = String(form.get("revised-scope") ?? "").trim();
                 if (!goal || !scope) return;
+                setPendingGoal(goal);
+                setPendingScope(scope);
                 onRevisePlan(goal, scope);
               }}
             >
@@ -574,7 +578,9 @@ export function TaskCard({
           ) : null}
           <section className="task-section" aria-labelledby="scope-title">
             <h3 id="scope-title">工作范围</h3>
-            <p className="task-summary">{document.plan.scope}</p>
+            <p className="task-summary">
+              {pendingScope ?? document.plan.scope}
+            </p>
             <details className="task-details">
               <summary>项目路径与任务详情</summary>
               <dl className="task-facts">
