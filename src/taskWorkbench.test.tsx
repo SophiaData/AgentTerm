@@ -218,7 +218,9 @@ describe("task workbench", () => {
       },
     ];
     let snapshots = 0;
-    let releaseRead: (() => void) | null = null;
+    const pending = {
+      release: () => {},
+    };
     invoke.mockImplementation(async (command: string) => {
       if (command === "add_task_note") return saved;
       if (command === "workbench_snapshot") {
@@ -226,7 +228,7 @@ describe("task workbench", () => {
         if (snapshots === 1) return base;
         if (snapshots === 2) {
           return new Promise((resolve) => {
-            releaseRead = () => resolve(base);
+            pending.release = () => resolve(base);
           });
         }
         return saved;
@@ -263,7 +265,7 @@ describe("task workbench", () => {
         body: "这条留言写在重新打开前的画布上",
       }),
     );
-    releaseRead?.();
+    pending.release();
   });
 
   it("replies on the board with the revision read at save time", async () => {
