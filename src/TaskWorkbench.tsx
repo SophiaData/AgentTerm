@@ -2033,6 +2033,43 @@ export default function TaskWorkbench({
       expectedRevision: view.ledger.revision,
     };
   }
+  async function saveBoardWatch(enabled: boolean) {
+    if (mutation.current) return;
+    mutation.current = true;
+    setBusy(true);
+    setActionError(null);
+    setNotice(null);
+    order.current.next();
+    try {
+      const fresh: unknown = await invoke("workbench_snapshot");
+      if (!mounted.current) return;
+      if (!isWorkbenchSnapshot(fresh) || !fresh.ledger.active) {
+        setActionError("没有当前主任务");
+        return;
+      }
+      const result: unknown = await invoke("set_task_watch", {
+        taskId: fresh.ledger.active.taskId,
+        generation: fresh.ledger.generation,
+        expectedRevision: fresh.ledger.revision,
+        enabled,
+      });
+      if (!mounted.current) return;
+      if (isWorkbenchSnapshot(result)) {
+        setView((previous) => acceptSnapshot(previous, result));
+      }
+      setNotice(
+        enabled
+          ? "已开始留意这项任务。留意不会启动执行。"
+          : "已停止留意。没有启动执行，也没有生成证据闸门。",
+      );
+      await load();
+    } catch (cause) {
+      if (mounted.current) setActionError(message(cause));
+    } finally {
+      mutation.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
   async function saveBoardNote(body: string) {
     if (mutation.current) return;
     mutation.current = true;
@@ -2343,8 +2380,23 @@ export default function TaskWorkbench({
               : undefined
           }
         />
-        {document?.watch?.watching ? (
-          <p>正在留意这项任务。留意不会启动执行，也不会生成证据闸门。</p>
+        {document ? (
+          <section aria-label="画布上的留意">
+            <p>
+              {document.watch?.watching
+                ? "正在留意这项任务。留意不会启动执行，也不会生成证据闸门。"
+                : "还没有留意这项任务。"}
+            </p>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void saveBoardWatch(!document.watch?.watching)}
+            >
+              {document.watch?.watching
+                ? "在画布停止留意"
+                : "在画布留意这项任务"}
+            </button>
+          </section>
         ) : null}
         {document && active ? (
           <form

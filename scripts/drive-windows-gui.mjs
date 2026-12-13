@@ -1750,6 +1750,7 @@ try {
   let boardLinesKept = false;
   let boardCancelKept = false;
   let boardFileKept = false;
+  let boardUnwatchKept = false;
   let runLinesKept = false;
   if (!watchWasKept) {
     record(
@@ -2172,6 +2173,53 @@ try {
       watchRestarted ? "kept" : "missing",
       `session=${restartedId || "none"} http=${restartStatus} ${restartWatch.slice(0, 180)} gate=${restartGate.slice(0, 120)}`,
     );
+    if (watchRestarted && session) {
+      const unwatch = await clickButton(
+        session,
+        "//button[normalize-space()='在画布停止留意']",
+      );
+      let unwatchSeen = "";
+      const unwatchDeadline = Date.now() + 10000;
+      while (Date.now() < unwatchDeadline) {
+        const read = await wd("POST", `/session/${session}/execute/sync`, {
+          script:
+            "const node = document.querySelector('[aria-label=\"画布上的留意\"]'); return node ? node.innerText.replace(/\\s+/g, ' ') : '';",
+          args: [],
+        });
+        unwatchSeen = String(read.json?.value || "");
+        if (
+          unwatchSeen.includes("还没有留意这项任务") &&
+          !unwatchSeen.includes("正在留意这项任务")
+        ) {
+          break;
+        }
+        await sleep(400);
+      }
+      const unwatchFiles = [
+        ...persistedTaskFiles(path.join(root, "localappdata")),
+        ...persistedTaskFiles(path.join(root, "appdata")),
+        ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Local"),
+        ...persistedTaskFiles("C:\\Users\\runneradmin\\AppData\\Roaming"),
+      ];
+      const unwatchDocument = latestTaskDocuments(unwatchFiles).find(
+        ({ document }) =>
+          String(document.plan?.goal || "").includes(revisedGoal),
+      );
+      boardUnwatchKept =
+        unwatch.status === 200 &&
+        unwatchSeen.includes("还没有留意这项任务") &&
+        !unwatchSeen.includes("正在留意这项任务") &&
+        Boolean(unwatchDocument) &&
+        !unwatchDocument.document.watch?.watching &&
+        !unwatchDocument.document.evidence;
+      record(
+        "board-unwatch",
+        boardUnwatchKept ? "kept" : "missing",
+        boardUnwatchKept
+          ? "还没有留意这项任务 evidence=null"
+          : `http=${unwatch.status} seen=${unwatchSeen.slice(0, 180)}`,
+      );
+    }
   }
 
   const performed = {
@@ -2314,7 +2362,7 @@ try {
     (step) => step.name === "run-stop" && step.result === "stored",
   );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} note-restart=${noteRestarted} board-note=${boardNoteRestarted} board-reply=${boardReplyRestarted} board-lines=${boardLinesKept} board-cancel=${boardCancelKept} board-file=${boardFileKept} run-lines=${runLinesKept} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} note-restart=${noteRestarted} board-note=${boardNoteRestarted} board-reply=${boardReplyRestarted} board-lines=${boardLinesKept} board-cancel=${boardCancelKept} board-file=${boardFileKept} board-unwatch=${boardUnwatchKept} run-lines=${runLinesKept} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -2349,6 +2397,7 @@ try {
     boardLinesKept &&
     boardCancelKept &&
     boardFileKept &&
+    boardUnwatchKept &&
     runLinesKept &&
     artifactRecorded &&
     artifactContent &&

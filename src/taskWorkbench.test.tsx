@@ -142,6 +142,62 @@ describe("task workbench", () => {
     expect(html).toContain("尚未开始");
   });
 
+  it("stops watching from the board with the revision read at that moment", async () => {
+    const stale = view();
+    stale.ledger.revision = 5;
+    stale.document!.watch = { watching: true };
+    const fresh = view();
+    fresh.ledger.revision = 8;
+    fresh.document!.watch = { watching: true };
+    const stopped = view();
+    stopped.ledger.revision = 9;
+    stopped.document!.watch = null;
+    let snapshots = 0;
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "set_task_watch") return stopped;
+      if (command === "workbench_snapshot") {
+        snapshots += 1;
+        return snapshots === 1 ? stale : fresh;
+      }
+      return fresh;
+    });
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    const stopWatch = await screen.findByRole("button", {
+      name: "在画布停止留意",
+    });
+    await act(async () => {
+      fireEvent.click(stopWatch);
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "set_task_watch",
+      expect.objectContaining({
+        taskId: "task-1",
+        generation: 1,
+        expectedRevision: 8,
+        enabled: false,
+      }),
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      "set_task_watch",
+      expect.objectContaining({ expectedRevision: 5 }),
+    );
+    expect(
+      screen.getByText("已停止留意。没有启动执行，也没有生成证据闸门。"),
+    ).toBeTruthy();
+  });
+
   it("writes a board note with the revision read at save time", async () => {
     const stale = view();
     stale.ledger.revision = 5;
