@@ -117,9 +117,22 @@ export function BoardRecord({
   nodes: { id: string; name: string }[];
   events: AttemptEvent[];
 }) {
+  const [query, setQuery] = useState("");
   const ordered = recordedReportOrder(nodes, events);
   if (ordered.length === 0) return null;
   const attempts = latestAttempts(events);
+  const needle = query.trim().toLowerCase();
+  const shown = ordered.filter((node) => {
+    if (!needle) return true;
+    const attempt = attempts.filter((event) => event.stepId === node.id).at(-1);
+    const started = events.find(
+      (event) => event.stepId === node.id && event.state === "running",
+    );
+    return [node.name, started?.summary ?? "", attempt?.summary ?? ""]
+      .join(" ")
+      .toLowerCase()
+      .includes(needle);
+  });
   return (
     <section aria-label="画布上的执行记录">
       <h2>已保存的执行顺序</h2>
@@ -127,25 +140,37 @@ export function BoardRecord({
         已保存的顺序：{ordered.map((node) => node.name).join(" → ")}
         ，一次只执行一个
       </p>
-      <ol>
-        {ordered.map((node) => {
-          const attempt = attempts
-            .filter((event) => event.stepId === node.id)
-            .at(-1);
-          const started = events.find(
-            (event) => event.stepId === node.id && event.state === "running",
-          );
-          return (
-            <li key={node.id}>
-              <strong>{node.name}</strong>
-              {started ? <p>记录的开始：{started.summary}</p> : null}
-              {attempt && attempt.state !== "running" ? (
-                <p>记录的结果：{attempt.summary}</p>
-              ) : null}
-            </li>
-          );
-        })}
-      </ol>
+      <label>
+        搜索已保存的执行记录
+        <input
+          name="board-record-query"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+      </label>
+      {shown.length === 0 ? (
+        <p>没有匹配的执行记录</p>
+      ) : (
+        <ol aria-label="筛选后的执行记录">
+          {shown.map((node) => {
+            const attempt = attempts
+              .filter((event) => event.stepId === node.id)
+              .at(-1);
+            const started = events.find(
+              (event) => event.stepId === node.id && event.state === "running",
+            );
+            return (
+              <li key={node.id}>
+                <strong>{node.name}</strong>
+                {started ? <p>记录的开始：{started.summary}</p> : null}
+                {attempt && attempt.state !== "running" ? (
+                  <p>记录的结果：{attempt.summary}</p>
+                ) : null}
+              </li>
+            );
+          })}
+        </ol>
+      )}
     </section>
   );
 }

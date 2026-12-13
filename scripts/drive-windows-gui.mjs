@@ -1751,6 +1751,7 @@ try {
   let boardCancelKept = false;
   let boardFileKept = false;
   let boardUnwatchKept = false;
+  let boardFilterKept = false;
   let runLinesKept = false;
   if (!watchWasKept) {
     record(
@@ -1855,6 +1856,37 @@ try {
         boardLineText.includes("记录的开始") &&
         boardLineText.includes("记录的结果") &&
         boardLineText.includes("一次只执行一个");
+      const filterTyped = await wd("POST", `/session/${session}/execute/sync`, {
+        script:
+          "const el = document.querySelector('input[name=\"board-record-query\"]'); if (!el) return false; const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set; setter.call(el, '旁路 Bot'); el.dispatchEvent(new Event('input', { bubbles: true })); return true;",
+        args: [],
+      });
+      let filtered = "";
+      const filterDeadline = Date.now() + 10000;
+      while (Date.now() < filterDeadline) {
+        const read = await wd("POST", `/session/${session}/execute/sync`, {
+          script:
+            "const node = document.querySelector('[aria-label=\"筛选后的执行记录\"]'); return node ? node.innerText.replace(/\\s+/g, ' ') : '';",
+          args: [],
+        });
+        filtered = String(read.json?.value || "");
+        if (filtered.includes("旁路 Bot") && !filtered.includes("汇总 Bot"))
+          break;
+        await sleep(400);
+      }
+      boardFilterKept =
+        filterTyped.status === 200 &&
+        filterTyped.json?.value === true &&
+        filtered.includes("旁路 Bot") &&
+        !filtered.includes("汇总 Bot") &&
+        !filtered.includes("没有匹配的执行记录");
+      record(
+        "board-filter",
+        boardFilterKept ? "kept" : "missing",
+        boardFilterKept
+          ? "旁路 Bot"
+          : `http=${filterTyped.status} filtered=${filtered.slice(0, 180)}`,
+      );
       record(
         "board-lines",
         boardLinesKept ? "kept" : "missing",
@@ -2362,7 +2394,7 @@ try {
     (step) => step.name === "run-stop" && step.result === "stored",
   );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} note-restart=${noteRestarted} board-note=${boardNoteRestarted} board-reply=${boardReplyRestarted} board-lines=${boardLinesKept} board-cancel=${boardCancelKept} board-file=${boardFileKept} board-unwatch=${boardUnwatchKept} run-lines=${runLinesKept} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} queue-restart=${queueRestarted} note-restart=${noteRestarted} board-note=${boardNoteRestarted} board-reply=${boardReplyRestarted} board-lines=${boardLinesKept} board-cancel=${boardCancelKept} board-file=${boardFileKept} board-unwatch=${boardUnwatchKept} board-filter=${boardFilterKept} run-lines=${runLinesKept} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} revise=${planReviseKept} revise-file=${reviseStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -2398,6 +2430,7 @@ try {
     boardCancelKept &&
     boardFileKept &&
     boardUnwatchKept &&
+    boardFilterKept &&
     runLinesKept &&
     artifactRecorded &&
     artifactContent &&

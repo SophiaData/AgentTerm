@@ -542,6 +542,62 @@ describe("task workbench", () => {
     ).toBeTruthy();
   });
 
+  it("filters the saved board order by stored text", () => {
+    const events = [
+      {
+        id: "1:1:1:start",
+        sequence: 3,
+        attemptId: "1:1:1",
+        stepId: "bot-1",
+        state: "running" as const,
+        summary: "已记录工作流节点执行意图",
+      },
+      {
+        id: "1:1:1:result",
+        sequence: 4,
+        attemptId: "1:1:1",
+        stepId: "bot-1",
+        state: "reported" as const,
+        summary: "汇总已提交",
+      },
+      {
+        id: "1:1:0:start",
+        sequence: 1,
+        attemptId: "1:1:0",
+        stepId: "worker",
+        state: "running" as const,
+        summary: "已记录工作流节点执行意图，上游已报告：bot-1",
+      },
+      {
+        id: "1:1:0:result",
+        sequence: 2,
+        attemptId: "1:1:0",
+        stepId: "worker",
+        state: "reported" as const,
+        summary: "执行已提交",
+      },
+    ];
+    render(
+      <BoardRecord
+        nodes={[
+          { id: "worker", name: "执行 Bot" },
+          { id: "bot-1", name: "汇总 Bot" },
+        ]}
+        events={events}
+      />,
+    );
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "搜索已保存的执行记录" }),
+      { target: { value: "汇总 Bot" } },
+    );
+    const filtered =
+      screen.getByLabelText("筛选后的执行记录").textContent ?? "";
+    expect(filtered).toContain("汇总 Bot");
+    expect(filtered).not.toContain("执行 Bot");
+    expect(filtered).toContain("记录的开始：已记录工作流节点执行意图");
+    expect(filtered).not.toContain("耗时");
+  });
+
   it("shows the saved execution order on the board", () => {
     const html = renderToStaticMarkup(
       <BoardRecord
