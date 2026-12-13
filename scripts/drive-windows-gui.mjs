@@ -1335,6 +1335,41 @@ try {
     automationRan ? "recorded" : "missing",
     `http=${automationRunClick.status} ${automationRanText.slice(0, 320)}`,
   );
+  const resumeClick = await clickButton(
+    session,
+    "//button[normalize-space()='核实并接回任务']",
+  );
+  let resumeText = "";
+  let resumeGate = "";
+  const resumeDeadline = Date.now() + 10000;
+  while (Date.now() < resumeDeadline) {
+    const read = await wd("POST", `/session/${session}/execute/sync`, {
+      script:
+        "const card = document.querySelector('[aria-label=\"任务卡片\"]') || document.body; const gate = document.querySelector('[aria-label=\"证据闸门\"]'); return JSON.stringify({ text: card ? card.innerText.replace(/\\s+/g, ' ') : '', gate: gate ? gate.innerText.replace(/\\s+/g, ' ') : '' });",
+      args: [],
+    });
+    try {
+      const parsed = JSON.parse(String(read.json?.value || "{}"));
+      resumeText = String(parsed.text || "");
+      resumeGate = String(parsed.gate || "");
+    } catch {
+      resumeText = "";
+      resumeGate = "";
+    }
+    if (resumeText.includes("已接回任务")) break;
+    await sleep(400);
+  }
+  const taskResumed =
+    resumeClick.status === 200 &&
+    resumeText.includes("已接回任务") &&
+    resumeText.includes("未开始执行") &&
+    resumeGate.includes("尚未生成证据闸门") &&
+    !resumeGate.includes("证据已绑定");
+  record(
+    "resume-task",
+    taskResumed ? "returned" : "missing",
+    `http=${resumeClick.status} ${resumeText.slice(0, 280)} gate=${resumeGate.slice(0, 120)}`,
+  );
   const ledgerFiles = [
     ...persistedTaskFiles(path.join(root, "localappdata")),
     ...persistedTaskFiles(path.join(root, "appdata")),
@@ -1364,6 +1399,14 @@ try {
     "ledger",
     ledgerNotes.length ? "read" : "missing",
     ledgerDetail.slice(0, 700),
+  );
+  const resumeFileKept = ledgerFiles.some((file) =>
+    file.text.includes("recoveredReserved"),
+  );
+  record(
+    "resume-file",
+    resumeFileKept ? "stored" : "missing",
+    `recoveredReserved=${resumeFileKept}`,
   );
   if (
     executionResult === "not-observed" ||
@@ -1814,6 +1857,12 @@ try {
   const artifactStored = steps.some(
     (step) => step.name === "artifact-file" && step.result === "stored",
   );
+  const resumeReturned = steps.some(
+    (step) => step.name === "resume-task" && step.result === "returned",
+  );
+  const resumeStored = steps.some(
+    (step) => step.name === "resume-file" && step.result === "stored",
+  );
   const watchStored = steps.some(
     (step) => step.name === "watch-file" && step.result === "stored",
   );
@@ -1845,7 +1894,7 @@ try {
     (step) => step.name === "run-stop" && step.result === "stored",
   );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} reported=${reviewerFailed} evidence=${evidenceText} send-back=${sentBack} run-record=${openedRecord} run-return=${runReturned} run-search=${runFiltered} run-process=${launchStored} run-stop=${stopStored} note=${noteReloaded} note-file=${noteStored} note-gate=${noteGate || "unseen"} reply=${replyReloaded} reply-file=${replyStored} reply-gate=${replyGate || "unseen"} drag=${dragMoved} drag-reload=${dragReloaded} drag-file=${dragStored} join=${joinOrdered} watch=${watchReloaded} watch-restart=${watchRestarted} watch-file=${watchStored} artifact=${artifactRecorded} artifact-open=${artifactContent} artifact-file=${artifactStored} resume=${resumeReturned} resume-file=${resumeStored} queue=${queueRegistered} queue-file=${queueStored} dispatch=${dispatchIsSeparate} squad=${squadStored} automation=${automationReloaded} automation-file=${automationStored} automation-run=${automationExecuted} model-success=false`,
   );
   exitCode =
     performed.create &&
@@ -1876,6 +1925,8 @@ try {
     artifactRecorded &&
     artifactContent &&
     artifactStored &&
+    resumeReturned &&
+    resumeStored &&
     queueRegistered &&
     queueStored &&
     dispatchIsSeparate &&

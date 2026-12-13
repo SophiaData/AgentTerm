@@ -1242,6 +1242,20 @@ describe("task workbench", () => {
     );
     expect(ready).toContain("已确认退出");
     expect(ready).toContain("核实并接回任务");
+    const onResumeAfterRecovery = vi.fn();
+    render(
+      <TaskCard
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        onResumeAfterRecovery={onResumeAfterRecovery}
+      />,
+    );
+    act(() => {
+      screen.getByRole("button", { name: "核实并接回任务" }).click();
+    });
+    expect(onResumeAfterRecovery).toHaveBeenCalledOnce();
   });
   it("offers an explicit completed-task release and launch-uncertain manual exit", () => {
     const completed = view();
