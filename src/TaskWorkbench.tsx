@@ -118,7 +118,7 @@ export function BoardRecord({
   events,
   onFileResult,
 }: {
-  nodes: { id: string; name: string }[];
+  nodes: { id: string; name: string; role?: string }[];
   events: AttemptEvent[];
   onFileResult?: (body: string) => void;
 }) {
@@ -178,6 +178,10 @@ export function BoardRecord({
                 {started ? <p>记录的开始：{started.summary}</p> : null}
                 {attempt && attempt.state !== "running" ? (
                   <p>记录的结果：{attempt.summary}</p>
+                ) : null}
+                {attempt?.state === "failed" &&
+                node.role?.toLowerCase() === "reviewer" ? (
+                  <p>验收未通过，已退回</p>
                 ) : null}
                 {attempt && attempt.state !== "running" ? (
                   <button

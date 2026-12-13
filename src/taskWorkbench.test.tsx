@@ -804,6 +804,23 @@ describe("task workbench", () => {
     expect(html).toContain("记录的开始：已记录工作流节点执行意图");
     expect(html).toContain("记录的结果：汇总已提交");
     expect(html).toContain("一次只执行一个");
+    const returned = renderToStaticMarkup(
+      <BoardRecord
+        nodes={[{ id: "reviewer", name: "审查 Bot", role: "Reviewer" }]}
+        events={[
+          {
+            id: "1:2:0:result",
+            sequence: 2,
+            attemptId: "1:2:0",
+            stepId: "reviewer",
+            state: "failed",
+            summary: "验收不通过",
+          },
+        ]}
+      />,
+    );
+    expect(returned).toContain("验收未通过，已退回");
+    expect(returned).not.toContain("证据已绑定");
     expect(html).not.toContain("耗时");
     expect(html).not.toContain("费用");
   });
