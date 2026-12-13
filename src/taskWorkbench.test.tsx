@@ -250,6 +250,12 @@ describe("task workbench", () => {
     });
     const record = screen.getByRole("region", { name: "本次执行记录" });
     expect(record.textContent).toContain("审查 Bot");
+    expect(record.textContent).toContain(
+      "记录的开始：已记录工作流节点执行意图",
+    );
+    expect(record.textContent).toContain(
+      "记录的结果：验收不通过：依据不足，退回执行",
+    );
     expect(record.textContent).toContain("验收不通过：依据不足，退回执行");
     expect(record.textContent).toContain("尝试 1:1:2");
     expect(record.textContent).toContain(

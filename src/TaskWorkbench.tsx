@@ -28,9 +28,23 @@ import {
   type Preview,
   type ProcessIdentity,
   type QueueItem,
+  type AttemptEvent,
   type StopEvidence,
   type WorkbenchView,
 } from "./workbenchState";
+
+function recordedStart(
+  events: AttemptEvent[],
+  attemptId: string,
+  currentId: string,
+): AttemptEvent | undefined {
+  return events.find(
+    (event) =>
+      event.attemptId === attemptId &&
+      event.state === "running" &&
+      event.id !== currentId,
+  );
+}
 
 async function invoke<T>(
   command: string,
@@ -654,11 +668,19 @@ export function TaskCard({
                       )
                     : undefined;
                   if (openAttempt && openNode) {
+                    const started = recordedStart(
+                      document.events,
+                      openAttempt.attemptId,
+                      openAttempt.id,
+                    );
                     return (
                       <section aria-label="本次执行记录">
                         <h5>{openNode.name}</h5>
                         <p>{attemptLabels[openAttempt.state]}</p>
-                        <p className="task-summary">{openAttempt.summary}</p>
+                        {started ? <p>记录的开始：{started.summary}</p> : null}
+                        <p className="task-summary">
+                          记录的结果：{openAttempt.summary}
+                        </p>
                         <small>尝试 {openAttempt.attemptId}</small>
                         <LaunchIdentity
                           events={document.events}
@@ -681,11 +703,19 @@ export function TaskCard({
                     const attempt = attempts
                       .filter((event) => event.stepId === node.id)
                       .at(-1);
+                    const started = attempt
+                      ? recordedStart(
+                          document.events,
+                          attempt.attemptId,
+                          attempt.id,
+                        )
+                      : undefined;
                     if (!query) return true;
                     return [
                       node.name,
                       node.role,
                       attempt ? attemptLabels[attempt.state] : "尚未开始",
+                      started?.summary ?? "",
                       attempt?.summary ?? "",
                     ]
                       .join(" ")
@@ -709,6 +739,13 @@ export function TaskCard({
                             const attempt = attempts
                               .filter((event) => event.stepId === node.id)
                               .at(-1);
+                            const started = attempt
+                              ? recordedStart(
+                                  document.events,
+                                  attempt.attemptId,
+                                  attempt.id,
+                                )
+                              : undefined;
                             return (
                               <li key={node.id}>
                                 <strong>{node.name}</strong>
@@ -722,9 +759,12 @@ export function TaskCard({
                                 node.role.toLowerCase() === "reviewer" ? (
                                   <p>验收未通过，已退回</p>
                                 ) : null}
+                                {started ? (
+                                  <p>记录的开始：{started.summary}</p>
+                                ) : null}
                                 {attempt ? (
                                   <p className="task-summary">
-                                    {attempt.summary}
+                                    记录的结果：{attempt.summary}
                                   </p>
                                 ) : null}
                                 {attempt ? (

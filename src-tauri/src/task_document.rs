@@ -351,6 +351,9 @@ impl DocumentStore {
     }
     pub fn set_workflow(&self, workflow: WorkflowSpec) -> Result<Document, String> {
         validate_workflow(&workflow)?;
+        // Save-only. Reading an older graph must not fail because its executor
+        // or mode is outside the choices offered now.
+        validate_workflow_for_save(&workflow)?;
         self.update(|document| {
             if document.workflow.as_ref() == Some(&workflow) {
                 return Ok(false);
@@ -823,16 +826,6 @@ fn validate_workflow(workflow: &WorkflowSpec) -> Result<(), String> {
     {
         return Err(invalid());
     }
-    if workflow
-        .nodes
-        .iter()
-        .any(|node| !allowed_node_cli(&node.cli))
-    {
-        return Err("节点执行者只能是 Claude 或 Cursor。".into());
-    }
-    if !allowed_workflow_mode(&workflow.mode) {
-        return Err("当前只接受串行工作流。".into());
-    }
     let mut indegree = ids
         .iter()
         .map(|id| ((*id).to_string(), 0usize))
@@ -858,6 +851,20 @@ fn validate_workflow(workflow: &WorkflowSpec) -> Result<(), String> {
     }
     if visited != ids.len() {
         return Err("工作流连线不能形成循环".into());
+    }
+    Ok(())
+}
+
+fn validate_workflow_for_save(workflow: &WorkflowSpec) -> Result<(), String> {
+    if workflow
+        .nodes
+        .iter()
+        .any(|node| !allowed_node_cli(&node.cli))
+    {
+        return Err("节点执行者只能是 Claude 或 Cursor。".into());
+    }
+    if !allowed_workflow_mode(&workflow.mode) {
+        return Err("当前只接受串行工作流。".into());
     }
     Ok(())
 }
@@ -1292,14 +1299,16 @@ mod tests {
         assert!(validate_workflow(&cyclic).is_err());
         let mut other_cli = valid.clone();
         other_cli.nodes[0].cli = "agy".into();
+        assert!(validate_workflow(&other_cli).is_ok());
         assert_eq!(
-            validate_workflow(&other_cli).unwrap_err(),
+            validate_workflow_for_save(&other_cli).unwrap_err(),
             "节点执行者只能是 Claude 或 Cursor。"
         );
         let mut parallel = valid.clone();
         parallel.mode = "parallel".into();
+        assert!(validate_workflow(&parallel).is_ok());
         assert_eq!(
-            validate_workflow(&parallel).unwrap_err(),
+            validate_workflow_for_save(&parallel).unwrap_err(),
             "当前只接受串行工作流。"
         );
         other_cli.nodes[0].cli = "Cursor".into();
@@ -1366,6 +1375,70 @@ mod tests {
             .write_all(&line)
             .unwrap();
         assert!(store.snapshot().is_err());
+    }
+
+    #[test]
+    fn an_already_saved_graph_still_reopens_when_save_would_refuse_it() {
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        store
+            .set_workflow(WorkflowSpec {
+                nodes: vec![
+                    WorkflowNode {
+                        id: "a".into(),
+                        name: "A".into(),
+                        role: "worker".into(),
+                        cli: "claude".into(),
+                        x: None,
+                        y: None,
+                    },
+                    WorkflowNode {
+                        id: "b".into(),
+                        name: "B".into(),
+                        role: "reviewer".into(),
+                        cli: "claude".into(),
+                        x: None,
+                        y: None,
+                    },
+                ],
+                edges: vec![WorkflowEdge {
+                    from: "a".into(),
+                    to: "b".into(),
+                }],
+                mode: "serial".into(),
+                squad: None,
+            })
+            .unwrap();
+        let mut changed = store.snapshot().unwrap();
+        changed.revision += 1;
+        let workflow = changed.workflow.as_mut().unwrap();
+        workflow.nodes[0].cli = "agy".into();
+        workflow.mode = "parallel".into();
+        let encoded = serde_json::to_vec(&changed).unwrap();
+        let mut line = serde_json::to_vec(&serde_json::json!({
+            "document": &changed,
+            "sha256": hash(&encoded),
+        }))
+        .unwrap();
+        line.push(b'\n');
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&store.path)
+            .unwrap()
+            .write_all(&line)
+            .unwrap();
+        let reread = store.snapshot().unwrap();
+        assert_eq!(reread.plan.goal, "核对草稿");
+        assert_eq!(reread.workflow.as_ref().unwrap().nodes[0].cli, "agy");
+        assert_eq!(reread.workflow.as_ref().unwrap().mode, "parallel");
+        assert!(
+            store
+                .set_workflow(reread.workflow.clone().unwrap())
+                .is_err()
+        );
+        let kept = store.snapshot().unwrap();
+        assert_eq!(kept.plan.goal, "核对草稿");
+        assert_eq!(kept.workflow.as_ref().unwrap().nodes[0].cli, "agy");
     }
 
     fn fixture() -> (DocumentStore, TaskPlan) {
