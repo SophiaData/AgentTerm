@@ -427,6 +427,30 @@ export function TaskCard({
                 );
               })}
             </ol>
+            {document.workflow?.nodes?.length ? (
+              <section aria-label="工作流节点记录">
+                <h4>工作流节点</h4>
+                <ol>
+                  {document.workflow.nodes.map((node) => {
+                    const attempt = attempts
+                      .filter((event) => event.stepId === node.id)
+                      .at(-1);
+                    return (
+                      <li key={node.id}>
+                        <strong>{node.name}</strong>
+                        <span>{node.role}</span>
+                        <p>
+                          {attempt ? attemptLabels[attempt.state] : "尚未开始"}
+                        </p>
+                        {attempt ? (
+                          <p className="task-summary">{attempt.summary}</p>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ol>
+              </section>
+            ) : null}
             <p className="tool-detail">
               结果已提交不代表主任务完成，仍需核对验收结果。
             </p>

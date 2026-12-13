@@ -493,6 +493,45 @@ try {
           "//button[contains(normalize-space(),'Bot 工作流')]",
         );
         await sleep(800);
+        const added = await clickButton(
+          session,
+          "//button[normalize-space()='＋ 添加 Bot']",
+        );
+        record(
+          "add-bot",
+          added.status === 200 ? "clicked" : "click-failed",
+          `http=${added.status} how=${added.how}`,
+        );
+        await sleep(500);
+        const name = await find(
+          session,
+          "xpath",
+          "//*[@aria-label='Bot 节点属性']//input",
+        );
+        if (!name.id) {
+          record("rename-bot", "input-missing", `http=${name.status}`);
+        } else {
+          await wd(
+            "POST",
+            `/session/${session}/element/${encodeURIComponent(name.id)}/clear`,
+            {},
+          );
+          const typed = await typeInto(session, name.id, "汇总 Bot");
+          record(
+            "rename-bot",
+            typed.status === 200 ? "typed" : "type-failed",
+            `http=${typed.status}`,
+          );
+        }
+        const connected = await clickButton(
+          session,
+          "//button[normalize-space()='连接到选中节点']",
+        );
+        record(
+          "connect-bot",
+          connected.status === 200 ? "clicked" : "click-failed",
+          `http=${connected.status} how=${connected.how}`,
+        );
         const workflow = await clickButton(
           session,
           "//button[normalize-space()='保存工作流']",
@@ -841,15 +880,22 @@ try {
   const failClosed = ["recovery-required", "unknown", "failed"].includes(
     executionResult,
   );
+  const customGraph = steps.some(
+    (step) =>
+      step.name === "stored-workflow" &&
+      step.detail.includes("汇总 Bot") &&
+      step.detail.includes("自定义"),
+  );
   console.log(
-    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} model-success=false`,
+    `GUI_ACCEPTANCE create=${performed.create} link=${performed.link} click=${performed.click} trigger=${performed.trigger} execution=false outcome=${executionResult} terminal=${failClosed} custom=${customGraph} model-success=false`,
   );
   exitCode =
     performed.create &&
     performed.link &&
     performed.click &&
     performed.trigger &&
-    failClosed
+    failClosed &&
+    customGraph
       ? 0
       : 2;
 } catch (error) {

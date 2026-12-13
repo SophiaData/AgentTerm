@@ -96,6 +96,39 @@ const callbacks = {
 };
 
 describe("task workbench", () => {
+  it("lists each saved graph node's latest record", () => {
+    const current = view();
+    current.document!.workflow = {
+      nodes: [
+        { id: "worker", name: "执行 Bot", role: "Worker", cli: "" },
+        { id: "bot-1", name: "汇总 Bot", role: "自定义", cli: "" },
+        { id: "reviewer", name: "审查 Bot", role: "Reviewer", cli: "" },
+      ],
+      edges: [
+        { from: "bot-1", to: "worker" },
+        { from: "worker", to: "reviewer" },
+      ],
+      mode: "serial",
+    };
+    current.document!.events = [
+      {
+        id: "1:1:0:result",
+        sequence: 2,
+        attemptId: "1:1:0",
+        stepId: "bot-1",
+        state: "unknown",
+        summary: "结果待核实：Process(NonZero)",
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(html).toContain("工作流节点");
+    expect(html).toContain("汇总 Bot");
+    expect(html).toContain("结果待核实");
+    expect(html).toContain("尚未开始");
+  });
+
   it("renders a separate FIFO queue slice without bypass actions", () => {
     const html = renderToStaticMarkup(
       <QueueList
