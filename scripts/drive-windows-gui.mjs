@@ -1163,23 +1163,18 @@ try {
   const joinParents = (savedGraph?.document.workflow?.nodes || [])
     .filter((node) => node.role === "自定义")
     .map((node) => node.id);
-  const joinAt = joinEvents.findIndex((event) => event.stepId === "worker");
+  const workerStart = joinEvents.find(
+    (event) => event.stepId === "worker" && event.state === "running",
+  );
+  const workerStartSummary = String(workerStart?.summary || "");
   const joinWaited =
     joinParents.length >= 2 &&
-    joinAt > 0 &&
-    joinParents.every((id) =>
-      joinEvents
-        .slice(0, joinAt)
-        .some((event) => event.stepId === id && event.state === "reported"),
-    ) &&
-    !joinEvents.slice(0, joinAt).some((event) => event.stepId === "reviewer");
+    joinParents.every((id) => workerStartSummary.includes(id)) &&
+    !savedGraph?.document.evidence;
   record(
     "join-order",
     joinWaited ? "waited" : "not-waited",
-    joinEvents
-      .map((event) => `${event.stepId}=${event.state}`)
-      .join(" | ")
-      .slice(0, 500),
+    `worker-start=${workerStartSummary} parents=${joinParents.join(",")}`,
   );
 
   const performed = {

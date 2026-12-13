@@ -481,13 +481,27 @@ fn run_recorded_workflow(
             .checked_mul(256)
             .and_then(|v| v.checked_add((index as u64) * 2))
             .ok_or(RelayError::InvalidPlan)?;
+        let reported_upstream = workflow
+            .edges
+            .iter()
+            .filter(|edge| edge.to == node.id && reports.contains_key(&edge.from))
+            .map(|edge| edge.from.as_str())
+            .collect::<Vec<_>>();
+        let summary = if reported_upstream.is_empty() {
+            "已记录工作流节点执行意图".into()
+        } else {
+            format!(
+                "已记录工作流节点执行意图，上游已报告：{}",
+                reported_upstream.join("、")
+            )
+        };
         let start = AttemptEvent {
             id: format!("{dispatch}:start"),
             sequence: event_sequence,
             attempt_id: dispatch.clone(),
             step_id: node.id.clone(),
             state: AttemptState::Running,
-            summary: "已记录工作流节点执行意图".into(),
+            summary,
             process_identity: None,
             stop: None,
         };
@@ -2116,21 +2130,27 @@ fn main() {
         .unwrap();
         assert!(outcome.issue.is_none());
         let document = store.snapshot().unwrap();
-        let join_at = document
+        let join_start = document
             .events
             .iter()
-            .position(|event| event.step_id == "join")
+            .find(|event| event.step_id == "join" && event.state == AttemptState::Running)
             .unwrap();
         assert!(
-            document.events[..join_at]
-                .iter()
-                .any(|event| { event.step_id == "left" && event.state == AttemptState::Reported })
+            join_start.summary.contains("left"),
+            "{}",
+            join_start.summary
         );
         assert!(
-            document.events[..join_at]
-                .iter()
-                .any(|event| { event.step_id == "right" && event.state == AttemptState::Reported })
+            join_start.summary.contains("right"),
+            "{}",
+            join_start.summary
         );
+        let left_start = document
+            .events
+            .iter()
+            .find(|event| event.step_id == "left" && event.state == AttemptState::Running)
+            .unwrap();
+        assert!(!left_start.summary.contains("上游已报告"));
         assert_eq!(
             document
                 .evidence
