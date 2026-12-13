@@ -1259,6 +1259,69 @@ fn main() {
             })
             .clone()
     }
+    fn branch_exit_fixture() -> PathBuf {
+        static BINARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        BINARY
+            .get_or_init(|| {
+                let name = format!(
+                    "agentterm-branch-fixture-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos()
+                );
+                let source = std::env::temp_dir().join(format!("{name}.rs"));
+                let binary = source.with_extension(if cfg!(windows) { "exe" } else { "bin" });
+                std::fs::write(
+                    &source,
+                    r#"
+use std::io::{Read, Write};
+fn main() {
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input).unwrap();
+    let report = input.rsplit_once("response_contract=").unwrap().1.trim().to_string();
+    let dispatch = report
+        .split("\"dispatch_id\":\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or("");
+    if dispatch.ends_with(":0") {
+        std::process::exit(1);
+    }
+    let session = format!("fixture-{dispatch}");
+    write!(
+        std::io::stdout(),
+        "{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"{session}\",\"result\":{report:?}}}"
+    )
+    .unwrap();
+}
+"#,
+                )
+                .unwrap();
+                let output = std::process::Command::new(
+                    std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()),
+                )
+                .args([
+                    "--edition",
+                    "2024",
+                    "--crate-name",
+                    "agentterm_branch_fixture",
+                ])
+                .arg(&source)
+                .arg("-o")
+                .arg(&binary)
+                .output()
+                .unwrap();
+                assert!(
+                    output.status.success(),
+                    "branch fixture compile: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                binary
+            })
+            .clone()
+    }
     fn request(spec: &ProcessSpec) -> String {
         if spec.input.is_empty() {
             spec.args.last().unwrap().clone()
@@ -1964,6 +2027,162 @@ fn main() {
                     .is_some_and(|stop| stop.reason == "验收未通过，已退回")
         }));
         assert!(!document.events.iter().any(|event| event.step_id == "later"));
+        assert_eq!(
+            ledger.snapshot().unwrap().active.unwrap().phase,
+            Phase::RecoveryRequired
+        );
+    }
+
+    fn join_spec() -> WorkflowSpec {
+        WorkflowSpec {
+            nodes: vec![
+                crate::task_document::WorkflowNode {
+                    id: "left".into(),
+                    name: "Left".into(),
+                    role: "Worker".into(),
+                    cli: "claude".into(),
+                    x: None,
+                    y: None,
+                },
+                crate::task_document::WorkflowNode {
+                    id: "right".into(),
+                    name: "Right".into(),
+                    role: "Worker".into(),
+                    cli: "claude".into(),
+                    x: None,
+                    y: None,
+                },
+                crate::task_document::WorkflowNode {
+                    id: "join".into(),
+                    name: "Join".into(),
+                    role: "Worker".into(),
+                    cli: "claude".into(),
+                    x: None,
+                    y: None,
+                },
+            ],
+            edges: vec![
+                crate::task_document::WorkflowEdge {
+                    from: "left".into(),
+                    to: "join".into(),
+                },
+                crate::task_document::WorkflowEdge {
+                    from: "right".into(),
+                    to: "join".into(),
+                },
+            ],
+            mode: "serial".into(),
+        }
+    }
+
+    #[test]
+    fn recorded_workflow_join_waits_for_both_parents() {
+        let (ledger, ticket, plan, _) = fixture();
+        let root = plan.project_dir.canonicalize().unwrap();
+        let store = DocumentStore::at(&root, &ticket.task_id, ticket.generation).unwrap();
+        store
+            .create(crate::task_document::TaskPlan {
+                task_id: ticket.task_id.clone(),
+                generation: ticket.generation,
+                project_id: root.to_string_lossy().into_owned(),
+                goal: plan.goal.clone(),
+                owner: "owner".into(),
+                scope: "local".into(),
+                output_dir: root.to_string_lossy().into_owned(),
+                steps: vec![
+                    crate::task_document::Step {
+                        id: "worker".into(),
+                        title: "worker".into(),
+                        assignee: "worker".into(),
+                    },
+                    crate::task_document::Step {
+                        id: "reviewer".into(),
+                        title: "reviewer".into(),
+                        assignee: "reviewer".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        store.set_workflow(join_spec()).unwrap();
+        let binary = rejecting_fixture();
+        let outcome = run_recorded_with_control_with_binaries(
+            &ledger,
+            &ticket,
+            &plan,
+            &store,
+            &[binary.clone(), binary],
+            ProcessControl::new(),
+        )
+        .unwrap();
+        assert!(outcome.issue.is_none());
+        let document = store.snapshot().unwrap();
+        let join_at = document
+            .events
+            .iter()
+            .position(|event| event.step_id == "join")
+            .unwrap();
+        assert!(
+            document.events[..join_at]
+                .iter()
+                .any(|event| { event.step_id == "left" && event.state == AttemptState::Reported })
+        );
+        assert!(
+            document.events[..join_at]
+                .iter()
+                .any(|event| { event.step_id == "right" && event.state == AttemptState::Reported })
+        );
+        assert_eq!(
+            document
+                .evidence
+                .as_ref()
+                .map(|gate| gate.checker_version.as_str()),
+            Some("evidence-gate-v1")
+        );
+    }
+
+    #[test]
+    fn recorded_workflow_unknown_branch_does_not_start_join() {
+        let (ledger, ticket, plan, _) = fixture();
+        let root = plan.project_dir.canonicalize().unwrap();
+        let store = DocumentStore::at(&root, &ticket.task_id, ticket.generation).unwrap();
+        store
+            .create(crate::task_document::TaskPlan {
+                task_id: ticket.task_id.clone(),
+                generation: ticket.generation,
+                project_id: root.to_string_lossy().into_owned(),
+                goal: plan.goal.clone(),
+                owner: "owner".into(),
+                scope: "local".into(),
+                output_dir: root.to_string_lossy().into_owned(),
+                steps: vec![
+                    crate::task_document::Step {
+                        id: "worker".into(),
+                        title: "worker".into(),
+                        assignee: "worker".into(),
+                    },
+                    crate::task_document::Step {
+                        id: "reviewer".into(),
+                        title: "reviewer".into(),
+                        assignee: "reviewer".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        store.set_workflow(join_spec()).unwrap();
+        let binary = branch_exit_fixture();
+        let outcome = run_recorded_with_control_with_binaries(
+            &ledger,
+            &ticket,
+            &plan,
+            &store,
+            &[binary.clone(), binary],
+            ProcessControl::new(),
+        )
+        .unwrap();
+        assert!(outcome.issue.is_some());
+        let document = store.snapshot().unwrap();
+        assert!(document.evidence.is_none());
+        assert!(!document.events.iter().any(|event| event.step_id == "join"));
         assert_eq!(
             ledger.snapshot().unwrap().active.unwrap().phase,
             Phase::RecoveryRequired
