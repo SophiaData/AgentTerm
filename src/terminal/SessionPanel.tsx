@@ -1,9 +1,13 @@
 import { useRef, useState } from "react";
+import AcpSessionView from "../acp/AcpSessionView";
+import { isAcpTool } from "../acp/types";
 import { displayPath } from "../projects/displayPath";
 import TerminalView from "./TerminalView";
 import { SESSION_TITLE_MAX_CHARS, normalizeManualTitle } from "./sessionNaming";
-import { sessionTitle, type SessionInfo } from "./types";
+import { agentBadgeLabel, sessionTitle, type SessionInfo } from "./types";
+import type { ThemeId } from "../theme";
 import type { RenameResult } from "./useLauncher";
+import { activityLabel, type SessionActivity } from "./useSessionActivity";
 
 type Props = {
   session: SessionInfo;
@@ -13,6 +17,7 @@ type Props = {
   focusRequest: number;
   running: boolean;
   statusUnknown: boolean;
+  activity?: SessionActivity;
   exitReason: string | null;
   busy: boolean;
   closeError?: string | null;
@@ -24,6 +29,9 @@ type Props = {
   ) => void;
   onRename: (title: string) => Promise<RenameResult>;
   onPromptLine: (id: string, line: string) => void;
+  onOutputActivity?: (id: string) => void;
+  onUserInput?: (id: string) => void;
+  themeId?: ThemeId;
 };
 
 export default function SessionPanel({
@@ -34,6 +42,8 @@ export default function SessionPanel({
   focusRequest,
   running,
   statusUnknown,
+  activity = "idle",
+  themeId,
   exitReason,
   busy,
   closeError,
@@ -42,6 +52,8 @@ export default function SessionPanel({
   onConnection,
   onRename,
   onPromptLine,
+  onOutputActivity,
+  onUserInput,
 }: Props) {
   const [confirmClose, setConfirmClose] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -134,11 +146,26 @@ export default function SessionPanel({
               {label}
             </button>
           )}
-          <span className={`badge ${running ? "badge-installed" : ""}`}>
+          <span
+            className="session-agent-tag"
+            data-agent={session.toolId}
+            title={session.toolName}
+          >
+            {agentBadgeLabel(session.toolId, session.toolName)}
+          </span>
+          <span
+            className={`badge ${
+              !running
+                ? ""
+                : statusUnknown
+                  ? "badge-attention"
+                  : activity === "working"
+                    ? "badge-working"
+                    : "badge-installed"
+            }`}
+          >
             {running
-              ? statusUnknown
-                ? "状态未知"
-                : "运行中"
+              ? activityLabel(activity, running, statusUnknown)
               : exitReason
                 ? `已退出：${exitReason}`
                 : "已结束"}
@@ -194,17 +221,36 @@ export default function SessionPanel({
           {closeError}
         </p>
       ) : null}
-      <TerminalView
-        session={session}
-        visible={visible}
-        focused={focused}
-        focusRequest={focusRequest}
-        running={running}
-        busy={busy}
-        onExit={onExit}
-        onConnection={onConnection}
-        onPromptLine={onPromptLine}
-      />
+      {isAcpTool(session.toolId) ? (
+        <AcpSessionView
+          session={session}
+          visible={visible}
+          focused={focused}
+          focusRequest={focusRequest}
+          running={running}
+          busy={busy}
+          onExit={onExit}
+          onConnection={onConnection}
+          onPromptLine={onPromptLine}
+          onOutputActivity={onOutputActivity}
+          onUserInput={onUserInput}
+        />
+      ) : (
+        <TerminalView
+          session={session}
+          visible={visible}
+          focused={focused}
+          focusRequest={focusRequest}
+          running={running}
+          busy={busy}
+          themeId={themeId}
+          onExit={onExit}
+          onConnection={onConnection}
+          onPromptLine={onPromptLine}
+          onOutputActivity={onOutputActivity}
+          onUserInput={onUserInput}
+        />
+      )}
     </section>
   );
 }

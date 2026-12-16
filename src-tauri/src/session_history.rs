@@ -5,8 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::journal;
 
-pub const HISTORY_LIMIT: usize = 50;
-const HISTORY_BYTES: u64 = 2 * 1024 * 1024;
+pub const HISTORY_LIMIT: usize = 200;
+const HISTORY_BYTES: u64 = 4 * 1024 * 1024;
 pub const SESSION_TITLE_MAX_CHARS: usize = 60;
 const SESSION_TITLE_MAX_BYTES: usize = 240;
 
@@ -26,6 +26,36 @@ pub fn normalize_session_title(raw: &str) -> Result<String, String> {
     Ok(normalized)
 }
 
+pub fn is_valid_cli_session_id(tool_id: &str, value: &str) -> bool {
+    if tool_id == "claude" {
+        return is_valid_uuid(value);
+    }
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 128
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+pub fn is_valid_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (index, byte) in bytes.iter().enumerate() {
+        let expect_dash = matches!(index, 8 | 13 | 18 | 23);
+        if expect_dash {
+            if *byte != b'-' {
+                return false;
+            }
+        } else if !byte.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
 /// A persisted manual terminal session. Only identity, timestamps and end state
 /// are kept; no output, credentials or environment are stored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +67,8 @@ pub struct SessionRecord {
     pub project_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_session_id: Option<String>,
     pub started_at_ms: u64,
     pub ended_at_ms: Option<u64>,
     pub exit_reason: Option<String>,
@@ -74,6 +106,10 @@ enum HistoryEvent {
     Rename {
         id: String,
         title: String,
+    },
+    BindCliSession {
+        id: String,
+        cli_session_id: String,
     },
 }
 
@@ -128,6 +164,13 @@ impl SessionHistory {
             title: normalized.clone(),
         })?;
         Ok(normalized)
+    }
+
+    pub fn record_cli_session(&self, id: &str, cli_session_id: &str) -> Result<(), String> {
+        self.append(HistoryEvent::BindCliSession {
+            id: id.to_string(),
+            cli_session_id: cli_session_id.to_string(),
+        })
     }
 
     /// Newest first. A read never creates or rewrites the store.
@@ -195,7 +238,10 @@ impl SessionHistory {
             .iter()
             .map(|record| record.id.clone())
             .collect::<std::collections::HashSet<_>>();
-        apply_event(&mut records, &mut seen, event.clone())?;
+        let changed = apply_event(&mut records, &mut seen, event.clone())?;
+        if !changed {
+            return Ok(());
+        }
         let revision = revision.checked_add(1).ok_or_else(invalid_store)?;
         let line = serde_json::to_vec(&HistoryLine {
             schema: 2,
@@ -225,7 +271,7 @@ impl SessionHistory {
                 compact_revision = revision;
             }
             if compacted.len() as u64 > HISTORY_BYTES {
-                return Err("会话历史有效记录本身超过 2 MiB".into());
+                return Err("会话历史有效记录本身超过 4 MiB".into());
             }
             journal::replace_and_archive(&self.path, &compacted).map_err(storage_error)?;
             return Ok(());
@@ -251,7 +297,7 @@ fn apply_event(
     records: &mut Vec<SessionRecord>,
     seen: &mut std::collections::HashSet<String>,
     event: HistoryEvent,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     match event {
         HistoryEvent::Start { record } => {
             validate_record(&record)?;
@@ -259,7 +305,7 @@ fn apply_event(
                 return Err("会话历史已存在同一条记录".to_string());
             }
             records.push(record);
-            Ok(())
+            Ok(true)
         }
         HistoryEvent::End {
             id,
@@ -271,18 +317,20 @@ fn apply_event(
                 .iter_mut()
                 .find(|existing| existing.id == id)
                 .ok_or_else(|| "会话历史记录不存在".to_string())?;
-            // First end wins: a late duplicate from the exit watcher must not
-            // overwrite the explicit stop reason or the captured output size.
-            if record.ended_at_ms.is_some() {
-                return Ok(());
-            }
             let mut updated = record.clone();
             updated.ended_at_ms = Some(ended_at_ms);
             updated.exit_reason = exit_reason;
             updated.output_bytes = output_bytes;
+            // Validate duplicate End payloads too. A late valid duplicate is
+            // ignored, but a checksummed malformed event must still fail closed.
             validate_record(&updated)?;
+            // First end wins: a late duplicate from the exit watcher must not
+            // overwrite the explicit stop reason or the captured output size.
+            if record.ended_at_ms.is_some() {
+                return Ok(false);
+            }
             *record = updated;
-            Ok(())
+            Ok(true)
         }
         HistoryEvent::Rename { id, title } => {
             let normalized = normalize_session_title(&title)?;
@@ -297,7 +345,21 @@ fn apply_event(
             updated.title = Some(normalized);
             validate_record(&updated)?;
             *record = updated;
-            Ok(())
+            Ok(true)
+        }
+        HistoryEvent::BindCliSession { id, cli_session_id } => {
+            let record = records
+                .iter_mut()
+                .find(|existing| existing.id == id)
+                .ok_or_else(|| "会话历史记录不存在".to_string())?;
+            if record.cli_session_id.as_deref() == Some(cli_session_id.as_str()) {
+                return Ok(false);
+            }
+            let mut updated = record.clone();
+            updated.cli_session_id = Some(cli_session_id);
+            validate_record(&updated)?;
+            *record = updated;
+            Ok(true)
         }
     }
 }
@@ -307,6 +369,10 @@ fn validate_record(record: &SessionRecord) -> Result<(), String> {
         .title
         .as_deref()
         .is_none_or(|title| normalize_session_title(title).is_ok_and(|clean| clean == title));
+    let cli_session_ok = record
+        .cli_session_id
+        .as_deref()
+        .is_none_or(|id| is_valid_cli_session_id(&record.tool_id, id));
     let reason_ok = record.exit_reason.as_deref().is_none_or(|reason| {
         !reason.is_empty() && reason.len() <= 1024 && !reason.chars().any(char::is_control)
     });
@@ -327,6 +393,7 @@ fn validate_record(record: &SessionRecord) -> Result<(), String> {
         || record.tool_name.chars().any(char::is_control)
         || record.started_at_ms == 0
         || !title_ok
+        || !cli_session_ok
         || !reason_ok
         || !ended_ok
     {
@@ -380,6 +447,7 @@ mod tests {
             }
             .to_string(),
             title: None,
+            cli_session_id: None,
             started_at_ms: started,
             ended_at_ms: None,
             exit_reason: None,
@@ -451,18 +519,19 @@ mod tests {
     }
 
     #[test]
-    fn cap_keeps_newest_fifty() {
+    fn cap_keeps_newest_history_limit() {
         let path = temp_store("cap");
         let history = SessionHistory::configure(path).unwrap();
-        for index in 0..55 {
+        let total = super::HISTORY_LIMIT + 5;
+        for index in 0..total {
             history
                 .record_start(record(&format!("s{index}"), index as u64 + 1))
                 .unwrap();
         }
         let listed = history.list().unwrap();
-        assert_eq!(listed.len(), 50);
-        assert_eq!(listed[0].id, "s54");
-        assert_eq!(listed[49].id, "s5");
+        assert_eq!(listed.len(), super::HISTORY_LIMIT);
+        assert_eq!(listed[0].id, format!("s{}", total - 1));
+        assert_eq!(listed[super::HISTORY_LIMIT - 1].id, "s5");
     }
 
     #[test]
@@ -609,6 +678,77 @@ mod tests {
         history.record_rename("legacy-1", "旧记录改名").unwrap();
         let after = history.list().unwrap();
         assert_eq!(after[0].title.as_deref(), Some("旧记录改名"));
+        assert_eq!(after[0].cli_session_id, None);
+    }
+
+    #[test]
+    fn cli_session_id_roundtrips_and_rejects_non_uuid_and_shell_metacharacters() {
+        let path = temp_store("cli-session-id");
+        let history = SessionHistory::configure(path.clone()).unwrap();
+        let mut valid = record("s-uuid", 10);
+        valid.cli_session_id = Some("01234567-89ab-4cde-8123-456789abcdef".to_string());
+        history.record_start(valid).unwrap();
+
+        let mut invalid = record("s-bad-uuid", 20);
+        invalid.cli_session_id = Some("not-a-uuid".to_string());
+        assert!(history.record_start(invalid).is_err());
+
+        for dangerous in [
+            "-flag-injection",
+            "abc&whoami",
+            "abc|calc",
+            "abc%PATH%",
+            "abc;rm",
+        ] {
+            let mut bad_codex = record("s-bad-codex", 30);
+            bad_codex.tool_id = "codex".to_string();
+            bad_codex.cli_session_id = Some(dangerous.to_string());
+            assert!(
+                history.record_start(bad_codex).is_err(),
+                "expected rejection for {dangerous}"
+            );
+        }
+
+        let listed = SessionHistory::configure(path).unwrap().list().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            listed[0].cli_session_id.as_deref(),
+            Some("01234567-89ab-4cde-8123-456789abcdef")
+        );
+    }
+
+    #[test]
+    fn malformed_duplicate_end_fails_closed_before_first_wins() {
+        let path = temp_store("duplicate-end-invalid");
+        let history = SessionHistory::configure(path.clone()).unwrap();
+        history.record_start(record("s1", 10)).unwrap();
+        history
+            .record_end("s1", 20, Some("已停止".to_string()), Some(42))
+            .unwrap();
+
+        let revision = 3;
+        let event = super::HistoryEvent::End {
+            id: "s1".to_string(),
+            ended_at_ms: 30,
+            exit_reason: Some("非法\n原因".to_string()),
+            output_bytes: None,
+        };
+        let mut row = serde_json::to_vec(&super::HistoryLine {
+            schema: 2,
+            revision,
+            sha256: super::history_hash(revision, &event).unwrap(),
+            event,
+        })
+        .unwrap();
+        row.push(b'\n');
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(&row)
+            .unwrap();
+        let error = SessionHistory::configure(path).unwrap().list().unwrap_err();
+        assert!(error.contains("记录无效或重复"), "got: {error}");
     }
 
     #[test]
@@ -617,7 +757,7 @@ mod tests {
         let root = if cfg!(windows) { "C:\\" } else { "/" };
         let mut bytes = Vec::new();
         let mut newest = 0;
-        for revision in 1..=400 {
+        for revision in 1..=1200 {
             let mut item = record(&format!("history-{revision}"), revision);
             item.tool_name = "Claude Code ".to_string() + &"x".repeat(240);
             item.project_path = root.to_string() + &"y".repeat(4000);
@@ -658,5 +798,25 @@ mod tests {
                 .filter_map(Result::ok)
                 .any(|entry| entry.file_name().to_string_lossy().contains(".archive-"))
         );
+    }
+
+    #[test]
+    fn binds_opaque_cli_session_id_for_dsh_across_reload() {
+        let path = temp_store("dsh-bind");
+        let history = SessionHistory::configure(path.clone()).unwrap();
+        let mut dsh = record("s-dsh", 10);
+        dsh.tool_id = "dsh".to_string();
+        dsh.tool_name = "DeepSeek Harness".to_string();
+        history.record_start(dsh).unwrap();
+        history
+            .record_cli_session("s-dsh", "sess_dsh_abc123")
+            .unwrap();
+        history
+            .record_cli_session("s-dsh", "sess_dsh_abc123")
+            .unwrap();
+
+        let listed = SessionHistory::configure(path).unwrap().list().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].cli_session_id.as_deref(), Some("sess_dsh_abc123"));
     }
 }

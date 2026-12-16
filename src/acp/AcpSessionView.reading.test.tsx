@@ -1,0 +1,347 @@
+// @vitest-environment jsdom
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import AcpSessionView from "./AcpSessionView";
+import AcpRichText from "./AcpRichText";
+import type { AcpSnapshot, AcpToolCall } from "./types";
+
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  writeText: vi.fn(),
+  listeners: new Map<string, (event: { payload: AcpSnapshot }) => void>(),
+}));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+  writeText: mocks.writeText,
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(
+    async (
+      channel: string,
+      handler: (event: { payload: AcpSnapshot }) => void,
+    ) => {
+      mocks.listeners.set(channel, handler);
+      return () => {
+        mocks.listeners.delete(channel);
+      };
+    },
+  ),
+}));
+
+const props = {
+  session: {
+    id: "reading-1",
+    toolId: "dsh",
+    toolName: "DSH",
+    projectPath: "E:\\synthetic",
+  },
+  visible: true,
+  focused: true,
+  focusRequest: 0,
+  running: true,
+  busy: false,
+  onExit: vi.fn(),
+  onConnection: vi.fn(),
+};
+function snapshot(toolCalls: AcpToolCall[] = []): AcpSnapshot {
+  return {
+    phase: "ready",
+    busy: true,
+    activeTurnId: 1,
+    version: 1,
+    messages: [],
+    toolCalls,
+  };
+}
+async function mount(value: AcpSnapshot) {
+  mocks.invoke.mockImplementation(async (command: string) =>
+    command === "acp_snapshot" ? value : undefined,
+  );
+  const view = render(<AcpSessionView {...props} />);
+  await waitFor(() =>
+    expect(mocks.listeners.has("acp-state-reading-1")).toBe(true),
+  );
+  await waitFor(() =>
+    expect(
+      screen
+        .getByLabelText("发送消息给 DeepSeek Harness")
+        .hasAttribute("disabled"),
+    ).toBe(false),
+  );
+  return view;
+}
+function update(value: AcpSnapshot, sessionId = "reading-1") {
+  act(() => {
+    mocks.listeners.get(`acp-state-${sessionId}`)?.({ payload: value });
+  });
+}
+async function toggle(card: HTMLDetailsElement, open: boolean) {
+  fireEvent.click(card.querySelector("summary")!);
+  await waitFor(() => expect(card.open).toBe(open));
+}
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.listeners.clear();
+  mocks.writeText.mockResolvedValue(undefined);
+});
+afterEach(() => {
+  cleanup();
+});
+
+describe("ACP message reading", () => {
+  it("starts running tools and diffs compact while preserving the full result", async () => {
+    const detail = "已读取中文文件。" + "结果内容 ".repeat(100);
+    await mount(
+      snapshot([
+        { id: "read", title: "读取文件", status: "in_progress", detail },
+        {
+          id: "edit",
+          title: "更新文件",
+          status: "completed",
+          input: '{"old_string":"旧行","new_string":"新行"}',
+        },
+      ]),
+    );
+    const cards =
+      document.querySelectorAll<HTMLDetailsElement>(".acp-tool-card");
+    expect(Array.from(cards, (card) => card.open)).toEqual([false, false]);
+    const preview = cards[0].querySelector(".acp-tool-preview")!;
+    expect(preview.textContent).toContain("已读取中文文件");
+    expect(preview.textContent!.length).toBeLessThan(180);
+    expect(cards[0].querySelector("pre")!.textContent).toBe(detail);
+  });
+
+  it("keeps an explicit expansion and collapse through streaming and status changes", async () => {
+    const base = snapshot([
+      { id: "read", title: "读取", status: "in_progress", detail: "第一段" },
+    ]);
+    await mount(base);
+    const card = document.querySelector<HTMLDetailsElement>(".acp-tool-card")!;
+    if (!card.open) await toggle(card, true);
+    update({
+      ...base,
+      version: 2,
+      toolCalls: [
+        { ...base.toolCalls[0], status: "completed", detail: "完整结果" },
+      ],
+    });
+    expect(card.open).toBe(true);
+    await toggle(card, false);
+    update({
+      ...base,
+      version: 3,
+      toolCalls: [
+        { ...base.toolCalls[0], status: "failed", detail: "无法读取：不存在" },
+      ],
+    });
+    expect(card.open).toBe(false);
+    expect(card.querySelector("summary")!.textContent).toContain(
+      "无法读取：不存在",
+    );
+  });
+
+  it.each(["failed", "error"])(
+    "shows %s details even while the card is collapsed",
+    async (status) => {
+      await mount(
+        snapshot([
+          {
+            id: "failed",
+            title: "检查",
+            status,
+            detail: "Error: fixture missing",
+          },
+        ]),
+      );
+      const card =
+        document.querySelector<HTMLDetailsElement>(".acp-tool-card")!;
+      expect(card.querySelector("summary")!.textContent).toContain(
+        "Error: fixture missing",
+      );
+      expect(card.querySelector("summary")!.textContent).toContain("失败");
+      expect(card.open).toBe(false);
+      await toggle(card, true);
+      expect(card.querySelector("pre")!.textContent).toBe(
+        "Error: fixture missing",
+      );
+    },
+  );
+
+  it("keeps thought expansion after the assistant begins its reply", async () => {
+    const base = {
+      ...snapshot(),
+      messages: [
+        { id: "thought", role: "thought" as const, text: "思考第一段" },
+      ],
+    };
+    await mount(base);
+    const card =
+      document.querySelector<HTMLDetailsElement>(".acp-thought-card")!;
+    if (!card.open) await toggle(card, true);
+    update({
+      ...base,
+      version: 2,
+      messages: [
+        ...base.messages,
+        { id: "reply", role: "assistant", text: "回答" },
+      ],
+    });
+    expect(card.open).toBe(true);
+    await toggle(card, false);
+    update({
+      ...base,
+      version: 3,
+      messages: [{ ...base.messages[0], text: "思考第二段" }],
+    });
+    expect(card.open).toBe(false);
+  });
+
+  it("does not carry another session's expansion for reused tool IDs", async () => {
+    const value = snapshot([
+      { id: "same", title: "相同工具", status: "completed", detail: "结果" },
+    ]);
+    const view = await mount(value);
+    await toggle(
+      document.querySelector<HTMLDetailsElement>(".acp-tool-card")!,
+      true,
+    );
+    view.rerender(
+      <AcpSessionView
+        {...props}
+        session={{ ...props.session, id: "reading-2" }}
+      />,
+    );
+    await waitFor(() =>
+      expect(mocks.listeners.has("acp-state-reading-2")).toBe(true),
+    );
+    await screen.findByText("相同工具");
+    expect(
+      document.querySelector<HTMLDetailsElement>(".acp-tool-card")!.open,
+    ).toBe(false);
+  });
+
+  it("copies raw tool input and output, including patch whitespace and CRLF", async () => {
+    const input = ' {"path":"中文 文件.ts", "tab":"\\t"}\r\n';
+    const detail =
+      "--- a/中文 文件.ts\r\n+++ b/中文 文件.ts\r\n@@ -1 +1 @@\r\n-\t旧  \r\n+\t新  \r\n";
+    await mount(
+      snapshot([
+        { id: "patch", title: "更新", status: "completed", input, detail },
+      ]),
+    );
+    const card = document.querySelector<HTMLDetailsElement>(".acp-tool-card")!;
+    if (!card.open) await toggle(card, true);
+    fireEvent.click(within(card).getByRole("button", { name: "复制输入" }));
+    await waitFor(() =>
+      expect(mocks.writeText).toHaveBeenLastCalledWith(input),
+    );
+    fireEvent.click(within(card).getByRole("button", { name: "复制输出" }));
+    await waitFor(() =>
+      expect(mocks.writeText).toHaveBeenLastCalledWith(detail),
+    );
+    expect(card.querySelectorAll(".acp-diff-line").length).toBeGreaterThan(0);
+  });
+
+  it("renders output as text and keeps an absent failure reason explicit", async () => {
+    await mount(
+      snapshot([
+        {
+          id: "text",
+          title: "读取",
+          status: "completed",
+          detail: '<img src=x onerror="alert(1)">',
+        },
+        { id: "empty", title: "失败工具", status: "failed" },
+      ]),
+    );
+    expect(document.querySelector(".acp-feed img")).toBeNull();
+    const cards = document.querySelectorAll(".acp-tool-card");
+    expect(cards[1].querySelector("summary")!.textContent).toContain(
+      "未提供失败详情",
+    );
+  });
+
+  it("keeps reading position while tool output grows and follows only after returning to bottom", async () => {
+    const value = snapshot([
+      { id: "stream", title: "输出", status: "in_progress", detail: "第一段" },
+    ]);
+    await mount(value);
+    const feed = document.querySelector<HTMLDivElement>(".acp-feed")!;
+    Object.defineProperty(feed, "scrollHeight", {
+      value: 1000,
+      configurable: true,
+    });
+    Object.defineProperty(feed, "clientHeight", {
+      value: 200,
+      configurable: true,
+    });
+    feed.scrollTop = 100;
+    fireEvent.scroll(feed);
+    update({
+      ...value,
+      version: 2,
+      toolCalls: [{ ...value.toolCalls[0], detail: "后续结果".repeat(300) }],
+    });
+    expect(feed.scrollTop).toBe(100);
+    fireEvent.click(screen.getByRole("button", { name: "回到底部" }));
+    expect(feed.scrollTop).toBe(1000);
+  });
+
+  it.each(["ts", "diff"])(
+    "copies %s code fences without normalizing CRLF, tabs or trailing spaces",
+    async (lang) => {
+      const code =
+        lang === "diff"
+          ? "-\t旧  \r\n+\t新  \r\n"
+          : "\tconst 中文 = 1;  \r\n\r\n";
+      render(
+        <AcpRichText text={`说明\r\n\`\`\`${lang}\r\n${code}\`\`\`\r\n`} />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "复制" }));
+      await waitFor(() => expect(mocks.writeText).toHaveBeenCalledWith(code));
+    },
+  );
+
+  it("copies the current unfinished code without including prose or another fence", async () => {
+    const view = render(
+      <AcpRichText
+        text={"前文\n```txt\n第一块\n```\n中间\n```ts\n\tpartial"}
+      />,
+    );
+    fireEvent.click(screen.getAllByRole("button", { name: "复制" })[1]);
+    await waitFor(() =>
+      expect(mocks.writeText).toHaveBeenLastCalledWith("\tpartial"),
+    );
+    view.rerender(
+      <AcpRichText
+        text={
+          "前文\n```txt\n第一块\n```\n中间\n```ts\n\tpartial();  \n```\n后文"
+        }
+      />,
+    );
+    fireEvent.click(
+      document.querySelectorAll<HTMLButtonElement>(
+        ".acp-code-header button",
+      )[1],
+    );
+    await waitFor(() =>
+      expect(mocks.writeText).toHaveBeenLastCalledWith("\tpartial();  \n"),
+    );
+    fireEvent.click(
+      document.querySelectorAll<HTMLButtonElement>(
+        ".acp-code-header button",
+      )[0],
+    );
+    await waitFor(() =>
+      expect(mocks.writeText).toHaveBeenLastCalledWith("第一块\n"),
+    );
+  });
+});

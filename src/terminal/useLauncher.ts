@@ -10,6 +10,12 @@ import { DEFAULT_ROWS, DEFAULT_COLS } from "./defaults";
 
 export type TitleSource = "default" | "auto" | "manual";
 
+export type StartOptions = {
+  resume?: boolean;
+  cliSessionId?: string | null;
+  title?: string | null;
+};
+
 export type RenameResult =
   { ok: true; title: string } | { ok: false; error: string };
 
@@ -35,6 +41,8 @@ type SessionState = {
 
 type Invoke = <T>(command: string, args: Record<string, unknown>) => Promise<T>;
 
+const CLOSE_TIMEOUT_MS = 10_000;
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -56,6 +64,7 @@ export function createSessionStore(invoke: Invoke) {
   let mutationEpoch = 0;
   const renameEpochs = new Map<string, number>();
   const autoNaming = new Set<string>();
+  const pendingCloseCommands = new Map<string, Promise<unknown>>();
   const listeners = new Set<() => void>();
   const update = (patch: Partial<SessionState>) => {
     state = { ...state, ...patch };
@@ -118,8 +127,19 @@ export function createSessionStore(invoke: Invoke) {
   };
   const showLauncher = () => update({ activeId: null, startError: null });
 
-  const start = async (project: Project, tool: ToolStatus) => {
-    if (operation) return;
+  const start = async (
+    project: Project,
+    tool: ToolStatus,
+    options?: StartOptions,
+  ): Promise<boolean> => {
+    if (operation) return false;
+    if (options?.resume && !options.cliSessionId?.trim()) {
+      update({
+        startError:
+          "无法确认原对话，请使用「新开终端」；不会自动接续最近一次对话。",
+      });
+      return false;
+    }
     operation = true;
     mutationEpoch += 1;
     update({ starting: true, startError: null });
@@ -131,11 +151,18 @@ export function createSessionStore(invoke: Invoke) {
         projectPath: project.path,
         rows: DEFAULT_ROWS,
         cols: DEFAULT_COLS,
+        ...(options?.resume ? { resume: true } : {}),
+        ...(options?.cliSessionId
+          ? { cliSessionId: options.cliSessionId }
+          : {}),
+        ...(options?.title?.trim() ? { title: options.title.trim() } : {}),
       });
+      const resolvedTitle =
+        info.title?.trim() || options?.title?.trim() || null;
       const next: ActiveSession = {
-        info,
-        label: info.title?.trim() || `${tool.name} · ${++sequence}`,
-        titleSource: info.title?.trim() ? "manual" : "default",
+        info: resolvedTitle ? { ...info, title: resolvedTitle } : info,
+        label: resolvedTitle || `${tool.name} · ${++sequence}`,
+        titleSource: resolvedTitle ? "manual" : "default",
         running: true,
         statusUnknown: false,
         exitReason: null,
@@ -143,8 +170,10 @@ export function createSessionStore(invoke: Invoke) {
       };
       update({ sessions: [...state.sessions, next] });
       select(info.id);
+      return true;
     } catch (error) {
       update({ startError: `无法启动会话：${errorMessage(error)}` });
+      return false;
     } finally {
       operation = false;
       update({ starting: false });
@@ -353,29 +382,67 @@ export function createSessionStore(invoke: Invoke) {
         s.info.id === id ? { ...s, closeError: null } : s,
       ),
     });
+    // A deadline limits the UI wait, not the native command. Retain in-flight
+    // requests so a manual retry waits for the same command instead of sending
+    // a second stop. Late replies only settle their request, never this close.
+    const deadline = Date.now() + CLOSE_TIMEOUT_MS;
+    const timeout = new Error("关闭请求等待超时");
+    const invokeClose = async <T>(command: string): Promise<T> => {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw timeout;
+      const key = `${id}:${command}`;
+      let pending = pendingCloseCommands.get(key);
+      if (!pending) {
+        pending = invoke(command, { sessionId: id });
+        pendingCloseCommands.set(key, pending);
+        const settle = () => {
+          if (pendingCloseCommands.get(key) === pending)
+            pendingCloseCommands.delete(key);
+        };
+        void pending.then(settle, settle);
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return (await Promise.race([
+          pending,
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(timeout), remaining);
+          }),
+        ])) as T;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
     let forgotten = false;
     try {
       if (previous.running) {
         try {
-          await invoke("stop_session", { sessionId: id });
+          await invokeClose("stop_session");
         } catch (error) {
+          if (error === timeout) throw error;
           try {
-            const snapshot = await invoke<{ running: boolean }>(
+            const snapshot = await invokeClose<{ running: boolean }>(
               "session_snapshot",
-              { sessionId: id },
             );
             if (snapshot.running) throw error;
           } catch (snapshotError) {
+            if (snapshotError === timeout) throw snapshotError;
             if (snapshotError === error) throw error;
             // No live backend record exists. forget_session also rejects a
             // live PTY, so this safely removes an already-ended orphan tab.
-            await invoke("forget_session", { sessionId: id });
+            await invokeClose("forget_session");
             forgotten = true;
           }
         }
+        // Stopping is confirmed even if releasing the archived output later
+        // fails. Keep the retained tab ended instead of claiming it is live.
+        handleExit(
+          id,
+          state.sessions.find((s) => s.info.id === id)?.exitReason ?? "已停止",
+        );
       }
       // Release archived output as well; the native command rejects live PTYs.
-      if (!forgotten) await invoke("forget_session", { sessionId: id });
+      if (!forgotten) await invokeClose("forget_session");
       renameEpochs.delete(id);
       autoNaming.delete(id);
       const index = state.sessions.findIndex((s) => s.info.id === id);
@@ -398,7 +465,14 @@ export function createSessionStore(invoke: Invoke) {
           s.info.id === id
             ? {
                 ...s,
-                closeError: `无法关闭会话：${errorMessage(error)}。请重试。`,
+                statusUnknown:
+                  error === timeout && s.running ? true : s.statusUnknown,
+                closeError:
+                  error === timeout
+                    ? s.running
+                      ? "关闭请求等待超时，尚未确认进程已退出。会话已保留，可重试核实；不会重复发送仍在等待的请求。"
+                      : "关闭请求等待超时，进程已结束。标签已保留，请重试关闭。"
+                    : `无法关闭会话：${errorMessage(error)}。请重试。`,
               }
             : s,
         ),

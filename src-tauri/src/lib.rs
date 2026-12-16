@@ -1,3 +1,4 @@
+mod acp;
 mod journal;
 mod project_files;
 mod projects;
@@ -16,7 +17,24 @@ mod tools;
 mod tray;
 mod updates;
 
+use std::sync::{Arc, Condvar, Mutex};
 use tauri::{Manager, WindowEvent};
+
+struct SchedulerTickerStop(Arc<(Mutex<bool>, Condvar)>);
+
+impl SchedulerTickerStop {
+    fn new() -> Self {
+        Self(Arc::new((Mutex::new(false), Condvar::new())))
+    }
+
+    fn stop(&self) {
+        let (lock, cvar) = &*self.0;
+        if let Ok(mut stopped) = lock.lock() {
+            *stopped = true;
+            cvar.notify_all();
+        }
+    }
+}
 
 pub const PRODUCT_NAME: &str = "AgentTerm";
 
@@ -36,6 +54,7 @@ pub fn run() {
         .manage(task_commands::TaskLedgerState::default())
         .manage(scheduled_tasks::Scheduler::default())
         .manage(schedule_mcp::ScheduleMcp::default())
+        .manage(updates::UpdateManager::default())
         .invoke_handler(tauri::generate_handler![
             tools::detect_tools,
             projects::list_projects,
@@ -54,6 +73,12 @@ pub fn run() {
             sessions::forget_session,
             sessions::rename_session,
             sessions::session_history,
+            acp::acp_snapshot,
+            acp::acp_send_prompt,
+            acp::acp_cancel_turn,
+            acp::acp_respond_permission,
+            acp::acp_set_config_option,
+            acp::acp_search_project_files,
             task_commands::task_ledger_initialize,
             task_commands::task_ledger_snapshot,
             task_commands::claim_main_task,
@@ -79,7 +104,12 @@ pub fn run() {
             scheduled_tasks::scheduled_task_running,
             scheduled_tasks::cancel_scheduled_task,
             updates::check_for_update,
-            updates::install_update
+            updates::get_update_activity,
+            updates::download_update,
+            updates::install_update,
+            updates::get_update_recovery,
+            updates::consume_update_recovery_session,
+            updates::dismiss_update_recovery
         ])
         .setup(|app| {
             tray::install_tray(app)?;
@@ -99,16 +129,36 @@ pub fn run() {
             app.state::<scheduled_tasks::Scheduler>()
                 .configure(directory.join("agentterm-scheduled-tasks.json"))
                 .map_err(std::io::Error::other)?;
+            app.state::<updates::UpdateManager>()
+                .configure_recovery(directory.join("agentterm-update-recovery.json"))
+                .map_err(std::io::Error::other)?;
             let scheduler = app.state::<scheduled_tasks::Scheduler>().handle();
             app.state::<schedule_mcp::ScheduleMcp>()
                 .configure(scheduler.handle(), app.handle().clone())
                 .map_err(std::io::Error::other)?;
+            let ticker_stop = SchedulerTickerStop::new();
+            let ticker_signal = Arc::clone(&ticker_stop.0);
+            app.manage(ticker_stop);
             std::thread::spawn(move || {
+                let (lock, cvar) = &*ticker_signal;
                 loop {
                     if let Err(error) = scheduler.tick() {
                         eprintln!("AgentTerm scheduled task tick failed: {error}");
                     }
-                    std::thread::sleep(std::time::Duration::from_secs(30));
+                    let Ok(guard) = lock.lock() else {
+                        break;
+                    };
+                    if *guard {
+                        break;
+                    }
+                    let Ok((guard, _)) =
+                        cvar.wait_timeout(guard, std::time::Duration::from_secs(30))
+                    else {
+                        break;
+                    };
+                    if *guard {
+                        break;
+                    }
                 }
             });
 
@@ -131,14 +181,25 @@ pub fn run() {
         .expect("AgentTerm should build")
         .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { api, .. } = event {
-                if let Err(error) = app.state::<sessions::SessionManager>().stop_all() {
+                let update_mgr = app.state::<updates::UpdateManager>();
+                let sessions = app.state::<sessions::SessionManager>();
+                let tasks = app.state::<task_commands::TaskLedgerState>();
+                let scheduler = app.state::<scheduled_tasks::Scheduler>();
+                if let Err(error) =
+                    update_mgr.capture_exit_recovery_if_needed(&sessions, &tasks, &scheduler)
+                {
+                    eprintln!("AgentTerm could not save exit session recovery: {error}");
+                }
+                if let Err(error) = sessions.stop_all() {
                     api.prevent_exit();
                     tray::report_shutdown_error(app, &error);
                     return;
                 }
-                if let Err(error) = app
-                    .state::<task_commands::TaskLedgerState>()
-                    .stop_controlled_dispatches(std::time::Duration::from_secs(5))
+                if let Err(error) = update_mgr.enrich_recovery_cli_sessions(&sessions) {
+                    eprintln!("AgentTerm could not enrich session recovery ids: {error}");
+                }
+                if let Err(error) =
+                    tasks.stop_controlled_dispatches(std::time::Duration::from_secs(5))
                 {
                     api.prevent_exit();
                     tray::report_shutdown_error(app, &error);
@@ -154,6 +215,9 @@ pub fn run() {
                     api.prevent_exit();
                     tray::report_shutdown_error(app, &error);
                     return;
+                }
+                if let Some(ticker_stop) = app.try_state::<SchedulerTickerStop>() {
+                    ticker_stop.stop();
                 }
                 app.state::<schedule_mcp::ScheduleMcp>().cleanup();
             }

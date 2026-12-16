@@ -24,6 +24,441 @@
 
 未验证：已安装 Claude Code 的原生端到端派发、真实网络/工具权限隔离、macOS 或 Linux 运行、安装包覆盖安装和人工产品验收。本次真实验收已另外验证 Windows 安装版 GUI 启动、任务抽屉显示，以及 Claude Code v2.1.347 会话启动与退出；自动团队派发因本地任务账本报错未开始。本轮没有发布、部署或修改生产服务；唯一下一项是人工核实本地任务账本后继续真实接力验收。
 
+## 2026-12-04 · 并行开发与中断保存规则
+
+- 本轮仅修订开发文档；检查结果与后续 CI 见 [任务交接记录](handoffs/parallel-checkpoints.md)。历史代码测试、安装包与实机验收结论不据此升级。
+- 前一阶段规则候选提交 `5a3718790e4c0edc480ebf9528dd5d5bf8dd6d68` 的 [GitHub Actions 47285942900](https://github.com/SophiaData/AgentTerm/actions/runs/47285942900) 三个 job 均成功，Linux/macOS/Windows 完整 `pnpm check` 通过；该阶段本地仅做文档格式、结构与 15 项契约检查。后续基础文档和导航有实质变更，必须核对 [PR #127](https://github.com/SophiaData/AgentTerm/pull/127) 当前候选及合并后主线的检查，旧结果不覆盖新变更。
+- 阶段性 WIP 提交允许检查未完成或失败，必须如实记录；交付/合并仍以候选提交的完整 `pnpm check` 为准。当前普通任务分支推送不触发质量门，通过草稿 PR 获取 GitHub Actions 验证。
+- 主会话顺序自审，无子代理或独立 cc PASS；合并状态以关联 PR 为准，未宣称其他活跃会话已经读取执行。
+
+## 2026-12-03 · rc20 会话结束竞态补修与验收准备
+
+- 主代理复核发现真实 P1：显式 stop 与 PTY watcher 没有统一最终化所有权，stop 可能先移除 live session，导致 reader 尾输出、finished 快照和用户停止原因丢失；同时历史 `output_bytes` 取可裁剪 scrollback 长度而非累计字节。
+- 修复限定在 `src-tauri/src/sessions.rs` 与 `src-tauri/src/session_history.rs`：stop 先登记显式原因，由 watcher 统一等待读取收尾、封存 finished 快照并只写一次 End；历史字节统一使用 `OutputBuffer.end_offset`；重复 End 先校验载荷再按 first-wins 忽略。
+- 新增回归：累计输出超过 scrollback 上限仍保留总字节计数；带有效摘要但非法字段的重复 End fail-closed。定向 Rust 回归通过：sessions 48 passed / 1 ignored，session history 17 passed；新增两条均通过。
+- 完整 `pnpm check`：14/14 项通过，Vitest 27 文件 260 passed，Rust `agentterm_lib` 257 passed（4 ignored），TUI 18 passed；本轮尚未重新生成 rc20 安装包，也未完成 Windows/macOS 实机 GUI 验收。
+- 已知残余：历史 End 写入失败仍只记录错误并继续，尚无持久 outbox；列为下一轮持久化可靠性债务，不以本轮通过替代。
+
+## 2026-12-03 · Claude 风格 ACP 对话界面改版与 `v0.2.0-rc.20` 发布准备
+
+- 在基于 `origin/main`（`5c40bef`）的 `feat/claude-acp-ui` 分支完成 ACP 对话界面改版（`src/acp/AcpRichText.tsx`、`src/acp/AcpComposer.tsx`、`src/acp/AcpSessionView.tsx`、`src/acp/AcpSessionView.test.tsx`、`src/styles.css`），同步将版本升至 `0.2.0-rc.20` 并更新 `CHANGELOG.md` 与 `docs/tasks.md`。
+- 完整保留 `origin/main` 既有代码块原文复制、图片读取隔离、停止确认与折叠预览约束，新增 GFM 表格与列对齐、安全外链（含括号 URL）、复选框、分割线、删除线、斜体、多行引用、工具分类徽标/参数摘要、紧凑状态栏与轮次计时器、输入框自动高度调节及 `Alt+Y`/`Alt+N` 审批快捷键。
+- 本地运行 `pnpm format && pnpm check` 全量 14/14 项通过：模板契约 15/15、Prettier/ESLint/TypeScript/发行版版本校验全绿、Vitest 27 文件 260 passed、Rust `agentterm_lib` 255 passed（4 ignored）与 `agentterm-tui` 18 passed、Vite 59 模块与 release TUI 构建通过。未在真实桌面 GUI 直接人工点按，待合并 `main` 后触发 GitHub Actions 双端构建与实机验收。
+
+## 2026-12-02 · 取消 Agy 额度展示功能与 `v0.2.0-rc.19` 发布准备
+
+- 按用户明确指令，在 `fix/remove-agy-quota` 分支通过 `git revert -m 1 36a2bae` 完整回退 PR #120（移除顶栏 `workspace-quota-chip` 展示、`useAgyQuota` 轮询 Hook、`types.ts` 限额格式化函数、Rust 后端 `tools::get_agy_quota` 接口及相关前后端单测，共 8 个文件 `+2 / -706`）。
+- 同步将版本升至 `0.2.0-rc.19` 并更新 `CHANGELOG.md`、`docs/tasks.md`；在 `fix/remove-agy-quota`（产品提交 `6fed56e`）上本地运行 `$env:RUST_TEST_THREADS='1'; pnpm check` 全量 14 项通过：模板契约 15/15、Vitest 27 文件 259 passed、Rust `agentterm` 255 passed（4 ignored）与 `agentterm-tui` 18 passed、Prettier/ESLint/TypeScript/Clippy/Build 全绿。待 GitHub 三端 CI 通过后合入 `main`、触发打包并发布 `v0.2.0-rc.19` Pre-release，同时同步移除 `feat/teambition-delivery` 分支的额度展示代码。
+
+## 2026-11-29 · DSH 第三轮 Windows 专项验收与窗口配置补修
+
+- 初始产品28d7a6d通过三端CI46258442546，Windows构建46261177353的两份artifact摘要匹配。
+  原生文件选择上传图片，ACP合成接收端SHA256与源文件一致；系统图片剪贴板经Ctrl+V预览/Enter发送到达。
+  后续截图发现缩略图为破图，不能以存在Image节点算视觉通过；原生拖放未进入HTML附件处理。
+- 最小修复src-tauri/tauri.conf.json：dragDropEnabled=false，依据已安装Tauri schema对Windows HTML拖放的要求；
+  CSP保留default-src与style-src，仅新增img-src 'self' data:。产品e344986三端CI46262420244、Windows构建46262418070均通过。
+  两份新artifact摘要匹配GitHub，复验使用此提交的便携版，不混用初始包的运行结论。
+- 新包图片缩略图截图正常；受控Windows Forms OLE拖入图片并发送，接收端SHA与源文件一致；原生Ctrl+V也送达一张图片。
+  拖拽探针初期未启动鼠标按下/受隐藏窗口影响的尝试不计通过；最终实际鼠标按下启动，QueryContinueDrag控制drop，效果Copy且附件收到。
+  这验证Windows OLE到WebView/ACP路径，不泛化为资源管理器拖拽源。剪贴板图片会重编码，不要求与源PNG逐字节相同。
+- 真实中文输入法组合中Enter仅确认拼音、接收轮数不变，下一次Enter发送；另一轮空格选出“你好”仍不发送，再Enter仅新增一轮。
+  只覆盖本机当前输入法，不代表全部输入法。缩略图/拖图和文件结果窗口截图由主代理查看；一次屏幕区域抓图错位已回收，后续用窗口句柄捕获。
+- 真实DSH由已安装DeepSeek Harness进程接续新建合成会话；图片回复包含AT 7316/蓝色，但明确是对图片描述的转述，不计原生模型视觉通过。
+  @补全选择“设计 文档/接口 约定.md”保留空格/中文；glob/read工具实际读取合成目录文件并返回AT-INPUT-FILE-9824。
+  首次提示的@前无空白，未触发补全，由DSH查找文件；随后另用带空白的@触发补全并发送，分别记录，不混称同一次操作。
+- 原生延迟读回调/失败发送竞态、长时/重载未在实机再造，沿用组件回归，不能称全部第三轮场景均已原生覆盖。
+  非阻塞建议保留：清空/移除时增加abort不立即结束Promise的迟到错误回归，已在PR记录。
+- 所有测试标签/CLI退出，测试WebView缓存、执行器及空恢复记录/锁核对路径后移入回收站。日常51d560c恢复PID26648、0标签，EXE摘要不变；
+  项目/定时任务摘要不变，历史新增合成会话；主任务账本idle revision16。不读取原剪贴板或真实对话，不改变全局模型配置、不登记外部项目。
+- 证据E:/AgentTerm-packages/20261129-e344986/acceptance/acceptance-evidence.json，verify-acceptance.py交叉断言通过。
+  最终文档CI与配置增量/证据独立复核以PR #115为准；未合并、发布或覆盖日常安装。
+
+## 2026-11-29 · DSH 第三轮输入与附件
+
+- 新增输入回归修复前13条中9失败4通过；额外会话回执回归复现旧发送失败提示进入新会话。
+  修复后18条输入组件、2条旧发送回执和既有28条共48条通过，Vitest单worker且禁文件并行。
+- 覆盖延迟读取/失败、清空/移除/卸载、旧成功/错误回调、并发4张限额与选择顺序、类型和6MB限制、
+  上传/粘贴/拖入、隐藏后切回保留草稿和图片、失败重试、发送期间继续编辑、成功仅清本次内容。
+  组合事件/229键码不发送、不执行补全或向父组件冒泡Esc；普通Enter去重，Shift+Enter与多行文本保留。
+- 含中文/空格路径只验证补全后的原文文本传递，不声明结构化文件附件或DSH实际读取成功。
+  旧发送成功/失败回执不清新会话草稿、不写新会话错误、不改变新会话上翻位置。
+- 移除图片归属保护后，迟到回调回归准确失败；finally逐字节恢复后18条输入回归通过。
+  旧图片用例改为等待真实FileReader产生预览，不能把新出现的“读取中”占位当作读取完成。
+- 本地定向TypeScript、ESLint、Prettier、diff与项目契约检查；完整三端CI和顺序独立只读复核以本轮PR回执为准。
+  证据在backups/dsh-input-attachments-20261129，包括baseline、send-switch-baseline、focused、mutation、restored。
+- 本轮没有操作日常应用或真实DSH会话，没有模型调用、剪贴板读取或刷屏测试。真实Windows输入法、
+  原生粘贴/拖拽/收图、重载和长时仍未验；未合并、打包、发布或更新安装。现有51d560c日常版保持。
+
+## 2026-11-29 · 前两轮 DSH 改进合并与日常安装
+
+- 用户明确同意执行交付。#113以原head 2b5192e合并为a15e88c；#114改目标为main，核对仍9文件差异后，
+  以原head d6ff0ed合并为ac362b2。两次main检查46244745569/46244807309均成功，最终三端全部通过。
+- ac362b2的完整Git树与已复核d6ff0ed一致；相对已验收包51d560c仅4份文档不同，产品源码一致。
+  安装继续使用构建46242080939的既有NSIS包，没有重复编译、发起模型测试或发布Release。
+- 旧版确认0标签/无定时任务/无CLI子进程/账本idle，按PID+启动时间+路径核对后退出。
+  旧目录和快捷方式先备份至项目backups/dsh-delivery-20261129；NSIS静默安装退出0，目标E:/AgentTerm/app-51d560c。
+- 安装EXE与已验收便携EXE仅3字节安装器标记UNK→NSS不同，其余逐字节一致；旧bad3ef5的EXE与卸载器均保持原摘要。
+  桌面与开始菜单快捷方式均指向新目录；从桌面入口正常启动PID55172，单实例/响应正常/0标签、无CLI子进程，账本idle revision16。
+- 安装前、安装后及启动后的项目/会话历史/定时任务文件摘要一致。本安装阶段未新增测试会话，
+  前次专项验收新增的合成历史仍保留；不把此前测试全过程描述为历史未变。旧版本完整保留可回退。
+- 证据E:/AgentTerm-packages/20261129-51d560c/installation/，含安装回执、二进制比对、快捷方式、数据摘要及启动记录。
+  本次未重复功能验收，沿用同产品代码的既有实机证据；长时运行、实机重载仍未验。
+  安装文档单独提交到codex/dsh-install-record，不混淆产品与文档提交；安装态只读复核以本次交付记录为准。
+
+## 2026-11-29 · DSH 第二轮 Windows 阅读专项验收
+
+- 用户要求验收后，固定产品提交 `51d560c`，三端完整CI `46241425902` 已通过；Windows构建
+  `46242080939` 成功，便携EXE和NSIS包已下载，两份artifact SHA-256匹配GitHub，未覆盖安装。
+- 真实Windows测试版配合静默合成ACP：工具/思考初始折叠、失败摘要可见；鼠标展开、Enter收起、
+  空格展开通过，工具从执行中变为完成后保留展开，手动收起后最终回复不重开。思考手动展开保持，第二轮可继续。
+- 应用“复制输入”“复制输出”和代码块复制后，Windows系统剪贴板逐字符匹配合成原文，长度43/26/20，
+  包括中文、CRLF、制表符、尾空格及最后换行。仅在测试按钮确实改变剪贴板序号后读取，未读取原有剪贴板。
+- 新建真实DSH合成会话并在测试版接回，子进程路径确认为已安装的DeepSeek Harness.exe。
+  在原生界面请求只读取合成项目的reading-sample.txt，read工具完成且默认折叠，返回预期代码及AT-READING-REAL-OK。
+  实际鼠标/Enter/空格展开收起通过，下一轮返回AT-READING-REAL-NEXT且工具仍展开。关闭后标签0，DSH进程退出。
+- 真实DSH额外滚动尝试中，回复在上翻前已结束，未覆盖输出期间，不计通过。另用可控合成ACP在真实Windows
+  执行中上翻，工具更新及最终回复后滚动仍为0%，点击回到底部变100%；这项为原生界面加合成输出的证据。
+- 三张应用窗口截图已逐张查看，工具摘要、详情、错误和代码显示可读；首次键盘前台校验失败时没有发键，
+  后续确认测试窗口在前台才完成鼠标/Enter/空格验收。没有因此修改产品代码。
+- 测试结束后所有测试标签和进程退出；恢复记录/锁、合成可执行文件及三组WebView缓存核对路径后已回收。
+  原bad3ef5正常环境恢复，单实例、响应正常、0标签，EXE摘要不变；项目与定时任务摘要不变，历史新增合成记录。
+  不删除DSH合成会话历史，脚本和验收证据保留。主任务账本仍idle revision16。
+- 证据目录 `E:/AgentTerm-packages/20261129-51d560c/acceptance/`；`verify-acceptance.py`交叉断言通过，
+  汇总为`acceptance-evidence.json`。专项通过不代表长时运行、实机重载或所有DSH工作流已验；未合并、发布或替换日常安装。
+  本轮只补文档，最终文档提交CI与顺序只读证据复核以PR #114为准，不混用包提交身份。
+
+## 2026-11-29 · DSH 第二轮消息阅读
+
+- 最小回归在修正测试定位后、修改产品代码前，11条中9失败2通过；确认工具自动展开、状态变化覆盖选择、
+  失败摘要和复制入口缺失、代码复制归一化换行等问题。既有上翻暂停跟随与会话切换隔离保持通过。
+- 实施后新增12条、既有消息6条和停止10条，共28条单worker回归通过；覆盖流式未闭合代码块、
+  多围栏不串内容、原始CRLF/制表符/尾空格、失败状态failed/error、纯文本渲染与缺少失败详情。
+- 将代码块复制临时改回展示文本，两条CRLF复制用例均失败；恢复原字节后12条新回归通过。
+  TypeScript、定向ESLint、格式、diff和21文件契约检查通过；configure_project只生成proposal，未apply。
+- 共享Chromium加载真实组件/样式，IPC与剪贴板接口均为合成替身。DOM点击验证工具/思考展开选择保留、
+  折叠时失败原因可见、传给剪贴板替身的输出原文一致；380px容器内feed宽度/内容宽度均363px，
+  新增输出前后scrollTop=80，主动回到底部成功。不是Tauri原生或真实DSH端到端验收。
+- 页面visibilityState=hidden，常规点击等待、Enter操作和截图均未取得有效结果；不判为产品失败，也不计通过。
+  初次交付时未验证实际键盘/鼠标、截图视觉效果、系统剪贴板、真实DSH桌面或长时间运行；后续专项证据见上节。
+  临时测试标签已关闭，原业务标签保留，Vite服务已停止；合成脚本与结果作为证据保留。
+- 证据目录：`backups/dsh-tool-reading-20261129/`，包括baseline/focused/mutation/restored和browser-evidence。
+  完整GitHub质量门和顺序只读复核以本轮PR为准；基于PR #113，不自动合并、发布或替换安装。
+
+## 2026-11-29 · DSH 停止与状态反馈第一轮
+
+- 修复前 8 条新组件回归 7 失败、1 通过，复现重复取消、没有停止等待/超时提示、旧轮次错误干扰及审批状态不清晰。
+  修复后新增 10 条与既有 6 条共 16 条单 worker 回归通过；另补迟到成功和切换到相同轮次 ID 的另一会话场景。
+- 按钮、Esc、`/stop` 共享停止意图；补全列表 Esc 仅关闭列表。提交后保持 busy，10 秒无终态则提示尚未确认，
+  不自动重发、杀进程或允许发下一轮。旧快照没有轮次身份时拒绝不明确的停止，提示重新接回核对。
+- 原生快照增加可缺省的 `activeTurnId`、`cancelRequestedAtMs`；取消命令要求当前轮次 ID，
+  在轮次锁内核对身份并将通知入队。只有队列明确拒绝时允许重试，入队成功不代表已写入管道或 DSH 已停止。
+  原生取消时间支持 WebView 重载后继续等待；终态/退出清除，旧回执不覆盖新轮次，停止后不再接受审批。
+- 新增 Rust 用例覆盖上述队列/轮次保护、快照序列化和审批终态清理；`f401512` 三端完整质量门 `46238159108` 成功，包括 Rust 编译和测试，未在本地全量编译。
+- 反向移除前端取消去重保护后，单次取消回归准确报重复请求；恢复原字节后 10 条通过。
+  本地 TypeScript、定向 ESLint、格式和契约检查通过。原生 Codex reviewer `01a22635-2374-7541-962a-ce542b7c4450` 对 `f401512` 首次 PASS，已关闭；非 Claude 回执。
+  非阻塞建议：增加事件冒泡专门断言，防止取消去重掩盖 stopPropagation 变化，作为后续项记录。
+- Windows 包构建 `46238462953` 成功，两个 artifact digest 匹配。真实 Tauri/IPC 搭配静默合成 ACP 程序，
+  验证等待审批→允许→执行→正在停止→10 秒后尚未确认，未确认时发送禁用；收到迟到终态后发送恢复，
+  同一进程第二轮回复 `AT-DSH-SECOND-OK`，状态文件记录 turns=2、cancels=1，结束会话后标签与合成进程均为 0。
+- 第一轮测试程序在 prompt 前退出，不计通过；第二轮显式 UTF-8 后完成验收，但没有证明首次退出的根因。
+  实机 Ctrl+R 因前台身份校验失败而未发送，不能声称重载已实测，相关保护仅有组件/Rust快照回归证据。
+- 真实 DSH 单独走 ACP 协议：合成提示后只发一次取消，311 ms 返回 `cancelled`，同一会话下一轮返回预期标记并 `end_turn`，
+  permissionRequests=0，进程已退出。它验证真实协议行为，与桌面合成程序验证分层记录，不合称真实 DSH 桌面端到端通过。
+- 测试前核对日常实例无会话/CLI/定时任务、账本 idle；结束后恢复原 `bad3ef5` 单实例，EXE 摘要未变，
+  项目/定时任务摘要不变，历史新增合成记录。恢复文件/锁、编译夹具和 WebView 缓存已回收，脚本与证据保留。
+  证据：`E:/AgentTerm-packages/20261129-f401512/acceptance/acceptance-evidence.json`；补充文档 review 与最终 CI 以 PR #113 为准。
+- 本轮只涉及 DSH 会话体验，不操作外部项目管理；先前误登记已撤销。日常安装仍为 `bad3ef5`，未自动合并、发布或安装本轮代码。
+
+## 2026-11-29 · DSH 会话改进计划与 Esc 重复停止复现
+
+- 仅阅读 ACP 会话组件、输入组件、类型、对应测试及原生停止/恢复分支，形成
+  [DSH 会话改进计划](dsh-session-improvements.md)，未修改产品代码。
+- 临时 jsdom 探针以 busy 快照挂载真实 `AcpSessionView`，在真实输入组件触发一次 Escape，
+  断言 `acp_cancel_turn` 仅调用一次；结果期望 1、实际 2，单 worker 的 1 条用例按预期失败。
+  输入组件与父面板均处理 Esc，普通停止分支没有阻止冒泡。现有测试仅验证发生调用，没有限制次数。
+- 本次是组件层注入 IPC 的复现，无真实 DSH、模型或用户会话操作。探针保存至
+  `backups/dsh-experience-plan-20261129/escape-probe.test.tsx` 后，源目录临时文件已回收。
+  当前缺陷尚未修复，其他规划项为待验证目标，不宣称已复现或已交付。
+
+## 2026-11-29 · 关闭超时新包验收与安装
+
+- 包固定 `bad3ef5abccc81282b7557b6229207201362992f`：三端质量门 `46231801080`、
+  Windows 构建 `46232812919` 均通过，两份 artifact SHA-256 与 GitHub digest 一致。
+  用户授权后合并 PR #112 为 `bf678304d92f92092606bcc1ebacc50937ab838d`，
+  已核对合并提交的产品源码与包提交一致；合并后三端质量门 `46234616570` 全部通过。
+- 新包真实 Tauri/ConPTY 正常关闭合成 CLI，通过后标签 0、合成进程 0。
+  第一轮 B 没有就绪记录，不计进程树验收；C 已就绪并成功关闭。
+  用户指出刷屏后，立即停止输出夹具，后续改为只写本地状态文件；没有模型或网络调用。
+- 暂停原生进程 28 秒的受控实验连带阻塞 UI Automation，未取得有效的 10 秒超时观测，
+  不计为原生 IPC 故障注入通过，也不判为产品失败；独立辅助程序已恢复进程。
+- 使用生产 `createSessionStore`、注入未返回 Promise 和真实计时器：首次 10005 ms、
+  重试 10009 ms 返回；界面操作锁释放，可另开会话，等待中的 stop 只发 1 次。
+  迟到回执保留两条原 ID，不调用 forget；再次手动关闭只移除目标 ID，另一条 ID 保留。
+  独立复核先指出脚本仅计数不足，补齐 ID/命令参数断言并重跑后 PASS。
+  这属于状态逻辑层测试，不代表真实 Windows 后台 IPC 永久阻塞的实机提示已验。
+- NSIS 静默安装到 `E:/AgentTerm/app-bad3ef5`，退出码 0。安装 EXE 与已验便携 EXE
+  仅安装器类型标记 `UNK`→`NSS` 的 3 字节不同，其余逐字节一致。
+  桌面与开始菜单快捷方式回读正确，从桌面入口启动：单实例、响应正常、0 标签、无 CLI 子进程，账本 idle。
+- 安装前后项目、会话历史、定时任务文件 SHA-256 全部一致；安装前的合成测试已新增历史记录，
+  没有逐条核验既有历史，不将测试全过程说成历史未变。旧 `70f05fe` EXE 摘要未变，保留回退。
+  合成恢复文件/锁、编译夹具与 WebView 缓存已回收；本机证据归档保留，不含凭据。
+- 证据目录：`E:/AgentTerm-packages/20261129-bad3ef5/acceptance` 与 `installation`；
+  源码和补充验收均为顺序原生 Codex reviewer，只读复核通过，非 Claude Code 回执。
+  本轮没有改产品代码、全局模型/PATH、发布正式 Release 或合并文档 PR #111。
+
+## 2026-11-29 · Windows 停止会话与后代进程实测
+
+- 使用已验 `70f05fe` 的真实桌面、ConPTY 和 Windows 进程，执行本地 C# 合成 CLI；无网络或模型调用。
+  `sessions.rs`、`tools.rs` 与关闭超时修复提交 `c9d5470` 完全一致，因此本段验证共用的原生停止实现，
+  不代表已实机验证 #112 新增的前端 10 秒等待逻辑。
+- B、C 两组均确认父→子→孙的 PID、父子关系、可执行路径和启动时间，且有持续心跳。
+  从桌面关闭 B 并确认结束后，三进程均退出（含 UI 自动化开销，观察耗时 2148 ms），标签由 3 减为 2；
+  C 三进程仍存活，孙进程心跳继续，未误停另一个会话。
+- 让 C 父进程主动正常退出，约 254 ms 观察到父进程退出、约 5291 ms 观察到整组退出。
+  子孙仍持有终端输出，清理时间与原实现 5 秒输出排空期限一致；随后关闭已退出标签，无需停止确认。
+- A 根进程存在但未写出夹具就绪文件，没有建立可验证的三层树；不计作进程树验收通过。
+  它经桌面确认关闭后退出，最终标签 0、合成进程 0，测试桌面只剩 WebView 子进程。
+  A 的启动/就绪原因本轮未定位；也没有覆盖 Job Object 关联失败、脱离进程树或 OS 级阻塞。
+- 测试前确认日常应用空闲、无定时任务且账本 idle；测试完成后关闭测试桌面，
+  合成恢复记录/锁、编译夹具与测试 WebView 缓存移回收站。日常安装版 `E:/AgentTerm/app-70f05fe/agentterm.exe`
+  已按普通环境恢复且仅一实例，程序摘要未变，项目和定时任务文件摘要未变，账本仍 idle。
+  会话历史因合成测试新增记录；未逐条核验既有历史。测试脚本与合成证据保留。
+- 两个就绪样例没有发现原生停止残留，不据此宣称所有进程残留问题已解决。本轮只补验证文档，
+  没有改产品代码、合并、发布或替换日常安装程序。#112 仍待合并及对应新版本实机验收。
+
+证据入口：`E:/AgentTerm-packages/20261129-70f05fe/native-stop-20261129/evidence.json`。
+时间为取证观察延迟，包含轮询和 UI 自动化开销，不作为严格性能指标。
+
+## 2026-11-29 · 关闭会话等待超时
+
+- 停止、状态核对或输出释放任一 IPC 不返回，原前端会一直保持 `operation` 与 `closingId`，
+  同时阻止其他会话的新建和关闭。注入未完成 Promise 后，4 条新回归均失败在等待 10 秒仍未解除关闭状态。
+- 一次关闭流程共用 10 秒等待期限；超时保留标签，未确认停止时显示状态未知，释放界面操作锁。
+  同一会话/命令尚未完成时，手动重试复用原请求；超时后的迟到成功或失败不继续发命令、不删标签、不修改另一关闭操作。
+- 原生停止成功、快照确认停止或退出事件到达后，即使释放输出失败/超时也保持已结束，重试不再发送停止。
+  新增 8 条回归覆盖三阶段超时、共享期限、重试复用、迟到回执和确认退出；相关 3 文件 57 项通过，单 worker。
+  TypeScript、定向 ESLint 通过。故意取消尚未返回请求的复用时，回归检测到重复调用停止而失败，恢复原字节后通过。
+  首次变异仅取消快照超时分支，仍被共享期限挡住，测试未失败，不计作有效变异验证。
+- 这是前端等待和状态处理修复，不取消已发出的原生命令，不自动重试，不修改 Rust 进程树终止或系统锁。
+  未复现真实 OS 进程卡死，不能宣称原生阻塞/进程残留全部解决；持续未返回的同一命令仍需等待或核实，其他命令也可能受原生锁影响。
+- 基于 main `90f74a4`，仅改 `useLauncher` 与对应回归及文档。未改正在运行的安装版 `70f05fe`，没有新模型调用、打包或安装。
+  完整三端质量门与顺序独立只读复核以本轮 PR 最终提交为准；本地未完整编译 Rust。
+
+## 2026-11-29 · Windows 原生粘贴、重载与明确对话接续验收
+
+应用构建固定为 `70f05fe8c85c887a7ead5c07ce741d4348461054`，版本仍为 `0.2.0-rc.18`。
+本段为后补验收记录，不改变已测应用提交；下方两项修复的“尚未实机验收”是当时状态。
+
+- [三端完整质量门 46212429129](https://github.com/SophiaData/AgentTerm/actions/runs/46212429129) 已通过；
+  [Windows 构建 46213481375](https://github.com/SophiaData/AgentTerm/actions/runs/46213481375) 成功，TUI 本轮未构建。
+  两份下载归档与 GitHub SHA-256 匹配，便携 EXE 与 NSIS 包保存在 `E:/AgentTerm-packages/20261129-70f05fe`。
+- 在真实 Tauri/WebView/ConPTY 和系统剪贴板上验收。合成 CLI 收到正常粘贴；延迟渲染剪贴板返回前，
+  焦点移到改名框，返回后焦点仍在改名框、旧文本没有进入 CLI，随后主动新粘贴正常。
+  采用 `acceptance/paste-round-3/result.json` 与 `paste-summary.json`；前两次未满足前台/焦点取证条件，不计通过。
+- WebView 重载后仍使用同一合成 CLI PID 9196，启动记录仅一条；重载后输入送达，Ctrl+C 正常退出。
+  以 `native-reload-final.json` 为最终证据；早期读取过快得到的中间快照不作为失败或通过结论。
+- 合成更新恢复记录包含一个明确 ID 和两个未知 ID：仅明确记录启动，未知记录保留且接续按钮禁用，新开按钮可用。
+  新开按钮本轮只核对可用状态，没有再次启动；对应行为已有自动化回归。
+- 创建两条仅含测试标记的真实 Codex 对话，退出测试桌面后重新启动并恢复两条明确 ID。
+  ALPHA/BETA 各绑定一个 `resume <ID>` 进程，均未使用 `--last`；分别在桌面继续提问，各自回复原标记。
+  命令身份与终端截图见 `real-resume-result.json`、`real-ALPHA.png`、`real-BETA.png`。
+  通过桌面“关闭→确认结束”退出两条真实 CLI，最终标签数 0。
+- 核对身份和空闲后关闭测试应用；本轮合成恢复文件、锁、测试 WebView 缓存与编译夹具移回收站。
+  旧安装 `E:/AgentTerm/app-e62b99a/agentterm.exe` 已按普通环境恢复，只有一个应用实例；项目和定时任务文件摘要未变。
+  会话历史新增本轮合成记录，未重写用户历史。测试脚本、合成结果和截图作为验收证据保留。
+- 边界：恢复记录由测试脚本构造，没有执行安装更新流程、覆盖安装或签名验收；未测 macOS 实机、TUI、长时间运行及所有恢复竞态。
+  没有替换快捷方式、发布或合并 PR #108/#109/#110。独立只读复核与最终文档检查以 PR #110 记录为准。
+
+本机证据入口：`E:/AgentTerm-packages/20261129-70f05fe/acceptance/acceptance-evidence.json`；
+安装包 SHA-256：`b0cc4592eb983684e849231ebfec9aab47843a0c3b7b0f59f4d8b3a82332fbb9`。
+
+## 2026-11-29 · 更新恢复必须绑定明确对话
+
+- 用户确认优先检查会话恢复。本轮定位到更新恢复入口允许缺少 `cliSessionId` 的记录传入 `resume: true`，
+  原生 Codex 参数会退回 `resume --last`；同项目多条未知记录可能接续同一个最近对话。
+- 修复前新增回归 9 失败、1 通过：4 种缺失值在启动层未拒绝，4 种缺失值仍启用恢复按钮，混合列表批量启动了全部三条记录。
+- 修复：单条与批量更新恢复要求非空白对话 ID，缺少时不启动、不消费记录；UI 提示新开终端。
+  统一前端启动函数再次检查，拒绝未知身份的 resume；明确 ID、标题、项目目录原样传递，新开终端仍可用。
+- 本机 `pnpm exec vitest run src/App.recovery.test.tsx src/App.test.tsx src/terminal/useLauncher.test.ts src/terminal/SessionWorkspace.test.tsx src/updates/updateHelpers.test.ts --maxWorkers=1 --no-file-parallelism`：5 文件、52/52 通过。
+  包含 WebView 重载接回的既有 store 回归、已退出会话不复活、缺失 ID、批量跳过、启动失败不消费和新开终端行为。
+  TypeScript 和定向 ESLint 已通过；完整 CI、格式与独立只读复核以本轮 PR 最终提交为准。
+- 边界：本轮为 jsdom 与注入命令的测试，没有运行真实 CLI、读取真实对话、操作已安装程序或更改用户恢复数据。
+  Rust 启动参数函数保留原有调用能力，桌面恢复入口和统一前端启动层不再发出缺少 ID 的 resume 请求。
+  不宣称所有恢复故障或重复启动场景都已解决；本轮基于 PR #109 的 `36221ac`，未自动合并、发布或安装。
+
+## 2026-11-29 · 终端失焦后取消延迟粘贴
+
+- 用户选择优先优化终端与会话稳定性，本轮先收敛到同一会话内移开输入焦点的竞态。
+- 复现：发起系统剪贴板读取，在读取返回前点击会话名称输入框；原实现仍向终端粘贴并调用 focus。
+  两条 jsdom 回归分别覆盖停留在名称框、离开后又回到终端，修复前均失败在旧文本被粘贴的断言。
+- `TerminalView` 在终端 host 失去焦点时使当前剪贴板请求失效，复用原有 revision 机制。
+  测试确认旧内容不送出、不抢焦点、不重连，之后主动发起的新粘贴正常。
+- 本机 `pnpm exec vitest run src/terminal/TerminalView.test.tsx src/terminal/terminalClipboard.test.ts src/terminal/useLauncher.test.ts src/terminal/SessionWorkspace.test.tsx --maxWorkers=1 --no-file-parallelism`：4 文件、61/61 通过。
+- 本轮不更改进程停止、会话恢复或调度逻辑；尚未执行真实 WebView/系统剪贴板验收，不声称覆盖所有输入问题。
+  完整质量门、类型/静态检查与顺序只读复核以本轮 PR 最新提交证据为准。
+- 基于撤回协调功能的 PR #108 提交 `92f5c17`，采用后续分支；不自动合并两项改动，也未替换已安装程序。
+
+## 2026-11-28 · 从 AgentTerm 撤下 DSH 协调功能
+
+本次仅撤下 #105/#106 的协调功能；应用与构建配置恢复到引入前的 `26bb5486` 基线，
+保留原有 CLI/DSH ACP 会话、任务记录、定时任务和进程管理。移除专属测试及 companion 构建后，
+质量门从 16 项回到原有 14 项，不减少保留功能的测试。
+
+- 备份：`backups/remove-dsh-coordination-20261128`；已逐文件核对摘要，撤下文件移入回收站。
+  协调设计稿另有 Git 分支 `codex/dsh-workflow-plan` 和本次备份，不再作为 AgentTerm 交付内容。
+- 旧协调服务 PID 51248 的路径/启动时间匹配原记录；接口只有已验收任务、无 worker，账本 idle。
+  服务已停止，运行数据库、任务结果及已安装桌面保留。没有用清库处理未知状态。
+- 本机 `pnpm exec vitest run src/App.test.tsx src/terminal/useLauncher.test.ts src/terminal/SessionWorkspace.test.tsx --maxWorkers=1 --no-file-parallelism`：3 文件、40/40 通过。
+  TypeScript、App ESLint、定向格式、configure_project 只读建议、verify_project（21 文件）及 diff 检查通过。
+- 7 个接入/构建文件逐字节等于引入前基线；21 个协调专用文件已移出。ACP、session、TaskWorkbench、账本和进程管理直接依赖未改。
+  本次为功能撤回，没有新行为实现或新增镜像测试。完整三端质量门和顺序只读复核以撤回 PR 最新提交结果为准。
+
+下方 DSH 协调、双确认和安装记录均是撤回前版本的历史证据，不代表当前源码仍提供协调功能。
+当前安装版 `e62b99a` 仍有旧入口，需另行构建和安装新包才会反映本次撤回。
+
+## 2026-11-28 · e62b99a Windows 安装与启动
+
+- 用户“能安装吗”授权后，核对旧实例身份、全部子进程仅为 WebView、共享账本 idle。
+  关闭窗口只隐藏到托盘；再次核对空闲后结束旧进程。旧程序及快捷方式已备份到 `backups/windows-install-20261128`，原程序目录保留。
+- 已校验的 NSIS 包使用 `/S /UPDATE /D=E:\AgentTerm\app-e62b99a` 安装，退出码 0；安装登记与程序版本均为 `0.2.0-rc.18`。
+  安装后程序 SHA-256 为 `ffb72e705a90696da178b968b910f73ec24800c73f90a86887ca3b05fa601437`。
+  与同构建 npm EXE 逐字节比较，仅偏移 10970024–10970026 的 Tauri 包类型标记由 `UNK` 变为 `NSS`；其余字节完全一致。
+- 安装器保留旧快捷方式目标，已备份后把桌面和开始菜单两处 AgentTerm 入口更新到新目录，并回读确认。
+  新实例 PID 41916、程序路径匹配，窗口可见且正常响应；Windows UI Automation 只定位 `DSH 协调` 按钮，确认可见且可用。
+- 安装证据：`E:/AgentTerm-packages/20261128-e62b99a/install-evidence.json`。
+  本次只验收安装、启动及入口呈现，没有启动真实代码任务、升级 DSH 服务数据库、发布或把原生对话全流程标为通过。
+
+## 2026-11-28 · e62b99a 本机验证与 Windows 测试包
+
+产物源码固定为 main `e62b99afd612d2102f0c2ad9bc05ce52fc31c9bf`，版本仍为 `0.2.0-rc.18`；
+目录名携带提交，不能与较早 rc.18 包混同。本段为后补验证记录，不改变应用构建提交。
+
+- 本机 `pnpm dispatch:test`：24/24 通过；面板和桌面入口两文件 Vitest：12/12 通过，单 worker、无文件并行。
+  版本一致性检查通过。完整三端16项检查使用已完成的 [main CI 46144133504](https://github.com/SophiaData/AgentTerm/actions/runs/46144133504)，本地未完整编译 Rust。
+- [Windows 构建 46145466765](https://github.com/SophiaData/AgentTerm/actions/runs/46145466765) desktop、TUI 全成功；
+  下载 NSIS 安装包、桌面 npm 包与 TUI。npm 内桌面程序提取后核对平台/版本、PE x64；NSIS 为正常 x86 引导程序。
+- 三份 GitHub 构建 ZIP 与平台提供的 SHA-256 一致，解压文件与验证后的 ZIP 字节一致。
+  配套原生组件来自同一提交的 Windows 质量门 artifact 15263088003（debug 构建），归档摘要也通过核对。
+- 独立 DSH 运行目录含服务源码、原生组件、配置示例、启动脚本与说明，无 npm 安装步骤、无账号凭据。
+  运行 ZIP 解压内容和五项交付文件 SHA-256 全匹配；TUI 本机 `--version` 返回 `agentterm 0.2.0-rc.18`。
+- 从配套运行目录导入服务/worker，实际下载的原生组件监督 Git、合成 Node 执行器和固定外部断言；
+  完成双确认→独立 clone→提交→验收→确认释放。任务 `e1e9f5dc-888a-4b20-b6d1-b5b3aed4bc46` 最终 accepted，
+  执行器启动一次，结果绑定约定版本，源仓库未改，真实主任务账本回到 idle/revision16。
+  此次执行器是合成 Node 夹具，不声称新增真实模型调用。旧任务记录保留，没有迁移既有数据库。
+- 本机旧 AgentTerm 实例仍运行，未结束用户会话、未覆盖安装、未启动新桌面或声称 GUI/安装验收通过。
+  原生闭环日志和证据在 `E:/AgentTerm-packages/20261128-e62b99a/native-smoke/evidence.json`；
+  交付目录 `E:/AgentTerm-packages/20261128-e62b99a/release` 含五项产物、SHA256SUMS.txt 和 release-manifest.json。
+
+本轮仅测试和打包，没有 GitHub Release、安装、远程部署或开机自启。交付清单与独立复核另存同一打包目录。
+
+## 2026-11-28 · 第二阶段第一项：开工约定双确认
+
+基于已合并的 PR #105 / `924d475`，增加方案确认→Claude Code 三份约定→约定确认→派发。
+数据库 v1→v3 保留旧任务，新任务强制新协议；旧 worker 不领取新任务。执行仍为单个 Codex 任务，
+前后端独立执行、子代理和三轮返工未在本次实现。
+
+- Node 派发回归合计 24 项通过（17 项既有回归迁移至双确认、7 项约定回归），单线程。
+  覆盖缺约定/未确认拒绝领取、版本绑定、历史保存、生成中断重启、迟到响应、换版撤销排队、
+  已领取锁定、旧数据库兼容、HTTP 回执丢失、watch 恢复以及 Claude 输出结构与禁用工具参数。
+- 真实 Git 夹具检查执行提示含完整约定和 hash，交付结果包含对应 revision/hash；失败验收仍拒绝通过。
+- 面板 DOM 11/11 通过，新增双确认、版本变化后按钮更新、纯文本展示与排队撤销操作；
+  TypeScript、定向 ESLint 通过。移除约定 hash 核对后，对应回归因 Missing expected exception 失败，恢复后通过。
+- 本机 Claude Code 原生入口只生成合成约定，未调用它开发项目。首次简单输入通过；完整方案试跑首次
+  生成未完成，重试获得 success 但正文非有效 JSON。改用 CLI `--json-schema` / structured_output 后，
+  原任务 `462f8015-ff40-47ec-bd03-0d1aa98b342e` 恢复通过，未新建任务绕过失败。
+- 真实 DSH 生成拆分方案，真实 Claude 生成三份约定，程序模拟人工确认，仅用于合成验收；
+  未确认不能领取、服务重启保留约定、换版撤销 queued、旧确认拒绝均通过。第二版是基于真实输出的
+  合成修改，用于确定性版本测试，不冒称第二次真实模型生成。最终 agreement_review，代码执行器启动 0 次。
+- 证据在 `E:/AgentTerm-dispatch/agreement-20261128/smoke-evidence.json`、smoke.sqlite；
+  失败类别保存在 backups/dsh-agreement-gate-20261128/pre-schema-attempts.json，无模型原始错误或凭据。
+- configure_project 只读建议、verify_project（21 文件）与 diff 检查通过；本地未运行完整 Rust 编译。
+  最终提交的三端 16 项质量门与独立只读复核结论以本次 PR 为准，不能用前一 PR 的 CI 代替。
+
+约定语义正确性仍须人工检查；本项不自动扫描整个项目或执行模型生成的验收命令。
+未迁移正在运行的第一阶段服务，未合并、安装或发布本次改动。
+
+## 2026-11-28 · DSH 派发 AgentTerm 真实面板修复
+
+用户确认方案后，任务 `665b50ea-0b7c-4eb9-a14a-387c3d728117` 从 proposed 进入执行，
+基线 `865d909ccad98156e82dc85e2cf8f37bbe3cd038`。真实 Codex 在独立 clone 只修改
+`services/dispatch/dashboard.js`、`src/DshDispatchDashboard.test.ts`，提交
+`09e45533bcdb5bee0e65c36c3809615c3a0f8b7c`；PR 分支工作树接入为 `7f65835`，
+随后仅调整测试断言折行并补交付记录。PR #105 尚未合并。
+
+- 固定外部验收先在基线得到 2 failed / 1 passed，修复后 3/3 passed；覆盖汇总与交付证据共存、
+  失败原因保留、无汇总显示、防 HTML 注入与验收结果摘要绑定。该验收脚本不在执行允许修改范围内。
+- 仓库面板回归 8/8 passed（单 worker），TypeScript、定向 ESLint 通过；初次格式检查发现一处折行，
+  主代理只修该格式。完整质量门以 [PR #105](https://github.com/SophiaData/AgentTerm/pull/105) 最新检查为准。
+- 共享浏览器读取真实任务面板：同时存在“DSH 汇总”“原始执行结果”，完整 commit、workspace、
+  验收命令与原始结果 JSON 均可读，原始文本与接口 result 一致；没有点击最终验收按钮。
+- attemptId `685c6588-b051-4d1f-af8e-5528c46de068`；进程证据中 Codex 只启动一次，交付 clone 干净。
+  worker 已停止，任务仍为 awaiting_review，主任务占用保留，等待用户确认。
+- DSH 已保存汇总，但把“一条验收命令”误称“一条测试”，也对独立 clone 路径提出不必要疑问；
+  程序证据和本节明确 3 个固定用例，人工可同时查看原始结果。本轮不扩展修改协调提示词。
+- 运行证据：`E:/AgentTerm-dispatch/agentterm-pilot-20261128/run-evidence.json`；固定检查输出在同目录
+  `fixed-check-output.txt`。本次按用户更新后的 D2 顺序进行只读复核，结果随 PR 正文记录。
+
+本轮未改全局模型/权限配置、未发布或安装；成功执行不代替用户最终验收和代码合并授权。
+
+## 2026-11-28 · DSH 本机协调第一阶段
+
+协调者 DSH 使用 DeepSeek，Codex 按用户本轮授权使用账号默认模型；未修改全局模型配置。
+Node 定向回归 17/17 通过（单线程）：独立 CLI 环境、持久队列、双连接互斥、一次性许可、回执丢失补传、
+执行端重启、结果版本、原生停止门禁接口、ACP 夹具与真实 Git 隔离交付。
+真实 Git 用例同时验证失败验收、配置变更拒绝、验收篡改工作区拒绝及源仓库不变。
+临时把服务端启动许可改成可重复发放后，对应回归因 `true !== false` 失败；恢复后通过。
+前端入口定向 1 passed、TypeScript、ESLint、Rust fmt、模板验证与 diff 检查已通过。
+应用初版 `8659ad3` 的 [三端质量门 46106595030](https://github.com/SophiaData/AgentTerm/actions/runs/46106595030)
+全部通过 16 项检查；后端 Windows/macOS/Linux 254/256/257 passed、各 4 ignored（既有子进程入口），TUI 18/20/20。
+Windows 原生组件 SHA-256 `cc7ead726f67fe2e894bb0dc3861449741b064e380a24e0b5cbf586b34c1337a`。
+随后实机发现独立 Codex 未启用 Windows 沙箱后端时降为只读，继承桌面 IPC 又导致 Core 包身份错误；
+单次配置 unelevated 并隔离桌面环境后真实写入成功，未修改全局配置、模型或关闭沙箱。
+最终补丁三端检查以 [PR #105](https://github.com/SophiaData/AgentTerm/pull/105) 当前提交为准。
+
+Windows 完整合成验收（Node 24.18.0 / Codex CLI 0.172.0 / DSH DeepSeek）：
+
+- 首轮失败被固定断言捕获；DSH 汇报失败，停止 worker 后核对原生停止记录，人工测试入口放弃，保留失败结果。
+- 第二轮任务 `5506da24-b189-42f3-81b3-864cbc83da6b`：DSH 建议→面板按钮事件确认→真实 Codex→提交 `6236064359c63406aadafddb7f6c9e4d25826e8e`→固定验收。
+- 基线 `76b5c63db3d0beda6eef10f95065f0b9ffd53f31`；变更仅 `src/value.txt`，内容字节 `646f6e650a`，提交与工作区核对一致且干净。
+- 执行中关闭任务服务，执行端先存 `finished / delivered=0`；恢复后 `delivered=1`，attemptId 仍为 `ba35a0db-36c3-4707-8e30-c76f32070994`，进程身份记录中 Codex 启动次数为 1。
+- DSH 汇总保存后，通过页面按钮事件确认合成任务，最终 accepted，主任务账本回到 idle。运行证据在 `E:/AgentTerm-dispatch/acceptance-20261128/acceptance-evidence.json`。
+- 共享浏览器后台标签的普通点击等待稳定超时，实际用按钮 DOM 事件完成；不把此项写成物理点击或完整桌面交互通过。刷新保留原按钮避免焦点丢失，新增对应 DOM 回归。
+
+用户真实项目、长任务、远程认证/服务器部署、开机自启、前后端多 Agent 与三轮返工仍不在本阶段验收范围。
+主代理按仓库规则串行自审，未调用独立评审代理，不记录独立 cc PASS。
+
+## 2026-11-28 · PR #103 复审修复
+
+基于 `b5949f099f17b4cb9a72d64eb2404bb3b1bf2174`，在独立分支修复六项问题：
+
+- 历史关联同时核对记录与 CLI 候选的唯一性；存活或跳过绑定的记录也参与歧义检测。
+  回归覆盖先启动仍存活、后启动先退出、记录倒序及一个窗口内多个候选。
+- ACP 退出等待使用短锁轮询，允许停止操作取得进程句柄；子进程回归检查锁可用。
+- 启动前持登记锁，直到 Start 与 live handle 就绪；快速绑定/退出子进程回归强制制造竞争。
+- 审批采用有界 FIFO，发送队列拒绝时保留请求，容量溢出与轮次结束明确取消。
+  回归核对请求顺序、原始 ID、选项校验和重试。
+- 发送回执只清除未变化的草稿及本次附件，保留期间新增内容；回归覆盖成功与失败。
+- 路径断言按运行平台验证，Windows 仍检查扩展路径前缀剥离，Unix 检查本机路径。
+
+本地验证：`AcpSessionView.test.tsx` 6 passed（单 worker）、TypeScript、定向 ESLint、
+Rust fmt、差异检查及 `verify_project.py` 通过。临时去掉草稿版本保护后，
+新增用例 1 failed / 5 skipped；恢复后 6 passed。没有执行本地完整 Rust 编译。
+应用提交 `a748ad7e43bd7f9cb334886f387e1f649afec0b9` 的
+[GitHub 三端质量门 46043783477](https://github.com/SophiaData/AgentTerm/actions/runs/46043783477)
+全部成功，三端均完整执行 `pnpm check` / `run_quality.py` 的 14 项检查。
+前端各 23 文件 / 196 passed；Rust 后端 Windows 252、macOS 254、Linux 255 passed，
+各 4 ignored；TUI 分别 18、20、20 passed；模板契约各 15 项通过。
+新增停止、登记竞态、审批与历史关联回归均在三端通过。
+[修复 PR #104](https://github.com/SophiaData/AgentTerm/pull/104) 最终提交 `923fa98` 的
+[三端检查 46044460574](https://github.com/SophiaData/AgentTerm/actions/runs/46044460574) 也全部成功。
+用户随后明确授权合并；#104 已于 2026-11-28 合入 #103 分支，合并提交 `df5d8fe` 的文件
+与 `923fa98` 一致。最终进入 main 的提交与三端检查见 [PR #103](https://github.com/SophiaData/AgentTerm/pull/103)。
+
+主代理串行审查实际差异与对应证据通过；这不是独立评审或独立 cc PASS。新增 ignored 用例仅作为
+父测试调用的本地子进程入口。测试使用合成数据，不读取真实 CLI 对话。
+历史绑定仍依赖目录与时间候选，有歧义时保留未绑定；不声称能证明进程级来源。
+真实 CLI、桌面交互、打包与安装未验；合并授权不扩大为发布或安装授权。
+
 ## 2026-11-26 审查遗留项闭环
 
 在可靠性修复之后，继续闭环技术债台账：移除无生产调用方的旧组件与仅测自身的测试；会话历史结束事件首次胜出且保留输出字节，显式停止不再被迟到事件覆盖；绑定写入前复核会话存活；定时面板改为单锁快照命令，文件搜索空查询复用原状态；npm 打包固定 vendor 名并加启动器一致性契约校验，发布装配支持可选 macOS 资产；补工作台迟到轮询竞态回归。TD-3～TD-6 转为已清，TD-1 签名公证与 TD-2 SIGKILL 守护因外部条件保留未清。

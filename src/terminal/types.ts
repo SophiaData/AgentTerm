@@ -4,6 +4,7 @@ export type SessionInfo = {
   toolName: string;
   projectPath: string;
   title?: string | null;
+  cliSessionId?: string | null;
 };
 
 export type SessionExit = {
@@ -17,6 +18,7 @@ export type SessionHistoryRecord = {
   toolName: string;
   projectPath: string;
   title?: string | null;
+  cliSessionId?: string | null;
   startedAtMs: number;
   endedAtMs: number | null;
   exitReason: string | null;
@@ -28,6 +30,21 @@ export function sessionTitle(session: SessionInfo): string {
   const folder = parts[parts.length - 1] || session.projectPath;
 
   return `${folder} · ${session.toolName}`;
+}
+
+export function agentBadgeLabel(toolId: string, toolName?: string): string {
+  switch (toolId) {
+    case "claude":
+      return "Claude";
+    case "codex":
+      return "Codex";
+    case "agy":
+      return "Agy";
+    case "dsh":
+      return "DSH";
+    default:
+      return toolName?.trim() || toolId;
+  }
 }
 
 export function newSessionId(): string {

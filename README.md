@@ -54,7 +54,7 @@ pnpm install
 pnpm dev:app
 ```
 
-提交前运行：
+应用交付候选需通过质量门（阶段性保存规则见开发手册）：
 
 ```bash
 pnpm check
@@ -62,8 +62,14 @@ pnpm check
 
 完整测试优先由 GitHub Actions 在 Linux、macOS 和 Windows 上执行；桌面与 TUI
 打包使用独立 job，可在质量门通过后并行运行。项目结构、存储边界和原生验收
-记录分别见 [架构说明](docs/architecture.md)、
-[测试记录](docs/testing.md) 和 [任务日志](docs/task-log/2026-11.md)。
+记录按问题从 [项目索引](PROJECT_INDEX.md) 定位。上述命令是使用说明，
+不构成执行授权，也不表示本轮已运行。
+
+## 文档入口
+
+- 接手项目先确认适用的 [工程规则](AGENTS.md)；已有有效规则不重复读取。
+- 需要定位状态、结构、操作、决策或风险时使用 [项目索引](PROJECT_INDEX.md)，再读相关章节。索引是条件路由，不是必读清单。
+- 只有需要追溯时进入 [历史索引](docs/context/history/README.md)，按对象或日期搜索；不默认加载全部日志和测试记录。
 
 ## 许可证
 

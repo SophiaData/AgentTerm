@@ -2,12 +2,15 @@ use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-use crate::session_history::{SessionHistory, SessionRecord, normalize_session_title, now_ms};
-use std::io::Read;
+use crate::session_history::{
+    SessionHistory, SessionRecord, is_valid_cli_session_id, is_valid_uuid, normalize_session_title,
+    now_ms,
+};
+use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use tauri::{AppHandle, Emitter};
 
 use crate::projects::normalize_project_dir;
@@ -22,7 +25,7 @@ const READ_BUFFER_SIZE: usize = 8192;
 /// Environment variables that point child tools at an unrelated parent
 /// terminal (multiplexers) or at a server port. Inheriting them makes tools
 /// like Claude Code attach to the wrong pane or try to bind a taken port.
-const ENV_BLOCKLIST: &[&str] = &[
+pub(crate) const ENV_BLOCKLIST: &[&str] = &[
     "PORT",
     "ELECTRON_RENDERER_PORT",
     "ELECTRON_RUN_AS_NODE",
@@ -35,7 +38,7 @@ const ENV_BLOCKLIST: &[&str] = &[
     "ZELLIJ_PANE_ID",
 ];
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionInfo {
     pub id: String,
@@ -44,6 +47,8 @@ pub struct SessionInfo {
     pub project_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -86,6 +91,45 @@ struct OutputBuffer {
     data: String,
     /// Total bytes appended since the session started, before any trimming.
     end_offset: u64,
+}
+
+struct FinalizationSignal {
+    done: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl FinalizationSignal {
+    fn new() -> Self {
+        Self {
+            done: Mutex::new(false),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn complete(&self) {
+        if let Ok(mut done) = self.done.lock() {
+            *done = true;
+            self.changed.notify_all();
+        }
+    }
+
+    fn wait(&self, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        let Ok(mut done) = self.done.lock() else {
+            return false;
+        };
+        while !*done {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            match self.changed.wait_timeout(done, remaining) {
+                Ok((guard, _)) => done = guard,
+                Err(_) => return false,
+            }
+        }
+        true
+    }
 }
 
 /// Upper bound for replayable scrollback per session. Enough for a full-screen
@@ -293,6 +337,12 @@ struct PtySession {
     /// before the listener attached (e.g. Claude Code's first screen) is not
     /// lost, and so snapshot + live events can be stitched without overlap.
     buffer: Arc<Mutex<OutputBuffer>>,
+    /// Shared with the watcher so an explicit stop owns the persisted end
+    /// reason even when the child exits concurrently.
+    stop_reason: Option<Arc<Mutex<Option<String>>>>,
+    /// Real PTY sessions are finalized by their watcher. Test-only fake sessions
+    /// omit this signal and retain the old direct-stop behavior.
+    finalized: Option<Arc<FinalizationSignal>>,
 }
 
 /// A freshly spawned PTY with all handles still separated, so the caller can
@@ -314,7 +364,501 @@ pub struct SessionLaunch<'a> {
     pub cols: u16,
     pub tool_args: Vec<String>,
     pub tool_env: Vec<(String, String)>,
+    pub schedule_bridge: Option<crate::schedule_mcp::SessionBridge>,
     pub schedule_guard: ScheduleMcp,
+    pub cli_session_id: Option<String>,
+    pub title: Option<String>,
+}
+
+fn new_uuid_v4() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|error| format!("无法生成会话标识：{error}"))?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Ok(format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0],
+        bytes[1],
+        bytes[2],
+        bytes[3],
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        bytes[7],
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15]
+    ))
+}
+
+fn build_tool_launch_args(
+    tool_id: &str,
+    bridge_args: Vec<String>,
+    cli_session_id: Option<&str>,
+    resume: bool,
+) -> Result<(Option<String>, Vec<String>), String> {
+    if let Some(id) = cli_session_id
+        && !is_valid_cli_session_id(tool_id, id)
+    {
+        return Err("无效的 CLI 会话恢复标识".to_string());
+    }
+    match tool_id {
+        "claude" => {
+            if resume {
+                let mut args = if let Some(id) = cli_session_id {
+                    vec!["--resume".to_string(), id.to_string()]
+                } else {
+                    vec!["--continue".to_string()]
+                };
+                args.extend(bridge_args);
+                Ok((cli_session_id.map(str::to_string), args))
+            } else {
+                let uuid = match cli_session_id {
+                    Some(id) => id.to_string(),
+                    None => new_uuid_v4()?,
+                };
+                let mut args = vec!["--session-id".to_string(), uuid.clone()];
+                args.extend(bridge_args);
+                Ok((Some(uuid), args))
+            }
+        }
+        "codex" => {
+            if resume {
+                let mut args = if let Some(id) = cli_session_id {
+                    vec!["resume".to_string(), id.to_string()]
+                } else {
+                    vec!["resume".to_string(), "--last".to_string()]
+                };
+                args.extend(bridge_args);
+                Ok((cli_session_id.map(str::to_string), args))
+            } else {
+                Ok((None, bridge_args))
+            }
+        }
+        "agy" => {
+            if resume {
+                let mut args = if let Some(id) = cli_session_id {
+                    vec!["--resume".to_string(), id.to_string()]
+                } else {
+                    vec!["--continue".to_string()]
+                };
+                args.extend(bridge_args);
+                Ok((cli_session_id.map(str::to_string), args))
+            } else {
+                Ok((None, bridge_args))
+            }
+        }
+        "dsh" => Ok((cli_session_id.map(str::to_string), bridge_args)),
+        _ => Err(format!("不支持的工具：{tool_id}")),
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CliSessionStores {
+    pub claude_projects_dir: Option<PathBuf>,
+    pub codex_sessions_dir: Option<PathBuf>,
+    pub agy_history_jsonl: Option<PathBuf>,
+}
+
+impl CliSessionStores {
+    pub fn from_env() -> Self {
+        let home = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from);
+        match home {
+            Some(root) => Self {
+                claude_projects_dir: Some(root.join(".claude").join("projects")),
+                codex_sessions_dir: Some(root.join(".codex").join("sessions")),
+                agy_history_jsonl: Some(
+                    root.join(".gemini")
+                        .join("antigravity-cli")
+                        .join("history.jsonl"),
+                ),
+            },
+            None => Self::default(),
+        }
+    }
+}
+
+fn normalize_comparable_path(path: &str) -> String {
+    let stripped = strip_windows_verbatim(std::path::Path::new(path));
+    let mut text = stripped.to_string_lossy().replace('/', "\\");
+    while text.len() > 3 && text.ends_with('\\') {
+        text.pop();
+    }
+    if !cfg!(windows) {
+        text = stripped.to_string_lossy().trim_end_matches('/').to_string();
+        if text.is_empty() && stripped.as_os_str() == "/" {
+            text = "/".to_string();
+        }
+    } else {
+        text = text.to_ascii_lowercase();
+    }
+    text
+}
+
+fn encode_claude_project_dir(project_path: &str) -> String {
+    let clean = strip_windows_verbatim(std::path::Path::new(project_path));
+    clean
+        .to_string_lossy()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+fn parse_rfc3339_ms(raw: &str) -> Option<u64> {
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .and_then(|dt| u64::try_from(dt.timestamp_millis()).ok())
+}
+
+fn system_time_ms(time: std::time::SystemTime) -> Option<u64> {
+    time.duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|elapsed| elapsed.as_millis() as u64)
+}
+
+fn read_claude_session_candidates(
+    claude_projects_dir: &std::path::Path,
+    project_path: &str,
+) -> Vec<(String, u64)> {
+    let encoded = encode_claude_project_dir(project_path);
+    let project_dir = claude_projects_dir.join(encoded);
+    let Ok(entries) = std::fs::read_dir(project_dir) else {
+        return Vec::new();
+    };
+    let mut candidates = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !is_valid_uuid(stem) {
+            continue;
+        }
+        let mut timestamp_ms = None;
+        if let Ok(file) = std::fs::File::open(&path) {
+            let reader = BufReader::new(file);
+            for line in reader.lines().take(20).map_while(Result::ok) {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line)
+                    && let Some(ts) = value.get("timestamp").and_then(|v| v.as_str())
+                    && let Some(ms) = parse_rfc3339_ms(ts)
+                {
+                    timestamp_ms = Some(ms);
+                    break;
+                }
+            }
+        }
+        if timestamp_ms.is_none()
+            && let Ok(meta) = entry.metadata()
+        {
+            timestamp_ms = meta
+                .created()
+                .ok()
+                .and_then(system_time_ms)
+                .or_else(|| meta.modified().ok().and_then(system_time_ms));
+        }
+        if let Some(ms) = timestamp_ms {
+            candidates.push((stem.to_string(), ms));
+        }
+    }
+    candidates
+}
+
+fn collect_codex_files(
+    dir: &std::path::Path,
+    depth: usize,
+    min_modified_ms: Option<u64>,
+    out: &mut Vec<PathBuf>,
+) {
+    const MAX_CODEX_FILES: usize = 2000;
+    if depth > 4 || out.len() >= MAX_CODEX_FILES {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= MAX_CODEX_FILES {
+            break;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            collect_codex_files(&path, depth + 1, min_modified_ms, out);
+        } else if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(".jsonl"))
+        {
+            if let Some(min_ms) = min_modified_ms
+                && let Ok(meta) = entry.metadata()
+                && let Ok(modified) = meta.modified()
+                && let Some(mod_ms) = system_time_ms(modified)
+                && mod_ms < min_ms
+            {
+                continue;
+            }
+            out.push(path);
+        }
+    }
+}
+
+fn read_codex_session_candidates(
+    codex_sessions_dir: &std::path::Path,
+    min_modified_ms: Option<u64>,
+) -> Vec<(String, String, u64)> {
+    let mut files = Vec::new();
+    collect_codex_files(codex_sessions_dir, 0, min_modified_ms, &mut files);
+    let mut candidates = Vec::new();
+    for path in files {
+        let Ok(file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        let mut first_line = String::new();
+        if BufReader::new(file.take(64 * 1024))
+            .read_line(&mut first_line)
+            .is_err()
+        {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&first_line) else {
+            continue;
+        };
+        if value.get("type").and_then(|v| v.as_str()) != Some("session_meta") {
+            continue;
+        }
+        let Some(payload) = value.get("payload") else {
+            continue;
+        };
+        let Some(id) = payload.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if !is_valid_cli_session_id("codex", id) {
+            continue;
+        }
+        let Some(cwd) = payload.get("cwd").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(ts_ms) = payload
+            .get("timestamp")
+            .and_then(|v| v.as_str())
+            .and_then(parse_rfc3339_ms)
+        else {
+            continue;
+        };
+        candidates.push((id.to_string(), normalize_comparable_path(cwd), ts_ms));
+    }
+    candidates
+}
+
+fn read_agy_session_candidates(agy_history_jsonl: &std::path::Path) -> Vec<(String, String, u64)> {
+    let Ok(file) = std::fs::File::open(agy_history_jsonl) else {
+        return Vec::new();
+    };
+    let mut earliest_by_id: HashMap<String, (String, u64)> = HashMap::new();
+    for line in BufReader::new(file.take(crate::journal::HARD_READ_LIMIT))
+        .lines()
+        .map_while(Result::ok)
+    {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            continue;
+        };
+        let Some(id) = value.get("conversationId").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if !is_valid_cli_session_id("agy", id) {
+            continue;
+        }
+        let Some(workspace) = value.get("workspace").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(ts_ms) = value.get("timestamp").and_then(|v| v.as_u64()) else {
+            continue;
+        };
+        let norm_ws = normalize_comparable_path(workspace);
+        earliest_by_id
+            .entry(id.to_string())
+            .and_modify(|existing| {
+                if ts_ms < existing.1 {
+                    *existing = (norm_ws.clone(), ts_ms);
+                }
+            })
+            .or_insert((norm_ws, ts_ms));
+    }
+    earliest_by_id
+        .into_iter()
+        .map(|(id, (ws, ts))| (id, ws, ts))
+        .collect()
+}
+
+pub(crate) fn resolve_missing_cli_sessions(
+    records: &mut [SessionRecord],
+    skip_ids: &HashSet<String>,
+    stores: &CliSessionStores,
+) -> Vec<(String, String)> {
+    let claimed: HashSet<String> = records
+        .iter()
+        .filter_map(|record| record.cli_session_id.clone())
+        .collect();
+
+    let mut min_codex_start: Option<u64> = None;
+    let mut need_codex = false;
+    let mut need_agy = false;
+    for r in records.iter() {
+        if r.cli_session_id.is_some() {
+            continue;
+        }
+        if r.tool_id == "codex" {
+            need_codex = true;
+            let start_bound = r.started_at_ms.saturating_sub(15_000);
+            min_codex_start = Some(match min_codex_start {
+                Some(prev) => prev.min(start_bound),
+                None => start_bound,
+            });
+        } else if r.tool_id == "agy" {
+            need_agy = true;
+        }
+    }
+
+    let codex_candidates = if need_codex {
+        stores
+            .codex_sessions_dir
+            .as_deref()
+            .map(|dir| read_codex_session_candidates(dir, min_codex_start))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let agy_candidates = if need_agy {
+        stores
+            .agy_history_jsonl
+            .as_deref()
+            .map(read_agy_session_candidates)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mut claude_cache: HashMap<String, Vec<(String, u64)>> = HashMap::new();
+
+    // Include skipped/live records in ambiguity detection. Exiting one tab must
+    // never claim another tab's unbound CLI ID just because it is closer in time.
+    let mut candidates_by_record = vec![Vec::<String>::new(); records.len()];
+    let mut candidate_owners: HashMap<String, usize> = HashMap::new();
+    for idx in 0..records.len() {
+        if records[idx].cli_session_id.is_some() {
+            continue;
+        }
+        let start = records[idx].started_at_ms;
+        let window_start = start.saturating_sub(15_000);
+        let window_end = match records[idx].ended_at_ms {
+            Some(ended) => ended.saturating_add(5_000).max(start),
+            None => start.saturating_add(120_000),
+        };
+        let norm_proj = normalize_comparable_path(&records[idx].project_path);
+
+        let mut candidates: Vec<String> = match records[idx].tool_id.as_str() {
+            "claude" => {
+                if let Some(dir) = stores.claude_projects_dir.as_deref() {
+                    let entries = claude_cache
+                        .entry(records[idx].project_path.clone())
+                        .or_insert_with(|| {
+                            read_claude_session_candidates(dir, &records[idx].project_path)
+                        });
+                    entries
+                        .iter()
+                        .filter(|(id, ts)| {
+                            !claimed.contains(id) && *ts >= window_start && *ts <= window_end
+                        })
+                        .map(|(id, _)| id.clone())
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            }
+            "codex" => codex_candidates
+                .iter()
+                .filter(|(id, cwd, ts)| {
+                    !claimed.contains(id)
+                        && *cwd == norm_proj
+                        && *ts >= window_start
+                        && *ts <= window_end
+                })
+                .map(|(id, _, _)| id.clone())
+                .collect(),
+            "agy" => agy_candidates
+                .iter()
+                .filter(|(id, cwd, ts)| {
+                    !claimed.contains(id)
+                        && *cwd == norm_proj
+                        && *ts >= start.saturating_sub(5_000)
+                        && *ts <= window_end
+                })
+                .map(|(id, _, _)| id.clone())
+                .collect(),
+            _ => Vec::new(),
+        };
+        candidates.sort();
+        candidates.dedup();
+        for id in &candidates {
+            *candidate_owners.entry(id.clone()).or_default() += 1;
+        }
+        candidates_by_record[idx] = candidates;
+    }
+
+    let mut newly_bound = Vec::new();
+    for (idx, candidates) in candidates_by_record.into_iter().enumerate() {
+        if skip_ids.contains(&records[idx].id) {
+            continue;
+        }
+        if let [cli_id] = candidates.as_slice()
+            && candidate_owners.get(cli_id) == Some(&1)
+        {
+            records[idx].cli_session_id = Some(cli_id.clone());
+            newly_bound.push((records[idx].id.clone(), cli_id.clone()));
+        }
+    }
+    newly_bound
+}
+
+fn resolve_single_session_on_exit(history: &SessionHistory, exit_id: &str) {
+    let Ok(mut records) = history.list() else {
+        return;
+    };
+    let Some(target) = records.iter().find(|item| item.id == exit_id) else {
+        return;
+    };
+    if target.cli_session_id.is_some() || !matches!(target.tool_id.as_str(), "codex" | "agy") {
+        return;
+    }
+    let skip_ids: HashSet<String> = records
+        .iter()
+        .filter(|item| item.id != exit_id)
+        .map(|item| item.id.clone())
+        .collect();
+    let stores = CliSessionStores::from_env();
+    for (id, cli_id) in resolve_missing_cli_sessions(&mut records, &skip_ids, &stores) {
+        if id == exit_id {
+            let _ = history.record_cli_session(&id, &cli_id);
+        }
+    }
 }
 
 fn has_utf8_locale(value: Option<&std::ffi::OsStr>) -> bool {
@@ -382,7 +926,7 @@ fn build_pty_command(
     command
 }
 
-fn strip_windows_verbatim(path: &std::path::Path) -> PathBuf {
+pub(crate) fn strip_windows_verbatim(path: &std::path::Path) -> PathBuf {
     #[cfg(windows)]
     {
         let raw = path.to_string_lossy();
@@ -643,7 +1187,7 @@ fn pump_reader(
 /// reader cannot reach EOF (#15). The child is its own session leader (portable-pty
 /// calls setsid), so a negative pid targets only that terminal's processes.
 #[cfg(unix)]
-fn kill_process_group(pgid: Option<libc::pid_t>) {
+pub(crate) fn kill_process_group(pgid: Option<libc::pid_t>) {
     if let Some(pgid) = pgid
         && pgid > 1
     {
@@ -671,7 +1215,7 @@ unsafe impl Sync for WinJob {}
 
 #[cfg(windows)]
 impl WinJob {
-    fn attach(process_handle: std::os::windows::io::RawHandle) -> std::io::Result<Self> {
+    pub(crate) fn attach(process_handle: std::os::windows::io::RawHandle) -> std::io::Result<Self> {
         use std::ffi::c_void;
         #[repr(C)]
         #[derive(Default)]
@@ -743,7 +1287,7 @@ impl WinJob {
         Ok(Self { handle: job })
     }
 
-    fn terminate(&self) {
+    pub(crate) fn terminate(&self) {
         unsafe extern "system" {
             fn TerminateJobObject(job: *mut std::ffi::c_void, exit_code: u32) -> i32;
         }
@@ -822,24 +1366,30 @@ impl Drop for SessionReservation {
 #[derive(Clone)]
 pub struct SessionManager {
     sessions: Arc<Mutex<HashMap<String, PtySession>>>,
+    acp_sessions: Arc<Mutex<HashMap<String, crate::acp::AcpSessionHandle>>>,
     starting: Arc<Mutex<HashSet<String>>>,
     /// Last output of sessions that have already exited, keyed by session id.
     /// Kept so a view that mounts *after* the process died can still replay the
     /// final screen and learn the process is gone (instead of seeing "running").
     finished: Arc<Mutex<HashMap<String, (String, u64)>>>,
+    finished_acp: Arc<Mutex<HashMap<String, crate::acp::AcpSnapshot>>>,
     /// Persisted identity/end-state history, configured once before commands
     /// are served. Recording is best-effort: a history write failure must not
     /// orphan a running CLI, so callers keep the session and log the failure.
     history: Arc<Mutex<Option<SessionHistory>>>,
+    checked_history_ids: Arc<Mutex<HashSet<String>>>,
 }
 
 impl Default for SessionManager {
     fn default() -> Self {
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            acp_sessions: Arc::new(Mutex::new(HashMap::new())),
             starting: Arc::new(Mutex::new(HashSet::new())),
             finished: Arc::new(Mutex::new(HashMap::new())),
+            finished_acp: Arc::new(Mutex::new(HashMap::new())),
             history: Arc::new(Mutex::new(None)),
+            checked_history_ids: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 }
@@ -849,6 +1399,15 @@ impl SessionManager {
         self.sessions
             .lock()
             .map_err(|_| "会话管理暂时不可用，请重试".to_string())
+    }
+
+    fn lock_acp(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, HashMap<String, crate::acp::AcpSessionHandle>>, String>
+    {
+        self.acp_sessions
+            .lock()
+            .map_err(|_| "ACP 会话管理暂时不可用，请重试".to_string())
     }
 
     /// Backend-only path, fixed before serving commands; never creates a
@@ -878,26 +1437,53 @@ impl SessionManager {
     }
 
     fn record_end(&self, id: &str, reason: Option<String>, output_bytes: Option<u64>) {
-        let recorded = self
-            .history
-            .lock()
-            .ok()
-            .and_then(|guard| guard.clone())
-            .map(|history| history.record_end(id, now_ms(), reason, output_bytes));
-        if let Some(Err(error)) = recorded {
+        let history = self.history.lock().ok().and_then(|guard| guard.clone());
+        let Some(history) = history else {
+            return;
+        };
+        if let Err(error) = history.record_end(id, now_ms(), reason, output_bytes) {
             eprintln!("AgentTerm could not persist session end for {id}: {error}");
         }
+        resolve_single_session_on_exit(&history, id);
     }
 
     pub fn list_history(&self) -> Result<Vec<SessionRecord>, String> {
-        let guard = self
-            .history
-            .lock()
-            .map_err(|_| "会话历史暂时不可用，请重试".to_string())?;
-        match guard.as_ref() {
-            Some(history) => history.list(),
-            None => Err("会话历史尚未配置".to_string()),
+        let history = {
+            let guard = self
+                .history
+                .lock()
+                .map_err(|_| "会话历史暂时不可用，请重试".to_string())?;
+            guard
+                .as_ref()
+                .cloned()
+                .ok_or_else(|| "会话历史尚未配置".to_string())?
+        };
+        let mut records = history.list()?;
+        let live_ids: HashSet<String> = self
+            .lock()?
+            .keys()
+            .chain(self.lock_acp()?.keys())
+            .cloned()
+            .collect();
+        let mut skip_ids = live_ids.clone();
+        if let Ok(checked) = self.checked_history_ids.lock() {
+            skip_ids.extend(checked.iter().cloned());
         }
+        let stores = CliSessionStores::from_env();
+        let resolved = resolve_missing_cli_sessions(&mut records, &skip_ids, &stores);
+        for (id, cli_id) in resolved {
+            if let Err(error) = history.record_cli_session(&id, &cli_id) {
+                eprintln!("AgentTerm could not bind resolved CLI session id for {id}: {error}");
+            }
+        }
+        if let Ok(mut checked) = self.checked_history_ids.lock() {
+            for record in &records {
+                if !live_ids.contains(&record.id) {
+                    checked.insert(record.id.clone());
+                }
+            }
+        }
+        Ok(records)
     }
 
     fn reserve_start(&self, id: &str) -> Result<SessionReservation, String> {
@@ -905,7 +1491,10 @@ impl SessionManager {
             .starting
             .lock()
             .map_err(|_| "会话管理暂时不可用，请重试".to_string())?;
-        if pending.contains(id) || self.lock()?.contains_key(id) {
+        if pending.contains(id)
+            || self.lock()?.contains_key(id)
+            || self.lock_acp()?.contains_key(id)
+        {
             return Err("会话已存在，请换一个会话再启动".into());
         }
         pending.insert(id.to_owned());
@@ -913,6 +1502,21 @@ impl SessionManager {
             pending: Arc::clone(&self.starting),
             id: id.to_owned(),
         })
+    }
+
+    fn register_acp_session(
+        &self,
+        record: SessionRecord,
+        spawn: impl FnOnce() -> Result<crate::acp::AcpSessionHandle, String>,
+    ) -> Result<(), String> {
+        // Binding/exit callbacks take this same lock. Hold it before spawning
+        // until both Start and the live handle exist, including immediate exits.
+        let mut sessions = self.lock_acp()?;
+        let handle = spawn()?;
+        let id = record.id.clone();
+        self.record_start(record);
+        sessions.insert(id, handle);
+        Ok(())
     }
 
     fn start(
@@ -929,8 +1533,21 @@ impl SessionManager {
             cols,
             tool_args,
             tool_env,
+            schedule_bridge,
             schedule_guard,
+            cli_session_id,
+            title,
         } = request;
+        if let Some(id) = cli_session_id.as_deref()
+            && !is_valid_cli_session_id(tool_id, id)
+        {
+            return Err("无效的 CLI 会话标识".to_string());
+        }
+        let normalized_title = title
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .map(normalize_session_title)
+            .transpose()?;
         let tool = TOOL_DEFINITIONS
             .iter()
             .find(|definition| definition.id == tool_id)
@@ -951,6 +1568,106 @@ impl SessionManager {
             }
         };
 
+        if tool.id == "dsh" {
+            let info = SessionInfo {
+                id: session_id.to_string(),
+                tool_id: tool.id.to_string(),
+                tool_name: tool.name.to_string(),
+                project_path: project_dir.display().to_string(),
+                title: normalized_title.clone(),
+                cli_session_id: cli_session_id.clone(),
+            };
+            let emit_id = session_id.to_string();
+            let app_emit = app.clone();
+            let bind_id = session_id.to_string();
+            let acp_sessions_bind = Arc::clone(&self.acp_sessions);
+            let history_bind = Arc::clone(&self.history);
+            let exit_id = session_id.to_string();
+            let acp_sessions_exit = Arc::clone(&self.acp_sessions);
+            let finished_acp_exit = Arc::clone(&self.finished_acp);
+            let history_exit = Arc::clone(&self.history);
+            let app_exit = app.clone();
+            let schedule_guard_exit = schedule_guard;
+            let reservation_exit = reservation;
+
+            self.register_acp_session(SessionRecord {
+                id: session_id.to_string(),
+                tool_id: tool.id.to_string(),
+                tool_name: tool.name.to_string(),
+                project_path: info.project_path.clone(),
+                title: normalized_title,
+                cli_session_id: cli_session_id.clone(),
+                started_at_ms: now_ms(),
+                ended_at_ms: None,
+                exit_reason: None,
+                output_bytes: None,
+            }, || {
+            let handle = crate::acp::spawn_acp_session(
+                info.clone(),
+                &binary,
+                &project_dir,
+                &tool_env,
+                schedule_bridge.as_ref(),
+                cli_session_id.clone(),
+                crate::acp::AcpHooks {
+                    on_emit: Box::new(move |snapshot| {
+                        let _ = app_emit.emit(&format!("acp-state-{emit_id}"), snapshot);
+                    }),
+                    on_cli_session: Box::new(move |cli_id| {
+                        if let Ok(mut guard) = acp_sessions_bind.lock()
+                            && let Some(active) = guard.get_mut(&bind_id)
+                        {
+                            active.info.cli_session_id = Some(cli_id.clone());
+                        }
+                        if let Ok(history_guard) = history_bind.lock()
+                            && let Some(history) = history_guard.as_ref()
+                            && let Err(error) = history.record_cli_session(&bind_id, &cli_id)
+                        {
+                            eprintln!(
+                                "AgentTerm could not bind CLI session id for {bind_id}: {error}"
+                            );
+                        }
+                    }),
+                    on_exit: Box::new(move |reason, final_snapshot, bytes| {
+                        let _reservation = &reservation_exit;
+                        if let Ok(mut guard) = acp_sessions_exit.lock() {
+                            guard.remove(&exit_id);
+                        }
+                        if let Some(snapshot) = final_snapshot
+                            && let Ok(mut done) = finished_acp_exit.lock()
+                        {
+                            done.insert(exit_id.clone(), snapshot);
+                        }
+                        if let Ok(history_guard) = history_exit.lock()
+                            && let Some(history) = history_guard.as_ref()
+                            && let Err(error) = history.record_end(
+                                &exit_id,
+                                now_ms(),
+                                Some(reason.clone()),
+                                Some(bytes),
+                            )
+                        {
+                            eprintln!(
+                                "AgentTerm could not persist ACP session end for {exit_id}: {error}"
+                            );
+                        }
+                        let _ = app_exit.emit(
+                            &format!("session-exit-{exit_id}"),
+                            SessionExit {
+                                id: exit_id.clone(),
+                                reason,
+                            },
+                        );
+                        schedule_guard_exit.revoke_session(&exit_id);
+                    }),
+                },
+            )?;
+            handle.emit_snapshot(&app);
+            Ok(handle)
+            })?;
+            return Ok(info);
+        }
+
         let spawned = spawn_pty(&binary, &project_dir, rows, cols, &tool_args, &tool_env)?;
         let SpawnedPty {
             master,
@@ -966,11 +1683,14 @@ impl SessionManager {
             tool_id: tool.id.to_string(),
             tool_name: tool.name.to_string(),
             project_path: project_dir.display().to_string(),
-            title: None,
+            title: normalized_title.clone(),
+            cli_session_id: cli_session_id.clone(),
         };
 
         #[cfg(unix)]
         let pgid = master.process_group_leader();
+        let stop_reason = Arc::new(Mutex::new(None));
+        let finalized = Arc::new(FinalizationSignal::new());
         let session = PtySession {
             info: info.clone(),
             master,
@@ -981,6 +1701,8 @@ impl SessionManager {
             child,
             writer: SessionWriter::spawn(writer),
             buffer: Arc::new(Mutex::new(OutputBuffer::default())),
+            stop_reason: Some(Arc::clone(&stop_reason)),
+            finalized: Some(Arc::clone(&finalized)),
         };
         let buffer = Arc::clone(&session.buffer);
 
@@ -1001,7 +1723,8 @@ impl SessionManager {
             tool_id: tool.id.to_string(),
             tool_name: tool.name.to_string(),
             project_path: info.project_path.clone(),
-            title: None,
+            title: normalized_title,
+            cli_session_id,
             started_at_ms: now_ms(),
             ended_at_ms: None,
             exit_reason: None,
@@ -1019,6 +1742,8 @@ impl SessionManager {
         let app_output = app.clone();
         let app_exit = app;
         let history_writer = Arc::clone(&self.history);
+        let stop_reason_watcher = Arc::clone(&stop_reason);
+        let finalized_watcher = Arc::clone(&finalized);
         let schedule_guard_exit = schedule_guard;
 
         // Reader thread: streams PTY output to the frontend as UTF-8 text and
@@ -1056,7 +1781,10 @@ impl SessionManager {
                 };
 
                 if let Some(status) = finished {
-                    let reason = format!("{status}");
+                    // A stop request is recorded before the kill, so a concurrent
+                    // watcher cannot replace the user's explicit reason with an
+                    // ordinary process-exit status.
+                    let natural_reason = format!("{status}");
                     // Wait for the reader thread to drain the PTY before
                     // archiving, so the archived snapshot includes the final
                     // output (e.g. an error printed right before exit) — #9.
@@ -1099,7 +1827,7 @@ impl SessionManager {
 
                             let archived_data = buffer_guard.data.clone();
                             let archived_offset = buffer_guard.end_offset;
-                            archived_bytes = Some(buffer_guard.data.len() as u64);
+                            archived_bytes = Some(buffer_guard.end_offset);
                             drop(buffer_guard);
                             sessions_guard.remove(&exit_id);
                             if let Ok(mut done) = finished_buffers.lock() {
@@ -1111,17 +1839,27 @@ impl SessionManager {
                             sessions_guard.remove(&exit_id);
                         }
                     }
+                    let reason = stop_reason_watcher
+                        .lock()
+                        .ok()
+                        .and_then(|guard| guard.clone())
+                        .unwrap_or(natural_reason);
                     if let Ok(history_guard) = history_writer.lock()
                         && let Some(history) = history_guard.as_ref()
-                        && let Err(error) = history.record_end(
+                    {
+                        if let Err(error) = history.record_end(
                             &exit_id,
                             now_ms(),
                             Some(reason.clone()),
                             archived_bytes,
-                        )
-                    {
-                        eprintln!("AgentTerm could not persist session end for {exit_id}: {error}");
+                        ) {
+                            eprintln!(
+                                "AgentTerm could not persist session end for {exit_id}: {error}"
+                            );
+                        }
+                        resolve_single_session_on_exit(history, &exit_id);
                     }
+                    finalized_watcher.complete();
                     break reason;
                 }
 
@@ -1178,23 +1916,122 @@ impl SessionManager {
     /// Returns metadata owned by the backend for a live session. Renderer
     /// supplied labels and paths are never authoritative for task binding.
     pub fn session_info(&self, session_id: &str) -> Result<SessionInfo, String> {
-        let sessions = self.lock()?;
-        sessions
-            .get(session_id)
-            .map(|session| session.info.clone())
-            .ok_or_else(|| "会话不存在或已结束".to_string())
+        if let Some(session) = self.lock()?.get(session_id) {
+            return Ok(session.info.clone());
+        }
+        if let Some(session) = self.lock_acp()?.get(session_id) {
+            return Ok(session.info.clone());
+        }
+        Err("会话不存在或已结束".to_string())
     }
 
     /// The renderer uses this snapshot to recover tabs after a WebView reload
-    /// or renderer crash. Only live PTYs owned by this backend are returned.
+    /// or renderer crash. Only live sessions owned by this backend are returned.
     pub fn list_live(&self) -> Result<Vec<SessionInfo>, String> {
-        let sessions = self.lock()?;
-        let mut result = sessions
+        let mut result = self
+            .lock()?
             .values()
             .map(|session| session.info.clone())
             .collect::<Vec<_>>();
+        result.extend(
+            self.lock_acp()?
+                .values()
+                .map(|session| session.info.clone()),
+        );
         result.sort_by(|left, right| left.id.cmp(&right.id));
         Ok(result)
+    }
+
+    pub fn acp_snapshot(&self, session_id: &str) -> Result<crate::acp::AcpSnapshot, String> {
+        if let Some(session) = self.lock_acp()?.get(session_id) {
+            return session.snapshot();
+        }
+        let finished = self
+            .finished_acp
+            .lock()
+            .map_err(|_| "无法读取 ACP 会话状态".to_string())?;
+        finished
+            .get(session_id)
+            .cloned()
+            .ok_or_else(|| "ACP 会话不存在或已结束".to_string())
+    }
+
+    pub fn acp_send_prompt(
+        &self,
+        app: &AppHandle,
+        session_id: &str,
+        text: &str,
+        images: &[crate::acp::AcpImageInput],
+    ) -> Result<(), String> {
+        let guard = self.lock_acp()?;
+        let session = guard
+            .get(session_id)
+            .ok_or_else(|| "ACP 会话不存在或已结束".to_string())?;
+        let result = session.send_prompt(text, images);
+        session.emit_snapshot(app);
+        result
+    }
+
+    pub fn acp_search_project_files(
+        &self,
+        session_id: &str,
+        query: &str,
+    ) -> Result<Vec<String>, String> {
+        let project_path = {
+            let guard = self.lock_acp()?;
+            let session = guard
+                .get(session_id)
+                .ok_or_else(|| "ACP 会话不存在或已结束".to_string())?;
+            session.project_path()
+        };
+        crate::acp::search_project_files_in_dir(&project_path, query)
+    }
+
+    pub fn acp_cancel_turn(
+        &self,
+        app: &AppHandle,
+        session_id: &str,
+        turn_id: u64,
+    ) -> Result<crate::acp::AcpSnapshot, String> {
+        let guard = self.lock_acp()?;
+        let session = guard
+            .get(session_id)
+            .ok_or_else(|| "ACP 会话不存在或已结束".to_string())?;
+        let result = session.cancel_turn(turn_id);
+        session.emit_snapshot(app);
+        result
+    }
+
+    pub fn acp_respond_permission(
+        &self,
+        app: &AppHandle,
+        session_id: &str,
+        request_id: &str,
+        option_id: Option<&str>,
+    ) -> Result<(), String> {
+        let guard = self.lock_acp()?;
+        let session = guard
+            .get(session_id)
+            .ok_or_else(|| "ACP 会话不存在或已结束".to_string())?;
+        let result = session.respond_permission(request_id, option_id);
+        session.emit_snapshot(app);
+        result
+    }
+
+    pub fn acp_set_config_option(
+        &self,
+        app: &AppHandle,
+        session_id: &str,
+        config_id: &str,
+        value: &str,
+    ) -> Result<(), String> {
+        let guard = self.lock_acp()?;
+        let session = guard
+            .get(session_id)
+            .ok_or_else(|| "ACP 会话不存在或已结束".to_string())?;
+        let result = session.set_config_option(config_id, value);
+        session.emit_snapshot(app);
+        result
     }
 
     pub fn write(&self, session_id: &str, data: &str) -> Result<(), String> {
@@ -1259,8 +2096,9 @@ impl SessionManager {
                     // allow renaming the live in-memory session instead of
                     // blocking the user; still fail closed for missing/corrupt
                     // non-live ids.
-                    let sessions = self.lock()?;
-                    if error == "会话历史记录不存在" && sessions.contains_key(session_id) {
+                    let is_live = self.lock()?.contains_key(session_id)
+                        || self.lock_acp()?.contains_key(session_id);
+                    if error == "会话历史记录不存在" && is_live {
                         normalized
                     } else {
                         return Err(error);
@@ -1268,32 +2106,71 @@ impl SessionManager {
                 }
             },
             None => {
-                let sessions = self.lock()?;
-                if !sessions.contains_key(session_id) {
+                let is_live = self.lock()?.contains_key(session_id)
+                    || self.lock_acp()?.contains_key(session_id);
+                if !is_live {
                     return Err("会话不存在或已结束".to_string());
                 }
                 normalized
             }
         };
-        let mut sessions = self.lock()?;
-        if let Some(session) = sessions.get_mut(session_id) {
+        if let Some(session) = self.lock()?.get_mut(session_id) {
+            session.info.title = Some(saved.clone());
+        }
+        if let Some(session) = self.lock_acp()?.get_mut(session_id) {
             session.info.title = Some(saved.clone());
         }
         Ok(saved)
     }
 
     fn stop_with_reason(&self, session_id: &str, reason: &str) -> Result<(), String> {
-        // Kill first, only then drop the record. Removing before a successful
-        // kill lost the session on failure, leaving the process alive with no
-        // handle to retry from (#17).
         {
+            let acp_sessions = self.lock_acp()?;
+            if let Some(acp_session) = acp_sessions.get(session_id) {
+                acp_session.terminate()?;
+                drop(acp_sessions);
+                let removed = self.lock_acp()?.remove(session_id);
+                let output_bytes = removed.as_ref().map(|item| item.output_bytes());
+                if let (true, Ok(mut done)) = (removed.is_some(), self.finished_acp.lock()) {
+                    done.remove(session_id);
+                }
+                self.record_end(session_id, Some(reason.to_string()), output_bytes);
+                return Ok(());
+            }
+        }
+        // Mark the explicit reason before killing the child. The watcher remains
+        // the single owner of finalization, so it can drain the reader, preserve
+        // the finished snapshot, and write one End event with this reason.
+        let finalized = {
             let mut sessions = self.lock()?;
             let session = sessions
                 .get_mut(session_id)
                 .ok_or_else(|| "会话不存在或已结束".to_string())?;
+            let marked_stop = if let Some(stop_reason) = session.stop_reason.as_ref() {
+                let mut requested = stop_reason
+                    .lock()
+                    .map_err(|_| "会话状态暂时不可用，请重试".to_string())?;
+                if requested.is_none() {
+                    *requested = Some(reason.to_string());
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
             // A failed kill returns early here, leaving the session in the map so
-            // the user can retry (#17).
-            terminate_child(&mut *session.child)?;
+            // the user can retry (#17). Roll back only the intent written by this
+            // call; the watcher cannot observe the session while this lock is held.
+            if let Err(error) = terminate_child(&mut *session.child) {
+                if marked_stop
+                    && let Some(stop_reason) = session.stop_reason.as_ref()
+                    && let Ok(mut requested) = stop_reason.lock()
+                {
+                    *requested = None;
+                }
+                return Err(error);
+            }
             #[cfg(unix)]
             kill_process_group(session.pgid);
             #[cfg(windows)]
@@ -1301,34 +2178,25 @@ impl SessionManager {
                 job.terminate();
             }
             session.writer.block();
+            session.finalized.clone()
+        };
+
+        if let Some(finalized) = finalized {
+            if !finalized.wait(DRAIN_TIMEOUT + std::time::Duration::from_secs(1)) {
+                return Err("会话已停止，但输出收尾尚未确认，请重新连接核实".to_string());
+            }
+            return Ok(());
         }
 
-        // Kill succeeded (or the process was already gone): now release it.
-        // Read the byte count under the same lock: if the watcher already
-        // archived the session, fall back to that buffer instead of recording
-        // "stopped" with no byte count or dropping its replay data.
+        // Test-only sessions without a watcher retain the direct cleanup path.
         let (session, output_bytes) = {
             let mut sessions = self.lock()?;
             let session = sessions.remove(session_id);
             let bytes = session
                 .as_ref()
-                .and_then(|session| {
-                    session
-                        .buffer
-                        .lock()
-                        .ok()
-                        .map(|buffer| buffer.data.len() as u64)
-                })
-                .or_else(|| {
-                    self.finished
-                        .lock()
-                        .ok()
-                        .and_then(|done| done.get(session_id).map(|(data, _)| data.len() as u64))
-                });
+                .and_then(|session| session.buffer.lock().ok().map(|buffer| buffer.end_offset));
             (session, bytes)
         };
-        // Only clear the finished buffer when this path owned the live session;
-        // a watcher-owned archive is left for replay until it is forgotten.
         if let (true, Ok(mut done)) = (session.is_some(), self.finished.lock()) {
             done.remove(session_id);
         }
@@ -1341,12 +2209,17 @@ impl SessionManager {
         // Hold the live-session lock while releasing replay data. A caller may
         // forget an ended tab, but must never detach a running process.
         let sessions = self.lock()?;
-        if sessions.contains_key(session_id) {
+        let acp_sessions = self.lock_acp()?;
+        if sessions.contains_key(session_id) || acp_sessions.contains_key(session_id) {
             return Err("会话仍在运行，请先结束会话".to_string());
         }
         self.finished
             .lock()
             .map_err(|_| "无法释放会话输出".to_string())?
+            .remove(session_id);
+        self.finished_acp
+            .lock()
+            .map_err(|_| "无法释放 ACP 会话输出".to_string())?
             .remove(session_id);
         Ok(())
     }
@@ -1355,13 +2228,20 @@ impl SessionManager {
     /// A failed kill keeps that session in the map so the caller can retry;
     /// silently draining the map would orphan the child process.
     pub fn stop_all(&self) -> Result<(), String> {
-        let ids = self
+        let mut ids = self
             .sessions
             .lock()
             .map_err(|_| "会话管理暂时不可用，请重试".to_string())?
             .keys()
             .cloned()
             .collect::<Vec<_>>();
+        ids.extend(
+            self.acp_sessions
+                .lock()
+                .map_err(|_| "ACP 会话管理暂时不可用，请重试".to_string())?
+                .keys()
+                .cloned(),
+        );
         let mut failures = Vec::new();
         for id in ids {
             match self.stop_with_reason(&id, "应用退出") {
@@ -1383,6 +2263,11 @@ impl SessionManager {
             .lock()
             .map(|guard| guard.contains_key(session_id))
             .unwrap_or(false)
+            || self
+                .acp_sessions
+                .lock()
+                .map(|guard| guard.contains_key(session_id))
+                .unwrap_or(false)
     }
 }
 
@@ -1397,14 +2282,24 @@ pub fn start_session(
     project_path: String,
     rows: u16,
     cols: u16,
+    resume: Option<bool>,
+    cli_session_id: Option<String>,
+    title: Option<String>,
 ) -> Result<SessionInfo, String> {
     // Reserve before the MCP bridge: a duplicate must not replace or revoke
     // the existing session's registration. Keep it through error cleanup.
     let reservation = Arc::new(state.reserve_start(&session_id)?);
     let bridge = schedule_mcp.issue_session(&session_id, &project_path, &tool_id, None)?;
     let tool_env = bridge.environment();
-    let tool_args = match bridge.command_args(&tool_id) {
-        Ok(args) => args,
+    let (resolved_cli_id, tool_args) = match bridge.command_args(&tool_id).and_then(|args| {
+        build_tool_launch_args(
+            &tool_id,
+            args,
+            cli_session_id.as_deref(),
+            resume.unwrap_or(false),
+        )
+    }) {
+        Ok(result) => result,
         Err(error) => {
             schedule_mcp.revoke_session(&session_id);
             return Err(error);
@@ -1420,7 +2315,10 @@ pub fn start_session(
             cols,
             tool_args,
             tool_env,
+            schedule_bridge: Some(bridge),
             schedule_guard: schedule_mcp.handle(),
+            cli_session_id: resolved_cli_id,
+            title,
         },
         Arc::clone(&reservation),
     ) {
@@ -1682,6 +2580,7 @@ mod tests {
                     tool_name: "Claude Code".into(),
                     project_path: std::env::current_dir().unwrap().to_string_lossy().into(),
                     title: None,
+                    cli_session_id: None,
                 },
                 master: Box::new(FakeMaster),
                 #[cfg(unix)]
@@ -1695,6 +2594,8 @@ mod tests {
                 }),
                 writer: super::SessionWriter::spawn(writer),
                 buffer: std::sync::Arc::new(super::Mutex::new(super::OutputBuffer::default())),
+                stop_reason: None,
+                finalized: None,
             },
         );
     }
@@ -2500,6 +3401,17 @@ mod tests {
         assert_eq!(buffer.data, "abcabcabcabcabc");
     }
 
+    #[test]
+    fn output_buffer_total_bytes_survive_scrollback_trim() {
+        let mut buffer = super::OutputBuffer::default();
+        let total = super::MAX_BUFFER_CHARS + 123;
+        buffer.end_offset = total as u64;
+        buffer.data = "x".repeat(total);
+        super::trim_buffer_front(&mut buffer.data, super::MAX_BUFFER_CHARS);
+        assert_eq!(buffer.end_offset, total as u64);
+        assert!(buffer.data.len() <= super::MAX_BUFFER_CHARS);
+    }
+
     #[cfg(unix)]
     #[test]
     fn archive_waits_for_reader_so_tail_is_kept() {
@@ -2606,6 +3518,116 @@ mod tests {
     }
 
     #[test]
+    fn acp_registration_precedes_fast_binding_and_exit_callbacks() {
+        let manager = SessionManager::default();
+        manager
+            .configure_history(history_store("acp-registration"))
+            .unwrap();
+        let info = super::SessionInfo {
+            id: "acp-registration".into(),
+            tool_id: "dsh".into(),
+            tool_name: "DSH".into(),
+            project_path: history_project(),
+            title: None,
+            cli_session_id: None,
+        };
+        let record = super::SessionRecord {
+            id: info.id.clone(),
+            tool_id: info.tool_id.clone(),
+            tool_name: info.tool_name.clone(),
+            project_path: info.project_path.clone(),
+            title: None,
+            cli_session_id: None,
+            started_at_ms: super::now_ms(),
+            ended_at_ms: None,
+            exit_reason: None,
+            output_bytes: None,
+        };
+        let sessions_bind = std::sync::Arc::clone(&manager.acp_sessions);
+        let sessions_exit = std::sync::Arc::clone(&manager.acp_sessions);
+        let history_bind = std::sync::Arc::clone(&manager.history);
+        let history_exit = std::sync::Arc::clone(&manager.history);
+        let (attempt_tx, attempt_rx) = std::sync::mpsc::channel();
+        let (exit_tx, exit_rx) = std::sync::mpsc::channel();
+        manager
+            .register_acp_session(record, || {
+                let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+                command
+                    .args([
+                        "--exact",
+                        "acp::tests::acp_process_fixture",
+                        "--ignored",
+                        "--nocapture",
+                        "--quiet",
+                    ])
+                    .env("AGENTTERM_ACP_TEST_MODE", "handshake")
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped());
+                let handle = crate::acp::spawn_acp_with_command(
+                    info,
+                    command,
+                    None,
+                    None,
+                    crate::acp::AcpHooks {
+                        on_emit: Box::new(|_| {}),
+                        on_cli_session: Box::new(move |cli_id| {
+                            attempt_tx.send(()).unwrap();
+                            let mut sessions = sessions_bind.lock().unwrap();
+                            let active = sessions
+                                .get_mut("acp-registration")
+                                .expect("live record must precede binding");
+                            active.info.cli_session_id = Some(cli_id.clone());
+                            drop(sessions);
+                            history_bind
+                                .lock()
+                                .unwrap()
+                                .as_ref()
+                                .unwrap()
+                                .record_cli_session("acp-registration", &cli_id)
+                                .unwrap();
+                        }),
+                        on_exit: Box::new(move |reason, _, bytes| {
+                            assert!(
+                                sessions_exit
+                                    .lock()
+                                    .unwrap()
+                                    .remove("acp-registration")
+                                    .is_some()
+                            );
+                            history_exit
+                                .lock()
+                                .unwrap()
+                                .as_ref()
+                                .unwrap()
+                                .record_end(
+                                    "acp-registration",
+                                    super::now_ms(),
+                                    Some(reason),
+                                    Some(bytes),
+                                )
+                                .unwrap();
+                            exit_tx.send(()).unwrap();
+                        }),
+                    },
+                )?;
+                // Force the callback to reach the registration lock before spawn
+                // returns. It must wait instead of losing the binding/Start event.
+                attempt_rx
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                Ok(handle)
+            })
+            .unwrap();
+        exit_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(!manager.is_running("acp-registration"));
+        let records = manager.list_history().unwrap();
+        assert_eq!(records[0].cli_session_id.as_deref(), Some("sess_fixture"));
+        assert!(records[0].ended_at_ms.is_some());
+    }
+
+    #[test]
     fn explicit_stop_records_history_end() {
         let manager = SessionManager::default();
         let path = history_store("stop");
@@ -2617,6 +3639,7 @@ mod tests {
             tool_name: "Claude Code".to_string(),
             project_path: history_project(),
             title: None,
+            cli_session_id: None,
             started_at_ms: 10,
             ended_at_ms: None,
             exit_reason: None,
@@ -2651,6 +3674,7 @@ mod tests {
             tool_name: "Claude Code".to_string(),
             project_path: history_project(),
             title: None,
+            cli_session_id: None,
             started_at_ms: 10,
             ended_at_ms: None,
             exit_reason: None,
@@ -2679,6 +3703,7 @@ mod tests {
                 tool_name: "Claude Code".to_string(),
                 project_path: history_project(),
                 title: None,
+                cli_session_id: None,
                 started_at_ms: 10,
                 ended_at_ms: None,
                 exit_reason: None,
@@ -2772,6 +3797,7 @@ mod tests {
             tool_name: "Claude Code".to_string(),
             project_path: history_project(),
             title: None,
+            cli_session_id: None,
             started_at_ms: 10,
             ended_at_ms: None,
             exit_reason: None,
@@ -2798,5 +3824,332 @@ mod tests {
         assert_eq!(after_stop, "归档：接口排查");
         let listed = manager.list_history().unwrap();
         assert_eq!(listed[0].title.as_deref(), Some("归档：接口排查"));
+    }
+
+    #[test]
+    fn build_tool_launch_args_supports_fresh_and_resume_modes() {
+        let (fresh_id, fresh_claude) = super::build_tool_launch_args(
+            "claude",
+            vec!["--mcp-config".into(), "{}".into()],
+            None,
+            false,
+        )
+        .unwrap();
+        let uuid = fresh_id.expect("fresh claude session gets a UUID");
+        assert!(crate::session_history::is_valid_uuid(&uuid));
+        assert_eq!(
+            fresh_claude,
+            vec!["--session-id", &uuid, "--mcp-config", "{}"]
+        );
+
+        let (resumed_id, resumed_claude) = super::build_tool_launch_args(
+            "claude",
+            vec!["--mcp-config".into(), "{}".into()],
+            Some(&uuid),
+            true,
+        )
+        .unwrap();
+        assert_eq!(resumed_id.as_deref(), Some(uuid.as_str()));
+        assert_eq!(
+            resumed_claude,
+            vec!["--resume", &uuid, "--mcp-config", "{}"]
+        );
+
+        let (fallback_id, fallback_claude) =
+            super::build_tool_launch_args("claude", vec![], None, true).unwrap();
+        assert_eq!(fallback_id, None);
+        assert_eq!(fallback_claude, vec!["--continue"]);
+
+        let (codex_id, codex_resume) =
+            super::build_tool_launch_args("codex", vec!["-c".into(), "foo=bar".into()], None, true)
+                .unwrap();
+        assert_eq!(codex_id, None);
+        assert_eq!(codex_resume, vec!["resume", "--last", "-c", "foo=bar"]);
+
+        let (codex_exact_id, codex_exact_resume) = super::build_tool_launch_args(
+            "codex",
+            vec!["-c".into(), "foo=bar".into()],
+            Some("01a21ba5-7c2b-76c3-97c2-df4cdde2362f"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            codex_exact_id.as_deref(),
+            Some("01a21ba5-7c2b-76c3-97c2-df4cdde2362f")
+        );
+        assert_eq!(
+            codex_exact_resume,
+            vec![
+                "resume",
+                "01a21ba5-7c2b-76c3-97c2-df4cdde2362f",
+                "-c",
+                "foo=bar"
+            ]
+        );
+
+        let (agy_id, agy_resume) =
+            super::build_tool_launch_args("agy", vec![], None, true).unwrap();
+        assert_eq!(agy_id, None);
+        assert_eq!(agy_resume, vec!["--continue"]);
+
+        let (agy_exact_id, agy_exact_resume) = super::build_tool_launch_args(
+            "agy",
+            vec![],
+            Some("a83b21f1-fe05-4b49-a65a-db1e6d29da59"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            agy_exact_id.as_deref(),
+            Some("a83b21f1-fe05-4b49-a65a-db1e6d29da59")
+        );
+        assert_eq!(
+            agy_exact_resume,
+            vec!["--resume", "a83b21f1-fe05-4b49-a65a-db1e6d29da59"]
+        );
+
+        assert!(super::build_tool_launch_args("claude", vec![], Some("bad-id"), true).is_err());
+    }
+
+    #[test]
+    fn resolves_distinct_cli_session_ids_for_claude_codex_and_agy() {
+        let root = std::env::temp_dir().join(format!(
+            "agentterm-resolve-cli-{}-{}",
+            std::process::id(),
+            super::now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let (proj, plain_proj, claude_dir_name) = if cfg!(windows) {
+            (
+                r"\\?\E:\Demo".to_string(),
+                r"E:\Demo".to_string(),
+                "E--Demo",
+            )
+        } else {
+            ("/Demo".to_string(), "/Demo".to_string(), "-Demo")
+        };
+        let escaped_proj = plain_proj.replace('\\', "\\\\");
+        let claude_dir = root.join("claude-projects").join(claude_dir_name);
+        let codex_dir = root
+            .join("codex-sessions")
+            .join("2026")
+            .join("11")
+            .join("27");
+        let agy_history = root.join("agy-history.jsonl");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        std::fs::create_dir_all(&codex_dir).unwrap();
+
+        let claude_u1 = "11111111-1111-4111-8111-111111111111";
+        let claude_u2 = "22222222-2222-4222-8222-222222222222";
+        std::fs::write(
+            claude_dir.join(format!("{claude_u1}.jsonl")),
+            "{\"type\":\"user\",\"timestamp\":\"2026-11-27T01:00:02.000Z\"}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            claude_dir.join(format!("{claude_u2}.jsonl")),
+            "{\"type\":\"user\",\"timestamp\":\"2026-11-27T02:00:03.000Z\"}\n",
+        )
+        .unwrap();
+
+        let codex_u1 = "33333333-3333-4333-8333-333333333333";
+        std::fs::write(
+            codex_dir.join(format!("rollout-2026-11-27-{codex_u1}.jsonl")),
+            format!(
+                "{{\"timestamp\":\"2026-11-27T03:00:04.000Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"{codex_u1}\",\"timestamp\":\"2026-11-27T03:00:04.000Z\",\"cwd\":\"{escaped_proj}\"}}}}\n"
+            ),
+        )
+        .unwrap();
+        let codex_skip = "55555555-5555-4555-8555-555555555555";
+        std::fs::write(
+            codex_dir.join(format!("rollout-2026-11-27-{codex_skip}.jsonl")),
+            format!(
+                "{{\"timestamp\":\"2026-11-27T05:00:04.000Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"{codex_skip}\",\"timestamp\":\"2026-11-27T05:00:04.000Z\",\"cwd\":\"{escaped_proj}\"}}}}\n"
+            ),
+        )
+        .unwrap();
+
+        let t0 = chrono::DateTime::parse_from_rfc3339("2026-11-27T00:00:00Z")
+            .unwrap()
+            .timestamp_millis() as u64;
+        let t1 = chrono::DateTime::parse_from_rfc3339("2026-11-27T01:00:00Z")
+            .unwrap()
+            .timestamp_millis() as u64;
+        let t2 = chrono::DateTime::parse_from_rfc3339("2026-11-27T02:00:00Z")
+            .unwrap()
+            .timestamp_millis() as u64;
+        let t3 = chrono::DateTime::parse_from_rfc3339("2026-11-27T03:00:00Z")
+            .unwrap()
+            .timestamp_millis() as u64;
+        let t4 = chrono::DateTime::parse_from_rfc3339("2026-11-27T04:00:00Z")
+            .unwrap()
+            .timestamp_millis() as u64;
+        let t5 = chrono::DateTime::parse_from_rfc3339("2026-11-27T05:00:00Z")
+            .unwrap()
+            .timestamp_millis() as u64;
+
+        let agy_u1 = "44444444-4444-4444-8444-444444444444";
+        std::fs::write(
+            &agy_history,
+            format!(
+                concat!(
+                    "{{\"display\":\"later-turn\",\"timestamp\":{},\"workspace\":\"{}\",\"conversationId\":\"{}\"}}\n",
+                    "{{\"display\":\"hello\",\"timestamp\":{},\"workspace\":\"{}\",\"conversationId\":\"{}\"}}\n"
+                ),
+                t4 + 90_000,
+                escaped_proj,
+                agy_u1,
+                t4 + 2_000,
+                escaped_proj,
+                agy_u1,
+            ),
+        )
+        .unwrap();
+
+        let mut records = vec![
+            super::SessionRecord {
+                id: "s-codex-skip".into(),
+                tool_id: "codex".into(),
+                tool_name: "Codex".into(),
+                project_path: proj.clone(),
+                title: None,
+                cli_session_id: None,
+                started_at_ms: t5,
+                ended_at_ms: Some(t5 + 20_000),
+                exit_reason: Some("已停止".into()),
+                output_bytes: None,
+            },
+            super::SessionRecord {
+                id: "s-agy".into(),
+                tool_id: "agy".into(),
+                tool_name: "Agy".into(),
+                project_path: plain_proj.clone(),
+                title: None,
+                cli_session_id: None,
+                started_at_ms: t4,
+                ended_at_ms: Some(t4 + 20_000),
+                exit_reason: Some("已停止".into()),
+                output_bytes: None,
+            },
+            super::SessionRecord {
+                id: "s-codex".into(),
+                tool_id: "codex".into(),
+                tool_name: "Codex".into(),
+                project_path: proj.clone(),
+                title: None,
+                cli_session_id: None,
+                started_at_ms: t3,
+                ended_at_ms: Some(t3 + 20_000),
+                exit_reason: Some("已停止".into()),
+                output_bytes: None,
+            },
+            super::SessionRecord {
+                id: "s-claude-2".into(),
+                tool_id: "claude".into(),
+                tool_name: "Claude Code".into(),
+                project_path: proj.clone(),
+                title: None,
+                cli_session_id: None,
+                started_at_ms: t2,
+                ended_at_ms: Some(t2 + 20_000),
+                exit_reason: Some("已停止".into()),
+                output_bytes: None,
+            },
+            super::SessionRecord {
+                id: "s-claude-1".into(),
+                tool_id: "claude".into(),
+                tool_name: "Claude Code".into(),
+                project_path: proj.clone(),
+                title: None,
+                cli_session_id: None,
+                started_at_ms: t1,
+                ended_at_ms: Some(t1 + 20_000),
+                exit_reason: Some("已停止".into()),
+                output_bytes: None,
+            },
+            super::SessionRecord {
+                id: "s-claude-empty".into(),
+                tool_id: "claude".into(),
+                tool_name: "Claude Code".into(),
+                project_path: proj,
+                title: None,
+                cli_session_id: None,
+                started_at_ms: t0,
+                ended_at_ms: Some(t0 + 5_000),
+                exit_reason: Some("已停止".into()),
+                output_bytes: None,
+            },
+        ];
+
+        let stores = super::CliSessionStores {
+            claude_projects_dir: Some(root.join("claude-projects")),
+            codex_sessions_dir: Some(root.join("codex-sessions")),
+            agy_history_jsonl: Some(agy_history),
+        };
+        let mut skip_ids = std::collections::HashSet::new();
+        skip_ids.insert("s-codex-skip".to_string());
+        let unresolved = records.clone();
+        let bound = super::resolve_missing_cli_sessions(&mut records, &skip_ids, &stores);
+        assert!(bound.iter().any(|(id, cid)| id == "s-agy" && cid == agy_u1));
+        assert!(
+            bound
+                .iter()
+                .any(|(id, cid)| id == "s-codex" && cid == codex_u1)
+        );
+        assert!(
+            bound
+                .iter()
+                .any(|(id, cid)| id == "s-claude-1" && cid == claude_u1)
+        );
+        assert!(
+            bound
+                .iter()
+                .any(|(id, cid)| id == "s-claude-2" && cid == claude_u2)
+        );
+        assert!(!bound.iter().any(|(id, _)| id == "s-claude-empty"));
+        assert!(!bound.iter().any(|(id, _)| id == "s-codex-skip"));
+
+        // B exits while A is still live. Even a single candidate must not be
+        // assigned to B when A's unbound record can also own it.
+        let closed = unresolved
+            .iter()
+            .find(|r| r.id == "s-codex")
+            .unwrap()
+            .clone();
+        let mut live = closed.clone();
+        live.id = "s-codex-live".into();
+        live.started_at_ms = t3 - 5_000;
+        live.ended_at_ms = None;
+        let mut overlapping = vec![live, closed.clone()];
+        let skip_live = std::collections::HashSet::from(["s-codex-live".to_string()]);
+        assert!(
+            super::resolve_missing_cli_sessions(&mut overlapping, &skip_live, &stores).is_empty()
+        );
+        assert!(overlapping.iter().all(|r| r.cli_session_id.is_none()));
+        // Record ordering and the exit of both tabs must not resolve ambiguity.
+        overlapping.reverse();
+        overlapping[1].ended_at_ms = Some(t3 + 30_000);
+        assert!(
+            super::resolve_missing_cli_sessions(&mut overlapping, &Default::default(), &stores)
+                .is_empty()
+        );
+
+        // Two candidates in one window are also ambiguous, even if one is closer.
+        std::fs::write(
+            codex_dir.join("rollout-2026-11-27-other.jsonl"),
+            format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"other-codex\",\"timestamp\":\"2026-11-27T03:00:01.000Z\",\"cwd\":\"{escaped_proj}\"}}}}\n"),
+        ).unwrap();
+        let mut multiple_candidates = vec![closed];
+        assert!(
+            super::resolve_missing_cli_sessions(
+                &mut multiple_candidates,
+                &Default::default(),
+                &stores
+            )
+            .is_empty()
+        );
+        assert!(multiple_candidates[0].cli_session_id.is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
