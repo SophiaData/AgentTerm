@@ -59,38 +59,54 @@ export default function AcpRawSessionView({
     onConnection(session.id, "connecting", null);
     let stopState: (() => void) | undefined;
     let stopExit: (() => void) | undefined;
+    let exitNotified = false;
     const apply = (next: AcpSnapshot) => {
       if (disposed || next.version < version.current) return;
       version.current = next.version;
       setSnapshot(next);
       onConnection(session.id, next.phase, next.error ?? null);
+      if (next.phase === "exited" && !exitNotified) {
+        exitNotified = true;
+        onExit(session.id, next.exitReason ?? "ACP 已退出");
+      }
       if (next.version > 1) onOutputActivity?.(session.id, "acp-raw-update");
     };
-    void Promise.all([
-      invoke<AcpSnapshot>("acp_snapshot", { sessionId: session.id }),
-      listen<AcpSnapshot>(`acp-state-${session.id}`, (event) =>
-        apply(event.payload),
-      ),
-      listen<SessionExit>(`session-exit-${session.id}`, (event) => {
-        if (!disposed) onExit(session.id, event.payload.reason);
-      }),
-    ])
-      .then(([initial, unlistenState, unlistenExit]) => {
+    void (async () => {
+      try {
+        const unlistenExit = await listen<SessionExit>(
+          `session-exit-${session.id}`,
+          (event) => {
+            if (!disposed && !exitNotified) {
+              exitNotified = true;
+              onExit(session.id, event.payload.reason);
+            }
+          },
+        );
         if (disposed) {
-          unlistenState();
           unlistenExit();
           return;
         }
-        stopState = unlistenState;
         stopExit = unlistenExit;
-        apply(initial);
-      })
-      .catch((reason: unknown) => {
+        const unlistenState = await listen<AcpSnapshot>(
+          `acp-state-${session.id}`,
+          (event) => apply(event.payload),
+        );
+        if (disposed) {
+          unlistenState();
+          return;
+        }
+        stopState = unlistenState;
+        const initial = await invoke<AcpSnapshot>("acp_snapshot", {
+          sessionId: session.id,
+        });
+        if (!disposed) apply(initial);
+      } catch (reason: unknown) {
         if (disposed) return;
         const message = errorText(reason);
         setError(message);
         onConnection(session.id, "error", message);
-      });
+      }
+    })();
     return () => {
       disposed = true;
       stopState?.();

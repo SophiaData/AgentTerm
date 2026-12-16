@@ -2304,6 +2304,7 @@ impl SessionManager {
 pub fn start_session(
     state: tauri::State<'_, SessionManager>,
     projects: tauri::State<'_, ProjectStore>,
+    worktrees: tauri::State<'_, crate::worktree::WorktreeManager>,
     schedule_mcp: tauri::State<'_, ScheduleMcp>,
     app: AppHandle,
     session_id: String,
@@ -2311,11 +2312,17 @@ pub fn start_session(
     project_path: String,
     rows: u16,
     cols: u16,
+    worktree_id: Option<String>,
     resume: Option<bool>,
     cli_session_id: Option<String>,
     title: Option<String>,
 ) -> Result<SessionInfo, String> {
     projects.with_registered_project(&project_path, |project_dir, project_path| {
+        let launch_dir = worktree_id
+            .as_deref()
+            .map(|id| worktrees.launch_path(id, &project_path))
+            .transpose()?
+            .unwrap_or(project_dir);
         // Reserve only after project authorization; unregistered paths must not
         // receive an MCP token or mutate the shared Agy configuration.
         let reservation = Arc::new(state.reserve_start(&session_id)?);
@@ -2340,7 +2347,7 @@ pub fn start_session(
             SessionLaunch {
                 session_id: &session_id,
                 tool_id: &tool_id,
-                project_dir,
+                project_dir: launch_dir,
                 rows,
                 cols,
                 tool_args,

@@ -212,6 +212,33 @@ impl WorktreeManager {
             .join(format!("{:x}", digest.finalize()))
             .join(format!("{task_id}.json")))
     }
+
+    pub fn launch_path(&self, worktree_id: &str, project_path: &str) -> Result<PathBuf, String> {
+        let entry = self.entry(worktree_id)?;
+        if entry.info.status == "archived" {
+            return Err("该 Worktree 已归档，不能启动新的 Handoff 会话".to_string());
+        }
+        let project = PathBuf::from(project_path)
+            .canonicalize()
+            .map_err(|_| "项目路径不存在，拒绝启动 Worktree 会话".to_string())?;
+        if entry.info.project_path != project.display().to_string()
+            || entry.info.project_id != project.display().to_string()
+        {
+            return Err("Worktree 不属于当前已登记项目".to_string());
+        }
+        let path = PathBuf::from(&entry.info.path);
+        let canonical_path = path
+            .canonicalize()
+            .map_err(|_| "Worktree 路径不存在，拒绝启动会话".to_string())?;
+        let canonical_base = self
+            .base_dir()?
+            .canonicalize()
+            .map_err(|_| "Worktree 数据目录不可用".to_string())?;
+        if !canonical_path.starts_with(&canonical_base) || !path.join(".git").exists() {
+            return Err("Worktree 路径校验失败，拒绝启动会话".to_string());
+        }
+        Ok(canonical_path)
+    }
 }
 
 fn validate_token(value: &str, label: &str) -> Result<(), String> {

@@ -8,9 +8,9 @@
 - 不在范围：`agenttermd` 守护进程、SQLite 迁移、移动端、LAN/Tailscale、Relay、自动合并/发布、生产系统写入
 - 共享资源：仅源码 worktree；不启动共享浏览器、DataWorks、外部业务作业或长期服务
 - 已完成：基准与 worktree 核对；RFC 3 项架构决策已按用户确认更新；重要文件已备份到本任务 worktree 的 `backups/phase1-control-plane-20261216/`；Rust Worktree 服务、React 审阅面板、Session 视图切换和 Small Handoff 已实现；Worktree 支持安全归档，保留目录和 Git 分支
-- 验收证据：Worktree 路径/分支安全、Diff 行号解析与批注格式化、单写者租约、受控 Commit/Push/Draft PR、Session 切换不停止进程和有界 Small Handoff 均有实现及 Rust/前端测试覆盖；ACP Raw 是同一 ACP 进程的协议快照与输入视图，不是独立 PTY shell；`pnpm check` 于 2026-12-16 在本 worktree 完整通过（模板契约 15 项、前端 270 项、Tauri Rust 281 项通过/4 项忽略、TUI 18 项，格式化、ESLint、TypeScript、Vite、Rust debug/release、Clippy 均通过）
+- 验收证据：Worktree 路径/分支安全、Diff 行号解析与批注格式化、单写者租约、受控 Commit/Push/Draft PR、Session 切换不停止进程和有界 Small Handoff 均有实现及 Rust/前端测试覆盖；新 CLI Handoff 会由后端校验并在目标 Worktree cwd 启动；ACP Raw 是同一 ACP 进程的协议快照与输入视图，不是独立 PTY shell；最终 `pnpm check` 14/14 通过（模板契约 15 项、前端 271 项、Tauri Rust 281 项通过/4 项忽略、TUI 18 项，格式化、ESLint、TypeScript、Vite、Rust debug/release、Clippy 均通过）
 - 未在本轮完成：真实桌面原生手动验收、daemon、SQLite 迁移、移动端、LAN/Tailscale、Relay、自动合并/发布、生产系统写入
-- 状态：Phase 1 单机研发闭环代码与文档已完成，等待用户审阅提交；Worktree 归档只修改元数据并清除租约，不删除目录或分支；未读取或落盘任何凭据
+- 状态：Phase 1 单机研发闭环代码与文档已完成，已提交本地分支；Worktree 归档只修改元数据并清除租约，不删除目录或分支；未读取或落盘任何凭据
 
 ## 桌面端手动验收 Checklist
 

@@ -14,6 +14,7 @@ export type StartOptions = {
   resume?: boolean;
   cliSessionId?: string | null;
   title?: string | null;
+  worktreeId?: string | null;
 };
 
 export type RenameResult =
@@ -151,6 +152,7 @@ export function createSessionStore(invoke: Invoke) {
         projectPath: project.path,
         rows: DEFAULT_ROWS,
         cols: DEFAULT_COLS,
+        ...(options?.worktreeId ? { worktreeId: options.worktreeId } : {}),
         ...(options?.resume ? { resume: true } : {}),
         ...(options?.cliSessionId
           ? { cliSessionId: options.cliSessionId }
@@ -188,6 +190,7 @@ export function createSessionStore(invoke: Invoke) {
   ): Promise<boolean> => {
     const started = await start(project, tool, {
       title: `Handoff · ${tool.name}`,
+      worktreeId,
     });
     if (!started) return false;
     const sessionId = state.activeId;

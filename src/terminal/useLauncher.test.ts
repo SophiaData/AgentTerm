@@ -755,4 +755,23 @@ describe("independent CLI sessions", () => {
     expect(store.getSnapshot().sessions[0].label).toBe("更新前未完成的分析");
     expect(invoke).toHaveBeenCalledTimes(1);
   });
+
+  it("starts a Small Handoff inside the selected Worktree", async () => {
+    const { store, invoke } = fixture();
+    const ok = await store.startHandoff(project, tool, "wt-review", "terminal");
+    expect(ok).toBe(true);
+    expect(invoke).toHaveBeenCalledWith(
+      "start_session",
+      expect.objectContaining({
+        projectPath: project.path,
+        worktreeId: "wt-review",
+      }),
+    );
+    const sessionId = store.getSnapshot().sessions[0].info.id;
+    expect(invoke).toHaveBeenCalledWith("worktree_handoff", {
+      worktreeId: "wt-review",
+      sessionId,
+      mode: "terminal",
+    });
+  });
 });
