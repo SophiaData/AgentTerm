@@ -1,5 +1,29 @@
 # Testing policy
 
+## 2026-12-16 参考产品能力盘点（仅方案，未实现）
+
+本轮按用户确认将 T3Code、MultiCA、Orca 视为功能参考，能力全部由 AgentTerm 内部开发；不接入它们的 CLI、MCP、API、账号、服务或运行时。目标集合覆盖多 Agent Chat/终端会话与权限审批、任务板/Squad/队列/依赖/收件箱/用量、运行审计与协调者交接、同一主任务下的隔离并行 worktree、Git diff/行级反馈、文件/设计上下文、AgentTerm 自有远程 runtime/设备配对/移动审批，以及定时/Webhook/skills/连接器。首期先验证本地串行基线，分期是实现顺序，不是删减能力范围。
+
+核对来源：[T3Code 官方 ACP providers](https://github.com/pingdotgg/t3code/blob/main/docs/user/providers-acp.md)、[T3Code 外部 Agent 文档](https://github.com/pingdotgg/t3code/blob/main/docs/user/outside-agents.md)、[MultiCA 官方仓库](https://github.com/multica-ai/multica)、[Orca 官方仓库](https://github.com/stablyai/orca)。本机仅执行 `multica version` 与 `--help` 只读查看，版本回显 `0.13.0`；没有登录、启动 daemon、创建任务或读取认证状态。网页搜索工具凭据失效（401），官方仓库页面静态读取成功。
+
+未改源码或配置，未运行质量门；此记录不是实现、真实派发或产品验收证据。
+
+## 2026-12-16 真实 Tauri 与 Claude CLI 验收（部分完成，账本阻断）
+
+已启动安装版 AgentTerm（`E:\AgentTerm\app-3bd6552\agentterm.exe`）并通过真实窗口回读确认：Windows 窗口标题为 `AgentTerm`，进程响应正常；工具状态页显示 Claude Code、Codex、Agy 和 DeepSeek Harness 均为“已安装”。通过真实 GUI 点击打开 Claude Code 会话后，AgentTerm 中出现运行中的 `Claude Code · 1`，回显 Claude Code v2.1.347，工作目录为 `E:\AgentTerm`。这些证据证明桌面启动和真实 Claude 会话启动成功。
+
+打开任务记录抽屉并重新读取状态后，应用返回“账本版本未知或记录损坏；保持阻断，需人工核实”，任务操作持续暂停；因此本轮没有创建任务计划、没有绑定任务、没有点击自动拆解派发，也没有产生 planner/agent/team-reviewer 的真实接力结果。源码中的 `recovery_corruption_and_stale_versions_preserve_original_bytes` 回归覆盖截断账本恢复失败且原始字节不变；本轮仅通过 GUI 回读了账本错误状态，未直接检查或改写实际账本文件。随后通过 AgentTerm 界面确认结束 Claude 会话，回读进程列表确认原 Claude 进程已退出。后续只读复核时曾短暂观察到另一个 claude 进程（PID 31420），查询父进程关系前该 PID 已消失，无法归因于 AgentTerm 会话，也未发现可确认的接力结果；不据此认定有第二次 CLI 启动或派发。未删除或重置账本，也未绕过阻断。下一步是人工核实或修复该本地账本后重新进行隔离验收。
+
+## 2026-12-16 自动团队接力实现回归
+
+本轮完成 AgentTerm 自动拆解、分步派发、结果接力和人工追问入口。后端持久记录 planner、四个执行角色和 team-reviewer 的事件，失败/未知状态保持主任务占用；前端任务抽屉提供资格校验、自动派发、手动刷新和最多四轮追问。旧受控派发入口继续保留，并与已有团队事件互斥。
+
+`pnpm check`：14/14 通过。模板契约 15 项通过；前端 Vitest 19 个文件、180 tests 通过；Rust AgentTerm 263 passed / 3 ignored；TUI 18 passed；Prettier、ESLint、TypeScript、Rust fmt、Clippy、Vite build 和 TUI release build 均通过。质量门使用 Windows、`CARGO_TARGET_DIR=E:/AgentTerm/runtime/agentterm-relay-target`、`RUST_TEST_THREADS=1`，未把 D 盘作为 Cargo 输出目录。
+
+本轮还单独复核了旧 journal 无 `team` 字段的读取、重序列化和追加团队事件兼容性；修正测试夹具后该回归通过。DeepSeek 子代理分别复核了团队协议、日志兼容和任务抽屉互动，主代理回读了 Tauri command 注册、前后端参数、单主任务占用、session 摘要化、失败保留占用、追问上限，以及已有执行记录不能取消预留。新增回归覆盖 reported 步骤拒绝误带 reply、恢复后继续自动协作、混合旧记录阻断、已有执行记录不能取消预留，以及所有尝试确认退出后的团队任务人工释放。
+
+未验证：已安装 Claude Code 的原生端到端派发、真实网络/工具权限隔离、macOS 或 Linux 运行、安装包覆盖安装和人工产品验收。本次真实验收已另外验证 Windows 安装版 GUI 启动、任务抽屉显示，以及 Claude Code v2.1.347 会话启动与退出；自动团队派发因本地任务账本报错未开始。本轮没有发布、部署或修改生产服务；唯一下一项是人工核实本地任务账本后继续真实接力验收。
+
 ## 2026-11-26 审查遗留项闭环
 
 在可靠性修复之后，继续闭环技术债台账：移除无生产调用方的旧组件与仅测自身的测试；会话历史结束事件首次胜出且保留输出字节，显式停止不再被迟到事件覆盖；绑定写入前复核会话存活；定时面板改为单锁快照命令，文件搜索空查询复用原状态；npm 打包固定 vendor 名并加启动器一致性契约校验，发布装配支持可选 macOS 资产；补工作台迟到轮询竞态回归。TD-3～TD-6 转为已清，TD-1 签名公证与 TD-2 SIGKILL 守护因外部条件保留未清。

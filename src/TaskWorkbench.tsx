@@ -13,14 +13,31 @@ import {
   actionsBlocked,
   attemptLabels,
   emptyPlan,
+  hasTeamEvents,
+  isTeamEvent,
   latestAttempts,
+  latestTeamAttempt,
   isReservation,
   phaseLabels,
   phaseMessages,
   planProblem,
+  replyProblem,
   requestOrder,
   recoveryObservationLabels,
   selectedProject,
+  STATUS_POLL_INTERVAL_MS,
+  STATUS_POLL_LIMIT_MS,
+  TEAM_MAX_REPLY_ROUNDS,
+  TEAM_REPLY_MAX_BYTES,
+  teamAssignments,
+  teamContinueBlocker,
+  teamDispatchBlocker,
+  teamExchanges,
+  teamManualEndRequired,
+  teamOutcomeMessage,
+  teamReplyBlocker,
+  teamReplyRounds,
+  teamRoleLabel,
   type PlanInput,
   type Preview,
   type WorkbenchView,
@@ -53,6 +70,8 @@ export function TaskCard({
   onAssociateSession,
   onReassociateSession,
   onDispatch,
+  onDispatchTeam,
+  onReplyTeam,
   onStop,
 }: {
   view: WorkbenchView;
@@ -70,20 +89,50 @@ export function TaskCard({
   onAssociateSession: () => void;
   onReassociateSession: () => void;
   onDispatch: () => void;
+  onDispatchTeam?: () => void | boolean | Promise<boolean | undefined>;
+  onReplyTeam?:
+    | ((reply: string) => void | boolean | Promise<boolean | undefined>)
+    | undefined;
   onStop: () => void;
 }) {
   const [confirmation, setConfirmation] = useState<
     "cancel" | "release" | "complete" | null
   >(null);
   const confirmationRef = useRef<HTMLElement>(null);
+  const identity = view.ledger.active
+    ? `${view.ledger.active.taskId}:${view.ledger.generation}`
+    : "idle";
+  const identityRef = useRef(identity);
+  identityRef.current = identity;
+  const [replyDraft, setReplyDraft] = useState({ identity, text: "" });
+  const [replyError, setReplyError] = useState<{
+    identity: string;
+    message: string;
+  } | null>(null);
+  const [replyBusy, setReplyBusy] = useState(false);
+  const replyInFlight = useRef(false);
+  const replySubmission = useRef(0);
   useEffect(() => {
     if (confirmation) confirmationRef.current?.focus();
   }, [confirmation]);
+  useEffect(() => {
+    setReplyDraft((current) =>
+      current.identity === identity && current.text === ""
+        ? current
+        : { identity, text: "" },
+    );
+    setReplyError(null);
+    setReplyBusy(false);
+    replySubmission.current += 1;
+    replyInFlight.current = false;
+  }, [identity]);
   const active = view.ledger.active;
   const document = view.document;
   if (!active) return null;
   const editable = !active.recoveryRequired;
   const reserved = isReservation(active.phase);
+  const canCancelReservation =
+    reserved && (!document || document.events.length === 0);
   const canRecover =
     active.recoveryRequired &&
     reserved &&
@@ -106,6 +155,8 @@ export function TaskCard({
     !!document &&
     isReservation(active.phase) &&
     !active.recoveryRequired &&
+    !view.dispatchActive &&
+    !hasTeamEvents(document.events) &&
     !!sessionLink &&
     !!currentSession &&
     currentSession.id === sessionLink.id &&
@@ -126,6 +177,99 @@ export function TaskCard({
       active.phase === "verifying" ||
       active.phase === "pausing");
   const attempts = latestAttempts(document?.events ?? []);
+  const allEvents = document?.events ?? [];
+  const teamMode = hasTeamEvents(allEvents);
+  const teamLatest = latestTeamAttempt(allEvents);
+  const assignments = teamAssignments(allEvents);
+  const exchanges = teamExchanges(allEvents);
+  const replyRounds = teamReplyRounds(allEvents);
+  const latestAttempt = attempts[attempts.length - 1] ?? null;
+  const latestIsBlockedTeam =
+    !!latestAttempt &&
+    latestAttempt.team !== undefined &&
+    latestAttempt.team !== null &&
+    latestAttempt.state === "blocked";
+  const replyBlocker = teamMode ? teamReplyBlocker(view, currentSession) : null;
+  const canReplyTeam = latestIsBlockedTeam && replyBlocker === null;
+  const teamNotice = teamMode
+    ? teamOutcomeMessage(teamLatest, !!view.dispatchActive)
+    : null;
+  const teamLive = !!view.dispatchActive;
+  const teamAttention =
+    !!teamLatest &&
+    !(
+      (teamLatest.state === "running" && teamLive) ||
+      (teamLatest.state === "reported" &&
+        teamLatest.stepId !== "team-reviewer" &&
+        teamLive)
+    );
+  const manualEndRequired =
+    teamMode &&
+    (active.phase === "recoveredReserved" || teamManualEndRequired(allEvents));
+  const canManuallyEndRecoveredTeam =
+    teamMode &&
+    active.phase === "recoveredReserved" &&
+    !active.recoveryRequired &&
+    !view.dispatchActive &&
+    allEvents.length > 0 &&
+    allEvents.every(isTeamEvent);
+  const canTeamDispatch = teamDispatchBlocker(view, currentSession) === null;
+  const canContinueTeam = teamMode
+    ? teamContinueBlocker(view, currentSession) === null
+    : false;
+  const replyText = replyDraft.identity === identity ? replyDraft.text : "";
+  const replyErrorText =
+    replyError?.identity === identity ? replyError.message : null;
+  const teamSteps = [
+    {
+      id: "planner",
+      title: "规划与拆解",
+      assignee: "规划角色",
+      acceptance: "仅依据给定材料，给出 1–4 个有序分工及其验收条件。",
+    },
+    ...assignments.map((assignment, index) => ({
+      id: `agent-${index + 1}`,
+      title: assignment.title,
+      assignee: assignment.assignee,
+      acceptance: assignment.acceptance,
+    })),
+    {
+      id: "team-reviewer",
+      title: "最终审查",
+      assignee: "审查角色",
+      acceptance: "核对前序回报是否满足任务目标和验收条件。",
+    },
+  ];
+  async function submitTeamReply(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || replyInFlight.current || !canReplyTeam) return;
+    const text = identityRef.current === identity ? replyDraft.text : "";
+    const problem = replyProblem(text);
+    if (problem) {
+      setReplyError({ identity, message: problem });
+      return;
+    }
+    setReplyError(null);
+    const submission = ++replySubmission.current;
+    replyInFlight.current = true;
+    setReplyBusy(true);
+    try {
+      const result = onReplyTeam?.(text);
+      const accepted = result === undefined ? true : await result;
+      if (
+        accepted &&
+        identityRef.current === identity &&
+        replySubmission.current === submission
+      ) {
+        setReplyDraft({ identity, text: "" });
+      }
+    } finally {
+      if (replySubmission.current === submission) {
+        replyInFlight.current = false;
+        if (identityRef.current === identity) setReplyBusy(false);
+      }
+    }
+  }
   return (
     <article className="task-card">
       <div className="task-heading">
@@ -288,10 +432,25 @@ export function TaskCard({
           aria-label="受控执行状态"
           aria-live="polite"
         >
-          <h3>{phaseLabels[active.phase] ?? "任务状态待核实"}</h3>
+          <h3>
+            {teamMode && active.phase === "waitingInput"
+              ? teamLatest?.state === "blocked"
+                ? "团队步骤等待你的补充"
+                : teamLatest?.state === "failed"
+                  ? "团队步骤未通过，等待人工核对"
+                  : teamLatest?.state === "unknown"
+                    ? "团队步骤结果待核实"
+                    : teamLatest?.state === "reported" &&
+                        teamLatest.stepId === "team-reviewer"
+                      ? "最终审查已回报，等待人工核对"
+                      : (phaseLabels[active.phase] ?? "任务状态待核实")
+              : (phaseLabels[active.phase] ?? "任务状态待核实")}
+          </h3>
           <p>
-            {phaseMessages[active.phase] ??
-              "当前状态无法识别，系统保留任务占用，请重新读取后再决定下一步。"}
+            {teamMode && active.phase === "waitingInput"
+              ? "团队流程已停止自动推进，请核对下方回报与问答历史，再决定回复或人工结束；系统不会自动重放，也不会把失败或未核实当成成功。"
+              : (phaseMessages[active.phase] ??
+                "当前状态无法识别，系统保留任务占用，请重新读取后再决定下一步。")}
           </p>
           {active.phase === "waitingInput" ? (
             <div className="action-row">
@@ -301,10 +460,62 @@ export function TaskCard({
                 disabled={busy}
                 onClick={() => setConfirmation("complete")}
               >
-                确认完成并释放任务
+                {manualEndRequired
+                  ? "人工结束并释放任务"
+                  : "确认完成并释放任务"}
               </button>
               <span>
-                系统会再次核验执行进程；进程全部退出后才能开始下一项任务。
+                {manualEndRequired
+                  ? "系统会再次核验执行进程；人工结束只释放占用，不代表本步骤或任务通过。进程全部退出后才能开始下一项任务。"
+                  : "系统会再次核验执行进程；进程全部退出后才能开始下一项任务。"}
+              </span>
+            </div>
+          ) : null}
+        </section>
+      ) : teamMode ? (
+        <section className="task-notice notice-attention" aria-label="下一步">
+          <h3>
+            {teamLatest?.state === "blocked"
+              ? "团队步骤等待你的补充"
+              : "团队协作任务已接回"}
+          </h3>
+          <p>
+            这条任务已有自动协作记录，旧受控入口不会再次派发，也不会自动重放已停止、失败或待核实的步骤。请核对下方协作进度
+            {latestIsBlockedTeam
+              ? "，并按条件回复所问步骤"
+              : canContinueTeam
+                ? "；确认后才会从下一步骤继续"
+                : ""}
+            。
+          </p>
+          {canContinueTeam ? (
+            <div className="action-row">
+              <button
+                type="button"
+                className="refresh-button"
+                disabled={busy}
+                onClick={() => void onDispatchTeam?.()}
+              >
+                {busy ? "正在提交…" : "继续自动协作"}
+              </button>
+              <span>
+                从下一步骤继续，已回报的步骤不会重跑；继续运行会消耗 Claude
+                会话费用，回报不代表审批通过。
+              </span>
+            </div>
+          ) : null}
+          {canManuallyEndRecoveredTeam ? (
+            <div className="action-row">
+              <button
+                type="button"
+                className="danger-button"
+                disabled={busy}
+                onClick={() => setConfirmation("complete")}
+              >
+                人工结束并释放任务
+              </button>
+              <span>
+                系统会重新核验团队尝试是否全部退出；人工结束只释放占用，不代表团队回报通过。
               </span>
             </div>
           ) : null}
@@ -313,7 +524,7 @@ export function TaskCard({
         <section className="task-notice" aria-label="下一步">
           <h3>
             {document
-              ? canDispatch
+              ? canDispatch || canTeamDispatch
                 ? "计划已保存，可以开始受控执行"
                 : "计划已保存，可以整理交付文件"
               : "补全计划后继续"}
@@ -323,22 +534,46 @@ export function TaskCard({
               ? "受控执行会按执行 Agent → 验收 Agent 顺序运行，只使用受限的本地只读 relay；当前终端不会被接管。"
               : "你可以在这里查看计划、添加已有文件并核对版本。"}
           </p>
-          {canDispatch ? (
+          {canDispatch || canTeamDispatch ? (
             <div className="action-row">
-              <button
-                type="button"
-                className="primary-button"
-                disabled={busy}
-                onClick={onDispatch}
-              >
-                {busy ? "正在执行受控接力…" : "开始受控执行"}
-              </button>
+              {canDispatch ? (
+                <button
+                  type="button"
+                  className="primary-button"
+                  disabled={busy}
+                  onClick={onDispatch}
+                >
+                  {busy ? "正在执行受控接力…" : "开始受控执行"}
+                </button>
+              ) : null}
+              {canTeamDispatch ? (
+                <button
+                  type="button"
+                  className="refresh-button"
+                  disabled={busy}
+                  onClick={() => void onDispatchTeam?.()}
+                >
+                  {busy ? "正在提交…" : "自动拆解并派发"}
+                </button>
+              ) : null}
               <span>执行结果会回写任务记录，仍需人工核对验收意见。</span>
             </div>
           ) : document && sessionLink && isReservation(active.phase) ? (
             <p className="tool-detail">
               选择已关联且仍运行中的 Claude Code 会话后，才会显示受控执行入口。
             </p>
+          ) : null}
+          {canTeamDispatch ? (
+            <>
+              <p className="tool-detail">
+                自动拆解会先规划 1–4
+                个有序分工，再逐步执行并做最终审查；仅依据给定材料，会消耗
+                Claude 会话费用，回报不代表审批通过。
+              </p>
+              <p className="tool-detail">
+                每个角色使用全新会话；任一角色等待补充时流程会暂停，回答后只重试所问步骤。
+              </p>
+            </>
           ) : null}
         </section>
       )}
@@ -359,58 +594,234 @@ export function TaskCard({
               </dl>
             </details>
           </section>
-          <section className="task-section" aria-labelledby="progress-title">
-            <div className="section-heading">
-              <h3 id="progress-title">执行进度</h3>
-              <span className="section-caption">执行与验收按顺序进行</span>
-            </div>
-            <ol className="task-steps">
-              <li className="step-saved">
-                <span className="step-number" aria-hidden="true">
-                  01
+          {teamMode ? (
+            <section className="task-section" aria-labelledby="team-title">
+              <div className="section-heading">
+                <h3 id="team-title">自动协作进度</h3>
+                <span className="section-caption">
+                  规划 → 有序分工 → 最终审查
                 </span>
-                <div>
-                  <strong>任务计划</strong>
-                  <p className="tool-detail">已保存</p>
+              </div>
+              <p className="tool-detail">
+                每个角色使用全新会话。仅依据给定材料，继续运行会消耗 Claude
+                会话费用；回报不代表审批通过或任务完成。
+              </p>
+              <p className="tool-detail">
+                这条任务已有自动协作记录，旧受控入口不会再次派发，也不会自动重放已停止、失败或待核实的步骤。
+              </p>
+              {teamNotice ? (
+                <div
+                  className={`task-notice${teamAttention ? " notice-attention" : ""}`}
+                  role="status"
+                  aria-live="polite"
+                >
+                  <p>{teamNotice}</p>
                 </div>
-              </li>
-              {document.plan.steps.map((step, index) => {
-                const stepAttempts = attempts.filter(
-                  (event) => event.stepId === step.id,
-                );
-                return (
-                  <li key={step.id}>
-                    <span className="step-number" aria-hidden="true">
-                      {String(index + 2).padStart(2, "0")}
-                    </span>
-                    <div className="step-body">
-                      <strong>{step.title}</strong>
-                      <p className="task-assignee">{step.assignee}</p>
-                      {stepAttempts.length === 0 ? (
-                        <p className="tool-detail">尚未开始</p>
+              ) : null}
+              {latestIsBlockedTeam ? (
+                canReplyTeam ? (
+                  <form
+                    className="task-form"
+                    aria-label="回复所问步骤"
+                    onSubmit={(event) => void submitTeamReply(event)}
+                    style={{ marginTop: 16 }}
+                  >
+                    <div>
+                      <h3>回复当前步骤</h3>
+                      <p className="tool-detail">
+                        回答 {teamRoleLabel(latestAttempt?.stepId ?? "")}{" "}
+                        的问题。只会重试当前所问步骤，并带入前序回报和历次问答。
+                      </p>
+                    </div>
+                    <label>
+                      你的回复
+                      <textarea
+                        name="team-reply"
+                        value={replyText}
+                        onChange={(event) => {
+                          setReplyDraft({ identity, text: event.target.value });
+                          if (replyError) setReplyError(null);
+                        }}
+                        rows={3}
+                        disabled={busy || replyBusy}
+                        placeholder="只填写当前步骤需要的补充信息"
+                        aria-describedby="team-reply-hint"
+                      />
+                    </label>
+                    <small id="team-reply-hint">
+                      仅依据给定材料回答；继续运行会消耗 Claude
+                      会话费用；回报不代表审批通过或任务完成。回答后只重试当前所问步骤。最多
+                      {TEAM_REPLY_MAX_BYTES} 字节（UTF-8）。
+                    </small>
+                    {replyErrorText ? (
+                      <p className="form-error" role="alert">
+                        {replyErrorText}
+                      </p>
+                    ) : null}
+                    <div className="form-submit">
+                      <button
+                        type="submit"
+                        className="primary-button"
+                        disabled={busy || replyBusy || !replyText.trim()}
+                      >
+                        {busy || replyBusy
+                          ? "正在提交回复…"
+                          : "提交回复并重试当前步骤"}
+                      </button>
+                      <span>
+                        全任务所有步骤共享最多 {TEAM_MAX_REPLY_ROUNDS}{" "}
+                        次回复，已使用 {replyRounds} 次。
+                      </span>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="task-notice notice-attention" role="note">
+                    <p>{replyBlocker}</p>
+                  </div>
+                )
+              ) : null}
+              <ol className="task-steps">
+                {teamSteps.map((step, index) => {
+                  const stepAttempts = attempts.filter(
+                    (event) => event.stepId === step.id,
+                  );
+                  return (
+                    <li key={step.id}>
+                      <span className="step-number" aria-hidden="true">
+                        {String(index + 1).padStart(2, "0")}
+                      </span>
+                      <div className="step-body">
+                        <strong>{step.title}</strong>
+                        <p className="task-assignee">{step.assignee}</p>
+                        <p className="task-summary">
+                          验收条件：{step.acceptance}
+                        </p>
+                        {stepAttempts.length === 0 ? (
+                          <p className="tool-detail">尚未开始</p>
+                        ) : (
+                          stepAttempts.map((attempt) => (
+                            <div
+                              className="task-attempt"
+                              key={attempt.attemptId}
+                            >
+                              <span className="badge">
+                                {attemptLabels[attempt.state]}
+                              </span>
+                              <p className="task-summary">{attempt.summary}</p>
+                              <details className="task-details">
+                                <summary>执行记录详情</summary>
+                                <small>尝试 {attempt.attemptId}</small>
+                              </details>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+              {assignments.length === 0 ? (
+                <p className="tool-detail">
+                  规划回报后会显示 1–4 个有序分工及验收条件。
+                </p>
+              ) : null}
+              <p className="tool-detail">
+                结果已提交不代表主任务完成；最终审查回报仍需人工核对，任务不会自动释放。
+              </p>
+              <section className="task-section" aria-labelledby="team-qa-title">
+                <div className="section-heading">
+                  <h3 id="team-qa-title">问答历史</h3>
+                  <span className="section-caption">
+                    {exchanges.length > 0
+                      ? `${exchanges.length} 轮问答`
+                      : "暂无补充"}
+                  </span>
+                </div>
+                {exchanges.length === 0 ? (
+                  <p className="tool-detail">尚未出现需要你补充的问题。</p>
+                ) : (
+                  exchanges.map((exchange) => (
+                    <div className="task-attempt" key={exchange.id}>
+                      <span className="badge">
+                        第 {exchange.round} 轮 ·{" "}
+                        {teamRoleLabel(exchange.stepId)}
+                      </span>
+                      {exchange.question !== undefined ? (
+                        <>
+                          <p className="task-assignee">步骤提问</p>
+                          <p className="task-summary">{exchange.question}</p>
+                        </>
+                      ) : null}
+                      {exchange.answer !== undefined ? (
+                        <>
+                          <p className="task-assignee">你的回复</p>
+                          <p className="task-summary">{exchange.answer}</p>
+                        </>
                       ) : (
-                        stepAttempts.map((attempt) => (
-                          <div className="task-attempt" key={attempt.attemptId}>
-                            <span className="badge">
-                              {attemptLabels[attempt.state]}
-                            </span>
-                            <p className="task-summary">{attempt.summary}</p>
-                            <details className="task-details">
-                              <summary>执行记录详情</summary>
-                              <small>尝试 {attempt.attemptId}</small>
-                            </details>
-                          </div>
-                        ))
+                        <p className="tool-detail">尚未回复</p>
                       )}
                     </div>
-                  </li>
-                );
-              })}
-            </ol>
-            <p className="tool-detail">
-              结果已提交不代表主任务完成，仍需核对验收结果。
-            </p>
-          </section>
+                  ))
+                )}
+              </section>
+            </section>
+          ) : (
+            <section className="task-section" aria-labelledby="progress-title">
+              <div className="section-heading">
+                <h3 id="progress-title">执行进度</h3>
+                <span className="section-caption">执行与验收按顺序进行</span>
+              </div>
+              <ol className="task-steps">
+                <li className="step-saved">
+                  <span className="step-number" aria-hidden="true">
+                    01
+                  </span>
+                  <div>
+                    <strong>任务计划</strong>
+                    <p className="tool-detail">已保存</p>
+                  </div>
+                </li>
+                {document.plan.steps.map((step, index) => {
+                  const stepAttempts = attempts.filter(
+                    (event) => event.stepId === step.id,
+                  );
+                  return (
+                    <li key={step.id}>
+                      <span className="step-number" aria-hidden="true">
+                        {String(index + 2).padStart(2, "0")}
+                      </span>
+                      <div className="step-body">
+                        <strong>{step.title}</strong>
+                        <p className="task-assignee">{step.assignee}</p>
+                        {stepAttempts.length === 0 ? (
+                          <p className="tool-detail">尚未开始</p>
+                        ) : (
+                          stepAttempts.map((attempt) => (
+                            <div
+                              className="task-attempt"
+                              key={attempt.attemptId}
+                            >
+                              <span className="badge">
+                                {attemptLabels[attempt.state]}
+                              </span>
+                              <p className="task-summary">{attempt.summary}</p>
+                              <details className="task-details">
+                                <summary>执行记录详情</summary>
+                                <small>尝试 {attempt.attemptId}</small>
+                              </details>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+              <p className="tool-detail">
+                结果已提交不代表主任务完成，仍需核对验收结果。
+              </p>
+            </section>
+          )}
           <section className="task-section" aria-labelledby="artifacts-title">
             <div className="section-heading">
               <h3 id="artifacts-title">交付文件</h3>
@@ -518,7 +929,7 @@ export function TaskCard({
           这项任务尚无计划文档。接回当前未执行的任务后，可以补全计划。
         </p>
       )}
-      {editable && reserved && (
+      {editable && canCancelReservation && (
         <div className="task-end">
           <button
             className="ghost-button"
@@ -551,11 +962,15 @@ export function TaskCard({
               ? "取消这项尚未执行的任务？"
               : confirmation === "release"
                 ? "核实后结束本次安排？"
-                : "确认任务已完成并释放占用？"}
+                : manualEndRequired
+                  ? "人工结束并释放这项任务？"
+                  : "确认任务已完成并释放占用？"}
           </h3>
           <p>
             {confirmation === "complete"
-              ? "请先人工核对交付结果和进程状态。释放后计划和文件记录保留，可以安排下一项任务。"
+              ? manualEndRequired
+                ? "请先核对步骤回报与进程状态。人工结束只释放任务占用，不代表步骤通过或任务验收成功；释放后计划和文件记录保留，可以安排下一项任务。"
+                : "请先人工核对交付结果和进程状态。释放后计划和文件记录保留，可以安排下一项任务。"
               : "计划和文件记录会保留。确认后才能安排下一项任务。"}
           </p>
           <div className="action-row">
@@ -581,7 +996,9 @@ export function TaskCard({
                 ? "确认取消任务"
                 : confirmation === "release"
                   ? "核实并结束安排"
-                  : "确认完成并释放"}
+                  : manualEndRequired
+                    ? "确认人工结束并释放"
+                    : "确认完成并释放"}
             </button>
           </div>
         </section>
@@ -794,6 +1211,7 @@ export default function TaskWorkbench({
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [updated, setUpdated] = useState<string | null>(null);
+  const [pollExpired, setPollExpired] = useState(false);
   const order = useRef(requestOrder());
   const mutation = useRef(false);
   const reading = useRef(false);
@@ -810,6 +1228,7 @@ export default function TaskWorkbench({
       if (!mounted.current || !order.current.current(request)) return false;
       setView((previous) => acceptSnapshot(previous, next));
       setReadError(null);
+      if (next.dispatchActive) setPollExpired(false);
       setUpdated(
         new Date().toLocaleTimeString([], {
           hour: "2-digit",
@@ -858,14 +1277,26 @@ export default function TaskWorkbench({
       statusPollInFlight.current = false;
     }
   }, []);
-  const pollingTask = view?.dispatchActive
-    ? view.ledger.active?.taskId
-    : undefined;
+  const pollingTask =
+    view?.dispatchActive && view.ledger.active
+      ? `${view.ledger.active.taskId}:${view.ledger.generation}`
+      : undefined;
   useEffect(() => {
-    if (!pollingTask) return;
-    statusPoll.current = setInterval(() => void pollStatus(), 350);
+    setPollExpired(false);
+  }, [pollingTask]);
+  useEffect(() => {
+    if (!pollingTask || pollExpired) return;
+    const startedAt = Date.now();
+    statusPoll.current = setInterval(() => {
+      if (Date.now() - startedAt >= STATUS_POLL_LIMIT_MS) {
+        stopStatusPolling();
+        if (mounted.current) setPollExpired(true);
+        return;
+      }
+      void pollStatus();
+    }, STATUS_POLL_INTERVAL_MS);
     return stopStatusPolling;
-  }, [pollingTask, pollStatus, stopStatusPolling]);
+  }, [pollingTask, pollExpired, pollStatus, stopStatusPolling]);
   useEffect(() => {
     mounted.current = true;
     void load();
@@ -992,6 +1423,11 @@ export default function TaskWorkbench({
             ? `最近核对 ${updated} · 返回窗口时自动核对`
             : "等待读取任务"}
       </p>
+      {pollExpired && (
+        <p className="feedback feedback-error" role="status">
+          自动轮询已达到 1900 秒上限并停止，请手动点击“刷新状态”重新核对。
+        </p>
+      )}
       {needsSetup ? (
         <section className="setup-card">
           <span className="setup-mark" aria-hidden="true">
@@ -1072,7 +1508,7 @@ export default function TaskWorkbench({
       )}
       {view && (
         <TaskCard
-          key={active?.taskId ?? "idle"}
+          key={active ? `${active.taskId}:${view.ledger.generation}` : "idle"}
           view={view}
           busy={blocked}
           preview={preview}
@@ -1108,14 +1544,19 @@ export default function TaskWorkbench({
             void act(
               "resume_main_task_after_recovery",
               ticket(),
-              "旧执行尝试已确认退出，任务已接回，可以继续派发。",
+              hasTeamEvents(view.document?.events ?? [])
+                ? "旧执行尝试已确认退出，任务已安全接回；不会自动重放，请按条件回复所问步骤、明确继续后续步骤或人工核对。"
+                : "旧执行尝试已确认退出，任务已接回，可以继续派发。",
             )
           }
           onReleaseCompleted={() =>
             void act(
               "release_completed_task",
               ticket(),
-              "任务已完成并释放，可以安排下一项任务。",
+              teamManualEndRequired(view.document?.events ?? []) ||
+                view.ledger.active?.phase === "recoveredReserved"
+                ? "已人工结束并释放任务，可以安排下一项任务。"
+                : "任务已完成并释放，可以安排下一项任务。",
             )
           }
           onRefresh={() => {
@@ -1146,6 +1587,20 @@ export default function TaskWorkbench({
               "dispatch_controlled_task",
               { ...ticket(), sessionId: currentSession?.id },
               "受控执行已提交，正在跟踪执行与停止状态。",
+            )
+          }
+          onDispatchTeam={() =>
+            act(
+              "dispatch_team_task",
+              { ...ticket(), sessionId: currentSession?.id, reply: null },
+              "自动拆解请求已提交，仅表示已受理；正在回读团队进度。",
+            )
+          }
+          onReplyTeam={(reply) =>
+            act(
+              "dispatch_team_task",
+              { ...ticket(), sessionId: currentSession?.id, reply },
+              "回复已提交，仅表示已受理；系统只重试当前所问步骤。",
             )
           }
           onStop={() =>

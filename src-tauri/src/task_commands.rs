@@ -338,6 +338,8 @@ impl TaskLedgerState {
         {
             return Err("任务计划与当前账本不匹配，不能释放".into());
         }
+        let pure_team =
+            !document.events.is_empty() && document.events.iter().all(|event| event.team.is_some());
         let assessment = crate::task_relay::assess_recovery(&document);
         match active.phase {
             Phase::WaitingInput => {
@@ -359,6 +361,16 @@ impl TaskLedgerState {
                     )
                 }) {
                     return Err("仍有存活或无法确认的进程，任务继续占用".into());
+                }
+            }
+            Phase::RecoveredReserved => {
+                if !pure_team
+                    || assessment.is_empty()
+                    || assessment.iter().any(|attempt| {
+                        attempt.observation != crate::task_relay::RecoveryObservation::Exited
+                    })
+                {
+                    return Err("团队尝试尚未全部确认退出，任务继续占用".into());
                 }
             }
             _ => return Err("当前任务尚未到完成或待核实的释放阶段".into()),
@@ -486,6 +498,22 @@ impl TaskLedgerState {
         }
         let store = self.document_store(task_id, generation)?;
         Ok((snapshot, store))
+    }
+
+    fn cancel_reservation(
+        &self,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+    ) -> Result<TaskLedgerView, String> {
+        let (_, store) = self.current_store(task_id, generation, expected_revision, false)?;
+        if store.exists() && !store.snapshot()?.events.is_empty() {
+            return Err("任务已有执行记录，不能取消预留；请先人工核实并结束".into());
+        }
+        self.ledger()?
+            .cancel_reservation(&self.owner_id, task_id, generation, expected_revision)
+            .map(|snapshot| self.view(snapshot))
+            .map_err(|error| error.to_string())
     }
 
     fn recover(
@@ -739,6 +767,92 @@ pub fn dispatch_controlled_task(
 }
 
 #[tauri::command(async)]
+pub fn dispatch_team_task(
+    state: tauri::State<'_, TaskLedgerState>,
+    sessions: tauri::State<'_, SessionManager>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    session_id: String,
+    reply: Option<String>,
+) -> Result<WorkbenchView, String> {
+    let runtime = state.runtime.lock_active();
+    if runtime.is_some() {
+        return Err("已有受控派发正在运行，请先核对当前状态".into());
+    }
+    let (snapshot, store) = state.current_store(&task_id, generation, expected_revision, true)?;
+    let active = snapshot
+        .active
+        .as_ref()
+        .ok_or_else(|| "没有当前主任务".to_string())?;
+    if !matches!(
+        active.phase,
+        Phase::Reserved | Phase::RecoveredReserved | Phase::WaitingInput
+    ) {
+        return Err("当前任务阶段不能派发团队步骤".into());
+    }
+    let document = store.snapshot()?;
+    if document.plan.task_id != task_id
+        || document.plan.generation != generation
+        || document.plan.project_id != active.project_id
+    {
+        return Err("任务计划与当前账本不匹配，不能派发".into());
+    }
+    let info = sessions
+        .session_info(&session_id)
+        .map_err(|_| "关联的 Claude Code 会话不存在或已经结束".to_string())?;
+    crate::task_dispatch::validate_controlled_dispatch(
+        &snapshot,
+        &document,
+        &info,
+        &session_id,
+        &task_id,
+        generation,
+        expected_revision,
+    )?;
+    if info.tool_id != "claude" {
+        return Err("自动团队流程当前仅支持已关联的 Claude Code 会话".into());
+    }
+    let step = crate::task_relay::team_next_step_for_command(&document, reply.as_deref())?;
+    let _ = crate::task_team::prompt(
+        &crate::task_relay::Ticket {
+            task_id: task_id.clone(),
+            owner_id: state.owner_id.clone(),
+            generation,
+            revision: expected_revision,
+        },
+        &document,
+        &step,
+        &format!(
+            "{generation}:{}:{}",
+            expected_revision,
+            crate::task_relay::team_role_number_for_command(&step)?
+        ),
+        reply.as_deref(),
+    )
+    .map_err(|error| format!("团队计划校验失败：{error:?}"))?;
+    let project_dir = PathBuf::from(&info.project_path)
+        .canonicalize()
+        .map_err(|_| "项目目录不可用，不能派发".to_string())?;
+    let ticket = crate::task_relay::Ticket {
+        task_id,
+        owner_id: state.owner_id.clone(),
+        generation,
+        revision: expected_revision,
+    };
+    let plan = crate::task_relay::Plan {
+        project_dir,
+        goal: document.plan.goal,
+        worker: crate::task_relay::Cli::Claude,
+        reviewer: crate::task_relay::Cli::Claude,
+        timeout: std::time::Duration::from_secs(300),
+    };
+    drop(runtime);
+    state.start_team_dispatch(ticket, plan, store, reply)?;
+    state.workbench()
+}
+
+#[tauri::command(async)]
 pub fn request_stop_controlled_task(
     state: tauri::State<'_, TaskLedgerState>,
     task_id: String,
@@ -799,11 +913,7 @@ pub fn cancel_main_task_reservation(
     generation: u64,
     expected_revision: u64,
 ) -> Result<TaskLedgerView, String> {
-    state
-        .ledger()?
-        .cancel_reservation(&state.owner_id, &task_id, generation, expected_revision)
-        .map(|snapshot| state.view(snapshot))
-        .map_err(|error| error.to_string())
+    state.cancel_reservation(&task_id, generation, expected_revision)
 }
 
 #[cfg(test)]
@@ -983,6 +1093,116 @@ mod tests {
     }
 
     #[test]
+    fn recorded_execution_cannot_be_cancelled_as_an_untouched_reservation() {
+        let (state, projects, project) = configured();
+        let view = state.create_task(&projects, input(project)).unwrap();
+        let task = view.ledger.active.as_ref().unwrap().task_id.clone();
+        state
+            .document_store(&task, 1)
+            .unwrap()
+            .record(crate::task_document::AttemptEvent {
+                id: "1:2:0:start".into(),
+                sequence: 4,
+                attempt_id: "1:2:0".into(),
+                step_id: "worker".into(),
+                state: crate::task_document::AttemptState::Running,
+                summary: "intent".into(),
+                process_identity: None,
+                stop: None,
+                team: None,
+            })
+            .unwrap();
+        state
+            .ledger()
+            .unwrap()
+            .set_phase(&state.owner_id, &task, 1, 1, Phase::RecoveryRequired)
+            .unwrap();
+        state
+            .ledger()
+            .unwrap()
+            .resume_after_recovery(&state.owner_id, &task, 1, 2)
+            .unwrap();
+        let error = state.cancel_reservation(&task, 1, 3).unwrap_err();
+        assert!(error.contains("已有执行记录"));
+        assert!(state.ledger().unwrap().snapshot().unwrap().active.is_some());
+    }
+
+    #[test]
+    fn recovered_team_task_can_be_manually_released_after_all_attempts_exit() {
+        let (mut old, projects, project) = configured();
+        old.owner_id = exited_owner();
+        let view = old.create_task(&projects, input(project)).unwrap();
+        let task = view.ledger.active.as_ref().unwrap().task_id.clone();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        assert!(child.wait().unwrap().success());
+        old.ledger()
+            .unwrap()
+            .set_phase(&old.owner_id, &task, 1, 1, Phase::RecoveryRequired)
+            .unwrap();
+        old.document_store(&task, 1)
+            .unwrap()
+            .record(crate::task_document::AttemptEvent {
+                id: "1:2:2:start".into(),
+                sequence: 4,
+                attempt_id: "1:2:2".into(),
+                step_id: "planner".into(),
+                state: crate::task_document::AttemptState::Running,
+                summary: "intent".into(),
+                process_identity: Some(crate::task_document::ProcessIdentity {
+                    pid,
+                    executable: std::env::current_exe()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                    start_token: Some("never-started".into()),
+                }),
+                stop: None,
+                team: Some(Default::default()),
+            })
+            .unwrap();
+        old.document_store(&task, 1)
+            .unwrap()
+            .record(crate::task_document::AttemptEvent {
+                id: "1:2:2:result".into(),
+                sequence: 5,
+                attempt_id: "1:2:2".into(),
+                step_id: "planner".into(),
+                state: crate::task_document::AttemptState::Reported,
+                summary: "已完成计划".into(),
+                process_identity: None,
+                stop: Some(crate::task_document::StopEvidence {
+                    requested: false,
+                    confirmed: true,
+                    reason: "已退出".into(),
+                }),
+                team: Some(crate::task_document::TeamRecord {
+                    assignments: vec![crate::task_document::Assignment {
+                        title: "核对".into(),
+                        assignee: "执行者".into(),
+                        acceptance: "给出结果".into(),
+                    }],
+                    reply: None,
+                    session_hash: Some("a".repeat(64)),
+                }),
+            })
+            .unwrap();
+        let state = TaskLedgerState::default();
+        state
+            .configure(old.path.lock().unwrap().clone().unwrap())
+            .unwrap();
+        let resumed = state.resume_after_recovery(&task, 1, 2).unwrap();
+        assert_eq!(resumed.ledger.active.unwrap().phase, "recoveredReserved");
+        let released = state.release_completed(&task, 1, 3).unwrap();
+        assert!(released.ledger.active.is_none());
+    }
+
+    #[test]
     fn live_owner_unknown_identity_and_dispatched_tasks_stay_occupied() {
         for owner in [format!("{}-1", std::process::id()), "legacy-unknown".into()] {
             let (mut old, projects, project) = configured();
@@ -1043,6 +1263,7 @@ mod tests {
                 summary: "intent".into(),
                 process_identity: None,
                 stop: None,
+                team: None,
             })
             .unwrap();
         let new = TaskLedgerState::default();
@@ -1078,6 +1299,7 @@ mod tests {
                 summary: "intent".into(),
                 process_identity: None,
                 stop: None,
+                team: None,
             })
             .unwrap();
 
@@ -1116,6 +1338,7 @@ mod tests {
                         start_token: None,
                     }),
                     stop: None,
+                    team: None,
                 })
                 .unwrap();
 
@@ -1167,6 +1390,7 @@ mod tests {
                 summary: "intent".into(),
                 process_identity: None,
                 stop: None,
+                team: None,
             })
             .unwrap();
         let before = ledger.snapshot().unwrap();
@@ -1196,6 +1420,7 @@ mod tests {
                 summary: "intent".into(),
                 process_identity: None,
                 stop: None,
+                team: None,
             })
             .unwrap();
         let restarted = TaskLedgerState::default();
@@ -1246,6 +1471,7 @@ mod tests {
                     start_token: None,
                 }),
                 stop: None,
+                team: None,
             })
             .unwrap();
         let recovered = TaskLedgerState::default();
@@ -1292,6 +1518,7 @@ mod tests {
                         start_token: None,
                     }),
                     stop: None,
+                    team: None,
                 })
                 .unwrap();
             let before = store.snapshot().unwrap();
