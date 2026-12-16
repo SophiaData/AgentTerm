@@ -2048,6 +2048,35 @@ impl SessionManager {
         writer.send(data.as_bytes())
     }
 
+    /// Delivers a bounded Small Handoff to the selected session without
+    /// replacing or restarting its process. ACP sessions receive a prompt;
+    /// raw PTY sessions receive terminal input. The caller must choose the
+    /// view mode explicitly so a handoff cannot silently target another path.
+    pub fn send_handoff(
+        &self,
+        app: &AppHandle,
+        session_id: &str,
+        text: &str,
+        mode: &str,
+    ) -> Result<(), String> {
+        if text.is_empty() || text.len() > 64 * 1024 {
+            return Err("交接摘要为空或超过 64 KiB 上限".to_string());
+        }
+        match mode {
+            "chat" => {
+                let guard = self.lock_acp()?;
+                let session = guard
+                    .get(session_id)
+                    .ok_or_else(|| "当前会话不是 ACP Chat 会话或已结束".to_string())?;
+                let result = session.send_prompt(text, &[]);
+                session.emit_snapshot(app);
+                result
+            }
+            "terminal" => self.write(session_id, &format!("{text}\n")),
+            _ => Err("交接模式只能是 chat 或 terminal".to_string()),
+        }
+    }
+
     pub fn block_input(&self, session_id: &str) -> Result<(), String> {
         let sessions = self.lock()?;
         let session = sessions

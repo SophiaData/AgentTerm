@@ -1233,6 +1233,173 @@ h2 {
   margin-top: 16px;
 }
 
+.session-view-switcher {
+  display: flex;
+  gap: 6px;
+  padding: 0 14px 8px;
+}
+
+.session-view-switcher .ghost-button[aria-pressed="true"] {
+  border-color: var(--accent, #76a8ff);
+  color: var(--text-strong, #fff);
+}
+
+.worktree-review-panel {
+  overflow: auto;
+}
+
+.worktree-review-controls,
+.worktree-review-actions,
+.worktree-handoff-actions {
+  display: flex;
+  align-items: end;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.worktree-review-controls label,
+.worktree-review-field {
+  display: grid;
+  gap: 4px;
+  flex: 1;
+  color: var(--text-muted, #98a2b3);
+  font-size: 12px;
+}
+
+.worktree-review-controls input,
+.worktree-review-field input,
+.worktree-review-field textarea,
+.worktree-annotation-editor textarea {
+  width: 100%;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.16));
+  border-radius: 5px;
+  background: var(--surface-2, rgba(0, 0, 0, 0.2));
+  color: inherit;
+  padding: 7px 8px;
+  font: inherit;
+  box-sizing: border-box;
+}
+
+.worktree-review-meta,
+.worktree-review-field,
+.worktree-review-summary {
+  margin: 10px 16px;
+}
+
+.worktree-review-meta {
+  display: grid;
+  gap: 3px;
+}
+
+.worktree-review-meta span,
+.worktree-review-meta small,
+.worktree-review-summary {
+  color: var(--text-muted, #98a2b3);
+  font-size: 12px;
+}
+
+.worktree-review-meta small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.worktree-review-field {
+  margin-top: 8px;
+  margin-bottom: 8px;
+}
+
+.worktree-diff-list {
+  margin: 0 16px 12px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
+  border-radius: 6px;
+  overflow: auto;
+  background: rgba(0, 0, 0, 0.18);
+}
+
+.worktree-diff-file h3 {
+  margin: 0;
+  padding: 8px 10px;
+  position: sticky;
+  left: 0;
+  background: var(--surface-2, #1a1f28);
+  font-size: 12px;
+}
+
+.worktree-diff-hunk > code {
+  display: block;
+  padding: 5px 10px;
+  color: #83b7ff;
+  font-size: 11px;
+}
+
+.worktree-diff-line {
+  display: grid;
+  grid-template-columns: 34px 34px minmax(0, 1fr);
+  width: 100%;
+  border: 0;
+  padding: 2px 8px;
+  text-align: left;
+  color: inherit;
+  background: transparent;
+  font:
+    11px/1.45 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+}
+
+.worktree-diff-line:hover {
+  background: rgba(118, 168, 255, 0.12);
+}
+
+.worktree-diff-line span {
+  color: var(--text-muted, #788395);
+  text-align: right;
+  padding-right: 8px;
+  user-select: none;
+}
+
+.worktree-diff-line.is-add {
+  background: rgba(64, 180, 115, 0.12);
+}
+
+.worktree-diff-line.is-del {
+  background: rgba(220, 85, 85, 0.12);
+}
+
+.worktree-review-empty {
+  padding: 16px;
+  color: var(--text-muted, #98a2b3);
+}
+
+.worktree-annotation-editor {
+  display: grid;
+  gap: 8px;
+  margin: 12px 16px;
+  padding: 10px;
+  border: 1px solid rgba(118, 168, 255, 0.42);
+  border-radius: 6px;
+}
+
+.worktree-annotation-editor > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.worktree-handoff-actions {
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.worktree-handoff-actions span {
+  flex: 1 1 100%;
+  color: var(--text-muted, #98a2b3);
+  font-size: 12px;
+}
+
 .session-panel[hidden] {
   display: none;
 }

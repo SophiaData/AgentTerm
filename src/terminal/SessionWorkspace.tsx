@@ -50,6 +50,9 @@ export default function SessionWorkspace({
   const host = useRef<HTMLDivElement | null>(null);
   const [ratio, setRatio] = useState(50);
   const [stacked, setStacked] = useState(false);
+  const [viewModes, setViewModes] = useState<
+    Record<string, "chat" | "terminal">
+  >({});
   const split = paneIds.length === 2;
   const showing = activeId !== null;
 
@@ -137,6 +140,16 @@ export default function SessionWorkspace({
               onPromptLine={onPromptLine}
               onOutputActivity={onOutputActivity}
               onUserInput={onUserInput}
+              viewMode={
+                viewModes[session.info.id] ??
+                (session.info.toolId === "dsh" ? "chat" : "terminal")
+              }
+              onViewMode={(mode) =>
+                setViewModes((current) => ({
+                  ...current,
+                  [session.info.id]: mode,
+                }))
+              }
             />
           </div>
         );

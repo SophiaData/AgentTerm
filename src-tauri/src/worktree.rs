@@ -1,0 +1,845 @@
+use crate::projects::ProjectStore;
+use crate::sessions::SessionManager;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::Mutex;
+
+const MAX_TASK_ID: usize = 80;
+const MAX_MESSAGE: usize = 2_000;
+const MAX_ANNOTATION: usize = 4_000;
+const MAX_OUTPUT: usize = 2 * 1024 * 1024;
+const MAX_FILES: usize = 500;
+const MAX_DIFF_LINES: usize = 50_000;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeInfo {
+    pub id: String,
+    pub project_id: String,
+    pub project_path: String,
+    pub path: String,
+    pub branch: String,
+    pub base_sha: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffFile {
+    pub path: String,
+    pub hunks: Vec<DiffHunk>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffHunk {
+    pub header: String,
+    pub lines: Vec<DiffLine>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffLine {
+    pub kind: String,
+    pub old_line: Option<u32>,
+    pub new_line: Option<u32>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeAnnotation {
+    pub file_path: String,
+    pub line: u32,
+    pub side: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeReview {
+    pub worktree: WorktreeInfo,
+    pub files: Vec<DiffFile>,
+    pub annotations: Vec<WorktreeAnnotation>,
+}
+
+#[derive(Debug, Clone)]
+struct Entry {
+    info: WorktreeInfo,
+}
+
+#[derive(Default)]
+pub struct WorktreeManager {
+    base_dir: Mutex<Option<PathBuf>>,
+    entries: Mutex<HashMap<String, Entry>>,
+    annotations: Mutex<HashMap<String, Vec<WorktreeAnnotation>>>,
+    writer_leases: Mutex<HashMap<String, String>>,
+}
+
+impl WorktreeManager {
+    pub fn configure(&self, base_dir: PathBuf) -> Result<(), String> {
+        let parent = base_dir
+            .parent()
+            .ok_or_else(|| "Worktree 数据目录无效".to_string())?;
+        if !parent.is_dir() {
+            return Err("Worktree 数据目录父目录必须已经存在".to_string());
+        }
+        let mut configured = self
+            .base_dir
+            .lock()
+            .map_err(|_| "Worktree 配置暂时不可用".to_string())?;
+        if configured.is_some() {
+            return Err("Worktree 数据目录已经绑定".to_string());
+        }
+        *configured = Some(base_dir);
+        Ok(())
+    }
+
+    fn base_dir(&self) -> Result<PathBuf, String> {
+        self.base_dir
+            .lock()
+            .map_err(|_| "Worktree 配置暂时不可用".to_string())?
+            .clone()
+            .ok_or_else(|| "Worktree 数据目录尚未配置".to_string())
+    }
+
+    fn entry(&self, id: &str) -> Result<Entry, String> {
+        self.entries
+            .lock()
+            .map_err(|_| "Worktree 状态暂时不可用".to_string())?
+            .get(id)
+            .cloned()
+            .ok_or_else(|| "Worktree 不存在，请先创建或重新读取".to_string())
+    }
+
+    fn insert(&self, entry: Entry) -> Result<(), String> {
+        self.entries
+            .lock()
+            .map_err(|_| "Worktree 状态暂时不可用".to_string())?
+            .insert(entry.info.id.clone(), entry);
+        Ok(())
+    }
+
+    fn annotations(&self, id: &str) -> Result<Vec<WorktreeAnnotation>, String> {
+        Ok(self
+            .annotations
+            .lock()
+            .map_err(|_| "Worktree 批注暂时不可用".to_string())?
+            .get(id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn add_annotation(
+        &self,
+        id: &str,
+        annotation: WorktreeAnnotation,
+    ) -> Result<Vec<WorktreeAnnotation>, String> {
+        let mut annotations = self
+            .annotations
+            .lock()
+            .map_err(|_| "Worktree 批注暂时不可用".to_string())?;
+        let list = annotations.entry(id.to_string()).or_default();
+        if !list.contains(&annotation) {
+            if list.len() >= 200 {
+                return Err("批注数量已达到上限，请先处理已有批注".to_string());
+            }
+            list.push(annotation);
+        }
+        Ok(list.clone())
+    }
+
+    fn claim_writer(
+        &self,
+        worktree_id: &str,
+        session_id: &str,
+        sessions: &SessionManager,
+    ) -> Result<(), String> {
+        sessions.session_info(session_id)?;
+        let mut leases = self
+            .writer_leases
+            .lock()
+            .map_err(|_| "Worktree 写者租约暂时不可用".to_string())?;
+        if let Some(owner) = leases.get(worktree_id)
+            && owner != session_id
+            && sessions.session_info(owner).is_ok()
+        {
+            return Err("该 Worktree 已由另一个运行会话持有唯一编码写者".to_string());
+        }
+        leases.insert(worktree_id.to_string(), session_id.to_string());
+        Ok(())
+    }
+
+    fn require_writer(
+        &self,
+        worktree_id: &str,
+        session_id: &str,
+        sessions: &SessionManager,
+    ) -> Result<(), String> {
+        sessions.session_info(session_id)?;
+        let leases = self
+            .writer_leases
+            .lock()
+            .map_err(|_| "Worktree 写者租约暂时不可用".to_string())?;
+        if leases
+            .get(worktree_id)
+            .is_some_and(|owner| owner == session_id)
+        {
+            Ok(())
+        } else {
+            Err("当前会话没有该 Worktree 的编码写者租约".to_string())
+        }
+    }
+
+    fn metadata_path(&self, project_id: &str, task_id: &str) -> Result<PathBuf, String> {
+        let root = self.base_dir()?;
+        let mut digest = Sha256::new();
+        digest.update(project_id.as_bytes());
+        Ok(root
+            .join(format!("{:x}", digest.finalize()))
+            .join(format!("{task_id}.json")))
+    }
+}
+
+fn validate_token(value: &str, label: &str) -> Result<(), String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_TASK_ID {
+        return Err(format!("{label}为空或超过长度上限"));
+    }
+    if !trimmed
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+    {
+        return Err(format!("{label}只能包含字母、数字、连字符、下划线和点"));
+    }
+    Ok(())
+}
+
+fn validate_message(value: &str, label: &str, limit: usize) -> Result<String, String> {
+    let value = value.trim();
+    if value.is_empty() || value.len() > limit || value.contains('\0') {
+        return Err(format!("{label}为空、过长或包含非法字符"));
+    }
+    Ok(value.to_string())
+}
+
+fn validate_relative_path(value: &str) -> Result<String, String> {
+    let value = value.trim().replace('\\', "/");
+    if value.is_empty() || value.starts_with('/') || value.contains('\0') {
+        return Err("文件路径必须是 Worktree 内的相对路径".to_string());
+    }
+    let path = Path::new(&value);
+    if path.components().any(|component| {
+        matches!(
+            component,
+            std::path::Component::ParentDir | std::path::Component::RootDir
+        )
+    }) {
+        return Err("文件路径不能跳出 Worktree".to_string());
+    }
+    Ok(value)
+}
+
+fn worktree_id(project_id: &str, task_id: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(project_id.as_bytes());
+    digest.update([0]);
+    digest.update(task_id.as_bytes());
+    format!("wt-{:x}", digest.finalize())[..19].to_string()
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorktreeMetadata {
+    info: WorktreeInfo,
+    annotations: Vec<WorktreeAnnotation>,
+}
+
+fn run_command(program: &str, cwd: &Path, args: &[&str]) -> Result<String, String> {
+    let output = Command::new(program)
+        .current_dir(cwd)
+        .args(args)
+        .output()
+        .map_err(|error| format!("无法启动 {program}：{error}"))?;
+    bounded_output(&output, program, args)
+}
+
+fn run_command_owned(program: &str, cwd: &Path, args: &[String]) -> Result<String, String> {
+    let output = Command::new(program)
+        .current_dir(cwd)
+        .args(args)
+        .output()
+        .map_err(|error| format!("无法启动 {program}：{error}"))?;
+    bounded_output(&output, program, &[])
+}
+
+fn bounded_output(output: &Output, program: &str, args: &[&str]) -> Result<String, String> {
+    let mut bytes = output.stdout.clone();
+    if !output.status.success() {
+        bytes.extend_from_slice(&output.stderr);
+        let detail = String::from_utf8_lossy(&bytes);
+        let command = if args.is_empty() {
+            program.to_string()
+        } else {
+            format!("{program} {}", args.join(" "))
+        };
+        return Err(format!("{command} 执行失败：{}", trim_output(&detail)));
+    }
+    if bytes.len() > MAX_OUTPUT {
+        return Err("Git 输出超过上限，已拒绝继续处理".to_string());
+    }
+    String::from_utf8(bytes).map_err(|_| "Git 输出不是有效 UTF-8".to_string())
+}
+
+fn trim_output(value: &str) -> String {
+    let value = value.trim();
+    value.chars().take(1_000).collect()
+}
+
+fn project_root(projects: &ProjectStore, project_id: &str) -> Result<PathBuf, String> {
+    let project = projects
+        .list()?
+        .into_iter()
+        .find(|project| project.id == project_id)
+        .ok_or_else(|| "项目未登记，请先选择已有项目".to_string())?;
+    let root = crate::projects::normalize_project_dir(&project.path)?;
+    if !root.join(".git").exists() {
+        return Err("项目必须是 Git 工作区".to_string());
+    }
+    Ok(root)
+}
+
+fn status(root: &Path) -> Result<String, String> {
+    run_command("git", root, &["status", "--porcelain=v1", "--branch"])
+}
+
+fn status_label(root: &Path) -> Result<String, String> {
+    let output = status(root)?;
+    if output.lines().skip(1).any(|line| !line.trim().is_empty()) {
+        Ok("modified".to_string())
+    } else {
+        Ok("clean".to_string())
+    }
+}
+
+fn entry_info(
+    project_id: &str,
+    root: &Path,
+    path: PathBuf,
+    task_id: &str,
+    base_sha: String,
+) -> Result<WorktreeInfo, String> {
+    let id = worktree_id(project_id, task_id);
+    let branch = format!("agent/{task_id}");
+    Ok(WorktreeInfo {
+        id,
+        project_id: project_id.to_string(),
+        project_path: root.display().to_string(),
+        path: path.display().to_string(),
+        branch,
+        base_sha,
+        status: status_label(&path)?,
+    })
+}
+
+fn info_from_existing(
+    manager: &WorktreeManager,
+    projects: &ProjectStore,
+    project_id: &str,
+    task_id: &str,
+) -> Result<Option<WorktreeInfo>, String> {
+    let root = project_root(projects, project_id)?;
+    let metadata_path = manager.metadata_path(project_id, task_id)?;
+    if !metadata_path.is_file() {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(&metadata_path)
+        .map_err(|error| format!("无法读取 Worktree 元数据：{error}"))?;
+    if bytes.len() > 256 * 1024 {
+        return Err("Worktree 元数据超过上限".to_string());
+    }
+    let metadata: WorktreeMetadata = serde_json::from_slice(&bytes)
+        .map_err(|_| "Worktree 元数据损坏，拒绝自动接管".to_string())?;
+    let expected_id = worktree_id(project_id, task_id);
+    let path = PathBuf::from(&metadata.info.path);
+    let canonical_path = path
+        .canonicalize()
+        .map_err(|_| "已登记 Worktree 路径不存在".to_string())?;
+    let canonical_base = manager
+        .base_dir()?
+        .canonicalize()
+        .map_err(|_| "Worktree 数据目录不可用".to_string())?;
+    if metadata.info.id != expected_id
+        || metadata.info.project_id != project_id
+        || metadata.info.project_path != root.display().to_string()
+        || !canonical_path.starts_with(&canonical_base)
+        || !path.join(".git").exists()
+    {
+        return Err("Worktree 元数据身份或路径校验失败".to_string());
+    }
+    let branch = run_command("git", &path, &["branch", "--show-current"])?
+        .trim()
+        .to_string();
+    if branch != metadata.info.branch {
+        return Err("Worktree 分支与登记身份不一致".to_string());
+    }
+    let mut info = metadata.info;
+    info.status = status_label(&path)?;
+    Ok(Some(info))
+}
+
+fn persist_metadata(
+    manager: &WorktreeManager,
+    info: &WorktreeInfo,
+    annotations: Vec<WorktreeAnnotation>,
+    task_id: &str,
+) -> Result<(), String> {
+    let path = manager.metadata_path(&info.project_id, task_id)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Worktree 元数据目录无效".to_string())?;
+    std::fs::create_dir_all(parent)
+        .map_err(|error| format!("无法准备 Worktree 元数据目录：{error}"))?;
+    let bytes = serde_json::to_vec(&WorktreeMetadata {
+        info: info.clone(),
+        annotations,
+    })
+    .map_err(|_| "无法编码 Worktree 元数据".to_string())?;
+    if bytes.len() > 256 * 1024 {
+        return Err("Worktree 元数据超过上限".to_string());
+    }
+    let temporary = path.with_extension("json.pending");
+    std::fs::write(&temporary, bytes)
+        .map_err(|error| format!("无法保存 Worktree 元数据：{error}"))?;
+    std::fs::rename(&temporary, &path).map_err(|error| format!("无法安装 Worktree 元数据：{error}"))
+}
+
+fn parse_number(value: &str) -> Option<u32> {
+    value.split(',').next()?.parse().ok()
+}
+
+pub fn parse_diff(input: &str) -> Result<Vec<DiffFile>, String> {
+    let mut files = Vec::new();
+    let mut current: Option<DiffFile> = None;
+    let mut hunk: Option<DiffHunk> = None;
+    let mut old_line = 0u32;
+    let mut new_line = 0u32;
+    let mut line_count = 0usize;
+
+    let flush_hunk = |current: &mut Option<DiffFile>, hunk: &mut Option<DiffHunk>| {
+        if let (Some(file), Some(value)) = (current.as_mut(), hunk.take()) {
+            file.hunks.push(value);
+        }
+    };
+    let flush_file =
+        |files: &mut Vec<DiffFile>, current: &mut Option<DiffFile>, hunk: &mut Option<DiffHunk>| {
+            flush_hunk(current, hunk);
+            if let Some(file) = current.take() {
+                files.push(file);
+            }
+        };
+
+    for line in input.lines() {
+        line_count += 1;
+        if line_count > MAX_DIFF_LINES {
+            return Err("Diff 行数超过上限".to_string());
+        }
+        if let Some(raw) = line.strip_prefix("diff --git a/") {
+            flush_file(&mut files, &mut current, &mut hunk);
+            let path = raw
+                .split_once(" b/")
+                .map(|(_, path)| path.to_string())
+                .unwrap_or_else(|| raw.to_string());
+            current = Some(DiffFile {
+                path,
+                hunks: Vec::new(),
+            });
+            continue;
+        }
+        if let Some(raw) = line.strip_prefix("@@ ") {
+            flush_hunk(&mut current, &mut hunk);
+            let mut parts = raw.split_whitespace();
+            let old = parts.next().and_then(|value| value.strip_prefix('-'));
+            let new = parts.next().and_then(|value| value.strip_prefix('+'));
+            old_line = old.and_then(parse_number).unwrap_or(0);
+            new_line = new.and_then(parse_number).unwrap_or(0);
+            hunk = Some(DiffHunk {
+                header: format!("@@ {raw}"),
+                lines: Vec::new(),
+            });
+            continue;
+        }
+        let Some(active) = hunk.as_mut() else {
+            continue;
+        };
+        let (kind, old, new) = match line.as_bytes().first().copied() {
+            Some(b'+') if !line.starts_with("+++") => {
+                let value = ("add".to_string(), None, Some(new_line));
+                new_line = new_line.saturating_add(1);
+                value
+            }
+            Some(b'-') if !line.starts_with("---") => {
+                let value = ("del".to_string(), Some(old_line), None);
+                old_line = old_line.saturating_add(1);
+                value
+            }
+            Some(b' ') => {
+                let value = ("context".to_string(), Some(old_line), Some(new_line));
+                old_line = old_line.saturating_add(1);
+                new_line = new_line.saturating_add(1);
+                value
+            }
+            Some(b'\\') => ("meta".to_string(), None, None),
+            _ => continue,
+        };
+        active.lines.push(DiffLine {
+            kind,
+            old_line: old,
+            new_line: new,
+            text: line.get(1..).unwrap_or(line).to_string(),
+        });
+    }
+    flush_file(&mut files, &mut current, &mut hunk);
+    if files.len() > MAX_FILES {
+        return Err("Diff 文件数超过上限".to_string());
+    }
+    Ok(files)
+}
+
+fn diff(info: &WorktreeInfo) -> Result<Vec<DiffFile>, String> {
+    let output = run_command(
+        "git",
+        Path::new(&info.path),
+        &[
+            "--no-pager",
+            "diff",
+            "--no-ext-diff",
+            "--no-color",
+            "--unified=80",
+        ],
+    )?;
+    parse_diff(&output)
+}
+
+fn review(manager: &WorktreeManager, entry: &Entry) -> Result<WorktreeReview, String> {
+    Ok(WorktreeReview {
+        worktree: entry.info.clone(),
+        files: diff(&entry.info)?,
+        annotations: manager.annotations(&entry.info.id)?,
+    })
+}
+
+#[tauri::command]
+pub fn worktree_open_or_create(
+    manager: tauri::State<'_, WorktreeManager>,
+    projects: tauri::State<'_, ProjectStore>,
+    sessions: tauri::State<'_, SessionManager>,
+    project_id: String,
+    task_id: String,
+    session_id: String,
+) -> Result<WorktreeReview, String> {
+    let info = create_worktree(&manager, &projects, &project_id, &task_id)?;
+    manager.claim_writer(&info.id, &session_id, &sessions)?;
+    let entry = manager.entry(&info.id)?;
+    review(&manager, &entry)
+}
+
+fn create_worktree(
+    manager: &WorktreeManager,
+    projects: &ProjectStore,
+    project_id: &str,
+    task_id: &str,
+) -> Result<WorktreeInfo, String> {
+    validate_token(task_id, "任务标识")?;
+    let root = project_root(projects, project_id)?;
+    let id = worktree_id(project_id, task_id);
+    if let Ok(entry) = manager.entry(&id) {
+        return Ok(entry.info);
+    }
+    if let Some(info) = info_from_existing(manager, projects, project_id, task_id)? {
+        let path = manager.metadata_path(project_id, task_id)?;
+        let annotations = std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<WorktreeMetadata>(&bytes).ok())
+            .map(|metadata| metadata.annotations)
+            .unwrap_or_default();
+        manager
+            .annotations
+            .lock()
+            .map_err(|_| "Worktree 批注暂时不可用".to_string())?
+            .insert(info.id.clone(), annotations);
+        manager.insert(Entry { info: info.clone() })?;
+        return Ok(info);
+    }
+    let worktree_root = manager.base_dir()?.join(worktree_id(project_id, task_id));
+    std::fs::create_dir_all(&worktree_root)
+        .map_err(|error| format!("无法准备 Worktree 目录：{error}"))?;
+    let path = worktree_root.join(task_id);
+    if path.exists() {
+        return Err("目标 Worktree 路径已存在，拒绝覆盖".to_string());
+    }
+    let branch = format!("agent/{task_id}");
+    let base_sha = run_command("git", &root, &["rev-parse", "HEAD"])?
+        .trim()
+        .to_string();
+    let path_text = path.display().to_string();
+    run_command_owned(
+        "git",
+        &root,
+        &[
+            "worktree".into(),
+            "add".into(),
+            "-b".into(),
+            branch,
+            path_text,
+            base_sha.clone(),
+        ],
+    )?;
+    let info = entry_info(project_id, &root, path, task_id, base_sha)?;
+    persist_metadata(manager, &info, Vec::new(), task_id)?;
+    manager.insert(Entry { info: info.clone() })?;
+    Ok(info)
+}
+
+pub fn build_handoff(review: &WorktreeReview) -> String {
+    let mut output = format!(
+        "## Worktree Small Handoff\n- Worktree: `{}`\n- Branch: `{}`\n- Base: `{}`\n- Status: `{}`\n",
+        review.worktree.path,
+        review.worktree.branch,
+        review.worktree.base_sha,
+        review.worktree.status
+    );
+    if review.annotations.is_empty() {
+        output.push_str("- 批注：无\n");
+    } else {
+        output.push_str("\n### 行级批注\n");
+        for annotation in &review.annotations {
+            output.push_str(&format!(
+                "- `{}`:{} ({})：{}\n",
+                annotation.file_path, annotation.line, annotation.side, annotation.text
+            ));
+        }
+    }
+    output
+        .push_str("\n请在当前 Worktree 继续处理上述批注，完成后回报测试结果和新的 commit SHA。\n");
+    output
+}
+
+#[tauri::command]
+pub fn worktree_create(
+    manager: tauri::State<'_, WorktreeManager>,
+    projects: tauri::State<'_, ProjectStore>,
+    sessions: tauri::State<'_, SessionManager>,
+    project_id: String,
+    task_id: String,
+    session_id: String,
+) -> Result<WorktreeInfo, String> {
+    let info = create_worktree(&manager, &projects, &project_id, &task_id)?;
+    manager.claim_writer(&info.id, &session_id, &sessions)?;
+    Ok(info)
+}
+
+#[tauri::command]
+pub fn worktree_snapshot(
+    manager: tauri::State<'_, WorktreeManager>,
+    worktree_id: String,
+) -> Result<WorktreeReview, String> {
+    let entry = manager.entry(&worktree_id)?;
+    review(&manager, &entry)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn worktree_add_annotation(
+    manager: tauri::State<'_, WorktreeManager>,
+    sessions: tauri::State<'_, SessionManager>,
+    worktree_id: String,
+    session_id: String,
+    file_path: String,
+    line: u32,
+    side: String,
+    text: String,
+) -> Result<WorktreeReview, String> {
+    let entry = manager.entry(&worktree_id)?;
+    manager.require_writer(&worktree_id, &session_id, &sessions)?;
+    let file_path = validate_relative_path(&file_path)?;
+    if line == 0 {
+        return Err("批注行号必须大于 0".to_string());
+    }
+    let side = match side.trim() {
+        "old" | "new" => side.trim().to_string(),
+        _ => return Err("批注侧只能是 old 或 new".to_string()),
+    };
+    let text = validate_message(&text, "批注", MAX_ANNOTATION)?;
+    manager.add_annotation(
+        &worktree_id,
+        WorktreeAnnotation {
+            file_path,
+            line,
+            side,
+            text,
+        },
+    )?;
+    let annotations = manager.annotations(&worktree_id)?;
+    let task_id = entry.info.branch.strip_prefix("agent/").unwrap_or("review");
+    persist_metadata(&manager, &entry.info, annotations, task_id)?;
+    review(&manager, &entry)
+}
+
+#[tauri::command]
+pub fn worktree_commit(
+    manager: tauri::State<'_, WorktreeManager>,
+    sessions: tauri::State<'_, SessionManager>,
+    worktree_id: String,
+    session_id: String,
+    message: String,
+) -> Result<WorktreeInfo, String> {
+    let mut entry = manager.entry(&worktree_id)?;
+    manager.require_writer(&worktree_id, &session_id, &sessions)?;
+    let message = validate_message(&message, "提交说明", MAX_MESSAGE)?;
+    run_command("git", Path::new(&entry.info.path), &["add", "--all"])?;
+    run_command_owned(
+        "git",
+        Path::new(&entry.info.path),
+        &["commit".into(), "-m".into(), message],
+    )?;
+    entry.info.status = status_label(Path::new(&entry.info.path))?;
+    let task_id = entry.info.branch.strip_prefix("agent/").unwrap_or("review");
+    persist_metadata(
+        &manager,
+        &entry.info,
+        manager.annotations(&worktree_id)?,
+        task_id,
+    )?;
+    manager.insert(entry.clone())?;
+    Ok(entry.info)
+}
+
+#[tauri::command]
+pub fn worktree_push(
+    manager: tauri::State<'_, WorktreeManager>,
+    sessions: tauri::State<'_, SessionManager>,
+    worktree_id: String,
+    session_id: String,
+) -> Result<WorktreeInfo, String> {
+    let mut entry = manager.entry(&worktree_id)?;
+    manager.require_writer(&worktree_id, &session_id, &sessions)?;
+    run_command_owned(
+        "git",
+        Path::new(&entry.info.path),
+        &[
+            "push".into(),
+            "--set-upstream".into(),
+            "origin".into(),
+            entry.info.branch.clone(),
+        ],
+    )?;
+    entry.info.status = status_label(Path::new(&entry.info.path))?;
+    let task_id = entry.info.branch.strip_prefix("agent/").unwrap_or("review");
+    persist_metadata(
+        &manager,
+        &entry.info,
+        manager.annotations(&worktree_id)?,
+        task_id,
+    )?;
+    manager.insert(entry.clone())?;
+    Ok(entry.info)
+}
+
+#[tauri::command]
+pub fn worktree_create_pr(
+    manager: tauri::State<'_, WorktreeManager>,
+    sessions: tauri::State<'_, SessionManager>,
+    worktree_id: String,
+    session_id: String,
+    title: String,
+    body: String,
+) -> Result<String, String> {
+    let entry = manager.entry(&worktree_id)?;
+    manager.require_writer(&worktree_id, &session_id, &sessions)?;
+    let title = validate_message(&title, "PR 标题", MAX_MESSAGE)?;
+    let body = validate_message(&body, "PR 描述", MAX_OUTPUT.min(60_000))?;
+    run_command_owned(
+        "gh",
+        Path::new(&entry.info.path),
+        &[
+            "pr".into(),
+            "create".into(),
+            "--draft".into(),
+            "--head".into(),
+            entry.info.branch,
+            "--title".into(),
+            title,
+            "--body".into(),
+            body,
+        ],
+    )
+}
+
+#[tauri::command]
+pub fn worktree_handoff(
+    manager: tauri::State<'_, WorktreeManager>,
+    sessions: tauri::State<'_, SessionManager>,
+    app: tauri::AppHandle,
+    worktree_id: String,
+    session_id: String,
+    mode: String,
+) -> Result<String, String> {
+    let entry = manager.entry(&worktree_id)?;
+    let handoff = build_handoff(&review(&manager, &entry)?);
+    sessions.send_handoff(&app, &session_id, &handoff, mode.trim())?;
+    Ok(handoff)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        DiffFile, WorktreeInfo, WorktreeReview, build_handoff, parse_diff, validate_relative_path,
+        validate_token,
+    };
+
+    #[test]
+    fn rejects_tokens_and_paths_that_escape_scope() {
+        assert!(validate_token("agent-1", "任务").is_ok());
+        assert!(validate_token("../oops", "任务").is_err());
+        assert!(validate_relative_path("src/main.rs").is_ok());
+        assert!(validate_relative_path("../secret").is_err());
+        assert!(validate_relative_path("C:/secret").is_err());
+    }
+
+    #[test]
+    fn parses_hunks_and_line_numbers() {
+        let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,2 +2,3 @@\n old\n+new\n context\n";
+        let files = parse_diff(diff).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "src/lib.rs");
+        assert_eq!(files[0].hunks[0].lines[1].new_line, Some(3));
+        assert_eq!(files[0].hunks[0].lines[1].kind, "add");
+    }
+
+    #[test]
+    fn handoff_is_bounded_structured_text() {
+        let review = WorktreeReview {
+            worktree: WorktreeInfo {
+                id: "wt-1".into(),
+                project_id: "p".into(),
+                project_path: "/tmp/p".into(),
+                path: "/tmp/p/.agentterm/worktrees/t".into(),
+                branch: "agent/t".into(),
+                base_sha: "abc".into(),
+                status: "modified".into(),
+            },
+            files: vec![DiffFile {
+                path: "src/lib.rs".into(),
+                hunks: vec![],
+            }],
+            annotations: vec![],
+        };
+        let handoff = build_handoff(&review);
+        assert!(handoff.contains("agent/t"));
+        assert!(handoff.contains("批注：无"));
+    }
+}

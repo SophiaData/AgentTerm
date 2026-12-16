@@ -19,6 +19,7 @@ import {
 } from "./theme";
 import TaskWorkbench from "./TaskWorkbench";
 import ProjectFiles from "./files/ProjectFiles";
+import WorktreeReviewPanel from "./worktree/WorktreeReviewPanel";
 import ScheduledTasks from "./schedule/ScheduledTasks";
 import { displayPath } from "./projects/displayPath";
 import { useProjects } from "./projects/useProjects";
@@ -124,6 +125,7 @@ export default function App() {
   const [recordsOpen, setRecordsOpen] = useState(true);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
+  const [worktreeOpen, setWorktreeOpen] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(228);
   const [sideWidth, setSideWidth] = useState(420);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -187,7 +189,7 @@ export default function App() {
     [launcher.sessions],
   );
   const hasSidePanel =
-    recordsOpen || scheduleOpen || (filesOpen && !!fileProject);
+    recordsOpen || scheduleOpen || worktreeOpen || (filesOpen && !!fileProject);
   const historyReloaded = useRef(false);
   const autoRestoreAttempted = useRef(false);
   const closeTriggerFocus = useRef<HTMLElement | null>(null);
@@ -685,6 +687,20 @@ export default function App() {
               onClick={() => void tools.refresh()}
             >
               ↻
+            </button>
+            <button
+              type="button"
+              className="ghost-button"
+              aria-expanded={worktreeOpen}
+              disabled={!fileProject}
+              onClick={() => {
+                setWorktreeOpen((open) => !open);
+                setRecordsOpen(false);
+                setScheduleOpen(false);
+                setFilesOpen(false);
+              }}
+            >
+              Worktree
             </button>
           </div>
           {tools.loading && tools.tools.length === 0 ? (
@@ -1592,7 +1608,10 @@ export default function App() {
           </div>
         ) : null}
       </section>
-      {recordsOpen || scheduleOpen || (filesOpen && fileProject) ? (
+      {recordsOpen ||
+      scheduleOpen ||
+      worktreeOpen ||
+      (filesOpen && fileProject) ? (
         <div
           className="workspace-splitter workspace-side-panel-splitter"
           role="separator"
@@ -1620,6 +1639,14 @@ export default function App() {
       {scheduleOpen ? (
         <ScheduledTasks
           onClose={() => setScheduleOpen(false)}
+          onNotice={setTaskNotice}
+        />
+      ) : null}
+      {worktreeOpen && fileProject ? (
+        <WorktreeReviewPanel
+          project={fileProject}
+          currentSession={currentSession}
+          onClose={() => setWorktreeOpen(false)}
           onNotice={setTaskNotice}
         />
       ) : null}

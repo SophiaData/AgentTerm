@@ -15,6 +15,7 @@ pub mod task_relay;
 mod tools;
 mod tray;
 mod updates;
+mod worktree;
 
 use std::sync::{Arc, Condvar, Mutex};
 use tauri::{Manager, WindowEvent};
@@ -54,6 +55,7 @@ pub fn run() {
         .manage(scheduled_tasks::Scheduler::default())
         .manage(schedule_mcp::ScheduleMcp::default())
         .manage(updates::UpdateManager::default())
+        .manage(worktree::WorktreeManager::default())
         .invoke_handler(tauri::generate_handler![
             tools::detect_tools,
             projects::list_projects,
@@ -112,7 +114,15 @@ pub fn run() {
             updates::install_update,
             updates::get_update_recovery,
             updates::consume_update_recovery_session,
-            updates::dismiss_update_recovery
+            updates::dismiss_update_recovery,
+            worktree::worktree_create,
+            worktree::worktree_open_or_create,
+            worktree::worktree_snapshot,
+            worktree::worktree_add_annotation,
+            worktree::worktree_commit,
+            worktree::worktree_push,
+            worktree::worktree_create_pr,
+            worktree::worktree_handoff
         ])
         .setup(|app| {
             tray::install_tray(app)?;
@@ -134,6 +144,9 @@ pub fn run() {
                 .map_err(std::io::Error::other)?;
             app.state::<updates::UpdateManager>()
                 .configure_recovery(directory.join("agentterm-update-recovery.json"))
+                .map_err(std::io::Error::other)?;
+            app.state::<worktree::WorktreeManager>()
+                .configure(directory.join("agentterm-worktrees"))
                 .map_err(std::io::Error::other)?;
             let scheduler = app.state::<scheduled_tasks::Scheduler>().handle();
             app.state::<schedule_mcp::ScheduleMcp>()
