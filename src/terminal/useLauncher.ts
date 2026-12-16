@@ -180,6 +180,31 @@ export function createSessionStore(invoke: Invoke) {
     }
   };
 
+  const startHandoff = async (
+    project: Project,
+    tool: ToolStatus,
+    worktreeId: string,
+    mode: "chat" | "terminal",
+  ): Promise<boolean> => {
+    const started = await start(project, tool, {
+      title: `Handoff · ${tool.name}`,
+    });
+    if (!started) return false;
+    const sessionId = state.activeId;
+    if (!sessionId) return false;
+    try {
+      await invoke("worktree_handoff", {
+        worktreeId,
+        sessionId,
+        mode,
+      });
+      return true;
+    } catch (error) {
+      update({ startError: `Handoff 发送失败：${errorMessage(error)}` });
+      return false;
+    }
+  };
+
   const handleExit = (id: string, reason: string) => {
     if (!state.sessions.some((s) => s.info.id === id)) return;
     mutationEpoch += 1;
@@ -497,6 +522,7 @@ export function createSessionStore(invoke: Invoke) {
     single,
     showLauncher,
     start,
+    startHandoff,
     close,
     handleExit,
     handleConnection,
@@ -545,6 +571,7 @@ export function useLauncher() {
     single: store.single,
     showLauncher: store.showLauncher,
     start: store.start,
+    startHandoff: store.startHandoff,
     close: store.close,
     handleExit: store.handleExit,
     handleConnection: store.handleConnection,

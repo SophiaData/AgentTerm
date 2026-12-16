@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Project } from "../projects/types";
 import type { ActiveSession } from "../terminal/useLauncher";
+import type { ToolStatus } from "../tools/types";
 import type { WorktreeReview } from "./types";
 
 type Props = {
@@ -9,6 +10,12 @@ type Props = {
   currentSession: ActiveSession | null;
   onClose: () => void;
   onNotice: (message: string) => void;
+  tools: ToolStatus[];
+  onStartHandoff: (
+    tool: ToolStatus,
+    mode: "chat" | "terminal",
+    worktreeId: string,
+  ) => Promise<boolean>;
 };
 
 function errorText(error: unknown): string {
@@ -20,6 +27,8 @@ export default function WorktreeReviewPanel({
   currentSession,
   onClose,
   onNotice,
+  tools,
+  onStartHandoff,
 }: Props) {
   const [taskId, setTaskId] = useState("review");
   const [review, setReview] = useState<WorktreeReview | null>(null);
@@ -33,6 +42,7 @@ export default function WorktreeReviewPanel({
   const [commitMessage, setCommitMessage] = useState("完成审阅后的修改");
   const [prTitle, setPrTitle] = useState("AgentTerm 工作项");
   const [prBody, setPrBody] = useState("## 变更\n\n请补充测试和验收结果。 ");
+  const [removeArmed, setRemoveArmed] = useState(false);
 
   const refresh = useCallback(async () => {
     if (!currentSession) {
@@ -63,6 +73,7 @@ export default function WorktreeReviewPanel({
 
   const files = review?.files ?? [];
   const annotationCount = review?.annotations.length ?? 0;
+  const archived = review?.worktree.status === "archived";
   const currentAnnotation = useMemo(
     () =>
       annotation
@@ -101,6 +112,35 @@ export default function WorktreeReviewPanel({
       onNotice(`Small Handoff 已发送（${handoff.length} 字符）`);
     } catch (error) {
       onNotice(`发送 Small Handoff 失败：${errorText(error)}`);
+    }
+  };
+
+  const startNewHandoff = async (
+    tool: ToolStatus,
+    mode: "chat" | "terminal",
+  ) => {
+    if (!review) return;
+    const ok = await onStartHandoff(tool, mode, review.worktree.id);
+    if (ok) onNotice(`已用 ${tool.name} 新开会话并发送 Small Handoff`);
+  };
+
+  const removeWorktree = async () => {
+    if (!review || !currentSession) return;
+    try {
+      const info = await invoke<WorktreeReview["worktree"]>(
+        "worktree_archive",
+        {
+          worktreeId: review.worktree.id,
+          sessionId: currentSession.info.id,
+        },
+      );
+      setReview((current) =>
+        current ? { ...current, worktree: info } : current,
+      );
+      setRemoveArmed(false);
+      onNotice("Worktree 已归档；目录和分支已保留");
+    } catch (error) {
+      onNotice(`归档 Worktree 失败：${errorText(error)}`);
     }
   };
 
@@ -171,7 +211,11 @@ export default function WorktreeReviewPanel({
           <div className="worktree-review-meta">
             <strong>{review.worktree.branch}</strong>
             <span>
-              {review.worktree.status === "clean" ? "干净" : "有修改"}
+              {review.worktree.status === "clean"
+                ? "干净"
+                : review.worktree.status === "archived"
+                  ? "已归档"
+                  : "有修改"}
             </span>
             <small title={review.worktree.path}>{review.worktree.path}</small>
           </div>
@@ -179,6 +223,7 @@ export default function WorktreeReviewPanel({
             <button
               type="button"
               className="ghost-button"
+              disabled={archived}
               onClick={() =>
                 void runAction("worktree_commit", { message: commitMessage })
               }
@@ -188,6 +233,7 @@ export default function WorktreeReviewPanel({
             <button
               type="button"
               className="ghost-button"
+              disabled={archived}
               onClick={() => void runAction("worktree_push", {})}
             >
               Push
@@ -195,6 +241,7 @@ export default function WorktreeReviewPanel({
             <button
               type="button"
               className="ghost-button"
+              disabled={archived}
               onClick={() =>
                 void runAction("worktree_create_pr", {
                   title: prTitle,
@@ -203,6 +250,20 @@ export default function WorktreeReviewPanel({
               }
             >
               Create Draft PR
+            </button>
+            <button
+              type="button"
+              className="danger-button"
+              disabled={review.worktree.status === "archived"}
+              onClick={() => {
+                if (!removeArmed) {
+                  setRemoveArmed(true);
+                  return;
+                }
+                void removeWorktree();
+              }}
+            >
+              {removeArmed ? "再次点击确认归档" : "安全归档 Worktree"}
             </button>
           </div>
           <label className="worktree-review-field">
@@ -322,6 +383,24 @@ export default function WorktreeReviewPanel({
             >
               Terminal
             </button>
+            <span className="worktree-handoff-new-label">新开 CLI 接力：</span>
+            {tools
+              .filter((tool) => tool.state.kind === "installed")
+              .map((tool) => (
+                <button
+                  type="button"
+                  className="ghost-button"
+                  key={tool.id}
+                  onClick={() =>
+                    void startNewHandoff(
+                      tool,
+                      tool.id === "dsh" ? "chat" : "terminal",
+                    )
+                  }
+                >
+                  {tool.name}
+                </button>
+              ))}
           </div>
         </>
       ) : (

@@ -159,6 +159,9 @@ impl WorktreeManager {
         sessions: &SessionManager,
     ) -> Result<(), String> {
         sessions.session_info(session_id)?;
+        if self.entry(worktree_id)?.info.status == "archived" {
+            return Err("该 Worktree 已归档，保留目录和分支但不可继续写入".to_string());
+        }
         let mut leases = self
             .writer_leases
             .lock()
@@ -170,6 +173,10 @@ impl WorktreeManager {
             return Err("该 Worktree 已由另一个运行会话持有唯一编码写者".to_string());
         }
         leases.insert(worktree_id.to_string(), session_id.to_string());
+        drop(leases);
+        let entry = self.entry(worktree_id)?;
+        let task_id = entry.info.branch.strip_prefix("agent/").unwrap_or("review");
+        persist_metadata(self, &entry.info, self.annotations(worktree_id)?, task_id)?;
         Ok(())
     }
 
@@ -180,6 +187,9 @@ impl WorktreeManager {
         sessions: &SessionManager,
     ) -> Result<(), String> {
         sessions.session_info(session_id)?;
+        if self.entry(worktree_id)?.info.status == "archived" {
+            return Err("该 Worktree 已归档，保留目录和分支但不可继续写入".to_string());
+        }
         let leases = self
             .writer_leases
             .lock()
@@ -256,6 +266,8 @@ fn worktree_id(project_id: &str, task_id: &str) -> String {
 struct WorktreeMetadata {
     info: WorktreeInfo,
     annotations: Vec<WorktreeAnnotation>,
+    #[serde(default)]
+    writer_session_id: Option<String>,
 }
 
 fn run_command(program: &str, cwd: &Path, args: &[&str]) -> Result<String, String> {
@@ -363,6 +375,7 @@ fn info_from_existing(
     }
     let metadata: WorktreeMetadata = serde_json::from_slice(&bytes)
         .map_err(|_| "Worktree 元数据损坏，拒绝自动接管".to_string())?;
+    let archived = metadata.info.status == "archived";
     let expected_id = worktree_id(project_id, task_id);
     let path = PathBuf::from(&metadata.info.path);
     let canonical_path = path
@@ -387,7 +400,9 @@ fn info_from_existing(
         return Err("Worktree 分支与登记身份不一致".to_string());
     }
     let mut info = metadata.info;
-    info.status = status_label(&path)?;
+    if !archived {
+        info.status = status_label(&path)?;
+    }
     Ok(Some(info))
 }
 
@@ -406,6 +421,12 @@ fn persist_metadata(
     let bytes = serde_json::to_vec(&WorktreeMetadata {
         info: info.clone(),
         annotations,
+        writer_session_id: manager
+            .writer_leases
+            .lock()
+            .map_err(|_| "Worktree 写者租约暂时不可用".to_string())?
+            .get(&info.id)
+            .cloned(),
     })
     .map_err(|_| "无法编码 Worktree 元数据".to_string())?;
     if bytes.len() > 256 * 1024 {
@@ -542,7 +563,9 @@ pub fn worktree_open_or_create(
     session_id: String,
 ) -> Result<WorktreeReview, String> {
     let info = create_worktree(&manager, &projects, &project_id, &task_id)?;
-    manager.claim_writer(&info.id, &session_id, &sessions)?;
+    if info.status != "archived" {
+        manager.claim_writer(&info.id, &session_id, &sessions)?;
+    }
     let entry = manager.entry(&info.id)?;
     review(&manager, &entry)
 }
@@ -571,6 +594,16 @@ fn create_worktree(
             .lock()
             .map_err(|_| "Worktree 批注暂时不可用".to_string())?
             .insert(info.id.clone(), annotations);
+        if let Ok(bytes) = std::fs::read(manager.metadata_path(project_id, task_id)?)
+            && let Ok(metadata) = serde_json::from_slice::<WorktreeMetadata>(&bytes)
+            && let Some(owner) = metadata.writer_session_id
+        {
+            manager
+                .writer_leases
+                .lock()
+                .map_err(|_| "Worktree 写者租约暂时不可用".to_string())?
+                .insert(info.id.clone(), owner);
+        }
         manager.insert(Entry { info: info.clone() })?;
         return Ok(info);
     }
@@ -638,8 +671,50 @@ pub fn worktree_create(
     session_id: String,
 ) -> Result<WorktreeInfo, String> {
     let info = create_worktree(&manager, &projects, &project_id, &task_id)?;
-    manager.claim_writer(&info.id, &session_id, &sessions)?;
+    if info.status != "archived" {
+        manager.claim_writer(&info.id, &session_id, &sessions)?;
+    }
     Ok(info)
+}
+
+#[tauri::command]
+pub fn worktree_archive(
+    manager: tauri::State<'_, WorktreeManager>,
+    projects: tauri::State<'_, ProjectStore>,
+    sessions: tauri::State<'_, SessionManager>,
+    worktree_id: String,
+    session_id: String,
+) -> Result<WorktreeInfo, String> {
+    let mut entry = manager.entry(&worktree_id)?;
+    manager.require_writer(&worktree_id, &session_id, &sessions)?;
+    let _root = project_root(&projects, &entry.info.project_id)?;
+    let path = PathBuf::from(&entry.info.path);
+    let canonical_path = path
+        .canonicalize()
+        .map_err(|_| "Worktree 路径不存在，拒绝归档".to_string())?;
+    let canonical_base = manager
+        .base_dir()?
+        .canonicalize()
+        .map_err(|_| "Worktree 数据目录不可用".to_string())?;
+    if !canonical_path.starts_with(&canonical_base) || !path.join(".git").exists() {
+        return Err("Worktree 路径校验失败，拒绝归档".to_string());
+    }
+    status(&path)?;
+    entry.info.status = "archived".to_string();
+    manager
+        .writer_leases
+        .lock()
+        .map_err(|_| "Worktree 写者租约暂时不可用".to_string())?
+        .remove(&worktree_id);
+    let task_id = entry.info.branch.strip_prefix("agent/").unwrap_or("review");
+    persist_metadata(
+        &manager,
+        &entry.info,
+        manager.annotations(&worktree_id)?,
+        task_id,
+    )?;
+    manager.insert(entry.clone())?;
+    Ok(entry.info)
 }
 
 #[tauri::command]

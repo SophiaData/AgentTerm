@@ -134,6 +134,7 @@ function mockLauncher(
     single: vi.fn(),
     showLauncher: vi.fn(),
     start,
+    startHandoff: vi.fn(async () => true),
     close,
     handleExit: vi.fn(),
     handleConnection: vi.fn(),

@@ -1646,6 +1646,12 @@ export default function App() {
         <WorktreeReviewPanel
           project={fileProject}
           currentSession={currentSession}
+          tools={tools.tools}
+          onStartHandoff={(tool, mode, worktreeId) =>
+            currentSession
+              ? launcher.startHandoff(fileProject, tool, worktreeId, mode)
+              : Promise.resolve(false)
+          }
           onClose={() => setWorktreeOpen(false)}
           onNotice={setTaskNotice}
         />

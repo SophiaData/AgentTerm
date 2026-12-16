@@ -221,9 +221,9 @@ Phase 2 的移动端只使用同一协议和审批事件；远程主机必须先
 
 ### Phase 1：单机研发闭环
 
-先定义 `ControlPlane`、`WorktreeService`、`DiffService`、`SessionService` 和 `HandoffService` trait，并提供 Tauri 进程内实现。实现 Worktree 创建/状态/安全清理、Diff 行号解析与批注、显式 Commit/Push/PR 操作，以及把 ACP Chat 和 Raw PTY 统一到 `Session`/`SessionView` 模型。切换视图不能杀 PTY；Small Handoff 只传结构化摘要、项目、Worktree、commit SHA、未完成项和审批状态，不复制凭据或完整无限日志。
+先定义 `ControlPlane`、`WorktreeService`、`DiffService`、`SessionService` 和 `HandoffService` trait，并提供 Tauri 进程内实现。实现 Worktree 创建/状态/安全归档、Diff 行号解析与批注、显式 Commit/Push/PR 操作，以及把 ACP Chat 和原始协议快照视图统一到 `Session`/`SessionView` 模型。切换视图不能杀会话进程；Small Handoff 只传结构化摘要、项目、Worktree、commit SHA、未完成项和审批状态，不复制凭据或完整无限日志。
 
-DoD：路径逃逸、Worktree 状态、行号批注、切换不杀 PTY、Commit/Push/PR 授权边界均有测试；完整 `pnpm check` 通过；真实桌面 Checklist 覆盖输入、审批和会话切换。此阶段不提供移动端或远程访问。
+DoD：路径逃逸、Worktree 状态、行号批注、切换不杀会话进程、Commit/Push/PR 授权边界均有测试；完整 `pnpm check` 通过；真实桌面 Checklist 覆盖输入、审批和会话切换。此阶段不提供移动端或远程访问。
 
 ### Phase 2：`agenttermd` 与移动/远程接力
 

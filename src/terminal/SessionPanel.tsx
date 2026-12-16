@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import AcpSessionView from "../acp/AcpSessionView";
+import AcpRawSessionView from "../acp/AcpRawSessionView";
 import { isAcpTool } from "../acp/types";
 import { displayPath } from "../projects/displayPath";
 import TerminalView from "./TerminalView";
@@ -203,12 +204,7 @@ export default function SessionPanel({
           type="button"
           className="ghost-button"
           aria-pressed={viewMode === "terminal"}
-          disabled={isAcpTool(session.toolId)}
-          title={
-            isAcpTool(session.toolId)
-              ? "当前 ACP 会话没有原始 PTY 通道"
-              : undefined
-          }
+          disabled={false}
           onClick={() => onViewMode?.("terminal")}
         >
           Raw Terminal
@@ -255,7 +251,19 @@ export default function SessionPanel({
           {closeError}
         </p>
       ) : null}
-      {isAcpTool(session.toolId) && viewMode === "chat" ? (
+      {isAcpTool(session.toolId) && viewMode === "terminal" ? (
+        <AcpRawSessionView
+          session={session}
+          visible={visible}
+          focused={focused}
+          running={running}
+          busy={busy}
+          onExit={onExit}
+          onConnection={onConnection}
+          onOutputActivity={onOutputActivity}
+          onUserInput={onUserInput}
+        />
+      ) : isAcpTool(session.toolId) && viewMode === "chat" ? (
         <AcpSessionView
           session={session}
           visible={visible}

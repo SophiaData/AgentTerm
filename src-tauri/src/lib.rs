@@ -116,6 +116,7 @@ pub fn run() {
             updates::consume_update_recovery_session,
             updates::dismiss_update_recovery,
             worktree::worktree_create,
+            worktree::worktree_archive,
             worktree::worktree_open_or_create,
             worktree::worktree_snapshot,
             worktree::worktree_add_annotation,
