@@ -12,6 +12,7 @@ pub mod task_document;
 pub mod task_ledger;
 mod task_process;
 pub mod task_relay;
+mod task_team;
 mod tools;
 mod tray;
 mod updates;
@@ -92,6 +93,7 @@ pub fn run() {
             task_commands::associate_task_session,
             task_commands::reassociate_task_session_after_recovery,
             task_commands::dispatch_controlled_task,
+            task_commands::dispatch_team_task,
             task_commands::request_stop_controlled_task,
             task_commands::preview_task_artifact,
             scheduled_tasks::list_scheduled_tasks,
