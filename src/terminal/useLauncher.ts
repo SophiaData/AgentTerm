@@ -14,6 +14,7 @@ export type StartOptions = {
   resume?: boolean;
   cliSessionId?: string | null;
   title?: string | null;
+  worktreeId?: string | null;
 };
 
 export type RenameResult =
@@ -131,14 +132,14 @@ export function createSessionStore(invoke: Invoke) {
     project: Project,
     tool: ToolStatus,
     options?: StartOptions,
-  ): Promise<boolean> => {
-    if (operation) return false;
+  ): Promise<string | null> => {
+    if (operation) return null;
     if (options?.resume && !options.cliSessionId?.trim()) {
       update({
         startError:
           "无法确认原对话，请使用「新开终端」；不会自动接续最近一次对话。",
       });
-      return false;
+      return null;
     }
     operation = true;
     mutationEpoch += 1;
@@ -151,6 +152,7 @@ export function createSessionStore(invoke: Invoke) {
         projectPath: project.path,
         rows: DEFAULT_ROWS,
         cols: DEFAULT_COLS,
+        ...(options?.worktreeId ? { worktreeId: options.worktreeId } : {}),
         ...(options?.resume ? { resume: true } : {}),
         ...(options?.cliSessionId
           ? { cliSessionId: options.cliSessionId }
@@ -170,13 +172,39 @@ export function createSessionStore(invoke: Invoke) {
       };
       update({ sessions: [...state.sessions, next] });
       select(info.id);
-      return true;
+      return info.id;
     } catch (error) {
       update({ startError: `无法启动会话：${errorMessage(error)}` });
-      return false;
+      return null;
     } finally {
       operation = false;
       update({ starting: false });
+    }
+  };
+
+  const startHandoff = async (
+    project: Project,
+    tool: ToolStatus,
+    worktreeId: string,
+    mode: "chat" | "terminal",
+    sourceSessionId: string,
+  ): Promise<boolean> => {
+    const targetSessionId = await start(project, tool, {
+      title: `Handoff · ${tool.name}`,
+      worktreeId,
+    });
+    if (!targetSessionId) return false;
+    try {
+      await invoke("worktree_handoff", {
+        worktreeId,
+        sessionId: sourceSessionId,
+        targetSessionId,
+        mode,
+      });
+      return true;
+    } catch (error) {
+      update({ startError: `Handoff 发送失败：${errorMessage(error)}` });
+      return false;
     }
   };
 
@@ -497,6 +525,7 @@ export function createSessionStore(invoke: Invoke) {
     single,
     showLauncher,
     start,
+    startHandoff,
     close,
     handleExit,
     handleConnection,
@@ -545,6 +574,7 @@ export function useLauncher() {
     single: store.single,
     showLauncher: store.showLauncher,
     start: store.start,
+    startHandoff: store.startHandoff,
     close: store.close,
     handleExit: store.handleExit,
     handleConnection: store.handleConnection,

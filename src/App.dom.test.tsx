@@ -12,6 +12,15 @@ import * as updateRecoveryModule from "./updates/useUpdateRecovery";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+type LauncherStart = ReturnType<
+  typeof launcherModule.createSessionStore
+>["start"];
+const emptyWorkbenchSnapshot = {
+  ledger: { revision: 0, generation: 0, active: null },
+  document: null,
+  dispatchActive: false,
+  queue: [],
+};
 const swProps = vi.hoisted(() => ({
   latest: null as null | {
     activities?: Record<string, string>;
@@ -49,6 +58,7 @@ const session = {
 };
 
 beforeEach(() => {
+  invoke.mockResolvedValue(emptyWorkbenchSnapshot);
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
     value: () => ({
@@ -108,7 +118,7 @@ afterEach(() => {
 function mockLauncher(
   close = vi.fn(),
   sessions = [session],
-  start = vi.fn(async () => true),
+  start = vi.fn<LauncherStart>(async () => "session-new"),
 ) {
   const active = sessions[0] ?? null;
   vi.spyOn(launcherModule, "useLauncher").mockReturnValue({
@@ -127,6 +137,7 @@ function mockLauncher(
     single: vi.fn(),
     showLauncher: vi.fn(),
     start,
+    startHandoff: vi.fn(async () => true),
     close,
     handleExit: vi.fn(),
     handleConnection: vi.fn(),
@@ -138,6 +149,35 @@ function mockLauncher(
 }
 
 describe("App interactions", () => {
+  it("marks a missing Tauri bridge without claiming task status succeeded", async () => {
+    mockLauncher();
+    invoke.mockRejectedValueOnce(
+      new Error("Cannot read properties of undefined (reading 'invoke')"),
+    );
+    render(<App />);
+
+    const panel = screen.getByRole("complementary", {
+      name: "任务上下文与交付",
+    });
+    const alert = await screen.findByRole("alert");
+    expect(alert.getAttribute("data-bridge-unavailable")).toBe("true");
+    expect(panel.textContent).toContain("暂时无法确认任务状态");
+    expect(panel.textContent).not.toContain("可以安排新任务");
+    expect(screen.getByRole("button", { name: "重新读取状态" })).toBeTruthy();
+  });
+
+  it("keeps a real task backend error prominent and retryable", async () => {
+    mockLauncher();
+    invoke.mockRejectedValueOnce(new Error("后端任务服务不可用"));
+    render(<App />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.getAttribute("data-bridge-unavailable")).toBeNull();
+    expect(alert.textContent).toContain("暂时无法确认任务状态");
+    expect(screen.getByText("后端任务服务不可用")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "重新读取状态" })).toBeTruthy();
+  });
+
   it("requires confirmation before closing a running tab and supports Escape", async () => {
     const { close } = mockLauncher();
     const user = userEvent.setup();
@@ -156,7 +196,7 @@ describe("App interactions", () => {
 
   it("shows the authoritative update result", async () => {
     mockLauncher();
-    invoke.mockResolvedValueOnce({
+    invoke.mockResolvedValueOnce(emptyWorkbenchSnapshot).mockResolvedValueOnce({
       currentVersion: "0.2.0-rc.14",
       latestVersion: "0.2.0-rc.14",
       updateAvailable: false,
@@ -179,6 +219,7 @@ describe("App interactions", () => {
   it("renders an inline update card when a new version is available", async () => {
     mockLauncher(vi.fn(), []);
     invoke
+      .mockResolvedValueOnce(emptyWorkbenchSnapshot)
       .mockResolvedValueOnce({
         currentVersion: "0.2.0-rc.14",
         latestVersion: "0.2.0-rc.15",
@@ -267,6 +308,7 @@ describe("App interactions", () => {
   it("detects running sessions before updating and allows download-only without exiting", async () => {
     mockLauncher();
     invoke
+      .mockResolvedValueOnce(emptyWorkbenchSnapshot)
       .mockResolvedValueOnce({
         currentVersion: "0.2.0-rc.14",
         latestVersion: "0.2.0-rc.15",
@@ -319,6 +361,7 @@ describe("App interactions", () => {
   it("blocks exit when active work appears during download", async () => {
     mockLauncher(vi.fn(), []);
     invoke
+      .mockResolvedValueOnce(emptyWorkbenchSnapshot)
       .mockResolvedValueOnce({
         currentVersion: "0.2.0-rc.14",
         latestVersion: "0.2.0-rc.15",
@@ -415,7 +458,7 @@ describe("App interactions", () => {
   });
 
   it("allows manual retry or fresh launch when auto-recovery cannot resume a session", async () => {
-    const start = vi.fn(async () => false);
+    const start = vi.fn<LauncherStart>(async () => null);
     mockLauncher(vi.fn(), [], start);
     const consumeSession = vi.fn(async () => {});
     vi.spyOn(updateRecoveryModule, "useUpdateRecovery").mockReturnValue({
@@ -460,7 +503,7 @@ describe("App interactions", () => {
     await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
     expect(consumeSession).not.toHaveBeenCalled();
 
-    start.mockResolvedValueOnce(true);
+    start.mockResolvedValueOnce("session-new");
     await user.click(screen.getByRole("button", { name: "恢复可接续会话" }));
     await waitFor(() => expect(consumeSession).toHaveBeenCalledWith("old-s1"));
   });

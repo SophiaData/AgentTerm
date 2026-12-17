@@ -13,7 +13,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use tauri::{AppHandle, Emitter};
 
-use crate::projects::normalize_project_dir;
+use crate::projects::ProjectStore;
 use crate::schedule_mcp::ScheduleMcp;
 use crate::tools::{
     ResolveResult, TOOL_DEFINITIONS, candidate_search_dirs, is_windows_batch, resolve_binary,
@@ -359,7 +359,7 @@ pub struct SpawnedPty {
 pub struct SessionLaunch<'a> {
     pub session_id: &'a str,
     pub tool_id: &'a str,
-    pub project_path: &'a str,
+    pub project_dir: PathBuf,
     pub rows: u16,
     pub cols: u16,
     pub tool_args: Vec<String>,
@@ -1528,7 +1528,7 @@ impl SessionManager {
         let SessionLaunch {
             session_id,
             tool_id,
-            project_path,
+            project_dir,
             rows,
             cols,
             tool_args,
@@ -1537,6 +1537,7 @@ impl SessionManager {
             schedule_guard,
             cli_session_id,
             title,
+            ..
         } = request;
         if let Some(id) = cli_session_id.as_deref()
             && !is_valid_cli_session_id(tool_id, id)
@@ -1552,8 +1553,6 @@ impl SessionManager {
             .iter()
             .find(|definition| definition.id == tool_id)
             .ok_or_else(|| format!("不支持的工具：{tool_id}"))?;
-        let project_dir = normalize_project_dir(project_path)?;
-
         let binary = match resolve_binary(tool.binaries, &candidate_search_dirs()) {
             ResolveResult::Found(path) => path,
             ResolveResult::NotExecutable(path) => {
@@ -2049,6 +2048,35 @@ impl SessionManager {
         writer.send(data.as_bytes())
     }
 
+    /// Delivers a bounded Small Handoff to the selected session without
+    /// replacing or restarting its process. ACP sessions receive a prompt;
+    /// raw PTY sessions receive terminal input. The caller must choose the
+    /// view mode explicitly so a handoff cannot silently target another path.
+    pub fn send_handoff(
+        &self,
+        app: &AppHandle,
+        session_id: &str,
+        text: &str,
+        mode: &str,
+    ) -> Result<(), String> {
+        if text.is_empty() || text.len() > 64 * 1024 {
+            return Err("交接摘要为空或超过 64 KiB 上限".to_string());
+        }
+        match mode {
+            "chat" => {
+                let guard = self.lock_acp()?;
+                let session = guard
+                    .get(session_id)
+                    .ok_or_else(|| "当前会话不是 ACP Chat 会话或已结束".to_string())?;
+                let result = session.send_prompt(text, &[]);
+                session.emit_snapshot(app);
+                result
+            }
+            "terminal" => self.write(session_id, &format!("{text}\n")),
+            _ => Err("交接模式只能是 chat 或 terminal".to_string()),
+        }
+    }
+
     pub fn block_input(&self, session_id: &str) -> Result<(), String> {
         let sessions = self.lock()?;
         let session = sessions
@@ -2275,6 +2303,8 @@ impl SessionManager {
 #[allow(clippy::too_many_arguments)] // Tauri injects state/AppHandle beside the IPC args.
 pub fn start_session(
     state: tauri::State<'_, SessionManager>,
+    projects: tauri::State<'_, ProjectStore>,
+    worktrees: tauri::State<'_, crate::worktree::WorktreeManager>,
     schedule_mcp: tauri::State<'_, ScheduleMcp>,
     app: AppHandle,
     session_id: String,
@@ -2282,52 +2312,60 @@ pub fn start_session(
     project_path: String,
     rows: u16,
     cols: u16,
+    worktree_id: Option<String>,
     resume: Option<bool>,
     cli_session_id: Option<String>,
     title: Option<String>,
 ) -> Result<SessionInfo, String> {
-    // Reserve before the MCP bridge: a duplicate must not replace or revoke
-    // the existing session's registration. Keep it through error cleanup.
-    let reservation = Arc::new(state.reserve_start(&session_id)?);
-    let bridge = schedule_mcp.issue_session(&session_id, &project_path, &tool_id, None)?;
-    let tool_env = bridge.environment();
-    let (resolved_cli_id, tool_args) = match bridge.command_args(&tool_id).and_then(|args| {
-        build_tool_launch_args(
-            &tool_id,
-            args,
-            cli_session_id.as_deref(),
-            resume.unwrap_or(false),
-        )
-    }) {
-        Ok(result) => result,
-        Err(error) => {
-            schedule_mcp.revoke_session(&session_id);
-            return Err(error);
+    projects.with_registered_project(&project_path, |project_dir, project_path| {
+        let launch_dir = worktree_id
+            .as_deref()
+            .map(|id| worktrees.launch_path(id, &project_path))
+            .transpose()?
+            .unwrap_or(project_dir);
+        // Reserve only after project authorization; unregistered paths must not
+        // receive an MCP token or mutate the shared Agy configuration.
+        let reservation = Arc::new(state.reserve_start(&session_id)?);
+        let bridge = schedule_mcp.issue_session(&session_id, &project_path, &tool_id, None)?;
+        let tool_env = bridge.environment();
+        let (resolved_cli_id, tool_args) = match bridge.command_args(&tool_id).and_then(|args| {
+            build_tool_launch_args(
+                &tool_id,
+                args,
+                cli_session_id.as_deref(),
+                resume.unwrap_or(false),
+            )
+        }) {
+            Ok(result) => result,
+            Err(error) => {
+                schedule_mcp.revoke_session(&session_id);
+                return Err(error);
+            }
+        };
+        match state.start(
+            app,
+            SessionLaunch {
+                session_id: &session_id,
+                tool_id: &tool_id,
+                project_dir: launch_dir,
+                rows,
+                cols,
+                tool_args,
+                tool_env,
+                schedule_bridge: Some(bridge),
+                schedule_guard: schedule_mcp.handle(),
+                cli_session_id: resolved_cli_id,
+                title,
+            },
+            Arc::clone(&reservation),
+        ) {
+            Ok(info) => Ok(info),
+            Err(error) => {
+                schedule_mcp.revoke_session(&session_id);
+                Err(error)
+            }
         }
-    };
-    match state.start(
-        app,
-        SessionLaunch {
-            session_id: &session_id,
-            tool_id: &tool_id,
-            project_path: &project_path,
-            rows,
-            cols,
-            tool_args,
-            tool_env,
-            schedule_bridge: Some(bridge),
-            schedule_guard: schedule_mcp.handle(),
-            cli_session_id: resolved_cli_id,
-            title,
-        },
-        Arc::clone(&reservation),
-    ) {
-        Ok(info) => Ok(info),
-        Err(error) => {
-            schedule_mcp.revoke_session(&session_id);
-            Err(error)
-        }
-    }
+    })
 }
 
 #[tauri::command(async)]
