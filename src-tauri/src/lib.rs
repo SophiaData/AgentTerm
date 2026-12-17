@@ -84,6 +84,7 @@ pub fn run() {
             task_commands::cancel_main_task_reservation,
             task_commands::recover_main_task_reservation,
             task_commands::resume_main_task_after_recovery,
+            task_commands::revise_recovered_task_plan,
             task_commands::release_completed_task,
             task_commands::workbench_snapshot,
             task_commands::create_workbench_task,
@@ -94,6 +95,11 @@ pub fn run() {
             task_commands::promote_next_queued_workbench_task,
             task_commands::attach_task_plan,
             task_commands::set_workbench_workflow,
+            task_commands::add_task_note,
+            task_commands::add_task_note_reply,
+            task_commands::set_task_watch,
+            task_commands::save_paused_task_automation,
+            task_commands::run_bound_task_automation,
             task_commands::reference_task_artifact,
             task_commands::associate_task_session,
             task_commands::reassociate_task_session_after_recovery,
@@ -143,10 +149,15 @@ pub fn run() {
             let ticker_stop = SchedulerTickerStop::new();
             let ticker_signal = Arc::clone(&ticker_stop.0);
             app.manage(ticker_stop);
+            let app_handle = app.handle().clone();
             std::thread::spawn(move || {
                 let (lock, cvar) = &*ticker_signal;
                 loop {
-                    if let Err(error) = scheduler.tick() {
+                    let action = match app_handle.try_state::<task_commands::TaskLedgerState>() {
+                        Some(tasks) => tasks.schedule_decision(),
+                        None => scheduled_tasks::DueAction::Hold,
+                    };
+                    if let Err(error) = scheduler.apply_due_action(action) {
                         eprintln!("AgentTerm scheduled task tick failed: {error}");
                     }
                     let Ok(guard) = lock.lock() else {
@@ -227,6 +238,10 @@ pub fn run() {
             }
         });
 }
+
+#[cfg(test)]
+#[path = "../windows_manifest_plan.rs"]
+mod windows_manifest_plan;
 
 #[cfg(test)]
 mod tests {

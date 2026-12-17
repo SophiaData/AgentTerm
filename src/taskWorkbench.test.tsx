@@ -1,9 +1,22 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import TaskWorkbench, { PlanForm, QueueList, TaskCard } from "./TaskWorkbench";
+import TaskWorkbench, {
+  BoardRecord,
+  PlanForm,
+  QueueList,
+  QueueRegistration,
+  SavedDiscussion,
+  TaskCard,
+} from "./TaskWorkbench";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -96,6 +109,1572 @@ const callbacks = {
 };
 
 describe("task workbench", () => {
+  it("lists each saved graph node's latest record", () => {
+    const current = view();
+    current.document!.workflow = {
+      nodes: [
+        { id: "worker", name: "执行 Bot", role: "Worker", cli: "" },
+        { id: "bot-1", name: "汇总 Bot", role: "自定义", cli: "" },
+        { id: "reviewer", name: "审查 Bot", role: "Reviewer", cli: "" },
+      ],
+      edges: [
+        { from: "bot-1", to: "worker" },
+        { from: "worker", to: "reviewer" },
+      ],
+      mode: "serial",
+    };
+    current.document!.events = [
+      {
+        id: "1:1:0:result",
+        sequence: 2,
+        attemptId: "1:1:0",
+        stepId: "bot-1",
+        state: "unknown",
+        summary: "结果待核实：Process(NonZero)",
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(html).toContain("工作流节点");
+    expect(html).toContain("汇总 Bot");
+    expect(html).toContain("结果待核实");
+    expect(html).toContain("尚未开始");
+  });
+
+  it("shows the saved squad on the reopened board", async () => {
+    const current = view();
+    current.document!.workflow = {
+      nodes: [
+        { id: "worker", name: "执行 Bot", role: "Worker", cli: "claude" },
+        { id: "reviewer", name: "审查 Bot", role: "Reviewer", cli: "claude" },
+      ],
+      edges: [{ from: "worker", to: "reviewer" }],
+      mode: "serial",
+      squad: { name: "本机核对小队", members: ["worker", "reviewer"] },
+    };
+    invoke.mockImplementation(async () => current);
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    expect(await screen.findByText(/本机小队 本机核对小队/)).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "小队名称" })).toHaveProperty(
+      "value",
+      "本机核对小队",
+    );
+    expect(screen.queryByText("证据已绑定")).toBeNull();
+  });
+
+  it("shows the saved scope on the reopened board", async () => {
+    const current = view();
+    current.document!.plan.scope = "修订范围不派发";
+    current.document!.workflow = {
+      nodes: [
+        { id: "worker", name: "执行 Bot", role: "Worker", cli: "claude" },
+      ],
+      edges: [],
+      mode: "serial",
+    };
+    invoke.mockImplementation(async () => current);
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    const scope = await screen.findByLabelText("画布上的任务范围");
+    expect(scope.textContent).toContain("修订范围不派发");
+    expect(scope.textContent).toContain("一次只执行一个");
+    expect(scope.textContent).not.toContain("固定执行 Worker");
+  });
+
+  it("shows the stored phase on the reopened board", async () => {
+    const current = view();
+    current.ledger.active!.phase = "recoveredReserved";
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "workbench_snapshot") return current;
+      return current;
+    });
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    expect((await screen.findByLabelText("画布上的任务状态")).textContent).toBe(
+      "已接回任务 · 未开始执行",
+    );
+    expect(screen.queryByText("证据已绑定")).toBeNull();
+  });
+
+  it("shows a stored paused run on the reopened board", async () => {
+    const current = view();
+    current.document!.automation = {
+      scheduleId: "sched-1",
+      name: "暂停核对",
+      enabled: false,
+    };
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "scheduled_tasks_snapshot") {
+        return [
+          [
+            {
+              id: "sched-1",
+              name: "暂停核对",
+              projectPath: "/project",
+              toolId: "claude",
+              model: null,
+              prompt: "",
+              timeoutMinutes: 5,
+              enabled: false,
+              nextRunAtMs: 0,
+              runs: [
+                {
+                  startedAtMs: 1,
+                  finishedAtMs: 2,
+                  status: "成功",
+                  exitCode: 0,
+                  output: "fixture-cli: session holder, not Claude Code",
+                },
+              ],
+            },
+          ],
+          null,
+        ];
+      }
+      if (command === "workbench_snapshot") return current;
+      return current;
+    });
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    expect(await screen.findByText(/已有运行记录。共 1 次。/)).toBeTruthy();
+    expect(screen.getByText(/状态：成功。退出码：0。/)).toBeTruthy();
+    expect(
+      screen.getByText(/fixture-cli: session holder, not Claude Code/),
+    ).toBeTruthy();
+    expect(screen.getByText(/定时仍是关闭的。/)).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "在画布手动跑一次" }),
+    ).toBeTruthy();
+    expect(screen.queryByText("证据已绑定")).toBeNull();
+    expect(invoke).not.toHaveBeenCalledWith(
+      "run_bound_task_automation",
+      expect.anything(),
+    );
+  });
+
+  it("shows a failed stored run without binding an evidence gate", async () => {
+    const current = view();
+    current.document!.automation = {
+      scheduleId: "sched-1",
+      name: "暂停核对",
+      enabled: false,
+    };
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "scheduled_tasks_snapshot") {
+        return [
+          [
+            {
+              id: "sched-1",
+              name: "暂停核对",
+              projectPath: "/project",
+              toolId: "claude",
+              model: null,
+              prompt: "",
+              timeoutMinutes: 5,
+              enabled: false,
+              nextRunAtMs: 0,
+              runs: [
+                {
+                  startedAtMs: 1,
+                  finishedAtMs: 2,
+                  status: "失败",
+                  exitCode: null,
+                  output: "未安装",
+                },
+              ],
+            },
+          ],
+          null,
+        ];
+      }
+      if (command === "workbench_snapshot") return current;
+      return current;
+    });
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    expect(
+      await screen.findByText(/状态：失败。退出码：没有。输出：未安装。/),
+    ).toBeTruthy();
+    expect(screen.getByText(/定时仍是关闭的。/)).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "在画布手动跑一次" }),
+    ).toBeTruthy();
+    expect(screen.queryByText("证据已绑定")).toBeNull();
+  });
+
+  it("runs the paused automation once from the board without enabling it", async () => {
+    const stale = view();
+    stale.ledger.revision = 5;
+    stale.document!.automation = {
+      scheduleId: "sched-1",
+      name: "暂停核对",
+      enabled: false,
+    };
+    const fresh = view();
+    fresh.ledger.revision = 8;
+    fresh.document!.automation = stale.document!.automation;
+    let ran = false;
+    let snapshots = 0;
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "run_bound_task_automation") {
+        ran = true;
+        return fresh;
+      }
+      if (command === "scheduled_tasks_snapshot") {
+        return [
+          [
+            {
+              id: "sched-1",
+              name: "暂停核对",
+              projectPath: "/project",
+              toolId: "claude",
+              model: null,
+              prompt: "",
+              timeoutMinutes: 5,
+              enabled: false,
+              nextRunAtMs: 0,
+              runs: ran
+                ? [
+                    {
+                      startedAtMs: 1,
+                      finishedAtMs: 2,
+                      status: "成功",
+                      exitCode: 0,
+                      output: "fixture-cli: session holder, not Claude Code",
+                    },
+                  ]
+                : [],
+            },
+          ],
+          null,
+        ];
+      }
+      if (command === "workbench_snapshot") {
+        snapshots += 1;
+        return snapshots === 1 ? stale : fresh;
+      }
+      return fresh;
+    });
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    const runOnce = await screen.findByRole("button", {
+      name: "在画布手动跑一次",
+    });
+    await act(async () => {
+      fireEvent.click(runOnce);
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "run_bound_task_automation",
+      expect.objectContaining({
+        taskId: "task-1",
+        generation: 1,
+        expectedRevision: 8,
+      }),
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      "run_bound_task_automation",
+      expect.objectContaining({ expectedRevision: 5 }),
+    );
+    expect(
+      await screen.findByText(/定时仍是关闭的。状态：成功。/),
+    ).toBeTruthy();
+    expect(
+      screen.getAllByText(/fixture-cli: session holder, not Claude Code/)
+        .length,
+    ).toBeGreaterThan(0);
+    expect(screen.queryByText("证据已绑定")).toBeNull();
+  });
+
+  it("stops watching from the board with the revision read at that moment", async () => {
+    const stale = view();
+    stale.ledger.revision = 5;
+    stale.document!.watch = { watching: true };
+    const fresh = view();
+    fresh.ledger.revision = 8;
+    fresh.document!.watch = { watching: true };
+    const stopped = view();
+    stopped.ledger.revision = 9;
+    stopped.document!.watch = null;
+    let snapshots = 0;
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "set_task_watch") return stopped;
+      if (command === "workbench_snapshot") {
+        snapshots += 1;
+        return snapshots === 1 ? stale : fresh;
+      }
+      return fresh;
+    });
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    const stopWatch = await screen.findByRole("button", {
+      name: "在画布停止留意",
+    });
+    await act(async () => {
+      fireEvent.click(stopWatch);
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "set_task_watch",
+      expect.objectContaining({
+        taskId: "task-1",
+        generation: 1,
+        expectedRevision: 8,
+        enabled: false,
+      }),
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      "set_task_watch",
+      expect.objectContaining({ expectedRevision: 5 }),
+    );
+    expect(
+      screen.getByText("已停止留意。没有启动执行，也没有生成证据闸门。"),
+    ).toBeTruthy();
+  });
+
+  it("starts watching again from the board after it was stopped", async () => {
+    const stale = view();
+    stale.ledger.revision = 5;
+    stale.document!.watch = { watching: true };
+    const fresh = view();
+    fresh.ledger.revision = 8;
+    fresh.document!.watch = { watching: true };
+    const stopped = view();
+    stopped.ledger.revision = 9;
+    stopped.document!.watch = null;
+    const watchedAgain = view();
+    watchedAgain.ledger.revision = 10;
+    watchedAgain.document!.watch = { watching: true };
+    let snapshots = 0;
+    let latest = fresh;
+    invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "set_task_watch") {
+        const enabled = (args as { enabled?: boolean } | undefined)?.enabled;
+        latest = enabled ? watchedAgain : stopped;
+        return latest;
+      }
+      if (command === "workbench_snapshot") {
+        snapshots += 1;
+        return snapshots === 1 ? stale : latest;
+      }
+      return latest;
+    });
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    const stopWatch = await screen.findByRole("button", {
+      name: "在画布停止留意",
+    });
+    await act(async () => {
+      fireEvent.click(stopWatch);
+    });
+    const watchAgain = await screen.findByRole("button", {
+      name: "在画布留意这项任务",
+    });
+    await act(async () => {
+      fireEvent.click(watchAgain);
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "set_task_watch",
+      expect.objectContaining({
+        expectedRevision: 9,
+        enabled: true,
+      }),
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      "set_task_watch",
+      expect.objectContaining({ expectedRevision: 5, enabled: true }),
+    );
+    expect(
+      screen.getByText("已开始留意这项任务。留意不会启动执行。"),
+    ).toBeTruthy();
+    expect(screen.getByText(/正在留意这项任务/)).toBeTruthy();
+    expect(screen.queryByText("证据已绑定")).toBeNull();
+  });
+
+  it("writes a board note with the revision read at save time", async () => {
+    const stale = view();
+    stale.ledger.revision = 5;
+    stale.document!.watch = { watching: true };
+    const fresh = view();
+    fresh.ledger.revision = 9;
+    fresh.document!.notes = [
+      {
+        id: "note-3",
+        author: "数据工程师",
+        body: "画布上补的一句",
+        replies: [],
+      },
+    ];
+    let snapshots = 0;
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "add_task_note") return fresh;
+      if (command === "workbench_snapshot") {
+        snapshots += 1;
+        return snapshots === 1 ? stale : fresh;
+      }
+      return fresh;
+    });
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    expect(
+      await screen.findByText(
+        "正在留意这项任务。留意不会启动执行，也不会生成证据闸门。",
+      ),
+    ).toBeTruthy();
+    expect(await screen.findByLabelText("画布上的证据")).toHaveProperty(
+      "textContent",
+      "尚未生成证据闸门",
+    );
+    fireEvent.change(await screen.findByRole("textbox", { name: "补充留言" }), {
+      target: { value: "画布上补的一句" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "记到这项任务" }));
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "add_task_note",
+      expect.objectContaining({
+        taskId: "task-1",
+        generation: 1,
+        expectedRevision: 9,
+        body: "画布上补的一句",
+      }),
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      "add_task_note",
+      expect.objectContaining({ expectedRevision: 5 }),
+    );
+  });
+
+  it("saves a board note while a focus refresh is still reading", async () => {
+    const base = view();
+    base.ledger.revision = 4;
+    const saved = view();
+    saved.ledger.revision = 5;
+    saved.document!.notes = [
+      {
+        id: "note-1",
+        author: "数据工程师",
+        body: "这条留言写在重新打开前的画布上",
+        replies: [],
+      },
+    ];
+    let snapshots = 0;
+    const pending = {
+      release: () => {},
+    };
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "add_task_note") return saved;
+      if (command === "workbench_snapshot") {
+        snapshots += 1;
+        if (snapshots === 1) return base;
+        if (snapshots === 2) {
+          return new Promise((resolve) => {
+            pending.release = () => resolve(base);
+          });
+        }
+        return saved;
+      }
+      return saved;
+    });
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    fireEvent.change(await screen.findByRole("textbox", { name: "补充留言" }), {
+      target: { value: "这条留言写在重新打开前的画布上" },
+    });
+    window.dispatchEvent(new Event("focus"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "记到这项任务" }));
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "add_task_note",
+      expect.objectContaining({
+        expectedRevision: 5,
+        body: "这条留言写在重新打开前的画布上",
+      }),
+    );
+    pending.release();
+  });
+
+  it("replies on the board with the revision read at save time", async () => {
+    const stale = view();
+    stale.ledger.revision = 5;
+    stale.document!.notes = [
+      {
+        id: "note-1",
+        author: "数据工程师",
+        body: "这条留言只属于当前任务",
+        replies: [],
+      },
+    ];
+    const fresh = view();
+    fresh.ledger.revision = 12;
+    fresh.document!.notes = [
+      {
+        id: "note-1",
+        author: "数据工程师",
+        body: "这条留言只属于当前任务",
+        replies: [
+          {
+            id: "note-1-reply-2",
+            author: "数据工程师",
+            body: "这条回复写在重新打开后的画布上",
+          },
+        ],
+      },
+    ];
+    let snapshots = 0;
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "add_task_note_reply") return fresh;
+      if (command === "workbench_snapshot") {
+        snapshots += 1;
+        return snapshots === 1 ? stale : fresh;
+      }
+      return fresh;
+    });
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "在画布回复note-1" }),
+    );
+    fireEvent.change(screen.getByRole("textbox", { name: "回复note-1" }), {
+      target: { value: "这条回复写在重新打开后的画布上" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "记上这条回复" }));
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "add_task_note_reply",
+      expect.objectContaining({
+        taskId: "task-1",
+        generation: 1,
+        expectedRevision: 12,
+        noteId: "note-1",
+        body: "这条回复写在重新打开后的画布上",
+      }),
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      "add_task_note_reply",
+      expect.objectContaining({ expectedRevision: 5 }),
+    );
+  });
+
+  it("shows the saved discussion on the task board", () => {
+    const html = renderToStaticMarkup(
+      <SavedDiscussion
+        notes={[
+          {
+            id: "note-1",
+            author: "主 Agent",
+            body: "这条留言只属于当前任务",
+            replies: [
+              {
+                id: "note-1-reply-1",
+                author: "主 Agent",
+                body: "这条回复挂在同一条留言下",
+              },
+            ],
+          },
+        ]}
+      />,
+    );
+    expect(html).toContain("这条留言只属于当前任务");
+    expect(html).toContain("这条回复挂在同一条留言下");
+    expect(html).not.toContain("耗时");
+    expect(html).not.toContain("费用");
+  });
+
+  it("opens a saved file from the board with the revision read at that moment", async () => {
+    const stale = view();
+    stale.ledger.revision = 5;
+    const fresh = view();
+    fresh.ledger.revision = 14;
+    let snapshots = 0;
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "preview_task_artifact") {
+        return {
+          id: "artifact-1",
+          sha256: "abc123",
+          content: "这条交付只属于当前任务\n",
+        };
+      }
+      if (command === "workbench_snapshot") {
+        snapshots += 1;
+        return snapshots === 1 ? stale : fresh;
+      }
+      return fresh;
+    });
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    const openFile = await screen.findByRole("button", {
+      name: "在画布查看SQL 草稿",
+    });
+    await act(async () => {
+      fireEvent.click(openFile);
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "preview_task_artifact",
+      expect.objectContaining({
+        taskId: "task-1",
+        generation: 1,
+        expectedRevision: 14,
+        artifactId: "artifact-1",
+      }),
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      "preview_task_artifact",
+      expect.objectContaining({ expectedRevision: 5 }),
+    );
+    expect(
+      (await screen.findByLabelText("画布上的文件内容")).textContent,
+    ).toContain("这条交付只属于当前任务");
+  });
+
+  it("cancels a queued item from the board with the revision read at save time", async () => {
+    const queued = {
+      position: 1,
+      state: "queued",
+      taskId: "task-2",
+      requestId: "request-2",
+      summary: "下一项只登记不执行",
+    };
+    const stale = view();
+    stale.ledger.revision = 5;
+    stale.queue = [queued];
+    const fresh = view();
+    fresh.ledger.revision = 11;
+    fresh.queue = [queued];
+    const cleared = view();
+    cleared.ledger.revision = 12;
+    cleared.queue = [];
+    let snapshots = 0;
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "cancel_queued_workbench_task") return cleared;
+      if (command === "workbench_snapshot") {
+        snapshots += 1;
+        return snapshots === 1 ? stale : fresh;
+      }
+      return fresh;
+    });
+    render(
+      <TaskWorkbench
+        onOpenBoardCard={() => {}}
+        projects={[]}
+        projectBusy={false}
+        projectError={null}
+        draft={emptyPlan()}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onRefreshProjects={() => {}}
+        currentSession={null}
+      />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "取消这项排队" }),
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "确认取消这项排队" }));
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "cancel_queued_workbench_task",
+      expect.objectContaining({
+        taskId: "task-2",
+        requestId: "request-2",
+        expectedRevision: 11,
+      }),
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      "cancel_queued_workbench_task",
+      expect.objectContaining({ expectedRevision: 5 }),
+    );
+    expect(
+      screen.getByText("已取消排队，任务文档和历史记录仍然保留。"),
+    ).toBeTruthy();
+  });
+
+  it("opens a saved board record without inventing tool steps", () => {
+    const filed: string[] = [];
+    render(
+      <BoardRecord
+        nodes={[{ id: "bot-1", name: "汇总 Bot" }]}
+        events={[
+          {
+            id: "1:1:1:start",
+            sequence: 1,
+            attemptId: "1:1:1",
+            stepId: "bot-1",
+            state: "running",
+            summary: "已记录工作流节点执行意图",
+            processIdentity: {
+              pid: 42,
+              executable: "claude.exe",
+              startToken: "token-1",
+            },
+          },
+          {
+            id: "1:1:1:result",
+            sequence: 2,
+            attemptId: "1:1:1",
+            stepId: "bot-1",
+            state: "reported",
+            summary: "汇总已提交",
+            stop: {
+              requested: false,
+              confirmed: true,
+              reason: "进程正常退出，工作流节点完成。",
+            },
+          },
+        ]}
+        onFileResult={(body) => filed.push(body)}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "查看汇总 Bot的已保存记录" }),
+    );
+    const opened = screen.getByLabelText("画布上的本次记录").textContent ?? "";
+    expect(opened).toContain("记录的结果：汇总已提交");
+    expect(opened).toContain("启动进程：claude.exe");
+    expect(opened).not.toContain("这次启动的是检查夹具，不是模型成功。");
+    expect(opened).toContain("停止记录：没有请求停止");
+    expect(opened).toContain("这次记录没有工具级步骤、耗时或费用。");
+    expect(opened).not.toContain("耗时：");
+    fireEvent.click(
+      screen.getByRole("button", { name: "把汇总 Bot的结果记进留言" }),
+    );
+    expect(filed).toEqual(["已保存结果 汇总 Bot：汇总已提交"]);
+  });
+
+  it("shows a duration only when both recorded times are stored", () => {
+    render(
+      <BoardRecord
+        nodes={[{ id: "bot-1", name: "汇总 Bot" }]}
+        events={[
+          {
+            id: "1:1:1:start",
+            sequence: 1,
+            attemptId: "1:1:1",
+            stepId: "bot-1",
+            state: "running",
+            summary: "已记录工作流节点执行意图",
+            startedAtMs: 1_000,
+          },
+          {
+            id: "1:1:1:result",
+            sequence: 2,
+            attemptId: "1:1:1",
+            stepId: "bot-1",
+            state: "reported",
+            summary: "汇总已提交",
+            startedAtMs: 1_000,
+            finishedAtMs: 3_500,
+          },
+        ]}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "查看汇总 Bot的已保存记录" }),
+    );
+    const opened = screen.getByLabelText("画布上的本次记录").textContent ?? "";
+    expect(opened).toContain("没有工具级步骤或费用");
+    expect(opened).toContain("已记录耗时 2500 毫秒");
+    expect(opened).not.toContain("费用：");
+    expect(opened).not.toContain("工具步骤：");
+  });
+
+  it("labels a stored fixture executable as not a model success", () => {
+    render(
+      <BoardRecord
+        nodes={[{ id: "bot-1", name: "汇总 Bot" }]}
+        events={[
+          {
+            id: "1:1:1:start",
+            sequence: 1,
+            attemptId: "1:1:1",
+            stepId: "bot-1",
+            state: "running",
+            summary: "已记录工作流节点执行意图",
+            processIdentity: {
+              pid: 42,
+              executable:
+                "D:\\a\\AgentTerm\\AgentTerm\\scripts\\ci-fixture-cli\\claude.exe",
+              startToken: "token-1",
+            },
+          },
+          {
+            id: "1:1:1:result",
+            sequence: 2,
+            attemptId: "1:1:1",
+            stepId: "bot-1",
+            state: "reported",
+            summary: "汇总已提交",
+          },
+        ]}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "查看汇总 Bot的已保存记录" }),
+    );
+    const opened = screen.getByLabelText("画布上的本次记录").textContent ?? "";
+    expect(opened).toContain("这次启动的是检查夹具，不是模型成功。");
+    expect(opened).not.toContain("模型已成功");
+  });
+
+  it("filters the saved board order by stored text", () => {
+    const events = [
+      {
+        id: "1:1:1:start",
+        sequence: 3,
+        attemptId: "1:1:1",
+        stepId: "bot-1",
+        state: "running" as const,
+        summary: "已记录工作流节点执行意图",
+      },
+      {
+        id: "1:1:1:result",
+        sequence: 4,
+        attemptId: "1:1:1",
+        stepId: "bot-1",
+        state: "reported" as const,
+        summary: "汇总已提交",
+      },
+      {
+        id: "1:1:0:start",
+        sequence: 1,
+        attemptId: "1:1:0",
+        stepId: "worker",
+        state: "running" as const,
+        summary: "已记录工作流节点执行意图，上游已报告：bot-1",
+      },
+      {
+        id: "1:1:0:result",
+        sequence: 2,
+        attemptId: "1:1:0",
+        stepId: "worker",
+        state: "reported" as const,
+        summary: "执行已提交",
+      },
+    ];
+    render(
+      <BoardRecord
+        nodes={[
+          { id: "worker", name: "执行 Bot" },
+          { id: "bot-1", name: "汇总 Bot" },
+        ]}
+        events={events}
+      />,
+    );
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "搜索已保存的执行记录" }),
+      { target: { value: "汇总 Bot" } },
+    );
+    const filtered =
+      screen.getByLabelText("筛选后的执行记录").textContent ?? "";
+    expect(filtered).toContain("汇总 Bot");
+    expect(filtered).not.toContain("执行 Bot");
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "搜索已保存的执行记录" }),
+      { target: { value: "上游已报告：bot-1" } },
+    );
+    const byStop = screen.getByLabelText("筛选后的执行记录").textContent ?? "";
+    expect(byStop).toContain("执行 Bot");
+    expect(byStop).not.toContain("汇总已提交");
+    expect(filtered).toContain("记录的开始：已记录工作流节点执行意图");
+    expect(filtered).not.toContain("耗时");
+  });
+
+  it("shows the saved execution order on the board", () => {
+    const html = renderToStaticMarkup(
+      <BoardRecord
+        nodes={[
+          { id: "worker", name: "执行 Bot" },
+          { id: "bot-1", name: "汇总 Bot" },
+          { id: "reviewer", name: "审查 Bot" },
+        ]}
+        events={[
+          {
+            id: "1:1:1:start",
+            sequence: 3,
+            attemptId: "1:1:1",
+            stepId: "bot-1",
+            state: "running",
+            summary: "已记录工作流节点执行意图",
+          },
+          {
+            id: "1:1:1:result",
+            sequence: 4,
+            attemptId: "1:1:1",
+            stepId: "bot-1",
+            state: "reported",
+            summary: "汇总已提交",
+          },
+          {
+            id: "1:1:0:start",
+            sequence: 1,
+            attemptId: "1:1:0",
+            stepId: "worker",
+            state: "running",
+            summary: "已记录工作流节点执行意图，上游已报告：bot-1",
+          },
+          {
+            id: "1:1:0:result",
+            sequence: 2,
+            attemptId: "1:1:0",
+            stepId: "worker",
+            state: "reported",
+            summary: "执行已提交",
+          },
+        ]}
+      />,
+    );
+    const summary = html.indexOf("汇总 Bot");
+    const worker = html.indexOf("执行 Bot");
+    expect(summary).toBeGreaterThan(-1);
+    expect(worker).toBeGreaterThan(summary);
+    expect(html).toContain("记录的开始：已记录工作流节点执行意图");
+    expect(html).toContain("记录的结果：汇总已提交");
+    expect(html).toContain("一次只执行一个");
+    const returned = renderToStaticMarkup(
+      <BoardRecord
+        nodes={[{ id: "reviewer", name: "审查 Bot", role: "Reviewer" }]}
+        events={[
+          {
+            id: "1:2:0:result",
+            sequence: 2,
+            attemptId: "1:2:0",
+            stepId: "reviewer",
+            state: "failed",
+            summary: "验收不通过",
+          },
+        ]}
+      />,
+    );
+    expect(returned).toContain("此步骤未通过");
+    expect(returned).toContain("验收未通过，已退回");
+    expect(returned).not.toContain("证据已绑定");
+    expect(html).not.toContain("耗时");
+    expect(html).not.toContain("费用");
+  });
+
+  it("lists saved reports by the stored upstream ids", () => {
+    const current = view();
+    current.document!.workflow = {
+      nodes: [
+        { id: "worker", name: "执行 Bot", role: "Worker", cli: "" },
+        { id: "bot-1", name: "汇总 Bot", role: "自定义", cli: "" },
+        { id: "reviewer", name: "审查 Bot", role: "Reviewer", cli: "" },
+      ],
+      edges: [
+        { from: "bot-1", to: "worker" },
+        { from: "worker", to: "reviewer" },
+      ],
+      mode: "serial",
+    };
+    current.document!.events = [
+      {
+        id: "1:1:1:start",
+        sequence: 3,
+        attemptId: "1:1:1",
+        stepId: "bot-1",
+        state: "running",
+        summary: "已记录工作流节点执行意图",
+      },
+      {
+        id: "1:1:1:result",
+        sequence: 4,
+        attemptId: "1:1:1",
+        stepId: "bot-1",
+        state: "reported",
+        summary: "汇总已提交",
+      },
+      {
+        id: "1:1:0:start",
+        sequence: 1,
+        attemptId: "1:1:0",
+        stepId: "worker",
+        state: "running",
+        summary: "已记录工作流节点执行意图，上游已报告：bot-1",
+      },
+      {
+        id: "1:1:0:result",
+        sequence: 2,
+        attemptId: "1:1:0",
+        stepId: "worker",
+        state: "reported",
+        summary: "执行已提交",
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    const section = html.slice(html.indexOf("已保存的上游报告"));
+    const summaryAt = section.indexOf("汇总 Bot");
+    const workerAt = section.indexOf("执行 Bot");
+    expect(summaryAt).toBeGreaterThanOrEqual(0);
+    expect(workerAt).toBeGreaterThan(summaryAt);
+    expect(section).toContain("上游已报告：bot-1");
+    expect(section).toContain("记录的结果：执行已提交");
+    expect(section).not.toContain("耗时");
+    expect(section).not.toContain("费用");
+  });
+
+  it("shows a reviewer rejection as send-back without an evidence gate", () => {
+    const current = view();
+    current.ledger.active!.phase = "recoveryRequired";
+    current.ledger.active!.recoveryRequired = true;
+    current.document!.workflow = {
+      nodes: [
+        { id: "worker", name: "执行 Bot", role: "Worker", cli: "" },
+        { id: "reviewer", name: "审查 Bot", role: "Reviewer", cli: "" },
+      ],
+      edges: [{ from: "worker", to: "reviewer" }],
+      mode: "serial",
+    };
+    current.document!.events = [
+      {
+        id: "1:1:0:result",
+        sequence: 2,
+        attemptId: "1:1:0",
+        stepId: "worker",
+        state: "reported",
+        summary: "执行已提交",
+      },
+      {
+        id: "1:1:1:result",
+        sequence: 4,
+        attemptId: "1:1:1",
+        stepId: "reviewer",
+        state: "failed",
+        summary: "验收不通过：依据不足，退回执行",
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(html).toContain("验收未通过，已退回");
+    expect(html).toContain("证据闸门不会通过");
+    expect(html).toContain("尚未生成证据闸门");
+    expect(html).toContain("尝试 1:1:1");
+    expect(html).not.toContain("证据已绑定");
+    expect(html).not.toContain("结果待核实");
+  });
+
+  it("opens one saved run and returns to the same task", () => {
+    const current = view();
+    current.document!.workflow = {
+      nodes: [
+        { id: "worker", name: "执行 Bot", role: "Worker", cli: "" },
+        { id: "bot-1", name: "汇总 Bot", role: "自定义", cli: "" },
+        { id: "reviewer", name: "审查 Bot", role: "Reviewer", cli: "" },
+      ],
+      edges: [
+        { from: "bot-1", to: "worker" },
+        { from: "worker", to: "reviewer" },
+      ],
+      mode: "serial",
+    };
+    current.document!.events = [
+      {
+        id: "1:1:2:start",
+        sequence: 5,
+        attemptId: "1:1:2",
+        stepId: "reviewer",
+        state: "running",
+        summary: "已记录工作流节点执行意图",
+        processIdentity: {
+          pid: 4242,
+          executable: "C:\\fixture\\claude.exe",
+          startToken: null,
+        },
+      },
+      {
+        id: "1:1:0:result",
+        sequence: 2,
+        attemptId: "1:1:0",
+        stepId: "worker",
+        state: "reported",
+        summary: "执行已提交",
+      },
+      {
+        id: "1:1:1:result",
+        sequence: 4,
+        attemptId: "1:1:1",
+        stepId: "bot-1",
+        state: "reported",
+        summary: "汇总已提交",
+      },
+      {
+        id: "1:1:2:result",
+        sequence: 6,
+        attemptId: "1:1:2",
+        stepId: "reviewer",
+        state: "failed",
+        summary: "验收不通过：依据不足，退回执行",
+        stop: {
+          requested: false,
+          confirmed: true,
+          reason: "验收未通过，已退回",
+        },
+      },
+    ];
+    render(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toContain(
+      "核对 SQL 草稿",
+    );
+    act(() => {
+      screen.getByRole("button", { name: "查看审查 Bot的本次记录" }).click();
+    });
+    const record = screen.getByRole("region", { name: "本次执行记录" });
+    expect(record.textContent).toContain("审查 Bot");
+    expect(record.textContent).toContain(
+      "记录的开始：已记录工作流节点执行意图",
+    );
+    expect(record.textContent).toContain(
+      "记录的结果：验收不通过：依据不足，退回执行",
+    );
+    expect(record.textContent).toContain("验收不通过：依据不足，退回执行");
+    expect(record.textContent).toContain("尝试 1:1:2");
+    expect(record.textContent).toContain(
+      "启动进程：C:\\fixture\\claude.exe。进程号 4242。",
+    );
+    expect(record.textContent).not.toContain("启动标记");
+    expect(record.textContent).toContain(
+      "停止记录：没有请求停止。已确认退出。原因：验收未通过，已退回。",
+    );
+    expect(record.textContent).toContain(
+      "这次记录没有工具级步骤、耗时或费用。",
+    );
+    expect(
+      screen.queryByRole("button", { name: "查看执行 Bot的本次记录" }),
+    ).toBeNull();
+    act(() => {
+      screen.getByRole("button", { name: "返回任务" }).click();
+    });
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toContain(
+      "核对 SQL 草稿",
+    );
+    expect(
+      screen.getByRole("button", { name: "查看执行 Bot的本次记录" }),
+    ).toBeTruthy();
+    act(() => {
+      fireEvent.change(screen.getByLabelText("搜索执行记录"), {
+        target: { value: "依据不足" },
+      });
+    });
+    expect(
+      screen.queryByRole("button", { name: "查看执行 Bot的本次记录" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "查看审查 Bot的本次记录" }),
+    ).toBeTruthy();
+    act(() => {
+      fireEvent.change(screen.getByLabelText("搜索执行记录"), {
+        target: { value: "不存在的记录" },
+      });
+    });
+    expect(screen.getByText("没有匹配的执行记录")).toBeTruthy();
+  });
+
+  it("shows a note bound to this task and does not treat it as evidence", () => {
+    const current = view();
+    const saved = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(saved).toContain("还没有留给这项任务的话");
+    expect(saved).toContain("这不是执行记录，也不会让证据闸门通过");
+    expect(saved).toContain("尚未生成证据闸门");
+    current.document!.notes = [
+      {
+        id: "note-1",
+        author: "数据工程师",
+        body: "先核对依据，再决定是否重做。",
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(html).toContain("先核对依据，再决定是否重做。");
+    expect(html).toContain("note-1");
+    expect(html).toContain("尚未生成证据闸门");
+    expect(html).not.toContain("证据已绑定");
+    const onAddNote = vi.fn();
+    render(
+      <TaskCard
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        onAddNote={onAddNote}
+      />,
+    );
+    act(() => {
+      fireEvent.change(screen.getByLabelText("留给这项任务的话"), {
+        target: { value: "第二条只属于这项任务" },
+      });
+    });
+    act(() => {
+      screen.getByRole("button", { name: "保存留言" }).click();
+    });
+    expect(onAddNote).toHaveBeenCalledWith("第二条只属于这项任务");
+  });
+
+  it("saves a reply under one note without writing an evidence gate", () => {
+    const current = view();
+    current.document!.notes = [
+      {
+        id: "note-1",
+        author: "数据工程师",
+        body: "先核对依据",
+        replies: [
+          {
+            id: "note-1-reply-1",
+            author: "数据工程师",
+            body: "同意先核对依据。",
+          },
+        ],
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(html).toContain("同意先核对依据。");
+    expect(html).toContain("note-1-reply-1");
+    expect(html).toContain("尚未生成证据闸门");
+    expect(html).not.toContain("证据已绑定");
+    const onReply = vi.fn();
+    render(
+      <TaskCard
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        onReply={onReply}
+      />,
+    );
+    act(() => {
+      screen.getByRole("button", { name: "回复note-1" }).click();
+    });
+    act(() => {
+      fireEvent.change(screen.getByLabelText("回复这条留言"), {
+        target: { value: "再补一条依据。" },
+      });
+    });
+    act(() => {
+      screen.getByRole("button", { name: "保存回复" }).click();
+    });
+    expect(onReply).toHaveBeenCalledWith("note-1", "再补一条依据。");
+  });
+
+  it("keeps local attention on the task without an evidence gate", () => {
+    const current = view();
+    const empty = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(empty).toContain("还没有留意这项任务");
+    expect(empty).toContain("尚未生成证据闸门");
+    current.document!.watch = { watching: true };
+    const html = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(html).toContain("正在留意这项任务");
+    expect(html).toContain("不会生成证据闸门");
+    expect(html).not.toContain("证据已绑定");
+    const onWatch = vi.fn();
+    render(
+      <TaskCard
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        onWatch={onWatch}
+      />,
+    );
+    act(() => {
+      screen.getByRole("button", { name: "停止留意" }).click();
+    });
+    expect(onWatch).toHaveBeenCalledWith(false);
+  });
+
+  it("registers the next item without starting execution", () => {
+    const onRegister = vi.fn();
+    render(<QueueRegistration busy={false} onRegister={onRegister} />);
+    expect(
+      screen.getByText("只进入队列，不占用当前执行位置，也不开始执行。"),
+    ).toBeTruthy();
+    act(() => {
+      fireEvent.change(screen.getByLabelText("下一项要做什么"), {
+        target: { value: "下一项只登记不执行" },
+      });
+    });
+    act(() => {
+      screen.getByRole("button", { name: "登记到队列，不开始执行" }).click();
+    });
+    expect(onRegister).toHaveBeenCalledWith("下一项只登记不执行");
+    expect(screen.queryByRole("button", { name: "开始受控执行" })).toBeNull();
+  });
+
+  it("saves a paused automation without treating it as a run", () => {
+    const current = view();
+    current.document!.automation = {
+      scheduleId: "sched-1",
+      name: "暂停核对",
+      enabled: false,
+    };
+    const html = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(html).toContain("已保存暂停自动化 暂停核对");
+    expect(html).toContain("不会自动执行");
+    expect(html).toContain("正在读取这条自动化的调度记录");
+    expect(html).not.toContain("每 1 小时");
+    expect(html).not.toContain("证据已绑定");
+    const stored = renderToStaticMarkup(
+      <TaskCard
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        boundSchedule={{
+          id: "sched-1",
+          name: "暂停核对",
+          projectPath: "D:\\project",
+          toolId: "claude",
+          model: null,
+          prompt: "核对界面是否能保存任务",
+          intervalMinutes: 60,
+          schedule: { kind: "interval", minutes: 60 },
+          timeoutMinutes: 10,
+          enabled: false,
+          nextRunAtMs: 1,
+          runs: [],
+        }}
+      />,
+    );
+    expect(stored).toContain("触发：每 1 小时");
+    expect(stored).toContain("执行者：Claude Code");
+    expect(stored).toContain("项目：D:\\project");
+    expect(stored).toContain("还没有运行记录");
+    expect(stored).not.toContain("运行这一次");
+    expect(stored).not.toContain("证据已绑定");
+    const ran = renderToStaticMarkup(
+      <TaskCard
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        boundSchedule={{
+          id: "sched-1",
+          name: "暂停核对",
+          projectPath: "D:\\project",
+          toolId: "claude",
+          model: null,
+          prompt: "核对界面是否能保存任务",
+          intervalMinutes: 60,
+          schedule: { kind: "interval", minutes: 60 },
+          timeoutMinutes: 10,
+          enabled: false,
+          nextRunAtMs: 1,
+          runs: [
+            {
+              startedAtMs: 10,
+              finishedAtMs: 20,
+              status: "失败",
+              exitCode: null,
+              output: "未安装所选工具",
+            },
+          ],
+        }}
+      />,
+    );
+    expect(ran).toContain("已有运行记录。状态：失败。退出码：没有。");
+    expect(ran).toContain("输出：未安装所选工具。");
+    expect(ran).toContain("定时仍是关闭的。");
+    expect(ran).not.toContain("运行这一次");
+    const onRunAutomation = vi.fn();
+    render(
+      <TaskCard
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        onRunAutomation={onRunAutomation}
+        boundSchedule={{
+          id: "sched-1",
+          name: "暂停核对",
+          projectPath: "D:\\project",
+          toolId: "claude",
+          model: null,
+          prompt: "核对界面是否能保存任务",
+          intervalMinutes: 60,
+          schedule: { kind: "interval", minutes: 60 },
+          timeoutMinutes: 10,
+          enabled: false,
+          nextRunAtMs: 1,
+          runs: [],
+        }}
+      />,
+    );
+    act(() => {
+      screen.getByRole("button", { name: "运行这一次" }).click();
+    });
+    expect(onRunAutomation).toHaveBeenCalledOnce();
+    const onSaveAutomation = vi.fn();
+    render(
+      <TaskCard
+        view={view()}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        onSaveAutomation={onSaveAutomation}
+      />,
+    );
+    act(() => {
+      fireEvent.change(screen.getByLabelText("自动化名称"), {
+        target: { value: "暂停核对" },
+      });
+    });
+    act(() => {
+      screen.getByRole("button", { name: "保存暂停的自动化" }).click();
+    });
+    expect(onSaveAutomation).toHaveBeenCalledWith("暂停核对");
+  });
+
   it("renders a separate FIFO queue slice without bypass actions", () => {
     const html = renderToStaticMarkup(
       <QueueList
@@ -626,6 +2205,8 @@ describe("task workbench", () => {
       />,
     );
     expect(html).toContain("开始受控执行");
+    expect(html).toContain("保存计划不会派发");
+    expect(html).toContain("登记到队列不是派发");
     expect(html).toContain("当前终端不会被接管");
 
     const codexHtml = renderToStaticMarkup(
@@ -638,6 +2219,68 @@ describe("task workbench", () => {
       />,
     );
     expect(codexHtml).not.toContain("开始受控执行");
+  });
+  it("starts controlled execution from the create-and-dispatch steps", () => {
+    const onDispatch = vi.fn();
+    const current = view();
+    current.ledger.active!.phase = "reserved";
+    current.document!.sessionLink = {
+      id: "session-1",
+      toolId: "claude",
+      toolName: "Claude Code",
+      projectPath: "/project",
+    };
+    render(
+      <TaskCard
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        currentSession={{
+          id: "session-1",
+          toolId: "claude",
+          toolName: "Claude Code",
+          projectPath: "/project",
+        }}
+        onDispatch={onDispatch}
+      />,
+    );
+    const panel = screen.getByRole("region", { name: "创建与派发" });
+    expect(panel.textContent).toContain("保存计划不会派发");
+    expect(panel.textContent).toContain("登记到队列不是派发");
+    act(() => {
+      screen.getByRole("button", { name: "开始受控执行" }).click();
+    });
+    expect(onDispatch).toHaveBeenCalledTimes(1);
+  });
+  it("saves a delivery file version from the reserved task", () => {
+    const onReference = vi.fn();
+    const current = view();
+    current.ledger.active!.phase = "reserved";
+    current.ledger.active!.recoveryRequired = false;
+    current.document!.artifacts = [];
+    render(
+      <TaskCard
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        onReference={onReference}
+      />,
+    );
+    expect(screen.getByText("还没有交付文件")).toBeTruthy();
+    act(() => {
+      fireEvent.change(screen.getByLabelText("文件路径"), {
+        target: { value: "check.md" },
+      });
+      fireEvent.change(screen.getByLabelText("显示名称"), {
+        target: { value: "界面核对记录" },
+      });
+    });
+    act(() => {
+      screen.getByRole("button", { name: "保存文件版本" }).click();
+    });
+    expect(onReference).toHaveBeenCalledWith("check.md", "界面核对记录");
   });
   it("recovery keeps read access but hides reference and cancellation actions", () => {
     const current = view();
@@ -717,6 +2360,53 @@ describe("task workbench", () => {
     );
     expect(ready).toContain("已确认退出");
     expect(ready).toContain("核实并接回任务");
+    const onResumeAfterRecovery = vi.fn();
+    render(
+      <TaskCard
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        onResumeAfterRecovery={onResumeAfterRecovery}
+      />,
+    );
+    act(() => {
+      screen.getByRole("button", { name: "核实并接回任务" }).click();
+    });
+    expect(onResumeAfterRecovery).toHaveBeenCalledOnce();
+  });
+  it("revises the plan after take-back without offering dispatch", () => {
+    const onRevisePlan = vi.fn();
+    const current = view();
+    current.ledger.active!.phase = "recoveredReserved";
+    current.ledger.active!.recoveryRequired = false;
+    render(
+      <TaskCard
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        onRevisePlan={onRevisePlan}
+      />,
+    );
+    expect(
+      screen.getByRole("form", { name: "修订计划" }).textContent,
+    ).toContain("保存修订不会派发");
+    act(() => {
+      fireEvent.change(screen.getByLabelText("修订后的目标"), {
+        target: { value: "修订后的目标只留在这项任务" },
+      });
+      fireEvent.change(screen.getByLabelText("修订后的范围"), {
+        target: { value: "修订范围不派发" },
+      });
+    });
+    act(() => {
+      screen.getByRole("button", { name: "保存修订，不派发" }).click();
+    });
+    expect(onRevisePlan).toHaveBeenCalledWith(
+      "修订后的目标只留在这项任务",
+      "修订范围不派发",
+    );
   });
   it("offers an explicit completed-task release and launch-uncertain manual exit", () => {
     const completed = view();

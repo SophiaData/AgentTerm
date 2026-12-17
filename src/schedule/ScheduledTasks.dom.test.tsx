@@ -108,6 +108,33 @@ describe("ScheduledTasks interactions", () => {
     expect(screen.queryByText(/定时任务操作失败/)).toBeNull();
   });
 
+  it("shows a deferred run as not started and does not invent duration or cost", async () => {
+    invoke.mockResolvedValueOnce([
+      [
+        {
+          ...task,
+          enabled: true,
+          approvalPending: false,
+          runs: [
+            {
+              startedAtMs: 20,
+              finishedAtMs: 20,
+              status: "未启动",
+              exitCode: null,
+              output: "主任务还在执行，这一次没有启动。",
+            },
+          ],
+        },
+      ],
+      null,
+    ]);
+    render(<ScheduledTasks onClose={vi.fn()} onNotice={vi.fn()} />);
+    expect(await screen.findByText(/最近 未启动/)).toBeTruthy();
+    expect(screen.getByText("主任务还在执行，这一次没有启动。")).toBeTruthy();
+    expect(screen.queryByText(/耗时/)).toBeNull();
+    expect(screen.queryByText(/费用/)).toBeNull();
+  });
+
   it("offers a stop action while a run is in flight", async () => {
     invoke
       .mockResolvedValueOnce([

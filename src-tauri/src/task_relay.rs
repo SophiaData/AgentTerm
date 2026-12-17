@@ -159,6 +159,7 @@ struct Envelope {
 pub enum RelayError {
     InvalidPlan,
     CliUnavailable,
+    RejectedCli,
     NativeBinaryRequired,
     Stale,
     RecoveryNotSafe(String),
@@ -438,6 +439,15 @@ fn run_recorded_workflow(
     {
         return Err(RelayError::Stale);
     }
+    let mode = workflow.mode.trim();
+    if !mode.is_empty() && mode != "serial" && mode != "manual" {
+        return Ok(Outcome {
+            worker: None,
+            reviewer: None,
+            issue: Some(RelayError::InvalidPlan),
+            snapshot: before,
+        });
+    }
     let snapshot = phase(ledger, ticket, &before, Phase::Running)?;
     let mut indegree = workflow
         .nodes
@@ -447,11 +457,14 @@ fn run_recorded_workflow(
     for edge in &workflow.edges {
         *indegree.get_mut(&edge.to).ok_or(RelayError::InvalidPlan)? += 1;
     }
-    let mut ready = indegree
+    // Saved node order, one at a time. Hash map order would pick a different
+    // root on each run. Parallel execution is not implemented.
+    let mut ready = workflow
+        .nodes
         .iter()
-        .filter(|(_, degree)| **degree == 0)
-        .map(|(id, _)| id.clone())
-        .collect::<Vec<_>>();
+        .filter(|node| indegree.get(&node.id).copied() == Some(0))
+        .map(|node| node.id.clone())
+        .collect::<std::collections::VecDeque<_>>();
     let mut reports = std::collections::HashMap::<String, Report>::new();
     let mut sessions = std::collections::HashSet::new();
     let mut outcome = Outcome {
@@ -460,7 +473,7 @@ fn run_recorded_workflow(
         issue: None,
         snapshot,
     };
-    while let Some(node_id) = ready.pop() {
+    while let Some(node_id) = ready.pop_front() {
         let node = workflow
             .nodes
             .iter()
@@ -481,13 +494,41 @@ fn run_recorded_workflow(
             .checked_mul(256)
             .and_then(|v| v.checked_add((index as u64) * 2))
             .ok_or(RelayError::InvalidPlan)?;
+        let reported_upstream = workflow
+            .edges
+            .iter()
+            .filter(|edge| edge.to == node.id && reports.contains_key(&edge.from))
+            .map(|edge| edge.from.as_str())
+            .collect::<Vec<_>>();
+        let mut summary = if reported_upstream.is_empty() {
+            "已记录工作流节点执行意图".to_string()
+        } else {
+            format!(
+                "已记录工作流节点执行意图，上游已报告：{}",
+                reported_upstream.join("、")
+            )
+        };
+        if workflow
+            .squad
+            .as_ref()
+            .is_some_and(|squad| squad.members.iter().any(|member| member == &node.id))
+        {
+            let name = workflow
+                .squad
+                .as_ref()
+                .map(|squad| squad.name.as_str())
+                .unwrap_or("");
+            summary.push_str(&format!("，本机小队：{name}"));
+        }
         let start = AttemptEvent {
             id: format!("{dispatch}:start"),
             sequence: event_sequence,
             attempt_id: dispatch.clone(),
             step_id: node.id.clone(),
             state: AttemptState::Running,
-            summary: "已记录工作流节点执行意图".into(),
+            summary,
+            started_at_ms: None,
+            finished_at_ms: None,
             process_identity: None,
             stop: None,
         };
@@ -510,10 +551,28 @@ fn run_recorded_workflow(
             "response_contract=",
             &format!("上游节点报告：{}\nresponse_contract=", upstream),
         );
-        let cli = if node.cli.eq_ignore_ascii_case("cursor") {
-            Cli::Cursor
-        } else {
-            Cli::Claude
+        let Some(cli) = known_cli(&node.cli) else {
+            outcome.snapshot = phase_from_current(ledger, ticket, Phase::RecoveryRequired)?;
+            store
+                .record(AttemptEvent {
+                    id: format!("{dispatch}:result"),
+                    sequence: event_sequence + 1,
+                    attempt_id: dispatch,
+                    step_id: node.id.clone(),
+                    state: AttemptState::Unknown,
+                    summary: refused_cli_summary(&node.cli),
+                    started_at_ms: None,
+                    finished_at_ms: None,
+                    process_identity: None,
+                    stop: Some(StopEvidence {
+                        requested: false,
+                        confirmed: true,
+                        reason: "没有启动进程。".into(),
+                    }),
+                })
+                .map_err(RelayError::Document)?;
+            outcome.issue = Some(RelayError::RejectedCli);
+            return Ok(outcome);
         };
         let binary = if cli == Cli::Cursor {
             &binaries[1]
@@ -540,6 +599,7 @@ fn run_recorded_workflow(
         } else {
             process_result.and_then(|bytes| parse(&bytes, ticket, role, &dispatch))
         };
+        let (started_at_ms, finished_at_ms) = observed_bounds(store, &format!("{dispatch}:start"));
         let (report, session) = match result {
             Ok(value) => value,
             Err(error) => {
@@ -552,6 +612,8 @@ fn run_recorded_workflow(
                         step_id: node.id.clone(),
                         state: AttemptState::Unknown,
                         summary: format!("结果待核实：{error:?}"),
+                        started_at_ms,
+                        finished_at_ms,
                         process_identity: None,
                         stop: Some(stop_evidence(&error)),
                     })
@@ -570,6 +632,8 @@ fn run_recorded_workflow(
                     step_id: node.id.clone(),
                     state: AttemptState::Unknown,
                     summary: "节点复用了已有会话，不能作为独立执行".into(),
+                    started_at_ms,
+                    finished_at_ms,
                     process_identity: None,
                     stop: Some(StopEvidence {
                         requested: false,
@@ -582,6 +646,7 @@ fn run_recorded_workflow(
             return Ok(outcome);
         }
         let blocked = report.status == ReportStatus::Blocked;
+        let rejected = role == Role::Reviewer && report.status == ReportStatus::Fail;
         let state = match report.status {
             ReportStatus::Blocked => AttemptState::Blocked,
             ReportStatus::Fail => AttemptState::Failed,
@@ -595,11 +660,17 @@ fn run_recorded_workflow(
                 step_id: node.id.clone(),
                 state,
                 summary: report.summary.clone(),
+                started_at_ms,
+                finished_at_ms,
                 process_identity: None,
                 stop: Some(StopEvidence {
                     requested: false,
                     confirmed: true,
-                    reason: "进程正常退出，工作流节点完成".into(),
+                    reason: if rejected {
+                        "验收未通过，已退回".into()
+                    } else {
+                        "进程正常退出，工作流节点完成".into()
+                    },
                 }),
             })
             .map_err(RelayError::Document)?;
@@ -610,14 +681,14 @@ fn run_recorded_workflow(
             outcome.reviewer = Some(report.clone());
         }
         reports.insert(node.id.clone(), report);
-        if blocked {
+        if blocked || rejected {
             break;
         }
         for edge in workflow.edges.iter().filter(|edge| edge.from == node.id) {
             let degree = indegree.get_mut(&edge.to).ok_or(RelayError::InvalidPlan)?;
             *degree -= 1;
             if *degree == 0 {
-                ready.push(edge.to.clone());
+                ready.push_back(edge.to.clone());
             }
         }
     }
@@ -631,10 +702,41 @@ fn run_recorded_workflow(
         } else {
             return Err(RelayError::InvalidPlan);
         }
-    } else {
+    } else if workflow.nodes.iter().all(|node| {
+        let Some(report) = reports.get(&node.id) else {
+            return false;
+        };
+        if node.role.eq_ignore_ascii_case("reviewer") {
+            report.status == ReportStatus::Pass
+        } else {
+            report.status == ReportStatus::Ready
+        }
+    }) {
         outcome.snapshot = phase(ledger, ticket, &outcome.snapshot, Phase::WaitingInput)?;
+        // Every node returned its own report. An unknown or missing node never
+        // reaches this branch, so it cannot receive a passing evidence gate.
+        store
+            .record_evidence("evidence-gate-v1", true, true)
+            .map_err(RelayError::Document)?;
+    } else {
+        outcome.snapshot = phase_from_current(ledger, ticket, Phase::RecoveryRequired)?;
     }
     Ok(outcome)
+}
+
+fn observed_bounds(store: &DocumentStore, start_id: &str) -> (Option<u64>, Option<u64>) {
+    let started = store.snapshot().ok().and_then(|document| {
+        document
+            .events
+            .iter()
+            .find(|event| event.id == start_id)
+            .and_then(|event| event.started_at_ms)
+    });
+    let finished = started.and_then(|start| {
+        let now = crate::task_document::observed_millis();
+        (now > 0 && now >= start).then_some(now)
+    });
+    (started, finished)
 }
 
 fn ensure_stop_request(store: &DocumentStore, event_id: &str) -> bool {
@@ -853,6 +955,8 @@ fn run_observed_with_start(
                 step_id: step.into(),
                 state: AttemptState::Running,
                 summary: "已记录执行意图，等待进程结果".into(),
+                started_at_ms: None,
+                finished_at_ms: None,
                 process_identity: None,
                 stop: None,
             };
@@ -883,6 +987,8 @@ fn run_observed_with_start(
                         step_id: step.into(),
                         state: AttemptState::Unknown,
                         summary: format!("结果待核实：{error:?}"),
+                        started_at_ms: None,
+                        finished_at_ms: None,
                         process_identity: None,
                         stop: Some(stop_evidence(&error)),
                     })?;
@@ -899,6 +1005,8 @@ fn run_observed_with_start(
                     step_id: step.into(),
                     state: AttemptState::Unknown,
                     summary: "审查复用了执行会话，不能作为独立验收".into(),
+                    started_at_ms: None,
+                    finished_at_ms: None,
                     process_identity: None,
                     stop: Some(StopEvidence {
                         requested: false,
@@ -921,6 +1029,8 @@ fn run_observed_with_start(
                     _ => AttemptState::Reported,
                 },
                 summary: report.summary.clone(),
+                started_at_ms: None,
+                finished_at_ms: None,
                 process_identity: None,
                 stop: Some(StopEvidence {
                     requested: false,
@@ -977,6 +1087,27 @@ fn stop_evidence(error: &RelayError) -> StopEvidence {
             format!("进程停止状态待核实：{error:?}")
         },
     }
+}
+
+fn known_cli(value: &str) -> Option<Cli> {
+    let value = value.trim();
+    if value.is_empty() || value.eq_ignore_ascii_case("claude") {
+        Some(Cli::Claude)
+    } else if value.eq_ignore_ascii_case("cursor") {
+        Some(Cli::Cursor)
+    } else {
+        None
+    }
+}
+
+fn refused_cli_summary(value: &str) -> String {
+    let shown: String = value
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(40)
+        .collect();
+    format!("节点指定的执行者「{shown}」不在允许范围内，没有启动进程。")
 }
 
 fn prompt(
@@ -1056,6 +1187,8 @@ fn parse(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     fn fixture() -> (Ledger, Ticket, Plan, [PathBuf; 2]) {
@@ -1132,6 +1265,174 @@ fn main() {
             assert!(output.status.success(), "fixture compile: {}", String::from_utf8_lossy(&output.stderr));
             binary
         }).clone()
+    }
+    fn exiting_fixture() -> PathBuf {
+        static BINARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        BINARY
+            .get_or_init(|| {
+                let name = format!(
+                    "agentterm-exit-fixture-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos()
+                );
+                let source = std::env::temp_dir().join(format!("{name}.rs"));
+                let binary = source.with_extension(if cfg!(windows) { "exe" } else { "bin" });
+                std::fs::write(&source, "fn main() { std::process::exit(1); }\n").unwrap();
+                let output = std::process::Command::new(
+                    std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()),
+                )
+                .args([
+                    "--edition",
+                    "2024",
+                    "--crate-name",
+                    "agentterm_exit_fixture",
+                ])
+                .arg(&source)
+                .arg("-o")
+                .arg(&binary)
+                .output()
+                .unwrap();
+                assert!(
+                    output.status.success(),
+                    "exit fixture compile: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                binary
+            })
+            .clone()
+    }
+    fn rejecting_fixture() -> PathBuf {
+        static BINARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        BINARY
+            .get_or_init(|| {
+                let name = format!(
+                    "agentterm-reject-fixture-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos()
+                );
+                let source = std::env::temp_dir().join(format!("{name}.rs"));
+                let binary = source.with_extension(if cfg!(windows) { "exe" } else { "bin" });
+                std::fs::write(
+                    &source,
+                    r#"
+use std::io::{Read, Write};
+fn main() {
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input).unwrap();
+    let mut report = input.rsplit_once("response_contract=").unwrap().1.trim().to_string();
+    if report.contains("\"role\":\"reviewer\"") {
+        report = report
+            .replace("\"status\":\"pass\"", "\"status\":\"fail\"")
+            .replace(
+                "说明依据与限制；无法完成用 blocked，验收不通过用 fail",
+                "验收不通过：依据不足，退回执行",
+            );
+    }
+    let session = report
+        .split("\"dispatch_id\":\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap();
+    write!(
+        std::io::stdout(),
+        "{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"{session}\",\"result\":{report:?}}}"
+    )
+    .unwrap();
+}
+"#,
+                )
+                .unwrap();
+                let output = std::process::Command::new(
+                    std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()),
+                )
+                .args([
+                    "--edition",
+                    "2024",
+                    "--crate-name",
+                    "agentterm_reject_fixture",
+                ])
+                .arg(&source)
+                .arg("-o")
+                .arg(&binary)
+                .output()
+                .unwrap();
+                assert!(
+                    output.status.success(),
+                    "reject fixture compile: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                binary
+            })
+            .clone()
+    }
+    fn branch_exit_fixture() -> PathBuf {
+        static BINARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        BINARY
+            .get_or_init(|| {
+                let name = format!(
+                    "agentterm-branch-fixture-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos()
+                );
+                let source = std::env::temp_dir().join(format!("{name}.rs"));
+                let binary = source.with_extension(if cfg!(windows) { "exe" } else { "bin" });
+                std::fs::write(
+                    &source,
+                    r#"
+use std::io::{Read, Write};
+fn main() {
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input).unwrap();
+    let report = input.rsplit_once("response_contract=").unwrap().1.trim().to_string();
+    let dispatch = report
+        .split("\"dispatch_id\":\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or("");
+    if dispatch.ends_with(":0") {
+        std::process::exit(1);
+    }
+    let session = format!("fixture-{dispatch}");
+    write!(
+        std::io::stdout(),
+        "{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"{session}\",\"result\":{report:?}}}"
+    )
+    .unwrap();
+}
+"#,
+                )
+                .unwrap();
+                let output = std::process::Command::new(
+                    std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()),
+                )
+                .args([
+                    "--edition",
+                    "2024",
+                    "--crate-name",
+                    "agentterm_branch_fixture",
+                ])
+                .arg(&source)
+                .arg("-o")
+                .arg(&binary)
+                .output()
+                .unwrap();
+                assert!(
+                    output.status.success(),
+                    "branch fixture compile: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                binary
+            })
+            .clone()
     }
     fn request(spec: &ProcessSpec) -> String {
         if spec.input.is_empty() {
@@ -1605,12 +1906,16 @@ fn main() {
                         name: "Worker".into(),
                         role: "Worker".into(),
                         cli: "claude".into(),
+                        x: None,
+                        y: None,
                     },
                     crate::task_document::WorkflowNode {
                         id: "reviewer".into(),
                         name: "Reviewer".into(),
                         role: "Reviewer".into(),
                         cli: "cursor".into(),
+                        x: None,
+                        y: None,
                     },
                 ],
                 edges: vec![crate::task_document::WorkflowEdge {
@@ -1618,6 +1923,7 @@ fn main() {
                     to: "reviewer".into(),
                 }],
                 mode: "serial".into(),
+                squad: None,
             })
             .unwrap();
         let binary = native_fixture();
@@ -1642,9 +1948,673 @@ fn main() {
                 .collect::<Vec<_>>(),
             vec!["worker", "worker", "reviewer", "reviewer"]
         );
+        for event in document
+            .events
+            .iter()
+            .filter(|event| event.state != AttemptState::Running)
+        {
+            let start = event.started_at_ms.expect("进程启动时间已记下");
+            let finish = event.finished_at_ms.expect("进程结束时间已记下");
+            assert!(start > 0 && finish >= start);
+        }
         assert_eq!(
             ledger.snapshot().unwrap().active.unwrap().phase,
             Phase::WaitingInput
+        );
+        assert_eq!(
+            document
+                .evidence
+                .as_ref()
+                .map(|gate| gate.checker_version.as_str()),
+            Some("evidence-gate-v1")
+        );
+    }
+
+    #[test]
+    fn recorded_workflow_runs_ready_roots_in_saved_order() {
+        let (ledger, ticket, plan, _) = fixture();
+        let root = plan.project_dir.canonicalize().unwrap();
+        let store = DocumentStore::at(&root, &ticket.task_id, ticket.generation).unwrap();
+        store
+            .create(crate::task_document::TaskPlan {
+                task_id: ticket.task_id.clone(),
+                generation: ticket.generation,
+                project_id: root.to_string_lossy().into_owned(),
+                goal: plan.goal.clone(),
+                owner: "owner".into(),
+                scope: "local".into(),
+                output_dir: root.to_string_lossy().into_owned(),
+                steps: vec![
+                    crate::task_document::Step {
+                        id: "worker".into(),
+                        title: "worker".into(),
+                        assignee: "worker".into(),
+                    },
+                    crate::task_document::Step {
+                        id: "reviewer".into(),
+                        title: "reviewer".into(),
+                        assignee: "reviewer".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        store
+            .set_workflow(WorkflowSpec {
+                nodes: vec![
+                    crate::task_document::WorkflowNode {
+                        id: "root-b".into(),
+                        name: "Later name".into(),
+                        role: "Worker".into(),
+                        cli: "claude".into(),
+                        x: None,
+                        y: None,
+                    },
+                    crate::task_document::WorkflowNode {
+                        id: "root-a".into(),
+                        name: "Earlier name".into(),
+                        role: "Worker".into(),
+                        cli: "cursor".into(),
+                        x: None,
+                        y: None,
+                    },
+                ],
+                edges: Vec::new(),
+                mode: "serial".into(),
+                squad: None,
+            })
+            .unwrap();
+        let binary = native_fixture();
+        let outcome = run_recorded_with_control_with_binaries(
+            &ledger,
+            &ticket,
+            &plan,
+            &store,
+            &[binary.clone(), binary],
+            ProcessControl::new(),
+        )
+        .unwrap();
+        assert!(outcome.issue.is_none());
+        let document = store.snapshot().unwrap();
+        let steps = document
+            .events
+            .iter()
+            .map(|event| event.step_id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(steps, vec!["root-b", "root-b", "root-a", "root-a"]);
+        let first_done = document
+            .events
+            .iter()
+            .position(|event| event.step_id == "root-b" && event.state != AttemptState::Running)
+            .expect("第一个节点先返回");
+        let second_start = document
+            .events
+            .iter()
+            .position(|event| event.step_id == "root-a" && event.state == AttemptState::Running)
+            .expect("第二个节点随后启动");
+        assert!(first_done < second_start);
+        assert_eq!(
+            ledger.snapshot().unwrap().active.unwrap().phase,
+            Phase::WaitingInput
+        );
+    }
+
+    #[test]
+    fn recorded_workflow_unknown_exit_does_not_write_evidence() {
+        let (ledger, ticket, plan, _) = fixture();
+        let root = plan.project_dir.canonicalize().unwrap();
+        let store = DocumentStore::at(&root, &ticket.task_id, ticket.generation).unwrap();
+        store
+            .create(crate::task_document::TaskPlan {
+                task_id: ticket.task_id.clone(),
+                generation: ticket.generation,
+                project_id: root.to_string_lossy().into_owned(),
+                goal: plan.goal.clone(),
+                owner: "owner".into(),
+                scope: "local".into(),
+                output_dir: root.to_string_lossy().into_owned(),
+                steps: vec![
+                    crate::task_document::Step {
+                        id: "worker".into(),
+                        title: "worker".into(),
+                        assignee: "worker".into(),
+                    },
+                    crate::task_document::Step {
+                        id: "reviewer".into(),
+                        title: "reviewer".into(),
+                        assignee: "reviewer".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        store
+            .set_workflow(WorkflowSpec {
+                nodes: vec![
+                    crate::task_document::WorkflowNode {
+                        id: "worker".into(),
+                        name: "Worker".into(),
+                        role: "Worker".into(),
+                        cli: "claude".into(),
+                        x: None,
+                        y: None,
+                    },
+                    crate::task_document::WorkflowNode {
+                        id: "reviewer".into(),
+                        name: "Reviewer".into(),
+                        role: "Reviewer".into(),
+                        cli: "claude".into(),
+                        x: None,
+                        y: None,
+                    },
+                ],
+                edges: vec![crate::task_document::WorkflowEdge {
+                    from: "worker".into(),
+                    to: "reviewer".into(),
+                }],
+                mode: "serial".into(),
+                squad: None,
+            })
+            .unwrap();
+        let binary = exiting_fixture();
+        let outcome = run_recorded_with_control_with_binaries(
+            &ledger,
+            &ticket,
+            &plan,
+            &store,
+            &[binary.clone(), binary],
+            ProcessControl::new(),
+        )
+        .unwrap();
+        assert!(outcome.issue.is_some());
+        let document = store.snapshot().unwrap();
+        assert!(document.evidence.is_none());
+        assert!(
+            document
+                .events
+                .iter()
+                .any(|event| { event.step_id == "worker" && event.state == AttemptState::Unknown })
+        );
+        assert!(
+            !document
+                .events
+                .iter()
+                .any(|event| event.step_id == "reviewer" && event.state == AttemptState::Reported)
+        );
+        assert_eq!(
+            ledger.snapshot().unwrap().active.unwrap().phase,
+            Phase::RecoveryRequired
+        );
+    }
+
+    #[test]
+    fn recorded_workflow_non_serial_mode_does_not_start_a_process() {
+        let (ledger, ticket, plan, binaries) = fixture();
+        let root = plan.project_dir.canonicalize().unwrap();
+        let store = DocumentStore::at(&root, &ticket.task_id, ticket.generation).unwrap();
+        store
+            .create(crate::task_document::TaskPlan {
+                task_id: ticket.task_id.clone(),
+                generation: ticket.generation,
+                project_id: root.to_string_lossy().into_owned(),
+                goal: plan.goal.clone(),
+                owner: "owner".into(),
+                scope: "local".into(),
+                output_dir: root.to_string_lossy().into_owned(),
+                steps: vec![
+                    crate::task_document::Step {
+                        id: "worker".into(),
+                        title: "worker".into(),
+                        assignee: "worker".into(),
+                    },
+                    crate::task_document::Step {
+                        id: "reviewer".into(),
+                        title: "reviewer".into(),
+                        assignee: "reviewer".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        store
+            .set_workflow(WorkflowSpec {
+                nodes: vec![
+                    crate::task_document::WorkflowNode {
+                        id: "worker".into(),
+                        name: "Worker".into(),
+                        role: "Worker".into(),
+                        cli: "claude".into(),
+                        x: None,
+                        y: None,
+                    },
+                    crate::task_document::WorkflowNode {
+                        id: "reviewer".into(),
+                        name: "Reviewer".into(),
+                        role: "Reviewer".into(),
+                        cli: "claude".into(),
+                        x: None,
+                        y: None,
+                    },
+                ],
+                edges: vec![crate::task_document::WorkflowEdge {
+                    from: "worker".into(),
+                    to: "reviewer".into(),
+                }],
+                mode: "serial".into(),
+                squad: None,
+            })
+            .unwrap();
+        let mut changed = store.snapshot().unwrap();
+        changed.revision += 1;
+        changed.workflow.as_mut().unwrap().mode = "parallel".into();
+        let encoded = serde_json::to_vec(&changed).unwrap();
+        let mut line = serde_json::to_vec(&serde_json::json!({
+            "document": &changed,
+            "sha256": format!("{:x}", Sha256::digest(&encoded)),
+        }))
+        .unwrap();
+        line.push(b'\n');
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(store.path_for_test())
+            .unwrap()
+            .write_all(&line)
+            .unwrap();
+        let outcome = run_recorded_with_control_with_binaries(
+            &ledger,
+            &ticket,
+            &plan,
+            &store,
+            &binaries,
+            ProcessControl::new(),
+        )
+        .unwrap();
+        assert_eq!(outcome.issue, Some(RelayError::InvalidPlan));
+        let document = store.snapshot().unwrap();
+        assert!(document.evidence.is_none());
+        assert!(document.events.is_empty());
+        assert_eq!(
+            ledger.snapshot().unwrap().active.unwrap().phase,
+            Phase::Reserved
+        );
+    }
+
+    #[test]
+    fn recorded_workflow_reviewer_fail_returns_work_without_evidence() {
+        let (ledger, ticket, plan, _) = fixture();
+        let root = plan.project_dir.canonicalize().unwrap();
+        let store = DocumentStore::at(&root, &ticket.task_id, ticket.generation).unwrap();
+        store
+            .create(crate::task_document::TaskPlan {
+                task_id: ticket.task_id.clone(),
+                generation: ticket.generation,
+                project_id: root.to_string_lossy().into_owned(),
+                goal: plan.goal.clone(),
+                owner: "owner".into(),
+                scope: "local".into(),
+                output_dir: root.to_string_lossy().into_owned(),
+                steps: vec![
+                    crate::task_document::Step {
+                        id: "worker".into(),
+                        title: "worker".into(),
+                        assignee: "worker".into(),
+                    },
+                    crate::task_document::Step {
+                        id: "reviewer".into(),
+                        title: "reviewer".into(),
+                        assignee: "reviewer".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        store
+            .set_workflow(WorkflowSpec {
+                nodes: vec![
+                    crate::task_document::WorkflowNode {
+                        id: "worker".into(),
+                        name: "Worker".into(),
+                        role: "Worker".into(),
+                        cli: "claude".into(),
+                        x: None,
+                        y: None,
+                    },
+                    crate::task_document::WorkflowNode {
+                        id: "reviewer".into(),
+                        name: "Reviewer".into(),
+                        role: "Reviewer".into(),
+                        cli: "claude".into(),
+                        x: None,
+                        y: None,
+                    },
+                    crate::task_document::WorkflowNode {
+                        id: "later".into(),
+                        name: "Later".into(),
+                        role: "Worker".into(),
+                        cli: "claude".into(),
+                        x: None,
+                        y: None,
+                    },
+                ],
+                edges: vec![
+                    crate::task_document::WorkflowEdge {
+                        from: "worker".into(),
+                        to: "reviewer".into(),
+                    },
+                    crate::task_document::WorkflowEdge {
+                        from: "reviewer".into(),
+                        to: "later".into(),
+                    },
+                ],
+                mode: "serial".into(),
+                squad: None,
+            })
+            .unwrap();
+        let binary = rejecting_fixture();
+        let outcome = run_recorded_with_control_with_binaries(
+            &ledger,
+            &ticket,
+            &plan,
+            &store,
+            &[binary.clone(), binary],
+            ProcessControl::new(),
+        )
+        .unwrap();
+        assert!(outcome.issue.is_none());
+        assert_eq!(outcome.reviewer.unwrap().status, ReportStatus::Fail);
+        let document = store.snapshot().unwrap();
+        assert!(document.evidence.is_none());
+        assert!(document.events.iter().any(|event| {
+            event.step_id == "reviewer"
+                && event.state == AttemptState::Failed
+                && event.summary.contains("退回执行")
+                && event
+                    .stop
+                    .as_ref()
+                    .is_some_and(|stop| stop.reason == "验收未通过，已退回")
+        }));
+        assert!(!document.events.iter().any(|event| event.step_id == "later"));
+        assert_eq!(
+            ledger.snapshot().unwrap().active.unwrap().phase,
+            Phase::RecoveryRequired
+        );
+    }
+
+    #[test]
+    fn recorded_workflow_unknown_cli_does_not_start_a_process() {
+        let (ledger, ticket, plan, _) = fixture();
+        let root = plan.project_dir.canonicalize().unwrap();
+        let store = DocumentStore::at(&root, &ticket.task_id, ticket.generation).unwrap();
+        store
+            .create(crate::task_document::TaskPlan {
+                task_id: ticket.task_id.clone(),
+                generation: ticket.generation,
+                project_id: root.to_string_lossy().into_owned(),
+                goal: plan.goal.clone(),
+                owner: "owner".into(),
+                scope: "local".into(),
+                output_dir: root.to_string_lossy().into_owned(),
+                steps: vec![
+                    crate::task_document::Step {
+                        id: "worker".into(),
+                        title: "worker".into(),
+                        assignee: "worker".into(),
+                    },
+                    crate::task_document::Step {
+                        id: "reviewer".into(),
+                        title: "reviewer".into(),
+                        assignee: "reviewer".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        store
+            .set_workflow(WorkflowSpec {
+                nodes: vec![
+                    crate::task_document::WorkflowNode {
+                        id: "custom".into(),
+                        name: "自定义".into(),
+                        role: "自定义".into(),
+                        cli: "claude".into(),
+                        x: None,
+                        y: None,
+                    },
+                    crate::task_document::WorkflowNode {
+                        id: "next".into(),
+                        name: "下一步".into(),
+                        role: "Worker".into(),
+                        cli: "claude".into(),
+                        x: None,
+                        y: None,
+                    },
+                ],
+                edges: vec![crate::task_document::WorkflowEdge {
+                    from: "custom".into(),
+                    to: "next".into(),
+                }],
+                mode: "serial".into(),
+                squad: None,
+            })
+            .unwrap();
+        let mut changed = store.snapshot().unwrap();
+        changed.revision += 1;
+        changed.workflow.as_mut().unwrap().nodes[0].cli = "agy".into();
+        let encoded = serde_json::to_vec(&changed).unwrap();
+        let mut line = serde_json::to_vec(&serde_json::json!({
+            "document": &changed,
+            "sha256": format!("{:x}", Sha256::digest(&encoded)),
+        }))
+        .unwrap();
+        line.push(b'\n');
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(store.path_for_test())
+            .unwrap()
+            .write_all(&line)
+            .unwrap();
+        let missing = PathBuf::from("missing-cli-should-not-run");
+        let outcome = run_recorded_with_control_with_binaries(
+            &ledger,
+            &ticket,
+            &plan,
+            &store,
+            &[missing.clone(), missing],
+            ProcessControl::new(),
+        )
+        .unwrap();
+        assert!(matches!(outcome.issue, Some(RelayError::RejectedCli)));
+        let document = store.snapshot().unwrap();
+        assert!(document.evidence.is_none());
+        let result = document
+            .events
+            .iter()
+            .find(|event| event.step_id == "custom" && event.id.ends_with(":result"))
+            .unwrap();
+        assert_eq!(result.state, AttemptState::Unknown);
+        assert_eq!(
+            result.summary,
+            "节点指定的执行者「agy」不在允许范围内，没有启动进程。"
+        );
+        assert_eq!(
+            result.stop.as_ref().map(|stop| stop.reason.as_str()),
+            Some("没有启动进程。")
+        );
+        assert!(result.process_identity.is_none());
+        assert!(result.started_at_ms.is_none());
+        assert!(result.finished_at_ms.is_none());
+        assert!(!document.events.iter().any(|event| event.step_id == "next"));
+        assert_eq!(
+            ledger.snapshot().unwrap().active.unwrap().phase,
+            Phase::RecoveryRequired
+        );
+    }
+
+    fn join_spec() -> WorkflowSpec {
+        WorkflowSpec {
+            nodes: vec![
+                crate::task_document::WorkflowNode {
+                    id: "left".into(),
+                    name: "Left".into(),
+                    role: "Worker".into(),
+                    cli: "claude".into(),
+                    x: None,
+                    y: None,
+                },
+                crate::task_document::WorkflowNode {
+                    id: "right".into(),
+                    name: "Right".into(),
+                    role: "Worker".into(),
+                    cli: "claude".into(),
+                    x: None,
+                    y: None,
+                },
+                crate::task_document::WorkflowNode {
+                    id: "join".into(),
+                    name: "Join".into(),
+                    role: "Worker".into(),
+                    cli: "claude".into(),
+                    x: None,
+                    y: None,
+                },
+            ],
+            edges: vec![
+                crate::task_document::WorkflowEdge {
+                    from: "left".into(),
+                    to: "join".into(),
+                },
+                crate::task_document::WorkflowEdge {
+                    from: "right".into(),
+                    to: "join".into(),
+                },
+            ],
+            mode: "serial".into(),
+            squad: None,
+        }
+    }
+
+    #[test]
+    fn recorded_workflow_join_waits_for_both_parents() {
+        let (ledger, ticket, plan, _) = fixture();
+        let root = plan.project_dir.canonicalize().unwrap();
+        let store = DocumentStore::at(&root, &ticket.task_id, ticket.generation).unwrap();
+        store
+            .create(crate::task_document::TaskPlan {
+                task_id: ticket.task_id.clone(),
+                generation: ticket.generation,
+                project_id: root.to_string_lossy().into_owned(),
+                goal: plan.goal.clone(),
+                owner: "owner".into(),
+                scope: "local".into(),
+                output_dir: root.to_string_lossy().into_owned(),
+                steps: vec![
+                    crate::task_document::Step {
+                        id: "worker".into(),
+                        title: "worker".into(),
+                        assignee: "worker".into(),
+                    },
+                    crate::task_document::Step {
+                        id: "reviewer".into(),
+                        title: "reviewer".into(),
+                        assignee: "reviewer".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        let mut spec = join_spec();
+        spec.squad = Some(crate::task_document::WorkflowSquad {
+            name: "本机核对小队".into(),
+            members: vec!["left".into(), "right".into(), "join".into()],
+        });
+        store.set_workflow(spec).unwrap();
+        let binary = rejecting_fixture();
+        let outcome = run_recorded_with_control_with_binaries(
+            &ledger,
+            &ticket,
+            &plan,
+            &store,
+            &[binary.clone(), binary],
+            ProcessControl::new(),
+        )
+        .unwrap();
+        assert!(outcome.issue.is_none());
+        let document = store.snapshot().unwrap();
+        let join_start = document
+            .events
+            .iter()
+            .find(|event| event.step_id == "join" && event.state == AttemptState::Running)
+            .unwrap();
+        assert!(
+            join_start.summary.contains("left"),
+            "{}",
+            join_start.summary
+        );
+        assert!(
+            join_start.summary.contains("right"),
+            "{}",
+            join_start.summary
+        );
+        let left_start = document
+            .events
+            .iter()
+            .find(|event| event.step_id == "left" && event.state == AttemptState::Running)
+            .unwrap();
+        assert!(!left_start.summary.contains("上游已报告"));
+        assert!(
+            join_start.summary.contains("本机小队：本机核对小队"),
+            "{}",
+            join_start.summary
+        );
+        assert_eq!(
+            document
+                .evidence
+                .as_ref()
+                .map(|gate| gate.checker_version.as_str()),
+            Some("evidence-gate-v1")
+        );
+    }
+
+    #[test]
+    fn recorded_workflow_unknown_branch_does_not_start_join() {
+        let (ledger, ticket, plan, _) = fixture();
+        let root = plan.project_dir.canonicalize().unwrap();
+        let store = DocumentStore::at(&root, &ticket.task_id, ticket.generation).unwrap();
+        store
+            .create(crate::task_document::TaskPlan {
+                task_id: ticket.task_id.clone(),
+                generation: ticket.generation,
+                project_id: root.to_string_lossy().into_owned(),
+                goal: plan.goal.clone(),
+                owner: "owner".into(),
+                scope: "local".into(),
+                output_dir: root.to_string_lossy().into_owned(),
+                steps: vec![
+                    crate::task_document::Step {
+                        id: "worker".into(),
+                        title: "worker".into(),
+                        assignee: "worker".into(),
+                    },
+                    crate::task_document::Step {
+                        id: "reviewer".into(),
+                        title: "reviewer".into(),
+                        assignee: "reviewer".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        store.set_workflow(join_spec()).unwrap();
+        let binary = branch_exit_fixture();
+        let outcome = run_recorded_with_control_with_binaries(
+            &ledger,
+            &ticket,
+            &plan,
+            &store,
+            &[binary.clone(), binary],
+            ProcessControl::new(),
+        )
+        .unwrap();
+        assert!(outcome.issue.is_some());
+        let document = store.snapshot().unwrap();
+        assert!(document.evidence.is_none());
+        assert!(!document.events.iter().any(|event| event.step_id == "join"));
+        assert_eq!(
+            ledger.snapshot().unwrap().active.unwrap().phase,
+            Phase::RecoveryRequired
         );
     }
 
@@ -1836,6 +2806,8 @@ fn main() {
                 step_id: "worker".into(),
                 state: AttemptState::Running,
                 summary: "未记录进程身份".into(),
+                started_at_ms: None,
+                finished_at_ms: None,
                 process_identity: None,
                 stop: None,
             })
@@ -1848,6 +2820,8 @@ fn main() {
                 step_id: "reviewer".into(),
                 state: AttemptState::Running,
                 summary: "身份已记录".into(),
+                started_at_ms: None,
+                finished_at_ms: None,
                 process_identity: Some(crate::task_document::ProcessIdentity {
                     pid,
                     executable: std::env::current_exe()
@@ -1919,6 +2893,8 @@ fn main() {
                 step_id: "worker".into(),
                 state: AttemptState::Running,
                 summary: "旧尝试已停止，等待人工核实".into(),
+                started_at_ms: None,
+                finished_at_ms: None,
                 process_identity: Some(crate::task_document::ProcessIdentity {
                     pid: exited_pid,
                     executable: std::env::current_exe()
@@ -2022,6 +2998,8 @@ fn main() {
                 step_id: "worker".into(),
                 state: AttemptState::Running,
                 summary: "仍有活跃进程".into(),
+                started_at_ms: None,
+                finished_at_ms: None,
                 process_identity: Some(crate::task_document::ProcessIdentity {
                     pid,
                     executable: std::env::current_exe()

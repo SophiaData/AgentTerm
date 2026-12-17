@@ -5793,13 +5793,19 @@ body {
   font-size: 12px;
 }
 .bot-canvas-nodes {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
-  min-height: 110px;
+  min-height: 280px;
   padding: 12px;
   border-radius: 10px;
   background: var(--im-stage-bg);
+}
+.bot-node-placed {
+  position: absolute;
+  z-index: 1;
+  margin: 0;
 }
 .bot-node-canvas {
   flex: 0 1 230px;

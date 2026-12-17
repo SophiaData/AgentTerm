@@ -97,7 +97,40 @@
 
 ### 建议下一步
 
-1. 修复隔离 Tauri 启动（WebView2 数据目录/依赖），在不动用户桌面前提下完成 GUI 端到端。
-2. 用真实 Claude CLI 跑一次自定义图，核对事件与结果回写。
-3. 为有图路径补 evidence gate 或明确在产品上标注“不产出验收证据”。
-4. 再评估并行执行与拖拽布局，避免在未验证执行链路前扩大画布能力。
+1. 提交 `ef4f4b7` 的 Windows 日志在关掉再打开后留下「正在留意这项任务」。同一轮也留下「已接回任务 · 未开始执行」和「修订后的目标只留在这项任务」，证据仍是 null。执行记录只有摘要、启动进程和停止记录，没有工具步骤、耗时或费用字段；夹具输出里也没有这些内容，不能补造。真实 Claude 跑自定义图仍未验证。节点仍是一次一个。重新打开后，下一项必须仍显示「下一项只登记不执行」和「排队中」，不能变成已经开始；Windows 还没有这条日志。
+2. 审查节点返回 fail 时，有图路径记为「验收未通过，已退回」，不执行后续节点，不写通过的证据闸门。这项由本机测试覆盖，Windows 界面这次没有再跑退回。任务卡片可以打开一条已保存的节点记录再返回同一任务，并按文字搜索；没有工具级步骤、耗时或费用时界面直接说明，不补造。
+3. 用真实 Claude CLI 跑一次自定义图，核对事件与结果回写。夹具跑完不能代替这一步。
+4. 重新打开后的画布可以补一条留言。保存时先读当前任务版本，不沿用控制台打开期间停住的旧版本。这条留言不写证据闸门。Windows 检查 [49118133313](https://github.com/SophiaData/AgentTerm/actions/runs/49118133313) 里「记到这项任务」点到了，但窗口焦点引起的读取把保存吃掉了，留言没有写入。画布上的保存不再因为正在读取而直接返回。49120359618 的 Windows 日志里，留言框已经提交，保存返回「任务归属待核实，当前仅可查看」：进程号只标记上一次后端，不是用户凭证。上一个进程已经退出，且任务不在执行、暂停或待恢复时，可以补留言、回复、停止留意，或手动跑一次仍关闭的自动化。执行中、待恢复、派发还在，或上一个进程还活着，仍然只能查看。回复框保持在留言下面，不需要再点一次才出现。这四步 Windows 还没有 kept。重新打开后的画布会显示调度记录里已经有的那一次运行，包括次数、状态、退出码和输出，并写明定时仍是关闭的。没有运行记录时直接说明。这不会启动新的一次，也不会写成模型成功。49121821874 里画布留言和停止留意已经 kept。回复已经写进文件，但脚本在提交后读到空框，所以 value=false。下一次先确认框里有字再提交。手动再跑一次时，界面把上一次成功记录当成了这一次；上一次运行的起止标记相距 25049 毫秒，20 秒内文件里的次数没有增加。下一次只认更新的运行记录，并继续等到这一次写进调度文件。重新打开并确认仍在留意之后，可以在画布上停止留意。停止不启动执行，也不写证据闸门。原先「正在留意这项任务」的检查仍然必须先通过。画布上的已保存顺序可以按已有文字筛选。完整的记录的开始和记录的结果必须先出现，筛选后少了「旁路 Bot」或仍看见「汇总 Bot」则失败。重新打开后可以在画布上再手动跑一次已暂停的自动化。定时必须仍是关闭的，证据闸门不能因此出现，夹具输出不是模型成功。打开已保存记录时同时显示已记下的启动进程和停止记录；没有这些字段就直接说明没有记下，不补造。打开记录后可以把已保存的结果原文记进留言，不写证据闸门，也不补造工具步骤。已有留言可以在画布上回复，保存同样先读当前版本，不写证据闸门。Windows 还没有「记上这条回复」的日志。重新打开的画布按已保存的上游编号列出执行顺序，并写出记录的开始和记录的结果。没有这些行时下一次 Windows 驱动失败。节点仍是一次一个。重新打开后可以在画布上取消仍在排队的下一项：先读当前版本，只去掉这项排队，不删除任务文档，也不启动执行。Windows 还没有「确认取消这项排队」的日志。重新打开的画布可以查看已保存的交付文件内容。查看先读当前版本，不写证据闸门，也不启动执行。Windows 还没有「在画布查看」的日志。再评估并行执行与拖拽布局。单机对照里，工具级步骤、耗时和费用仍没有后端记录。审查退回后可以把任务接回未开始，但不会自动再派发。交付文件版本来自项目里已有文本的哈希。关闭的自动化可以手动跑一次，定时不会到点再跑。同一窗口刷新后留意还在。修订计划之后再关掉打开，Windows 日志已经再次显示「正在留意这项任务」。留意不会自己执行。主任务处于执行中时，到点的定时任务记为「未启动」且不启动进程。账本路径还没配置时定时照常到点。账本状态对象不在，或账本读不出来时，不启动进程，也不把这一次记成「未启动」。这由库测试覆盖，Windows 这次没有碰上执行中的重叠。这还不是跨机器小队。
+
+## 隔离启动调查（2026-12-11，云端 Linux）
+
+### 当天怎么编译、怎么启动
+
+仓库、脚本和 CI 都没有 2026-12-11 隔离副本的工具链、exe 路径或 `WebView2Loader.dll` 拷贝记录。能对上的材料是：
+
+- [testing.md](../testing.md) 只写「隔离 Tauri 副本已成功编译」，没有命令。
+- 2026-12-05 曾成功打开的源码窗口是 `src-tauri/target/debug/agentterm.exe`，identifier 临时改成 `com.sophiadata.agentterm.dev`。这个 identifier 不在 `src-tauri/tauri.conf.json`，全库也没有第二处。
+- `.github/workflows/quality.yml` 的 Windows job 用 `windows-latest` 和 rust 1.90.0，没有指定 `x86_64-pc-windows-gnu`。它跑 `pnpm check`，不启动窗口，原先也不读取 exe 清单。
+- `.github/workflows/packages.yml` 的 Windows 包产物是 `src-tauri/target/release/agentterm.exe`，没有拷贝 `WebView2Loader.dll`。MSVC 下 `webview2-com-sys` 0.39.1 静态链接 `WebView2LoaderStatic`。
+
+`0xC0000139` 是加载器状态 `STATUS_ENTRYPOINT_NOT_FOUND`。本仓库和 [testing.md](../testing.md) 2026-11-24 记录把它对应到缺少 Common Controls v6 清单、`TaskDialogIndirect` 解析失败。wry `0.57.2` 不识别这个码。用户数据目录冲突的 WebView2 返回码是 `HRESULT 0x8007139F`。
+
+修复前的 `build.rs` 对所有 Windows 目标调用 `new_without_app_manifest()`，却只在 `CARGO_CFG_TARGET_ENV=msvc` 时用 `/MANIFEST:EMBED` 把清单加回去。`windows-gnu` 主程序因此没有 v6 清单，加载即 `0xC0000139`。非 MSVC 还动态链接 `WebView2Loader.dll`，隔离拷贝漏带该 DLL 时同样是这个退出码。当天现场用的是不是 GNU，仓库里没有证据。MSVC 主程序这条路径在 rc.5/rc.6 打开过窗口。
+
+### 这次改了什么
+
+`windows_manifest_plan` 规定：只有 MSVC 才去掉资源清单并改用链接器嵌入；其他 Windows 目标保留 tauri-build 的默认清单。清单文件缺失时 MSVC 构建直接失败。Windows CI 在 `pnpm check` 之后执行 `scripts/inspect-windows-manifest.ps1`：编译 `agentterm.exe`，用 `mt.exe` 确认清单含 Common Controls 6.0.0.0，并用 `dumpbin /DEPENDENTS` 确认没有导入 `WebView2Loader.dll`。该脚本不启动程序。
+
+有图执行仍不写 evidence gate。没有真实 GUI，也没有真实 CLI 图。
+
+## 当前断点（2026-12-13）
+
+分支 `cursor/isolated-startup-cause-e4af`，基准 `feat/agentterm-im-ui`。未合并、未发布、未安装。本机没有 `claude` 可执行文件，自定义图还没有用真实 Claude CLI 跑过。节点仍是一次一个；非 serial/manual 的已保存图不启动进程。
+
+- `12333bd` 的检查 [49124981990](https://github.com/SophiaData/AgentTerm/actions/runs/49124981990)：macOS 通过。Windows 窗口驱动失败。界面已经写出「已记录耗时 18 毫秒。」，检查只读了最后一个任务文件，对不上这个数。`run-record` 与 `board-open` 因此没过。没有工具步骤或费用。
+- `3a33b01` 的检查 [49125814688](https://github.com/SophiaData/AgentTerm/actions/runs/49125814688) 已通过。macOS job `151117197071` 在 15:10:53Z 通过。Windows job `151117196755` 在 15:15:51Z 通过，窗口驱动 15:12:37Z 到 15:15:45Z。库测试 `ok. 305 passed; 0 failed`。`GUI_STEP name=run-record result=opened`，原文含「已记录耗时 19 毫秒」和「这次启动的是检查夹具，不是模型成功。」`durations=19`。`GUI_STEP name=board-open result=kept detail=已记录耗时与文件一致，没有工具步骤或费用`。`GUI_STEP name=board-result-note result=kept detail=已保存结果 旁路 Bot： evidence=null`。验收行 `model-success=false`。耗时来自已保存的起止标记，没有补造工具步骤或费用。
+- `6fcec5b` 选中画布节点时保留已保存的执行者。`be0263b` 让没有上游的节点按保存顺序一个接一个跑。本机测试通过。这两项还没经过 Windows 窗口。夹具回显不是模型成功。
+
+### 本环境
+
+`uname -srm` 为 `Linux 6.12.115+ x86_64`。没有 `wine`，也没有 `msedgewebview2`。本地用 `rustc +1.90.0` 跑了 Rust library 测试。没有启动 Windows 或 Linux 的 Tauri 窗口。

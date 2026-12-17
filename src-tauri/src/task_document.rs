@@ -87,6 +87,21 @@ pub struct AttemptEvent {
     /// requested, and to the terminal event when the outcome is known.
     #[serde(default)]
     pub stop: Option<StopEvidence>,
+    /// Wall time when the OS accepted the process. Missing means that moment
+    /// was not observed. Never filled in after the fact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<u64>,
+    /// Wall time when that same process attempt returned. Missing means the
+    /// end was not observed, so a duration must not be shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at_ms: Option<u64>,
+}
+
+pub(crate) fn observed_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(0))
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -129,6 +144,11 @@ pub struct WorkflowNode {
     pub role: String,
     #[serde(default)]
     pub cli: String,
+    /// Canvas position in pixels. Missing means the node stays in the normal row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -145,6 +165,17 @@ pub struct WorkflowSpec {
     pub edges: Vec<WorkflowEdge>,
     #[serde(default)]
     pub mode: String,
+    /// One local group of the nodes on this graph. It does not add a machine
+    /// or start a run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub squad: Option<WorkflowSquad>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkflowSquad {
+    pub name: String,
+    pub members: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -164,6 +195,50 @@ pub struct Document {
     /// empty field so hashes of documents written by older versions still match.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub session_link_history: Vec<SessionLink>,
+    /// Local remarks bound to this task. They are not execution records and
+    /// never create an evidence gate.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<TaskNote>,
+    /// Local attention on this task. It does not start execution or write an
+    /// evidence gate. Absent means the task is not being watched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<TaskWatch>,
+    /// A paused local schedule bound to this task. Enabled automations are
+    /// rejected here so saving one cannot start a run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation: Option<TaskAutomation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskAutomation {
+    pub schedule_id: String,
+    pub name: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskWatch {
+    pub watching: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskNote {
+    pub id: String,
+    pub author: String,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<TaskReply>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskReply {
+    pub id: String,
+    pub author: String,
+    pub body: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -271,6 +346,9 @@ impl DocumentStore {
             evidence: None,
             session_link: None,
             session_link_history: Vec::new(),
+            notes: Vec::new(),
+            watch: None,
+            automation: None,
         };
         let line = encoded_record(&document)?;
         let mut bytes = Vec::with_capacity(HEADER.len() + line.len());
@@ -288,12 +366,95 @@ impl DocumentStore {
     }
     pub fn set_workflow(&self, workflow: WorkflowSpec) -> Result<Document, String> {
         validate_workflow(&workflow)?;
+        // Save-only. Reading an older graph must not fail because its executor
+        // or mode is outside the choices offered now.
+        validate_workflow_for_save(&workflow)?;
         self.update(|document| {
             if document.workflow.as_ref() == Some(&workflow) {
                 return Ok(false);
             }
             document.workflow = Some(workflow);
             document.evidence = None;
+            Ok(true)
+        })
+    }
+
+    /// Appends one local remark. Does not change the ledger phase or write an
+    /// evidence gate. A blank or oversized body is rejected and nothing is stored.
+    pub fn add_note(&self, body: &str) -> Result<Document, String> {
+        let body = body.trim();
+        if !text(body, 2000) {
+            return Err("留言不能为空，也不能超过 2000 字节".into());
+        }
+        self.update(|document| {
+            if document.notes.len() >= 50 {
+                return Err("这项任务的留言已经达到 50 条".into());
+            }
+            let id = format!("note-{}", document.notes.len() + 1);
+            document.notes.push(TaskNote {
+                id,
+                author: document.plan.owner.clone(),
+                body: body.to_string(),
+                replies: Vec::new(),
+            });
+            Ok(true)
+        })
+    }
+
+    /// Appends a reply under one existing note. A missing note or a blank body
+    /// stores nothing. Replies do not write an evidence gate.
+    pub fn add_reply(&self, note_id: &str, body: &str) -> Result<Document, String> {
+        let body = body.trim();
+        if !text(note_id, 120) || !text(body, 2000) {
+            return Err("回复不能为空，也不能超过 2000 字节".into());
+        }
+        self.update(|document| {
+            let author = document.plan.owner.clone();
+            let note = document
+                .notes
+                .iter_mut()
+                .find(|note| note.id == note_id)
+                .ok_or_else(|| "找不到要回复的留言".to_string())?;
+            if note.replies.len() >= 20 {
+                return Err("这条留言的回复已经达到 20 条".into());
+            }
+            let id = format!("{}-reply-{}", note.id, note.replies.len() + 1);
+            note.replies.push(TaskReply {
+                id,
+                author,
+                body: body.to_string(),
+            });
+            Ok(true)
+        })
+    }
+
+    /// Turns local attention on or off. Does not change the ledger phase,
+    /// start a run, or write an evidence gate.
+    pub fn set_automation(&self, automation: TaskAutomation) -> Result<Document, String> {
+        if automation.enabled || !text(&automation.name, 80) || !text(&automation.schedule_id, 120)
+        {
+            return Err("只能绑定已暂停、不会自动执行的自动化".into());
+        }
+        self.update(|document| {
+            if document.automation.as_ref() == Some(&automation) {
+                return Ok(false);
+            }
+            document.automation = Some(automation);
+            Ok(true)
+        })
+    }
+
+    pub fn set_watch(&self, enabled: bool) -> Result<Document, String> {
+        self.update(|document| {
+            let next = if enabled {
+                Some(TaskWatch { watching: true })
+            } else {
+                None
+            };
+            if document.watch == next {
+                return Ok(false);
+            }
+            document.watch = next;
             Ok(true)
         })
     }
@@ -405,6 +566,12 @@ impl DocumentStore {
                 Some(_) => Err("启动事件已有不同进程身份，拒绝覆盖".into()),
                 None => {
                     event.process_identity = Some(identity);
+                    if event.started_at_ms.is_none() {
+                        let now = observed_millis();
+                        if now > 0 {
+                            event.started_at_ms = Some(now);
+                        }
+                    }
                     document.evidence = None;
                     Ok(true)
                 }
@@ -446,6 +613,24 @@ impl DocumentStore {
             }
         })
     }
+    /// Change only the saved goal and scope. Does not start execution.
+    pub fn revise_plan_text(&self, goal: &str, scope: &str) -> Result<Document, String> {
+        let goal = goal.trim();
+        let scope = scope.trim();
+        if !text(goal, 8192) || !text(scope, 4096) {
+            return Err("计划目标或范围无效".into());
+        }
+        self.update(|document| {
+            if document.plan.goal == goal && document.plan.scope == scope {
+                return Ok(false);
+            }
+            document.plan.goal = goal.to_string();
+            document.plan.scope = scope.to_string();
+            document.evidence = None;
+            Ok(true)
+        })
+    }
+
     pub fn reference(&self, relative_path: &str, label: &str) -> Result<Document, String> {
         if !text(label, 120) {
             return Err("请输入不超过120字节的产物名称".into());
@@ -641,11 +826,23 @@ fn validate_workflow(workflow: &WorkflowSpec) -> Result<(), String> {
                 || !text(&node.name, 240)
                 || !text(&node.role, 120)
                 || (!node.cli.is_empty() && !text(&node.cli, 120))
+                || node.x.is_some_and(|value| !(0..=2000).contains(&value))
+                || node.y.is_some_and(|value| !(0..=2000).contains(&value))
         })
         || workflow.edges.iter().any(|edge| {
             edge.from == edge.to
                 || !ids.contains(edge.from.as_str())
                 || !ids.contains(edge.to.as_str())
+        })
+        || workflow.squad.as_ref().is_some_and(|squad| {
+            let member_ids = squad
+                .members
+                .iter()
+                .collect::<std::collections::HashSet<_>>();
+            !text(&squad.name, 80)
+                || squad.members.len() < 2
+                || member_ids.len() != squad.members.len()
+                || squad.members.iter().any(|id| !ids.contains(id.as_str()))
         })
     {
         return Err(invalid());
@@ -679,6 +876,30 @@ fn validate_workflow(workflow: &WorkflowSpec) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_workflow_for_save(workflow: &WorkflowSpec) -> Result<(), String> {
+    if workflow
+        .nodes
+        .iter()
+        .any(|node| !allowed_node_cli(&node.cli))
+    {
+        return Err("节点执行者只能是 Claude 或 Cursor。".into());
+    }
+    if !allowed_workflow_mode(&workflow.mode) {
+        return Err("当前只接受串行工作流。".into());
+    }
+    Ok(())
+}
+
+fn allowed_node_cli(value: &str) -> bool {
+    let value = value.trim();
+    value.is_empty() || value.eq_ignore_ascii_case("claude") || value.eq_ignore_ascii_case("cursor")
+}
+
+fn allowed_workflow_mode(value: &str) -> bool {
+    let value = value.trim();
+    value.is_empty() || value == "serial" || value == "manual"
+}
+
 fn validate_roots(plan: &TaskPlan) -> Result<PathBuf, String> {
     let project = Path::new(&plan.project_id);
     let output = Path::new(&plan.output_dir);
@@ -709,6 +930,14 @@ fn validate_event(
     let revision = parts[1].parse::<u64>().map_err(|_| invalid())?;
     let index = parts[2].parse::<usize>().map_err(|_| invalid())?;
     let end = event.state != AttemptState::Running;
+    if event.started_at_ms == Some(0) || event.finished_at_ms == Some(0) {
+        return Err(invalid());
+    }
+    if let (Some(start), Some(finish)) = (event.started_at_ms, event.finished_at_ms)
+        && finish < start
+    {
+        return Err(invalid());
+    }
     let sequence = if let Some(spec) = workflow {
         let node_index = spec
             .nodes
@@ -892,7 +1121,7 @@ fn read(file: &mut File) -> Result<Document, String> {
         }
         if let Some(before) = &last {
             if record.document.revision != before.revision + 1
-                || record.document.plan != before.plan
+                || !plan_identity_preserved(&before.plan, &record.document.plan)
                 || !session_link_history_preserved(before, &record.document)
                 || !before.events.iter().all(|old| {
                     record
@@ -918,6 +1147,16 @@ fn read(file: &mut File) -> Result<Document, String> {
     }
     last.ok_or_else(invalid)
 }
+/// Goal and scope can be revised. The task, project, owner, output, and steps stay.
+fn plan_identity_preserved(before: &TaskPlan, current: &TaskPlan) -> bool {
+    before.task_id == current.task_id
+        && before.generation == current.generation
+        && before.project_id == current.project_id
+        && before.owner == current.owner
+        && before.output_dir == current.output_dir
+        && before.steps == current.steps
+}
+
 fn session_link_history_preserved(old: &Document, current: &Document) -> bool {
     if old.session_link == current.session_link {
         return old.session_link_history == current.session_link_history;
@@ -1047,18 +1286,24 @@ mod tests {
                     name: "A".into(),
                     role: "worker".into(),
                     cli: "claude".into(),
+                    x: None,
+                    y: None,
                 },
                 WorkflowNode {
                     id: "b".into(),
                     name: "B".into(),
                     role: "reviewer".into(),
                     cli: "claude".into(),
+                    x: None,
+                    y: None,
                 },
                 WorkflowNode {
                     id: "c".into(),
                     name: "C".into(),
                     role: "result".into(),
                     cli: "claude".into(),
+                    x: None,
+                    y: None,
                 },
             ],
             edges: vec![
@@ -1072,6 +1317,7 @@ mod tests {
                 },
             ],
             mode: "manual".into(),
+            squad: None,
         };
         assert!(validate_workflow(&valid).is_ok());
         let mut cyclic = valid.clone();
@@ -1080,6 +1326,148 @@ mod tests {
             to: "a".into(),
         });
         assert!(validate_workflow(&cyclic).is_err());
+        let mut other_cli = valid.clone();
+        other_cli.nodes[0].cli = "agy".into();
+        assert!(validate_workflow(&other_cli).is_ok());
+        assert_eq!(
+            validate_workflow_for_save(&other_cli).unwrap_err(),
+            "节点执行者只能是 Claude 或 Cursor。"
+        );
+        let mut parallel = valid.clone();
+        parallel.mode = "parallel".into();
+        assert!(validate_workflow(&parallel).is_ok());
+        assert_eq!(
+            validate_workflow_for_save(&parallel).unwrap_err(),
+            "当前只接受串行工作流。"
+        );
+        other_cli.nodes[0].cli = "Cursor".into();
+        other_cli.mode = "serial".into();
+        assert!(validate_workflow(&other_cli).is_ok());
+        let mut placed = valid.clone();
+        placed.nodes[0].x = Some(40);
+        placed.nodes[0].y = Some(80);
+        assert!(validate_workflow(&placed).is_ok());
+        placed.nodes[0].x = Some(-1);
+        assert!(validate_workflow(&placed).is_err());
+        placed.nodes[0].x = Some(2001);
+        assert!(validate_workflow(&placed).is_err());
+        let mut squad = valid.clone();
+        squad.squad = Some(WorkflowSquad {
+            name: "本机核对小队".into(),
+            members: vec!["a".into(), "missing".into()],
+        });
+        assert!(validate_workflow(&squad).is_err());
+        squad.squad = Some(WorkflowSquad {
+            name: "本机核对小队".into(),
+            members: vec!["a".into(), "b".into()],
+        });
+        assert!(validate_workflow(&squad).is_ok());
+    }
+
+    #[test]
+    fn revise_plan_text_keeps_the_same_task_and_drops_evidence() {
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        store.record_evidence("evidence-gate-v1", true, true).ok();
+        let revised = store
+            .revise_plan_text("修订后的目标只留在这项任务", "修订范围不派发")
+            .unwrap();
+        assert_eq!(revised.plan.goal, "修订后的目标只留在这项任务");
+        assert_eq!(revised.plan.scope, "修订范围不派发");
+        assert!(revised.evidence.is_none());
+        let reread = store.snapshot().unwrap();
+        assert_eq!(reread.plan.goal, "修订后的目标只留在这项任务");
+        assert_eq!(reread.plan.scope, "修订范围不派发");
+        assert_eq!(reread.plan.task_id, revised.plan.task_id);
+        assert!(reread.evidence.is_none());
+        assert!(store.revise_plan_text("  ", "修订范围不派发").is_err());
+    }
+
+    #[test]
+    fn reread_rejects_a_line_that_changes_the_task() {
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        let mut changed = store.snapshot().unwrap();
+        changed.revision += 1;
+        changed.plan.task_id = "other-task".into();
+        let encoded = serde_json::to_vec(&changed).unwrap();
+        let mut line = serde_json::to_vec(&serde_json::json!({
+            "document": changed,
+            "sha256": hash(&encoded),
+        }))
+        .unwrap();
+        line.push(b'\n');
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&store.path)
+            .unwrap()
+            .write_all(&line)
+            .unwrap();
+        assert!(store.snapshot().is_err());
+    }
+
+    #[test]
+    fn an_already_saved_graph_still_reopens_when_save_would_refuse_it() {
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        store
+            .set_workflow(WorkflowSpec {
+                nodes: vec![
+                    WorkflowNode {
+                        id: "a".into(),
+                        name: "A".into(),
+                        role: "worker".into(),
+                        cli: "claude".into(),
+                        x: None,
+                        y: None,
+                    },
+                    WorkflowNode {
+                        id: "b".into(),
+                        name: "B".into(),
+                        role: "reviewer".into(),
+                        cli: "claude".into(),
+                        x: None,
+                        y: None,
+                    },
+                ],
+                edges: vec![WorkflowEdge {
+                    from: "a".into(),
+                    to: "b".into(),
+                }],
+                mode: "serial".into(),
+                squad: None,
+            })
+            .unwrap();
+        let mut changed = store.snapshot().unwrap();
+        changed.revision += 1;
+        let workflow = changed.workflow.as_mut().unwrap();
+        workflow.nodes[0].cli = "agy".into();
+        workflow.mode = "parallel".into();
+        let encoded = serde_json::to_vec(&changed).unwrap();
+        let mut line = serde_json::to_vec(&serde_json::json!({
+            "document": &changed,
+            "sha256": hash(&encoded),
+        }))
+        .unwrap();
+        line.push(b'\n');
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&store.path)
+            .unwrap()
+            .write_all(&line)
+            .unwrap();
+        let reread = store.snapshot().unwrap();
+        assert_eq!(reread.plan.goal, "核对草稿");
+        assert_eq!(reread.workflow.as_ref().unwrap().nodes[0].cli, "agy");
+        assert_eq!(reread.workflow.as_ref().unwrap().mode, "parallel");
+        assert!(
+            store
+                .set_workflow(reread.workflow.clone().unwrap())
+                .is_err()
+        );
+        let kept = store.snapshot().unwrap();
+        assert_eq!(kept.plan.goal, "核对草稿");
+        assert_eq!(kept.workflow.as_ref().unwrap().nodes[0].cli, "agy");
     }
 
     fn fixture() -> (DocumentStore, TaskPlan) {
@@ -1127,6 +1515,8 @@ mod tests {
                 AttemptState::Running
             },
             summary: "证据说明".into(),
+            started_at_ms: None,
+            finished_at_ms: None,
             process_identity: None,
             stop: None,
         }
@@ -1142,18 +1532,24 @@ mod tests {
                     name: "执行".into(),
                     role: "Worker".into(),
                     cli: "claude".into(),
+                    x: None,
+                    y: None,
                 },
                 WorkflowNode {
                     id: "reviewer".into(),
                     name: "审查".into(),
                     role: "Reviewer".into(),
                     cli: "claude".into(),
+                    x: None,
+                    y: None,
                 },
                 WorkflowNode {
                     id: "result".into(),
                     name: "结果".into(),
                     role: "Result".into(),
                     cli: "claude".into(),
+                    x: None,
+                    y: None,
                 },
             ],
             edges: vec![
@@ -1167,6 +1563,7 @@ mod tests {
                 },
             ],
             mode: "manual".into(),
+            squad: None,
         };
         let saved = store.set_workflow(workflow.clone()).unwrap();
         assert_eq!(saved.workflow, Some(workflow));
@@ -1177,6 +1574,90 @@ mod tests {
                 .unwrap()
                 .workflow,
             saved.workflow
+        );
+    }
+
+    #[test]
+    fn note_is_bound_to_the_task_and_does_not_write_evidence() {
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        assert!(store.add_note("  ").is_err());
+        assert!(store.add_note(&"x".repeat(2001)).is_err());
+        let saved = store.add_note("  先核对依据，再决定是否重做。  ").unwrap();
+        assert!(saved.evidence.is_none());
+        assert_eq!(saved.notes.len(), 1);
+        assert_eq!(saved.notes[0].id, "note-1");
+        assert_eq!(saved.notes[0].author, "owner");
+        assert_eq!(saved.notes[0].body, "先核对依据，再决定是否重做。");
+        let again = store.add_note("第二条只属于这项任务").unwrap();
+        assert_eq!(again.notes[1].id, "note-2");
+        assert!(again.evidence.is_none());
+        let reopened = DocumentStore::at(store.path.parent().unwrap(), &again.plan.task_id, 1)
+            .unwrap()
+            .snapshot()
+            .unwrap();
+        assert_eq!(reopened.notes, again.notes);
+        assert!(reopened.evidence.is_none());
+        assert!(store.add_reply("missing", "回复").is_err());
+        assert!(store.add_reply("note-1", " ").is_err());
+        let replied = store.add_reply("note-1", " 同意先核对依据。 ").unwrap();
+        assert!(replied.evidence.is_none());
+        assert_eq!(replied.notes[0].replies.len(), 1);
+        assert_eq!(replied.notes[0].replies[0].id, "note-1-reply-1");
+        assert_eq!(replied.notes[0].replies[0].body, "同意先核对依据。");
+        assert!(replied.notes[1].replies.is_empty());
+        let reread = DocumentStore::at(store.path.parent().unwrap(), &replied.plan.task_id, 1)
+            .unwrap()
+            .snapshot()
+            .unwrap();
+        assert_eq!(reread.notes[0].replies, replied.notes[0].replies);
+        assert!(reread.evidence.is_none());
+    }
+
+    #[test]
+    fn watch_persists_without_writing_evidence() {
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        let watched = store.set_watch(true).unwrap();
+        assert_eq!(watched.watch, Some(TaskWatch { watching: true }));
+        assert!(watched.evidence.is_none());
+        assert!(watched.events.is_empty());
+        let again = store.set_watch(true).unwrap();
+        assert_eq!(again.revision, watched.revision);
+        let reopened = DocumentStore::at(store.path.parent().unwrap(), &again.plan.task_id, 1)
+            .unwrap()
+            .snapshot()
+            .unwrap();
+        assert_eq!(reopened.watch, Some(TaskWatch { watching: true }));
+        assert!(reopened.evidence.is_none());
+        let stopped = store.set_watch(false).unwrap();
+        assert!(stopped.watch.is_none());
+        assert!(stopped.evidence.is_none());
+        assert!(
+            store
+                .set_automation(TaskAutomation {
+                    schedule_id: "sched-1".into(),
+                    name: "暂停核对".into(),
+                    enabled: true,
+                })
+                .is_err()
+        );
+        let bound = store
+            .set_automation(TaskAutomation {
+                schedule_id: "sched-1".into(),
+                name: "暂停核对".into(),
+                enabled: false,
+            })
+            .unwrap();
+        assert!(!bound.automation.as_ref().unwrap().enabled);
+        assert!(bound.evidence.is_none());
+        assert_eq!(
+            DocumentStore::at(store.path.parent().unwrap(), &bound.plan.task_id, 1)
+                .unwrap()
+                .snapshot()
+                .unwrap()
+                .automation,
+            bound.automation
         );
     }
 

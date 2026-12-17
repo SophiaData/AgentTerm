@@ -1,8 +1,10 @@
 use crate::projects::ProjectStore;
+use crate::scheduled_tasks::{DueAction, ScheduleSpec, ScheduledTaskDraft, Scheduler};
 use crate::sessions::SessionManager;
 use crate::task_dispatch::DispatchRuntime;
 use crate::task_document::{
-    ArtifactPreview, Document, DocumentStore, SessionLink, Step, TaskPlan, WorkflowSpec,
+    ArtifactPreview, Document, DocumentStore, SessionLink, Step, TaskAutomation, TaskPlan,
+    WorkflowSpec,
 };
 use crate::task_ledger::{Ledger, LedgerError, Phase, QueueSnapshot, Snapshot};
 use serde::{Deserialize, Serialize};
@@ -113,6 +115,48 @@ impl TaskLedgerState {
         Ledger::at(&path).map_err(|error| error.to_string())?;
         *configured = Some(path);
         Ok(())
+    }
+
+    /// Missing state is not this method. Callers must treat `None` as Hold.
+    /// A missing ledger path runs. An unreadable ledger holds the slot.
+    /// A running primary task defers that occurrence.
+    pub(crate) fn schedule_decision(&self) -> DueAction {
+        match self.primary_execution_blocks_schedule() {
+            Ok(true) => DueAction::Defer,
+            Ok(false) => DueAction::Run,
+            Err(error) if error.contains("账本位置不可用") => DueAction::Run,
+            Err(error) => {
+                eprintln!(
+                    "AgentTerm could not read the primary task before a scheduled run: {error}"
+                );
+                DueAction::Hold
+            }
+        }
+    }
+
+    pub(crate) fn primary_execution_blocks_schedule(&self) -> Result<bool, String> {
+        let snapshot = self
+            .ledger()?
+            .snapshot()
+            .map_err(|error| error.to_string())?;
+        let phase_busy = snapshot.active.as_ref().is_some_and(|active| {
+            matches!(
+                active.phase,
+                Phase::Running | Phase::Verifying | Phase::Pausing
+            )
+        });
+        let dispatch_active = self
+            .runtime
+            .active
+            .lock()
+            .map_err(|_| "受控派发状态不可用".to_string())?
+            .as_ref()
+            .is_some_and(|dispatch| {
+                snapshot.active.as_ref().is_some_and(|task| {
+                    dispatch.task_id == task.task_id && dispatch.generation == snapshot.generation
+                })
+            });
+        Ok(phase_busy || dispatch_active)
     }
 
     pub(crate) fn ledger(&self) -> Result<Ledger, String> {
@@ -352,6 +396,52 @@ impl TaskLedgerState {
         self.workbench()
     }
 
+    /// Revise the saved goal and scope after take-back. Does not dispatch.
+    pub(crate) fn revise_recovered_plan(
+        &self,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        goal: &str,
+        scope: &str,
+    ) -> Result<WorkbenchView, String> {
+        let (snapshot, store) =
+            self.current_store(task_id, generation, expected_revision, false)?;
+        let active = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?;
+        if active.owner_id != self.owner_id {
+            return Err("任务归属待核实，当前仅可查看".into());
+        }
+        if active.phase != Phase::RecoveredReserved {
+            return Err("只有接回后、尚未再次派发的任务可以修订计划".into());
+        }
+        let dispatch_active = self
+            .runtime
+            .active
+            .lock()
+            .map_err(|_| "受控派发状态不可用".to_string())?
+            .as_ref()
+            .is_some_and(|dispatch| {
+                dispatch.task_id == active.task_id && dispatch.generation == snapshot.generation
+            });
+        if dispatch_active {
+            return Err("受控执行仍在进行，不能修订计划".into());
+        }
+        store.revise_plan_text(goal, scope)?;
+        let view = self.workbench()?;
+        if view
+            .ledger
+            .active
+            .as_ref()
+            .is_none_or(|active| active.phase != "recoveredReserved")
+        {
+            return Err("修订计划不能改变任务阶段".into());
+        }
+        Ok(view)
+    }
+
     fn release_completed(
         &self,
         task_id: &str,
@@ -506,6 +596,209 @@ impl TaskLedgerState {
         // missing document, never silently releases or overwrites an existing one.
         self.document_store(&plan.task_id, plan.generation)?
             .create(plan)?;
+        self.workbench()
+    }
+
+    pub(crate) fn save_paused_automation(
+        &self,
+        scheduler: &Scheduler,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        name: &str,
+    ) -> Result<WorkbenchView, String> {
+        let (snapshot, store) =
+            self.current_store(task_id, generation, expected_revision, false)?;
+        let active = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?;
+        if active.owner_id != self.owner_id {
+            return Err("任务归属待核实，当前仅可查看".into());
+        }
+        let document = store.snapshot()?;
+        if let Some(existing) = &document.automation {
+            if existing.enabled {
+                return Err("已有会自动执行的自动化，不能再绑一个".into());
+            }
+            return self.workbench();
+        }
+        let prompt = document.plan.goal.trim();
+        if prompt.is_empty() || prompt.starts_with('-') {
+            return Err("当前任务目标不能作为暂停的自动化指令".into());
+        }
+        let saved = scheduler.save(ScheduledTaskDraft {
+            name: name.trim().to_string(),
+            project_path: document.plan.project_id.clone(),
+            tool_id: "claude".into(),
+            model: None,
+            prompt: prompt.to_string(),
+            schedule: ScheduleSpec::Interval { minutes: 60 },
+            timeout_minutes: 10,
+            enabled: false,
+            approval_pending: false,
+            source_session_id: None,
+        })?;
+        if saved.enabled || !saved.runs.is_empty() {
+            return Err("暂停的自动化不能处于可执行状态".into());
+        }
+        store.set_automation(TaskAutomation {
+            schedule_id: saved.id,
+            name: saved.name,
+            enabled: false,
+        })?;
+        self.workbench()
+    }
+
+    /// Run the task's saved schedule once. The recurring flag stays off, the
+    /// ledger phase stays put, and this does not write an evidence gate.
+    pub(crate) fn run_bound_automation_once(
+        &self,
+        scheduler: &Scheduler,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+    ) -> Result<WorkbenchView, String> {
+        let (snapshot, store) =
+            self.current_store(task_id, generation, expected_revision, false)?;
+        let active = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?;
+        self.allow_reopened_idle_write(active, generation)?;
+        if matches!(
+            active.phase,
+            Phase::Running | Phase::Verifying | Phase::Pausing
+        ) {
+            return Err("主任务还在执行，不能同时跑自动化".into());
+        }
+        let dispatch_active = self
+            .runtime
+            .active
+            .lock()
+            .map_err(|_| "受控派发状态不可用".to_string())?
+            .as_ref()
+            .is_some_and(|dispatch| {
+                dispatch.task_id == active.task_id && dispatch.generation == snapshot.generation
+            });
+        if dispatch_active {
+            return Err("主任务还在执行，不能同时跑自动化".into());
+        }
+        let document = store.snapshot()?;
+        let automation = document
+            .automation
+            .as_ref()
+            .ok_or_else(|| "当前任务没有暂停的自动化".to_string())?;
+        if automation.enabled {
+            return Err("已有会自动执行的自动化，不能再跑一次".into());
+        }
+        let evidence_before = document.evidence.clone();
+        scheduler.run_now(&automation.schedule_id)?;
+        let saved = scheduler.list()?;
+        let scheduled = saved
+            .iter()
+            .find(|task| task.id == automation.schedule_id)
+            .ok_or_else(|| "暂停的自动化不在调度记录里".to_string())?;
+        if scheduled.enabled {
+            return Err("这一次运行不能打开定时".into());
+        }
+        let evidence_after = store.snapshot()?.evidence;
+        if evidence_after != evidence_before {
+            return Err("运行自动化不能改写证据闸门".into());
+        }
+        self.workbench()
+    }
+
+    /// The owner id marks which process reserved the task. It is not a user
+    /// credential. After that process has exited, an idle task can still take
+    /// a local note, reply, watch change, or one paused automation run. A task
+    /// that is executing, pausing, or waiting for recovery stays view-only,
+    /// and a still-living process stays view-only too.
+    fn allow_reopened_idle_write(
+        &self,
+        active: &crate::task_ledger::ActiveTask,
+        generation: u64,
+    ) -> Result<(), String> {
+        if active.owner_id == self.owner_id {
+            return Ok(());
+        }
+        let idle = matches!(
+            active.phase,
+            Phase::Reserved
+                | Phase::RecoveredReserved
+                | Phase::WaitingInput
+                | Phase::WaitingApproval
+        );
+        if !idle || !crate::task_ledger::previous_process_exited(&active.owner_id) {
+            return Err("任务归属待核实，当前仅可查看".into());
+        }
+        let dispatch_active = self
+            .runtime
+            .active
+            .lock()
+            .map_err(|_| "受控派发状态不可用".to_string())?
+            .as_ref()
+            .is_some_and(|dispatch| {
+                dispatch.task_id == active.task_id && dispatch.generation == generation
+            });
+        if dispatch_active {
+            return Err("任务归属待核实，当前仅可查看".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn add_local_note(
+        &self,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        body: &str,
+    ) -> Result<WorkbenchView, String> {
+        let (snapshot, store) =
+            self.current_store(task_id, generation, expected_revision, false)?;
+        let active = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?;
+        self.allow_reopened_idle_write(active, generation)?;
+        store.add_note(body)?;
+        self.workbench()
+    }
+
+    pub(crate) fn add_local_reply(
+        &self,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        note_id: &str,
+        body: &str,
+    ) -> Result<WorkbenchView, String> {
+        let (snapshot, store) =
+            self.current_store(task_id, generation, expected_revision, false)?;
+        let active = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?;
+        self.allow_reopened_idle_write(active, generation)?;
+        store.add_reply(note_id, body)?;
+        self.workbench()
+    }
+
+    pub(crate) fn set_local_watch(
+        &self,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        enabled: bool,
+    ) -> Result<WorkbenchView, String> {
+        let (snapshot, store) =
+            self.current_store(task_id, generation, expected_revision, false)?;
+        let active = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?;
+        self.allow_reopened_idle_write(active, generation)?;
+        store.set_watch(enabled)?;
         self.workbench()
     }
 
@@ -774,6 +1067,18 @@ pub fn resume_main_task_after_recovery(
 }
 
 #[tauri::command(async)]
+pub fn revise_recovered_task_plan(
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    goal: String,
+    scope: String,
+) -> Result<WorkbenchView, String> {
+    state.revise_recovered_plan(&task_id, generation, expected_revision, &goal, &scope)
+}
+
+#[tauri::command(async)]
 pub fn release_completed_task(
     state: tauri::State<'_, TaskLedgerState>,
     task_id: String,
@@ -883,6 +1188,63 @@ pub fn set_workbench_workflow(
     let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
     store.set_workflow(workflow)?;
     state.workbench()
+}
+
+#[tauri::command(async)]
+pub fn add_task_note(
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    body: String,
+) -> Result<WorkbenchView, String> {
+    state.add_local_note(&task_id, generation, expected_revision, &body)
+}
+
+#[tauri::command(async)]
+pub fn add_task_note_reply(
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    note_id: String,
+    body: String,
+) -> Result<WorkbenchView, String> {
+    state.add_local_reply(&task_id, generation, expected_revision, &note_id, &body)
+}
+
+#[tauri::command(async)]
+pub fn set_task_watch(
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    enabled: bool,
+) -> Result<WorkbenchView, String> {
+    state.set_local_watch(&task_id, generation, expected_revision, enabled)
+}
+
+#[tauri::command(async)]
+pub fn save_paused_task_automation(
+    state: tauri::State<'_, TaskLedgerState>,
+    scheduler: tauri::State<'_, Scheduler>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    name: String,
+) -> Result<WorkbenchView, String> {
+    state.save_paused_automation(&scheduler, &task_id, generation, expected_revision, &name)
+}
+
+#[tauri::command(async)]
+pub fn run_bound_task_automation(
+    state: tauri::State<'_, TaskLedgerState>,
+    scheduler: tauri::State<'_, Scheduler>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+) -> Result<WorkbenchView, String> {
+    state.run_bound_automation_once(&scheduler, &task_id, generation, expected_revision)
 }
 
 #[tauri::command(async)]
@@ -1178,12 +1540,434 @@ mod tests {
             .unwrap();
         assert_eq!(view.document.as_ref().unwrap().plan.goal, "检查草稿");
         assert_eq!(view.ledger.active.as_ref().unwrap().phase, "reserved");
+        let scheduler = Scheduler::default();
+        let schedule_path = std::env::temp_dir().join(format!(
+            "agentterm-bind-automation-{}-{}.json",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        scheduler.configure(schedule_path).unwrap();
+        let active = view.ledger.active.as_ref().unwrap();
+        let bound = state
+            .save_paused_automation(
+                &scheduler,
+                &active.task_id,
+                view.ledger.generation,
+                view.ledger.revision,
+                "暂停核对",
+            )
+            .unwrap();
+        let automation = bound
+            .document
+            .as_ref()
+            .unwrap()
+            .automation
+            .as_ref()
+            .unwrap();
+        assert!(!automation.enabled);
+        assert!(bound.document.as_ref().unwrap().evidence.is_none());
+        assert_eq!(bound.ledger.active.as_ref().unwrap().phase, "reserved");
+        let tasks = scheduler.list().unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert!(!tasks[0].enabled);
+        assert!(tasks[0].runs.is_empty());
         assert!(state.create_task(&projects, input(project)).is_err());
         assert_eq!(
-            state.workbench().unwrap().document.unwrap(),
-            view.document.unwrap()
+            state.workbench().unwrap().document.unwrap().plan.goal,
+            "检查草稿"
+        );
+        let current = state.workbench().unwrap();
+        let refused = state.revise_recovered_plan(
+            &active.task_id,
+            current.ledger.generation,
+            current.ledger.revision,
+            "修订后的目标只留在这项任务",
+            "修订范围不派发",
+        );
+        assert!(refused.is_err());
+        assert_eq!(
+            state.workbench().unwrap().document.unwrap().plan.goal,
+            "检查草稿"
         );
     }
+
+    fn paused_scheduler() -> (Scheduler, std::path::PathBuf) {
+        let scheduler = Scheduler::default();
+        let schedule_path = std::env::temp_dir().join(format!(
+            "agentterm-run-automation-{}-{}.json",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        scheduler.configure(schedule_path.clone()).unwrap();
+        (scheduler, schedule_path)
+    }
+
+    #[test]
+    fn a_running_primary_task_blocks_a_scheduled_process() {
+        let fresh = TaskLedgerState::default();
+        assert_eq!(fresh.schedule_decision(), DueAction::Run);
+        let (state, projects, project) = configured();
+        let view = state.create_task(&projects, input(project)).unwrap();
+        let active = view.ledger.active.as_ref().unwrap();
+        assert_eq!(state.schedule_decision(), DueAction::Run);
+        assert!(!state.primary_execution_blocks_schedule().unwrap());
+        *state.runtime.active.lock().unwrap() = Some(crate::task_dispatch::ActiveDispatch {
+            token: 1,
+            task_id: active.task_id.clone(),
+            generation: view.ledger.generation,
+            control: crate::task_process::ProcessControl::new(),
+        });
+        assert_eq!(state.schedule_decision(), DueAction::Defer);
+        assert!(state.primary_execution_blocks_schedule().unwrap());
+        *state.runtime.active.lock().unwrap() = None;
+        assert_eq!(state.schedule_decision(), DueAction::Run);
+        assert!(!state.primary_execution_blocks_schedule().unwrap());
+        state
+            .ledger()
+            .unwrap()
+            .set_phase(
+                &state.owner_id,
+                &active.task_id,
+                view.ledger.generation,
+                view.ledger.revision,
+                Phase::Running,
+            )
+            .unwrap();
+        assert_eq!(state.schedule_decision(), DueAction::Defer);
+        let broken = configured().0;
+        let ledger_path = broken.path.lock().unwrap().clone().unwrap();
+        std::fs::write(&ledger_path, b"broken").unwrap();
+        assert_eq!(broken.schedule_decision(), DueAction::Hold);
+    }
+
+    #[test]
+    fn reopened_idle_task_keeps_a_local_note_after_the_previous_process_exits() {
+        let (mut state, projects, project) = configured();
+        let dead = exited_owner();
+        assert!(crate::task_ledger::previous_process_exited(&dead));
+        let live = std::mem::replace(&mut state.owner_id, dead.clone());
+        let view = state.create_task(&projects, input(project)).unwrap();
+        let active = state.ledger().unwrap().snapshot().unwrap().active.unwrap();
+        assert_eq!(active.owner_id, dead);
+        assert_eq!(active.phase, Phase::Reserved);
+        state.owner_id = live;
+        let noted = state
+            .add_local_note(
+                &active.task_id,
+                view.ledger.generation,
+                view.ledger.revision,
+                "这条留言写在重新打开前的画布上",
+            )
+            .unwrap();
+        let document = noted.document.unwrap();
+        assert_eq!(document.notes[0].body, "这条留言写在重新打开前的画布上");
+        assert!(document.evidence.is_none());
+        let replied = state
+            .add_local_reply(
+                &active.task_id,
+                noted.ledger.generation,
+                noted.ledger.revision,
+                &document.notes[0].id,
+                "这条回复写在重新打开后的画布上",
+            )
+            .unwrap();
+        assert!(replied.document.as_ref().unwrap().evidence.is_none());
+        assert_eq!(
+            replied.document.as_ref().unwrap().notes[0].replies[0].body,
+            "这条回复写在重新打开后的画布上"
+        );
+        let watched = state
+            .set_local_watch(
+                &active.task_id,
+                replied.ledger.generation,
+                replied.ledger.revision,
+                true,
+            )
+            .unwrap();
+        assert_eq!(
+            watched
+                .document
+                .as_ref()
+                .unwrap()
+                .watch
+                .as_ref()
+                .map(|watch| watch.watching),
+            Some(true)
+        );
+        let stopped = state
+            .set_local_watch(
+                &active.task_id,
+                watched.ledger.generation,
+                watched.ledger.revision,
+                false,
+            )
+            .unwrap();
+        let stopped_document = stopped.document.unwrap();
+        assert!(stopped_document.evidence.is_none());
+        assert!(stopped_document.watch.is_none());
+    }
+
+    #[test]
+    fn a_live_previous_process_cannot_take_a_note() {
+        let (mut state, projects, project) = configured();
+        let live = state.owner_id.clone();
+        state.owner_id = format!("{}-1", std::process::id());
+        let view = state.create_task(&projects, input(project)).unwrap();
+        let active = state.ledger().unwrap().snapshot().unwrap().active.unwrap();
+        assert!(!crate::task_ledger::previous_process_exited(
+            &active.owner_id
+        ));
+        state.owner_id = live;
+        let refused = state.add_local_note(
+            &active.task_id,
+            view.ledger.generation,
+            view.ledger.revision,
+            "不该写下",
+        );
+        assert_eq!(refused.unwrap_err(), "任务归属待核实，当前仅可查看");
+        assert!(
+            state
+                .workbench()
+                .unwrap()
+                .document
+                .unwrap()
+                .notes
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_exited_process_still_cannot_write_while_the_task_is_running() {
+        let (mut state, projects, project) = configured();
+        let dead = exited_owner();
+        let live = std::mem::replace(&mut state.owner_id, dead.clone());
+        let view = state.create_task(&projects, input(project)).unwrap();
+        let active = state.ledger().unwrap().snapshot().unwrap().active.unwrap();
+        let running = state
+            .ledger()
+            .unwrap()
+            .set_phase(
+                &dead,
+                &active.task_id,
+                view.ledger.generation,
+                view.ledger.revision,
+                Phase::Running,
+            )
+            .unwrap();
+        state.owner_id = live;
+        let refused = state.add_local_note(
+            &active.task_id,
+            running.generation,
+            running.revision,
+            "执行中不能记",
+        );
+        assert_eq!(refused.unwrap_err(), "任务归属待核实，当前仅可查看");
+        assert!(
+            state
+                .workbench()
+                .unwrap()
+                .document
+                .unwrap()
+                .notes
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_exited_process_still_cannot_write_while_dispatch_is_active() {
+        let (mut state, projects, project) = configured();
+        let dead = exited_owner();
+        let live = std::mem::replace(&mut state.owner_id, dead);
+        let view = state.create_task(&projects, input(project)).unwrap();
+        let active = state.ledger().unwrap().snapshot().unwrap().active.unwrap();
+        state.owner_id = live;
+        *state.runtime.active.lock().unwrap() = Some(ActiveDispatch {
+            token: 1,
+            task_id: active.task_id.clone(),
+            generation: view.ledger.generation,
+            control: crate::task_process::ProcessControl::new(),
+        });
+        let refused = state.add_local_note(
+            &active.task_id,
+            view.ledger.generation,
+            view.ledger.revision,
+            "派发中不能记",
+        );
+        assert_eq!(refused.unwrap_err(), "任务归属待核实，当前仅可查看");
+    }
+
+    #[test]
+    fn reopened_idle_task_can_run_a_paused_automation_once() {
+        let (mut state, projects, project) = configured();
+        let dead = exited_owner();
+        let live = std::mem::replace(&mut state.owner_id, dead);
+        let view = state.create_task(&projects, input(project)).unwrap();
+        let (scheduler, _path) = paused_scheduler();
+        let active = state.ledger().unwrap().snapshot().unwrap().active.unwrap();
+        let bound = state
+            .save_paused_automation(
+                &scheduler,
+                &active.task_id,
+                view.ledger.generation,
+                view.ledger.revision,
+                "暂停核对",
+            )
+            .unwrap();
+        state.owner_id = live;
+        let started = state
+            .run_bound_automation_once(
+                &scheduler,
+                &active.task_id,
+                bound.ledger.generation,
+                bound.ledger.revision,
+            )
+            .unwrap();
+        assert!(started.document.as_ref().unwrap().evidence.is_none());
+        assert!(
+            !started
+                .document
+                .as_ref()
+                .unwrap()
+                .automation
+                .as_ref()
+                .unwrap()
+                .enabled
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut recorded = false;
+        while std::time::Instant::now() < deadline {
+            let tasks = scheduler.list().unwrap();
+            assert!(!tasks[0].enabled);
+            if !tasks[0].runs.is_empty() {
+                recorded = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(recorded);
+        assert!(
+            state
+                .workbench()
+                .unwrap()
+                .document
+                .unwrap()
+                .evidence
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn bound_automation_refuses_while_the_main_task_is_running() {
+        let (state, projects, project) = configured();
+        let view = state
+            .create_task(&projects, input(project.clone()))
+            .unwrap();
+        let (scheduler, _path) = paused_scheduler();
+        let active = view.ledger.active.as_ref().unwrap();
+        let bound = state
+            .save_paused_automation(
+                &scheduler,
+                &active.task_id,
+                view.ledger.generation,
+                view.ledger.revision,
+                "暂停核对",
+            )
+            .unwrap();
+        let running = state
+            .ledger()
+            .unwrap()
+            .set_phase(
+                &state.owner_id,
+                &active.task_id,
+                bound.ledger.generation,
+                bound.ledger.revision,
+                Phase::Running,
+            )
+            .unwrap();
+        let refused = state.run_bound_automation_once(
+            &scheduler,
+            &active.task_id,
+            running.generation,
+            running.revision,
+        );
+        assert!(refused.is_err());
+        let tasks = scheduler.list().unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert!(!tasks[0].enabled);
+        assert!(tasks[0].runs.is_empty());
+        assert!(
+            state
+                .workbench()
+                .unwrap()
+                .document
+                .unwrap()
+                .evidence
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn bound_automation_records_one_run_and_stays_disabled() {
+        let (state, projects, project) = configured();
+        let view = state.create_task(&projects, input(project)).unwrap();
+        let (scheduler, _path) = paused_scheduler();
+        let active = view.ledger.active.as_ref().unwrap();
+        let bound = state
+            .save_paused_automation(
+                &scheduler,
+                &active.task_id,
+                view.ledger.generation,
+                view.ledger.revision,
+                "暂停核对",
+            )
+            .unwrap();
+        let started = state
+            .run_bound_automation_once(
+                &scheduler,
+                &active.task_id,
+                bound.ledger.generation,
+                bound.ledger.revision,
+            )
+            .unwrap();
+        assert_eq!(started.ledger.active.as_ref().unwrap().phase, "reserved");
+        assert!(started.document.as_ref().unwrap().evidence.is_none());
+        assert!(
+            !started
+                .document
+                .as_ref()
+                .unwrap()
+                .automation
+                .as_ref()
+                .unwrap()
+                .enabled
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut recorded = None;
+        while std::time::Instant::now() < deadline {
+            let tasks = scheduler.list().unwrap();
+            assert!(!tasks[0].enabled);
+            if !tasks[0].runs.is_empty() {
+                recorded = Some(tasks[0].runs[0].clone());
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let run = recorded.expect("调度器没有记下这一次运行");
+        assert_eq!(run.status, "失败");
+        assert!(run.output.contains("未安装"));
+        assert!(run.exit_code.is_none());
+        let after = state.workbench().unwrap();
+        assert_eq!(after.ledger.active.as_ref().unwrap().phase, "reserved");
+        assert!(after.document.unwrap().evidence.is_none());
+        assert!(!scheduler.list().unwrap()[0].enabled);
+    }
+
     #[test]
     fn queued_plan_attach_allows_explicit_promotion_without_starting_cli() {
         let (state, projects, project) = configured();
@@ -1465,6 +2249,8 @@ mod tests {
                 step_id: "worker".into(),
                 state: crate::task_document::AttemptState::Running,
                 summary: "intent".into(),
+                started_at_ms: None,
+                finished_at_ms: None,
                 process_identity: None,
                 stop: None,
             })
@@ -1500,6 +2286,8 @@ mod tests {
                 step_id: "worker".into(),
                 state: crate::task_document::AttemptState::Running,
                 summary: "intent".into(),
+                started_at_ms: None,
+                finished_at_ms: None,
                 process_identity: None,
                 stop: None,
             })
@@ -1534,6 +2322,8 @@ mod tests {
                     step_id: "worker".into(),
                     state: crate::task_document::AttemptState::Running,
                     summary: "intent".into(),
+                    started_at_ms: None,
+                    finished_at_ms: None,
                     process_identity: Some(crate::task_document::ProcessIdentity {
                         pid,
                         executable: "fixture".into(),
@@ -1589,6 +2379,8 @@ mod tests {
                 step_id: "worker".into(),
                 state: crate::task_document::AttemptState::Running,
                 summary: "intent".into(),
+                started_at_ms: None,
+                finished_at_ms: None,
                 process_identity: None,
                 stop: None,
             })
@@ -1618,6 +2410,8 @@ mod tests {
                 step_id: "worker".into(),
                 state: crate::task_document::AttemptState::Running,
                 summary: "intent".into(),
+                started_at_ms: None,
+                finished_at_ms: None,
                 process_identity: None,
                 stop: None,
             })
@@ -1664,6 +2458,8 @@ mod tests {
                 step_id: "worker".into(),
                 state: crate::task_document::AttemptState::Running,
                 summary: "intent".into(),
+                started_at_ms: None,
+                finished_at_ms: None,
                 process_identity: Some(crate::task_document::ProcessIdentity {
                     pid,
                     executable: std::env::current_exe().unwrap().to_string_lossy().into(),
@@ -1710,6 +2506,8 @@ mod tests {
                     step_id: "worker".into(),
                     state: crate::task_document::AttemptState::Running,
                     summary: "intent".into(),
+                    started_at_ms: None,
+                    finished_at_ms: None,
                     process_identity: Some(crate::task_document::ProcessIdentity {
                         pid,
                         executable: "fixture".into(),
@@ -1781,6 +2579,9 @@ mod tests {
                 evidence: None,
                 session_link: link,
                 session_link_history: Vec::new(),
+                notes: Vec::new(),
+                watch: None,
+                automation: None,
             },
             SessionInfo {
                 id: "session-controlled".into(),

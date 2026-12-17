@@ -276,11 +276,21 @@ describe("DSH composer input and attachments", () => {
     await complete(0);
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     await waitFor(() => expect(p.onSendPrompt).toHaveBeenCalledOnce());
+    // The label stays "发送中…" until the rejected send finishes.
+    const retry = (await screen.findByRole("button", {
+      name: "发送",
+    })) as HTMLButtonElement;
+    expect(retry.disabled).toBe(false);
     expect(input().value).toBe("保留文字和图");
     expect(screen.getByLabelText("移除 keep.png")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    fireEvent.click(retry);
+    await waitFor(() => expect(p.onSendPrompt).toHaveBeenCalledTimes(2));
+    expect(p.onSendPrompt).toHaveBeenLastCalledWith("保留文字和图", [
+      { name: "keep.png", mimeType: "image/png", data: "AQID" },
+    ]);
     await waitFor(() => expect(input().value).toBe(""));
     expect(screen.queryByLabelText("待发送图片")).toBeNull();
+    expect(screen.queryByLabelText("移除 keep.png")).toBeNull();
   });
 
   it("does not treat IME confirmation with keyCode 229 as send or slash selection", () => {

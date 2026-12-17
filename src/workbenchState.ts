@@ -5,6 +5,16 @@ export type MainTask = {
   recoveryRequired: boolean;
 };
 export type Step = { id: string; title: string; assignee: string };
+export type ProcessIdentity = {
+  pid: number;
+  executable: string;
+  startToken?: string | null;
+};
+export type StopEvidence = {
+  requested: boolean;
+  confirmed: boolean;
+  reason: string;
+};
 export type AttemptEvent = {
   id: string;
   sequence: number;
@@ -12,7 +22,31 @@ export type AttemptEvent = {
   stepId: string;
   state: "running" | "reported" | "blocked" | "failed" | "unknown";
   summary: string;
+  processIdentity?: ProcessIdentity | null;
+  stop?: StopEvidence | null;
+  startedAtMs?: number | null;
+  finishedAtMs?: number | null;
 };
+
+export function recordedTiming(
+  event: AttemptEvent,
+  started?: AttemptEvent | null,
+): string {
+  const start = event.startedAtMs ?? started?.startedAtMs;
+  const finish = event.finishedAtMs;
+  if (start == null && finish == null) {
+    return "这次记录没有工具级步骤、耗时或费用。";
+  }
+  if (
+    typeof start === "number" &&
+    typeof finish === "number" &&
+    start > 0 &&
+    finish >= start
+  ) {
+    return `这次记录没有工具级步骤或费用。已记录耗时 ${finish - start} 毫秒。`;
+  }
+  return "这次记录没有工具级步骤或费用。起止时间不完整，不能算出耗时。";
+}
 export type Artifact = {
   id: string;
   relativePath: string;
@@ -35,12 +69,16 @@ export type WorkflowNode = {
   name: string;
   role: string;
   cli?: string;
+  x?: number;
+  y?: number;
 };
 export type WorkflowEdge = { from: string; to: string };
+export type WorkflowSquad = { name: string; members: string[] };
 export type WorkflowSpec = {
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
   mode?: string;
+  squad?: WorkflowSquad | null;
 };
 export type TaskDocument = {
   revision: number;
@@ -60,6 +98,20 @@ export type TaskDocument = {
   artifacts: Artifact[];
   sessionLink?: SessionLink | null;
   sessionLinkHistory?: SessionLink[];
+  notes?: TaskNote[];
+  watch?: { watching: boolean } | null;
+  automation?: { scheduleId: string; name: string; enabled: boolean } | null;
+};
+export type TaskReply = {
+  id: string;
+  author: string;
+  body: string;
+};
+export type TaskNote = {
+  id: string;
+  author: string;
+  body: string;
+  replies?: TaskReply[];
 };
 export type SessionLink = {
   id: string;
@@ -198,6 +250,74 @@ export const recoveryObservationLabels: Record<
 };
 
 /** Derived display only; never advances the main task or grants approval. */
+export function recordedUpstreamIds(summary: string): string[] {
+  const marker = "上游已报告：";
+  const at = summary.indexOf(marker);
+  if (at < 0) return [];
+  let rest = summary.slice(at + marker.length);
+  const squad = rest.indexOf("，本机小队：");
+  if (squad >= 0) rest = rest.slice(0, squad);
+  return rest
+    .split("、")
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0);
+}
+
+export function recordedReportOrder<T extends { id: string }>(
+  nodes: T[],
+  events: AttemptEvent[],
+): T[] {
+  const known = new Set(nodes.map((node) => node.id));
+  const involved = nodes.filter((node) =>
+    events.some((event) => event.stepId === node.id),
+  );
+  const parents = new Map<string, string[]>();
+  for (const node of involved) {
+    const start = events.find(
+      (event) => event.stepId === node.id && event.state === "running",
+    );
+    parents.set(
+      node.id,
+      (start ? recordedUpstreamIds(start.summary) : []).filter((id) =>
+        known.has(id),
+      ),
+    );
+  }
+  const indegree = new Map(involved.map((node) => [node.id, 0]));
+  const children = new Map<string, string[]>();
+  for (const [id, upstream] of parents) {
+    indegree.set(id, upstream.length);
+    for (const parent of upstream) {
+      const next = children.get(parent) ?? [];
+      next.push(id);
+      children.set(parent, next);
+    }
+  }
+  const queue = involved
+    .map((node) => node.id)
+    .filter((id) => (indegree.get(id) ?? 0) === 0);
+  const ordered: string[] = [];
+  while (queue.length > 0) {
+    const id = queue.shift();
+    if (!id) break;
+    ordered.push(id);
+    for (const child of children.get(id) ?? []) {
+      const left = (indegree.get(child) ?? 1) - 1;
+      indegree.set(child, left);
+      if (left === 0) queue.push(child);
+    }
+  }
+  const ids =
+    ordered.length === involved.length
+      ? ordered
+      : involved.map((node) => node.id);
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  return ids.flatMap((id) => {
+    const node = byId.get(id);
+    return node ? [node] : [];
+  });
+}
+
 export function latestAttempts(events: AttemptEvent[]): AttemptEvent[] {
   const latest = new Map<string, AttemptEvent>();
   for (const event of events) {
