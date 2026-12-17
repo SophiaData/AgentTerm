@@ -1579,6 +1579,8 @@ impl SessionManager {
             };
             let emit_id = session_id.to_string();
             let app_emit = app.clone();
+            let approval_state = self.clone();
+            let approval_app = app.clone();
             let bind_id = session_id.to_string();
             let acp_sessions_bind = Arc::clone(&self.acp_sessions);
             let history_bind = Arc::clone(&self.history);
@@ -1612,6 +1614,13 @@ impl SessionManager {
                 crate::acp::AcpHooks {
                     on_emit: Box::new(move |snapshot| {
                         let _ = app_emit.emit(&format!("acp-state-{emit_id}"), snapshot);
+                        if snapshot.pending_permission.is_some() {
+                            crate::acp::start_mobile_approval_poller(
+                                approval_state.clone(),
+                                approval_app.clone(),
+                                emit_id.clone(),
+                            );
+                        }
                     }),
                     on_cli_session: Box::new(move |cli_id| {
                         if let Ok(mut guard) = acp_sessions_bind.lock()
@@ -2257,7 +2266,6 @@ impl SessionManager {
         }
     }
 
-    #[cfg(test)]
     pub fn is_running(&self, session_id: &str) -> bool {
         self.sessions
             .lock()

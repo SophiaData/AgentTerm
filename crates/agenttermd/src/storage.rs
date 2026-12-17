@@ -1,10 +1,14 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
 use crate::rpc::{ControlState, SharedState};
+
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 pub fn data_dir() -> io::Result<PathBuf> {
     if let Some(override_dir) = std::env::var_os("AGENTTERM_DAEMON_DATA_DIR") {
@@ -60,7 +64,7 @@ pub fn save_state(state: &SharedState) -> io::Result<()> {
         .map_err(|_| io::Error::other("控制面状态不可用"))?;
     let bytes = serde_json::to_vec(&*value).map_err(io::Error::other)?;
     let path = state_path()?;
-    let temporary = path.with_extension("pending");
+    let temporary = unique_temporary_path(&path)?;
     let mut file = OpenOptions::new()
         .write(true)
         .create(true)
@@ -68,11 +72,12 @@ pub fn save_state(state: &SharedState) -> io::Result<()> {
         .open(&temporary)?;
     file.write_all(&bytes)?;
     file.sync_all()?;
+    drop(file);
     replace_file(&temporary, &path)
 }
 
 pub fn write_token(path: &Path, token: &str) -> io::Result<()> {
-    let temporary = path.with_extension("pending");
+    let temporary = unique_temporary_path(path)?;
     let mut file = OpenOptions::new()
         .write(true)
         .create(true)
@@ -80,6 +85,7 @@ pub fn write_token(path: &Path, token: &str) -> io::Result<()> {
         .open(&temporary)?;
     file.write_all(token.as_bytes())?;
     file.sync_all()?;
+    drop(file);
     replace_file(&temporary, path)?;
     #[cfg(unix)]
     {
@@ -87,6 +93,25 @@ pub fn write_token(path: &Path, token: &str) -> io::Result<()> {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     }
     Ok(())
+}
+
+fn unique_temporary_path(destination: &Path) -> io::Result<PathBuf> {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_nanos();
+    let pid = std::process::id();
+    let counter = format!(
+        "{stamp:x}-{pid:x}-{:x}",
+        TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
+    );
+    let mut temporary = destination.to_path_buf();
+    let extension = destination
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("data");
+    temporary.set_extension(format!("{extension}.pending-{counter}"));
+    Ok(temporary)
 }
 
 #[cfg(not(windows))]
@@ -190,12 +215,35 @@ pub fn daemon_id(token: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{daemon_id, random_token};
+    use super::{daemon_id, random_token, save_state};
+    use crate::rpc::new_state;
+    use std::fs;
 
     #[test]
     fn generated_tokens_are_bounded_and_daemon_identity_is_derived() {
         let token = random_token().unwrap();
         assert_eq!(token.len(), 64);
         assert!(daemon_id(&token).starts_with("daemon-"));
+    }
+
+    #[test]
+    fn save_state_replaces_the_same_file_repeatedly() {
+        let root = std::env::temp_dir().join(format!("agenttermd-storage-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        unsafe {
+            std::env::set_var("AGENTTERM_DAEMON_DATA_DIR", &root);
+        }
+        let state = new_state();
+        save_state(&state).unwrap();
+        state.lock().unwrap().revision = 2;
+        save_state(&state).unwrap();
+        let bytes = fs::read(root.join("daemon/control-state.json")).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["revision"], 2);
+        unsafe {
+            std::env::remove_var("AGENTTERM_DAEMON_DATA_DIR");
+        }
+        // The repository deletion policy keeps test directories recoverable;
+        // this uniquely named directory is left for the OS temporary store.
     }
 }

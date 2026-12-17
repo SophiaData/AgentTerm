@@ -227,7 +227,7 @@ DoD：路径逃逸、Worktree 状态、行号批注、切换不杀会话进程�
 
 ### Phase 2：`agenttermd` 与移动/远程接力（实现进行中）
 
-把 Phase 1 的 `ControlPlane` 实现替换为 `agenttermd` loopback client。daemon 接管 PTY、ACP、调度、任务恢复和 RPC；Tauri 与 TUI 只保留 UI/输入适配。关闭桌面窗口只断开客户端，daemon 中的 Agent 继续运行；重开时用 session/task snapshot 重连。PWA 订阅同一 WS，扫码只建立一次性配对，不复制 CLI 凭据；手机审批调用同一 `acp/permissionRespond`。
+本阶段先由 `agenttermd` 承担控制面元数据、审批中继、Bearer/RPC、移动端受限 CORS 和已登记远程 Host 接入；现有 Tauri `SessionManager` 继续托管 PTY/ACP 子进程，手机审批通过有界轮询送回 ACP。PTY/ACP 进程托管迁移、完整会话/Worktree RPC 与桌面进程关闭后的真实无损接管放在后续 **Phase 2b**，避免把快照登记误称为进程接管。关闭桌面窗口仍只隐藏窗口；重开时读取 daemon snapshot。PWA 使用同一协议，配对不复制 CLI 凭据。
 
 DoD：关闭/重开无损重连、断线重连、token 失效、审批同步、连接上限和消息截断均有实测；远程 Host 初期只支持用户明确注册的 loopback/Tailscale 地址，Relay 留待决策确认。本分支先交付同步 daemon、协议核心、桌面自动拉起/显式停止、移动审批视图和 Host 登记测试；完整会话/Worktree RPC 迁移与真实桌面/手机联调仍是本阶段后续工作。
 

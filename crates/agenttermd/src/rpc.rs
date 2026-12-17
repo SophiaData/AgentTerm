@@ -238,7 +238,7 @@ fn register_host(params: &serde_json::Value, state: &SharedState) -> Result<RpcR
         .and_then(serde_json::Value::as_str)
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
-    if pairing_token.is_none() && !matches!(transport, TransportKind::Loopback) {
+    if pairing_token.is_none() {
         return Err(protocol::error(
             "INVALID_PARAMS",
             "远端 Host 必须提供配对 Token",

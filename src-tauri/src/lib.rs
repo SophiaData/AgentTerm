@@ -84,6 +84,7 @@ pub fn run() {
             daemon_client::daemon_start,
             daemon_client::daemon_stop,
             daemon_client::daemon_rpc,
+            daemon_client::daemon_pairing_link,
             task_commands::task_ledger_initialize,
             task_commands::task_ledger_snapshot,
             task_commands::claim_main_task,

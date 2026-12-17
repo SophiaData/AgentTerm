@@ -251,6 +251,19 @@ pub fn daemon_rpc(method: String, params: Value) -> Result<Value, String> {
     rpc(method, params)
 }
 
+#[tauri::command]
+pub fn daemon_pairing_link() -> Result<String, String> {
+    let endpoint = address()?;
+    let token = token()?;
+    let encoded = token
+        .bytes()
+        .map(|byte| format!("%{byte:02X}"))
+        .collect::<String>();
+    Ok(format!(
+        "?mobile=1#endpoint=http://{endpoint}&token={encoded}"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::daemon_binary;

@@ -4,6 +4,7 @@ use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use tauri::{AppHandle, Emitter};
@@ -27,6 +28,19 @@ const MAX_IMAGE_BASE64_BYTES: usize = 10 * 1024 * 1024;
 const MAX_FILE_SEARCH_SCAN: usize = 2500;
 const MAX_FILE_SEARCH_DEPTH: usize = 6;
 const MAX_FILE_SEARCH_RESULTS: usize = 25;
+static MOBILE_APPROVAL_POLLERS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+struct ApprovalPollerGuard(String);
+
+impl Drop for ApprovalPollerGuard {
+    fn drop(&mut self) {
+        if let Some(active) = MOBILE_APPROVAL_POLLERS.get()
+            && let Ok(mut guard) = active.lock()
+        {
+            guard.remove(&self.0);
+        }
+    }
+}
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -763,6 +777,7 @@ pub fn acp_snapshot(
     app: AppHandle,
     session_id: String,
 ) -> Result<AcpSnapshot, String> {
+    start_mobile_approval_poller(state.inner().clone(), app.clone(), session_id.clone());
     let snapshot = state.acp_snapshot(&session_id)?;
     if let Some(permission) = snapshot.pending_permission.as_ref() {
         let options = permission
@@ -857,6 +872,55 @@ pub struct AcpHooks {
     pub on_emit: Box<dyn Fn(&AcpSnapshot) + Send + Sync>,
     pub on_cli_session: Box<dyn Fn(String) + Send + Sync>,
     pub on_exit: Box<dyn Fn(String, Option<AcpSnapshot>, u64) + Send + Sync>,
+}
+
+pub(crate) fn start_mobile_approval_poller(
+    state: SessionManager,
+    app: AppHandle,
+    session_id: String,
+) {
+    let active = MOBILE_APPROVAL_POLLERS.get_or_init(|| Mutex::new(HashSet::new()));
+    let Ok(mut guard) = active.lock() else {
+        return;
+    };
+    if !guard.insert(session_id.clone()) {
+        return;
+    }
+    drop(guard);
+    std::thread::spawn(move || {
+        let _poller = ApprovalPollerGuard(session_id.clone());
+        loop {
+            if !state.is_running(&session_id) {
+                break;
+            }
+            let Ok(snapshot) = state.acp_snapshot(&session_id) else {
+                break;
+            };
+            if snapshot.pending_permission.is_none() {
+                break;
+            }
+            if let Ok(responses) = crate::daemon_client::drain_permission_responses(&session_id) {
+                let had_response = !responses.is_empty();
+                for response in responses {
+                    if state
+                        .acp_respond_permission(
+                            &app,
+                            &session_id,
+                            &response.request_id,
+                            response.option_id.as_deref(),
+                        )
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                if had_response {
+                    continue;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    });
 }
 
 pub fn build_acp_command(

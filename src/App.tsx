@@ -123,6 +123,7 @@ function DesktopApp() {
   const [toolId, setToolId] = useState<string | null>(null);
   const [recordsOpen, setRecordsOpen] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [remoteOpen, setRemoteOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(204);
   const [sideWidth, setSideWidth] = useState(390);
@@ -187,7 +188,7 @@ function DesktopApp() {
     [launcher.sessions],
   );
   const hasSidePanel =
-    recordsOpen || scheduleOpen || (filesOpen && !!fileProject);
+    recordsOpen || scheduleOpen || remoteOpen || (filesOpen && !!fileProject);
   const historyReloaded = useRef(false);
   const autoRestoreAttempted = useRef(false);
   const closeTriggerFocus = useRef<HTMLElement | null>(null);
@@ -996,6 +997,20 @@ function DesktopApp() {
             >
               {recordsOpen ? "收起任务记录" : "任务记录"}
             </button>
+            <button
+              type="button"
+              className="ghost-button"
+              aria-expanded={remoteOpen}
+              aria-controls="remote-host-panel"
+              onClick={() => {
+                setRemoteOpen((open) => !open);
+                setRecordsOpen(false);
+                setScheduleOpen(false);
+                setFilesOpen(false);
+              }}
+            >
+              {remoteOpen ? "收起远程 Host" : "远程 Host / 移动配对"}
+            </button>
           </div>
         </header>
         {launcher.sessions.length ? (
@@ -1620,6 +1635,26 @@ function DesktopApp() {
           onClose={() => setScheduleOpen(false)}
           onNotice={setTaskNotice}
         />
+      ) : null}
+      {remoteOpen ? (
+        <aside
+          className="workspace-records"
+          id="remote-host-panel"
+          aria-label="远程 Host 与移动配对"
+        >
+          <div className="workspace-records-heading">
+            <strong>远程 Host / 移动配对</strong>
+            <button
+              type="button"
+              className="sidebar-icon-button"
+              aria-label="关闭远程 Host 面板"
+              onClick={() => setRemoteOpen(false)}
+            >
+              ×
+            </button>
+          </div>
+          <RemoteApp embedded />
+        </aside>
       ) : null}
       {taskNotice || updateNotice ? (
         <div className="workspace-notices">

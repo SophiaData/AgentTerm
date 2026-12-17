@@ -181,6 +181,9 @@ fn handle_connection(
         return handle_websocket(stream, token, daemon_id, state);
     }
     let request = read_http_request(&mut stream).map_err(|error| error.to_string())?;
+    if request.method == "OPTIONS" && request.path == "/rpc" {
+        return write_preflight(stream, request.origin.as_deref());
+    }
     if request.authorization.as_deref() != Some(&format!("Bearer {token}")) {
         write_http_error(stream, 401, "需要有效的 Bearer token")?;
         return Ok(());
@@ -201,7 +204,7 @@ fn handle_connection(
         }
         _ => HttpResponse::json(404, serde_json::json!({ "error": "not found" })),
     };
-    response.write_to(stream)
+    response.write_to(stream, request.origin.as_deref())
 }
 
 fn handle_websocket(
@@ -218,13 +221,16 @@ fn handle_websocket(
     let mut socket = tungstenite::accept_hdr_with_config(
         stream,
         |request: &tungstenite::handshake::server::Request,
-         mut response: tungstenite::handshake::server::Response| {
+         response: tungstenite::handshake::server::Response| {
             let actual = request
                 .headers()
                 .get("Authorization")
                 .and_then(|value| value.to_str().ok());
             if actual != Some(expected.as_str()) {
-                *response.status_mut() = tungstenite::http::StatusCode::UNAUTHORIZED;
+                return Err(tungstenite::http::Response::builder()
+                    .status(tungstenite::http::StatusCode::UNAUTHORIZED)
+                    .body(Some("需要有效的 Bearer token".to_string()))
+                    .expect("static unauthorized response is valid"));
             }
             Ok(response)
         },
@@ -299,6 +305,7 @@ struct HttpRequest {
     path: String,
     authorization: Option<String>,
     body: Vec<u8>,
+    origin: Option<String>,
 }
 
 fn read_http_request(stream: &mut TcpStream) -> io::Result<HttpRequest> {
@@ -330,6 +337,7 @@ fn read_http_request(stream: &mut TcpStream) -> io::Result<HttpRequest> {
     let path = parts.next().unwrap_or_default().to_string();
     let mut authorization = None;
     let mut content_length = 0_usize;
+    let mut origin = None;
     for line in lines {
         if let Some((name, value)) = line.split_once(':') {
             match name.to_ascii_lowercase().as_str() {
@@ -339,6 +347,7 @@ fn read_http_request(stream: &mut TcpStream) -> io::Result<HttpRequest> {
                         io::Error::new(io::ErrorKind::InvalidData, "Content-Length 无效")
                     })?
                 }
+                "origin" => origin = Some(value.trim().to_string()),
                 _ => {}
             }
         }
@@ -358,6 +367,7 @@ fn read_http_request(stream: &mut TcpStream) -> io::Result<HttpRequest> {
         path,
         authorization,
         body: bytes[header_end..header_end + content_length].to_vec(),
+        origin,
     })
 }
 
@@ -375,7 +385,7 @@ impl HttpResponse {
             content_type: "application/json",
         }
     }
-    fn write_to(self, mut stream: TcpStream) -> Result<(), String> {
+    fn write_to(self, mut stream: TcpStream, origin: Option<&str>) -> Result<(), String> {
         let reason = match self.status {
             200 => "OK",
             401 => "Unauthorized",
@@ -384,7 +394,10 @@ impl HttpResponse {
             429 => "Too Many Requests",
             _ => "Error",
         };
-        write!(stream, "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", self.status, self.content_type, self.body.len()).map_err(|error| error.to_string())?;
+        let cors = allowed_origin(origin)
+            .map(|value| format!("Access-Control-Allow-Origin: {value}\r\nVary: Origin\r\n"))
+            .unwrap_or_default();
+        write!(stream, "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{cors}Connection: close\r\n\r\n", self.status, self.content_type, self.body.len()).map_err(|error| error.to_string())?;
         stream
             .write_all(&self.body)
             .map_err(|error| error.to_string())
@@ -392,7 +405,31 @@ impl HttpResponse {
 }
 
 fn write_http_error(stream: TcpStream, status: u16, message: &str) -> Result<(), String> {
-    HttpResponse::json(status, serde_json::json!({ "error": message })).write_to(stream)
+    HttpResponse::json(status, serde_json::json!({ "error": message })).write_to(stream, None)
+}
+
+fn allowed_origin(origin: Option<&str>) -> Option<&str> {
+    let origin = origin?;
+    let local = origin.starts_with("http://127.0.0.1:")
+        || origin.starts_with("http://localhost:")
+        || origin == "http://127.0.0.1"
+        || origin == "http://localhost";
+    if local || std::env::var("AGENTTERM_ALLOWED_ORIGIN").ok().as_deref() == Some(origin) {
+        Some(origin)
+    } else {
+        None
+    }
+}
+
+fn write_preflight(mut stream: TcpStream, origin: Option<&str>) -> Result<(), String> {
+    let Some(origin) = allowed_origin(origin) else {
+        return write_http_error(stream, 403, "Origin 未获允许");
+    };
+    write!(
+        stream,
+        "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: {origin}\r\nVary: Origin\r\nAccess-Control-Allow-Methods: POST, OPTIONS\r\nAccess-Control-Allow-Headers: Authorization, Content-Type\r\nAccess-Control-Max-Age: 300\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+    .map_err(|error| error.to_string())
 }
 
 fn stop_existing(token_path: &std::path::Path, port: u16) -> Result<(), String> {
@@ -426,6 +463,8 @@ fn stop_existing(token_path: &std::path::Path, port: u16) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::Options;
+    use tungstenite::handshake::server::{Request, Response};
+    use tungstenite::http::StatusCode;
 
     #[test]
     fn binds_loopback_by_default_and_rejects_unknown_flags() {
@@ -441,5 +480,39 @@ mod tests {
             ])
             .is_ok()
         );
+    }
+
+    fn authorize_websocket(
+        request: &Request,
+        response: Response,
+        expected: &str,
+    ) -> Result<Response, tungstenite::handshake::server::ErrorResponse> {
+        let actual = request
+            .headers()
+            .get("Authorization")
+            .and_then(|value| value.to_str().ok());
+        if actual != Some(expected) {
+            return Err(tungstenite::http::Response::builder()
+                .status(StatusCode::UNAUTHORIZED)
+                .body(Some("需要有效的 Bearer token".to_string()))
+                .unwrap());
+        }
+        Ok(response)
+    }
+
+    #[test]
+    fn websocket_handshake_rejects_missing_and_wrong_tokens() {
+        let response = Response::builder()
+            .status(StatusCode::SWITCHING_PROTOCOLS)
+            .body(())
+            .unwrap();
+        let missing = Request::builder().uri("/ws").body(()).unwrap();
+        let wrong = Request::builder()
+            .uri("/ws")
+            .header("Authorization", "Bearer wrong")
+            .body(())
+            .unwrap();
+        assert!(authorize_websocket(&missing, response.clone(), "Bearer expected").is_err());
+        assert!(authorize_websocket(&wrong, response, "Bearer expected").is_err());
     }
 }
