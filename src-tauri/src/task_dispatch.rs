@@ -29,7 +29,7 @@ impl Default for DispatchRuntime {
 }
 
 impl DispatchRuntime {
-    fn lock_active(&self) -> std::sync::MutexGuard<'_, Option<ActiveDispatch>> {
+    pub(crate) fn lock_active(&self) -> std::sync::MutexGuard<'_, Option<ActiveDispatch>> {
         self.active
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -97,9 +97,15 @@ impl TaskLedgerState {
         }
         let (snapshot, store) = self.current_store(task_id, generation, revision, true)?;
         let document = store.snapshot()?;
+        if !document.events.is_empty() {
+            return Err("任务已有执行记录，不能启动旧式受控接力".into());
+        }
         let info = sessions
             .session_info(session_id)
             .map_err(|_| "关联的 CLI 会话不存在或已经结束，不能受控派发".to_string())?;
+        if document.events.iter().any(|event| event.team.is_some()) {
+            return Err("任务已进入自动团队流程，不能切换到旧式受控接力".into());
+        }
         let cli = validate_controlled_dispatch(
             &snapshot, &document, &info, session_id, task_id, generation, revision,
         )?;
@@ -172,6 +178,61 @@ impl TaskLedgerState {
                     *active = None;
                 }
                 "无法启动受控派发线程，任务继续占用".to_string()
+            })?;
+        Ok(())
+    }
+
+    pub(crate) fn start_team_dispatch(
+        &self,
+        ticket: Ticket,
+        plan: RelayPlan,
+        store: DocumentStore,
+        reply: Option<String>,
+    ) -> Result<(), String> {
+        let ledger = self.ledger()?;
+        let control = crate::task_process::ProcessControl::new();
+        let token = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        {
+            let mut active = self.runtime.lock_active();
+            if active.is_some() {
+                return Err("已有受控派发正在运行，请先核对当前状态".into());
+            }
+            *active = Some(ActiveDispatch {
+                token,
+                task_id: ticket.task_id.clone(),
+                generation: ticket.generation,
+                control: control.clone(),
+            });
+        }
+        let task_id = ticket.task_id.clone();
+        let generation = ticket.generation;
+        let lease = DispatchLease {
+            active: self.runtime.active.clone(),
+            token,
+            task_id: task_id.clone(),
+            generation,
+        };
+        std::thread::Builder::new()
+            .name("agentterm-team-relay".into())
+            .spawn(move || {
+                let _lease = lease;
+                let _ = crate::task_relay::run_team_recorded_with_control(
+                    &ledger, &ticket, &plan, &store, control, reply,
+                );
+            })
+            .map_err(|_| {
+                let mut active = self.runtime.lock_active();
+                if active.as_ref().is_some_and(|dispatch| {
+                    dispatch.token == token
+                        && dispatch.task_id == task_id
+                        && dispatch.generation == generation
+                }) {
+                    *active = None;
+                }
+                "无法启动受控团队派发线程，任务继续占用".to_string()
             })?;
         Ok(())
     }
@@ -270,10 +331,12 @@ pub(crate) fn validate_controlled_dispatch(
         .active
         .as_ref()
         .ok_or_else(|| "没有当前主任务，不能受控派发".to_string())?;
+    let team_resume = document.events.iter().any(|event| event.team.is_some())
+        && matches!(active.phase, Phase::WaitingInput | Phase::RecoveredReserved);
     if snapshot.revision != revision
         || snapshot.generation != generation
         || active.task_id != task_id
-        || !active.phase.is_reserved()
+        || (!active.phase.is_reserved() && !team_resume)
     {
         return Err("任务代次或版本已变化，不能重复派发，请刷新".into());
     }

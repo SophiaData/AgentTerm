@@ -70,6 +70,29 @@ pub struct StopEvidence {
     pub reason: String,
 }
 
+/// One ordered item of an automatic plan. All fields are bounded UTF-8 text.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Assignment {
+    pub title: String,
+    pub assignee: String,
+    pub acceptance: String,
+}
+
+/// Automatic relay metadata. Absent fields are optional on the wire so an
+/// event without any of this data (for example an unknown result) serializes
+/// as `team:{}`, while old logs without a `team` key keep their original bytes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct TeamRecord {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub assignments: Vec<Assignment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_hash: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AttemptEvent {
@@ -87,6 +110,10 @@ pub struct AttemptEvent {
     /// requested, and to the terminal event when the outcome is known.
     #[serde(default)]
     pub stop: Option<StopEvidence>,
+    /// Present only on automatic relay events. Omitted when absent so documents
+    /// written by older versions re-serialize to their original hashed bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<TeamRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -598,17 +625,99 @@ fn validate_roots(plan: &TaskPlan) -> Result<PathBuf, String> {
     }
     Ok(output.to_path_buf())
 }
+/// Automatic assignments are ordered and bounded: 1-4 items, each with
+/// non-blank bounded text, and titles must be unique within the list.
+pub(crate) fn validate_assignments(items: &[Assignment]) -> Result<(), String> {
+    if items.is_empty() || items.len() > 4 {
+        return Err("分工数量必须为1至4项".into());
+    }
+    let mut titles = std::collections::HashSet::new();
+    for item in items {
+        if !text(&item.title, 240) || !text(&item.assignee, 120) || !text(&item.acceptance, 480) {
+            return Err("分工标题、负责人和验收条件须非空、不超限且不含控制字符".into());
+        }
+        if !titles.insert(item.title.as_str()) {
+            return Err("分工标题不能重复".into());
+        }
+    }
+    Ok(())
+}
+
+/// Maps each step to its stable attempt role segment. Legacy controlled
+/// relay roles are `0`/`1`; automatic roles are `2` through `7`.
+fn role_for_step(step_id: &str) -> Option<(&'static str, bool)> {
+    match step_id {
+        "worker" => Some(("0", false)),
+        "reviewer" => Some(("1", false)),
+        "planner" => Some(("2", true)),
+        "agent-1" => Some(("3", true)),
+        "agent-2" => Some(("4", true)),
+        "agent-3" => Some(("5", true)),
+        "agent-4" => Some(("6", true)),
+        "team-reviewer" => Some(("7", true)),
+        _ => None,
+    }
+}
+
+fn valid_session_hash(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+fn validate_team_event(event: &AttemptEvent) -> Result<(), String> {
+    let team = event.team.as_ref().ok_or_else(invalid)?;
+    let start = event.state == AttemptState::Running;
+    let planner = event.step_id == "planner";
+    let reviewer = event.step_id == "team-reviewer";
+    // A user reply belongs only to a continuation start, never to a result.
+    if let Some(reply) = &team.reply
+        && (!start || !text(reply, 1024))
+    {
+        return Err(invalid());
+    }
+    match event.state {
+        AttemptState::Running => {
+            if team.session_hash.is_some() || !team.assignments.is_empty() {
+                return Err(invalid());
+            }
+        }
+        AttemptState::Unknown => {
+            if team.session_hash.is_some() || !team.assignments.is_empty() {
+                return Err(invalid());
+            }
+        }
+        AttemptState::Reported | AttemptState::Blocked | AttemptState::Failed => {
+            // Every parsed report carries the session digest for duplicate
+            // detection; the original session identifier is never journaled.
+            if (event.state == AttemptState::Failed && !reviewer)
+                || !team.session_hash.as_deref().is_some_and(valid_session_hash)
+            {
+                return Err(invalid());
+            }
+            if planner && event.state == AttemptState::Reported {
+                validate_assignments(&team.assignments)?;
+            } else if !team.assignments.is_empty() {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_event(event: &AttemptEvent, plan: &TaskPlan) -> Result<(), String> {
     let parts: Vec<&str> = event.attempt_id.split(':').collect();
+    let Some((role, automatic)) = role_for_step(&event.step_id) else {
+        return Err(invalid());
+    };
     if parts.len() != 3
         || parts[0].parse::<u64>().ok() != Some(plan.generation)
-        || !matches!(event.step_id.as_str(), "worker" | "reviewer")
-        || !text(&event.summary, 8192)
+        || !text(&event.summary, if automatic { 2048 } else { 8192 })
     {
         return Err(invalid());
     }
     let revision = parts[1].parse::<u64>().map_err(|_| invalid())?;
-    let role = if event.step_id == "worker" { "0" } else { "1" };
     let end = event.state != AttemptState::Running;
     let sequence = revision
         .checked_mul(2)
@@ -620,6 +729,11 @@ fn validate_event(event: &AttemptEvent, plan: &TaskPlan) -> Result<(), String> {
         if end { "result" } else { "start" }
     );
     if revision == 0 || parts[2] != role || event.sequence != sequence || event.id != id {
+        return Err(invalid());
+    }
+    if automatic {
+        validate_team_event(event)?;
+    } else if event.team.is_some() {
         return Err(invalid());
     }
     if let Some(identity) = &event.process_identity {
@@ -711,12 +825,20 @@ fn validate_document(document: &Document) -> Result<(), String> {
         }
     }
     let mut previous = 0;
+    let mut reply_rounds = 0;
     for event in &document.events {
         validate_event(event, &document.plan)?;
         if event.sequence <= previous {
             return Err(invalid());
         }
         previous = event.sequence;
+        // All steps of one task share a single budget of four user replies.
+        if event.team.as_ref().is_some_and(|team| team.reply.is_some()) {
+            reply_rounds += 1;
+            if reply_rounds > 4 {
+                return Err(invalid());
+            }
+        }
     }
     let mut ids = std::collections::HashSet::new();
     let mut versions = std::collections::HashMap::new();
@@ -821,6 +943,7 @@ fn event_history_preserved(old: &AttemptEvent, current: &AttemptEvent) -> bool {
         || old.step_id != current.step_id
         || old.state != current.state
         || old.summary != current.summary
+        || old.team != current.team
         || old.state != AttemptState::Running
     {
         return false;
@@ -960,6 +1083,7 @@ mod tests {
             summary: "证据说明".into(),
             process_identity: None,
             stop: None,
+            team: None,
         }
     }
     #[test]
@@ -1325,6 +1449,638 @@ mod tests {
                 .unwrap()
                 .filter_map(Result::ok)
                 .any(|entry| entry.file_name().to_string_lossy().contains(".archive-"))
+        );
+    }
+
+    fn assignment(title: &str) -> Assignment {
+        Assignment {
+            title: title.into(),
+            assignee: "执行者".into(),
+            acceptance: "可核对的交付结果".into(),
+        }
+    }
+    fn session_hash() -> String {
+        "0123456789abcdef".repeat(4)
+    }
+    fn team_role(step: &str) -> &'static str {
+        match step {
+            "planner" => "2",
+            "agent-1" => "3",
+            "agent-2" => "4",
+            "agent-3" => "5",
+            "agent-4" => "6",
+            "team-reviewer" => "7",
+            _ => panic!("unknown team step"),
+        }
+    }
+    fn team_event(
+        revision: u64,
+        step: &str,
+        state: AttemptState,
+        team: TeamRecord,
+    ) -> AttemptEvent {
+        let end = state != AttemptState::Running;
+        let attempt_id = format!("1:{revision}:{}", team_role(step));
+        AttemptEvent {
+            id: format!("{attempt_id}:{}", if end { "result" } else { "start" }),
+            sequence: revision * 2 + u64::from(end),
+            attempt_id,
+            step_id: step.into(),
+            state,
+            summary: "团队回报摘要".into(),
+            process_identity: None,
+            stop: None,
+            team: Some(team),
+        }
+    }
+    fn hash_record() -> TeamRecord {
+        TeamRecord {
+            assignments: Vec::new(),
+            reply: None,
+            session_hash: Some(session_hash()),
+        }
+    }
+    fn reply_record(reply: &str) -> TeamRecord {
+        TeamRecord {
+            assignments: Vec::new(),
+            reply: Some(reply.into()),
+            session_hash: None,
+        }
+    }
+
+    #[test]
+    fn assignments_enforce_counts_utf8_byte_limits_text_and_unique_titles() {
+        assert!(validate_assignments(&[assignment("分工一")]).is_ok());
+        assert!(
+            validate_assignments(&[
+                assignment("分工一"),
+                assignment("分工二"),
+                assignment("分工三"),
+                assignment("分工四"),
+            ])
+            .is_ok()
+        );
+        assert!(validate_assignments(&[]).is_err());
+        let five: Vec<Assignment> = (0..5)
+            .map(|index| assignment(&format!("分工{index}")))
+            .collect();
+        assert!(validate_assignments(&five).is_err());
+
+        let mut blank = assignment("a");
+        blank.title = " \n\t ".into();
+        assert!(validate_assignments(&[blank]).is_err());
+        let mut control = assignment("a");
+        control.acceptance = "核对\u{0007}结果".into();
+        assert!(validate_assignments(&[control]).is_err());
+        let mut multiline = assignment("a");
+        multiline.acceptance = "第一行\n\t第二行".into();
+        assert!(validate_assignments(&[multiline]).is_ok());
+
+        // 240/120/480 UTF-8 bytes are inclusive; multibyte text counts by bytes.
+        let mut boundary = assignment(&"中".repeat(80));
+        boundary.assignee = "负".repeat(40);
+        boundary.acceptance = "验".repeat(160);
+        assert!(validate_assignments(&[boundary]).is_ok());
+        assert!(validate_assignments(&[assignment(&"中".repeat(81))]).is_err());
+        let mut long_assignee = assignment("分工");
+        long_assignee.assignee = "a".repeat(121);
+        assert!(validate_assignments(&[long_assignee]).is_err());
+        let mut long_acceptance = assignment("分工");
+        long_acceptance.acceptance = "a".repeat(481);
+        assert!(validate_assignments(&[long_acceptance]).is_err());
+        assert!(validate_assignments(&[assignment("同一标题"), assignment("同一标题")]).is_err());
+    }
+
+    #[test]
+    fn team_record_json_is_camel_case_optional_and_strict() {
+        let empty = TeamRecord::default();
+        assert_eq!(serde_json::to_string(&empty).unwrap(), "{}");
+        assert_eq!(serde_json::from_str::<TeamRecord>("{}").unwrap(), empty);
+        let full = TeamRecord {
+            assignments: vec![assignment("分工一")],
+            reply: Some("请继续".into()),
+            session_hash: Some(session_hash()),
+        };
+        let json = serde_json::to_value(&full).unwrap();
+        assert_eq!(json["assignments"][0]["title"].as_str(), Some("分工一"));
+        assert_eq!(json["assignments"][0]["assignee"].as_str(), Some("执行者"));
+        assert_eq!(
+            json["assignments"][0]["acceptance"].as_str(),
+            Some("可核对的交付结果")
+        );
+        assert_eq!(json["sessionHash"].as_str(), Some(session_hash().as_str()));
+        assert_eq!(json["reply"].as_str(), Some("请继续"));
+        assert!(json.get("session_hash").is_none());
+        assert_eq!(serde_json::from_value::<TeamRecord>(json).unwrap(), full);
+        assert!(serde_json::from_str::<TeamRecord>(r#"{"unknown":1}"#).is_err());
+
+        let start = team_event(2, "planner", AttemptState::Running, empty);
+        let value = serde_json::to_value(&start).unwrap();
+        assert_eq!(value["team"], serde_json::json!({}));
+        let unknown = team_event(2, "planner", AttemptState::Unknown, TeamRecord::default());
+        let value = serde_json::to_value(&unknown).unwrap();
+        assert_eq!(value["state"].as_str(), Some("unknown"));
+        assert_eq!(value["team"], serde_json::json!({}));
+        // Legacy events omit the new field entirely.
+        assert!(
+            serde_json::to_value(event(false))
+                .unwrap()
+                .get("team")
+                .is_none()
+        );
+        assert!(
+            serde_json::to_value(event(true))
+                .unwrap()
+                .get("team")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn team_events_bind_role_state_text_and_report_fields() {
+        let (_, plan) = fixture();
+        validate_event(
+            &team_event(2, "planner", AttemptState::Running, TeamRecord::default()),
+            &plan,
+        )
+        .unwrap();
+        validate_event(
+            &team_event(
+                3,
+                "planner",
+                AttemptState::Running,
+                reply_record("请先核对现有草稿"),
+            ),
+            &plan,
+        )
+        .unwrap();
+        let planned = team_event(
+            2,
+            "planner",
+            AttemptState::Reported,
+            TeamRecord {
+                assignments: vec![assignment("分工一"), assignment("分工二")],
+                reply: None,
+                session_hash: Some(session_hash()),
+            },
+        );
+        validate_event(&planned, &plan).unwrap();
+        validate_event(
+            &team_event(2, "team-reviewer", AttemptState::Failed, hash_record()),
+            &plan,
+        )
+        .unwrap();
+        validate_event(
+            &team_event(2, "team-reviewer", AttemptState::Reported, hash_record()),
+            &plan,
+        )
+        .unwrap();
+        for step in ["agent-1", "agent-2", "agent-3", "agent-4"] {
+            validate_event(
+                &team_event(2, step, AttemptState::Reported, hash_record()),
+                &plan,
+            )
+            .unwrap();
+            validate_event(
+                &team_event(2, step, AttemptState::Blocked, hash_record()),
+                &plan,
+            )
+            .unwrap();
+        }
+        validate_event(
+            &team_event(2, "planner", AttemptState::Blocked, hash_record()),
+            &plan,
+        )
+        .unwrap();
+        validate_event(
+            &team_event(2, "planner", AttemptState::Unknown, TeamRecord::default()),
+            &plan,
+        )
+        .unwrap();
+
+        // Step and attempt role segment must match; team presence is exclusive.
+        for step in [
+            "planner",
+            "agent-1",
+            "agent-2",
+            "agent-3",
+            "agent-4",
+            "team-reviewer",
+        ] {
+            let mut wrong = team_event(2, step, AttemptState::Running, TeamRecord::default());
+            let wrong_role = if team_role(step) == "7" { "2" } else { "7" };
+            wrong.attempt_id = format!("1:2:{wrong_role}");
+            wrong.id = format!("1:2:{wrong_role}:start");
+            assert!(validate_event(&wrong, &plan).is_err());
+        }
+        let mut wrong_step = team_event(2, "planner", AttemptState::Running, TeamRecord::default());
+        wrong_step.step_id = "agent-5".into();
+        assert!(validate_event(&wrong_step, &plan).is_err());
+        let mut legacy_with_team = event(true);
+        legacy_with_team.team = Some(TeamRecord::default());
+        assert!(validate_event(&legacy_with_team, &plan).is_err());
+        let mut team_without_record = planned.clone();
+        team_without_record.team = None;
+        assert!(validate_event(&team_without_record, &plan).is_err());
+
+        // Automatic summaries are limited to 2048 UTF-8 bytes; legacy keeps 8192.
+        let mut summary = team_event(2, "team-reviewer", AttemptState::Reported, hash_record());
+        summary.summary = "汇".repeat(683);
+        assert_eq!(summary.summary.len(), 2049);
+        assert!(validate_event(&summary, &plan).is_err());
+        summary.summary = "a".repeat(2048);
+        validate_event(&summary, &plan).unwrap();
+        let mut legacy_summary = event(true);
+        legacy_summary.summary = "a".repeat(2049);
+        validate_event(&legacy_summary, &plan).unwrap();
+        legacy_summary.summary = "a".repeat(8193);
+        assert!(validate_event(&legacy_summary, &plan).is_err());
+
+        // Every parsed report has a lowercase 64-character session digest.
+        let missing_hash = team_event(2, "agent-1", AttemptState::Reported, TeamRecord::default());
+        assert!(validate_event(&missing_hash, &plan).is_err());
+        for bad in [
+            "A".repeat(64),
+            "a".repeat(63),
+            "a".repeat(65),
+            format!("{}g", "a".repeat(63)),
+            String::new(),
+        ] {
+            let mut bad_hash = hash_record();
+            bad_hash.session_hash = Some(bad);
+            let event = team_event(2, "agent-1", AttemptState::Reported, bad_hash);
+            assert!(validate_event(&event, &plan).is_err());
+        }
+        for state in [AttemptState::Blocked, AttemptState::Failed] {
+            let step = if state == AttemptState::Failed {
+                "team-reviewer"
+            } else {
+                "agent-1"
+            };
+            assert!(
+                validate_event(&team_event(2, step, state, TeamRecord::default()), &plan).is_err()
+            );
+            validate_event(&team_event(2, step, state, hash_record()), &plan).unwrap();
+        }
+        assert!(
+            validate_event(
+                &team_event(2, "planner", AttemptState::Failed, hash_record()),
+                &plan
+            )
+            .is_err()
+        );
+        assert!(
+            validate_event(
+                &team_event(2, "agent-2", AttemptState::Failed, hash_record()),
+                &plan
+            )
+            .is_err()
+        );
+
+        // Unknown results carry team:{} with none of the report data.
+        for team in [
+            TeamRecord {
+                assignments: vec![assignment("分工")],
+                ..Default::default()
+            },
+            TeamRecord {
+                session_hash: Some(session_hash()),
+                ..Default::default()
+            },
+            reply_record("用户续接"),
+        ] {
+            assert!(
+                validate_event(
+                    &team_event(2, "planner", AttemptState::Unknown, team),
+                    &plan
+                )
+                .is_err()
+            );
+        }
+
+        // A reply belongs only to a continuation start and is bounded.
+        for bad in [
+            " ".to_string(),
+            "回\u{0007}\n".to_string(),
+            "a".repeat(1025),
+            "回".repeat(342),
+        ] {
+            assert!(
+                validate_event(
+                    &team_event(3, "agent-1", AttemptState::Running, reply_record(&bad)),
+                    &plan
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            validate_event(
+                &team_event(
+                    3,
+                    "agent-1",
+                    AttemptState::Running,
+                    reply_record(&"回".repeat(341))
+                ),
+                &plan
+            )
+            .is_ok()
+        );
+        let reply_1024 = format!("{}a", "回".repeat(341));
+        assert_eq!(reply_1024.len(), 1024);
+        validate_event(
+            &team_event(
+                3,
+                "agent-1",
+                AttemptState::Running,
+                reply_record(&reply_1024),
+            ),
+            &plan,
+        )
+        .unwrap();
+        for state in [
+            AttemptState::Reported,
+            AttemptState::Blocked,
+            AttemptState::Failed,
+        ] {
+            let step = if state == AttemptState::Failed {
+                "team-reviewer"
+            } else {
+                "agent-1"
+            };
+            let mut team = hash_record();
+            team.reply = Some("迟到的答复".into());
+            assert!(validate_event(&team_event(2, step, state, team), &plan).is_err());
+        }
+        let mut reply_with_hash = reply_record("继续");
+        reply_with_hash.session_hash = Some(session_hash());
+        assert!(
+            validate_event(
+                &team_event(3, "agent-1", AttemptState::Running, reply_with_hash),
+                &plan
+            )
+            .is_err()
+        );
+        let mut reply_with_plan = reply_record("继续");
+        reply_with_plan.assignments = vec![assignment("分工")];
+        assert!(
+            validate_event(
+                &team_event(3, "agent-1", AttemptState::Running, reply_with_plan),
+                &plan
+            )
+            .is_err()
+        );
+        let mut start_with_hash = TeamRecord::default();
+        start_with_hash.session_hash = Some(session_hash());
+        assert!(
+            validate_event(
+                &team_event(2, "planner", AttemptState::Running, start_with_hash),
+                &plan
+            )
+            .is_err()
+        );
+        let mut start_with_plan = TeamRecord::default();
+        start_with_plan.assignments = vec![assignment("分工")];
+        assert!(
+            validate_event(
+                &team_event(2, "planner", AttemptState::Running, start_with_plan),
+                &plan
+            )
+            .is_err()
+        );
+
+        // Assignments appear only on a reported planner result.
+        for (step, state) in [
+            ("planner", AttemptState::Blocked),
+            ("team-reviewer", AttemptState::Reported),
+            ("agent-1", AttemptState::Reported),
+        ] {
+            let mut team = hash_record();
+            team.assignments = vec![assignment("分工一")];
+            assert!(validate_event(&team_event(2, step, state, team), &plan).is_err());
+        }
+        assert!(
+            validate_event(
+                &team_event(2, "planner", AttemptState::Reported, hash_record()),
+                &plan
+            )
+            .is_err()
+        );
+        let mut duplicate_plan = hash_record();
+        duplicate_plan.assignments = vec![assignment("重复"), assignment("重复")];
+        assert!(
+            validate_event(
+                &team_event(2, "planner", AttemptState::Reported, duplicate_plan),
+                &plan
+            )
+            .is_err()
+        );
+        let mut five_plan = hash_record();
+        five_plan.assignments = (0..5)
+            .map(|index| assignment(&format!("分工{index}")))
+            .collect();
+        assert!(
+            validate_event(
+                &team_event(2, "planner", AttemptState::Reported, five_plan),
+                &plan
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn team_events_persist_idempotently_and_attach_process_evidence() {
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        let start = team_event(2, "planner", AttemptState::Running, TeamRecord::default());
+        let saved = store.record(start.clone()).unwrap();
+        assert_eq!(saved.events.len(), 1);
+        assert_eq!(store.record(start.clone()).unwrap(), saved);
+        let mut conflict = start;
+        conflict.team = Some(reply_record("伪造续接"));
+        assert!(store.record(conflict).is_err());
+        assert_eq!(store.snapshot().unwrap(), saved);
+
+        // Process identity and stop evidence may attach to a team start while
+        // its team metadata stays byte-for-byte unchanged.
+        let identified = store
+            .record_process_identity(
+                "1:2:2:start",
+                ProcessIdentity {
+                    pid: 7,
+                    executable: "claude".into(),
+                    start_token: Some("token-1".into()),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            identified.events[0].process_identity.as_ref().unwrap().pid,
+            7
+        );
+        assert_eq!(identified.events[0].team, saved.events[0].team);
+        let stopped = store
+            .record_stop_request("1:2:2:start", "用户请求停止")
+            .unwrap();
+        assert_eq!(stopped.events[0].team, saved.events[0].team);
+        assert_eq!(store.snapshot().unwrap(), stopped);
+
+        let team = TeamRecord {
+            assignments: vec![assignment("分工二"), assignment("分工一")],
+            reply: None,
+            session_hash: Some(session_hash()),
+        };
+        let reported = team_event(2, "planner", AttemptState::Reported, team.clone());
+        let saved = store.record(reported).unwrap();
+        let stored = saved
+            .events
+            .iter()
+            .find(|event| event.id == "1:2:2:result")
+            .unwrap();
+        assert_eq!(stored.team.as_ref(), Some(&team));
+        assert_eq!(store.snapshot().unwrap(), saved);
+    }
+
+    #[test]
+    fn hash_valid_rewrite_of_running_team_metadata_is_rejected() {
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        let start = team_event(
+            2,
+            "planner",
+            AttemptState::Running,
+            reply_record("第一轮答复"),
+        );
+        let saved = store.record(start).unwrap();
+        let mut rewritten = saved.clone();
+        rewritten.revision += 1;
+        rewritten.events[0].team = Some(reply_record("被改写的答复"));
+        validate_document(&rewritten).unwrap();
+        let line = encoded_record(&rewritten).unwrap();
+        let mut file = OpenOptions::new().append(true).open(&store.path).unwrap();
+        file.write_all(&line).unwrap();
+        assert!(store.snapshot().is_err());
+        assert_eq!(
+            fs::read_to_string(&store.path)
+                .unwrap()
+                .matches("被改写的答复")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn all_steps_share_four_reply_rounds_in_persisted_history() {
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        let mut revision = 2_u64;
+        let mut replies = 0;
+        for (step, reply) in [
+            ("agent-1", "第一轮答复"),
+            ("agent-2", "第二轮答复"),
+            ("planner", "第三轮答复"),
+            ("team-reviewer", "第四轮答复"),
+        ] {
+            store
+                .record(team_event(
+                    revision,
+                    step,
+                    AttemptState::Blocked,
+                    hash_record(),
+                ))
+                .unwrap();
+            revision += 1;
+            let start = team_event(revision, step, AttemptState::Running, reply_record(reply));
+            let saved = store.record(start.clone()).unwrap();
+            assert_eq!(store.record(start).unwrap(), saved);
+            replies += 1;
+            revision += 1;
+        }
+        assert_eq!(replies, 4);
+        let replied = |events: &[AttemptEvent]| -> usize {
+            events
+                .iter()
+                .filter(|event| event.team.as_ref().is_some_and(|team| team.reply.is_some()))
+                .count()
+        };
+        let snapshot = store.snapshot().unwrap();
+        assert_eq!(replied(&snapshot.events), 4);
+        assert_eq!(
+            snapshot.events[0].team.as_ref().unwrap().session_hash,
+            Some(session_hash())
+        );
+        assert_eq!(
+            snapshot.events[1].team.as_ref().unwrap().reply.as_deref(),
+            Some("第一轮答复")
+        );
+
+        // The fifth reply is rejected even for a different step; the journal
+        // stays at the last valid revision.
+        store
+            .record(team_event(
+                revision,
+                "agent-3",
+                AttemptState::Blocked,
+                hash_record(),
+            ))
+            .unwrap();
+        revision += 1;
+        let fifth = team_event(
+            revision,
+            "agent-3",
+            AttemptState::Running,
+            reply_record("第五轮答复"),
+        );
+        assert!(store.record(fifth).is_err());
+        let current = store.snapshot().unwrap();
+        assert_eq!(replied(&current.events), 4);
+        assert_eq!(current.revision, snapshot.revision + 1);
+    }
+
+    #[test]
+    fn legacy_journal_without_team_verifies_and_stays_serialization_compatible() {
+        let (store, plan) = fixture();
+        let plan_json = serde_json::to_string(&plan).unwrap();
+        let legacy_event = "{\"id\":\"1:2:0:start\",\"sequence\":4,\"attemptId\":\"1:2:0\",\"stepId\":\"worker\",\"state\":\"running\",\"summary\":\"已记录执行意图，等待进程结果\",\"processIdentity\":null,\"stop\":null}".to_string();
+        let legacy_document = format!(
+            "{{\"revision\":2,\"plan\":{plan_json},\"events\":[{legacy_event}],\"artifacts\":[],\"sessionLink\":null}}"
+        );
+        assert!(!legacy_document.contains("\"team\""));
+        let record_line = |document: &str| -> String {
+            format!(
+                "{{\"document\":{document},\"sha256\":\"{}\"}}\n",
+                hash(document.as_bytes())
+            )
+        };
+        let first_document = format!(
+            "{{\"revision\":1,\"plan\":{plan_json},\"events\":[],\"artifacts\":[],\"sessionLink\":null}}"
+        );
+        let mut bytes = HEADER.as_bytes().to_vec();
+        bytes.extend_from_slice(record_line(&first_document).as_bytes());
+        bytes.extend_from_slice(record_line(&legacy_document).as_bytes());
+        // The production create path creates the companion guard before any
+        // snapshot; this fixture writes the legacy journal directly.
+        fs::File::create(&store.guard).unwrap();
+        fs::write(&store.path, bytes).unwrap();
+
+        let snapshot = store.snapshot().unwrap();
+        assert_eq!(snapshot.revision, 2);
+        assert_eq!(snapshot.events.len(), 1);
+        assert_eq!(snapshot.events[0].team, None);
+        assert_eq!(snapshot.events[0].step_id, "worker");
+        assert_eq!(serde_json::to_string(&snapshot).unwrap(), legacy_document);
+
+        // New team events append after the legacy lines; reopening keeps both.
+        let start = team_event(10, "planner", AttemptState::Running, TeamRecord::default());
+        let saved = store.record(start).unwrap();
+        assert_eq!(saved.events.len(), 2);
+        assert_eq!(saved.events[0].team, None);
+        assert_eq!(saved.events[1].team, Some(TeamRecord::default()));
+        assert_eq!(store.snapshot().unwrap(), saved);
+        let text = fs::read_to_string(&store.path).unwrap();
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.contains("\"team\""))
+                .count(),
+            1
         );
     }
 }

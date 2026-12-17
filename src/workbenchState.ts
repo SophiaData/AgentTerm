@@ -5,6 +5,16 @@ export type MainTask = {
   recoveryRequired: boolean;
 };
 export type Step = { id: string; title: string; assignee: string };
+export type Assignment = {
+  title: string;
+  assignee: string;
+  acceptance: string;
+};
+export type TeamRecord = {
+  assignments?: Assignment[];
+  reply?: string;
+  sessionHash?: string;
+};
 export type AttemptEvent = {
   id: string;
   sequence: number;
@@ -12,6 +22,8 @@ export type AttemptEvent = {
   stepId: string;
   state: "running" | "reported" | "blocked" | "failed" | "unknown";
   summary: string;
+  /** Present only on automatic team-flow events; older records omit it. */
+  team?: TeamRecord | null;
 };
 export type Artifact = {
   id: string;
@@ -194,6 +206,337 @@ export function latestAttempts(events: AttemptEvent[]): AttemptEvent[] {
     }
   }
   return [...latest.values()].sort((a, b) => a.sequence - b.sequence);
+}
+
+export const TEAM_MAX_REPLY_ROUNDS = 4;
+export const TEAM_REPLY_MAX_BYTES = 1024;
+export const STATUS_POLL_INTERVAL_MS = 350;
+export const STATUS_POLL_LIMIT_MS = 1_900_000;
+
+export type BoundSessionLike =
+  | {
+      id: string;
+      toolId: string;
+      projectPath: string;
+    }
+  | null
+  | undefined;
+
+export function isTeamEvent(event: AttemptEvent): boolean {
+  return event.team !== undefined && event.team !== null;
+}
+
+export function hasTeamEvents(events: AttemptEvent[]): boolean {
+  return events.some(isTeamEvent);
+}
+
+export function latestTeamAttempt(events: AttemptEvent[]): AttemptEvent | null {
+  const ordered = latestAttempts(events);
+  for (let index = ordered.length - 1; index >= 0; index -= 1) {
+    if (isTeamEvent(ordered[index])) return ordered[index];
+  }
+  return null;
+}
+
+/** Only a planner report yields the ordered assignments; older logs have none. */
+export function teamAssignments(events: AttemptEvent[]): Assignment[] {
+  const reported = latestAttempts(events)
+    .filter(
+      (event) =>
+        event.stepId === "planner" &&
+        event.state === "reported" &&
+        isTeamEvent(event) &&
+        Array.isArray(event.team?.assignments),
+    )
+    .at(-1);
+  return reported?.team?.assignments?.slice(0, 4) ?? [];
+}
+
+/** All steps share at most four user replies for the whole task. */
+export function teamReplyRounds(events: AttemptEvent[]): number {
+  const replies = new Set<string>();
+  for (const event of events) {
+    const reply = event.team?.reply;
+    if (typeof reply === "string" && reply.trim() !== "") {
+      replies.add(event.id);
+    }
+  }
+  return replies.size;
+}
+
+export type TeamExchange = {
+  id: string;
+  stepId: string;
+  round: number;
+  question?: string;
+  answer?: string;
+};
+
+type WorkingExchange = {
+  id: string;
+  stepId: string;
+  question?: string;
+  answer?: string;
+  questionSequence?: number;
+};
+
+/** Pair each blocked step's question with the later reply recorded on its retry start. */
+export function teamExchanges(events: AttemptEvent[]): TeamExchange[] {
+  const unique = new Map<string, AttemptEvent>();
+  for (const event of events) {
+    if (!isTeamEvent(event)) continue;
+    const before = unique.get(event.id);
+    if (!before || event.sequence >= before.sequence)
+      unique.set(event.id, event);
+  }
+  const ordered = [...unique.values()].sort((a, b) => a.sequence - b.sequence);
+  const exchanges: WorkingExchange[] = [];
+  for (const event of ordered) {
+    if (event.state === "blocked") {
+      exchanges.push({
+        id: event.id,
+        stepId: event.stepId,
+        question: event.summary,
+        questionSequence: event.sequence,
+      });
+      continue;
+    }
+    const reply = event.team?.reply;
+    if (typeof reply !== "string" || reply.trim() === "") continue;
+    const pending = [...exchanges]
+      .reverse()
+      .find(
+        (item) =>
+          item.stepId === event.stepId &&
+          item.answer === undefined &&
+          item.questionSequence !== undefined &&
+          item.questionSequence < event.sequence,
+      );
+    if (pending) pending.answer = reply;
+    else exchanges.push({ id: event.id, stepId: event.stepId, answer: reply });
+  }
+  return exchanges.map((item, index) => ({
+    id: item.id,
+    stepId: item.stepId,
+    round: index + 1,
+    ...(item.question !== undefined ? { question: item.question } : {}),
+    ...(item.answer !== undefined ? { answer: item.answer } : {}),
+  }));
+}
+
+function hasForbiddenControl(text: string): boolean {
+  for (const character of text) {
+    const code = character.codePointAt(0) ?? 0;
+    if (code === 0x09 || code === 0x0a) continue;
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
+export function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (const character of text) {
+    const code = character.codePointAt(0) ?? 0;
+    bytes += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
+  }
+  return bytes;
+}
+
+export function replyProblem(text: string): string | null {
+  if (!text.trim()) return "请填写要补充给当前步骤的回复。";
+  if (hasForbiddenControl(text)) {
+    return "回复不能包含除换行和制表符以外的控制字符。";
+  }
+  if (utf8ByteLength(text) > TEAM_REPLY_MAX_BYTES) {
+    return "回复不能超过 1024 字节。";
+  }
+  return null;
+}
+
+/** The dispatch and reply entrances share one live, bound Claude session check. */
+export function sameBoundClaudeSession(
+  view: Pick<WorkbenchView, "ledger" | "document">,
+  currentSession: BoundSessionLike,
+): boolean {
+  const active = view.ledger.active;
+  const link = view.document?.sessionLink;
+  return (
+    !!active &&
+    !active.recoveryRequired &&
+    !!link &&
+    link.toolId === "claude" &&
+    link.projectPath === active.projectId &&
+    !!currentSession &&
+    currentSession.id === link.id &&
+    currentSession.projectPath === active.projectId &&
+    currentSession.toolId === "claude"
+  );
+}
+
+export function teamDispatchBlocker(
+  view: WorkbenchView,
+  currentSession: BoundSessionLike,
+): string | null {
+  const active = view.ledger.active;
+  const document = view.document;
+  if (!active || !document) return "当前没有可自动拆解的任务计划。";
+  if (active.recoveryRequired || active.phase === "recoveryRequired") {
+    return "任务需要先核实并接回，才能自动拆解并派发。";
+  }
+  if (!isReservation(active.phase)) {
+    return "只有尚未派发的预留任务才能自动拆解并派发。";
+  }
+  if (view.dispatchActive) return "当前已有派发正在进行，请等待它结束。";
+  if (document.events.length > 0) {
+    return "任务已有执行记录，不会再次自动拆解或用旧入口重发。";
+  }
+  if (
+    document.plan.taskId !== active.taskId ||
+    document.plan.generation !== view.ledger.generation ||
+    document.plan.projectId !== active.projectId
+  ) {
+    return "任务计划与当前任务不匹配，请刷新后核对。";
+  }
+  if (!sameBoundClaudeSession(view, currentSession)) {
+    return "请先绑定当前同项目且运行中的 Claude Code 会话。";
+  }
+  return null;
+}
+
+export function teamReplyBlocker(
+  view: WorkbenchView,
+  currentSession: BoundSessionLike,
+): string | null {
+  const active = view.ledger.active;
+  const document = view.document;
+  if (!active || !document) return "当前没有可回复的任务。";
+  const attempts = latestAttempts(document.events);
+  const latest = attempts[attempts.length - 1] ?? null;
+  if (!latest || !isTeamEvent(latest) || latest.state !== "blocked") {
+    return "只有最新尝试等待补充时，才能回复当前步骤。";
+  }
+  if (document.events.some((event) => !isTeamEvent(event))) {
+    return "任务记录混杂旧式执行记录，不能作为团队步骤回复。";
+  }
+  if (
+    document.plan.taskId !== active.taskId ||
+    document.plan.generation !== view.ledger.generation ||
+    document.plan.projectId !== active.projectId
+  ) {
+    return "任务计划与当前任务不匹配，请刷新后核对。";
+  }
+  if (active.recoveryRequired || active.phase === "recoveryRequired") {
+    return "任务正在恢复核实中；请先核实并安全接回，再回复所问步骤。";
+  }
+  if (view.dispatchActive) {
+    return "当前派发仍在进行，请等待这一步结束后再回复。";
+  }
+  if (active.phase !== "waitingInput" && active.phase !== "recoveredReserved") {
+    return "当前任务阶段不能回复。";
+  }
+  if (!sameBoundClaudeSession(view, currentSession)) {
+    return "请保持已绑定的同项目 Claude Code 会话运行后，再提交回复。";
+  }
+  if (teamReplyRounds(document.events) >= TEAM_MAX_REPLY_ROUNDS) {
+    return "全任务已用完 4 次补充机会，不能继续回复；请人工核对记录后处理。";
+  }
+  return null;
+}
+
+export function teamRoleLabel(stepId: string): string {
+  if (stepId === "planner") return "规划";
+  if (stepId === "team-reviewer") return "最终审查";
+  const agent = /^agent-[1-4]$/.exec(stepId);
+  return agent ? `分工 ${stepId.slice(-1)}` : stepId;
+}
+
+/**
+ * A recovered team task whose latest recorded step was a planner or agent
+ * report may continue with the next step. The backend accepts this explicit
+ * resume (dispatch_team_task with reply: null) from recoveredReserved; without
+ * this entrance an interruption between steps would leave the task stuck.
+ */
+export function teamContinueBlocker(
+  view: WorkbenchView,
+  currentSession: BoundSessionLike,
+): string | null {
+  const active = view.ledger.active;
+  const document = view.document;
+  if (!active || !document) return "当前没有可继续的团队任务。";
+  if (
+    !hasTeamEvents(document.events) ||
+    document.events.some((event) => !isTeamEvent(event))
+  ) {
+    return "当前任务没有可接续的团队记录。";
+  }
+  const latest = latestTeamAttempt(document.events);
+  const continues =
+    latest?.state === "reported" &&
+    (latest.stepId === "planner" || /^agent-[1-4]$/.test(latest.stepId));
+  if (!continues) {
+    return "只有已回报且还有后续步骤的团队任务才能继续。";
+  }
+  if (teamAssignments(document.events).length === 0) {
+    return "规划回报没有可执行的分工，不能继续。";
+  }
+  if (
+    document.plan.taskId !== active.taskId ||
+    document.plan.generation !== view.ledger.generation ||
+    document.plan.projectId !== active.projectId
+  ) {
+    return "任务计划与当前任务不匹配，请刷新后核对。";
+  }
+  if (active.recoveryRequired || active.phase === "recoveryRequired") {
+    return "任务需要先核实并接回，才能继续自动协作。";
+  }
+  if (active.phase !== "recoveredReserved") {
+    return "只有已核实接回的团队任务才能继续自动协作。";
+  }
+  if (view.dispatchActive) {
+    return "当前已有派发正在进行，请等待它结束。";
+  }
+  if (!sameBoundClaudeSession(view, currentSession)) {
+    return "请保持已绑定的同项目 Claude Code 会话运行后再继续。";
+  }
+  return null;
+}
+
+export function teamOutcomeMessage(
+  event: AttemptEvent | null,
+  dispatchActive = false,
+): string | null {
+  if (!event || !isTeamEvent(event)) return null;
+  const review = event.stepId === "team-reviewer";
+  switch (event.state) {
+    case "running":
+      if (!dispatchActive) {
+        return "最近一次步骤只有运行意图记录，当前没有后台派发在运行：结果待核实，系统不会自动重放，请先核对记录和进程状态。";
+      }
+      return review
+        ? "最终审查正在运行；页面会持续核对进度，请勿重复派发。"
+        : "团队流程正在运行；页面会持续核对进度，请勿重复派发。";
+    case "blocked":
+      return "最新尝试等待你的补充；回答后只会重试当前所问步骤。";
+    case "reported":
+      return review
+        ? "最终审查已回报，等待人工核对；回报不代表审批通过，也不会自动释放任务。"
+        : dispatchActive
+          ? "当前步骤已回报，后续步骤会按顺序继续，最终仍需人工核对。"
+          : "当前步骤已回报，但流程当前没有在运行，后续步骤不会自动接续；请核对记录后再决定是否继续或人工处理。";
+    case "failed":
+      return review
+        ? "最终审查未通过：系统不会自动重试，也不代表任务成功；请核对记录后人工处理。"
+        : "当前步骤未通过：系统不会自动重试，也不代表任务成功；请核对记录后人工处理。";
+    case "unknown":
+      return "最近一次尝试结果待核实：系统不会自动重放，请先核对记录和进程状态。";
+  }
+}
+
+/** Blocked, failed or otherwise unfinished team tasks may only be ended manually. */
+export function teamManualEndRequired(events: AttemptEvent[]): boolean {
+  const latest = latestTeamAttempt(events);
+  if (!latest) return false;
+  return !(latest.stepId === "team-reviewer" && latest.state === "reported");
 }
 
 /** A late poll or old mutation response cannot replace newer task state. */

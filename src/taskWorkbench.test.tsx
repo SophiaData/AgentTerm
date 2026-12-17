@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import TaskWorkbench, { PlanForm, QueueList, TaskCard } from "./TaskWorkbench";
@@ -15,6 +22,8 @@ import {
   phaseMessages,
   requestOrder,
   planProblem,
+  replyProblem,
+  teamReplyRounds,
   selectedProject,
   type AttemptEvent,
   type WorkbenchView,
@@ -94,6 +103,98 @@ const callbacks = {
   onDispatch: () => {},
   onStop: () => {},
 };
+const linkedSession = {
+  id: "session-1",
+  toolId: "claude",
+  toolName: "Claude Code",
+  projectPath: "/project",
+};
+function linkedReserved(): WorkbenchView {
+  const current = view();
+  current.ledger.active!.phase = "reserved";
+  current.document!.sessionLink = { ...linkedSession };
+  return current;
+}
+const firstAssignment = {
+  title: "核对模型差异",
+  assignee: "数据工程师",
+  acceptance: "交付差异清单",
+};
+const secondAssignment = {
+  title: "补充回归",
+  assignee: "测试工程师",
+  acceptance: "新增测试通过",
+};
+const teamPlannerStart: AttemptEvent = {
+  id: "1:3:2:start",
+  sequence: 10,
+  attemptId: "1:3:2",
+  stepId: "planner",
+  state: "running",
+  summary: "规划中",
+  team: {},
+};
+const teamPlannerReported: AttemptEvent = {
+  ...teamPlannerStart,
+  id: "1:3:2:result",
+  sequence: 11,
+  state: "reported",
+  summary: "规划已回报",
+  team: {
+    assignments: [firstAssignment, secondAssignment],
+    sessionHash: "a".repeat(64),
+  },
+};
+const teamAgentBlocked: AttemptEvent = {
+  id: "1:5:3:result",
+  sequence: 13,
+  attemptId: "1:5:3",
+  stepId: "agent-1",
+  state: "blocked",
+  summary: "请确认要核对的范围",
+  team: { sessionHash: "b".repeat(64) },
+};
+function blockedTeamView(): WorkbenchView {
+  const current = linkedReserved();
+  current.ledger.active!.phase = "waitingInput";
+  current.document!.events = [
+    teamPlannerStart,
+    teamPlannerReported,
+    teamAgentBlocked,
+  ];
+  return current;
+}
+function teamReplyEvent(
+  attempt: string,
+  sequence: number,
+  stepId: string,
+  reply: string,
+): AttemptEvent {
+  return {
+    id: `${attempt}:start`,
+    sequence,
+    attemptId: attempt,
+    stepId,
+    state: "running",
+    summary: "已带入回复重新执行",
+    team: { reply },
+  };
+}
+function teamBlockedFollowUp(
+  attempt: string,
+  sequence: number,
+  summary: string,
+): AttemptEvent {
+  return {
+    id: `${attempt}:result`,
+    sequence,
+    attemptId: attempt,
+    stepId: "agent-1",
+    state: "blocked",
+    summary,
+    team: { sessionHash: "c".repeat(64) },
+  };
+}
 
 describe("task workbench", () => {
   it("renders a separate FIFO queue slice without bypass actions", () => {
@@ -758,6 +859,26 @@ describe("task workbench", () => {
     expect(html).not.toContain("确认取消任务");
     expect(html).toContain("受控执行会按执行 Agent");
   });
+  it("hides reservation cancellation after team execution has been recorded", () => {
+    const current = view();
+    current.ledger.active!.phase = "recoveredReserved";
+    current.document!.events = [{ ...start, team: { assignments: [] } }];
+    const html = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(html).not.toContain("取消这项任务");
+    expect(html).not.toContain("仅适用于尚未执行的任务");
+  });
+  it("offers manual end for a recovered team task after execution records exist", () => {
+    const current = view();
+    current.ledger.active!.phase = "recoveredReserved";
+    current.document!.events = [{ ...start, team: { assignments: [] } }];
+    const html = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(html).toContain("人工结束并释放任务");
+    expect(html).toContain("系统会重新核验团队尝试是否全部退出");
+  });
   it("shows missing metadata and permits cancelling only an untouched reservation", () => {
     const current = view();
     current.document = null;
@@ -873,5 +994,776 @@ describe("task workbench", () => {
     );
     expect(html).toContain("此步骤未通过");
     expect(html).not.toContain("验收未通过");
+  });
+  it("offers automatic team dispatch only for an untouched reservation with a live bound Claude session", () => {
+    const current = linkedReserved();
+    const render = (
+      target: WorkbenchView = current,
+      session: typeof linkedSession = linkedSession,
+    ) =>
+      renderToStaticMarkup(
+        <TaskCard
+          view={target}
+          busy={false}
+          preview={null}
+          {...callbacks}
+          currentSession={session}
+        />,
+      );
+    const html = render();
+    expect(html).toContain("自动拆解并派发");
+    expect(html).toContain("开始受控执行");
+    expect(html).toContain("仅依据给定材料");
+    expect(html).toContain("费用");
+    expect(html).toContain("不代表审批通过");
+    expect(html).toContain("每个角色使用全新会话");
+
+    current.ledger.active!.phase = "recoveredReserved";
+    expect(render()).toContain("自动拆解并派发");
+    current.dispatchActive = true;
+    expect(render()).not.toContain("自动拆解并派发");
+    current.dispatchActive = false;
+    expect(
+      render(current, { ...linkedSession, projectPath: "/other" }),
+    ).not.toContain("自动拆解并派发");
+    expect(
+      render(current, { ...linkedSession, toolId: "codex", toolName: "Codex" }),
+    ).not.toContain("自动拆解并派发");
+
+    delete current.document!.sessionLink;
+    expect(render()).not.toContain("自动拆解并派发");
+    current.document!.sessionLink = { ...linkedSession };
+    current.document!.events = [{ ...start }];
+    expect(render()).not.toContain("自动拆解并派发");
+
+    const waiting = linkedReserved();
+    waiting.ledger.active!.phase = "waitingInput";
+    expect(render(waiting)).not.toContain("自动拆解并派发");
+    const recovering = linkedReserved();
+    recovering.ledger.active!.recoveryRequired = true;
+    expect(render(recovering)).not.toContain("自动拆解并派发");
+  });
+  it("submits team decomposition with reply null only after the explicit button click", async () => {
+    const reserved = linkedReserved();
+    const dispatched: WorkbenchView = {
+      ...reserved,
+      ledger: {
+        ...reserved.ledger,
+        revision: 6,
+        active: { ...reserved.ledger.active!, phase: "running" },
+      },
+      document: {
+        ...reserved.document!,
+        revision: 5,
+        events: [teamPlannerStart],
+      },
+      dispatchActive: true,
+    };
+    invoke
+      .mockResolvedValueOnce(reserved)
+      .mockResolvedValueOnce(dispatched)
+      .mockResolvedValue({ ...dispatched, dispatchActive: false });
+    try {
+      await act(async () => {
+        render(
+          <TaskWorkbench
+            projects={[]}
+            projectBusy={false}
+            projectError={null}
+            draft={emptyPlan()}
+            onDraftChange={() => {}}
+            onAddProject={() => {}}
+            onRefreshProjects={() => {}}
+            currentSession={linkedSession}
+          />,
+        );
+      });
+      expect(invoke).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "自动拆解并派发" }));
+      });
+      expect(invoke).toHaveBeenCalledWith("dispatch_team_task", {
+        taskId: "task-1",
+        generation: 1,
+        expectedRevision: 5,
+        sessionId: "session-1",
+        reply: null,
+      });
+      await waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
+      expect(
+        screen.getByText(
+          "自动拆解请求已提交，仅表示已受理；正在回读团队进度。",
+        ),
+      ).toBeTruthy();
+    } finally {
+      cleanup();
+      invoke.mockReset();
+    }
+  });
+  it("renders ordered assignments, acceptance, step statuses and Q&A history without legacy re-dispatch", () => {
+    const current = blockedTeamView();
+    current.document!.events = [
+      teamPlannerStart,
+      teamPlannerReported,
+      {
+        ...start,
+        id: "1:4:3:start",
+        sequence: 12,
+        attemptId: "1:4:3",
+        stepId: "agent-1",
+        summary: "开始核对",
+        team: {},
+      },
+      teamAgentBlocked,
+      teamReplyEvent("1:7:3", 15, "agent-1", "只核对给定材料"),
+    ];
+    const html = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(html).toContain("自动协作进度");
+    expect(html).toContain("验收条件：交付差异清单");
+    expect(html).toContain("验收条件：新增测试通过");
+    expect(html).toContain("数据工程师");
+    expect(html).toContain("测试工程师");
+    expect(html).toContain("规划");
+    expect(html).toContain("最终审查");
+    expect(html).toContain("等待补充");
+    expect(html).toContain("执行意图已登记");
+    expect(html.indexOf("交付差异清单")).toBeLessThan(
+      html.indexOf("新增测试通过"),
+    );
+    expect(html.indexOf("新增测试通过")).toBeLessThan(
+      html.lastIndexOf("最终审查"),
+    );
+    expect(html).toContain("旧受控入口不会再次派发");
+    expect(html).not.toContain("开始受控执行");
+    expect(html).not.toContain("自动拆解并派发");
+    expect(html).toContain("问答历史");
+    expect(html).toContain("第 1 轮 · 分工 1");
+    expect(html).toContain("请确认要核对的范围");
+    expect(html).toContain("只核对给定材料");
+    expect(html).not.toContain("尚未回复");
+  });
+  it("validates reply text by bytes and control chars and submits only the current answer", async () => {
+    const current = blockedTeamView();
+    const onReplyTeam = vi.fn(() => true);
+    try {
+      render(
+        <TaskCard
+          view={current}
+          busy={false}
+          preview={null}
+          {...callbacks}
+          currentSession={linkedSession}
+          onReplyTeam={onReplyTeam}
+        />,
+      );
+      expect(screen.getByText("团队步骤等待你的补充")).toBeTruthy();
+      expect(
+        screen.getByText(/全任务所有步骤共享最多 4 次回复，已使用 0 次/),
+      ).toBeTruthy();
+      const textarea = screen.getByLabelText("你的回复") as HTMLTextAreaElement;
+      const submit = screen.getByRole("button", {
+        name: "提交回复并重试当前步骤",
+      }) as HTMLButtonElement;
+      expect(submit.disabled).toBe(true);
+      fireEvent.change(textarea, { target: { value: "   \n\t" } });
+      expect(submit.disabled).toBe(true);
+      fireEvent.change(textarea, { target: { value: "坏\u0001字符" } });
+      expect(submit.disabled).toBe(false);
+      fireEvent.click(submit);
+      expect(onReplyTeam).not.toHaveBeenCalled();
+      expect(screen.getByRole("alert").textContent).toContain("控制字符");
+      fireEvent.change(textarea, { target: { value: "😀".repeat(257) } });
+      fireEvent.click(submit);
+      expect(onReplyTeam).not.toHaveBeenCalled();
+      expect(screen.getByRole("alert").textContent).toContain("1024 字节");
+      fireEvent.change(textarea, { target: { value: "只核对给定材料" } });
+      await act(async () => {
+        fireEvent.click(submit);
+      });
+      expect(onReplyTeam).toHaveBeenCalledTimes(1);
+      expect(onReplyTeam).toHaveBeenCalledWith("只核对给定材料");
+      expect(textarea.value).toBe("");
+    } finally {
+      cleanup();
+    }
+  });
+  it("gates replies on the latest blocked team attempt, live bound session, phase and shared rounds", () => {
+    const render = (
+      target: WorkbenchView,
+      session: typeof linkedSession = linkedSession,
+    ) =>
+      renderToStaticMarkup(
+        <TaskCard
+          view={target}
+          busy={false}
+          preview={null}
+          {...callbacks}
+          currentSession={session}
+        />,
+      );
+    const blocked = blockedTeamView();
+    expect(render(blocked)).toContain("提交回复并重试当前步骤");
+    const recovered = blockedTeamView();
+    recovered.ledger.active!.phase = "recoveredReserved";
+    expect(render(recovered)).toContain("提交回复并重试当前步骤");
+    const mixedBlocked = blockedTeamView();
+    mixedBlocked.document!.events = [start, ...mixedBlocked.document!.events];
+    const mixedBlockedHtml = render(mixedBlocked);
+    expect(mixedBlockedHtml).not.toContain("提交回复并重试当前步骤");
+    expect(mixedBlockedHtml).toContain("混杂旧式执行记录");
+
+    const failed = blockedTeamView();
+    failed.document!.events = [
+      teamPlannerStart,
+      teamPlannerReported,
+      {
+        ...teamAgentBlocked,
+        id: "1:5:3:failed",
+        state: "failed",
+        summary: "步骤未通过",
+      },
+    ];
+    expect(render(failed)).not.toContain("提交回复并重试当前步骤");
+    const dispatching = blockedTeamView();
+    dispatching.dispatchActive = true;
+    expect(render(dispatching)).not.toContain("提交回复并重试当前步骤");
+    expect(render(dispatching)).toContain("当前派发仍在进行");
+    const recovering = blockedTeamView();
+    recovering.ledger.active!.recoveryRequired = true;
+    expect(render(recovering)).not.toContain("提交回复并重试当前步骤");
+    expect(render(recovering)).toContain("任务正在恢复核实中");
+    expect(
+      render(blocked, { ...linkedSession, projectPath: "/other" }),
+    ).not.toContain("提交回复并重试当前步骤");
+    expect(
+      render(blocked, { ...linkedSession, toolId: "codex", toolName: "Codex" }),
+    ).not.toContain("提交回复并重试当前步骤");
+    expect(
+      render(blocked, { ...linkedSession, id: "session-2" }),
+    ).not.toContain("提交回复并重试当前步骤");
+    const wrongPhase = blockedTeamView();
+    wrongPhase.ledger.active!.phase = "running";
+    expect(render(wrongPhase)).not.toContain("提交回复并重试当前步骤");
+
+    const exhausted = blockedTeamView();
+    exhausted.document!.events = [
+      teamPlannerStart,
+      teamPlannerReported,
+      teamAgentBlocked,
+      teamReplyEvent("1:7:3", 15, "agent-1", "回复一"),
+      teamBlockedFollowUp("1:9:3", 17, "追问二"),
+      teamReplyEvent("1:11:3", 19, "agent-1", "回复二"),
+      teamBlockedFollowUp("1:13:3", 21, "追问三"),
+      teamReplyEvent("1:15:3", 23, "agent-1", "回复三"),
+      teamBlockedFollowUp("1:17:3", 25, "追问四"),
+      teamReplyEvent("1:19:3", 27, "agent-1", "回复四"),
+      teamBlockedFollowUp("1:21:3", 29, "追问五"),
+    ];
+    const exhaustedHtml = render(exhausted);
+    expect(exhaustedHtml).not.toContain("提交回复并重试当前步骤");
+    expect(exhaustedHtml).toContain("全任务已用完 4 次补充机会");
+    expect(exhaustedHtml).toContain("追问五");
+    expect(exhaustedHtml).toContain("回复四");
+    expect(exhaustedHtml).toContain("人工结束并释放任务");
+  });
+  it("clears stale draft text and errors when the task identity changes", () => {
+    const first = blockedTeamView();
+    const second = blockedTeamView();
+    second.ledger.active!.taskId = "task-2";
+    second.document!.plan.taskId = "task-2";
+    try {
+      const { rerender } = render(
+        <TaskCard
+          view={first}
+          busy={false}
+          preview={null}
+          {...callbacks}
+          currentSession={linkedSession}
+        />,
+      );
+      const textarea = screen.getByLabelText("你的回复") as HTMLTextAreaElement;
+      fireEvent.change(textarea, {
+        target: { value: "给任务一专用回复" },
+      });
+      expect(textarea.value).toBe("给任务一专用回复");
+      fireEvent.change(textarea, { target: { value: "坏\u0001字符" } });
+      fireEvent.click(
+        screen.getByRole("button", { name: "提交回复并重试当前步骤" }),
+      );
+      expect(screen.getByRole("alert")).toBeTruthy();
+      rerender(
+        <TaskCard
+          view={second}
+          busy={false}
+          preview={null}
+          {...callbacks}
+          currentSession={linkedSession}
+        />,
+      );
+      expect(
+        (screen.getByLabelText("你的回复") as HTMLTextAreaElement).value,
+      ).toBe("");
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      cleanup();
+    }
+  });
+  it("shows review failure and unknown attempts without success wording or automatic replay", () => {
+    const failed = blockedTeamView();
+    failed.document!.events = [
+      teamPlannerStart,
+      teamPlannerReported,
+      {
+        id: "1:9:7:result",
+        sequence: 20,
+        attemptId: "1:9:7",
+        stepId: "team-reviewer",
+        state: "failed",
+        summary: "审查发现缺口",
+        team: { sessionHash: "c".repeat(64) },
+      },
+    ];
+    try {
+      render(
+        <TaskCard
+          view={failed}
+          busy={false}
+          preview={null}
+          {...callbacks}
+          currentSession={linkedSession}
+        />,
+      );
+      expect(screen.getByText(/最终审查未通过/)).toBeTruthy();
+      expect(screen.getByText(/不会自动重试/)).toBeTruthy();
+      expect(screen.getByText(/不代表任务成功/)).toBeTruthy();
+      expect(
+        screen.queryByRole("button", { name: "提交回复并重试当前步骤" }),
+      ).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "确认完成并释放任务" }),
+      ).toBeNull();
+      fireEvent.click(
+        screen.getByRole("button", { name: "人工结束并释放任务" }),
+      );
+      expect(screen.getByText("人工结束并释放这项任务？")).toBeTruthy();
+      expect(screen.queryByText("确认任务已完成并释放占用？")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "确认人工结束并释放" }),
+      ).toBeTruthy();
+    } finally {
+      cleanup();
+    }
+    const unknown = blockedTeamView();
+    unknown.ledger.active!.phase = "recoveryRequired";
+    unknown.ledger.active!.recoveryRequired = true;
+    unknown.recovery = {
+      attempts: [
+        {
+          attemptId: "1:9:2",
+          stepId: "planner",
+          observation: "exited",
+          safeToResume: true,
+        },
+      ],
+      allExited: true,
+    };
+    unknown.document!.events = [
+      teamPlannerStart,
+      {
+        ...teamPlannerStart,
+        id: "1:9:2:result",
+        sequence: 19,
+        attemptId: "1:9:2",
+        state: "unknown",
+        summary: "结果待核实",
+        team: {},
+      },
+    ];
+    const unknownHtml = renderToStaticMarkup(
+      <TaskCard
+        view={unknown}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        currentSession={linkedSession}
+      />,
+    );
+    expect(unknownHtml).toContain("结果待核实");
+    expect(unknownHtml).toContain("不会自动重放");
+    expect(unknownHtml).not.toContain("提交回复并重试当前步骤");
+    expect(unknownHtml).not.toContain("自动拆解并派发");
+  });
+  it("bounds automatic polling to 1900 seconds and resumes with a manual refresh", async () => {
+    vi.useFakeTimers();
+    try {
+      const active = { ...view(), dispatchActive: true };
+      let resolvePending!: (value: unknown) => void;
+      const pending = new Promise((resolve) => {
+        resolvePending = resolve;
+      });
+      invoke
+        .mockResolvedValueOnce(active)
+        .mockReturnValueOnce(pending as never)
+        .mockResolvedValue(active);
+      await act(async () => {
+        render(
+          <TaskWorkbench
+            projects={[]}
+            projectBusy={false}
+            projectError={null}
+            draft={emptyPlan()}
+            onDraftChange={() => {}}
+            onAddProject={() => {}}
+            onRefreshProjects={() => {}}
+            currentSession={null}
+          />,
+        );
+      });
+      expect(invoke).toHaveBeenCalledTimes(1);
+      await act(async () => vi.advanceTimersByTimeAsync(350));
+      expect(invoke).toHaveBeenCalledTimes(2);
+      await act(async () => vi.advanceTimersByTimeAsync(1_899_650));
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText(/1900 秒上限/)).toBeNull();
+      await act(async () => vi.advanceTimersByTimeAsync(150));
+      expect(screen.getByText(/1900 秒上限/)).toBeTruthy();
+      await act(async () => resolvePending(active));
+      await act(async () => vi.advanceTimersByTimeAsync(1_050));
+      expect(invoke).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
+      });
+      expect(screen.queryByText(/1900 秒上限/)).toBeNull();
+      await act(async () => vi.advanceTimersByTimeAsync(350));
+      expect(invoke.mock.calls.length).toBeGreaterThanOrEqual(4);
+    } finally {
+      cleanup();
+      invoke.mockReset();
+      vi.useRealTimers();
+    }
+  });
+  it("lets the user refresh manually after the first snapshot read fails", async () => {
+    const active = view();
+    invoke
+      .mockRejectedValueOnce(new Error("第一次读取失败"))
+      .mockResolvedValueOnce(active);
+    try {
+      await act(async () => {
+        render(
+          <TaskWorkbench
+            projects={[]}
+            projectBusy={false}
+            projectError={null}
+            draft={emptyPlan()}
+            onDraftChange={() => {}}
+            onAddProject={() => {}}
+            onRefreshProjects={() => {}}
+            currentSession={null}
+          />,
+        );
+      });
+      expect(screen.getByText("第一次读取失败")).toBeTruthy();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
+      });
+      expect(screen.queryByText("第一次读取失败")).toBeNull();
+      expect(screen.getByText("核对 SQL 草稿")).toBeTruthy();
+    } finally {
+      cleanup();
+      invoke.mockReset();
+    }
+  });
+  it("validates reply text and counts reply rounds across steps without double counting", () => {
+    expect(replyProblem("   \n\t")).toContain("填写");
+    expect(replyProblem("第一行\n第二行\t结束")).toBeNull();
+    expect(replyProblem("坏\u0001字符")).toContain("控制字符");
+    expect(replyProblem("坏\r字符")).toContain("控制字符");
+    expect(replyProblem("坏\u007f字符")).toContain("控制字符");
+    expect(replyProblem("a".repeat(1024))).toBeNull();
+    expect(replyProblem("a".repeat(1025))).toContain("1024");
+    expect(replyProblem("你".repeat(341))).toBeNull();
+    expect(replyProblem("你".repeat(342))).toContain("1024");
+    const reply = (
+      id: string,
+      stepId: string,
+      text: string,
+      sequence: number,
+    ): AttemptEvent => ({
+      id,
+      sequence,
+      attemptId: `1:${sequence}:start`,
+      stepId,
+      state: "running",
+      summary: "开始",
+      team: { reply: text },
+    });
+    expect(
+      teamReplyRounds([
+        reply("a", "planner", "回一", 1),
+        reply("b", "agent-1", "回二", 2),
+        reply("b", "agent-1", "回二", 2),
+        reply("c", "agent-2", "回三", 3),
+        reply("d", "team-reviewer", "回四", 4),
+      ]),
+    ).toBe(4);
+  });
+  it("offers explicit continuation only for a recovered team task whose latest step reported", async () => {
+    const agentStart: AttemptEvent = {
+      id: "1:4:3:start",
+      sequence: 12,
+      attemptId: "1:4:3",
+      stepId: "agent-1",
+      state: "running",
+      summary: "开始核对",
+      team: {},
+    };
+    const agentReported: AttemptEvent = {
+      ...agentStart,
+      id: "1:4:3:result",
+      sequence: 13,
+      state: "reported",
+      summary: "差异核对已回报",
+      team: { sessionHash: "b".repeat(64) },
+    };
+    const reviewerStart: AttemptEvent = {
+      ...agentStart,
+      id: "1:7:7:start",
+      sequence: 16,
+      attemptId: "1:7:7",
+      stepId: "team-reviewer",
+      summary: "开始最终审查",
+    };
+    const reviewerReported: AttemptEvent = {
+      ...reviewerStart,
+      id: "1:7:7:result",
+      sequence: 17,
+      state: "reported",
+      summary: "审查意见已回报",
+      team: { sessionHash: "d".repeat(64) },
+    };
+    const recovered = (events: AttemptEvent[]): WorkbenchView => {
+      const target = linkedReserved();
+      target.ledger.active!.phase = "recoveredReserved";
+      target.document!.events = events;
+      return target;
+    };
+    const renderHtml = (
+      target: WorkbenchView,
+      session: typeof linkedSession | null = linkedSession,
+    ) =>
+      renderToStaticMarkup(
+        <TaskCard
+          view={target}
+          busy={false}
+          preview={null}
+          {...callbacks}
+          currentSession={session}
+          onDispatchTeam={() => {}}
+        />,
+      );
+
+    const plannerDone = recovered([teamPlannerStart, teamPlannerReported]);
+    const agentDone = recovered([
+      teamPlannerStart,
+      teamPlannerReported,
+      agentStart,
+      agentReported,
+    ]);
+    const plannerHtml = renderHtml(plannerDone);
+    expect(plannerHtml).toContain("继续自动协作");
+    expect(plannerHtml).toContain(
+      'class="refresh-button">继续自动协作</button>',
+    );
+    expect(plannerHtml).toContain("确认后才会从下一步骤继续");
+    expect(plannerHtml).not.toContain("开始受控执行");
+    expect(plannerHtml).not.toContain("自动拆解并派发");
+    expect(plannerHtml).not.toContain("提交回复并重试当前步骤");
+    expect(renderHtml(agentDone)).toContain("继续自动协作");
+
+    const blocked = recovered([
+      teamPlannerStart,
+      teamPlannerReported,
+      teamAgentBlocked,
+    ]);
+    expect(renderHtml(blocked)).not.toContain("继续自动协作");
+    expect(renderHtml(blocked)).toContain("提交回复并重试当前步骤");
+    const failed = recovered([
+      teamPlannerStart,
+      teamPlannerReported,
+      { ...agentReported, state: "failed", summary: "核对未通过" },
+    ]);
+    expect(renderHtml(failed)).not.toContain("继续自动协作");
+    const reviewed = recovered([
+      teamPlannerStart,
+      teamPlannerReported,
+      agentStart,
+      agentReported,
+      reviewerStart,
+      reviewerReported,
+    ]);
+    expect(renderHtml(reviewed)).not.toContain("继续自动协作");
+    expect(renderHtml(reviewed)).toContain("最终审查已回报");
+    expect(renderHtml(recovered([teamPlannerStart]))).not.toContain(
+      "继续自动协作",
+    );
+    const waiting = recovered([teamPlannerStart, teamPlannerReported]);
+    waiting.ledger.active!.phase = "waitingInput";
+    expect(renderHtml(waiting)).not.toContain("继续自动协作");
+    const unread = recovered([teamPlannerStart, teamPlannerReported]);
+    unread.ledger.active!.recoveryRequired = true;
+    expect(renderHtml(unread)).not.toContain("继续自动协作");
+    const dispatching = recovered([teamPlannerStart, teamPlannerReported]);
+    dispatching.dispatchActive = true;
+    expect(renderHtml(dispatching)).not.toContain("继续自动协作");
+    expect(
+      renderHtml(plannerDone, { ...linkedSession, projectPath: "/other" }),
+    ).not.toContain("继续自动协作");
+    expect(
+      renderHtml(plannerDone, {
+        ...linkedSession,
+        toolId: "codex",
+        toolName: "Codex",
+      }),
+    ).not.toContain("继续自动协作");
+    expect(
+      renderHtml(plannerDone, { ...linkedSession, id: "session-2" }),
+    ).not.toContain("继续自动协作");
+    expect(renderHtml(plannerDone, null)).not.toContain("继续自动协作");
+    const mixed = recovered([teamPlannerStart, teamPlannerReported, start]);
+    expect(renderHtml(mixed)).not.toContain("继续自动协作");
+    const noAssignments = recovered([
+      teamPlannerStart,
+      { ...teamPlannerReported, team: { sessionHash: "a".repeat(64) } },
+    ]);
+    expect(renderHtml(noAssignments)).not.toContain("继续自动协作");
+
+    const nextStart: AttemptEvent = {
+      ...agentStart,
+      id: "1:7:4:start",
+      sequence: 16,
+      attemptId: "1:7:4",
+      stepId: "agent-2",
+      summary: "开始第二步",
+    };
+    const running: WorkbenchView = {
+      ...agentDone,
+      ledger: {
+        ...agentDone.ledger,
+        revision: 6,
+        active: { ...agentDone.ledger.active!, phase: "running" },
+      },
+      document: {
+        ...agentDone.document!,
+        revision: 6,
+        events: [...agentDone.document!.events, nextStart],
+      },
+      dispatchActive: true,
+    };
+    invoke
+      .mockResolvedValueOnce(agentDone)
+      .mockResolvedValueOnce(running)
+      .mockResolvedValue({ ...running, dispatchActive: false });
+    try {
+      await act(async () => {
+        render(
+          <TaskWorkbench
+            projects={[]}
+            projectBusy={false}
+            projectError={null}
+            draft={emptyPlan()}
+            onDraftChange={() => {}}
+            onAddProject={() => {}}
+            onRefreshProjects={() => {}}
+            currentSession={linkedSession}
+          />,
+        );
+      });
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByRole("button", { name: "继续自动协作" }).className,
+      ).toBe("refresh-button");
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "继续自动协作" }));
+      });
+      expect(invoke).toHaveBeenCalledWith("dispatch_team_task", {
+        taskId: "task-1",
+        generation: 1,
+        expectedRevision: 5,
+        sessionId: "session-1",
+        reply: null,
+      });
+      await waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
+      expect(
+        screen.getByText(
+          "自动拆解请求已提交，仅表示已受理；正在回读团队进度。",
+        ),
+      ).toBeTruthy();
+    } finally {
+      cleanup();
+      invoke.mockReset();
+    }
+  });
+  it("keeps interrupted team steps out of live-running and automatic-continuation wording", () => {
+    const render = (target: WorkbenchView) =>
+      renderToStaticMarkup(
+        <TaskCard
+          view={target}
+          busy={false}
+          preview={null}
+          {...callbacks}
+          currentSession={linkedSession}
+        />,
+      );
+    const interrupted = blockedTeamView();
+    interrupted.ledger.active!.phase = "recoveryRequired";
+    interrupted.ledger.active!.recoveryRequired = true;
+    interrupted.recovery = {
+      attempts: [
+        {
+          attemptId: "1:3:2",
+          stepId: "planner",
+          observation: "exited",
+          safeToResume: true,
+        },
+      ],
+      allExited: true,
+    };
+    interrupted.document!.events = [teamPlannerStart];
+    const interruptedHtml = render(interrupted);
+    expect(interruptedHtml).toContain("当前没有后台派发在运行");
+    expect(interruptedHtml).toContain("结果待核实");
+    expect(interruptedHtml).not.toContain("页面会持续核对进度");
+    expect(interruptedHtml).not.toContain("后续步骤会按顺序继续");
+    expect(interruptedHtml).toContain('notice-attention" role="status"');
+
+    const resumed = blockedTeamView();
+    resumed.ledger.active!.phase = "recoveredReserved";
+    resumed.document!.events = [teamPlannerStart, teamPlannerReported];
+    const resumedHtml = render(resumed);
+    expect(resumedHtml).toContain("当前步骤已回报，但流程当前没有在运行");
+    expect(resumedHtml).toContain("继续自动协作");
+    expect(resumedHtml).not.toContain("后续步骤会按顺序继续");
+    expect(resumedHtml).toContain('notice-attention" role="status"');
+
+    const liveRunning = linkedReserved();
+    liveRunning.ledger.active!.phase = "running";
+    liveRunning.document!.events = [teamPlannerStart];
+    liveRunning.dispatchActive = true;
+    const liveRunningHtml = render(liveRunning);
+    expect(liveRunningHtml).toContain("页面会持续核对进度");
+    expect(liveRunningHtml).not.toContain("当前没有后台派发在运行");
+    expect(liveRunningHtml).not.toContain('notice-attention" role="status"');
+
+    const liveReported = linkedReserved();
+    liveReported.ledger.active!.phase = "running";
+    liveReported.document!.events = [teamPlannerStart, teamPlannerReported];
+    liveReported.dispatchActive = true;
+    const liveReportedHtml = render(liveReported);
+    expect(liveReportedHtml).toContain("后续步骤会按顺序继续");
+    expect(liveReportedHtml).not.toContain(
+      "当前步骤已回报，但流程当前没有在运行",
+    );
   });
 });

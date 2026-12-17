@@ -144,13 +144,13 @@ pub struct Report {
 }
 
 #[derive(Deserialize)]
-struct Envelope {
+pub(crate) struct Envelope {
     #[serde(rename = "type")]
-    kind: String,
-    subtype: String,
-    is_error: bool,
-    result: String,
-    session_id: String,
+    pub(crate) kind: String,
+    pub(crate) subtype: String,
+    pub(crate) is_error: bool,
+    pub(crate) result: String,
+    pub(crate) session_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -343,6 +343,315 @@ pub(crate) fn run_recorded_with_control(
     validate_plan(plan)?;
     let binaries = [plan.worker.resolve()?, plan.reviewer.resolve()?];
     run_recorded_with_control_with_binaries(ledger, ticket, plan, store, &binaries, control)
+}
+
+/// Runs the automatic planner → ordered agents → final reviewer flow. Each
+/// step gets a fresh bounded CLI process and a durable start/result pair.
+/// Reports are proposals only; blocked, failed and unknown outcomes keep the
+/// main-task reservation for manual follow-up.
+pub(crate) fn run_team_recorded_with_control(
+    ledger: &Ledger,
+    ticket: &Ticket,
+    plan: &Plan,
+    store: &DocumentStore,
+    control: ProcessControl,
+    reply: Option<String>,
+) -> Result<(), RelayError> {
+    validate_plan(plan)?;
+    let binary = plan.worker.resolve()?;
+    let execute = |spec, timeout, event_id: &str| {
+        let mut identity_error = None;
+        let output = task_process::run_with_start_control(
+            spec,
+            timeout,
+            control.clone(),
+            |identity| match store.record_process_identity(event_id, identity) {
+                Ok(_) => true,
+                Err(error) => {
+                    identity_error = Some(RelayError::Document(error));
+                    false
+                }
+            },
+            || ensure_stop_request(store, event_id),
+        );
+        if let Some(error) = identity_error {
+            Err(error)
+        } else {
+            output.map_err(RelayError::Process)
+        }
+    };
+    let result = run_team_with_binary(ledger, ticket, plan, store, binary, reply, execute);
+    if result.is_err() {
+        let current = ledger.snapshot().map_err(ledger_error)?;
+        let _ = recover_after_failure(ledger, ticket, &current);
+    }
+    result
+}
+
+fn team_role_number(step_id: &str) -> Option<&'static str> {
+    match step_id {
+        "planner" => Some("2"),
+        "agent-1" => Some("3"),
+        "agent-2" => Some("4"),
+        "agent-3" => Some("5"),
+        "agent-4" => Some("6"),
+        "team-reviewer" => Some("7"),
+        _ => None,
+    }
+}
+
+pub(crate) fn team_role_number_for_command(step_id: &str) -> Result<&'static str, String> {
+    team_role_number(step_id).ok_or_else(|| "团队步骤名称无效".into())
+}
+
+fn team_next_step(document: &Document, reply: Option<&str>) -> Result<String, RelayError> {
+    let latest = document
+        .events
+        .iter()
+        .filter(|event| event.team.is_some())
+        .max_by_key(|event| event.sequence);
+    let Some(latest) = latest else {
+        if reply.is_some() || !document.events.is_empty() {
+            return Err(RelayError::InvalidPlan);
+        }
+        return Ok("planner".into());
+    };
+    if document.events.iter().any(|event| event.team.is_none()) {
+        return Err(RelayError::InvalidPlan);
+    }
+    let replies = document
+        .events
+        .iter()
+        .filter(|event| event.team.as_ref().is_some_and(|team| team.reply.is_some()))
+        .count();
+    if reply.is_some() && replies >= 4 {
+        return Err(RelayError::InvalidPlan);
+    }
+    match latest.state {
+        AttemptState::Blocked => {
+            if reply.is_none() {
+                return Err(RelayError::InvalidPlan);
+            }
+            Ok(latest.step_id.clone())
+        }
+        AttemptState::Reported => {
+            // A user reply answers the latest blocked attempt only. It must not
+            // be carried into the next step as an unprompted Q&A round.
+            if reply.is_some() {
+                return Err(RelayError::InvalidPlan);
+            }
+            if latest.step_id == "planner" {
+                let count = latest
+                    .team
+                    .as_ref()
+                    .map_or(0, |team| team.assignments.len());
+                if count == 0 {
+                    return Err(RelayError::InvalidPlan);
+                }
+                return Ok("agent-1".into());
+            }
+            if let Some(index) = latest
+                .step_id
+                .strip_prefix("agent-")
+                .and_then(|value| value.parse::<usize>().ok())
+            {
+                let count = document
+                    .events
+                    .iter()
+                    .find(|event| {
+                        event.step_id == "planner" && event.state == AttemptState::Reported
+                    })
+                    .and_then(|event| event.team.as_ref())
+                    .map_or(0, |team| team.assignments.len());
+                if index < count {
+                    return Ok(format!("agent-{}", index + 1));
+                }
+                return Ok("team-reviewer".into());
+            }
+            Err(RelayError::InvalidPlan)
+        }
+        AttemptState::Failed | AttemptState::Unknown | AttemptState::Running => {
+            Err(RelayError::InvalidPlan)
+        }
+    }
+}
+
+pub(crate) fn team_next_step_for_command(
+    document: &Document,
+    reply: Option<&str>,
+) -> Result<String, String> {
+    team_next_step(document, reply).map_err(|error| format!("团队步骤状态不允许继续：{error:?}"))
+}
+
+fn run_team_with_binary(
+    ledger: &Ledger,
+    ticket: &Ticket,
+    plan: &Plan,
+    store: &DocumentStore,
+    binary: PathBuf,
+    initial_reply: Option<String>,
+    mut execute: impl FnMut(ProcessSpec, Duration, &str) -> Result<Vec<u8>, RelayError>,
+) -> Result<(), RelayError> {
+    let before = ledger.snapshot().map_err(ledger_error)?;
+    let active = before.active.as_ref().ok_or(RelayError::Stale)?;
+    let cwd = plan
+        .project_dir
+        .canonicalize()
+        .map_err(|_| RelayError::InvalidPlan)?;
+    if before.generation != ticket.generation
+        || before.revision != ticket.revision
+        || active.task_id != ticket.task_id
+        || active.owner_id != ticket.owner_id
+        || !matches!(
+            active.phase,
+            Phase::Reserved | Phase::RecoveredReserved | Phase::WaitingInput
+        )
+        || active.project_id != cwd.to_string_lossy()
+    {
+        return Err(RelayError::Stale);
+    }
+    let mut current = before;
+    let mut reply = initial_reply;
+    let mut seen_hashes = std::collections::HashSet::new();
+    for event in store.snapshot().map_err(RelayError::Document)?.events {
+        if let Some(hash) = event.team.and_then(|team| team.session_hash) {
+            seen_hashes.insert(hash);
+        }
+    }
+    loop {
+        let document = store.snapshot().map_err(RelayError::Document)?;
+        let step = team_next_step(&document, reply.as_deref())?;
+        current = phase(
+            ledger,
+            ticket,
+            &current,
+            if step == "team-reviewer" {
+                Phase::Verifying
+            } else {
+                Phase::Running
+            },
+        )?;
+        let role = team_role_number(&step).ok_or(RelayError::InvalidPlan)?;
+        let dispatch = format!("{}:{}:{}", ticket.generation, current.revision, role);
+        let prompt =
+            crate::task_team::prompt(ticket, &document, &step, &dispatch, reply.as_deref())?;
+        let event_sequence = current
+            .revision
+            .checked_mul(2)
+            .ok_or(RelayError::InvalidPlan)?;
+        let start_event = AttemptEvent {
+            id: format!("{dispatch}:start"),
+            sequence: event_sequence,
+            attempt_id: dispatch.clone(),
+            step_id: step.clone(),
+            state: AttemptState::Running,
+            summary: "已记录团队步骤执行意图，等待进程结果".into(),
+            process_identity: None,
+            stop: None,
+            team: Some(crate::task_document::TeamRecord {
+                assignments: Vec::new(),
+                reply: reply.clone(),
+                session_hash: None,
+            }),
+        };
+        if let Err(error) = store.record(start_event) {
+            let latest = ledger.snapshot().map_err(ledger_error)?;
+            let _ = phase(ledger, ticket, &latest, Phase::RecoveryRequired);
+            return Err(RelayError::Document(error));
+        }
+        let event_id = format!("{dispatch}:start");
+        let output = execute(
+            plan.worker.spec(&binary, &cwd, prompt),
+            plan.timeout,
+            &event_id,
+        );
+        let parsed =
+            output.and_then(|bytes| crate::task_team::parse(&bytes, ticket, &step, &dispatch));
+        let (status, summary, assignments, session_hash) = match parsed {
+            Ok(parsed) if seen_hashes.insert(parsed.3.clone()) => parsed,
+            Ok(_) => {
+                let error = RelayError::ReusedSession;
+                let _ = phase_from_current(ledger, ticket, Phase::RecoveryRequired)?;
+                store
+                    .record(AttemptEvent {
+                        id: format!("{dispatch}:result"),
+                        sequence: event_sequence + 1,
+                        attempt_id: dispatch,
+                        step_id: step.clone(),
+                        state: AttemptState::Unknown,
+                        summary: "团队会话身份重复，结果待核实".into(),
+                        process_identity: None,
+                        stop: Some(stop_evidence(&error)),
+                        team: Some(Default::default()),
+                    })
+                    .map_err(RelayError::Document)?;
+                return Ok(());
+            }
+            Err(error) => {
+                let snapshot = ledger.snapshot().map_err(ledger_error)?;
+                let _ = phase(ledger, ticket, &snapshot, Phase::RecoveryRequired)?;
+                store
+                    .record(AttemptEvent {
+                        id: format!("{dispatch}:result"),
+                        sequence: event_sequence + 1,
+                        attempt_id: dispatch,
+                        step_id: step.clone(),
+                        state: AttemptState::Unknown,
+                        summary: format!("团队结果待核实：{error:?}"),
+                        process_identity: None,
+                        stop: Some(stop_evidence(&error)),
+                        team: Some(Default::default()),
+                    })
+                    .map_err(RelayError::Document)?;
+                return Ok(());
+            }
+        };
+        let state = match status {
+            ReportStatus::Blocked => AttemptState::Blocked,
+            ReportStatus::Fail => AttemptState::Failed,
+            ReportStatus::Ready | ReportStatus::Pass => AttemptState::Reported,
+        };
+        let result_event = AttemptEvent {
+            id: format!("{dispatch}:result"),
+            sequence: event_sequence + 1,
+            attempt_id: dispatch,
+            step_id: step.clone(),
+            state,
+            summary,
+            process_identity: None,
+            stop: Some(StopEvidence {
+                requested: false,
+                confirmed: true,
+                reason: "进程正常退出，隔离范围已清空".into(),
+            }),
+            team: Some(crate::task_document::TeamRecord {
+                assignments: if step == "planner" && state == AttemptState::Reported {
+                    assignments
+                } else {
+                    Vec::new()
+                },
+                reply: None,
+                session_hash: Some(session_hash),
+            }),
+        };
+        store.record(result_event).map_err(RelayError::Document)?;
+        reply = None;
+        let latest = ledger.snapshot().map_err(ledger_error)?;
+        if latest
+            .active
+            .as_ref()
+            .is_some_and(|task| task.phase == Phase::Pausing)
+        {
+            let _ = phase(ledger, ticket, &latest, Phase::RecoveryRequired)?;
+            return Ok(());
+        }
+        if matches!(state, AttemptState::Blocked | AttemptState::Failed) || step == "team-reviewer"
+        {
+            let _ = phase(ledger, ticket, &latest, Phase::WaitingInput)?;
+            return Ok(());
+        }
+        current = latest;
+    }
 }
 
 fn run_recorded_with_control_with_binaries(
@@ -633,6 +942,7 @@ fn run_observed_with_start(
                 summary: "已记录执行意图，等待进程结果".into(),
                 process_identity: None,
                 stop: None,
+                team: None,
             };
             if let Err(error) = record(start) {
                 phase(ledger, ticket, &outcome.snapshot, Phase::RecoveryRequired)?;
@@ -663,6 +973,7 @@ fn run_observed_with_start(
                         summary: format!("结果待核实：{error:?}"),
                         process_identity: None,
                         stop: Some(stop_evidence(&error)),
+                        team: None,
                     })?;
                     outcome.issue = Some(error);
                     return Ok(());
@@ -683,6 +994,7 @@ fn run_observed_with_start(
                         confirmed: false,
                         reason: "执行会话身份与审查会话相同，停止状态需核实".into(),
                     }),
+                    team: None,
                 })?;
                 outcome.issue = Some(RelayError::ReusedSession);
                 return Ok(());
@@ -705,6 +1017,7 @@ fn run_observed_with_start(
                     confirmed: true,
                     reason: "进程正常退出，隔离范围已清空".into(),
                 }),
+                team: None,
             };
             if let Err(error) = record(event) {
                 phase_from_current(ledger, ticket, Phase::RecoveryRequired)?;
@@ -1536,6 +1849,7 @@ fn main() {
                 summary: "未记录进程身份".into(),
                 process_identity: None,
                 stop: None,
+                team: None,
             })
             .unwrap();
         store
@@ -1555,6 +1869,7 @@ fn main() {
                     start_token: super::task_process::process_start_token(pid),
                 }),
                 stop: None,
+                team: None,
             })
             .unwrap();
 
@@ -1626,6 +1941,7 @@ fn main() {
                     start_token: None,
                 }),
                 stop: None,
+                team: None,
             })
             .unwrap();
         let recovery = ledger
@@ -1729,6 +2045,7 @@ fn main() {
                     start_token: task_process::process_start_token(pid),
                 }),
                 stop: None,
+                team: None,
             })
             .unwrap();
         let recovery = ledger
@@ -1821,5 +2138,607 @@ fn main() {
         .unwrap();
         assert!(outcome.issue.is_none());
         assert!(outcome.reviewer.is_some());
+    }
+
+    fn team_store(ticket: &Ticket, plan: &Plan) -> DocumentStore {
+        let root = plan.project_dir.canonicalize().unwrap();
+        let store = DocumentStore::at(&root, &ticket.task_id, ticket.generation).unwrap();
+        store
+            .create(crate::task_document::TaskPlan {
+                task_id: ticket.task_id.clone(),
+                generation: ticket.generation,
+                project_id: root.to_string_lossy().into_owned(),
+                goal: plan.goal.clone(),
+                owner: "owner".into(),
+                scope: "local".into(),
+                output_dir: root.to_string_lossy().into_owned(),
+                steps: vec![
+                    crate::task_document::Step {
+                        id: "worker".into(),
+                        title: "worker".into(),
+                        assignee: "worker".into(),
+                    },
+                    crate::task_document::Step {
+                        id: "reviewer".into(),
+                        title: "reviewer".into(),
+                        assignee: "reviewer".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        store
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn team_wire(
+        task_id: &str,
+        generation: u64,
+        event_id: &str,
+        step: &str,
+        status: &str,
+        summary: &str,
+        assignments: Option<serde_json::Value>,
+        session: &str,
+    ) -> Vec<u8> {
+        let dispatch = event_id.strip_suffix(":start").unwrap();
+        let mut report = serde_json::json!({
+            "version": 2,
+            "task_id": task_id,
+            "generation": generation,
+            "dispatch_id": dispatch,
+            "step_id": step,
+            "status": status,
+            "summary": summary,
+        });
+        if let Some(items) = assignments {
+            report["assignments"] = items;
+        }
+        serde_json::to_vec(&serde_json::json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": false,
+            "result": report.to_string(),
+            "session_id": session,
+        }))
+        .unwrap()
+    }
+
+    fn team_plan_assignments() -> serde_json::Value {
+        serde_json::json!([
+            {"title": "现状分析", "assignee": "分析师", "acceptance": "给出事实清单"},
+            {"title": "实现验证", "assignee": "工程师", "acceptance": "给出验证证据"},
+        ])
+    }
+
+    #[test]
+    fn team_flow_advances_in_order_and_leaves_review_waiting_for_people() {
+        let (ledger, ticket, plan, _) = fixture();
+        let store = team_store(&ticket, &plan);
+        let task_id = ticket.task_id.clone();
+        let generation = ticket.generation;
+        let assignments = team_plan_assignments();
+        use sha2::{Digest, Sha256};
+        let mut seen = Vec::new();
+        run_team_with_binary(
+            &ledger,
+            &ticket,
+            &plan,
+            &store,
+            PathBuf::from("claude.exe"),
+            None,
+            |_spec, _timeout, event_id| {
+                let role = event_id.split(':').nth(2).unwrap();
+                let (step, status, summary, items) = match role {
+                    "2" => (
+                        "planner",
+                        "ready",
+                        "形成两项有序规划",
+                        Some(assignments.clone()),
+                    ),
+                    "3" => ("agent-1", "ready", "第一项已完成并有依据", None),
+                    "4" => ("agent-2", "ready", "第二项已完成并给出限制", None),
+                    "7" => ("team-reviewer", "pass", "审查意见：逐项满足验收", None),
+                    other => panic!("unexpected role {other}"),
+                };
+                seen.push(step);
+                let session = format!("raw-session-{event_id}");
+                Ok(team_wire(
+                    &task_id, generation, event_id, step, status, summary, items, &session,
+                ))
+            },
+        )
+        .unwrap();
+        assert_eq!(seen, ["planner", "agent-1", "agent-2", "team-reviewer"]);
+        let snapshot = ledger.snapshot().unwrap();
+        let active = snapshot.active.unwrap();
+        assert_eq!(active.phase, Phase::WaitingInput);
+        let document = store.snapshot().unwrap();
+        assert_eq!(document.events.len(), 8);
+        let results: Vec<_> = document
+            .events
+            .iter()
+            .filter(|event| event.state != AttemptState::Running)
+            .collect();
+        assert_eq!(
+            results
+                .iter()
+                .map(|event| (event.step_id.as_str(), event.state))
+                .collect::<Vec<_>>(),
+            [
+                ("planner", AttemptState::Reported),
+                ("agent-1", AttemptState::Reported),
+                ("agent-2", AttemptState::Reported),
+                ("team-reviewer", AttemptState::Reported),
+            ]
+        );
+        let plan_items = results[0].team.as_ref().unwrap().assignments.clone();
+        assert_eq!(plan_items.len(), 2);
+        assert_eq!(plan_items[0].title, "现状分析");
+        for result in &results {
+            let team = result.team.as_ref().unwrap();
+            let expected = format!(
+                "{:x}",
+                Sha256::digest(format!("raw-session-{}:start", result.attempt_id).as_bytes())
+            );
+            assert_eq!(team.session_hash.as_deref(), Some(expected.as_str()));
+        }
+        for event in document
+            .events
+            .iter()
+            .filter(|event| event.step_id != "planner")
+        {
+            assert!(
+                event
+                    .team
+                    .as_ref()
+                    .is_some_and(|team| team.assignments.is_empty())
+            );
+        }
+        let raw = serde_json::to_string(&document).unwrap();
+        assert!(!raw.contains("raw-session-"));
+        assert!(!raw.contains("raw-session"));
+        let hash = results[1]
+            .team
+            .as_ref()
+            .unwrap()
+            .session_hash
+            .clone()
+            .unwrap();
+        assert_eq!(hash.len(), 64);
+        assert!(
+            hash.bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        );
+    }
+
+    #[test]
+    fn team_reused_session_stops_as_unknown_and_keeps_occupancy() {
+        let (ledger, ticket, plan, _) = fixture();
+        let store = team_store(&ticket, &plan);
+        let task_id = ticket.task_id.clone();
+        let generation = ticket.generation;
+        let assignments = team_plan_assignments();
+        let mut calls = 0;
+        run_team_with_binary(
+            &ledger,
+            &ticket,
+            &plan,
+            &store,
+            PathBuf::from("claude.exe"),
+            None,
+            |_spec, _timeout, event_id| {
+                calls += 1;
+                let role = event_id.split(':').nth(2).unwrap();
+                match role {
+                    "2" => Ok(team_wire(
+                        &task_id,
+                        generation,
+                        event_id,
+                        "planner",
+                        "ready",
+                        "规划",
+                        Some(assignments.clone()),
+                        "planner-session",
+                    )),
+                    "3" => Ok(team_wire(
+                        &task_id,
+                        generation,
+                        event_id,
+                        "agent-1",
+                        "ready",
+                        "第一项",
+                        None,
+                        "shared-session",
+                    )),
+                    "4" => Ok(team_wire(
+                        &task_id,
+                        generation,
+                        event_id,
+                        "agent-2",
+                        "ready",
+                        "第二项",
+                        None,
+                        "shared-session",
+                    )),
+                    other => panic!("unexpected role {other}"),
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, 3);
+        assert_eq!(
+            ledger.snapshot().unwrap().active.unwrap().phase,
+            Phase::RecoveryRequired
+        );
+        let document = store.snapshot().unwrap();
+        let last = document.events.last().unwrap();
+        assert_eq!(last.step_id, "agent-2");
+        assert_eq!(last.state, AttemptState::Unknown);
+        assert_eq!(last.team, Some(crate::task_document::TeamRecord::default()));
+        assert!(
+            !serde_json::to_string(&document)
+                .unwrap()
+                .contains("shared-session")
+        );
+        let recovered = document
+            .events
+            .iter()
+            .filter(|event| event.state == AttemptState::Reported)
+            .count();
+        assert_eq!(recovered, 2);
+    }
+
+    #[test]
+    fn team_unverified_result_keeps_occupancy_without_replay() {
+        let (ledger, ticket, plan, _) = fixture();
+        let store = team_store(&ticket, &plan);
+        let task_id = ticket.task_id.clone();
+        let generation = ticket.generation;
+        let assignments = serde_json::json!([
+            {"title": "唯一分工", "assignee": "执行者", "acceptance": "给出验证证据"}
+        ]);
+        let mut calls = 0;
+        let result = run_team_with_binary(
+            &ledger,
+            &ticket,
+            &plan,
+            &store,
+            PathBuf::from("claude.exe"),
+            None,
+            |_spec, _timeout, event_id| {
+                calls += 1;
+                let role = event_id.split(':').nth(2).unwrap();
+                match role {
+                    "2" => Ok(team_wire(
+                        &task_id,
+                        generation,
+                        event_id,
+                        "planner",
+                        "ready",
+                        "规划",
+                        Some(assignments.clone()),
+                        "planner-session",
+                    )),
+                    "3" => Ok(b"not a verified report".to_vec()),
+                    other => panic!("unexpected role {other}"),
+                }
+            },
+        );
+        assert!(result.is_ok());
+        assert_eq!(calls, 2);
+        let snapshot = ledger.snapshot().unwrap();
+        assert_eq!(
+            snapshot.active.as_ref().unwrap().phase,
+            Phase::RecoveryRequired
+        );
+        let document = store.snapshot().unwrap();
+        let last = document.events.last().unwrap();
+        assert_eq!(last.step_id, "agent-1");
+        assert_eq!(last.state, AttemptState::Unknown);
+        assert_eq!(last.team, Some(crate::task_document::TeamRecord::default()));
+        assert!(last.summary.contains("UnverifiedReport"));
+        assert!(
+            last.team
+                .as_ref()
+                .is_some_and(|team| team.session_hash.is_none())
+        );
+        assert!(team_next_step(&document, None).is_err());
+        let next = Ticket {
+            task_id: task_id.clone(),
+            owner_id: ticket.owner_id.clone(),
+            generation,
+            revision: snapshot.revision,
+        };
+        let blocked = run_team_with_binary(
+            &ledger,
+            &next,
+            &plan,
+            &store,
+            PathBuf::from("claude.exe"),
+            None,
+            |_, _, _| {
+                calls += 1;
+                panic!("must not replay an unknown team result")
+            },
+        );
+        assert!(blocked.is_err());
+        assert_eq!(calls, 2);
+        assert_eq!(
+            ledger.snapshot().unwrap().active.unwrap().phase,
+            Phase::RecoveryRequired
+        );
+    }
+
+    #[test]
+    fn team_reply_rounds_are_bounded_to_four_and_retry_only_the_blocked_step() {
+        let (ledger, ticket, plan, _) = fixture();
+        let store = team_store(&ticket, &plan);
+        let task_id = ticket.task_id.clone();
+        let owner_id = ticket.owner_id.clone();
+        let generation = ticket.generation;
+        let ticket_for = |revision: u64| Ticket {
+            task_id: task_id.clone(),
+            owner_id: owner_id.clone(),
+            generation,
+            revision,
+        };
+        let prompts = std::cell::RefCell::new(Vec::new());
+        let calls = std::cell::Cell::new(0_usize);
+        let mut execute = |spec: ProcessSpec,
+                           _timeout: Duration,
+                           event_id: &str|
+         -> Result<Vec<u8>, RelayError> {
+            calls.set(calls.get() + 1);
+            let input = String::from_utf8(spec.input).unwrap();
+            assert!(input.contains("\"stepId\":\"planner\""));
+            prompts.borrow_mut().push(input);
+            let session = format!("blocked-session-{event_id}");
+            Ok(team_wire(
+                &task_id,
+                generation,
+                event_id,
+                "planner",
+                "blocked",
+                "请补充验收口径",
+                None,
+                &session,
+            ))
+        };
+        run_team_with_binary(
+            &ledger,
+            &ticket,
+            &plan,
+            &store,
+            PathBuf::from("claude.exe"),
+            None,
+            &mut execute,
+        )
+        .unwrap();
+        assert_eq!(calls.get(), 1);
+        assert!(!prompts.borrow()[0].contains("轮答复"));
+        for round in 1..=4 {
+            let snapshot = ledger.snapshot().unwrap();
+            assert_eq!(snapshot.active.as_ref().unwrap().phase, Phase::WaitingInput);
+            let reply = format!("第{round}轮答复 unique-reply-{round}");
+            run_team_with_binary(
+                &ledger,
+                &ticket_for(snapshot.revision),
+                &plan,
+                &store,
+                PathBuf::from("claude.exe"),
+                Some(reply.clone()),
+                &mut execute,
+            )
+            .unwrap();
+            assert_eq!(calls.get(), 1 + round);
+            let inputs = prompts.borrow();
+            let input = inputs.last().unwrap();
+            assert_eq!(input.matches(reply.as_str()).count(), 1);
+            assert!(input.contains("请补充验收口径"));
+            for earlier in 1..round {
+                let token = format!("unique-reply-{earlier}");
+                assert_eq!(input.matches(token.as_str()).count(), 1);
+            }
+            let document = store.snapshot().unwrap();
+            let latest = document.events.last().unwrap();
+            assert_eq!(latest.state, AttemptState::Blocked);
+            let active = ledger.snapshot().unwrap().active.unwrap();
+            assert_eq!(active.phase, Phase::WaitingInput);
+        }
+        let snapshot = ledger.snapshot().unwrap();
+        let document = store.snapshot().unwrap();
+        let recorded_replies: Vec<_> = document
+            .events
+            .iter()
+            .filter_map(|event| event.team.as_ref().and_then(|team| team.reply.clone()))
+            .collect();
+        assert_eq!(recorded_replies.len(), 4);
+        assert!(recorded_replies[3].starts_with("第4轮答复"));
+        let fifth = run_team_with_binary(
+            &ledger,
+            &ticket_for(snapshot.revision),
+            &plan,
+            &store,
+            PathBuf::from("claude.exe"),
+            Some("第5轮答复".into()),
+            &mut execute,
+        );
+        assert_eq!(fifth.unwrap_err(), RelayError::InvalidPlan);
+        assert_eq!(calls.get(), 5);
+        assert_eq!(ledger.snapshot().unwrap(), snapshot);
+        assert_eq!(store.snapshot().unwrap(), document);
+        let silent = run_team_with_binary(
+            &ledger,
+            &ticket_for(snapshot.revision),
+            &plan,
+            &store,
+            PathBuf::from("claude.exe"),
+            None,
+            &mut execute,
+        );
+        assert_eq!(silent.unwrap_err(), RelayError::InvalidPlan);
+        assert_eq!(calls.get(), 5);
+    }
+
+    #[test]
+    fn team_pausing_keeps_result_recoverable_and_failed_review_stays_waiting() {
+        let (ledger, ticket, plan, _) = fixture();
+        let store = team_store(&ticket, &plan);
+        let task_id = ticket.task_id.clone();
+        let owner_id = ticket.owner_id.clone();
+        let generation = ticket.generation;
+        let assignments = team_plan_assignments();
+        let mut calls = 0_usize;
+        let mut paused = false;
+        run_team_with_binary(
+            &ledger,
+            &ticket,
+            &plan,
+            &store,
+            PathBuf::from("claude.exe"),
+            None,
+            |_spec, _timeout, event_id| {
+                calls += 1;
+                match event_id.split(':').nth(2).unwrap() {
+                    "2" => Ok(team_wire(
+                        &task_id,
+                        generation,
+                        event_id,
+                        "planner",
+                        "ready",
+                        "规划",
+                        Some(assignments.clone()),
+                        "p-session",
+                    )),
+                    "3" => {
+                        let snapshot = ledger.snapshot().unwrap();
+                        ledger
+                            .set_phase(
+                                &owner_id,
+                                &task_id,
+                                generation,
+                                snapshot.revision,
+                                Phase::Pausing,
+                            )
+                            .unwrap();
+                        paused = true;
+                        Ok(team_wire(
+                            &task_id,
+                            generation,
+                            event_id,
+                            "agent-1",
+                            "ready",
+                            "第一项",
+                            None,
+                            "a1-session",
+                        ))
+                    }
+                    other => panic!("unexpected role {other}"),
+                }
+            },
+        )
+        .unwrap();
+        assert!(paused);
+        assert_eq!(calls, 2);
+        let snapshot = ledger.snapshot().unwrap();
+        assert_eq!(
+            snapshot.active.as_ref().unwrap().phase,
+            Phase::RecoveryRequired
+        );
+        let document = store.snapshot().unwrap();
+        let last = document.events.last().unwrap();
+        assert_eq!(last.step_id, "agent-1");
+        assert_eq!(last.state, AttemptState::Reported);
+        let resumed = ledger
+            .resume_after_recovery(&owner_id, &task_id, generation, snapshot.revision)
+            .unwrap();
+        assert_eq!(
+            resumed.active.as_ref().unwrap().phase,
+            Phase::RecoveredReserved
+        );
+        let next = Ticket {
+            task_id: task_id.clone(),
+            owner_id: owner_id.clone(),
+            generation,
+            revision: resumed.revision,
+        };
+        run_team_with_binary(
+            &ledger,
+            &next,
+            &plan,
+            &store,
+            PathBuf::from("claude.exe"),
+            None,
+            |_spec, _timeout, event_id| {
+                calls += 1;
+                match event_id.split(':').nth(2).unwrap() {
+                    "4" => Ok(team_wire(
+                        &task_id,
+                        generation,
+                        event_id,
+                        "agent-2",
+                        "ready",
+                        "第二项",
+                        None,
+                        "a2-session",
+                    )),
+                    "7" => Ok(team_wire(
+                        &task_id,
+                        generation,
+                        event_id,
+                        "team-reviewer",
+                        "fail",
+                        "审查意见：尚未满足验收",
+                        None,
+                        "review-session",
+                    )),
+                    other => panic!("unexpected or replayed role {other}"),
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, 4);
+        let snapshot = ledger.snapshot().unwrap();
+        assert_eq!(snapshot.active.as_ref().unwrap().phase, Phase::WaitingInput);
+        let document = store.snapshot().unwrap();
+        assert_eq!(document.events.len(), 8);
+        let last = document.events.last().unwrap();
+        assert_eq!(last.step_id, "team-reviewer");
+        assert_eq!(last.state, AttemptState::Failed);
+        assert!(team_next_step(&document, None).is_err());
+    }
+
+    #[test]
+    fn team_reply_requires_the_latest_attempt_to_be_blocked() {
+        let (_ledger, ticket, plan, _) = fixture();
+        let store = team_store(&ticket, &plan);
+        store
+            .record(AttemptEvent {
+                id: format!("{}:2:2:result", ticket.generation),
+                sequence: 5,
+                attempt_id: format!("{}:2:2", ticket.generation),
+                step_id: "planner".into(),
+                state: AttemptState::Reported,
+                summary: "规划已完成".into(),
+                process_identity: None,
+                stop: None,
+                team: Some(crate::task_document::TeamRecord {
+                    assignments: vec![crate::task_document::Assignment {
+                        title: "唯一分工".into(),
+                        assignee: "执行者".into(),
+                        acceptance: "给出验证证据".into(),
+                    }],
+                    reply: None,
+                    session_hash: Some("a".repeat(64)),
+                }),
+            })
+            .unwrap();
+        let document = store.snapshot().unwrap();
+        assert_eq!(team_next_step(&document, None).unwrap(), "agent-1");
+        assert_eq!(
+            team_next_step(&document, Some("迟到的补充")).unwrap_err(),
+            RelayError::InvalidPlan
+        );
+        assert!(team_next_step_for_command(&document, Some("迟到的补充")).is_err());
     }
 }

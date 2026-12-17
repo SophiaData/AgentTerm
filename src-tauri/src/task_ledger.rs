@@ -648,7 +648,10 @@ impl Ledger {
             if state.generation != generation
                 || state.revision != expected_revision
                 || task.task_id != task_id
-                || !matches!(task.phase, Phase::WaitingInput | Phase::RecoveryRequired)
+                || !matches!(
+                    task.phase,
+                    Phase::WaitingInput | Phase::RecoveryRequired | Phase::RecoveredReserved
+                )
             {
                 return Err(LedgerError::CannotRelease);
             }
