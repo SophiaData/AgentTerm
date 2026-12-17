@@ -102,7 +102,7 @@ impl Options {
         }
         if options.bind != "127.0.0.1"
             && options.bind != "0.0.0.0"
-            && !options.bind.parse::<std::net::IpAddr>().is_ok()
+            && options.bind.parse::<std::net::IpAddr>().is_err()
         {
             return Err("--bind 必须是 IP 地址".to_string());
         }
