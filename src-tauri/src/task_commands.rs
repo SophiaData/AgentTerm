@@ -1538,6 +1538,7 @@ mod tests {
                 summary: "intent".into(),
                 process_identity: None,
                 stop: None,
+                team: None,
             })
             .unwrap();
         let new = TaskLedgerState::default();
@@ -1573,6 +1574,7 @@ mod tests {
                 summary: "intent".into(),
                 process_identity: None,
                 stop: None,
+                team: None,
             })
             .unwrap();
 
@@ -1611,6 +1613,7 @@ mod tests {
                         start_token: None,
                     }),
                     stop: None,
+                    team: None,
                 })
                 .unwrap();
 
@@ -1662,6 +1665,7 @@ mod tests {
                 summary: "intent".into(),
                 process_identity: None,
                 stop: None,
+                team: None,
             })
             .unwrap();
         let before = ledger.snapshot().unwrap();
@@ -1691,6 +1695,7 @@ mod tests {
                 summary: "intent".into(),
                 process_identity: None,
                 stop: None,
+                team: None,
             })
             .unwrap();
         let restarted = TaskLedgerState::default();
@@ -1741,6 +1746,7 @@ mod tests {
                     start_token: None,
                 }),
                 stop: None,
+                team: None,
             })
             .unwrap();
         let recovered = TaskLedgerState::default();
@@ -1787,6 +1793,7 @@ mod tests {
                         start_token: None,
                     }),
                     stop: None,
+                    team: None,
                 })
                 .unwrap();
             let before = store.snapshot().unwrap();
