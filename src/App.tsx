@@ -53,6 +53,8 @@ import {
   projectForRecovery,
 } from "./updates/updateHelpers";
 import { useUpdateRecovery } from "./updates/useUpdateRecovery";
+import MobileApp from "./mobile/MobileApp";
+import RemoteApp from "./remote/RemoteApp";
 
 function toolStatusIcon(kind: string): string {
   switch (kind) {
@@ -111,7 +113,7 @@ function resizeWithKeyboard(
 }
 import { emptyPlan } from "./workbenchState";
 
-export default function App() {
+function DesktopApp() {
   const tools = useTools();
   const projects = useProjects();
   const launcher = useLauncher();
@@ -1797,4 +1799,14 @@ export default function App() {
       ) : null}
     </main>
   );
+}
+
+export default function App() {
+  const mobile =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("mobile") === "1";
+  const remote =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("remote") === "1";
+  return mobile ? <MobileApp /> : remote ? <RemoteApp /> : <DesktopApp />;
 }

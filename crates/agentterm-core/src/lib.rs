@@ -1,0 +1,7 @@
+//! Shared control-plane types.  This crate intentionally has no UI, process,
+//! filesystem or network dependency so every client speaks the same contract.
+
+pub mod limits;
+pub mod model;
+pub mod protocol;
+pub mod traits;

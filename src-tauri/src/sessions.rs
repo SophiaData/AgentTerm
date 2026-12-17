@@ -2322,7 +2322,17 @@ pub fn start_session(
         },
         Arc::clone(&reservation),
     ) {
-        Ok(info) => Ok(info),
+        Ok(info) => {
+            if let Err(error) = crate::daemon_client::register_live_session(
+                &info.id,
+                &info.tool_id,
+                None,
+                info.title.as_deref(),
+            ) {
+                eprintln!("AgentTerm could not register session with agenttermd: {error}");
+            }
+            Ok(info)
+        }
         Err(error) => {
             schedule_mcp.revoke_session(&session_id);
             Err(error)

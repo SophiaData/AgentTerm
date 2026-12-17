@@ -5,6 +5,7 @@
 //! proxy, no Node runtime: one small static binary.
 
 mod app;
+mod daemon;
 mod launch;
 mod store;
 mod tools;
@@ -27,6 +28,9 @@ fn main() {
     }
 
     let mut state = app::App::new();
+    if let Err(error) = daemon::ensure_running() {
+        state.status = format!("控制面未连接：{error}");
+    }
 
     if let Err(message) = run(&mut state) {
         let _ = restore_terminal();

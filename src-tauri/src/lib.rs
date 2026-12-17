@@ -1,4 +1,5 @@
 mod acp;
+mod daemon_client;
 mod journal;
 mod project_files;
 mod projects;
@@ -79,6 +80,10 @@ pub fn run() {
             acp::acp_respond_permission,
             acp::acp_set_config_option,
             acp::acp_search_project_files,
+            daemon_client::daemon_status,
+            daemon_client::daemon_start,
+            daemon_client::daemon_stop,
+            daemon_client::daemon_rpc,
             task_commands::task_ledger_initialize,
             task_commands::task_ledger_snapshot,
             task_commands::claim_main_task,
@@ -113,6 +118,10 @@ pub fn run() {
         ])
         .setup(|app| {
             tray::install_tray(app)?;
+
+            if let Err(error) = daemon_client::ensure_running() {
+                eprintln!("AgentTerm could not auto-start agenttermd: {error}");
+            }
 
             // Fixed existing OS data directory: projects and windows cannot
             // select separate ledgers. No directory or ledger is auto-created.

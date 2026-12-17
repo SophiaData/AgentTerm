@@ -1,0 +1,31 @@
+// @vitest-environment jsdom
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import MobileApprovalView, { type MobileApproval } from "./MobileApprovalView";
+
+const approval: MobileApproval = {
+  requestId: "approval-1",
+  sessionId: "session-1",
+  prompt: "允许 CLI 读取工作区文件？",
+  options: [{ id: "allow", label: "允许" }],
+  revision: 7,
+};
+
+describe("MobileApprovalView", () => {
+  it("refreshes daemon approvals and sends the same allow/deny semantics", async () => {
+    const listApprovals = vi
+      .fn<() => Promise<MobileApproval[]>>()
+      .mockResolvedValueOnce([approval])
+      .mockResolvedValueOnce([]);
+    const respondApproval = vi.fn(async () => undefined);
+    render(
+      <MobileApprovalView transport={{ listApprovals, respondApproval }} />,
+    );
+    expect(await screen.findByText(approval.prompt)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /允许/ }));
+    await waitFor(() =>
+      expect(respondApproval).toHaveBeenCalledWith(approval, "allow"),
+    );
+    await waitFor(() => expect(screen.queryByText(approval.prompt)).toBeNull());
+  });
+});

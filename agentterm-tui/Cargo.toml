@@ -13,10 +13,3 @@ path = "src/main.rs"
 ratatui = "0.30.2"
 crossterm = "0.29.0"
 serde_json = "1.0"
-
-[profile.release]
-opt-level = "z"
-lto = true
-codegen-units = 1
-strip = true
-panic = "abort"

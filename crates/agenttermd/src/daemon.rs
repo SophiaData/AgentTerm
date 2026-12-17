@@ -1,0 +1,445 @@
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use agentterm_core::limits::{MAX_CONNECTIONS, MAX_RPC_BYTES};
+use agentterm_core::protocol::{RpcRequest, RpcResponse};
+use tungstenite::Message;
+use tungstenite::protocol::WebSocketConfig;
+
+use crate::lock::InstanceLock;
+use crate::rpc::{self, SharedState};
+use crate::storage;
+
+const DEFAULT_PORT: u16 = 0;
+
+pub fn run(args: Vec<String>) -> Result<(), String> {
+    let options = Options::parse(&args)?;
+    let _runtime = storage::runtime_dir().map_err(|error| error.to_string())?;
+    let token_path = storage::token_path().map_err(|error| error.to_string())?;
+    if options.stop {
+        return stop_existing(&token_path, options.port);
+    }
+    let lock_path = storage::lock_path().map_err(|error| error.to_string())?;
+    let _instance = InstanceLock::acquire(&lock_path).map_err(|error| {
+        if error.kind() == io::ErrorKind::WouldBlock || error.raw_os_error() == Some(11) {
+            "已有 agenttermd 实例正在运行".to_string()
+        } else {
+            format!("无法获取 daemon 单实例锁：{error}")
+        }
+    })?;
+    let token = storage::random_token().map_err(|error| error.to_string())?;
+    storage::write_token(&token_path, &token).map_err(|error| error.to_string())?;
+    let listener = TcpListener::bind((options.bind.as_str(), options.port))
+        .map_err(|error| format!("无法监听控制面：{error}"))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| error.to_string())?;
+    let address = listener.local_addr().map_err(|error| error.to_string())?;
+    storage::write_token(
+        &storage::endpoint_path().map_err(|error| error.to_string())?,
+        &address.port().to_string(),
+    )
+    .map_err(|error| error.to_string())?;
+    let daemon_id = storage::daemon_id(&token);
+    let state = rpc::new_state();
+    let mut saved =
+        storage::load_state().map_err(|error| format!("无法恢复 daemon 状态：{error}"))?;
+    // `stopping` is an in-memory lifecycle flag. A clean stop must not make
+    // the next explicitly started daemon exit immediately after loading JSON.
+    saved.stopping = false;
+    *state.lock().map_err(|_| "控制面状态不可用".to_string())? = saved;
+    eprintln!("agenttermd listening on {address}");
+    serve(listener, token, daemon_id, state, options.max_connections)
+}
+
+#[derive(Debug)]
+struct Options {
+    bind: String,
+    port: u16,
+    stop: bool,
+    max_connections: usize,
+    allow_lan: bool,
+}
+
+impl Options {
+    fn parse(args: &[String]) -> Result<Self, String> {
+        let mut options = Self {
+            bind: "127.0.0.1".to_string(),
+            port: DEFAULT_PORT,
+            stop: false,
+            max_connections: MAX_CONNECTIONS,
+            allow_lan: false,
+        };
+        let mut cursor = args.iter();
+        while let Some(arg) = cursor.next() {
+            match arg.as_str() {
+                "--stop" => options.stop = true,
+                "--bind" => options.bind = cursor.next().ok_or("--bind 需要地址")?.clone(),
+                "--port" => {
+                    options.port = cursor
+                        .next()
+                        .ok_or("--port 需要端口")?
+                        .parse()
+                        .map_err(|_| "--port 无效")?
+                }
+                "--max-connections" => {
+                    options.max_connections = cursor
+                        .next()
+                        .ok_or("--max-connections 需要数值")?
+                        .parse()
+                        .map_err(|_| "--max-connections 无效")?
+                }
+                "--allow-lan" => options.allow_lan = true,
+                "--help" | "-h" => {
+                    println!("agenttermd [--bind 127.0.0.1] [--port 0] [--allow-lan] [--stop]");
+                    std::process::exit(0);
+                }
+                unknown => return Err(format!("未知参数：{unknown}")),
+            }
+        }
+        if options.bind != "127.0.0.1"
+            && options.bind != "0.0.0.0"
+            && !options.bind.parse::<std::net::IpAddr>().is_ok()
+        {
+            return Err("--bind 必须是 IP 地址".to_string());
+        }
+        if options.bind != "127.0.0.1" && !options.allow_lan && !options.stop {
+            return Err("非 loopback 监听必须显式传入 --allow-lan".to_string());
+        }
+        if options.max_connections == 0 || options.max_connections > MAX_CONNECTIONS {
+            return Err("--max-connections 超出上限".to_string());
+        }
+        Ok(options)
+    }
+}
+
+fn serve(
+    listener: TcpListener,
+    token: String,
+    daemon_id: String,
+    state: SharedState,
+    max_connections: usize,
+) -> Result<(), String> {
+    let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    loop {
+        if rpc::stopping(&state) {
+            return Ok(());
+        }
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream
+                    .set_nonblocking(false)
+                    .map_err(|error| format!("无法设置控制面连接为阻塞模式：{error}"))?;
+                let current = active.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+                if current > max_connections {
+                    active.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                    let _ = write_http_error(stream, 429, "连接数超过上限");
+                    continue;
+                }
+                let token = token.clone();
+                let daemon_id = daemon_id.clone();
+                let state = Arc::clone(&state);
+                let active = Arc::clone(&active);
+                thread::spawn(move || {
+                    if let Err(error) = handle_connection(stream, &token, &daemon_id, &state) {
+                        eprintln!("agenttermd connection failed: {error}");
+                    }
+                    if let Err(error) = storage::save_state(&state) {
+                        eprintln!("agenttermd state persistence failed: {error}");
+                    }
+                    active.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                });
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(25))
+            }
+            Err(error) => return Err(format!("控制面监听失败：{error}")),
+        }
+    }
+}
+
+fn handle_connection(
+    mut stream: TcpStream,
+    token: &str,
+    daemon_id: &str,
+    state: &SharedState,
+) -> Result<(), String> {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|error| error.to_string())?;
+    let mut preview = [0_u8; 256];
+    let preview_len = stream
+        .peek(&mut preview)
+        .map_err(|error| error.to_string())?;
+    if std::str::from_utf8(&preview[..preview_len])
+        .unwrap_or_default()
+        .starts_with("GET /ws")
+    {
+        return handle_websocket(stream, token, daemon_id, state);
+    }
+    let request = read_http_request(&mut stream).map_err(|error| error.to_string())?;
+    if request.authorization.as_deref() != Some(&format!("Bearer {token}")) {
+        write_http_error(stream, 401, "需要有效的 Bearer token")?;
+        return Ok(());
+    }
+    let response = match request.path.as_str() {
+        "/healthz" => HttpResponse::json(
+            200,
+            serde_json::json!({ "status": "ok", "daemonId": daemon_id }),
+        ),
+        "/capabilities" => HttpResponse::json(200, rpc::capabilities(daemon_id.to_string())),
+        "/rpc" if request.method == "POST" => {
+            if request.body.len() > MAX_RPC_BYTES {
+                return write_http_error(stream, 413, "请求超过上限");
+            }
+            let parsed: RpcRequest = serde_json::from_slice(&request.body)
+                .map_err(|_| "JSON-RPC 请求无效".to_string())?;
+            HttpResponse::json(200, rpc::handle(parsed, state, daemon_id))
+        }
+        _ => HttpResponse::json(404, serde_json::json!({ "error": "not found" })),
+    };
+    response.write_to(stream)
+}
+
+fn handle_websocket(
+    stream: TcpStream,
+    token: &str,
+    daemon_id: &str,
+    state: &SharedState,
+) -> Result<(), String> {
+    let expected = format!("Bearer {token}");
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_RPC_BYTES))
+        .max_frame_size(Some(MAX_RPC_BYTES))
+        .max_write_buffer_size(MAX_RPC_BYTES.saturating_mul(2));
+    let mut socket = tungstenite::accept_hdr_with_config(
+        stream,
+        |request: &tungstenite::handshake::server::Request,
+         mut response: tungstenite::handshake::server::Response| {
+            let actual = request
+                .headers()
+                .get("Authorization")
+                .and_then(|value| value.to_str().ok());
+            if actual != Some(expected.as_str()) {
+                *response.status_mut() = tungstenite::http::StatusCode::UNAUTHORIZED;
+            }
+            Ok(response)
+        },
+        Some(config),
+    )
+    .map_err(|error| format!("WebSocket 握手失败：{error}"))?;
+    let hello = socket
+        .read()
+        .map_err(|error| format!("读取 hello 失败：{error}"))?;
+    {
+        let message = hello
+            .into_text()
+            .map_err(|_| "WS hello 必须是文本".to_string())?;
+        let parsed: RpcRequest =
+            serde_json::from_str(&message).map_err(|_| "WS hello JSON 无效".to_string())?;
+        if parsed.method != "hello" {
+            let response = RpcResponse {
+                jsonrpc: "2.0".to_string(),
+                id: parsed.id,
+                result: None,
+                error: Some(agentterm_core::protocol::error(
+                    "HELLO_REQUIRED",
+                    "必须先发送 hello",
+                    false,
+                )),
+            };
+            socket
+                .send(Message::Text(
+                    serde_json::to_string(&response).unwrap().into(),
+                ))
+                .map_err(|error| error.to_string())?;
+            let _ = socket.close(None);
+            return Ok(());
+        }
+        let response = rpc::handle(parsed, state, daemon_id);
+        socket
+            .send(Message::Text(
+                serde_json::to_string(&response).unwrap().into(),
+            ))
+            .map_err(|error| error.to_string())?;
+    }
+    loop {
+        let message = socket
+            .read()
+            .map_err(|error| format!("WS 读取失败：{error}"))?;
+        if message.is_close() {
+            break;
+        }
+        let text = message
+            .into_text()
+            .map_err(|_| "WS 只支持文本 JSON-RPC".to_string())?;
+        if text.len() > MAX_RPC_BYTES {
+            return Err("WS 消息超过上限".to_string());
+        }
+        let request: RpcRequest =
+            serde_json::from_str(&text).map_err(|_| "JSON-RPC 请求无效".to_string())?;
+        let response = rpc::handle(request, state, daemon_id);
+        socket
+            .send(Message::Text(
+                serde_json::to_string(&response).unwrap().into(),
+            ))
+            .map_err(|error| error.to_string())?;
+        if rpc::stopping(state) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+struct HttpRequest {
+    method: String,
+    path: String,
+    authorization: Option<String>,
+    body: Vec<u8>,
+}
+
+fn read_http_request(stream: &mut TcpStream) -> io::Result<HttpRequest> {
+    let mut bytes = Vec::with_capacity(4096);
+    let mut chunk = [0_u8; 4096];
+    let header_end;
+    loop {
+        let count = stream.read(&mut chunk)?;
+        if count == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "请求为空"));
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+        if bytes.len() > MAX_RPC_BYTES {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "请求超过上限"));
+        }
+        if let Some(index) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+            header_end = index + 4;
+            break;
+        }
+    }
+    let headers = std::str::from_utf8(&bytes[..header_end])
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "请求头不是 UTF-8"))?;
+    let mut lines = headers.split("\r\n");
+    let first = lines
+        .next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "请求行缺失"))?;
+    let mut parts = first.split_whitespace();
+    let method = parts.next().unwrap_or_default().to_string();
+    let path = parts.next().unwrap_or_default().to_string();
+    let mut authorization = None;
+    let mut content_length = 0_usize;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            match name.to_ascii_lowercase().as_str() {
+                "authorization" => authorization = Some(value.trim().to_string()),
+                "content-length" => {
+                    content_length = value.trim().parse().map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidData, "Content-Length 无效")
+                    })?
+                }
+                _ => {}
+            }
+        }
+    }
+    if content_length > MAX_RPC_BYTES || header_end + content_length > MAX_RPC_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "请求体超过上限"));
+    }
+    while bytes.len() < header_end + content_length {
+        let count = stream.read(&mut chunk)?;
+        if count == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "请求体不完整"));
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+    }
+    Ok(HttpRequest {
+        method,
+        path,
+        authorization,
+        body: bytes[header_end..header_end + content_length].to_vec(),
+    })
+}
+
+struct HttpResponse {
+    status: u16,
+    body: Vec<u8>,
+    content_type: &'static str,
+}
+
+impl HttpResponse {
+    fn json<T: serde::Serialize>(status: u16, value: T) -> Self {
+        Self {
+            status,
+            body: serde_json::to_vec(&value).unwrap(),
+            content_type: "application/json",
+        }
+    }
+    fn write_to(self, mut stream: TcpStream) -> Result<(), String> {
+        let reason = match self.status {
+            200 => "OK",
+            401 => "Unauthorized",
+            404 => "Not Found",
+            413 => "Payload Too Large",
+            429 => "Too Many Requests",
+            _ => "Error",
+        };
+        write!(stream, "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", self.status, self.content_type, self.body.len()).map_err(|error| error.to_string())?;
+        stream
+            .write_all(&self.body)
+            .map_err(|error| error.to_string())
+    }
+}
+
+fn write_http_error(stream: TcpStream, status: u16, message: &str) -> Result<(), String> {
+    HttpResponse::json(status, serde_json::json!({ "error": message })).write_to(stream)
+}
+
+fn stop_existing(token_path: &std::path::Path, port: u16) -> Result<(), String> {
+    let token = storage::read_token(token_path)
+        .map_err(|error| format!("无法读取 daemon token：{error}"))?;
+    let port = if port == 0 {
+        let endpoint = storage::endpoint_path().map_err(|error| error.to_string())?;
+        storage::read_token(&endpoint)
+            .map_err(|error| format!("无法读取 daemon 端口：{error}"))?
+            .parse::<u16>()
+            .map_err(|_| "daemon 端口无效".to_string())?
+    } else {
+        port
+    };
+    let address = format!("127.0.0.1:{port}");
+    let mut stream =
+        TcpStream::connect(address).map_err(|error| format!("无法连接现有 daemon：{error}"))?;
+    let body = serde_json::to_vec(&agentterm_core::protocol::RpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: "stop".to_string(),
+        method: "daemon/stop".to_string(),
+        params: serde_json::Value::Null,
+    })
+    .map_err(|error| error.to_string())?;
+    write!(stream, "POST /rpc HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).map_err(|error| error.to_string())?;
+    stream.write_all(&body).map_err(|error| error.to_string())?;
+    let _ = stream.shutdown(Shutdown::Both);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Options;
+
+    #[test]
+    fn binds_loopback_by_default_and_rejects_unknown_flags() {
+        let options = Options::parse(&[]).unwrap();
+        assert_eq!(options.bind, "127.0.0.1");
+        assert!(Options::parse(&["--unknown".to_string()]).is_err());
+        assert!(Options::parse(&["--bind".to_string(), "0.0.0.0".to_string()]).is_err());
+        assert!(
+            Options::parse(&[
+                "--bind".to_string(),
+                "0.0.0.0".to_string(),
+                "--allow-lan".to_string()
+            ])
+            .is_ok()
+        );
+    }
+}

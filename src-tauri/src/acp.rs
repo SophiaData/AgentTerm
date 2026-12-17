@@ -760,8 +760,44 @@ impl AcpSessionHandle {
 #[tauri::command(async)]
 pub fn acp_snapshot(
     state: tauri::State<'_, SessionManager>,
+    app: AppHandle,
     session_id: String,
 ) -> Result<AcpSnapshot, String> {
+    let snapshot = state.acp_snapshot(&session_id)?;
+    if let Some(permission) = snapshot.pending_permission.as_ref() {
+        let options = permission
+            .options
+            .iter()
+            .map(|option| (option.option_id.as_str(), option.name.as_str()))
+            .collect::<Vec<_>>();
+        if let Err(error) = crate::daemon_client::sync_permission(
+            &session_id,
+            &permission.request_id,
+            permission
+                .description
+                .as_deref()
+                .unwrap_or(&permission.title),
+            &options,
+            snapshot.version,
+        ) {
+            eprintln!("AgentTerm could not sync ACP permission to agenttermd: {error}");
+        }
+    }
+    if let Ok(responses) = crate::daemon_client::drain_permission_responses(&session_id) {
+        for response in responses {
+            state.acp_respond_permission(
+                &app,
+                &session_id,
+                &response.request_id,
+                response.option_id.as_deref(),
+            )?;
+        }
+    }
+    if snapshot.pending_permission.is_none()
+        && let Err(error) = crate::daemon_client::clear_permissions(&session_id)
+    {
+        eprintln!("AgentTerm could not clear ACP permission from agenttermd: {error}");
+    }
     state.acp_snapshot(&session_id)
 }
 
