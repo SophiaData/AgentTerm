@@ -347,7 +347,14 @@ fn validate_message(value: &str, label: &str, limit: usize) -> Result<String, St
 
 fn validate_relative_path(value: &str) -> Result<String, String> {
     let value = value.trim().replace('\\', "/");
-    if value.is_empty() || value.starts_with('/') || value.contains('\0') {
+    let bytes = value.as_bytes();
+    let has_windows_drive_prefix =
+        bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    if value.is_empty()
+        || value.starts_with('/')
+        || value.contains('\0')
+        || has_windows_drive_prefix
+    {
         return Err("文件路径必须是 Worktree 内的相对路径".to_string());
     }
     let path = Path::new(&value);
