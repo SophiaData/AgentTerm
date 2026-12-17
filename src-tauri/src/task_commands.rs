@@ -1016,6 +1016,92 @@ pub fn dispatch_controlled_task(
 }
 
 #[tauri::command(async)]
+pub fn dispatch_team_task(
+    state: tauri::State<'_, TaskLedgerState>,
+    sessions: tauri::State<'_, SessionManager>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    session_id: String,
+    reply: Option<String>,
+) -> Result<WorkbenchView, String> {
+    let runtime = state.runtime.lock_active();
+    if runtime.is_some() {
+        return Err("已有受控派发正在运行，请先核对当前状态".into());
+    }
+    let (snapshot, store) = state.current_store(&task_id, generation, expected_revision, true)?;
+    let active = snapshot
+        .active
+        .as_ref()
+        .ok_or_else(|| "没有当前主任务".to_string())?;
+    if !matches!(
+        active.phase,
+        Phase::Reserved | Phase::RecoveredReserved | Phase::WaitingInput
+    ) {
+        return Err("当前任务阶段不能派发团队步骤".into());
+    }
+    let document = store.snapshot()?;
+    if document.plan.task_id != task_id
+        || document.plan.generation != generation
+        || document.plan.project_id != active.project_id
+    {
+        return Err("任务计划与当前账本不匹配，不能派发".into());
+    }
+    let info = sessions
+        .session_info(&session_id)
+        .map_err(|_| "关联的 Claude Code 会话不存在或已经结束".to_string())?;
+    crate::task_dispatch::validate_controlled_dispatch(
+        &snapshot,
+        &document,
+        &info,
+        &session_id,
+        &task_id,
+        generation,
+        expected_revision,
+    )?;
+    if info.tool_id != "claude" {
+        return Err("自动团队流程当前仅支持已关联的 Claude Code 会话".into());
+    }
+    let step = crate::task_relay::team_next_step_for_command(&document, reply.as_deref())?;
+    let _ = crate::task_team::prompt(
+        &crate::task_relay::Ticket {
+            task_id: task_id.clone(),
+            owner_id: state.owner_id.clone(),
+            generation,
+            revision: expected_revision,
+        },
+        &document,
+        &step,
+        &format!(
+            "{generation}:{}:{}",
+            expected_revision,
+            crate::task_relay::team_role_number_for_command(&step)?
+        ),
+        reply.as_deref(),
+    )
+    .map_err(|error| format!("团队计划校验失败：{error:?}"))?;
+    let project_dir = PathBuf::from(&info.project_path)
+        .canonicalize()
+        .map_err(|_| "项目目录不可用，不能派发".to_string())?;
+    let ticket = crate::task_relay::Ticket {
+        task_id,
+        owner_id: state.owner_id.clone(),
+        generation,
+        revision: expected_revision,
+    };
+    let plan = crate::task_relay::Plan {
+        project_dir,
+        goal: document.plan.goal,
+        worker: crate::task_relay::Cli::Claude,
+        reviewer: crate::task_relay::Cli::Claude,
+        timeout: std::time::Duration::from_secs(300),
+    };
+    drop(runtime);
+    state.start_team_dispatch(ticket, plan, store, reply)?;
+    state.workbench()
+}
+
+#[tauri::command(async)]
 pub fn request_stop_controlled_task(
     state: tauri::State<'_, TaskLedgerState>,
     task_id: String,
