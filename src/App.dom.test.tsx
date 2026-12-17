@@ -12,6 +12,9 @@ import * as updateRecoveryModule from "./updates/useUpdateRecovery";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+type LauncherStart = ReturnType<
+  typeof launcherModule.createSessionStore
+>["start"];
 const emptyWorkbenchSnapshot = {
   ledger: { revision: 0, generation: 0, active: null },
   document: null,
@@ -115,7 +118,7 @@ afterEach(() => {
 function mockLauncher(
   close = vi.fn(),
   sessions = [session],
-  start = vi.fn(async () => true),
+  start = vi.fn<LauncherStart>(async () => "session-new"),
 ) {
   const active = sessions[0] ?? null;
   vi.spyOn(launcherModule, "useLauncher").mockReturnValue({
@@ -455,7 +458,7 @@ describe("App interactions", () => {
   });
 
   it("allows manual retry or fresh launch when auto-recovery cannot resume a session", async () => {
-    const start = vi.fn(async () => false);
+    const start = vi.fn<LauncherStart>(async () => null);
     mockLauncher(vi.fn(), [], start);
     const consumeSession = vi.fn(async () => {});
     vi.spyOn(updateRecoveryModule, "useUpdateRecovery").mockReturnValue({
@@ -500,7 +503,7 @@ describe("App interactions", () => {
     await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
     expect(consumeSession).not.toHaveBeenCalled();
 
-    start.mockResolvedValueOnce(true);
+    start.mockResolvedValueOnce("session-new");
     await user.click(screen.getByRole("button", { name: "恢复可接续会话" }));
     await waitFor(() => expect(consumeSession).toHaveBeenCalledWith("old-s1"));
   });

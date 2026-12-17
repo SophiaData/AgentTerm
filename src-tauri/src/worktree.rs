@@ -3,9 +3,12 @@ use crate::sessions::SessionManager;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_TASK_ID: usize = 80;
 const MAX_MESSAGE: usize = 2_000;
@@ -13,6 +16,7 @@ const MAX_ANNOTATION: usize = 4_000;
 const MAX_OUTPUT: usize = 2 * 1024 * 1024;
 const MAX_FILES: usize = 500;
 const MAX_DIFF_LINES: usize = 50_000;
+static METADATA_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -63,6 +67,7 @@ pub struct WorktreeAnnotation {
 pub struct WorktreeReview {
     pub worktree: WorktreeInfo,
     pub files: Vec<DiffFile>,
+    pub untracked_files: Vec<String>,
     pub annotations: Vec<WorktreeAnnotation>,
 }
 
@@ -152,6 +157,25 @@ impl WorktreeManager {
         Ok(list.clone())
     }
 
+    fn remove_annotation(
+        &self,
+        id: &str,
+        annotation: &WorktreeAnnotation,
+    ) -> Result<Vec<WorktreeAnnotation>, String> {
+        let mut annotations = self
+            .annotations
+            .lock()
+            .map_err(|_| "Worktree 批注暂时不可用".to_string())?;
+        let list = annotations
+            .get_mut(id)
+            .ok_or_else(|| "找不到这条 Worktree 批注".to_string())?;
+        let Some(index) = list.iter().position(|item| item == annotation) else {
+            return Err("找不到这条 Worktree 批注".to_string());
+        };
+        list.remove(index);
+        Ok(list.clone())
+    }
+
     fn claim_writer(
         &self,
         worktree_id: &str,
@@ -202,6 +226,64 @@ impl WorktreeManager {
         } else {
             Err("当前会话没有该 Worktree 的编码写者租约".to_string())
         }
+    }
+
+    fn transfer_writer(
+        &self,
+        worktree_id: &str,
+        from_session_id: &str,
+        to_session_id: &str,
+        sessions: &SessionManager,
+    ) -> Result<(), String> {
+        if from_session_id == to_session_id {
+            return self.require_writer(worktree_id, from_session_id, sessions);
+        }
+        sessions.session_info(to_session_id)?;
+        self.require_writer(worktree_id, from_session_id, sessions)?;
+        {
+            let mut leases = self
+                .writer_leases
+                .lock()
+                .map_err(|_| "Worktree 写者租约暂时不可用".to_string())?;
+            if leases.get(worktree_id).map(String::as_str) != Some(from_session_id) {
+                return Err("Worktree 写者租约已变化，拒绝移交".to_string());
+            }
+            leases.insert(worktree_id.to_string(), to_session_id.to_string());
+        }
+        let entry = self.entry(worktree_id)?;
+        let task_id = entry.info.branch.strip_prefix("agent/").unwrap_or("review");
+        if let Err(error) =
+            persist_metadata(self, &entry.info, self.annotations(worktree_id)?, task_id)
+        {
+            if let Ok(mut leases) = self.writer_leases.lock()
+                && leases.get(worktree_id).map(String::as_str) == Some(to_session_id)
+            {
+                leases.insert(worktree_id.to_string(), from_session_id.to_string());
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn restore_writer_after_failed_handoff(
+        &self,
+        worktree_id: &str,
+        from_session_id: &str,
+        to_session_id: &str,
+    ) -> Result<(), String> {
+        {
+            let mut leases = self
+                .writer_leases
+                .lock()
+                .map_err(|_| "Worktree 写者租约暂时不可用".to_string())?;
+            if leases.get(worktree_id).map(String::as_str) != Some(to_session_id) {
+                return Err("Worktree 写者租约已变化，无法撤销未送达的接力".to_string());
+            }
+            leases.insert(worktree_id.to_string(), from_session_id.to_string());
+        }
+        let entry = self.entry(worktree_id)?;
+        let task_id = entry.info.branch.strip_prefix("agent/").unwrap_or("review");
+        persist_metadata(self, &entry.info, self.annotations(worktree_id)?, task_id)
     }
 
     fn metadata_path(&self, project_id: &str, task_id: &str) -> Result<PathBuf, String> {
@@ -389,7 +471,7 @@ fn info_from_existing(
     projects: &ProjectStore,
     project_id: &str,
     task_id: &str,
-) -> Result<Option<WorktreeInfo>, String> {
+) -> Result<Option<(WorktreeInfo, WorktreeMetadata)>, String> {
     let root = project_root(projects, project_id)?;
     let metadata_path = manager.metadata_path(project_id, task_id)?;
     if !metadata_path.is_file() {
@@ -426,11 +508,11 @@ fn info_from_existing(
     if branch != metadata.info.branch {
         return Err("Worktree 分支与登记身份不一致".to_string());
     }
-    let mut info = metadata.info;
+    let mut info = metadata.info.clone();
     if !archived {
         info.status = status_label(&path)?;
     }
-    Ok(Some(info))
+    Ok(Some((info, metadata)))
 }
 
 fn persist_metadata(
@@ -459,10 +541,100 @@ fn persist_metadata(
     if bytes.len() > 256 * 1024 {
         return Err("Worktree 元数据超过上限".to_string());
     }
-    let temporary = path.with_extension("json.pending");
-    std::fs::write(&temporary, bytes)
-        .map_err(|error| format!("无法保存 Worktree 元数据：{error}"))?;
-    std::fs::rename(&temporary, &path).map_err(|error| format!("无法安装 Worktree 元数据：{error}"))
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| "Worktree 元数据文件名无效".to_string())?
+        .to_string_lossy();
+    let mut temporary = None;
+    for _ in 0..8 {
+        let sequence = METADATA_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(
+            ".{file_name}.{}.{}.pending",
+            std::process::id(),
+            sequence
+        ));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                temporary = Some((candidate, file));
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("无法创建 Worktree 临时元数据：{error}")),
+        }
+    }
+    let (temporary_path, mut file) =
+        temporary.ok_or_else(|| "无法创建唯一的 Worktree 临时元数据".to_string())?;
+    let result = (|| {
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        replace_metadata_file(&temporary_path, &path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary_path);
+    }
+    result.map_err(|error| format!("无法安装 Worktree 元数据：{error}"))
+}
+
+#[cfg(unix)]
+fn replace_metadata_file(temporary: &Path, destination: &Path) -> std::io::Result<()> {
+    fs::rename(temporary, destination)?;
+    let parent = destination
+        .parent()
+        .ok_or_else(|| std::io::Error::other("Worktree 元数据目录无效"))?;
+    if let Ok(directory) = fs::File::open(parent) {
+        let _ = directory.sync_all();
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn replace_metadata_file(temporary: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, REPLACEFILE_WRITE_THROUGH,
+        ReplaceFileW,
+    };
+
+    let from: Vec<u16> = temporary
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let to: Vec<u16> = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let result = if destination.exists() {
+        unsafe {
+            ReplaceFileW(
+                to.as_ptr(),
+                from.as_ptr(),
+                std::ptr::null(),
+                REPLACEFILE_WRITE_THROUGH,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+            )
+        }
+    } else {
+        unsafe {
+            MoveFileExW(
+                from.as_ptr(),
+                to.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        }
+    };
+    if result == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 fn parse_number(value: &str) -> Option<u32> {
@@ -566,16 +738,38 @@ fn diff(info: &WorktreeInfo) -> Result<Vec<DiffFile>, String> {
             "diff",
             "--no-ext-diff",
             "--no-color",
-            "--unified=80",
+            "--unified=3",
         ],
     )?;
     parse_diff(&output)
+}
+
+fn untracked_files(info: &WorktreeInfo) -> Result<Vec<String>, String> {
+    let output = run_command(
+        "git",
+        Path::new(&info.path),
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    )?;
+    parse_untracked_files(&output)
+}
+
+fn parse_untracked_files(output: &str) -> Result<Vec<String>, String> {
+    let files = output
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(validate_relative_path)
+        .collect::<Result<Vec<_>, _>>()?;
+    if files.len() > MAX_FILES {
+        return Err("未跟踪文件数超过上限".to_string());
+    }
+    Ok(files)
 }
 
 fn review(manager: &WorktreeManager, entry: &Entry) -> Result<WorktreeReview, String> {
     Ok(WorktreeReview {
         worktree: entry.info.clone(),
         files: diff(&entry.info)?,
+        untracked_files: untracked_files(&entry.info)?,
         annotations: manager.annotations(&entry.info.id)?,
     })
 }
@@ -609,22 +803,13 @@ fn create_worktree(
     if let Ok(entry) = manager.entry(&id) {
         return Ok(entry.info);
     }
-    if let Some(info) = info_from_existing(manager, projects, project_id, task_id)? {
-        let path = manager.metadata_path(project_id, task_id)?;
-        let annotations = std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<WorktreeMetadata>(&bytes).ok())
-            .map(|metadata| metadata.annotations)
-            .unwrap_or_default();
+    if let Some((info, metadata)) = info_from_existing(manager, projects, project_id, task_id)? {
         manager
             .annotations
             .lock()
             .map_err(|_| "Worktree 批注暂时不可用".to_string())?
-            .insert(info.id.clone(), annotations);
-        if let Ok(bytes) = std::fs::read(manager.metadata_path(project_id, task_id)?)
-            && let Ok(metadata) = serde_json::from_slice::<WorktreeMetadata>(&bytes)
-            && let Some(owner) = metadata.writer_session_id
-        {
+            .insert(info.id.clone(), metadata.annotations);
+        if let Some(owner) = metadata.writer_session_id {
             manager
                 .writer_leases
                 .lock()
@@ -792,6 +977,38 @@ pub fn worktree_add_annotation(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn worktree_remove_annotation(
+    manager: tauri::State<'_, WorktreeManager>,
+    sessions: tauri::State<'_, SessionManager>,
+    worktree_id: String,
+    session_id: String,
+    file_path: String,
+    line: u32,
+    side: String,
+    text: String,
+) -> Result<WorktreeReview, String> {
+    let entry = manager.entry(&worktree_id)?;
+    manager.require_writer(&worktree_id, &session_id, &sessions)?;
+    let annotation = WorktreeAnnotation {
+        file_path: validate_relative_path(&file_path)?,
+        line,
+        side: match side.trim() {
+            "old" | "new" => side.trim().to_string(),
+            _ => return Err("批注侧只能是 old 或 new".to_string()),
+        },
+        text: validate_message(&text, "批注", MAX_ANNOTATION)?,
+    };
+    if annotation.line == 0 {
+        return Err("批注行号必须大于 0".to_string());
+    }
+    let annotations = manager.remove_annotation(&worktree_id, &annotation)?;
+    let task_id = entry.info.branch.strip_prefix("agent/").unwrap_or("review");
+    persist_metadata(&manager, &entry.info, annotations, task_id)?;
+    review(&manager, &entry)
+}
+
+#[tauri::command]
 pub fn worktree_commit(
     manager: tauri::State<'_, WorktreeManager>,
     sessions: tauri::State<'_, SessionManager>,
@@ -888,20 +1105,66 @@ pub fn worktree_handoff(
     app: tauri::AppHandle,
     worktree_id: String,
     session_id: String,
+    target_session_id: Option<String>,
     mode: String,
 ) -> Result<String, String> {
     let entry = manager.entry(&worktree_id)?;
+    manager.require_writer(&worktree_id, &session_id, &sessions)?;
     let handoff = build_handoff(&review(&manager, &entry)?);
-    sessions.send_handoff(&app, &session_id, &handoff, mode.trim())?;
+    if let Some(target_session_id) = target_session_id
+        && target_session_id != session_id
+    {
+        manager.transfer_writer(&worktree_id, &session_id, &target_session_id, &sessions)?;
+        if let Err(error) = sessions.send_handoff(&app, &target_session_id, &handoff, mode.trim()) {
+            let restore = manager.restore_writer_after_failed_handoff(
+                &worktree_id,
+                &session_id,
+                &target_session_id,
+            );
+            return match restore {
+                Ok(()) => Err(error),
+                Err(restore_error) => Err(format!(
+                    "发送 Small Handoff 失败：{error}；写者租约恢复失败：{restore_error}"
+                )),
+            };
+        }
+    } else {
+        sessions.send_handoff(&app, &session_id, &handoff, mode.trim())?;
+    }
     Ok(handoff)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        DiffFile, WorktreeInfo, WorktreeReview, build_handoff, parse_diff, validate_relative_path,
-        validate_token,
+        DiffFile, WorktreeAnnotation, WorktreeInfo, WorktreeManager, WorktreeMetadata,
+        WorktreeReview, build_handoff, parse_diff, parse_untracked_files, persist_metadata,
+        validate_relative_path, validate_token,
     };
+    use std::path::PathBuf;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "agentterm-worktree-{label}-{}-{nonce}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn rejects_tokens_and_paths_that_escape_scope() {
@@ -923,6 +1186,72 @@ mod tests {
     }
 
     #[test]
+    fn lists_untracked_files_from_nul_delimited_git_output() {
+        assert_eq!(
+            parse_untracked_files("src/new.rs\0docs/new file.md\0").unwrap(),
+            vec!["src/new.rs", "docs/new file.md"]
+        );
+        assert!(parse_untracked_files("../outside\0").is_err());
+    }
+
+    #[test]
+    fn repeated_metadata_writes_atomically_replace_the_existing_file() {
+        let directory = TempDir::new("metadata-repeat");
+        let manager = WorktreeManager::default();
+        manager.configure(directory.0.join("worktrees")).unwrap();
+        let mut info = WorktreeInfo {
+            id: "wt-metadata".into(),
+            project_id: "project".into(),
+            project_path: directory.0.display().to_string(),
+            path: directory.0.join("worktree").display().to_string(),
+            branch: "agent/review".into(),
+            base_sha: "base".into(),
+            status: "clean".into(),
+        };
+        let first = WorktreeAnnotation {
+            file_path: "src/lib.rs".into(),
+            line: 3,
+            side: "new".into(),
+            text: "先写入的批注".into(),
+        };
+        persist_metadata(&manager, &info, vec![first], "review").unwrap();
+
+        info.status = "archived".into();
+        let second = WorktreeAnnotation {
+            file_path: "src/main.rs".into(),
+            line: 8,
+            side: "old".into(),
+            text: "覆盖后的批注".into(),
+        };
+        persist_metadata(&manager, &info, vec![second.clone()], "review").unwrap();
+
+        let path = manager.metadata_path("project", "review").unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        let metadata: WorktreeMetadata = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(metadata.info.status, "archived");
+        assert_eq!(metadata.annotations, vec![second]);
+    }
+
+    #[test]
+    fn saved_annotation_can_be_removed_by_its_full_identity() {
+        let manager = WorktreeManager::default();
+        let annotation = WorktreeAnnotation {
+            file_path: "src/lib.rs".into(),
+            line: 3,
+            side: "new".into(),
+            text: "删除这一条".into(),
+        };
+        manager.add_annotation("wt-1", annotation.clone()).unwrap();
+        assert!(
+            manager
+                .remove_annotation("wt-1", &annotation)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(manager.remove_annotation("wt-1", &annotation).is_err());
+    }
+
+    #[test]
     fn handoff_is_bounded_structured_text() {
         let review = WorktreeReview {
             worktree: WorktreeInfo {
@@ -938,6 +1267,7 @@ mod tests {
                 path: "src/lib.rs".into(),
                 hunks: vec![],
             }],
+            untracked_files: vec![],
             annotations: vec![],
         };
         let handoff = build_handoff(&review);

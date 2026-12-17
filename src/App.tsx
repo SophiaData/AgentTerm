@@ -460,15 +460,15 @@ export default function App() {
       (candidate) => candidate.path === item.projectPath,
     );
     if (existingProject) setProjectId(existingProject.id);
-    const started = await launcher.start(project, tool, {
+    const startedSessionId = await launcher.start(project, tool, {
       resume,
       cliSessionId: resume ? (item.cliSessionId ?? undefined) : undefined,
       title: resume ? (item.title ?? undefined) : undefined,
     });
-    if (started) {
+    if (startedSessionId) {
       await updateRecovery.consumeSession(item.id);
     }
-    return started;
+    return startedSessionId !== null;
   };
   const restoreAllSessions = async () => {
     const snapshot = updateRecovery.recovery;
@@ -1647,9 +1647,15 @@ export default function App() {
           project={fileProject}
           currentSession={currentSession}
           tools={tools.tools}
-          onStartHandoff={(tool, mode, worktreeId) =>
+          onStartHandoff={(tool, mode, worktreeId, sourceSessionId) =>
             currentSession
-              ? launcher.startHandoff(fileProject, tool, worktreeId, mode)
+              ? launcher.startHandoff(
+                  fileProject,
+                  tool,
+                  worktreeId,
+                  mode,
+                  sourceSessionId,
+                )
               : Promise.resolve(false)
           }
           onClose={() => setWorktreeOpen(false)}

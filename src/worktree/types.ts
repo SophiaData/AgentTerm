@@ -35,5 +35,6 @@ export type WorktreeAnnotation = {
 export type WorktreeReview = {
   worktree: WorktreeInfo;
   files: DiffFile[];
+  untrackedFiles: string[];
   annotations: WorktreeAnnotation[];
 };

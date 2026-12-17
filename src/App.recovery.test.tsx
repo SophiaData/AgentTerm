@@ -36,7 +36,7 @@ const exact: RecoverableSession = {
 
 function fixture(
   sessions: RecoverableSession[],
-  startImpl: () => Promise<boolean> = async () => true,
+  startImpl: () => Promise<string | null> = async () => "session-new",
 ) {
   vi.spyOn(projectsModule, "useProjects").mockReturnValue({
     projects: [project],
@@ -174,7 +174,7 @@ describe("exact update conversation recovery", () => {
   });
 
   it("keeps the exact recovery record when launch fails", async () => {
-    const { start, consumeSession } = fixture([exact], async () => false);
+    const { start, consumeSession } = fixture([exact], async () => null);
     await waitFor(() => expect(start).toHaveBeenCalledOnce());
     expect(consumeSession).not.toHaveBeenCalled();
     expect(screen.getByText(exact.title!)).toBeTruthy();

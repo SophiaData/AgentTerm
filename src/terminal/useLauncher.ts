@@ -132,14 +132,14 @@ export function createSessionStore(invoke: Invoke) {
     project: Project,
     tool: ToolStatus,
     options?: StartOptions,
-  ): Promise<boolean> => {
-    if (operation) return false;
+  ): Promise<string | null> => {
+    if (operation) return null;
     if (options?.resume && !options.cliSessionId?.trim()) {
       update({
         startError:
           "无法确认原对话，请使用「新开终端」；不会自动接续最近一次对话。",
       });
-      return false;
+      return null;
     }
     operation = true;
     mutationEpoch += 1;
@@ -172,10 +172,10 @@ export function createSessionStore(invoke: Invoke) {
       };
       update({ sessions: [...state.sessions, next] });
       select(info.id);
-      return true;
+      return info.id;
     } catch (error) {
       update({ startError: `无法启动会话：${errorMessage(error)}` });
-      return false;
+      return null;
     } finally {
       operation = false;
       update({ starting: false });
@@ -187,18 +187,18 @@ export function createSessionStore(invoke: Invoke) {
     tool: ToolStatus,
     worktreeId: string,
     mode: "chat" | "terminal",
+    sourceSessionId: string,
   ): Promise<boolean> => {
-    const started = await start(project, tool, {
+    const targetSessionId = await start(project, tool, {
       title: `Handoff · ${tool.name}`,
       worktreeId,
     });
-    if (!started) return false;
-    const sessionId = state.activeId;
-    if (!sessionId) return false;
+    if (!targetSessionId) return false;
     try {
       await invoke("worktree_handoff", {
         worktreeId,
-        sessionId,
+        sessionId: sourceSessionId,
+        targetSessionId,
         mode,
       });
       return true;

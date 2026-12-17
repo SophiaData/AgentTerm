@@ -68,7 +68,7 @@ describe("independent CLI sessions", () => {
     expect(invoke).not.toHaveBeenCalledWith("forget_session", {
       sessionId: id,
     });
-    expect(await store.start(other, tool)).toBe(true);
+    expect(await store.start(other, tool)).not.toBeNull();
     pending.resolve(undefined);
     await vi.advanceTimersByTimeAsync(0);
     expect(store.getSnapshot().sessions).toHaveLength(2);
@@ -196,7 +196,7 @@ describe("independent CLI sessions", () => {
     expect(invoke).not.toHaveBeenCalledWith("session_snapshot", {
       sessionId: a,
     });
-    expect(await store.start(project, tool)).toBe(false);
+    expect(await store.start(project, tool)).toBeNull();
     currentStop.resolve(undefined);
     await currentClose;
     expect(store.getSnapshot().sessions.map((s) => s.info.id)).toEqual([a]);
@@ -716,7 +716,7 @@ describe("independent CLI sessions", () => {
 
       await expect(
         store.start(project, tool, { resume: true, cliSessionId }),
-      ).resolves.toBe(false);
+      ).resolves.toBeNull();
 
       expect(invoke).not.toHaveBeenCalled();
       expect(store.getSnapshot().sessions).toEqual(before.sessions);
@@ -724,19 +724,19 @@ describe("independent CLI sessions", () => {
       expect(store.getSnapshot().starting).toBe(false);
       expect(store.getSnapshot().startError).toContain("无法确认原对话");
 
-      await expect(store.start(project, tool)).resolves.toBe(true);
+      await expect(store.start(project, tool)).resolves.not.toBeNull();
       expect(invoke).toHaveBeenCalledOnce();
     },
   );
 
   it("resumes a session with cliSessionId and preserves restored title against autoName", async () => {
     const { store, invoke } = fixture();
-    const ok = await store.start(project, tool, {
+    const sessionId = await store.start(project, tool, {
       resume: true,
       cliSessionId: "01234567-89ab-4cde-8123-456789abcdef",
       title: "更新前未完成的分析",
     });
-    expect(ok).toBe(true);
+    expect(sessionId).not.toBeNull();
     expect(invoke).toHaveBeenCalledWith(
       "start_session",
       expect.objectContaining({
@@ -758,7 +758,16 @@ describe("independent CLI sessions", () => {
 
   it("starts a Small Handoff inside the selected Worktree", async () => {
     const { store, invoke } = fixture();
-    const ok = await store.startHandoff(project, tool, "wt-review", "terminal");
+    const sourceSessionId = await store.start(project, tool);
+    expect(sourceSessionId).not.toBeNull();
+    expect(sourceSessionId).toBe(store.getSnapshot().sessions[0].info.id);
+    const ok = await store.startHandoff(
+      project,
+      tool,
+      "wt-review",
+      "terminal",
+      sourceSessionId!,
+    );
     expect(ok).toBe(true);
     expect(invoke).toHaveBeenCalledWith(
       "start_session",
@@ -767,10 +776,12 @@ describe("independent CLI sessions", () => {
         worktreeId: "wt-review",
       }),
     );
-    const sessionId = store.getSnapshot().sessions[0].info.id;
+    const targetSessionId = store.getSnapshot().sessions[1].info.id;
+    expect(targetSessionId).not.toBe(sourceSessionId);
     expect(invoke).toHaveBeenCalledWith("worktree_handoff", {
       worktreeId: "wt-review",
-      sessionId,
+      sessionId: sourceSessionId,
+      targetSessionId,
       mode: "terminal",
     });
   });

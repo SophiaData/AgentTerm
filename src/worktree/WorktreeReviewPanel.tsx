@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Project } from "../projects/types";
 import type { ActiveSession } from "../terminal/useLauncher";
@@ -15,6 +15,7 @@ type Props = {
     tool: ToolStatus,
     mode: "chat" | "terminal",
     worktreeId: string,
+    sourceSessionId: string,
   ) => Promise<boolean>;
 };
 
@@ -56,7 +57,7 @@ export default function WorktreeReviewPanel({
         {
           projectId: project.id,
           taskId,
-          sessionId: currentSession?.info.id,
+          sessionId: currentSession.info.id,
         },
       );
       setReview(existing);
@@ -67,11 +68,8 @@ export default function WorktreeReviewPanel({
     }
   }, [currentSession?.info.id, onNotice, project.id, taskId]);
 
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
   const files = review?.files ?? [];
+  const untrackedFiles = review?.untrackedFiles ?? [];
   const annotationCount = review?.annotations.length ?? 0;
   const archived = review?.worktree.status === "archived";
   const currentAnnotation = useMemo(
@@ -83,11 +81,12 @@ export default function WorktreeReviewPanel({
   );
 
   const addAnnotation = async () => {
-    if (!review || !annotation || !annotationText.trim()) return;
+    if (!review || !currentSession || !annotation || !annotationText.trim())
+      return;
     try {
       const updated = await invoke<WorktreeReview>("worktree_add_annotation", {
         worktreeId: review.worktree.id,
-        sessionId: currentSession?.info.id,
+        sessionId: currentSession.info.id,
         filePath: annotation.path,
         line: annotation.line,
         side: annotation.side,
@@ -98,6 +97,29 @@ export default function WorktreeReviewPanel({
       setAnnotationText("");
     } catch (error) {
       onNotice(`添加批注失败：${errorText(error)}`);
+    }
+  };
+
+  const removeAnnotation = async (
+    saved: WorktreeReview["annotations"][number],
+  ) => {
+    if (!review || !currentSession) return;
+    try {
+      const updated = await invoke<WorktreeReview>(
+        "worktree_remove_annotation",
+        {
+          worktreeId: review.worktree.id,
+          sessionId: currentSession.info.id,
+          filePath: saved.filePath,
+          line: saved.line,
+          side: saved.side,
+          text: saved.text,
+        },
+      );
+      setReview(updated);
+      onNotice("批注已删除");
+    } catch (error) {
+      onNotice(`删除批注失败：${errorText(error)}`);
     }
   };
 
@@ -119,8 +141,13 @@ export default function WorktreeReviewPanel({
     tool: ToolStatus,
     mode: "chat" | "terminal",
   ) => {
-    if (!review) return;
-    const ok = await onStartHandoff(tool, mode, review.worktree.id);
+    if (!review || !currentSession) return;
+    const ok = await onStartHandoff(
+      tool,
+      mode,
+      review.worktree.id,
+      currentSession.info.id,
+    );
     if (ok) onNotice(`已用 ${tool.name} 新开会话并发送 Small Handoff`);
   };
 
@@ -145,13 +172,13 @@ export default function WorktreeReviewPanel({
   };
 
   const runAction = async (command: string, args: Record<string, unknown>) => {
-    if (!review) return;
+    if (!review || !currentSession) return;
     try {
       const result = await invoke<
         WorktreeReview | WorktreeReview["worktree"] | string
       >(command, {
         worktreeId: review.worktree.id,
-        sessionId: currentSession?.info.id,
+        sessionId: currentSession.info.id,
         ...args,
       });
       if (typeof result === "object" && result && "worktree" in result) {
@@ -203,7 +230,11 @@ export default function WorktreeReviewPanel({
           disabled={loading || !taskId.trim() || !currentSession}
           onClick={() => void refresh()}
         >
-          {loading ? "准备中…" : review ? "刷新 Diff" : "创建 Worktree"}
+          {loading
+            ? "准备中…"
+            : review?.worktree.branch === `agent/${taskId}`
+              ? "刷新 Diff"
+              : "打开/创建 Worktree"}
         </button>
       </div>
       {review ? (
@@ -289,8 +320,24 @@ export default function WorktreeReviewPanel({
             />
           </label>
           <div className="worktree-review-summary">
-            {files.length} 个文件 · {annotationCount} 条批注
+            {files.length} 个文件 · {untrackedFiles.length} 个未跟踪新增文件 ·{" "}
+            {annotationCount} 条批注
           </div>
+          {untrackedFiles.length ? (
+            <section
+              className="worktree-untracked-files"
+              aria-label="未跟踪新增文件"
+            >
+              <h3>未跟踪新增文件</h3>
+              <ul>
+                {untrackedFiles.map((path) => (
+                  <li key={path}>
+                    <code>{path}</code>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
           <div className="worktree-diff-list">
             {files.length ? (
               files.map((file) => (
@@ -364,6 +411,37 @@ export default function WorktreeReviewPanel({
                 </button>
               </div>
             </div>
+          ) : null}
+          {review.annotations.length ? (
+            <section
+              className="worktree-saved-annotations"
+              aria-label="已保存批注"
+            >
+              <h3>已保存批注</h3>
+              <ul>
+                {review.annotations.map((saved, index) => (
+                  <li
+                    key={`${saved.filePath}:${saved.line}:${saved.side}:${index}`}
+                  >
+                    <div>
+                      <strong>
+                        {saved.filePath}:{saved.line} ({saved.side})
+                      </strong>
+                      <p>{saved.text}</p>
+                    </div>
+                    <button
+                      type="button"
+                      className="danger-button"
+                      disabled={archived || !currentSession}
+                      aria-label={`删除批注 ${saved.filePath}:${saved.line}`}
+                      onClick={() => void removeAnnotation(saved)}
+                    >
+                      删除
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
           ) : null}
           <div className="worktree-handoff-actions">
             <span>发送 Small Handoff 到当前会话</span>

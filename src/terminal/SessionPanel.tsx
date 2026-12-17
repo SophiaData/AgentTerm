@@ -207,7 +207,7 @@ export default function SessionPanel({
           disabled={false}
           onClick={() => onViewMode?.("terminal")}
         >
-          Raw Terminal
+          {isAcpTool(session.toolId) ? "Raw Protocol" : "Raw Terminal"}
         </button>
         <button
           type="button"

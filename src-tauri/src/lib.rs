@@ -120,6 +120,7 @@ pub fn run() {
             worktree::worktree_open_or_create,
             worktree::worktree_snapshot,
             worktree::worktree_add_annotation,
+            worktree::worktree_remove_annotation,
             worktree::worktree_commit,
             worktree::worktree_push,
             worktree::worktree_create_pr,

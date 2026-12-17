@@ -1440,6 +1440,49 @@ h2 {
   gap: 8px;
 }
 
+.worktree-untracked-files,
+.worktree-saved-annotations {
+  margin: 10px 16px;
+  padding: 10px;
+  border: 1px solid var(--border, rgba(148, 163, 184, 0.22));
+  border-radius: 6px;
+}
+
+.worktree-untracked-files h3,
+.worktree-saved-annotations h3 {
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+
+.worktree-untracked-files ul,
+.worktree-saved-annotations ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.worktree-saved-annotations li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border, rgba(148, 163, 184, 0.22));
+}
+
+.worktree-saved-annotations li:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.worktree-saved-annotations p {
+  margin: 4px 0 0;
+  color: var(--text-muted, #98a2b3);
+  white-space: pre-wrap;
+}
+
 .worktree-handoff-actions {
   align-items: center;
   flex-wrap: wrap;
