@@ -33,39 +33,42 @@ describe("AgentTerm application shell", () => {
       `<p class="workspace-start-path" title="${display}">${display}</p>`,
     );
     expect(html).not.toContain(path);
-    expect(html).toContain('aria-label="项目文件"');
-    expect(html).toContain("在系统资源管理器中打开");
+    expect(html).toContain(">文件</button>");
+    expect(html).not.toContain('aria-label="项目文件"');
     expect(project.path).toBe(path);
     expect(project.id).toBe(path);
   });
 
-  it("starts with projects and an agent session, keeping records optional", () => {
+  it("starts with projects, agent sessions, and task context in the first-release workspace", () => {
     const html = renderToStaticMarkup(<App />);
 
     expect(html).toContain(PRODUCT_NAME);
     expect(html).toContain("项目与会话");
     expect(html).toContain("Agent 会话工作区");
     expect(html).toContain("从一个项目开始");
-    expect(html).toContain("任务记录");
+    expect(html).toContain("任务上下文");
     expect(html).toContain('class="ghost-button workspace-icon-action"');
     expect(html).toContain('aria-label="定时任务"');
     expect(html).toContain('title="查看或管理 Agent 创建的定时任务"');
     expect(html).toContain("工具状态");
     expect(html).toContain("重新检测 CLI 工具");
-    expect(html.match(/role="separator"/g)).toHaveLength(1);
+    expect(html.match(/role="separator"/g)).toHaveLength(2);
     expect(html).toContain('aria-label="调整项目栏宽度"');
+    expect(html).toContain('aria-label="调整右侧面板宽度"');
     expect(html).toContain('tabindex="0"');
     expect(html).not.toContain("启用任务记录");
     expect(html).not.toContain("保存任务计划");
-    expect(html).not.toContain("正在读取任务");
+    expect(html).toContain("正在读取任务");
     expect(html).not.toContain("Tauri 2");
   });
 
-  it("does not imply that existing external terminal sessions are attached", () => {
+  it("keeps external sessions explicit and makes task context the default side panel", () => {
     const html = renderToStaticMarkup(<App />);
     expect(html).toContain("外部终端中的已有会话尚未接管");
-    expect(html).toContain('aria-expanded="false"');
-    expect(html).not.toContain('aria-label="任务记录与交付"');
+    expect(html).toContain('aria-label="任务上下文与交付"');
+    expect(html).toContain('aria-label="关闭任务记录"');
+    expect(html).toContain("任务上下文");
+    expect(html).not.toContain('aria-label="项目文件"');
   });
 
   it("declares exactly the macOS arm64 and Windows x64 targets", () => {

@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import AcpSessionView from "../acp/AcpSessionView";
+import AcpRawSessionView from "../acp/AcpRawSessionView";
 import { isAcpTool } from "../acp/types";
 import { displayPath } from "../projects/displayPath";
 import TerminalView from "./TerminalView";
@@ -31,6 +32,8 @@ type Props = {
   onPromptLine: (id: string, line: string) => void;
   onOutputActivity?: (id: string) => void;
   onUserInput?: (id: string) => void;
+  viewMode?: "chat" | "terminal";
+  onViewMode?: (mode: "chat" | "terminal") => void;
   themeId?: ThemeId;
 };
 
@@ -54,6 +57,8 @@ export default function SessionPanel({
   onPromptLine,
   onOutputActivity,
   onUserInput,
+  viewMode = "terminal",
+  onViewMode,
 }: Props) {
   const [confirmClose, setConfirmClose] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -194,6 +199,31 @@ export default function SessionPanel({
       <p className="session-context" title={readablePath}>
         {readablePath}
       </p>
+      <div className="session-view-switcher" role="group" aria-label="会话视图">
+        <button
+          type="button"
+          className="ghost-button"
+          aria-pressed={viewMode === "terminal"}
+          disabled={false}
+          onClick={() => onViewMode?.("terminal")}
+        >
+          {isAcpTool(session.toolId) ? "Raw Protocol" : "Raw Terminal"}
+        </button>
+        <button
+          type="button"
+          className="ghost-button"
+          aria-pressed={viewMode === "chat"}
+          disabled={!isAcpTool(session.toolId)}
+          title={
+            !isAcpTool(session.toolId)
+              ? "当前 CLI 没有 ACP Chat 通道"
+              : undefined
+          }
+          onClick={() => onViewMode?.("chat")}
+        >
+          ACP Chat
+        </button>
+      </div>
       {confirmClose && running ? (
         <div className="session-confirm" role="group" aria-label="确认结束会话">
           <span>结束会停止这个 CLI。尚未提交的输入可能丢失。</span>
@@ -221,7 +251,19 @@ export default function SessionPanel({
           {closeError}
         </p>
       ) : null}
-      {isAcpTool(session.toolId) ? (
+      {isAcpTool(session.toolId) && viewMode === "terminal" ? (
+        <AcpRawSessionView
+          session={session}
+          visible={visible}
+          focused={focused}
+          running={running}
+          busy={busy}
+          onExit={onExit}
+          onConnection={onConnection}
+          onOutputActivity={onOutputActivity}
+          onUserInput={onUserInput}
+        />
+      ) : isAcpTool(session.toolId) && viewMode === "chat" ? (
         <AcpSessionView
           session={session}
           visible={visible}

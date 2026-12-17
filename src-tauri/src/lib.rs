@@ -17,6 +17,7 @@ mod task_team;
 mod tools;
 mod tray;
 mod updates;
+mod worktree;
 
 use std::sync::{Arc, Condvar, Mutex};
 use tauri::{Manager, WindowEvent};
@@ -56,6 +57,7 @@ pub fn run() {
         .manage(scheduled_tasks::Scheduler::default())
         .manage(schedule_mcp::ScheduleMcp::default())
         .manage(updates::UpdateManager::default())
+        .manage(worktree::WorktreeManager::default())
         .invoke_handler(tauri::generate_handler![
             tools::detect_tools,
             projects::list_projects,
@@ -94,6 +96,11 @@ pub fn run() {
             task_commands::release_completed_task,
             task_commands::workbench_snapshot,
             task_commands::create_workbench_task,
+            task_commands::enqueue_workbench_task,
+            task_commands::attach_queued_task_plan,
+            task_commands::prepare_and_promote_next_queued_workbench_task,
+            task_commands::cancel_queued_workbench_task,
+            task_commands::promote_next_queued_workbench_task,
             task_commands::attach_task_plan,
             task_commands::reference_task_artifact,
             task_commands::associate_task_session,
@@ -115,7 +122,17 @@ pub fn run() {
             updates::install_update,
             updates::get_update_recovery,
             updates::consume_update_recovery_session,
-            updates::dismiss_update_recovery
+            updates::dismiss_update_recovery,
+            worktree::worktree_create,
+            worktree::worktree_archive,
+            worktree::worktree_open_or_create,
+            worktree::worktree_snapshot,
+            worktree::worktree_add_annotation,
+            worktree::worktree_remove_annotation,
+            worktree::worktree_commit,
+            worktree::worktree_push,
+            worktree::worktree_create_pr,
+            worktree::worktree_handoff
         ])
         .setup(|app| {
             tray::install_tray(app)?;
@@ -141,6 +158,9 @@ pub fn run() {
                 .map_err(std::io::Error::other)?;
             app.state::<updates::UpdateManager>()
                 .configure_recovery(directory.join("agentterm-update-recovery.json"))
+                .map_err(std::io::Error::other)?;
+            app.state::<worktree::WorktreeManager>()
+                .configure(directory.join("agentterm-worktrees"))
                 .map_err(std::io::Error::other)?;
             let scheduler = app.state::<scheduled_tasks::Scheduler>().handle();
             app.state::<schedule_mcp::ScheduleMcp>()

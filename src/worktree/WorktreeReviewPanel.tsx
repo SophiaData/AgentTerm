@@ -1,0 +1,491 @@
+import { useCallback, useMemo, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import type { Project } from "../projects/types";
+import type { ActiveSession } from "../terminal/useLauncher";
+import type { ToolStatus } from "../tools/types";
+import type { WorktreeReview } from "./types";
+
+type Props = {
+  project: Project;
+  currentSession: ActiveSession | null;
+  onClose: () => void;
+  onNotice: (message: string) => void;
+  tools: ToolStatus[];
+  onStartHandoff: (
+    tool: ToolStatus,
+    mode: "chat" | "terminal",
+    worktreeId: string,
+    sourceSessionId: string,
+  ) => Promise<boolean>;
+};
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export default function WorktreeReviewPanel({
+  project,
+  currentSession,
+  onClose,
+  onNotice,
+  tools,
+  onStartHandoff,
+}: Props) {
+  const [taskId, setTaskId] = useState("review");
+  const [review, setReview] = useState<WorktreeReview | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [annotation, setAnnotation] = useState<{
+    path: string;
+    line: number;
+    side: "old" | "new";
+  } | null>(null);
+  const [annotationText, setAnnotationText] = useState("");
+  const [commitMessage, setCommitMessage] = useState("完成审阅后的修改");
+  const [prTitle, setPrTitle] = useState("AgentTerm 工作项");
+  const [prBody, setPrBody] = useState("## 变更\n\n请补充测试和验收结果。 ");
+  const [removeArmed, setRemoveArmed] = useState(false);
+
+  const refresh = useCallback(async () => {
+    if (!currentSession) {
+      onNotice("请先打开一个会话，Worktree 写者租约需要绑定到当前会话");
+      return;
+    }
+    setLoading(true);
+    try {
+      const existing = await invoke<WorktreeReview | null>(
+        "worktree_open_or_create",
+        {
+          projectId: project.id,
+          taskId,
+          sessionId: currentSession.info.id,
+        },
+      );
+      setReview(existing);
+    } catch (error) {
+      onNotice(`读取 Worktree 失败：${errorText(error)}`);
+    } finally {
+      setLoading(false);
+    }
+  }, [currentSession?.info.id, onNotice, project.id, taskId]);
+
+  const files = review?.files ?? [];
+  const untrackedFiles = review?.untrackedFiles ?? [];
+  const annotationCount = review?.annotations.length ?? 0;
+  const archived = review?.worktree.status === "archived";
+  const currentAnnotation = useMemo(
+    () =>
+      annotation
+        ? `${annotation.path}:${annotation.line} (${annotation.side})`
+        : null,
+    [annotation],
+  );
+
+  const addAnnotation = async () => {
+    if (!review || !currentSession || !annotation || !annotationText.trim())
+      return;
+    try {
+      const updated = await invoke<WorktreeReview>("worktree_add_annotation", {
+        worktreeId: review.worktree.id,
+        sessionId: currentSession.info.id,
+        filePath: annotation.path,
+        line: annotation.line,
+        side: annotation.side,
+        text: annotationText,
+      });
+      setReview(updated);
+      setAnnotation(null);
+      setAnnotationText("");
+    } catch (error) {
+      onNotice(`添加批注失败：${errorText(error)}`);
+    }
+  };
+
+  const removeAnnotation = async (
+    saved: WorktreeReview["annotations"][number],
+  ) => {
+    if (!review || !currentSession) return;
+    try {
+      const updated = await invoke<WorktreeReview>(
+        "worktree_remove_annotation",
+        {
+          worktreeId: review.worktree.id,
+          sessionId: currentSession.info.id,
+          filePath: saved.filePath,
+          line: saved.line,
+          side: saved.side,
+          text: saved.text,
+        },
+      );
+      setReview(updated);
+      onNotice("批注已删除");
+    } catch (error) {
+      onNotice(`删除批注失败：${errorText(error)}`);
+    }
+  };
+
+  const sendHandoff = async (mode: "chat" | "terminal") => {
+    if (!review || !currentSession) return;
+    try {
+      const handoff = await invoke<string>("worktree_handoff", {
+        worktreeId: review.worktree.id,
+        sessionId: currentSession.info.id,
+        mode,
+      });
+      onNotice(`Small Handoff 已发送（${handoff.length} 字符）`);
+    } catch (error) {
+      onNotice(`发送 Small Handoff 失败：${errorText(error)}`);
+    }
+  };
+
+  const startNewHandoff = async (
+    tool: ToolStatus,
+    mode: "chat" | "terminal",
+  ) => {
+    if (!review || !currentSession) return;
+    const ok = await onStartHandoff(
+      tool,
+      mode,
+      review.worktree.id,
+      currentSession.info.id,
+    );
+    if (ok) onNotice(`已用 ${tool.name} 新开会话并发送 Small Handoff`);
+  };
+
+  const removeWorktree = async () => {
+    if (!review || !currentSession) return;
+    try {
+      const info = await invoke<WorktreeReview["worktree"]>(
+        "worktree_archive",
+        {
+          worktreeId: review.worktree.id,
+          sessionId: currentSession.info.id,
+        },
+      );
+      setReview((current) =>
+        current ? { ...current, worktree: info } : current,
+      );
+      setRemoveArmed(false);
+      onNotice("Worktree 已归档；目录和分支已保留");
+    } catch (error) {
+      onNotice(`归档 Worktree 失败：${errorText(error)}`);
+    }
+  };
+
+  const runAction = async (command: string, args: Record<string, unknown>) => {
+    if (!review || !currentSession) return;
+    try {
+      const result = await invoke<
+        WorktreeReview | WorktreeReview["worktree"] | string
+      >(command, {
+        worktreeId: review.worktree.id,
+        sessionId: currentSession.info.id,
+        ...args,
+      });
+      if (typeof result === "object" && result && "worktree" in result) {
+        setReview(result as WorktreeReview);
+      } else if (typeof result === "object" && result && "id" in result) {
+        setReview((current) =>
+          current
+            ? { ...current, worktree: result as WorktreeReview["worktree"] }
+            : current,
+        );
+      }
+      onNotice(`${command} 已完成`);
+    } catch (error) {
+      onNotice(`${command} 失败：${errorText(error)}`);
+    }
+  };
+
+  return (
+    <aside
+      className="workspace-records worktree-review-panel"
+      aria-label="Worktree 审阅"
+    >
+      <div className="workspace-records-heading">
+        <div className="workspace-records-title">
+          <span className="workspace-panel-kicker">研发闭环</span>
+          <strong>Worktree 审阅</strong>
+        </div>
+        <button
+          type="button"
+          className="sidebar-icon-button"
+          aria-label="关闭 Worktree 审阅"
+          onClick={onClose}
+        >
+          ×
+        </button>
+      </div>
+      <div className="worktree-review-controls">
+        <label>
+          任务标识
+          <input
+            value={taskId}
+            maxLength={80}
+            onChange={(event) => setTaskId(event.target.value)}
+          />
+        </label>
+        <button
+          type="button"
+          className="primary-button"
+          disabled={loading || !taskId.trim() || !currentSession}
+          onClick={() => void refresh()}
+        >
+          {loading
+            ? "准备中…"
+            : review?.worktree.branch === `agent/${taskId}`
+              ? "刷新 Diff"
+              : "打开/创建 Worktree"}
+        </button>
+      </div>
+      {review ? (
+        <>
+          <div className="worktree-review-meta">
+            <strong>{review.worktree.branch}</strong>
+            <span>
+              {review.worktree.status === "clean"
+                ? "干净"
+                : review.worktree.status === "archived"
+                  ? "已归档"
+                  : "有修改"}
+            </span>
+            <small title={review.worktree.path}>{review.worktree.path}</small>
+          </div>
+          <div className="worktree-review-actions">
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={archived}
+              onClick={() =>
+                void runAction("worktree_commit", { message: commitMessage })
+              }
+            >
+              Commit
+            </button>
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={archived}
+              onClick={() => void runAction("worktree_push", {})}
+            >
+              Push
+            </button>
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={archived}
+              onClick={() =>
+                void runAction("worktree_create_pr", {
+                  title: prTitle,
+                  body: prBody,
+                })
+              }
+            >
+              Create Draft PR
+            </button>
+            <button
+              type="button"
+              className="danger-button"
+              disabled={review.worktree.status === "archived"}
+              onClick={() => {
+                if (!removeArmed) {
+                  setRemoveArmed(true);
+                  return;
+                }
+                void removeWorktree();
+              }}
+            >
+              {removeArmed ? "再次点击确认归档" : "安全归档 Worktree"}
+            </button>
+          </div>
+          <label className="worktree-review-field">
+            提交说明
+            <input
+              value={commitMessage}
+              onChange={(event) => setCommitMessage(event.target.value)}
+            />
+          </label>
+          <label className="worktree-review-field">
+            PR 标题
+            <input
+              value={prTitle}
+              onChange={(event) => setPrTitle(event.target.value)}
+            />
+          </label>
+          <label className="worktree-review-field">
+            PR 描述
+            <textarea
+              value={prBody}
+              onChange={(event) => setPrBody(event.target.value)}
+              rows={3}
+            />
+          </label>
+          <div className="worktree-review-summary">
+            {files.length} 个文件 · {untrackedFiles.length} 个未跟踪新增文件 ·{" "}
+            {annotationCount} 条批注
+          </div>
+          {untrackedFiles.length ? (
+            <section
+              className="worktree-untracked-files"
+              aria-label="未跟踪新增文件"
+            >
+              <h3>未跟踪新增文件</h3>
+              <ul>
+                {untrackedFiles.map((path) => (
+                  <li key={path}>
+                    <code>{path}</code>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+          <div className="worktree-diff-list">
+            {files.length ? (
+              files.map((file) => (
+                <section key={file.path} className="worktree-diff-file">
+                  <h3>{file.path}</h3>
+                  {file.hunks.map((hunk) => (
+                    <div key={hunk.header} className="worktree-diff-hunk">
+                      <code>{hunk.header}</code>
+                      {hunk.lines.map((line, index) => {
+                        const lineNumber = line.newLine ?? line.oldLine ?? 0;
+                        return (
+                          <button
+                            type="button"
+                            key={`${hunk.header}-${index}`}
+                            className={`worktree-diff-line is-${line.kind}`}
+                            onClick={() =>
+                              lineNumber > 0 &&
+                              setAnnotation({
+                                path: file.path,
+                                line: lineNumber,
+                                side: line.newLine ? "new" : "old",
+                              })
+                            }
+                          >
+                            <span>{line.oldLine ?? ""}</span>
+                            <span>{line.newLine ?? ""}</span>
+                            <code>
+                              {line.kind === "add"
+                                ? "+"
+                                : line.kind === "del"
+                                  ? "-"
+                                  : " "}
+                              {line.text}
+                            </code>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </section>
+              ))
+            ) : (
+              <p className="worktree-review-empty">当前没有未提交 Diff。</p>
+            )}
+          </div>
+          {currentAnnotation ? (
+            <div className="worktree-annotation-editor">
+              <strong>批注 {currentAnnotation}</strong>
+              <textarea
+                value={annotationText}
+                onChange={(event) => setAnnotationText(event.target.value)}
+                rows={3}
+                placeholder="写给当前 Agent 的定向修复意见"
+                autoFocus
+              />
+              <div>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  onClick={() => setAnnotation(null)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="primary-button"
+                  disabled={!annotationText.trim()}
+                  onClick={() => void addAnnotation()}
+                >
+                  保存批注
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {review.annotations.length ? (
+            <section
+              className="worktree-saved-annotations"
+              aria-label="已保存批注"
+            >
+              <h3>已保存批注</h3>
+              <ul>
+                {review.annotations.map((saved, index) => (
+                  <li
+                    key={`${saved.filePath}:${saved.line}:${saved.side}:${index}`}
+                  >
+                    <div>
+                      <strong>
+                        {saved.filePath}:{saved.line} ({saved.side})
+                      </strong>
+                      <p>{saved.text}</p>
+                    </div>
+                    <button
+                      type="button"
+                      className="danger-button"
+                      disabled={archived || !currentSession}
+                      aria-label={`删除批注 ${saved.filePath}:${saved.line}`}
+                      onClick={() => void removeAnnotation(saved)}
+                    >
+                      删除
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+          <div className="worktree-handoff-actions">
+            <span>发送 Small Handoff 到当前会话</span>
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={!currentSession}
+              onClick={() => void sendHandoff("chat")}
+            >
+              Chat
+            </button>
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={!currentSession}
+              onClick={() => void sendHandoff("terminal")}
+            >
+              Terminal
+            </button>
+            <span className="worktree-handoff-new-label">新开 CLI 接力：</span>
+            {tools
+              .filter((tool) => tool.state.kind === "installed")
+              .map((tool) => (
+                <button
+                  type="button"
+                  className="ghost-button"
+                  key={tool.id}
+                  onClick={() =>
+                    void startNewHandoff(
+                      tool,
+                      tool.id === "dsh" ? "chat" : "terminal",
+                    )
+                  }
+                >
+                  {tool.name}
+                </button>
+              ))}
+          </div>
+        </>
+      ) : (
+        <p className="worktree-review-empty">
+          选择任务标识后创建隔离 Worktree。
+        </p>
+      )}
+    </aside>
+  );
+}

@@ -604,6 +604,7 @@ mod tests {
             },
             events: Vec::new(),
             artifacts: Vec::new(),
+            evidence: None,
             session_link: None,
             session_link_history: Vec::new(),
         }

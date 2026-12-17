@@ -19,6 +19,7 @@ import {
 } from "./theme";
 import TaskWorkbench from "./TaskWorkbench";
 import ProjectFiles from "./files/ProjectFiles";
+import WorktreeReviewPanel from "./worktree/WorktreeReviewPanel";
 import ScheduledTasks from "./schedule/ScheduledTasks";
 import { displayPath } from "./projects/displayPath";
 import { useProjects } from "./projects/useProjects";
@@ -121,12 +122,15 @@ function DesktopApp() {
   const updateRecovery = useUpdateRecovery();
   const [projectId, setProjectId] = useState<string | null>(null);
   const [toolId, setToolId] = useState<string | null>(null);
-  const [recordsOpen, setRecordsOpen] = useState(false);
+  // First-release default: the task context is visible alongside the agent.
+  // Files remain one click away instead of competing with the primary flow.
+  const [recordsOpen, setRecordsOpen] = useState(true);
   const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [filesOpen, setFilesOpen] = useState(false);
+  const [worktreeOpen, setWorktreeOpen] = useState(false);
   const [remoteOpen, setRemoteOpen] = useState(false);
-  const [filesOpen, setFilesOpen] = useState(true);
-  const [sidebarWidth, setSidebarWidth] = useState(204);
-  const [sideWidth, setSideWidth] = useState(390);
+  const [sidebarWidth, setSidebarWidth] = useState(228);
+  const [sideWidth, setSideWidth] = useState(420);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [narrowLayout, setNarrowLayout] = useState(false);
   const [themeId, setThemeId] = useState<ThemeId>("dark");
@@ -188,7 +192,11 @@ function DesktopApp() {
     [launcher.sessions],
   );
   const hasSidePanel =
-    recordsOpen || scheduleOpen || remoteOpen || (filesOpen && !!fileProject);
+    recordsOpen ||
+    scheduleOpen ||
+    worktreeOpen ||
+    remoteOpen ||
+    (filesOpen && !!fileProject);
   const historyReloaded = useRef(false);
   const autoRestoreAttempted = useRef(false);
   const closeTriggerFocus = useRef<HTMLElement | null>(null);
@@ -201,7 +209,8 @@ function DesktopApp() {
     if (!layout) return;
     setSidebarWidth(layout.sidebarWidth);
     setSideWidth(layout.sideWidth);
-    setFilesOpen(layout.filesOpen);
+    // The first-release default is the task context panel; do not restore the
+    // legacy file-panel-open flag or two right panels could compete for one slot.
     if (layout.projectId) setProjectId(layout.projectId);
   }, []);
   useEffect(() => {
@@ -458,15 +467,15 @@ function DesktopApp() {
       (candidate) => candidate.path === item.projectPath,
     );
     if (existingProject) setProjectId(existingProject.id);
-    const started = await launcher.start(project, tool, {
+    const startedSessionId = await launcher.start(project, tool, {
       resume,
       cliSessionId: resume ? (item.cliSessionId ?? undefined) : undefined,
       title: resume ? (item.title ?? undefined) : undefined,
     });
-    if (started) {
+    if (startedSessionId) {
       await updateRecovery.consumeSession(item.id);
     }
-    return started;
+    return startedSessionId !== null;
   };
   const restoreAllSessions = async () => {
     const snapshot = updateRecovery.recovery;
@@ -686,6 +695,21 @@ function DesktopApp() {
             >
               ↻
             </button>
+            <button
+              type="button"
+              className="ghost-button"
+              aria-expanded={worktreeOpen}
+              disabled={!fileProject}
+              onClick={() => {
+                setWorktreeOpen((open) => !open);
+                setRemoteOpen(false);
+                setRecordsOpen(false);
+                setScheduleOpen(false);
+                setFilesOpen(false);
+              }}
+            >
+              Worktree
+            </button>
           </div>
           {tools.loading && tools.tools.length === 0 ? (
             <p className="sidebar-message">
@@ -839,6 +863,7 @@ function DesktopApp() {
               disabled={!fileProject}
               aria-expanded={filesOpen && !!fileProject}
               aria-controls="project-files"
+              title="查看当前项目文件，不离开任务工作区"
               onClick={() => {
                 setFilesOpen((open) => !open);
                 setRecordsOpen(false);
@@ -995,7 +1020,7 @@ function DesktopApp() {
                 setFilesOpen(false);
               }}
             >
-              {recordsOpen ? "收起任务记录" : "任务记录"}
+              {recordsOpen ? "收起任务" : "任务"}
             </button>
             <button
               type="button"
@@ -1004,6 +1029,7 @@ function DesktopApp() {
               aria-controls="remote-host-panel"
               onClick={() => {
                 setRemoteOpen((open) => !open);
+                setWorktreeOpen(false);
                 setRecordsOpen(false);
                 setScheduleOpen(false);
                 setFilesOpen(false);
@@ -1258,7 +1284,7 @@ function DesktopApp() {
                         setFilesOpen(false);
                       }}
                     >
-                      打开任务记录
+                      打开任务上下文
                     </button>
                   </div>
                 ) : null}
@@ -1605,7 +1631,11 @@ function DesktopApp() {
           </div>
         ) : null}
       </section>
-      {recordsOpen || scheduleOpen || (filesOpen && fileProject) ? (
+      {recordsOpen ||
+      scheduleOpen ||
+      worktreeOpen ||
+      remoteOpen ||
+      (filesOpen && fileProject) ? (
         <div
           className="workspace-splitter workspace-side-panel-splitter"
           role="separator"
@@ -1655,6 +1685,26 @@ function DesktopApp() {
           </div>
           <RemoteApp embedded />
         </aside>
+      ) : null}
+      {worktreeOpen && fileProject ? (
+        <WorktreeReviewPanel
+          project={fileProject}
+          currentSession={currentSession}
+          tools={tools.tools}
+          onStartHandoff={(tool, mode, worktreeId, sourceSessionId) =>
+            currentSession
+              ? launcher.startHandoff(
+                  fileProject,
+                  tool,
+                  worktreeId,
+                  mode,
+                  sourceSessionId,
+                )
+              : Promise.resolve(false)
+          }
+          onClose={() => setWorktreeOpen(false)}
+          onNotice={setTaskNotice}
+        />
       ) : null}
       {taskNotice || updateNotice ? (
         <div className="workspace-notices">
@@ -1801,10 +1851,13 @@ function DesktopApp() {
         <aside
           className="workspace-records"
           id="session-records"
-          aria-label="任务记录与交付"
+          aria-label="任务上下文与交付"
         >
           <div className="workspace-records-heading">
-            <strong>任务记录与交付</strong>
+            <div className="workspace-records-title">
+              <span className="workspace-panel-kicker">当前工作</span>
+              <strong>任务上下文</strong>
+            </div>
             <button
               type="button"
               className="sidebar-icon-button"
@@ -1815,8 +1868,8 @@ function DesktopApp() {
             </button>
           </div>
           <p className="workspace-records-note">
-            手动 CLI
-            需先明确关联到任务记录；受控执行入口会继续校验会话和任务版本。
+            在这里创建任务、跟进
+            Agent、核对文件和决定下一步。状态不确定时，系统会保留任务并提示核实。
           </p>
           <TaskWorkbench
             projects={projects.projects}
