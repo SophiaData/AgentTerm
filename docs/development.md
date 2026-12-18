@@ -71,11 +71,13 @@ The package workflow builds the desktop and TUI artifacts independently after a
 quality-gated commit. The Windows desktop job also runs:
 
 ```bash
-node scripts/package-npm.mjs src-tauri/target/release/agentterm.exe dist-npm
+node scripts/package-npm.mjs \
+  target/release/agentterm.exe target/release/agenttermd.exe dist-npm
 ```
 
-This stages the real desktop executable under `vendor/` and creates a Windows
-x64 npm tarball. Release publication remains manual. After downloading the
+This stages both the real desktop executable and its sibling daemon under
+`vendor/` and creates a Windows x64 npm tarball. Release publication remains
+manual. After downloading the
 builder artifacts, assemble normalized names and hashes with:
 
 ```bash

@@ -50,21 +50,36 @@ jobs:
       # Swatinem/rust-cache v2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          workspaces: src-tauri -> target
+          workspaces: . -> target
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build desktop package
+      - name: Build Windows control-plane daemon
+        if: runner.os == 'Windows'
+        run: cargo build --release -p agenttermd --bin agenttermd
+
+      - name: Build Windows desktop package
+        if: runner.os == 'Windows'
         # tauri-apps/tauri-action v1
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f
         with:
-          args: ${{ matrix.platform == 'macos-latest' && '--target aarch64-apple-darwin --bundles dmg' || '--bundles nsis' }}
+          args: --bundles nsis
+          uploadWorkflowArtifacts: true
+        env:
+          TAURI_CONFIG: '{"bundle":{"resources":{"../target/release/agenttermd.exe":"agenttermd.exe"}}}'
+
+      - name: Build macOS desktop package
+        if: runner.os == 'macOS'
+        # tauri-apps/tauri-action v1
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f
+        with:
+          args: --target aarch64-apple-darwin --bundles dmg
           uploadWorkflowArtifacts: true
 
       - name: Package Windows desktop npm artifact
         if: runner.os == 'Windows'
-        run: node scripts/package-npm.mjs src-tauri/target/release/agentterm.exe dist-npm
+        run: node scripts/package-npm.mjs target/release/agentterm.exe target/release/agenttermd.exe dist-npm
 
       - name: Upload npm desktop package
         if: runner.os == 'Windows'
@@ -96,15 +111,15 @@ jobs:
       # Swatinem/rust-cache v2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          workspaces: agentterm-tui -> target
+          workspaces: . -> target
 
       - name: Build tiny TUI binary
-        run: cargo build --release --manifest-path agentterm-tui/Cargo.toml
+        run: cargo build --release -p agentterm-tui --bin agentterm
 
       - name: Upload TUI binary
         # actions/upload-artifact v4
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ${{ matrix.platform == 'macos-latest' && 'agentterm-macos-arm64' || 'agentterm-windows-x64' }}
-          path: agentterm-tui/target/release/${{ matrix.platform == 'macos-latest' && 'agentterm' || 'agentterm.exe' }}
+          path: target/release/${{ matrix.platform == 'macos-latest' && 'agentterm' || 'agentterm.exe' }}
           if-no-files-found: error

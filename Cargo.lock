@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agentterm"
-version = "0.2.0-rc.20"
+version = "0.2.0-rc.21"
 dependencies = [
  "agentterm-core",
  "anyhow",
@@ -34,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "agentterm-core"
-version = "0.2.0-rc.20"
+version = "0.2.0-rc.21"
 dependencies = [
  "rusqlite",
  "serde",
@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "agentterm-tui"
-version = "0.2.0-rc.20"
+version = "0.2.0-rc.21"
 dependencies = [
  "crossterm",
  "ratatui",
@@ -52,7 +52,7 @@ dependencies = [
 
 [[package]]
 name = "agenttermd"
-version = "0.2.0-rc.20"
+version = "0.2.0-rc.21"
 dependencies = [
  "agentterm-core",
  "getrandom 0.3.4",
