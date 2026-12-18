@@ -557,10 +557,10 @@ fn next_cron(now: u64, expression: &str) -> Result<u64, String> {
             .earliest()
             .ok_or_else(|| "无法计算 Cron 下一次执行时间".to_string())?;
         let values = [
-            local.minute() as u32,
-            local.hour() as u32,
-            local.day() as u32,
-            local.month() as u32,
+            local.minute(),
+            local.hour(),
+            local.day(),
+            local.month(),
             local.weekday().num_days_from_sunday(),
         ];
         if fields
@@ -582,7 +582,7 @@ fn cron_field_matches(field: &str, value: u32) -> bool {
         .strip_prefix("*/")
         .and_then(|step| step.parse::<u32>().ok())
     {
-        return step > 0 && value % step == 0;
+        return step > 0 && value.is_multiple_of(step);
     }
     field.split(',').any(|part| {
         part.split_once('-')
