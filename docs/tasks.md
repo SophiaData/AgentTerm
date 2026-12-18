@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新：2026-12-18。Phase 1/2/3 已合入 `main`；当前分支推进 Phase 3b daemon 看板控制面收口。过程记录写入 [任务日志](task-log/2026-12.md)，代码与验收证据写入 [测试记录](testing.md)。
+> 更新：2026-12-18。Phase 1/2/3 与 Phase 3b 已合入 `main`；当前分支推进看板与工作区前端对齐切片 U1。过程记录写入 [任务日志](task-log/2026-12.md)，代码与验收证据写入 [测试记录](testing.md)。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -11,19 +11,20 @@
 
 ## 当前状态
 
-| 领域                 | 状态       | 可观察结果                                                                                                                                                                         |
-| -------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Windows x64 桌面版   | 可用测试版 | 覆盖安装、多 CLI 会话、文件浏览、更新检查、定时任务管理                                                                                                                            |
-| macOS arm64          | 构建预览   | CI 可构建；签名、公证和真机交互未完成                                                                                                                                              |
-| CLI 会话             | 已支持     | Claude Code、Codex、Agy 独立 PTY；WebView 重载后恢复标签并管理存活进程                                                                                                             |
-| 项目文件             | 已支持     | 按需目录树、只读文本预览、刷新、系统资源管理器                                                                                                                                     |
-| 定时任务             | 已支持     | Agent 会话内创建；查看/暂停/立即运行/停止/删除；兼容 rc.7/rc.8 记录                                                                                                                |
-| 主任务账本           | 已支持     | 单占用、待核实恢复、人工完成后释放                                                                                                                                                 |
-| 第一版 Agent 工作区  | 待验收     | 源码版 Tauri 已完成 1100×720 首屏和真实 Claude 会话启停主路径；最小窗口、真实输入/审批与任务端到端验收仍未完成                                                                     |
-| 自更新               | 已支持     | 按当前版本自动选择通道、GitHub SHA-256 校验、退出后再安装                                                                                                                          |
-| 公共仓库门面         | 已支持     | MIT 许可、下载入口、截图、贡献和安全说明                                                                                                                                           |
-| 安全边界修复         | 质量门通过 | 会话项目登记授权与 Agy MCP 原子写入已修改，Windows/macOS CI 已验证                                                                                                                 |
-| Phase 3b Daemon 看板 | 待复查     | 看板 SQLite 持有权与 Board RPC 迁入 `agenttermd`；Tauri 转为 loopback 客户端并保留登记项目/路径安全校验；Windows GitHub Actions 全量 `pnpm check` 已通过，macOS 本轮按用户要求暂缓 |
+| 领域                 | 状态       | 可观察结果                                                                                                     |
+| -------------------- | ---------- | -------------------------------------------------------------------------------------------------------------- |
+| Windows x64 桌面版   | 可用测试版 | 覆盖安装、多 CLI 会话、文件浏览、更新检查、定时任务管理                                                        |
+| macOS arm64          | 构建预览   | CI 可构建；签名、公证和真机交互未完成                                                                          |
+| CLI 会话             | 已支持     | Claude Code、Codex、Agy 独立 PTY；WebView 重载后恢复标签并管理存活进程                                         |
+| 项目文件             | 已支持     | 按需目录树、只读文本预览、刷新、系统资源管理器                                                                 |
+| 定时任务             | 已支持     | Agent 会话内创建；查看/暂停/立即运行/停止/删除；兼容 rc.7/rc.8 记录                                            |
+| 主任务账本           | 已支持     | 单占用、待核实恢复、人工完成后释放                                                                             |
+| 第一版 Agent 工作区  | 待验收     | 源码版 Tauri 已完成 1100×720 首屏和真实 Claude 会话启停主路径；最小窗口、真实输入/审批与任务端到端验收仍未完成 |
+| 自更新               | 已支持     | 按当前版本自动选择通道、GitHub SHA-256 校验、退出后再安装                                                      |
+| 公共仓库门面         | 已支持     | MIT 许可、下载入口、截图、贡献和安全说明                                                                       |
+| 安全边界修复         | 质量门通过 | 会话项目登记授权与 Agy MCP 原子写入已修改，Windows/macOS CI 已验证                                             |
+| Phase 3b Daemon 看板 | 已合入     | 看板 SQLite 持有权与 Board RPC 已迁入 `agenttermd`；Tauri 保留登记项目与路径安全边界并经 loopback RPC 调用     |
+| U1 看板前端对齐      | 开发中     | 紧凑卡片与右侧详情抽屉、Worktree 并行总览、统一事件/批注时间线及 IME 防误触；等待 GitHub Actions 与人工复查    |
 
 产品工作使用 `P-xx`，基础设施切片使用 `I-xx`，避免一个编号对应两项能力。
 
@@ -52,7 +53,9 @@
 
 Phase 3 已合入 `main`：任务域使用 SQLite WAL；看板展示 Todo / In Progress / In Review / Blocked / Done、Worktree、写者租约、Attempt、事件和批注。Reviewer 只能写结构化批注和评审结果，Coder 的 Steer 必须持有同一 Worktree 的写者租约；达到 `maxReviewRounds` 自动进入 Blocked，只有人工终审进入 Done。当前迁移输入是显式看板快照，不等同于主线账本、项目和定时任务 JSON 的全量迁移。
 
-当前 `codex/phase3b-daemon-board-rpc` 分支把 SQLite 持有权、迁移与 Board RPC 收口到 `agenttermd`：daemon 在取得单实例锁后打开数据库，现有 Bearer `/rpc` 与 `/ws` 负责看板方法和 `board/changed` 通知；Tauri 只保留项目与路径安全边界并转发 RPC。`SOUL.md` / `MEMORY.md` 已接入 `task_relay` Prompt 构造入口。PTY/ACP 子进程托管、公网 Relay 和移动端真机联调仍不在本阶段。
+Phase 3b 已把 SQLite 持有权、迁移与 Board RPC 收口到 `agenttermd`：daemon 在取得单实例锁后打开数据库，Bearer `/rpc` 与 `/ws` 负责看板方法和 `board/changed` 通知；Tauri 只保留项目与路径安全边界并转发 RPC。`SOUL.md` / `MEMORY.md` 已接入 `task_relay` Prompt 构造入口。
+
+当前 `codex/ui-workspace-board-alignment` 分支落盘 [看板与工作区前端对齐决策](decisions/workspace-board-design-alignment.md) 并实现 U1：克制卡片、右侧详情抽屉、空分区单行入口、统一时间线、Worktree 并行总览与 IME 防误触。U2 的 `board/changed` 事件驱动与 U3 的工作流图、行级 Diff/批注联动尚未完成；PTY/ACP 子进程托管、公网 Relay 和移动端真机联调也不在本切片。
 
 ## 唯一下一项
 
