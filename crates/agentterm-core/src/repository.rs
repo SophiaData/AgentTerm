@@ -1358,7 +1358,10 @@ fn validate_workflow_graph(graph: &WorkflowGraph) -> Result<(), RepositoryError>
             return Err(RepositoryError::Invalid("工作流边未授权".into()));
         }
         let valid = match edge.edge_type {
-            WorkflowEdgeType::Handoff => edge.direction_permission == DirectionPermission::Write,
+            WorkflowEdgeType::Handoff => matches!(
+                edge.direction_permission,
+                DirectionPermission::Write | DirectionPermission::Coordinate
+            ),
             WorkflowEdgeType::Parallel => {
                 edge.direction_permission == DirectionPermission::Coordinate
             }
@@ -1427,7 +1430,10 @@ fn validate_workflow_storage(
 
 fn valid_persisted_edge(edge_type: &str, permission: &str, requires_human: bool) -> bool {
     match (edge_type, permission) {
-        ("handoff", "write") | ("parallel", "coordinate") | ("review_loop", "read_only") => true,
+        ("handoff", "write")
+        | ("handoff", "coordinate")
+        | ("parallel", "coordinate")
+        | ("review_loop", "read_only") => true,
         ("merge", "human_gate") => requires_human,
         _ => false,
     }
@@ -2248,6 +2254,31 @@ mod tests {
             Err(RepositoryError::Invalid(message)) if message.contains("同一 project")
         ));
         assert_eq!(repo.board_revision().unwrap(), 2);
+    }
+
+    #[test]
+    fn planner_handoff_is_coordinate_only_and_cannot_take_write_permission() {
+        let (_dir, repo, mut graph) = workflow_fixture("workflow-planner-handoff");
+        graph.current_node_id = "planner".into();
+        graph.nodes[0].id = "planner".into();
+        graph.nodes[0].role = WorkflowRole::Planner;
+        graph.nodes[1].role = WorkflowRole::Coder;
+        graph.edges[0].from_node_id = "planner".into();
+        graph.edges[0].edge_type = WorkflowEdgeType::Handoff;
+        graph.edges[0].direction_permission = DirectionPermission::Write;
+        graph.edges[2].to_node_id = "planner".into();
+
+        assert!(matches!(
+            repo.upsert_workflow(2, &workflow_binding("session-1", 2), &graph),
+            Err(RepositoryError::Invalid(message)) if message.contains("只读")
+        ));
+
+        graph.edges[0].direction_permission = DirectionPermission::Coordinate;
+        assert_eq!(
+            repo.upsert_workflow(2, &workflow_binding("session-1", 2), &graph)
+                .unwrap(),
+            3
+        );
     }
 
     #[test]

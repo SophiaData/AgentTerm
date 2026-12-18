@@ -120,6 +120,7 @@ const emptySnapshot = {
   taskEvents: [],
   reviewComments: [],
 };
+const emptyWorkflowSnapshot = { revision: 0, graphs: [] };
 const overviewSnapshot = {
   ...snapshot,
   tasks: [
@@ -163,7 +164,11 @@ let boardChangedHandlers: BoardChangedHandler[] = [];
 beforeEach(() => {
   vi.clearAllMocks();
   boardChangedHandlers = [];
-  mocks.invoke.mockResolvedValue(snapshot);
+  mocks.invoke.mockImplementation((command: string) =>
+    Promise.resolve(
+      command === "workflow_snapshot" ? emptyWorkflowSnapshot : snapshot,
+    ),
+  );
   mocks.listen.mockImplementation(
     async (eventName: string, handler: BoardChangedHandler) => {
       boardChangedHandlers.push(handler);
@@ -264,11 +269,14 @@ describe("BoardPanel", () => {
   });
 
   it("keeps errors in the alert channel when a drawer mutation fails", async () => {
-    mocks.invoke.mockImplementation((command: string) =>
-      command === "board_human_finalize"
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "workflow_snapshot") {
+        return Promise.resolve(emptyWorkflowSnapshot);
+      }
+      return command === "board_human_finalize"
         ? Promise.reject(new Error("终审失败"))
-        : Promise.resolve(snapshot),
-    );
+        : Promise.resolve(snapshot);
+    });
     const drawer = await openTask();
     fireEvent.click(
       within(drawer).getByRole("button", { name: "人工终审放行" }),
@@ -280,11 +288,14 @@ describe("BoardPanel", () => {
   });
 
   it("drives lease, Attempt, comment and explicit export commands from the drawer", async () => {
-    mocks.invoke.mockImplementation((command: string) =>
-      command === "board_export_json"
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "workflow_snapshot") {
+        return Promise.resolve(emptyWorkflowSnapshot);
+      }
+      return command === "board_export_json"
         ? Promise.resolve("E:/AgentTerm/export.json")
-        : Promise.resolve(inProgressSnapshot),
-    );
+        : Promise.resolve(inProgressSnapshot);
+    });
     const drawer = await openTask();
 
     fireEvent.click(
@@ -352,6 +363,44 @@ describe("BoardPanel", () => {
     ).toBeTruthy();
   });
 
+  it("connects the drawer workflow section to the selected task and active Worktree", async () => {
+    const drawer = await openTask();
+    const initialize = await within(drawer).findByRole("button", {
+      name: /暂无工作流图.*初始化 Planner → Coder → Reviewer/,
+    });
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "workflow_snapshot") {
+        return Promise.resolve(emptyWorkflowSnapshot);
+      }
+      if (command === "workflow_upsert") {
+        return Promise.resolve({ revision: 1, graphs: [] });
+      }
+      return Promise.resolve(snapshot);
+    });
+    fireEvent.click(initialize);
+
+    await waitFor(() => {
+      const call = mocks.invoke.mock.calls.find(
+        ([command]) => command === "workflow_upsert",
+      );
+      expect(call?.[1]).toMatchObject({
+        binding: {
+          projectId: "project-1",
+          taskId: "task-1",
+          worktreeId: "wt-1",
+          sessionId: "workflow-task-1-planner",
+          expectedRevision: 0,
+        },
+        graph: {
+          projectId: "project-1",
+          taskId: "task-1",
+          ownerSessionId: "workflow-task-1-planner",
+          currentNodeId: "planner",
+        },
+      });
+    });
+  });
+
   it("collapses empty worktree, comment and event sections into one-line add entries", async () => {
     mocks.invoke.mockResolvedValue(emptySnapshot);
     render(
@@ -403,7 +452,7 @@ describe("BoardPanel", () => {
     });
 
     expect(within(drawer).getByText("无批注")).toBeTruthy();
-    expect(within(drawer).getByText("请先挂载 Worktree")).toBeTruthy();
+    expect(within(drawer).getAllByText("请先挂载 Worktree")).toHaveLength(2);
     expect(
       within(drawer).queryByRole("button", { name: "添加批注" }),
     ).toBeNull();
@@ -493,7 +542,13 @@ describe("BoardPanel", () => {
   });
 
   it("shows active worktree ownership and opens the matching task with focus", async () => {
-    mocks.invoke.mockResolvedValue(overviewSnapshot);
+    mocks.invoke.mockImplementation((command: string) =>
+      Promise.resolve(
+        command === "workflow_snapshot"
+          ? emptyWorkflowSnapshot
+          : overviewSnapshot,
+      ),
+    );
     render(
       <BoardPanel
         projects={[project]}
