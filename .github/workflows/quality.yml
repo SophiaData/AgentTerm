@@ -13,17 +13,39 @@ concurrency:
   group: quality-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  RUST_TEST_THREADS: "1"
-
 jobs:
-  quality:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+
+      - name: Detect Rust-affecting changes
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
+          if grep -Eq '^(Cargo\.toml|Cargo\.lock|\.github/workflows/quality\.yml)$|^(src-tauri|crates|agentterm-tui)/' <<< "$changed"; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rust=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       # actions/checkout v4
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -46,32 +68,13 @@ jobs:
           node-version: "22.22.2"
           cache: pnpm
 
-      # dtolnay/rust-toolchain stable branch commit; toolchain is fixed separately
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
-        with:
-          toolchain: 1.90.0
-          components: rustfmt, clippy
-
-      # Swatinem/rust-cache v2
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          workspaces: |
-            src-tauri -> target
-            agentterm-tui -> target
-
-      - name: Install Linux desktop dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
-
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run all project quality checks
-        run: pnpm check
+      - name: Run frontend and contract checks
+        run: pnpm check:frontend
 
-  windows-frontend:
+  rust-windows:
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -109,11 +112,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           workspaces: |
-            src-tauri -> target
-            agentterm-tui -> target
+            . -> target
 
-      - name: Run all project quality checks on Windows
-        run: pnpm check
+      - name: Run Rust workspace checks
+        run: pnpm check:rust
+
+      - name: Build frontend for interaction acceptance
+        run: pnpm build
 
       - name: Upload frontend for interaction acceptance
         # actions/upload-artifact v4
@@ -123,3 +128,46 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 7
+
+  quality:
+    name: quality (macos-latest)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 35
+    steps:
+      # actions/checkout v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      # actions/setup-python v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+
+      - name: Install pnpm
+        # pnpm/action-setup v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          version: 11.24.0
+          run_install: false
+
+      # actions/setup-node v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22.22.2"
+          cache: pnpm
+
+      # dtolnay/rust-toolchain stable branch commit; toolchain is fixed separately
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.90.0
+          components: rustfmt, clippy
+
+      # Swatinem/rust-cache v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: |
+            . -> target
+
+      - name: Run Rust workspace checks
+        run: pnpm check:rust

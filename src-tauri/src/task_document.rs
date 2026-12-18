@@ -1829,8 +1829,10 @@ mod tests {
             )
             .is_err()
         );
-        let mut start_with_hash = TeamRecord::default();
-        start_with_hash.session_hash = Some(session_hash());
+        let start_with_hash = TeamRecord {
+            session_hash: Some(session_hash()),
+            ..Default::default()
+        };
         assert!(
             validate_event(
                 &team_event(2, "planner", AttemptState::Running, start_with_hash),
@@ -1838,8 +1840,10 @@ mod tests {
             )
             .is_err()
         );
-        let mut start_with_plan = TeamRecord::default();
-        start_with_plan.assignments = vec![assignment("分工")];
+        let start_with_plan = TeamRecord {
+            assignments: vec![assignment("分工")],
+            ..Default::default()
+        };
         assert!(
             validate_event(
                 &team_event(2, "planner", AttemptState::Running, start_with_plan),

@@ -220,6 +220,9 @@ mod tests {
     use super::{daemon_id, random_token, save_state};
     use crate::rpc::new_state;
     use std::fs;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn generated_tokens_are_bounded_and_daemon_identity_is_derived() {
@@ -230,6 +233,7 @@ mod tests {
 
     #[test]
     fn save_state_replaces_the_same_file_repeatedly() {
+        let _env = ENV_LOCK.lock().unwrap();
         let root = std::env::temp_dir().join(format!("agenttermd-storage-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         unsafe {

@@ -272,15 +272,15 @@ mod tests {
     use super::{App, Prompt, Screen};
     use crate::store::ProjectStore;
     use crossterm::event::KeyCode;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_PATH_ID: AtomicU64 = AtomicU64::new(0);
 
     fn temp_dir(label: &str) -> String {
         let dir = std::env::temp_dir().join(format!(
             "agentterm-app-{label}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
+            TEST_PATH_ID.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir.to_string_lossy().into_owned()
@@ -291,10 +291,7 @@ mod tests {
         let cfg = std::env::temp_dir().join(format!(
             "agentterm-app-cfg-{label}-{}-{}.json",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
+            TEST_PATH_ID.fetch_add(1, Ordering::Relaxed)
         ));
         App::from_store(ProjectStore::with_path(cfg))
     }
