@@ -30,54 +30,19 @@
       "argv": ["pnpm", "test"]
     },
     {
-      "category": "lint",
-      "argv": [
-        "cargo",
-        "fmt",
-        "--manifest-path",
-        "src-tauri/Cargo.toml",
-        "--",
-        "--check"
-      ]
-    },
-    {
-      "category": "lint",
-      "argv": [
-        "cargo",
-        "clippy",
-        "--manifest-path",
-        "src-tauri/Cargo.toml",
-        "--",
-        "-D",
-        "warnings"
-      ]
-    },
-    {
-      "category": "test",
-      "argv": ["cargo", "test", "--manifest-path", "src-tauri/Cargo.toml"]
-    },
-    {
       "category": "build",
       "argv": ["pnpm", "build"]
     },
     {
       "category": "lint",
-      "argv": [
-        "cargo",
-        "fmt",
-        "--manifest-path",
-        "agentterm-tui/Cargo.toml",
-        "--",
-        "--check"
-      ]
+      "argv": ["cargo", "fmt", "--all", "--", "--check"]
     },
     {
       "category": "lint",
       "argv": [
         "cargo",
         "clippy",
-        "--manifest-path",
-        "agentterm-tui/Cargo.toml",
+        "--workspace",
         "--all-targets",
         "--",
         "-D",
@@ -86,81 +51,7 @@
     },
     {
       "category": "test",
-      "argv": ["cargo", "test", "--manifest-path", "agentterm-tui/Cargo.toml"]
-    },
-    {
-      "category": "build",
-      "argv": [
-        "cargo",
-        "build",
-        "--release",
-        "--manifest-path",
-        "agentterm-tui/Cargo.toml"
-      ]
-    },
-    {
-      "category": "lint",
-      "argv": [
-        "cargo",
-        "fmt",
-        "--manifest-path",
-        "crates/agenttermd/Cargo.toml",
-        "--",
-        "--check"
-      ]
-    },
-    {
-      "category": "lint",
-      "argv": [
-        "cargo",
-        "clippy",
-        "--manifest-path",
-        "crates/agenttermd/Cargo.toml",
-        "--",
-        "-D",
-        "warnings"
-      ]
-    },
-    {
-      "category": "test",
-      "argv": [
-        "cargo",
-        "test",
-        "--manifest-path",
-        "crates/agenttermd/Cargo.toml"
-      ]
-    },
-    {
-      "category": "lint",
-      "argv": [
-        "cargo",
-        "fmt",
-        "--manifest-path",
-        "crates/agentterm-core/Cargo.toml",
-        "--",
-        "--check"
-      ]
-    },
-    {
-      "category": "lint",
-      "argv": [
-        "cargo",
-        "clippy",
-        "--manifest-path",
-        "crates/agentterm-core/Cargo.toml",
-        "--",
-        "-D",
-        "warnings"
-      ]
-    },
-    {
-      "category": "test",
-      "argv": [
-        "cargo",
-        "test",
-        "--manifest-path",
-        "crates/agentterm-core/Cargo.toml"
-      ]
+      "argv": ["cargo", "test", "--workspace"]
     }
   ],
   "release_mode": "manual"

@@ -277,9 +277,13 @@ pub fn daemon_pairing_link() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::daemon_binary;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn daemon_binary_can_be_overridden_without_logging_credentials() {
+        let _env = ENV_LOCK.lock().unwrap();
         unsafe {
             std::env::set_var("AGENTTERM_DAEMON_BIN", "agenttermd-test");
         }

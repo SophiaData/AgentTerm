@@ -48,11 +48,16 @@ Automated tests, builds and full quality checks run only in GitHub Actions
 (project discipline, 2026-12-18). Do not run local test, build or check
 commands unless the user explicitly authorizes a specific local diagnostic;
 local work is limited to source inspection, edits, diff review and
-documentation checks. Test execution stays serial to keep results
-deterministic: `pnpm test` uses one worker without file parallelism, and CI
-keeps `RUST_TEST_THREADS=1`. GitHub Actions caches Cargo/pnpm dependencies via
-`Swatinem/rust-cache` and `setup-node`, and runs independent runner jobs
-concurrently so feedback and packaging do not wait across VMs. Concurrency
+documentation checks. `pnpm test` uses Vitest's default isolated file
+parallelism. Rust tests run with the default test-harness parallelism; tests
+that mutate process environment variables hold a module-local mutex so they
+cannot overlap another environment mutation in the same test binary.
+
+GitHub Actions runs pure frontend and contract checks on Ubuntu, Rust workspace
+checks on Windows, and Rust checks on macOS only when a pull request changes
+Cargo or Rust source paths. `push` to `main` and `workflow_dispatch` always run
+all groups. Both Cargo jobs cache the root workspace `. -> target` through
+`Swatinem/rust-cache`; `setup-node` caches pnpm dependencies. Concurrency
 regression fixtures still exercise competing processes inside one test; they
 are not separate development agents or parallel test workers.
 

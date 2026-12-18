@@ -80,6 +80,13 @@ def main():
     if not commands:
         print('No application source yet: governance-only template stage; no tests claimed.')
         return 0
+    group = sys.argv[1] if len(sys.argv) > 1 else None
+    if group not in {None, 'frontend', 'rust'}:
+        raise ValueError(f'unsupported quality group: {group}')
+    if group == 'frontend':
+        commands = [entry for entry in commands if entry['argv'][0] in {'node', 'pnpm'}]
+    elif group == 'rust':
+        commands = [entry for entry in commands if entry['argv'][0] == 'cargo']
     for i, check in enumerate(commands, 1):
         argv = check['argv']
         print(f"Running {i}/{len(commands)} [{check['category']}]: {argv[0]}", flush=True)
