@@ -30,8 +30,20 @@ const versions = [
   packageVersion,
   JSON.parse(read("src-tauri/tauri.conf.json")).version,
   /^version\s*=\s*"([^"]+)"/m.exec(read("src-tauri/Cargo.toml"))?.[1],
+  /^version\s*=\s*"([^"]+)"/m.exec(
+    read("crates/agentterm-core/Cargo.toml"),
+  )?.[1],
+  /^version\s*=\s*"([^"]+)"/m.exec(read("crates/agenttermd/Cargo.toml"))?.[1],
   /name = "agentterm"\r?\nversion = "([^"]+)"/.exec(
     read("src-tauri/Cargo.lock"),
+  )?.[1],
+  /name = "agentterm"\r?\nversion = "([^"]+)"/.exec(read("Cargo.lock"))?.[1],
+  /name = "agentterm-core"\r?\nversion = "([^"]+)"/.exec(
+    read("Cargo.lock"),
+  )?.[1],
+  /name = "agenttermd"\r?\nversion = "([^"]+)"/.exec(read("Cargo.lock"))?.[1],
+  /name = "agentterm-tui"\r?\nversion = "([^"]+)"/.exec(
+    read("Cargo.lock"),
   )?.[1],
   JSON.parse(read("npm/agentterm/package.json")).version,
   /^version\s*=\s*"([^"]+)"/m.exec(read("agentterm-tui/Cargo.toml"))?.[1],
@@ -85,6 +97,36 @@ if (!launcherName || !stagedName || launcherName !== stagedName) {
     `npm vendor name mismatch: launcher=${launcherName}, packager=${stagedName}`,
   );
   process.exit(1);
+}
+
+const windowsConfig = JSON.parse(read("src-tauri/tauri.windows.conf.json"));
+if (
+  windowsConfig.bundle?.resources?.["../target/release/agenttermd.exe"] !==
+  "agenttermd.exe"
+) {
+  console.error("Windows installer must bundle target/release/agenttermd.exe");
+  process.exit(1);
+}
+if (
+  !packager.includes(
+    'copyFileSync(daemon, join(packageDir, "vendor", "agenttermd.exe"))',
+  )
+) {
+  console.error("npm packager must stage vendor/agenttermd.exe");
+  process.exit(1);
+}
+const packages = read(".github/workflows/packages.yml");
+for (const required of [
+  "workspaces: . -> target",
+  "cargo build --release -p agenttermd --bin agenttermd",
+  "target/release/agentterm.exe target/release/agenttermd.exe dist-npm",
+  "cargo build --release -p agentterm-tui --bin agentterm",
+  "path: target/release/",
+]) {
+  if (!packages.includes(required)) {
+    console.error(`Package workflow is missing required fragment: ${required}`);
+    process.exit(1);
+  }
 }
 
 // Release assembly must be able to carry both platforms' artifacts.
