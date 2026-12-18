@@ -464,15 +464,44 @@ fn attach_worktree(
 ) -> Result<BoardSnapshot, RpcError> {
     let params: WorktreeAttachParams = parse_params(params)?;
     let mut worktree = params.worktree;
-    worktree.path = canonical_worktree_path(&worktree.path)?
-        .to_string_lossy()
-        .into_owned();
+    let task = board
+        .snapshot()?
+        .tasks
+        .into_iter()
+        .find(|task| task.id == worktree.task_id)
+        .ok_or_else(|| protocol::error("NOT_FOUND", "任务不存在", false))?;
+    let project_root = canonical_project_root(&task.project_id)?;
+    let worktree_path = canonical_worktree_path(&worktree.path)?;
+    if !worktree_path.starts_with(&project_root) {
+        return Err(invalid_params("Worktree 路径超出任务所属项目"));
+    }
+    worktree.path = worktree_path.to_string_lossy().into_owned();
     worktree.writer_lease_id = None;
     worktree.archived = false;
     board.mutate(params.expected_revision, |repository| {
         repository.attach_worktree(&worktree)
     })?;
     board.snapshot()
+}
+
+fn canonical_project_root(raw: &str) -> Result<std::path::PathBuf, RpcError> {
+    let path = Path::new(raw);
+    if raw.trim().is_empty()
+        || !path.is_absolute()
+        || path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(invalid_params("任务项目路径必须是规范绝对路径"));
+    }
+    let canonical =
+        fs::canonicalize(path).map_err(|_| invalid_params("任务项目目录不存在或无法访问"))?;
+    if canonical != path || !canonical.is_dir() {
+        return Err(invalid_params(
+            "任务项目路径必须是无符号链接或 reparse point 的目录",
+        ));
+    }
+    Ok(canonical)
 }
 
 fn canonical_worktree_path(raw: &str) -> Result<std::path::PathBuf, RpcError> {
@@ -916,6 +945,16 @@ mod tests {
         (root, board)
     }
 
+    fn temp_board_project(label: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "agenttermd-board-project-{label}-{}-{}",
+            std::process::id(),
+            super::now_millis()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        root.canonicalize().unwrap()
+    }
+
     fn board_request(board: &BoardService, method: &str, params: serde_json::Value) -> RpcResponse {
         handle_with_board(
             RpcRequest {
@@ -941,9 +980,10 @@ mod tests {
     #[test]
     fn board_rpc_runs_the_complete_state_machine_and_maps_stable_errors() {
         let (root, board) = board_fixture("state-machine");
+        let project_root = root.canonicalize().unwrap();
         let mut task = BoardTask {
             id: "task-1".into(),
-            project_id: "project-1".into(),
+            project_id: project_root.to_string_lossy().into_owned(),
             title: "完整评审闭环".into(),
             status: BoardStatus::Done,
             max_review_rounds: 2,
@@ -1003,6 +1043,22 @@ mod tests {
                 }
             }),
         ));
+        let outside = temp_board_project("outside-project");
+        let cross_project = board_request(
+            &board,
+            protocol::BOARD_WORKTREE_ATTACH,
+            json!({
+                "worktree": WorktreeRecord {
+                    id: "outside".into(),
+                    task_id: "task-1".into(),
+                    path: outside.to_string_lossy(),
+                    branch: "outside".into(),
+                    writer_lease_id: None,
+                    archived: false,
+                }
+            }),
+        );
+        assert_eq!(cross_project.error.unwrap().code, "INVALID_PARAMS");
         board_snapshot(board_request(
             &board,
             protocol::BOARD_LEASE_ACQUIRE,
