@@ -385,8 +385,10 @@ mod tests {
 
     #[test]
     fn new_task_requires_a_registered_project() {
+        let unregistered = temp_dir("unregistered-project");
         let projects = crate::projects::ProjectStore::default();
-        let error = prepare_new_task(&projects, task("missing-project"), 1234).unwrap_err();
+        let error =
+            prepare_new_task(&projects, task(unregistered.to_str().unwrap()), 1234).unwrap_err();
         assert!(error.contains("项目未登记"), "{error}");
     }
 
