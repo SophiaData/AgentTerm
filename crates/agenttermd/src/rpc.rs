@@ -1054,7 +1054,7 @@ mod tests {
                 "worktree": WorktreeRecord {
                     id: "worktree-1".into(),
                     task_id: "task-1".into(),
-                    path: worktree_path.to_string_lossy(),
+                    path: worktree_path.to_string_lossy().into_owned(),
                     branch: "review-loop".into(),
                     writer_lease_id: Some("forged".into()),
                     archived: true,
@@ -1069,7 +1069,7 @@ mod tests {
                 "worktree": WorktreeRecord {
                     id: "outside".into(),
                     task_id: "task-1".into(),
-                    path: outside.to_string_lossy(),
+                    path: outside.to_string_lossy().into_owned(),
                     branch: "outside".into(),
                     writer_lease_id: None,
                     archived: false,
