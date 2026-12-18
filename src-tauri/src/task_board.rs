@@ -1,59 +1,10 @@
 use agentterm_core::repository::{
-    AttemptRecord, BoardRepository, BoardSnapshot, BoardTask, ReviewComment, SqliteBoardRepository,
-    TaskEvent, WorktreeRecord,
+    AttemptRecord, BoardSnapshot, BoardTask, ReviewComment, TaskEvent, WorktreeRecord,
 };
 use serde::Deserialize;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::Manager;
-
-pub struct BoardState {
-    repository: Mutex<Option<Arc<SqliteBoardRepository>>>,
-    legacy_path: Mutex<Option<PathBuf>>,
-}
-
-impl Default for BoardState {
-    fn default() -> Self {
-        Self {
-            repository: Mutex::new(None),
-            legacy_path: Mutex::new(None),
-        }
-    }
-}
-
-impl BoardState {
-    pub fn configure(&self, database_path: PathBuf, legacy_path: PathBuf) -> Result<(), String> {
-        let repository = Arc::new(
-            SqliteBoardRepository::open(&database_path).map_err(|error| error.to_string())?,
-        );
-        repository
-            .migrate_legacy_json(&legacy_path)
-            .map_err(|error| error.to_string())?;
-        let mut slot = self
-            .repository
-            .lock()
-            .map_err(|_| "SQLite repository 不可用".to_string())?;
-        if slot.is_some() {
-            return Err("SQLite repository 已配置，不能切换".into());
-        }
-        *slot = Some(repository);
-        *self
-            .legacy_path
-            .lock()
-            .map_err(|_| "迁移路径不可用".to_string())? = Some(legacy_path);
-        Ok(())
-    }
-
-    fn repository(&self) -> Result<Arc<SqliteBoardRepository>, String> {
-        self.repository
-            .lock()
-            .map_err(|_| "SQLite repository 不可用".to_string())?
-            .clone()
-            .ok_or_else(|| "SQLite 看板尚未初始化".to_string())
-    }
-}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -80,26 +31,38 @@ fn now_millis() -> u64 {
         .as_millis() as u64
 }
 
+fn board_call(method: &str, params: serde_json::Value) -> Result<BoardSnapshot, String> {
+    let result = crate::daemon_client::rpc_with_start(method, params)?;
+    if result.get("kind").and_then(serde_json::Value::as_str) != Some("Board") {
+        return Err("daemon 看板响应格式无效".into());
+    }
+    serde_json::from_value(
+        result
+            .get("value")
+            .cloned()
+            .ok_or("daemon 看板响应缺少 value")?,
+    )
+    .map_err(|error| format!("daemon 看板响应解析失败：{error}"))
+}
+
 #[tauri::command(async)]
-pub fn board_snapshot(state: tauri::State<'_, BoardState>) -> Result<BoardSnapshot, String> {
-    state
-        .repository()?
-        .snapshot()
-        .map_err(|error| error.to_string())
+pub fn board_snapshot() -> Result<BoardSnapshot, String> {
+    board_call(
+        agentterm_core::protocol::BOARD_SNAPSHOT,
+        serde_json::Value::Null,
+    )
 }
 
 #[tauri::command(async)]
 pub fn board_create_task(
-    state: tauri::State<'_, BoardState>,
     projects: tauri::State<'_, crate::projects::ProjectStore>,
     task: BoardTask,
 ) -> Result<BoardSnapshot, String> {
     let task = prepare_new_task(&projects, task, now_millis())?;
-    state
-        .repository()?
-        .create_task(&task)
-        .map_err(|error| error.to_string())?;
-    board_snapshot(state)
+    board_call(
+        agentterm_core::protocol::BOARD_TASK_CREATE,
+        serde_json::json!({ "task": task }),
+    )
 }
 
 fn prepare_new_task(
@@ -125,27 +88,31 @@ fn prepare_new_task(
 
 #[tauri::command(async)]
 pub fn board_attach_worktree(
-    state: tauri::State<'_, BoardState>,
     projects: tauri::State<'_, crate::projects::ProjectStore>,
     worktree: WorktreeRecord,
 ) -> Result<BoardSnapshot, String> {
-    let task = state
-        .repository()?
-        .snapshot()
-        .map_err(|error| error.to_string())?
-        .tasks
-        .into_iter()
+    let snapshot = board_snapshot()?;
+    let worktree = prepare_worktree_attachment(&projects, &snapshot.tasks, worktree)?;
+    board_call(
+        agentterm_core::protocol::BOARD_WORKTREE_ATTACH,
+        serde_json::json!({ "worktree": worktree }),
+    )
+}
+
+fn prepare_worktree_attachment(
+    projects: &crate::projects::ProjectStore,
+    tasks: &[BoardTask],
+    worktree: WorktreeRecord,
+) -> Result<WorktreeRecord, String> {
+    let task = tasks
+        .iter()
         .find(|task| task.id == worktree.task_id)
         .ok_or_else(|| "任务不存在".to_string())?;
-    let project_root = crate::projects::registered_project_dir(&projects, &task.project_id)?;
+    let project_root = crate::projects::registered_project_dir(projects, &task.project_id)?;
     let safe_path = resolve_worktree_path(&project_root, &worktree.path)?;
     let mut worktree = worktree;
     worktree.path = safe_path.to_string_lossy().into_owned();
-    state
-        .repository()?
-        .attach_worktree(&worktree)
-        .map_err(|error| error.to_string())?;
-    board_snapshot(state)
+    Ok(worktree)
 }
 
 fn resolve_worktree_path(root: &Path, raw: &str) -> Result<PathBuf, String> {
@@ -195,141 +162,99 @@ fn is_reparse_point(_: &std::fs::Metadata) -> bool {
 
 #[tauri::command(async)]
 pub fn board_acquire_writer_lease(
-    state: tauri::State<'_, BoardState>,
     worktree_id: String,
     lease_id: String,
 ) -> Result<BoardSnapshot, String> {
-    state
-        .repository()?
-        .acquire_writer_lease(&worktree_id, &lease_id)
-        .map_err(|error| error.to_string())?;
-    board_snapshot(state)
+    board_call(
+        agentterm_core::protocol::BOARD_LEASE_ACQUIRE,
+        serde_json::json!({ "worktreeId": worktree_id, "leaseId": lease_id }),
+    )
 }
 
 #[tauri::command(async)]
 pub fn board_release_writer_lease(
-    state: tauri::State<'_, BoardState>,
     worktree_id: String,
     lease_id: String,
 ) -> Result<BoardSnapshot, String> {
-    state
-        .repository()?
-        .release_writer_lease(&worktree_id, &lease_id)
-        .map_err(|error| error.to_string())?;
-    board_snapshot(state)
+    board_call(
+        agentterm_core::protocol::BOARD_LEASE_RELEASE,
+        serde_json::json!({ "worktreeId": worktree_id, "leaseId": lease_id }),
+    )
 }
 
 #[tauri::command(async)]
 pub fn board_start_attempt(
-    state: tauri::State<'_, BoardState>,
     attempt: AttemptRecord,
     lease_id: Option<String>,
 ) -> Result<BoardSnapshot, String> {
-    state
-        .repository()?
-        .start_attempt(&attempt, lease_id.as_deref())
-        .map_err(|error| error.to_string())?;
-    board_snapshot(state)
+    board_call(
+        agentterm_core::protocol::BOARD_ATTEMPT_START,
+        serde_json::json!({ "attempt": attempt, "leaseId": lease_id }),
+    )
 }
 
 #[tauri::command(async)]
-pub fn board_steer(
-    state: tauri::State<'_, BoardState>,
-    input: SteerInput,
-) -> Result<BoardSnapshot, String> {
-    state
-        .repository()?
-        .steer(
-            &input.task_id,
-            &input.worktree_id,
-            &input.attempt_id,
-            &input.lease_id,
-            &input.instruction,
-            now_millis(),
-        )
-        .map_err(|error| error.to_string())?;
-    board_snapshot(state)
+pub fn board_steer(input: SteerInput) -> Result<BoardSnapshot, String> {
+    board_call(
+        agentterm_core::protocol::BOARD_STEER,
+        serde_json::json!({ "input": input }),
+    )
 }
 
 #[tauri::command(async)]
-pub fn board_add_review_comment(
-    state: tauri::State<'_, BoardState>,
-    comment: ReviewComment,
-) -> Result<BoardSnapshot, String> {
-    state
-        .repository()?
-        .add_review_comment(&comment)
-        .map_err(|error| error.to_string())?;
-    board_snapshot(state)
+pub fn board_add_review_comment(comment: ReviewComment) -> Result<BoardSnapshot, String> {
+    board_call(
+        agentterm_core::protocol::BOARD_COMMENT_ADD,
+        serde_json::json!({ "comment": comment }),
+    )
 }
 
 #[tauri::command(async)]
-pub fn board_reviewer_decision(
-    state: tauri::State<'_, BoardState>,
-    input: ReviewerDecisionInput,
-) -> Result<BoardSnapshot, String> {
-    state
-        .repository()?
-        .reviewer_decision(&input.task_id, input.passed, &input.summary, now_millis())
-        .map_err(|error| error.to_string())?;
-    board_snapshot(state)
+pub fn board_reviewer_decision(input: ReviewerDecisionInput) -> Result<BoardSnapshot, String> {
+    board_call(
+        agentterm_core::protocol::BOARD_REVIEWER_DECISION,
+        serde_json::json!({ "input": input }),
+    )
 }
 
 #[tauri::command(async)]
-pub fn board_human_finalize(
-    state: tauri::State<'_, BoardState>,
-    task_id: String,
-) -> Result<BoardSnapshot, String> {
-    state
-        .repository()?
-        .human_finalize_done(&task_id, now_millis())
-        .map_err(|error| error.to_string())?;
-    board_snapshot(state)
+pub fn board_human_finalize(task_id: String) -> Result<BoardSnapshot, String> {
+    board_call(
+        agentterm_core::protocol::BOARD_HUMAN_FINALIZE,
+        serde_json::json!({ "taskId": task_id }),
+    )
 }
 
 #[tauri::command(async)]
-pub fn board_append_event(
-    state: tauri::State<'_, BoardState>,
-    event: TaskEvent,
-) -> Result<BoardSnapshot, String> {
-    state
-        .repository()?
-        .append_event(&event)
-        .map_err(|error| error.to_string())?;
-    board_snapshot(state)
+pub fn board_append_event(event: TaskEvent) -> Result<BoardSnapshot, String> {
+    board_call(
+        agentterm_core::protocol::BOARD_APPEND_EVENT,
+        serde_json::json!({ "event": event }),
+    )
 }
 
 #[tauri::command(async)]
-pub fn board_export_json(
-    state: tauri::State<'_, BoardState>,
-    app: tauri::AppHandle,
-) -> Result<String, String> {
-    let path = app
-        .path()
-        .local_data_dir()
-        .map_err(|error| error.to_string())?
-        .join("AgentTerm")
-        .join(format!("agentterm-board-export-{}.json", now_millis()));
-    state
-        .repository()?
-        .export_json(&path)
-        .map_err(|error| error.to_string())?;
-    Ok(path.to_string_lossy().into_owned())
+pub fn board_export_json() -> Result<String, String> {
+    let result = crate::daemon_client::rpc_with_start(
+        agentterm_core::protocol::BOARD_EXPORT_JSON,
+        serde_json::Value::Null,
+    )?;
+    if result.get("kind").and_then(serde_json::Value::as_str) != Some("BoardExport") {
+        return Err("daemon 看板导出响应格式无效".into());
+    }
+    result
+        .get("value")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| "daemon 看板导出响应缺少路径".to_string())
 }
 
 #[tauri::command(async)]
-pub fn board_migrate_legacy(state: tauri::State<'_, BoardState>) -> Result<BoardSnapshot, String> {
-    let repository = state.repository()?;
-    let legacy_path = state
-        .legacy_path
-        .lock()
-        .map_err(|_| "迁移路径不可用".to_string())?
-        .clone()
-        .ok_or_else(|| "旧 JSON 路径尚未配置".to_string())?;
-    repository
-        .migrate_legacy_json(&legacy_path)
-        .map_err(|error| error.to_string())?;
-    board_snapshot(state)
+pub fn board_migrate_legacy() -> Result<BoardSnapshot, String> {
+    board_call(
+        agentterm_core::protocol::BOARD_MIGRATE_LEGACY,
+        serde_json::json!({}),
+    )
 }
 
 #[cfg(test)]
@@ -405,6 +330,31 @@ mod tests {
         );
         assert!(resolve_worktree_path(&root, root.join("worktrees").to_str().unwrap()).is_err());
         assert!(resolve_worktree_path(&root, "../outside").is_err());
+    }
+
+    #[test]
+    fn worktree_attachment_rejects_a_path_from_another_registered_project() {
+        let first = temp_dir("first-project").canonicalize().unwrap();
+        let second = temp_dir("second-project").canonicalize().unwrap();
+        let projects = crate::projects::ProjectStore::default();
+        let project = projects.add(first.to_str().unwrap()).unwrap();
+        projects.add(second.to_str().unwrap()).unwrap();
+        let task = task(&project.id);
+
+        let error = prepare_worktree_attachment(
+            &projects,
+            &[task],
+            WorktreeRecord {
+                id: "other-project".into(),
+                task_id: "task-1".into(),
+                path: second.to_string_lossy().into_owned(),
+                branch: "other".into(),
+                writer_lease_id: None,
+                archived: false,
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("相对路径"), "{error}");
     }
 
     #[cfg(unix)]

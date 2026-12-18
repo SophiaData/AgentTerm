@@ -20,13 +20,18 @@ pub struct DaemonStatus {
 }
 
 fn runtime_root() -> Result<PathBuf, String> {
+    if let Some(override_dir) = std::env::var_os("AGENTTERM_DAEMON_DATA_DIR") {
+        return Ok(PathBuf::from(override_dir).join("daemon"));
+    }
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"))
     } else {
-        std::env::var_os("XDG_STATE_HOME")
+        std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .or_else(|| {
-                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
+                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
             })
     }
     .ok_or_else(|| "无法确定 AgentTerm 用户数据目录".to_string())?;
@@ -160,6 +165,11 @@ pub fn rpc(method: String, params: Value) -> Result<Value, String> {
             .to_string());
     }
     Ok(response.get("result").cloned().unwrap_or(Value::Null))
+}
+
+pub fn rpc_with_start(method: &str, params: Value) -> Result<Value, String> {
+    ensure_running()?;
+    rpc(method.to_string(), params)
 }
 
 pub fn register_live_session(

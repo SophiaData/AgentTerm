@@ -85,7 +85,7 @@ src/                               # React 客户端，订阅控制面状态
 
 ### 4.1 Schema v1
 
-数据库启用 `PRAGMA journal_mode=WAL`、`foreign_keys=ON`、固定 `busy_timeout` 和明确的事务边界。目标架构中所有写入由 daemon 进行，客户端只能调用带权限和 revision 的 RPC；Phase 3 当前切片尚未把看板 RPC 迁入 daemon，固定用户数据目录下的数据库由 Tauri 进程打开并串行写入，daemon 不空开该连接。后续迁移必须在移除 Tauri 写入者后切换，不能形成双写。
+数据库启用 `PRAGMA journal_mode=WAL`、`foreign_keys=ON`、固定 `busy_timeout` 和明确的事务边界。Phase 3b 起由 `agenttermd` 在取得 per-user 单实例锁后独占打开固定用户数据目录下的数据库，Tauri 的看板 IPC 改为 loopback RPC 客户端，不再直接写库；变更成功后 daemon 在响应和 `board/changed` 事件中暴露持久化递增的 revision，客户端仍以 `board/snapshot` 为状态权威。
 
 ```sql
 meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -238,6 +238,10 @@ DoD：关闭/重开无损重连、断线重连、token 失效、审批同步、�
 引入 SQLite WAL repository 和迁移 adapter；看板以 `tasks`、`worktrees`、`attempts`、`task_events` 为来源。一个 task 可有多个 Worktree；`worktrees.writer_lease_id` 是单 Worktree 写者租约的权威源，Planner/Reviewer 只能读取 diff 和提交结构化意见。Relay 按 `Coder → Reviewer → 修复` 推进，`maxReviewRounds` 到达后转 `Blocked`，人工终审才能 `Done`。轨迹事件、Steer 和 schedule Autopilot 都必须受同一任务/权限/限额约束。
 
 DoD：迁移回读、并行 Worktree、单写者拒绝、异构 Reviewer 打回一轮、人工释放、无僵尸进程和有界内存均由 mock CLI 端到端脚本判定。
+
+### Phase 3b：Daemon 看板控制面收口
+
+将 SQLite 看板持有权和 Board RPC 迁入 `agenttermd`：daemon 在单实例锁内打开数据库、执行显式看板快照迁移，并通过 Bearer 保护的现有 `/rpc` 与 `/ws` 暴露完整看板方法。每次成功变更返回稳定错误码并推送带持久化 revision 的 `board/changed`；桌面端只保留本机项目登记和路径安全校验后转 RPC。`SOUL.md` / `MEMORY.md` 在 `task_relay` 角色 Prompt 构造入口只读注入，文件越界或不合规时拒绝本次接力。本阶段仍不包含 PTY/ACP 子进程托管迁移、公网 Relay 或移动端真机联调。
 
 ### Phase 4：工作流画布与受控 `agentterm` CLI
 
