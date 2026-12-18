@@ -129,7 +129,7 @@ Ctrl+Insert/Shift+Insert。粘贴统一经过 xterm 的 `paste()` 处理换行�
 ### 功能 9 当前实现与取舍
 
 - 账本使用 Rust 标准库 OS 文件锁和带版本的追加记录，没有新增第三方依赖。初始化与所有读写先取得固定 `.lock` 伴随文件的锁，再创建或打开数据文件，避免首次建文件的空内容窗口被其他操作读取；单次读、校验与追加保持锁直到 `sync_all`。进程退出释放 OS 锁，但不释放持久任务占用。
-- Phase 1/2 的旧 JSON 追加账本仍按原恢复纪律读取，用于兼容旧任务；Phase 3 新任务看板统一读取共享 SQLite repository。SQLite 启用 WAL、`foreign_keys=ON` 和 `busy_timeout`，核心表为 `tasks`、`worktrees`、`attempts`、`task_events`、`review_comments`，不再为 daemon 与 Tauri 各写一套模型。
+- Phase 1/2 的旧 JSON 追加账本仍按原恢复纪律读取，用于兼容旧任务；Phase 3 新任务看板统一读取共享 SQLite repository。SQLite 启用 WAL、`foreign_keys=ON` 和 `busy_timeout`，核心表为 `tasks`、`worktrees`、`attempts`、`task_events`、`review_comments`，Tauri 与 daemon 共用同一 `AgentTerm` 数据子目录和模型代码；当前切片由 Tauri 打开看板数据库，daemon 不空开连接、不提供看板 RPC。
 - 文件头版本、完整记录、校验和、连续版本及合法状态转换逐项验证；未知版本、截断尾部和损坏记录失败关闭，不截断或修复原件。文件上限 8 MiB；接近上限时在持有固定锁的情况下把当前有效快照安装为新文件，并把旧日志改名为同目录归档。校验和只检测意外损坏，不证明作者身份；同一 OS 用户恶意改写、删除或回滚整个文件不在该机制的保护范围内。
 - 每个 OS 用户固定使用 Tauri `local_data_dir()` 下的 `agentterm-main-task-ledger.log` 与同名追加 `.lock` 的伴随文件；所有项目与窗口共用该位置。文件名不随 schema 版本变化，避免新旧程序通过另开账本绕过占用。目录必须已经存在，只在显式初始化命令中创建文件，不在启动或查询时建目录或文件。锁文件不移除或替换。
 - 前端不能指定账本路径或进程归属；归属由后端生命周期生成，预留时核对已登记项目。重启后的旧归属显示 `recoveryRequired`，不允许自动取消或重领。
@@ -151,7 +151,7 @@ Ctrl+Insert/Shift+Insert。粘贴统一经过 xterm 的 `paste()` 处理换行�
 
 - 桌面默认进入项目/CLI会话工作区，真实终端是主舞台；第一版默认显示紧凑任务上下文右栏，文件面板与任务面板互斥。任务视图展示目标、范围、进度、产物和下一步，主任务阶段来自账本、尝试阶段来自事件；结果已提交不显示为业务完成。页面提供显式刷新，并在返回窗口时核对状态；读取失败保持提示并阻止操作，不把旧数据显示成最新。
 - 新增 `workbench_snapshot`、`create_workbench_task`、`enqueue_workbench_task`、`attach_queued_task_plan`、`prepare_and_promote_next_queued_workbench_task`、`reference_task_artifact`、`preview_task_artifact`。所有变更绑定当前任务、代次、版本与后端归属；预留前校验已登记项目与已有目录。补计划只用于尚未派发的任务；旧进程归属默认只读。取消入口只处理未派发排队请求，`release_completed_task` 只处理已完成或人工核实后的释放。
-- 旧计划与事件继续使用固定本机账本目录内按任务哈希/代次区分的追加文件，保持崩溃恢复和人工释放纪律。Phase 3 看板使用 SQLite WAL 事务，事件缓冲区每任务有界；迁移在单事务内校验并写入，旧 JSON 原样复制为只读归档并禁止旧版程序回写。看板状态、Worktree 写者租约、Attempt、Steer、评审批注和人工放行都只写 SQLite。
+- 旧计划与事件继续使用固定本机账本目录内按任务哈希/代次区分的追加文件，保持崩溃恢复和人工释放纪律。Phase 3 看板使用 SQLite WAL 事务，事件缓冲区每任务有界；迁移在单事务内校验并写入。当前迁移输入契约为看板快照 `agentterm-board-snapshot.json`，原文件复制为只读归档并禁止旧版程序回写；它不是 `agentterm-main-task-ledger.log`、`agentterm-projects.json` 或 `agentterm-scheduled-tasks.json` 的全量迁移。`worktrees.writer_lease_id` 是单 Worktree 写者权威源，看板状态、Attempt、Steer、评审批注和人工放行都只写 SQLite。
 - 占用账本与文档是两个事务。排队请求可保存独立的 `requestSourceSessionId` 审计元数据，但不把它当 active owner 或执行 `sessionLink`；队首计划通过 `attach_queued_task_plan` 或“补全计划并预留”显式补齐，计划必须匹配 task/project/generation，已存在文档不覆盖。promotion 只产生 `Reserved`，不启动 CLI。“补全计划并预留”先在队首 CAS 下幂等保存计划，再以最新账本 revision promotion；文档已保存而 promotion 未知时保留文档与队列，后续按同一计划核实，不自动重建或重复派发。完成释放在账本 CAS 锁内重新读取文档并核对 evidence/产物/退出状态，校验失败保持 active。快照读取前后比对账本版本，拒绝混合不同任务；这是失败关闭的两文件流程，不宣称跨文件原子事务。
 - 原生 `task_relay::run_recorded` 在启动前保存尝试意图，退出后保存报告摘要或故障状态；写入失败阻断接力并保持占用。事件按代次/账本版本/角色生成稳定 ID 与序号，重复相同事件无操作、同 ID 不同内容拒绝、乱序排序保存。页面按尝试取最新事件并拒绝较旧快照，避免重复或回退。`dispatch_controlled_task` 只接受已有任务、有效 `sessionLink`、仍运行的同项目 Claude 会话和最新账本票据，再由 Rust 重新构造只读 relay 计划；不接管当前终端，不扩大工具权限。
 - 产物只登记已有文件：输出目录必须为项目内已有真实目录；输入仅允许相对路径，拒绝 `..`、绝对路径、最终文件链接和解析后越界。允许 SQL/Markdown/TXT/JSON，要求 UTF-8 且不超过 1 MiB。保存内容摘要、字节数和版本，重复同内容不新增；预览重新读取并核对摘要，改版后旧版本不能冒充当前文件。只保存引用，不复制文件正文，不执行/覆盖 SQL。

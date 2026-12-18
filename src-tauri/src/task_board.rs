@@ -3,7 +3,8 @@ use agentterm_core::repository::{
     TaskEvent, WorktreeRecord,
 };
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Manager;
@@ -90,13 +91,10 @@ pub fn board_snapshot(state: tauri::State<'_, BoardState>) -> Result<BoardSnapsh
 #[tauri::command(async)]
 pub fn board_create_task(
     state: tauri::State<'_, BoardState>,
-    mut task: BoardTask,
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+    task: BoardTask,
 ) -> Result<BoardSnapshot, String> {
-    let timestamp = now_millis();
-    if task.created_at == 0 {
-        task.created_at = timestamp;
-    }
-    task.updated_at = timestamp;
+    let task = prepare_new_task(&projects, task, now_millis())?;
     state
         .repository()?
         .create_task(&task)
@@ -104,16 +102,95 @@ pub fn board_create_task(
     board_snapshot(state)
 }
 
+fn prepare_new_task(
+    projects: &crate::projects::ProjectStore,
+    mut task: BoardTask,
+    now: u64,
+) -> Result<BoardTask, String> {
+    crate::projects::registered_project_dir(projects, &task.project_id)?;
+    task.status = agentterm_core::repository::BoardStatus::Todo;
+    task.human_approved = false;
+    task.review_round = 0;
+    if task.max_review_rounds == 0 {
+        return Err("maxReviewRounds 必须至少为 1".into());
+    }
+    task.active_attempt_id = None;
+    task.writer_lease_id = None;
+    if task.created_at == 0 {
+        task.created_at = now;
+    }
+    task.updated_at = now;
+    Ok(task)
+}
+
 #[tauri::command(async)]
 pub fn board_attach_worktree(
     state: tauri::State<'_, BoardState>,
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
     worktree: WorktreeRecord,
 ) -> Result<BoardSnapshot, String> {
+    let task = state
+        .repository()?
+        .snapshot()
+        .map_err(|error| error.to_string())?
+        .tasks
+        .into_iter()
+        .find(|task| task.id == worktree.task_id)
+        .ok_or_else(|| "任务不存在".to_string())?;
+    let project_root = crate::projects::registered_project_dir(&projects, &task.project_id)?;
+    let safe_path = resolve_worktree_path(&project_root, &worktree.path)?;
+    let mut worktree = worktree;
+    worktree.path = safe_path.to_string_lossy().into_owned();
     state
         .repository()?
         .attach_worktree(&worktree)
         .map_err(|error| error.to_string())?;
     board_snapshot(state)
+}
+
+fn resolve_worktree_path(root: &Path, raw: &str) -> Result<PathBuf, String> {
+    let relative = Path::new(raw.trim());
+    if relative.as_os_str().is_empty() || relative.is_absolute() {
+        return Err("Worktree 路径必须是项目内相对路径".into());
+    }
+    if relative.components().any(|component| {
+        matches!(
+            component,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
+        return Err("Worktree 路径不能包含绝对路径或上跳 ..".into());
+    }
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        current.push(component.as_os_str());
+        let metadata = fs::symlink_metadata(&current)
+            .map_err(|_| "Worktree 路径不存在或无法访问".to_string())?;
+        if metadata.file_type().is_symlink() || is_reparse_point(&metadata) {
+            return Err("Worktree 路径不能包含符号链接或 Windows reparse point".into());
+        }
+    }
+    let canonical = current
+        .canonicalize()
+        .map_err(|_| "Worktree 路径不存在或无法访问".to_string())?;
+    if !canonical.is_dir() {
+        return Err("Worktree 路径必须是项目内目录".into());
+    }
+    if !canonical.starts_with(root) {
+        return Err("Worktree 路径超出项目目录".into());
+    }
+    Ok(canonical)
+}
+
+#[cfg(windows)]
+fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    metadata.file_attributes() & 0x400 != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_: &std::fs::Metadata) -> bool {
+    false
 }
 
 #[tauri::command(async)]
@@ -231,6 +308,7 @@ pub fn board_export_json(
         .path()
         .local_data_dir()
         .map_err(|error| error.to_string())?
+        .join("AgentTerm")
         .join(format!("agentterm-board-export-{}.json", now_millis()));
     state
         .repository()?
@@ -252,4 +330,91 @@ pub fn board_migrate_legacy(state: tauri::State<'_, BoardState>) -> Result<Board
         .migrate_legacy_json(&legacy_path)
         .map_err(|error| error.to_string())?;
     board_snapshot(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agentterm_core::repository::BoardStatus;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "agentterm-task-board-{label}-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn task(project_id: &str) -> BoardTask {
+        BoardTask {
+            id: "task-1".into(),
+            project_id: project_id.into(),
+            title: "任务".into(),
+            status: BoardStatus::Done,
+            max_review_rounds: 3,
+            review_round: 2,
+            human_approved: true,
+            active_attempt_id: Some("attempt".into()),
+            writer_lease_id: Some("lease".into()),
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn new_task_input_cannot_select_terminal_or_approved_state() {
+        let root = temp_dir("create");
+        let projects = crate::projects::ProjectStore::default();
+        let project = projects.add(root.to_str().unwrap()).unwrap();
+        let prepared = prepare_new_task(&projects, task(&project.id), 1234).unwrap();
+
+        assert_eq!(prepared.status, BoardStatus::Todo);
+        assert_eq!(prepared.review_round, 0);
+        assert!(!prepared.human_approved);
+        assert_eq!(prepared.active_attempt_id, None);
+        assert_eq!(prepared.writer_lease_id, None);
+        assert_eq!(prepared.created_at, 1234);
+        assert_eq!(prepared.updated_at, 1234);
+
+        let mut invalid = task(&project.id);
+        invalid.max_review_rounds = 0;
+        assert!(prepare_new_task(&projects, invalid, 1234).is_err());
+    }
+
+    #[test]
+    fn new_task_requires_a_registered_project() {
+        let projects = crate::projects::ProjectStore::default();
+        let error = prepare_new_task(&projects, task("missing-project"), 1234).unwrap_err();
+        assert!(error.contains("项目未登记"), "{error}");
+    }
+
+    #[test]
+    fn worktree_path_rejects_escape_and_accepts_project_relative_directory() {
+        let root = temp_dir("worktree-path");
+        let root = root.canonicalize().unwrap();
+        let nested = root.join("worktrees").join("feature");
+        fs::create_dir_all(&nested).unwrap();
+
+        assert_eq!(
+            resolve_worktree_path(&root, "worktrees/feature").unwrap(),
+            nested
+        );
+        assert!(resolve_worktree_path(&root, root.join("worktrees").to_str().unwrap()).is_err());
+        assert!(resolve_worktree_path(&root, "../outside").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_path_rejects_symlink_component() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("worktree-link-root").canonicalize().unwrap();
+        let outside = temp_dir("worktree-link-outside").canonicalize().unwrap();
+        symlink(&outside, root.join("linked")).unwrap();
+
+        let error = resolve_worktree_path(&root, "linked").unwrap_err();
+        assert!(error.contains("符号链接"), "{error}");
+    }
 }

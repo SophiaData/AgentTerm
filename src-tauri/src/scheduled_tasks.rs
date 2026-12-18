@@ -26,10 +26,21 @@ const MODEL_LIMIT: usize = 120;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ScheduleSpec {
-    Interval { minutes: u64 },
-    Daily { hour: u8, minute: u8 },
-    Cron { expression: String },
-    GitEvent { event: String },
+    Interval {
+        minutes: u64,
+    },
+    Daily {
+        hour: u8,
+        minute: u8,
+    },
+    Cron {
+        expression: String,
+    },
+    /// Reserved for a future Git hook/poller adapter. The generic event IPC
+    /// can route an event now, but no Git listener is installed yet.
+    GitEvent {
+        event: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,8 +260,8 @@ impl Scheduler {
         Ok(task)
     }
 
-    /// Marks matching Git/event triggers due and sends them through the same
-    /// bounded scheduler path as interval and daily tasks.
+    /// Marks matching Git/event triggers due and wakes the same bounded
+    /// scheduler path from a worker thread.
     pub fn trigger_event(&self, event: &str) -> Result<(), String> {
         let event = clean_token(event, "事件名", 120)?;
         let mut inner = self.lock()?;
@@ -271,7 +282,15 @@ impl Scheduler {
         }
         drop(inner);
         if changed {
-            self.tick()?;
+            let scheduler = self.handle();
+            std::thread::Builder::new()
+                .name("agentterm-event-tick".into())
+                .spawn(move || {
+                    if let Err(error) = scheduler.tick() {
+                        eprintln!("AgentTerm event trigger tick failed: {error}");
+                    }
+                })
+                .map_err(|error| format!("无法启动事件调度线程：{error}"))?;
         }
         Ok(())
     }
@@ -532,69 +551,161 @@ fn next_run(schedule: &ScheduleSpec, now: u64) -> Result<u64, String> {
 }
 
 fn validate_cron(expression: &str) -> Result<(), String> {
-    let fields = expression.split_whitespace().collect::<Vec<_>>();
-    if fields.len() != 5
-        || expression.len() > 120
-        || fields.iter().any(|field| {
-            field.is_empty()
-                || field
-                    .chars()
-                    .any(|ch| !(ch.is_ascii_digit() || "*/,-".contains(ch)))
-        })
-    {
-        return Err("Cron 必须是受限的五段数字表达式".into());
-    }
-    Ok(())
+    parse_cron(expression).map(|_| ())
 }
 
 fn next_cron(now: u64, expression: &str) -> Result<u64, String> {
-    validate_cron(expression)?;
-    let fields = expression.split_whitespace().collect::<Vec<_>>();
-    for offset in 1..=8 * 24 * 60 {
-        let candidate = now.saturating_add(offset * 60_000);
-        let local = Local
-            .timestamp_millis_opt(candidate as i64)
-            .earliest()
-            .ok_or_else(|| "无法计算 Cron 下一次执行时间".to_string())?;
-        let values = [
-            local.minute(),
-            local.hour(),
-            local.day(),
-            local.month(),
-            local.weekday().num_days_from_sunday(),
-        ];
-        if fields
-            .iter()
-            .zip(values)
-            .all(|(field, value)| cron_field_matches(field, value))
-        {
-            return Ok(candidate);
+    let schedule = parse_cron(expression)?;
+    let now_local = Local
+        .timestamp_millis_opt(now as i64)
+        .earliest()
+        .ok_or_else(|| "无法读取 Cron 当前时间".to_string())?;
+    let mut date = now_local.date_naive();
+    for _ in 0..=(8 * 366) {
+        if schedule.matches_date(date) {
+            for hour in 0..24 {
+                if !schedule.hour.values[hour] {
+                    continue;
+                }
+                for minute in 0..60 {
+                    if !schedule.minute.values[minute] {
+                        continue;
+                    }
+                    let time = NaiveTime::from_hms_opt(hour as u32, minute as u32, 0)
+                        .ok_or_else(|| "无法计算 Cron 下一次执行时间".to_string())?;
+                    if let Some(candidate) = Local
+                        .from_local_datetime(&date.and_time(time))
+                        .earliest()
+                        .map(|value| value.timestamp_millis())
+                        .filter(|value| *value > now as i64)
+                    {
+                        return u64::try_from(candidate)
+                            .map_err(|_| "无法计算 Cron 下一次执行时间".to_string());
+                    }
+                }
+            }
         }
+        date = date
+            .succ_opt()
+            .ok_or_else(|| "无法计算 Cron 下一次执行时间".to_string())?;
     }
-    Err("Cron 在八天内没有可执行时间".into())
+    Err("Cron 在八年内没有可执行时间".into())
 }
 
-fn cron_field_matches(field: &str, value: u32) -> bool {
-    if field == "*" {
-        return true;
+#[derive(Debug)]
+struct CronSchedule {
+    minute: CronField,
+    hour: CronField,
+    day_of_month: CronField,
+    month: CronField,
+    day_of_week: CronField,
+}
+
+impl CronSchedule {
+    fn matches_date(&self, date: chrono::NaiveDate) -> bool {
+        let month = self.month.values[date.month() as usize];
+        let day = self.day_of_month.values[date.day() as usize];
+        let weekday = self.day_of_week.values[date.weekday().num_days_from_sunday() as usize];
+        let date_matches = match (self.day_of_month.wildcard, self.day_of_week.wildcard) {
+            (true, true) => true,
+            (true, false) => weekday,
+            (false, true) => day,
+            (false, false) => day || weekday,
+        };
+        month && date_matches
     }
-    if let Some(step) = field
-        .strip_prefix("*/")
-        .and_then(|step| step.parse::<u32>().ok())
-    {
-        return step > 0 && value.is_multiple_of(step);
+}
+
+#[derive(Debug)]
+struct CronField {
+    values: Vec<bool>,
+    wildcard: bool,
+}
+
+fn parse_cron(expression: &str) -> Result<CronSchedule, String> {
+    if expression.len() > 120 {
+        return Err("Cron 表达式过长".into());
     }
-    field.split(',').any(|part| {
-        part.split_once('-')
-            .map(|(start, end)| {
-                start
+    let fields = expression.split_whitespace().collect::<Vec<_>>();
+    if fields.len() != 5 {
+        return Err("Cron 必须包含分钟、小时、日期、月份、星期五段".into());
+    }
+    Ok(CronSchedule {
+        minute: parse_cron_field(fields[0], 0, 59, false, "分钟")?,
+        hour: parse_cron_field(fields[1], 0, 23, false, "小时")?,
+        day_of_month: parse_cron_field(fields[2], 1, 31, false, "日期")?,
+        month: parse_cron_field(fields[3], 1, 12, false, "月份")?,
+        day_of_week: parse_cron_field(fields[4], 0, 7, true, "星期")?,
+    })
+}
+
+fn parse_cron_field(
+    expression: &str,
+    minimum: u32,
+    maximum: u32,
+    sunday_is_seven: bool,
+    label: &str,
+) -> Result<CronField, String> {
+    let mut values = vec![false; maximum as usize + 1];
+    let wildcard = expression == "*";
+    for item in expression.split(',') {
+        if item.is_empty() {
+            return Err(format!("Cron {label}段包含空项"));
+        }
+        let (base, step) = match item.split_once('/') {
+            Some((base, raw_step)) => {
+                if raw_step.is_empty() || raw_step.contains('/') {
+                    return Err(format!("Cron {label}段步长无效"));
+                }
+                let step = raw_step
                     .parse::<u32>()
                     .ok()
-                    .zip(end.parse::<u32>().ok())
-                    .is_some_and(|(start, end)| (start..=end).contains(&value))
-            })
-            .unwrap_or_else(|| part.parse::<u32>().ok() == Some(value))
-    })
+                    .filter(|step| *step > 0)
+                    .ok_or_else(|| format!("Cron {label}段步长必须为正整数"))?;
+                (base, Some(step))
+            }
+            None => (item, None),
+        };
+        let (start, end) = if base == "*" {
+            (minimum, maximum)
+        } else if let Some((start, end)) = base.split_once('-') {
+            if end.contains('-') {
+                return Err(format!("Cron {label}段范围语法无效"));
+            }
+            let start = parse_cron_number(start, minimum, maximum, label)?;
+            let end = parse_cron_number(end, minimum, maximum, label)?;
+            if start > end {
+                return Err(format!("Cron {label}段范围起点不能大于终点"));
+            }
+            (start, end)
+        } else {
+            let value = parse_cron_number(base, minimum, maximum, label)?;
+            (value, if step.is_some() { maximum } else { value })
+        };
+        let step = step.unwrap_or(1);
+        for value in (start..=end).step_by(step as usize) {
+            values[normalize_cron_value(value, sunday_is_seven) as usize] = true;
+        }
+    }
+    Ok(CronField { values, wildcard })
+}
+
+fn parse_cron_number(value: &str, minimum: u32, maximum: u32, label: &str) -> Result<u32, String> {
+    let value = value
+        .parse::<u32>()
+        .map_err(|_| format!("Cron {label}段必须是数字"))?;
+    if !(minimum..=maximum).contains(&value) {
+        return Err(format!("Cron {label}段必须在 {minimum} 到 {maximum} 之间"));
+    }
+    Ok(value)
+}
+
+fn normalize_cron_value(value: u32, sunday_is_seven: bool) -> u32 {
+    if sunday_is_seven && value == 7 {
+        0
+    } else {
+        value
+    }
 }
 
 fn next_daily(now_ms: u64, hour: u8, minute: u8) -> Result<u64, String> {
@@ -1131,6 +1242,66 @@ mod tests {
             .timestamp_millis() as u64;
         assert_eq!(super::next_daily_in(timezone, first, 1, 30), Ok(next_day));
         assert_eq!(super::next_daily_in(timezone, second, 1, 30), Ok(next_day));
+    }
+
+    #[test]
+    fn cron_validation_rejects_out_of_range_and_malformed_fields() {
+        for expression in [
+            "99 99 99 99 99",
+            "*/0 * * * *",
+            "1-2-3 * * * *",
+            "10-5 * * * *",
+            "1,,2 * * * *",
+            "1 2 3 4",
+        ] {
+            assert!(
+                super::validate_cron(expression).is_err(),
+                "应拒绝非法 Cron：{expression}"
+            );
+        }
+        for expression in ["*/15 0-6/2 1,15 1-12 0-7", "0 9 1 * *", "5/15 1 * * 1-5"] {
+            super::validate_cron(expression).unwrap();
+        }
+    }
+
+    #[test]
+    fn monthly_cron_returns_the_next_whole_minute_in_a_later_month() {
+        let now = chrono::Local
+            .with_ymd_and_hms(2026, 2, 28, 23, 59, 45)
+            .single()
+            .unwrap()
+            .timestamp_millis() as u64;
+        let next = super::next_cron(now, "0 9 1 * *").unwrap();
+        let local = chrono::Local
+            .timestamp_millis_opt(next as i64)
+            .single()
+            .unwrap();
+        assert_eq!(
+            local.format("%Y-%m-%d %H:%M:%S").to_string(),
+            "2026-03-01 09:00:00"
+        );
+        assert_eq!(local.second(), 0);
+        assert_eq!(local.timestamp_subsec_millis(), 0);
+    }
+
+    #[test]
+    fn every_minute_cron_aligns_the_next_run_to_seconds_zero() {
+        let now = chrono::Local
+            .with_ymd_and_hms(2026, 1, 15, 10, 23, 45)
+            .single()
+            .unwrap()
+            .timestamp_millis() as u64
+            + 678;
+        let next = super::next_cron(now, "* * * * *").unwrap();
+        let local = chrono::Local
+            .timestamp_millis_opt(next as i64)
+            .single()
+            .unwrap();
+        assert_eq!(
+            local.format("%Y-%m-%d %H:%M:%S").to_string(),
+            "2026-01-15 10:24:00"
+        );
+        assert_eq!(local.timestamp_subsec_millis(), 0);
     }
 
     fn draft(prompt: &str) -> ScheduledTaskDraft {

@@ -18,14 +18,6 @@ const DEFAULT_PORT: u16 = 0;
 pub fn run(args: Vec<String>) -> Result<(), String> {
     let options = Options::parse(&args)?;
     let _runtime = storage::runtime_dir().map_err(|error| error.to_string())?;
-    let board =
-        storage::board_repository().map_err(|error| format!("无法打开 SQLite 看板：{error}"))?;
-    let legacy_board = storage::data_dir()
-        .map_err(|error| error.to_string())?
-        .join("agentterm-task-board.json");
-    board
-        .migrate_legacy_json(&legacy_board)
-        .map_err(|error| format!("无法迁移 SQLite 看板：{error}"))?;
     let token_path = storage::token_path().map_err(|error| error.to_string())?;
     if options.stop {
         return stop_existing(&token_path, options.port);

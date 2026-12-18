@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -243,6 +243,7 @@ impl SqliteBoardRepository {
 
     /// Reads the optional project role files without ever following a link or
     /// writing the files. Callers must pass the registered project root.
+    /// This is a reusable repository API; no runtime prompt builder calls it yet.
     pub fn read_role_context(project_root: &Path) -> Result<RoleContext, RepositoryError> {
         let root = project_root.canonicalize()?;
         if !root.is_dir() {
@@ -290,11 +291,16 @@ impl SqliteBoardRepository {
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
-        let changed = connection.execute("UPDATE worktrees SET writer_lease_id = ?1 WHERE id = ?2 AND archived = 0 AND (writer_lease_id IS NULL OR writer_lease_id = ?1)", params![lease_id, worktree_id])?;
+        let tx = connection.unchecked_transaction()?;
+        let changed = tx.execute("UPDATE worktrees SET writer_lease_id = ?1 WHERE id = ?2 AND archived = 0 AND (writer_lease_id IS NULL OR writer_lease_id = ?1)", params![lease_id, worktree_id])?;
         if changed == 0 {
             return Err(RepositoryError::LeaseConflict);
         }
-        connection.execute("UPDATE tasks SET writer_lease_id = ?1, updated_at = ?2 WHERE id = (SELECT task_id FROM worktrees WHERE id = ?3)", params![lease_id, now_millis(), worktree_id])?;
+        tx.execute(
+            "UPDATE tasks SET writer_lease_id = NULL, updated_at = ?1 WHERE id = (SELECT task_id FROM worktrees WHERE id = ?2)",
+            params![now_millis(), worktree_id],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -307,14 +313,19 @@ impl SqliteBoardRepository {
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
-        let changed = connection.execute(
+        let tx = connection.unchecked_transaction()?;
+        let changed = tx.execute(
             "UPDATE worktrees SET writer_lease_id = NULL WHERE id = ?1 AND writer_lease_id = ?2",
             params![worktree_id, lease_id],
         )?;
         if changed == 0 {
             return Err(RepositoryError::LeaseConflict);
         }
-        connection.execute("UPDATE tasks SET writer_lease_id = NULL, updated_at = ?1 WHERE id = (SELECT task_id FROM worktrees WHERE id = ?2) AND writer_lease_id = ?3", params![now_millis(), worktree_id, lease_id])?;
+        tx.execute(
+            "UPDATE tasks SET writer_lease_id = NULL, updated_at = ?1 WHERE id = (SELECT task_id FROM worktrees WHERE id = ?2)",
+            params![now_millis(), worktree_id],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -327,6 +338,11 @@ impl SqliteBoardRepository {
         validate_id(&attempt.task_id)?;
         validate_id(&attempt.worktree_id)?;
         validate_text(&attempt.summary)?;
+        if attempt.status != AttemptStatus::Running || attempt.ended_at.is_some() {
+            return Err(RepositoryError::Invalid(
+                "新 Attempt 必须处于 Running 状态且尚未结束".into(),
+            ));
+        }
         if matches!(attempt.role, AttemptRole::Coder) && lease_id.is_none() {
             return Err(RepositoryError::LeaseConflict);
         }
@@ -335,24 +351,63 @@ impl SqliteBoardRepository {
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
         let tx = connection.unchecked_transaction()?;
-        if let Some(lease_id) = lease_id {
-            let current: Option<String> = tx
-                .query_row(
-                    "SELECT writer_lease_id FROM worktrees WHERE id = ?1",
-                    params![attempt.worktree_id],
-                    |row| row.get(0),
-                )
-                .optional()?
-                .flatten();
-            if current.as_deref() != Some(lease_id) {
+        let (worktree_task_id, current_lease): (String, Option<String>) = tx
+            .query_row(
+                "SELECT task_id, writer_lease_id FROM worktrees WHERE id = ?1",
+                params![attempt.worktree_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| RepositoryError::NotFound("Worktree 不存在".into()))?;
+        if worktree_task_id != attempt.task_id {
+            return Err(RepositoryError::Invalid(
+                "attempt 与 Worktree 不属于同一任务".into(),
+            ));
+        }
+        let current_status: String = tx.query_row(
+            "SELECT status FROM tasks WHERE id = ?1",
+            params![attempt.task_id],
+            |row| row.get(0),
+        )?;
+        let current_status = BoardStatus::parse(&current_status)?;
+        let transition_allowed = match attempt.role {
+            AttemptRole::Planner => current_status == BoardStatus::Todo,
+            AttemptRole::Coder => {
+                matches!(current_status, BoardStatus::Todo | BoardStatus::InProgress)
+            }
+            AttemptRole::Reviewer => current_status == BoardStatus::InProgress,
+        };
+        if !transition_allowed {
+            return Err(RepositoryError::Invalid(format!(
+                "{:?} Attempt 不能从当前任务状态启动",
+                attempt.role
+            )));
+        }
+        if matches!(attempt.role, AttemptRole::Coder) {
+            let lease_id = lease_id.ok_or(RepositoryError::LeaseConflict)?;
+            if current_lease.as_deref() != Some(lease_id) {
                 return Err(RepositoryError::LeaseConflict);
             }
+        } else if lease_id.is_some() {
+            return Err(RepositoryError::ReadOnlyRole);
+        }
+        let task_status = match attempt.role {
+            AttemptRole::Coder => Some(BoardStatus::InProgress),
+            AttemptRole::Reviewer => Some(BoardStatus::InReview),
+            AttemptRole::Planner => None,
+        };
+        if let Some(status) = task_status {
+            tx.execute(
+                "UPDATE tasks SET status = ?1, active_attempt_id = ?2, updated_at = ?3 WHERE id = ?4",
+                params![status.as_str(), attempt.id, attempt.started_at, attempt.task_id],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE tasks SET active_attempt_id = ?1, updated_at = ?2 WHERE id = ?3",
+                params![attempt.id, attempt.started_at, attempt.task_id],
+            )?;
         }
         tx.execute("INSERT INTO attempts (id, task_id, worktree_id, role, status, session_id, summary, started_at, ended_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", params![attempt.id, attempt.task_id, attempt.worktree_id, role_name(attempt.role), attempt_status_name(attempt.status), attempt.session_id, attempt.summary, attempt.started_at, attempt.ended_at])?;
-        tx.execute(
-            "UPDATE tasks SET active_attempt_id = ?1, updated_at = ?2 WHERE id = ?3",
-            params![attempt.id, attempt.started_at, attempt.task_id],
-        )?;
         tx.commit()?;
         Ok(())
     }
@@ -365,16 +420,10 @@ impl SqliteBoardRepository {
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
-        let count: i64 = connection.query_row(
-            "SELECT COUNT(*) FROM task_events WHERE task_id = ?1",
-            params![event.task_id],
-            |row| row.get(0),
-        )?;
-        if count >= MAX_EVENTS_PER_TASK {
-            return Err(RepositoryError::Limit("任务事件已达到有界上限".into()));
-        }
-        connection.execute("INSERT INTO task_events (task_id, worktree_id, attempt_id, kind, payload, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![event.task_id, event.worktree_id, event.attempt_id, event.kind, event.payload, event.created_at])?;
-        Ok(connection.last_insert_rowid())
+        let tx = connection.unchecked_transaction()?;
+        let id = insert_event_tx(&tx, event)?;
+        tx.commit()?;
+        Ok(id)
     }
 
     pub fn steer(
@@ -391,29 +440,24 @@ impl SqliteBoardRepository {
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
-        let owner: Option<String> = connection
+        let tx = connection.unchecked_transaction()?;
+        let (owner, attempt_worktree, role, status): (Option<String>, String, String, String) = tx
             .query_row(
-                "SELECT writer_lease_id FROM worktrees WHERE id = ?1 AND task_id = ?2",
-                params![worktree_id, task_id],
-                |row| row.get(0),
+                "SELECT w.writer_lease_id, a.worktree_id, a.role, a.status FROM worktrees w JOIN attempts a ON a.id = ?1 WHERE w.id = ?2 AND w.task_id = ?3",
+                params![attempt_id, worktree_id, task_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?
-            .flatten();
+            .ok_or_else(|| RepositoryError::NotFound("运行中的 attempt 不存在".into()))?;
         if owner.as_deref() != Some(lease_id) {
             return Err(RepositoryError::LeaseConflict);
         }
-        let running: Option<i64> = connection
-            .query_row(
-                "SELECT 1 FROM attempts WHERE id = ?1 AND task_id = ?2 AND status = 'Running'",
-                params![attempt_id, task_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if running.is_none() {
-            return Err(RepositoryError::NotFound("运行中的 attempt 不存在".into()));
+        if attempt_worktree != worktree_id || role != "Coder" || status != "Running" {
+            return Err(RepositoryError::Invalid(
+                "Steer 只能发送给当前 Worktree 上运行中的 Coder attempt".into(),
+            ));
         }
-        drop(connection);
-        self.append_event(&TaskEvent {
+        let event = TaskEvent {
             id: None,
             task_id: task_id.into(),
             worktree_id: Some(worktree_id.into()),
@@ -421,7 +465,10 @@ impl SqliteBoardRepository {
             kind: "Steer".into(),
             payload: instruction.into(),
             created_at,
-        })
+        };
+        let id = insert_event_tx(&tx, &event)?;
+        tx.commit()?;
+        Ok(id)
     }
 
     pub fn add_review_comment(&self, comment: &ReviewComment) -> Result<i64, RepositoryError> {
@@ -459,12 +506,14 @@ impl SqliteBoardRepository {
         let tx = connection.unchecked_transaction()?;
         let (round, max_rounds): (u32, u32) = tx
             .query_row(
-                "SELECT review_round, max_review_rounds FROM tasks WHERE id = ?1",
+                "SELECT review_round, max_review_rounds FROM tasks WHERE id = ?1 AND status = 'InReview'",
                 params![task_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?
-            .ok_or_else(|| RepositoryError::NotFound("任务不存在".into()))?;
+            .ok_or_else(|| {
+                RepositoryError::Invalid("只有 InReview 任务才能提交 Reviewer 决定".into())
+            })?;
         let (status, next_round) = if passed {
             (BoardStatus::InReview, round)
         } else {
@@ -482,7 +531,18 @@ impl SqliteBoardRepository {
             "UPDATE tasks SET status = ?1, review_round = ?2, updated_at = ?3 WHERE id = ?4",
             params![status.as_str(), next_round, created_at, task_id],
         )?;
-        tx.execute("INSERT INTO task_events (task_id, kind, payload, created_at) VALUES (?1, 'ReviewerDecision', ?2, ?3)", params![task_id, summary, created_at])?;
+        insert_event_tx(
+            &tx,
+            &TaskEvent {
+                id: None,
+                task_id: task_id.to_string(),
+                worktree_id: None,
+                attempt_id: None,
+                kind: "ReviewerDecision".into(),
+                payload: summary.into(),
+                created_at,
+            },
+        )?;
         tx.commit()?;
         Ok(status)
     }
@@ -496,7 +556,8 @@ impl SqliteBoardRepository {
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
-        let status: String = connection
+        let tx = connection.unchecked_transaction()?;
+        let status: String = tx
             .query_row(
                 "SELECT status FROM tasks WHERE id = ?1",
                 params![task_id],
@@ -512,12 +573,22 @@ impl SqliteBoardRepository {
                 "只有 InReview 或 Blocked 任务才能由人工终审进入 Done".into(),
             ));
         }
-        let tx = connection.unchecked_transaction()?;
         tx.execute(
             "UPDATE tasks SET status = 'Done', human_approved = 1, updated_at = ?1 WHERE id = ?2",
             params![created_at, task_id],
         )?;
-        tx.execute("INSERT INTO task_events (task_id, kind, payload, created_at) VALUES (?1, 'HumanApproval', 'approved', ?2)", params![task_id, created_at])?;
+        insert_event_tx(
+            &tx,
+            &TaskEvent {
+                id: None,
+                task_id: task_id.to_string(),
+                worktree_id: None,
+                attempt_id: None,
+                kind: "HumanApproval".into(),
+                payload: "approved".into(),
+                created_at,
+            },
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -548,16 +619,25 @@ impl SqliteBoardRepository {
                 archive_path: None,
             });
         }
-        if !legacy_path.is_file() {
-            return Ok(MigrationReport {
-                migrated: false,
-                tasks: 0,
-                worktrees: 0,
-                attempts: 0,
-                task_events: 0,
-                review_comments: 0,
-                archive_path: None,
-            });
+        let metadata = match fs::symlink_metadata(legacy_path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(MigrationReport {
+                    migrated: false,
+                    tasks: 0,
+                    worktrees: 0,
+                    attempts: 0,
+                    task_events: 0,
+                    review_comments: 0,
+                    archive_path: None,
+                });
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(RepositoryError::Invalid(
+                "旧 JSON 必须是普通文件，不能是链接".into(),
+            ));
         }
         let bytes = fs::read(legacy_path)?;
         let value: serde_json::Value = serde_json::from_slice(&bytes)?;
@@ -655,10 +735,22 @@ impl SqliteBoardRepository {
                     "旧 JSON 事件引用了未知任务".into(),
                 ));
             }
-            let changed = tx.execute("INSERT INTO task_events (task_id, worktree_id, attempt_id, kind, payload, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![task_id, string_field(&record, &["worktreeId", "worktree_id"]), string_field(&record, &["attemptId", "attempt_id"]), string_field(&record, &["kind", "type"]).unwrap_or_else(|| "Legacy".into()), string_field(&record, &["payload", "summary"]).unwrap_or_else(|| "{}".into()), u64_field(&record, &["createdAt", "created_at"]).unwrap_or_else(now_millis)])?;
-            if changed == 1 {
-                report.task_events += 1;
-            }
+            insert_event_tx(
+                &tx,
+                &TaskEvent {
+                    id: None,
+                    task_id,
+                    worktree_id: string_field(&record, &["worktreeId", "worktree_id"]),
+                    attempt_id: string_field(&record, &["attemptId", "attempt_id"]),
+                    kind: string_field(&record, &["kind", "type"])
+                        .unwrap_or_else(|| "Legacy".into()),
+                    payload: string_field(&record, &["payload", "summary"])
+                        .unwrap_or_else(|| "{}".into()),
+                    created_at: u64_field(&record, &["createdAt", "created_at"])
+                        .unwrap_or_else(now_millis),
+                },
+            )?;
+            report.task_events += 1;
         }
         for record in legacy.comments {
             let task_id = string_field(&record, &["taskId", "task_id"])
@@ -685,9 +777,11 @@ impl SqliteBoardRepository {
             params![MIGRATION_KEY, now_millis() as i64],
         )?;
         tx.commit()?;
-        let mut permissions = fs::metadata(legacy_path)?.permissions();
+        let mut permissions = metadata.permissions();
         permissions.set_readonly(true);
-        fs::set_permissions(legacy_path, permissions)?;
+        if let Err(error) = fs::set_permissions(legacy_path, permissions) {
+            eprintln!("无法设置旧 JSON 只读属性，归档仍保留：{error}");
+        }
         Ok(MigrationReport {
             archive_path: Some(archive.to_string_lossy().into_owned()),
             ..report
@@ -822,6 +916,28 @@ fn validate_id(value: &str) -> Result<(), RepositoryError> {
     }
 }
 
+fn insert_event_tx(
+    tx: &rusqlite::Transaction<'_>,
+    event: &TaskEvent,
+) -> Result<i64, RepositoryError> {
+    validate_id(&event.task_id)?;
+    validate_text(&event.kind)?;
+    validate_text(&event.payload)?;
+    let count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM task_events WHERE task_id = ?1",
+        params![event.task_id],
+        |row| row.get(0),
+    )?;
+    if count >= MAX_EVENTS_PER_TASK {
+        return Err(RepositoryError::Limit("任务事件已达到有界上限".into()));
+    }
+    tx.execute(
+        "INSERT INTO task_events (task_id, worktree_id, attempt_id, kind, payload, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![event.task_id, event.worktree_id, event.attempt_id, event.kind, event.payload, event.created_at],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
 fn read_role_file(root: &Path, name: &str) -> Result<Option<String>, RepositoryError> {
     let path = root.join(name);
     let metadata = match fs::symlink_metadata(&path) {
@@ -840,10 +956,13 @@ fn read_role_file(root: &Path, name: &str) -> Result<Option<String>, RepositoryE
             "{name} 路径越出项目根目录"
         )));
     }
-    if metadata.len() as usize > MAX_ROLE_CONTEXT_BYTES {
+    let file = fs::File::open(&canonical)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_ROLE_CONTEXT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_ROLE_CONTEXT_BYTES {
         return Err(RepositoryError::Limit(format!("{name} 超过上下文大小上限")));
     }
-    let bytes = fs::read(&path)?;
     String::from_utf8(bytes)
         .map(Some)
         .map_err(|_| RepositoryError::Invalid(format!("{name} 必须是 UTF-8 文本")))
@@ -1183,11 +1302,41 @@ mod tests {
             Err(RepositoryError::LeaseConflict)
         ));
         repo.acquire_writer_lease("w2", "lease-b").unwrap();
+        let snapshot = repo.snapshot().unwrap();
+        assert_eq!(snapshot.tasks[0].writer_lease_id, None);
+        assert_eq!(
+            snapshot
+                .worktrees
+                .iter()
+                .find(|worktree| worktree.id == "w1")
+                .and_then(|worktree| worktree.writer_lease_id.as_deref()),
+            Some("lease-a")
+        );
+        assert_eq!(
+            snapshot
+                .worktrees
+                .iter()
+                .find(|worktree| worktree.id == "w2")
+                .and_then(|worktree| worktree.writer_lease_id.as_deref()),
+            Some("lease-b")
+        );
+        repo.release_writer_lease("w1", "lease-a").unwrap();
+        assert_eq!(
+            repo.snapshot()
+                .unwrap()
+                .worktrees
+                .iter()
+                .find(|worktree| worktree.id == "w2")
+                .and_then(|worktree| worktree.writer_lease_id.as_deref()),
+            Some("lease-b")
+        );
     }
     #[test]
     fn reviewer_is_read_only_and_human_approval_is_required_for_done() {
         let (_dir, repo) = repo("review");
-        repo.create_task(&task("t1")).unwrap();
+        let mut task = task("t1");
+        task.status = BoardStatus::InProgress;
+        repo.create_task(&task).unwrap();
         repo.attach_worktree(&WorktreeRecord {
             id: "w1".into(),
             task_id: "t1".into(),
@@ -1209,8 +1358,24 @@ mod tests {
             author_role: AttemptRole::Reviewer,
             created_at: 2,
         };
+        let reviewer = AttemptRecord {
+            id: "reviewer-1".into(),
+            task_id: "t1".into(),
+            worktree_id: "w1".into(),
+            role: AttemptRole::Reviewer,
+            status: AttemptStatus::Running,
+            session_id: None,
+            summary: "评审".into(),
+            started_at: 2,
+            ended_at: None,
+        };
+        assert!(matches!(
+            repo.start_attempt(&reviewer, Some("lease")),
+            Err(RepositoryError::ReadOnlyRole)
+        ));
+        assert!(repo.human_finalize_done("t1", 2).is_err());
+        repo.start_attempt(&reviewer, None).unwrap();
         repo.add_review_comment(&comment).unwrap();
-        assert!(repo.human_finalize_done("t1", 3).is_err());
         repo.reviewer_decision("t1", true, "通过结构化评审", 3)
             .unwrap();
         repo.human_finalize_done("t1", 4).unwrap();
@@ -1219,17 +1384,43 @@ mod tests {
     #[test]
     fn failed_review_hits_blocked_after_max_rounds_then_can_be_reopened() {
         let (_dir, repo) = repo("rounds");
-        repo.create_task(&task("t1")).unwrap();
-        assert_eq!(
-            repo.reviewer_decision("t1", false, "第一次打回", 2)
-                .unwrap(),
-            BoardStatus::InProgress
-        );
-        assert_eq!(
-            repo.reviewer_decision("t1", false, "第二次打回", 3)
-                .unwrap(),
-            BoardStatus::Blocked
-        );
+        let mut task = task("t1");
+        task.status = BoardStatus::InProgress;
+        repo.create_task(&task).unwrap();
+        repo.attach_worktree(&WorktreeRecord {
+            id: "w1".into(),
+            task_id: "t1".into(),
+            path: "/tmp/w1".into(),
+            branch: "main".into(),
+            writer_lease_id: None,
+            archived: false,
+        })
+        .unwrap();
+        for id in ["reviewer-1", "reviewer-2"] {
+            repo.start_attempt(
+                &AttemptRecord {
+                    id: id.into(),
+                    task_id: "t1".into(),
+                    worktree_id: "w1".into(),
+                    role: AttemptRole::Reviewer,
+                    status: AttemptStatus::Running,
+                    session_id: None,
+                    summary: "评审".into(),
+                    started_at: 2,
+                    ended_at: None,
+                },
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                repo.reviewer_decision("t1", false, "打回", 2).unwrap(),
+                if id == "reviewer-1" {
+                    BoardStatus::InProgress
+                } else {
+                    BoardStatus::Blocked
+                }
+            );
+        }
         repo.human_finalize_done("t1", 4).unwrap();
         assert_eq!(repo.snapshot().unwrap().tasks[0].status, BoardStatus::Done);
     }
@@ -1256,13 +1447,28 @@ mod tests {
                     task_id: "t1".into(),
                     worktree_id: "w1".into(),
                     role: AttemptRole::Coder,
-                    status: AttemptStatus::Reported,
+                    status: AttemptStatus::Running,
                     session_id: None,
                     summary: "编码自测".into(),
                     started_at: 1,
-                    ended_at: Some(2),
+                    ended_at: None,
                 },
                 Some("lease-1"),
+            )
+            .unwrap();
+            repo.start_attempt(
+                &AttemptRecord {
+                    id: format!("reviewer-{id}"),
+                    task_id: "t1".into(),
+                    worktree_id: "w1".into(),
+                    role: AttemptRole::Reviewer,
+                    status: AttemptStatus::Running,
+                    session_id: None,
+                    summary: "异构评审".into(),
+                    started_at: 2,
+                    ended_at: None,
+                },
+                None,
             )
             .unwrap();
             assert_eq!(
@@ -1312,6 +1518,167 @@ mod tests {
         assert_eq!(repo.snapshot().unwrap().task_events.len(), 1);
     }
     #[test]
+    fn steer_rejects_non_coder_attempt_and_mismatched_worktree() {
+        let (_dir, repo) = repo("steer-boundary");
+        repo.create_task(&task("t1")).unwrap();
+        for id in ["w1", "w2"] {
+            repo.attach_worktree(&WorktreeRecord {
+                id: id.into(),
+                task_id: "t1".into(),
+                path: format!("/tmp/{id}"),
+                branch: id.into(),
+                writer_lease_id: None,
+                archived: false,
+            })
+            .unwrap();
+        }
+        repo.acquire_writer_lease("w1", "lease-1").unwrap();
+        repo.start_attempt(
+            &AttemptRecord {
+                id: "coder".into(),
+                task_id: "t1".into(),
+                worktree_id: "w1".into(),
+                role: AttemptRole::Coder,
+                status: AttemptStatus::Running,
+                session_id: None,
+                summary: "编码".into(),
+                started_at: 1,
+                ended_at: None,
+            },
+            Some("lease-1"),
+        )
+        .unwrap();
+        repo.start_attempt(
+            &AttemptRecord {
+                id: "reviewer".into(),
+                task_id: "t1".into(),
+                worktree_id: "w1".into(),
+                role: AttemptRole::Reviewer,
+                status: AttemptStatus::Running,
+                session_id: None,
+                summary: "评审".into(),
+                started_at: 2,
+                ended_at: None,
+            },
+            None,
+        )
+        .unwrap();
+        assert!(matches!(
+            repo.steer("t1", "w1", "reviewer", "lease-1", "修正", 3),
+            Err(RepositoryError::Invalid(_))
+        ));
+
+        repo.acquire_writer_lease("w2", "lease-2").unwrap();
+        assert!(matches!(
+            repo.steer("t1", "w2", "coder", "lease-2", "修正", 3),
+            Err(RepositoryError::Invalid(_))
+        ));
+    }
+    #[test]
+    fn reviewer_decision_requires_in_review_and_rejects_terminal_tasks() {
+        let (_dir, repo) = repo("state-machine");
+        for (id, status) in [
+            ("todo", BoardStatus::Todo),
+            ("done", BoardStatus::Done),
+            ("in-progress", BoardStatus::InProgress),
+        ] {
+            let mut record = task(id);
+            record.status = status;
+            repo.create_task(&record).unwrap();
+            assert!(repo.reviewer_decision(id, true, "通过", 2).is_err());
+            assert_eq!(
+                repo.snapshot()
+                    .unwrap()
+                    .tasks
+                    .iter()
+                    .find(|item| item.id == id)
+                    .unwrap()
+                    .status,
+                status
+            );
+        }
+    }
+    #[test]
+    fn reviewer_and_human_events_obey_the_per_task_limit() {
+        let (_dir, repo) = repo("event-limit");
+        let mut review_task = task("review");
+        review_task.status = BoardStatus::InProgress;
+        repo.create_task(&review_task).unwrap();
+        repo.attach_worktree(&WorktreeRecord {
+            id: "w1".into(),
+            task_id: "review".into(),
+            path: "/tmp/w1".into(),
+            branch: "main".into(),
+            writer_lease_id: None,
+            archived: false,
+        })
+        .unwrap();
+        repo.start_attempt(
+            &AttemptRecord {
+                id: "reviewer".into(),
+                task_id: "review".into(),
+                worktree_id: "w1".into(),
+                role: AttemptRole::Reviewer,
+                status: AttemptStatus::Running,
+                session_id: None,
+                summary: "评审".into(),
+                started_at: 1,
+                ended_at: None,
+            },
+            None,
+        )
+        .unwrap();
+        for index in 0..MAX_EVENTS_PER_TASK {
+            repo.append_event(&TaskEvent {
+                id: None,
+                task_id: "review".into(),
+                worktree_id: None,
+                attempt_id: None,
+                kind: "Progress".into(),
+                payload: index.to_string(),
+                created_at: index as u64,
+            })
+            .unwrap();
+        }
+        assert!(matches!(
+            repo.reviewer_decision("review", true, "通过", 300),
+            Err(RepositoryError::Limit(_))
+        ));
+        assert_eq!(
+            repo.snapshot().unwrap().tasks[0].status,
+            BoardStatus::InReview
+        );
+
+        let mut human_task = task("human");
+        human_task.status = BoardStatus::InReview;
+        repo.create_task(&human_task).unwrap();
+        for index in 0..MAX_EVENTS_PER_TASK {
+            repo.append_event(&TaskEvent {
+                id: None,
+                task_id: "human".into(),
+                worktree_id: None,
+                attempt_id: None,
+                kind: "Progress".into(),
+                payload: index.to_string(),
+                created_at: index as u64,
+            })
+            .unwrap();
+        }
+        assert!(matches!(
+            repo.human_finalize_done("human", 300),
+            Err(RepositoryError::Limit(_))
+        ));
+        let saved = repo
+            .snapshot()
+            .unwrap()
+            .tasks
+            .into_iter()
+            .find(|item| item.id == "human")
+            .unwrap();
+        assert_eq!(saved.status, BoardStatus::InReview);
+        assert!(!saved.human_approved);
+    }
+    #[test]
     fn migration_is_one_transaction_and_archives_read_only_json() {
         let (dir, repo) = repo("migration");
         let legacy = dir.join("legacy.json");
@@ -1331,6 +1698,17 @@ mod tests {
         );
         assert!(fs::metadata(&legacy).unwrap().permissions().readonly());
         assert_eq!(repo.migrate_legacy_json(&legacy).unwrap().migrated, false);
+    }
+    #[test]
+    fn empty_snapshot_migration_is_a_successful_noop() {
+        let (dir, repo) = repo("migration-empty");
+        let legacy = dir.join("empty.json");
+        fs::write(&legacy, r#"{"tasks":[]}"#).unwrap();
+        let report = repo.migrate_legacy_json(&legacy).unwrap();
+        assert!(report.migrated);
+        assert_eq!(report.tasks, 0);
+        assert!(repo.snapshot().unwrap().tasks.is_empty());
+        assert!(fs::metadata(&legacy).unwrap().permissions().readonly());
     }
     #[test]
     fn migration_imports_worktrees_attempts_events_and_comments_in_one_readback() {
@@ -1368,6 +1746,32 @@ mod tests {
         assert!(repo.snapshot().unwrap().tasks.is_empty());
     }
     #[test]
+    fn invalid_later_record_rolls_back_the_whole_migration_transaction() {
+        let (dir, repo) = repo("migration-rollback");
+        let legacy = dir.join("invalid-relation.json");
+        fs::write(
+            &legacy,
+            r#"{"tasks":[{"id":"t1","projectId":"p1","title":"先插入"}],"worktrees":[{"id":"w1","taskId":"missing","path":"/tmp/w1"}]}"#,
+        )
+        .unwrap();
+        assert!(repo.migrate_legacy_json(&legacy).is_err());
+        assert!(repo.snapshot().unwrap().tasks.is_empty());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn migration_rejects_a_symlink_before_reading_it() {
+        use std::os::unix::fs::symlink;
+
+        let (dir, repo) = repo("migration-link");
+        let target = dir.join("target.json");
+        let link = dir.join("link.json");
+        fs::write(&target, r#"{"tasks":[]}"#).unwrap();
+        symlink(&target, &link).unwrap();
+        let error = repo.migrate_legacy_json(&link).unwrap_err().to_string();
+        assert!(error.contains("不能是链接"), "{error}");
+        assert!(!fs::metadata(&target).unwrap().permissions().readonly());
+    }
+    #[test]
     fn explicit_export_is_json_and_does_not_overwrite() {
         let (dir, repo) = repo("export");
         repo.create_task(&task("t1")).unwrap();
@@ -1384,5 +1788,14 @@ mod tests {
         let context = SqliteBoardRepository::read_role_context(&dir).unwrap();
         assert_eq!(context.soul.as_deref(), Some("review only"));
         assert_eq!(context.memory.as_deref(), Some("project memory"));
+    }
+    #[test]
+    fn role_context_read_is_limited_before_allocating_unbounded_content() {
+        let (dir, _repo) = repo("role-limit");
+        fs::write(dir.join("SOUL.md"), vec![b'a'; MAX_ROLE_CONTEXT_BYTES + 1]).unwrap();
+        assert!(matches!(
+            SqliteBoardRepository::read_role_context(&dir),
+            Err(RepositoryError::Limit(_))
+        ));
     }
 }

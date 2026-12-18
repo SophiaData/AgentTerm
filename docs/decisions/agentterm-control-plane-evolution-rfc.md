@@ -28,7 +28,7 @@
 ```text
 Cargo.toml                         # workspace 仅负责成员与共享版本
 crates/
-  agentterm-core/                  # 无 Tauri、无 UI、无网络监听的领域核心
+  agentterm-core/                  # 无 Tauri/UI/网络监听的领域核心与共享 SQLite repository
     src/
       model.rs                     # Session/Task/Attempt/Worktree/Diff/Approval
       ledger.rs                    # 状态机、revision/generation、幂等规则
@@ -49,7 +49,7 @@ agentterm-tui/                     # 瘦终端客户端
 src/                               # React 客户端，订阅控制面状态
 ```
 
-`src-tauri` 和 `agentterm-tui` 加入 workspace，但仍保持各自可构建入口。`agentterm-core` 不依赖 `tauri`、`portable-pty`、SQLite、网络库或操作系统 UI。所有跨客户端共享的状态、错误码、能力和限额只放在 core；实际进程、文件和网络 I/O 由 `agenttermd` 执行。
+`src-tauri` 和 `agentterm-tui` 加入 workspace，但仍保持各自可构建入口。`agentterm-core` 不依赖 `tauri`、`portable-pty`、网络库或操作系统 UI；Phase 3 起它持有共享的同步 SQLite repository、事务与模型，避免 Tauri 和 daemon 各写一套看板逻辑。进程、网络监听和运行期 Git/文件操作仍以 `agenttermd` 为最终归属。
 
 ### 2.2 现有模块迁移映射
 
@@ -77,7 +77,7 @@ src/                               # React 客户端，订阅控制面状态
 | 现有 `getrandom` / `sha2`      | Phase 2 | 配对 token、请求幂等摘要、重放防护             | 不保存 CLI 凭据；token 只存在进程内或受保护的本地会话记录。                                 |
 | `tungstenite`（sync）          | Phase 2 | loopback WebSocket 帧和握手                    | 使用同步线程模型；不引入 Tokio 运行时。必须限制帧大小、连接数和单连接发送队列。             |
 | `tiny_http` 或同等轻量 HTTP 库 | Phase 2 | `/healthz`、`/capabilities` 和有限 `POST /rpc` | 只开放 loopback；若标准库实现可满足边界，则不引入此依赖。HTTP 不提供任意文件或 shell 接口。 |
-| `rusqlite` + `bundled`（候选） | Phase 3 | WAL、事务、索引和多 Worktree 并发状态          | 仅在 Phase 3 的迁移与性能实验通过后引入；接受构建体积代价，避免依赖宿主 SQLite 版本。       |
+| `rusqlite` 0.32.1 + `bundled`  | Phase 3 | WAL、事务、索引和多 Worktree 并发状态          | 已选并登记到 `docs/architecture.md`；放在共享 `agentterm-core` repository，不引入 `tokio`/`axum`。 |
 
 明确排除：`tokio`、`axum`、完整 Web 框架、云 SDK、内置浏览器、插件市场和任意 shell 执行库。当前同步线程、loopback MCP 和有界 channel 已能覆盖首个 daemon；如果实测证明单线程模型不足，必须单独提交 ADR，而不是顺手引入重型运行时。
 
@@ -85,7 +85,7 @@ src/                               # React 客户端，订阅控制面状态
 
 ### 4.1 Schema v1
 
-数据库启用 `PRAGMA journal_mode=WAL`、`foreign_keys=ON`、固定 `busy_timeout` 和明确的事务边界。所有写入由 daemon 进行；客户端只能调用带权限和 revision 的 RPC。
+数据库启用 `PRAGMA journal_mode=WAL`、`foreign_keys=ON`、固定 `busy_timeout` 和明确的事务边界。目标架构中所有写入由 daemon 进行，客户端只能调用带权限和 revision 的 RPC；Phase 3 当前切片尚未把看板 RPC 迁入 daemon，固定用户数据目录下的数据库由 Tauri 进程打开并串行写入，daemon 不空开该连接。后续迁移必须在移除 Tauri 写入者后切换，不能形成双写。
 
 ```sql
 meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -132,7 +132,7 @@ approvals(request_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessi
 
 ### 4.2 旧数据迁移策略
 
-1. daemon 首次启动只读检查 `agentterm-projects.json`、`agentterm-main-task-ledger.log`、任务文档和会话/定时任务 JSON。原文件不删除、不覆盖、不重命名。
+1. 目标的全量迁移会在 daemon 首次启动时只读检查 `agentterm-projects.json`、`agentterm-main-task-ledger.log`、任务文档和会话/定时任务 JSON，原文件不删除、不覆盖、不重命名。Phase 3 当前实现只支持看板域显式快照 `agentterm-board-snapshot.json`，其契约是 `tasks`、`worktrees`、`attempts`、`taskEvents`、`reviewComments` 五类记录；它不冒充主线旧账本、项目列表或定时任务格式的完整迁移。
 2. 在同一应用数据目录创建新数据库和迁移锁，先写 `meta.migration_state='staging'`，用只读解析器完整校验旧 schema、校验和、连续 revision、路径边界和事件身份。
 3. 在一个事务内导入 projects、sessions、tasks、queue、attempts、events、artifacts、session links、scheduled tasks；来源文件名、旧 schema 和原 revision 写入 `meta`/事件字段，便于审计。
 4. 任一旧文件损坏、未知版本、身份不匹配或路径越界时，事务回滚，保留原文件和数据库 staging 状态，界面显示“迁移待人工核实”；禁止自动修复、自动重试派发或释放占用。
@@ -235,7 +235,7 @@ DoD：关闭/重开无损重连、断线重连、token 失效、审批同步、�
 
 ### Phase 3：多 Worktree 看板与评审闭环
 
-引入 SQLite WAL repository 和迁移 adapter；看板以 `tasks`、`worktrees`、`attempts`、`task_events` 为来源。一个 task 可有多个 Worktree；一个 Worktree 只有一个 `writer_lease_id`，Planner/Reviewer 只能读取 diff 和提交结构化意见。Relay 按 `Coder → Reviewer → 修复` 推进，`maxReviewRounds` 到达后转 `Blocked`，人工终审才能 `Done`。轨迹事件、Steer 和 schedule Autopilot 都必须受同一任务/权限/限额约束。
+引入 SQLite WAL repository 和迁移 adapter；看板以 `tasks`、`worktrees`、`attempts`、`task_events` 为来源。一个 task 可有多个 Worktree；`worktrees.writer_lease_id` 是单 Worktree 写者租约的权威源，Planner/Reviewer 只能读取 diff 和提交结构化意见。Relay 按 `Coder → Reviewer → 修复` 推进，`maxReviewRounds` 到达后转 `Blocked`，人工终审才能 `Done`。轨迹事件、Steer 和 schedule Autopilot 都必须受同一任务/权限/限额约束。
 
 DoD：迁移回读、并行 Worktree、单写者拒绝、异构 Reviewer 打回一轮、人工释放、无僵尸进程和有界内存均由 mock CLI 端到端脚本判定。
 

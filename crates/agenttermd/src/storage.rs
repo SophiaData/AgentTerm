@@ -8,13 +8,6 @@ use sha2::{Digest, Sha256};
 
 use crate::rpc::{ControlState, SharedState};
 
-pub use agentterm_core::repository::SqliteBoardRepository;
-
-pub fn board_repository() -> io::Result<SqliteBoardRepository> {
-    SqliteBoardRepository::open(data_dir()?.join("agentterm-board.sqlite3"))
-        .map_err(io::Error::other)
-}
-
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 pub fn data_dir() -> io::Result<PathBuf> {
@@ -23,11 +16,13 @@ pub fn data_dir() -> io::Result<PathBuf> {
     }
     let path = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"))
     } else {
-        std::env::var_os("XDG_STATE_HOME")
+        std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .or_else(|| {
-                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
+                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
             })
     }
     .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "无法确定 AgentTerm 用户数据目录"))?;

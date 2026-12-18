@@ -160,6 +160,8 @@ pub fn run() {
             // Fixed existing OS data directory: projects and windows cannot
             // select separate ledgers. No directory or ledger is auto-created.
             let directory = app.path().local_data_dir()?;
+            let board_directory = directory.join("AgentTerm");
+            std::fs::create_dir_all(&board_directory)?;
             app.state::<projects::ProjectStore>()
                 .configure(directory.join("agentterm-projects.json"))
                 .map_err(std::io::Error::other)?;
@@ -168,8 +170,8 @@ pub fn run() {
                 .map_err(std::io::Error::other)?;
             app.state::<task_board::BoardState>()
                 .configure(
-                    directory.join("agentterm-board.sqlite3"),
-                    directory.join("agentterm-task-board.json"),
+                    board_directory.join("agentterm-board.sqlite3"),
+                    board_directory.join("agentterm-board-snapshot.json"),
                 )
                 .map_err(std::io::Error::other)?;
             app.state::<sessions::SessionManager>()

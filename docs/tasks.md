@@ -23,7 +23,7 @@
 | 自更新              | 已支持     | 按当前版本自动选择通道、GitHub SHA-256 校验、退出后再安装                                                                       |
 | 公共仓库门面        | 已支持     | MIT 许可、下载入口、截图、贡献和安全说明                                                                                        |
 | 安全边界修复        | 质量门通过 | 会话项目登记授权与 Agy MCP 原子写入已修改，Windows/macOS CI 已验证                                                              |
-| Phase 3 SQLite 看板 | 开发中     | 共享 `agentterm-core` repository 已覆盖 WAL schema、一次性迁移、单写者租约、Steer、评审轮次和人工 Done 放行；远程 CI 验收待完成 |
+| Phase 3 SQLite 看板 | Review 整改 | PR #132 已实现 WAL repository、显式看板快照迁移、多 Worktree 单写者、看板最小闭环、Cron/事件入口和人工 Done 放行；当前整改提交等待 GitHub Actions 与复查 |
 
 产品工作使用 `P-xx`，基础设施切片使用 `I-xx`，避免一个编号对应两项能力。
 
@@ -50,7 +50,7 @@
 
 ## Phase 3 当前切片
 
-已在 `codex/phase3-board-bots-sqlite` 基于 `origin/main` 开始实现：任务域统一使用 SQLite WAL；看板展示 Todo / In Progress / In Review / Blocked / Done、Worktree、写者租约、Attempt、事件和批注。Reviewer 只能写结构化批注和评审结果，Coder 的 Steer 必须持有 Worktree 写者租约；达到 `maxReviewRounds` 自动进入 Blocked，只有人工终审进入 Done。旧 JSON 迁移在单事务中完成，原文件和只读归档保留，显式导出用于人工核对。
+已在 `codex/phase3-board-bots-sqlite` 基于 `origin/main` 实现：任务域使用 SQLite WAL；看板展示 Todo / In Progress / In Review / Blocked / Done、Worktree、写者租约、Attempt、事件和批注。Reviewer 只能写结构化批注和评审结果，Coder 的 Steer 必须持有同一 Worktree 的写者租约；达到 `maxReviewRounds` 自动进入 Blocked，只有人工终审进入 Done。当前迁移输入是显式看板快照，不等同于主线账本、项目和定时任务 JSON 的全量迁移。当前切片由 Tauri 持有看板数据库；daemon 看板 RPC 与 PTY/ACP 托管迁移仍在后续切片。
 
 ## 唯一下一项
 

@@ -46,13 +46,25 @@ type TaskEvent = {
   payload: string;
   createdAt: number;
 };
+type ReviewComment = {
+  id: number | null;
+  taskId: string;
+  worktreeId: string;
+  attemptId: string | null;
+  filePath: string;
+  line: number;
+  side: string;
+  body: string;
+  authorRole: AttemptRole;
+  createdAt: number;
+};
 type BoardSnapshot = {
   schemaVersion: number;
   tasks: BoardTask[];
   worktrees: WorktreeRecord[];
   attempts: AttemptRecord[];
   taskEvents: TaskEvent[];
-  reviewComments: unknown[];
+  reviewComments: ReviewComment[];
 };
 
 const STATUS_LABELS: Record<BoardStatus, string> = {
@@ -81,6 +93,7 @@ export default function BoardPanel({
   const [snapshot, setSnapshot] = useState<BoardSnapshot | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [pollExpired, setPollExpired] = useState(false);
@@ -89,26 +102,39 @@ export default function BoardPanel({
   const [attachTask, setAttachTask] = useState<string | null>(null);
   const [attachPath, setAttachPath] = useState("");
   const [attachBranch, setAttachBranch] = useState("");
+  const [commentTask, setCommentTask] = useState<string | null>(null);
+  const [commentWorktree, setCommentWorktree] = useState("");
+  const [commentFile, setCommentFile] = useState("");
+  const [commentLine, setCommentLine] = useState("1");
+  const [commentText, setCommentText] = useState("");
+  const requestSequence = useRef(0);
   const pollInFlight = useRef(false);
+  const mutationInFlight = useRef(false);
 
-  const load = useCallback(async () => {
-    if (pollInFlight.current) return;
-    pollInFlight.current = true;
-    setLoading(true);
+  const load = useCallback(async (silent = false) => {
+    if (mutationInFlight.current || (silent && pollInFlight.current)) return;
+    if (silent) pollInFlight.current = true;
+    const request = ++requestSequence.current;
+    if (!silent) setLoading(true);
     try {
-      setSnapshot(await invoke<BoardSnapshot>("board_snapshot"));
-      setError(null);
+      const next = await invoke<BoardSnapshot>("board_snapshot");
+      if (request === requestSequence.current) {
+        setSnapshot(next);
+        setError(null);
+      }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (request === requestSequence.current) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
-      pollInFlight.current = false;
-      setLoading(false);
+      if (silent) pollInFlight.current = false;
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     if (!expanded) return;
-    void load();
+    void load(false);
     const startedAt = Date.now();
     const timer = window.setInterval(() => {
       if (Date.now() - startedAt >= 30 * 60 * 1000) {
@@ -116,7 +142,7 @@ export default function BoardPanel({
         setPollExpired(true);
         return;
       }
-      if (document.visibilityState === "visible") void load();
+      if (document.visibilityState === "visible") void load(true);
     }, 1000);
     return () => window.clearInterval(timer);
   }, [expanded, load]);
@@ -127,13 +153,36 @@ export default function BoardPanel({
     success?: string,
   ) {
     if (busy) return;
+    mutationInFlight.current = true;
+    requestSequence.current += 1;
     setBusy(true);
     try {
       setSnapshot(await invoke<BoardSnapshot>(command, args));
-      setError(success ?? null);
+      setError(null);
+      setFeedback(success ?? null);
     } catch (cause) {
+      setFeedback(null);
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
+      mutationInFlight.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function exportBoard() {
+    if (busy) return;
+    mutationInFlight.current = true;
+    requestSequence.current += 1;
+    setBusy(true);
+    try {
+      const path = await invoke<string>("board_export_json");
+      setError(null);
+      setFeedback(`看板 JSON 已导出：${path}`);
+    } catch (cause) {
+      setFeedback(null);
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      mutationInFlight.current = false;
       setBusy(false);
     }
   }
@@ -168,19 +217,36 @@ export default function BoardPanel({
           <p className="eyebrow">SQLite WAL · 实时轨迹</p>
           <h2 id="sqlite-board-title">多 Worktree 看板</h2>
         </div>
-        <button
-          type="button"
-          className="ghost-button"
-          disabled={loading || busy}
-          onClick={() => {
-            if (!expanded) setExpanded(true);
-            else void load();
-          }}
-        >
-          {loading ? "读取中…" : expanded ? "刷新看板" : "打开看板"}
-        </button>
+        <div className="action-row">
+          {expanded ? (
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={busy}
+              onClick={() => void exportBoard()}
+            >
+              导出 JSON
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="ghost-button"
+            disabled={loading || busy}
+            onClick={() => {
+              if (!expanded) setExpanded(true);
+              else void load(false);
+            }}
+          >
+            {loading ? "读取中…" : expanded ? "刷新看板" : "打开看板"}
+          </button>
+        </div>
       </div>
       <div hidden={!expanded}>
+        {feedback ? (
+          <p className="feedback feedback-success" role="status">
+            {feedback}
+          </p>
+        ) : null}
         {error ? (
           <p className="feedback feedback-error" role="alert">
             {error}
@@ -262,6 +328,10 @@ export default function BoardPanel({
                     (snapshot?.taskEvents ?? []).filter(
                       (event) => event.taskId === task.id,
                     ) ?? [];
+                  const comments =
+                    (snapshot?.reviewComments ?? []).filter(
+                      (comment) => comment.taskId === task.id,
+                    ) ?? [];
                   return (
                     <article className="board-card" key={task.id}>
                       <strong>{task.title}</strong>
@@ -275,10 +345,124 @@ export default function BoardPanel({
                         评审轮次：{task.reviewRound}/{task.maxReviewRounds}
                       </small>
                       {worktrees.map((worktree) => (
-                        <small key={worktree.id}>
-                          Worktree：{worktree.branch} · 写者{" "}
-                          {worktree.writerLeaseId ?? "空闲"}
-                        </small>
+                        <div className="board-worktree" key={worktree.id}>
+                          <small>
+                            Worktree：{worktree.branch} · 写者{" "}
+                            {worktree.writerLeaseId ?? "空闲"}
+                          </small>
+                          <div className="action-row">
+                            {worktree.writerLeaseId ? (
+                              <button
+                                type="button"
+                                className="ghost-button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void mutate(
+                                    "board_release_writer_lease",
+                                    {
+                                      worktreeId: worktree.id,
+                                      leaseId: worktree.writerLeaseId,
+                                    },
+                                    "写者租约已释放。",
+                                  )
+                                }
+                              >
+                                释放写者租约
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="ghost-button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void mutate(
+                                    "board_acquire_writer_lease",
+                                    {
+                                      worktreeId: worktree.id,
+                                      leaseId: `writer-${crypto.randomUUID()}`,
+                                    },
+                                    "写者租约已获取。",
+                                  )
+                                }
+                              >
+                                获取写者租约
+                              </button>
+                            )}
+                            {task.status === "Todo" ||
+                            task.status === "InProgress" ? (
+                              <button
+                                type="button"
+                                className="ghost-button"
+                                disabled={busy || !worktree.writerLeaseId}
+                                onClick={() =>
+                                  void mutate(
+                                    "board_start_attempt",
+                                    {
+                                      attempt: {
+                                        id: crypto.randomUUID(),
+                                        taskId: task.id,
+                                        worktreeId: worktree.id,
+                                        role: "Coder",
+                                        status: "Running",
+                                        sessionId: null,
+                                        summary: "Coder 开始执行",
+                                        startedAt: Date.now(),
+                                        endedAt: null,
+                                      },
+                                      leaseId: worktree.writerLeaseId,
+                                    },
+                                    "Coder Attempt 已启动，任务进入 In Progress。",
+                                  )
+                                }
+                              >
+                                启动 Coder
+                              </button>
+                            ) : null}
+                            {task.status === "InProgress" ? (
+                              <button
+                                type="button"
+                                className="ghost-button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void mutate(
+                                    "board_start_attempt",
+                                    {
+                                      attempt: {
+                                        id: crypto.randomUUID(),
+                                        taskId: task.id,
+                                        worktreeId: worktree.id,
+                                        role: "Reviewer",
+                                        status: "Running",
+                                        sessionId: null,
+                                        summary: "Reviewer 开始评审",
+                                        startedAt: Date.now(),
+                                        endedAt: null,
+                                      },
+                                      leaseId: null,
+                                    },
+                                    "Reviewer Attempt 已启动，任务进入 In Review。",
+                                  )
+                                }
+                              >
+                                启动 Reviewer
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              className="ghost-button"
+                              disabled={busy}
+                              onClick={() => {
+                                setCommentTask(task.id);
+                                setCommentWorktree(worktree.id);
+                                setCommentFile("");
+                                setCommentLine("1");
+                                setCommentText("");
+                              }}
+                            >
+                              添加批注
+                            </button>
+                          </div>
+                        </div>
                       ))}
                       {activeAttempt ? (
                         <small>
@@ -288,12 +472,39 @@ export default function BoardPanel({
                         <small>当前没有 Attempt</small>
                       )}
                       <small>
-                        轨迹事件：{events.length} · 批注：
-                        {(snapshot?.reviewComments ?? []).filter(
-                          (comment) =>
-                            (comment as { taskId?: string }).taskId === task.id,
-                        ).length ?? 0}
+                        轨迹事件：{events.length} · 批注：{comments.length}
                       </small>
+                      {events.length > 0 ? (
+                        <details className="board-trail">
+                          <summary>查看最近事件</summary>
+                          <ul>
+                            {events
+                              .slice(-4)
+                              .reverse()
+                              .map((event, index) => (
+                                <li key={event.id ?? `${event.createdAt}-${index}`}>
+                                  {event.kind}：{event.payload}
+                                </li>
+                              ))}
+                          </ul>
+                        </details>
+                      ) : null}
+                      {comments.length > 0 ? (
+                        <details className="board-trail">
+                          <summary>查看最近批注</summary>
+                          <ul>
+                            {comments
+                              .slice(-4)
+                              .reverse()
+                              .map((comment, index) => (
+                                <li key={comment.id ?? `${comment.createdAt}-${index}`}>
+                                  {comment.filePath}:{comment.line} ·{" "}
+                                  {comment.authorRole}：{comment.body}
+                                </li>
+                              ))}
+                          </ul>
+                        </details>
+                      ) : null}
                       <div className="action-row">
                         <button
                           type="button"
@@ -399,7 +610,7 @@ export default function BoardPanel({
                             onChange={(event) =>
                               setAttachPath(event.target.value)
                             }
-                            placeholder="Worktree 路径"
+                            placeholder="项目内相对路径，例如 .worktrees/feature"
                             aria-label="Worktree 路径"
                           />
                           <input
@@ -423,6 +634,92 @@ export default function BoardPanel({
                             type="button"
                             className="ghost-button"
                             onClick={() => setAttachTask(null)}
+                          >
+                            取消
+                          </button>
+                        </form>
+                      ) : null}
+                      {commentTask === task.id ? (
+                        <form
+                          className="board-attach"
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            const line = Number.parseInt(commentLine, 10);
+                            if (
+                              !commentWorktree ||
+                              !commentFile.trim() ||
+                              !Number.isInteger(line) ||
+                              line < 1 ||
+                              !commentText.trim()
+                            ) {
+                              return;
+                            }
+                            void mutate(
+                              "board_add_review_comment",
+                              {
+                                comment: {
+                                  id: null,
+                                  taskId: task.id,
+                                  worktreeId: commentWorktree,
+                                  attemptId:
+                                    activeAttempt?.role === "Reviewer"
+                                      ? activeAttempt.id
+                                      : null,
+                                  filePath: commentFile.trim(),
+                                  line,
+                                  side: "new",
+                                  body: commentText.trim(),
+                                  authorRole: "Reviewer",
+                                  createdAt: Date.now(),
+                                },
+                              },
+                              "结构化评审批注已保存。",
+                            );
+                            setCommentTask(null);
+                          }}
+                        >
+                          <input
+                            value={commentFile}
+                            onChange={(event) =>
+                              setCommentFile(event.target.value)
+                            }
+                            placeholder="文件路径"
+                            aria-label="批注文件路径"
+                          />
+                          <input
+                            value={commentLine}
+                            onChange={(event) =>
+                              setCommentLine(event.target.value)
+                            }
+                            inputMode="numeric"
+                            placeholder="行号"
+                            aria-label="批注行号"
+                          />
+                          <input
+                            value={commentText}
+                            onChange={(event) =>
+                              setCommentText(event.target.value)
+                            }
+                            placeholder="批注内容"
+                            aria-label="批注内容"
+                          />
+                          <button
+                            type="submit"
+                            className="primary-button"
+                            disabled={
+                              busy ||
+                              !commentFile.trim() ||
+                              !commentText.trim() ||
+                              !Number.isInteger(Number(commentLine)) ||
+                              Number(commentLine) < 1
+                            }
+                          >
+                            保存批注
+                          </button>
+                          <button
+                            type="button"
+                            className="ghost-button"
+                            onClick={() => setCommentTask(null)}
                           >
                             取消
                           </button>

@@ -86,6 +86,10 @@ const snapshot = {
     },
   ],
 };
+const inProgressSnapshot = {
+  ...snapshot,
+  tasks: [{ ...snapshot.tasks[0], status: "InProgress" }],
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -108,11 +112,102 @@ describe("BoardPanel", () => {
       expect(screen.getByText(label)).toBeTruthy();
     }
     expect(screen.getByText(/写者 lease-1/)).toBeTruthy();
+    expect(screen.getByText(/ReviewerDecision/)).toBeTruthy();
+    expect(screen.getByText(/src\/lib.rs:4/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "人工终审放行" }));
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("board_human_finalize", {
         taskId: "task-1",
       }),
     );
+    expect(
+      await screen.findByText("人工终审已放行，任务进入 Done。"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps errors in the alert channel when a mutation fails", async () => {
+    mocks.invoke.mockImplementation((command: string) =>
+      command === "board_human_finalize"
+        ? Promise.reject(new Error("终审失败"))
+        : Promise.resolve(snapshot),
+    );
+    render(<BoardPanel projects={[project]} draft={draft} />);
+    fireEvent.click(screen.getByRole("button", { name: "打开看板" }));
+    await screen.findByText("实现看板");
+    fireEvent.click(screen.getByRole("button", { name: "人工终审放行" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "终审失败",
+    );
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("drives lease, Attempt, comment and explicit export commands", async () => {
+    mocks.invoke.mockImplementation((command: string) =>
+      command === "board_export_json"
+        ? Promise.resolve("E:/AgentTerm/export.json")
+        : Promise.resolve(inProgressSnapshot),
+    );
+    render(<BoardPanel projects={[project]} draft={draft} />);
+    fireEvent.click(screen.getByRole("button", { name: "打开看板" }));
+    await screen.findByText("实现看板");
+
+    fireEvent.click(screen.getByRole("button", { name: "释放写者租约" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        "board_release_writer_lease",
+        { worktreeId: "wt-1", leaseId: "lease-1" },
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "启动 Coder" }));
+    await waitFor(() => {
+      const call = mocks.invoke.mock.calls.find(
+        ([command]) => command === "board_start_attempt",
+      );
+      expect(call?.[1]).toMatchObject({
+        leaseId: "lease-1",
+        attempt: {
+          taskId: "task-1",
+          worktreeId: "wt-1",
+          role: "Coder",
+          status: "Running",
+        },
+      });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "添加批注" }));
+    fireEvent.change(screen.getByLabelText("批注文件路径"), {
+      target: { value: "src/board.rs" },
+    });
+    fireEvent.change(screen.getByLabelText("批注行号"), {
+      target: { value: "18" },
+    });
+    fireEvent.change(screen.getByLabelText("批注内容"), {
+      target: { value: "请补边界测试" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存批注" }));
+    await waitFor(() => {
+      const call = mocks.invoke.mock.calls.find(
+        ([command]) => command === "board_add_review_comment",
+      );
+      expect(call?.[1]).toMatchObject({
+        comment: {
+          taskId: "task-1",
+          worktreeId: "wt-1",
+          filePath: "src/board.rs",
+          line: 18,
+          body: "请补边界测试",
+          authorRole: "Reviewer",
+        },
+      });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "导出 JSON" }));
+    expect(
+      await screen.findByText(
+        "看板 JSON 已导出：E:/AgentTerm/export.json",
+      ),
+    ).toBeTruthy();
+    expect(mocks.invoke).toHaveBeenCalledWith("board_export_json");
   });
 });
