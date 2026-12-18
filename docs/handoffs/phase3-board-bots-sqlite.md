@@ -18,7 +18,7 @@
 
 ## 验证状态
 
-初始 Phase 3 提交的 GitHub Actions run `50221631752` 已通过 macOS `quality` 与 Windows `windows-frontend`，但不覆盖本轮 Code Review 整改。仓库纪律要求完整测试只在 GitHub Actions 执行；本轮整改提交后的完整 `pnpm check` 结果以 PR #132 当前提交的 workflow 为准，完成前不得把历史绿门当作新改动验证。
+本轮 Code Review 整改提交 `42f1980` 的 GitHub Actions run `50250303653` 已通过 macOS `quality` 与 Windows `windows-frontend` 两个 job。仓库纪律要求自动化测试、构建和完整质量检查只在 GitHub Actions 执行；历史通过不覆盖后续提交，最终文档提交仍以 PR #132 当前 SHA 的 workflow 结果为准。
 
 ## 下一步
 
