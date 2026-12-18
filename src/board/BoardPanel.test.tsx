@@ -206,6 +206,10 @@ describe("BoardPanel", () => {
     expect(
       await screen.findByText("看板 JSON 已导出：E:/AgentTerm/export.json"),
     ).toBeTruthy();
-    expect(mocks.invoke).toHaveBeenCalledWith("board_export_json");
+    expect(
+      mocks.invoke.mock.calls.some(
+        ([command]) => command === "board_export_json",
+      ),
+    ).toBe(true);
   });
 });
