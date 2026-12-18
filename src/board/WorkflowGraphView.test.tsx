@@ -73,9 +73,7 @@ const attempts: AttemptRecord[] = [
   },
 ];
 
-function graph(
-  events: WorkflowSnapshot["graphs"][number]["events"],
-): WorkflowGraph {
+function graph(): WorkflowGraph {
   return {
     id: "graph-1",
     projectId: task.projectId,
@@ -168,7 +166,7 @@ function snapshot(
 ): WorkflowSnapshot {
   return {
     revision,
-    graphs: [{ graph: graph(events), events }],
+    graphs: [{ graph: graph(), events }],
   };
 }
 
