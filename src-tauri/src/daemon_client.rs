@@ -18,6 +18,7 @@ use tungstenite::protocol::{Message, WebSocket, WebSocketConfig};
 
 const START_WAIT_ATTEMPTS: usize = 40;
 const BOARD_CHANGED_EVENT: &str = "board:changed";
+const WORKFLOW_CHANGED_EVENT: &str = "workflow:changed";
 const RECONNECT_INITIAL: Duration = Duration::from_millis(250);
 const RECONNECT_MAX: Duration = Duration::from_secs(5);
 const RECONNECT_STABLE: Duration = Duration::from_secs(5);
@@ -86,7 +87,8 @@ impl Drop for DaemonBoardSubscription {
 }
 
 trait BoardEventSink {
-    fn emit(&self, event: BoardChangedEvent) -> Result<(), String>;
+    fn emit_board(&self, event: BoardChangedEvent) -> Result<(), String>;
+    fn emit_workflow(&self, event: BoardChangedEvent) -> Result<(), String>;
 }
 
 struct TauriBoardEventSink {
@@ -94,9 +96,15 @@ struct TauriBoardEventSink {
 }
 
 impl BoardEventSink for TauriBoardEventSink {
-    fn emit(&self, event: BoardChangedEvent) -> Result<(), String> {
+    fn emit_board(&self, event: BoardChangedEvent) -> Result<(), String> {
         self.app
             .emit(BOARD_CHANGED_EVENT, event)
+            .map_err(|error| error.to_string())
+    }
+
+    fn emit_workflow(&self, event: BoardChangedEvent) -> Result<(), String> {
+        self.app
+            .emit(WORKFLOW_CHANGED_EVENT, event)
             .map_err(|error| error.to_string())
     }
 }
@@ -135,6 +143,14 @@ impl BoardSubscriptionConnection for DaemonBoardConnection {
                             .and_then(Value::as_u64)
                             .ok_or("agenttermd WS 事件缺少 revision")?;
                         return Ok(Some(protocol::board_changed(revision)));
+                    }
+                    if event.method == protocol::WORKFLOW_CHANGED {
+                        let revision = event
+                            .params
+                            .get("revision")
+                            .and_then(Value::as_u64)
+                            .ok_or("agenttermd WS 事件缺少 revision")?;
+                        return Ok(Some(protocol::workflow_changed(revision)));
                     }
                 }
                 Message::Ping(_) | Message::Pong(_) => {
@@ -240,12 +256,17 @@ fn run_board_subscription<C, Connect, Sink>(
         match connect() {
             Ok(mut connection) => {
                 let connected_at = Instant::now();
+                let resync = BoardChangedEvent {
+                    revision: None,
+                    resync: true,
+                };
                 if sink
-                    .emit(BoardChangedEvent {
+                    .emit_board(BoardChangedEvent {
                         revision: None,
                         resync: true,
                     })
                     .is_err()
+                    || sink.emit_workflow(resync).is_err()
                 {
                     break;
                 }
@@ -260,13 +281,16 @@ fn run_board_subscription<C, Connect, Sink>(
                             else {
                                 continue;
                             };
-                            if sink
-                                .emit(BoardChangedEvent {
-                                    revision: Some(revision),
-                                    resync: false,
-                                })
-                                .is_err()
-                            {
+                            let changed = BoardChangedEvent {
+                                revision: Some(revision),
+                                resync: false,
+                            };
+                            let forwarded = if event.method == protocol::WORKFLOW_CHANGED {
+                                sink.emit_workflow(changed)
+                            } else {
+                                sink.emit_board(changed)
+                            };
+                            if forwarded.is_err() {
                                 return;
                             }
                         }
@@ -561,14 +585,24 @@ mod tests {
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     struct FakeSink {
-        events: Arc<Mutex<Vec<BoardChangedEvent>>>,
+        board_events: Arc<Mutex<Vec<BoardChangedEvent>>>,
+        workflow_events: Arc<Mutex<Vec<BoardChangedEvent>>>,
         stop: Arc<AtomicBool>,
     }
 
     impl BoardEventSink for FakeSink {
-        fn emit(&self, event: BoardChangedEvent) -> Result<(), String> {
-            let stop = event.revision == Some(2);
-            self.events.lock().unwrap().push(event);
+        fn emit_board(&self, event: BoardChangedEvent) -> Result<(), String> {
+            let stop = event.revision == Some(3);
+            self.board_events.lock().unwrap().push(event);
+            if stop {
+                self.stop.store(true, Ordering::SeqCst);
+            }
+            Ok(())
+        }
+
+        fn emit_workflow(&self, event: BoardChangedEvent) -> Result<(), String> {
+            let stop = event.revision == Some(4);
+            self.workflow_events.lock().unwrap().push(event);
             if stop {
                 self.stop.store(true, Ordering::SeqCst);
             }
@@ -601,12 +635,14 @@ mod tests {
     }
 
     #[test]
-    fn board_subscription_reconnects_resyncs_and_forwards_revisions() {
-        let events = Arc::new(Mutex::new(Vec::new()));
+    fn subscription_reconnects_resyncs_and_forwards_board_and_workflow_revisions() {
+        let board_events = Arc::new(Mutex::new(Vec::new()));
+        let workflow_events = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let connections = Arc::new(AtomicUsize::new(0));
         let sink = FakeSink {
-            events: Arc::clone(&events),
+            board_events: Arc::clone(&board_events),
+            workflow_events: Arc::clone(&workflow_events),
             stop: Arc::clone(&stop),
         };
         let connect_attempts = Arc::clone(&connections);
@@ -617,12 +653,13 @@ mod tests {
                     Ok(FakeConnection {
                         messages: VecDeque::from([
                             Ok(Some(protocol::board_changed(1))),
+                            Ok(Some(protocol::workflow_changed(2))),
                             Err("disconnected".to_string()),
                         ]),
                     })
                 } else {
                     Ok(FakeConnection {
-                        messages: VecDeque::from([Ok(Some(protocol::board_changed(2)))]),
+                        messages: VecDeque::from([Ok(Some(protocol::board_changed(3)))]),
                     })
                 }
             },
@@ -634,7 +671,7 @@ mod tests {
 
         assert_eq!(connections.load(Ordering::SeqCst), 2);
         assert_eq!(
-            *events.lock().unwrap(),
+            *board_events.lock().unwrap(),
             vec![
                 BoardChangedEvent {
                     revision: None,
@@ -649,8 +686,25 @@ mod tests {
                     resync: true,
                 },
                 BoardChangedEvent {
+                    revision: Some(3),
+                    resync: false,
+                },
+            ]
+        );
+        assert_eq!(
+            *workflow_events.lock().unwrap(),
+            vec![
+                BoardChangedEvent {
+                    revision: None,
+                    resync: true,
+                },
+                BoardChangedEvent {
                     revision: Some(2),
                     resync: false,
+                },
+                BoardChangedEvent {
+                    revision: None,
+                    resync: true,
                 },
             ]
         );

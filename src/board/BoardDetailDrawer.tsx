@@ -4,6 +4,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import BoardTimeline from "./BoardTimeline";
+import WorkflowGraphView from "./WorkflowGraphView";
 import type {
   AttemptRecord,
   BoardTask,
@@ -445,6 +446,13 @@ export default function BoardDetailDrawer({
             </form>
           ) : null}
         </section>
+
+        <WorkflowGraphView
+          task={task}
+          worktrees={worktrees}
+          attempts={attempts}
+          onOpenWorktree={(worktree) => onOpenWorktree(worktree)}
+        />
 
         <section className="board-detail-section">
           <div className="board-section-heading">

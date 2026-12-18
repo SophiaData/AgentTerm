@@ -1,6 +1,9 @@
 use agentterm_core::repository::{
     AttemptRecord, BoardSnapshot, BoardTask, ReviewComment, TaskEvent, WorktreeRecord,
 };
+use agentterm_core::workflow::{
+    WorkflowBinding, WorkflowGraph, WorkflowReadBinding, WorkflowSnapshot,
+};
 use serde::Deserialize;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -43,6 +46,35 @@ fn board_call(method: &str, params: serde_json::Value) -> Result<BoardSnapshot, 
             .ok_or("daemon 看板响应缺少 value")?,
     )
     .map_err(|error| format!("daemon 看板响应解析失败：{error}"))
+}
+
+fn workflow_call(method: &str, params: serde_json::Value) -> Result<WorkflowSnapshot, String> {
+    workflow_forward(method, params, crate::daemon_client::rpc_with_start)
+}
+
+fn workflow_forward(
+    method: &str,
+    params: serde_json::Value,
+    call: impl FnOnce(&str, serde_json::Value) -> Result<serde_json::Value, String>,
+) -> Result<WorkflowSnapshot, String> {
+    let result = call(method, params)?;
+    if result.get("kind").and_then(serde_json::Value::as_str) != Some("Workflow") {
+        return Err("daemon 工作流响应格式无效".into());
+    }
+    serde_json::from_value(
+        result
+            .get("value")
+            .cloned()
+            .ok_or("daemon 工作流响应缺少 value")?,
+    )
+    .map_err(|error| format!("daemon 工作流响应解析失败：{error}"))
+}
+
+fn ensure_workflow_project(
+    projects: &crate::projects::ProjectStore,
+    project_id: &str,
+) -> Result<(), String> {
+    crate::projects::registered_project_dir(projects, project_id).map(|_| ())
 }
 
 #[tauri::command(async)]
@@ -257,6 +289,49 @@ pub fn board_migrate_legacy() -> Result<BoardSnapshot, String> {
     )
 }
 
+#[tauri::command(async)]
+pub fn workflow_snapshot(
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+    binding: WorkflowReadBinding,
+) -> Result<WorkflowSnapshot, String> {
+    ensure_workflow_project(&projects, &binding.project_id)?;
+    workflow_call(
+        agentterm_core::protocol::WORKFLOW_SNAPSHOT,
+        serde_json::json!({ "binding": binding }),
+    )
+}
+
+#[tauri::command(async)]
+pub fn workflow_upsert(
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+    binding: WorkflowBinding,
+    graph: WorkflowGraph,
+) -> Result<WorkflowSnapshot, String> {
+    ensure_workflow_project(&projects, &binding.project_id)?;
+    workflow_call(
+        agentterm_core::protocol::WORKFLOW_UPSERT,
+        serde_json::json!({ "binding": binding, "graph": graph }),
+    )
+}
+
+#[tauri::command(async)]
+pub fn workflow_advance(
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+    binding: WorkflowBinding,
+    graph_id: String,
+    edge_id: String,
+) -> Result<WorkflowSnapshot, String> {
+    ensure_workflow_project(&projects, &binding.project_id)?;
+    workflow_call(
+        agentterm_core::protocol::WORKFLOW_ADVANCE,
+        serde_json::json!({
+            "binding": binding,
+            "graphId": graph_id,
+            "edgeId": edge_id
+        }),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -355,6 +430,47 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("相对路径"), "{error}");
+    }
+
+    #[test]
+    fn workflow_commands_require_a_registered_project() {
+        let root = temp_dir("workflow-project").canonicalize().unwrap();
+        let projects = crate::projects::ProjectStore::default();
+        let project = projects.add(root.to_str().unwrap()).unwrap();
+        ensure_workflow_project(&projects, &project.id).unwrap();
+        let unregistered = temp_dir("unregistered-workflow");
+        let error = ensure_workflow_project(&projects, unregistered.to_str().unwrap()).unwrap_err();
+        assert!(error.contains("项目未登记"), "{error}");
+    }
+
+    #[test]
+    fn workflow_forward_preserves_method_binding_and_revision() {
+        let params = serde_json::json!({
+            "binding": {
+                "projectId": "project",
+                "taskId": "task",
+                "worktreeId": "worktree",
+                "sessionId": "session",
+                "expectedRevision": 7
+            },
+            "graphId": "graph",
+            "edgeId": "edge"
+        });
+        let snapshot = workflow_forward(
+            agentterm_core::protocol::WORKFLOW_ADVANCE,
+            params.clone(),
+            |method, forwarded| {
+                assert_eq!(method, agentterm_core::protocol::WORKFLOW_ADVANCE);
+                assert_eq!(forwarded, params);
+                Ok(serde_json::json!({
+                    "kind": "Workflow",
+                    "value": { "revision": 8, "graphs": [] }
+                }))
+            },
+        )
+        .unwrap();
+        assert_eq!(snapshot.revision, 8);
+        assert!(snapshot.graphs.is_empty());
     }
 
     #[cfg(unix)]

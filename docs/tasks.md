@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新：2026-12-18。Phase 1/2/3、Phase 3b 与看板前端对齐 U1–U3 已合入 `main`；当前分支推进 Phase 4a 工作流图控制面与受控 `agentterm` CLI。过程记录写入 [任务日志](task-log/2026-12.md)，代码与验收证据写入 [测试记录](testing.md)。
+> 更新：2026-12-18。Phase 1/2/3、Phase 3b、看板前端对齐 U1–U3 与 Phase 4a 已合入 `main`；当前分支推进 Phase 4b 前端工作流图与受控推进联动。过程记录写入 [任务日志](task-log/2026-12.md)，代码与验收证据写入 [测试记录](testing.md)。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -27,7 +27,8 @@
 | U1 看板前端对齐       | 已合入     | 紧凑卡片、右侧详情抽屉、Worktree 并行总览、统一事件/批注时间线与 IME 防误触已完成                              |
 | U2 WS 看板事件        | 已合入     | Tauri Rust 订阅 daemon `/ws` 并转发 revision/resync；看板无轮询，按单调 revision 静默恢复权威快照              |
 | U3 Diff 交付联动      | 已合入     | 看板抽屉与时间线可携 Worktree/批注行号进入既有 Diff、批注、Commit、Push 与 Draft PR 面板，返回保留任务上下文   |
-| Phase 4a 工作流控制面 | 开发中     | SQLite 持久化工作流图、受控 RPC/CAS/人工门禁与本地配对 daemon CLI 已接线；前端画布留作 Phase 4b                |
+| Phase 4a 工作流控制面 | 已合入     | SQLite 持久化工作流图、受控 RPC/CAS/人工门禁与本地配对 daemon CLI 已合入；前端画布留作 Phase 4b                |
+| Phase 4b 工作流图界面 | 开发中     | Tauri 工作流桥、单 WS 双通道通知、抽屉内轻量图视图、标准三层模板与受控推进已接线                               |
 
 产品工作使用 `P-xx`，基础设施切片使用 `I-xx`，避免一个编号对应两项能力。
 
@@ -62,13 +63,15 @@ U2 已由 PR #136 合入 `main`：Tauri Rust 线程订阅 daemon `/ws` 并向 We
 
 U3 已由 PR #137 合入 `main`：从看板抽屉可直接打开活跃 Worktree 的既有 Diff/交付面板，从结构化批注定位文件和行，返回看板时恢复选中的任务抽屉。
 
-当前 `codex/phase4a-workflow-graph-cli` 分支推进 [控制面演进 RFC](decisions/agentterm-control-plane-evolution-rfc.md) 的 Phase 4a：在现有 SQLite WAL 存放和 daemon 控制面上增加 `session` / `bot` 工作流图、受限边类型与方向权限、统一 revision CAS、人工放行门禁及受控 `agentterm` CLI。CLI 只连接同一用户目录下已配对的本地 daemon，不执行任意 shell，也不输出 token。前端工作流画布留作 Phase 4b；PTY/ACP 子进程托管、公网 Relay 和移动端真机联调不在本切片。
+Phase 4a 已由 PR #138 合入 `main`：SQLite WAL 持久化 `session` / `bot` 工作流图、四类受限边与方向权限，daemon 提供统一 revision CAS、稳定错误和人工放行门禁，`agentterm` CLI 只连接本地配对 daemon。
+
+当前 `codex/phase4b-workflow-canvas-ui` 分支推进 [控制面演进 RFC](decisions/agentterm-control-plane-evolution-rfc.md) 的 Phase 4b：在既有看板抽屉中增加纯 React/SVG 工作流图，展示 Planner/Coder/Reviewer、绑定 Worktree/session、四类受控边与事件回放；节点可直达既有 Diff/交付审阅。Tauri 工作流 IPC 校验项目登记后转发 daemon，并复用既有单条 WS 订阅向 WebView 转发 `workflow:changed` 与重连 `resync`，token 和长连接仍只由 Rust 持有。此切片不包含拖拽白板、Phase 2b、公网 Relay 或移动端真机联调。
 
 ## 唯一下一项
 
-**完成 Phase 4a 的 GitHub Actions 双平台质量门与人工复查；通过后再按 RFC 进入 Phase 4b 前端工作流画布。**
+**完成 Phase 4b 的 GitHub Actions 双平台质量门与人工复查，收口 Phase 4 与 U3 的工作流图联动。**
 
-Phase 4a 的自动化测试、构建和完整质量检查只在 GitHub Actions 执行。实现范围收敛在领域模型、SQLite repository、同步 daemon RPC 和本地受控 CLI；未通过人工复查前不合并，不把规划中的前端画布计作已完成能力。
+Phase 4b 的自动化测试、构建和完整质量检查只在 GitHub Actions 执行。实现范围收敛在 Tauri 工作流桥、现有 WS 订阅桥、看板抽屉内的图视图及回归测试；未通过人工复查前不合并，不把规划中的拖拽编辑或其他后续能力计作已完成。
 
 ## 历史入口
 
