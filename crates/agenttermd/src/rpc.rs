@@ -35,6 +35,7 @@ pub type SharedState = Arc<Mutex<ControlState>>;
 
 pub struct BoardService {
     repository: SqliteBoardRepository,
+    legacy_path: std::path::PathBuf,
     mutation: Mutex<()>,
     revision: AtomicU64,
     subscribers: Mutex<Vec<SyncSender<RpcEvent>>>,
@@ -47,6 +48,7 @@ impl BoardService {
         let revision = repository.board_revision()?;
         Ok(Self {
             repository,
+            legacy_path: legacy_path.to_path_buf(),
             mutation: Mutex::new(()),
             revision: AtomicU64::new(revision),
             subscribers: Mutex::new(Vec::new()),
@@ -107,12 +109,9 @@ impl BoardService {
                 false,
             ));
         }
-        let legacy_path = crate::storage::data_dir()
-            .map_err(|error| protocol::error("INTERNAL", error.to_string(), true))?
-            .join("agentterm-board-snapshot.json");
         let report = self
             .repository
-            .migrate_legacy_json(&legacy_path)
+            .migrate_legacy_json(&self.legacy_path)
             .map_err(repository_error)?;
         if report.tasks
             + report.worktrees
@@ -306,6 +305,7 @@ fn repository_error(error: RepositoryError) -> RpcError {
         RepositoryError::LeaseConflict => {
             protocol::error("CONFLICT", "Worktree 已被其他写者租约占用", false)
         }
+        RepositoryError::Conflict(message) => protocol::error("CONFLICT", message, false),
         RepositoryError::ReadOnlyRole => protocol::error(
             "READ_ONLY_ROLE",
             "Planner/Reviewer 角色只能读取 Diff 和写入结构化批注",

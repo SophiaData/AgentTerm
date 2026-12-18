@@ -23,6 +23,7 @@ pub enum RepositoryError {
     Invalid(String),
     NotFound(String),
     LeaseConflict,
+    Conflict(String),
     ReadOnlyRole,
     Limit(String),
 }
@@ -36,6 +37,7 @@ impl fmt::Display for RepositoryError {
             Self::Invalid(message) => f.write_str(message),
             Self::NotFound(message) => f.write_str(message),
             Self::LeaseConflict => f.write_str("Worktree 已被其他写者租约占用"),
+            Self::Conflict(message) => f.write_str(message),
             Self::ReadOnlyRole => {
                 f.write_str("Planner/Reviewer 角色只能读取 Diff 和写入结构化批注")
             }
@@ -52,7 +54,14 @@ impl From<std::io::Error> for RepositoryError {
 }
 impl From<rusqlite::Error> for RepositoryError {
     fn from(error: rusqlite::Error) -> Self {
-        Self::Sqlite(error)
+        if matches!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ConstraintViolation)
+        ) {
+            Self::Conflict(error.to_string())
+        } else {
+            Self::Sqlite(error)
+        }
     }
 }
 impl From<serde_json::Error> for RepositoryError {
