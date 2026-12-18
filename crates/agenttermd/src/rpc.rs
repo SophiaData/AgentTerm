@@ -1069,9 +1069,7 @@ mod tests {
         let project = base.join("plain-project");
         fs::create_dir_all(&project).unwrap();
         symlink(&outside, project.join("linked-child")).unwrap();
-        assert!(
-            !super::path_has_no_links(&project, std::path::Path::new("linked-child")).unwrap()
-        );
+        assert!(!super::path_has_no_links(&project, std::path::Path::new("linked-child")).unwrap());
     }
 
     #[test]
