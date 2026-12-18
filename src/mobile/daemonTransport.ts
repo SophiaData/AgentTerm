@@ -1,0 +1,75 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  ControlPlaneTransport,
+  MobileApproval,
+} from "./MobileApprovalView";
+
+type RpcResult<T> = { kind: string; value: T };
+
+export function createDaemonTransport(): ControlPlaneTransport {
+  const inTauri =
+    typeof window !== "undefined" &&
+    "__TAURI_INTERNALS__" in (window as unknown as Record<string, unknown>);
+  const fragment =
+    typeof window === "undefined"
+      ? new URLSearchParams()
+      : new URLSearchParams(window.location.hash.replace(/^#/, ""));
+  const browserEndpoint = fragment.get("endpoint");
+  const browserToken = fragment.get("token");
+  if (!inTauri && (!browserEndpoint || !browserToken)) {
+    throw new Error("移动端配对链接缺少控制面地址或一次性 Token");
+  }
+  if (!inTauri && !/^https?:\/\/[^/]+$/.test(browserEndpoint ?? "")) {
+    throw new Error("移动端配对地址无效");
+  }
+  const rpc = async (method: string, params: Record<string, unknown> = {}) => {
+    if (inTauri) {
+      return invoke<RpcResult<unknown>>("daemon_rpc", { method, params });
+    }
+    const response = await fetch(`${browserEndpoint}/rpc`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${browserToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: crypto.randomUUID(),
+        method,
+        params,
+      }),
+    });
+    if (!response.ok)
+      throw new Error(`控制面请求失败：HTTP ${response.status}`);
+    const payload = (await response.json()) as {
+      error?: { message?: string };
+      result?: RpcResult<unknown>;
+    };
+    if (payload.error)
+      throw new Error(payload.error.message ?? "控制面请求失败");
+    if (!payload.result) throw new Error("控制面响应缺少 result");
+    return payload.result;
+  };
+  const subscribe = (onChange: () => void) => {
+    const timer = window.setInterval(onChange, 1000);
+    return () => window.clearInterval(timer);
+  };
+  return {
+    async listApprovals() {
+      const result = await rpc("acp/permissionList");
+      if (result.kind !== "Approvals" || !Array.isArray(result.value)) {
+        throw new Error("daemon 审批响应格式无效");
+      }
+      return result.value as MobileApproval[];
+    },
+    async respondApproval(approval, optionId) {
+      await rpc("acp/permissionRespond", {
+        sessionId: approval.sessionId,
+        requestId: approval.requestId,
+        optionId,
+        expectedRevision: approval.revision,
+      });
+    },
+    subscribe: inTauri ? undefined : subscribe,
+  };
+}

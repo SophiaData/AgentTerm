@@ -54,6 +54,8 @@ import {
   projectForRecovery,
 } from "./updates/updateHelpers";
 import { useUpdateRecovery } from "./updates/useUpdateRecovery";
+import MobileApp from "./mobile/MobileApp";
+import RemoteApp from "./remote/RemoteApp";
 
 function toolStatusIcon(kind: string): string {
   switch (kind) {
@@ -112,7 +114,7 @@ function resizeWithKeyboard(
 }
 import { emptyPlan } from "./workbenchState";
 
-export default function App() {
+function DesktopApp() {
   const tools = useTools();
   const projects = useProjects();
   const launcher = useLauncher();
@@ -126,6 +128,7 @@ export default function App() {
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [worktreeOpen, setWorktreeOpen] = useState(false);
+  const [remoteOpen, setRemoteOpen] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(228);
   const [sideWidth, setSideWidth] = useState(420);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -189,7 +192,11 @@ export default function App() {
     [launcher.sessions],
   );
   const hasSidePanel =
-    recordsOpen || scheduleOpen || worktreeOpen || (filesOpen && !!fileProject);
+    recordsOpen ||
+    scheduleOpen ||
+    worktreeOpen ||
+    remoteOpen ||
+    (filesOpen && !!fileProject);
   const historyReloaded = useRef(false);
   const autoRestoreAttempted = useRef(false);
   const closeTriggerFocus = useRef<HTMLElement | null>(null);
@@ -695,6 +702,7 @@ export default function App() {
               disabled={!fileProject}
               onClick={() => {
                 setWorktreeOpen((open) => !open);
+                setRemoteOpen(false);
                 setRecordsOpen(false);
                 setScheduleOpen(false);
                 setFilesOpen(false);
@@ -1013,6 +1021,21 @@ export default function App() {
               }}
             >
               {recordsOpen ? "收起任务" : "任务"}
+            </button>
+            <button
+              type="button"
+              className="ghost-button"
+              aria-expanded={remoteOpen}
+              aria-controls="remote-host-panel"
+              onClick={() => {
+                setRemoteOpen((open) => !open);
+                setWorktreeOpen(false);
+                setRecordsOpen(false);
+                setScheduleOpen(false);
+                setFilesOpen(false);
+              }}
+            >
+              {remoteOpen ? "收起远程 Host" : "远程 Host / 移动配对"}
             </button>
           </div>
         </header>
@@ -1611,6 +1634,7 @@ export default function App() {
       {recordsOpen ||
       scheduleOpen ||
       worktreeOpen ||
+      remoteOpen ||
       (filesOpen && fileProject) ? (
         <div
           className="workspace-splitter workspace-side-panel-splitter"
@@ -1641,6 +1665,26 @@ export default function App() {
           onClose={() => setScheduleOpen(false)}
           onNotice={setTaskNotice}
         />
+      ) : null}
+      {remoteOpen ? (
+        <aside
+          className="workspace-records"
+          id="remote-host-panel"
+          aria-label="远程 Host 与移动配对"
+        >
+          <div className="workspace-records-heading">
+            <strong>远程 Host / 移动配对</strong>
+            <button
+              type="button"
+              className="sidebar-icon-button"
+              aria-label="关闭远程 Host 面板"
+              onClick={() => setRemoteOpen(false)}
+            >
+              ×
+            </button>
+          </div>
+          <RemoteApp embedded />
+        </aside>
       ) : null}
       {worktreeOpen && fileProject ? (
         <WorktreeReviewPanel
@@ -1843,4 +1887,14 @@ export default function App() {
       ) : null}
     </main>
   );
+}
+
+export default function App() {
+  const mobile =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("mobile") === "1";
+  const remote =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("remote") === "1";
+  return mobile ? <MobileApp /> : remote ? <RemoteApp /> : <DesktopApp />;
 }

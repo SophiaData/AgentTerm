@@ -4,16 +4,17 @@
 
 ## 技术栈
 
-| 层       | 选型                                                            | 一句话理由                                                     |
-| -------- | --------------------------------------------------------------- | -------------------------------------------------------------- |
-| 桌面外壳 | Tauri 2（Rust 2.12.6 / CLI 2.12.5 / API 2.12.5，需 Rust ≥1.90） | 使用系统 WebView，安装包较轻，支持 macOS 菜单栏与 Windows 托盘 |
-| 终端后端 | Rust + portable-pty 0.9.0                                       | 跨平台管理真实 PTY，支持交互输入、输出、缩放和退出             |
-| 前端     | React 19.3.1 + TypeScript 6.0.3 + Vite 8.3.8                    | 类型明确、生态成熟，适合项目列表与多标签界面                   |
-| 终端显示 | @xterm/xterm 6.0.0 + @xterm/addon-fit 0.11.0                    | 成熟呈现 ANSI 输出并适配窗口尺寸                               |
-| 数据     | 应用数据目录中的 JSON 文件                                      | 只保存项目与设置，无需数据库或云服务                           |
-| 测试     | Vitest 5.1.0 + Rust `cargo test` + Python `unittest`            | 分别覆盖前端、终端后端和模板治理契约                           |
-| 质量     | ESLint 10 + Prettier 3.10.1 + `cargo fmt` + `cargo clippy`      | 统一静态检查，减少跨语言回归                                   |
-| 构建发布 | GitHub Actions + `tauri-apps/tauri-action@v1`                   | 手动触发/打标签后构建 macOS arm64 与 Windows x64 安装包        |
+| 层       | 选型                                                            | 一句话理由                                                      |
+| -------- | --------------------------------------------------------------- | --------------------------------------------------------------- |
+| 桌面外壳 | Tauri 2（Rust 2.12.6 / CLI 2.12.5 / API 2.12.5，需 Rust ≥1.90） | 使用系统 WebView，安装包较轻，支持 macOS 菜单栏与 Windows 托盘  |
+| 终端后端 | Rust + portable-pty 0.9.0                                       | 跨平台管理真实 PTY，支持交互输入、输出、缩放和退出              |
+| 前端     | React 19.3.1 + TypeScript 6.0.3 + Vite 8.3.8                    | 类型明确、生态成熟，适合项目列表与多标签界面                    |
+| 终端显示 | @xterm/xterm 6.0.0 + @xterm/addon-fit 0.11.0                    | 成熟呈现 ANSI 输出并适配窗口尺寸                                |
+| 数据     | 应用数据目录中的 JSON 文件                                      | Phase 2 保留 JSON；SQLite 迁移按 RFC 留到 Phase 3               |
+| 控制面   | `agentterm-core` + 同步 `agenttermd`                            | 桌面、TUI、移动视图共享有界 RPC/审批/Host 协议，禁止 Tokio/Axum |
+| 测试     | Vitest 5.1.0 + Rust `cargo test` + Python `unittest`            | 分别覆盖前端、终端后端和模板治理契约                            |
+| 质量     | ESLint 10 + Prettier 3.10.1 + `cargo fmt` + `cargo clippy`      | 统一静态检查，减少跨语言回归                                    |
+| 构建发布 | GitHub Actions + `tauri-apps/tauri-action@v1`                   | 手动触发/打标签后构建 macOS arm64 与 Windows x64 安装包         |
 
 ## 硬约束（动架构、加依赖前逐条核对）
 
@@ -48,25 +49,32 @@ DSH 作为普通工具的 ACP 会话接入，以及既有终端、任务记录�
 
 ## 依赖登记
 
-| 依赖                                                      | 用途                   | 引入理由                                                                           | 引入于（功能#） |
-| --------------------------------------------------------- | ---------------------- | ---------------------------------------------------------------------------------- | --------------- |
-| `tauri` / `@tauri-apps/cli` 2.12.5                        | 桌面窗口、托盘、打包   | 跨平台且无需捆绑完整浏览器                                                         | #0              |
-| `react` / `react-dom` 19.3.1                              | 界面组件               | 成熟、易测试、便于维护标签页状态                                                   | #0              |
-| `typescript` 6.0.3 / `vite` 8.3.8                         | 类型检查与前端构建     | 报错清晰、工具链成熟                                                               | #0              |
-| `vitest` 5.1.0                                            | 前端测试               | 与 Vite 配置一致，测试链路简单                                                     | #0              |
-| `eslint` 10 / `prettier` 3.10.1                           | 静态检查与格式         | 机械质量门                                                                         | #0              |
-| `@xterm/xterm` 6.0.0                                      | 终端显示               | 专门解决终端转义与交互，避免自研                                                   | #4              |
-| `@xterm/addon-fit` 0.11.0                                 | 终端尺寸适配           | 保持显示尺寸与 PTY 一致                                                            | #4              |
-| `portable-pty` 0.9.0                                      | 启动并管理终端进程     | 同一抽象覆盖 Unix PTY 与 Windows ConPTY                                            | #4              |
-| `serde` / `serde_json`                                    | 类型化数据与 JSON 读写 | 与 Rust 数据模型直接对应                                                           | #2 / #6         |
-| `chrono` / `chrono-tz`                                    | 本地排期与 DST 测试    | 正确处理每日时间、时区缺口和重复时刻                                               | #71             |
-| `sha2` / `getrandom`                                      | 摘要、请求去重与令牌   | 使用 OS CSPRNG，避免可预测会话令牌                                                 | #71 / #77       |
-| `semver`                                                  | 更新版本比较           | 正确处理预发布与稳定版顺序                                                         | #57             |
-| `@tauri-apps/api` 2.12.5                                  | 前端调用后端命令       | Tauri 官方接口，版本与 CLI 对齐                                                    | #2              |
-| `tauri-plugin-dialog` / `@tauri-apps/plugin-dialog` 2.8.4 | 原生文件夹选择框       | 官方插件，避免手打路径，权限仅开放 `dialog:allow-open`                             | #3              |
-| `tauri-plugin-single-instance` 2.5.5                      | 单实例约束             | 防止两个调度器并发执行同一任务                                                     | #78             |
-| `tauri-plugin-clipboard-manager` / JS 2.5.0               | 原生文本剪贴板         | xterm 默认键盘会发送 Ctrl+C/V 控制字符；显式接入系统文本读写，仅开放主窗口文本权限 | rc.14           |
-| `jsdom` / Testing Library                                 | DOM 交互回归           | 覆盖点击、焦点和二次确认，不依赖静态字符串测试                                     | #79 / #80       |
+| 依赖                                                      | 用途                       | 引入理由                                                                             | 引入于（功能#） |
+| --------------------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------ | --------------- |
+| `tauri` / `@tauri-apps/cli` 2.12.5                        | 桌面窗口、托盘、打包       | 跨平台且无需捆绑完整浏览器                                                           | #0              |
+| `react` / `react-dom` 19.3.1                              | 界面组件                   | 成熟、易测试、便于维护标签页状态                                                     | #0              |
+| `typescript` 6.0.3 / `vite` 8.3.8                         | 类型检查与前端构建         | 报错清晰、工具链成熟                                                                 | #0              |
+| `vitest` 5.1.0                                            | 前端测试                   | 与 Vite 配置一致，测试链路简单                                                       | #0              |
+| `eslint` 10 / `prettier` 3.10.1                           | 静态检查与格式             | 机械质量门                                                                           | #0              |
+| `@xterm/xterm` 6.0.0                                      | 终端显示                   | 专门解决终端转义与交互，避免自研                                                     | #4              |
+| `@xterm/addon-fit` 0.11.0                                 | 终端尺寸适配               | 保持显示尺寸与 PTY 一致                                                              | #4              |
+| `portable-pty` 0.9.0                                      | 启动并管理终端进程         | 同一抽象覆盖 Unix PTY 与 Windows ConPTY                                              | #4              |
+| `serde` / `serde_json`                                    | 类型化数据与 JSON 读写     | 与 Rust 数据模型直接对应                                                             | #2 / #6         |
+| `chrono` / `chrono-tz`                                    | 本地排期与 DST 测试        | 正确处理每日时间、时区缺口和重复时刻                                                 | #71             |
+| `sha2` / `getrandom`                                      | 摘要、请求去重与令牌       | 使用 OS CSPRNG，避免可预测会话令牌                                                   | #71 / #77       |
+| `semver`                                                  | 更新版本比较               | 正确处理预发布与稳定版顺序                                                           | #57             |
+| `@tauri-apps/api` 2.12.5                                  | 前端调用后端命令           | Tauri 官方接口，版本与 CLI 对齐                                                      | #2              |
+| `tauri-plugin-dialog` / `@tauri-apps/plugin-dialog` 2.8.4 | 原生文件夹选择框           | 官方插件，避免手打路径，权限仅开放 `dialog:allow-open`                               | #3              |
+| `tauri-plugin-single-instance` 2.5.5                      | 单实例约束                 | 防止两个调度器并发执行同一任务                                                       | #78             |
+| `tauri-plugin-clipboard-manager` / JS 2.5.0               | 原生文本剪贴板             | xterm 默认键盘会发送 Ctrl+C/V 控制字符；显式接入系统文本读写，仅开放主窗口文本权限   | rc.14           |
+| `jsdom` / Testing Library                                 | DOM 交互回归               | 覆盖点击、焦点和二次确认，不依赖静态字符串测试                                       | #79 / #80       |
+| `tungstenite` 0.27                                        | agenttermd 同步 WS         | RFC Phase 2 白名单中的同步 WebSocket；帧/连接均有界，不引入 Tokio                    | Phase 2         |
+| `agentterm-core` / `agenttermd`（workspace crate）        | 共享协议与 per-user daemon | 将领域模型、限额、RPC/审批契约与同步 loopback 控制面集中管理；daemon 不依赖 Tauri/UI | Phase 2         |
+
+Phase 2 的 `agenttermd` 默认只监听 `127.0.0.1`；绑定 LAN 地址必须显式传入
+`--allow-lan`，Host 登记还要使用用户明确启用的 `lan`/`tailscale` 传输类型和配对
+Token。Host 记录只序列化地址、名称和传输类型，配对 Token 保留在运行时内存，不写入
+JSON 快照；连接探测仅发送受 Bearer 保护的 `/healthz` 请求，不传递 CLI 账号凭据。
 
 ## 终端复制粘贴（2026-11-25）
 
@@ -221,6 +229,7 @@ backups/                本地配置备份，不提交
 | 前端脚本、直接依赖与版本声明 | [package.json](../package.json)；依赖解析结果在 [pnpm-lock.yaml](../pnpm-lock.yaml)                                                                                  |
 | 桌面外壳与窗口/打包配置      | [Tauri 配置](../src-tauri/tauri.conf.json) 连接前端构建与安装包；Rust 声明见 [Cargo.toml](../src-tauri/Cargo.toml)，解析版本见 [Cargo.lock](../src-tauri/Cargo.lock) |
 | TUI 程序                     | [agentterm-tui/Cargo.toml](../agentterm-tui/Cargo.toml)，与桌面外壳分开构建；不据此假定共享全部运行状态                                                              |
+| 控制面 workspace             | [Cargo.toml](../Cargo.toml)、`crates/agentterm-core`、`crates/agenttermd`；daemon 运行时数据仅在用户数据目录，token 不入仓库                                         |
 | 质量与打包入口               | [quality.yml](../.github/workflows/quality.yml)、[packages.yml](../.github/workflows/packages.yml)；方法和前置见 [开发手册](development.md#操作前提与验证)           |
 | 项目记录、历史与任务数据     | 由应用配置的 OS 本地数据目录承载；实际位置在需要对应操作时核对，不读取数据文件来完成文档导航任务                                                                     |
 | 已安装程序与运行/部署环境    | 本轮未核实；构建产物位置不等于安装位置。需要运维时再定位目标实例、版本与授权，不把某台设备路径固化为项目事实                                                         |

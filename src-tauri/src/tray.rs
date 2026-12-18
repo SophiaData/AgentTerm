@@ -83,7 +83,12 @@ pub fn install_tray(app: &App) -> Result<(), Box<dyn std::error::Error>> {
             }
             Some(TrayCommand::Quit) => {
                 match app.state::<crate::sessions::SessionManager>().stop_all() {
-                    Ok(()) => app.exit(0),
+                    Ok(()) => {
+                        if let Err(error) = crate::daemon_client::stop() {
+                            eprintln!("Unable to stop agenttermd from tray: {error}");
+                        }
+                        app.exit(0)
+                    }
                     Err(error) => report_shutdown_error(app, &error),
                 }
             }
