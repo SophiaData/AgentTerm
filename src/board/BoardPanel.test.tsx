@@ -421,7 +421,7 @@ describe("BoardPanel", () => {
 
     emitBoardChanged({ revision: 1, resync: false });
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(1));
-    expect(mocks.invoke).toHaveBeenCalledWith("board_snapshot");
+    expect(mocks.invoke).toHaveBeenCalledWith("board_snapshot", undefined);
     expect(screen.getByRole("button", { name: "刷新看板" })).toBeTruthy();
 
     refresh.resolve({
@@ -526,7 +526,7 @@ describe("BoardPanel", () => {
 
     emitBoardChanged({ resync: true });
     expect(await screen.findByText("重连后快照")).toBeTruthy();
-    expect(mocks.invoke).toHaveBeenCalledWith("board_snapshot");
+    expect(mocks.invoke).toHaveBeenCalledWith("board_snapshot", undefined);
   });
 
   it("unsubscribes the board event listener when unmounted", async () => {
