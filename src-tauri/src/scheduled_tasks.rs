@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use chrono::{Datelike, Local, NaiveTime, TimeZone, Timelike};
+use chrono::{Datelike, Local, NaiveTime, TimeZone};
 
 use crate::journal;
 use crate::projects::normalize_project_dir;
