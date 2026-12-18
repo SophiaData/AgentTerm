@@ -405,7 +405,7 @@ mod tests {
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buffer = [0_u8; 4096];
-            let _ = stream.read(&mut buffer).unwrap();
+            read_request(&mut stream, &mut buffer);
             stream
                 .write_all(
                     b"HTTP/1.1 200 OK\r\nContent-Length: 26\r\nConnection: close\r\n\r\n{\"daemonId\":\"daemon-test\"}",
@@ -413,7 +413,7 @@ mod tests {
                 .unwrap();
             drop(stream);
             let (mut stream, _) = listener.accept().unwrap();
-            let _ = stream.read(&mut buffer).unwrap();
+            read_request(&mut stream, &mut buffer);
             stream
                 .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
                 .unwrap();
@@ -449,7 +449,7 @@ mod tests {
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buffer = [0_u8; 4096];
-            let _ = stream.read(&mut buffer).unwrap();
+            read_request(&mut stream, &mut buffer);
             stream
                 .write_all(
                     b"HTTP/1.1 200 OK\r\nContent-Length: 26\r\nConnection: close\r\n\r\n{\"daemonId\":\"daemon-test\"}",
@@ -457,7 +457,7 @@ mod tests {
                 .unwrap();
             drop(stream);
             let (mut stream, _) = listener.accept().unwrap();
-            let _ = stream.read(&mut buffer).unwrap();
+            read_request(&mut stream, &mut buffer);
             write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -503,5 +503,28 @@ mod tests {
         let error = rpc(&connection, "ping", serde_json::Value::Null).unwrap_err();
         server.join().unwrap();
         assert!(error.contains("不属于当前配对 daemon"));
+    }
+
+    fn read_request(stream: &mut std::net::TcpStream, buffer: &mut [u8]) {
+        let mut request = Vec::new();
+        loop {
+            let count = stream.read(buffer).unwrap();
+            if count == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..count]);
+            if let Some(index) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                let headers = std::str::from_utf8(&request[..index]).unwrap();
+                let length = headers
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                    .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if request.len() >= index + 4 + length {
+                    break;
+                }
+            }
+        }
     }
 }
