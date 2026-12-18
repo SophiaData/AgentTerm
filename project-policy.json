@@ -129,6 +129,38 @@
         "--manifest-path",
         "crates/agenttermd/Cargo.toml"
       ]
+    },
+    {
+      "category": "lint",
+      "argv": [
+        "cargo",
+        "fmt",
+        "--manifest-path",
+        "crates/agentterm-core/Cargo.toml",
+        "--",
+        "--check"
+      ]
+    },
+    {
+      "category": "lint",
+      "argv": [
+        "cargo",
+        "clippy",
+        "--manifest-path",
+        "crates/agentterm-core/Cargo.toml",
+        "--",
+        "-D",
+        "warnings"
+      ]
+    },
+    {
+      "category": "test",
+      "argv": [
+        "cargo",
+        "test",
+        "--manifest-path",
+        "crates/agentterm-core/Cargo.toml"
+      ]
     }
   ],
   "release_mode": "manual"

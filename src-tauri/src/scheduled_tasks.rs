@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use chrono::{Local, NaiveTime, TimeZone};
+use chrono::{Datelike, Local, NaiveTime, TimeZone, Timelike};
 
 use crate::journal;
 use crate::projects::normalize_project_dir;
@@ -28,6 +28,8 @@ const MODEL_LIMIT: usize = 120;
 pub enum ScheduleSpec {
     Interval { minutes: u64 },
     Daily { hour: u8, minute: u8 },
+    Cron { expression: String },
+    GitEvent { event: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,6 +249,33 @@ impl Scheduler {
         Ok(task)
     }
 
+    /// Marks matching Git/event triggers due and sends them through the same
+    /// bounded scheduler path as interval and daily tasks.
+    pub fn trigger_event(&self, event: &str) -> Result<(), String> {
+        let event = clean_token(event, "事件名", 120)?;
+        let mut inner = self.lock()?;
+        load_if_configured(&mut inner)?;
+        let now = now_ms();
+        let mut changed = false;
+        for task in &mut inner.tasks {
+            if task.enabled
+                && !task.approval_pending
+                && matches!(effective_schedule(task), ScheduleSpec::GitEvent { event: ref configured } if configured == &event)
+            {
+                task.next_run_at_ms = now;
+                changed = true;
+            }
+        }
+        if changed {
+            persist(&inner)?;
+        }
+        drop(inner);
+        if changed {
+            self.tick()?;
+        }
+        Ok(())
+    }
+
     pub fn tick(&self) -> Result<(), String> {
         self.tick_with(execute_task_with_cancel)
     }
@@ -447,6 +476,7 @@ fn normalize_draft(
     let interval_minutes = match draft.schedule {
         ScheduleSpec::Interval { minutes } => minutes,
         ScheduleSpec::Daily { .. } => 1440,
+        ScheduleSpec::Cron { .. } | ScheduleSpec::GitEvent { .. } => 1,
     };
     Ok(ScheduledTask {
         id: existing.map(|task| task.id.clone()).unwrap_or_default(),
@@ -476,6 +506,8 @@ fn validate_schedule(schedule: &ScheduleSpec) -> Result<(), String> {
         ScheduleSpec::Daily { hour, minute } if *hour > 23 || *minute > 59 => {
             Err("每天执行时间无效".into())
         }
+        ScheduleSpec::Cron { expression } => validate_cron(expression),
+        ScheduleSpec::GitEvent { event } => clean_token(event, "事件名", 120).map(|_| ()),
         _ => Ok(()),
     }
 }
@@ -494,7 +526,75 @@ fn next_run(schedule: &ScheduleSpec, now: u64) -> Result<u64, String> {
             Ok(now.saturating_add(minutes.saturating_mul(60_000)))
         }
         ScheduleSpec::Daily { hour, minute } => next_daily(now, *hour, *minute),
+        ScheduleSpec::Cron { expression } => next_cron(now, expression),
+        ScheduleSpec::GitEvent { .. } => Ok(u64::MAX),
     }
+}
+
+fn validate_cron(expression: &str) -> Result<(), String> {
+    let fields = expression.split_whitespace().collect::<Vec<_>>();
+    if fields.len() != 5
+        || expression.len() > 120
+        || fields.iter().any(|field| {
+            field.is_empty()
+                || field
+                    .chars()
+                    .any(|ch| !(ch.is_ascii_digit() || "*/,-".contains(ch)))
+        })
+    {
+        return Err("Cron 必须是受限的五段数字表达式".into());
+    }
+    Ok(())
+}
+
+fn next_cron(now: u64, expression: &str) -> Result<u64, String> {
+    validate_cron(expression)?;
+    let fields = expression.split_whitespace().collect::<Vec<_>>();
+    for offset in 1..=8 * 24 * 60 {
+        let candidate = now.saturating_add(offset * 60_000);
+        let local = Local
+            .timestamp_millis_opt(candidate as i64)
+            .earliest()
+            .ok_or_else(|| "无法计算 Cron 下一次执行时间".to_string())?;
+        let values = [
+            local.minute() as u32,
+            local.hour() as u32,
+            local.day() as u32,
+            local.month() as u32,
+            local.weekday().num_days_from_sunday(),
+        ];
+        if fields
+            .iter()
+            .zip(values)
+            .all(|(field, value)| cron_field_matches(field, value))
+        {
+            return Ok(candidate);
+        }
+    }
+    Err("Cron 在八天内没有可执行时间".into())
+}
+
+fn cron_field_matches(field: &str, value: u32) -> bool {
+    if field == "*" {
+        return true;
+    }
+    if let Some(step) = field
+        .strip_prefix("*/")
+        .and_then(|step| step.parse::<u32>().ok())
+    {
+        return step > 0 && value % step == 0;
+    }
+    field.split(',').any(|part| {
+        part.split_once('-')
+            .map(|(start, end)| {
+                start
+                    .parse::<u32>()
+                    .ok()
+                    .zip(end.parse::<u32>().ok())
+                    .is_some_and(|(start, end)| (start..=end).contains(&value))
+            })
+            .unwrap_or_else(|| part.parse::<u32>().ok() == Some(value))
+    })
 }
 
 fn next_daily(now_ms: u64, hour: u8, minute: u8) -> Result<u64, String> {
@@ -1583,4 +1683,12 @@ pub fn cancel_scheduled_task(
     id: String,
 ) -> Result<bool, String> {
     state.cancel_run(&id)
+}
+
+#[tauri::command(async)]
+pub fn trigger_scheduled_event(
+    state: tauri::State<'_, Scheduler>,
+    event: String,
+) -> Result<(), String> {
+    state.trigger_event(&event)
 }

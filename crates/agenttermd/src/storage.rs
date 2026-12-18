@@ -8,6 +8,17 @@ use sha2::{Digest, Sha256};
 
 use crate::rpc::{ControlState, SharedState};
 
+pub use agentterm_core::repository::{
+    AttemptRecord, AttemptRole, AttemptStatus, BoardRepository, BoardSnapshot, BoardStatus,
+    BoardTask, MigrationReport, RepositoryError, ReviewComment, RoleContext, SqliteBoardRepository,
+    TaskEvent, WorktreeRecord,
+};
+
+pub fn board_repository() -> io::Result<SqliteBoardRepository> {
+    SqliteBoardRepository::open(data_dir()?.join("agentterm-board.sqlite3"))
+        .map_err(io::Error::other)
+}
+
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 pub fn data_dir() -> io::Result<PathBuf> {
