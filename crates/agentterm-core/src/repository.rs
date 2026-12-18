@@ -1380,6 +1380,15 @@ mod tests {
             Err(RepositoryError::LeaseConflict)
         ));
         assert_eq!(repo.board_revision().unwrap(), 3);
+        let database = repo.path().to_path_buf();
+        drop(repo);
+        assert_eq!(
+            SqliteBoardRepository::open(database)
+                .unwrap()
+                .board_revision()
+                .unwrap(),
+            3
+        );
     }
     #[test]
     fn parallel_worktrees_allow_one_lease_each_and_reject_second_writer() {
