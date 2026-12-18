@@ -214,6 +214,13 @@ fn handle_connection(
     if request.method == "OPTIONS" && request.path == "/rpc" {
         return write_preflight(stream, request.origin.as_deref());
     }
+    if request.method == "GET" && request.path == "/identity" {
+        // The daemon identifier is a short digest derived from the token. It
+        // lets the CLI verify that the listener still belongs to its paired
+        // daemon before sending the Bearer credential to that port.
+        return HttpResponse::json(200, serde_json::json!({ "daemonId": daemon_id }))
+            .write_to(stream, request.origin.as_deref());
+    }
     if request.authorization.as_deref() != Some(&format!("Bearer {token}")) {
         write_http_error(stream, 401, "需要有效的 Bearer token")?;
         return Ok(());

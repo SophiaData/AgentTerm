@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use agentterm_core::limits::{MAX_APPROVALS, MAX_CONNECTIONS, MAX_SESSIONS};
@@ -15,6 +15,9 @@ use agentterm_core::protocol::{self, RpcError, RpcEvent, RpcRequest, RpcResponse
 use agentterm_core::repository::{
     AttemptRecord, BoardRepository, BoardSnapshot, BoardStatus, BoardTask, RepositoryError,
     ReviewComment, SqliteBoardRepository, TaskEvent, WorktreeRecord,
+};
+use agentterm_core::workflow::{
+    WorkflowBinding, WorkflowGraph, WorkflowReadBinding, WorkflowSnapshot,
 };
 use serde::Deserialize;
 
@@ -64,7 +67,7 @@ impl BoardService {
         receiver
     }
 
-    fn snapshot(&self) -> Result<BoardSnapshot, RpcError> {
+    pub fn snapshot(&self) -> Result<BoardSnapshot, RpcError> {
         self.repository.snapshot().map_err(repository_error)
     }
 
@@ -91,7 +94,7 @@ impl BoardService {
             .revision
             .fetch_add(1, Ordering::SeqCst)
             .saturating_add(1);
-        self.broadcast(revision);
+        self.broadcast(protocol::board_changed(revision));
         Ok(value)
     }
 
@@ -122,7 +125,7 @@ impl BoardService {
         {
             let revision = self.repository.board_revision().map_err(repository_error)?;
             self.revision.store(revision, Ordering::SeqCst);
-            self.broadcast(revision);
+            self.broadcast(protocol::board_changed(revision));
         }
         self.snapshot()
     }
@@ -137,8 +140,80 @@ impl BoardService {
         Ok(path.to_string_lossy().into_owned())
     }
 
-    fn broadcast(&self, revision: u64) {
-        let event = protocol::board_changed(revision);
+    pub fn workflow_snapshot(
+        &self,
+        binding: &WorkflowReadBinding,
+    ) -> Result<WorkflowSnapshot, RpcError> {
+        self.repository
+            .workflow_snapshot(binding)
+            .map_err(repository_error)
+    }
+
+    pub fn workflow_upsert(
+        &self,
+        expected_revision: u64,
+        binding: &WorkflowBinding,
+        graph: &WorkflowGraph,
+    ) -> Result<WorkflowSnapshot, RpcError> {
+        let _guard = self.begin_workflow_mutation(expected_revision)?;
+        let revision = self
+            .repository
+            .upsert_workflow(expected_revision, binding, graph)
+            .map_err(repository_error)?;
+        self.finish_workflow_mutation(revision);
+        let read_binding = workflow_read_binding(binding);
+        let mut snapshot = self.workflow_snapshot(&read_binding)?;
+        snapshot.revision = revision;
+        Ok(snapshot)
+    }
+
+    pub fn workflow_advance(
+        &self,
+        expected_revision: u64,
+        binding: &WorkflowBinding,
+        graph_id: &str,
+        edge_id: &str,
+    ) -> Result<WorkflowSnapshot, RpcError> {
+        let _guard = self.begin_workflow_mutation(expected_revision)?;
+        let revision = self
+            .repository
+            .advance_workflow(expected_revision, binding, graph_id, edge_id)
+            .map_err(repository_error)?;
+        self.finish_workflow_mutation(revision);
+        let read_binding = workflow_read_binding(binding);
+        let mut snapshot = self.workflow_snapshot(&read_binding)?;
+        snapshot.revision = revision;
+        Ok(snapshot)
+    }
+
+    fn begin_workflow_mutation(
+        &self,
+        expected_revision: u64,
+    ) -> Result<MutexGuard<'_, ()>, RpcError> {
+        let guard = self
+            .mutation
+            .lock()
+            .map_err(|_| protocol::error("INTERNAL", "控制面变更锁不可用", true))?;
+        if expected_revision != self.revision.load(Ordering::SeqCst) {
+            return Err(protocol::error(
+                "STALE_REVISION",
+                "控制面 revision 已变化，请重新读取",
+                false,
+            ));
+        }
+        Ok(guard)
+    }
+
+    fn finish_workflow_mutation(&self, revision: u64) {
+        self.revision.store(revision, Ordering::SeqCst);
+        self.broadcast(protocol::workflow_changed(revision));
+        // Workflow and board mutations share one persisted revision. Board
+        // subscribers need a resync notification when that revision advances,
+        // even though the workflow change does not alter board rows.
+        self.broadcast(protocol::board_changed(revision));
+    }
+
+    fn broadcast(&self, event: RpcEvent) {
         self.subscribers
             .lock()
             .expect("board subscriber lock poisoned")
@@ -179,6 +254,10 @@ pub fn capabilities(daemon_id: String) -> Capabilities {
             protocol::BOARD_EXPORT_JSON.to_string(),
             protocol::BOARD_MIGRATE_LEGACY.to_string(),
             protocol::BOARD_CHANGED.to_string(),
+            protocol::WORKFLOW_SNAPSHOT.to_string(),
+            protocol::WORKFLOW_UPSERT.to_string(),
+            protocol::WORKFLOW_ADVANCE.to_string(),
+            protocol::WORKFLOW_CHANGED.to_string(),
         ],
         max_rpc_bytes: agentterm_core::limits::MAX_RPC_BYTES,
         max_event_bytes: agentterm_core::limits::MAX_EVENT_BYTES,
@@ -271,6 +350,33 @@ pub fn handle_with_board(
                 .migrate_legacy(params.expected_revision)
                 .map(RpcResult::Board)
         }),
+        protocol::WORKFLOW_SNAPSHOT => board_result(board, |service| {
+            let params: WorkflowSnapshotParams = parse_params(&request.params)?;
+            service
+                .workflow_snapshot(&params.binding)
+                .map(RpcResult::Workflow)
+        }),
+        protocol::WORKFLOW_UPSERT => board_result(board, |service| {
+            let params: WorkflowUpsertParams = parse_params(&request.params)?;
+            service
+                .workflow_upsert(
+                    params.binding.expected_revision,
+                    &params.binding,
+                    &params.graph,
+                )
+                .map(RpcResult::Workflow)
+        }),
+        protocol::WORKFLOW_ADVANCE => board_result(board, |service| {
+            let params: WorkflowAdvanceParams = parse_params(&request.params)?;
+            service
+                .workflow_advance(
+                    params.binding.expected_revision,
+                    &params.binding,
+                    &params.graph_id,
+                    &params.edge_id,
+                )
+                .map(RpcResult::Workflow)
+        }),
         _ => Err(protocol::error(
             "METHOD_NOT_FOUND",
             "控制面不支持该方法",
@@ -302,6 +408,14 @@ fn repository_error(error: RepositoryError) -> RpcError {
             protocol::error("CONFLICT", "Worktree 已被其他写者租约占用", false)
         }
         RepositoryError::Conflict(message) => protocol::error("CONFLICT", message, false),
+        RepositoryError::StaleRevision => protocol::error(
+            "STALE_REVISION",
+            "控制面 revision 已变化，请重新读取",
+            false,
+        ),
+        RepositoryError::HumanApprovalRequired => {
+            protocol::error("HUMAN_APPROVAL_REQUIRED", "该推进边需要人工终审放行", false)
+        }
         RepositoryError::ReadOnlyRole => protocol::error(
             "READ_ONLY_ROLE",
             "Planner/Reviewer 角色只能读取 Diff 和写入结构化批注",
@@ -418,6 +532,36 @@ struct AppendEventParams {
     event: TaskEvent,
     #[serde(default)]
     expected_revision: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkflowSnapshotParams {
+    binding: WorkflowReadBinding,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkflowUpsertParams {
+    binding: WorkflowBinding,
+    graph: WorkflowGraph,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkflowAdvanceParams {
+    binding: WorkflowBinding,
+    graph_id: String,
+    edge_id: String,
+}
+
+fn workflow_read_binding(binding: &WorkflowBinding) -> WorkflowReadBinding {
+    WorkflowReadBinding {
+        project_id: binding.project_id.clone(),
+        task_id: binding.task_id.clone(),
+        worktree_id: binding.worktree_id.clone(),
+        session_id: binding.session_id.clone(),
+    }
 }
 
 fn now_millis() -> u64 {
@@ -958,6 +1102,10 @@ mod tests {
         AttemptRecord, AttemptRole, AttemptStatus, BoardSnapshot, BoardStatus, BoardTask,
         ReviewComment, WorktreeRecord,
     };
+    use agentterm_core::workflow::{
+        DirectionPermission, WorkflowEdge, WorkflowEdgeType, WorkflowGraph, WorkflowNode,
+        WorkflowNodeKind, WorkflowRole,
+    };
     use serde_json::json;
     use std::fs;
     use std::path::PathBuf;
@@ -1007,6 +1155,146 @@ mod tests {
         let result = response.result.unwrap();
         assert_eq!(result["kind"], "Board");
         serde_json::from_value(result["value"].clone()).unwrap()
+    }
+
+    fn workflow_graph(current_node_id: &str) -> WorkflowGraph {
+        WorkflowGraph {
+            id: "graph-rpc".into(),
+            project_id: "project".into(),
+            task_id: "task-1".into(),
+            worktree_id: "w1".into(),
+            owner_session_id: "session-1".into(),
+            current_node_id: current_node_id.into(),
+            nodes: vec![
+                WorkflowNode {
+                    id: "coder".into(),
+                    kind: WorkflowNodeKind::Bot,
+                    role: WorkflowRole::Coder,
+                    project_id: "project".into(),
+                    task_id: "task-1".into(),
+                    worktree_id: "w1".into(),
+                    session_id: "session-1".into(),
+                },
+                WorkflowNode {
+                    id: "reviewer".into(),
+                    kind: WorkflowNodeKind::Bot,
+                    role: WorkflowRole::Reviewer,
+                    project_id: "project".into(),
+                    task_id: "task-1".into(),
+                    worktree_id: "w1".into(),
+                    session_id: "session-2".into(),
+                },
+            ],
+            edges: vec![
+                WorkflowEdge {
+                    id: "review".into(),
+                    from_node_id: "coder".into(),
+                    to_node_id: "reviewer".into(),
+                    edge_type: WorkflowEdgeType::ReviewLoop,
+                    direction_permission: DirectionPermission::ReadOnly,
+                    requires_human_approval: false,
+                    authorized: true,
+                },
+                WorkflowEdge {
+                    id: "merge".into(),
+                    from_node_id: "reviewer".into(),
+                    to_node_id: "coder".into(),
+                    edge_type: WorkflowEdgeType::Merge,
+                    direction_permission: DirectionPermission::HumanGate,
+                    requires_human_approval: true,
+                    authorized: true,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn workflow_rpc_cas_events_and_human_gate_use_stable_errors() {
+        let (_root, board) = board_fixture("workflow-rpc");
+        let mut task = new_task("project");
+        task.id = "task-1".into();
+        board.repository.create_task(&task).unwrap();
+        board
+            .repository
+            .attach_worktree(&WorktreeRecord {
+                id: "w1".into(),
+                task_id: "task-1".into(),
+                path: "/tmp/workflow-w1".into(),
+                branch: "workflow".into(),
+                writer_lease_id: None,
+                archived: false,
+            })
+            .unwrap();
+        board.revision.store(2, std::sync::atomic::Ordering::SeqCst);
+        let events = board.subscribe();
+        let binding = |session_id: &str, expected_revision: u64| {
+            json!({
+                "projectId": "project",
+                "taskId": "task-1",
+                "worktreeId": "w1",
+                "sessionId": session_id,
+                "expectedRevision": expected_revision
+            })
+        };
+        let upsert = board_request(
+            &board,
+            protocol::WORKFLOW_UPSERT,
+            json!({
+                "binding": binding("session-1", 2),
+                "graph": workflow_graph("coder")
+            }),
+        );
+        assert!(upsert.error.is_none(), "{:?}", upsert.error);
+        assert_eq!(upsert.result.as_ref().unwrap()["kind"], "Workflow");
+        let event = events.try_recv().unwrap();
+        assert_eq!(event.method, protocol::WORKFLOW_CHANGED);
+        assert_eq!(event.params["revision"], 3);
+        let resync = events.try_recv().unwrap();
+        assert_eq!(resync.method, protocol::BOARD_CHANGED);
+        assert_eq!(resync.params["revision"], 3);
+
+        let advance = board_request(
+            &board,
+            protocol::WORKFLOW_ADVANCE,
+            json!({
+                "binding": binding("session-1", 3),
+                "graphId": "graph-rpc",
+                "edgeId": "review"
+            }),
+        );
+        assert!(advance.error.is_none());
+        let stale = board_request(
+            &board,
+            protocol::WORKFLOW_ADVANCE,
+            json!({
+                "binding": binding("session-1", 3),
+                "graphId": "graph-rpc",
+                "edgeId": "review"
+            }),
+        );
+        assert_eq!(stale.error.unwrap().code, "STALE_REVISION");
+
+        let mut merge_graph = workflow_graph("reviewer");
+        merge_graph.id = "graph-merge".into();
+        let upsert_merge = board_request(
+            &board,
+            protocol::WORKFLOW_UPSERT,
+            json!({
+                "binding": binding("session-1", 4),
+                "graph": merge_graph
+            }),
+        );
+        assert!(upsert_merge.error.is_none());
+        let human_gate = board_request(
+            &board,
+            protocol::WORKFLOW_ADVANCE,
+            json!({
+                "binding": binding("session-2", 5),
+                "graphId": "graph-merge",
+                "edgeId": "merge"
+            }),
+        );
+        assert_eq!(human_gate.error.unwrap().code, "HUMAN_APPROVAL_REQUIRED");
     }
 
     fn new_task(project_id: &str) -> BoardTask {

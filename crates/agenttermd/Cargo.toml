@@ -8,6 +8,10 @@ rust-version = "1.90"
 name = "agenttermd"
 path = "src/main.rs"
 
+[[bin]]
+name = "agentterm"
+path = "src/bin/agentterm.rs"
+
 [dependencies]
 agentterm-core = { path = "../agentterm-core" }
 getrandom = "0.3"

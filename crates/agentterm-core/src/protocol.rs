@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{ApprovalRequest, ApprovalResponse, Capabilities, Host, SessionSnapshot};
 use crate::repository::BoardSnapshot;
+use crate::workflow::WorkflowSnapshot;
 
 pub const BOARD_SNAPSHOT: &str = "board/snapshot";
 pub const BOARD_TASK_CREATE: &str = "board/taskCreate";
@@ -17,6 +18,10 @@ pub const BOARD_APPEND_EVENT: &str = "board/appendEvent";
 pub const BOARD_EXPORT_JSON: &str = "board/exportJson";
 pub const BOARD_MIGRATE_LEGACY: &str = "board/migrateLegacy";
 pub const BOARD_CHANGED: &str = "board/changed";
+pub const WORKFLOW_SNAPSHOT: &str = "workflow/snapshot";
+pub const WORKFLOW_UPSERT: &str = "workflow/upsert";
+pub const WORKFLOW_ADVANCE: &str = "workflow/advance";
+pub const WORKFLOW_CHANGED: &str = "workflow/changed";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RpcRequest {
@@ -63,6 +68,7 @@ pub enum RpcResult {
     ApprovalResponses(Vec<ApprovalResponse>),
     Board(BoardSnapshot),
     BoardExport(String),
+    Workflow(WorkflowSnapshot),
     Empty,
 }
 
@@ -102,6 +108,14 @@ pub fn board_changed(revision: u64) -> RpcEvent {
     RpcEvent {
         jsonrpc: "2.0".to_string(),
         method: BOARD_CHANGED.to_string(),
+        params: serde_json::json!({ "revision": revision }),
+    }
+}
+
+pub fn workflow_changed(revision: u64) -> RpcEvent {
+    RpcEvent {
+        jsonrpc: "2.0".to_string(),
+        method: WORKFLOW_CHANGED.to_string(),
         params: serde_json::json!({ "revision": revision }),
     }
 }

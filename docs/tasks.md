@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新：2026-12-18。Phase 1/2/3、Phase 3b 与看板前端对齐 U1/U2 已合入 `main`；当前分支推进 U3 看板与 Worktree Diff/交付联动。过程记录写入 [任务日志](task-log/2026-12.md)，代码与验收证据写入 [测试记录](testing.md)。
+> 更新：2026-12-18。Phase 1/2/3、Phase 3b 与看板前端对齐 U1–U3 已合入 `main`；当前分支推进 Phase 4a 工作流图控制面与受控 `agentterm` CLI。过程记录写入 [任务日志](task-log/2026-12.md)，代码与验收证据写入 [测试记录](testing.md)。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -11,22 +11,23 @@
 
 ## 当前状态
 
-| 领域                 | 状态       | 可观察结果                                                                                                     |
-| -------------------- | ---------- | -------------------------------------------------------------------------------------------------------------- |
-| Windows x64 桌面版   | 可用测试版 | 覆盖安装、多 CLI 会话、文件浏览、更新检查、定时任务管理                                                        |
-| macOS arm64          | 构建预览   | CI 可构建；签名、公证和真机交互未完成                                                                          |
-| CLI 会话             | 已支持     | Claude Code、Codex、Agy 独立 PTY；WebView 重载后恢复标签并管理存活进程                                         |
-| 项目文件             | 已支持     | 按需目录树、只读文本预览、刷新、系统资源管理器                                                                 |
-| 定时任务             | 已支持     | Agent 会话内创建；查看/暂停/立即运行/停止/删除；兼容 rc.7/rc.8 记录                                            |
-| 主任务账本           | 已支持     | 单占用、待核实恢复、人工完成后释放                                                                             |
-| 第一版 Agent 工作区  | 待验收     | 源码版 Tauri 已完成 1100×720 首屏和真实 Claude 会话启停主路径；最小窗口、真实输入/审批与任务端到端验收仍未完成 |
-| 自更新               | 已支持     | 按当前版本自动选择通道、GitHub SHA-256 校验、退出后再安装                                                      |
-| 公共仓库门面         | 已支持     | MIT 许可、下载入口、截图、贡献和安全说明                                                                       |
-| 安全边界修复         | 质量门通过 | 会话项目登记授权与 Agy MCP 原子写入已修改，Windows/macOS CI 已验证                                             |
-| Phase 3b Daemon 看板 | 已合入     | 看板 SQLite 持有权与 Board RPC 已迁入 `agenttermd`；Tauri 保留登记项目与路径安全边界并经 loopback RPC 调用     |
-| U1 看板前端对齐      | 已合入     | 紧凑卡片、右侧详情抽屉、Worktree 并行总览、统一事件/批注时间线与 IME 防误触已完成                              |
-| U2 WS 看板事件       | 已合入     | Tauri Rust 订阅 daemon `/ws` 并转发 revision/resync；看板无轮询，按单调 revision 静默恢复权威快照              |
-| U3 Diff 交付联动     | 开发中     | 看板抽屉与时间线可携 Worktree/批注行号进入既有 Diff、批注、Commit、Push 与 Draft PR 面板，返回保留任务上下文   |
+| 领域                  | 状态       | 可观察结果                                                                                                     |
+| --------------------- | ---------- | -------------------------------------------------------------------------------------------------------------- |
+| Windows x64 桌面版    | 可用测试版 | 覆盖安装、多 CLI 会话、文件浏览、更新检查、定时任务管理                                                        |
+| macOS arm64           | 构建预览   | CI 可构建；签名、公证和真机交互未完成                                                                          |
+| CLI 会话              | 已支持     | Claude Code、Codex、Agy 独立 PTY；WebView 重载后恢复标签并管理存活进程                                         |
+| 项目文件              | 已支持     | 按需目录树、只读文本预览、刷新、系统资源管理器                                                                 |
+| 定时任务              | 已支持     | Agent 会话内创建；查看/暂停/立即运行/停止/删除；兼容 rc.7/rc.8 记录                                            |
+| 主任务账本            | 已支持     | 单占用、待核实恢复、人工完成后释放                                                                             |
+| 第一版 Agent 工作区   | 待验收     | 源码版 Tauri 已完成 1100×720 首屏和真实 Claude 会话启停主路径；最小窗口、真实输入/审批与任务端到端验收仍未完成 |
+| 自更新                | 已支持     | 按当前版本自动选择通道、GitHub SHA-256 校验、退出后再安装                                                      |
+| 公共仓库门面          | 已支持     | MIT 许可、下载入口、截图、贡献和安全说明                                                                       |
+| 安全边界修复          | 质量门通过 | 会话项目登记授权与 Agy MCP 原子写入已修改，Windows/macOS CI 已验证                                             |
+| Phase 3b Daemon 看板  | 已合入     | 看板 SQLite 持有权与 Board RPC 已迁入 `agenttermd`；Tauri 保留登记项目与路径安全边界并经 loopback RPC 调用     |
+| U1 看板前端对齐       | 已合入     | 紧凑卡片、右侧详情抽屉、Worktree 并行总览、统一事件/批注时间线与 IME 防误触已完成                              |
+| U2 WS 看板事件        | 已合入     | Tauri Rust 订阅 daemon `/ws` 并转发 revision/resync；看板无轮询，按单调 revision 静默恢复权威快照              |
+| U3 Diff 交付联动      | 已合入     | 看板抽屉与时间线可携 Worktree/批注行号进入既有 Diff、批注、Commit、Push 与 Draft PR 面板，返回保留任务上下文   |
+| Phase 4a 工作流控制面 | 开发中     | SQLite 持久化工作流图、受控 RPC/CAS/人工门禁与本地配对 daemon CLI 已接线；前端画布留作 Phase 4b                |
 
 产品工作使用 `P-xx`，基础设施切片使用 `I-xx`，避免一个编号对应两项能力。
 
@@ -59,13 +60,15 @@ Phase 3b 已把 SQLite 持有权、迁移与 Board RPC 收口到 `agenttermd`：
 
 U2 已由 PR #136 合入 `main`：Tauri Rust 线程订阅 daemon `/ws` 并向 WebView 转发 revision/resync；前端移除 1 秒轮询，按单调 revision 静默拉取 `board_snapshot`，拉取期间的新 revision 自动补拉。
 
-当前 `codex/ui-board-worktree-review-link` 分支按 [看板与工作区前端对齐决策](decisions/workspace-board-design-alignment.md) 推进 U3：从看板抽屉直接打开活跃 Worktree 的既有 Diff/交付面板，从结构化批注定位文件和行，返回看板时恢复选中的任务抽屉。PTY/ACP 子进程托管、公网 Relay 和移动端真机联调不在本切片。
+U3 已由 PR #137 合入 `main`：从看板抽屉可直接打开活跃 Worktree 的既有 Diff/交付面板，从结构化批注定位文件和行，返回看板时恢复选中的任务抽屉。
+
+当前 `codex/phase4a-workflow-graph-cli` 分支推进 [控制面演进 RFC](decisions/agentterm-control-plane-evolution-rfc.md) 的 Phase 4a：在现有 SQLite WAL 存放和 daemon 控制面上增加 `session` / `bot` 工作流图、受限边类型与方向权限、统一 revision CAS、人工放行门禁及受控 `agentterm` CLI。CLI 只连接同一用户目录下已配对的本地 daemon，不执行任意 shell，也不输出 token。前端工作流画布留作 Phase 4b；PTY/ACP 子进程托管、公网 Relay 和移动端真机联调不在本切片。
 
 ## 唯一下一项
 
-**完成第一版桌面 Agent 工作区：重做项目/会话左栏、中间真实 CLI 主舞台、默认任务上下文右栏和新建任务主路径；对齐 TaroBird 的清晰 Agent 交互，但不实现 Agent Bus、跨主机 handoff 或移动端。之后由 GitHub Actions Windows/macOS 质量门验证，并完成桌面主流程验收。**
+**完成 Phase 4a 的 GitHub Actions 双平台质量门与人工复查；通过后再按 RFC 进入 Phase 4b 前端工作流画布。**
 
-当前已完成首屏方向与启动台/任务右栏收敛切片，本地 `pnpm check` 14/14 通过；提交 `e47b235` 的 Windows/macOS GitHub Actions run `47465332576` attempt 2 通过；源码版 Tauri 已完成 1100×720 首屏和真实 Claude 会话启停主路径，最小窗口、真实输入/审批与任务端到端验收仍未完成。达到用户验收前不合并、不发布。后端队列/账本/evidence gate 保持现有边界，不再为终局扩展新状态；任何未知执行结果仍失败关闭。第一版未完成前不合并、不发布。
+Phase 4a 的自动化测试、构建和完整质量检查只在 GitHub Actions 执行。实现范围收敛在领域模型、SQLite repository、同步 daemon RPC 和本地受控 CLI；未通过人工复查前不合并，不把规划中的前端画布计作已完成能力。
 
 ## 历史入口
 

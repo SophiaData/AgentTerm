@@ -6,3 +6,4 @@ pub mod model;
 pub mod protocol;
 pub mod repository;
 pub mod traits;
+pub mod workflow;

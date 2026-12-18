@@ -44,6 +44,26 @@ AgentTerm 不读取或复制 CLI 账号凭据。Claude Code、Codex、Agy
 继续使用本机各自的原生配置、登录状态和权限策略，定时任务也不会替 Agent
 自动批准权限。
 
+## 受控 CLI
+
+`agentterm` 通过当前用户受保护的 daemon endpoint 和 Bearer token 连接本机
+`agenttermd`。它只提供 capability 声明的看板和工作流操作；工作流变更必须绑定
+`project`、`task`、`worktree`、`session` 与预期 `revision`。CLI 不执行任意 shell，
+也不会在输出或错误中打印 token。
+
+```bash
+agentterm status
+agentterm capabilities
+agentterm board snapshot
+agentterm workflow snapshot \
+  --project <project-id> --task <task-id> \
+  --worktree <worktree-id> --session <session-id>
+```
+
+`workflow upsert` 接收受校验的 JSON 图定义；`workflow advance` 只允许沿已保存、
+已授权且满足人工放行条件的边推进。过期 revision、跨项目绑定和未声明 capability
+都会以非零状态退出，并返回可读错误。
+
 ## 本地开发
 
 需要 Node.js 22.22.2+、pnpm、Rust 1.90+、Python 3，以及对应平台的 Tauri
