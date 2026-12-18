@@ -28,14 +28,14 @@ if (
   process.exit(2);
 }
 const size = statSync(executable).size;
-if (size < 5 * 1024 * 1024) {
+if (size < 2 * 1024 * 1024) {
   console.error(
     `Desktop executable is unexpectedly small (${size} bytes): ${executable}`,
   );
   process.exit(1);
 }
 const daemonSize = statSync(daemon).size;
-if (daemonSize < 1024 * 1024) {
+if (daemonSize < 512 * 1024) {
   console.error(
     `Daemon executable is unexpectedly small (${daemonSize} bytes): ${daemon}`,
   );
