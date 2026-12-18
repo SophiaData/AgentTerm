@@ -2250,7 +2250,7 @@ mod tests {
             let previous_phase = state.active.as_ref().unwrap().phase;
             let revision = previous_revision + 1;
             state.revision = revision;
-            state.active.as_mut().unwrap().phase = if revision % 2 == 0 {
+            state.active.as_mut().unwrap().phase = if revision.is_multiple_of(2) {
                 Phase::Running
             } else {
                 Phase::Verifying
