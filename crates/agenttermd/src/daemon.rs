@@ -747,6 +747,38 @@ mod tests {
         let event: agentterm_core::protocol::RpcEvent = serde_json::from_str(&event).unwrap();
         assert_eq!(event.method, agentterm_core::protocol::BOARD_CHANGED);
         assert_eq!(event.params["revision"], 1);
+
+        let second = rpc::handle_with_board(
+            agentterm_core::protocol::RpcRequest {
+                jsonrpc: "2.0".into(),
+                id: "create-second".into(),
+                method: agentterm_core::protocol::BOARD_TASK_CREATE.into(),
+                params: serde_json::json!({
+                    "task": {
+                        "id": "task-ws-2",
+                        "projectId": "project",
+                        "title": "WS 单调事件",
+                        "status": "Todo",
+                        "maxReviewRounds": 1,
+                        "reviewRound": 0,
+                        "humanApproved": false,
+                        "activeAttemptId": null,
+                        "writerLeaseId": null,
+                        "createdAt": 2,
+                        "updatedAt": 2
+                    }
+                }),
+            },
+            &rpc::new_state(),
+            Some(board.as_ref()),
+            "daemon-test",
+        );
+        assert!(second.error.is_none());
+        let second_event = socket.read().unwrap().into_text().unwrap();
+        let second_event: agentterm_core::protocol::RpcEvent =
+            serde_json::from_str(&second_event).unwrap();
+        assert_eq!(second_event.method, agentterm_core::protocol::BOARD_CHANGED);
+        assert_eq!(second_event.params["revision"], 2);
         socket.send(Message::Close(None)).unwrap();
         drop(socket);
         server.join().unwrap().unwrap();

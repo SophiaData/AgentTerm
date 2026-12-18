@@ -11,8 +11,19 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import BoardPanel from "./BoardPanel";
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
+type BoardChangedPayload = {
+  revision?: number | null;
+  resync?: boolean;
+};
+type BoardChangedHandler = (event: { payload: BoardChangedPayload }) => void;
+
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  listen: vi.fn(),
+  unlisten: vi.fn(),
+}));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
 
 const project = { id: "project-1", name: "Demo", path: "E:\\Demo" };
 const draft = {
@@ -146,17 +157,55 @@ const overviewSnapshot = {
     },
   ],
 };
+let boardChangedHandlers: BoardChangedHandler[] = [];
 
 beforeEach(() => {
   vi.clearAllMocks();
+  boardChangedHandlers = [];
   mocks.invoke.mockResolvedValue(snapshot);
+  mocks.listen.mockImplementation(
+    async (eventName: string, handler: BoardChangedHandler) => {
+      boardChangedHandlers.push(handler);
+      return () => {
+        boardChangedHandlers = boardChangedHandlers.filter(
+          (candidate) => candidate !== handler,
+        );
+        mocks.unlisten(eventName);
+      };
+    },
+  );
 });
 afterEach(() => cleanup());
 
-async function openTask() {
-  render(<BoardPanel projects={[project]} draft={draft} />);
+function emitBoardChanged(payload: BoardChangedPayload) {
+  for (const handler of [...boardChangedHandlers]) {
+    handler({ payload });
+  }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
+
+async function openBoard() {
+  const view = render(<BoardPanel projects={[project]} draft={draft} />);
   fireEvent.click(screen.getByRole("button", { name: "打开看板" }));
   await screen.findByText("实现看板");
+  await waitFor(() =>
+    expect(mocks.listen).toHaveBeenCalledWith(
+      "board:changed",
+      expect.any(Function),
+    ),
+  );
+  return view;
+}
+
+async function openTask() {
+  await openBoard();
   fireEvent.click(
     screen.getByRole("button", { name: /实现看板.*1 个 Worktree/ }),
   );
@@ -362,6 +411,130 @@ describe("BoardPanel", () => {
     expect(document.activeElement).toBe(
       document.getElementById("board-task-task-2"),
     );
+  });
+
+  it("silently refreshes the authoritative snapshot when board revision changes", async () => {
+    await openBoard();
+    mocks.invoke.mockClear();
+    const refresh = deferred<typeof snapshot>();
+    mocks.invoke.mockReturnValue(refresh.promise);
+
+    emitBoardChanged({ revision: 1, resync: false });
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(1));
+    expect(mocks.invoke).toHaveBeenCalledWith("board_snapshot", undefined);
+    expect(screen.getByRole("button", { name: "刷新看板" })).toBeTruthy();
+
+    refresh.resolve({
+      ...snapshot,
+      tasks: [{ ...snapshot.tasks[0], title: "服务端新状态" }],
+    });
+    expect(await screen.findByText("服务端新状态")).toBeTruthy();
+  });
+
+  it("ignores stale and duplicate revisions after the latest snapshot is applied", async () => {
+    await openBoard();
+    mocks.invoke.mockClear();
+    mocks.invoke.mockResolvedValue({
+      ...snapshot,
+      tasks: [{ ...snapshot.tasks[0], title: "版本 2" }],
+    });
+
+    emitBoardChanged({ revision: 2, resync: false });
+    expect(await screen.findByText("版本 2")).toBeTruthy();
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(1));
+    mocks.invoke.mockClear();
+
+    emitBoardChanged({ revision: 1, resync: false });
+    emitBoardChanged({ revision: 2, resync: false });
+    await Promise.resolve();
+    expect(mocks.invoke).not.toHaveBeenCalled();
+  });
+
+  it("queues one follow-up snapshot when a newer revision arrives during a pull", async () => {
+    await openBoard();
+    mocks.invoke.mockClear();
+    const first = deferred<typeof snapshot>();
+    const second = deferred<typeof snapshot>();
+    mocks.invoke
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+
+    emitBoardChanged({ revision: 3, resync: false });
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(1));
+    emitBoardChanged({ revision: 4, resync: false });
+    emitBoardChanged({ revision: 5, resync: false });
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+
+    first.resolve({
+      ...snapshot,
+      tasks: [{ ...snapshot.tasks[0], title: "版本 3" }],
+    });
+    expect(await screen.findByText("版本 3")).toBeTruthy();
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(2));
+
+    second.resolve({
+      ...snapshot,
+      tasks: [{ ...snapshot.tasks[0], title: "版本 5" }],
+    });
+    expect(await screen.findByText("版本 5")).toBeTruthy();
+  });
+
+  it("does not let an older silent response overwrite a newer manual refresh", async () => {
+    await openBoard();
+    mocks.invoke.mockClear();
+    const silent = deferred<typeof snapshot>();
+    const manual = deferred<typeof snapshot>();
+    const followUp = deferred<typeof snapshot>();
+    mocks.invoke
+      .mockReturnValueOnce(silent.promise)
+      .mockReturnValueOnce(manual.promise)
+      .mockReturnValueOnce(followUp.promise);
+
+    emitBoardChanged({ revision: 1, resync: false });
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "刷新看板" }));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(2));
+    manual.resolve({
+      ...snapshot,
+      tasks: [{ ...snapshot.tasks[0], title: "手动刷新结果" }],
+    });
+    expect(await screen.findByText("手动刷新结果")).toBeTruthy();
+
+    silent.resolve({
+      ...snapshot,
+      tasks: [{ ...snapshot.tasks[0], title: "过期静默结果" }],
+    });
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(3));
+    expect(screen.getByText("手动刷新结果")).toBeTruthy();
+    expect(screen.queryByText("过期静默结果")).toBeNull();
+
+    followUp.resolve({
+      ...snapshot,
+      tasks: [{ ...snapshot.tasks[0], title: "补拉后的权威结果" }],
+    });
+    expect(await screen.findByText("补拉后的权威结果")).toBeTruthy();
+  });
+
+  it("refreshes on a reconnection resync signal without a revision", async () => {
+    await openBoard();
+    mocks.invoke.mockClear();
+    mocks.invoke.mockResolvedValue({
+      ...snapshot,
+      tasks: [{ ...snapshot.tasks[0], title: "重连后快照" }],
+    });
+
+    emitBoardChanged({ resync: true });
+    expect(await screen.findByText("重连后快照")).toBeTruthy();
+    expect(mocks.invoke).toHaveBeenCalledWith("board_snapshot", undefined);
+  });
+
+  it("unsubscribes the board event listener when unmounted", async () => {
+    const view = await openBoard();
+    view.unmount();
+
+    expect(mocks.unlisten).toHaveBeenCalledWith("board:changed");
+    expect(boardChangedHandlers).toHaveLength(0);
   });
 
   it("does not submit or close while an input is in IME composition", async () => {
