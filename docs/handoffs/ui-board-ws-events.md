@@ -21,6 +21,6 @@
 
 ## 验证
 
-- Draft PR：[PR #136](https://github.com/SophiaData/AgentTerm/pull/136)。
+- PR：[PR #136](https://github.com/SophiaData/AgentTerm/pull/136)，已合入 `main`，merge commit `07ce63c`。
 - 最终实现提交 `236d502` 的 GitHub Actions run `50308402905` 全绿：`changes` 3 秒、`frontend` 45 秒、`rust-windows` 2 分 08 秒、`quality (macos-latest)` 2 分 42 秒。
-- 当前状态为待人工复查；未经批准不合并。
+- 人工复查通过后由用户授权合并。

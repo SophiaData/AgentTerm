@@ -1,13 +1,26 @@
-import { useCallback, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Project } from "../projects/types";
 import type { ActiveSession } from "../terminal/useLauncher";
 import type { ToolStatus } from "../tools/types";
-import type { WorktreeReview } from "./types";
+import type {
+  DiffLine,
+  WorktreeReview,
+  WorktreeReviewLocation,
+  WorktreeReviewTarget,
+} from "./types";
 
 type Props = {
   project: Project;
   currentSession: ActiveSession | null;
+  target?: WorktreeReviewTarget | null;
   onClose: () => void;
   onNotice: (message: string) => void;
   tools: ToolStatus[];
@@ -23,15 +36,36 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function isImeComposing(event: ReactKeyboardEvent<HTMLElement>): boolean {
+  return event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+}
+
+function lineSide(line: DiffLine): "old" | "new" {
+  return line.newLine ? "new" : "old";
+}
+
+function lineHasSide(line: DiffLine, side: "old" | "new"): boolean {
+  return side === "old" ? line.oldLine != null : line.newLine != null;
+}
+
+function highlightedLineNumber(line: DiffLine, side?: "old" | "new") {
+  return side === "old"
+    ? line.oldLine
+    : side === "new"
+      ? line.newLine
+      : (line.newLine ?? line.oldLine);
+}
+
 export default function WorktreeReviewPanel({
   project,
   currentSession,
+  target = null,
   onClose,
   onNotice,
   tools,
   onStartHandoff,
 }: Props) {
-  const [taskId, setTaskId] = useState("review");
+  const [taskId, setTaskId] = useState(target?.worktreeId ?? "review");
   const [review, setReview] = useState<WorktreeReview | null>(null);
   const [loading, setLoading] = useState(false);
   const [annotation, setAnnotation] = useState<{
@@ -44,34 +78,92 @@ export default function WorktreeReviewPanel({
   const [prTitle, setPrTitle] = useState("AgentTerm 工作项");
   const [prBody, setPrBody] = useState("## 变更\n\n请补充测试和验收结果。 ");
   const [removeArmed, setRemoveArmed] = useState(false);
+  const [highlight, setHighlight] = useState<WorktreeReviewLocation | null>(
+    target?.location ?? null,
+  );
+  const panelRef = useRef<HTMLElement | null>(null);
+  const highlightedLineRef = useRef<HTMLButtonElement | null>(null);
+  const openedRequest = useRef<number | null>(null);
 
-  const refresh = useCallback(async () => {
-    if (!currentSession) {
-      onNotice("请先打开一个会话，Worktree 写者租约需要绑定到当前会话");
-      return;
-    }
-    setLoading(true);
-    try {
-      const existing = await invoke<WorktreeReview | null>(
-        "worktree_open_or_create",
-        {
+  const openReview = useCallback(
+    async (taskKey: string, attachedTarget?: WorktreeReviewTarget) => {
+      if (!currentSession) {
+        onNotice("请先打开一个会话，Worktree 写者租约需要绑定到当前会话");
+        return;
+      }
+      setLoading(true);
+      try {
+        const args: Record<string, unknown> = {
           projectId: project.id,
-          taskId,
+          taskId: taskKey,
           sessionId: currentSession.info.id,
-        },
-      );
-      setReview(existing);
-    } catch (error) {
-      onNotice(`读取 Worktree 失败：${errorText(error)}`);
-    } finally {
-      setLoading(false);
-    }
-  }, [currentSession?.info.id, onNotice, project.id, taskId]);
+          attachedWorktree: attachedTarget
+            ? {
+                id: attachedTarget.worktreeId,
+                path: attachedTarget.path,
+                branch: attachedTarget.branch,
+              }
+            : null,
+        };
+        const existing = await invoke<WorktreeReview | null>(
+          "worktree_open_or_create",
+          args,
+        );
+        setReview(existing);
+      } catch (error) {
+        onNotice(`读取 Worktree 失败：${errorText(error)}`);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [currentSession?.info.id, onNotice, project.id],
+  );
+
+  const refresh = useCallback(
+    () =>
+      openReview(taskId, target?.worktreeId === taskId ? target : undefined),
+    [openReview, target, taskId],
+  );
+
+  useEffect(() => {
+    // External targets come only from an explicit Board action; editing taskId
+    // remains inert until the user clicks the open or refresh button.
+    if (!target) return;
+    panelRef.current?.focus();
+    if (openedRequest.current === target.requestId) return;
+    setTaskId(target.worktreeId);
+    setAnnotation(null);
+    setHighlight(target.location ?? null);
+    if (!currentSession) return;
+    openedRequest.current = target.requestId;
+    void openReview(target.worktreeId, target);
+  }, [currentSession, openReview, target]);
+
+  useEffect(() => {
+    const line = highlightedLineRef.current;
+    if (!highlight || !line) return;
+    line.scrollIntoView?.({ block: "center" });
+    line.focus({ preventScroll: true });
+  }, [highlight, review]);
 
   const files = review?.files ?? [];
   const untrackedFiles = review?.untrackedFiles ?? [];
   const annotationCount = review?.annotations.length ?? 0;
   const archived = review?.worktree.status === "archived";
+  const highlightedFile = highlight
+    ? files.find((file) => file.path === highlight.filePath)
+    : undefined;
+  const highlightedLine = highlight
+    ? highlightedFile?.hunks
+        .flatMap((hunk) => hunk.lines)
+        .find(
+          (line) =>
+            highlightedLineNumber(line, highlight.side) === highlight.line &&
+            (!highlight.side || lineHasSide(line, highlight.side)),
+        )
+    : undefined;
+  const highlightedUntracked =
+    highlight?.filePath && untrackedFiles.includes(highlight.filePath);
   const currentAnnotation = useMemo(
     () =>
       annotation
@@ -196,10 +288,25 @@ export default function WorktreeReviewPanel({
     }
   };
 
+  function handleKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
+    if (
+      isImeComposing(event) &&
+      (event.key === "Enter" || event.key === "Escape")
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (event.key === "Escape") onClose();
+  }
+
   return (
     <aside
+      ref={panelRef}
       className="workspace-records worktree-review-panel"
       aria-label="Worktree 审阅"
+      tabIndex={-1}
+      onKeyDown={handleKeyDown}
     >
       <div className="workspace-records-heading">
         <div className="workspace-records-title">
@@ -232,7 +339,9 @@ export default function WorktreeReviewPanel({
         >
           {loading
             ? "准备中…"
-            : review?.worktree.branch === `agent/${taskId}`
+            : review &&
+                (review.worktree.branch === `agent/${taskId}` ||
+                  target?.worktreeId === taskId)
               ? "刷新 Diff"
               : "打开/创建 Worktree"}
         </button>
@@ -323,6 +432,17 @@ export default function WorktreeReviewPanel({
             {files.length} 个文件 · {untrackedFiles.length} 个未跟踪新增文件 ·{" "}
             {annotationCount} 条批注
           </div>
+          {highlight ? (
+            <p className="worktree-highlight-summary" role="status">
+              {highlightedLine
+                ? `已定位 ${highlight.filePath}:${highlight.line}`
+                : highlightedFile
+                  ? `已打开 ${highlight.filePath}，当前 Diff 未包含第 ${highlight.line} 行`
+                  : highlightedUntracked
+                    ? `${highlight.filePath} 是未跟踪文件，当前没有行级 Diff`
+                    : `当前 Diff 不包含 ${highlight.filePath}`}
+            </p>
+          ) : null}
           {untrackedFiles.length ? (
             <section
               className="worktree-untracked-files"
@@ -331,7 +451,12 @@ export default function WorktreeReviewPanel({
               <h3>未跟踪新增文件</h3>
               <ul>
                 {untrackedFiles.map((path) => (
-                  <li key={path}>
+                  <li
+                    key={path}
+                    className={
+                      highlight?.filePath === path ? "is-target-file" : ""
+                    }
+                  >
                     <code>{path}</code>
                   </li>
                 ))}
@@ -341,26 +466,52 @@ export default function WorktreeReviewPanel({
           <div className="worktree-diff-list">
             {files.length ? (
               files.map((file) => (
-                <section key={file.path} className="worktree-diff-file">
+                <section
+                  key={file.path}
+                  className={`worktree-diff-file${
+                    highlight?.filePath === file.path ? " is-target-file" : ""
+                  }`}
+                >
                   <h3>{file.path}</h3>
                   {file.hunks.map((hunk) => (
                     <div key={hunk.header} className="worktree-diff-hunk">
                       <code>{hunk.header}</code>
                       {hunk.lines.map((line, index) => {
                         const lineNumber = line.newLine ?? line.oldLine ?? 0;
+                        const side = lineSide(line);
+                        const isHighlighted =
+                          highlight !== null &&
+                          highlightedLineNumber(line, highlight.side) ===
+                            highlight.line &&
+                          file.path === highlight.filePath &&
+                          (!highlight.side ||
+                            lineHasSide(line, highlight.side));
                         return (
                           <button
                             type="button"
                             key={`${hunk.header}-${index}`}
-                            className={`worktree-diff-line is-${line.kind}`}
-                            onClick={() =>
-                              lineNumber > 0 &&
-                              setAnnotation({
-                                path: file.path,
-                                line: lineNumber,
-                                side: line.newLine ? "new" : "old",
-                              })
+                            ref={isHighlighted ? highlightedLineRef : undefined}
+                            aria-current={
+                              isHighlighted ? "location" : undefined
                             }
+                            className={`worktree-diff-line is-${line.kind}${
+                              isHighlighted ? " is-target-line" : ""
+                            }`}
+                            onClick={() => {
+                              if (lineNumber > 0) {
+                                const selected = {
+                                  path: file.path,
+                                  line: lineNumber,
+                                  side,
+                                };
+                                setAnnotation(selected);
+                                setHighlight({
+                                  filePath: selected.path,
+                                  line: selected.line,
+                                  side: selected.side,
+                                });
+                              }
+                            }}
                           >
                             <span>{line.oldLine ?? ""}</span>
                             <span>{line.newLine ?? ""}</span>
@@ -403,7 +554,7 @@ export default function WorktreeReviewPanel({
                 </button>
                 <button
                   type="button"
-                  className="primary-button"
+                  className="ghost-button"
                   disabled={!annotationText.trim()}
                   onClick={() => void addAnnotation()}
                 >
@@ -480,6 +631,21 @@ export default function WorktreeReviewPanel({
                 </button>
               ))}
           </div>
+        </>
+      ) : target ? (
+        <>
+          <div className="worktree-review-meta">
+            <strong>{target.branch}</strong>
+            <span>{loading ? "正在打开" : "等待项目会话"}</span>
+            <small title={target.path}>{target.path}</small>
+          </div>
+          <p className="worktree-review-empty">
+            {loading
+              ? "正在载入 Worktree Diff 与批注。"
+              : currentSession
+                ? "Worktree 尚未打开，请使用上方按钮重试。"
+                : "该项目当前没有运行中的会话，打开会话后可从看板再次进入。"}
+          </p>
         </>
       ) : (
         <p className="worktree-review-empty">

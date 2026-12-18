@@ -10,6 +10,7 @@ import {
   activeAttemptFor,
   isAwaitingHumanReview,
 } from "./types";
+import type { WorktreeReviewRequest } from "../worktree/types";
 
 const BOARD_STATUSES: BoardStatus[] = [
   "Todo",
@@ -47,13 +48,21 @@ function groupByTask<T extends { taskId: string }>(
 export default function BoardPanel({
   projects,
   draft,
+  initialSelectedTaskId = null,
+  onSelectedTaskChange,
+  onOpenWorktreeReview,
 }: {
   projects: Project[];
   draft: PlanInput;
+  initialSelectedTaskId?: string | null;
+  onSelectedTaskChange?: (taskId: string | null) => void;
+  onOpenWorktreeReview: (request: WorktreeReviewRequest) => void;
 }) {
   const [snapshot, setSnapshot] = useState<BoardSnapshot | null>(null);
-  const [expanded, setExpanded] = useState(false);
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(Boolean(initialSelectedTaskId));
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(
+    initialSelectedTaskId,
+  );
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -69,6 +78,14 @@ export default function BoardPanel({
   const pendingResync = useRef(false);
   const drainSilentRef = useRef<() => void>(() => {});
   const snapshotSignature = useRef("");
+
+  const selectTask = useCallback(
+    (taskId: string | null) => {
+      setSelectedTaskId(taskId);
+      onSelectedTaskChange?.(taskId);
+    },
+    [onSelectedTaskChange],
+  );
 
   const applySnapshot = useCallback((next: BoardSnapshot) => {
     const signature = JSON.stringify(next);
@@ -201,9 +218,9 @@ export default function BoardPanel({
       snapshot &&
       !snapshot.tasks.some((task) => task.id === selectedTaskId)
     ) {
-      setSelectedTaskId(null);
+      selectTask(null);
     }
-  }, [selectedTaskId, snapshot]);
+  }, [selectedTaskId, selectTask, snapshot]);
 
   async function mutate(
     command: string,
@@ -291,7 +308,7 @@ export default function BoardPanel({
     const card = document.getElementById(`board-task-${taskId}`);
     card?.focus();
     card?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-    setSelectedTaskId(taskId);
+    selectTask(taskId);
   }
 
   return (
@@ -422,7 +439,7 @@ export default function BoardPanel({
                           attention ? " has-attention" : ""
                         }`}
                         aria-pressed={selectedTaskId === task.id}
-                        onClick={() => setSelectedTaskId(task.id)}
+                        onClick={() => selectTask(task.id)}
                       >
                         <strong className="board-card-title" title={task.title}>
                           {task.title}
@@ -466,7 +483,16 @@ export default function BoardPanel({
               events={selectedEvents}
               busy={busy}
               mutate={mutate}
-              onClose={() => setSelectedTaskId(null)}
+              onOpenWorktree={(worktree, location) =>
+                onOpenWorktreeReview({
+                  projectId: selectedTask.projectId,
+                  worktreeId: worktree.id,
+                  path: worktree.path,
+                  branch: worktree.branch,
+                  location,
+                })
+              }
+              onClose={() => selectTask(null)}
             />
           ) : null}
         </div>

@@ -194,6 +194,25 @@ describe("App interactions", () => {
     expect(close).toHaveBeenCalledWith(session.info.id);
   });
 
+  it("keeps Worktree review and task context side panels mutually exclusive", async () => {
+    mockLauncher();
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "Worktree" }));
+    expect(
+      screen.getByRole("complementary", { name: "Worktree 审阅" }),
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "任务" }));
+    expect(
+      screen.queryByRole("complementary", { name: "Worktree 审阅" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("complementary", { name: "任务上下文与交付" }),
+    ).toBeTruthy();
+  });
+
   it("shows the authoritative update result", async () => {
     mockLauncher();
     invoke.mockResolvedValueOnce(emptyWorkbenchSnapshot).mockResolvedValueOnce({

@@ -8,6 +8,7 @@ import {
 import type { Project } from "./projects/types";
 import { displayPath } from "./projects/displayPath";
 import BoardPanel from "./board/BoardPanel";
+import type { WorktreeReviewRequest } from "./worktree/types";
 import type { SessionInfo } from "./terminal/types";
 import {
   acceptSnapshot,
@@ -1380,6 +1381,9 @@ export default function TaskWorkbench({
   onAddProject,
   onRefreshProjects,
   currentSession,
+  initialBoardTaskId,
+  onBoardTaskSelected,
+  onOpenWorktreeReview,
 }: {
   projects: Project[];
   projectBusy: boolean;
@@ -1389,6 +1393,9 @@ export default function TaskWorkbench({
   onAddProject: () => void;
   onRefreshProjects: () => void;
   currentSession: SessionInfo | null;
+  initialBoardTaskId?: string | null;
+  onBoardTaskSelected?: (taskId: string | null) => void;
+  onOpenWorktreeReview: (request: WorktreeReviewRequest) => void;
 }) {
   const [view, setView] = useState<WorkbenchView | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
@@ -1610,7 +1617,13 @@ export default function TaskWorkbench({
             ? `最近核对 ${updated} · 返回窗口时自动核对`
             : "等待读取任务"}
       </p>
-      <BoardPanel projects={projects} draft={draft} />
+      <BoardPanel
+        projects={projects}
+        draft={draft}
+        initialSelectedTaskId={initialBoardTaskId}
+        onSelectedTaskChange={onBoardTaskSelected}
+        onOpenWorktreeReview={onOpenWorktreeReview}
+      />
       {pollExpired && (
         <p className="feedback feedback-error" role="status">
           自动轮询已达到 1900 秒上限并停止，请手动点击“刷新状态”重新核对。

@@ -1378,6 +1378,15 @@ h2 {
   font-size: 12px;
 }
 
+.worktree-diff-file.is-target-file h3 {
+  box-shadow: inset 2px 0 0 var(--at-accent);
+  background: color-mix(
+    in srgb,
+    var(--at-accent) 10%,
+    var(--at-surface-raised)
+  );
+}
+
 .worktree-diff-hunk > code {
   display: block;
   padding: 5px 10px;
@@ -1405,6 +1414,21 @@ h2 {
   background: rgba(118, 168, 255, 0.12);
 }
 
+.worktree-diff-line.is-target-line {
+  box-shadow: inset 2px 0 0 var(--at-accent);
+  background: color-mix(
+    in srgb,
+    var(--at-accent) 16%,
+    var(--at-surface-sunken)
+  );
+}
+
+.worktree-diff-line:focus-visible,
+.board-timeline-location:focus-visible {
+  outline: 2px solid var(--at-focus-ring);
+  outline-offset: 2px;
+}
+
 .worktree-diff-line span {
   color: var(--text-muted, #788395);
   text-align: right;
@@ -1423,6 +1447,22 @@ h2 {
 .worktree-review-empty {
   padding: 16px;
   color: var(--text-muted, #98a2b3);
+}
+
+.worktree-highlight-summary {
+  margin: 8px 16px 0;
+  color: var(--at-text-secondary);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.worktree-untracked-files li.is-target-file {
+  border-left: 2px solid var(--at-accent);
+  background: color-mix(
+    in srgb,
+    var(--at-accent) 10%,
+    var(--at-surface-sunken)
+  );
 }
 
 .worktree-annotation-editor {
@@ -5597,6 +5637,26 @@ h2 {
   overflow-wrap: anywhere;
 }
 
+.board-timeline-location {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--at-accent);
+  font: inherit;
+  font-family:
+    "SFMono-Regular", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  overflow-wrap: anywhere;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--at-accent) 55%, transparent);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.board-timeline-location:hover {
+  color: var(--at-text-primary);
+}
+
 .board-timeline-role {
   margin-left: 6px;
   color: var(--at-status-warning);
@@ -5695,6 +5755,27 @@ h2 {
 .board-detail-scroll::-webkit-scrollbar-thumb,
 .board-columns::-webkit-scrollbar-thumb,
 .board-timeline::-webkit-scrollbar-thumb {
+  border-radius: var(--at-radius-pill);
+  background: var(--at-border-strong);
+}
+
+.worktree-review-panel,
+.worktree-diff-list,
+.worktree-saved-annotations {
+  scrollbar-width: thin;
+  scrollbar-color: var(--at-border-strong) transparent;
+}
+
+.worktree-review-panel::-webkit-scrollbar,
+.worktree-diff-list::-webkit-scrollbar,
+.worktree-saved-annotations::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.worktree-review-panel::-webkit-scrollbar-thumb,
+.worktree-diff-list::-webkit-scrollbar-thumb,
+.worktree-saved-annotations::-webkit-scrollbar-thumb {
   border-radius: var(--at-radius-pill);
   background: var(--at-border-strong);
 }

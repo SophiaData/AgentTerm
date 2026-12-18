@@ -12,6 +12,7 @@ import type {
   WorktreeRecord,
 } from "./types";
 import { activeAttemptFor, isAwaitingHumanReview } from "./types";
+import type { WorktreeReviewLocation } from "../worktree/types";
 
 type FormKind = "worktree" | "comment" | "event" | "steer" | null;
 
@@ -27,6 +28,7 @@ export default function BoardDetailDrawer({
   events,
   busy,
   mutate,
+  onOpenWorktree,
   onClose,
 }: {
   task: BoardTask;
@@ -40,6 +42,10 @@ export default function BoardDetailDrawer({
     args: Record<string, unknown>,
     success?: string,
   ) => Promise<boolean>;
+  onOpenWorktree: (
+    worktree: WorktreeRecord,
+    location?: WorktreeReviewLocation,
+  ) => void;
   onClose: () => void;
 }) {
   const [form, setForm] = useState<FormKind>(null);
@@ -63,6 +69,11 @@ export default function BoardDetailDrawer({
   const needsHumanAction = isAwaitingHumanReview(task);
   const showReviewerActions =
     activeAttempt?.role === "Reviewer" || task.status === "InReview";
+  const activeWorktreeIds = new Set(
+    worktrees
+      .filter((worktree) => !worktree.archived)
+      .map((worktree) => worktree.id),
+  );
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
     if (
@@ -205,6 +216,18 @@ export default function BoardDetailDrawer({
     setForm("comment");
   }
 
+  function openComment(comment: ReviewComment) {
+    const worktree = worktrees.find(
+      (candidate) => candidate.id === comment.worktreeId && !candidate.archived,
+    );
+    if (!worktree) return;
+    onOpenWorktree(worktree, {
+      filePath: comment.filePath,
+      line: comment.line,
+      side: comment.side === "old" ? "old" : "new",
+    });
+  }
+
   return (
     <aside
       className="board-detail-drawer"
@@ -251,12 +274,23 @@ export default function BoardDetailDrawer({
                     <strong title={worktree.branch}>{worktree.branch}</strong>
                     <small title={worktree.path}>{worktree.path}</small>
                     <span>
-                      {worktree.writerLeaseId
-                        ? `写者 ${worktree.writerLeaseId}`
-                        : "写者空闲"}
+                      {worktree.archived
+                        ? "已归档 · 只读"
+                        : worktree.writerLeaseId
+                          ? `写者 ${worktree.writerLeaseId}`
+                          : "写者空闲"}
                     </span>
                   </div>
                   <div className="board-inline-actions">
+                    {worktree.archived ? null : (
+                      <button
+                        type="button"
+                        className="ghost-button"
+                        onClick={() => onOpenWorktree(worktree)}
+                      >
+                        打开 Diff / 交付
+                      </button>
+                    )}
                     {worktree.writerLeaseId ? (
                       <button
                         type="button"
@@ -568,7 +602,12 @@ export default function BoardDetailDrawer({
               <strong>＋ 添加事件</strong>
             </button>
           ) : null}
-          <BoardTimeline comments={comments} events={events} />
+          <BoardTimeline
+            comments={comments}
+            events={events}
+            activeWorktreeIds={activeWorktreeIds}
+            onOpenComment={openComment}
+          />
           {comments.length > 0 && worktrees.length > 0 ? (
             <button
               type="button"

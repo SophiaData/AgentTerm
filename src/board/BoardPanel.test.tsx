@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   listen: vi.fn(),
   unlisten: vi.fn(),
+  openWorktreeReview: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
@@ -192,7 +193,13 @@ function deferred<T>() {
 }
 
 async function openBoard() {
-  const view = render(<BoardPanel projects={[project]} draft={draft} />);
+  const view = render(
+    <BoardPanel
+      projects={[project]}
+      draft={draft}
+      onOpenWorktreeReview={mocks.openWorktreeReview}
+    />,
+  );
   fireEvent.click(screen.getByRole("button", { name: "打开看板" }));
   await screen.findByText("实现看板");
   await waitFor(() =>
@@ -347,7 +354,13 @@ describe("BoardPanel", () => {
 
   it("collapses empty worktree, comment and event sections into one-line add entries", async () => {
     mocks.invoke.mockResolvedValue(emptySnapshot);
-    render(<BoardPanel projects={[project]} draft={draft} />);
+    render(
+      <BoardPanel
+        projects={[project]}
+        draft={draft}
+        onOpenWorktreeReview={mocks.openWorktreeReview}
+      />,
+    );
     fireEvent.click(screen.getByRole("button", { name: "打开看板" }));
     await screen.findByText("暂无活跃 Worktree");
     fireEvent.click(
@@ -373,7 +386,13 @@ describe("BoardPanel", () => {
 
   it("requires a worktree before opening the comment form", async () => {
     mocks.invoke.mockResolvedValue(emptySnapshot);
-    render(<BoardPanel projects={[project]} draft={draft} />);
+    render(
+      <BoardPanel
+        projects={[project]}
+        draft={draft}
+        onOpenWorktreeReview={mocks.openWorktreeReview}
+      />,
+    );
     fireEvent.click(screen.getByRole("button", { name: "打开看板" }));
     await screen.findByText("暂无活跃 Worktree");
     fireEvent.click(
@@ -391,9 +410,97 @@ describe("BoardPanel", () => {
     expect(within(drawer).queryByLabelText("批注内容")).toBeNull();
   });
 
+  it("opens an active Worktree review with its project, branch and path", async () => {
+    const drawer = await openTask();
+    fireEvent.click(
+      within(drawer).getByRole("button", { name: "打开 Diff / 交付" }),
+    );
+
+    expect(mocks.openWorktreeReview).toHaveBeenCalledWith({
+      projectId: "project-1",
+      worktreeId: "wt-1",
+      path: "E:\\Demo\\.worktree",
+      branch: "agent/board",
+      location: undefined,
+    });
+  });
+
+  it("opens the matching diff line from an active Worktree comment", async () => {
+    const drawer = await openTask();
+    fireEvent.click(
+      within(drawer).getByRole("button", {
+        name: "打开 src/lib.rs:4 的 Diff",
+      }),
+    );
+
+    expect(mocks.openWorktreeReview).toHaveBeenCalledWith({
+      projectId: "project-1",
+      worktreeId: "wt-1",
+      path: "E:\\Demo\\.worktree",
+      branch: "agent/board",
+      location: {
+        filePath: "src/lib.rs",
+        line: 4,
+        side: "new",
+      },
+    });
+  });
+
+  it("does not offer a review link for an archived Worktree", async () => {
+    mocks.invoke.mockResolvedValue({
+      ...snapshot,
+      worktrees: [
+        {
+          ...snapshot.worktrees[0],
+          archived: true,
+        },
+      ],
+    });
+    await openBoard();
+    fireEvent.click(
+      screen.getByRole("button", { name: /实现看板.*0 个 Worktree/ }),
+    );
+    const drawer = await screen.findByRole("dialog", {
+      name: "实现看板 任务详情",
+    });
+
+    expect(within(drawer).getByText("已归档 · 只读")).toBeTruthy();
+    expect(
+      within(drawer).queryByRole("button", {
+        name: "打开 src/lib.rs:4 的 Diff",
+      }),
+    ).toBeNull();
+    expect(
+      within(drawer).queryByRole("button", { name: "打开 Diff / 交付" }),
+    ).toBeNull();
+    expect(within(drawer).getByText("src/lib.rs:4")).toBeTruthy();
+  });
+
+  it("restores the selected task drawer from the board context", async () => {
+    render(
+      <BoardPanel
+        projects={[project]}
+        draft={draft}
+        initialSelectedTaskId="task-1"
+        onOpenWorktreeReview={mocks.openWorktreeReview}
+      />,
+    );
+
+    expect(
+      await screen.findByRole("dialog", { name: "实现看板 任务详情" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "刷新看板" })).toBeTruthy();
+  });
+
   it("shows active worktree ownership and opens the matching task with focus", async () => {
     mocks.invoke.mockResolvedValue(overviewSnapshot);
-    render(<BoardPanel projects={[project]} draft={draft} />);
+    render(
+      <BoardPanel
+        projects={[project]}
+        draft={draft}
+        onOpenWorktreeReview={mocks.openWorktreeReview}
+      />,
+    );
     fireEvent.click(screen.getByRole("button", { name: "打开看板" }));
     await screen.findByText("阻塞项");
     const overview = screen.getByLabelText("Worktree 并行总览");
