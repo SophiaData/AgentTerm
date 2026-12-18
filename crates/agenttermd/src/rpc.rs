@@ -13,8 +13,8 @@ use agentterm_core::model::{
 };
 use agentterm_core::protocol::{self, RpcError, RpcEvent, RpcRequest, RpcResponse, RpcResult};
 use agentterm_core::repository::{
-    AttemptRecord, BoardSnapshot, BoardStatus, BoardTask, RepositoryError, ReviewComment,
-    SqliteBoardRepository, TaskEvent, WorktreeRecord,
+    AttemptRecord, BoardRepository, BoardSnapshot, BoardStatus, BoardTask, RepositoryError,
+    ReviewComment, SqliteBoardRepository, TaskEvent, WorktreeRecord,
 };
 use serde::Deserialize;
 
