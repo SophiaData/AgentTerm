@@ -155,6 +155,10 @@ pub fn run() {
             if let Err(error) = daemon_client::ensure_running() {
                 eprintln!("AgentTerm could not auto-start agenttermd: {error}");
             }
+            let board_subscription =
+                daemon_client::DaemonBoardSubscription::start(app.handle().clone())
+                    .map_err(std::io::Error::other)?;
+            app.manage(board_subscription);
 
             // Fixed existing OS data directory: projects and windows cannot
             // select separate ledgers. No directory or ledger is auto-created.
@@ -264,6 +268,8 @@ pub fn run() {
                 if let Some(ticker_stop) = app.try_state::<SchedulerTickerStop>() {
                     ticker_stop.stop();
                 }
+                app.state::<daemon_client::DaemonBoardSubscription>()
+                    .shutdown();
                 app.state::<schedule_mcp::ScheduleMcp>().cleanup();
             }
         });

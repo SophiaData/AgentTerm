@@ -2,13 +2,26 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::thread;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
+use agentterm_core::limits::MAX_RPC_BYTES;
+use agentterm_core::protocol::{self, RpcEvent, RpcRequest, RpcResponse};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use tauri::Emitter;
+use tungstenite::client::IntoClientRequest;
+use tungstenite::http::HeaderValue;
+use tungstenite::protocol::{Message, WebSocket, WebSocketConfig};
 
 const START_WAIT_ATTEMPTS: usize = 40;
+const BOARD_CHANGED_EVENT: &str = "board:changed";
+const RECONNECT_INITIAL: Duration = Duration::from_millis(250);
+const RECONNECT_MAX: Duration = Duration::from_secs(5);
+const RECONNECT_STABLE: Duration = Duration::from_secs(5);
+const SOCKET_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,6 +30,264 @@ pub struct DaemonStatus {
     pub address: String,
     pub daemon_id: Option<String>,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardChangedEvent {
+    pub revision: Option<u64>,
+    pub resync: bool,
+}
+
+pub struct DaemonBoardSubscription {
+    stop: Arc<AtomicBool>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl DaemonBoardSubscription {
+    pub fn start(app: tauri::AppHandle) -> std::io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let thread = thread::Builder::new()
+            .name("agentterm-board-ws".to_string())
+            .spawn(move || {
+                let sink = TauriBoardEventSink { app };
+                run_board_subscription(
+                    connect_daemon_board,
+                    &sink,
+                    &thread_stop,
+                    RECONNECT_INITIAL,
+                    RECONNECT_MAX,
+                );
+            })?;
+        Ok(Self {
+            stop,
+            thread: Mutex::new(Some(thread)),
+        })
+    }
+
+    pub fn shutdown(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self
+            .thread
+            .lock()
+            .expect("board subscription thread lock poisoned")
+            .take()
+        {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for DaemonBoardSubscription {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+trait BoardEventSink {
+    fn emit(&self, event: BoardChangedEvent) -> Result<(), String>;
+}
+
+struct TauriBoardEventSink {
+    app: tauri::AppHandle,
+}
+
+impl BoardEventSink for TauriBoardEventSink {
+    fn emit(&self, event: BoardChangedEvent) -> Result<(), String> {
+        self.app
+            .emit(BOARD_CHANGED_EVENT, event)
+            .map_err(|error| error.to_string())
+    }
+}
+
+trait BoardSubscriptionConnection {
+    fn receive(&mut self) -> Result<Option<RpcEvent>, String>;
+}
+
+struct DaemonBoardConnection {
+    socket: WebSocket<TcpStream>,
+}
+
+impl BoardSubscriptionConnection for DaemonBoardConnection {
+    fn receive(&mut self) -> Result<Option<RpcEvent>, String> {
+        loop {
+            let message = match self.socket.read() {
+                Ok(message) => message,
+                Err(tungstenite::Error::Io(error))
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Ok(None);
+                }
+                Err(error) => return Err(format!("agenttermd WS 读取失败：{error}")),
+            };
+            match message {
+                Message::Text(text) => {
+                    let event: RpcEvent = serde_json::from_str(&text)
+                        .map_err(|error| format!("agenttermd WS 事件无效：{error}"))?;
+                    if event.method == protocol::BOARD_CHANGED {
+                        let revision = event
+                            .params
+                            .get("revision")
+                            .and_then(Value::as_u64)
+                            .ok_or("agenttermd WS 事件缺少 revision")?;
+                        return Ok(Some(protocol::board_changed(revision)));
+                    }
+                }
+                Message::Ping(_) | Message::Pong(_) => {
+                    self.socket
+                        .flush()
+                        .map_err(|error| format!("agenttermd WS flush 失败：{error}"))?;
+                }
+                Message::Close(_) => return Err("agenttermd WS 已关闭".to_string()),
+                Message::Binary(_) | Message::Frame(_) => {
+                    return Err("agenttermd WS 只接受文本事件".to_string());
+                }
+            }
+        }
+    }
+}
+
+fn connect_daemon_board() -> Result<DaemonBoardConnection, String> {
+    let endpoint = address()?;
+    let token = token()?;
+    let mut request = format!("ws://{endpoint}/ws")
+        .into_client_request()
+        .map_err(|error| format!("agenttermd WS 请求无效：{error}"))?;
+    request.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| "agenttermd Bearer token 格式无效".to_string())?,
+    );
+    let stream = TcpStream::connect(&endpoint)
+        .map_err(|error| format!("无法连接 agenttermd WS：{error}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .map_err(|error| error.to_string())?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(3)))
+        .map_err(|error| error.to_string())?;
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_RPC_BYTES))
+        .max_frame_size(Some(MAX_RPC_BYTES))
+        .max_write_buffer_size(MAX_RPC_BYTES.saturating_mul(2));
+    let (mut socket, _) = tungstenite::client::client_with_config(request, stream, Some(config))
+        .map_err(|error| format!("agenttermd WS 握手失败：{error}"))?;
+    let hello = RpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: "desktop-board-subscription".to_string(),
+        method: "hello".to_string(),
+        params: Value::Null,
+    };
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&hello)
+                .map_err(|error| error.to_string())?
+                .into(),
+        ))
+        .map_err(|error| format!("agenttermd WS hello 发送失败：{error}"))?;
+    let response = socket
+        .read()
+        .map_err(|error| format!("agenttermd WS hello 响应失败：{error}"))?
+        .into_text()
+        .map_err(|_| "agenttermd WS hello 响应不是文本".to_string())?;
+    let response: RpcResponse = serde_json::from_str(&response)
+        .map_err(|error| format!("agenttermd WS hello 响应无效：{error}"))?;
+    if let Some(error) = response.error {
+        return Err(format!("agenttermd WS hello 被拒绝：{}", error.code));
+    }
+    socket
+        .get_mut()
+        .set_read_timeout(Some(SOCKET_POLL_INTERVAL))
+        .map_err(|error| error.to_string())?;
+    Ok(DaemonBoardConnection { socket })
+}
+
+fn next_reconnect_delay(current: Duration, maximum: Duration) -> Duration {
+    current.saturating_mul(2).min(maximum)
+}
+
+fn wait_for_reconnect(stop: &AtomicBool, delay: Duration) -> bool {
+    let deadline = Instant::now() + delay;
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return false;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return true;
+        }
+        thread::sleep((deadline - now).min(Duration::from_millis(50)));
+    }
+}
+
+fn run_board_subscription<C, Connect, Sink>(
+    mut connect: Connect,
+    sink: &Sink,
+    stop: &AtomicBool,
+    initial_backoff: Duration,
+    maximum_backoff: Duration,
+) where
+    C: BoardSubscriptionConnection,
+    Connect: FnMut() -> Result<C, String>,
+    Sink: BoardEventSink,
+{
+    let mut backoff = initial_backoff;
+    while !stop.load(Ordering::SeqCst) {
+        match connect() {
+            Ok(mut connection) => {
+                let connected_at = Instant::now();
+                if sink
+                    .emit(BoardChangedEvent {
+                        revision: None,
+                        resync: true,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                loop {
+                    if stop.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    match connection.receive() {
+                        Ok(Some(event)) => {
+                            let Some(revision) =
+                                event.params.get("revision").and_then(Value::as_u64)
+                            else {
+                                continue;
+                            };
+                            if sink
+                                .emit(BoardChangedEvent {
+                                    revision: Some(revision),
+                                    resync: false,
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            eprintln!("AgentTerm board WS disconnected; reconnecting: {error}");
+                            break;
+                        }
+                    }
+                }
+                if connected_at.elapsed() >= RECONNECT_STABLE {
+                    backoff = initial_backoff;
+                }
+            }
+            Err(error) => eprintln!("AgentTerm board WS unavailable; retrying: {error}"),
+        }
+        if !wait_for_reconnect(stop, backoff) {
+            break;
+        }
+        backoff = next_reconnect_delay(backoff, maximum_backoff);
+    }
 }
 
 fn runtime_root() -> Result<PathBuf, String> {
@@ -276,10 +547,46 @@ pub fn daemon_pairing_link() -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::daemon_binary;
+    use super::{
+        BoardChangedEvent, BoardEventSink, BoardSubscriptionConnection, daemon_binary,
+        run_board_subscription,
+    };
+    use agentterm_core::protocol::{self, RpcEvent};
+    use std::collections::VecDeque;
+    use std::sync::Arc;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct FakeSink {
+        events: Arc<Mutex<Vec<BoardChangedEvent>>>,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl BoardEventSink for FakeSink {
+        fn emit(&self, event: BoardChangedEvent) -> Result<(), String> {
+            let stop = event.revision == Some(2);
+            self.events.lock().unwrap().push(event);
+            if stop {
+                self.stop.store(true, Ordering::SeqCst);
+            }
+            Ok(())
+        }
+    }
+
+    struct FakeConnection {
+        messages: VecDeque<Result<Option<RpcEvent>, String>>,
+    }
+
+    impl BoardSubscriptionConnection for FakeConnection {
+        fn receive(&mut self) -> Result<Option<RpcEvent>, String> {
+            self.messages
+                .pop_front()
+                .unwrap_or_else(|| Err("closed".to_string()))
+        }
+    }
 
     #[test]
     fn daemon_binary_can_be_overridden_without_logging_credentials() {
@@ -291,5 +598,61 @@ mod tests {
         unsafe {
             std::env::remove_var("AGENTTERM_DAEMON_BIN");
         }
+    }
+
+    #[test]
+    fn board_subscription_reconnects_resyncs_and_forwards_revisions() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let connections = Arc::new(AtomicUsize::new(0));
+        let sink = FakeSink {
+            events: Arc::clone(&events),
+            stop: Arc::clone(&stop),
+        };
+        let connect_attempts = Arc::clone(&connections);
+        run_board_subscription(
+            move || {
+                let attempt = connect_attempts.fetch_add(1, Ordering::SeqCst);
+                if attempt == 0 {
+                    Ok(FakeConnection {
+                        messages: VecDeque::from([
+                            Ok(Some(protocol::board_changed(1))),
+                            Err("disconnected".to_string()),
+                        ]),
+                    })
+                } else {
+                    Ok(FakeConnection {
+                        messages: VecDeque::from([Ok(Some(protocol::board_changed(2)))]),
+                    })
+                }
+            },
+            &sink,
+            &stop,
+            Duration::from_millis(1),
+            Duration::from_millis(4),
+        );
+
+        assert_eq!(connections.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![
+                BoardChangedEvent {
+                    revision: None,
+                    resync: true,
+                },
+                BoardChangedEvent {
+                    revision: Some(1),
+                    resync: false,
+                },
+                BoardChangedEvent {
+                    revision: None,
+                    resync: true,
+                },
+                BoardChangedEvent {
+                    revision: Some(2),
+                    resync: false,
+                },
+            ]
+        );
     }
 }

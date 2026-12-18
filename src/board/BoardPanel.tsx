@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { Project } from "../projects/types";
 import type { PlanInput } from "../workbenchState";
 import BoardDetailDrawer from "./BoardDetailDrawer";
@@ -17,6 +18,11 @@ const BOARD_STATUSES: BoardStatus[] = [
   "Blocked",
   "Done",
 ];
+
+type BoardChangedPayload = {
+  revision?: number | null;
+  resync?: boolean;
+};
 
 async function invoke<T>(
   command: string,
@@ -52,10 +58,16 @@ export default function BoardPanel({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [pollExpired, setPollExpired] = useState(false);
   const requestSequence = useRef(0);
-  const pollInFlight = useRef(false);
+  const readsInFlight = useRef(0);
+  const manualReadsInFlight = useRef(0);
   const mutationInFlight = useRef(false);
+  const expandedRef = useRef(false);
+  const lastAppliedRevision = useRef(0);
+  const activeRevision = useRef<number | null>(null);
+  const pendingRevision = useRef<number | null>(null);
+  const pendingResync = useRef(false);
+  const drainSilentRef = useRef<() => void>(() => {});
   const snapshotSignature = useRef("");
 
   const applySnapshot = useCallback((next: BoardSnapshot) => {
@@ -66,42 +78,121 @@ export default function BoardPanel({
   }, []);
 
   const load = useCallback(
-    async (silent = false) => {
-      if (mutationInFlight.current || (silent && pollInFlight.current)) return;
-      if (silent) pollInFlight.current = true;
+    async (silent = false, revision?: number, resync = false) => {
+      if (silent && (mutationInFlight.current || readsInFlight.current > 0)) {
+        if (revision !== undefined) {
+          pendingRevision.current = Math.max(
+            pendingRevision.current ?? 0,
+            revision,
+          );
+        }
+        pendingResync.current ||= resync;
+        return;
+      }
       const request = ++requestSequence.current;
-      if (!silent) setLoading(true);
+      readsInFlight.current += 1;
+      if (silent && revision !== undefined) activeRevision.current = revision;
+      if (!silent) {
+        manualReadsInFlight.current += 1;
+        setLoading(true);
+      }
       try {
         const next = await invoke<BoardSnapshot>("board_snapshot");
         if (request === requestSequence.current) {
           applySnapshot(next);
           setError(null);
+          if (silent && revision !== undefined) {
+            lastAppliedRevision.current = Math.max(
+              lastAppliedRevision.current,
+              revision,
+            );
+          }
+        } else if (silent) {
+          if (revision !== undefined) {
+            pendingRevision.current = Math.max(
+              pendingRevision.current ?? 0,
+              revision,
+            );
+          }
+          pendingResync.current ||= resync;
         }
       } catch (cause) {
         if (request === requestSequence.current) {
           setError(cause instanceof Error ? cause.message : String(cause));
         }
       } finally {
-        if (silent) pollInFlight.current = false;
-        if (!silent) setLoading(false);
+        readsInFlight.current -= 1;
+        if (silent && activeRevision.current === revision) {
+          activeRevision.current = null;
+        }
+        if (!silent) {
+          manualReadsInFlight.current -= 1;
+          if (manualReadsInFlight.current === 0) setLoading(false);
+        }
+        drainSilentRef.current();
       }
     },
     [applySnapshot],
   );
 
+  const drainSilent = useCallback(() => {
+    if (
+      !expandedRef.current ||
+      mutationInFlight.current ||
+      readsInFlight.current > 0
+    ) {
+      return;
+    }
+    const revision = pendingRevision.current;
+    const resync = pendingResync.current;
+    if (revision === null && !resync) return;
+    pendingRevision.current = null;
+    pendingResync.current = false;
+    void load(true, revision ?? undefined, resync);
+  }, [load]);
+  drainSilentRef.current = drainSilent;
+
   useEffect(() => {
     if (!expanded) return;
-    void load(false);
-    const startedAt = Date.now();
-    const timer = window.setInterval(() => {
-      if (Date.now() - startedAt >= 30 * 60 * 1000) {
-        window.clearInterval(timer);
-        setPollExpired(true);
-        return;
+    expandedRef.current = true;
+    let disposed = false;
+    let unlisten: UnlistenFn | undefined;
+    void listen<BoardChangedPayload>("board:changed", (event) => {
+      if (disposed) return;
+      const revision = event.payload.revision;
+      if (event.payload.resync) pendingResync.current = true;
+      if (typeof revision === "number") {
+        const knownRevision = Math.max(
+          lastAppliedRevision.current,
+          pendingRevision.current ?? 0,
+          activeRevision.current ?? 0,
+        );
+        if (revision > knownRevision) pendingRevision.current = revision;
       }
-      if (document.visibilityState === "visible") void load(true);
-    }, 1000);
-    return () => window.clearInterval(timer);
+      drainSilentRef.current();
+    })
+      .then((stop) => {
+        if (disposed) stop();
+        else {
+          unlisten = stop;
+          void load(false);
+        }
+      })
+      .catch((cause: unknown) => {
+        if (!disposed) {
+          setError(cause instanceof Error ? cause.message : String(cause));
+          void load(false);
+        }
+      });
+    return () => {
+      disposed = true;
+      expandedRef.current = false;
+      activeRevision.current = null;
+      pendingRevision.current = null;
+      pendingResync.current = false;
+      lastAppliedRevision.current = 0;
+      unlisten?.();
+    };
   }, [expanded, load]);
 
   useEffect(() => {
@@ -135,6 +226,7 @@ export default function BoardPanel({
     } finally {
       mutationInFlight.current = false;
       setBusy(false);
+      drainSilentRef.current();
     }
   }
 
@@ -153,6 +245,7 @@ export default function BoardPanel({
     } finally {
       mutationInFlight.current = false;
       setBusy(false);
+      drainSilentRef.current();
     }
   }
 
@@ -244,11 +337,6 @@ export default function BoardPanel({
         {error ? (
           <p className="feedback feedback-error" role="alert">
             {error}
-          </p>
-        ) : null}
-        {pollExpired ? (
-          <p className="feedback" role="status">
-            实时轮询已达到 30 分钟上限，请手动刷新看板。
           </p>
         ) : null}
         <div className={`board-layout${selectedTask ? " has-drawer" : ""}`}>
