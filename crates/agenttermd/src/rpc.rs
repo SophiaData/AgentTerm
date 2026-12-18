@@ -1076,7 +1076,7 @@ mod tests {
     fn board_rpc_runs_the_complete_state_machine_and_maps_stable_errors() {
         let (root, board) = board_fixture("state-machine");
         let project_root = root.canonicalize().unwrap();
-        let mut task = BoardTask {
+        let task = BoardTask {
             id: "task-1".into(),
             project_id: project_root.to_string_lossy().into_owned(),
             title: "完整评审闭环".into(),
