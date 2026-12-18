@@ -1,0 +1,99 @@
+export type BoardStatus =
+  "Todo" | "InProgress" | "InReview" | "Blocked" | "Done";
+
+export type AttemptRole = "Planner" | "Coder" | "Reviewer";
+
+export type AttemptStatus =
+  "Running" | "Reported" | "Failed" | "Blocked" | "Exited";
+
+export type BoardTask = {
+  id: string;
+  projectId: string;
+  title: string;
+  status: BoardStatus;
+  maxReviewRounds: number;
+  reviewRound: number;
+  humanApproved: boolean;
+  activeAttemptId: string | null;
+  writerLeaseId: string | null;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type WorktreeRecord = {
+  id: string;
+  taskId: string;
+  path: string;
+  branch: string;
+  writerLeaseId: string | null;
+  archived: boolean;
+};
+
+export type AttemptRecord = {
+  id: string;
+  taskId: string;
+  worktreeId: string;
+  role: AttemptRole;
+  status: AttemptStatus;
+  sessionId: string | null;
+  summary: string;
+  startedAt: number;
+  endedAt: number | null;
+};
+
+export type TaskEvent = {
+  id: number | null;
+  taskId: string;
+  worktreeId: string | null;
+  attemptId: string | null;
+  kind: string;
+  payload: string;
+  createdAt: number;
+};
+
+export type ReviewComment = {
+  id: number | null;
+  taskId: string;
+  worktreeId: string;
+  attemptId: string | null;
+  filePath: string;
+  line: number;
+  side: string;
+  body: string;
+  authorRole: AttemptRole;
+  createdAt: number;
+};
+
+export type BoardSnapshot = {
+  schemaVersion: number;
+  tasks: BoardTask[];
+  worktrees: WorktreeRecord[];
+  attempts: AttemptRecord[];
+  taskEvents: TaskEvent[];
+  reviewComments: ReviewComment[];
+};
+
+export const BOARD_STATUS_LABELS: Record<BoardStatus, string> = {
+  Todo: "Todo",
+  InProgress: "In Progress",
+  InReview: "In Review",
+  Blocked: "Blocked",
+  Done: "Done",
+};
+
+export function activeAttemptFor(
+  task: BoardTask,
+  attempts: AttemptRecord[],
+): AttemptRecord | undefined {
+  return (
+    attempts.find((attempt) => attempt.id === task.activeAttemptId) ??
+    attempts.at(-1)
+  );
+}
+
+export function isAwaitingHumanReview(task: BoardTask): boolean {
+  return (
+    !task.humanApproved &&
+    (task.status === "InReview" || task.status === "Blocked")
+  );
+}

@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import {
   cleanup,
+  createEvent,
   fireEvent,
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import BoardPanel from "./BoardPanel";
@@ -82,13 +84,67 @@ const snapshot = {
       side: "new",
       body: "检查",
       authorRole: "Reviewer",
-      createdAt: 2,
+      createdAt: 3,
     },
   ],
 };
 const inProgressSnapshot = {
   ...snapshot,
   tasks: [{ ...snapshot.tasks[0], status: "InProgress" }],
+  attempts: [
+    {
+      ...snapshot.attempts[0],
+      role: "Coder",
+      status: "Running",
+      summary: "Coder 正在执行",
+    },
+  ],
+};
+const emptySnapshot = {
+  schemaVersion: 1,
+  tasks: [{ ...snapshot.tasks[0], status: "Todo", activeAttemptId: null }],
+  worktrees: [],
+  attempts: [],
+  taskEvents: [],
+  reviewComments: [],
+};
+const overviewSnapshot = {
+  ...snapshot,
+  tasks: [
+    snapshot.tasks[0],
+    {
+      ...snapshot.tasks[0],
+      id: "task-2",
+      title: "阻塞项",
+      status: "Blocked",
+      activeAttemptId: "attempt-2",
+    },
+  ],
+  worktrees: [
+    snapshot.worktrees[0],
+    {
+      id: "wt-2",
+      taskId: "task-2",
+      path: "E:\\Demo\\.worktrees\\blocked",
+      branch: "feature/blocked",
+      writerLeaseId: null,
+      archived: false,
+    },
+  ],
+  attempts: [
+    snapshot.attempts[0],
+    {
+      id: "attempt-2",
+      taskId: "task-2",
+      worktreeId: "wt-2",
+      role: "Coder",
+      status: "Running",
+      sessionId: "session-2",
+      summary: "等待人工处理",
+      startedAt: 3,
+      endedAt: null,
+    },
+  ],
 };
 
 beforeEach(() => {
@@ -97,24 +153,40 @@ beforeEach(() => {
 });
 afterEach(() => cleanup());
 
+async function openTask() {
+  render(<BoardPanel projects={[project]} draft={draft} />);
+  fireEvent.click(screen.getByRole("button", { name: "打开看板" }));
+  await screen.findByText("实现看板");
+  fireEvent.click(
+    screen.getByRole("button", { name: /实现看板.*1 个 Worktree/ }),
+  );
+  return screen.findByRole("dialog", { name: "实现看板 任务详情" });
+}
+
 describe("BoardPanel", () => {
-  it("renders all states, lease and review actions from the SQLite snapshot", async () => {
-    render(<BoardPanel projects={[project]} draft={draft} />);
-    fireEvent.click(screen.getByRole("button", { name: "打开看板" }));
-    expect(await screen.findByText("实现看板")).toBeTruthy();
-    for (const label of [
-      "Todo",
-      "In Progress",
-      "In Review",
-      "Blocked",
-      "Done",
-    ]) {
-      expect(screen.getByText(label)).toBeTruthy();
-    }
-    expect(screen.getByText(/写者 lease-1/)).toBeTruthy();
-    expect(screen.getByText(/ReviewerDecision/)).toBeTruthy();
-    expect(screen.getByText(/src\/lib.rs:4/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "人工终审放行" }));
+  it("renders compact cards and moves operations into the right detail drawer", async () => {
+    const drawer = await openTask();
+
+    expect(document.querySelectorAll(".board-card button")).toHaveLength(0);
+    expect(within(drawer).getByText("src/lib.rs:4")).toBeTruthy();
+    expect(
+      within(drawer).getByText("Reviewer", {
+        selector: ".board-timeline-role",
+      }),
+    ).toBeTruthy();
+    expect(within(drawer).getByText("ReviewerDecision")).toBeTruthy();
+    expect(within(drawer).getByText("检查")).toBeTruthy();
+    expect(document.querySelectorAll(".primary-button")).toHaveLength(1);
+    const finalize = within(drawer).getByRole("button", {
+      name: "人工终审放行",
+    });
+    expect(
+      within(drawer).getByRole("button", { name: "Reviewer 通过" }),
+    ).toBeTruthy();
+    expect(
+      within(drawer).getByRole("button", { name: "Reviewer 打回" }),
+    ).toBeTruthy();
+    fireEvent.click(finalize);
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("board_human_finalize", {
         taskId: "task-1",
@@ -124,42 +196,51 @@ describe("BoardPanel", () => {
       await screen.findByText("人工终审已放行，任务进入 Done。"),
     ).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
+    for (const label of [
+      "Todo",
+      "In Progress",
+      "In Review",
+      "Blocked",
+      "Done",
+    ]) {
+      expect(screen.getByText(label, { selector: "h3" })).toBeTruthy();
+    }
   });
 
-  it("keeps errors in the alert channel when a mutation fails", async () => {
+  it("keeps errors in the alert channel when a drawer mutation fails", async () => {
     mocks.invoke.mockImplementation((command: string) =>
       command === "board_human_finalize"
         ? Promise.reject(new Error("终审失败"))
         : Promise.resolve(snapshot),
     );
-    render(<BoardPanel projects={[project]} draft={draft} />);
-    fireEvent.click(screen.getByRole("button", { name: "打开看板" }));
-    await screen.findByText("实现看板");
-    fireEvent.click(screen.getByRole("button", { name: "人工终审放行" }));
+    const drawer = await openTask();
+    fireEvent.click(
+      within(drawer).getByRole("button", { name: "人工终审放行" }),
+    );
     expect((await screen.findByRole("alert")).textContent).toContain(
       "终审失败",
     );
     expect(screen.queryByRole("status")).toBeNull();
   });
 
-  it("drives lease, Attempt, comment and explicit export commands", async () => {
+  it("drives lease, Attempt, comment and explicit export commands from the drawer", async () => {
     mocks.invoke.mockImplementation((command: string) =>
       command === "board_export_json"
         ? Promise.resolve("E:/AgentTerm/export.json")
         : Promise.resolve(inProgressSnapshot),
     );
-    render(<BoardPanel projects={[project]} draft={draft} />);
-    fireEvent.click(screen.getByRole("button", { name: "打开看板" }));
-    await screen.findByText("实现看板");
+    const drawer = await openTask();
 
-    fireEvent.click(screen.getByRole("button", { name: "释放写者租约" }));
+    fireEvent.click(
+      within(drawer).getByRole("button", { name: "释放写者租约" }),
+    );
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("board_release_writer_lease", {
         worktreeId: "wt-1",
         leaseId: "lease-1",
       }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "启动 Coder" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "启动 Coder" }));
     await waitFor(() => {
       const call = mocks.invoke.mock.calls.find(
         ([command]) => command === "board_start_attempt",
@@ -175,17 +256,19 @@ describe("BoardPanel", () => {
       });
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "添加批注" }));
-    fireEvent.change(screen.getByLabelText("批注文件路径"), {
+    fireEvent.click(
+      within(drawer).getAllByRole("button", { name: "添加批注" })[0],
+    );
+    fireEvent.change(within(drawer).getByLabelText("文件路径"), {
       target: { value: "src/board.rs" },
     });
-    fireEvent.change(screen.getByLabelText("批注行号"), {
+    fireEvent.change(within(drawer).getByLabelText("行号"), {
       target: { value: "18" },
     });
-    fireEvent.change(screen.getByLabelText("批注内容"), {
+    fireEvent.change(within(drawer).getByLabelText("批注内容"), {
       target: { value: "请补边界测试" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "保存批注" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "保存批注" }));
     await waitFor(() => {
       const call = mocks.invoke.mock.calls.find(
         ([command]) => command === "board_add_review_comment",
@@ -202,14 +285,121 @@ describe("BoardPanel", () => {
       });
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "导出 JSON" }));
+    expect(
+      within(drawer).queryByRole("button", { name: "导出 JSON" }),
+    ).toBeNull();
+    const exportButton = screen.getByRole("button", { name: "导出 JSON" });
+    expect(exportButton.closest(".board-panel-heading")).toBeTruthy();
+    fireEvent.click(exportButton);
     expect(
       await screen.findByText("看板 JSON 已导出：E:/AgentTerm/export.json"),
     ).toBeTruthy();
+  });
+
+  it("collapses empty worktree, comment and event sections into one-line add entries", async () => {
+    mocks.invoke.mockResolvedValue(emptySnapshot);
+    render(<BoardPanel projects={[project]} draft={draft} />);
+    fireEvent.click(screen.getByRole("button", { name: "打开看板" }));
+    await screen.findByText("暂无活跃 Worktree");
+    fireEvent.click(
+      screen.getByRole("button", { name: /实现看板.*0 个 Worktree/ }),
+    );
+    const drawer = await screen.findByRole("dialog", {
+      name: "实现看板 任务详情",
+    });
+
+    expect(within(drawer).getByText("无 Worktree")).toBeTruthy();
+    expect(within(drawer).getByText("无批注")).toBeTruthy();
+    expect(within(drawer).getByText("无事件")).toBeTruthy();
+    expect(
+      within(drawer).getByRole("button", {
+        name: /无 Worktree.*挂载 Worktree/,
+      }),
+    ).toBeTruthy();
+    expect(
+      within(drawer).getByRole("button", { name: /无事件.*添加事件/ }),
+    ).toBeTruthy();
+    expect(drawer.querySelector("details")).toBeNull();
+  });
+
+  it("requires a worktree before opening the comment form", async () => {
+    mocks.invoke.mockResolvedValue(emptySnapshot);
+    render(<BoardPanel projects={[project]} draft={draft} />);
+    fireEvent.click(screen.getByRole("button", { name: "打开看板" }));
+    await screen.findByText("暂无活跃 Worktree");
+    fireEvent.click(
+      screen.getByRole("button", { name: /实现看板.*0 个 Worktree/ }),
+    );
+    const drawer = await screen.findByRole("dialog", {
+      name: "实现看板 任务详情",
+    });
+
+    expect(within(drawer).getByText("无批注")).toBeTruthy();
+    expect(within(drawer).getByText("请先挂载 Worktree")).toBeTruthy();
+    expect(
+      within(drawer).queryByRole("button", { name: "添加批注" }),
+    ).toBeNull();
+    expect(within(drawer).queryByLabelText("批注内容")).toBeNull();
+  });
+
+  it("shows active worktree ownership and opens the matching task with focus", async () => {
+    mocks.invoke.mockResolvedValue(overviewSnapshot);
+    render(<BoardPanel projects={[project]} draft={draft} />);
+    fireEvent.click(screen.getByRole("button", { name: "打开看板" }));
+    await screen.findByText("阻塞项");
+    const overview = screen.getByLabelText("Worktree 并行总览");
+    const blocked = within(overview)
+      .getAllByRole("button")
+      .find((button) => button.textContent?.includes("feature/blocked"));
+    expect(blocked?.textContent).toContain("写者空闲");
+    expect(blocked?.textContent).toContain("Coder");
+    expect(blocked?.textContent).toContain("待人工 1");
+
+    fireEvent.click(blocked!);
+    expect(
+      await screen.findByRole("dialog", { name: "阻塞项 任务详情" }),
+    ).toBeTruthy();
+    expect(document.activeElement).toBe(
+      document.getElementById("board-task-task-2"),
+    );
+  });
+
+  it("does not submit or close while an input is in IME composition", async () => {
+    const drawer = await openTask();
+    fireEvent.click(
+      within(drawer).getAllByRole("button", { name: "添加批注" })[0],
+    );
+    fireEvent.change(within(drawer).getByLabelText("文件路径"), {
+      target: { value: "src/ime.rs" },
+    });
+    fireEvent.change(within(drawer).getByLabelText("批注内容"), {
+      target: { value: "组合态内容" },
+    });
+    const input = within(drawer).getByLabelText("批注内容");
+
+    const composingEnter = createEvent.keyDown(input, {
+      key: "Enter",
+      code: "Enter",
+      isComposing: true,
+    });
+    fireEvent(input, composingEnter);
+    expect(composingEnter.defaultPrevented).toBe(true);
     expect(
       mocks.invoke.mock.calls.some(
-        ([command]) => command === "board_export_json",
+        ([command]) => command === "board_add_review_comment",
       ),
-    ).toBe(true);
+    ).toBe(false);
+
+    fireEvent.keyDown(input, { key: "Escape", code: "Escape", keyCode: 229 });
+    expect(
+      screen.getByRole("dialog", { name: "实现看板 任务详情" }),
+    ).toBeTruthy();
+
+    fireEvent.keyDown(input, { key: "Escape", code: "Escape" });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "实现看板 任务详情" }),
+      ).toBeNull(),
+    );
   });
 });

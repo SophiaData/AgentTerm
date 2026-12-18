@@ -1,0 +1,685 @@
+import {
+  useState,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
+import BoardTimeline from "./BoardTimeline";
+import type {
+  AttemptRecord,
+  BoardTask,
+  ReviewComment,
+  TaskEvent,
+  WorktreeRecord,
+} from "./types";
+import { activeAttemptFor, isAwaitingHumanReview } from "./types";
+
+type FormKind = "worktree" | "comment" | "event" | "steer" | null;
+
+function isImeComposing(event: ReactKeyboardEvent<HTMLElement>): boolean {
+  return event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+}
+
+export default function BoardDetailDrawer({
+  task,
+  worktrees,
+  attempts,
+  comments,
+  events,
+  busy,
+  mutate,
+  onClose,
+}: {
+  task: BoardTask;
+  worktrees: WorktreeRecord[];
+  attempts: AttemptRecord[];
+  comments: ReviewComment[];
+  events: TaskEvent[];
+  busy: boolean;
+  mutate: (
+    command: string,
+    args: Record<string, unknown>,
+    success?: string,
+  ) => Promise<boolean>;
+  onClose: () => void;
+}) {
+  const [form, setForm] = useState<FormKind>(null);
+  const [attachPath, setAttachPath] = useState("");
+  const [attachBranch, setAttachBranch] = useState("");
+  const [commentWorktree, setCommentWorktree] = useState("");
+  const [commentFile, setCommentFile] = useState("");
+  const [commentLine, setCommentLine] = useState("1");
+  const [commentText, setCommentText] = useState("");
+  const [steerText, setSteerText] = useState("");
+  const [eventKind, setEventKind] = useState("Note");
+  const [eventPayload, setEventPayload] = useState("");
+  const activeAttempt = activeAttemptFor(task, attempts);
+  const coderAttempt =
+    activeAttempt?.role === "Coder" && activeAttempt.status === "Running"
+      ? activeAttempt
+      : null;
+  const coderWorktree = coderAttempt
+    ? worktrees.find((worktree) => worktree.id === coderAttempt.worktreeId)
+    : undefined;
+  const needsHumanAction = isAwaitingHumanReview(task);
+  const showReviewerActions =
+    activeAttempt?.role === "Reviewer" || task.status === "InReview";
+
+  function handleKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
+    if (
+      isImeComposing(event) &&
+      (event.key === "Enter" || event.key === "Escape")
+    ) {
+      event.stopPropagation();
+      if (event.key === "Enter") event.preventDefault();
+      return;
+    }
+    if (event.key === "Escape") onClose();
+  }
+
+  async function submitWorktree(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!attachPath.trim() || !attachBranch.trim()) return;
+    const saved = await mutate(
+      "board_attach_worktree",
+      {
+        worktree: {
+          id: crypto.randomUUID(),
+          taskId: task.id,
+          path: attachPath.trim(),
+          branch: attachBranch.trim(),
+          writerLeaseId: null,
+          archived: false,
+        },
+      },
+      "Worktree 已挂载。",
+    );
+    if (saved) {
+      setForm(null);
+      setAttachPath("");
+      setAttachBranch("");
+    }
+  }
+
+  async function submitComment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const line = Number.parseInt(commentLine, 10);
+    if (
+      !commentWorktree ||
+      !commentFile.trim() ||
+      !Number.isInteger(line) ||
+      line < 1 ||
+      !commentText.trim()
+    ) {
+      return;
+    }
+    const saved = await mutate(
+      "board_add_review_comment",
+      {
+        comment: {
+          id: null,
+          taskId: task.id,
+          worktreeId: commentWorktree,
+          attemptId:
+            activeAttempt?.role === "Reviewer" ? activeAttempt.id : null,
+          filePath: commentFile.trim(),
+          line,
+          side: "new",
+          body: commentText.trim(),
+          authorRole: "Reviewer",
+          createdAt: Date.now(),
+        },
+      },
+      "结构化评审批注已保存。",
+    );
+    if (saved) {
+      setForm(null);
+      setCommentFile("");
+      setCommentLine("1");
+      setCommentText("");
+    }
+  }
+
+  async function submitEvent(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!eventKind.trim() || !eventPayload.trim()) return;
+    const saved = await mutate(
+      "board_append_event",
+      {
+        event: {
+          id: null,
+          taskId: task.id,
+          worktreeId:
+            activeAttempt?.worktreeId ??
+            worktrees.find((worktree) => !worktree.archived)?.id ??
+            null,
+          attemptId: activeAttempt?.id ?? null,
+          kind: eventKind.trim(),
+          payload: eventPayload.trim(),
+          createdAt: Date.now(),
+        },
+      },
+      "轨迹事件已追加。",
+    );
+    if (saved) {
+      setForm(null);
+      setEventKind("Note");
+      setEventPayload("");
+    }
+  }
+
+  async function submitSteer(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!coderAttempt || !coderWorktree?.writerLeaseId || !steerText.trim()) {
+      return;
+    }
+    const saved = await mutate(
+      "board_steer",
+      {
+        input: {
+          taskId: task.id,
+          worktreeId: coderAttempt.worktreeId,
+          attemptId: coderAttempt.id,
+          leaseId: coderWorktree.writerLeaseId,
+          instruction: steerText.trim(),
+        },
+      },
+      "纠偏指令已写入 task_events。",
+    );
+    if (saved) {
+      setForm(null);
+      setSteerText("");
+    }
+  }
+
+  function openCommentForm(worktreeId?: string) {
+    const selectedWorktree =
+      worktrees.find((worktree) => worktree.id === worktreeId) ??
+      worktrees.find((worktree) => worktree.id === activeAttempt?.worktreeId) ??
+      worktrees.find((worktree) => !worktree.archived) ??
+      worktrees[0];
+    if (!selectedWorktree) return;
+    setCommentWorktree(selectedWorktree.id);
+    setCommentFile("");
+    setCommentLine("1");
+    setCommentText("");
+    setForm("comment");
+  }
+
+  return (
+    <aside
+      className="board-detail-drawer"
+      role="dialog"
+      aria-modal="false"
+      aria-label={`${task.title} 任务详情`}
+      onKeyDown={handleKeyDown}
+    >
+      <header className="board-detail-header">
+        <div>
+          <span className="board-drawer-kicker">TASK DETAIL</span>
+          <h3>{task.title}</h3>
+        </div>
+        <button
+          type="button"
+          className="board-drawer-close"
+          aria-label="关闭任务详情"
+          onClick={onClose}
+        >
+          ×
+        </button>
+      </header>
+
+      <div className="board-detail-scroll">
+        <section className="board-detail-section">
+          <div className="board-section-heading">
+            <h4>Worktree</h4>
+            <span>{worktrees.length}</span>
+          </div>
+          {worktrees.length === 0 ? (
+            <button
+              type="button"
+              className="board-empty-line"
+              onClick={() => setForm("worktree")}
+            >
+              <span>无 Worktree</span>
+              <strong>＋ 挂载 Worktree</strong>
+            </button>
+          ) : (
+            <div className="board-drawer-worktrees">
+              {worktrees.map((worktree) => (
+                <article key={worktree.id} className="board-drawer-worktree">
+                  <div className="board-worktree-copy">
+                    <strong title={worktree.branch}>{worktree.branch}</strong>
+                    <small title={worktree.path}>{worktree.path}</small>
+                    <span>
+                      {worktree.writerLeaseId
+                        ? `写者 ${worktree.writerLeaseId}`
+                        : "写者空闲"}
+                    </span>
+                  </div>
+                  <div className="board-inline-actions">
+                    {worktree.writerLeaseId ? (
+                      <button
+                        type="button"
+                        className="ghost-button"
+                        disabled={busy}
+                        onClick={() =>
+                          void mutate(
+                            "board_release_writer_lease",
+                            {
+                              worktreeId: worktree.id,
+                              leaseId: worktree.writerLeaseId,
+                            },
+                            "写者租约已释放。",
+                          )
+                        }
+                      >
+                        释放写者租约
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="ghost-button"
+                        disabled={busy || worktree.archived}
+                        onClick={() =>
+                          void mutate(
+                            "board_acquire_writer_lease",
+                            {
+                              worktreeId: worktree.id,
+                              leaseId: `writer-${crypto.randomUUID()}`,
+                            },
+                            "写者租约已获取。",
+                          )
+                        }
+                      >
+                        获取写者租约
+                      </button>
+                    )}
+                    {(task.status === "Todo" ||
+                      task.status === "InProgress") && (
+                      <button
+                        type="button"
+                        className="ghost-button"
+                        disabled={busy || !worktree.writerLeaseId}
+                        onClick={() =>
+                          void mutate(
+                            "board_start_attempt",
+                            {
+                              attempt: {
+                                id: crypto.randomUUID(),
+                                taskId: task.id,
+                                worktreeId: worktree.id,
+                                role: "Coder",
+                                status: "Running",
+                                sessionId: null,
+                                summary: "Coder 开始执行",
+                                startedAt: Date.now(),
+                                endedAt: null,
+                              },
+                              leaseId: worktree.writerLeaseId,
+                            },
+                            "Coder Attempt 已启动，任务进入 In Progress。",
+                          )
+                        }
+                      >
+                        启动 Coder
+                      </button>
+                    )}
+                    {task.status === "InProgress" && (
+                      <button
+                        type="button"
+                        className="ghost-button"
+                        disabled={busy || worktree.archived}
+                        onClick={() =>
+                          void mutate(
+                            "board_start_attempt",
+                            {
+                              attempt: {
+                                id: crypto.randomUUID(),
+                                taskId: task.id,
+                                worktreeId: worktree.id,
+                                role: "Reviewer",
+                                status: "Running",
+                                sessionId: null,
+                                summary: "Reviewer 开始评审",
+                                startedAt: Date.now(),
+                                endedAt: null,
+                              },
+                              leaseId: null,
+                            },
+                            "Reviewer Attempt 已启动，任务进入 In Review。",
+                          )
+                        }
+                      >
+                        启动 Reviewer
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="ghost-button"
+                      onClick={() => openCommentForm(worktree.id)}
+                    >
+                      添加批注
+                    </button>
+                  </div>
+                </article>
+              ))}
+              <button
+                type="button"
+                className="board-inline-add"
+                onClick={() => setForm("worktree")}
+              >
+                ＋ 挂载 Worktree
+              </button>
+            </div>
+          )}
+          {form === "worktree" ? (
+            <form className="board-detail-form" onSubmit={submitWorktree}>
+              <div className="board-form-grid">
+                <label>
+                  <span>项目内相对路径</span>
+                  <input
+                    value={attachPath}
+                    onChange={(event) => setAttachPath(event.target.value)}
+                    placeholder=".worktrees/feature"
+                  />
+                </label>
+                <label>
+                  <span>分支名</span>
+                  <input
+                    value={attachBranch}
+                    onChange={(event) => setAttachBranch(event.target.value)}
+                    placeholder="agent/feature"
+                  />
+                </label>
+              </div>
+              <div className="board-form-actions">
+                <button
+                  type="submit"
+                  className="ghost-button"
+                  disabled={busy || !attachPath.trim() || !attachBranch.trim()}
+                >
+                  保存挂载
+                </button>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  onClick={() => setForm(null)}
+                >
+                  取消
+                </button>
+              </div>
+            </form>
+          ) : null}
+        </section>
+
+        <section className="board-detail-section">
+          <div className="board-section-heading">
+            <h4>当前执行</h4>
+            <span>{activeAttempt ? activeAttempt.role : "未启动"}</span>
+          </div>
+          {activeAttempt ? (
+            <div className="board-attempt-summary">
+              <strong>
+                {activeAttempt.role} · {activeAttempt.status}
+              </strong>
+              <p>{activeAttempt.summary}</p>
+              {activeAttempt.sessionId ? (
+                <small>会话 {activeAttempt.sessionId}</small>
+              ) : (
+                <small>尚未绑定会话</small>
+              )}
+            </div>
+          ) : (
+            <p className="board-section-empty">暂无执行角色</p>
+          )}
+          {coderAttempt ? (
+            coderWorktree?.writerLeaseId ? (
+              form === "steer" ? (
+                <form className="board-detail-form" onSubmit={submitSteer}>
+                  <label>
+                    <span>纠偏指令</span>
+                    <textarea
+                      value={steerText}
+                      onChange={(event) => setSteerText(event.target.value)}
+                      placeholder="说明当前实现需要调整的方向"
+                    />
+                  </label>
+                  <div className="board-form-actions">
+                    <button
+                      type="submit"
+                      className="ghost-button"
+                      disabled={busy || !steerText.trim()}
+                    >
+                      发送 Steer
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost-button"
+                      onClick={() => setForm(null)}
+                    >
+                      取消
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  className="ghost-button board-drawer-wide"
+                  onClick={() => setForm("steer")}
+                >
+                  Steer
+                </button>
+              )
+            ) : (
+              <p className="board-section-empty">
+                先获取写者租约，再发送 Steer。
+              </p>
+            )
+          ) : null}
+          {showReviewerActions ? (
+            <div className="board-review-actions">
+              <button
+                type="button"
+                className="ghost-button"
+                disabled={busy}
+                onClick={() =>
+                  void mutate(
+                    "board_reviewer_decision",
+                    {
+                      input: {
+                        taskId: task.id,
+                        passed: true,
+                        summary: "Reviewer 通过结构化评审",
+                      },
+                    },
+                    "Reviewer 结果已记录。",
+                  )
+                }
+              >
+                Reviewer 通过
+              </button>
+              <button
+                type="button"
+                className="danger-button"
+                disabled={busy}
+                onClick={() =>
+                  void mutate(
+                    "board_reviewer_decision",
+                    {
+                      input: {
+                        taskId: task.id,
+                        passed: false,
+                        summary: "Reviewer 打回修复",
+                      },
+                    },
+                    "Reviewer 已打回，进入修复流程。",
+                  )
+                }
+              >
+                Reviewer 打回
+              </button>
+            </div>
+          ) : null}
+          {needsHumanAction ? (
+            <button
+              type="button"
+              className="primary-button board-drawer-wide"
+              disabled={busy}
+              onClick={() =>
+                void mutate(
+                  "board_human_finalize",
+                  { taskId: task.id },
+                  "人工终审已放行，任务进入 Done。",
+                )
+              }
+            >
+              人工终审放行
+            </button>
+          ) : null}
+        </section>
+
+        <section className="board-detail-section">
+          <div className="board-section-heading">
+            <h4>事件与批注</h4>
+            <span>{comments.length + events.length}</span>
+          </div>
+          {worktrees.length === 0 ? (
+            <p className="board-empty-line is-unavailable">
+              <span>{comments.length === 0 ? "无批注" : "批注只读"}</span>
+              <strong>请先挂载 Worktree</strong>
+            </p>
+          ) : comments.length === 0 ? (
+            <button
+              type="button"
+              className="board-empty-line"
+              onClick={() => openCommentForm()}
+            >
+              <span>无批注</span>
+              <strong>＋ 添加批注</strong>
+            </button>
+          ) : null}
+          {events.length === 0 ? (
+            <button
+              type="button"
+              className="board-empty-line"
+              onClick={() => setForm("event")}
+            >
+              <span>无事件</span>
+              <strong>＋ 添加事件</strong>
+            </button>
+          ) : null}
+          <BoardTimeline comments={comments} events={events} />
+          {comments.length > 0 && worktrees.length > 0 ? (
+            <button
+              type="button"
+              className="ghost-button"
+              onClick={() => openCommentForm()}
+            >
+              添加批注
+            </button>
+          ) : null}
+          {events.length > 0 ? (
+            <button
+              type="button"
+              className="ghost-button"
+              onClick={() => setForm("event")}
+            >
+              添加事件
+            </button>
+          ) : null}
+          {form === "comment" && worktrees.length > 0 ? (
+            <form className="board-detail-form" onSubmit={submitComment}>
+              <div className="board-form-grid">
+                <label>
+                  <span>文件路径</span>
+                  <input
+                    value={commentFile}
+                    onChange={(event) => setCommentFile(event.target.value)}
+                    placeholder="src/lib.rs"
+                  />
+                </label>
+                <label>
+                  <span>行号</span>
+                  <input
+                    value={commentLine}
+                    onChange={(event) => setCommentLine(event.target.value)}
+                    inputMode="numeric"
+                  />
+                </label>
+                <label className="is-wide">
+                  <span>批注内容</span>
+                  <textarea
+                    value={commentText}
+                    onChange={(event) => setCommentText(event.target.value)}
+                    placeholder="写清问题和期望修改"
+                  />
+                </label>
+              </div>
+              <div className="board-form-actions">
+                <button
+                  type="submit"
+                  className="ghost-button"
+                  disabled={
+                    busy ||
+                    !commentFile.trim() ||
+                    !commentText.trim() ||
+                    !commentWorktree ||
+                    !Number.isInteger(Number(commentLine)) ||
+                    Number(commentLine) < 1
+                  }
+                >
+                  保存批注
+                </button>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  onClick={() => setForm(null)}
+                >
+                  取消
+                </button>
+              </div>
+            </form>
+          ) : null}
+          {form === "event" ? (
+            <form className="board-detail-form" onSubmit={submitEvent}>
+              <div className="board-form-grid">
+                <label className="is-wide">
+                  <span>事件类型</span>
+                  <input
+                    value={eventKind}
+                    onChange={(event) => setEventKind(event.target.value)}
+                    placeholder="Note"
+                  />
+                </label>
+                <label className="is-wide">
+                  <span>事件内容</span>
+                  <textarea
+                    value={eventPayload}
+                    onChange={(event) => setEventPayload(event.target.value)}
+                    placeholder="记录需要回放的决策或轨迹"
+                  />
+                </label>
+              </div>
+              <div className="board-form-actions">
+                <button
+                  type="submit"
+                  className="ghost-button"
+                  disabled={busy || !eventKind.trim() || !eventPayload.trim()}
+                >
+                  保存事件
+                </button>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  onClick={() => setForm(null)}
+                >
+                  取消
+                </button>
+              </div>
+            </form>
+          ) : null}
+        </section>
+      </div>
+    </aside>
+  );
+}

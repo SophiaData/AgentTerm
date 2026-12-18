@@ -18,6 +18,7 @@ AgentTerm 是本地优先的桌面 Agent 会话工作台。用途与使用方式
 | 查相关风险、技术债与验证缺口   | [风险与技术债](docs/tech-debt.md)；具体执行证据按对象/日期定位 [testing](docs/testing.md)                    | 对应证据、状态或保护措施变化；承担 RISKS 职责              |
 | 处理开发协作、交接或集成       | [workflow](docs/workflow.md) 对应条款                                                                        | 已确认的开发流程变化                                       |
 | 设计功能或界面                 | [PRD](docs/PRD.md)、[设计规范](docs/design-system.md) 的相关功能                                             | 需求或设计约定变化                                         |
+| 对齐看板与工作区前端           | [看板与工作区前端对齐决策](docs/decisions/workspace-board-design-alignment.md)                               | U1–U3 产品对标、抽屉/总览规范或阶段边界变化                |
 | 追溯历史结果、版本或旧过程     | [历史索引](docs/context/history/README.md)                                                                   | 必要归档或历史入口变化；先限定对象搜索再读                 |
 
 ## 使用边界
