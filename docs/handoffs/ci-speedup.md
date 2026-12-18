@@ -15,3 +15,9 @@
 ## 验证边界
 
 完整执行以 GitHub Actions 当前 PR 结果为准，不在本地运行测试、typecheck、lint、Clippy 或构建。PR 描述需记录改动前后各 job 实际耗时；未完成的 job 不计作通过。
+
+## 实测结果
+
+- 代码候选 `e8bb586` 的 run `50281146510` 全绿：`frontend` 41 秒、`rust-windows` 7 分 09 秒、`quality (macos-latest)` 6 分 06 秒；整条 run 11 分 20 秒。
+- 同一仓库合并基线 `9b72495` 的 run `50279068800` 全绿：`windows-frontend` 8 分 58 秒、`quality (macos-latest)` 7 分 42 秒；整条 run 17 分 47 秒。
+- Vitest 292 项通过；Rust workspace 检查覆盖 Tauri 320 项通过/4 项忽略、TUI 18 项、`agenttermd` 14 项、`agentterm-core` 18 项。Windows 同时恢复构建并上传前端 artifact。
