@@ -452,7 +452,7 @@ describe("BoardPanel", () => {
     });
 
     expect(within(drawer).getByText("无批注")).toBeTruthy();
-    expect(within(drawer).getByText("请先挂载 Worktree")).toBeTruthy();
+    expect(within(drawer).getAllByText("请先挂载 Worktree")).toHaveLength(2);
     expect(
       within(drawer).queryByRole("button", { name: "添加批注" }),
     ).toBeNull();

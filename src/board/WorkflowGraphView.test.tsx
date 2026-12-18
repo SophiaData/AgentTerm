@@ -313,9 +313,9 @@ describe("WorkflowGraphView", () => {
     expect(within(stage).getByText("Coder")).toBeTruthy();
     expect(within(stage).getByText("Reviewer")).toBeTruthy();
     const edges = screen.getByLabelText("受控工作流边");
-    for (const label of ["handoff · 交接", "merge · 人工放行"]) {
-      expect(within(edges).getByText(label)).toBeTruthy();
-    }
+    expect(within(edges).getAllByText("handoff · 交接")).toHaveLength(2);
+    expect(within(edges).getByText("parallel · 并行")).toBeTruthy();
+    expect(within(edges).getByText("merge · 人工放行")).toBeTruthy();
     expect(within(edges).getAllByText("review_loop · 审阅返工")).toHaveLength(
       1,
     );
