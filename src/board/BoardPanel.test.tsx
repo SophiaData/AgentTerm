@@ -96,6 +96,7 @@ afterEach(() => cleanup());
 describe("BoardPanel", () => {
   it("renders all states, lease and review actions from the SQLite snapshot", async () => {
     render(<BoardPanel projects={[project]} draft={draft} />);
+    fireEvent.click(screen.getByRole("button", { name: "打开看板" }));
     expect(await screen.findByText("实现看板")).toBeTruthy();
     for (const label of [
       "Todo",
