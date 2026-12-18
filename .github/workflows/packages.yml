@@ -59,13 +59,23 @@ jobs:
         if: runner.os == 'Windows'
         run: cargo build --release -p agenttermd --bin agenttermd
 
-      - name: Build desktop package
+      - name: Build Windows desktop package
+        if: runner.os == 'Windows'
         # tauri-apps/tauri-action v1
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f
         with:
-          args: ${{ matrix.platform == 'macos-latest' && '--target aarch64-apple-darwin --bundles dmg' || '--bundles nsis' }}
+          args: --bundles nsis
           uploadWorkflowArtifacts: true
-        env: ${{ runner.os == 'Windows' && 'TAURI_CONFIG={"bundle":{"resources":{"../target/release/agenttermd.exe":"agenttermd.exe"}}}' || '' }}
+        env:
+          TAURI_CONFIG: '{"bundle":{"resources":{"../target/release/agenttermd.exe":"agenttermd.exe"}}}'
+
+      - name: Build macOS desktop package
+        if: runner.os == 'macOS'
+        # tauri-apps/tauri-action v1
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f
+        with:
+          args: --target aarch64-apple-darwin --bundles dmg
+          uploadWorkflowArtifacts: true
 
       - name: Package Windows desktop npm artifact
         if: runner.os == 'Windows'
