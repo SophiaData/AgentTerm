@@ -437,6 +437,13 @@ fn create_task(
 ) -> Result<BoardSnapshot, RpcError> {
     let params: TaskCreateParams = parse_params(params)?;
     let mut task = params.task;
+    if task.project_id.trim().is_empty()
+        || Path::new(&task.project_id)
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(invalid_params("任务所属项目路径不能为空或包含 .."));
+    }
     if task.max_review_rounds == 0 {
         return Err(invalid_params("maxReviewRounds 必须至少为 1"));
     }
@@ -468,8 +475,13 @@ fn attach_worktree(
         .ok_or_else(|| protocol::error("NOT_FOUND", "任务不存在", false))?;
     let project_root = canonical_project_root(&task.project_id)?;
     let worktree_path = canonical_worktree_path(&worktree.path)?;
-    if !worktree_path.starts_with(&project_root) {
-        return Err(invalid_params("Worktree 路径超出任务所属项目"));
+    let relative = worktree_path
+        .strip_prefix(&project_root)
+        .map_err(|_| invalid_params("Worktree 路径超出任务所属项目"))?;
+    if !path_has_no_links(&project_root, relative)? {
+        return Err(invalid_params(
+            "Worktree 路径不能包含符号链接或 Windows reparse point",
+        ));
     }
     worktree.path = worktree_path.to_string_lossy().into_owned();
     worktree.writer_lease_id = None;
@@ -492,7 +504,7 @@ fn canonical_project_root(raw: &str) -> Result<std::path::PathBuf, RpcError> {
     }
     let canonical =
         fs::canonicalize(path).map_err(|_| invalid_params("任务项目目录不存在或无法访问"))?;
-    if !path_has_no_links(path)? || canonical != path || !canonical.is_dir() {
+    if canonical != path || !canonical.is_dir() {
         return Err(invalid_params(
             "任务项目路径必须是无符号链接或 reparse point 的目录",
         ));
@@ -500,10 +512,12 @@ fn canonical_project_root(raw: &str) -> Result<std::path::PathBuf, RpcError> {
     Ok(canonical)
 }
 
-fn path_has_no_links(path: &Path) -> Result<bool, RpcError> {
-    for ancestor in path.ancestors() {
-        let metadata =
-            fs::symlink_metadata(ancestor).map_err(|_| invalid_params("路径不存在或无法访问"))?;
+fn path_has_no_links(root: &Path, relative: &Path) -> Result<bool, RpcError> {
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        current.push(component.as_os_str());
+        let metadata = fs::symlink_metadata(&current)
+            .map_err(|_| invalid_params("Worktree 路径不存在或无法访问"))?;
         if metadata.file_type().is_symlink() || is_reparse_point(&metadata) {
             return Ok(false);
         }
@@ -534,7 +548,7 @@ fn canonical_worktree_path(raw: &str) -> Result<std::path::PathBuf, RpcError> {
     }
     let canonical =
         fs::canonicalize(path).map_err(|_| invalid_params("Worktree 路径不存在或无法访问"))?;
-    if !path_has_no_links(path)? || canonical != path || !canonical.is_dir() {
+    if canonical != path || !canonical.is_dir() {
         return Err(invalid_params(
             "Worktree 路径必须是无符号链接或 reparse point 的目录",
         ));
@@ -993,6 +1007,71 @@ mod tests {
         let result = response.result.unwrap();
         assert_eq!(result["kind"], "Board");
         serde_json::from_value(result["value"].clone()).unwrap()
+    }
+
+    fn new_task(project_id: &str) -> BoardTask {
+        BoardTask {
+            id: "task-project-id".into(),
+            project_id: project_id.into(),
+            title: "项目路径校验".into(),
+            status: BoardStatus::Todo,
+            max_review_rounds: 1,
+            review_round: 0,
+            human_approved: false,
+            active_attempt_id: None,
+            writer_lease_id: None,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn board_task_create_rejects_empty_or_parent_project_id() {
+        let (_root, board) = board_fixture("task-project-id");
+        for project_id in ["", "   ", "..", "../outside", "project/../outside"] {
+            let response = board_request(
+                &board,
+                protocol::BOARD_TASK_CREATE,
+                json!({ "task": new_task(project_id) }),
+            );
+            assert_eq!(
+                response.error.expect("invalid project id must fail").code,
+                "INVALID_PARAMS",
+                "project_id={project_id:?}"
+            );
+        }
+        assert!(board.snapshot().unwrap().tasks.is_empty());
+    }
+
+    #[test]
+    fn worktree_link_check_accepts_plain_descendants_below_project_root() {
+        let project = temp_board_project("worktree-plain-descendant");
+        fs::create_dir_all(project.join("worktrees").join("feature")).unwrap();
+        assert!(
+            super::path_has_no_links(&project, std::path::Path::new("worktrees/feature")).unwrap()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_link_check_ignores_project_ancestors_and_rejects_linked_children() {
+        use std::os::unix::fs::symlink;
+
+        let base = temp_board_project("worktree-link-boundary");
+        let outside = temp_board_project("worktree-link-outside");
+        let project_under_link = base.join("linked-ancestor");
+        symlink(&outside, &project_under_link).unwrap();
+        fs::create_dir_all(project_under_link.join("child")).unwrap();
+        assert!(
+            super::path_has_no_links(&project_under_link, std::path::Path::new("child")).unwrap()
+        );
+
+        let project = base.join("plain-project");
+        fs::create_dir_all(&project).unwrap();
+        symlink(&outside, project.join("linked-child")).unwrap();
+        assert!(
+            !super::path_has_no_links(&project, std::path::Path::new("linked-child")).unwrap()
+        );
     }
 
     #[test]
