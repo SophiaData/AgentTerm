@@ -65,6 +65,7 @@ jobs:
         with:
           args: ${{ matrix.platform == 'macos-latest' && '--target aarch64-apple-darwin --bundles dmg' || '--bundles nsis' }}
           uploadWorkflowArtifacts: true
+        env: ${{ runner.os == 'Windows' && 'TAURI_CONFIG={"bundle":{"resources":{"../target/release/agenttermd.exe":"agenttermd.exe"}}}' || '' }}
 
       - name: Package Windows desktop npm artifact
         if: runner.os == 'Windows'

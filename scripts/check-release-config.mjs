@@ -99,14 +99,6 @@ if (!launcherName || !stagedName || launcherName !== stagedName) {
   process.exit(1);
 }
 
-const windowsConfig = JSON.parse(read("src-tauri/tauri.windows.conf.json"));
-if (
-  windowsConfig.bundle?.resources?.["../target/release/agenttermd.exe"] !==
-  "agenttermd.exe"
-) {
-  console.error("Windows installer must bundle target/release/agenttermd.exe");
-  process.exit(1);
-}
 if (
   !packager.includes(
     'copyFileSync(daemon, join(packageDir, "vendor", "agenttermd.exe"))',
@@ -119,6 +111,7 @@ const packages = read(".github/workflows/packages.yml");
 for (const required of [
   "workspaces: . -> target",
   "cargo build --release -p agenttermd --bin agenttermd",
+  'TAURI_CONFIG={"bundle":{"resources":{"../target/release/agenttermd.exe":"agenttermd.exe"}}}',
   "target/release/agentterm.exe target/release/agenttermd.exe dist-npm",
   "cargo build --release -p agentterm-tui --bin agentterm",
   "path: target/release/",
