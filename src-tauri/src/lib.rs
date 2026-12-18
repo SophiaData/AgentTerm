@@ -7,6 +7,7 @@ mod schedule_mcp;
 mod scheduled_tasks;
 mod session_history;
 mod sessions;
+mod task_board;
 mod task_commands;
 mod task_dispatch;
 pub mod task_document;
@@ -54,6 +55,7 @@ pub fn run() {
         .manage(projects::ProjectStore::default())
         .manage(sessions::SessionManager::default())
         .manage(task_commands::TaskLedgerState::default())
+        .manage(task_board::BoardState::default())
         .manage(scheduled_tasks::Scheduler::default())
         .manage(schedule_mcp::ScheduleMcp::default())
         .manage(updates::UpdateManager::default())
@@ -107,6 +109,19 @@ pub fn run() {
             task_commands::reassociate_task_session_after_recovery,
             task_commands::dispatch_controlled_task,
             task_commands::dispatch_team_task,
+            task_board::board_snapshot,
+            task_board::board_create_task,
+            task_board::board_attach_worktree,
+            task_board::board_acquire_writer_lease,
+            task_board::board_release_writer_lease,
+            task_board::board_start_attempt,
+            task_board::board_steer,
+            task_board::board_add_review_comment,
+            task_board::board_reviewer_decision,
+            task_board::board_human_finalize,
+            task_board::board_append_event,
+            task_board::board_export_json,
+            task_board::board_migrate_legacy,
             task_commands::request_stop_controlled_task,
             task_commands::preview_task_artifact,
             scheduled_tasks::list_scheduled_tasks,
@@ -116,6 +131,7 @@ pub fn run() {
             scheduled_tasks::run_scheduled_task_now,
             scheduled_tasks::scheduled_task_running,
             scheduled_tasks::cancel_scheduled_task,
+            scheduled_tasks::trigger_scheduled_event,
             updates::check_for_update,
             updates::get_update_activity,
             updates::download_update,
@@ -144,11 +160,19 @@ pub fn run() {
             // Fixed existing OS data directory: projects and windows cannot
             // select separate ledgers. No directory or ledger is auto-created.
             let directory = app.path().local_data_dir()?;
+            let board_directory = directory.join("AgentTerm");
+            std::fs::create_dir_all(&board_directory)?;
             app.state::<projects::ProjectStore>()
                 .configure(directory.join("agentterm-projects.json"))
                 .map_err(std::io::Error::other)?;
             app.state::<task_commands::TaskLedgerState>()
                 .configure(directory.join("agentterm-main-task-ledger.log"))
+                .map_err(std::io::Error::other)?;
+            app.state::<task_board::BoardState>()
+                .configure(
+                    board_directory.join("agentterm-board.sqlite3"),
+                    board_directory.join("agentterm-board-snapshot.json"),
+                )
                 .map_err(std::io::Error::other)?;
             app.state::<sessions::SessionManager>()
                 .configure_history(directory.join("agentterm-session-history.json"))

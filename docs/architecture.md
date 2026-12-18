@@ -4,17 +4,17 @@
 
 ## 技术栈
 
-| 层       | 选型                                                            | 一句话理由                                                      |
-| -------- | --------------------------------------------------------------- | --------------------------------------------------------------- |
-| 桌面外壳 | Tauri 2（Rust 2.12.6 / CLI 2.12.5 / API 2.12.5，需 Rust ≥1.90） | 使用系统 WebView，安装包较轻，支持 macOS 菜单栏与 Windows 托盘  |
-| 终端后端 | Rust + portable-pty 0.9.0                                       | 跨平台管理真实 PTY，支持交互输入、输出、缩放和退出              |
-| 前端     | React 19.3.1 + TypeScript 6.0.3 + Vite 8.3.8                    | 类型明确、生态成熟，适合项目列表与多标签界面                    |
-| 终端显示 | @xterm/xterm 6.0.0 + @xterm/addon-fit 0.11.0                    | 成熟呈现 ANSI 输出并适配窗口尺寸                                |
-| 数据     | 应用数据目录中的 JSON 文件                                      | Phase 2 保留 JSON；SQLite 迁移按 RFC 留到 Phase 3               |
-| 控制面   | `agentterm-core` + 同步 `agenttermd`                            | 桌面、TUI、移动视图共享有界 RPC/审批/Host 协议，禁止 Tokio/Axum |
-| 测试     | Vitest 5.1.0 + Rust `cargo test` + Python `unittest`            | 分别覆盖前端、终端后端和模板治理契约                            |
-| 质量     | ESLint 10 + Prettier 3.10.1 + `cargo fmt` + `cargo clippy`      | 统一静态检查，减少跨语言回归                                    |
-| 构建发布 | GitHub Actions + `tauri-apps/tauri-action@v1`                   | 手动触发/打标签后构建 macOS arm64 与 Windows x64 安装包         |
+| 层       | 选型                                                            | 一句话理由                                                        |
+| -------- | --------------------------------------------------------------- | ----------------------------------------------------------------- |
+| 桌面外壳 | Tauri 2（Rust 2.12.6 / CLI 2.12.5 / API 2.12.5，需 Rust ≥1.90） | 使用系统 WebView，安装包较轻，支持 macOS 菜单栏与 Windows 托盘    |
+| 终端后端 | Rust + portable-pty 0.9.0                                       | 跨平台管理真实 PTY，支持交互输入、输出、缩放和退出                |
+| 前端     | React 19.3.1 + TypeScript 6.0.3 + Vite 8.3.8                    | 类型明确、生态成熟，适合项目列表与多标签界面                      |
+| 终端显示 | @xterm/xterm 6.0.0 + @xterm/addon-fit 0.11.0                    | 成熟呈现 ANSI 输出并适配窗口尺寸                                  |
+| 数据     | `agentterm-core` SQLite WAL repository                          | Phase 3 统一任务、Worktree、Attempt、事件和批注；旧 JSON 只读归档 |
+| 控制面   | `agentterm-core` + 同步 `agenttermd`                            | 桌面、TUI、移动视图共享有界 RPC/审批/Host 协议，禁止 Tokio/Axum   |
+| 测试     | Vitest 5.1.0 + Rust `cargo test` + Python `unittest`            | 分别覆盖前端、终端后端和模板治理契约                              |
+| 质量     | ESLint 10 + Prettier 3.10.1 + `cargo fmt` + `cargo clippy`      | 统一静态检查，减少跨语言回归                                      |
+| 构建发布 | GitHub Actions + `tauri-apps/tauri-action@v1`                   | 手动触发/打标签后构建 macOS arm64 与 Windows x64 安装包           |
 
 ## 硬约束（动架构、加依赖前逐条核对）
 
@@ -70,6 +70,7 @@ DSH 作为普通工具的 ACP 会话接入，以及既有终端、任务记录�
 | `jsdom` / Testing Library                                 | DOM 交互回归               | 覆盖点击、焦点和二次确认，不依赖静态字符串测试                                       | #79 / #80       |
 | `tungstenite` 0.27                                        | agenttermd 同步 WS         | RFC Phase 2 白名单中的同步 WebSocket；帧/连接均有界，不引入 Tokio                    | Phase 2         |
 | `agentterm-core` / `agenttermd`（workspace crate）        | 共享协议与 per-user daemon | 将领域模型、限额、RPC/审批契约与同步 loopback 控制面集中管理；daemon 不依赖 Tauri/UI | Phase 2         |
+| `rusqlite` 0.32.1 (`bundled`)                             | SQLite WAL repository      | 共享事务存储、一次性迁移、外键和 busy timeout；不引入 Tokio/Axum                     | Phase 3         |
 
 Phase 2 的 `agenttermd` 默认只监听 `127.0.0.1`；绑定 LAN 地址必须显式传入
 `--allow-lan`，Host 登记还要使用用户明确启用的 `lan`/`tailscale` 传输类型和配对
@@ -94,13 +95,14 @@ Ctrl+Insert/Shift+Insert。粘贴统一经过 xterm 的 `paste()` 处理换行�
 
 这是既有技术选择的权威正文；日期与理由沿用原记录，本轮未补造审批来源。决策分类、范围和新增记录要求见 [决策入口](decisions/README.md)，建议不写成已确认决定。
 
-| #   | 日期       | 决策                                           | 理由                                   | 被否的替代方案及原因                                                     |
-| --- | ---------- | ---------------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------ |
-| 1   | 2026-11-17 | 用 Tauri 2 + Rust，不要求本地 Xcode            | 双端、轻量、GitHub Runner 可完成构建   | 原生 Swift：无法覆盖 Windows；Electron：体积较大且原生终端模块打包更复杂 |
-| 2   | 2026-11-17 | 界面用 React/TypeScript                        | 项目与标签页界面需要可维护的组件和类型 | 纯 Rust 界面：终端呈现与双端界面成本偏高                                 |
-| 3   | 2026-11-17 | 用 xterm.js + portable-pty                     | 分别解决终端显示与真实交互进程管理     | 普通子进程管道：不能可靠支持交互式 CLI；自研终端：风险高                 |
-| 4   | 2026-11-17 | 首版数据用 JSON                                | 数据量小、可备份、无额外服务           | SQLite：当前无查询与关系需求，首版不必要                                 |
-| 5   | 2026-11-17 | GitHub Actions 构建 macOS arm64 与 Windows x64 | 无本地 Xcode，公开仓库可复现构建       | 本机手工打包：双端环境难维护；自动正式发布：未经验收不应发布             |
+| #   | 日期       | 决策                                           | 理由                                                                              | 被否的替代方案及原因                                                     |
+| --- | ---------- | ---------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| 1   | 2026-11-17 | 用 Tauri 2 + Rust，不要求本地 Xcode            | 双端、轻量、GitHub Runner 可完成构建                                              | 原生 Swift：无法覆盖 Windows；Electron：体积较大且原生终端模块打包更复杂 |
+| 2   | 2026-11-17 | 界面用 React/TypeScript                        | 项目与标签页界面需要可维护的组件和类型                                            | 纯 Rust 界面：终端呈现与双端界面成本偏高                                 |
+| 3   | 2026-11-17 | 用 xterm.js + portable-pty                     | 分别解决终端显示与真实交互进程管理                                                | 普通子进程管道：不能可靠支持交互式 CLI；自研终端：风险高                 |
+| 4   | 2026-11-17 | 首版数据用 JSON                                | 数据量小、可备份、无额外服务                                                      | SQLite：当前无查询与关系需求，首版不必要                                 |
+| 5   | 2026-11-17 | GitHub Actions 构建 macOS arm64 与 Windows x64 | 无本地 Xcode，公开仓库可复现构建                                                  | 本机手工打包：双端环境难维护；自动正式发布：未经验收不应发布             |
+| 6   | 2026-12-18 | Phase 3 任务域切换到 SQLite WAL                | 多 Worktree、事件轨迹、租约和评审需要事务关系模型；迁移一次完成，旧 JSON 只读归档 | 双写 JSON/SQLite：双权威源会造成恢复竞态；回退改走显式导出和人工核对     |
 
 ## 数据工作台运行契约（2026-11-20，部分实现与后续约束）
 
@@ -119,7 +121,7 @@ Ctrl+Insert/Shift+Insert。粘贴统一经过 xterm 的 `paste()` 处理换行�
 ### 当前入口与后续集成次序
 
 - 当前受管任务开放预留、计划/记录读取、已有产物引用、取消未派发预留，以及满足绑定条件后的受限 Claude relay 派发；Windows 包成功、macOS 包取消及各表面证据见 [testing](testing.md)，不以构建替代原生运行。
-- 按「原生验收 → #12 恢复 → #13 证据闸门 → 队列/受管派发 → #14 真实演练」接入。恢复先有持久执行身份与停止核实，证据放行先绑定版本，之后才能开放受管入口；实现时按当前存储边界评估迁移，不在文档阶段先增加数据库或依赖。
+- 按「原生验收 → #12 恢复 → #13 证据闸门 → 队列/受管派发 → Phase 3 SQLite 看板 → #14 真实演练」接入。恢复先有持久执行身份与停止核实，证据放行先绑定版本；Phase 3 的任务域由共享 SQLite repository 承担，旧 JSON 账本不再作为看板数据源。
 - 历史项目列表恢复与工作台占用恢复分别验证；#12 如需要重载项目身份，只纳入 #6 的最小持久化，不能依赖进程内项目列表假称重启可恢复。
 - #9～#11 的组件接口验证是后续实现前置，完整用户体验在 #9～#14 联合验收时收口；不因存在后端核心就提前把产品任务标为完成。
 - 当前开发由主 Agent 单线程实施和自检，不调用子 Agent。下方「独立验收者」是目标产品的执行角色，其独立性尚须 #13 和真实产品验收证明；主 Agent 自检没有这种独立性。
@@ -127,7 +129,7 @@ Ctrl+Insert/Shift+Insert。粘贴统一经过 xterm 的 `paste()` 处理换行�
 ### 功能 9 当前实现与取舍
 
 - 账本使用 Rust 标准库 OS 文件锁和带版本的追加记录，没有新增第三方依赖。初始化与所有读写先取得固定 `.lock` 伴随文件的锁，再创建或打开数据文件，避免首次建文件的空内容窗口被其他操作读取；单次读、校验与追加保持锁直到 `sync_all`。进程退出释放 OS 锁，但不释放持久任务占用。
-- 首轮只记录当前占用、任务/项目/进程归属、代次、版本和阶段，无关系查询需求，因此暂不采用原规划首选的 SQLite。任务队列与完整事件索引增长到后续阶段时，再按迁移与并发测试评估事务数据库；不把当前文件实现称为通用数据库。
+- Phase 1/2 的旧 JSON 追加账本仍按原恢复纪律读取，用于兼容旧任务；Phase 3 新任务看板统一读取共享 SQLite repository。SQLite 启用 WAL、`foreign_keys=ON` 和 `busy_timeout`，核心表为 `tasks`、`worktrees`、`attempts`、`task_events`、`review_comments`，Tauri 与 daemon 共用同一 `AgentTerm` 数据子目录和模型代码；当前切片由 Tauri 打开看板数据库，daemon 不空开连接、不提供看板 RPC。
 - 文件头版本、完整记录、校验和、连续版本及合法状态转换逐项验证；未知版本、截断尾部和损坏记录失败关闭，不截断或修复原件。文件上限 8 MiB；接近上限时在持有固定锁的情况下把当前有效快照安装为新文件，并把旧日志改名为同目录归档。校验和只检测意外损坏，不证明作者身份；同一 OS 用户恶意改写、删除或回滚整个文件不在该机制的保护范围内。
 - 每个 OS 用户固定使用 Tauri `local_data_dir()` 下的 `agentterm-main-task-ledger.log` 与同名追加 `.lock` 的伴随文件；所有项目与窗口共用该位置。文件名不随 schema 版本变化，避免新旧程序通过另开账本绕过占用。目录必须已经存在，只在显式初始化命令中创建文件，不在启动或查询时建目录或文件。锁文件不移除或替换。
 - 前端不能指定账本路径或进程归属；归属由后端生命周期生成，预留时核对已登记项目。重启后的旧归属显示 `recoveryRequired`，不允许自动取消或重领。
@@ -143,13 +145,13 @@ Ctrl+Insert/Shift+Insert。粘贴统一经过 xterm 的 `paste()` 处理换行�
 - 进程输出上限 256 KiB，目标与报告摘要各 8 KiB，stdin 上限 32 KiB，单次执行上限 300 秒，停止与管道回收有界。stderr 丢弃、不写原始日志；stdout 仅内存解析。Unix 使用独立进程组，Windows 使用启动时挂起、先加入禁止逃逸的 Job Object 再恢复线程；退出残留即使清理成功也不接力。Unix 进程主动 setsid 逃逸不是此进程组机制可证明的隔离边界。
 - Windows 仅接受 `.exe`，拒绝 `.cmd/.bat/.ps1` 的 shell 包装；当前本机 Cursor `.cmd` 不满足此限制，不能宣称已经实测可用。Cursor 适配器只查 `cursor-agent`，避免把通用 `agent` 名误识别；不修改既有三工具手动终端注册表。Claude 禁用内置工具及 MCP，Cursor 请求 ask 模式；这些参数不等于已验收的跨工具权限隔离。
 - 因 CLI 的项目 hooks、全局配置、网络与写入能力尚未逐项验收，本切片仅提供原生后端接口和离线协议测试，**没有新增 Tauri 派发命令、UI 按钮或自动运行入口**。不称为受控只读执行能力，不接生产，不运行本机真实账号 CLI，不改全局配置。真实双 CLI、完整入口、进程逃逸、权限隔离与资源基线属于未验项目。
-- JSON 解析直接依赖已在锁文件中的 `serde_json`，用于严格校验报告，避免手写解析器；没有新服务、数据库或运行时。CLI 协议依据官方 CLI reference 与 output-format 文档核对于 2026-11-19，兼容性须以实际安装版本验收。
+- JSON 解析直接依赖已在锁文件中的 `serde_json`，用于严格校验报告和一次性旧账本迁移，避免手写解析器；SQLite 驱动只允许 `rusqlite` bundled，不引入 `tokio`、`axum` 或新的前端依赖。CLI 协议依据官方 CLI reference 与 output-format 文档核对于 2026-11-19，兼容性须以实际安装版本验收。
 
 ### 功能 11 任务页与产物引用
 
 - 桌面默认进入项目/CLI会话工作区，真实终端是主舞台；第一版默认显示紧凑任务上下文右栏，文件面板与任务面板互斥。任务视图展示目标、范围、进度、产物和下一步，主任务阶段来自账本、尝试阶段来自事件；结果已提交不显示为业务完成。页面提供显式刷新，并在返回窗口时核对状态；读取失败保持提示并阻止操作，不把旧数据显示成最新。
 - 新增 `workbench_snapshot`、`create_workbench_task`、`enqueue_workbench_task`、`attach_queued_task_plan`、`prepare_and_promote_next_queued_workbench_task`、`reference_task_artifact`、`preview_task_artifact`。所有变更绑定当前任务、代次、版本与后端归属；预留前校验已登记项目与已有目录。补计划只用于尚未派发的任务；旧进程归属默认只读。取消入口只处理未派发排队请求，`release_completed_task` 只处理已完成或人工核实后的释放。
-- 计划与事件使用固定本机账本目录内按任务哈希/代次区分的追加文件。稳定伴随锁保护首次初始化和读改写；账本与文档在事务退出时显式解锁，避免并发 fork 暂时持有复制描述符导致锁延迟释放；每条记录带 SHA-256，校验 schema、连续文档版本、不可变计划、事件/产物单调增长，截断或损坏拒绝自动修复。当前日志软上限 8 MiB，接近上限时安装最新有效快照并归档旧日志；单记录 512 KiB、128 事件、32 产物版本；无新目录、后台服务或数据库。
+- 旧计划与事件继续使用固定本机账本目录内按任务哈希/代次区分的追加文件，保持崩溃恢复和人工释放纪律。Phase 3 看板使用 SQLite WAL 事务，事件缓冲区每任务有界；迁移在单事务内校验并写入。当前迁移输入契约为看板快照 `agentterm-board-snapshot.json`，原文件复制为只读归档并禁止旧版程序回写；它不是 `agentterm-main-task-ledger.log`、`agentterm-projects.json` 或 `agentterm-scheduled-tasks.json` 的全量迁移。`worktrees.writer_lease_id` 是单 Worktree 写者权威源，看板状态、Attempt、Steer、评审批注和人工放行都只写 SQLite。
 - 占用账本与文档是两个事务。排队请求可保存独立的 `requestSourceSessionId` 审计元数据，但不把它当 active owner 或执行 `sessionLink`；队首计划通过 `attach_queued_task_plan` 或“补全计划并预留”显式补齐，计划必须匹配 task/project/generation，已存在文档不覆盖。promotion 只产生 `Reserved`，不启动 CLI。“补全计划并预留”先在队首 CAS 下幂等保存计划，再以最新账本 revision promotion；文档已保存而 promotion 未知时保留文档与队列，后续按同一计划核实，不自动重建或重复派发。完成释放在账本 CAS 锁内重新读取文档并核对 evidence/产物/退出状态，校验失败保持 active。快照读取前后比对账本版本，拒绝混合不同任务；这是失败关闭的两文件流程，不宣称跨文件原子事务。
 - 原生 `task_relay::run_recorded` 在启动前保存尝试意图，退出后保存报告摘要或故障状态；写入失败阻断接力并保持占用。事件按代次/账本版本/角色生成稳定 ID 与序号，重复相同事件无操作、同 ID 不同内容拒绝、乱序排序保存。页面按尝试取最新事件并拒绝较旧快照，避免重复或回退。`dispatch_controlled_task` 只接受已有任务、有效 `sessionLink`、仍运行的同项目 Claude 会话和最新账本票据，再由 Rust 重新构造只读 relay 计划；不接管当前终端，不扩大工具权限。
 - 产物只登记已有文件：输出目录必须为项目内已有真实目录；输入仅允许相对路径，拒绝 `..`、绝对路径、最终文件链接和解析后越界。允许 SQL/Markdown/TXT/JSON，要求 UTF-8 且不超过 1 MiB。保存内容摘要、字节数和版本，重复同内容不新增；预览重新读取并核对摘要，改版后旧版本不能冒充当前文件。只保存引用，不复制文件正文，不执行/覆盖 SQL。

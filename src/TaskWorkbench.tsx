@@ -7,6 +7,7 @@ import {
 } from "react";
 import type { Project } from "./projects/types";
 import { displayPath } from "./projects/displayPath";
+import BoardPanel from "./board/BoardPanel";
 import type { SessionInfo } from "./terminal/types";
 import {
   acceptSnapshot,
@@ -1609,6 +1610,7 @@ export default function TaskWorkbench({
             ? `最近核对 ${updated} · 返回窗口时自动核对`
             : "等待读取任务"}
       </p>
+      <BoardPanel projects={projects} draft={draft} />
       {pollExpired && (
         <p className="feedback feedback-error" role="status">
           自动轮询已达到 1900 秒上限并停止，请手动点击“刷新状态”重新核对。

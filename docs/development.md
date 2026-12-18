@@ -44,15 +44,17 @@ ownership conflicts, interruption recovery and adoption of rule changes.
 | 安装包生成 | 按下方 Packaging 及 [packages workflow](../.github/workflows/packages.yml) 确认输入、目标和授权                                | 核对对应提交、工作流结果与产物；构建成功不代表安装验证、用户验收或发布授权 |
 | 中断恢复   | 按 [workflow 第 6 节](workflow.md#6-会话与成本纪律) 核对本任务 handoff、工作区和共享资源归属                                   | 明确当前改动、检查结果与下一步；远端未回读则不声称已同步                   |
 
-Test execution stays serial to keep results deterministic: `pnpm test` uses one
-worker without file parallelism, and CI keeps `RUST_TEST_THREADS=1` (use the
-same setting or `-- --test-threads=1` locally). Per user direction on
-2026-11-24, GitHub Actions allows multi-core compilation, caches Cargo/pnpm
-dependencies via `Swatinem/rust-cache` and `setup-node`, and runs independent
-Linux/Windows/macOS runner jobs concurrently so feedback and packaging do not
-wait serially across VMs. Concurrency regression fixtures still exercise
-competing processes inside one test; they are not separate development agents
-or parallel test workers.
+Automated tests, builds and full quality checks run only in GitHub Actions
+(project discipline, 2026-12-18). Do not run local test, build or check
+commands unless the user explicitly authorizes a specific local diagnostic;
+local work is limited to source inspection, edits, diff review and
+documentation checks. Test execution stays serial to keep results
+deterministic: `pnpm test` uses one worker without file parallelism, and CI
+keeps `RUST_TEST_THREADS=1`. GitHub Actions caches Cargo/pnpm dependencies via
+`Swatinem/rust-cache` and `setup-node`, and runs independent runner jobs
+concurrently so feedback and packaging do not wait across VMs. Concurrency
+regression fixtures still exercise competing processes inside one test; they
+are not separate development agents or parallel test workers.
 
 For a new stack, configure real test/typecheck/lint commands in `project-policy.json` before shipping source.
 
