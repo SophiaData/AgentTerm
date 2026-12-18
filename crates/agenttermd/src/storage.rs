@@ -85,15 +85,15 @@ pub fn write_token(path: &Path, token: &str) -> io::Result<()> {
         .create(true)
         .truncate(true)
         .open(&temporary)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))?;
+    }
     file.write_all(token.as_bytes())?;
     file.sync_all()?;
     drop(file);
     replace_file(&temporary, path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    }
     Ok(())
 }
 
@@ -184,10 +184,32 @@ fn replace_file(temporary: &Path, destination: &Path) -> io::Result<()> {
 }
 
 pub fn read_token(path: &Path) -> io::Result<String> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "受保护文件必须是普通文件",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "受保护文件权限过宽",
+            ));
+        }
+    }
     let mut token = String::new();
     File::open(path)?.read_to_string(&mut token)?;
     let token = token.trim().to_string();
-    if token.is_empty() || token.len() > agentterm_core::limits::MAX_TOKEN_BYTES {
+    if token.is_empty()
+        || token.len() > agentterm_core::limits::MAX_TOKEN_BYTES
+        || !token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "daemon token 无效",

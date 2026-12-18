@@ -49,28 +49,28 @@ DSH 作为普通工具的 ACP 会话接入，以及既有终端、任务记录�
 
 ## 依赖登记
 
-| 依赖                                                      | 用途                       | 引入理由                                                                             | 引入于（功能#） |
-| --------------------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------ | --------------- |
-| `tauri` / `@tauri-apps/cli` 2.12.5                        | 桌面窗口、托盘、打包       | 跨平台且无需捆绑完整浏览器                                                           | #0              |
-| `react` / `react-dom` 19.3.1                              | 界面组件                   | 成熟、易测试、便于维护标签页状态                                                     | #0              |
-| `typescript` 6.0.3 / `vite` 8.3.8                         | 类型检查与前端构建         | 报错清晰、工具链成熟                                                                 | #0              |
-| `vitest` 5.1.0                                            | 前端测试                   | 与 Vite 配置一致，测试链路简单                                                       | #0              |
-| `eslint` 10 / `prettier` 3.10.1                           | 静态检查与格式             | 机械质量门                                                                           | #0              |
-| `@xterm/xterm` 6.0.0                                      | 终端显示                   | 专门解决终端转义与交互，避免自研                                                     | #4              |
-| `@xterm/addon-fit` 0.11.0                                 | 终端尺寸适配               | 保持显示尺寸与 PTY 一致                                                              | #4              |
-| `portable-pty` 0.9.0                                      | 启动并管理终端进程         | 同一抽象覆盖 Unix PTY 与 Windows ConPTY                                              | #4              |
-| `serde` / `serde_json`                                    | 类型化数据与 JSON 读写     | 与 Rust 数据模型直接对应                                                             | #2 / #6         |
-| `chrono` / `chrono-tz`                                    | 本地排期与 DST 测试        | 正确处理每日时间、时区缺口和重复时刻                                                 | #71             |
-| `sha2` / `getrandom`                                      | 摘要、请求去重与令牌       | 使用 OS CSPRNG，避免可预测会话令牌                                                   | #71 / #77       |
-| `semver`                                                  | 更新版本比较               | 正确处理预发布与稳定版顺序                                                           | #57             |
-| `@tauri-apps/api` 2.12.5                                  | 前端调用后端命令           | Tauri 官方接口，版本与 CLI 对齐                                                      | #2              |
-| `tauri-plugin-dialog` / `@tauri-apps/plugin-dialog` 2.8.4 | 原生文件夹选择框           | 官方插件，避免手打路径，权限仅开放 `dialog:allow-open`                               | #3              |
-| `tauri-plugin-single-instance` 2.5.5                      | 单实例约束                 | 防止两个调度器并发执行同一任务                                                       | #78             |
-| `tauri-plugin-clipboard-manager` / JS 2.5.0               | 原生文本剪贴板             | xterm 默认键盘会发送 Ctrl+C/V 控制字符；显式接入系统文本读写，仅开放主窗口文本权限   | rc.14           |
-| `jsdom` / Testing Library                                 | DOM 交互回归               | 覆盖点击、焦点和二次确认，不依赖静态字符串测试                                       | #79 / #80       |
-| `tungstenite` 0.27                                        | daemon 与 Tauri 同步 WS    | RFC Phase 2 白名单中的同步 WebSocket；daemon 广播、Tauri 订阅桥均不引入 Tokio        | Phase 2 / U2    |
-| `agentterm-core` / `agenttermd`（workspace crate）        | 共享协议与 per-user daemon | 将领域模型、限额、RPC/审批契约与同步 loopback 控制面集中管理；daemon 不依赖 Tauri/UI | Phase 2         |
-| `rusqlite` 0.32.1 (`bundled`)                             | SQLite WAL repository      | 共享事务存储、一次性迁移、外键和 busy timeout；不引入 Tokio/Axum                     | Phase 3         |
+| 依赖                                                      | 用途                                 | 引入理由                                                                             | 引入于（功能#） |
+| --------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------ | --------------- |
+| `tauri` / `@tauri-apps/cli` 2.12.5                        | 桌面窗口、托盘、打包                 | 跨平台且无需捆绑完整浏览器                                                           | #0              |
+| `react` / `react-dom` 19.3.1                              | 界面组件                             | 成熟、易测试、便于维护标签页状态                                                     | #0              |
+| `typescript` 6.0.3 / `vite` 8.3.8                         | 类型检查与前端构建                   | 报错清晰、工具链成熟                                                                 | #0              |
+| `vitest` 5.1.0                                            | 前端测试                             | 与 Vite 配置一致，测试链路简单                                                       | #0              |
+| `eslint` 10 / `prettier` 3.10.1                           | 静态检查与格式                       | 机械质量门                                                                           | #0              |
+| `@xterm/xterm` 6.0.0                                      | 终端显示                             | 专门解决终端转义与交互，避免自研                                                     | #4              |
+| `@xterm/addon-fit` 0.11.0                                 | 终端尺寸适配                         | 保持显示尺寸与 PTY 一致                                                              | #4              |
+| `portable-pty` 0.9.0                                      | 启动并管理终端进程                   | 同一抽象覆盖 Unix PTY 与 Windows ConPTY                                              | #4              |
+| `serde` / `serde_json`                                    | 类型化数据与 JSON 读写               | 与 Rust 数据模型直接对应                                                             | #2 / #6         |
+| `chrono` / `chrono-tz`                                    | 本地排期与 DST 测试                  | 正确处理每日时间、时区缺口和重复时刻                                                 | #71             |
+| `sha2` / `getrandom`                                      | 摘要、请求去重与令牌                 | 使用 OS CSPRNG，避免可预测会话令牌                                                   | #71 / #77       |
+| `semver`                                                  | 更新版本比较                         | 正确处理预发布与稳定版顺序                                                           | #57             |
+| `@tauri-apps/api` 2.12.5                                  | 前端调用后端命令                     | Tauri 官方接口，版本与 CLI 对齐                                                      | #2              |
+| `tauri-plugin-dialog` / `@tauri-apps/plugin-dialog` 2.8.4 | 原生文件夹选择框                     | 官方插件，避免手打路径，权限仅开放 `dialog:allow-open`                               | #3              |
+| `tauri-plugin-single-instance` 2.5.5                      | 单实例约束                           | 防止两个调度器并发执行同一任务                                                       | #78             |
+| `tauri-plugin-clipboard-manager` / JS 2.5.0               | 原生文本剪贴板                       | xterm 默认键盘会发送 Ctrl+C/V 控制字符；显式接入系统文本读写，仅开放主窗口文本权限   | rc.14           |
+| `jsdom` / Testing Library                                 | DOM 交互回归                         | 覆盖点击、焦点和二次确认，不依赖静态字符串测试                                       | #79 / #80       |
+| `tungstenite` 0.27                                        | daemon 与 Tauri 同步 WS              | RFC Phase 2 白名单中的同步 WebSocket；daemon 广播、Tauri 订阅桥均不引入 Tokio        | Phase 2 / U2    |
+| `agentterm-core` / `agenttermd`（workspace crate）        | 共享协议、per-user daemon 与受控 CLI | 将领域模型、限额、RPC/审批契约与同步 loopback 控制面集中管理；daemon 不依赖 Tauri/UI | Phase 2 / 4a    |
+| `rusqlite` 0.32.1 (`bundled`)                             | SQLite WAL repository                | 共享事务存储、一次性迁移、外键和 busy timeout；不引入 Tokio/Axum                     | Phase 3         |
 
 Phase 2 的 `agenttermd` 默认只监听 `127.0.0.1`；绑定 LAN 地址必须显式传入
 `--allow-lan`，Host 登记还要使用用户明确启用的 `lan`/`tailscale` 传输类型和配对
@@ -153,6 +153,9 @@ Ctrl+Insert/Shift+Insert。粘贴统一经过 xterm 的 `paste()` 处理换行�
 - 新增 `workbench_snapshot`、`create_workbench_task`、`enqueue_workbench_task`、`attach_queued_task_plan`、`prepare_and_promote_next_queued_workbench_task`、`reference_task_artifact`、`preview_task_artifact`。所有变更绑定当前任务、代次、版本与后端归属；预留前校验已登记项目与已有目录。补计划只用于尚未派发的任务；旧进程归属默认只读。取消入口只处理未派发排队请求，`release_completed_task` 只处理已完成或人工核实后的释放。
 - 旧计划与事件继续使用固定本机账本目录内按任务哈希/代次区分的追加文件，保持崩溃恢复和人工释放纪律。Phase 3 看板使用 SQLite WAL 事务，事件缓冲区每任务有界；迁移在单事务内校验并写入。当前迁移输入契约为看板快照 `agentterm-board-snapshot.json`，原文件复制为只读归档并禁止旧版程序回写；它不是 `agentterm-main-task-ledger.log`、`agentterm-projects.json` 或 `agentterm-scheduled-tasks.json` 的全量迁移。`worktrees.writer_lease_id` 是单 Worktree 写者权威源，看板状态、Attempt、Steer、评审批注和人工放行都只写 SQLite。每次成功变更在同一事务递增持久化 `board_revision`；daemon 经已鉴权的 WS 连接推送带 revision 的轻量 `board/changed`，有界队列满时允许丢弃通知，客户端必须以 `board/snapshot` 为权威状态。
 - U2 起 Tauri 由 Rust 后台线程持有 daemon endpoint 与 Bearer token，订阅 `/ws` 并向 WebView 发送仅含 `revision` 或重连 `resync` 的 `board:changed` 事件；token 与长连接不进入 WebView。前端只按单调 revision 静默拉取 `board_snapshot`，不根据通知内容拼接或修改看板状态。订阅线程用有界指数退避重连，应用真实退出时停止并回收。
+- Phase 4a 在同一个 SQLite WAL 数据库中增加 `workflow_graphs`、`workflow_nodes`、`workflow_edges` 与 `workflow_events`。图节点只能绑定已有任务、项目与活跃 Worktree；边类型限定为 `handoff`、`parallel`、`merge` 与 `review_loop`。写权限 handoff 只允许 Coder 到 Coder，Reviewer/Planner 保持只读；merge 和显式人工条件边只能在工作流推进前的任务 `human_approved` 检查通过后使用。
+- `workflow/snapshot`、`workflow/upsert` 与 `workflow/advance` 复用 Bearer `/rpc`、`MAX_RPC_BYTES` 和持久化 `board_revision`。变更在一个 SQLite 事务中执行 CAS、绑定校验和事件追加；提交前校验返回快照不超过 RPC 上限，成功后广播带单调 revision 的 `workflow/changed`，并复用同 revision 的 `board/changed` 让统一 revision 订阅者重同步，客户端仍以相应 snapshot 回放状态。图总数有界，已经产生推进事件的图不能通过 upsert 改写，避免修改边或权限绕过人工门禁。
+- `agentterm` 是 `agenttermd` package 内的轻量 binary。它从同一用户运行时目录读取受保护的 endpoint 与 token，先通过无凭据 `/identity` 核对由 token 派生的 daemon 标识，再调用本地 daemon 并核对 `/capabilities`。该标识只用于端口复用前确认服务身份；Bearer token 不到达其他监听进程。所有变更显式绑定 project、task、worktree、session 和预期 revision；CLI 不执行任意 shell、不提供任意路径访问、不输出 token，也不增加外部依赖。
 - 占用账本与文档是两个事务。排队请求可保存独立的 `requestSourceSessionId` 审计元数据，但不把它当 active owner 或执行 `sessionLink`；队首计划通过 `attach_queued_task_plan` 或“补全计划并预留”显式补齐，计划必须匹配 task/project/generation，已存在文档不覆盖。promotion 只产生 `Reserved`，不启动 CLI。“补全计划并预留”先在队首 CAS 下幂等保存计划，再以最新账本 revision promotion；文档已保存而 promotion 未知时保留文档与队列，后续按同一计划核实，不自动重建或重复派发。完成释放在账本 CAS 锁内重新读取文档并核对 evidence/产物/退出状态，校验失败保持 active。快照读取前后比对账本版本，拒绝混合不同任务；这是失败关闭的两文件流程，不宣称跨文件原子事务。
 - 原生 `task_relay::run_recorded` 在启动前保存尝试意图，退出后保存报告摘要或故障状态；写入失败阻断接力并保持占用。事件按代次/账本版本/角色生成稳定 ID 与序号，重复相同事件无操作、同 ID 不同内容拒绝、乱序排序保存。页面按尝试取最新事件并拒绝较旧快照，避免重复或回退。`dispatch_controlled_task` 只接受已有任务、有效 `sessionLink`、仍运行的同项目 Claude 会话和最新账本票据，再由 Rust 重新构造只读 relay 计划；不接管当前终端，不扩大工具权限。
 - 产物只登记已有文件：输出目录必须为项目内已有真实目录；输入仅允许相对路径，拒绝 `..`、绝对路径、最终文件链接和解析后越界。允许 SQL/Markdown/TXT/JSON，要求 UTF-8 且不超过 1 MiB。保存内容摘要、字节数和版本，重复同内容不新增；预览重新读取并核对摘要，改版后旧版本不能冒充当前文件。只保存引用，不复制文件正文，不执行/覆盖 SQL。
