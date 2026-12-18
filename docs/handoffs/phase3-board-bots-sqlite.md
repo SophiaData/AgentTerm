@@ -25,8 +25,8 @@
 - `pnpm exec vitest run src/board/BoardPanel.test.tsx`：1 项通过。
 - `cargo fmt --all`、`git diff --check`：通过。
 
-完整 `pnpm check`、Windows/macOS 矩阵、Mock CLI 真实进程闭环和无僵尸进程证据交给推送后的 GitHub Actions；本地没有把未执行的完整质量门宣称为通过。
+GitHub Actions 已完成完整质量门：macOS `quality` 通过（run `50221631752`，7m31s），Windows `windows-frontend` 通过（同 run，10m10s）。该门包含项目契约、Prettier、ESLint、TypeScript、Vitest、Tauri/TUI/daemon Rust fmt/clippy/test/build；未执行真实 CLI 账号、移动端/远程联调或 Phase 2b PTY/ACP 托管迁移。
 
 ## 下一步
 
-提交并推送本分支，创建指向 `main` 的 Draft PR；等待 CI 结果后再按失败项定向修复。审阅时重点检查迁移输入 JSON 的实际历史形态、看板 IPC 的人工权限边界和调度 Git 事件的产品接入方。
+Draft PR [#132](https://github.com/SophiaData/AgentTerm/pull/132) 已指向 `main`，双平台质量门通过。审阅时重点检查迁移输入 JSON 的实际历史形态、看板 IPC 的人工权限边界和调度 Git 事件的产品接入方。
