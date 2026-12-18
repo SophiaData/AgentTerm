@@ -38,3 +38,21 @@ export type WorktreeReview = {
   untrackedFiles: string[];
   annotations: WorktreeAnnotation[];
 };
+
+export type WorktreeReviewLocation = {
+  filePath: string;
+  line: number;
+  side?: "old" | "new";
+};
+
+export type WorktreeReviewRequest = {
+  projectId: string;
+  worktreeId: string;
+  path: string;
+  branch: string;
+  location?: WorktreeReviewLocation;
+};
+
+export type WorktreeReviewTarget = WorktreeReviewRequest & {
+  requestId: number;
+};

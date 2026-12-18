@@ -20,6 +20,10 @@ import {
 import TaskWorkbench from "./TaskWorkbench";
 import ProjectFiles from "./files/ProjectFiles";
 import WorktreeReviewPanel from "./worktree/WorktreeReviewPanel";
+import type {
+  WorktreeReviewRequest,
+  WorktreeReviewTarget,
+} from "./worktree/types";
 import ScheduledTasks from "./schedule/ScheduledTasks";
 import { displayPath } from "./projects/displayPath";
 import { useProjects } from "./projects/useProjects";
@@ -128,7 +132,12 @@ function DesktopApp() {
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [worktreeOpen, setWorktreeOpen] = useState(false);
+  const [worktreeTarget, setWorktreeTarget] =
+    useState<WorktreeReviewTarget | null>(null);
+  const [worktreeReturnsToBoard, setWorktreeReturnsToBoard] = useState(false);
+  const worktreeRequestSequence = useRef(0);
   const [remoteOpen, setRemoteOpen] = useState(false);
+  const [boardTaskId, setBoardTaskId] = useState<string | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState(228);
   const [sideWidth, setSideWidth] = useState(420);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -165,6 +174,20 @@ function DesktopApp() {
   const fileProject = currentSession
     ? projects.projects.find((p) => p.path === currentSession.info.projectPath)
     : selectedProject;
+  const worktreeProject = worktreeTarget
+    ? projects.projects.find(
+        (project) => project.id === worktreeTarget.projectId,
+      )
+    : fileProject;
+  const worktreeSession = worktreeTarget
+    ? (launcher.sessions
+        .filter(
+          (session) =>
+            session.running &&
+            session.info.projectPath === worktreeProject?.path,
+        )
+        .at(-1) ?? null)
+    : currentSession;
   const projectBusy = projects.loading || projects.busy || launcher.busy;
   const activeSessionIds = useMemo(
     () => new Set(launcher.sessions.map((s) => s.info.id)),
@@ -201,6 +224,29 @@ function DesktopApp() {
   const autoRestoreAttempted = useRef(false);
   const closeTriggerFocus = useRef<HTMLElement | null>(null);
   const reloadHistory = history.reload;
+
+  function openWorktreeReview(request: WorktreeReviewRequest) {
+    worktreeRequestSequence.current += 1;
+    setWorktreeTarget({
+      ...request,
+      requestId: worktreeRequestSequence.current,
+    });
+    setProjectId(request.projectId);
+    setWorktreeReturnsToBoard(true);
+    setWorktreeOpen(true);
+    setRemoteOpen(false);
+    setRecordsOpen(false);
+    setScheduleOpen(false);
+    setFilesOpen(false);
+  }
+
+  function closeWorktreeReview() {
+    setWorktreeOpen(false);
+    setWorktreeTarget(null);
+    if (worktreeReturnsToBoard) setRecordsOpen(true);
+    setWorktreeReturnsToBoard(false);
+  }
+
   useEffect(() => {
     const storedTheme = loadStoredTheme();
     setThemeId(storedTheme);
@@ -701,7 +747,13 @@ function DesktopApp() {
               aria-expanded={worktreeOpen}
               disabled={!fileProject}
               onClick={() => {
-                setWorktreeOpen((open) => !open);
+                if (worktreeOpen) {
+                  closeWorktreeReview();
+                  return;
+                }
+                setWorktreeTarget(null);
+                setWorktreeReturnsToBoard(recordsOpen);
+                setWorktreeOpen(true);
                 setRemoteOpen(false);
                 setRecordsOpen(false);
                 setScheduleOpen(false);
@@ -866,6 +918,9 @@ function DesktopApp() {
               title="查看当前项目文件，不离开任务工作区"
               onClick={() => {
                 setFilesOpen((open) => !open);
+                setWorktreeOpen(false);
+                setWorktreeTarget(null);
+                setWorktreeReturnsToBoard(false);
                 setRecordsOpen(false);
                 setScheduleOpen(false);
               }}
@@ -981,6 +1036,9 @@ function DesktopApp() {
               }
               onClick={() => {
                 setScheduleOpen((open) => !open);
+                setWorktreeOpen(false);
+                setWorktreeTarget(null);
+                setWorktreeReturnsToBoard(false);
                 setRecordsOpen(false);
                 setFilesOpen(false);
               }}
@@ -1016,6 +1074,9 @@ function DesktopApp() {
               aria-controls="session-records"
               onClick={() => {
                 setRecordsOpen((open) => !open);
+                setWorktreeOpen(false);
+                setWorktreeTarget(null);
+                setWorktreeReturnsToBoard(false);
                 setScheduleOpen(false);
                 setFilesOpen(false);
               }}
@@ -1280,6 +1341,9 @@ function DesktopApp() {
                       className="ghost-button"
                       onClick={() => {
                         setRecordsOpen(true);
+                        setWorktreeOpen(false);
+                        setWorktreeTarget(null);
+                        setWorktreeReturnsToBoard(false);
                         setScheduleOpen(false);
                         setFilesOpen(false);
                       }}
@@ -1300,6 +1364,9 @@ function DesktopApp() {
                       className="ghost-button"
                       onClick={() => {
                         setScheduleOpen(true);
+                        setWorktreeOpen(false);
+                        setWorktreeTarget(null);
+                        setWorktreeReturnsToBoard(false);
                         setRecordsOpen(false);
                         setFilesOpen(false);
                       }}
@@ -1686,15 +1753,17 @@ function DesktopApp() {
           <RemoteApp embedded />
         </aside>
       ) : null}
-      {worktreeOpen && fileProject ? (
+      {worktreeOpen && worktreeProject ? (
         <WorktreeReviewPanel
-          project={fileProject}
-          currentSession={currentSession}
+          key={worktreeTarget?.requestId ?? "manual"}
+          project={worktreeProject}
+          currentSession={worktreeSession}
+          target={worktreeTarget}
           tools={tools.tools}
           onStartHandoff={(tool, mode, worktreeId, sourceSessionId) =>
-            currentSession
+            worktreeSession
               ? launcher.startHandoff(
-                  fileProject,
+                  worktreeProject,
                   tool,
                   worktreeId,
                   mode,
@@ -1702,7 +1771,7 @@ function DesktopApp() {
                 )
               : Promise.resolve(false)
           }
-          onClose={() => setWorktreeOpen(false)}
+          onClose={closeWorktreeReview}
           onNotice={setTaskNotice}
         />
       ) : null}
@@ -1882,6 +1951,9 @@ function DesktopApp() {
             currentSession={
               currentSession?.running ? currentSession.info : null
             }
+            initialBoardTaskId={boardTaskId}
+            onBoardTaskSelected={setBoardTaskId}
+            onOpenWorktreeReview={openWorktreeReview}
           />
         </aside>
       ) : null}

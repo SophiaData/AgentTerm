@@ -406,6 +406,7 @@ describe("task workbench", () => {
           onAddProject={() => {}}
           onRefreshProjects={() => {}}
           currentSession={null}
+          onOpenWorktreeReview={() => {}}
         />,
       );
     });
@@ -453,6 +454,7 @@ describe("task workbench", () => {
             onAddProject={() => {}}
             onRefreshProjects={() => {}}
             currentSession={null}
+            onOpenWorktreeReview={() => {}}
           />,
         );
       });
@@ -494,6 +496,7 @@ describe("task workbench", () => {
             onAddProject={() => {}}
             onRefreshProjects={() => {}}
             currentSession={null}
+            onOpenWorktreeReview={() => {}}
           />,
         );
       });
@@ -1075,6 +1078,7 @@ describe("task workbench", () => {
             onAddProject={() => {}}
             onRefreshProjects={() => {}}
             currentSession={linkedSession}
+            onOpenWorktreeReview={() => {}}
           />,
         );
       });
@@ -1418,6 +1422,7 @@ describe("task workbench", () => {
             onAddProject={() => {}}
             onRefreshProjects={() => {}}
             currentSession={null}
+            onOpenWorktreeReview={() => {}}
           />,
         );
       });
@@ -1461,6 +1466,7 @@ describe("task workbench", () => {
             onAddProject={() => {}}
             onRefreshProjects={() => {}}
             currentSession={null}
+            onOpenWorktreeReview={() => {}}
           />,
         );
       });
@@ -1677,6 +1683,7 @@ describe("task workbench", () => {
             onAddProject={() => {}}
             onRefreshProjects={() => {}}
             currentSession={linkedSession}
+            onOpenWorktreeReview={() => {}}
           />,
         );
       });

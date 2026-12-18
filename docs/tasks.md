@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新：2026-12-18。Phase 1/2/3、Phase 3b 与看板前端对齐 U1 已合入 `main`；当前分支推进 U2 daemon WS 看板事件驱动。过程记录写入 [任务日志](task-log/2026-12.md)，代码与验收证据写入 [测试记录](testing.md)。
+> 更新：2026-12-18。Phase 1/2/3、Phase 3b 与看板前端对齐 U1/U2 已合入 `main`；当前分支推进 U3 看板与 Worktree Diff/交付联动。过程记录写入 [任务日志](task-log/2026-12.md)，代码与验收证据写入 [测试记录](testing.md)。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -25,7 +25,8 @@
 | 安全边界修复         | 质量门通过 | 会话项目登记授权与 Agy MCP 原子写入已修改，Windows/macOS CI 已验证                                             |
 | Phase 3b Daemon 看板 | 已合入     | 看板 SQLite 持有权与 Board RPC 已迁入 `agenttermd`；Tauri 保留登记项目与路径安全边界并经 loopback RPC 调用     |
 | U1 看板前端对齐      | 已合入     | 紧凑卡片、右侧详情抽屉、Worktree 并行总览、统一事件/批注时间线与 IME 防误触已完成                              |
-| U2 WS 看板事件       | 待人工复查 | Tauri 后台订阅 daemon `/ws` 并转发 revision；看板移除 1 秒轮询，静默拉取权威快照；GitHub Actions 全绿          |
+| U2 WS 看板事件       | 已合入     | Tauri Rust 订阅 daemon `/ws` 并转发 revision/resync；看板无轮询，按单调 revision 静默恢复权威快照              |
+| U3 Diff 交付联动     | 开发中     | 看板抽屉与时间线可携 Worktree/批注行号进入既有 Diff、批注、Commit、Push 与 Draft PR 面板，返回保留任务上下文   |
 
 产品工作使用 `P-xx`，基础设施切片使用 `I-xx`，避免一个编号对应两项能力。
 
@@ -56,7 +57,9 @@ Phase 3 已合入 `main`：任务域使用 SQLite WAL；看板展示 Todo / In P
 
 Phase 3b 已把 SQLite 持有权、迁移与 Board RPC 收口到 `agenttermd`：daemon 在取得单实例锁后打开数据库，Bearer `/rpc` 与 `/ws` 负责看板方法和 `board/changed` 通知；Tauri 只保留项目与路径安全边界并转发 RPC。`SOUL.md` / `MEMORY.md` 已接入 `task_relay` Prompt 构造入口。
 
-当前 `codex/ui-board-ws-events` 分支按 [看板与工作区前端对齐决策](decisions/workspace-board-design-alignment.md) 实现 U2：Tauri Rust 线程订阅 daemon `/ws` 并向 WebView 转发 revision/resync；前端移除 1 秒轮询，按单调 revision 静默拉取 `board_snapshot`，拉取期间的新 revision 自动补拉。U3 的工作流图、行级 Diff/批注联动尚未完成；PTY/ACP 子进程托管、公网 Relay 和移动端真机联调也不在本切片。
+U2 已由 PR #136 合入 `main`：Tauri Rust 线程订阅 daemon `/ws` 并向 WebView 转发 revision/resync；前端移除 1 秒轮询，按单调 revision 静默拉取 `board_snapshot`，拉取期间的新 revision 自动补拉。
+
+当前 `codex/ui-board-worktree-review-link` 分支按 [看板与工作区前端对齐决策](decisions/workspace-board-design-alignment.md) 推进 U3：从看板抽屉直接打开活跃 Worktree 的既有 Diff/交付面板，从结构化批注定位文件和行，返回看板时恢复选中的任务抽屉。PTY/ACP 子进程托管、公网 Relay 和移动端真机联调不在本切片。
 
 ## 唯一下一项
 

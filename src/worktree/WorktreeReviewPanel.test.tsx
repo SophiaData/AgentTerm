@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import {
   cleanup,
+  createEvent,
   fireEvent,
   render,
   screen,
@@ -8,7 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WorktreeReviewPanel from "./WorktreeReviewPanel";
-import type { WorktreeReview } from "./types";
+import type { WorktreeReview, WorktreeReviewTarget } from "./types";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 
@@ -34,6 +35,39 @@ const review: WorktreeReview = {
   files: [],
   untrackedFiles: ["src/new-file.rs"],
   annotations: [annotation],
+};
+
+const reviewWithDiff: WorktreeReview = {
+  ...review,
+  worktree: {
+    ...review.worktree,
+    branch: "feature/linked",
+    path: "E:\\Data\\.worktrees\\linked",
+  },
+  files: [
+    {
+      path: "src/main.rs",
+      hunks: [
+        {
+          header: "@@ -10,2 +10,2 @@",
+          lines: [
+            {
+              kind: "context",
+              oldLine: 10,
+              newLine: 11,
+              text: "fn main() {",
+            },
+            {
+              kind: "add",
+              oldLine: null,
+              newLine: 12,
+              text: "检查目标行",
+            },
+          ],
+        },
+      ],
+    },
+  ],
 };
 
 const props = {
@@ -85,6 +119,7 @@ describe("WorktreeReviewPanel", () => {
         projectId: "project-1",
         taskId: "feature-one",
         sessionId: "source-session",
+        attachedWorktree: null,
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "刷新 Diff" }));
@@ -115,5 +150,99 @@ describe("WorktreeReviewPanel", () => {
       ),
     );
     await waitFor(() => expect(screen.queryByText(annotation.text)).toBeNull());
+  });
+
+  it("opens an externally linked Worktree and highlights the requested diff line", async () => {
+    mocks.invoke.mockResolvedValueOnce(reviewWithDiff);
+    const target: WorktreeReviewTarget = {
+      requestId: 1,
+      projectId: "project-1",
+      worktreeId: "wt-linked",
+      path: "E:\\Data\\.worktrees\\linked",
+      branch: "feature/linked",
+      location: {
+        filePath: "src/main.rs",
+        line: 12,
+        side: "new",
+      },
+    };
+    render(<WorktreeReviewPanel {...props} target={target} />);
+
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("worktree_open_or_create", {
+        projectId: "project-1",
+        taskId: "wt-linked",
+        sessionId: "source-session",
+        attachedWorktree: {
+          id: "wt-linked",
+          path: "E:\\Data\\.worktrees\\linked",
+          branch: "feature/linked",
+        },
+      }),
+    );
+    expect(await screen.findByText("已定位 src/main.rs:12")).toBeTruthy();
+    expect(
+      screen
+        .getByRole("button", { name: /检查目标行/ })
+        .getAttribute("aria-current"),
+    ).toBe("location");
+  });
+
+  it("matches an old-side annotation by oldLine when context lines have shifted", async () => {
+    mocks.invoke.mockResolvedValueOnce(reviewWithDiff);
+    render(
+      <WorktreeReviewPanel
+        {...props}
+        target={{
+          requestId: 2,
+          projectId: "project-1",
+          worktreeId: "wt-linked",
+          path: "E:\\Data\\.worktrees\\linked",
+          branch: "feature/linked",
+          location: {
+            filePath: "src/main.rs",
+            line: 10,
+            side: "old",
+          },
+        }}
+      />,
+    );
+
+    expect(await screen.findByText("已定位 src/main.rs:10")).toBeTruthy();
+    expect(
+      screen
+        .getByRole("button", { name: /fn main/ })
+        .getAttribute("aria-current"),
+    ).toBe("location");
+  });
+
+  it("guards Worktree form keys during IME composition and keeps one primary action", async () => {
+    mocks.invoke.mockResolvedValueOnce(reviewWithDiff);
+    const view = render(<WorktreeReviewPanel {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: "打开/创建 Worktree" }));
+    const line = await screen.findByRole("button", { name: /检查目标行/ });
+    fireEvent.click(line);
+    const textarea =
+      screen.getByPlaceholderText("写给当前 Agent 的定向修复意见");
+
+    const composingEnter = createEvent.keyDown(textarea, {
+      key: "Enter",
+      code: "Enter",
+      isComposing: true,
+    });
+    fireEvent(textarea, composingEnter);
+    expect(composingEnter.defaultPrevented).toBe(true);
+    const composingEscape = createEvent.keyDown(textarea, {
+      key: "Escape",
+      code: "Escape",
+      keyCode: 229,
+    });
+    fireEvent(textarea, composingEscape);
+    expect(composingEscape.defaultPrevented).toBe(true);
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(view.container.querySelectorAll(".primary-button")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "保存批注" }).className).toBe(
+      "ghost-button",
+    );
   });
 });

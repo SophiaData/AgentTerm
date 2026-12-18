@@ -71,9 +71,18 @@ pub struct WorktreeReview {
     pub annotations: Vec<WorktreeAnnotation>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AttachedWorktree {
+    pub id: String,
+    pub path: String,
+    pub branch: String,
+}
+
 #[derive(Debug, Clone)]
 struct Entry {
     info: WorktreeInfo,
+    task_key: String,
 }
 
 #[derive(Default)]
@@ -199,8 +208,12 @@ impl WorktreeManager {
         leases.insert(worktree_id.to_string(), session_id.to_string());
         drop(leases);
         let entry = self.entry(worktree_id)?;
-        let task_id = entry.info.branch.strip_prefix("agent/").unwrap_or("review");
-        persist_metadata(self, &entry.info, self.annotations(worktree_id)?, task_id)?;
+        persist_metadata(
+            self,
+            &entry.info,
+            self.annotations(worktree_id)?,
+            &entry.task_key,
+        )?;
         Ok(())
     }
 
@@ -251,10 +264,12 @@ impl WorktreeManager {
             leases.insert(worktree_id.to_string(), to_session_id.to_string());
         }
         let entry = self.entry(worktree_id)?;
-        let task_id = entry.info.branch.strip_prefix("agent/").unwrap_or("review");
-        if let Err(error) =
-            persist_metadata(self, &entry.info, self.annotations(worktree_id)?, task_id)
-        {
+        if let Err(error) = persist_metadata(
+            self,
+            &entry.info,
+            self.annotations(worktree_id)?,
+            &entry.task_key,
+        ) {
             if let Ok(mut leases) = self.writer_leases.lock()
                 && leases.get(worktree_id).map(String::as_str) == Some(to_session_id)
             {
@@ -282,8 +297,12 @@ impl WorktreeManager {
             leases.insert(worktree_id.to_string(), from_session_id.to_string());
         }
         let entry = self.entry(worktree_id)?;
-        let task_id = entry.info.branch.strip_prefix("agent/").unwrap_or("review");
-        persist_metadata(self, &entry.info, self.annotations(worktree_id)?, task_id)
+        persist_metadata(
+            self,
+            &entry.info,
+            self.annotations(worktree_id)?,
+            &entry.task_key,
+        )
     }
 
     fn metadata_path(&self, project_id: &str, task_id: &str) -> Result<PathBuf, String> {
@@ -303,23 +322,11 @@ impl WorktreeManager {
         let project = PathBuf::from(project_path)
             .canonicalize()
             .map_err(|_| "项目路径不存在，拒绝启动 Worktree 会话".to_string())?;
-        if entry.info.project_path != project.display().to_string()
-            || entry.info.project_id != project.display().to_string()
-        {
+        if entry.info.project_path != project.display().to_string() {
             return Err("Worktree 不属于当前已登记项目".to_string());
         }
-        let path = PathBuf::from(&entry.info.path);
-        let canonical_path = path
-            .canonicalize()
-            .map_err(|_| "Worktree 路径不存在，拒绝启动会话".to_string())?;
-        let canonical_base = self
-            .base_dir()?
-            .canonicalize()
-            .map_err(|_| "Worktree 数据目录不可用".to_string())?;
-        if !canonical_path.starts_with(&canonical_base) || !path.join(".git").exists() {
-            return Err("Worktree 路径校验失败，拒绝启动会话".to_string());
-        }
-        Ok(canonical_path)
+        managed_worktree_path(self, &project, &entry.info.path)
+            .map_err(|_| "Worktree 路径校验失败，拒绝启动会话".to_string())
     }
 }
 
@@ -440,6 +447,56 @@ fn project_root(projects: &ProjectStore, project_id: &str) -> Result<PathBuf, St
     Ok(root)
 }
 
+fn registered_worktree_path(root: &Path, raw: &str) -> Result<PathBuf, String> {
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|error| format!("项目路径不存在：{error}"))?;
+    let candidate = PathBuf::from(raw.trim());
+    if raw.trim().is_empty() || raw.contains('\0') || !candidate.is_absolute() {
+        return Err("Worktree 路径必须是项目内绝对路径".to_string());
+    }
+    let canonical = candidate
+        .canonicalize()
+        .map_err(|_| "Worktree 路径不存在或无法访问".to_string())?;
+    if candidate != canonical
+        || canonical == canonical_root
+        || !canonical.starts_with(&canonical_root)
+        || !canonical.is_dir()
+        || !canonical.join(".git").exists()
+    {
+        return Err("Worktree 路径必须是项目内无符号链接的独立工作树".to_string());
+    }
+    let listed = run_command("git", &canonical_root, &["worktree", "list", "--porcelain"])?;
+    let registered = listed
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .filter_map(|path| PathBuf::from(path).canonicalize().ok())
+        .any(|path| path == canonical);
+    if !registered {
+        return Err("目标目录不是当前项目已登记的 Git Worktree".to_string());
+    }
+    Ok(canonical)
+}
+
+fn managed_worktree_path(
+    manager: &WorktreeManager,
+    project_root: &Path,
+    raw: &str,
+) -> Result<PathBuf, String> {
+    let path = PathBuf::from(raw);
+    let canonical = path
+        .canonicalize()
+        .map_err(|_| "Worktree 路径不存在".to_string())?;
+    let canonical_base = manager
+        .base_dir()?
+        .canonicalize()
+        .map_err(|_| "Worktree 数据目录不可用".to_string())?;
+    if canonical.starts_with(&canonical_base) && canonical.join(".git").exists() {
+        return Ok(canonical);
+    }
+    registered_worktree_path(project_root, raw)
+}
+
 fn status(root: &Path) -> Result<String, String> {
     run_command("git", root, &["status", "--porcelain=v1", "--branch"])
 }
@@ -493,19 +550,11 @@ fn info_from_existing(
         .map_err(|_| "Worktree 元数据损坏，拒绝自动接管".to_string())?;
     let archived = metadata.info.status == "archived";
     let expected_id = worktree_id(project_id, task_id);
-    let path = PathBuf::from(&metadata.info.path);
-    let canonical_path = path
-        .canonicalize()
-        .map_err(|_| "已登记 Worktree 路径不存在".to_string())?;
-    let canonical_base = manager
-        .base_dir()?
-        .canonicalize()
-        .map_err(|_| "Worktree 数据目录不可用".to_string())?;
+    let path = managed_worktree_path(manager, &root, &metadata.info.path)
+        .map_err(|_| "已登记 Worktree 路径校验失败".to_string())?;
     if metadata.info.id != expected_id
         || metadata.info.project_id != project_id
         || metadata.info.project_path != root.display().to_string()
-        || !canonical_path.starts_with(&canonical_base)
-        || !path.join(".git").exists()
     {
         return Err("Worktree 元数据身份或路径校验失败".to_string());
     }
@@ -789,13 +838,110 @@ pub fn worktree_open_or_create(
     project_id: String,
     task_id: String,
     session_id: String,
+    attached_worktree: Option<AttachedWorktree>,
 ) -> Result<WorktreeReview, String> {
-    let info = create_worktree(&manager, &projects, &project_id, &task_id)?;
+    let info = if let Some(attached) = attached_worktree {
+        open_attached_worktree(&manager, &projects, &project_id, &task_id, &attached)?
+    } else {
+        create_worktree(&manager, &projects, &project_id, &task_id)?
+    };
     if info.status != "archived" {
         manager.claim_writer(&info.id, &session_id, &sessions)?;
     }
     let entry = manager.entry(&info.id)?;
     review(&manager, &entry)
+}
+
+fn open_attached_worktree(
+    manager: &WorktreeManager,
+    projects: &ProjectStore,
+    project_id: &str,
+    task_key: &str,
+    attached: &AttachedWorktree,
+) -> Result<WorktreeInfo, String> {
+    validate_token(task_key, "任务标识")?;
+    validate_token(&attached.id, "Worktree 标识")?;
+    if attached.id != task_key {
+        return Err("Worktree 标识与任务标识不一致".to_string());
+    }
+    let root = project_root(projects, project_id)?;
+    let path = registered_worktree_path(&root, &attached.path)?;
+    let branch = run_command("git", &path, &["branch", "--show-current"])?
+        .trim()
+        .to_string();
+    let expected_branch = validate_message(&attached.branch, "Worktree 分支", 255)?;
+    if branch != expected_branch {
+        return Err("看板登记的 Worktree 分支与磁盘状态不一致".to_string());
+    }
+    let base_sha = run_command("git", &path, &["rev-parse", "HEAD"])?
+        .trim()
+        .to_string();
+    let mut info = WorktreeInfo {
+        id: worktree_id(project_id, task_key),
+        project_id: project_id.to_string(),
+        project_path: root.display().to_string(),
+        path: path.display().to_string(),
+        branch,
+        base_sha,
+        status: status_label(&path)?,
+    };
+    let mut annotations = Vec::new();
+    let mut writer_session_id = None;
+    let metadata_path = manager.metadata_path(project_id, task_key)?;
+    if metadata_path.is_file() {
+        let bytes = fs::read(&metadata_path)
+            .map_err(|error| format!("无法读取 Worktree 元数据：{error}"))?;
+        if bytes.len() > 256 * 1024 {
+            return Err("Worktree 元数据超过上限".to_string());
+        }
+        let metadata: WorktreeMetadata = serde_json::from_slice(&bytes)
+            .map_err(|_| "Worktree 元数据损坏，拒绝打开".to_string())?;
+        if metadata.info.id != info.id
+            || metadata.info.project_id != info.project_id
+            || metadata.info.project_path != info.project_path
+            || metadata.info.path != info.path
+            || metadata.info.branch != info.branch
+        {
+            return Err("Worktree 元数据身份与看板上下文不一致".to_string());
+        }
+        annotations = metadata.annotations;
+        writer_session_id = metadata.writer_session_id;
+        if metadata.info.status == "archived" {
+            info.status = "archived".to_string();
+        }
+    }
+    if let Some(entry) = manager
+        .entries
+        .lock()
+        .map_err(|_| "Worktree 状态暂时不可用".to_string())?
+        .get(&info.id)
+        .cloned()
+    {
+        if entry.info.project_id != info.project_id
+            || entry.info.path != info.path
+            || entry.info.branch != info.branch
+        {
+            return Err("已打开的 Worktree 与看板上下文不一致".to_string());
+        }
+        return Ok(entry.info);
+    }
+    manager
+        .annotations
+        .lock()
+        .map_err(|_| "Worktree 批注暂时不可用".to_string())?
+        .insert(info.id.clone(), annotations);
+    if let Some(owner) = writer_session_id {
+        manager
+            .writer_leases
+            .lock()
+            .map_err(|_| "Worktree 写者租约暂时不可用".to_string())?
+            .insert(info.id.clone(), owner);
+    }
+    manager.insert(Entry {
+        info: info.clone(),
+        task_key: task_key.to_string(),
+    })?;
+    Ok(info)
 }
 
 fn create_worktree(
@@ -823,7 +969,10 @@ fn create_worktree(
                 .map_err(|_| "Worktree 写者租约暂时不可用".to_string())?
                 .insert(info.id.clone(), owner);
         }
-        manager.insert(Entry { info: info.clone() })?;
+        manager.insert(Entry {
+            info: info.clone(),
+            task_key: task_id.to_string(),
+        })?;
         return Ok(info);
     }
     let worktree_root = manager.base_dir()?.join(worktree_id(project_id, task_id));
@@ -852,7 +1001,10 @@ fn create_worktree(
     )?;
     let info = entry_info(project_id, &root, path, task_id, base_sha)?;
     persist_metadata(manager, &info, Vec::new(), task_id)?;
-    manager.insert(Entry { info: info.clone() })?;
+    manager.insert(Entry {
+        info: info.clone(),
+        task_key: task_id.to_string(),
+    })?;
     Ok(info)
 }
 
@@ -906,18 +1058,9 @@ pub fn worktree_archive(
 ) -> Result<WorktreeInfo, String> {
     let mut entry = manager.entry(&worktree_id)?;
     manager.require_writer(&worktree_id, &session_id, &sessions)?;
-    let _root = project_root(&projects, &entry.info.project_id)?;
-    let path = PathBuf::from(&entry.info.path);
-    let canonical_path = path
-        .canonicalize()
-        .map_err(|_| "Worktree 路径不存在，拒绝归档".to_string())?;
-    let canonical_base = manager
-        .base_dir()?
-        .canonicalize()
-        .map_err(|_| "Worktree 数据目录不可用".to_string())?;
-    if !canonical_path.starts_with(&canonical_base) || !path.join(".git").exists() {
-        return Err("Worktree 路径校验失败，拒绝归档".to_string());
-    }
+    let root = project_root(&projects, &entry.info.project_id)?;
+    let path = managed_worktree_path(&manager, &root, &entry.info.path)
+        .map_err(|_| "Worktree 路径校验失败，拒绝归档".to_string())?;
     status(&path)?;
     entry.info.status = "archived".to_string();
     manager
@@ -925,12 +1068,11 @@ pub fn worktree_archive(
         .lock()
         .map_err(|_| "Worktree 写者租约暂时不可用".to_string())?
         .remove(&worktree_id);
-    let task_id = entry.info.branch.strip_prefix("agent/").unwrap_or("review");
     persist_metadata(
         &manager,
         &entry.info,
         manager.annotations(&worktree_id)?,
-        task_id,
+        &entry.task_key,
     )?;
     manager.insert(entry.clone())?;
     Ok(entry.info)
@@ -978,8 +1120,7 @@ pub fn worktree_add_annotation(
         },
     )?;
     let annotations = manager.annotations(&worktree_id)?;
-    let task_id = entry.info.branch.strip_prefix("agent/").unwrap_or("review");
-    persist_metadata(&manager, &entry.info, annotations, task_id)?;
+    persist_metadata(&manager, &entry.info, annotations, &entry.task_key)?;
     review(&manager, &entry)
 }
 
@@ -1010,8 +1151,7 @@ pub fn worktree_remove_annotation(
         return Err("批注行号必须大于 0".to_string());
     }
     let annotations = manager.remove_annotation(&worktree_id, &annotation)?;
-    let task_id = entry.info.branch.strip_prefix("agent/").unwrap_or("review");
-    persist_metadata(&manager, &entry.info, annotations, task_id)?;
+    persist_metadata(&manager, &entry.info, annotations, &entry.task_key)?;
     review(&manager, &entry)
 }
 
@@ -1033,12 +1173,11 @@ pub fn worktree_commit(
         &["commit".into(), "-m".into(), message],
     )?;
     entry.info.status = status_label(Path::new(&entry.info.path))?;
-    let task_id = entry.info.branch.strip_prefix("agent/").unwrap_or("review");
     persist_metadata(
         &manager,
         &entry.info,
         manager.annotations(&worktree_id)?,
-        task_id,
+        &entry.task_key,
     )?;
     manager.insert(entry.clone())?;
     Ok(entry.info)
@@ -1064,12 +1203,11 @@ pub fn worktree_push(
         ],
     )?;
     entry.info.status = status_label(Path::new(&entry.info.path))?;
-    let task_id = entry.info.branch.strip_prefix("agent/").unwrap_or("review");
     persist_metadata(
         &manager,
         &entry.info,
         manager.annotations(&worktree_id)?,
-        task_id,
+        &entry.task_key,
     )?;
     manager.insert(entry.clone())?;
     Ok(entry.info)
@@ -1146,7 +1284,7 @@ mod tests {
     use super::{
         DiffFile, WorktreeAnnotation, WorktreeInfo, WorktreeManager, WorktreeMetadata,
         WorktreeReview, build_handoff, parse_diff, parse_untracked_files, persist_metadata,
-        validate_relative_path, validate_token,
+        registered_worktree_path, run_command, validate_relative_path, validate_token,
     };
     use std::path::PathBuf;
 
@@ -1180,6 +1318,55 @@ mod tests {
         assert!(validate_relative_path("src/main.rs").is_ok());
         assert!(validate_relative_path("../secret").is_err());
         assert!(validate_relative_path("C:/secret").is_err());
+    }
+
+    #[test]
+    fn attached_worktree_must_be_a_registered_child_of_the_project() {
+        let directory = TempDir::new("attached");
+        let project = directory.0.join("project");
+        let worktree = project.join(".worktrees").join("linked");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(project.join(".worktrees")).unwrap();
+        run_command("git", &project, &["init"]).unwrap();
+        std::fs::write(project.join("README.md"), "base\n").unwrap();
+        run_command("git", &project, &["add", "README.md"]).unwrap();
+        run_command(
+            "git",
+            &project,
+            &[
+                "-c",
+                "user.name=AgentTerm",
+                "-c",
+                "user.email=agentterm@example.test",
+                "commit",
+                "-m",
+                "base",
+            ],
+        )
+        .unwrap();
+        let worktree_text = worktree.display().to_string();
+        run_command(
+            "git",
+            &project,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feature/linked",
+                &worktree_text,
+                "HEAD",
+            ],
+        )
+        .unwrap();
+        let canonical_worktree = worktree.canonicalize().unwrap();
+        let canonical_worktree_text = canonical_worktree.display().to_string();
+
+        assert_eq!(
+            registered_worktree_path(&project, &canonical_worktree_text).unwrap(),
+            canonical_worktree
+        );
+        assert!(registered_worktree_path(&project, "linked").is_err());
+        assert!(registered_worktree_path(&project, &project.display().to_string()).is_err());
     }
 
     #[test]

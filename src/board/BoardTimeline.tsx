@@ -47,9 +47,13 @@ function timeLabel(value: number): string {
 export default function BoardTimeline({
   comments,
   events,
+  activeWorktreeIds,
+  onOpenComment,
 }: {
   comments: ReviewComment[];
   events: TaskEvent[];
+  activeWorktreeIds: ReadonlySet<string>;
+  onOpenComment: (comment: ReviewComment) => void;
 }) {
   const items: TimelineItem[] = [
     ...comments.map((comment, index) => ({
@@ -71,10 +75,32 @@ export default function BoardTimeline({
   return (
     <ol className="board-timeline" aria-label="事件与批注时间线">
       {items.map((item) => {
+        const activeComment =
+          item.kind === "comment" &&
+          activeWorktreeIds.has(item.value.worktreeId)
+            ? item.value
+            : null;
         return (
           <li key={item.key} className={`board-timeline-item is-${item.kind}`}>
             <span className="board-timeline-marker" aria-hidden="true" />
-            <TimelineCopy item={item} />
+            {activeComment ? (
+              <div className="board-timeline-copy">
+                <button
+                  type="button"
+                  className="board-timeline-location"
+                  aria-label={`打开 ${activeComment.filePath}:${activeComment.line} 的 Diff`}
+                  onClick={() => onOpenComment(activeComment)}
+                >
+                  {activeComment.filePath}:{activeComment.line}
+                </button>
+                <span className="board-timeline-role">
+                  {activeComment.authorRole}
+                </span>
+                <p>{activeComment.body}</p>
+              </div>
+            ) : (
+              <TimelineCopy item={item} />
+            )}
             <time
               dateTime={
                 item.createdAt
