@@ -485,11 +485,11 @@ describe("BoardPanel", () => {
         onOpenWorktreeReview={mocks.openWorktreeReview}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "打开看板" }));
 
     expect(
       await screen.findByRole("dialog", { name: "实现看板 任务详情" }),
     ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "刷新看板" })).toBeTruthy();
   });
 
   it("shows active worktree ownership and opens the matching task with focus", async () => {

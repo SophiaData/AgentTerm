@@ -59,7 +59,7 @@ export default function BoardPanel({
   onOpenWorktreeReview: (request: WorktreeReviewRequest) => void;
 }) {
   const [snapshot, setSnapshot] = useState<BoardSnapshot | null>(null);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(Boolean(initialSelectedTaskId));
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(
     initialSelectedTaskId,
   );

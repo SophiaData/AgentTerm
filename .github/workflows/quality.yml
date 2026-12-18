@@ -132,7 +132,7 @@ jobs:
   quality:
     name: quality (macos-latest)
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     timeout-minutes: 35
     steps:

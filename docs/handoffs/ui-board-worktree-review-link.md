@@ -23,4 +23,5 @@
 
 - 看板测试覆盖活跃 Worktree 直达上下文、批注行定位、归档项无跳转入口与返回后的任务抽屉恢复。
 - Worktree 面板测试覆盖外部目标自动打开与行高亮、IME 防误触、唯一主色按钮；Rust 测试覆盖外部 Worktree 路径与项目归属边界。
-- 自动化测试、构建和完整质量检查只在 GitHub Actions 执行；当前状态以本分支 PR 的最新 checks 为准。
+- PR 阶段由 Ubuntu `frontend` 与 Windows `rust-windows` 执行完整质量检查，macOS `quality` 仅在 `push main` 或 `workflow_dispatch` 执行，避免 macOS runner 排队阻塞 PR；最新验证状态以本分支 PR 的 checks 为准。
+- 自动化测试、构建和完整质量检查只在 GitHub Actions 执行。

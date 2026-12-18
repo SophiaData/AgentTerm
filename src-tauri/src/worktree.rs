@@ -458,13 +458,34 @@ fn registered_worktree_path(root: &Path, raw: &str) -> Result<PathBuf, String> {
     let canonical = candidate
         .canonicalize()
         .map_err(|_| "Worktree 路径不存在或无法访问".to_string())?;
-    if candidate != canonical
-        || canonical == canonical_root
+    if canonical == canonical_root
         || !canonical.starts_with(&canonical_root)
         || !canonical.is_dir()
         || !canonical.join(".git").exists()
     {
         return Err("Worktree 路径必须是项目内无符号链接的独立工作树".to_string());
+    }
+    let raw_root = candidate
+        .ancestors()
+        .find(|path| {
+            path.canonicalize()
+                .is_ok_and(|resolved| resolved == canonical_root)
+        })
+        .ok_or_else(|| "Worktree 路径无法映射到项目目录".to_string())?;
+    let relative = candidate
+        .strip_prefix(raw_root)
+        .map_err(|_| "Worktree 路径无法映射到项目目录".to_string())?;
+    let mut current = raw_root.to_path_buf();
+    for component in relative.components() {
+        if !matches!(component, std::path::Component::Normal(_)) {
+            return Err("Worktree 相对子路径包含非法路径段".to_string());
+        }
+        current.push(component.as_os_str());
+        let metadata = fs::symlink_metadata(&current)
+            .map_err(|_| "Worktree 路径不存在或无法访问".to_string())?;
+        if metadata.file_type().is_symlink() {
+            return Err("Worktree 相对子路径不能包含符号链接".to_string());
+        }
     }
     let listed = run_command("git", &canonical_root, &["worktree", "list", "--porcelain"])?;
     let registered = listed
@@ -1344,7 +1365,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let worktree_text = worktree.display().to_string();
+        let raw_worktree_path = worktree.display().to_string();
         run_command(
             "git",
             &project,
@@ -1353,16 +1374,15 @@ mod tests {
                 "add",
                 "-b",
                 "feature/linked",
-                &worktree_text,
+                &raw_worktree_path,
                 "HEAD",
             ],
         )
         .unwrap();
         let canonical_worktree = worktree.canonicalize().unwrap();
-        let canonical_worktree_text = canonical_worktree.display().to_string();
 
         assert_eq!(
-            registered_worktree_path(&project, &canonical_worktree_text).unwrap(),
+            registered_worktree_path(&project, &raw_worktree_path).unwrap(),
             canonical_worktree
         );
         assert!(registered_worktree_path(&project, "linked").is_err());
