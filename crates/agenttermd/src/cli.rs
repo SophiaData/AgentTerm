@@ -212,7 +212,7 @@ fn parse_revision(value: &str) -> Result<u64, String> {
 }
 
 fn parse_options(args: &[String]) -> Result<HashMap<String, String>, String> {
-    if args.len() % 2 != 0 {
+    if !args.len().is_multiple_of(2) {
         return Err("参数必须使用 --名称 值 成对提供".into());
     }
     let mut values = HashMap::new();
