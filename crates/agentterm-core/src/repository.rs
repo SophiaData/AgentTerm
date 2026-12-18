@@ -1806,7 +1806,7 @@ mod tests {
                 .readonly()
         );
         assert!(fs::metadata(&legacy).unwrap().permissions().readonly());
-        assert_eq!(repo.migrate_legacy_json(&legacy).unwrap().migrated, false);
+        assert!(!repo.migrate_legacy_json(&legacy).unwrap().migrated);
     }
     #[test]
     fn empty_snapshot_migration_is_a_successful_noop() {
