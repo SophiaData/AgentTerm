@@ -55,7 +55,6 @@ pub fn run() {
         .manage(projects::ProjectStore::default())
         .manage(sessions::SessionManager::default())
         .manage(task_commands::TaskLedgerState::default())
-        .manage(task_board::BoardState::default())
         .manage(scheduled_tasks::Scheduler::default())
         .manage(schedule_mcp::ScheduleMcp::default())
         .manage(updates::UpdateManager::default())
@@ -160,19 +159,11 @@ pub fn run() {
             // Fixed existing OS data directory: projects and windows cannot
             // select separate ledgers. No directory or ledger is auto-created.
             let directory = app.path().local_data_dir()?;
-            let board_directory = directory.join("AgentTerm");
-            std::fs::create_dir_all(&board_directory)?;
             app.state::<projects::ProjectStore>()
                 .configure(directory.join("agentterm-projects.json"))
                 .map_err(std::io::Error::other)?;
             app.state::<task_commands::TaskLedgerState>()
                 .configure(directory.join("agentterm-main-task-ledger.log"))
-                .map_err(std::io::Error::other)?;
-            app.state::<task_board::BoardState>()
-                .configure(
-                    board_directory.join("agentterm-board.sqlite3"),
-                    board_directory.join("agentterm-board-snapshot.json"),
-                )
                 .map_err(std::io::Error::other)?;
             app.state::<sessions::SessionManager>()
                 .configure_history(directory.join("agentterm-session-history.json"))

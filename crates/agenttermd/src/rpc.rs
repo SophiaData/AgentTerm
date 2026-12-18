@@ -1,12 +1,24 @@
 use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use agentterm_core::limits::{MAX_APPROVALS, MAX_CONNECTIONS, MAX_SESSIONS};
 use agentterm_core::model::{
     ApprovalRequest, ApprovalResponse, Capabilities, Host, SessionSnapshot, SessionState,
     TransportKind,
 };
-use agentterm_core::protocol::{self, RpcError, RpcRequest, RpcResponse, RpcResult};
+use agentterm_core::protocol::{self, RpcError, RpcEvent, RpcRequest, RpcResponse, RpcResult};
+use agentterm_core::repository::{
+    AttemptRecord, BoardRepository, BoardSnapshot, BoardStatus, BoardTask, RepositoryError,
+    ReviewComment, SqliteBoardRepository, TaskEvent, WorktreeRecord,
+};
+use serde::Deserialize;
+
+const BOARD_EVENT_QUEUE: usize = 8;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct ControlState {
@@ -20,6 +32,122 @@ pub struct ControlState {
 }
 
 pub type SharedState = Arc<Mutex<ControlState>>;
+
+pub struct BoardService {
+    repository: SqliteBoardRepository,
+    legacy_path: std::path::PathBuf,
+    mutation: Mutex<()>,
+    revision: AtomicU64,
+    subscribers: Mutex<Vec<SyncSender<RpcEvent>>>,
+}
+
+impl BoardService {
+    pub fn open(database_path: &Path, legacy_path: &Path) -> Result<Self, RepositoryError> {
+        let repository = SqliteBoardRepository::open(database_path)?;
+        repository.migrate_legacy_json(legacy_path)?;
+        let revision = repository.board_revision()?;
+        Ok(Self {
+            repository,
+            legacy_path: legacy_path.to_path_buf(),
+            mutation: Mutex::new(()),
+            revision: AtomicU64::new(revision),
+            subscribers: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub fn subscribe(&self) -> std::sync::mpsc::Receiver<RpcEvent> {
+        let (sender, receiver) = sync_channel(BOARD_EVENT_QUEUE);
+        self.subscribers
+            .lock()
+            .expect("board subscriber lock poisoned")
+            .push(sender);
+        receiver
+    }
+
+    fn snapshot(&self) -> Result<BoardSnapshot, RpcError> {
+        self.repository.snapshot().map_err(repository_error)
+    }
+
+    fn mutate<T>(
+        &self,
+        expected_revision: Option<u64>,
+        operation: impl FnOnce(&SqliteBoardRepository) -> Result<T, RepositoryError>,
+    ) -> Result<T, RpcError> {
+        let _guard = self
+            .mutation
+            .lock()
+            .map_err(|_| protocol::error("INTERNAL", "看板变更锁不可用", true))?;
+        if expected_revision
+            .is_some_and(|expected| expected != self.revision.load(Ordering::SeqCst))
+        {
+            return Err(protocol::error(
+                "STALE_REVISION",
+                "看板状态已变化，请重新读取",
+                false,
+            ));
+        }
+        let value = operation(&self.repository).map_err(repository_error)?;
+        let revision = self
+            .revision
+            .fetch_add(1, Ordering::SeqCst)
+            .saturating_add(1);
+        self.broadcast(revision);
+        Ok(value)
+    }
+
+    fn migrate_legacy(&self, expected_revision: Option<u64>) -> Result<BoardSnapshot, RpcError> {
+        let _guard = self
+            .mutation
+            .lock()
+            .map_err(|_| protocol::error("INTERNAL", "看板变更锁不可用", true))?;
+        if expected_revision
+            .is_some_and(|expected| expected != self.revision.load(Ordering::SeqCst))
+        {
+            return Err(protocol::error(
+                "STALE_REVISION",
+                "看板状态已变化，请重新读取",
+                false,
+            ));
+        }
+        let report = self
+            .repository
+            .migrate_legacy_json(&self.legacy_path)
+            .map_err(repository_error)?;
+        if report.tasks
+            + report.worktrees
+            + report.attempts
+            + report.task_events
+            + report.review_comments
+            > 0
+        {
+            let revision = self.repository.board_revision().map_err(repository_error)?;
+            self.revision.store(revision, Ordering::SeqCst);
+            self.broadcast(revision);
+        }
+        self.snapshot()
+    }
+
+    fn export_json(&self) -> Result<String, RpcError> {
+        let path = crate::storage::data_dir()
+            .map_err(|error| protocol::error("INTERNAL", error.to_string(), true))?
+            .join(format!("agentterm-board-export-{}.json", now_millis()));
+        self.repository
+            .export_json(&path)
+            .map_err(repository_error)?;
+        Ok(path.to_string_lossy().into_owned())
+    }
+
+    fn broadcast(&self, revision: u64) {
+        let event = protocol::board_changed(revision);
+        self.subscribers
+            .lock()
+            .expect("board subscriber lock poisoned")
+            .retain(|subscriber| match subscriber.try_send(event.clone()) {
+                Ok(()) | Err(TrySendError::Full(_)) => true,
+                Err(TrySendError::Disconnected(_)) => false,
+            });
+    }
+}
 
 pub fn new_state() -> SharedState {
     Arc::new(Mutex::new(ControlState::default()))
@@ -37,6 +165,20 @@ pub fn capabilities(daemon_id: String) -> Capabilities {
             "transport/loopback".to_string(),
             "transport/lan".to_string(),
             "transport/tailscale".to_string(),
+            protocol::BOARD_SNAPSHOT.to_string(),
+            protocol::BOARD_TASK_CREATE.to_string(),
+            protocol::BOARD_WORKTREE_ATTACH.to_string(),
+            protocol::BOARD_LEASE_ACQUIRE.to_string(),
+            protocol::BOARD_LEASE_RELEASE.to_string(),
+            protocol::BOARD_ATTEMPT_START.to_string(),
+            protocol::BOARD_STEER.to_string(),
+            protocol::BOARD_COMMENT_ADD.to_string(),
+            protocol::BOARD_REVIEWER_DECISION.to_string(),
+            protocol::BOARD_HUMAN_FINALIZE.to_string(),
+            protocol::BOARD_APPEND_EVENT.to_string(),
+            protocol::BOARD_EXPORT_JSON.to_string(),
+            protocol::BOARD_MIGRATE_LEGACY.to_string(),
+            protocol::BOARD_CHANGED.to_string(),
         ],
         max_rpc_bytes: agentterm_core::limits::MAX_RPC_BYTES,
         max_event_bytes: agentterm_core::limits::MAX_EVENT_BYTES,
@@ -44,7 +186,12 @@ pub fn capabilities(daemon_id: String) -> Capabilities {
     }
 }
 
-pub fn handle(request: RpcRequest, state: &SharedState, daemon_id: &str) -> RpcResponse {
+pub fn handle_with_board(
+    request: RpcRequest,
+    state: &SharedState,
+    board: Option<&BoardService>,
+    daemon_id: &str,
+) -> RpcResponse {
     if request.jsonrpc != "2.0" || request.id.is_empty() || request.method.is_empty() {
         return protocol::error_response(
             request.id,
@@ -82,6 +229,48 @@ pub fn handle(request: RpcRequest, state: &SharedState, daemon_id: &str) -> RpcR
             })
             .map_err(lock_error),
         "host/register" => register_host(&request.params, state),
+        protocol::BOARD_SNAPSHOT => {
+            board_result(board, |service| service.snapshot().map(RpcResult::Board))
+        }
+        protocol::BOARD_TASK_CREATE => board_result(board, |service| {
+            create_task(&request.params, service).map(RpcResult::Board)
+        }),
+        protocol::BOARD_WORKTREE_ATTACH => board_result(board, |service| {
+            attach_worktree(&request.params, service).map(RpcResult::Board)
+        }),
+        protocol::BOARD_LEASE_ACQUIRE => board_result(board, |service| {
+            acquire_lease(&request.params, service).map(RpcResult::Board)
+        }),
+        protocol::BOARD_LEASE_RELEASE => board_result(board, |service| {
+            release_lease(&request.params, service).map(RpcResult::Board)
+        }),
+        protocol::BOARD_ATTEMPT_START => board_result(board, |service| {
+            start_attempt(&request.params, service).map(RpcResult::Board)
+        }),
+        protocol::BOARD_STEER => board_result(board, |service| {
+            steer(&request.params, service).map(RpcResult::Board)
+        }),
+        protocol::BOARD_COMMENT_ADD => board_result(board, |service| {
+            add_comment(&request.params, service).map(RpcResult::Board)
+        }),
+        protocol::BOARD_REVIEWER_DECISION => board_result(board, |service| {
+            reviewer_decision(&request.params, service).map(RpcResult::Board)
+        }),
+        protocol::BOARD_HUMAN_FINALIZE => board_result(board, |service| {
+            human_finalize(&request.params, service).map(RpcResult::Board)
+        }),
+        protocol::BOARD_APPEND_EVENT => board_result(board, |service| {
+            append_event(&request.params, service).map(RpcResult::Board)
+        }),
+        protocol::BOARD_EXPORT_JSON => board_result(board, |service| {
+            service.export_json().map(RpcResult::BoardExport)
+        }),
+        protocol::BOARD_MIGRATE_LEGACY => board_result(board, |service| {
+            let params: ExpectedRevision = parse_params(&request.params)?;
+            service
+                .migrate_legacy(params.expected_revision)
+                .map(RpcResult::Board)
+        }),
         _ => Err(protocol::error(
             "METHOD_NOT_FOUND",
             "控制面不支持该方法",
@@ -96,6 +285,379 @@ pub fn handle(request: RpcRequest, state: &SharedState, daemon_id: &str) -> RpcR
 
 fn lock_error(_: std::sync::PoisonError<std::sync::MutexGuard<'_, ControlState>>) -> RpcError {
     protocol::error("INTERNAL", "控制面状态不可用", true)
+}
+
+fn board_result(
+    board: Option<&BoardService>,
+    operation: impl FnOnce(&BoardService) -> Result<RpcResult, RpcError>,
+) -> Result<RpcResult, RpcError> {
+    let board =
+        board.ok_or_else(|| protocol::error("BOARD_UNAVAILABLE", "看板服务尚未启动", true))?;
+    operation(board)
+}
+
+fn repository_error(error: RepositoryError) -> RpcError {
+    match error {
+        RepositoryError::LeaseConflict => {
+            protocol::error("CONFLICT", "Worktree 已被其他写者租约占用", false)
+        }
+        RepositoryError::Conflict(message) => protocol::error("CONFLICT", message, false),
+        RepositoryError::ReadOnlyRole => protocol::error(
+            "READ_ONLY_ROLE",
+            "Planner/Reviewer 角色只能读取 Diff 和写入结构化批注",
+            false,
+        ),
+        RepositoryError::Invalid(message) => protocol::error("INVALID_PARAMS", message, false),
+        RepositoryError::NotFound(message) => protocol::error("NOT_FOUND", message, false),
+        RepositoryError::Limit(message) => protocol::error("LIMIT_EXCEEDED", message, false),
+        RepositoryError::Io(error) => protocol::error("INTERNAL", error.to_string(), true),
+        RepositoryError::Sqlite(error) => protocol::error("INTERNAL", error.to_string(), true),
+        RepositoryError::Json(error) => protocol::error("INTERNAL", error.to_string(), false),
+    }
+}
+
+fn parse_params<T: for<'de> Deserialize<'de>>(params: &serde_json::Value) -> Result<T, RpcError> {
+    serde_json::from_value(params.clone())
+        .map_err(|_| protocol::error("INVALID_PARAMS", "方法参数无效", false))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExpectedRevision {
+    #[serde(default)]
+    expected_revision: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TaskCreateParams {
+    task: BoardTask,
+    #[serde(default)]
+    expected_revision: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorktreeAttachParams {
+    worktree: WorktreeRecord,
+    #[serde(default)]
+    expected_revision: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LeaseParams {
+    worktree_id: String,
+    lease_id: String,
+    #[serde(default)]
+    expected_revision: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AttemptStartParams {
+    attempt: AttemptRecord,
+    lease_id: Option<String>,
+    #[serde(default)]
+    expected_revision: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SteerParams {
+    input: SteerInput,
+    #[serde(default)]
+    expected_revision: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SteerInput {
+    task_id: String,
+    worktree_id: String,
+    attempt_id: String,
+    lease_id: String,
+    instruction: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CommentAddParams {
+    comment: ReviewComment,
+    #[serde(default)]
+    expected_revision: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReviewerDecisionParams {
+    input: ReviewerDecisionInput,
+    #[serde(default)]
+    expected_revision: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReviewerDecisionInput {
+    task_id: String,
+    passed: bool,
+    summary: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HumanFinalizeParams {
+    task_id: String,
+    #[serde(default)]
+    expected_revision: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AppendEventParams {
+    event: TaskEvent,
+    #[serde(default)]
+    expected_revision: Option<u64>,
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn invalid_params(message: &str) -> RpcError {
+    protocol::error("INVALID_PARAMS", message, false)
+}
+
+fn create_task(
+    params: &serde_json::Value,
+    board: &BoardService,
+) -> Result<BoardSnapshot, RpcError> {
+    let params: TaskCreateParams = parse_params(params)?;
+    let mut task = params.task;
+    if task.project_id.trim().is_empty()
+        || Path::new(&task.project_id)
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(invalid_params("任务所属项目路径不能为空或包含 .."));
+    }
+    if task.max_review_rounds == 0 {
+        return Err(invalid_params("maxReviewRounds 必须至少为 1"));
+    }
+    let now = now_millis();
+    task.status = BoardStatus::Todo;
+    task.human_approved = false;
+    task.review_round = 0;
+    task.active_attempt_id = None;
+    task.writer_lease_id = None;
+    task.created_at = now;
+    task.updated_at = now;
+    board.mutate(params.expected_revision, |repository| {
+        repository.create_task(&task)
+    })?;
+    board.snapshot()
+}
+
+fn attach_worktree(
+    params: &serde_json::Value,
+    board: &BoardService,
+) -> Result<BoardSnapshot, RpcError> {
+    let params: WorktreeAttachParams = parse_params(params)?;
+    let mut worktree = params.worktree;
+    let task = board
+        .snapshot()?
+        .tasks
+        .into_iter()
+        .find(|task| task.id == worktree.task_id)
+        .ok_or_else(|| protocol::error("NOT_FOUND", "任务不存在", false))?;
+    let project_root = canonical_project_root(&task.project_id)?;
+    let worktree_path = canonical_worktree_path(&worktree.path)?;
+    let relative = worktree_path
+        .strip_prefix(&project_root)
+        .map_err(|_| invalid_params("Worktree 路径超出任务所属项目"))?;
+    if !path_has_no_links(&project_root, relative)? {
+        return Err(invalid_params(
+            "Worktree 路径不能包含符号链接或 Windows reparse point",
+        ));
+    }
+    worktree.path = worktree_path.to_string_lossy().into_owned();
+    worktree.writer_lease_id = None;
+    worktree.archived = false;
+    board.mutate(params.expected_revision, |repository| {
+        repository.attach_worktree(&worktree)
+    })?;
+    board.snapshot()
+}
+
+fn canonical_project_root(raw: &str) -> Result<std::path::PathBuf, RpcError> {
+    let path = Path::new(raw);
+    if raw.trim().is_empty()
+        || !path.is_absolute()
+        || path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(invalid_params("任务项目路径必须是规范绝对路径"));
+    }
+    let canonical =
+        fs::canonicalize(path).map_err(|_| invalid_params("任务项目目录不存在或无法访问"))?;
+    if canonical != path || !canonical.is_dir() {
+        return Err(invalid_params(
+            "任务项目路径必须是无符号链接或 reparse point 的目录",
+        ));
+    }
+    Ok(canonical)
+}
+
+fn path_has_no_links(root: &Path, relative: &Path) -> Result<bool, RpcError> {
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        current.push(component.as_os_str());
+        let metadata = fs::symlink_metadata(&current)
+            .map_err(|_| invalid_params("Worktree 路径不存在或无法访问"))?;
+        if metadata.file_type().is_symlink() || is_reparse_point(&metadata) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(windows)]
+fn is_reparse_point(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    metadata.file_attributes() & 0x400 != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_: &fs::Metadata) -> bool {
+    false
+}
+
+fn canonical_worktree_path(raw: &str) -> Result<std::path::PathBuf, RpcError> {
+    let path = Path::new(raw);
+    if raw.trim().is_empty()
+        || !path.is_absolute()
+        || path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(invalid_params("Worktree 路径必须是项目内规范绝对路径"));
+    }
+    let canonical =
+        fs::canonicalize(path).map_err(|_| invalid_params("Worktree 路径不存在或无法访问"))?;
+    if canonical != path || !canonical.is_dir() {
+        return Err(invalid_params(
+            "Worktree 路径必须是无符号链接或 reparse point 的目录",
+        ));
+    }
+    Ok(canonical)
+}
+
+fn acquire_lease(
+    params: &serde_json::Value,
+    board: &BoardService,
+) -> Result<BoardSnapshot, RpcError> {
+    let params: LeaseParams = parse_params(params)?;
+    board.mutate(params.expected_revision, |repository| {
+        repository.acquire_writer_lease(&params.worktree_id, &params.lease_id)
+    })?;
+    board.snapshot()
+}
+
+fn release_lease(
+    params: &serde_json::Value,
+    board: &BoardService,
+) -> Result<BoardSnapshot, RpcError> {
+    let params: LeaseParams = parse_params(params)?;
+    board.mutate(params.expected_revision, |repository| {
+        repository.release_writer_lease(&params.worktree_id, &params.lease_id)
+    })?;
+    board.snapshot()
+}
+
+fn start_attempt(
+    params: &serde_json::Value,
+    board: &BoardService,
+) -> Result<BoardSnapshot, RpcError> {
+    let params: AttemptStartParams = parse_params(params)?;
+    let mut attempt = params.attempt;
+    attempt.started_at = now_millis();
+    attempt.ended_at = None;
+    board.mutate(params.expected_revision, |repository| {
+        repository.start_attempt(&attempt, params.lease_id.as_deref())
+    })?;
+    board.snapshot()
+}
+
+fn steer(params: &serde_json::Value, board: &BoardService) -> Result<BoardSnapshot, RpcError> {
+    let params: SteerParams = parse_params(params)?;
+    board.mutate(params.expected_revision, |repository| {
+        repository.steer(
+            &params.input.task_id,
+            &params.input.worktree_id,
+            &params.input.attempt_id,
+            &params.input.lease_id,
+            &params.input.instruction,
+            now_millis(),
+        )
+    })?;
+    board.snapshot()
+}
+
+fn add_comment(
+    params: &serde_json::Value,
+    board: &BoardService,
+) -> Result<BoardSnapshot, RpcError> {
+    let params: CommentAddParams = parse_params(params)?;
+    let mut comment = params.comment;
+    comment.created_at = now_millis();
+    board.mutate(params.expected_revision, |repository| {
+        repository.add_review_comment(&comment)
+    })?;
+    board.snapshot()
+}
+
+fn reviewer_decision(
+    params: &serde_json::Value,
+    board: &BoardService,
+) -> Result<BoardSnapshot, RpcError> {
+    let params: ReviewerDecisionParams = parse_params(params)?;
+    board.mutate(params.expected_revision, |repository| {
+        repository.reviewer_decision(
+            &params.input.task_id,
+            params.input.passed,
+            &params.input.summary,
+            now_millis(),
+        )
+    })?;
+    board.snapshot()
+}
+
+fn human_finalize(
+    params: &serde_json::Value,
+    board: &BoardService,
+) -> Result<BoardSnapshot, RpcError> {
+    let params: HumanFinalizeParams = parse_params(params)?;
+    board.mutate(params.expected_revision, |repository| {
+        repository.human_finalize_done(&params.task_id, now_millis())
+    })?;
+    board.snapshot()
+}
+
+fn append_event(
+    params: &serde_json::Value,
+    board: &BoardService,
+) -> Result<BoardSnapshot, RpcError> {
+    let params: AppendEventParams = parse_params(params)?;
+    let mut event = params.event;
+    event.created_at = now_millis();
+    board.mutate(params.expected_revision, |repository| {
+        repository.append_event(&event)
+    })?;
+    board.snapshot()
 }
 
 fn respond_permission(
@@ -389,9 +951,376 @@ pub fn stopping(state: &SharedState) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_approval, handle, new_state};
+    use super::{BoardService, add_approval, handle_with_board, new_state};
     use agentterm_core::model::{ApprovalOption, ApprovalRequest, SessionSnapshot, SessionState};
-    use agentterm_core::protocol::RpcRequest;
+    use agentterm_core::protocol::{self, RpcRequest, RpcResponse};
+    use agentterm_core::repository::{
+        AttemptRecord, AttemptRole, AttemptStatus, BoardSnapshot, BoardStatus, BoardTask,
+        ReviewComment, WorktreeRecord,
+    };
+    use serde_json::json;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn board_fixture(label: &str) -> (PathBuf, BoardService) {
+        let root = std::env::temp_dir().join(format!(
+            "agenttermd-board-{label}-{}-{}",
+            std::process::id(),
+            super::now_millis()
+        ));
+        fs::create_dir_all(root.join("worktree")).unwrap();
+        let board = BoardService::open(
+            &root.join("agentterm-board.sqlite3"),
+            &root.join("agentterm-board-snapshot.json"),
+        )
+        .unwrap();
+        (root, board)
+    }
+
+    fn temp_board_project(label: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "agenttermd-board-project-{label}-{}-{}",
+            std::process::id(),
+            super::now_millis()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        root.canonicalize().unwrap()
+    }
+
+    fn board_request(board: &BoardService, method: &str, params: serde_json::Value) -> RpcResponse {
+        handle_with_board(
+            RpcRequest {
+                jsonrpc: "2.0".into(),
+                id: method.into(),
+                method: method.into(),
+                params,
+            },
+            &new_state(),
+            Some(board),
+            "daemon-test",
+        )
+    }
+
+    fn board_snapshot(response: RpcResponse) -> BoardSnapshot {
+        let response_error = response.error;
+        assert!(response_error.is_none(), "{response_error:?}");
+        let result = response.result.unwrap();
+        assert_eq!(result["kind"], "Board");
+        serde_json::from_value(result["value"].clone()).unwrap()
+    }
+
+    fn new_task(project_id: &str) -> BoardTask {
+        BoardTask {
+            id: "task-project-id".into(),
+            project_id: project_id.into(),
+            title: "项目路径校验".into(),
+            status: BoardStatus::Todo,
+            max_review_rounds: 1,
+            review_round: 0,
+            human_approved: false,
+            active_attempt_id: None,
+            writer_lease_id: None,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn board_task_create_rejects_empty_or_parent_project_id() {
+        let (_root, board) = board_fixture("task-project-id");
+        for project_id in ["", "   ", "..", "../outside", "project/../outside"] {
+            let response = board_request(
+                &board,
+                protocol::BOARD_TASK_CREATE,
+                json!({ "task": new_task(project_id) }),
+            );
+            assert_eq!(
+                response.error.expect("invalid project id must fail").code,
+                "INVALID_PARAMS",
+                "project_id={project_id:?}"
+            );
+        }
+        assert!(board.snapshot().unwrap().tasks.is_empty());
+    }
+
+    #[test]
+    fn worktree_link_check_accepts_plain_descendants_below_project_root() {
+        let project = temp_board_project("worktree-plain-descendant");
+        fs::create_dir_all(project.join("worktrees").join("feature")).unwrap();
+        assert!(
+            super::path_has_no_links(&project, std::path::Path::new("worktrees/feature")).unwrap()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_link_check_ignores_project_ancestors_and_rejects_linked_children() {
+        use std::os::unix::fs::symlink;
+
+        let base = temp_board_project("worktree-link-boundary");
+        let outside = temp_board_project("worktree-link-outside");
+        let project_under_link = base.join("linked-ancestor");
+        symlink(&outside, &project_under_link).unwrap();
+        fs::create_dir_all(project_under_link.join("child")).unwrap();
+        assert!(
+            super::path_has_no_links(&project_under_link, std::path::Path::new("child")).unwrap()
+        );
+
+        let project = base.join("plain-project");
+        fs::create_dir_all(&project).unwrap();
+        symlink(&outside, project.join("linked-child")).unwrap();
+        assert!(!super::path_has_no_links(&project, std::path::Path::new("linked-child")).unwrap());
+    }
+
+    #[test]
+    fn board_rpc_runs_the_complete_state_machine_and_maps_stable_errors() {
+        let (root, board) = board_fixture("state-machine");
+        let project_root = root.canonicalize().unwrap();
+        let mut task = BoardTask {
+            id: "task-1".into(),
+            project_id: project_root.to_string_lossy().into_owned(),
+            title: "完整评审闭环".into(),
+            status: BoardStatus::Done,
+            max_review_rounds: 2,
+            review_round: 2,
+            human_approved: true,
+            active_attempt_id: Some("forged".into()),
+            writer_lease_id: Some("forged".into()),
+            created_at: 1,
+            updated_at: 1,
+        };
+
+        let stale = board_request(
+            &board,
+            protocol::BOARD_TASK_CREATE,
+            json!({ "task": task, "expectedRevision": 99 }),
+        );
+        assert_eq!(stale.error.unwrap().code, "STALE_REVISION");
+        let created = board_snapshot(board_request(
+            &board,
+            protocol::BOARD_TASK_CREATE,
+            json!({ "task": task }),
+        ));
+        assert_eq!(created.tasks[0].status, BoardStatus::Todo);
+        assert_eq!(created.tasks[0].review_round, 0);
+        assert!(!created.tasks[0].human_approved);
+        assert_eq!(created.tasks[0].active_attempt_id, None);
+        assert_eq!(created.tasks[0].writer_lease_id, None);
+
+        let relative = board_request(
+            &board,
+            protocol::BOARD_WORKTREE_ATTACH,
+            json!({
+                "worktree": WorktreeRecord {
+                    id: "bad".into(),
+                    task_id: "task-1".into(),
+                    path: "worktree".into(),
+                    branch: "bad".into(),
+                    writer_lease_id: None,
+                    archived: false,
+                }
+            }),
+        );
+        assert_eq!(relative.error.unwrap().code, "INVALID_PARAMS");
+
+        let worktree_path = root.join("worktree").canonicalize().unwrap();
+        board_snapshot(board_request(
+            &board,
+            protocol::BOARD_WORKTREE_ATTACH,
+            json!({
+                "worktree": WorktreeRecord {
+                    id: "worktree-1".into(),
+                    task_id: "task-1".into(),
+                    path: worktree_path.to_string_lossy().into_owned(),
+                    branch: "review-loop".into(),
+                    writer_lease_id: Some("forged".into()),
+                    archived: true,
+                }
+            }),
+        ));
+        let outside = temp_board_project("outside-project");
+        let cross_project = board_request(
+            &board,
+            protocol::BOARD_WORKTREE_ATTACH,
+            json!({
+                "worktree": WorktreeRecord {
+                    id: "outside".into(),
+                    task_id: "task-1".into(),
+                    path: outside.to_string_lossy().into_owned(),
+                    branch: "outside".into(),
+                    writer_lease_id: None,
+                    archived: false,
+                }
+            }),
+        );
+        assert_eq!(cross_project.error.unwrap().code, "INVALID_PARAMS");
+        board_snapshot(board_request(
+            &board,
+            protocol::BOARD_LEASE_ACQUIRE,
+            json!({ "worktreeId": "worktree-1", "leaseId": "lease-1" }),
+        ));
+        let conflict = board_request(
+            &board,
+            protocol::BOARD_LEASE_ACQUIRE,
+            json!({ "worktreeId": "worktree-1", "leaseId": "lease-2" }),
+        );
+        assert_eq!(conflict.error.unwrap().code, "CONFLICT");
+
+        let coder = |id: &str| AttemptRecord {
+            id: id.into(),
+            task_id: "task-1".into(),
+            worktree_id: "worktree-1".into(),
+            role: AttemptRole::Coder,
+            status: AttemptStatus::Running,
+            session_id: None,
+            summary: "编码自测".into(),
+            started_at: 1,
+            ended_at: None,
+        };
+        board_snapshot(board_request(
+            &board,
+            protocol::BOARD_ATTEMPT_START,
+            json!({ "attempt": coder("coder-1"), "leaseId": "lease-1" }),
+        ));
+        board_snapshot(board_request(
+            &board,
+            protocol::BOARD_STEER,
+            json!({
+                "input": {
+                    "taskId": "task-1",
+                    "worktreeId": "worktree-1",
+                    "attemptId": "coder-1",
+                    "leaseId": "lease-1",
+                    "instruction": "补边界测试"
+                }
+            }),
+        ));
+
+        let reviewer = |id: &str| AttemptRecord {
+            id: id.into(),
+            task_id: "task-1".into(),
+            worktree_id: "worktree-1".into(),
+            role: AttemptRole::Reviewer,
+            status: AttemptStatus::Running,
+            session_id: None,
+            summary: "异构评审".into(),
+            started_at: 1,
+            ended_at: None,
+        };
+        let first_reviewer = reviewer("reviewer-1");
+        board_snapshot(board_request(
+            &board,
+            protocol::BOARD_ATTEMPT_START,
+            json!({ "attempt": first_reviewer, "leaseId": null }),
+        ));
+        board_snapshot(board_request(
+            &board,
+            protocol::BOARD_COMMENT_ADD,
+            json!({
+                "comment": ReviewComment {
+                    id: None,
+                    task_id: "task-1".into(),
+                    worktree_id: "worktree-1".into(),
+                    attempt_id: Some(first_reviewer.id.clone()),
+                    file_path: "src/lib.rs".into(),
+                    line: 8,
+                    side: "new".into(),
+                    body: "请补测试".into(),
+                    author_role: AttemptRole::Reviewer,
+                    created_at: 1,
+                }
+            }),
+        ));
+        let after_reject = board_snapshot(board_request(
+            &board,
+            protocol::BOARD_REVIEWER_DECISION,
+            json!({
+                "input": {
+                    "taskId": "task-1",
+                    "passed": false,
+                    "summary": "第一轮打回"
+                }
+            }),
+        ));
+        assert_eq!(after_reject.tasks[0].status, BoardStatus::InProgress);
+        assert_eq!(after_reject.tasks[0].review_round, 1);
+
+        board_snapshot(board_request(
+            &board,
+            protocol::BOARD_ATTEMPT_START,
+            json!({ "attempt": coder("coder-2"), "leaseId": "lease-1" }),
+        ));
+        let second_reviewer = reviewer("reviewer-2");
+        board_snapshot(board_request(
+            &board,
+            protocol::BOARD_ATTEMPT_START,
+            json!({ "attempt": second_reviewer, "leaseId": null }),
+        ));
+        let blocked = board_snapshot(board_request(
+            &board,
+            protocol::BOARD_REVIEWER_DECISION,
+            json!({
+                "input": {
+                    "taskId": "task-1",
+                    "passed": false,
+                    "summary": "达到轮次上限"
+                }
+            }),
+        ));
+        assert_eq!(blocked.tasks[0].status, BoardStatus::Blocked);
+        assert_eq!(blocked.tasks[0].review_round, 2);
+
+        let done = board_snapshot(board_request(
+            &board,
+            protocol::BOARD_HUMAN_FINALIZE,
+            json!({ "taskId": "task-1" }),
+        ));
+        assert_eq!(done.tasks[0].status, BoardStatus::Done);
+        assert!(done.tasks[0].human_approved);
+        assert_eq!(done.review_comments.len(), 1);
+        assert!(done.task_events.iter().any(|event| event.kind == "Steer"));
+        assert!(
+            done.task_events
+                .iter()
+                .any(|event| event.kind == "HumanApproval")
+        );
+    }
+
+    #[test]
+    fn board_changed_events_are_emitted_after_successful_mutations_only() {
+        let (_root, board) = board_fixture("events");
+        let events = board.subscribe();
+        let invalid = board_request(
+            &board,
+            protocol::BOARD_LEASE_ACQUIRE,
+            json!({ "worktreeId": "missing", "leaseId": "lease" }),
+        );
+        assert!(invalid.error.is_some());
+        assert!(events.try_recv().is_err());
+
+        let task = BoardTask {
+            id: "task-event".into(),
+            project_id: "project".into(),
+            title: "事件".into(),
+            status: BoardStatus::Todo,
+            max_review_rounds: 1,
+            review_round: 0,
+            human_approved: false,
+            active_attempt_id: None,
+            writer_lease_id: None,
+            created_at: 1,
+            updated_at: 1,
+        };
+        board_snapshot(board_request(
+            &board,
+            protocol::BOARD_TASK_CREATE,
+            json!({ "task": task }),
+        ));
+        let event = events.try_recv().unwrap();
+        assert_eq!(event.method, protocol::BOARD_CHANGED);
+        assert_eq!(event.params["revision"], 1);
+        assert_eq!(board.snapshot().unwrap().tasks.len(), 1);
+    }
 
     #[test]
     fn mobile_permission_response_updates_the_same_session_state() {
@@ -418,7 +1347,7 @@ mod tests {
             },
         )
         .unwrap();
-        let response = handle(
+        let response = handle_with_board(
             RpcRequest {
                 jsonrpc: "2.0".into(),
                 id: "r1".into(),
@@ -426,6 +1355,7 @@ mod tests {
                 params: serde_json::json!({ "sessionId": "s1", "requestId": "a1", "optionId": "allow", "expectedRevision": 3 }),
             },
             &state,
+            None,
             "daemon-test",
         );
         assert!(response.error.is_none());
@@ -444,7 +1374,7 @@ mod tests {
 
     #[test]
     fn lan_host_requires_an_explicit_user_switch() {
-        let response = handle(
+        let response = handle_with_board(
             RpcRequest {
                 jsonrpc: "2.0".into(),
                 id: "r1".into(),
@@ -452,6 +1382,7 @@ mod tests {
                 params: serde_json::json!({ "id": "host-1", "name": "LAN", "address": "192.168.1.4:0", "transport": "lan" }),
             },
             &new_state(),
+            None,
             "daemon-test",
         );
         assert_eq!(response.error.unwrap().code, "HOST_DISABLED");
@@ -466,8 +1397,12 @@ mod tests {
             method: "session/register".into(),
             params: serde_json::json!({ "id": "s-reconnect", "toolId": "codex", "title": "持续会话" }),
         };
-        assert!(handle(register, &state, "daemon-test").error.is_none());
-        let reopened = handle(
+        assert!(
+            handle_with_board(register, &state, None, "daemon-test")
+                .error
+                .is_none()
+        );
+        let reopened = handle_with_board(
             RpcRequest {
                 jsonrpc: "2.0".into(),
                 id: "list".into(),
@@ -475,6 +1410,7 @@ mod tests {
                 params: serde_json::Value::Null,
             },
             &state,
+            None,
             "daemon-test",
         );
         let result = reopened.result.unwrap();

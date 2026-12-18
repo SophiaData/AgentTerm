@@ -1,6 +1,22 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::{ApprovalRequest, ApprovalResponse, Capabilities, Host, SessionSnapshot};
+use crate::repository::BoardSnapshot;
+
+pub const BOARD_SNAPSHOT: &str = "board/snapshot";
+pub const BOARD_TASK_CREATE: &str = "board/taskCreate";
+pub const BOARD_WORKTREE_ATTACH: &str = "board/worktreeAttach";
+pub const BOARD_LEASE_ACQUIRE: &str = "board/leaseAcquire";
+pub const BOARD_LEASE_RELEASE: &str = "board/leaseRelease";
+pub const BOARD_ATTEMPT_START: &str = "board/attemptStart";
+pub const BOARD_STEER: &str = "board/steer";
+pub const BOARD_COMMENT_ADD: &str = "board/commentAdd";
+pub const BOARD_REVIEWER_DECISION: &str = "board/reviewerDecision";
+pub const BOARD_HUMAN_FINALIZE: &str = "board/humanFinalize";
+pub const BOARD_APPEND_EVENT: &str = "board/appendEvent";
+pub const BOARD_EXPORT_JSON: &str = "board/exportJson";
+pub const BOARD_MIGRATE_LEGACY: &str = "board/migrateLegacy";
+pub const BOARD_CHANGED: &str = "board/changed";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RpcRequest {
@@ -45,6 +61,8 @@ pub enum RpcResult {
     Approval(ApprovalResponse),
     Approvals(Vec<ApprovalRequest>),
     ApprovalResponses(Vec<ApprovalResponse>),
+    Board(BoardSnapshot),
+    BoardExport(String),
     Empty,
 }
 
@@ -77,6 +95,14 @@ pub fn error(code: &str, message: impl Into<String>, retryable: bool) -> RpcErro
         code: code.to_string(),
         message: message.into(),
         retryable,
+    }
+}
+
+pub fn board_changed(revision: u64) -> RpcEvent {
+    RpcEvent {
+        jsonrpc: "2.0".to_string(),
+        method: BOARD_CHANGED.to_string(),
+        params: serde_json::json!({ "revision": revision }),
     }
 }
 

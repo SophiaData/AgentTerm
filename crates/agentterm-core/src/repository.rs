@@ -13,6 +13,7 @@ const MAX_TEXT_BYTES: usize = 8 * 1024;
 const MAX_ROLE_CONTEXT_BYTES: usize = 64 * 1024;
 const MAX_EVENTS_PER_TASK: i64 = 256;
 const MIGRATION_KEY: &str = "legacy_json_migration_v1";
+const BOARD_REVISION_KEY: &str = "board_revision";
 
 #[derive(Debug)]
 pub enum RepositoryError {
@@ -22,6 +23,7 @@ pub enum RepositoryError {
     Invalid(String),
     NotFound(String),
     LeaseConflict,
+    Conflict(String),
     ReadOnlyRole,
     Limit(String),
 }
@@ -35,6 +37,7 @@ impl fmt::Display for RepositoryError {
             Self::Invalid(message) => f.write_str(message),
             Self::NotFound(message) => f.write_str(message),
             Self::LeaseConflict => f.write_str("Worktree 已被其他写者租约占用"),
+            Self::Conflict(message) => f.write_str(message),
             Self::ReadOnlyRole => {
                 f.write_str("Planner/Reviewer 角色只能读取 Diff 和写入结构化批注")
             }
@@ -51,7 +54,14 @@ impl From<std::io::Error> for RepositoryError {
 }
 impl From<rusqlite::Error> for RepositoryError {
     fn from(error: rusqlite::Error) -> Self {
-        Self::Sqlite(error)
+        if matches!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ConstraintViolation)
+        ) {
+            Self::Conflict(error.to_string())
+        } else {
+            Self::Sqlite(error)
+        }
     }
 }
 impl From<serde_json::Error> for RepositoryError {
@@ -241,9 +251,24 @@ impl SqliteBoardRepository {
         &self.path
     }
 
+    pub fn board_revision(&self) -> Result<u64, RepositoryError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
+        Ok(connection
+            .query_row(
+                "SELECT value FROM repository_meta WHERE key = ?1",
+                params![BOARD_REVISION_KEY],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .unwrap_or(0)
+            .max(0) as u64)
+    }
+
     /// Reads the optional project role files without ever following a link or
     /// writing the files. Callers must pass the registered project root.
-    /// This is a reusable repository API; no runtime prompt builder calls it yet.
     pub fn read_role_context(project_root: &Path) -> Result<RoleContext, RepositoryError> {
         let root = project_root.canonicalize()?;
         if !root.is_dir() {
@@ -263,7 +288,10 @@ impl SqliteBoardRepository {
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
-        connection.execute("INSERT INTO tasks (id, project_id, title, status, max_review_rounds, review_round, human_approved, active_attempt_id, writer_lease_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", params![task.id, task.project_id, task.title, task.status.as_str(), task.max_review_rounds, task.review_round, task.human_approved, task.active_attempt_id, task.writer_lease_id, task.created_at, task.updated_at])?;
+        let tx = connection.unchecked_transaction()?;
+        tx.execute("INSERT INTO tasks (id, project_id, title, status, max_review_rounds, review_round, human_approved, active_attempt_id, writer_lease_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", params![task.id, task.project_id, task.title, task.status.as_str(), task.max_review_rounds, task.review_round, task.human_approved, task.active_attempt_id, task.writer_lease_id, task.created_at, task.updated_at])?;
+        bump_board_revision(&tx)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -276,7 +304,18 @@ impl SqliteBoardRepository {
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
-        connection.execute("INSERT INTO worktrees (id, task_id, path, branch, writer_lease_id, archived) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![worktree.id, worktree.task_id, worktree.path, worktree.branch, worktree.writer_lease_id, worktree.archived])?;
+        let tx = connection.unchecked_transaction()?;
+        let task_exists: i64 = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ?1)",
+            params![worktree.task_id],
+            |row| row.get(0),
+        )?;
+        if task_exists == 0 {
+            return Err(RepositoryError::NotFound("任务不存在".into()));
+        }
+        tx.execute("INSERT INTO worktrees (id, task_id, path, branch, writer_lease_id, archived) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![worktree.id, worktree.task_id, worktree.path, worktree.branch, worktree.writer_lease_id, worktree.archived])?;
+        bump_board_revision(&tx)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -300,6 +339,7 @@ impl SqliteBoardRepository {
             "UPDATE tasks SET writer_lease_id = NULL, updated_at = ?1 WHERE id = (SELECT task_id FROM worktrees WHERE id = ?2)",
             params![now_millis(), worktree_id],
         )?;
+        bump_board_revision(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -325,6 +365,7 @@ impl SqliteBoardRepository {
             "UPDATE tasks SET writer_lease_id = NULL, updated_at = ?1 WHERE id = (SELECT task_id FROM worktrees WHERE id = ?2)",
             params![now_millis(), worktree_id],
         )?;
+        bump_board_revision(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -408,6 +449,7 @@ impl SqliteBoardRepository {
             )?;
         }
         tx.execute("INSERT INTO attempts (id, task_id, worktree_id, role, status, session_id, summary, started_at, ended_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", params![attempt.id, attempt.task_id, attempt.worktree_id, role_name(attempt.role), attempt_status_name(attempt.status), attempt.session_id, attempt.summary, attempt.started_at, attempt.ended_at])?;
+        bump_board_revision(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -422,6 +464,7 @@ impl SqliteBoardRepository {
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
         let tx = connection.unchecked_transaction()?;
         let id = insert_event_tx(&tx, event)?;
+        bump_board_revision(&tx)?;
         tx.commit()?;
         Ok(id)
     }
@@ -467,6 +510,7 @@ impl SqliteBoardRepository {
             created_at,
         };
         let id = insert_event_tx(&tx, &event)?;
+        bump_board_revision(&tx)?;
         tx.commit()?;
         Ok(id)
     }
@@ -486,8 +530,12 @@ impl SqliteBoardRepository {
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
-        connection.execute("INSERT INTO review_comments (task_id, worktree_id, attempt_id, file_path, line, side, body, author_role, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", params![comment.task_id, comment.worktree_id, comment.attempt_id, comment.file_path, comment.line, comment.side, comment.body, role_name(comment.author_role), comment.created_at])?;
-        Ok(connection.last_insert_rowid())
+        let tx = connection.unchecked_transaction()?;
+        tx.execute("INSERT INTO review_comments (task_id, worktree_id, attempt_id, file_path, line, side, body, author_role, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", params![comment.task_id, comment.worktree_id, comment.attempt_id, comment.file_path, comment.line, comment.side, comment.body, role_name(comment.author_role), comment.created_at])?;
+        let id = tx.last_insert_rowid();
+        bump_board_revision(&tx)?;
+        tx.commit()?;
+        Ok(id)
     }
 
     pub fn reviewer_decision(
@@ -543,6 +591,7 @@ impl SqliteBoardRepository {
                 created_at,
             },
         )?;
+        bump_board_revision(&tx)?;
         tx.commit()?;
         Ok(status)
     }
@@ -589,6 +638,7 @@ impl SqliteBoardRepository {
                 created_at,
             },
         )?;
+        bump_board_revision(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -776,6 +826,15 @@ impl SqliteBoardRepository {
             "INSERT INTO repository_meta (key, value) VALUES (?1, ?2)",
             params![MIGRATION_KEY, now_millis() as i64],
         )?;
+        if report.tasks
+            + report.worktrees
+            + report.attempts
+            + report.task_events
+            + report.review_comments
+            > 0
+        {
+            bump_board_revision(&tx)?;
+        }
         tx.commit()?;
         let mut permissions = metadata.permissions();
         permissions.set_readonly(true);
@@ -936,6 +995,23 @@ fn insert_event_tx(
         params![event.task_id, event.worktree_id, event.attempt_id, event.kind, event.payload, event.created_at],
     )?;
     Ok(tx.last_insert_rowid())
+}
+
+fn bump_board_revision(tx: &rusqlite::Transaction<'_>) -> Result<u64, RepositoryError> {
+    let current: i64 = tx
+        .query_row(
+            "SELECT value FROM repository_meta WHERE key = ?1",
+            params![BOARD_REVISION_KEY],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    let next = current.max(0).saturating_add(1);
+    tx.execute(
+        "INSERT INTO repository_meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![BOARD_REVISION_KEY, next],
+    )?;
+    Ok(next as u64)
 }
 
 fn read_role_file(root: &Path, name: &str) -> Result<Option<String>, RepositoryError> {
@@ -1279,6 +1355,39 @@ mod tests {
                 .unwrap()
                 .to_lowercase(),
             "wal"
+        );
+    }
+    #[test]
+    fn board_revision_increments_only_for_successful_mutations() {
+        let (_dir, repo) = repo("revision");
+        assert_eq!(repo.board_revision().unwrap(), 0);
+        repo.create_task(&task("t1")).unwrap();
+        assert_eq!(repo.board_revision().unwrap(), 1);
+        repo.attach_worktree(&WorktreeRecord {
+            id: "w1".into(),
+            task_id: "t1".into(),
+            path: "/tmp/w1".into(),
+            branch: "main".into(),
+            writer_lease_id: None,
+            archived: false,
+        })
+        .unwrap();
+        assert_eq!(repo.board_revision().unwrap(), 2);
+        repo.acquire_writer_lease("w1", "lease-1").unwrap();
+        assert_eq!(repo.board_revision().unwrap(), 3);
+        assert!(matches!(
+            repo.acquire_writer_lease("w1", "lease-2"),
+            Err(RepositoryError::LeaseConflict)
+        ));
+        assert_eq!(repo.board_revision().unwrap(), 3);
+        let database = repo.path().to_path_buf();
+        drop(repo);
+        assert_eq!(
+            SqliteBoardRepository::open(database)
+                .unwrap()
+                .board_revision()
+                .unwrap(),
+            3
         );
     }
     #[test]

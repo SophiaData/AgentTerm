@@ -10,7 +10,7 @@ use tungstenite::Message;
 use tungstenite::protocol::WebSocketConfig;
 
 use crate::lock::InstanceLock;
-use crate::rpc::{self, SharedState};
+use crate::rpc::{self, BoardService, SharedState};
 use crate::storage;
 
 const DEFAULT_PORT: u16 = 0;
@@ -23,13 +23,8 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         return stop_existing(&token_path, options.port);
     }
     let lock_path = storage::lock_path().map_err(|error| error.to_string())?;
-    let _instance = InstanceLock::acquire(&lock_path).map_err(|error| {
-        if error.kind() == io::ErrorKind::WouldBlock || error.raw_os_error() == Some(11) {
-            "已有 agenttermd 实例正在运行".to_string()
-        } else {
-            format!("无法获取 daemon 单实例锁：{error}")
-        }
-    })?;
+    let board_directory = storage::data_dir().map_err(|error| error.to_string())?;
+    let (_instance, board) = acquire_instance_and_board(&lock_path, &board_directory)?;
     let token = storage::random_token().map_err(|error| error.to_string())?;
     storage::write_token(&token_path, &token).map_err(|error| error.to_string())?;
     let listener = TcpListener::bind((options.bind.as_str(), options.port))
@@ -52,7 +47,37 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     saved.stopping = false;
     *state.lock().map_err(|_| "控制面状态不可用".to_string())? = saved;
     eprintln!("agenttermd listening on {address}");
-    serve(listener, token, daemon_id, state, options.max_connections)
+    serve(
+        listener,
+        token,
+        daemon_id,
+        state,
+        board,
+        options.max_connections,
+    )
+}
+
+fn acquire_instance_and_board(
+    lock_path: &std::path::Path,
+    board_directory: &std::path::Path,
+) -> Result<(InstanceLock, Arc<BoardService>), String> {
+    let instance = InstanceLock::acquire(lock_path).map_err(|error| {
+        if error.kind() == io::ErrorKind::WouldBlock
+            || matches!(error.raw_os_error(), Some(11) | Some(33))
+        {
+            "已有 agenttermd 实例正在运行".to_string()
+        } else {
+            format!("无法获取 daemon 单实例锁：{error}")
+        }
+    })?;
+    let board = Arc::new(
+        BoardService::open(
+            &board_directory.join("agentterm-board.sqlite3"),
+            &board_directory.join("agentterm-board-snapshot.json"),
+        )
+        .map_err(|error| format!("无法打开 SQLite 看板：{error}"))?,
+    );
+    Ok((instance, board))
 }
 
 #[derive(Debug)]
@@ -121,6 +146,7 @@ fn serve(
     token: String,
     daemon_id: String,
     state: SharedState,
+    board: Arc<BoardService>,
     max_connections: usize,
 ) -> Result<(), String> {
     let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -142,9 +168,12 @@ fn serve(
                 let token = token.clone();
                 let daemon_id = daemon_id.clone();
                 let state = Arc::clone(&state);
+                let board = Arc::clone(&board);
                 let active = Arc::clone(&active);
                 thread::spawn(move || {
-                    if let Err(error) = handle_connection(stream, &token, &daemon_id, &state) {
+                    if let Err(error) =
+                        handle_connection(stream, &token, &daemon_id, &state, &board)
+                    {
                         eprintln!("agenttermd connection failed: {error}");
                     }
                     if let Err(error) = storage::save_state(&state) {
@@ -166,6 +195,7 @@ fn handle_connection(
     token: &str,
     daemon_id: &str,
     state: &SharedState,
+    board: &BoardService,
 ) -> Result<(), String> {
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -178,7 +208,7 @@ fn handle_connection(
         .unwrap_or_default()
         .starts_with("GET /ws")
     {
-        return handle_websocket(stream, token, daemon_id, state);
+        return handle_websocket(stream, token, daemon_id, state, board);
     }
     let request = read_http_request(&mut stream).map_err(|error| error.to_string())?;
     if request.method == "OPTIONS" && request.path == "/rpc" {
@@ -200,7 +230,10 @@ fn handle_connection(
             }
             let parsed: RpcRequest = serde_json::from_slice(&request.body)
                 .map_err(|_| "JSON-RPC 请求无效".to_string())?;
-            HttpResponse::json(200, rpc::handle(parsed, state, daemon_id))
+            HttpResponse::json(
+                200,
+                rpc::handle_with_board(parsed, state, Some(board), daemon_id),
+            )
         }
         _ => HttpResponse::json(404, serde_json::json!({ "error": "not found" })),
     };
@@ -212,6 +245,7 @@ fn handle_websocket(
     token: &str,
     daemon_id: &str,
     state: &SharedState,
+    board: &BoardService,
 ) -> Result<(), String> {
     let expected = format!("Bearer {token}");
     let config = WebSocketConfig::default()
@@ -237,6 +271,7 @@ fn handle_websocket(
         Some(config),
     )
     .map_err(|error| format!("WebSocket 握手失败：{error}"))?;
+    let board_events = board.subscribe();
     let hello = socket
         .read()
         .map_err(|error| format!("读取 hello 失败：{error}"))?;
@@ -265,17 +300,42 @@ fn handle_websocket(
             let _ = socket.close(None);
             return Ok(());
         }
-        let response = rpc::handle(parsed, state, daemon_id);
+        let response = rpc::handle_with_board(parsed, state, Some(board), daemon_id);
         socket
             .send(Message::Text(
                 serde_json::to_string(&response).unwrap().into(),
             ))
             .map_err(|error| error.to_string())?;
     }
+    socket
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_millis(50)))
+        .map_err(|error| error.to_string())?;
     loop {
-        let message = socket
-            .read()
-            .map_err(|error| format!("WS 读取失败：{error}"))?;
+        while let Ok(event) = board_events.try_recv() {
+            let text = serde_json::to_string(&event).map_err(|error| error.to_string())?;
+            if text.len() > agentterm_core::limits::MAX_EVENT_BYTES {
+                return Err("WS 事件超过上限".to_string());
+            }
+            socket
+                .send(Message::Text(text.into()))
+                .map_err(|error| error.to_string())?;
+        }
+        if rpc::stopping(state) {
+            break;
+        }
+        let message = match socket.read() {
+            Ok(message) => message,
+            Err(tungstenite::Error::Io(error))
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(format!("WS 读取失败：{error}")),
+        };
         if message.is_close() {
             break;
         }
@@ -287,15 +347,12 @@ fn handle_websocket(
         }
         let request: RpcRequest =
             serde_json::from_str(&text).map_err(|_| "JSON-RPC 请求无效".to_string())?;
-        let response = rpc::handle(request, state, daemon_id);
+        let response = rpc::handle_with_board(request, state, Some(board), daemon_id);
         socket
             .send(Message::Text(
                 serde_json::to_string(&response).unwrap().into(),
             ))
             .map_err(|error| error.to_string())?;
-        if rpc::stopping(state) {
-            break;
-        }
     }
     Ok(())
 }
@@ -462,9 +519,44 @@ fn stop_existing(token_path: &std::path::Path, port: u16) -> Result<(), String> 
 
 #[cfg(test)]
 mod tests {
-    use super::Options;
+    use super::{Options, acquire_instance_and_board, handle_connection};
+    use crate::lock::InstanceLock;
+    use crate::rpc::{self, BoardService};
+    use agentterm_core::repository::BoardTask;
+    use std::fs;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use tungstenite::Message;
+    use tungstenite::client::IntoClientRequest;
     use tungstenite::handshake::server::{Request, Response};
+    use tungstenite::http::HeaderValue;
     use tungstenite::http::StatusCode;
+
+    fn temp_root(label: &str) -> std::path::PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "agentterm-daemon-{label}-{}-{stamp}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn board_service(label: &str) -> (std::path::PathBuf, Arc<BoardService>) {
+        let root = temp_root(label);
+        let board = BoardService::open(
+            &root.join("agentterm-board.sqlite3"),
+            &root.join("agentterm-board-snapshot.json"),
+        )
+        .unwrap();
+        (root, Arc::new(board))
+    }
 
     #[test]
     fn binds_loopback_by_default_and_rejects_unknown_flags() {
@@ -514,5 +606,149 @@ mod tests {
             .unwrap();
         assert!(authorize_websocket(&missing, response.clone(), "Bearer expected").is_err());
         assert!(authorize_websocket(&wrong, response, "Bearer expected").is_err());
+    }
+
+    #[test]
+    fn instance_lock_is_acquired_before_the_board_database_is_opened() {
+        let root = temp_root("lock-order");
+        let lock_path = root.join("agenttermd.lock");
+        let board_directory = root.join("data");
+        fs::create_dir_all(&board_directory).unwrap();
+        let database = board_directory.join("agentterm-board.sqlite3");
+
+        assert!(!database.exists());
+        {
+            let (_instance, _board) =
+                acquire_instance_and_board(&lock_path, &board_directory).unwrap();
+            assert!(database.exists());
+            let error = acquire_instance_and_board(&lock_path, &board_directory)
+                .err()
+                .unwrap();
+            assert!(error.contains("已有 agenttermd 实例正在运行"), "{error}");
+        }
+        assert!(InstanceLock::acquire(&lock_path).is_ok());
+    }
+
+    #[test]
+    fn http_rpc_rejects_missing_and_wrong_bearer_tokens() {
+        for (label, authorization) in [
+            ("missing", None),
+            ("wrong", Some("Bearer wrong")),
+            ("correct", Some("Bearer expected")),
+        ] {
+            let (_root, board) = board_service(label);
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let token = "expected".to_string();
+            let server = thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                let state = rpc::new_state();
+                handle_connection(stream, &token, "daemon-test", &state, board.as_ref())
+            });
+            let mut client = TcpStream::connect(address).unwrap();
+            let body = serde_json::to_vec(&agentterm_core::protocol::RpcRequest {
+                jsonrpc: "2.0".into(),
+                id: "ping".into(),
+                method: "ping".into(),
+                params: serde_json::Value::Null,
+            })
+            .unwrap();
+            let authorization = authorization
+                .map(|value| format!("Authorization: {value}\r\n"))
+                .unwrap_or_default();
+            write!(
+                client,
+                "POST /rpc HTTP/1.1\r\nHost: localhost\r\n{authorization}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            client.write_all(&body).unwrap();
+            let mut response = String::new();
+            client.read_to_string(&mut response).unwrap();
+            server.join().unwrap().unwrap();
+            if label == "correct" {
+                assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+            } else {
+                assert!(response.starts_with("HTTP/1.1 401"), "{response}");
+            }
+        }
+    }
+
+    #[test]
+    fn websocket_receives_board_changed_after_a_mutation() {
+        let (_root, board) = board_service("websocket-event");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server_board = Arc::clone(&board);
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let state = rpc::new_state();
+            handle_connection(
+                stream,
+                "expected",
+                "daemon-test",
+                &state,
+                server_board.as_ref(),
+            )
+        });
+
+        let mut request = format!("ws://{address}/ws").into_client_request().unwrap();
+        request
+            .headers_mut()
+            .insert("Authorization", HeaderValue::from_static("Bearer expected"));
+        let stream = TcpStream::connect(address).unwrap();
+        let (mut socket, _) = tungstenite::client::client(request, stream).unwrap();
+        socket
+            .get_mut()
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        socket
+            .send(Message::Text(
+                serde_json::to_string(&agentterm_core::protocol::RpcRequest {
+                    jsonrpc: "2.0".into(),
+                    id: "hello".into(),
+                    method: "hello".into(),
+                    params: serde_json::Value::Null,
+                })
+                .unwrap()
+                .into(),
+            ))
+            .unwrap();
+        let hello = socket.read().unwrap().into_text().unwrap();
+        assert!(hello.contains("Capabilities"), "{hello}");
+
+        let task = BoardTask {
+            id: "task-ws".into(),
+            project_id: "project".into(),
+            title: "WS 事件".into(),
+            status: agentterm_core::repository::BoardStatus::Todo,
+            max_review_rounds: 1,
+            review_round: 0,
+            human_approved: false,
+            active_attempt_id: None,
+            writer_lease_id: None,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let response = rpc::handle_with_board(
+            agentterm_core::protocol::RpcRequest {
+                jsonrpc: "2.0".into(),
+                id: "create".into(),
+                method: agentterm_core::protocol::BOARD_TASK_CREATE.into(),
+                params: serde_json::json!({ "task": task }),
+            },
+            &rpc::new_state(),
+            Some(board.as_ref()),
+            "daemon-test",
+        );
+        assert!(response.error.is_none());
+
+        let event = socket.read().unwrap().into_text().unwrap();
+        let event: agentterm_core::protocol::RpcEvent = serde_json::from_str(&event).unwrap();
+        assert_eq!(event.method, agentterm_core::protocol::BOARD_CHANGED);
+        assert_eq!(event.params["revision"], 1);
+        socket.send(Message::Close(None)).unwrap();
+        drop(socket);
+        server.join().unwrap().unwrap();
     }
 }
