@@ -71,12 +71,12 @@ src/                               # React 客户端，订阅控制面状态
 
 以下是候选白名单，不代表已经加入 `Cargo.toml` 或 `docs/architecture.md` 的已确认依赖表。真正引入前要锁定版本、核对许可证、更新依赖表和 ADR，并在对应 Phase 的质量门中验证。
 
-| 依赖                           | 阶段    | 最小用途                                       | 选择边界                                                                                    |
-| ------------------------------ | ------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| 现有 `serde` / `serde_json`    | Phase 1 | core 数据模型、JSON-RPC 编解码                 | 继续复用，不新增同类序列化库。                                                              |
-| 现有 `getrandom` / `sha2`      | Phase 2 | 配对 token、请求幂等摘要、重放防护             | 不保存 CLI 凭据；token 只存在进程内或受保护的本地会话记录。                                 |
-| `tungstenite`（sync）          | Phase 2 | loopback WebSocket 帧和握手                    | 使用同步线程模型；不引入 Tokio 运行时。必须限制帧大小、连接数和单连接发送队列。             |
-| `tiny_http` 或同等轻量 HTTP 库 | Phase 2 | `/healthz`、`/capabilities` 和有限 `POST /rpc` | 只开放 loopback；若标准库实现可满足边界，则不引入此依赖。HTTP 不提供任意文件或 shell 接口。 |
+| 依赖                           | 阶段    | 最小用途                                       | 选择边界                                                                                           |
+| ------------------------------ | ------- | ---------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| 现有 `serde` / `serde_json`    | Phase 1 | core 数据模型、JSON-RPC 编解码                 | 继续复用，不新增同类序列化库。                                                                     |
+| 现有 `getrandom` / `sha2`      | Phase 2 | 配对 token、请求幂等摘要、重放防护             | 不保存 CLI 凭据；token 只存在进程内或受保护的本地会话记录。                                        |
+| `tungstenite`（sync）          | Phase 2 | loopback WebSocket 帧和握手                    | 使用同步线程模型；不引入 Tokio 运行时。必须限制帧大小、连接数和单连接发送队列。                    |
+| `tiny_http` 或同等轻量 HTTP 库 | Phase 2 | `/healthz`、`/capabilities` 和有限 `POST /rpc` | 只开放 loopback；若标准库实现可满足边界，则不引入此依赖。HTTP 不提供任意文件或 shell 接口。        |
 | `rusqlite` 0.32.1 + `bundled`  | Phase 3 | WAL、事务、索引和多 Worktree 并发状态          | 已选并登记到 `docs/architecture.md`；放在共享 `agentterm-core` repository，不引入 `tokio`/`axum`。 |
 
 明确排除：`tokio`、`axum`、完整 Web 框架、云 SDK、内置浏览器、插件市场和任意 shell 执行库。当前同步线程、loopback MCP 和有界 channel 已能覆盖首个 daemon；如果实测证明单线程模型不足，必须单独提交 ADR，而不是顺手引入重型运行时。

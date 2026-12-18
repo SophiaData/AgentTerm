@@ -482,7 +482,11 @@ export default function BoardPanel({
                               .slice(-4)
                               .reverse()
                               .map((event, index) => (
-                                <li key={event.id ?? `${event.createdAt}-${index}`}>
+                                <li
+                                  key={
+                                    event.id ?? `${event.createdAt}-${index}`
+                                  }
+                                >
                                   {event.kind}：{event.payload}
                                 </li>
                               ))}
@@ -497,7 +501,12 @@ export default function BoardPanel({
                               .slice(-4)
                               .reverse()
                               .map((comment, index) => (
-                                <li key={comment.id ?? `${comment.createdAt}-${index}`}>
+                                <li
+                                  key={
+                                    comment.id ??
+                                    `${comment.createdAt}-${index}`
+                                  }
+                                >
                                   {comment.filePath}:{comment.line} ·{" "}
                                   {comment.authorRole}：{comment.body}
                                 </li>

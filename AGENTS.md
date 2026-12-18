@@ -15,6 +15,7 @@ Applies to GPT, Claude Code, Codex, DSH and other coding assistants working on t
 - Do not auto-merge, deploy, release, publish, or modify production without explicit authorization.
 - For DataWorks and similar production systems, modify drafts only when authorized; never submit/publish production nodes automatically.
 - CI is the executable quality gate; instructions and Skills alone do not enforce behavior.
+- Project discipline (2026-12-18): run automated tests, builds, and full quality checks only in GitHub Actions. Do not run local test, build, or check commands; local work is limited to source inspection, edits, diff review, and documentation checks unless the user explicitly authorizes a specific local diagnostic command. Do not treat an earlier CI pass as evidence for a newer commit.
 - Use `.agents/skills/` instructions for planning, implementation, review and PR preparation.
 
 ## AgentTerm stack rules

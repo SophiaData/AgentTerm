@@ -154,10 +154,10 @@ describe("BoardPanel", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "释放写者租约" }));
     await waitFor(() =>
-      expect(mocks.invoke).toHaveBeenCalledWith(
-        "board_release_writer_lease",
-        { worktreeId: "wt-1", leaseId: "lease-1" },
-      ),
+      expect(mocks.invoke).toHaveBeenCalledWith("board_release_writer_lease", {
+        worktreeId: "wt-1",
+        leaseId: "lease-1",
+      }),
     );
     fireEvent.click(screen.getByRole("button", { name: "启动 Coder" }));
     await waitFor(() => {
@@ -204,9 +204,7 @@ describe("BoardPanel", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "导出 JSON" }));
     expect(
-      await screen.findByText(
-        "看板 JSON 已导出：E:/AgentTerm/export.json",
-      ),
+      await screen.findByText("看板 JSON 已导出：E:/AgentTerm/export.json"),
     ).toBeTruthy();
     expect(mocks.invoke).toHaveBeenCalledWith("board_export_json");
   });
