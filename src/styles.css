@@ -5311,8 +5311,7 @@ h2 {
   overflow: hidden;
 }
 
-.board-detail-header,
-.board-detail-footer {
+.board-detail-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -5392,12 +5391,6 @@ h2 {
   font-weight: 650;
 }
 
-.board-detail-footer {
-  justify-content: flex-end;
-  border-top: 1px solid var(--at-border-subtle);
-  background: var(--at-surface-sunken);
-}
-
 .board-empty-line {
   display: flex;
   align-items: center;
@@ -5418,6 +5411,17 @@ h2 {
 .board-empty-line:hover {
   border-color: var(--at-border-strong);
   background: var(--at-surface-hover);
+}
+
+.board-empty-line.is-unavailable,
+.board-empty-line.is-unavailable:hover {
+  border-style: solid;
+  background: transparent;
+  cursor: default;
+}
+
+.board-empty-line.is-unavailable strong {
+  color: var(--at-status-warning);
 }
 
 .board-empty-line strong,

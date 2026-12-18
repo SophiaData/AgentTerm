@@ -212,6 +212,16 @@ export default function BoardPanel({
           <h2 id="sqlite-board-title">多 Worktree 看板</h2>
         </div>
         <div className="action-row">
+          {expanded ? (
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={busy}
+              onClick={() => void exportBoard()}
+            >
+              导出 JSON
+            </button>
+          ) : null}
           <button
             type="button"
             className="ghost-button"
@@ -368,7 +378,6 @@ export default function BoardPanel({
               events={selectedEvents}
               busy={busy}
               mutate={mutate}
-              exportBoard={exportBoard}
               onClose={() => setSelectedTaskId(null)}
             />
           ) : null}

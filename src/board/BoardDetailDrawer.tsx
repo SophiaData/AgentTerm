@@ -27,7 +27,6 @@ export default function BoardDetailDrawer({
   events,
   busy,
   mutate,
-  exportBoard,
   onClose,
 }: {
   task: BoardTask;
@@ -41,7 +40,6 @@ export default function BoardDetailDrawer({
     args: Record<string, unknown>,
     success?: string,
   ) => Promise<boolean>;
-  exportBoard: () => Promise<void>;
   onClose: () => void;
 }) {
   const [form, setForm] = useState<FormKind>(null);
@@ -194,13 +192,13 @@ export default function BoardDetailDrawer({
   }
 
   function openCommentForm(worktreeId?: string) {
-    setCommentWorktree(
-      worktreeId ??
-        activeAttempt?.worktreeId ??
-        worktrees.find((worktree) => !worktree.archived)?.id ??
-        worktrees[0]?.id ??
-        "",
-    );
+    const selectedWorktree =
+      worktrees.find((worktree) => worktree.id === worktreeId) ??
+      worktrees.find((worktree) => worktree.id === activeAttempt?.worktreeId) ??
+      worktrees.find((worktree) => !worktree.archived) ??
+      worktrees[0];
+    if (!selectedWorktree) return;
+    setCommentWorktree(selectedWorktree.id);
     setCommentFile("");
     setCommentLine("1");
     setCommentText("");
@@ -545,7 +543,12 @@ export default function BoardDetailDrawer({
             <h4>事件与批注</h4>
             <span>{comments.length + events.length}</span>
           </div>
-          {comments.length === 0 ? (
+          {worktrees.length === 0 ? (
+            <p className="board-empty-line is-unavailable">
+              <span>{comments.length === 0 ? "无批注" : "批注只读"}</span>
+              <strong>请先挂载 Worktree</strong>
+            </p>
+          ) : comments.length === 0 ? (
             <button
               type="button"
               className="board-empty-line"
@@ -566,7 +569,7 @@ export default function BoardDetailDrawer({
             </button>
           ) : null}
           <BoardTimeline comments={comments} events={events} />
-          {comments.length > 0 ? (
+          {comments.length > 0 && worktrees.length > 0 ? (
             <button
               type="button"
               className="ghost-button"
@@ -584,7 +587,7 @@ export default function BoardDetailDrawer({
               添加事件
             </button>
           ) : null}
-          {form === "comment" ? (
+          {form === "comment" && worktrees.length > 0 ? (
             <form className="board-detail-form" onSubmit={submitComment}>
               <div className="board-form-grid">
                 <label>
@@ -620,6 +623,7 @@ export default function BoardDetailDrawer({
                     busy ||
                     !commentFile.trim() ||
                     !commentText.trim() ||
+                    !commentWorktree ||
                     !Number.isInteger(Number(commentLine)) ||
                     Number(commentLine) < 1
                   }
@@ -676,17 +680,6 @@ export default function BoardDetailDrawer({
           ) : null}
         </section>
       </div>
-
-      <footer className="board-detail-footer">
-        <button
-          type="button"
-          className="ghost-button"
-          disabled={busy}
-          onClick={() => void exportBoard()}
-        >
-          导出 JSON
-        </button>
-      </footer>
     </aside>
   );
 }

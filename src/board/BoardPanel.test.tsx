@@ -285,7 +285,12 @@ describe("BoardPanel", () => {
       });
     });
 
-    fireEvent.click(within(drawer).getByRole("button", { name: "导出 JSON" }));
+    expect(
+      within(drawer).queryByRole("button", { name: "导出 JSON" }),
+    ).toBeNull();
+    const exportButton = screen.getByRole("button", { name: "导出 JSON" });
+    expect(exportButton.closest(".board-panel-heading")).toBeTruthy();
+    fireEvent.click(exportButton);
     expect(
       await screen.findByText("看板 JSON 已导出：E:/AgentTerm/export.json"),
     ).toBeTruthy();
@@ -312,12 +317,29 @@ describe("BoardPanel", () => {
       }),
     ).toBeTruthy();
     expect(
-      within(drawer).getByRole("button", { name: /无批注.*添加批注/ }),
-    ).toBeTruthy();
-    expect(
       within(drawer).getByRole("button", { name: /无事件.*添加事件/ }),
     ).toBeTruthy();
     expect(drawer.querySelector("details")).toBeNull();
+  });
+
+  it("requires a worktree before opening the comment form", async () => {
+    mocks.invoke.mockResolvedValue(emptySnapshot);
+    render(<BoardPanel projects={[project]} draft={draft} />);
+    fireEvent.click(screen.getByRole("button", { name: "打开看板" }));
+    await screen.findByText("暂无活跃 Worktree");
+    fireEvent.click(
+      screen.getByRole("button", { name: /实现看板.*0 个 Worktree/ }),
+    );
+    const drawer = await screen.findByRole("dialog", {
+      name: "实现看板 任务详情",
+    });
+
+    expect(within(drawer).getByText("无批注")).toBeTruthy();
+    expect(within(drawer).getByText("请先挂载 Worktree")).toBeTruthy();
+    expect(
+      within(drawer).queryByRole("button", { name: "添加批注" }),
+    ).toBeNull();
+    expect(within(drawer).queryByLabelText("批注内容")).toBeNull();
   });
 
   it("shows active worktree ownership and opens the matching task with focus", async () => {

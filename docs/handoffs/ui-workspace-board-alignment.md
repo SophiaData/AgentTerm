@@ -9,7 +9,7 @@
 - `BoardPanel` 拆分为看板编排、`WorktreeOverview`、`BoardDetailDrawer` 与 `BoardTimeline`。
 - 卡片只保留标题、项目/Worktree 数、角色/状态/轮次徽标和 `Blocked`/待终审提示；操作全部移入右侧详情抽屉。
 - 活跃 Worktree 总览显示分支、写者占用、当前角色和待人工数，点击聚焦并打开对应任务。
-- 抽屉覆盖 Worktree、当前执行、事件与批注；空分区使用单行入口，事件与批注统一倒序时间线。
+- 抽屉覆盖 Worktree、当前执行、事件与批注；空分区使用单行入口，事件与批注统一倒序时间线。无 Worktree 时批注操作只显示“请先挂载 Worktree”，不得打开空表单；导出 JSON 位于看板顶部操作栏。
 - 输入框在 IME 组合态下阻止 Enter 提交和 Esc 关闭；看板使用细滚动条，静默轮询不触发按钮加载态。
 - `BoardPanel.test.tsx` 覆盖紧凑卡片、抽屉命令、空分区、总览聚焦、P1 按钮上限与 IME 防误触。
 
