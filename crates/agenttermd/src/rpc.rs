@@ -186,10 +186,6 @@ pub fn capabilities(daemon_id: String) -> Capabilities {
     }
 }
 
-pub fn handle(request: RpcRequest, state: &SharedState, daemon_id: &str) -> RpcResponse {
-    handle_with_board(request, state, None, daemon_id)
-}
-
 pub fn handle_with_board(
     request: RpcRequest,
     state: &SharedState,
@@ -941,7 +937,7 @@ pub fn stopping(state: &SharedState) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{BoardService, add_approval, handle, handle_with_board, new_state};
+    use super::{BoardService, add_approval, handle_with_board, new_state};
     use agentterm_core::model::{ApprovalOption, ApprovalRequest, SessionSnapshot, SessionState};
     use agentterm_core::protocol::{self, RpcRequest, RpcResponse};
     use agentterm_core::repository::{
@@ -1274,7 +1270,7 @@ mod tests {
             },
         )
         .unwrap();
-        let response = handle(
+        let response = handle_with_board(
             RpcRequest {
                 jsonrpc: "2.0".into(),
                 id: "r1".into(),
@@ -1282,6 +1278,7 @@ mod tests {
                 params: serde_json::json!({ "sessionId": "s1", "requestId": "a1", "optionId": "allow", "expectedRevision": 3 }),
             },
             &state,
+            None,
             "daemon-test",
         );
         assert!(response.error.is_none());
@@ -1300,7 +1297,7 @@ mod tests {
 
     #[test]
     fn lan_host_requires_an_explicit_user_switch() {
-        let response = handle(
+        let response = handle_with_board(
             RpcRequest {
                 jsonrpc: "2.0".into(),
                 id: "r1".into(),
@@ -1308,6 +1305,7 @@ mod tests {
                 params: serde_json::json!({ "id": "host-1", "name": "LAN", "address": "192.168.1.4:0", "transport": "lan" }),
             },
             &new_state(),
+            None,
             "daemon-test",
         );
         assert_eq!(response.error.unwrap().code, "HOST_DISABLED");
@@ -1322,8 +1320,12 @@ mod tests {
             method: "session/register".into(),
             params: serde_json::json!({ "id": "s-reconnect", "toolId": "codex", "title": "持续会话" }),
         };
-        assert!(handle(register, &state, "daemon-test").error.is_none());
-        let reopened = handle(
+        assert!(
+            handle_with_board(register, &state, None, "daemon-test")
+                .error
+                .is_none()
+        );
+        let reopened = handle_with_board(
             RpcRequest {
                 jsonrpc: "2.0".into(),
                 id: "list".into(),
@@ -1331,6 +1333,7 @@ mod tests {
                 params: serde_json::Value::Null,
             },
             &state,
+            None,
             "daemon-test",
         );
         let result = reopened.result.unwrap();
