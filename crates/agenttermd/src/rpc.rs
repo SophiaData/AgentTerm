@@ -496,12 +496,34 @@ fn canonical_project_root(raw: &str) -> Result<std::path::PathBuf, RpcError> {
     }
     let canonical =
         fs::canonicalize(path).map_err(|_| invalid_params("任务项目目录不存在或无法访问"))?;
-    if canonical != path || !canonical.is_dir() {
+    if !path_has_no_links(path)? || canonical != path || !canonical.is_dir() {
         return Err(invalid_params(
             "任务项目路径必须是无符号链接或 reparse point 的目录",
         ));
     }
     Ok(canonical)
+}
+
+fn path_has_no_links(path: &Path) -> Result<bool, RpcError> {
+    for ancestor in path.ancestors() {
+        let metadata =
+            fs::symlink_metadata(ancestor).map_err(|_| invalid_params("路径不存在或无法访问"))?;
+        if metadata.file_type().is_symlink() || is_reparse_point(&metadata) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(windows)]
+fn is_reparse_point(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    metadata.file_attributes() & 0x400 != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_: &fs::Metadata) -> bool {
+    false
 }
 
 fn canonical_worktree_path(raw: &str) -> Result<std::path::PathBuf, RpcError> {
@@ -516,7 +538,7 @@ fn canonical_worktree_path(raw: &str) -> Result<std::path::PathBuf, RpcError> {
     }
     let canonical =
         fs::canonicalize(path).map_err(|_| invalid_params("Worktree 路径不存在或无法访问"))?;
-    if canonical != path || !canonical.is_dir() {
+    if !path_has_no_links(path)? || canonical != path || !canonical.is_dir() {
         return Err(invalid_params(
             "Worktree 路径必须是无符号链接或 reparse point 的目录",
         ));
