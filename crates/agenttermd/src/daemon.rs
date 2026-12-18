@@ -62,7 +62,9 @@ fn acquire_instance_and_board(
     board_directory: &std::path::Path,
 ) -> Result<(InstanceLock, Arc<BoardService>), String> {
     let instance = InstanceLock::acquire(lock_path).map_err(|error| {
-        if error.kind() == io::ErrorKind::WouldBlock || error.raw_os_error() == Some(11) {
+        if error.kind() == io::ErrorKind::WouldBlock
+            || matches!(error.raw_os_error(), Some(11) | Some(33))
+        {
             "已有 agenttermd 实例正在运行".to_string()
         } else {
             format!("无法获取 daemon 单实例锁：{error}")
