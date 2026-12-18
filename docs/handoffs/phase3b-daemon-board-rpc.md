@@ -19,7 +19,8 @@
 
 - daemon 测试覆盖 HTTP 缺失/错误 Bearer 拒绝、单实例锁内开库、Board RPC 完整状态机、稳定错误码与 stale revision、成功变更事件、真实 WS `board/changed` 推送和异常路径拒绝。
 - Tauri 测试覆盖登记项目、Worktree 相对路径越界、跨登记项目绝对路径与 symlink/reparse 规则；`task_relay` 测试覆盖角色上下文加载和非普通文件拒绝。
-- 仓库纪律要求完整测试只在 GitHub Actions 执行；以 Draft PR 当前提交的 `quality (macos-latest)` 与 `windows-frontend` 结果为准。
+- 仓库纪律要求完整测试只在 GitHub Actions 执行。当前提交 `81f126b` 的 `windows-frontend`（run `50274004107`）已通过完整 `pnpm check`：20 项检查全部通过，包含 Python 契约 15 项、Vitest 292 项、Tauri Rust 320 项通过/4 项忽略、TUI 18 项、`agenttermd` 14 项和 `agentterm-core` 18 项。
+- macOS 本轮按用户要求暂缓；已取消排队中的 `quality (macos-latest)`，未将 macOS 结果作为当前验收证据。
 
 ## 未包含
 
