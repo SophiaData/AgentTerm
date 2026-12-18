@@ -168,18 +168,8 @@ pub fn rpc(method: String, params: Value) -> Result<Value, String> {
 }
 
 pub fn rpc_with_start(method: &str, params: Value) -> Result<Value, String> {
-    match rpc(method.to_string(), params.clone()) {
-        Ok(result) => Ok(result),
-        Err(error) => {
-            let status = ensure_running()
-                .map_err(|start_error| format!("{error}；自动拉起 daemon 失败：{start_error}"))?;
-            if !status.connected {
-                return Err(format!("{error}；daemon 启动后未就绪"));
-            }
-            rpc(method.to_string(), params)
-                .map_err(|retry_error| format!("{error}；daemon 就绪后重试失败：{retry_error}"))
-        }
-    }
+    ensure_running()?;
+    rpc(method.to_string(), params)
 }
 
 pub fn register_live_session(
