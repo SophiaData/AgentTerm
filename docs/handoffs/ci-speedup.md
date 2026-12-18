@@ -18,6 +18,6 @@
 
 ## 实测结果
 
-- 代码候选 `e8bb586` 的 run `50281146510` 全绿：`frontend` 41 秒、`rust-windows` 7 分 09 秒、`quality (macos-latest)` 6 分 06 秒；整条 run 11 分 20 秒。
-- 同一仓库合并基线 `9b72495` 的 run `50279068800` 全绿：`windows-frontend` 8 分 58 秒、`quality (macos-latest)` 7 分 42 秒；整条 run 17 分 47 秒。
-- Vitest 292 项通过；Rust workspace 检查覆盖 Tauri 320 项通过/4 项忽略、TUI 18 项、`agenttermd` 14 项、`agentterm-core` 18 项。Windows 同时恢复构建并上传前端 artifact。
+- 最终代码候选 `f5c24ec` 的 run `50283670429` 全绿：`frontend` 53 秒、`rust-windows` 2 分 16 秒、`quality (macos-latest)` 2 分 34 秒；整条 run 2 分 49 秒。
+- 同一仓库合并基线 `9b72495` 的 run `50279068800` 全绿：`windows-frontend` 8 分 58 秒、`quality (macos-latest)` 7 分 42 秒；整条 run 17 分 47 秒。串行并发隔离测试在移除全局线程限制后暴露并修复了 TUI 临时路径碰撞。
+- Vitest 292 项通过；Rust workspace 检查覆盖 Tauri 324 项通过/4 项忽略、TUI 20 项、`agenttermd` 15 项、`agentterm-core` 19 项。Windows 同时恢复构建并上传前端 artifact。
