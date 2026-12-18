@@ -18,3 +18,9 @@
 - daemon 测试验证连续成功变更广播 revision 1、2；Tauri 测试用假连接验证断线重连、每次连接的 resync 和 revision 转发；前端测试覆盖事件刷新、旧/重复 revision、进行中补拉、旧静默响应不覆盖较新的手动刷新、重同步和卸载清理。
 - 未新增 Rust crate 或 npm 依赖；`tungstenite 0.27` 复用于 Tauri 订阅桥并已更新架构依赖登记。
 - 自动化测试、构建和完整质量检查只在 GitHub Actions 执行；不包含 U3 工作流图或 Diff 联动，也不改变项目登记、Worktree 路径校验和写者租约边界。
+
+## 验证
+
+- Draft PR：[PR #136](https://github.com/SophiaData/AgentTerm/pull/136)。
+- 最终实现提交 `236d502` 的 GitHub Actions run `50308402905` 全绿：`changes` 3 秒、`frontend` 45 秒、`rust-windows` 2 分 08 秒、`quality (macos-latest)` 2 分 42 秒。
+- 当前状态为待人工复查；未经批准不合并。
