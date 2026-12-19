@@ -260,6 +260,15 @@ fn run_reviewer_loop(
     loop {
         let (child, output_path) =
             spawn_reviewer(context, &snapshot, loop_index, lease_epoch, repair_attempts)?;
+        if let Err(error) = context.service.attach_lease_child(
+            context.worktree_id.clone(),
+            context.run_id.clone(),
+            lease_epoch,
+            child.pid(),
+            child.start_ts(),
+        ) {
+            return Err(error.code);
+        }
         let key = worker_key(context, loop_index, "reviewer");
         let child = Arc::new(Mutex::new(child));
         context
