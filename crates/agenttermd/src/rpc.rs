@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender, SyncSender, TrySendError, sync_channel};
+use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::thread;
 use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -34,6 +34,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 const BOARD_EVENT_QUEUE: usize = 8;
+const BOARD_WRITE_QUEUE: usize = 256;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct ControlState {
@@ -58,14 +59,18 @@ enum ChangeKind {
 pub struct BoardState {
     repository: Arc<Mutex<SqliteBoardRepository>>,
     legacy_path: std::path::PathBuf,
-    writer: Sender<Box<dyn FnOnce() + Send>>,
+    writer: Mutex<Option<SyncSender<Box<dyn FnOnce() + Send>>>>,
+    writer_thread: Mutex<Option<thread::JoinHandle<()>>>,
     revision: Arc<AtomicU64>,
     sequence: Arc<AtomicU64>,
+    bot_comm_sequence: Arc<AtomicU64>,
     subscribers: Arc<Mutex<Vec<SyncSender<RpcEvent>>>>,
     heartbeat_stop: Arc<AtomicBool>,
+    heartbeat_thread: Mutex<Option<thread::JoinHandle<()>>>,
     max_concurrent_workers: usize,
     workflow_runtime_enabled: bool,
     workers: Mutex<HashMap<String, Arc<Mutex<crate::process::ManagedChild>>>>,
+    dispatch_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     worker_stop: Arc<AtomicBool>,
 }
 
@@ -92,7 +97,7 @@ impl BoardService {
     }
 
     #[cfg(test)]
-    fn open_test(
+    pub(crate) fn open_for_test(
         database_path: &Path,
         legacy_path: &Path,
         daemon_instance_id: &str,
@@ -115,12 +120,14 @@ impl BoardService {
             crate::process::stop_orphan,
         )?;
         let repository = Arc::new(Mutex::new(repository));
-        let (writer, receiver) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
-        std::thread::Builder::new()
+        let (writer, receiver) = sync_channel::<Box<dyn FnOnce() + Send>>(BOARD_WRITE_QUEUE);
+        let writer_thread = thread::Builder::new()
             .name("agentterm-board-writer".to_string())
             .spawn(move || {
                 for job in receiver {
-                    job();
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
+                        eprintln!("AgentTerm board writer job panicked");
+                    }
                 }
             })
             .map_err(RepositoryError::Io)?;
@@ -130,24 +137,29 @@ impl BoardService {
             .and_then(|value| value.parse::<usize>().ok())
             .unwrap_or(MAX_ACTIVE_WORKERS_DEFAULT)
             .clamp(1, 8);
-        start_lease_heartbeat(
+        let heartbeat_thread = start_lease_heartbeat(
             Arc::clone(&repository),
             writer.clone(),
             daemon_instance_id.to_owned(),
             Arc::clone(&heartbeat_stop),
-        );
+        )
+        .map_err(RepositoryError::Io)?;
         Ok(Self {
             inner: Arc::new(BoardState {
                 repository,
                 legacy_path: legacy_path.to_path_buf(),
-                writer,
+                writer: Mutex::new(Some(writer)),
+                writer_thread: Mutex::new(Some(writer_thread)),
                 revision: Arc::new(AtomicU64::new(revision)),
                 sequence: Arc::new(AtomicU64::new(revision)),
+                bot_comm_sequence: Arc::new(AtomicU64::new(0)),
                 subscribers: Arc::new(Mutex::new(Vec::new())),
                 heartbeat_stop,
+                heartbeat_thread: Mutex::new(Some(heartbeat_thread)),
                 max_concurrent_workers,
                 workflow_runtime_enabled,
                 workers: Mutex::new(HashMap::new()),
+                dispatch_locks: Mutex::new(HashMap::new()),
                 worker_stop: Arc::new(AtomicBool::new(false)),
             }),
         })
@@ -181,26 +193,40 @@ impl BoardService {
         let repository = Arc::clone(&self.repository);
         let revision = Arc::clone(&self.revision);
         let sequence = Arc::clone(&self.sequence);
+        let bot_comm_sequence = Arc::clone(&self.bot_comm_sequence);
         let subscribers = Arc::clone(&self.subscribers);
-        let (response, receiver) = sync_channel::<Result<T, RepositoryError>>(1);
-        self.writer
+        let (response, receiver) = sync_channel::<Result<T, RpcError>>(1);
+        let writer = self
+            .writer
+            .lock()
+            .map_err(|_| protocol::error("INTERNAL", "看板写队列不可用", true))?
+            .clone()
+            .ok_or_else(|| protocol::error("INTERNAL", "看板写队列已关闭", true))?;
+        writer
             .send(Box::new(move || {
                 let current = revision.load(Ordering::SeqCst);
                 if expected_revision.is_some_and(|expected| expected != current) {
-                    let _ = response.send(Err(RepositoryError::StaleRevision));
+                    let _ = response.send(Err(repository_error(RepositoryError::StaleRevision)));
                     return;
                 }
-                let repository = match repository.lock() {
-                    Ok(repository) => repository,
+                let repository = repository
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    operation(&repository)
+                })) {
+                    Ok(result) => result,
                     Err(_) => {
-                        let _ = response
-                            .send(Err(RepositoryError::Invalid("SQLite 连接不可用".into())));
+                        let _ = response.send(Err(protocol::error(
+                            "INTERNAL",
+                            "看板写操作异常中止",
+                            true,
+                        )));
                         return;
                     }
                 };
-                let result = operation(&repository);
                 if let Err(error) = result {
-                    let _ = response.send(Err(error));
+                    let _ = response.send(Err(repository_error(error)));
                     return;
                 }
                 let value = result.expect("checked above");
@@ -212,7 +238,9 @@ impl BoardService {
                     broadcast_change(&subscribers, &sequence, change, next_revision);
                 }
                 for comm in comms {
-                    let seq = sequence.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+                    let seq = bot_comm_sequence
+                        .fetch_add(1, Ordering::SeqCst)
+                        .saturating_add(1);
                     broadcast(
                         &subscribers,
                         protocol::bot_comm_appended(comm, next_revision, seq),
@@ -224,7 +252,6 @@ impl BoardService {
         receiver
             .recv()
             .map_err(|_| protocol::error("INTERNAL", "看板写线程已退出", true))?
-            .map_err(repository_error)
     }
 
     fn mutate<T: Send + 'static>(
@@ -363,7 +390,10 @@ impl BoardService {
                 repository.dispatch_workflow(&request)
             },
         )?;
-        if result.created && self.workflow_runtime_enabled {
+        if result.created
+            && result.run.status == WorkflowRunStatus::Running
+            && self.workflow_runtime_enabled
+        {
             crate::workflow_runtime::start_coder(self, &result)?;
         }
         Ok(result)
@@ -488,7 +518,7 @@ impl BoardService {
     }
 
     pub fn list_bot_comms(&self, query: BotCommsQuery) -> Result<BotCommsSnapshot, RpcError> {
-        let sequence = Arc::clone(&self.sequence);
+        let sequence = Arc::clone(&self.bot_comm_sequence);
         self.execute(
             None,
             ChangeKind::None,
@@ -513,6 +543,25 @@ impl BoardService {
                 }
             }
         }
+        if let Some(handle) = self
+            .heartbeat_thread
+            .lock()
+            .ok()
+            .and_then(|mut handle| handle.take())
+        {
+            let _ = handle.join();
+        }
+        if let Ok(mut writer) = self.writer.lock() {
+            writer.take();
+        }
+        if let Some(handle) = self
+            .writer_thread
+            .lock()
+            .ok()
+            .and_then(|mut handle| handle.take())
+        {
+            let _ = handle.join();
+        }
     }
 
     pub(crate) fn register_worker(
@@ -536,6 +585,18 @@ impl BoardService {
     pub(crate) fn workers_stopping(&self) -> bool {
         self.worker_stop.load(Ordering::SeqCst)
     }
+
+    fn dispatch_lock(&self, key: &str) -> Arc<Mutex<()>> {
+        let mut locks = self
+            .dispatch_locks
+            .lock()
+            .expect("dispatch lock registry poisoned");
+        Arc::clone(
+            locks
+                .entry(key.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
 }
 
 impl Drop for BoardService {
@@ -548,11 +609,11 @@ impl Drop for BoardService {
 
 fn start_lease_heartbeat(
     repository: Arc<Mutex<SqliteBoardRepository>>,
-    writer: Sender<Box<dyn FnOnce() + Send>>,
+    writer: SyncSender<Box<dyn FnOnce() + Send>>,
     daemon_instance_id: String,
     stop: Arc<AtomicBool>,
-) {
-    let _ = thread::Builder::new()
+) -> std::io::Result<thread::JoinHandle<()>> {
+    thread::Builder::new()
         .name("agentterm-lease-heartbeat".to_string())
         .spawn(move || {
             let interval = Duration::from_secs(LEASE_HEARTBEAT_SECS);
@@ -570,22 +631,25 @@ fn start_lease_heartbeat(
                 let job = Box::new(move || {
                     let result = repository
                         .lock()
-                        .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))
-                        .and_then(|repository| {
-                            repository.renew_daemon_leases_checked(
-                                &daemon_instance_id,
-                                now_millis(),
-                                LEASE_TTL_SECS,
-                                crate::process::process_alive,
-                            )
-                        });
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        result.renew_daemon_leases_checked(
+                            &daemon_instance_id,
+                            now_millis(),
+                            LEASE_TTL_SECS,
+                            crate::process::pid_alive,
+                        )
+                    }))
+                    .unwrap_or_else(|_| {
+                        Err(RepositoryError::Invalid("租约心跳写入异常中止".into()))
+                    });
                     let _ = response.send(result);
                 });
                 if writer.send(job).is_err() || receiver.recv().is_err() {
                     return;
                 }
             }
-        });
+        })
 }
 
 fn broadcast_change(
@@ -614,8 +678,8 @@ fn broadcast(subscribers: &Mutex<Vec<SyncSender<RpcEvent>>>, event: RpcEvent) {
         .lock()
         .expect("board subscriber lock poisoned")
         .retain(|subscriber| match subscriber.try_send(event.clone()) {
-            Ok(()) | Err(TrySendError::Full(_)) => true,
-            Err(TrySendError::Disconnected(_)) => false,
+            Ok(()) => true,
+            Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => false,
         });
 }
 
@@ -1020,6 +1084,16 @@ fn ensure_dispatch_worktree(
     if !dispatch.worktree_id.trim().is_empty() {
         return Ok(dispatch);
     }
+    let initial = board.snapshot()?;
+    let initial_task = initial
+        .tasks
+        .iter()
+        .find(|task| task.id == dispatch.task_id)
+        .ok_or_else(|| protocol::error("NOT_FOUND", "任务不存在", false))?;
+    let lock = board.dispatch_lock(&format!("{}:{}", initial_task.project_id, initial_task.id));
+    let _guard = lock
+        .lock()
+        .map_err(|_| protocol::error("INTERNAL", "Worktree 派发锁不可用", true))?;
     let snapshot = board.snapshot()?;
     let task = snapshot
         .tasks
@@ -1728,7 +1802,7 @@ mod tests {
             super::now_millis()
         ));
         fs::create_dir_all(root.join("worktree")).unwrap();
-        let board = BoardService::open_test(
+        let board = BoardService::open_for_test(
             &root.join("agentterm-board.sqlite3"),
             &root.join("agentterm-board-snapshot.json"),
             "daemon-test",
@@ -1864,6 +1938,7 @@ mod tests {
         let value = listed.result.unwrap()["value"].clone();
         assert_eq!(value["runs"].as_array().unwrap().len(), 1);
         assert_eq!(value["comms"].as_array().unwrap().len(), 1);
+        assert_eq!(value["seq"].as_u64(), Some(1));
         assert_eq!(
             value["policies"]
                 .as_array()
@@ -1877,14 +1952,163 @@ mod tests {
         let events = events.try_iter().collect::<Vec<_>>();
         let sequences = events
             .iter()
+            .filter(|event| event.method != protocol::BOT_COMMS_APPENDED)
             .map(|event| event.params["seq"].as_u64().unwrap())
             .collect::<Vec<_>>();
         assert!(sequences.windows(2).all(|pair| pair[1] > pair[0]));
+        let bot_comms_sequences = events
+            .iter()
+            .filter(|event| event.method == protocol::BOT_COMMS_APPENDED)
+            .map(|event| event.params["seq"].as_u64().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(bot_comms_sequences, vec![1]);
+    }
+
+    #[test]
+    fn wall_clock_timeout_terminates_worker_and_releases_the_run() {
+        let _env_lock = crate::workflow_runtime::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let root = std::env::temp_dir().join(format!(
+            "agentterm-wall-timeout-{}-{}",
+            std::process::id(),
+            super::now_millis()
+        ));
+        let project = root.join("project");
+        let data = root.join("data");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let git = |args: &[&str]| {
+            assert!(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(&project)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        git(&["init"]);
+        git(&["config", "user.email", "agentterm@example.test"]);
+        git(&["config", "user.name", "AgentTerm Test"]);
+        fs::write(project.join("README.md"), "test\n").unwrap();
+        git(&["add", "README.md"]);
+        git(&["commit", "-m", "initial"]);
+
+        let previous = ["AGENTTERM_CODER_BIN", "AGENTTERM_CODER_ARGS_JSON"]
+            .map(|key| (key, std::env::var_os(key)));
+        if cfg!(windows) {
+            let script = root.join("slow.cmd");
+            fs::write(&script, "@echo off\r\nping -n 30 127.0.0.1 >NUL\r\n").unwrap();
+            unsafe {
+                std::env::set_var("AGENTTERM_CODER_BIN", &script);
+                std::env::set_var("AGENTTERM_CODER_ARGS_JSON", "[]");
+            }
+        } else {
+            unsafe {
+                std::env::set_var("AGENTTERM_CODER_BIN", "/bin/sh");
+                std::env::set_var("AGENTTERM_CODER_ARGS_JSON", r#"["-c","sleep 30"]"#);
+            }
+        }
+        let board = BoardService::open(
+            &data.join("board.sqlite3"),
+            &data.join("snapshot.json"),
+            "daemon-wall-timeout",
+        )
+        .unwrap();
+        let mut task = new_task(&project.canonicalize().unwrap().to_string_lossy());
+        task.id = "task-wall".into();
+        board.repository.lock().unwrap().create_task(&task).unwrap();
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .attach_worktree(&WorktreeRecord {
+                id: "worktree-wall".into(),
+                task_id: task.id.clone(),
+                path: project
+                    .canonicalize()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                branch: "wall-timeout".into(),
+                writer_lease_id: None,
+                archived: false,
+            })
+            .unwrap();
+        let dispatch = board
+            .dispatch_workflow(agentterm_core::automation::WorkflowDispatch {
+                run_id: String::new(),
+                issue_id: task.id.clone(),
+                task_id: task.id.clone(),
+                worktree_id: "worktree-wall".into(),
+                daemon_instance_id: "daemon-wall-timeout".into(),
+                budgets: agentterm_core::automation::WorkflowBudgets {
+                    max_wall_secs: 1,
+                    ..Default::default()
+                },
+                child_pid: None,
+                child_start_ts: None,
+                now: super::now_millis(),
+            })
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let snapshot = board
+                .list_bot_comms(agentterm_core::automation::BotCommsQuery::default())
+                .unwrap();
+            if snapshot.runs.first().is_some_and(|run| {
+                run.status == agentterm_core::automation::WorkflowRunStatus::Paused
+                    && run.pause_reason.as_deref() == Some("MAX_WALL_SECS")
+            }) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{snapshot:?}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         assert!(
-            events
-                .iter()
-                .any(|event| event.method == protocol::BOT_COMMS_APPENDED)
+            board
+                .assert_worktree_lease(
+                    "worktree-wall".into(),
+                    dispatch.run.id,
+                    dispatch.lease.lease_epoch,
+                )
+                .is_err()
         );
+        board.shutdown();
+        for (key, value) in previous {
+            unsafe {
+                if let Some(value) = value {
+                    std::env::set_var(key, value);
+                } else {
+                    std::env::remove_var(key);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn writer_survives_panics_and_drops_slow_subscribers() {
+        let (_root, board) = board_fixture("writer-panic");
+        let error = board
+            .execute::<()>(
+                None,
+                super::ChangeKind::None,
+                |_| Vec::new(),
+                |_| panic!("simulated writer panic"),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "INTERNAL");
+        board.snapshot().unwrap();
+
+        let subscribers = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        subscribers.lock().unwrap().push(sender);
+        super::broadcast(&subscribers, protocol::board_changed_seq(1, 1));
+        super::broadcast(&subscribers, protocol::board_changed_seq(2, 2));
+        assert!(subscribers.lock().unwrap().is_empty());
+        drop(receiver);
     }
 
     fn board_snapshot(response: RpcResponse) -> BoardSnapshot {

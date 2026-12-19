@@ -17,6 +17,7 @@ import type {
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   listen: vi.fn(),
+  unlisten: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
@@ -63,7 +64,7 @@ beforeEach(() => {
   mocks.listen.mockImplementation(
     async (_name: string, handler: typeof appendedHandler) => {
       appendedHandler = handler;
-      return () => undefined;
+      return mocks.unlisten;
     },
   );
 });
@@ -197,5 +198,27 @@ describe("BotCommsPanel", () => {
     });
     expect(await screen.findByText("AFTER_RESYNC → REVIEWER_SNAPSHOT")).toBeTruthy();
     expect(mocks.invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders invalid timestamps safely and keeps loading after unsubscribe", async () => {
+    mocks.invoke.mockResolvedValueOnce({
+      ...snapshot,
+      comms: [{ ...initialComm, createdAt: Number.NaN }],
+    });
+    const view = render(<BotCommsPanel />);
+    expect(await screen.findByText("CODER → REVIEWER_SNAPSHOT")).toBeTruthy();
+    expect(screen.getByText("时间未知")).toBeTruthy();
+    expect(screen.queryByText("Invalid Date")).toBeNull();
+    view.unmount();
+    expect(mocks.unlisten).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows an error when loading fails", async () => {
+    mocks.invoke.mockRejectedValueOnce(new Error("daemon offline"));
+    render(<BotCommsPanel />);
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "daemon offline",
+    );
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });

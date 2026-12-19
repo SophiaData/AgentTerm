@@ -356,7 +356,20 @@ pub fn workflow_advance(
 }
 
 #[tauri::command(async)]
-pub fn workflow_dispatch(dispatch: WorkflowDispatch) -> Result<WorkflowDispatchResult, String> {
+pub fn workflow_dispatch(
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+    dispatch: WorkflowDispatch,
+) -> Result<WorkflowDispatchResult, String> {
+    let snapshot = board_call(
+        agentterm_core::protocol::BOARD_SNAPSHOT,
+        serde_json::Value::Null,
+    )?;
+    let task = snapshot
+        .tasks
+        .iter()
+        .find(|task| task.id == dispatch.task_id)
+        .ok_or_else(|| "工作流派发对应的任务不存在".to_string())?;
+    ensure_workflow_project(&projects, &task.project_id)?;
     automation_call(
         agentterm_core::protocol::WORKFLOW_DISPATCH,
         serde_json::json!({ "dispatch": dispatch }),

@@ -24,6 +24,7 @@ const RECONNECT_INITIAL: Duration = Duration::from_millis(250);
 const RECONNECT_MAX: Duration = Duration::from_secs(5);
 const RECONNECT_STABLE: Duration = Duration::from_secs(5);
 const SOCKET_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -442,15 +443,38 @@ fn http_json<T: DeserializeOwned>(
     stream
         .write_all(&bytes)
         .map_err(|error| error.to_string())?;
+    let response_limit = MAX_RPC_BYTES
+        .saturating_add(MAX_HTTP_HEADER_BYTES)
+        .saturating_add(1);
     let mut response = Vec::new();
     stream
+        .take(response_limit as u64)
         .read_to_end(&mut response)
         .map_err(|error| error.to_string())?;
-    let (_, body) = response
+    if response.len() >= response_limit {
+        return Err("daemon 响应超过上限".to_string());
+    }
+    let (headers, body) = response
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
         .map(|index| response.split_at(index + 4))
         .ok_or("daemon 响应不完整")?;
+    if headers.len() > MAX_HTTP_HEADER_BYTES {
+        return Err("daemon 响应头超过上限".to_string());
+    }
+    let headers = std::str::from_utf8(headers).map_err(|_| "daemon 响应头不是 UTF-8")?;
+    let status_line = headers.lines().next().ok_or("daemon 响应缺少状态行")?;
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|value| value.parse::<u16>().ok())
+        .ok_or("daemon 响应状态码无效")?;
+    if !(200..300).contains(&status) {
+        return Err(format!("daemon 返回非成功状态：{status_line}"));
+    }
+    if body.len() > MAX_RPC_BYTES {
+        return Err("daemon RPC 响应超过上限".to_string());
+    }
     serde_json::from_slice(body).map_err(|error| format!("daemon 响应无效：{error}"))
 }
 

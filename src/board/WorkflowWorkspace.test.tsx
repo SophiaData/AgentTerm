@@ -160,7 +160,7 @@ describe("WorkflowWorkspace", () => {
     );
   });
 
-  it("debounces board reloads and updates bot comms without reloading the board", async () => {
+  it("debounces board reloads without handling bot comms events", async () => {
     render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
     expect(await screen.findByText(/MAX_LOOPS/)).toBeTruthy();
     await waitFor(() =>
@@ -171,29 +171,22 @@ describe("WorkflowWorkspace", () => {
       ).toHaveLength(1),
     );
 
-    const appended = {
-      revision: 3,
-      seq: 2,
-      resync: false,
-      comm: {
-        commId: "comm-1",
-        runId: "run-1",
-        issueId: "task-1",
-        fromActor: "CODER",
-        toActor: "REVIEWER_SNAPSHOT",
-        edgeType: "review_loop",
-        loopIndex: 1,
-        deliveryStatus: "DELIVERED",
-        idempotencyKey: "key",
-        payloadJson: "{}",
-        createdAt: 1,
-        deliveredAt: 1,
-      },
-    };
     const emit = (name: string, payload: unknown) => {
       for (const handler of listeners[name] ?? []) handler({ payload });
     };
-    emit("bot_comms:appended", appended);
+    emit("bot_comms:appended", { revision: 3, seq: 1, resync: false, comm: null });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(
+      mocks.invoke.mock.calls.filter(
+        ([command]) => command === "board_snapshot",
+      ),
+    ).toHaveLength(1);
+    expect(
+      mocks.invoke.mock.calls.filter(
+        ([command]) => command === "bot_comms_list",
+      ),
+    ).toHaveLength(1);
+
     emit("board:changed", { revision: 3, resync: false });
     emit("workflow:changed", { revision: 3, resync: false });
     emit("board:changed", { revision: 4, resync: false });
@@ -216,5 +209,45 @@ describe("WorkflowWorkspace", () => {
         ([command]) => command === "bot_comms_list",
       ),
     ).toHaveLength(2);
+  });
+
+  it("rolls back a failed policy update and accepts two-digit max_loops", async () => {
+    const original = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "workflow_set_comm_policy") {
+          return Promise.reject(new Error("policy update failed"));
+        }
+        return original?.(command, args) ?? Promise.resolve(null);
+      },
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    expect(await screen.findByText(/MAX_LOOPS/)).toBeTruthy();
+
+    const checkbox = screen.getByRole("checkbox", {
+      name: /REVIEWER_SNAPSHOT → CODER/,
+    }) as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+    fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(false);
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "policy update failed",
+    );
+    await waitFor(() => expect(checkbox.checked).toBe(true));
+
+    const input = screen.getByLabelText("max_loops") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "12" } });
+    expect(input.value).toBe("12");
+    fireEvent.click(screen.getByRole("button", { name: "派发有界运行" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("workflow_dispatch", {
+        dispatch: {
+          issueId: "task-1",
+          taskId: "task-1",
+          worktreeId: "worktree-1",
+          budgets: { maxLoops: 12 },
+        },
+      }),
+    );
   });
 });

@@ -1,4 +1,5 @@
 use std::io;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
@@ -12,23 +13,51 @@ pub struct ManagedChild {
 
 impl ManagedChild {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
+        Self::spawn_with_input(command, None)
+    }
+
+    pub fn spawn_with_input(command: &mut Command, input: Option<&[u8]>) -> io::Result<Self> {
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
-        let child = command.spawn()?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
+        }
+        let mut child = command.spawn()?;
         let start_ts = process_start_ts(child.id());
         #[cfg(windows)]
         let job = match JobHandle::attach(&child) {
             Ok(job) => job,
             Err(error) => {
-                let mut child = child;
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(error);
             }
         };
+        #[cfg(windows)]
+        if let Err(error) = resume_suspended_primary_thread(child.id()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        if let Some(input) = input {
+            let result = child
+                .stdin
+                .take()
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "子进程未配置标准输入管道")
+                })
+                .and_then(|mut stdin| stdin.write_all(input));
+            if let Err(error) = result {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        }
         Ok(Self {
             child,
             start_ts,
@@ -135,10 +164,68 @@ impl JobHandle {
         }
         let assigned = unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle() as _) };
         if assigned == 0 {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(5) {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!(
+                        "无法将子进程加入隔离 Job Object：当前进程不允许嵌套 Job 或权限不足（ERROR_ACCESS_DENIED）：{error}"
+                    ),
+                ));
+            }
+            return Err(error);
         }
         Ok(job)
     }
+}
+
+#[cfg(windows)]
+fn resume_suspended_primary_thread(pid: u32) -> io::Result<()> {
+    use std::mem::size_of;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let result = (|| {
+        let mut entry = THREADENTRY32::default();
+        entry.dwSize = size_of::<THREADENTRY32>() as u32;
+        if unsafe { Thread32First(snapshot, &mut entry) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        loop {
+            if entry.th32OwnerProcessID == pid {
+                let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+                if thread.is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                let resumed = unsafe { ResumeThread(thread) };
+                unsafe {
+                    CloseHandle(thread);
+                }
+                if resumed == u32::MAX {
+                    return Err(io::Error::last_os_error());
+                }
+                return Ok(());
+            }
+            if unsafe { Thread32Next(snapshot, &mut entry) } == 0 {
+                break;
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("无法定位已挂起子进程 {pid} 的主线程"),
+        ))
+    })();
+    unsafe {
+        CloseHandle(snapshot);
+    }
+    result
 }
 
 #[cfg(windows)]
@@ -154,7 +241,7 @@ pub fn pid_alive(pid: u32, start_ts: u64) -> bool {
     if !process_alive(pid) {
         return false;
     }
-    start_ts == 0 || process_start_ts(pid).is_none_or(|actual| actual.abs_diff(start_ts) <= 20)
+    start_ts == 0 || process_start_ts(pid).is_some_and(|actual| actual.abs_diff(start_ts) <= 20)
 }
 
 #[cfg(windows)]
@@ -193,11 +280,13 @@ pub fn stop_orphan(pid: u32, start_ts: u64) -> bool {
     if !valid_process_group_id(pid) || !process_group_alive(pid) {
         return true;
     }
-    if start_ts != 0
-        && process_alive(pid)
-        && process_start_ts(pid).is_some_and(|actual| actual.abs_diff(start_ts) > 20)
-    {
-        return true;
+    if start_ts != 0 {
+        let Some(actual) = process_start_ts(pid) else {
+            return true;
+        };
+        if actual.abs_diff(start_ts) > 20 {
+            return true;
+        }
     }
     let group = -(pid as i32);
     unsafe {
@@ -271,7 +360,20 @@ fn process_start_ts(pid: u32) -> Option<u64> {
         .and_then(|millis| millis.checked_sub(11_644_473_600_000))
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, target_os = "linux"))]
+pub(crate) fn process_alive(pid: u32) -> bool {
+    if !valid_process_group_id(pid) {
+        return false;
+    }
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    stat.rsplit_once(')')
+        .and_then(|(_, fields)| fields.split_whitespace().next())
+        .is_some_and(|state| !matches!(state, "Z" | "X"))
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
 pub(crate) fn process_alive(pid: u32) -> bool {
     if !valid_process_group_id(pid) {
         return false;
@@ -351,7 +453,7 @@ pub fn short_path(path: &Path) -> PathBuf {
     }
     let mut output = vec![0_u16; required as usize];
     let written = unsafe { GetShortPathNameW(input.as_ptr(), output.as_mut_ptr(), required) };
-    if written == 0 {
+    if written == 0 || written >= required {
         return path.to_path_buf();
     }
     output.truncate(written as usize);

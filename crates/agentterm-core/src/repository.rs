@@ -1,4 +1,4 @@
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;
@@ -301,11 +301,11 @@ impl SqliteBoardRepository {
         validate_id(&task.id)?;
         validate_id(&task.project_id)?;
         validate_text(&task.title)?;
-        let connection = self
+        let mut connection = self
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
-        let tx = connection.unchecked_transaction()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("INSERT INTO tasks (id, project_id, title, status, max_review_rounds, review_round, human_approved, active_attempt_id, writer_lease_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", params![task.id, task.project_id, task.title, task.status.as_str(), task.max_review_rounds, task.review_round, task.human_approved, task.active_attempt_id, task.writer_lease_id, task.created_at, task.updated_at])?;
         bump_board_revision(&tx)?;
         tx.commit()?;
@@ -317,11 +317,11 @@ impl SqliteBoardRepository {
         validate_id(&worktree.task_id)?;
         validate_text(&worktree.path)?;
         validate_text(&worktree.branch)?;
-        let connection = self
+        let mut connection = self
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
-        let tx = connection.unchecked_transaction()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task_exists: i64 = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ?1)",
             params![worktree.task_id],
@@ -343,11 +343,11 @@ impl SqliteBoardRepository {
     ) -> Result<(), RepositoryError> {
         validate_id(worktree_id)?;
         validate_id(lease_id)?;
-        let connection = self
+        let mut connection = self
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
-        let tx = connection.unchecked_transaction()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let changed = tx.execute("UPDATE worktrees SET writer_lease_id = ?1 WHERE id = ?2 AND archived = 0 AND (writer_lease_id IS NULL OR writer_lease_id = ?1)", params![lease_id, worktree_id])?;
         if changed == 0 {
             return Err(RepositoryError::LeaseConflict);
@@ -366,11 +366,11 @@ impl SqliteBoardRepository {
         worktree_id: &str,
         lease_id: &str,
     ) -> Result<(), RepositoryError> {
-        let connection = self
+        let mut connection = self
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
-        let tx = connection.unchecked_transaction()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let changed = tx.execute(
             "UPDATE worktrees SET writer_lease_id = NULL WHERE id = ?1 AND writer_lease_id = ?2",
             params![worktree_id, lease_id],
@@ -404,11 +404,11 @@ impl SqliteBoardRepository {
         if matches!(attempt.role, AttemptRole::Coder) && lease_id.is_none() {
             return Err(RepositoryError::LeaseConflict);
         }
-        let connection = self
+        let mut connection = self
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
-        let tx = connection.unchecked_transaction()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (worktree_task_id, current_lease): (String, Option<String>) = tx
             .query_row(
                 "SELECT task_id, writer_lease_id FROM worktrees WHERE id = ?1",
@@ -475,11 +475,11 @@ impl SqliteBoardRepository {
         validate_id(&event.task_id)?;
         validate_text(&event.kind)?;
         validate_text(&event.payload)?;
-        let connection = self
+        let mut connection = self
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
-        let tx = connection.unchecked_transaction()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id = insert_event_tx(&tx, event)?;
         bump_board_revision(&tx)?;
         tx.commit()?;
@@ -496,11 +496,11 @@ impl SqliteBoardRepository {
         created_at: u64,
     ) -> Result<i64, RepositoryError> {
         validate_text(instruction)?;
-        let connection = self
+        let mut connection = self
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
-        let tx = connection.unchecked_transaction()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (owner, attempt_worktree, role, status): (Option<String>, String, String, String) = tx
             .query_row(
                 "SELECT w.writer_lease_id, a.worktree_id, a.role, a.status FROM worktrees w JOIN attempts a ON a.id = ?1 WHERE w.id = ?2 AND w.task_id = ?3",
@@ -543,11 +543,11 @@ impl SqliteBoardRepository {
         validate_id(&comment.worktree_id)?;
         validate_text(&comment.file_path)?;
         validate_text(&comment.body)?;
-        let connection = self
+        let mut connection = self
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
-        let tx = connection.unchecked_transaction()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("INSERT INTO review_comments (task_id, worktree_id, attempt_id, file_path, line, side, body, author_role, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", params![comment.task_id, comment.worktree_id, comment.attempt_id, comment.file_path, comment.line, comment.side, comment.body, role_name(comment.author_role), comment.created_at])?;
         let id = tx.last_insert_rowid();
         bump_board_revision(&tx)?;
@@ -564,11 +564,11 @@ impl SqliteBoardRepository {
     ) -> Result<BoardStatus, RepositoryError> {
         validate_id(task_id)?;
         validate_text(summary)?;
-        let connection = self
+        let mut connection = self
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
-        let tx = connection.unchecked_transaction()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (round, max_rounds): (u32, u32) = tx
             .query_row(
                 "SELECT review_round, max_review_rounds FROM tasks WHERE id = ?1 AND status = 'InReview'",
@@ -618,11 +618,11 @@ impl SqliteBoardRepository {
         task_id: &str,
         created_at: u64,
     ) -> Result<(), RepositoryError> {
-        let connection = self
+        let mut connection = self
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
-        let tx = connection.unchecked_transaction()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let status: String = tx
             .query_row(
                 "SELECT status FROM tasks WHERE id = ?1",
@@ -664,7 +664,7 @@ impl SqliteBoardRepository {
         &self,
         legacy_path: &Path,
     ) -> Result<MigrationReport, RepositoryError> {
-        let connection = self
+        let mut connection = self
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
@@ -710,7 +710,7 @@ impl SqliteBoardRepository {
         let value: serde_json::Value = serde_json::from_slice(&bytes)?;
         let legacy = legacy_data(&value)?;
         let archive = archive_legacy_json(legacy_path, &bytes)?;
-        let tx = connection.unchecked_transaction()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut report = MigrationReport {
             migrated: true,
             tasks: 0,
@@ -904,11 +904,11 @@ impl SqliteBoardRepository {
                 "工作流变更必须绑定同一 project/task/worktree/session".into(),
             ));
         }
-        let connection = self
+        let mut connection = self
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
-        let tx = connection.unchecked_transaction()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         require_expected_revision(&tx, expected_revision)?;
         validate_workflow_storage(&tx, binding, graph)?;
         let existing = tx
@@ -1040,11 +1040,11 @@ impl SqliteBoardRepository {
         validate_workflow_binding(binding, expected_revision)?;
         validate_id(graph_id)?;
         validate_id(edge_id)?;
-        let connection = self
+        let mut connection = self
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
-        let tx = connection.unchecked_transaction()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         require_expected_revision(&tx, expected_revision)?;
         let (project_id, task_id, current_node_id): (String, String, String) = tx
             .query_row(

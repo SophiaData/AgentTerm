@@ -7,8 +7,6 @@ import type { WorktreeReviewRequest } from "../worktree/types";
 import {
   BOT_COMM_EDGE_LABELS,
   WORKFLOW_RUN_STATUS_LABELS,
-  type BotComm,
-  type BotCommsAppendedEvent,
   type BotCommPolicy,
   type BotCommsSnapshot,
   type WorkflowDispatchResult,
@@ -21,18 +19,10 @@ type ChangedEvent = {
   resync?: boolean;
 };
 
-function sortComms(comms: BotComm[]): BotComm[] {
-  return [...comms].sort(
-    (left, right) =>
-      right.createdAt - left.createdAt ||
-      right.commId.localeCompare(left.commId),
-  );
-}
-
-function mergeComms(comms: BotComm[], comm: BotComm): BotComm[] {
-  const byId = new Map(comms.map((item) => [item.commId, item]));
-  byId.set(comm.commId, comm);
-  return sortComms([...byId.values()]).slice(0, 200);
+function clampMaxLoopsDraft(value: string): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return 1;
+  return Math.min(12, Math.max(1, Math.trunc(parsed)));
 }
 
 function errorText(error: unknown): string {
@@ -50,7 +40,7 @@ export default function WorkflowWorkspace({
   const [selectedWorktreeId, setSelectedWorktreeId] = useState<string | null>(
     null,
   );
-  const [maxLoops, setMaxLoops] = useState(3);
+  const [maxLoopsInput, setMaxLoopsInput] = useState("3");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [policyBusy, setPolicyBusy] = useState<string | null>(null);
@@ -58,14 +48,11 @@ export default function WorkflowWorkspace({
   const [feedback, setFeedback] = useState<string | null>(null);
   const fullLoadRef = useRef(false);
   const fullQueuedRef = useRef(false);
-  const commsLoadRef = useRef(false);
-  const commsQueuedRef = useRef(false);
   const fullTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const commsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
   const loadRef = useRef<(quiet?: boolean) => Promise<void>>(
     async () => undefined,
   );
-  const loadCommsRef = useRef<() => Promise<void>>(async () => undefined);
 
   const load = useCallback(async (quiet = false) => {
     if (fullLoadRef.current) {
@@ -81,16 +68,14 @@ export default function WorkflowWorkspace({
           query: { limit: 200 },
         }),
       ]);
+      if (!mountedRef.current) return;
       setSnapshot((current) =>
         current && nextBoard.revision < current.revision ? current : nextBoard,
       );
       setAutomation((current) =>
         current && nextAutomation.revision < current.revision
           ? current
-          : {
-              ...nextAutomation,
-              comms: sortComms(nextAutomation.comms),
-            },
+          : { ...nextAutomation, comms: [] },
       );
       setError(null);
       setSelectedTaskId((current) => {
@@ -105,11 +90,11 @@ export default function WorkflowWorkspace({
         );
       });
     } catch (cause) {
-      setError(errorText(cause));
+      if (mountedRef.current) setError(errorText(cause));
     } finally {
       fullLoadRef.current = false;
-      setLoading(false);
-      if (fullQueuedRef.current) {
+      if (mountedRef.current) setLoading(false);
+      if (mountedRef.current && fullQueuedRef.current) {
         fullQueuedRef.current = false;
         void loadRef.current(true);
       }
@@ -117,37 +102,10 @@ export default function WorkflowWorkspace({
   }, []);
   loadRef.current = load;
 
-  const loadComms = useCallback(async () => {
-    if (commsLoadRef.current) {
-      commsQueuedRef.current = true;
-      return;
-    }
-    commsLoadRef.current = true;
-    try {
-      const next = await invoke<BotCommsSnapshot>("bot_comms_list", {
-        query: { limit: 200 },
-      });
-      setAutomation((current) =>
-        current && next.revision < current.revision
-          ? current
-          : { ...next, comms: sortComms(next.comms) },
-      );
-      setError(null);
-    } catch (cause) {
-      setError(errorText(cause));
-    } finally {
-      commsLoadRef.current = false;
-      if (commsQueuedRef.current) {
-        commsQueuedRef.current = false;
-        void loadCommsRef.current();
-      }
-    }
-  }, []);
-  loadCommsRef.current = loadComms;
-
   useEffect(() => {
     let disposed = false;
     let unlisteners: UnlistenFn[] = [];
+    mountedRef.current = true;
     const reload = () => {
       if (disposed || fullTimerRef.current !== null) return;
       fullTimerRef.current = setTimeout(() => {
@@ -155,41 +113,9 @@ export default function WorkflowWorkspace({
         void loadRef.current(true);
       }, 60);
     };
-    const reloadComms = () => {
-      if (disposed || commsTimerRef.current !== null) return;
-      commsTimerRef.current = setTimeout(() => {
-        commsTimerRef.current = null;
-        void loadCommsRef.current();
-      }, 60);
-    };
     void Promise.all([
       listen<ChangedEvent>("workflow:changed", reload),
       listen<ChangedEvent>("board:changed", reload),
-      listen<BotCommsAppendedEvent>("bot_comms:appended", (event) => {
-        if (disposed) return;
-        const payload = event.payload;
-        if (payload.resync) {
-          reloadComms();
-          return;
-        }
-        const comm = payload.comm;
-        if (!comm) return;
-        setAutomation((current) => {
-          if (!current) return current;
-          if (payload.seq !== null && payload.seq <= current.seq) {
-            return current;
-          }
-          return {
-            ...current,
-            revision: Math.max(
-              current.revision,
-              payload.revision ?? current.revision,
-            ),
-            seq: Math.max(current.seq, payload.seq ?? current.seq),
-            comms: mergeComms(current.comms, comm),
-          };
-        });
-      }),
     ])
       .then((stops) => {
         if (disposed) {
@@ -207,9 +133,9 @@ export default function WorkflowWorkspace({
       });
     return () => {
       disposed = true;
+      mountedRef.current = false;
       unlisteners.forEach((stop) => stop());
       if (fullTimerRef.current !== null) clearTimeout(fullTimerRef.current);
-      if (commsTimerRef.current !== null) clearTimeout(commsTimerRef.current);
     };
   }, []);
 
@@ -269,6 +195,8 @@ export default function WorkflowWorkspace({
 
   async function dispatchWorkflow() {
     if (!selectedTask || !selectedWorktreeId || busy) return;
+    const maxLoops = clampMaxLoopsDraft(maxLoopsInput);
+    setMaxLoopsInput(String(maxLoops));
     setBusy(true);
     setError(null);
     setFeedback(null);
@@ -281,20 +209,36 @@ export default function WorkflowWorkspace({
           budgets: { maxLoops },
         },
       });
+      if (!mountedRef.current) return;
       setFeedback(result.created ? "已派发新的有界运行" : "该事项已有活跃运行");
       await load(true);
     } catch (cause) {
-      setError(errorText(cause));
+      if (mountedRef.current) setError(errorText(cause));
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   async function togglePolicy(policy: BotCommPolicy) {
     const key = `${policy.fromRole}:${policy.toRole}:${policy.edgeType}`;
     if (policyBusy) return;
+    const optimistic = { ...policy, allowed: !policy.allowed };
     setPolicyBusy(key);
     setError(null);
+    setAutomation((current) =>
+      current
+        ? {
+            ...current,
+            policies: current.policies.map((item) =>
+              item.fromRole === policy.fromRole &&
+              item.toRole === policy.toRole &&
+              item.edgeType === policy.edgeType
+                ? optimistic
+                : item,
+            ),
+          }
+        : current,
+    );
     try {
       const updated = await invoke<BotCommPolicy>("workflow_set_comm_policy", {
         update: {
@@ -304,6 +248,7 @@ export default function WorkflowWorkspace({
           allowed: !policy.allowed,
         },
       });
+      if (!mountedRef.current) return;
       setAutomation((current) =>
         current
           ? {
@@ -319,9 +264,25 @@ export default function WorkflowWorkspace({
           : current,
       );
     } catch (cause) {
-      setError(errorText(cause));
+      if (mountedRef.current) {
+        setAutomation((current) =>
+          current
+            ? {
+                ...current,
+                policies: current.policies.map((item) =>
+                  item.fromRole === policy.fromRole &&
+                  item.toRole === policy.toRole &&
+                  item.edgeType === policy.edgeType
+                    ? policy
+                    : item,
+                ),
+              }
+            : current,
+        );
+        setError(errorText(cause));
+      }
     } finally {
-      setPolicyBusy(null);
+      if (mountedRef.current) setPolicyBusy(null);
     }
   }
 
@@ -417,14 +378,10 @@ export default function WorkflowWorkspace({
                         type="number"
                         min={1}
                         max={12}
-                        value={maxLoops}
-                        onChange={(event) =>
-                          setMaxLoops(
-                            Math.min(
-                              12,
-                              Math.max(1, Number(event.target.value) || 1),
-                            ),
-                          )
+                        value={maxLoopsInput}
+                        onChange={(event) => setMaxLoopsInput(event.target.value)}
+                        onBlur={() =>
+                          setMaxLoopsInput(String(clampMaxLoopsDraft(maxLoopsInput)))
                         }
                       />
                     </label>

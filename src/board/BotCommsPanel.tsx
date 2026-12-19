@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
@@ -9,6 +9,7 @@ import {
 } from "./botCommsTypes";
 
 const COMM_LIMIT = 200;
+const EMPTY_COMMS: BotComm[] = [];
 
 function sortComms(comms: BotComm[]): BotComm[] {
   return [...comms].sort(
@@ -25,7 +26,7 @@ function mergeComm(comms: BotComm[], comm: BotComm): BotComm[] {
 }
 
 function formatTime(value: number): string {
-  if (!value) return "时间未知";
+  if (!Number.isFinite(value) || value <= 0) return "时间未知";
   return new Date(value).toLocaleTimeString("zh-CN", {
     hour: "2-digit",
     minute: "2-digit",
@@ -42,6 +43,8 @@ export default function BotCommsPanel() {
   const pendingEventsRef = useRef<BotCommsAppendedEvent[]>([]);
   const loadInFlightRef = useRef(false);
   const loadQueuedRef = useRef(false);
+  const pendingOverflowRef = useRef(false);
+  const mountedRef = useRef(true);
   const loadRef = useRef<() => Promise<void>>(async () => undefined);
 
   const load = useCallback(async () => {
@@ -56,6 +59,9 @@ export default function BotCommsPanel() {
       const next = await invoke<BotCommsSnapshot>("bot_comms_list", {
         query: { limit: COMM_LIMIT },
       });
+      if (!mountedRef.current) return;
+      const overflowed = pendingOverflowRef.current;
+      pendingOverflowRef.current = false;
       let merged = { ...next, comms: sortComms(next.comms) };
       let lastSeq = next.seq;
       let needsAnotherLoad = false;
@@ -80,7 +86,7 @@ export default function BotCommsPanel() {
           };
         }
       }
-      if (needsAnotherLoad || bufferedWithGap) {
+      if (needsAnotherLoad || bufferedWithGap || overflowed) {
         pendingEventsRef.current = pendingEventsRef.current.filter(
           (event) => event.seq === null || event.seq > lastSeq,
         );
@@ -92,11 +98,13 @@ export default function BotCommsPanel() {
       );
       setError(null);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (mountedRef.current) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
       loadInFlightRef.current = false;
-      setLoading(false);
-      if (loadQueuedRef.current) {
+      if (mountedRef.current) setLoading(false);
+      if (mountedRef.current && loadQueuedRef.current) {
         loadQueuedRef.current = false;
         void loadRef.current();
       }
@@ -107,23 +115,33 @@ export default function BotCommsPanel() {
   useEffect(() => {
     let disposed = false;
     let unlisten: UnlistenFn | null = null;
+    mountedRef.current = true;
+    const bufferEvent = (payload: BotCommsAppendedEvent) => {
+      const pending = pendingEventsRef.current;
+      if (pending.length >= COMM_LIMIT) {
+        pending.splice(0, pending.length - (COMM_LIMIT - 1));
+        pendingOverflowRef.current = true;
+      }
+      pending.push(payload);
+    };
     void listen<BotCommsAppendedEvent>("bot_comms:appended", (event) => {
       if (disposed) return;
       const payload = event.payload;
       if (payload.resync) {
         lastSeqRef.current = null;
         pendingEventsRef.current = [];
+        pendingOverflowRef.current = false;
         void loadRef.current();
         return;
       }
       if (loadInFlightRef.current || lastSeqRef.current === null) {
-        pendingEventsRef.current.push(payload);
+        bufferEvent(payload);
         return;
       }
       if (payload.seq !== null) {
         if (payload.seq <= lastSeqRef.current) return;
         if (payload.seq > lastSeqRef.current + 1) {
-          pendingEventsRef.current.push(payload);
+          bufferEvent(payload);
           void loadRef.current();
           return;
         }
@@ -159,14 +177,12 @@ export default function BotCommsPanel() {
       });
     return () => {
       disposed = true;
+      mountedRef.current = false;
       unlisten?.();
     };
   }, []);
 
-  const comms = useMemo(
-    () => sortComms(snapshot?.comms ?? []),
-    [snapshot?.comms],
-  );
+  const comms = snapshot?.comms ?? EMPTY_COMMS;
 
   return (
     <section className="at-bot-comms" aria-label="Bot 通信审计">
@@ -196,6 +212,17 @@ export default function BotCommsPanel() {
           <span>工作流派发后，通信审计会按时间倒序增量显示。</span>
         </div>
       ) : null}
+      {loading && !snapshot ? (
+        <div
+          className="at-comms-skeleton"
+          role="status"
+          aria-label="正在加载 Bot 通信审计"
+        >
+          <span />
+          <span />
+          <span />
+        </div>
+      ) : null}
       {comms.length ? (
         <ol className="at-comms-list">
           {comms.map((comm) => (
@@ -208,7 +235,13 @@ export default function BotCommsPanel() {
                 <strong>
                   {comm.fromActor} → {comm.toActor}
                 </strong>
-                <time dateTime={new Date(comm.createdAt).toISOString()}>
+                <time
+                  dateTime={
+                    Number.isFinite(comm.createdAt) && comm.createdAt > 0
+                      ? new Date(comm.createdAt).toISOString()
+                      : undefined
+                  }
+                >
                   {formatTime(comm.createdAt)}
                 </time>
               </div>

@@ -7060,6 +7060,7 @@ kbd {
 
 .workflow-rule-controls {
   display: flex;
+  flex-wrap: wrap;
   align-items: end;
   gap: 8px;
   margin-top: 10px;
@@ -7261,6 +7262,20 @@ kbd {
 .at-comm-edge,
 .at-comm-status {
   color: var(--at-text-tertiary);
+}
+
+.at-comms-skeleton {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.at-comms-skeleton span {
+  height: 54px;
+  border: var(--at-border-width) solid var(--at-border-subtle);
+  border-radius: var(--at-radius-md);
+  background: var(--at-surface);
+  opacity: 0.72;
 }
 
 .at-comm-edge::before,
@@ -7641,6 +7656,27 @@ kbd {
 
   .at-command-trigger {
     padding: 0 7px;
+  }
+}
+
+@media (max-width: 1280px) {
+  .workflow-workspace-layout {
+    grid-template-columns: minmax(160px, 200px) minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .workflow-automation-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .workflow-rule-card,
+  .workflow-runs {
+    padding: 10px;
+  }
+
+  .workflow-rule-controls {
+    gap: 6px;
   }
 }
 

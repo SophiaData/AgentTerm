@@ -21,6 +21,9 @@ const WORKER_POLL: Duration = Duration::from_millis(80);
 const REVIEW_OUTPUT_LIMIT: u64 = 64 * 1024;
 const DIAGNOSTIC_LIMIT: u64 = 8 * 1024;
 
+#[cfg(test)]
+pub(crate) static TEST_ENV_LOCK: Mutex<()> = Mutex::new(());
+
 struct RunContext {
     service: BoardService,
     run_id: String,
@@ -33,6 +36,8 @@ struct RunContext {
     thread_id: String,
     loop_index: u32,
     lease_epoch: u64,
+    started_at: u64,
+    max_wall_secs: u64,
 }
 
 struct CoderCheckpoint {
@@ -43,6 +48,17 @@ struct CoderCheckpoint {
 struct SpawnedWorker {
     child: ManagedChild,
     stderr_path: PathBuf,
+}
+
+struct RoleInvocation {
+    command: Command,
+    stdin_prompt: Option<String>,
+}
+
+struct ResolvedProgram {
+    program: OsString,
+    prefix_args: Vec<OsString>,
+    batch_wrapper: bool,
 }
 
 struct ReviewArtifacts {
@@ -78,6 +94,12 @@ impl Drop for ReviewArtifacts {
 struct ReviewEnvelope {
     decision: ReviewDecision,
     summary: String,
+}
+
+enum WorkerWait {
+    Exited(ExitStatus),
+    Stopping,
+    TimedOut,
 }
 
 pub(crate) fn start_coder(
@@ -116,6 +138,8 @@ pub(crate) fn start_coder(
         thread_id: format!("thread-{}", short_hash(&dispatch.run.id)),
         loop_index: dispatch.run.current_loop,
         lease_epoch: dispatch.lease.lease_epoch,
+        started_at: dispatch.run.started_at,
+        max_wall_secs: dispatch.run.max_wall_secs,
     };
     let spawned = spawn_coder(&context, context.loop_index, context.lease_epoch)
         .map_err(|reason| fail_start(service, dispatch, &reason))?;
@@ -188,11 +212,22 @@ fn drive_run(
     let mut loop_index = context.loop_index;
     let mut lease_epoch = context.lease_epoch;
     let mut child = first_child;
+    let wall_deadline = context
+        .started_at
+        .saturating_add(context.max_wall_secs.saturating_mul(1_000));
     loop {
         let key = worker_key(&context, loop_index, "coder");
-        let Some(status) = wait_worker(&context.service, &key, &child) else {
-            let _ = fs::remove_file(&stderr_path);
-            return;
+        let status = match wait_worker(&context.service, &key, &child, wall_deadline) {
+            WorkerWait::Exited(status) => status,
+            WorkerWait::Stopping => {
+                let _ = fs::remove_file(&stderr_path);
+                return;
+            }
+            WorkerWait::TimedOut => {
+                let _ = fs::remove_file(&stderr_path);
+                pause(&context, lease_epoch, "MAX_WALL_SECS");
+                return;
+            }
         };
         drop(child);
         let stderr_tail = if status.success() {
@@ -284,6 +319,7 @@ fn drive_run(
             next_child.start_ts(),
         ) {
             let _ = fs::remove_file(&stderr_path);
+            pause(&context, lease_epoch, "LEASE_ATTACH_FAILED");
             eprintln!("AgentTerm workflow lease attachment failed: {}", error.code);
             return;
         }
@@ -345,8 +381,17 @@ fn run_reviewer_loop(
         context
             .service
             .register_worker(key.clone(), Arc::clone(&child));
-        let Some(status) = wait_worker(&context.service, &key, &child) else {
-            return Err("INTERRUPTED".into());
+        let status = match wait_worker(
+            &context.service,
+            &key,
+            &child,
+            context
+                .started_at
+                .saturating_add(context.max_wall_secs.saturating_mul(1_000)),
+        ) {
+            WorkerWait::Exited(status) => status,
+            WorkerWait::Stopping => return Err("INTERRUPTED".into()),
+            WorkerWait::TimedOut => return Err("MAX_WALL_SECS".into()),
         };
         drop(child);
         let stderr = read_bounded_tail(&stderr_path, DIAGNOSTIC_LIMIT).unwrap_or_default();
@@ -390,7 +435,10 @@ fn spawn_coder(
         context.task_title,
         context.task_id
     );
-    let mut command = role_command(
+    let RoleInvocation {
+        mut command,
+        stdin_prompt,
+    } = role_command(
         "coder",
         &context.worktree_path,
         &prompt,
@@ -407,7 +455,7 @@ fn spawn_coder(
         .open(&stderr_path)
         .map_err(|error| format!("无法创建 Coder 诊断输出：{error}"))?;
     command.stderr(Stdio::from(stderr));
-    match ManagedChild::spawn(&mut command) {
+    match ManagedChild::spawn_with_input(&mut command, stdin_prompt.as_deref().map(str::as_bytes)) {
         Ok(child) => Ok(SpawnedWorker { child, stderr_path }),
         Err(error) => {
             let _ = fs::remove_file(&stderr_path);
@@ -452,7 +500,10 @@ fn spawn_reviewer(
             context.run_id
         )
     };
-    let mut command = role_command(
+    let RoleInvocation {
+        mut command,
+        stdin_prompt,
+    } = role_command(
         "reviewer",
         snapshot,
         &prompt,
@@ -464,7 +515,8 @@ fn spawn_reviewer(
     command
         .stdout(Stdio::from(output))
         .stderr(Stdio::from(stderr));
-    ManagedChild::spawn(&mut command).map_err(|error| error.to_string())
+    ManagedChild::spawn_with_input(&mut command, stdin_prompt.as_deref().map(str::as_bytes))
+        .map_err(|error| error.to_string())
 }
 
 fn role_command(
@@ -475,7 +527,7 @@ fn role_command(
     loop_index: u32,
     lease_epoch: u64,
     read_only: bool,
-) -> Command {
+) -> RoleInvocation {
     let upper = role.to_ascii_uppercase();
     let binary = std::env::var_os(format!("AGENTTERM_{upper}_BIN"))
         .or_else(|| std::env::var_os("AGENTTERM_CODER_BIN"))
@@ -490,12 +542,15 @@ fn role_command(
                 vec!["exec".into(), "--full-auto".into()]
             }
         });
-    let (program, prefix_args) = resolve_program(binary);
-    let mut command = Command::new(program);
-    command.args(prefix_args);
+    let resolved = resolve_program(binary);
+    let mut command = Command::new(resolved.program);
+    command.args(resolved.prefix_args);
+    let stdin_prompt = resolved.batch_wrapper.then(|| prompt.to_owned());
+    if stdin_prompt.is_none() {
+        command.arg(prompt);
+    }
     command
         .args(args)
-        .arg(prompt)
         .current_dir(directory)
         .env("AGENTTERM_ROLE", role.to_ascii_uppercase())
         .env("AGENTTERM_RUN_ID", &context.run_id)
@@ -503,16 +558,23 @@ fn role_command(
         .env("AGENTTERM_WORKTREE", &context.worktree_path)
         .env("AGENTTERM_LOOP_INDEX", loop_index.to_string())
         .env("AGENTTERM_LEASE_EPOCH", lease_epoch.to_string())
-        .stdin(Stdio::null());
+        .stdin(if stdin_prompt.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
     if read_only {
         command.env("GIT_OPTIONAL_LOCKS", "0");
     } else {
         command.stdout(Stdio::null());
     }
-    command
+    RoleInvocation {
+        command,
+        stdin_prompt,
+    }
 }
 
-fn resolve_program(binary: OsString) -> (OsString, Vec<OsString>) {
+fn resolve_program(binary: OsString) -> ResolvedProgram {
     let path = Path::new(&binary);
     let resolved = if path.components().count() > 1 || path.extension().is_some() {
         path.to_path_buf()
@@ -527,18 +589,23 @@ fn resolve_program(binary: OsString) -> (OsString, Vec<OsString>) {
             extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat")
         })
     {
-        return (
-            OsString::from("cmd.exe"),
-            vec![
+        return ResolvedProgram {
+            program: OsString::from("cmd.exe"),
+            prefix_args: vec![
                 OsString::from("/D"),
                 OsString::from("/S"),
                 OsString::from("/C"),
                 OsString::from("call"),
                 resolved.into_os_string(),
             ],
-        );
+            batch_wrapper: true,
+        };
     }
-    (resolved.into_os_string(), Vec::new())
+    ResolvedProgram {
+        program: resolved.into_os_string(),
+        prefix_args: Vec::new(),
+        batch_wrapper: false,
+    }
 }
 
 fn resolve_on_path(binary: &OsString) -> Option<PathBuf> {
@@ -601,12 +668,7 @@ fn coder_checkpoint(
     git_text(
         &context.worktree_path,
         false,
-        &[
-            "update-ref",
-            &checkpoint_ref,
-            &commit_sha,
-            "0000000000000000000000000000000000000000",
-        ],
+        &["update-ref", &checkpoint_ref, &commit_sha],
     )?;
     let diff = git_bytes(
         &context.worktree_path,
@@ -654,14 +716,15 @@ fn wait_worker(
     service: &BoardService,
     key: &str,
     child: &Arc<Mutex<ManagedChild>>,
-) -> Option<ExitStatus> {
+    wall_deadline: u64,
+) -> WorkerWait {
     loop {
         if service.workers_stopping() {
             if let Ok(mut child) = child.lock() {
                 child.terminate();
             }
             service.unregister_worker(key);
-            return None;
+            return WorkerWait::Stopping;
         }
         let status = child
             .lock()
@@ -669,7 +732,14 @@ fn wait_worker(
             .and_then(|mut child| child.try_wait().ok().flatten());
         if let Some(status) = status {
             service.unregister_worker(key);
-            return Some(status);
+            return WorkerWait::Exited(status);
+        }
+        if now_millis() >= wall_deadline {
+            if let Ok(mut child) = child.lock() {
+                child.terminate();
+            }
+            service.unregister_worker(key);
+            return WorkerWait::TimedOut;
         }
         thread::sleep(WORKER_POLL);
     }
@@ -715,6 +785,7 @@ fn git_text(
 }
 
 fn parse_review_envelope(output: &str) -> Result<(ReviewDecision, String), ()> {
+    let output = strip_terminal_sequences(output);
     for (start, _) in output.match_indices('{').rev() {
         let mut deserializer = serde_json::Deserializer::from_str(&output[start..]);
         let Ok(envelope) = ReviewEnvelope::deserialize(&mut deserializer) else {
@@ -726,6 +797,45 @@ fn parse_review_envelope(output: &str) -> Result<(ReviewDecision, String), ()> {
         }
     }
     Err(())
+}
+
+fn strip_terminal_sequences(value: &str) -> String {
+    let mut output = String::with_capacity(value.len());
+    let mut chars = value.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            if chars.peek().is_some_and(|next| *next == '[') {
+                chars.next();
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            } else if chars.peek().is_some_and(|next| *next == ']') {
+                chars.next();
+                while let Some(next) = chars.next() {
+                    if next == '\u{7}' {
+                        break;
+                    }
+                    if next == '\u{1b}' && chars.peek().is_some_and(|end| *end == '\\') {
+                        chars.next();
+                        break;
+                    }
+                }
+            } else {
+                chars.next();
+            }
+            continue;
+        }
+        if ch.is_control() {
+            if matches!(ch, '\n' | '\r' | '\t') {
+                output.push(' ');
+            }
+            continue;
+        }
+        output.push(ch);
+    }
+    output
 }
 
 fn reviewer_output_path(
@@ -824,12 +934,10 @@ mod tests {
     use agentterm_core::automation::ReviewDecision;
     use agentterm_core::protocol::{self, RpcRequest};
     use std::fs;
-    use std::process::Command;
-    use std::sync::Mutex;
+    use std::process::{Command, Stdio};
+    use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::{Duration, Instant};
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn reviewer_output_requires_a_strong_decision_and_summary() {
@@ -843,6 +951,13 @@ mod tests {
         assert!(
             parse_review_envelope("{\"decision\":\"APPROVE\",\"summary\":\"ok\",\"extra\":true}")
                 .is_err()
+        );
+        assert_eq!(
+            parse_review_envelope(
+                "\u{1b}[32m{\"decision\":\"APPROVE\",\"summary\":\"ansi\"}\u{1b}[0m"
+            )
+            .unwrap(),
+            (ReviewDecision::Approve, "ansi".into())
         );
         assert_eq!(
             parse_review_envelope(
@@ -880,9 +995,9 @@ mod tests {
             "@echo off\r\n>result.txt echo %~1\r\n>args.txt echo %*\r\n",
         )
         .unwrap();
-        let (program, prefix) = super::resolve_program(script.as_os_str().to_os_string());
-        let status = Command::new(program)
-            .args(prefix)
+        let resolved = super::resolve_program(script.as_os_str().to_os_string());
+        let status = Command::new(resolved.program)
+            .args(resolved.prefix_args)
             .arg("hello world")
             .arg("second")
             .current_dir(&root)
@@ -902,9 +1017,77 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn batch_agent_prompt_is_not_interpreted_by_cmd() {
+        let _env_lock = super::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let root = std::env::temp_dir().join(format!(
+            "agentterm-batch-injection-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let script = root.join("agent.cmd");
+        let output = root.join("prompt.txt");
+        let escaped_output = output.to_string_lossy();
+        fs::write(
+            &script,
+            format!(
+                "@echo off\r\n\"{}\" --version >nul 2>nul\r\n\"{}\\System32\\findstr.exe\" \"^\" > \"{}\"\r\n",
+                std::env::current_exe().unwrap().display(),
+                std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()),
+                escaped_output
+            ),
+        )
+        .unwrap();
+        let binary = std::env::var_os("AGENTTERM_CODER_BIN");
+        let args = std::env::var_os("AGENTTERM_CODER_ARGS_JSON");
+        let coder_args = std::env::var_os("AGENTTERM_CODER_ARGS_JSON");
+        unsafe {
+            std::env::set_var("AGENTTERM_CODER_BIN", &script);
+            std::env::set_var("AGENTTERM_CODER_ARGS_JSON", "[]");
+        }
+        let resolved = super::resolve_program(script.as_os_str().to_os_string());
+        assert!(resolved.batch_wrapper);
+        let mut command = Command::new(resolved.program);
+        command
+            .args(resolved.prefix_args)
+            .current_dir(&root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let prompt = "fix & echo injected | calc ^ %TEMP% > escaped";
+        let input = format!("{prompt}\r\n");
+        let mut child =
+            crate::process::ManagedChild::spawn_with_input(&mut command, Some(input.as_bytes()))
+                .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && child.try_wait().unwrap().is_none() {
+            thread::sleep(Duration::from_millis(20));
+        }
+        drop(child);
+        let written = fs::read_to_string(&output).unwrap();
+        assert!(written.trim().contains(prompt), "{written:?}");
+        assert!(!root.join("injected").exists());
+        unsafe {
+            match binary {
+                Some(value) => std::env::set_var("AGENTTERM_CODER_BIN", value),
+                None => std::env::remove_var("AGENTTERM_CODER_BIN"),
+            }
+            match args.or(coder_args) {
+                Some(value) => std::env::set_var("AGENTTERM_CODER_ARGS_JSON", value),
+                None => std::env::remove_var("AGENTTERM_CODER_ARGS_JSON"),
+            }
+        }
+    }
+
     #[test]
     fn real_review_loop_pauses_after_three_request_changes_rounds() {
-        let _env_lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _env_lock = super::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let root = std::env::temp_dir().join(format!(
             "agentterm-runtime-{}-{}",
             std::process::id(),
@@ -1073,15 +1256,7 @@ mod tests {
             thread::sleep(Duration::from_millis(100));
         };
         board.shutdown();
-        for (key, value) in previous {
-            unsafe {
-                if let Some(value) = value {
-                    std::env::set_var(key, value);
-                } else {
-                    std::env::remove_var(key);
-                }
-            }
-        }
+        restore_env(previous);
 
         let run = paused.runs.first().unwrap();
         assert_eq!(run.current_loop, 3);
@@ -1107,5 +1282,54 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[test]
+    fn wait_worker_enforces_the_wall_clock_deadline() {
+        let data = std::env::temp_dir().join(format!(
+            "agentterm-wait-timeout-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        fs::create_dir_all(&data).unwrap();
+        let board = crate::rpc::BoardService::open_for_test(
+            &data.join("board.sqlite3"),
+            &data.join("snapshot.json"),
+            "daemon-timeout-test",
+        )
+        .unwrap();
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("cmd");
+            command.args(["/C", "ping -n 30 127.0.0.1 >NUL"]);
+            command
+        } else {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "sleep 30"]);
+            command
+        };
+        let child = crate::process::ManagedChild::spawn(&mut command).unwrap();
+        let child = Arc::new(Mutex::new(child));
+        let started = Instant::now();
+        let result = super::wait_worker(
+            &board,
+            "timeout-test",
+            &child,
+            now_millis().saturating_sub(1),
+        );
+        assert!(matches!(result, super::WorkerWait::TimedOut));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        board.shutdown();
+    }
+
+    fn restore_env(previous: [(&str, Option<std::ffi::OsString>); 4]) {
+        for (key, value) in previous {
+            unsafe {
+                if let Some(value) = value {
+                    std::env::set_var(key, value);
+                } else {
+                    std::env::remove_var(key);
+                }
+            }
+        }
     }
 }
