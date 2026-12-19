@@ -70,13 +70,11 @@ fn consume_approval(command: &str, allow_push_prefix: bool) -> bool {
     let Some(use_file) = std::env::var_os("AGENTTERM_APPROVAL_USE_FILE") else {
         return false;
     };
-    matches!(
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(use_file),
-        Ok(_)
-    )
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(use_file)
+        .is_ok()
 }
 
 fn queue_request(action_type: &str, command: &str) -> Result<(), String> {
