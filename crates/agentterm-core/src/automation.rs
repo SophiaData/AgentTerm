@@ -52,6 +52,19 @@ pub struct WorktreeLease {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct WorktreeLeaseRequest {
+    pub worktree_id: String,
+    pub issue_id: String,
+    pub run_id: String,
+    pub owner_role: LeaseOwnerRole,
+    pub daemon_instance_id: String,
+    pub child_pid: Option<u32>,
+    pub child_start_ts: Option<u64>,
+    pub now: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct LeaseHeartbeat {
     pub worktree_id: String,
     pub run_id: String,

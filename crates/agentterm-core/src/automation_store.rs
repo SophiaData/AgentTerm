@@ -8,7 +8,7 @@ use crate::automation::{
     BotComm, BotCommDeliveryStatus, BotCommEdgeType, BotCommPolicy, BotCommPolicyUpdate,
     BotCommsQuery, BotCommsSnapshot, CoderResult, LeaseOwnerRole, ReviewerResult, ThreadCheckpoint,
     WorkflowDispatch, WorkflowDispatchResult, WorkflowRun, WorkflowRunStatus,
-    WorkflowTransitionResult, WorktreeLease,
+    WorkflowTransitionResult, WorktreeLease, WorktreeLeaseRequest,
 };
 use crate::repository::{RepositoryError, SqliteBoardRepository};
 
@@ -218,14 +218,16 @@ impl SqliteBoardRepository {
         )?;
         let lease = upsert_lease(
             &tx,
-            &request.worktree_id,
-            &request.issue_id,
-            &run_id,
-            LeaseOwnerRole::Coder,
-            &request.daemon_instance_id,
-            request.child_pid,
-            request.child_start_ts,
-            request.now,
+            &WorktreeLeaseRequest {
+                worktree_id: request.worktree_id.clone(),
+                issue_id: request.issue_id.clone(),
+                run_id: run_id.clone(),
+                owner_role: LeaseOwnerRole::Coder,
+                daemon_instance_id: request.daemon_instance_id.clone(),
+                child_pid: request.child_pid,
+                child_start_ts: request.child_start_ts,
+                now: request.now,
+            },
         )?;
         let comm = insert_bot_comm(
             &tx,
@@ -264,32 +266,15 @@ impl SqliteBoardRepository {
 
     pub fn acquire_worktree_lease(
         &self,
-        worktree_id: &str,
-        issue_id: &str,
-        run_id: &str,
-        owner_role: LeaseOwnerRole,
-        daemon_instance_id: &str,
-        child_pid: Option<u32>,
-        child_start_ts: Option<u64>,
-        now: u64,
+        request: &WorktreeLeaseRequest,
     ) -> Result<WorktreeLease, RepositoryError> {
-        validate_nonempty(worktree_id, "worktree_id")?;
-        validate_nonempty(issue_id, "issue_id")?;
-        validate_nonempty(run_id, "run_id")?;
-        validate_nonempty(daemon_instance_id, "daemon_instance_id")?;
+        validate_nonempty(&request.worktree_id, "worktree_id")?;
+        validate_nonempty(&request.issue_id, "issue_id")?;
+        validate_nonempty(&request.run_id, "run_id")?;
+        validate_nonempty(&request.daemon_instance_id, "daemon_instance_id")?;
         let mut connection = self.connection_guard()?;
         let tx = connection.transaction()?;
-        let lease = upsert_lease(
-            &tx,
-            worktree_id,
-            issue_id,
-            run_id,
-            owner_role,
-            daemon_instance_id,
-            child_pid,
-            child_start_ts,
-            now,
-        )?;
+        let lease = upsert_lease(&tx, request)?;
         bump_revision(&tx)?;
         tx.commit()?;
         Ok(lease)
@@ -1062,19 +1047,12 @@ fn circuit_reason(run: &WorkflowRun, now: u64) -> Option<String> {
 
 fn upsert_lease(
     tx: &Transaction<'_>,
-    worktree_id: &str,
-    issue_id: &str,
-    run_id: &str,
-    owner_role: LeaseOwnerRole,
-    daemon_instance_id: &str,
-    child_pid: Option<u32>,
-    child_start_ts: Option<u64>,
-    now: u64,
+    request: &WorktreeLeaseRequest,
 ) -> Result<WorktreeLease, RepositoryError> {
-    let existing = read_lease(tx, worktree_id)?;
+    let existing = read_lease(tx, &request.worktree_id)?;
     if let Some(current) = &existing
-        && current.expires_at > now
-        && current.run_id != run_id
+        && current.expires_at > request.now
+        && current.run_id != request.run_id
     {
         return Err(RepositoryError::LeaseConflict);
     }
@@ -1083,17 +1061,17 @@ fn upsert_lease(
         .map(|lease| lease.lease_epoch.saturating_add(1))
         .unwrap_or(1);
     let lease = WorktreeLease {
-        worktree_id: worktree_id.to_owned(),
-        issue_id: issue_id.to_owned(),
-        run_id: run_id.to_owned(),
+        worktree_id: request.worktree_id.clone(),
+        issue_id: request.issue_id.clone(),
+        run_id: request.run_id.clone(),
         lease_epoch: epoch,
-        owner_role,
-        daemon_instance_id: daemon_instance_id.to_owned(),
-        child_pid,
-        child_start_ts,
-        acquired_at: now,
-        heartbeat_at: now,
-        expires_at: now.saturating_add(30_000),
+        owner_role: request.owner_role,
+        daemon_instance_id: request.daemon_instance_id.clone(),
+        child_pid: request.child_pid,
+        child_start_ts: request.child_start_ts,
+        acquired_at: request.now,
+        heartbeat_at: request.now,
+        expires_at: request.now.saturating_add(30_000),
     };
     replace_lease(tx, &lease)?;
     Ok(lease)

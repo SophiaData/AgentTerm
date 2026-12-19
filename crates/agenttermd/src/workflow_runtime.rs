@@ -301,11 +301,12 @@ fn spawn_coder(
     lease_epoch: u64,
 ) -> Result<ManagedChild, String> {
     let prompt = format!(
-        "You are the Coder for AgentTerm run {}. Work only in {}. Implement task {}, \
+        "You are the Coder for AgentTerm run {}. Work only in {}. Implement task {} ({}), \
          commit all changes on the current branch, and exit only after the commit is complete.",
         context.run_id,
         context.worktree_path.display(),
-        format!("{} ({})", context.task_title, context.task_id)
+        context.task_title,
+        context.task_id
     );
     let mut command = role_command(
         "coder",
