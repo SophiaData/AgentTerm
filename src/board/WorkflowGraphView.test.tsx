@@ -14,6 +14,7 @@ import type { WorkflowGraph, WorkflowSnapshot } from "./workflowTypes";
 
 type ChangedPayload = {
   revision?: number | null;
+  seq?: number | null;
   resync?: boolean;
 };
 type ChangedHandler = (event: { payload: ChangedPayload }) => void;

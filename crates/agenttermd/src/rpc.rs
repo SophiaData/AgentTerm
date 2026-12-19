@@ -1,11 +1,22 @@
 use std::collections::HashMap;
 use std::fs;
+use std::ops::Deref;
 use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::mpsc::{self, Sender, SyncSender, TrySendError, sync_channel};
+use std::thread;
+use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use agentterm_core::automation::{
+    BotComm, BotCommPolicy, BotCommPolicyUpdate, BotCommsQuery, BotCommsSnapshot, CoderResult,
+    LEASE_HEARTBEAT_SECS, LEASE_TTL_SECS, MAX_ACTIVE_WORKERS_DEFAULT, ReviewerResult,
+    WorkflowDispatch, WorkflowDispatchResult, WorkflowRunStatus, WorkflowTransitionResult,
+};
 use agentterm_core::limits::{MAX_APPROVALS, MAX_CONNECTIONS, MAX_SESSIONS};
 use agentterm_core::model::{
     ApprovalRequest, ApprovalResponse, Capabilities, Host, SessionSnapshot, SessionState,
@@ -20,6 +31,7 @@ use agentterm_core::workflow::{
     WorkflowBinding, WorkflowGraph, WorkflowReadBinding, WorkflowSnapshot,
 };
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 const BOARD_EVENT_QUEUE: usize = 8;
 
@@ -36,25 +48,108 @@ pub struct ControlState {
 
 pub type SharedState = Arc<Mutex<ControlState>>;
 
-pub struct BoardService {
-    repository: SqliteBoardRepository,
+#[derive(Clone, Copy)]
+enum ChangeKind {
+    None,
+    Board,
+    Workflow,
+}
+
+pub struct BoardState {
+    repository: Arc<Mutex<SqliteBoardRepository>>,
     legacy_path: std::path::PathBuf,
-    mutation: Mutex<()>,
-    revision: AtomicU64,
-    subscribers: Mutex<Vec<SyncSender<RpcEvent>>>,
+    writer: Sender<Box<dyn FnOnce() + Send>>,
+    revision: Arc<AtomicU64>,
+    sequence: Arc<AtomicU64>,
+    subscribers: Arc<Mutex<Vec<SyncSender<RpcEvent>>>>,
+    heartbeat_stop: Arc<AtomicBool>,
+    max_concurrent_workers: usize,
+    workflow_runtime_enabled: bool,
+    workers: Mutex<HashMap<String, Arc<Mutex<crate::process::ManagedChild>>>>,
+    worker_stop: Arc<AtomicBool>,
+}
+
+#[derive(Clone)]
+pub struct BoardService {
+    inner: Arc<BoardState>,
+}
+
+impl Deref for BoardService {
+    type Target = BoardState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
 }
 
 impl BoardService {
-    pub fn open(database_path: &Path, legacy_path: &Path) -> Result<Self, RepositoryError> {
+    pub fn open(
+        database_path: &Path,
+        legacy_path: &Path,
+        daemon_instance_id: &str,
+    ) -> Result<Self, RepositoryError> {
+        Self::open_with_runtime(database_path, legacy_path, daemon_instance_id, true)
+    }
+
+    #[cfg(test)]
+    fn open_test(
+        database_path: &Path,
+        legacy_path: &Path,
+        daemon_instance_id: &str,
+    ) -> Result<Self, RepositoryError> {
+        Self::open_with_runtime(database_path, legacy_path, daemon_instance_id, false)
+    }
+
+    fn open_with_runtime(
+        database_path: &Path,
+        legacy_path: &Path,
+        daemon_instance_id: &str,
+        workflow_runtime_enabled: bool,
+    ) -> Result<Self, RepositoryError> {
         let repository = SqliteBoardRepository::open(database_path)?;
         repository.migrate_legacy_json(legacy_path)?;
         let revision = repository.board_revision()?;
+        repository.recover_orphan_leases(
+            daemon_instance_id,
+            now_millis(),
+            crate::process::stop_orphan,
+        )?;
+        let repository = Arc::new(Mutex::new(repository));
+        let (writer, receiver) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        std::thread::Builder::new()
+            .name("agentterm-board-writer".to_string())
+            .spawn(move || {
+                for job in receiver {
+                    job();
+                }
+            })
+            .map_err(RepositoryError::Io)?;
+        let heartbeat_stop = Arc::new(AtomicBool::new(false));
+        let max_concurrent_workers = std::env::var("AGENTTERM_MAX_CONCURRENT_WORKERS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(MAX_ACTIVE_WORKERS_DEFAULT)
+            .clamp(1, 8);
+        start_lease_heartbeat(
+            Arc::clone(&repository),
+            writer.clone(),
+            daemon_instance_id.to_owned(),
+            Arc::clone(&heartbeat_stop),
+        );
         Ok(Self {
-            repository,
-            legacy_path: legacy_path.to_path_buf(),
-            mutation: Mutex::new(()),
-            revision: AtomicU64::new(revision),
-            subscribers: Mutex::new(Vec::new()),
+            inner: Arc::new(BoardState {
+                repository,
+                legacy_path: legacy_path.to_path_buf(),
+                writer,
+                revision: Arc::new(AtomicU64::new(revision)),
+                sequence: Arc::new(AtomicU64::new(revision)),
+                subscribers: Arc::new(Mutex::new(Vec::new())),
+                heartbeat_stop,
+                max_concurrent_workers,
+                workflow_runtime_enabled,
+                workers: Mutex::new(HashMap::new()),
+                worker_stop: Arc::new(AtomicBool::new(false)),
+            }),
         })
     }
 
@@ -68,65 +163,91 @@ impl BoardService {
     }
 
     pub fn snapshot(&self) -> Result<BoardSnapshot, RpcError> {
-        self.repository.snapshot().map_err(repository_error)
+        self.execute(
+            None,
+            ChangeKind::None,
+            |_| Vec::new(),
+            |repository| repository.snapshot(),
+        )
     }
 
-    fn mutate<T>(
+    fn execute<T: Send + 'static>(
         &self,
         expected_revision: Option<u64>,
-        operation: impl FnOnce(&SqliteBoardRepository) -> Result<T, RepositoryError>,
+        change: ChangeKind,
+        appended_comms: fn(&T) -> Vec<BotComm>,
+        operation: impl FnOnce(&SqliteBoardRepository) -> Result<T, RepositoryError> + Send + 'static,
     ) -> Result<T, RpcError> {
-        let _guard = self
-            .mutation
-            .lock()
-            .map_err(|_| protocol::error("INTERNAL", "看板变更锁不可用", true))?;
-        if expected_revision
-            .is_some_and(|expected| expected != self.revision.load(Ordering::SeqCst))
-        {
-            return Err(protocol::error(
-                "STALE_REVISION",
-                "看板状态已变化，请重新读取",
-                false,
-            ));
-        }
-        let value = operation(&self.repository).map_err(repository_error)?;
-        let revision = self
-            .revision
-            .fetch_add(1, Ordering::SeqCst)
-            .saturating_add(1);
-        self.broadcast(protocol::board_changed(revision));
-        Ok(value)
+        let repository = Arc::clone(&self.repository);
+        let revision = Arc::clone(&self.revision);
+        let sequence = Arc::clone(&self.sequence);
+        let subscribers = Arc::clone(&self.subscribers);
+        let (response, receiver) = sync_channel::<Result<T, RepositoryError>>(1);
+        self.writer
+            .send(Box::new(move || {
+                let current = revision.load(Ordering::SeqCst);
+                if expected_revision.is_some_and(|expected| expected != current) {
+                    let _ = response.send(Err(RepositoryError::StaleRevision));
+                    return;
+                }
+                let repository = match repository.lock() {
+                    Ok(repository) => repository,
+                    Err(_) => {
+                        let _ = response
+                            .send(Err(RepositoryError::Invalid("SQLite 连接不可用".into())));
+                        return;
+                    }
+                };
+                let result = operation(&repository);
+                if let Err(error) = result {
+                    let _ = response.send(Err(error));
+                    return;
+                }
+                let value = result.expect("checked above");
+                let next_revision = repository.board_revision().unwrap_or(current);
+                let comms = appended_comms(&value);
+                drop(repository);
+                if next_revision > current {
+                    revision.store(next_revision, Ordering::SeqCst);
+                    broadcast_change(&subscribers, &sequence, change, next_revision);
+                }
+                for comm in comms {
+                    let seq = sequence.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+                    broadcast(
+                        &subscribers,
+                        protocol::bot_comm_appended(comm, next_revision, seq),
+                    );
+                }
+                let _ = response.send(Ok(value));
+            }))
+            .map_err(|_| protocol::error("INTERNAL", "看板写队列不可用", true))?;
+        receiver
+            .recv()
+            .map_err(|_| protocol::error("INTERNAL", "看板写线程已退出", true))?
+            .map_err(repository_error)
+    }
+
+    fn mutate<T: Send + 'static>(
+        &self,
+        expected_revision: Option<u64>,
+        operation: impl FnOnce(&SqliteBoardRepository) -> Result<T, RepositoryError> + Send + 'static,
+    ) -> Result<T, RpcError> {
+        self.execute(
+            expected_revision,
+            ChangeKind::Board,
+            |_| Vec::new(),
+            operation,
+        )
     }
 
     fn migrate_legacy(&self, expected_revision: Option<u64>) -> Result<BoardSnapshot, RpcError> {
-        let _guard = self
-            .mutation
-            .lock()
-            .map_err(|_| protocol::error("INTERNAL", "看板变更锁不可用", true))?;
-        if expected_revision
-            .is_some_and(|expected| expected != self.revision.load(Ordering::SeqCst))
-        {
-            return Err(protocol::error(
-                "STALE_REVISION",
-                "看板状态已变化，请重新读取",
-                false,
-            ));
-        }
-        let report = self
-            .repository
-            .migrate_legacy_json(&self.legacy_path)
-            .map_err(repository_error)?;
-        if report.tasks
-            + report.worktrees
-            + report.attempts
-            + report.task_events
-            + report.review_comments
-            > 0
-        {
-            let revision = self.repository.board_revision().map_err(repository_error)?;
-            self.revision.store(revision, Ordering::SeqCst);
-            self.broadcast(protocol::board_changed(revision));
-        }
+        let legacy_path = self.legacy_path.clone();
+        self.execute(
+            expected_revision,
+            ChangeKind::Board,
+            |_| Vec::new(),
+            move |repository| repository.migrate_legacy_json(&legacy_path),
+        )?;
         self.snapshot()
     }
 
@@ -134,19 +255,27 @@ impl BoardService {
         let path = crate::storage::data_dir()
             .map_err(|error| protocol::error("INTERNAL", error.to_string(), true))?
             .join(format!("agentterm-board-export-{}.json", now_millis()));
-        self.repository
-            .export_json(&path)
-            .map_err(repository_error)?;
-        Ok(path.to_string_lossy().into_owned())
+        let display_path = path.to_string_lossy().into_owned();
+        self.execute(
+            None,
+            ChangeKind::None,
+            |_| Vec::new(),
+            move |repository| repository.export_json(&path),
+        )?;
+        Ok(display_path)
     }
 
     pub fn workflow_snapshot(
         &self,
         binding: &WorkflowReadBinding,
     ) -> Result<WorkflowSnapshot, RpcError> {
-        self.repository
-            .workflow_snapshot(binding)
-            .map_err(repository_error)
+        let binding = binding.clone();
+        self.execute(
+            None,
+            ChangeKind::None,
+            |_| Vec::new(),
+            move |repository| repository.workflow_snapshot(&binding),
+        )
     }
 
     pub fn workflow_upsert(
@@ -155,16 +284,21 @@ impl BoardService {
         binding: &WorkflowBinding,
         graph: &WorkflowGraph,
     ) -> Result<WorkflowSnapshot, RpcError> {
-        let _guard = self.begin_workflow_mutation(expected_revision)?;
-        let revision = self
-            .repository
-            .upsert_workflow(expected_revision, binding, graph)
-            .map_err(repository_error)?;
-        self.finish_workflow_mutation(revision);
-        let read_binding = workflow_read_binding(binding);
-        let mut snapshot = self.workflow_snapshot(&read_binding)?;
-        snapshot.revision = revision;
-        Ok(snapshot)
+        let operation_binding = binding.clone();
+        let graph = graph.clone();
+        self.execute(
+            Some(expected_revision),
+            ChangeKind::Workflow,
+            |_| Vec::new(),
+            move |repository| {
+                let revision =
+                    repository.upsert_workflow(expected_revision, &operation_binding, &graph)?;
+                let read_binding = workflow_read_binding(&operation_binding);
+                let mut snapshot = repository.workflow_snapshot(&read_binding)?;
+                snapshot.revision = revision;
+                Ok(snapshot)
+            },
+        )
     }
 
     pub fn workflow_advance(
@@ -174,54 +308,315 @@ impl BoardService {
         graph_id: &str,
         edge_id: &str,
     ) -> Result<WorkflowSnapshot, RpcError> {
-        let _guard = self.begin_workflow_mutation(expected_revision)?;
-        let revision = self
-            .repository
-            .advance_workflow(expected_revision, binding, graph_id, edge_id)
-            .map_err(repository_error)?;
-        self.finish_workflow_mutation(revision);
-        let read_binding = workflow_read_binding(binding);
-        let mut snapshot = self.workflow_snapshot(&read_binding)?;
-        snapshot.revision = revision;
-        Ok(snapshot)
+        let operation_binding = binding.clone();
+        let graph_id = graph_id.to_owned();
+        let edge_id = edge_id.to_owned();
+        self.execute(
+            Some(expected_revision),
+            ChangeKind::Workflow,
+            |_| Vec::new(),
+            move |repository| {
+                let revision = repository.advance_workflow(
+                    expected_revision,
+                    &operation_binding,
+                    &graph_id,
+                    &edge_id,
+                )?;
+                let read_binding = workflow_read_binding(&operation_binding);
+                let mut snapshot = repository.workflow_snapshot(&read_binding)?;
+                snapshot.revision = revision;
+                Ok(snapshot)
+            },
+        )
     }
 
-    fn begin_workflow_mutation(
+    pub fn dispatch_workflow(
         &self,
-        expected_revision: u64,
-    ) -> Result<MutexGuard<'_, ()>, RpcError> {
-        let guard = self
-            .mutation
-            .lock()
-            .map_err(|_| protocol::error("INTERNAL", "控制面变更锁不可用", true))?;
-        if expected_revision != self.revision.load(Ordering::SeqCst) {
-            return Err(protocol::error(
-                "STALE_REVISION",
-                "控制面 revision 已变化，请重新读取",
-                false,
-            ));
+        request: WorkflowDispatch,
+    ) -> Result<WorkflowDispatchResult, RpcError> {
+        let max_workers = self.max_concurrent_workers;
+        let result = self.execute(
+            None,
+            ChangeKind::Workflow,
+            |result: &WorkflowDispatchResult| result.comms.clone(),
+            move |repository| {
+                let snapshot = repository.list_bot_comms(&BotCommsQuery::default())?;
+                let already_active = snapshot.runs.iter().any(|run| {
+                    run.issue_id == request.issue_id
+                        && matches!(
+                            run.status,
+                            WorkflowRunStatus::Queued
+                                | WorkflowRunStatus::Running
+                                | WorkflowRunStatus::WaitingApproval
+                        )
+                });
+                let running = snapshot
+                    .runs
+                    .iter()
+                    .filter(|run| run.status == WorkflowRunStatus::Running)
+                    .count();
+                if !already_active && running >= max_workers {
+                    return Err(RepositoryError::Limit(
+                        "活跃 Coder 已达到全局并发上限".into(),
+                    ));
+                }
+                repository.dispatch_workflow(&request)
+            },
+        )?;
+        if result.created && self.workflow_runtime_enabled {
+            crate::workflow_runtime::start_coder(self, &result)?;
         }
-        Ok(guard)
+        Ok(result)
     }
 
-    fn finish_workflow_mutation(&self, revision: u64) {
-        self.revision.store(revision, Ordering::SeqCst);
-        self.broadcast(protocol::workflow_changed(revision));
-        // Workflow and board mutations share one persisted revision. Board
-        // subscribers need a resync notification when that revision advances,
-        // even though the workflow change does not alter board rows.
-        self.broadcast(protocol::board_changed(revision));
+    pub(crate) fn attach_lease_child(
+        &self,
+        worktree_id: String,
+        run_id: String,
+        lease_epoch: u64,
+        child_pid: u32,
+        child_start_ts: Option<u64>,
+    ) -> Result<(), RpcError> {
+        self.execute(
+            None,
+            ChangeKind::Workflow,
+            |_| Vec::new(),
+            move |repository| {
+                repository
+                    .attach_lease_child(
+                        &worktree_id,
+                        &run_id,
+                        lease_epoch,
+                        child_pid,
+                        child_start_ts,
+                        now_millis(),
+                    )
+                    .map(|_| ())
+            },
+        )
     }
 
-    fn broadcast(&self, event: RpcEvent) {
-        self.subscribers
+    pub(crate) fn assert_worktree_lease(
+        &self,
+        worktree_id: String,
+        run_id: String,
+        lease_epoch: u64,
+    ) -> Result<(), RpcError> {
+        self.execute(
+            None,
+            ChangeKind::None,
+            |_| Vec::new(),
+            move |repository| {
+                repository
+                    .assert_worktree_lease(&worktree_id, &run_id, lease_epoch, now_millis())
+                    .map(|_| ())
+            },
+        )
+    }
+
+    pub(crate) fn record_coder_result(
+        &self,
+        result: CoderResult,
+    ) -> Result<WorkflowTransitionResult, RpcError> {
+        self.execute(
+            None,
+            ChangeKind::Workflow,
+            |result: &WorkflowTransitionResult| result.comms.clone(),
+            move |repository| repository.record_coder_result(&result),
+        )
+    }
+
+    pub(crate) fn record_reviewer_decision(
+        &self,
+        result: ReviewerResult,
+    ) -> Result<WorkflowTransitionResult, RpcError> {
+        self.execute(
+            None,
+            ChangeKind::Workflow,
+            |result: &WorkflowTransitionResult| result.comms.clone(),
+            move |repository| repository.record_reviewer_decision(&result),
+        )
+    }
+
+    pub(crate) fn record_invalid_reviewer_output(
+        &self,
+        run_id: String,
+        lease_epoch: u64,
+        diagnostic: String,
+    ) -> Result<WorkflowTransitionResult, RpcError> {
+        self.execute(
+            None,
+            ChangeKind::Workflow,
+            |result: &WorkflowTransitionResult| result.comms.clone(),
+            move |repository| {
+                repository.record_invalid_reviewer_output_with_diagnostic(
+                    &run_id,
+                    lease_epoch,
+                    now_millis(),
+                    &diagnostic,
+                )
+            },
+        )
+    }
+
+    pub(crate) fn pause_workflow(
+        &self,
+        run_id: String,
+        lease_epoch: u64,
+        reason: String,
+    ) -> Result<WorkflowTransitionResult, RpcError> {
+        self.execute(
+            None,
+            ChangeKind::Workflow,
+            |result: &WorkflowTransitionResult| result.comms.clone(),
+            move |repository| {
+                repository.pause_workflow(&run_id, lease_epoch, &reason, now_millis())
+            },
+        )
+    }
+
+    pub fn set_bot_comm_policy(
+        &self,
+        update: BotCommPolicyUpdate,
+    ) -> Result<BotCommPolicy, RpcError> {
+        self.execute(
+            None,
+            ChangeKind::Workflow,
+            |_| Vec::new(),
+            move |repository| repository.set_bot_comm_policy(&update),
+        )
+    }
+
+    pub fn list_bot_comms(&self, query: BotCommsQuery) -> Result<BotCommsSnapshot, RpcError> {
+        let sequence = Arc::clone(&self.sequence);
+        self.execute(
+            None,
+            ChangeKind::None,
+            |_| Vec::new(),
+            move |repository| {
+                let mut snapshot = repository.list_bot_comms(&query)?;
+                snapshot.seq = sequence.load(Ordering::SeqCst);
+                Ok(snapshot)
+            },
+        )
+    }
+}
+
+impl BoardService {
+    pub fn shutdown(&self) {
+        self.heartbeat_stop.store(true, Ordering::SeqCst);
+        self.worker_stop.store(true, Ordering::SeqCst);
+        if let Ok(workers) = self.workers.lock() {
+            for worker in workers.values() {
+                if let Ok(mut worker) = worker.lock() {
+                    worker.terminate();
+                }
+            }
+        }
+    }
+
+    pub(crate) fn register_worker(
+        &self,
+        key: String,
+        child: Arc<Mutex<crate::process::ManagedChild>>,
+    ) {
+        self.workers
             .lock()
-            .expect("board subscriber lock poisoned")
-            .retain(|subscriber| match subscriber.try_send(event.clone()) {
-                Ok(()) | Err(TrySendError::Full(_)) => true,
-                Err(TrySendError::Disconnected(_)) => false,
-            });
+            .expect("worker registry poisoned")
+            .insert(key, child);
     }
+
+    pub(crate) fn unregister_worker(&self, key: &str) {
+        self.workers
+            .lock()
+            .expect("worker registry poisoned")
+            .remove(key);
+    }
+
+    pub(crate) fn workers_stopping(&self) -> bool {
+        self.worker_stop.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for BoardService {
+    fn drop(&mut self) {
+        if Arc::strong_count(&self.inner) == 1 {
+            self.shutdown();
+        }
+    }
+}
+
+fn start_lease_heartbeat(
+    repository: Arc<Mutex<SqliteBoardRepository>>,
+    writer: Sender<Box<dyn FnOnce() + Send>>,
+    daemon_instance_id: String,
+    stop: Arc<AtomicBool>,
+) {
+    let _ = thread::Builder::new()
+        .name("agentterm-lease-heartbeat".to_string())
+        .spawn(move || {
+            let interval = Duration::from_secs(LEASE_HEARTBEAT_SECS);
+            loop {
+                let started = std::time::Instant::now();
+                while started.elapsed() < interval {
+                    if stop.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(200));
+                }
+                let repository = Arc::clone(&repository);
+                let daemon_instance_id = daemon_instance_id.clone();
+                let (response, receiver) = sync_channel(1);
+                let job = Box::new(move || {
+                    let result = repository
+                        .lock()
+                        .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))
+                        .and_then(|repository| {
+                            repository.renew_daemon_leases_checked(
+                                &daemon_instance_id,
+                                now_millis(),
+                                LEASE_TTL_SECS,
+                                crate::process::process_alive,
+                            )
+                        });
+                    let _ = response.send(result);
+                });
+                if writer.send(job).is_err() || receiver.recv().is_err() {
+                    return;
+                }
+            }
+        });
+}
+
+fn broadcast_change(
+    subscribers: &Mutex<Vec<SyncSender<RpcEvent>>>,
+    sequence: &AtomicU64,
+    change: ChangeKind,
+    revision: u64,
+) {
+    match change {
+        ChangeKind::None => {}
+        ChangeKind::Board => {
+            let seq = sequence.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+            broadcast(subscribers, protocol::board_changed_seq(revision, seq));
+        }
+        ChangeKind::Workflow => {
+            let seq = sequence.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+            broadcast(subscribers, protocol::workflow_changed_seq(revision, seq));
+            let seq = sequence.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+            broadcast(subscribers, protocol::board_changed_seq(revision, seq));
+        }
+    }
+}
+
+fn broadcast(subscribers: &Mutex<Vec<SyncSender<RpcEvent>>>, event: RpcEvent) {
+    subscribers
+        .lock()
+        .expect("board subscriber lock poisoned")
+        .retain(|subscriber| match subscriber.try_send(event.clone()) {
+            Ok(()) | Err(TrySendError::Full(_)) => true,
+            Err(TrySendError::Disconnected(_)) => false,
+        });
 }
 
 pub fn new_state() -> SharedState {
@@ -232,7 +627,7 @@ pub fn capabilities(daemon_id: String) -> Capabilities {
     Capabilities {
         protocol_version: 1,
         daemon_id,
-        schema_version: 1,
+        schema_version: 2,
         features: vec![
             "session/snapshot".to_string(),
             "acp/permissionRespond".to_string(),
@@ -258,6 +653,10 @@ pub fn capabilities(daemon_id: String) -> Capabilities {
             protocol::WORKFLOW_UPSERT.to_string(),
             protocol::WORKFLOW_ADVANCE.to_string(),
             protocol::WORKFLOW_CHANGED.to_string(),
+            protocol::WORKFLOW_DISPATCH.to_string(),
+            protocol::WORKFLOW_SET_COMM_POLICY.to_string(),
+            protocol::BOT_COMMS_LIST.to_string(),
+            protocol::BOT_COMMS_APPENDED.to_string(),
         ],
         max_rpc_bytes: agentterm_core::limits::MAX_RPC_BYTES,
         max_event_bytes: agentterm_core::limits::MAX_EVENT_BYTES,
@@ -312,7 +711,7 @@ pub fn handle_with_board(
             board_result(board, |service| service.snapshot().map(RpcResult::Board))
         }
         protocol::BOARD_TASK_CREATE => board_result(board, |service| {
-            create_task(&request.params, service).map(RpcResult::Board)
+            create_task(&request.params, service, daemon_id).map(RpcResult::Board)
         }),
         protocol::BOARD_WORKTREE_ATTACH => board_result(board, |service| {
             attach_worktree(&request.params, service).map(RpcResult::Board)
@@ -377,6 +776,30 @@ pub fn handle_with_board(
                 )
                 .map(RpcResult::Workflow)
         }),
+        protocol::WORKFLOW_DISPATCH => board_result(board, |service| {
+            let params: WorkflowDispatchParams = parse_params(&request.params)?;
+            let mut dispatch = params.dispatch;
+            dispatch.daemon_instance_id = daemon_id.to_string();
+            if dispatch.now == 0 {
+                dispatch.now = now_millis();
+            }
+            let dispatch = ensure_dispatch_worktree(dispatch, service)?;
+            service
+                .dispatch_workflow(dispatch)
+                .map(RpcResult::WorkflowDispatch)
+        }),
+        protocol::WORKFLOW_SET_COMM_POLICY => board_result(board, |service| {
+            let params: BotCommPolicyParams = parse_params(&request.params)?;
+            let mut update = params.update;
+            update.now = now_millis();
+            service
+                .set_bot_comm_policy(update)
+                .map(RpcResult::BotCommPolicy)
+        }),
+        protocol::BOT_COMMS_LIST => board_result(board, |service| {
+            let query: BotCommsQuery = parse_params(&request.params)?;
+            service.list_bot_comms(query).map(RpcResult::BotComms)
+        }),
         _ => Err(protocol::error(
             "METHOD_NOT_FOUND",
             "控制面不支持该方法",
@@ -406,6 +829,9 @@ fn repository_error(error: RepositoryError) -> RpcError {
     match error {
         RepositoryError::LeaseConflict => {
             protocol::error("CONFLICT", "Worktree 已被其他写者租约占用", false)
+        }
+        RepositoryError::StaleLease => {
+            protocol::error("ERR_STALE_LEASE", "Worktree 租约 epoch 已过期", false)
         }
         RepositoryError::Conflict(message) => protocol::error("CONFLICT", message, false),
         RepositoryError::StaleRevision => protocol::error(
@@ -555,6 +981,18 @@ struct WorkflowAdvanceParams {
     edge_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkflowDispatchParams {
+    dispatch: WorkflowDispatch,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BotCommPolicyParams {
+    update: BotCommPolicyUpdate,
+}
+
 fn workflow_read_binding(binding: &WorkflowBinding) -> WorkflowReadBinding {
     WorkflowReadBinding {
         project_id: binding.project_id.clone(),
@@ -575,9 +1013,109 @@ fn invalid_params(message: &str) -> RpcError {
     protocol::error("INVALID_PARAMS", message, false)
 }
 
+fn ensure_dispatch_worktree(
+    mut dispatch: WorkflowDispatch,
+    board: &BoardService,
+) -> Result<WorkflowDispatch, RpcError> {
+    if !dispatch.worktree_id.trim().is_empty() {
+        return Ok(dispatch);
+    }
+    let snapshot = board.snapshot()?;
+    let task = snapshot
+        .tasks
+        .iter()
+        .find(|task| task.id == dispatch.task_id)
+        .ok_or_else(|| protocol::error("NOT_FOUND", "任务不存在", false))?;
+    if let Some(worktree) = snapshot
+        .worktrees
+        .iter()
+        .find(|worktree| worktree.task_id == task.id && !worktree.archived)
+    {
+        dispatch.worktree_id = worktree.id.clone();
+        return Ok(dispatch);
+    }
+
+    let project_root = canonical_project_root(&task.project_id)?;
+    let short_hash = hex_prefix(&format!("{}:{}", dispatch.issue_id, task.id), 12);
+    let worktree_root = crate::process::short_path(&project_root)
+        .join(".agentterm")
+        .join("wt");
+    for directory in [project_root.join(".agentterm"), worktree_root.clone()] {
+        if directory.exists() {
+            let metadata = fs::symlink_metadata(&directory)
+                .map_err(|_| invalid_params("Worktree 根目录无法访问"))?;
+            if metadata.file_type().is_symlink() || is_reparse_point(&metadata) {
+                return Err(invalid_params(
+                    "Worktree 根目录不能包含符号链接或 reparse point",
+                ));
+            }
+        } else {
+            fs::create_dir(&directory).map_err(|error| {
+                protocol::error("INTERNAL", format!("无法创建 Worktree 目录：{error}"), true)
+            })?;
+        }
+    }
+    let worktree_path = worktree_root.join(&short_hash);
+    if !worktree_path.join(".git").exists() {
+        let branch = format!("agentterm/{short_hash}");
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&project_root)
+            .args(["-c", "core.longpaths=true", "worktree", "add", "-b"])
+            .arg(&branch)
+            .arg(&worktree_path)
+            .arg("HEAD")
+            .output()
+            .map_err(|error| {
+                protocol::error("INTERNAL", format!("无法启动 git worktree：{error}"), true)
+            })?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            return Err(protocol::error(
+                "WORKTREE_CREATE_FAILED",
+                if detail.is_empty() {
+                    "无法创建独立 Worktree".into()
+                } else {
+                    detail
+                },
+                false,
+            ));
+        }
+    }
+    let canonical = fs::canonicalize(&worktree_path)
+        .map_err(|_| invalid_params("新 Worktree 目录不存在或无法访问"))?;
+    if !canonical.starts_with(&project_root) {
+        return Err(invalid_params("Worktree 路径超出项目目录"));
+    }
+    let worktree_id = format!("wt-{short_hash}");
+    let record = WorktreeRecord {
+        id: worktree_id.clone(),
+        task_id: task.id.clone(),
+        path: canonical.to_string_lossy().into_owned(),
+        branch: format!("agentterm/{short_hash}"),
+        writer_lease_id: None,
+        archived: false,
+    };
+    board.mutate(None, move |repository| repository.attach_worktree(&record))?;
+    dispatch.worktree_id = worktree_id;
+    Ok(dispatch)
+}
+
+fn hex_prefix(value: &str, length: usize) -> String {
+    let digest = Sha256::digest(value.as_bytes());
+    digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>()
+        .chars()
+        .take(length)
+        .collect()
+}
+
 fn create_task(
     params: &serde_json::Value,
     board: &BoardService,
+    daemon_id: &str,
 ) -> Result<BoardSnapshot, RpcError> {
     let params: TaskCreateParams = parse_params(params)?;
     let mut task = params.task;
@@ -599,10 +1137,82 @@ fn create_task(
     task.writer_lease_id = None;
     task.created_at = now;
     task.updated_at = now;
-    board.mutate(params.expected_revision, |repository| {
+    let task_id = task.id.clone();
+    board.mutate(params.expected_revision, move |repository| {
         repository.create_task(&task)
     })?;
-    board.snapshot()
+    let snapshot = board.snapshot()?;
+    if let Some(task) = snapshot
+        .tasks
+        .iter()
+        .find(|task| task.id == task_id)
+        .cloned()
+    {
+        let dispatch_board = board.clone();
+        let daemon_id = daemon_id.to_owned();
+        let failure_id = task.id.clone();
+        if let Err(error) = thread::Builder::new()
+            .name(format!("agentterm-dispatch-{}", task_id))
+            .spawn(move || auto_dispatch_todo(&dispatch_board, &task, &daemon_id))
+        {
+            let event = TaskEvent {
+                id: None,
+                task_id: failure_id,
+                worktree_id: None,
+                attempt_id: None,
+                kind: "WorkflowDispatchFailed".into(),
+                payload: format!("无法启动异步派发线程：{error}"),
+                created_at: now_millis(),
+            };
+            let _ = board.mutate(None, move |repository| repository.append_event(&event));
+        }
+    }
+    Ok(snapshot)
+}
+
+fn auto_dispatch_todo(board: &BoardService, task: &BoardTask, daemon_id: &str) {
+    let Ok(project_root) = canonical_project_root(&task.project_id) else {
+        return;
+    };
+    let in_git_worktree = Command::new("git")
+        .arg("-C")
+        .arg(&project_root)
+        .args([
+            "-c",
+            "core.longpaths=true",
+            "rev-parse",
+            "--is-inside-work-tree",
+        ])
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !in_git_worktree {
+        return;
+    }
+    let dispatch = WorkflowDispatch {
+        run_id: String::new(),
+        issue_id: task.id.clone(),
+        task_id: task.id.clone(),
+        worktree_id: String::new(),
+        daemon_instance_id: daemon_id.to_owned(),
+        budgets: Default::default(),
+        child_pid: None,
+        child_start_ts: None,
+        now: now_millis(),
+    };
+    let result = ensure_dispatch_worktree(dispatch, board)
+        .and_then(|dispatch| board.dispatch_workflow(dispatch));
+    if let Err(error) = result {
+        let event = TaskEvent {
+            id: None,
+            task_id: task.id.clone(),
+            worktree_id: None,
+            attempt_id: None,
+            kind: "WorkflowDispatchFailed".into(),
+            payload: error.message,
+            created_at: now_millis(),
+        };
+        let _ = board.mutate(None, move |repository| repository.append_event(&event));
+    }
 }
 
 fn attach_worktree(
@@ -630,7 +1240,7 @@ fn attach_worktree(
     worktree.path = worktree_path.to_string_lossy().into_owned();
     worktree.writer_lease_id = None;
     worktree.archived = false;
-    board.mutate(params.expected_revision, |repository| {
+    board.mutate(params.expected_revision, move |repository| {
         repository.attach_worktree(&worktree)
     })?;
     board.snapshot()
@@ -705,7 +1315,7 @@ fn acquire_lease(
     board: &BoardService,
 ) -> Result<BoardSnapshot, RpcError> {
     let params: LeaseParams = parse_params(params)?;
-    board.mutate(params.expected_revision, |repository| {
+    board.mutate(params.expected_revision, move |repository| {
         repository.acquire_writer_lease(&params.worktree_id, &params.lease_id)
     })?;
     board.snapshot()
@@ -716,7 +1326,7 @@ fn release_lease(
     board: &BoardService,
 ) -> Result<BoardSnapshot, RpcError> {
     let params: LeaseParams = parse_params(params)?;
-    board.mutate(params.expected_revision, |repository| {
+    board.mutate(params.expected_revision, move |repository| {
         repository.release_writer_lease(&params.worktree_id, &params.lease_id)
     })?;
     board.snapshot()
@@ -730,7 +1340,7 @@ fn start_attempt(
     let mut attempt = params.attempt;
     attempt.started_at = now_millis();
     attempt.ended_at = None;
-    board.mutate(params.expected_revision, |repository| {
+    board.mutate(params.expected_revision, move |repository| {
         repository.start_attempt(&attempt, params.lease_id.as_deref())
     })?;
     board.snapshot()
@@ -738,7 +1348,7 @@ fn start_attempt(
 
 fn steer(params: &serde_json::Value, board: &BoardService) -> Result<BoardSnapshot, RpcError> {
     let params: SteerParams = parse_params(params)?;
-    board.mutate(params.expected_revision, |repository| {
+    board.mutate(params.expected_revision, move |repository| {
         repository.steer(
             &params.input.task_id,
             &params.input.worktree_id,
@@ -758,7 +1368,7 @@ fn add_comment(
     let params: CommentAddParams = parse_params(params)?;
     let mut comment = params.comment;
     comment.created_at = now_millis();
-    board.mutate(params.expected_revision, |repository| {
+    board.mutate(params.expected_revision, move |repository| {
         repository.add_review_comment(&comment)
     })?;
     board.snapshot()
@@ -769,7 +1379,7 @@ fn reviewer_decision(
     board: &BoardService,
 ) -> Result<BoardSnapshot, RpcError> {
     let params: ReviewerDecisionParams = parse_params(params)?;
-    board.mutate(params.expected_revision, |repository| {
+    board.mutate(params.expected_revision, move |repository| {
         repository.reviewer_decision(
             &params.input.task_id,
             params.input.passed,
@@ -785,7 +1395,7 @@ fn human_finalize(
     board: &BoardService,
 ) -> Result<BoardSnapshot, RpcError> {
     let params: HumanFinalizeParams = parse_params(params)?;
-    board.mutate(params.expected_revision, |repository| {
+    board.mutate(params.expected_revision, move |repository| {
         repository.human_finalize_done(&params.task_id, now_millis())
     })?;
     board.snapshot()
@@ -798,7 +1408,7 @@ fn append_event(
     let params: AppendEventParams = parse_params(params)?;
     let mut event = params.event;
     event.created_at = now_millis();
-    board.mutate(params.expected_revision, |repository| {
+    board.mutate(params.expected_revision, move |repository| {
         repository.append_event(&event)
     })?;
     board.snapshot()
@@ -1109,6 +1719,7 @@ mod tests {
     use serde_json::json;
     use std::fs;
     use std::path::PathBuf;
+    use std::process::Command;
 
     fn board_fixture(label: &str) -> (PathBuf, BoardService) {
         let root = std::env::temp_dir().join(format!(
@@ -1117,9 +1728,10 @@ mod tests {
             super::now_millis()
         ));
         fs::create_dir_all(root.join("worktree")).unwrap();
-        let board = BoardService::open(
+        let board = BoardService::open_test(
             &root.join("agentterm-board.sqlite3"),
             &root.join("agentterm-board-snapshot.json"),
+            "daemon-test",
         )
         .unwrap();
         (root, board)
@@ -1147,6 +1759,132 @@ mod tests {
             Some(board),
             "daemon-test",
         )
+    }
+
+    #[test]
+    fn todo_creation_allocates_a_worktree_and_dispatches_idempotently() {
+        let project = temp_board_project("todo-auto");
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&project)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        git(&["init"]);
+        git(&["config", "user.email", "agentterm@example.test"]);
+        git(&["config", "user.name", "AgentTerm Test"]);
+        fs::write(project.join("README.md"), "test\n").unwrap();
+        git(&["add", "README.md"]);
+        git(&["commit", "-m", "initial"]);
+
+        let (_root, board) = board_fixture("todo-auto");
+        let mut task = new_task(&project.to_string_lossy());
+        task.id = "task-auto".into();
+        let response = board_request(&board, protocol::BOARD_TASK_CREATE, json!({ "task": task }));
+        assert!(response.error.is_none(), "{:?}", response.error);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let listed = loop {
+            let snapshot = board.snapshot().unwrap();
+            let listed = board
+                .list_bot_comms(agentterm_core::automation::BotCommsQuery {
+                    issue_id: Some("task-auto".into()),
+                    ..Default::default()
+                })
+                .unwrap();
+            if snapshot.worktrees.len() == 1 && listed.runs.len() == 1 {
+                break listed;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{:?}",
+                snapshot.task_events
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(listed.runs.len(), 1);
+    }
+
+    #[test]
+    fn automation_rpc_is_idempotent_and_broadcasts_only_committed_changes() {
+        let (_root, board) = board_fixture("automation-rpc");
+        let mut task = new_task("project");
+        task.id = "task-1".into();
+        board.repository.lock().unwrap().create_task(&task).unwrap();
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .attach_worktree(&WorktreeRecord {
+                id: "worktree-1".into(),
+                task_id: "task-1".into(),
+                path: "/tmp/automation-worktree".into(),
+                branch: "automation".into(),
+                writer_lease_id: None,
+                archived: false,
+            })
+            .unwrap();
+        board.revision.store(2, std::sync::atomic::Ordering::SeqCst);
+        let events = board.subscribe();
+        let dispatch = json!({
+            "dispatch": {
+                "issueId": "issue-1",
+                "taskId": "task-1",
+                "worktreeId": "worktree-1",
+                "daemonInstanceId": "daemon-test",
+                "now": 1000
+            }
+        });
+        let first = board_request(&board, protocol::WORKFLOW_DISPATCH, dispatch.clone());
+        assert!(first.error.is_none(), "{:?}", first.error);
+        assert_eq!(first.result.unwrap()["value"]["created"], true);
+        let duplicate = board_request(&board, protocol::WORKFLOW_DISPATCH, dispatch);
+        assert_eq!(duplicate.result.unwrap()["value"]["created"], false);
+
+        let policy = board_request(
+            &board,
+            protocol::WORKFLOW_SET_COMM_POLICY,
+            json!({
+                "update": {
+                    "fromRole": "REVIEWER_SNAPSHOT",
+                    "toRole": "CODER",
+                    "edgeType": "review_loop",
+                    "allowed": false
+                }
+            }),
+        );
+        assert!(policy.error.is_none(), "{:?}", policy.error);
+        let listed = board_request(
+            &board,
+            protocol::BOT_COMMS_LIST,
+            json!({ "issueId": "issue-1" }),
+        );
+        let value = listed.result.unwrap()["value"].clone();
+        assert_eq!(value["runs"].as_array().unwrap().len(), 1);
+        assert_eq!(value["comms"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            value["policies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["fromRole"] == "REVIEWER_SNAPSHOT" && item["toRole"] == "CODER")
+                .unwrap()["allowed"],
+            false
+        );
+
+        let events = events.try_iter().collect::<Vec<_>>();
+        let sequences = events
+            .iter()
+            .map(|event| event.params["seq"].as_u64().unwrap())
+            .collect::<Vec<_>>();
+        assert!(sequences.windows(2).all(|pair| pair[1] > pair[0]));
+        assert!(
+            events
+                .iter()
+                .any(|event| event.method == protocol::BOT_COMMS_APPENDED)
+        );
     }
 
     fn board_snapshot(response: RpcResponse) -> BoardSnapshot {
@@ -1213,9 +1951,11 @@ mod tests {
         let (_root, board) = board_fixture("workflow-rpc");
         let mut task = new_task("project");
         task.id = "task-1".into();
-        board.repository.create_task(&task).unwrap();
+        board.repository.lock().unwrap().create_task(&task).unwrap();
         board
             .repository
+            .lock()
+            .unwrap()
             .attach_worktree(&WorktreeRecord {
                 id: "w1".into(),
                 task_id: "task-1".into(),

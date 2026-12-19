@@ -1,0 +1,118 @@
+export type WorkflowRunStatus =
+  | "QUEUED"
+  | "RUNNING"
+  | "WAITING_APPROVAL"
+  | "PAUSED"
+  | "INTERRUPTED"
+  | "DONE"
+  | "FAILED";
+
+export type BotCommEdgeType =
+  "handoff" | "parallel" | "merge" | "review_loop" | "interjection" | "system";
+
+export type BotCommDeliveryStatus =
+  "QUEUED" | "DELIVERED" | "BLOCKED_POLICY" | "FAILED" | "SUPERSEDED";
+
+export type WorkflowRun = {
+  id: string;
+  issueId: string;
+  taskId: string;
+  worktreeId: string | null;
+  status: WorkflowRunStatus;
+  currentLoop: number;
+  maxLoops: number;
+  currentTurns: number;
+  maxTurns: number;
+  maxWallSecs: number;
+  startedAt: number;
+  updatedAt: number;
+  lastDiffSha: string | null;
+  pauseReason: string | null;
+  consecutiveNonzeroExits: number;
+  noopDiffCount: number;
+  decisionRepairAttempts: number;
+};
+
+export type BotComm = {
+  commId: string;
+  runId: string;
+  issueId: string;
+  fromActor: string;
+  toActor: string;
+  edgeType: BotCommEdgeType;
+  loopIndex: number;
+  deliveryStatus: BotCommDeliveryStatus;
+  idempotencyKey: string;
+  payloadJson: string;
+  createdAt: number;
+  deliveredAt: number | null;
+};
+
+export type BotCommPolicy = {
+  fromRole: string;
+  toRole: string;
+  edgeType: BotCommEdgeType;
+  allowed: boolean;
+  updatedAt: number;
+};
+
+export type WorktreeLease = {
+  worktreeId: string;
+  issueId: string;
+  runId: string;
+  leaseEpoch: number;
+  ownerRole: "CODER" | "REVIEWER_SNAPSHOT" | "HUMAN";
+  daemonInstanceId: string;
+  childPid: number | null;
+  childStartTs: number | null;
+  acquiredAt: number;
+  heartbeatAt: number;
+  expiresAt: number;
+};
+
+export type BotCommsSnapshot = {
+  revision: number;
+  seq: number;
+  comms: BotComm[];
+  policies: BotCommPolicy[];
+  runs: WorkflowRun[];
+};
+
+export type WorkflowDispatchResult = {
+  run: WorkflowRun;
+  lease: WorktreeLease;
+  created: boolean;
+  comms: BotComm[];
+};
+
+export type BotCommsQuery = {
+  runId?: string;
+  issueId?: string;
+  limit?: number;
+};
+
+export type BotCommsAppendedEvent = {
+  revision: number | null;
+  seq: number | null;
+  resync: boolean;
+  comm: BotComm | null;
+};
+
+export const BOT_COMM_EDGE_LABELS: Record<BotCommEdgeType, string> = {
+  handoff: "交接",
+  parallel: "并行",
+  merge: "合并",
+  review_loop: "审查回环",
+  interjection: "人工介入",
+  system: "系统",
+};
+
+export const WORKFLOW_RUN_STATUS_LABELS: Record<WorkflowRunStatus, string> = {
+  QUEUED: "排队",
+  RUNNING: "运行中",
+  WAITING_APPROVAL: "等待人工",
+  PAUSED: "已暂停",
+  INTERRUPTED: "已中断",
+  DONE: "已完成",
+  FAILED: "失败",
+};

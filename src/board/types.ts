@@ -4,7 +4,7 @@ export type BoardStatus =
 export type AttemptRole = "Planner" | "Coder" | "Reviewer";
 
 export type AttemptStatus =
-  "Running" | "Reported" | "Failed" | "Blocked" | "Exited";
+  "Running" | "Reported" | "Failed" | "Blocked" | "Exited" | "Interrupted";
 
 export type BoardTask = {
   id: string;
@@ -65,6 +65,7 @@ export type ReviewComment = {
 };
 
 export type BoardSnapshot = {
+  revision: number;
   schemaVersion: number;
   tasks: BoardTask[];
   worktrees: WorktreeRecord[];

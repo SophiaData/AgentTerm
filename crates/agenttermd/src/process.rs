@@ -1,0 +1,412 @@
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+
+pub struct ManagedChild {
+    child: Child,
+    start_ts: Option<u64>,
+    reaped: bool,
+    #[cfg(windows)]
+    job: JobHandle,
+}
+
+impl ManagedChild {
+    pub fn spawn(command: &mut Command) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let child = command.spawn()?;
+        let start_ts = process_start_ts(child.id());
+        #[cfg(windows)]
+        let job = match JobHandle::attach(&child) {
+            Ok(job) => job,
+            Err(error) => {
+                let mut child = child;
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
+        Ok(Self {
+            child,
+            start_ts,
+            reaped: false,
+            #[cfg(windows)]
+            job,
+        })
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    pub fn start_ts(&self) -> Option<u64> {
+        self.start_ts
+    }
+
+    pub fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
+        let status = self.child.wait()?;
+        self.reaped = true;
+        Ok(status)
+    }
+
+    pub fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
+        let status = self.child.try_wait()?;
+        if status.is_some() {
+            self.reaped = true;
+        }
+        Ok(status)
+    }
+
+    pub fn terminate(&mut self) {
+        if self.reaped {
+            return;
+        }
+        #[cfg(windows)]
+        unsafe {
+            windows_sys::Win32::System::JobObjects::TerminateJobObject(self.job.0, 1);
+        }
+        #[cfg(unix)]
+        if valid_process_group_id(self.child.id()) {
+            unsafe {
+                libc::kill(-(self.child.id() as i32), libc::SIGKILL);
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = self.child.kill();
+        }
+    }
+}
+
+impl Drop for ManagedChild {
+    fn drop(&mut self) {
+        if self.reaped {
+            return;
+        }
+        match self.child.try_wait() {
+            Ok(Some(_)) => self.reaped = true,
+            Ok(None) => {
+                self.terminate();
+                let _ = self.child.wait();
+                self.reaped = true;
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+#[cfg(windows)]
+struct JobHandle(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+unsafe impl Send for JobHandle {}
+
+#[cfg(windows)]
+impl JobHandle {
+    fn attach(child: &Child) -> io::Result<Self> {
+        use std::mem::size_of;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        };
+
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = Self(handle);
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let configured = unsafe {
+            SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if configured == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let assigned = unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle() as _) };
+        if assigned == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for JobHandle {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+pub fn pid_alive(pid: u32, start_ts: u64) -> bool {
+    if !process_alive(pid) {
+        return false;
+    }
+    start_ts == 0 || process_start_ts(pid).is_none_or(|actual| actual.abs_diff(start_ts) <= 20)
+}
+
+#[cfg(windows)]
+pub fn stop_orphan(pid: u32, start_ts: u64) -> bool {
+    use std::thread;
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+
+    if !process_alive(pid) {
+        return true;
+    }
+    if start_ts != 0 && process_start_ts(pid).is_some_and(|actual| actual.abs_diff(start_ts) > 20) {
+        return true;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+    if handle.is_null() {
+        return !process_alive(pid);
+    }
+    let _ = unsafe { TerminateProcess(handle, 1) };
+    unsafe {
+        CloseHandle(handle);
+    }
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while process_alive(pid) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    !process_alive(pid)
+}
+
+#[cfg(unix)]
+pub fn stop_orphan(pid: u32, start_ts: u64) -> bool {
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    if !valid_process_group_id(pid) || !process_group_alive(pid) {
+        return true;
+    }
+    if start_ts != 0
+        && process_alive(pid)
+        && process_start_ts(pid).is_some_and(|actual| actual.abs_diff(start_ts) > 20)
+    {
+        return true;
+    }
+    let group = -(pid as i32);
+    unsafe {
+        libc::kill(group, libc::SIGTERM);
+    }
+    let graceful = Instant::now() + Duration::from_millis(500);
+    while process_group_alive(pid) && Instant::now() < graceful {
+        thread::sleep(Duration::from_millis(20));
+    }
+    if process_group_alive(pid) {
+        unsafe {
+            libc::kill(group, libc::SIGKILL);
+        }
+        let forced = Instant::now() + Duration::from_secs(1);
+        while process_group_alive(pid) && Instant::now() < forced {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    !process_group_alive(pid)
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn stop_orphan(_: u32, _: u64) -> bool {
+    true
+}
+
+#[cfg(windows)]
+pub(crate) fn process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    let mut exit_code = 0;
+    let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
+    unsafe {
+        CloseHandle(handle);
+    }
+    ok != 0 && exit_code == STILL_ACTIVE as u32
+}
+
+#[cfg(windows)]
+fn process_start_ts(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let mut created = FILETIME::default();
+    let mut exited = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    let ok = unsafe { GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) };
+    unsafe {
+        CloseHandle(handle);
+    }
+    if ok == 0 {
+        return None;
+    }
+    let ticks = u64::from(created.dwLowDateTime) | (u64::from(created.dwHighDateTime) << 32);
+    ticks
+        .checked_div(10_000)
+        .and_then(|millis| millis.checked_sub(11_644_473_600_000))
+}
+
+#[cfg(unix)]
+pub(crate) fn process_alive(pid: u32) -> bool {
+    if !valid_process_group_id(pid) {
+        return false;
+    }
+    let result = unsafe { libc::kill(pid as i32, 0) };
+    result == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(unix)]
+fn process_group_alive(pid: u32) -> bool {
+    if !valid_process_group_id(pid) {
+        return false;
+    }
+    let result = unsafe { libc::kill(-(pid as i32), 0) };
+    result == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(unix)]
+fn valid_process_group_id(pid: u32) -> bool {
+    pid != 0 && pid <= i32::MAX as u32
+}
+
+#[cfg(all(unix, target_os = "linux"))]
+fn process_start_ts(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let fields = stat
+        .rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .collect::<Vec<_>>();
+    let ticks = fields.get(19)?.parse::<u64>().ok()?;
+    let uptime = std::fs::read_to_string("/proc/stat").ok()?;
+    let boot_seconds = uptime
+        .lines()
+        .find_map(|line| line.strip_prefix("btime "))?
+        .trim()
+        .parse::<u64>()
+        .ok()?;
+    let clock_ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    if clock_ticks <= 0 {
+        return None;
+    }
+    Some(
+        boot_seconds
+            .saturating_mul(1_000)
+            .saturating_add(ticks.saturating_mul(1_000) / clock_ticks as u64),
+    )
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn process_start_ts(_: u32) -> Option<u64> {
+    None
+}
+
+#[cfg(windows)]
+pub fn short_path(path: &Path) -> PathBuf {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+    let text = path.to_string_lossy();
+    let normalized = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        text.into_owned()
+    };
+    let input = Path::new(&normalized)
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect::<Vec<_>>();
+    let required = unsafe { GetShortPathNameW(input.as_ptr(), std::ptr::null_mut(), 0) };
+    if required == 0 {
+        return path.to_path_buf();
+    }
+    let mut output = vec![0_u16; required as usize];
+    let written = unsafe { GetShortPathNameW(input.as_ptr(), output.as_mut_ptr(), required) };
+    if written == 0 {
+        return path.to_path_buf();
+    }
+    output.truncate(written as usize);
+    PathBuf::from(OsString::from_wide(&output))
+}
+
+#[cfg(not(windows))]
+pub fn short_path(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn dropping_a_managed_child_terminates_its_process_scope() {
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("cmd");
+            command.args(["/C", "ping -n 30 127.0.0.1 >NUL"]);
+            command
+        } else {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "sleep 30"]);
+            command
+        };
+        let child = ManagedChild::spawn(&mut command).unwrap();
+        let pid = child.pid();
+        let start_ts = child.start_ts().unwrap_or(0);
+        assert!(pid_alive(pid, start_ts));
+        drop(child);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && pid_alive(pid, start_ts) {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(!pid_alive(pid, start_ts));
+    }
+
+    #[test]
+    fn startup_recovery_can_stop_an_orphan_process_scope() {
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("cmd");
+            command.args(["/C", "ping -n 30 127.0.0.1 >NUL"]);
+            command
+        } else {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "sleep 30"]);
+            command
+        };
+        let child = ManagedChild::spawn(&mut command).unwrap();
+        let pid = child.pid();
+        let start_ts = child.start_ts().unwrap_or(0);
+        assert!(stop_orphan(pid, start_ts));
+        assert!(!pid_alive(pid, start_ts));
+        drop(child);
+    }
+}

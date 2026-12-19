@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::automation::{BotComm, BotCommPolicy, BotCommsSnapshot, WorkflowDispatchResult};
 use crate::model::{ApprovalRequest, ApprovalResponse, Capabilities, Host, SessionSnapshot};
 use crate::repository::BoardSnapshot;
 use crate::workflow::WorkflowSnapshot;
@@ -22,6 +23,10 @@ pub const WORKFLOW_SNAPSHOT: &str = "workflow/snapshot";
 pub const WORKFLOW_UPSERT: &str = "workflow/upsert";
 pub const WORKFLOW_ADVANCE: &str = "workflow/advance";
 pub const WORKFLOW_CHANGED: &str = "workflow/changed";
+pub const WORKFLOW_DISPATCH: &str = "workflow.dispatch";
+pub const WORKFLOW_SET_COMM_POLICY: &str = "workflow.set_comm_policy";
+pub const BOT_COMMS_LIST: &str = "bot_comms.list";
+pub const BOT_COMMS_APPENDED: &str = "bot_comms/appended";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RpcRequest {
@@ -69,6 +74,10 @@ pub enum RpcResult {
     Board(BoardSnapshot),
     BoardExport(String),
     Workflow(WorkflowSnapshot),
+    WorkflowDispatch(WorkflowDispatchResult),
+    BotComms(BotCommsSnapshot),
+    BotComm(BotComm),
+    BotCommPolicy(BotCommPolicy),
     Empty,
 }
 
@@ -104,19 +113,31 @@ pub fn error(code: &str, message: impl Into<String>, retryable: bool) -> RpcErro
     }
 }
 
-pub fn board_changed(revision: u64) -> RpcEvent {
+pub fn board_changed_seq(revision: u64, seq: u64) -> RpcEvent {
     RpcEvent {
         jsonrpc: "2.0".to_string(),
         method: BOARD_CHANGED.to_string(),
-        params: serde_json::json!({ "revision": revision }),
+        params: serde_json::json!({ "revision": revision, "seq": seq }),
     }
 }
 
-pub fn workflow_changed(revision: u64) -> RpcEvent {
+pub fn workflow_changed_seq(revision: u64, seq: u64) -> RpcEvent {
     RpcEvent {
         jsonrpc: "2.0".to_string(),
         method: WORKFLOW_CHANGED.to_string(),
-        params: serde_json::json!({ "revision": revision }),
+        params: serde_json::json!({ "revision": revision, "seq": seq }),
+    }
+}
+
+pub fn bot_comm_appended(comm: BotComm, revision: u64, seq: u64) -> RpcEvent {
+    RpcEvent {
+        jsonrpc: "2.0".to_string(),
+        method: BOT_COMMS_APPENDED.to_string(),
+        params: serde_json::json!({
+            "revision": revision,
+            "seq": seq,
+            "comm": comm
+        }),
     }
 }
 
