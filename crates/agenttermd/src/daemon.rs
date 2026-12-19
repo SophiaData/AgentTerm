@@ -24,8 +24,9 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     }
     let lock_path = storage::lock_path().map_err(|error| error.to_string())?;
     let board_directory = storage::data_dir().map_err(|error| error.to_string())?;
-    let (_instance, board) = acquire_instance_and_board(&lock_path, &board_directory)?;
     let token = storage::random_token().map_err(|error| error.to_string())?;
+    let daemon_id = storage::daemon_id(&token);
+    let (_instance, board) = acquire_instance_and_board(&lock_path, &board_directory, &daemon_id)?;
     storage::write_token(&token_path, &token).map_err(|error| error.to_string())?;
     let listener = TcpListener::bind((options.bind.as_str(), options.port))
         .map_err(|error| format!("无法监听控制面：{error}"))?;
@@ -38,7 +39,6 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         &address.port().to_string(),
     )
     .map_err(|error| error.to_string())?;
-    let daemon_id = storage::daemon_id(&token);
     let state = rpc::new_state();
     let mut saved =
         storage::load_state().map_err(|error| format!("无法恢复 daemon 状态：{error}"))?;
@@ -60,6 +60,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
 fn acquire_instance_and_board(
     lock_path: &std::path::Path,
     board_directory: &std::path::Path,
+    daemon_instance_id: &str,
 ) -> Result<(InstanceLock, Arc<BoardService>), String> {
     let instance = InstanceLock::acquire(lock_path).map_err(|error| {
         if error.kind() == io::ErrorKind::WouldBlock
@@ -74,6 +75,7 @@ fn acquire_instance_and_board(
         BoardService::open(
             &board_directory.join("agentterm-board.sqlite3"),
             &board_directory.join("agentterm-board-snapshot.json"),
+            daemon_instance_id,
         )
         .map_err(|error| format!("无法打开 SQLite 看板：{error}"))?,
     );
@@ -152,6 +154,7 @@ fn serve(
     let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     loop {
         if rpc::stopping(&state) {
+            board.shutdown();
             return Ok(());
         }
         match listener.accept() {
@@ -185,7 +188,10 @@ fn serve(
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(25))
             }
-            Err(error) => return Err(format!("控制面监听失败：{error}")),
+            Err(error) => {
+                board.shutdown();
+                return Err(format!("控制面监听失败：{error}"));
+            }
         }
     }
 }
@@ -560,6 +566,7 @@ mod tests {
         let board = BoardService::open(
             &root.join("agentterm-board.sqlite3"),
             &root.join("agentterm-board-snapshot.json"),
+            "daemon-test",
         )
         .unwrap();
         (root, Arc::new(board))
@@ -626,9 +633,9 @@ mod tests {
         assert!(!database.exists());
         {
             let (_instance, _board) =
-                acquire_instance_and_board(&lock_path, &board_directory).unwrap();
+                acquire_instance_and_board(&lock_path, &board_directory, "daemon-test").unwrap();
             assert!(database.exists());
-            let error = acquire_instance_and_board(&lock_path, &board_directory)
+            let error = acquire_instance_and_board(&lock_path, &board_directory, "daemon-test")
                 .err()
                 .unwrap();
             assert!(error.contains("已有 agenttermd 实例正在运行"), "{error}");

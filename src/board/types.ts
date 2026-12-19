@@ -4,7 +4,7 @@ export type BoardStatus =
 export type AttemptRole = "Planner" | "Coder" | "Reviewer";
 
 export type AttemptStatus =
-  "Running" | "Reported" | "Failed" | "Blocked" | "Exited";
+  "Running" | "Reported" | "Failed" | "Blocked" | "Exited" | "Interrupted";
 
 export type BoardTask = {
   id: string;

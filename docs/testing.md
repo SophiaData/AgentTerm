@@ -1259,6 +1259,28 @@ CI44664995322绑定e24ecfdd：13项检查通过，Linux后端120/Windows后端11
 
 此切片不关闭#6/#12或M4。正常托盘退出、Mac原生、真实CLI权限、运行中停止/接续与外部作业撤销仍NOT RUN/未实现。下一项先实现启动意图、实际启动身份和停止确认，并测试崩溃窗口、残留、重复请求和迟到回报；未知状态继续占用。
 
+## v2.0 PR 2 自动化回归（2026-12-19）
+
+### 已执行命令
+
+- `cargo test --workspace`：通过；Tauri 324 passed / 4 ignored，`agentterm-core` 34 passed，TUI 18 passed，`agenttermd` 25 passed。
+- `pnpm run typecheck`：通过。
+- `pnpm run lint`：通过。
+- `pnpm exec vitest run --maxWorkers=1`：35 files / 326 tests passed。
+- `pnpm run build`：通过。
+
+### 新增自动化覆盖
+
+- SQLite v1 数据库原位增量升级与旧任务数据保留。
+- 重复 `Todo`/`workflow.dispatch` 在同 issue 活跃期幂等；`lease_epoch` 过期写入被拒；心跳续租保持 epoch。
+- daemon 崩溃恢复扫描孤儿租约，终止模拟进程，将 Attempt 标为 `INTERRUPTED`，记录不自动重拉的系统 Bot Comms 事件。
+- 真实子进程模拟 Coder/Reviewer，`REQUEST_CHANGES` 自动循环 `1 -> 2 -> 3` 后由 `max_loops` 暂停；连续相同 `diff_sha` 触发 `NOOP_DIFF`；禁用通信政策记录 `BLOCKED_POLICY`；ANSI/VT100 控制字符不进入 payload。
+- 前端真实 `bot_comms_list`、`workflow_set_comm_policy`、`workflow_dispatch` 调用与 `bot_comms:appended` 增量更新。
+
+### 未执行或限制
+
+本轮仅在本地执行自动化测试与构建，未执行 GitHub Actions、真实桌面端手动验收或生产操作；真实 Agent CLI 参数由运行环境配置，默认使用现有 `codex` 二进制。未新增 Tokio/Axum，未改变应用发布状态。
+
 ## 任务页交互优化（2026-11-20）
 
 本轮只改前端现有流程，后端协议及授权边界不变。检查命令仍为`pnpm check`；新增回归覆盖唯一项目选择、已移除选择不自动替换、空白计划拒绝、读失败禁用与操作失败可纠正、预览摘要匹配、错误执行状态文案与取消确认初始不可直接提交。

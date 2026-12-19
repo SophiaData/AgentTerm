@@ -1,3 +1,7 @@
+use agentterm_core::automation::{
+    BotCommPolicy, BotCommPolicyUpdate, BotCommsQuery, BotCommsSnapshot, WorkflowDispatch,
+    WorkflowDispatchResult,
+};
 use agentterm_core::repository::{
     AttemptRecord, BoardSnapshot, BoardTask, ReviewComment, TaskEvent, WorktreeRecord,
 };
@@ -5,6 +9,7 @@ use agentterm_core::workflow::{
     WorkflowBinding, WorkflowGraph, WorkflowReadBinding, WorkflowSnapshot,
 };
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -50,6 +55,24 @@ fn board_call(method: &str, params: serde_json::Value) -> Result<BoardSnapshot, 
 
 fn workflow_call(method: &str, params: serde_json::Value) -> Result<WorkflowSnapshot, String> {
     workflow_forward(method, params, crate::daemon_client::rpc_with_start)
+}
+
+fn automation_call<T: DeserializeOwned>(
+    method: &str,
+    params: serde_json::Value,
+    kind: &str,
+) -> Result<T, String> {
+    let result = crate::daemon_client::rpc_with_start(method, params)?;
+    if result.get("kind").and_then(serde_json::Value::as_str) != Some(kind) {
+        return Err(format!("daemon {kind} 响应格式无效"));
+    }
+    serde_json::from_value(
+        result
+            .get("value")
+            .cloned()
+            .ok_or_else(|| format!("daemon {kind} 响应缺少 value"))?,
+    )
+    .map_err(|error| format!("daemon {kind} 响应解析失败：{error}"))
 }
 
 fn workflow_forward(
@@ -329,6 +352,33 @@ pub fn workflow_advance(
             "graphId": graph_id,
             "edgeId": edge_id
         }),
+    )
+}
+
+#[tauri::command(async)]
+pub fn workflow_dispatch(dispatch: WorkflowDispatch) -> Result<WorkflowDispatchResult, String> {
+    automation_call(
+        agentterm_core::protocol::WORKFLOW_DISPATCH,
+        serde_json::json!({ "dispatch": dispatch }),
+        "WorkflowDispatch",
+    )
+}
+
+#[tauri::command(async)]
+pub fn workflow_set_comm_policy(update: BotCommPolicyUpdate) -> Result<BotCommPolicy, String> {
+    automation_call(
+        agentterm_core::protocol::WORKFLOW_SET_COMM_POLICY,
+        serde_json::json!({ "update": update }),
+        "BotCommPolicy",
+    )
+}
+
+#[tauri::command(async)]
+pub fn bot_comms_list(query: BotCommsQuery) -> Result<BotCommsSnapshot, String> {
+    automation_call(
+        agentterm_core::protocol::BOT_COMMS_LIST,
+        serde_json::to_value(query).map_err(|error| error.to_string())?,
+        "BotComms",
     )
 }
 

@@ -10,8 +10,12 @@ import * as toolsModule from "./tools/useTools";
 import * as projectsModule from "./projects/useProjects";
 import * as updateRecoveryModule from "./updates/useUpdateRecovery";
 
-const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
+const { invoke, listen } = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  listen: vi.fn(),
+}));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen }));
 type LauncherStart = ReturnType<
   typeof launcherModule.createSessionStore
 >["start"];
@@ -68,9 +72,13 @@ const session = {
 beforeEach(() => {
   invoke.mockImplementation(async (command: string) => {
     if (command === "board_snapshot") return emptyBoardSnapshot;
+    if (command === "bot_comms_list") {
+      return { revision: 0, comms: [], policies: [], runs: [] };
+    }
     if (command === "workbench_snapshot") return emptyWorkbenchSnapshot;
     return emptyWorkbenchSnapshot;
   });
+  listen.mockResolvedValue(() => undefined);
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
     value: () => ({

@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { BoardSnapshot } from "./types";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import {
+  BOT_COMM_EDGE_LABELS,
+  type BotComm,
+  type BotCommsAppendedEvent,
+  type BotCommsSnapshot,
+} from "./botCommsTypes";
 
 function formatTime(value: number): string {
   if (!value) return "时间未知";
@@ -13,14 +19,19 @@ function formatTime(value: number): string {
 }
 
 export default function BotCommsPanel() {
-  const [snapshot, setSnapshot] = useState<BoardSnapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<BotCommsSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      setSnapshot(await invoke<BoardSnapshot>("board_snapshot"));
+      const next = await invoke<BotCommsSnapshot>("bot_comms_list", {
+        query: { limit: 200 },
+      });
+      setSnapshot((current) =>
+        current && next.revision < current.revision ? current : next,
+      );
       setError(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -30,13 +41,58 @@ export default function BotCommsPanel() {
   }, []);
 
   useEffect(() => {
-    void load();
+    let disposed = false;
+    let unlisten: UnlistenFn | null = null;
+    void listen<BotCommsAppendedEvent>("bot_comms:appended", (event) => {
+      if (disposed) return;
+      if (event.payload.resync) {
+        void load();
+        return;
+      }
+      const comm = event.payload.comm;
+      if (!comm) return;
+      setSnapshot((current) => {
+        if (!current) return current;
+        if (current.comms.some((item) => item.commId === comm.commId)) {
+          return {
+            ...current,
+            revision: Math.max(
+              current.revision,
+              event.payload.revision ?? current.revision,
+            ),
+          };
+        }
+        return {
+          ...current,
+          revision: Math.max(
+            current.revision,
+            event.payload.revision ?? current.revision,
+          ),
+          comms: [comm, ...current.comms].slice(0, 200),
+        };
+      });
+    })
+      .then((stop) => {
+        if (disposed) {
+          stop();
+          return;
+        }
+        unlisten = stop;
+        void load();
+      })
+      .catch((cause: unknown) => {
+        if (!disposed) {
+          setError(cause instanceof Error ? cause.message : String(cause));
+          setLoading(false);
+        }
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, [load]);
 
-  const events = snapshot?.taskEvents.slice(-20).reverse() ?? [];
-  const titles = new Map(
-    snapshot?.tasks.map((task) => [task.id, task.title]) ?? [],
-  );
+  const comms = Array.isArray(snapshot?.comms) ? snapshot.comms : [];
 
   return (
     <section className="at-bot-comms" aria-label="Bot 通信审计">
@@ -60,28 +116,59 @@ export default function BotCommsPanel() {
           {error}
         </div>
       ) : null}
-      {!loading && !error && events.length === 0 ? (
+      {!loading && !error && comms.length === 0 ? (
         <div className="at-compact-empty">
           <strong>暂无 Bot 通信记录</strong>
-          <span>Board 任务开始流转后，事件会按时间倒序显示。</span>
+          <span>工作流派发后，通信审计会按时间倒序增量显示。</span>
         </div>
       ) : null}
-      {events.length ? (
+      {comms.length ? (
         <ol className="at-comms-list">
-          {events.map((event, index) => (
-            <li key={`${event.id ?? "event"}-${event.createdAt}-${index}`}>
+          {comms.map((comm) => (
+            <li
+              key={comm.commId}
+              data-edge={comm.edgeType}
+              data-status={comm.deliveryStatus}
+            >
               <div>
-                <strong>{titles.get(event.taskId) ?? event.taskId}</strong>
-                <time dateTime={new Date(event.createdAt).toISOString()}>
-                  {formatTime(event.createdAt)}
+                <strong>
+                  {comm.fromActor} → {comm.toActor}
+                </strong>
+                <time dateTime={new Date(comm.createdAt).toISOString()}>
+                  {formatTime(comm.createdAt)}
                 </time>
               </div>
-              <span>{event.kind}</span>
-              <p>{event.payload}</p>
+              <div className="at-comm-meta">
+                <span className={`at-comm-edge edge-${comm.edgeType}`}>
+                  {BOT_COMM_EDGE_LABELS[comm.edgeType]}
+                </span>
+                <span
+                  className={`at-comm-status status-${comm.deliveryStatus.toLowerCase()}`}
+                >
+                  {comm.deliveryStatus}
+                </span>
+                <span>Loop {comm.loopIndex}</span>
+              </div>
+              <p>{summarizePayload(comm)}</p>
             </li>
           ))}
         </ol>
       ) : null}
     </section>
   );
+}
+
+function summarizePayload(comm: BotComm): string {
+  try {
+    const payload = JSON.parse(comm.payloadJson) as Record<string, unknown>;
+    const kind = typeof payload.kind === "string" ? payload.kind : null;
+    const summary =
+      typeof payload.summary === "string" ? payload.summary : null;
+    const reason = typeof payload.reason === "string" ? payload.reason : null;
+    return (
+      [kind, summary ?? reason].filter(Boolean).join(" · ") || comm.payloadJson
+    );
+  } catch {
+    return comm.payloadJson;
+  }
 }

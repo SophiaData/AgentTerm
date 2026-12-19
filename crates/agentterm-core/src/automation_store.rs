@@ -1,0 +1,1936 @@
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+
+use crate::automation::{
+    BotComm, BotCommDeliveryStatus, BotCommEdgeType, BotCommPolicy, BotCommPolicyUpdate,
+    BotCommsQuery, BotCommsSnapshot, CoderResult, LeaseOwnerRole, ReviewerResult, ThreadCheckpoint,
+    WorkflowDispatch, WorkflowDispatchResult, WorkflowRun, WorkflowRunStatus,
+    WorkflowTransitionResult, WorktreeLease,
+};
+use crate::repository::{RepositoryError, SqliteBoardRepository};
+
+const DEFAULT_COMM_LIMIT: u32 = 200;
+const MAX_COMM_LIMIT: u32 = 500;
+
+pub(crate) fn create_automation_schema(connection: &Connection) -> Result<(), RepositoryError> {
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS workflow_runs (
+            id TEXT PRIMARY KEY,
+            issue_id TEXT NOT NULL,
+            task_id TEXT NOT NULL REFERENCES tasks(id),
+            worktree_id TEXT REFERENCES worktrees(id),
+            status TEXT NOT NULL,
+            current_loop INTEGER NOT NULL DEFAULT 0,
+            max_loops INTEGER NOT NULL DEFAULT 3,
+            current_turns INTEGER NOT NULL DEFAULT 0,
+            max_turns INTEGER NOT NULL DEFAULT 8,
+            max_wall_secs INTEGER NOT NULL DEFAULT 1800,
+            started_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            last_diff_sha TEXT,
+            pause_reason TEXT,
+            consecutive_nonzero_exits INTEGER NOT NULL DEFAULT 0,
+            noop_diff_count INTEGER NOT NULL DEFAULT 0,
+            decision_repair_attempts INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS worktree_leases (
+            worktree_id TEXT PRIMARY KEY REFERENCES worktrees(id),
+            issue_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            lease_epoch INTEGER NOT NULL DEFAULT 1,
+            owner_role TEXT NOT NULL,
+            daemon_instance_id TEXT NOT NULL,
+            child_pid INTEGER,
+            child_start_ts INTEGER,
+            acquired_at INTEGER NOT NULL,
+            heartbeat_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS thread_checkpoints (
+            checkpoint_id TEXT PRIMARY KEY,
+            thread_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            turn_index INTEGER NOT NULL,
+            loop_index INTEGER NOT NULL,
+            git_ref TEXT NOT NULL,
+            commit_sha TEXT NOT NULL,
+            base_sha TEXT NOT NULL,
+            diff_sha TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            UNIQUE(run_id, loop_index, turn_index)
+        );
+        CREATE TABLE IF NOT EXISTS bot_comms (
+            comm_id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL,
+            issue_id TEXT NOT NULL,
+            from_actor TEXT NOT NULL,
+            to_actor TEXT NOT NULL,
+            edge_type TEXT NOT NULL,
+            loop_index INTEGER NOT NULL,
+            delivery_status TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL UNIQUE,
+            payload_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            delivered_at INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS bot_comm_policies (
+            from_role TEXT NOT NULL,
+            to_role TEXT NOT NULL,
+            edge_type TEXT NOT NULL,
+            allowed INTEGER NOT NULL DEFAULT 1,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (from_role, to_role, edge_type)
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS workflow_runs_one_active_issue
+            ON workflow_runs(issue_id)
+            WHERE status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL');
+        CREATE INDEX IF NOT EXISTS workflow_runs_issue_idx
+            ON workflow_runs(issue_id, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS bot_comms_run_idx
+            ON bot_comms(run_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS bot_comms_issue_idx
+            ON bot_comms(issue_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS thread_checkpoints_run_idx
+            ON thread_checkpoints(run_id, loop_index DESC, turn_index DESC);",
+    )?;
+    for (column, declaration) in [
+        ("current_loop", "INTEGER NOT NULL DEFAULT 0"),
+        ("max_loops", "INTEGER NOT NULL DEFAULT 3"),
+        ("current_turns", "INTEGER NOT NULL DEFAULT 0"),
+        ("max_turns", "INTEGER NOT NULL DEFAULT 8"),
+        ("max_wall_secs", "INTEGER NOT NULL DEFAULT 1800"),
+        ("last_diff_sha", "TEXT"),
+        ("pause_reason", "TEXT"),
+        ("consecutive_nonzero_exits", "INTEGER NOT NULL DEFAULT 0"),
+        ("noop_diff_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("decision_repair_attempts", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        ensure_column(connection, "workflow_runs", column, declaration)?;
+    }
+    connection.execute_batch(
+        "INSERT OR IGNORE INTO bot_comm_policies
+            (from_role, to_role, edge_type, allowed, updated_at)
+         VALUES ('CODER', 'REVIEWER_SNAPSHOT', 'review_loop', 1, 0);
+         INSERT OR IGNORE INTO bot_comm_policies
+            (from_role, to_role, edge_type, allowed, updated_at)
+         VALUES ('REVIEWER_SNAPSHOT', 'CODER', 'review_loop', 1, 0);
+         INSERT OR IGNORE INTO bot_comm_policies
+            (from_role, to_role, edge_type, allowed, updated_at)
+         VALUES ('SYSTEM', 'HUMAN', 'system', 1, 0);",
+    )?;
+    Ok(())
+}
+
+fn ensure_column(
+    connection: &Connection,
+    table: &str,
+    column: &str,
+    declaration: &str,
+) -> Result<(), RepositoryError> {
+    let mut statement = connection.prepare(&format!("PRAGMA table_info({table})"))?;
+    let columns = statement
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<HashSet<_>, _>>()?;
+    if !columns.contains(column) {
+        connection.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {column} {declaration}"),
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+impl SqliteBoardRepository {
+    fn connection_guard(&self) -> Result<std::sync::MutexGuard<'_, Connection>, RepositoryError> {
+        self.connection
+            .lock()
+            .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))
+    }
+
+    pub fn dispatch_workflow(
+        &self,
+        request: &WorkflowDispatch,
+    ) -> Result<WorkflowDispatchResult, RepositoryError> {
+        validate_nonempty(&request.issue_id, "issue_id")?;
+        validate_nonempty(&request.task_id, "task_id")?;
+        validate_nonempty(&request.worktree_id, "worktree_id")?;
+        validate_nonempty(&request.daemon_instance_id, "daemon_instance_id")?;
+        if request.budgets.max_loops == 0
+            || request.budgets.max_turns == 0
+            || request.budgets.max_wall_secs == 0
+        {
+            return Err(RepositoryError::Invalid("工作流预算必须大于 0".into()));
+        }
+        let mut connection = self.connection_guard()?;
+        let tx = connection.transaction()?;
+        if let Some(existing) = read_active_run_for_issue(&tx, &request.issue_id)? {
+            let lease = read_lease_for_run(&tx, &existing.id)?
+                .ok_or_else(|| RepositoryError::Invalid("活跃运行缺少 Worktree 租约".into()))?;
+            return Ok(WorkflowDispatchResult {
+                run: existing,
+                lease,
+                created: false,
+                comms: Vec::new(),
+            });
+        }
+        let worktree_task = tx
+            .query_row(
+                "SELECT task_id FROM worktrees WHERE id = ?1 AND archived = 0",
+                params![request.worktree_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| RepositoryError::NotFound("Worktree 不存在或已归档".into()))?;
+        if worktree_task != request.task_id {
+            return Err(RepositoryError::Invalid("Worktree 与任务绑定不一致".into()));
+        }
+        let run_id = if request.run_id.trim().is_empty() {
+            format!(
+                "run-{:016x}-{:x}",
+                stable_hash(&request.issue_id),
+                request.now
+            )
+        } else {
+            request.run_id.clone()
+        };
+        validate_nonempty(&run_id, "run_id")?;
+        tx.execute(
+            "INSERT INTO workflow_runs
+                (id, issue_id, task_id, worktree_id, status, current_loop, max_loops,
+                 current_turns, max_turns, max_wall_secs, started_at, updated_at,
+                 last_diff_sha, pause_reason, consecutive_nonzero_exits, noop_diff_count,
+                 decision_repair_attempts)
+             VALUES (?1, ?2, ?3, ?4, 'RUNNING', 1, ?5, 0, ?6, ?7, ?8, ?8,
+                     NULL, NULL, 0, 0, 0)",
+            params![
+                run_id,
+                request.issue_id,
+                request.task_id,
+                request.worktree_id,
+                request.budgets.max_loops,
+                request.budgets.max_turns,
+                request.budgets.max_wall_secs,
+                request.now,
+            ],
+        )?;
+        let lease = upsert_lease(
+            &tx,
+            &request.worktree_id,
+            &request.issue_id,
+            &run_id,
+            LeaseOwnerRole::Coder,
+            &request.daemon_instance_id,
+            request.child_pid,
+            request.child_start_ts,
+            request.now,
+        )?;
+        let comm = insert_bot_comm(
+            &tx,
+            BotComm {
+                comm_id: format!("comm-{:016x}", stable_hash(&format!("dispatch:{run_id}"))),
+                run_id: run_id.clone(),
+                issue_id: request.issue_id.clone(),
+                from_actor: "SYSTEM".into(),
+                to_actor: "CODER".into(),
+                edge_type: BotCommEdgeType::Handoff,
+                loop_index: 1,
+                delivery_status: BotCommDeliveryStatus::Delivered,
+                idempotency_key: format!("dispatch:{run_id}:loop:1"),
+                payload_json: serde_json::json!({
+                    "kind": "dispatch",
+                    "taskId": request.task_id,
+                    "worktreeId": request.worktree_id
+                })
+                .to_string(),
+                created_at: request.now,
+                delivered_at: Some(request.now),
+            },
+        )?
+        .0;
+        bump_revision(&tx)?;
+        let run = read_run(&tx, &run_id)?
+            .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+        tx.commit()?;
+        Ok(WorkflowDispatchResult {
+            run,
+            lease,
+            created: true,
+            comms: vec![comm],
+        })
+    }
+
+    pub fn acquire_worktree_lease(
+        &self,
+        worktree_id: &str,
+        issue_id: &str,
+        run_id: &str,
+        owner_role: LeaseOwnerRole,
+        daemon_instance_id: &str,
+        child_pid: Option<u32>,
+        child_start_ts: Option<u64>,
+        now: u64,
+    ) -> Result<WorktreeLease, RepositoryError> {
+        validate_nonempty(worktree_id, "worktree_id")?;
+        validate_nonempty(issue_id, "issue_id")?;
+        validate_nonempty(run_id, "run_id")?;
+        validate_nonempty(daemon_instance_id, "daemon_instance_id")?;
+        let mut connection = self.connection_guard()?;
+        let tx = connection.transaction()?;
+        let lease = upsert_lease(
+            &tx,
+            worktree_id,
+            issue_id,
+            run_id,
+            owner_role,
+            daemon_instance_id,
+            child_pid,
+            child_start_ts,
+            now,
+        )?;
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(lease)
+    }
+
+    pub fn heartbeat_worktree_lease(
+        &self,
+        worktree_id: &str,
+        run_id: &str,
+        lease_epoch: u64,
+        now: u64,
+        ttl_secs: u64,
+    ) -> Result<WorktreeLease, RepositoryError> {
+        let mut connection = self.connection_guard()?;
+        let tx = connection.transaction()?;
+        let lease = validate_lease(&tx, worktree_id, run_id, lease_epoch, now, None)?;
+        let expires_at = now.saturating_add(ttl_secs.saturating_mul(1000));
+        tx.execute(
+            "UPDATE worktree_leases SET heartbeat_at = ?1, expires_at = ?2
+             WHERE worktree_id = ?3 AND run_id = ?4 AND lease_epoch = ?5",
+            params![now, expires_at, worktree_id, run_id, lease_epoch],
+        )?;
+        let mut updated = lease;
+        updated.heartbeat_at = now;
+        updated.expires_at = expires_at;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    pub fn assert_worktree_lease(
+        &self,
+        worktree_id: &str,
+        run_id: &str,
+        lease_epoch: u64,
+        now: u64,
+    ) -> Result<WorktreeLease, RepositoryError> {
+        let connection = self.connection_guard()?;
+        validate_lease(&connection, worktree_id, run_id, lease_epoch, now, None)
+    }
+
+    pub fn release_worktree_lease(
+        &self,
+        worktree_id: &str,
+        run_id: &str,
+        lease_epoch: u64,
+        now: u64,
+    ) -> Result<(), RepositoryError> {
+        let mut connection = self.connection_guard()?;
+        let tx = connection.transaction()?;
+        validate_lease(&tx, worktree_id, run_id, lease_epoch, now, None)?;
+        tx.execute(
+            "DELETE FROM worktree_leases
+             WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3",
+            params![worktree_id, run_id, lease_epoch],
+        )?;
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn attach_lease_child(
+        &self,
+        worktree_id: &str,
+        run_id: &str,
+        lease_epoch: u64,
+        child_pid: u32,
+        child_start_ts: Option<u64>,
+        now: u64,
+    ) -> Result<WorktreeLease, RepositoryError> {
+        let mut connection = self.connection_guard()?;
+        let tx = connection.transaction()?;
+        let mut lease = validate_lease(&tx, worktree_id, run_id, lease_epoch, now, None)?;
+        lease.child_pid = Some(child_pid);
+        lease.child_start_ts = child_start_ts;
+        lease.heartbeat_at = now;
+        lease.expires_at = now.saturating_add(30_000);
+        replace_lease(&tx, &lease)?;
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(lease)
+    }
+
+    pub fn pause_workflow(
+        &self,
+        run_id: &str,
+        lease_epoch: u64,
+        reason: &str,
+        now: u64,
+    ) -> Result<WorkflowTransitionResult, RepositoryError> {
+        validate_nonempty(run_id, "run_id")?;
+        validate_nonempty(reason, "reason")?;
+        let mut connection = self.connection_guard()?;
+        let tx = connection.transaction()?;
+        let mut run = read_run(&tx, run_id)?
+            .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+        let worktree_id = run
+            .worktree_id
+            .clone()
+            .ok_or_else(|| RepositoryError::Invalid("工作流运行缺少 Worktree".into()))?;
+        let lease = validate_lease(&tx, &worktree_id, run_id, lease_epoch, now, None)?;
+        run.status = WorkflowRunStatus::Paused;
+        run.pause_reason = Some(reason.to_owned());
+        run.updated_at = now;
+        update_run(&tx, &run)?;
+        tx.execute(
+            "DELETE FROM worktree_leases WHERE worktree_id = ?1 AND run_id = ?2",
+            params![worktree_id, run.id],
+        )?;
+        let comm = insert_bot_comm(
+            &tx,
+            system_comm(
+                &run,
+                "HUMAN",
+                &format!("pause:{reason}:{}:{}", run.id, lease.lease_epoch),
+                serde_json::json!({
+                    "kind": "workflow_paused",
+                    "reason": reason
+                }),
+                now,
+            ),
+        )?
+        .0;
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(WorkflowTransitionResult {
+            run,
+            lease,
+            checkpoint: None,
+            comms: vec![comm],
+            circuit_breaker: Some(reason.to_owned()),
+        })
+    }
+
+    pub fn renew_daemon_leases(
+        &self,
+        daemon_instance_id: &str,
+        now: u64,
+        ttl_secs: u64,
+    ) -> Result<usize, RepositoryError> {
+        let connection = self.connection_guard()?;
+        let expires_at = now.saturating_add(ttl_secs.saturating_mul(1000));
+        Ok(connection.execute(
+            "UPDATE worktree_leases
+             SET heartbeat_at = ?1, expires_at = ?2
+             WHERE daemon_instance_id = ?3 AND expires_at > ?1",
+            params![now, expires_at, daemon_instance_id],
+        )?)
+    }
+
+    pub fn record_coder_result(
+        &self,
+        result: &CoderResult,
+    ) -> Result<WorkflowTransitionResult, RepositoryError> {
+        validate_nonempty(&result.run_id, "run_id")?;
+        validate_nonempty(&result.thread_id, "thread_id")?;
+        validate_nonempty(&result.commit_sha, "commit_sha")?;
+        validate_nonempty(&result.diff_sha, "diff_sha")?;
+        let mut connection = self.connection_guard()?;
+        let tx = connection.transaction()?;
+        let mut run = read_run(&tx, &result.run_id)?
+            .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+        let worktree_id = run
+            .worktree_id
+            .clone()
+            .ok_or_else(|| RepositoryError::Invalid("工作流运行缺少 Worktree".into()))?;
+        let mut lease = validate_lease(
+            &tx,
+            &worktree_id,
+            &run.id,
+            result.lease_epoch,
+            result.now,
+            Some(LeaseOwnerRole::Coder),
+        )?;
+        run.current_turns = run.current_turns.saturating_add(1);
+        run.consecutive_nonzero_exits = if result.exit_code == 0 {
+            0
+        } else {
+            run.consecutive_nonzero_exits.saturating_add(1)
+        };
+        let previous_diff = run.last_diff_sha.clone();
+        run.last_diff_sha = Some(result.diff_sha.clone());
+        run.noop_diff_count = if previous_diff.as_deref() == Some(result.diff_sha.as_str()) {
+            run.noop_diff_count.saturating_add(1)
+        } else {
+            1
+        };
+        let checkpoint = ThreadCheckpoint {
+            checkpoint_id: format!("cp-{}-{}-{}", run.id, run.current_loop, run.current_turns),
+            thread_id: result.thread_id.clone(),
+            run_id: run.id.clone(),
+            turn_index: run.current_turns,
+            loop_index: run.current_loop,
+            git_ref: format!(
+                "refs/agentterm/checkpoints/{}/loop-{}",
+                result.thread_id, run.current_loop
+            ),
+            commit_sha: result.commit_sha.clone(),
+            base_sha: result.base_sha.clone(),
+            diff_sha: result.diff_sha.clone(),
+            created_at: result.now,
+        };
+        run.decision_repair_attempts = 0;
+        tx.execute(
+            "INSERT OR IGNORE INTO thread_checkpoints
+                (checkpoint_id, thread_id, run_id, turn_index, loop_index, git_ref,
+                 commit_sha, base_sha, diff_sha, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                checkpoint.checkpoint_id,
+                checkpoint.thread_id,
+                checkpoint.run_id,
+                checkpoint.turn_index,
+                checkpoint.loop_index,
+                checkpoint.git_ref,
+                checkpoint.commit_sha,
+                checkpoint.base_sha,
+                checkpoint.diff_sha,
+                checkpoint.created_at,
+            ],
+        )?;
+        let circuit = circuit_reason(&run, result.now);
+        if let Some(reason) = circuit {
+            run.status = WorkflowRunStatus::Paused;
+            run.pause_reason = Some(reason.clone());
+            run.updated_at = result.now;
+            update_run(&tx, &run)?;
+            tx.execute(
+                "DELETE FROM worktree_leases WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3",
+                params![worktree_id, run.id, lease.lease_epoch],
+            )?;
+            let comm = insert_bot_comm(
+                &tx,
+                system_comm(
+                    &run,
+                    "HUMAN",
+                    &format!("circuit:{reason}:{}:{}", run.id, run.current_loop),
+                    serde_json::json!({
+                        "kind": "circuit_breaker",
+                        "reason": reason,
+                        "loopIndex": run.current_loop,
+                        "turns": run.current_turns
+                    }),
+                    result.now,
+                ),
+            )?
+            .0;
+            bump_revision(&tx)?;
+            tx.commit()?;
+            return Ok(WorkflowTransitionResult {
+                run,
+                lease,
+                checkpoint: Some(checkpoint),
+                comms: vec![comm],
+                circuit_breaker: Some(reason),
+            });
+        }
+        update_run(&tx, &run)?;
+        let (comm, _) = insert_bot_comm(
+            &tx,
+            BotComm {
+                comm_id: String::new(),
+                run_id: run.id.clone(),
+                issue_id: run.issue_id.clone(),
+                from_actor: "CODER".into(),
+                to_actor: "REVIEWER_SNAPSHOT".into(),
+                edge_type: BotCommEdgeType::ReviewLoop,
+                loop_index: run.current_loop,
+                delivery_status: BotCommDeliveryStatus::Delivered,
+                idempotency_key: format!("coder->reviewer:{}:{}", run.id, run.current_loop),
+                payload_json: serde_json::json!({
+                    "kind": "review_request",
+                    "checkpoint": checkpoint.git_ref,
+                    "diffSha": result.diff_sha
+                })
+                .to_string(),
+                created_at: result.now,
+                delivered_at: Some(result.now),
+            },
+        )?;
+        if comm.delivery_status == BotCommDeliveryStatus::BlockedPolicy {
+            run.status = WorkflowRunStatus::Paused;
+            run.pause_reason = Some("POLICY_BLOCKED".into());
+            run.updated_at = result.now;
+            update_run(&tx, &run)?;
+            tx.execute(
+                "DELETE FROM worktree_leases WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3",
+                params![worktree_id, run.id, lease.lease_epoch],
+            )?;
+            bump_revision(&tx)?;
+            tx.commit()?;
+            return Ok(WorkflowTransitionResult {
+                run,
+                lease,
+                checkpoint: Some(checkpoint),
+                comms: vec![comm],
+                circuit_breaker: Some("POLICY_BLOCKED".into()),
+            });
+        }
+        lease.lease_epoch = lease.lease_epoch.saturating_add(1);
+        lease.owner_role = LeaseOwnerRole::ReviewerSnapshot;
+        lease.child_pid = None;
+        lease.child_start_ts = None;
+        lease.heartbeat_at = result.now;
+        lease.expires_at = result.now.saturating_add(30_000);
+        replace_lease(&tx, &lease)?;
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(WorkflowTransitionResult {
+            run,
+            lease,
+            checkpoint: Some(checkpoint),
+            comms: vec![comm],
+            circuit_breaker: None,
+        })
+    }
+
+    pub fn record_reviewer_decision(
+        &self,
+        result: &ReviewerResult,
+    ) -> Result<WorkflowTransitionResult, RepositoryError> {
+        validate_nonempty(&result.run_id, "run_id")?;
+        validate_nonempty(&result.summary, "summary")?;
+        let mut connection = self.connection_guard()?;
+        let tx = connection.transaction()?;
+        let mut run = read_run(&tx, &result.run_id)?
+            .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+        let worktree_id = run
+            .worktree_id
+            .clone()
+            .ok_or_else(|| RepositoryError::Invalid("工作流运行缺少 Worktree".into()))?;
+        let mut lease = validate_lease(
+            &tx,
+            &worktree_id,
+            &run.id,
+            result.lease_epoch,
+            result.now,
+            Some(LeaseOwnerRole::ReviewerSnapshot),
+        )?;
+        let mut comms = Vec::new();
+        let mut circuit_breaker = None;
+        match result.decision {
+            crate::automation::ReviewDecision::Approve => {
+                run.status = WorkflowRunStatus::Done;
+                run.pause_reason = None;
+                run.updated_at = result.now;
+                update_run(&tx, &run)?;
+                let comm = insert_bot_comm(
+                    &tx,
+                    system_comm(
+                        &run,
+                        "HUMAN",
+                        &format!("approved:{}:{}", run.id, run.current_loop),
+                        serde_json::json!({
+                            "kind": "review_approved",
+                            "summary": result.summary
+                        }),
+                        result.now,
+                    ),
+                )?
+                .0;
+                comms.push(comm);
+                tx.execute(
+                    "DELETE FROM worktree_leases WHERE worktree_id = ?1 AND run_id = ?2",
+                    params![worktree_id, run.id],
+                )?;
+            }
+            crate::automation::ReviewDecision::BlockedNeedsHuman => {
+                run.status = WorkflowRunStatus::WaitingApproval;
+                run.pause_reason = Some("BLOCKED_NEEDS_HUMAN".into());
+                run.updated_at = result.now;
+                update_run(&tx, &run)?;
+                lease.lease_epoch = lease.lease_epoch.saturating_add(1);
+                lease.owner_role = LeaseOwnerRole::Human;
+                lease.child_pid = None;
+                lease.child_start_ts = None;
+                lease.heartbeat_at = result.now;
+                lease.expires_at = result.now.saturating_add(30_000);
+                replace_lease(&tx, &lease)?;
+                let comm = insert_bot_comm(
+                    &tx,
+                    system_comm(
+                        &run,
+                        "HUMAN",
+                        &format!("human-gate:{}:{}", run.id, run.current_loop),
+                        serde_json::json!({
+                            "kind": "needs_human",
+                            "summary": result.summary
+                        }),
+                        result.now,
+                    ),
+                )?
+                .0;
+                comms.push(comm);
+            }
+            crate::automation::ReviewDecision::RequestChanges => {
+                let circuit = if result.now.saturating_sub(run.started_at)
+                    > run.max_wall_secs.saturating_mul(1_000)
+                {
+                    Some("MAX_WALL_SECS")
+                } else if run.current_turns >= run.max_turns {
+                    Some("MAX_TURNS")
+                } else if run.current_loop >= run.max_loops {
+                    Some("MAX_LOOPS")
+                } else {
+                    None
+                };
+                if let Some(reason) = circuit {
+                    run.status = WorkflowRunStatus::Paused;
+                    run.pause_reason = Some(reason.into());
+                    run.updated_at = result.now;
+                    update_run(&tx, &run)?;
+                    circuit_breaker = Some(reason.into());
+                    let comm = insert_bot_comm(
+                        &tx,
+                        system_comm(
+                            &run,
+                            "HUMAN",
+                            &format!("budget:{reason}:{}:{}", run.id, run.current_loop),
+                            serde_json::json!({
+                                "kind": "circuit_breaker",
+                                "reason": reason,
+                                "loopIndex": run.current_loop
+                            }),
+                            result.now,
+                        ),
+                    )?
+                    .0;
+                    comms.push(comm);
+                    tx.execute(
+                        "DELETE FROM worktree_leases WHERE worktree_id = ?1 AND run_id = ?2",
+                        params![worktree_id, run.id],
+                    )?;
+                } else {
+                    let (comm, _) = insert_bot_comm(
+                        &tx,
+                        BotComm {
+                            comm_id: String::new(),
+                            run_id: run.id.clone(),
+                            issue_id: run.issue_id.clone(),
+                            from_actor: "REVIEWER_SNAPSHOT".into(),
+                            to_actor: "CODER".into(),
+                            edge_type: BotCommEdgeType::ReviewLoop,
+                            loop_index: run.current_loop,
+                            delivery_status: BotCommDeliveryStatus::Delivered,
+                            idempotency_key: format!(
+                                "reviewer->coder:{}:{}",
+                                run.id, run.current_loop
+                            ),
+                            payload_json: serde_json::json!({
+                                "kind": "request_changes",
+                                "summary": result.summary
+                            })
+                            .to_string(),
+                            created_at: result.now,
+                            delivered_at: Some(result.now),
+                        },
+                    )?;
+                    if comm.delivery_status == BotCommDeliveryStatus::BlockedPolicy {
+                        run.status = WorkflowRunStatus::Paused;
+                        run.pause_reason = Some("POLICY_BLOCKED".into());
+                        run.updated_at = result.now;
+                        update_run(&tx, &run)?;
+                        circuit_breaker = Some("POLICY_BLOCKED".into());
+                        tx.execute(
+                            "DELETE FROM worktree_leases WHERE worktree_id = ?1 AND run_id = ?2",
+                            params![worktree_id, run.id],
+                        )?;
+                    } else {
+                        run.current_loop = run.current_loop.saturating_add(1);
+                        run.updated_at = result.now;
+                        update_run(&tx, &run)?;
+                        lease.lease_epoch = lease.lease_epoch.saturating_add(1);
+                        lease.owner_role = LeaseOwnerRole::Coder;
+                        lease.child_pid = None;
+                        lease.child_start_ts = None;
+                        lease.heartbeat_at = result.now;
+                        lease.expires_at = result.now.saturating_add(30_000);
+                        replace_lease(&tx, &lease)?;
+                    }
+                    comms.push(comm);
+                }
+            }
+        }
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(WorkflowTransitionResult {
+            run,
+            lease,
+            checkpoint: None,
+            comms,
+            circuit_breaker,
+        })
+    }
+
+    pub fn record_invalid_reviewer_output(
+        &self,
+        run_id: &str,
+        lease_epoch: u64,
+        now: u64,
+    ) -> Result<WorkflowTransitionResult, RepositoryError> {
+        let mut connection = self.connection_guard()?;
+        let tx = connection.transaction()?;
+        let mut run = read_run(&tx, run_id)?
+            .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+        let worktree_id = run
+            .worktree_id
+            .clone()
+            .ok_or_else(|| RepositoryError::Invalid("工作流运行缺少 Worktree".into()))?;
+        let lease = validate_lease(
+            &tx,
+            &worktree_id,
+            run_id,
+            lease_epoch,
+            now,
+            Some(LeaseOwnerRole::ReviewerSnapshot),
+        )?;
+        run.decision_repair_attempts = run.decision_repair_attempts.saturating_add(1);
+        let circuit = if run.decision_repair_attempts >= 2 {
+            run.status = WorkflowRunStatus::Paused;
+            run.pause_reason = Some("INVALID_REVIEW_DECISION".into());
+            Some("INVALID_REVIEW_DECISION")
+        } else {
+            None
+        };
+        run.updated_at = now;
+        update_run(&tx, &run)?;
+        let comm = insert_bot_comm(
+            &tx,
+            system_comm(
+                &run,
+                "REVIEWER_SNAPSHOT",
+                &format!("invalid-review:{}:{}", run.id, run.decision_repair_attempts),
+                serde_json::json!({
+                    "kind": "decision_repair",
+                    "attempt": run.decision_repair_attempts
+                }),
+                now,
+            ),
+        )?
+        .0;
+        if circuit.is_some() {
+            tx.execute(
+                "DELETE FROM worktree_leases WHERE worktree_id = ?1 AND run_id = ?2",
+                params![worktree_id, run_id],
+            )?;
+        }
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(WorkflowTransitionResult {
+            run,
+            lease,
+            checkpoint: None,
+            comms: vec![comm],
+            circuit_breaker: circuit.map(str::to_owned),
+        })
+    }
+
+    pub fn set_bot_comm_policy(
+        &self,
+        update: &BotCommPolicyUpdate,
+    ) -> Result<BotCommPolicy, RepositoryError> {
+        validate_nonempty(&update.from_role, "from_role")?;
+        validate_nonempty(&update.to_role, "to_role")?;
+        let mut connection = self.connection_guard()?;
+        let tx = connection.transaction()?;
+        tx.execute(
+            "INSERT INTO bot_comm_policies
+                (from_role, to_role, edge_type, allowed, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(from_role, to_role, edge_type)
+             DO UPDATE SET allowed = excluded.allowed, updated_at = excluded.updated_at",
+            params![
+                update.from_role,
+                update.to_role,
+                update.edge_type.as_str(),
+                update.allowed,
+                update.now,
+            ],
+        )?;
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(BotCommPolicy {
+            from_role: update.from_role.clone(),
+            to_role: update.to_role.clone(),
+            edge_type: update.edge_type,
+            allowed: update.allowed,
+            updated_at: update.now,
+        })
+    }
+
+    pub fn route_bot_comm(&self, comm: &BotComm) -> Result<BotComm, RepositoryError> {
+        let mut connection = self.connection_guard()?;
+        let tx = connection.transaction()?;
+        let (comm, created) = insert_bot_comm(&tx, comm.clone())?;
+        if created {
+            bump_revision(&tx)?;
+        }
+        tx.commit()?;
+        Ok(comm)
+    }
+
+    pub fn list_bot_comms(
+        &self,
+        query: &BotCommsQuery,
+    ) -> Result<BotCommsSnapshot, RepositoryError> {
+        let connection = self.connection_guard()?;
+        let limit = query
+            .limit
+            .unwrap_or(DEFAULT_COMM_LIMIT)
+            .clamp(1, MAX_COMM_LIMIT) as usize;
+        let mut statement = connection.prepare(
+            "SELECT comm_id, run_id, issue_id, from_actor, to_actor, edge_type,
+                    loop_index, delivery_status, idempotency_key, payload_json,
+                    created_at, delivered_at
+             FROM bot_comms ORDER BY created_at DESC, comm_id DESC",
+        )?;
+        let mut comms = statement
+            .query_map([], read_comm)?
+            .collect::<Result<Vec<_>, _>>()?;
+        comms.retain(|comm| {
+            query
+                .run_id
+                .as_deref()
+                .is_none_or(|run_id| comm.run_id == run_id)
+                && query
+                    .issue_id
+                    .as_deref()
+                    .is_none_or(|issue_id| comm.issue_id == issue_id)
+        });
+        comms.truncate(limit);
+        let mut policy_statement = connection.prepare(
+            "SELECT from_role, to_role, edge_type, allowed, updated_at
+             FROM bot_comm_policies ORDER BY from_role, to_role, edge_type",
+        )?;
+        let policies = policy_statement
+            .query_map([], |row| {
+                Ok(BotCommPolicy {
+                    from_role: row.get(0)?,
+                    to_role: row.get(1)?,
+                    edge_type: parse_edge(&row.get::<_, String>(2)?)?,
+                    allowed: row.get::<_, i64>(3)? != 0,
+                    updated_at: row.get(4)?,
+                })
+            })
+            .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())?;
+        let mut run_statement = connection.prepare(
+            "SELECT id, issue_id, task_id, worktree_id, status, current_loop, max_loops,
+                    current_turns, max_turns, max_wall_secs, started_at, updated_at,
+                    last_diff_sha, pause_reason, consecutive_nonzero_exits, noop_diff_count,
+                    decision_repair_attempts
+             FROM workflow_runs ORDER BY updated_at DESC, id DESC",
+        )?;
+        let runs = run_statement
+            .query_map([], read_run_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        let revision = connection
+            .query_row(
+                "SELECT value FROM repository_meta WHERE key = 'board_revision'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .unwrap_or(0)
+            .max(0) as u64;
+        Ok(BotCommsSnapshot {
+            revision,
+            comms,
+            policies,
+            runs,
+        })
+    }
+
+    pub fn recover_orphan_leases(
+        &self,
+        daemon_instance_id: &str,
+        now: u64,
+        stop_child: impl Fn(u32, u64) -> bool,
+    ) -> Result<Vec<BotComm>, RepositoryError> {
+        let mut connection = self.connection_guard()?;
+        let tx = connection.transaction()?;
+        let leases = {
+            let mut statement = tx.prepare(
+                "SELECT worktree_id, issue_id, run_id, lease_epoch, owner_role,
+                        daemon_instance_id, child_pid, child_start_ts, acquired_at,
+                        heartbeat_at, expires_at
+                 FROM worktree_leases",
+            )?;
+            statement
+                .query_map([], read_lease_row)?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let mut comms = Vec::new();
+        for lease in leases {
+            if let (Some(pid), Some(started)) = (lease.child_pid, lease.child_start_ts)
+                && !stop_child(pid, started)
+            {
+                continue;
+            }
+            let worktree_path = tx
+                .query_row(
+                    "SELECT path FROM worktrees WHERE id = ?1",
+                    params![lease.worktree_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            if let Some(path) = worktree_path {
+                clear_git_index_lock(Path::new(&path));
+            }
+            tx.execute(
+                "UPDATE attempts SET status = 'INTERRUPTED', ended_at = ?1,
+                    summary = CASE WHEN summary = '' THEN 'daemon restarted' ELSE summary END
+                 WHERE worktree_id = ?2 AND status = 'Running'",
+                params![now, lease.worktree_id],
+            )?;
+            let run = read_run(&tx, &lease.run_id)?;
+            if let Some(mut run) = run {
+                run.status = WorkflowRunStatus::Interrupted;
+                run.pause_reason = Some("ORPHAN_RECOVERED".into());
+                run.updated_at = now;
+                update_run(&tx, &run)?;
+                let comm = insert_bot_comm(
+                    &tx,
+                    system_comm(
+                        &run,
+                        "HUMAN",
+                        &format!(
+                            "orphan-recovery:{}:{}:{}",
+                            daemon_instance_id, lease.worktree_id, lease.lease_epoch
+                        ),
+                        serde_json::json!({
+                            "kind": "orphan_lease_recovered",
+                            "worktreeId": lease.worktree_id,
+                            "leaseEpoch": lease.lease_epoch,
+                            "autoRestarted": false
+                        }),
+                        now,
+                    ),
+                )?
+                .0;
+                comms.push(comm);
+            }
+            tx.execute(
+                "DELETE FROM worktree_leases WHERE worktree_id = ?1 AND lease_epoch = ?2",
+                params![lease.worktree_id, lease.lease_epoch],
+            )?;
+        }
+        if !comms.is_empty() {
+            bump_revision(&tx)?;
+        }
+        tx.commit()?;
+        Ok(comms)
+    }
+}
+
+fn circuit_reason(run: &WorkflowRun, now: u64) -> Option<String> {
+    if now.saturating_sub(run.started_at) > run.max_wall_secs.saturating_mul(1000) {
+        return Some("MAX_WALL_SECS".into());
+    }
+    if run.current_turns >= run.max_turns {
+        return Some("MAX_TURNS".into());
+    }
+    if run.consecutive_nonzero_exits >= 2 {
+        return Some("NONZERO_EXIT".into());
+    }
+    if run.noop_diff_count >= 2 {
+        return Some("NOOP_DIFF".into());
+    }
+    None
+}
+
+fn upsert_lease(
+    tx: &Transaction<'_>,
+    worktree_id: &str,
+    issue_id: &str,
+    run_id: &str,
+    owner_role: LeaseOwnerRole,
+    daemon_instance_id: &str,
+    child_pid: Option<u32>,
+    child_start_ts: Option<u64>,
+    now: u64,
+) -> Result<WorktreeLease, RepositoryError> {
+    let existing = read_lease(tx, worktree_id)?;
+    if let Some(current) = &existing
+        && current.expires_at > now
+        && current.run_id != run_id
+    {
+        return Err(RepositoryError::LeaseConflict);
+    }
+    let epoch = existing
+        .as_ref()
+        .map(|lease| lease.lease_epoch.saturating_add(1))
+        .unwrap_or(1);
+    let lease = WorktreeLease {
+        worktree_id: worktree_id.to_owned(),
+        issue_id: issue_id.to_owned(),
+        run_id: run_id.to_owned(),
+        lease_epoch: epoch,
+        owner_role,
+        daemon_instance_id: daemon_instance_id.to_owned(),
+        child_pid,
+        child_start_ts,
+        acquired_at: now,
+        heartbeat_at: now,
+        expires_at: now.saturating_add(30_000),
+    };
+    replace_lease(tx, &lease)?;
+    Ok(lease)
+}
+
+fn replace_lease(tx: &Transaction<'_>, lease: &WorktreeLease) -> Result<(), RepositoryError> {
+    tx.execute(
+        "INSERT INTO worktree_leases
+            (worktree_id, issue_id, run_id, lease_epoch, owner_role,
+             daemon_instance_id, child_pid, child_start_ts, acquired_at,
+             heartbeat_at, expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+         ON CONFLICT(worktree_id) DO UPDATE SET
+            issue_id = excluded.issue_id,
+            run_id = excluded.run_id,
+            lease_epoch = excluded.lease_epoch,
+            owner_role = excluded.owner_role,
+            daemon_instance_id = excluded.daemon_instance_id,
+            child_pid = excluded.child_pid,
+            child_start_ts = excluded.child_start_ts,
+            acquired_at = excluded.acquired_at,
+            heartbeat_at = excluded.heartbeat_at,
+            expires_at = excluded.expires_at",
+        params![
+            lease.worktree_id,
+            lease.issue_id,
+            lease.run_id,
+            lease.lease_epoch,
+            lease.owner_role.as_str(),
+            lease.daemon_instance_id,
+            lease.child_pid,
+            lease.child_start_ts,
+            lease.acquired_at,
+            lease.heartbeat_at,
+            lease.expires_at,
+        ],
+    )?;
+    Ok(())
+}
+
+fn validate_lease(
+    connection: &Connection,
+    worktree_id: &str,
+    run_id: &str,
+    lease_epoch: u64,
+    now: u64,
+    expected_owner: Option<LeaseOwnerRole>,
+) -> Result<WorktreeLease, RepositoryError> {
+    let lease = read_lease(connection, worktree_id)?.ok_or(RepositoryError::StaleLease)?;
+    if lease.run_id != run_id
+        || lease.lease_epoch != lease_epoch
+        || lease.expires_at <= now
+        || expected_owner.is_some_and(|expected| lease.owner_role != expected)
+    {
+        return Err(RepositoryError::StaleLease);
+    }
+    Ok(lease)
+}
+
+fn read_lease(
+    connection: &Connection,
+    worktree_id: &str,
+) -> Result<Option<WorktreeLease>, RepositoryError> {
+    Ok(connection
+        .query_row(
+            "SELECT worktree_id, issue_id, run_id, lease_epoch, owner_role,
+                    daemon_instance_id, child_pid, child_start_ts, acquired_at,
+                    heartbeat_at, expires_at
+             FROM worktree_leases WHERE worktree_id = ?1",
+            params![worktree_id],
+            read_lease_row,
+        )
+        .optional()?)
+}
+
+fn read_lease_for_run(
+    connection: &Connection,
+    run_id: &str,
+) -> Result<Option<WorktreeLease>, RepositoryError> {
+    Ok(connection
+        .query_row(
+            "SELECT worktree_id, issue_id, run_id, lease_epoch, owner_role,
+                    daemon_instance_id, child_pid, child_start_ts, acquired_at,
+                    heartbeat_at, expires_at
+             FROM worktree_leases WHERE run_id = ?1
+             ORDER BY acquired_at DESC LIMIT 1",
+            params![run_id],
+            read_lease_row,
+        )
+        .optional()?)
+}
+
+fn read_lease_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorktreeLease> {
+    Ok(WorktreeLease {
+        worktree_id: row.get(0)?,
+        issue_id: row.get(1)?,
+        run_id: row.get(2)?,
+        lease_epoch: row.get(3)?,
+        owner_role: LeaseOwnerRole::parse(&row.get::<_, String>(4)?)
+            .ok_or(rusqlite::Error::InvalidQuery)?,
+        daemon_instance_id: row.get(5)?,
+        child_pid: row.get(6)?,
+        child_start_ts: row.get(7)?,
+        acquired_at: row.get(8)?,
+        heartbeat_at: row.get(9)?,
+        expires_at: row.get(10)?,
+    })
+}
+
+fn read_run(connection: &Connection, run_id: &str) -> Result<Option<WorkflowRun>, RepositoryError> {
+    Ok(connection
+        .query_row(
+            "SELECT id, issue_id, task_id, worktree_id, status, current_loop, max_loops,
+                    current_turns, max_turns, max_wall_secs, started_at, updated_at,
+                    last_diff_sha, pause_reason, consecutive_nonzero_exits, noop_diff_count,
+                    decision_repair_attempts
+             FROM workflow_runs WHERE id = ?1",
+            params![run_id],
+            read_run_row,
+        )
+        .optional()?)
+}
+
+fn read_active_run_for_issue(
+    connection: &Connection,
+    issue_id: &str,
+) -> Result<Option<WorkflowRun>, RepositoryError> {
+    Ok(connection
+        .query_row(
+            "SELECT id, issue_id, task_id, worktree_id, status, current_loop, max_loops,
+                    current_turns, max_turns, max_wall_secs, started_at, updated_at,
+                    last_diff_sha, pause_reason, consecutive_nonzero_exits, noop_diff_count,
+                    decision_repair_attempts
+             FROM workflow_runs
+             WHERE issue_id = ?1
+               AND status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')
+             LIMIT 1",
+            params![issue_id],
+            read_run_row,
+        )
+        .optional()?)
+}
+
+fn read_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkflowRun> {
+    Ok(WorkflowRun {
+        id: row.get(0)?,
+        issue_id: row.get(1)?,
+        task_id: row.get(2)?,
+        worktree_id: row.get(3)?,
+        status: WorkflowRunStatus::parse(&row.get::<_, String>(4)?)
+            .ok_or(rusqlite::Error::InvalidQuery)?,
+        current_loop: row.get(5)?,
+        max_loops: row.get(6)?,
+        current_turns: row.get(7)?,
+        max_turns: row.get(8)?,
+        max_wall_secs: row.get(9)?,
+        started_at: row.get(10)?,
+        updated_at: row.get(11)?,
+        last_diff_sha: row.get(12)?,
+        pause_reason: row.get(13)?,
+        consecutive_nonzero_exits: row.get(14)?,
+        noop_diff_count: row.get(15)?,
+        decision_repair_attempts: row.get(16)?,
+    })
+}
+
+fn update_run(tx: &Transaction<'_>, run: &WorkflowRun) -> Result<(), RepositoryError> {
+    tx.execute(
+        "UPDATE workflow_runs SET
+            worktree_id = ?2, status = ?3, current_loop = ?4, max_loops = ?5,
+            current_turns = ?6, max_turns = ?7, max_wall_secs = ?8, updated_at = ?9,
+            last_diff_sha = ?10, pause_reason = ?11, consecutive_nonzero_exits = ?12,
+            noop_diff_count = ?13, decision_repair_attempts = ?14
+         WHERE id = ?1",
+        params![
+            run.id,
+            run.worktree_id,
+            run.status.as_str(),
+            run.current_loop,
+            run.max_loops,
+            run.current_turns,
+            run.max_turns,
+            run.max_wall_secs,
+            run.updated_at,
+            run.last_diff_sha,
+            run.pause_reason,
+            run.consecutive_nonzero_exits,
+            run.noop_diff_count,
+            run.decision_repair_attempts,
+        ],
+    )?;
+    Ok(())
+}
+
+fn insert_bot_comm(
+    tx: &Transaction<'_>,
+    mut comm: BotComm,
+) -> Result<(BotComm, bool), RepositoryError> {
+    if let Some(existing) = tx
+        .query_row(
+            "SELECT comm_id, run_id, issue_id, from_actor, to_actor, edge_type,
+                    loop_index, delivery_status, idempotency_key, payload_json,
+                    created_at, delivered_at
+             FROM bot_comms WHERE idempotency_key = ?1",
+            params![comm.idempotency_key],
+            read_comm,
+        )
+        .optional()?
+    {
+        return Ok((existing, false));
+    }
+    validate_nonempty(&comm.idempotency_key, "idempotency_key")?;
+    if comm.comm_id.trim().is_empty() {
+        comm.comm_id = format!(
+            "comm-{:016x}",
+            stable_hash(&format!("{}:{}", comm.idempotency_key, comm.created_at))
+        );
+    }
+    comm.payload_json = sanitize_payload_json(&comm.payload_json)?;
+    let allowed = comm.edge_type == BotCommEdgeType::System
+        || tx
+            .query_row(
+                "SELECT allowed FROM bot_comm_policies
+                 WHERE from_role = ?1 AND to_role = ?2 AND edge_type = ?3",
+                params![comm.from_actor, comm.to_actor, comm.edge_type.as_str()],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .is_none_or(|value| value != 0);
+    if !allowed {
+        comm.delivery_status = BotCommDeliveryStatus::BlockedPolicy;
+        comm.delivered_at = None;
+    } else {
+        comm.delivery_status = BotCommDeliveryStatus::Delivered;
+        comm.delivered_at = Some(comm.created_at);
+    }
+    tx.execute(
+        "INSERT INTO bot_comms
+            (comm_id, run_id, issue_id, from_actor, to_actor, edge_type, loop_index,
+             delivery_status, idempotency_key, payload_json, created_at, delivered_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            comm.comm_id,
+            comm.run_id,
+            comm.issue_id,
+            comm.from_actor,
+            comm.to_actor,
+            comm.edge_type.as_str(),
+            comm.loop_index,
+            comm.delivery_status.as_str(),
+            comm.idempotency_key,
+            comm.payload_json,
+            comm.created_at,
+            comm.delivered_at,
+        ],
+    )?;
+    Ok((comm, true))
+}
+
+fn read_comm(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotComm> {
+    Ok(BotComm {
+        comm_id: row.get(0)?,
+        run_id: row.get(1)?,
+        issue_id: row.get(2)?,
+        from_actor: row.get(3)?,
+        to_actor: row.get(4)?,
+        edge_type: parse_edge(&row.get::<_, String>(5)?)?,
+        loop_index: row.get(6)?,
+        delivery_status: BotCommDeliveryStatus::parse(&row.get::<_, String>(7)?)
+            .ok_or(rusqlite::Error::InvalidQuery)?,
+        idempotency_key: row.get(8)?,
+        payload_json: row.get(9)?,
+        created_at: row.get(10)?,
+        delivered_at: row.get(11)?,
+    })
+}
+
+fn parse_edge(value: &str) -> rusqlite::Result<BotCommEdgeType> {
+    BotCommEdgeType::parse(value).ok_or(rusqlite::Error::InvalidQuery)
+}
+
+fn system_comm(
+    run: &WorkflowRun,
+    to_actor: &str,
+    key: &str,
+    payload: serde_json::Value,
+    now: u64,
+) -> BotComm {
+    BotComm {
+        comm_id: String::new(),
+        run_id: run.id.clone(),
+        issue_id: run.issue_id.clone(),
+        from_actor: "SYSTEM".into(),
+        to_actor: to_actor.into(),
+        edge_type: BotCommEdgeType::System,
+        loop_index: run.current_loop,
+        delivery_status: BotCommDeliveryStatus::Delivered,
+        idempotency_key: key.into(),
+        payload_json: payload.to_string(),
+        created_at: now,
+        delivered_at: Some(now),
+    }
+}
+
+fn sanitize_payload_json(payload: &str) -> Result<String, RepositoryError> {
+    let value: serde_json::Value = serde_json::from_str(payload)
+        .unwrap_or_else(|_| serde_json::Value::String(payload.to_owned()));
+    let sanitized = sanitize_json(value);
+    Ok(sanitized.to_string())
+}
+
+fn sanitize_json(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(text) => serde_json::Value::String(strip_terminal_control(&text)),
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.into_iter().map(sanitize_json).collect())
+        }
+        serde_json::Value::Object(entries) => serde_json::Value::Object(
+            entries
+                .into_iter()
+                .map(|(key, value)| (strip_terminal_control(&key), sanitize_json(value)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+fn strip_terminal_control(value: &str) -> String {
+    let mut output = String::with_capacity(value.len());
+    let mut chars = value.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            if chars.peek().is_some_and(|next| *next == '[') {
+                chars.next();
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            } else {
+                chars.next();
+            }
+            continue;
+        }
+        if ch.is_control() {
+            if matches!(ch, '\n' | '\r' | '\t') {
+                output.push(' ');
+            }
+            continue;
+        }
+        output.push(ch);
+    }
+    output
+}
+
+fn clear_git_index_lock(worktree: &Path) {
+    let dot_git = worktree.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        Some(dot_git)
+    } else {
+        fs::read_to_string(&dot_git).ok().and_then(|text| {
+            text.strip_prefix("gitdir:")
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(|value| {
+                    let path = PathBuf::from(value);
+                    if path.is_absolute() {
+                        path
+                    } else {
+                        worktree.join(path)
+                    }
+                })
+        })
+    };
+    if let Some(git_dir) = git_dir {
+        let lock = git_dir.join("index.lock");
+        if lock.is_file() {
+            let _ = fs::remove_file(lock);
+        }
+    }
+}
+
+fn bump_revision(tx: &Transaction<'_>) -> Result<u64, RepositoryError> {
+    let current = tx
+        .query_row(
+            "SELECT value FROM repository_meta WHERE key = 'board_revision'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    let next = current.saturating_add(1);
+    tx.execute(
+        "INSERT INTO repository_meta (key, value) VALUES ('board_revision', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![next],
+    )?;
+    Ok(next.max(0) as u64)
+}
+
+fn validate_nonempty(value: &str, name: &str) -> Result<(), RepositoryError> {
+    if value.trim().is_empty() || value.len() > 512 || value.contains('\0') {
+        return Err(RepositoryError::Invalid(format!("{name} 无效")));
+    }
+    Ok(())
+}
+
+fn stable_hash(value: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325_u64;
+    for byte in value.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repository::{
+        AttemptRecord, AttemptRole, AttemptStatus, BoardRepository, BoardStatus, BoardTask,
+        WorktreeRecord,
+    };
+
+    struct Fixture {
+        _directory: PathBuf,
+        repository: SqliteBoardRepository,
+    }
+
+    impl Fixture {
+        fn new(label: &str) -> Self {
+            let directory = std::env::temp_dir().join(format!(
+                "agentterm-automation-{label}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir_all(&directory).unwrap();
+            let repository = SqliteBoardRepository::open(directory.join("board.sqlite3")).unwrap();
+            repository
+                .create_task(&BoardTask {
+                    id: "task-1".into(),
+                    project_id: "project-1".into(),
+                    title: "自动流转".into(),
+                    status: BoardStatus::Todo,
+                    max_review_rounds: 3,
+                    review_round: 0,
+                    human_approved: false,
+                    active_attempt_id: None,
+                    writer_lease_id: None,
+                    created_at: 1,
+                    updated_at: 1,
+                })
+                .unwrap();
+            repository
+                .attach_worktree(&WorktreeRecord {
+                    id: "worktree-1".into(),
+                    task_id: "task-1".into(),
+                    path: directory.join("worktree").to_string_lossy().into_owned(),
+                    branch: "agentterm/task-1".into(),
+                    writer_lease_id: None,
+                    archived: false,
+                })
+                .unwrap();
+            Self {
+                _directory: directory,
+                repository,
+            }
+        }
+
+        fn dispatch(&self, daemon: &str, macro_loops: u32, now: u64) -> WorkflowDispatchResult {
+            self.repository
+                .dispatch_workflow(&WorkflowDispatch {
+                    run_id: String::new(),
+                    issue_id: "issue-1".into(),
+                    task_id: "task-1".into(),
+                    worktree_id: "worktree-1".into(),
+                    daemon_instance_id: daemon.into(),
+                    budgets: crate::automation::WorkflowBudgets {
+                        max_loops: macro_loops,
+                        ..Default::default()
+                    },
+                    child_pid: None,
+                    child_start_ts: None,
+                    now,
+                })
+                .unwrap()
+        }
+
+        fn coder(
+            &self,
+            run_id: &str,
+            epoch: u64,
+            diff: &str,
+            now: u64,
+        ) -> WorkflowTransitionResult {
+            self.repository
+                .record_coder_result(&CoderResult {
+                    run_id: run_id.into(),
+                    lease_epoch: epoch,
+                    thread_id: "thread-1".into(),
+                    commit_sha: format!("commit-{diff}"),
+                    base_sha: "base".into(),
+                    diff_sha: diff.into(),
+                    exit_code: 0,
+                    now,
+                })
+                .unwrap()
+        }
+
+        fn review(
+            &self,
+            run_id: &str,
+            epoch: u64,
+            decision: crate::automation::ReviewDecision,
+            now: u64,
+        ) -> WorkflowTransitionResult {
+            self.repository
+                .record_reviewer_decision(&ReviewerResult {
+                    run_id: run_id.into(),
+                    lease_epoch: epoch,
+                    decision,
+                    summary: "review".into(),
+                    now,
+                })
+                .unwrap()
+        }
+    }
+
+    #[test]
+    fn duplicate_dispatch_is_idempotent_while_the_issue_is_active() {
+        let fixture = Fixture::new("idempotent");
+        let first = fixture.dispatch("daemon-a", 3, 1_000);
+        let second = fixture.dispatch("daemon-a", 3, 1_001);
+        assert!(first.created);
+        assert!(!second.created);
+        assert_eq!(first.run.id, second.run.id);
+        assert_eq!(
+            fixture
+                .repository
+                .list_bot_comms(&BotCommsQuery::default())
+                .unwrap()
+                .runs
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn stale_lease_epoch_is_rejected() {
+        let fixture = Fixture::new("stale");
+        let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+        let error = fixture
+            .repository
+            .record_coder_result(&CoderResult {
+                run_id: dispatch.run.id,
+                lease_epoch: dispatch.lease.lease_epoch.saturating_add(1),
+                thread_id: "thread-1".into(),
+                commit_sha: "commit".into(),
+                base_sha: "base".into(),
+                diff_sha: "diff".into(),
+                exit_code: 0,
+                now: 2_000,
+            })
+            .unwrap_err();
+        assert!(matches!(error, RepositoryError::StaleLease));
+    }
+
+    #[test]
+    fn startup_recovery_marks_orphans_interrupted_without_relaunching() {
+        let fixture = Fixture::new("recovery");
+        let dispatch = fixture.dispatch("daemon-before-crash", 3, 1_000);
+        fixture
+            .repository
+            .acquire_writer_lease("worktree-1", "legacy-lease")
+            .unwrap();
+        fixture
+            .repository
+            .start_attempt(
+                &AttemptRecord {
+                    id: "attempt-1".into(),
+                    task_id: "task-1".into(),
+                    worktree_id: "worktree-1".into(),
+                    role: AttemptRole::Coder,
+                    status: AttemptStatus::Running,
+                    session_id: None,
+                    summary: "running".into(),
+                    started_at: 1_001,
+                    ended_at: None,
+                },
+                Some("legacy-lease"),
+            )
+            .unwrap();
+
+        let comms = fixture
+            .repository
+            .recover_orphan_leases("daemon-after-restart", 2_000, |_, _| true)
+            .unwrap();
+        assert_eq!(comms.len(), 1);
+        assert!(comms[0].payload_json.contains("\"autoRestarted\":false"));
+        let snapshot = fixture.repository.snapshot().unwrap();
+        assert_eq!(snapshot.attempts[0].status, AttemptStatus::Interrupted);
+        let comms = fixture
+            .repository
+            .list_bot_comms(&BotCommsQuery::default())
+            .unwrap();
+        assert_eq!(comms.runs[0].status, WorkflowRunStatus::Interrupted);
+        assert_eq!(
+            comms.runs[0].pause_reason.as_deref(),
+            Some("ORPHAN_RECOVERED")
+        );
+        assert_eq!(comms.runs.len(), 1);
+        assert_eq!(dispatch.lease.worktree_id, "worktree-1");
+    }
+
+    #[test]
+    fn request_changes_loops_then_pauses_at_max_loops() {
+        let fixture = Fixture::new("max-loops");
+        let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+        let run_id = dispatch.run.id;
+        let mut epoch = dispatch.lease.lease_epoch;
+
+        let first = fixture.coder(&run_id, epoch, "diff-1", 1_100);
+        epoch = first.lease.lease_epoch;
+        let first_review = fixture.review(
+            &run_id,
+            epoch,
+            crate::automation::ReviewDecision::RequestChanges,
+            1_200,
+        );
+        assert_eq!(first_review.run.current_loop, 2);
+        epoch = first_review.lease.lease_epoch;
+
+        let second = fixture.coder(&run_id, epoch, "diff-2", 1_300);
+        epoch = second.lease.lease_epoch;
+        let second_review = fixture.review(
+            &run_id,
+            epoch,
+            crate::automation::ReviewDecision::RequestChanges,
+            1_400,
+        );
+        assert_eq!(second_review.run.current_loop, 3);
+        epoch = second_review.lease.lease_epoch;
+
+        let third = fixture.coder(&run_id, epoch, "diff-3", 1_500);
+        epoch = third.lease.lease_epoch;
+        let third_review = fixture.review(
+            &run_id,
+            epoch,
+            crate::automation::ReviewDecision::RequestChanges,
+            1_600,
+        );
+        assert_eq!(third_review.run.status, WorkflowRunStatus::Paused);
+        assert_eq!(third_review.run.pause_reason.as_deref(), Some("MAX_LOOPS"));
+        assert_eq!(third_review.circuit_breaker.as_deref(), Some("MAX_LOOPS"));
+    }
+
+    #[test]
+    fn repeated_diff_sha_pauses_with_noop_circuit_breaker() {
+        let fixture = Fixture::new("noop");
+        let dispatch = fixture.dispatch("daemon-a", 5, 1_000);
+        let run_id = dispatch.run.id;
+        let first = fixture.coder(&run_id, dispatch.lease.lease_epoch, "same", 1_100);
+        let reviewed = fixture.review(
+            &run_id,
+            first.lease.lease_epoch,
+            crate::automation::ReviewDecision::RequestChanges,
+            1_200,
+        );
+        let second = fixture.coder(&run_id, reviewed.lease.lease_epoch, "same", 1_300);
+        assert_eq!(second.run.status, WorkflowRunStatus::Paused);
+        assert_eq!(second.circuit_breaker.as_deref(), Some("NOOP_DIFF"));
+    }
+
+    #[test]
+    fn disabled_policy_blocks_review_loop_route_and_records_it() {
+        let fixture = Fixture::new("policy");
+        let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+        fixture
+            .repository
+            .set_bot_comm_policy(&BotCommPolicyUpdate {
+                from_role: "REVIEWER_SNAPSHOT".into(),
+                to_role: "CODER".into(),
+                edge_type: BotCommEdgeType::ReviewLoop,
+                allowed: false,
+                now: 1_050,
+            })
+            .unwrap();
+        let coder = fixture.coder(&dispatch.run.id, dispatch.lease.lease_epoch, "diff", 1_100);
+        let blocked = fixture.review(
+            &dispatch.run.id,
+            coder.lease.lease_epoch,
+            crate::automation::ReviewDecision::RequestChanges,
+            1_200,
+        );
+        assert_eq!(blocked.run.status, WorkflowRunStatus::Paused);
+        assert_eq!(blocked.run.pause_reason.as_deref(), Some("POLICY_BLOCKED"));
+        assert_eq!(
+            blocked.comms[0].delivery_status,
+            BotCommDeliveryStatus::BlockedPolicy
+        );
+    }
+
+    #[test]
+    fn heartbeat_extends_ttl_without_changing_the_fence_epoch() {
+        let fixture = Fixture::new("heartbeat");
+        let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+        let renewed = fixture
+            .repository
+            .heartbeat_worktree_lease(
+                &dispatch.lease.worktree_id,
+                &dispatch.run.id,
+                dispatch.lease.lease_epoch,
+                20_000,
+                crate::automation::LEASE_TTL_SECS,
+            )
+            .unwrap();
+        assert_eq!(renewed.lease_epoch, dispatch.lease.lease_epoch);
+        assert_eq!(renewed.heartbeat_at, 20_000);
+        assert_eq!(renewed.expires_at, 50_000);
+    }
+
+    #[test]
+    fn bot_comm_payload_removes_terminal_control_sequences() {
+        let fixture = Fixture::new("payload");
+        let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+        let comm = fixture
+            .repository
+            .route_bot_comm(&BotComm {
+                comm_id: String::new(),
+                run_id: dispatch.run.id,
+                issue_id: dispatch.run.issue_id,
+                from_actor: "CODER".into(),
+                to_actor: "REVIEWER_SNAPSHOT".into(),
+                edge_type: BotCommEdgeType::ReviewLoop,
+                loop_index: 1,
+                delivery_status: BotCommDeliveryStatus::Queued,
+                idempotency_key: "manual-comm".into(),
+                payload_json: serde_json::json!({
+                    "summary": "\u{1b}[31mred\u{1b}[0m"
+                })
+                .to_string(),
+                created_at: 2_000,
+                delivered_at: None,
+            })
+            .unwrap();
+        assert!(!comm.payload_json.contains('\u{1b}'));
+        assert!(comm.payload_json.contains("red"));
+    }
+
+    #[test]
+    fn automation_schema_upgrades_an_existing_version_one_database_in_place() {
+        let fixture = Fixture::new("migration");
+        let path = fixture.repository.path().to_path_buf();
+        drop(fixture);
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .execute_batch(
+                    "DROP TABLE bot_comm_policies;
+                     DROP TABLE bot_comms;
+                     DROP TABLE thread_checkpoints;
+                     DROP TABLE worktree_leases;
+                     DROP TABLE workflow_runs;
+                     UPDATE repository_meta SET value = 1 WHERE key = 'schema_version';",
+                )
+                .unwrap();
+        }
+
+        let reopened = SqliteBoardRepository::open(&path).unwrap();
+        let snapshot = reopened.snapshot().unwrap();
+        assert_eq!(snapshot.schema_version, 2);
+        assert_eq!(snapshot.tasks.len(), 1);
+        assert_eq!(
+            reopened
+                .connection_guard()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM bot_comm_policies", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            3
+        );
+    }
+
+    #[test]
+    fn malformed_reviewer_output_gets_one_repair_attempt_then_pauses() {
+        let fixture = Fixture::new("review-repair");
+        let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+        let coder = fixture.coder(&dispatch.run.id, dispatch.lease.lease_epoch, "diff", 1_100);
+        let first = fixture
+            .repository
+            .record_invalid_reviewer_output(&dispatch.run.id, coder.lease.lease_epoch, 1_200)
+            .unwrap();
+        assert!(first.circuit_breaker.is_none());
+        assert_eq!(first.run.decision_repair_attempts, 1);
+        let second = fixture
+            .repository
+            .record_invalid_reviewer_output(&dispatch.run.id, coder.lease.lease_epoch, 1_300)
+            .unwrap();
+        assert_eq!(
+            second.circuit_breaker.as_deref(),
+            Some("INVALID_REVIEW_DECISION")
+        );
+        assert_eq!(second.run.status, WorkflowRunStatus::Paused);
+    }
+
+    #[test]
+    fn wall_budget_is_checked_before_dispatching_the_next_coder_loop() {
+        let fixture = Fixture::new("max-wall");
+        let dispatch = fixture
+            .repository
+            .dispatch_workflow(&WorkflowDispatch {
+                run_id: String::new(),
+                issue_id: "issue-1".into(),
+                task_id: "task-1".into(),
+                worktree_id: "worktree-1".into(),
+                daemon_instance_id: "daemon-a".into(),
+                budgets: crate::automation::WorkflowBudgets {
+                    max_loops: 3,
+                    max_turns: 8,
+                    max_wall_secs: 10,
+                },
+                child_pid: None,
+                child_start_ts: None,
+                now: 1_000,
+            })
+            .unwrap();
+        let coder = fixture.coder(&dispatch.run.id, dispatch.lease.lease_epoch, "diff", 1_100);
+        let reviewed = fixture.review(
+            &dispatch.run.id,
+            coder.lease.lease_epoch,
+            crate::automation::ReviewDecision::RequestChanges,
+            12_000,
+        );
+        assert_eq!(reviewed.run.status, WorkflowRunStatus::Paused);
+        assert_eq!(reviewed.run.pause_reason.as_deref(), Some("MAX_WALL_SECS"));
+    }
+}
