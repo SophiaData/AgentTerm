@@ -88,8 +88,10 @@ const automation: BotCommsSnapshot = {
   ],
 };
 
-let listeners: Record<string, Array<(event: { payload: unknown }) => void>> =
-  {};
+let listeners: Record<
+  string,
+  Array<(event: { payload: unknown }) => void>
+> = {};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -174,7 +176,12 @@ describe("WorkflowWorkspace", () => {
     const emit = (name: string, payload: unknown) => {
       for (const handler of listeners[name] ?? []) handler({ payload });
     };
-    emit("bot_comms:appended", { revision: 3, seq: 1, resync: false, comm: null });
+    emit("bot_comms:appended", {
+      revision: 3,
+      seq: 1,
+      resync: false,
+      comm: null,
+    });
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(
       mocks.invoke.mock.calls.filter(

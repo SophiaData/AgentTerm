@@ -379,9 +379,13 @@ export default function WorkflowWorkspace({
                         min={1}
                         max={12}
                         value={maxLoopsInput}
-                        onChange={(event) => setMaxLoopsInput(event.target.value)}
+                        onChange={(event) =>
+                          setMaxLoopsInput(event.target.value)
+                        }
                         onBlur={() =>
-                          setMaxLoopsInput(String(clampMaxLoopsDraft(maxLoopsInput)))
+                          setMaxLoopsInput(
+                            String(clampMaxLoopsDraft(maxLoopsInput)),
+                          )
                         }
                       />
                     </label>

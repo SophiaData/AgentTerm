@@ -1,11 +1,5 @@
 // @vitest-environment jsdom
-import {
-  act,
-  cleanup,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import BotCommsPanel from "./BotCommsPanel";
 import type {
@@ -83,17 +77,17 @@ describe("BotCommsPanel", () => {
 
     appendedHandler?.({
       payload: appended(11, {
-          ...initialComm,
-          commId: "comm-2",
-          fromActor: "REVIEWER_SNAPSHOT",
-          toActor: "CODER",
-          loopIndex: 2,
-          deliveryStatus: "BLOCKED_POLICY",
-          payloadJson: JSON.stringify({
-            kind: "request_changes",
-            summary: "需要修改",
-          }),
+        ...initialComm,
+        commId: "comm-2",
+        fromActor: "REVIEWER_SNAPSHOT",
+        toActor: "CODER",
+        loopIndex: 2,
+        deliveryStatus: "BLOCKED_POLICY",
+        payloadJson: JSON.stringify({
+          kind: "request_changes",
+          summary: "需要修改",
         }),
+      }),
     });
 
     expect(await screen.findByText("REVIEWER_SNAPSHOT → CODER")).toBeTruthy();
@@ -192,11 +186,17 @@ describe("BotCommsPanel", () => {
     appendedHandler?.({
       payload: appended(
         21,
-        { ...initialComm, commId: "comm-after-resync", fromActor: "AFTER_RESYNC" },
+        {
+          ...initialComm,
+          commId: "comm-after-resync",
+          fromActor: "AFTER_RESYNC",
+        },
         5,
       ),
     });
-    expect(await screen.findByText("AFTER_RESYNC → REVIEWER_SNAPSHOT")).toBeTruthy();
+    expect(
+      await screen.findByText("AFTER_RESYNC → REVIEWER_SNAPSHOT"),
+    ).toBeTruthy();
     expect(mocks.invoke).toHaveBeenCalledTimes(2);
   });
 

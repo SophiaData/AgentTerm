@@ -35,6 +35,7 @@ use sha2::{Digest, Sha256};
 
 const BOARD_EVENT_QUEUE: usize = 8;
 const BOARD_WRITE_QUEUE: usize = 256;
+type BoardWriteJob = Box<dyn FnOnce() + Send>;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct ControlState {
@@ -59,7 +60,7 @@ enum ChangeKind {
 pub struct BoardState {
     repository: Arc<Mutex<SqliteBoardRepository>>,
     legacy_path: std::path::PathBuf,
-    writer: Mutex<Option<SyncSender<Box<dyn FnOnce() + Send>>>>,
+    writer: Mutex<Option<SyncSender<BoardWriteJob>>>,
     writer_thread: Mutex<Option<thread::JoinHandle<()>>>,
     revision: Arc<AtomicU64>,
     sequence: Arc<AtomicU64>,
@@ -120,7 +121,7 @@ impl BoardService {
             crate::process::stop_orphan,
         )?;
         let repository = Arc::new(Mutex::new(repository));
-        let (writer, receiver) = sync_channel::<Box<dyn FnOnce() + Send>>(BOARD_WRITE_QUEUE);
+        let (writer, receiver) = sync_channel::<BoardWriteJob>(BOARD_WRITE_QUEUE);
         let writer_thread = thread::Builder::new()
             .name("agentterm-board-writer".to_string())
             .spawn(move || {
@@ -609,7 +610,7 @@ impl Drop for BoardService {
 
 fn start_lease_heartbeat(
     repository: Arc<Mutex<SqliteBoardRepository>>,
-    writer: SyncSender<Box<dyn FnOnce() + Send>>,
+    writer: SyncSender<BoardWriteJob>,
     daemon_instance_id: String,
     stop: Arc<AtomicBool>,
 ) -> std::io::Result<thread::JoinHandle<()>> {

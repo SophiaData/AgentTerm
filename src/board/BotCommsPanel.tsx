@@ -81,7 +81,10 @@ export default function BotCommsPanel() {
         if (event.comm) {
           merged = {
             ...merged,
-            revision: Math.max(merged.revision, event.revision ?? merged.revision),
+            revision: Math.max(
+              merged.revision,
+              event.revision ?? merged.revision,
+            ),
             comms: mergeComm(merged.comms, event.comm),
           };
         }

@@ -193,8 +193,10 @@ fn resume_suspended_primary_thread(pid: u32) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     let result = (|| {
-        let mut entry = THREADENTRY32::default();
-        entry.dwSize = size_of::<THREADENTRY32>() as u32;
+        let mut entry = THREADENTRY32 {
+            dwSize: size_of::<THREADENTRY32>() as u32,
+            ..Default::default()
+        };
         if unsafe { Thread32First(snapshot, &mut entry) } == 0 {
             return Err(io::Error::last_os_error());
         }
