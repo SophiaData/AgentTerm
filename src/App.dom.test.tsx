@@ -76,6 +76,9 @@ beforeEach(() => {
     if (command === "bot_comms_list") {
       return { revision: 0, seq: 0, comms: [], policies: [], runs: [] };
     }
+    if (command === "inbox_snapshot") {
+      return { revision: 0, items: [], approvals: [], runs: [] };
+    }
     if (command === "workbench_snapshot") return emptyWorkbenchSnapshot;
     return emptyWorkbenchSnapshot;
   });
@@ -270,7 +273,7 @@ describe("App interactions", () => {
     ).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: /Inbox：/ }));
-    expect(screen.getByText("这里将汇总需要你决定的事项")).toBeTruthy();
+    expect(await screen.findByText("当前没有需要你决策的事项")).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: /Auto：/ }));
     expect(screen.getByText("自动化将在 v2.1 接入")).toBeTruthy();

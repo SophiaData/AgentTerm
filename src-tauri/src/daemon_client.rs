@@ -19,6 +19,7 @@ use tungstenite::protocol::{Message, WebSocket, WebSocketConfig};
 const START_WAIT_ATTEMPTS: usize = 40;
 const BOARD_CHANGED_EVENT: &str = "board:changed";
 const WORKFLOW_CHANGED_EVENT: &str = "workflow:changed";
+const INBOX_CHANGED_EVENT: &str = "inbox:changed";
 const BOT_COMMS_APPENDED_EVENT: &str = "bot_comms:appended";
 const RECONNECT_INITIAL: Duration = Duration::from_millis(250);
 const RECONNECT_MAX: Duration = Duration::from_secs(5);
@@ -102,6 +103,7 @@ impl Drop for DaemonBoardSubscription {
 trait BoardEventSink {
     fn emit_board(&self, event: BoardChangedEvent) -> Result<(), String>;
     fn emit_workflow(&self, event: BoardChangedEvent) -> Result<(), String>;
+    fn emit_inbox(&self, event: BoardChangedEvent) -> Result<(), String>;
     fn emit_bot_comms(&self, event: BotCommsAppendedEvent) -> Result<(), String>;
 }
 
@@ -119,6 +121,12 @@ impl BoardEventSink for TauriBoardEventSink {
     fn emit_workflow(&self, event: BoardChangedEvent) -> Result<(), String> {
         self.app
             .emit(WORKFLOW_CHANGED_EVENT, event)
+            .map_err(|error| error.to_string())
+    }
+
+    fn emit_inbox(&self, event: BoardChangedEvent) -> Result<(), String> {
+        self.app
+            .emit(INBOX_CHANGED_EVENT, event)
             .map_err(|error| error.to_string())
     }
 
@@ -181,6 +189,19 @@ impl BoardSubscriptionConnection for DaemonBoardConnection {
                             .and_then(Value::as_u64)
                             .unwrap_or(revision);
                         return Ok(Some(protocol::workflow_changed_seq(revision, seq)));
+                    }
+                    if event.method == protocol::INBOX_CHANGED {
+                        let revision = event
+                            .params
+                            .get("revision")
+                            .and_then(Value::as_u64)
+                            .ok_or("agenttermd WS 事件缺少 revision")?;
+                        let seq = event
+                            .params
+                            .get("seq")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(revision);
+                        return Ok(Some(protocol::inbox_changed_seq(revision, seq)));
                     }
                     if event.method == protocol::BOT_COMMS_APPENDED {
                         return Ok(Some(event));
@@ -289,11 +310,6 @@ fn run_board_subscription<C, Connect, Sink>(
         match connect() {
             Ok(mut connection) => {
                 let connected_at = Instant::now();
-                let resync = BoardChangedEvent {
-                    revision: None,
-                    seq: None,
-                    resync: true,
-                };
                 if sink
                     .emit_board(BoardChangedEvent {
                         revision: None,
@@ -301,7 +317,20 @@ fn run_board_subscription<C, Connect, Sink>(
                         resync: true,
                     })
                     .is_err()
-                    || sink.emit_workflow(resync).is_err()
+                    || sink
+                        .emit_workflow(BoardChangedEvent {
+                            revision: None,
+                            seq: None,
+                            resync: true,
+                        })
+                        .is_err()
+                    || sink
+                        .emit_inbox(BoardChangedEvent {
+                            revision: None,
+                            seq: None,
+                            resync: true,
+                        })
+                        .is_err()
                     || sink
                         .emit_bot_comms(BotCommsAppendedEvent {
                             revision: None,
@@ -343,6 +372,8 @@ fn run_board_subscription<C, Connect, Sink>(
                             };
                             let forwarded = if event.method == protocol::WORKFLOW_CHANGED {
                                 sink.emit_workflow(changed)
+                            } else if event.method == protocol::INBOX_CHANGED {
+                                sink.emit_inbox(changed)
                             } else {
                                 sink.emit_board(changed)
                             };
@@ -667,6 +698,7 @@ mod tests {
     struct FakeSink {
         board_events: Arc<Mutex<Vec<BoardChangedEvent>>>,
         workflow_events: Arc<Mutex<Vec<BoardChangedEvent>>>,
+        inbox_events: Arc<Mutex<Vec<BoardChangedEvent>>>,
         bot_comms_events: Arc<Mutex<Vec<super::BotCommsAppendedEvent>>>,
         stop: Arc<AtomicBool>,
     }
@@ -687,6 +719,11 @@ mod tests {
             if stop {
                 self.stop.store(true, Ordering::SeqCst);
             }
+            Ok(())
+        }
+
+        fn emit_inbox(&self, event: BoardChangedEvent) -> Result<(), String> {
+            self.inbox_events.lock().unwrap().push(event);
             Ok(())
         }
 
@@ -724,12 +761,14 @@ mod tests {
     fn subscription_reconnects_resyncs_and_forwards_board_and_workflow_revisions() {
         let board_events = Arc::new(Mutex::new(Vec::new()));
         let workflow_events = Arc::new(Mutex::new(Vec::new()));
+        let inbox_events = Arc::new(Mutex::new(Vec::new()));
         let bot_comms_events = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let connections = Arc::new(AtomicUsize::new(0));
         let sink = FakeSink {
             board_events: Arc::clone(&board_events),
             workflow_events: Arc::clone(&workflow_events),
+            inbox_events: Arc::clone(&inbox_events),
             bot_comms_events: Arc::clone(&bot_comms_events),
             stop: Arc::clone(&stop),
         };
@@ -742,6 +781,7 @@ mod tests {
                         messages: VecDeque::from([
                             Ok(Some(protocol::board_changed_seq(1, 10))),
                             Ok(Some(protocol::workflow_changed_seq(2, 20))),
+                            Ok(Some(protocol::inbox_changed_seq(2, 21))),
                             Ok(Some(protocol::bot_comm_appended(
                                 BotComm {
                                     comm_id: "comm-1".into(),
@@ -812,6 +852,26 @@ mod tests {
                 BoardChangedEvent {
                     revision: Some(2),
                     seq: Some(20),
+                    resync: false,
+                },
+                BoardChangedEvent {
+                    revision: None,
+                    seq: None,
+                    resync: true,
+                },
+            ]
+        );
+        assert_eq!(
+            *inbox_events.lock().unwrap(),
+            vec![
+                BoardChangedEvent {
+                    revision: None,
+                    seq: None,
+                    resync: true,
+                },
+                BoardChangedEvent {
+                    revision: Some(2),
+                    seq: Some(21),
                     resync: false,
                 },
                 BoardChangedEvent {

@@ -13,9 +13,12 @@ use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use agentterm_core::automation::{
+    ApprovalActionRequest, ApprovalDecisionRequest, ApprovalDecisionResult, ApprovalRequestResult,
     BotComm, BotCommPolicy, BotCommPolicyUpdate, BotCommsQuery, BotCommsSnapshot, CoderResult,
-    LEASE_HEARTBEAT_SECS, LEASE_TTL_SECS, MAX_ACTIVE_WORKERS_DEFAULT, ReviewerResult,
-    WorkflowDispatch, WorkflowDispatchResult, WorkflowRunStatus, WorkflowTransitionResult,
+    InboxSnapshot, InterjectionMode, LEASE_HEARTBEAT_SECS, LEASE_TTL_SECS,
+    MAX_ACTIVE_WORKERS_DEFAULT, ReviewerResult, WorkflowDispatch, WorkflowDispatchResult,
+    WorkflowInterjectRequest, WorkflowInterjectResult, WorkflowInterjection, WorkflowRunStatus,
+    WorkflowTransitionResult,
 };
 use agentterm_core::limits::{MAX_APPROVALS, MAX_CONNECTIONS, MAX_SESSIONS};
 use agentterm_core::model::{
@@ -531,6 +534,137 @@ impl BoardService {
             },
         )
     }
+
+    pub fn inbox_snapshot(&self) -> Result<InboxSnapshot, RpcError> {
+        self.execute(
+            None,
+            ChangeKind::None,
+            |_| Vec::new(),
+            |repository| repository.inbox_snapshot(),
+        )
+    }
+
+    pub fn request_action_approval(
+        &self,
+        mut request: ApprovalActionRequest,
+    ) -> Result<ApprovalRequestResult, RpcError> {
+        if request.now == 0 {
+            request.now = now_millis();
+        }
+        let run_id = request.run_id.clone();
+        let result = self.execute(
+            None,
+            ChangeKind::Workflow,
+            |result: &ApprovalRequestResult| vec![result.comm.clone()],
+            move |repository| repository.request_action_approval(&request),
+        )?;
+        if result.created {
+            self.terminate_run_workers(&run_id);
+        }
+        Ok(result)
+    }
+
+    pub fn decide_action_approval(
+        &self,
+        mut request: ApprovalDecisionRequest,
+    ) -> Result<ApprovalDecisionResult, RpcError> {
+        if request.now == 0 {
+            request.now = now_millis();
+        }
+        if request.decided_by.trim().is_empty() {
+            request.decided_by = "HUMAN".into();
+        }
+        let approve = request.approve;
+        let result = self.execute(
+            None,
+            ChangeKind::Workflow,
+            |result: &ApprovalDecisionResult| vec![result.comm.clone()],
+            move |repository| repository.decide_action_approval(&request),
+        )?;
+        if approve && !result.duplicate && self.workflow_runtime_enabled {
+            let note = format!(
+                "Human approved controlled action {}: {}. Execute only this approved action after verifying the worktree, then continue the task.",
+                result.approval.action_type, result.approval.command
+            );
+            crate::workflow_runtime::start_coder_run(
+                self,
+                &result.run,
+                result.lease_epoch,
+                Some(&note),
+                Some(&result.approval.command),
+            )?;
+        }
+        Ok(result)
+    }
+
+    pub fn interject_workflow(
+        &self,
+        mut request: WorkflowInterjectRequest,
+    ) -> Result<WorkflowInterjectResult, RpcError> {
+        if request.now == 0 {
+            request.now = now_millis();
+        }
+        let run_id = request.run_id.clone();
+        let interrupt = request.mode == InterjectionMode::InterruptAndSteer;
+        let result = self.execute(
+            None,
+            ChangeKind::Workflow,
+            |result: &WorkflowInterjectResult| vec![result.comm.clone()],
+            move |repository| repository.interject_workflow(&request),
+        )?;
+        if result.created && interrupt {
+            self.terminate_run_workers(&run_id);
+            if self.workflow_runtime_enabled {
+                let note = format!(
+                    "Human interrupted the previous worker and steered the task: {}",
+                    result.interjection.instruction
+                );
+                crate::workflow_runtime::start_coder_run(
+                    self,
+                    &result.run,
+                    result.lease_epoch,
+                    Some(&note),
+                    None,
+                )?;
+            }
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn take_next_interjection(
+        &self,
+        run_id: String,
+    ) -> Result<Option<WorkflowInterjection>, RpcError> {
+        self.execute(
+            None,
+            ChangeKind::Workflow,
+            |_| Vec::new(),
+            move |repository| repository.take_next_interjection(&run_id),
+        )
+    }
+
+    fn terminate_run_workers(&self, run_id: &str) {
+        let prefix = format!("{run_id}:");
+        let workers = {
+            let mut registry = self
+                .workers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let keys = registry
+                .keys()
+                .filter(|key| key.starts_with(&prefix))
+                .cloned()
+                .collect::<Vec<_>>();
+            keys.into_iter()
+                .filter_map(|key| registry.remove(&key))
+                .collect::<Vec<_>>()
+        };
+        for worker in workers {
+            if let Ok(mut worker) = worker.lock() {
+                worker.terminate();
+            }
+        }
+    }
 }
 
 impl BoardService {
@@ -670,6 +804,8 @@ fn broadcast_change(
             broadcast(subscribers, protocol::workflow_changed_seq(revision, seq));
             let seq = sequence.fetch_add(1, Ordering::SeqCst).saturating_add(1);
             broadcast(subscribers, protocol::board_changed_seq(revision, seq));
+            let seq = sequence.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+            broadcast(subscribers, protocol::inbox_changed_seq(revision, seq));
         }
     }
 }
@@ -720,6 +856,11 @@ pub fn capabilities(daemon_id: String) -> Capabilities {
             protocol::WORKFLOW_CHANGED.to_string(),
             protocol::WORKFLOW_DISPATCH.to_string(),
             protocol::WORKFLOW_SET_COMM_POLICY.to_string(),
+            protocol::WORKFLOW_REQUEST_APPROVAL.to_string(),
+            protocol::WORKFLOW_DECIDE_APPROVAL.to_string(),
+            protocol::WORKFLOW_INTERJECT.to_string(),
+            protocol::INBOX_SNAPSHOT.to_string(),
+            protocol::INBOX_CHANGED.to_string(),
             protocol::BOT_COMMS_LIST.to_string(),
             protocol::BOT_COMMS_APPENDED.to_string(),
         ],
@@ -860,6 +1001,27 @@ pub fn handle_with_board(
             service
                 .set_bot_comm_policy(update)
                 .map(RpcResult::BotCommPolicy)
+        }),
+        protocol::WORKFLOW_REQUEST_APPROVAL => board_result(board, |service| {
+            let request: ApprovalActionRequest = parse_params(&request.params)?;
+            service
+                .request_action_approval(request)
+                .map(RpcResult::ApprovalRequest)
+        }),
+        protocol::WORKFLOW_DECIDE_APPROVAL => board_result(board, |service| {
+            let request: ApprovalDecisionRequest = parse_params(&request.params)?;
+            service
+                .decide_action_approval(request)
+                .map(RpcResult::ApprovalDecision)
+        }),
+        protocol::WORKFLOW_INTERJECT => board_result(board, |service| {
+            let request: WorkflowInterjectRequest = parse_params(&request.params)?;
+            service
+                .interject_workflow(request)
+                .map(RpcResult::WorkflowInterject)
+        }),
+        protocol::INBOX_SNAPSHOT => board_result(board, |service| {
+            service.inbox_snapshot().map(RpcResult::Inbox)
         }),
         protocol::BOT_COMMS_LIST => board_result(board, |service| {
             let query: BotCommsQuery = parse_params(&request.params)?;
@@ -1963,6 +2125,101 @@ mod tests {
             .map(|event| event.params["seq"].as_u64().unwrap())
             .collect::<Vec<_>>();
         assert_eq!(bot_comms_sequences, vec![1]);
+    }
+
+    #[test]
+    fn approval_rpc_blocks_stale_epochs_and_releases_the_inbox_item() {
+        let (_root, board) = board_fixture("approval-rpc");
+        let mut task = new_task("project");
+        task.id = "task-approval".into();
+        board.repository.lock().unwrap().create_task(&task).unwrap();
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .attach_worktree(&WorktreeRecord {
+                id: "worktree-approval".into(),
+                task_id: task.id.clone(),
+                path: "/tmp/approval-worktree".into(),
+                branch: "approval".into(),
+                writer_lease_id: None,
+                archived: false,
+            })
+            .unwrap();
+        let dispatch = board_request(
+            &board,
+            protocol::WORKFLOW_DISPATCH,
+            json!({
+                "dispatch": {
+                    "issueId": "issue-approval",
+                    "taskId": task.id,
+                    "worktreeId": "worktree-approval",
+                    "daemonInstanceId": "daemon-test",
+                    "now": super::now_millis()
+                }
+            }),
+        );
+        assert!(dispatch.error.is_none(), "{:?}", dispatch.error);
+        let dispatch_value = dispatch.result.unwrap()["value"].clone();
+        let lease_epoch = dispatch_value["lease"]["leaseEpoch"].as_u64().unwrap();
+        let run_id = dispatch_value["run"]["id"].as_str().unwrap().to_owned();
+        let requested = board_request(
+            &board,
+            protocol::WORKFLOW_REQUEST_APPROVAL,
+            json!({
+                "runId": run_id,
+                "actionType": "git_push",
+                "command": "git push origin feat/pr3",
+                "leaseEpoch": lease_epoch,
+                "idempotencyKey": "approval-rpc-1",
+                "now": super::now_millis()
+            }),
+        );
+        assert!(requested.error.is_none(), "{:?}", requested.error);
+
+        let inbox = board_request(&board, protocol::INBOX_SNAPSHOT, serde_json::Value::Null);
+        let inbox_value = inbox.result.unwrap()["value"].clone();
+        assert_eq!(inbox_value["items"][0]["kind"], "PENDING_HIGH_RISK_ACTION");
+        let approval_id = inbox_value["approvals"][0]["approvalId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let pending_epoch = inbox_value["approvals"][0]["leaseEpoch"].as_u64().unwrap();
+
+        let stale = board_request(
+            &board,
+            protocol::WORKFLOW_DECIDE_APPROVAL,
+            json!({
+                "approvalId": approval_id,
+                "approve": true,
+                "leaseEpoch": lease_epoch,
+                "idempotencyKey": "approval-decision-stale",
+                "now": super::now_millis()
+            }),
+        );
+        assert_eq!(stale.error.unwrap().code, "ERR_STALE_LEASE");
+
+        let approved = board_request(
+            &board,
+            protocol::WORKFLOW_DECIDE_APPROVAL,
+            json!({
+                "approvalId": approval_id,
+                "approve": true,
+                "leaseEpoch": pending_epoch,
+                "idempotencyKey": "approval-decision-1",
+                "now": super::now_millis()
+            }),
+        );
+        assert!(approved.error.is_none(), "{:?}", approved.error);
+        assert_eq!(
+            approved.result.unwrap()["value"]["run"]["status"],
+            "RUNNING"
+        );
+
+        let inbox = board_request(&board, protocol::INBOX_SNAPSHOT, serde_json::Value::Null);
+        let inbox_value = inbox.result.unwrap()["value"].clone();
+        assert!(inbox_value["approvals"].as_array().unwrap().is_empty());
+        assert!(inbox_value["items"].as_array().unwrap().is_empty());
     }
 
     #[test]

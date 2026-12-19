@@ -50,6 +50,7 @@ import MobileApp from "./mobile/MobileApp";
 import RemoteApp from "./remote/RemoteApp";
 import WorkflowWorkspace from "./board/WorkflowWorkspace";
 import BotCommsPanel from "./board/BotCommsPanel";
+import InboxWorkspace from "./inbox/InboxWorkspace";
 import AppShell, {
   APP_SPACES,
   type AppSpace,
@@ -1587,21 +1588,7 @@ function DesktopApp() {
         <WorkflowWorkspace onOpenWorktreeReview={openWorktreeReview} />
       ) : null}
       {activeSpace === "inbox" ? (
-        <section className="at-space" aria-labelledby="inbox-space-title">
-          <div className="at-space-heading">
-            <div>
-              <span className="at-kicker">Decision queue</span>
-              <h1 id="inbox-space-title">Inbox</h1>
-            </div>
-          </div>
-          <div className="at-empty-state">
-            <strong>这里将汇总需要你决定的事项</strong>
-            <p>
-              PR 3 会接入人工终审、阻塞任务和等待确认的 Worktree。
-              当前版本不伪造待办数据，也不提供无后端连接的按钮。
-            </p>
-          </div>
-        </section>
+        <InboxWorkspace onOpenWorkflow={() => setActiveSpace("workflow")} />
       ) : null}
       {activeSpace === "auto" ? (
         <section className="at-space" aria-labelledby="auto-space-title">

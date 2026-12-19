@@ -185,11 +185,23 @@ export default function WorkflowWorkspace({
 
   function openWorktree(worktree: WorktreeRecord) {
     if (!selectedTask) return;
+    const run =
+      automation?.runs.find(
+        (candidate) =>
+          candidate.worktreeId === worktree.id &&
+          (candidate.status === "RUNNING" ||
+            candidate.status === "WAITING_APPROVAL" ||
+            candidate.status === "PAUSED"),
+      ) ??
+      automation?.runs.find(
+        (candidate) => candidate.worktreeId === worktree.id,
+      );
     onOpenWorktreeReview({
       projectId: selectedTask.projectId,
       worktreeId: worktree.id,
       path: worktree.path,
       branch: worktree.branch,
+      runId: run?.id,
     });
   }
 

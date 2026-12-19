@@ -8,7 +8,8 @@ use std::thread;
 use std::time::Duration;
 
 use agentterm_core::automation::{
-    CoderResult, ReviewDecision, ReviewerResult, WorkflowDispatchResult,
+    ApprovalActionRequest, CoderResult, ReviewDecision, ReviewerResult, WorkflowDispatchResult,
+    WorkflowRun,
 };
 use agentterm_core::protocol::{self, RpcError};
 use serde::Deserialize;
@@ -20,6 +21,7 @@ use crate::rpc::BoardService;
 const WORKER_POLL: Duration = Duration::from_millis(80);
 const REVIEW_OUTPUT_LIMIT: u64 = 64 * 1024;
 const DIAGNOSTIC_LIMIT: u64 = 8 * 1024;
+const GATE_TOOLS: &[&str] = &["git", "gh", "npm", "pnpm", "cargo", "docker"];
 
 #[cfg(test)]
 pub(crate) static TEST_ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -48,6 +50,7 @@ struct CoderCheckpoint {
 struct SpawnedWorker {
     child: ManagedChild,
     stderr_path: PathBuf,
+    gate: Option<ApprovalGate>,
 }
 
 struct RoleInvocation {
@@ -100,14 +103,51 @@ enum WorkerWait {
     Exited(ExitStatus),
     Stopping,
     TimedOut,
+    ApprovalRequested,
+}
+
+struct ApprovalGate {
+    root: PathBuf,
+    bin_dir: PathBuf,
+    hooks_dir: PathBuf,
+    request_dir: PathBuf,
+    use_file: PathBuf,
+}
+
+struct GateWait<'a> {
+    request_dir: &'a Path,
+    run_id: &'a str,
+    lease_epoch: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GateApprovalRequest {
+    action_type: String,
+    command: String,
 }
 
 pub(crate) fn start_coder(
     service: &BoardService,
     dispatch: &WorkflowDispatchResult,
 ) -> Result<(), RpcError> {
-    let worktree_id = dispatch
-        .run
+    start_coder_run(
+        service,
+        &dispatch.run,
+        dispatch.lease.lease_epoch,
+        None,
+        None,
+    )
+}
+
+pub(crate) fn start_coder_run(
+    service: &BoardService,
+    run: &WorkflowRun,
+    lease_epoch: u64,
+    prompt_note: Option<&str>,
+    approved_command: Option<&str>,
+) -> Result<(), RpcError> {
+    let worktree_id = run
         .worktree_id
         .clone()
         .ok_or_else(|| protocol::error("INVALID_STATE", "运行缺少 Worktree", false))?;
@@ -120,29 +160,35 @@ pub(crate) fn start_coder(
     let task = snapshot
         .tasks
         .iter()
-        .find(|task| task.id == dispatch.run.task_id)
+        .find(|task| task.id == run.task_id)
         .ok_or_else(|| protocol::error("NOT_FOUND", "任务不存在", false))?;
     let worktree_path = PathBuf::from(&worktree.path);
     let project_root = PathBuf::from(&task.project_id);
     let base_sha = git_text(&worktree_path, false, &["rev-parse", "HEAD"])
-        .map_err(|reason| fail_start(service, dispatch, &reason))?;
+        .map_err(|reason| fail_start(service, run, lease_epoch, &reason))?;
     let context = RunContext {
         service: service.clone(),
-        run_id: dispatch.run.id.clone(),
-        task_id: dispatch.run.task_id.clone(),
+        run_id: run.id.clone(),
+        task_id: run.task_id.clone(),
         task_title: task.title.clone(),
-        issue_id: dispatch.run.issue_id.clone(),
+        issue_id: run.issue_id.clone(),
         worktree_id,
         worktree_path,
         project_root,
-        thread_id: format!("thread-{}", short_hash(&dispatch.run.id)),
-        loop_index: dispatch.run.current_loop,
-        lease_epoch: dispatch.lease.lease_epoch,
-        started_at: dispatch.run.started_at,
-        max_wall_secs: dispatch.run.max_wall_secs,
+        thread_id: format!("thread-{}", short_hash(&run.id)),
+        loop_index: run.current_loop,
+        lease_epoch,
+        started_at: run.started_at,
+        max_wall_secs: run.max_wall_secs,
     };
-    let spawned = spawn_coder(&context, context.loop_index, context.lease_epoch)
-        .map_err(|reason| fail_start(service, dispatch, &reason))?;
+    let spawned = spawn_coder(
+        &context,
+        context.loop_index,
+        context.lease_epoch,
+        prompt_note,
+        approved_command,
+    )
+    .map_err(|reason| fail_start(service, run, lease_epoch, &reason))?;
     let pid = spawned.child.pid();
     let start_ts = spawned.child.start_ts();
     if let Err(error) = service.attach_lease_child(
@@ -160,24 +206,26 @@ pub(crate) fn start_coder(
         let _ = fs::remove_file(&spawned.stderr_path);
         return Err(error);
     }
-    let key = worker_key(&context, context.loop_index, "coder");
+    let key = worker_key(&context, context.loop_index, context.lease_epoch, "coder");
     let stderr_path = spawned.stderr_path;
+    let gate = spawned.gate;
     let child = Arc::new(Mutex::new(spawned.child));
     service.register_worker(key, Arc::clone(&child));
     let worker = context.service.clone();
     let worker_stderr = stderr_path.clone();
     if let Err(error) = thread::Builder::new()
         .name(format!("agentterm-run-{}", short_hash(&context.run_id)))
-        .spawn(move || drive_run(context, base_sha, child, worker_stderr))
+        .spawn(move || drive_run(context, base_sha, child, worker_stderr, gate))
     {
         worker.unregister_worker(&worker_key_for(
-            &dispatch.run.id,
-            dispatch.run.current_loop,
+            &run.id,
+            run.current_loop,
+            lease_epoch,
             "coder",
         ));
         let _ = service.pause_workflow(
-            dispatch.run.id.clone(),
-            dispatch.lease.lease_epoch,
+            run.id.clone(),
+            lease_epoch,
             "CODER_THREAD_START_FAILED".into(),
         );
         let _ = fs::remove_file(&stderr_path);
@@ -190,12 +238,13 @@ pub(crate) fn start_coder(
     Ok(())
 }
 
-fn fail_start(service: &BoardService, dispatch: &WorkflowDispatchResult, reason: &str) -> RpcError {
-    let _ = service.pause_workflow(
-        dispatch.run.id.clone(),
-        dispatch.lease.lease_epoch,
-        "CODER_START_FAILED".into(),
-    );
+fn fail_start(
+    service: &BoardService,
+    run: &WorkflowRun,
+    lease_epoch: u64,
+    reason: &str,
+) -> RpcError {
+    let _ = service.pause_workflow(run.id.clone(), lease_epoch, "CODER_START_FAILED".into());
     protocol::error(
         "CODER_START_FAILED",
         format!("无法启动 Coder：{reason}"),
@@ -208,6 +257,7 @@ fn drive_run(
     base_sha: String,
     first_child: Arc<Mutex<ManagedChild>>,
     mut stderr_path: PathBuf,
+    mut gate: Option<ApprovalGate>,
 ) {
     let mut loop_index = context.loop_index;
     let mut lease_epoch = context.lease_epoch;
@@ -216,8 +266,13 @@ fn drive_run(
         .started_at
         .saturating_add(context.max_wall_secs.saturating_mul(1_000));
     loop {
-        let key = worker_key(&context, loop_index, "coder");
-        let status = match wait_worker(&context.service, &key, &child, wall_deadline) {
+        let key = worker_key(&context, loop_index, lease_epoch, "coder");
+        let gate_wait = gate.as_ref().map(|gate| GateWait {
+            request_dir: &gate.request_dir,
+            run_id: &context.run_id,
+            lease_epoch,
+        });
+        let status = match wait_worker(&context.service, &key, &child, wall_deadline, gate_wait) {
             WorkerWait::Exited(status) => status,
             WorkerWait::Stopping => {
                 let _ = fs::remove_file(&stderr_path);
@@ -228,7 +283,12 @@ fn drive_run(
                 pause(&context, lease_epoch, "MAX_WALL_SECS");
                 return;
             }
+            WorkerWait::ApprovalRequested => {
+                let _ = fs::remove_file(&stderr_path);
+                return;
+            }
         };
+        drop(gate.take());
         drop(child);
         let stderr_tail = if status.success() {
             String::new()
@@ -302,7 +362,7 @@ fn drive_run(
         }
         loop_index = transition.run.current_loop;
         lease_epoch = transition.lease.lease_epoch;
-        let next = match spawn_coder(&context, loop_index, lease_epoch) {
+        let next = match spawn_coder(&context, loop_index, lease_epoch, None, None) {
             Ok(next) => next,
             Err(reason) => {
                 pause(&context, lease_epoch, &reason);
@@ -311,6 +371,7 @@ fn drive_run(
         };
         let next_child = next.child;
         stderr_path = next.stderr_path;
+        gate = next.gate;
         if let Err(error) = context.service.attach_lease_child(
             context.worktree_id.clone(),
             context.run_id.clone(),
@@ -325,7 +386,7 @@ fn drive_run(
         }
         child = Arc::new(Mutex::new(next_child));
         context.service.register_worker(
-            worker_key(&context, loop_index, "coder"),
+            worker_key(&context, loop_index, lease_epoch, "coder"),
             Arc::clone(&child),
         );
     }
@@ -354,8 +415,10 @@ fn run_reviewer_loop(
     };
     let mut repair_attempts = 0_u32;
     loop {
-        let output_path = reviewer_output_path(&context.run_id, loop_index, repair_attempts)?;
-        let stderr_path = reviewer_stderr_path(&context.run_id, loop_index, repair_attempts)?;
+        let output_path =
+            reviewer_output_path(&context.run_id, loop_index, lease_epoch, repair_attempts)?;
+        let stderr_path =
+            reviewer_stderr_path(&context.run_id, loop_index, lease_epoch, repair_attempts)?;
         artifacts.outputs.push(output_path.clone());
         artifacts.stderr.push(stderr_path.clone());
         let child = spawn_reviewer(
@@ -376,7 +439,7 @@ fn run_reviewer_loop(
         ) {
             return Err(error.code);
         }
-        let key = worker_key(context, loop_index, "reviewer");
+        let key = worker_key(context, loop_index, lease_epoch, "reviewer");
         let child = Arc::new(Mutex::new(child));
         context
             .service
@@ -388,10 +451,12 @@ fn run_reviewer_loop(
             context
                 .started_at
                 .saturating_add(context.max_wall_secs.saturating_mul(1_000)),
+            None,
         ) {
             WorkerWait::Exited(status) => status,
             WorkerWait::Stopping => return Err("INTERRUPTED".into()),
             WorkerWait::TimedOut => return Err("MAX_WALL_SECS".into()),
+            WorkerWait::ApprovalRequested => return Err("APPROVAL_REQUESTED".into()),
         };
         drop(child);
         let stderr = read_bounded_tail(&stderr_path, DIAGNOSTIC_LIMIT).unwrap_or_default();
@@ -426,15 +491,32 @@ fn spawn_coder(
     context: &RunContext,
     loop_index: u32,
     lease_epoch: u64,
+    prompt_note: Option<&str>,
+    approved_command: Option<&str>,
 ) -> Result<SpawnedWorker, String> {
-    let prompt = format!(
+    let queued = context
+        .service
+        .take_next_interjection(context.run_id.clone())
+        .map_err(|error| format!("无法读取排队中的人工插话：{}", error.code))?;
+    let mut prompt = format!(
         "You are the Coder for AgentTerm run {}. Work only in {}. Implement task {} ({}), \
-         commit all changes on the current branch, and exit only after the commit is complete.",
+         commit all changes on the current branch, and exit only after the commit is complete. \
+         High-risk operations (git push, gh pr create/release, package/image publish) are blocked \
+         unless a human approval directive explicitly authorizes the exact command.",
         context.run_id,
         context.worktree_path.display(),
         context.task_title,
         context.task_id
     );
+    if let Some(note) = prompt_note {
+        prompt.push_str("\n\nHuman directive:\n");
+        prompt.push_str(note);
+    }
+    if let Some(interjection) = queued {
+        prompt.push_str("\n\nQueued human interjection for this turn:\n");
+        prompt.push_str(&interjection.instruction);
+    }
+    let gate = ApprovalGate::prepare(&context.run_id, lease_epoch)?;
     let RoleInvocation {
         mut command,
         stdin_prompt,
@@ -447,7 +529,23 @@ fn spawn_coder(
         lease_epoch,
         false,
     );
-    let stderr_path = worker_stderr_path(&context.run_id, loop_index, "coder")?;
+    if let Some(gate) = &gate {
+        let original_path = std::env::var_os("PATH").unwrap_or_default();
+        if let Ok(path) = std::env::join_paths(
+            std::iter::once(gate.bin_dir.clone()).chain(std::env::split_paths(&original_path)),
+        ) {
+            command.env("PATH", path);
+        }
+        command.env("AGENTTERM_APPROVAL_REQUEST_DIR", &gate.request_dir);
+        command.env("GIT_CONFIG_COUNT", "1");
+        command.env("GIT_CONFIG_KEY_0", "core.hooksPath");
+        command.env("GIT_CONFIG_VALUE_0", &gate.hooks_dir);
+        if let Some(approved) = approved_command {
+            command.env("AGENTTERM_APPROVED_COMMAND", approved);
+            command.env("AGENTTERM_APPROVAL_USE_FILE", &gate.use_file);
+        }
+    }
+    let stderr_path = worker_stderr_path(&context.run_id, loop_index, lease_epoch, "coder")?;
     let stderr = OpenOptions::new()
         .create(true)
         .write(true)
@@ -456,7 +554,11 @@ fn spawn_coder(
         .map_err(|error| format!("无法创建 Coder 诊断输出：{error}"))?;
     command.stderr(Stdio::from(stderr));
     match ManagedChild::spawn_with_input(&mut command, stdin_prompt.as_deref().map(str::as_bytes)) {
-        Ok(child) => Ok(SpawnedWorker { child, stderr_path }),
+        Ok(child) => Ok(SpawnedWorker {
+            child,
+            stderr_path,
+            gate,
+        }),
         Err(error) => {
             let _ = fs::remove_file(&stderr_path);
             Err(error.to_string())
@@ -542,10 +644,11 @@ fn role_command(
                 vec!["exec".into(), "--full-auto".into()]
             }
         });
+    let configured_cmd = is_cmd_program(&binary);
     let resolved = resolve_program(binary);
     let mut command = Command::new(resolved.program);
     command.args(resolved.prefix_args);
-    let stdin_prompt = resolved.batch_wrapper.then(|| prompt.to_owned());
+    let stdin_prompt = (resolved.batch_wrapper || configured_cmd).then(|| prompt.to_owned());
     if stdin_prompt.is_none() {
         command.arg(prompt);
     }
@@ -572,6 +675,19 @@ fn role_command(
         command,
         stdin_prompt,
     }
+}
+
+#[cfg(windows)]
+fn is_cmd_program(binary: &OsString) -> bool {
+    Path::new(binary)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("cmd"))
+}
+
+#[cfg(not(windows))]
+fn is_cmd_program(_: &OsString) -> bool {
+    false
 }
 
 fn resolve_program(binary: OsString) -> ResolvedProgram {
@@ -712,11 +828,195 @@ fn is_reparse_point(_: &fs::Metadata) -> bool {
     false
 }
 
+impl ApprovalGate {
+    fn prepare(run_id: &str, lease_epoch: u64) -> Result<Option<Self>, String> {
+        let Some(gate_binary) = gate_binary() else {
+            return Ok(None);
+        };
+        let root = crate::storage::data_dir()
+            .map_err(|error| error.to_string())?
+            .join("workflow-approval-gates")
+            .join(short_hash(run_id))
+            .join(format!("epoch-{lease_epoch}"));
+        let bin_dir = root.join("bin");
+        let hooks_dir = root.join("hooks");
+        let request_dir = root.join("requests");
+        fs::create_dir_all(&bin_dir).map_err(|error| error.to_string())?;
+        fs::create_dir_all(&hooks_dir).map_err(|error| error.to_string())?;
+        fs::create_dir_all(&request_dir).map_err(|error| error.to_string())?;
+        let mut wrapped = false;
+        for tool in GATE_TOOLS {
+            let Some(real) = resolve_on_path(&OsString::from(tool)) else {
+                continue;
+            };
+            write_gate_shim(&bin_dir, tool, &gate_binary, &real)?;
+            wrapped = true;
+        }
+        if !wrapped {
+            return Ok(None);
+        }
+        write_git_pre_push_hook(&hooks_dir, &gate_binary)?;
+        Ok(Some(Self {
+            use_file: root.join("approval.used"),
+            root,
+            bin_dir,
+            hooks_dir,
+            request_dir,
+        }))
+    }
+
+    fn cleanup(&self) {
+        for tool in GATE_TOOLS {
+            let _ = fs::remove_file(shim_path(&self.bin_dir, tool));
+        }
+        let _ = fs::remove_file(self.hooks_dir.join("pre-push"));
+        if let Ok(entries) = fs::read_dir(&self.request_dir) {
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|file_type| file_type.is_file()) {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+        let _ = fs::remove_file(&self.use_file);
+        let _ = fs::remove_dir(&self.bin_dir);
+        let _ = fs::remove_dir(&self.hooks_dir);
+        let _ = fs::remove_dir(&self.request_dir);
+        let _ = fs::remove_dir(&self.root);
+    }
+}
+
+impl Drop for ApprovalGate {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+
+fn gate_binary() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("AGENTTERM_APPROVAL_GATE_BIN") {
+        let path = PathBuf::from(path);
+        return path.is_file().then_some(path);
+    }
+    let current = std::env::current_exe().ok()?;
+    let stem = current.file_stem()?.to_string_lossy();
+    (stem == "agenttermd").then_some(current)
+}
+
+fn shim_path(directory: &Path, tool: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        directory.join(format!("{tool}.cmd"))
+    }
+    #[cfg(not(windows))]
+    {
+        directory.join(tool)
+    }
+}
+
+fn write_gate_shim(directory: &Path, tool: &str, gate: &Path, real: &Path) -> Result<(), String> {
+    let path = shim_path(directory, tool);
+    #[cfg(windows)]
+    {
+        let script = format!(
+            "@echo off\r\n\"{}\" --approval-gate --real \"{}\" --name {tool} -- %*\r\nexit /b %ERRORLEVEL%\r\n",
+            gate.display(),
+            real.display()
+        );
+        fs::write(path, script).map_err(|error| error.to_string())?;
+    }
+    #[cfg(not(windows))]
+    {
+        let script = format!(
+            "#!/bin/sh\nexec '{}' --approval-gate --real '{}' --name {tool} -- \"$@\"\n",
+            shell_quote(&gate.to_string_lossy()),
+            shell_quote(&real.to_string_lossy())
+        );
+        fs::write(&path, script).map_err(|error| error.to_string())?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(&path)
+                .map_err(|error| error.to_string())?
+                .permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&path, permissions).map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn write_git_pre_push_hook(directory: &Path, gate: &Path) -> Result<(), String> {
+    let gate = gate
+        .to_string_lossy()
+        .replace('\\', "/")
+        .replace('\'', "'\\''");
+    let script = format!(
+        "#!/bin/sh\nif [ -n \"$AGENTTERM_APPROVAL_IN_PROGRESS\" ]; then exit 0; fi\nexec '{gate}' --approval-gate --approval-git-push\n"
+    );
+    let path = directory.join("pre-push");
+    fs::write(&path, script).map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(&path)
+            .map_err(|error| error.to_string())?
+            .permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&path, permissions).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn shell_quote(value: &str) -> String {
+    value.replace('\'', "'\\''")
+}
+
+fn read_gate_request(directory: &Path) -> Option<(GateApprovalRequest, String)> {
+    let mut entries = fs::read_dir(directory)
+        .ok()?
+        .flatten()
+        .filter(|entry| {
+            entry.file_type().is_ok_and(|file_type| file_type.is_file())
+                && entry
+                    .path()
+                    .extension()
+                    .is_some_and(|extension| extension == "json")
+        })
+        .collect::<Vec<_>>();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let metadata = entry.metadata().ok()?;
+        if metadata.len() > 32 * 1024 {
+            continue;
+        }
+        let bytes = fs::read(entry.path()).ok()?;
+        let Ok(request) = serde_json::from_slice::<GateApprovalRequest>(&bytes) else {
+            continue;
+        };
+        let command = strip_terminal_sequences(&request.command)
+            .trim()
+            .chars()
+            .take(4_096)
+            .collect::<String>();
+        if command.is_empty() {
+            continue;
+        }
+        return Some((
+            GateApprovalRequest {
+                action_type: request.action_type,
+                command,
+            },
+            entry.file_name().to_string_lossy().into_owned(),
+        ));
+    }
+    None
+}
+
 fn wait_worker(
     service: &BoardService,
     key: &str,
     child: &Arc<Mutex<ManagedChild>>,
     wall_deadline: u64,
+    gate: Option<GateWait<'_>>,
 ) -> WorkerWait {
     loop {
         if service.workers_stopping() {
@@ -725,6 +1025,35 @@ fn wait_worker(
             }
             service.unregister_worker(key);
             return WorkerWait::Stopping;
+        }
+        if let Some(gate) = gate.as_ref()
+            && let Some((request, file_name)) = read_gate_request(gate.request_dir)
+        {
+            if service
+                .request_action_approval(ApprovalActionRequest {
+                    run_id: gate.run_id.to_owned(),
+                    action_type: request.action_type,
+                    command: request.command,
+                    lease_epoch: gate.lease_epoch,
+                    idempotency_key: format!(
+                        "approval-gate:{}:{}:{file_name}",
+                        gate.run_id, gate.lease_epoch
+                    ),
+                    now: now_millis(),
+                })
+                .is_err()
+            {
+                let _ = service.pause_workflow(
+                    gate.run_id.to_owned(),
+                    gate.lease_epoch,
+                    "APPROVAL_REQUEST_FAILED".into(),
+                );
+            }
+            if let Ok(mut child) = child.lock() {
+                child.terminate();
+            }
+            service.unregister_worker(key);
+            return WorkerWait::ApprovalRequested;
         }
         let status = child
             .lock()
@@ -841,6 +1170,7 @@ fn strip_terminal_sequences(value: &str) -> String {
 fn reviewer_output_path(
     run_id: &str,
     loop_index: u32,
+    lease_epoch: u64,
     repair_attempts: u32,
 ) -> Result<PathBuf, String> {
     let directory = crate::storage::data_dir()
@@ -848,25 +1178,31 @@ fn reviewer_output_path(
         .join("workflow-review");
     fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
     Ok(directory.join(format!(
-        "{}-loop-{loop_index}-repair-{repair_attempts}.json",
-        short_hash(run_id)
+        "{}-loop-{loop_index}-epoch-{lease_epoch}-repair-{repair_attempts}.json",
+        short_hash(run_id),
     )))
 }
 
 fn reviewer_stderr_path(
     run_id: &str,
     loop_index: u32,
+    lease_epoch: u64,
     repair_attempts: u32,
 ) -> Result<PathBuf, String> {
     worker_path(&format!(
-        "review-{}-loop-{loop_index}-repair-{repair_attempts}.stderr",
-        short_hash(run_id)
+        "review-{}-loop-{loop_index}-epoch-{lease_epoch}-repair-{repair_attempts}.stderr",
+        short_hash(run_id),
     ))
 }
 
-fn worker_stderr_path(run_id: &str, loop_index: u32, role: &str) -> Result<PathBuf, String> {
+fn worker_stderr_path(
+    run_id: &str,
+    loop_index: u32,
+    lease_epoch: u64,
+    role: &str,
+) -> Result<PathBuf, String> {
     worker_path(&format!(
-        "{}-loop-{loop_index}-{role}.stderr",
+        "{}-loop-{loop_index}-epoch-{lease_epoch}-{role}.stderr",
         short_hash(run_id)
     ))
 }
@@ -898,12 +1234,12 @@ fn pause(context: &RunContext, lease_epoch: u64, reason: &str) {
         .pause_workflow(context.run_id.clone(), lease_epoch, reason.to_owned());
 }
 
-fn worker_key(context: &RunContext, loop_index: u32, role: &str) -> String {
-    worker_key_for(&context.run_id, loop_index, role)
+fn worker_key(context: &RunContext, loop_index: u32, lease_epoch: u64, role: &str) -> String {
+    worker_key_for(&context.run_id, loop_index, lease_epoch, role)
 }
 
-fn worker_key_for(run_id: &str, loop_index: u32, role: &str) -> String {
-    format!("{run_id}:loop-{loop_index}:{role}")
+fn worker_key_for(run_id: &str, loop_index: u32, lease_epoch: u64, role: &str) -> String {
+    format!("{run_id}:loop-{loop_index}:epoch-{lease_epoch}:{role}")
 }
 
 fn short_hash(value: &str) -> String {
@@ -930,8 +1266,11 @@ fn now_millis() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{REVIEW_OUTPUT_LIMIT, now_millis, parse_review_envelope, read_bounded_tail};
-    use agentterm_core::automation::ReviewDecision;
+    use super::{
+        REVIEW_OUTPUT_LIMIT, now_millis, parse_review_envelope, read_bounded_tail,
+        read_gate_request,
+    };
+    use agentterm_core::automation::{InterjectionMode, ReviewDecision, WorkflowInterjectRequest};
     use agentterm_core::protocol::{self, RpcRequest};
     use std::fs;
     use std::process::{Command, Stdio};
@@ -981,6 +1320,31 @@ mod tests {
         let output = read_bounded_tail(&path, REVIEW_OUTPUT_LIMIT).unwrap();
         assert!(output.ends_with(suffix));
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn approval_gate_request_is_bounded_and_control_sequences_are_stripped() {
+        let directory = std::env::temp_dir().join(format!(
+            "agentterm-gate-request-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            directory.join("request-1.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "actionType": "git_push",
+                "command": "git push origin \u{1b}[31mmain\u{1b}[0m"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let (request, file) = read_gate_request(&directory).unwrap();
+        assert_eq!(request.action_type, "git_push");
+        assert_eq!(request.command, "git push origin main");
+        assert_eq!(file, "request-1.json");
+        let _ = fs::remove_file(directory.join(file));
+        let _ = fs::remove_dir(directory);
     }
 
     #[cfg(windows)]
@@ -1315,13 +1679,484 @@ mod tests {
             "timeout-test",
             &child,
             now_millis().saturating_sub(1),
+            None,
         );
         assert!(matches!(result, super::WorkerWait::TimedOut));
         assert!(started.elapsed() < Duration::from_secs(2));
         board.shutdown();
     }
 
-    fn restore_env(previous: [(&str, Option<std::ffi::OsString>); 4]) {
+    #[test]
+    fn interrupt_and_steer_terminates_worker_and_restarts_the_same_run() {
+        let _env_lock = super::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let root = std::env::temp_dir().join(format!(
+            "agentterm-interrupt-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        let project = root.join("project");
+        let data = root.join("data");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&project)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        git(&["init"]);
+        git(&["config", "user.email", "agentterm@example.test"]);
+        git(&["config", "user.name", "AgentTerm Test"]);
+        fs::write(project.join("README.md"), "initial\n").unwrap();
+        git(&["add", "README.md"]);
+        git(&["commit", "-m", "initial"]);
+
+        let previous = [
+            "AGENTTERM_CODER_BIN",
+            "AGENTTERM_CODER_ARGS_JSON",
+            "AGENTTERM_REVIEWER_ARGS_JSON",
+            "AGENTTERM_DAEMON_DATA_DIR",
+        ]
+        .map(|key| (key, std::env::var_os(key)));
+        unsafe {
+            std::env::set_var("AGENTTERM_DAEMON_DATA_DIR", &data);
+        }
+        if cfg!(windows) {
+            let coder_script = root.join("coder.cmd");
+            fs::write(
+                &coder_script,
+                format!(
+                    "@echo off\r\n\
+                     if exist \"{marker}\" goto second\r\n\
+                     echo first>\"{marker}\"\r\n\
+                     ping -n 30 127.0.0.1 >NUL\r\n\
+                     exit /b 0\r\n\
+                     :second\r\n\
+                     echo restarted>\"{restarted}\"\r\n\
+                     echo redirected>>redirection.txt\r\n\
+                     git add .\r\n\
+                     git -c user.email=agentterm@example.test -c user.name=AgentTerm commit -m restarted\r\n\
+                     exit /b 0\r\n",
+                    marker = root.join("first.marker").display(),
+                    restarted = root.join("restarted.txt").display(),
+                ),
+            )
+            .unwrap();
+            let reviewer_script = root.join("reviewer.cmd");
+            fs::write(
+                &reviewer_script,
+                "@echo off\r\n\
+                 echo {\"decision\":\"APPROVE\",\"summary\":\"restarted\"}\r\n",
+            )
+            .unwrap();
+            unsafe {
+                std::env::set_var("AGENTTERM_CODER_BIN", "cmd.exe");
+                std::env::set_var(
+                    "AGENTTERM_CODER_ARGS_JSON",
+                    serde_json::to_string(&vec![
+                        "/D",
+                        "/C",
+                        coder_script.to_string_lossy().as_ref(),
+                    ])
+                    .unwrap(),
+                );
+                std::env::set_var(
+                    "AGENTTERM_REVIEWER_ARGS_JSON",
+                    serde_json::to_string(&vec![
+                        "/D",
+                        "/C",
+                        reviewer_script.to_string_lossy().as_ref(),
+                    ])
+                    .unwrap(),
+                );
+            }
+        } else {
+            let coder_script = root.join("coder.sh");
+            fs::write(
+                &coder_script,
+                "#!/bin/sh\n\
+                 if [ -f first.marker ]; then\n\
+                   echo restarted > restarted.txt\n\
+                   exit 0\n\
+                 fi\n\
+                 echo first > first.marker\n\
+                 sleep 30\n",
+            )
+            .unwrap();
+            let reviewer_script = root.join("reviewer.sh");
+            fs::write(
+                &reviewer_script,
+                "#!/bin/sh\n\
+                 echo '{\"decision\":\"APPROVE\",\"summary\":\"restarted\"}'\n",
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                for script in [&coder_script, &reviewer_script] {
+                    let mut permissions = fs::metadata(script).unwrap().permissions();
+                    permissions.set_mode(0o755);
+                    fs::set_permissions(script, permissions).unwrap();
+                }
+            }
+            unsafe {
+                std::env::set_var("AGENTTERM_CODER_BIN", "/bin/sh");
+                std::env::set_var(
+                    "AGENTTERM_CODER_ARGS_JSON",
+                    serde_json::to_string(&vec![coder_script.to_string_lossy().as_ref()]).unwrap(),
+                );
+                std::env::set_var(
+                    "AGENTTERM_REVIEWER_ARGS_JSON",
+                    serde_json::to_string(&vec![reviewer_script.to_string_lossy().as_ref()])
+                        .unwrap(),
+                );
+            }
+        }
+
+        let board = crate::rpc::BoardService::open(
+            &data.join("board.sqlite3"),
+            &data.join("snapshot.json"),
+            "daemon-interrupt-test",
+        )
+        .unwrap();
+        let response = crate::rpc::handle_with_board(
+            RpcRequest {
+                jsonrpc: "2.0".into(),
+                id: "create".into(),
+                method: protocol::BOARD_TASK_CREATE.into(),
+                params: serde_json::json!({
+                    "task": {
+                        "id": "task-interrupt",
+                        "projectId": project.canonicalize().unwrap().to_string_lossy(),
+                        "title": "中断后重拉",
+                        "status": "Todo",
+                        "maxReviewRounds": 1,
+                        "reviewRound": 0,
+                        "humanApproved": false,
+                        "activeAttemptId": null,
+                        "writerLeaseId": null,
+                        "createdAt": 1,
+                        "updatedAt": 1
+                    }
+                }),
+            },
+            &crate::rpc::new_state(),
+            Some(&board),
+            "daemon-interrupt-test",
+        );
+        assert!(response.error.is_none(), "{:?}", response.error);
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let run_id =
+            loop {
+                let snapshot = board
+                    .list_bot_comms(agentterm_core::automation::BotCommsQuery::default())
+                    .unwrap();
+                if let Some(run) = snapshot.runs.iter().find(|run| {
+                    run.status == agentterm_core::automation::WorkflowRunStatus::Running
+                }) && root.join("first.marker").is_file()
+                {
+                    break run.id.clone();
+                }
+                assert!(Instant::now() < deadline, "{snapshot:?}");
+                thread::sleep(Duration::from_millis(50));
+            };
+        thread::sleep(Duration::from_millis(150));
+        let interrupted = board
+            .interject_workflow(WorkflowInterjectRequest {
+                run_id: run_id.clone(),
+                instruction: "停止旧 Worker 并继续完成当前任务".into(),
+                mode: InterjectionMode::InterruptAndSteer,
+                idempotency_key: "runtime-interrupt-1".into(),
+                lease_epoch: 0,
+                now: 0,
+            })
+            .unwrap();
+        assert!(interrupted.created);
+        assert!(interrupted.worker_pid.is_some());
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let snapshot = board
+                .list_bot_comms(agentterm_core::automation::BotCommsQuery::default())
+                .unwrap();
+            if root.join("restarted.txt").is_file()
+                && snapshot.runs.iter().any(|run| {
+                    run.id == run_id
+                        && run.status == agentterm_core::automation::WorkflowRunStatus::Done
+                })
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{snapshot:?}");
+            thread::sleep(Duration::from_millis(50));
+        }
+        let snapshot = board
+            .list_bot_comms(agentterm_core::automation::BotCommsQuery::default())
+            .unwrap();
+        assert!(snapshot.comms.iter().any(
+            |comm| comm.edge_type == agentterm_core::automation::BotCommEdgeType::Interjection
+        ));
+        board.shutdown();
+        restore_env(previous);
+    }
+
+    #[test]
+    fn high_risk_worker_command_waits_for_approval_and_resumes_after_decision() {
+        let _env_lock = super::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let root = std::env::temp_dir().join(format!(
+            "agentterm-approval-e2e-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        let project = root.join("project");
+        let data = root.join("data");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&project)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        git(&["init"]);
+        git(&["config", "user.email", "agentterm@example.test"]);
+        git(&["config", "user.name", "AgentTerm Test"]);
+        fs::write(project.join("README.md"), "initial\n").unwrap();
+        git(&["add", "README.md"]);
+        git(&["commit", "-m", "initial"]);
+
+        let previous = [
+            "AGENTTERM_CODER_BIN",
+            "AGENTTERM_CODER_ARGS_JSON",
+            "AGENTTERM_REVIEWER_ARGS_JSON",
+            "AGENTTERM_DAEMON_DATA_DIR",
+            "AGENTTERM_APPROVAL_GATE_BIN",
+        ]
+        .map(|key| (key, std::env::var_os(key)));
+        let gate_script = root.join(if cfg!(windows) { "gate.cmd" } else { "gate.sh" });
+        #[cfg(windows)]
+        {
+            fs::write(
+                &gate_script,
+                format!(
+                    "@echo off\r\n\"{}\" --exact approval_gate::tests::helper --nocapture -- %*\r\n",
+                    std::env::current_exe().unwrap().display()
+                ),
+            )
+            .unwrap();
+        }
+        #[cfg(not(windows))]
+        {
+            fs::write(
+                &gate_script,
+                format!(
+                    "#!/bin/sh\nexec '{}' --exact approval_gate::tests::helper --nocapture -- \"$@\"\n",
+                    std::env::current_exe().unwrap().display()
+                ),
+            )
+            .unwrap();
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut permissions = fs::metadata(&gate_script).unwrap().permissions();
+                permissions.set_mode(0o755);
+                fs::set_permissions(&gate_script, permissions).unwrap();
+            }
+        }
+        unsafe {
+            std::env::set_var("AGENTTERM_DAEMON_DATA_DIR", &data);
+            std::env::set_var("AGENTTERM_APPROVAL_GATE_BIN", &gate_script);
+        }
+        if cfg!(windows) {
+            let coder_script = root.join("coder.cmd");
+            let marker = root.join("pushed.txt");
+            fs::write(
+                &coder_script,
+                format!(
+                    "@echo off\r\n\
+                     if not exist push.marker goto approval\r\n\
+                     echo pushed>\"{marker}\"\r\n\
+                     git add .\r\n\
+                     git -c user.email=agentterm@example.test -c user.name=AgentTerm commit -m approved\r\n\
+                     exit /b 0\r\n\
+                     :approval\r\n\
+                     echo requested>push.marker\r\n\
+                     git push origin main\r\n\
+                     exit /b 0\r\n",
+                    marker = marker.display()
+                ),
+            )
+            .unwrap();
+            let reviewer_script = root.join("reviewer.cmd");
+            fs::write(
+                &reviewer_script,
+                "@echo off\r\n\
+                 echo {\"decision\":\"APPROVE\",\"summary\":\"approved\"}\r\n",
+            )
+            .unwrap();
+            unsafe {
+                std::env::set_var("AGENTTERM_CODER_BIN", "cmd.exe");
+                std::env::set_var(
+                    "AGENTTERM_CODER_ARGS_JSON",
+                    serde_json::to_string(&vec![
+                        "/D",
+                        "/C",
+                        coder_script.to_string_lossy().as_ref(),
+                    ])
+                    .unwrap(),
+                );
+                std::env::set_var(
+                    "AGENTTERM_REVIEWER_ARGS_JSON",
+                    serde_json::to_string(&vec![
+                        "/D",
+                        "/C",
+                        reviewer_script.to_string_lossy().as_ref(),
+                    ])
+                    .unwrap(),
+                );
+            }
+        } else {
+            let coder_script = root.join("coder.sh");
+            let marker = root.join("pushed.txt");
+            fs::write(
+                &coder_script,
+                format!(
+                    "#!/bin/sh\n\
+                     set -eu\n\
+                     if [ ! -f push.marker ]; then\n\
+                       touch push.marker\n\
+                       git push origin main\n\
+                       exit 0\n\
+                     fi\n\
+                     echo pushed > '{}'\n\
+                     git add .\n\
+                     git -c user.email=agentterm@example.test -c user.name=AgentTerm commit -m approved\n",
+                    marker.display()
+                ),
+            )
+            .unwrap();
+            let reviewer_script = root.join("reviewer.sh");
+            fs::write(
+                &reviewer_script,
+                "#!/bin/sh\n\
+                 echo '{\"decision\":\"APPROVE\",\"summary\":\"approved\"}'\n",
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                for script in [&coder_script, &reviewer_script] {
+                    let mut permissions = fs::metadata(script).unwrap().permissions();
+                    permissions.set_mode(0o755);
+                    fs::set_permissions(script, permissions).unwrap();
+                }
+            }
+            unsafe {
+                std::env::set_var("AGENTTERM_CODER_BIN", "/bin/sh");
+                std::env::set_var(
+                    "AGENTTERM_CODER_ARGS_JSON",
+                    serde_json::to_string(&vec![coder_script.to_string_lossy().as_ref()]).unwrap(),
+                );
+                std::env::set_var(
+                    "AGENTTERM_REVIEWER_ARGS_JSON",
+                    serde_json::to_string(&vec![reviewer_script.to_string_lossy().as_ref()])
+                        .unwrap(),
+                );
+            }
+        }
+
+        let board = crate::rpc::BoardService::open(
+            &data.join("board.sqlite3"),
+            &data.join("snapshot.json"),
+            "daemon-approval-e2e",
+        )
+        .unwrap();
+        let response = crate::rpc::handle_with_board(
+            RpcRequest {
+                jsonrpc: "2.0".into(),
+                id: "create".into(),
+                method: protocol::BOARD_TASK_CREATE.into(),
+                params: serde_json::json!({
+                    "task": {
+                        "id": "task-approval-e2e",
+                        "projectId": project.canonicalize().unwrap().to_string_lossy(),
+                        "title": "审批后推送",
+                        "status": "Todo",
+                        "maxReviewRounds": 1,
+                        "reviewRound": 0,
+                        "humanApproved": false,
+                        "activeAttemptId": null,
+                        "writerLeaseId": null,
+                        "createdAt": 1,
+                        "updatedAt": 1
+                    }
+                }),
+            },
+            &crate::rpc::new_state(),
+            Some(&board),
+            "daemon-approval-e2e",
+        );
+        assert!(response.error.is_none(), "{:?}", response.error);
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let pending = loop {
+            let inbox = board.inbox_snapshot().unwrap();
+            if let Some(approval) = inbox.approvals.first().cloned() {
+                break approval;
+            }
+            assert!(Instant::now() < deadline, "{inbox:?}");
+            thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(pending.action_type, "git_push");
+        assert!(pending.command.contains("git push origin main"));
+        assert!(!root.join("pushed.txt").exists());
+
+        let approved = board
+            .decide_action_approval(agentterm_core::automation::ApprovalDecisionRequest {
+                approval_id: pending.approval_id.clone(),
+                approve: true,
+                lease_epoch: pending.lease_epoch,
+                idempotency_key: "approve-e2e".into(),
+                decided_by: "HUMAN".into(),
+                now: 0,
+            })
+            .unwrap();
+        assert_eq!(
+            approved.run.status,
+            agentterm_core::automation::WorkflowRunStatus::Running
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let snapshot = board
+                .list_bot_comms(agentterm_core::automation::BotCommsQuery::default())
+                .unwrap();
+            if root.join("pushed.txt").is_file()
+                && snapshot
+                    .runs
+                    .iter()
+                    .any(|run| run.status == agentterm_core::automation::WorkflowRunStatus::Done)
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{snapshot:?}");
+            thread::sleep(Duration::from_millis(50));
+        }
+        board.shutdown();
+        restore_env(previous);
+    }
+
+    fn restore_env<const N: usize>(previous: [(&str, Option<std::ffi::OsString>); N]) {
         for (key, value) in previous {
             unsafe {
                 if let Some(value) = value {

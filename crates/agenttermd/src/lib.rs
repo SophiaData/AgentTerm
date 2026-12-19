@@ -1,3 +1,4 @@
+mod approval_gate;
 mod daemon;
 mod lock;
 
@@ -8,5 +9,8 @@ pub mod storage;
 mod workflow_runtime;
 
 pub fn run_daemon(args: Vec<String>) -> Result<(), String> {
+    if args.first().is_some_and(|arg| arg == "--approval-gate") {
+        return approval_gate::run(&args[1..]);
+    }
     daemon::run(args)
 }

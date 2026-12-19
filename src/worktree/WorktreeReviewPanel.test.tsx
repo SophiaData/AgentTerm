@@ -120,6 +120,7 @@ describe("WorktreeReviewPanel", () => {
         taskId: "feature-one",
         sessionId: "source-session",
         attachedWorktree: null,
+        scope: "unstaged",
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "刷新 Diff" }));
@@ -178,6 +179,7 @@ describe("WorktreeReviewPanel", () => {
           path: "E:\\Data\\.worktrees\\linked",
           branch: "feature/linked",
         },
+        scope: "unstaged",
       }),
     );
     expect(await screen.findByText("已定位 src/main.rs:12")).toBeTruthy();
@@ -243,6 +245,84 @@ describe("WorktreeReviewPanel", () => {
     expect(view.container.querySelectorAll(".primary-button")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "保存批注" }).className).toBe(
       "ghost-button",
+    );
+  });
+
+  it("switches between all three real diff scopes", async () => {
+    mocks.invoke.mockResolvedValueOnce(reviewWithDiff);
+    render(<WorktreeReviewPanel {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: "打开/创建 Worktree" }));
+    await screen.findByRole("button", { name: /检查目标行/ });
+
+    fireEvent.click(screen.getByRole("tab", { name: "Loop Checkpoint" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("worktree_snapshot", {
+        worktreeId: "wt-review",
+        scope: "loopCheckpoint",
+      }),
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "Branch vs Base" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("worktree_snapshot", {
+        worktreeId: "wt-review",
+        scope: "branchBase",
+      }),
+    );
+  });
+
+  it("sends a line anchor as QUEUE_NEXT_TURN by default and allows interrupt mode", async () => {
+    const target: WorktreeReviewTarget = {
+      requestId: 9,
+      projectId: "project-1",
+      worktreeId: "wt-review",
+      path: "E:\\AgentTerm\\worktrees\\review",
+      branch: "feature/linked",
+      runId: "run-linked",
+    };
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "worktree_open_or_create") return reviewWithDiff;
+      if (command === "worktree_add_annotation") return reviewWithDiff;
+      if (command === "workflow_interject") return {};
+      return review;
+    });
+    render(<WorktreeReviewPanel {...props} target={target} />);
+
+    const line = await screen.findByRole("button", { name: /检查目标行/ });
+    fireEvent.click(line);
+    fireEvent.change(
+      screen.getByPlaceholderText("写给当前 Agent 的定向修复意见"),
+      { target: { value: "补一个边界测试" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "发送插话" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("workflow_interject", {
+        request: expect.objectContaining({
+          runId: "run-linked",
+          mode: "QUEUE_NEXT_TURN",
+          instruction: expect.stringContaining(
+            "src/main.rs:12 (new)：补一个边界测试",
+          ),
+        }),
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /检查目标行/ }));
+    fireEvent.change(
+      screen.getByPlaceholderText("写给当前 Agent 的定向修复意见"),
+      { target: { value: "立即停止并处理这个分支" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "中断并转向" }));
+    fireEvent.click(screen.getByRole("button", { name: "发送插话" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        "workflow_interject",
+        expect.objectContaining({
+          request: expect.objectContaining({
+            runId: "run-linked",
+            mode: "INTERRUPT_AND_STEER",
+          }),
+        }),
+      ),
     );
   });
 });

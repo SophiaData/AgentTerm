@@ -1,6 +1,7 @@
 use agentterm_core::automation::{
-    BotCommPolicy, BotCommPolicyUpdate, BotCommsQuery, BotCommsSnapshot, WorkflowDispatch,
-    WorkflowDispatchResult,
+    ApprovalActionRequest, ApprovalDecisionRequest, ApprovalDecisionResult, ApprovalRequestResult,
+    BotCommPolicy, BotCommPolicyUpdate, BotCommsQuery, BotCommsSnapshot, InboxSnapshot,
+    WorkflowDispatch, WorkflowDispatchResult, WorkflowInterjectRequest, WorkflowInterjectResult,
 };
 use agentterm_core::repository::{
     AttemptRecord, BoardSnapshot, BoardTask, ReviewComment, TaskEvent, WorktreeRecord,
@@ -98,6 +99,32 @@ fn ensure_workflow_project(
     project_id: &str,
 ) -> Result<(), String> {
     crate::projects::registered_project_dir(projects, project_id).map(|_| ())
+}
+
+fn ensure_run_project(
+    projects: &crate::projects::ProjectStore,
+    run_id: &str,
+) -> Result<(), String> {
+    let automation = automation_call::<BotCommsSnapshot>(
+        agentterm_core::protocol::BOT_COMMS_LIST,
+        serde_json::to_value(BotCommsQuery::default()).map_err(|error| error.to_string())?,
+        "BotComms",
+    )?;
+    let run = automation
+        .runs
+        .iter()
+        .find(|run| run.id == run_id)
+        .ok_or_else(|| "工作流运行不存在".to_string())?;
+    let board = board_call(
+        agentterm_core::protocol::BOARD_SNAPSHOT,
+        serde_json::Value::Null,
+    )?;
+    let task = board
+        .tasks
+        .iter()
+        .find(|task| task.id == run.task_id)
+        .ok_or_else(|| "工作流运行对应的任务不存在".to_string())?;
+    ensure_workflow_project(projects, &task.project_id)
 }
 
 #[tauri::command(async)]
@@ -392,6 +419,52 @@ pub fn bot_comms_list(query: BotCommsQuery) -> Result<BotCommsSnapshot, String> 
         agentterm_core::protocol::BOT_COMMS_LIST,
         serde_json::to_value(query).map_err(|error| error.to_string())?,
         "BotComms",
+    )
+}
+
+#[tauri::command(async)]
+pub fn inbox_snapshot() -> Result<InboxSnapshot, String> {
+    automation_call(
+        agentterm_core::protocol::INBOX_SNAPSHOT,
+        serde_json::Value::Null,
+        "Inbox",
+    )
+}
+
+#[tauri::command(async)]
+pub fn workflow_request_approval(
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+    request: ApprovalActionRequest,
+) -> Result<ApprovalRequestResult, String> {
+    ensure_run_project(&projects, &request.run_id)?;
+    automation_call(
+        agentterm_core::protocol::WORKFLOW_REQUEST_APPROVAL,
+        serde_json::to_value(request).map_err(|error| error.to_string())?,
+        "ApprovalRequest",
+    )
+}
+
+#[tauri::command(async)]
+pub fn workflow_decide_approval(
+    request: ApprovalDecisionRequest,
+) -> Result<ApprovalDecisionResult, String> {
+    automation_call(
+        agentterm_core::protocol::WORKFLOW_DECIDE_APPROVAL,
+        serde_json::to_value(request).map_err(|error| error.to_string())?,
+        "ApprovalDecision",
+    )
+}
+
+#[tauri::command(async)]
+pub fn workflow_interject(
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+    request: WorkflowInterjectRequest,
+) -> Result<WorkflowInterjectResult, String> {
+    ensure_run_project(&projects, &request.run_id)?;
+    automation_call(
+        agentterm_core::protocol::WORKFLOW_INTERJECT,
+        serde_json::to_value(request).map_err(|error| error.to_string())?,
+        "WorkflowInterject",
     )
 }
 

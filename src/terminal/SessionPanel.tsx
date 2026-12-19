@@ -206,15 +206,16 @@ export default function SessionPanel({
           type="button"
           className="ghost-button"
           aria-pressed={viewMode === "terminal"}
-          disabled={false}
+          aria-label="PTY 终端视图"
           onClick={() => onViewMode?.("terminal")}
         >
-          {isAcpTool(session.toolId) ? "Raw Protocol" : "Raw Terminal"}
+          PTY
         </button>
         <button
           type="button"
           className="ghost-button"
           aria-pressed={viewMode === "chat"}
+          aria-label="Chat 对话视图"
           disabled={!isAcpTool(session.toolId)}
           title={
             !isAcpTool(session.toolId)
@@ -223,7 +224,7 @@ export default function SessionPanel({
           }
           onClick={() => onViewMode?.("chat")}
         >
-          ACP Chat
+          Chat
         </button>
       </div>
       {confirmClose && running ? (

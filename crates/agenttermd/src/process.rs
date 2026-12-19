@@ -45,14 +45,17 @@ impl ManagedChild {
             return Err(error);
         }
         if let Some(input) = input {
-            let result = child
-                .stdin
-                .take()
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidInput, "子进程未配置标准输入管道")
+            let stdin = child.stdin.take().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "子进程未配置标准输入管道")
+            })?;
+            let input = input.to_vec();
+            if let Err(error) = std::thread::Builder::new()
+                .name("agentterm-stdin-writer".into())
+                .spawn(move || {
+                    let mut stdin = stdin;
+                    let _ = stdin.write_all(&input);
                 })
-                .and_then(|mut stdin| stdin.write_all(input));
-            if let Err(error) = result {
+            {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(error);
@@ -511,6 +514,29 @@ mod tests {
         let start_ts = child.start_ts().unwrap_or(0);
         assert!(stop_orphan(pid, start_ts));
         assert!(!pid_alive(pid, start_ts));
+        drop(child);
+    }
+
+    #[test]
+    fn large_stdin_input_does_not_block_spawn() {
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("cmd");
+            command.args(["/C", "ping -n 3 127.0.0.1 >NUL"]);
+            command
+        } else {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "sleep 2"]);
+            command
+        };
+        command.stdin(std::process::Stdio::piped());
+        let input = vec![b'x'; 1024 * 1024];
+        let started = Instant::now();
+        let child = ManagedChild::spawn_with_input(&mut command, Some(&input)).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "spawn blocked while writing {} bytes",
+            input.len()
+        );
         drop(child);
     }
 }

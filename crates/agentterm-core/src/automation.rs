@@ -401,3 +401,246 @@ pub struct BotCommsSnapshot {
     pub policies: Vec<BotCommPolicy>,
     pub runs: Vec<WorkflowRun>,
 }
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ApprovalStatus {
+    Pending,
+    Approved,
+    Rejected,
+}
+
+impl ApprovalStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "PENDING",
+            Self::Approved => "APPROVED",
+            Self::Rejected => "REJECTED",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalAction {
+    pub approval_id: String,
+    pub run_id: String,
+    pub issue_id: String,
+    pub worktree_id: String,
+    pub action_type: String,
+    pub command: String,
+    pub status: ApprovalStatus,
+    pub lease_epoch: u64,
+    pub idempotency_key: String,
+    pub decision_idempotency_key: Option<String>,
+    pub requested_at: u64,
+    pub decided_at: Option<u64>,
+    pub decided_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalActionRequest {
+    pub run_id: String,
+    pub action_type: String,
+    pub command: String,
+    pub lease_epoch: u64,
+    pub idempotency_key: String,
+    #[serde(default)]
+    pub now: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalRequestResult {
+    pub approval: ApprovalAction,
+    pub run: WorkflowRun,
+    pub comm: BotComm,
+    pub lease_epoch: u64,
+    pub created: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalDecisionRequest {
+    pub approval_id: String,
+    pub approve: bool,
+    pub lease_epoch: u64,
+    pub idempotency_key: String,
+    #[serde(default)]
+    pub decided_by: String,
+    #[serde(default)]
+    pub now: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalDecisionResult {
+    pub approval: ApprovalAction,
+    pub run: WorkflowRun,
+    pub lease_epoch: u64,
+    pub duplicate: bool,
+    pub comm: BotComm,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum InterjectionMode {
+    #[default]
+    QueueNextTurn,
+    InterruptAndSteer,
+}
+
+impl InterjectionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::QueueNextTurn => "QUEUE_NEXT_TURN",
+            Self::InterruptAndSteer => "INTERRUPT_AND_STEER",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "QUEUE_NEXT_TURN" => Some(Self::QueueNextTurn),
+            "INTERRUPT_AND_STEER" => Some(Self::InterruptAndSteer),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowInterjection {
+    pub interjection_id: String,
+    pub run_id: String,
+    pub instruction: String,
+    pub mode: InterjectionMode,
+    pub status: String,
+    pub idempotency_key: String,
+    pub loop_index: u32,
+    pub created_at: u64,
+    pub applied_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowInterjectRequest {
+    pub run_id: String,
+    pub instruction: String,
+    #[serde(default)]
+    pub mode: InterjectionMode,
+    pub idempotency_key: String,
+    #[serde(default)]
+    pub lease_epoch: u64,
+    #[serde(default)]
+    pub now: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowInterjectResult {
+    pub interjection: WorkflowInterjection,
+    pub run: WorkflowRun,
+    pub lease_epoch: u64,
+    pub comm: BotComm,
+    pub created: bool,
+    pub worker_pid: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum InboxItemKind {
+    WaitingApproval,
+    Interrupted,
+    CircuitPaused,
+    PendingHighRiskAction,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxItem {
+    pub id: String,
+    pub kind: InboxItemKind,
+    pub title: String,
+    pub detail: String,
+    pub run_id: Option<String>,
+    pub task_id: Option<String>,
+    pub worktree_id: Option<String>,
+    pub approval_id: Option<String>,
+    pub reason: Option<String>,
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxSnapshot {
+    pub revision: u64,
+    pub items: Vec<InboxItem>,
+    pub approvals: Vec<ApprovalAction>,
+    pub runs: Vec<WorkflowRun>,
+}
+
+pub fn high_risk_action_type(command: &str) -> Option<&'static str> {
+    for segment in command.split([';', '|', '&', '\n', '\r']) {
+        let tokens = segment
+            .split_whitespace()
+            .map(|token| token.trim_matches(|ch| matches!(ch, '"' | '\'' | '(' | ')' | '`')))
+            .filter(|token| !token.is_empty())
+            .collect::<Vec<_>>();
+        let mut start = 0;
+        while tokens.get(start).is_some_and(|token| {
+            token.contains('=')
+                || matches!(
+                    token.to_ascii_lowercase().as_str(),
+                    "env" | "sudo" | "cmd" | "/d" | "/s" | "/c" | "call" | "command"
+                )
+        }) {
+            start += 1;
+        }
+        let command_tokens = &tokens[start..];
+        let Some(program) = command_tokens.first().copied() else {
+            continue;
+        };
+        let lower = program.to_ascii_lowercase();
+        let args = &command_tokens[1..];
+        let has_pair = |left: &str, right: &str| {
+            args.windows(2)
+                .any(|pair| pair[0] == left && pair[1] == right)
+        };
+        match lower.as_str() {
+            "git" if git_subcommand(args) == Some("push") => return Some("git_push"),
+            "gh" if has_pair("pr", "create") => return Some("gh_pr_create"),
+            "gh" if has_pair("release", "create") => return Some("gh_release_create"),
+            "npm" | "pnpm" | "cargo" if args.contains(&"publish") => {
+                return Some("package_publish");
+            }
+            "docker" if args.contains(&"push") => return Some("image_publish"),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn git_subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
+    let mut index = 0;
+    while let Some(arg) = args.get(index).copied() {
+        if matches!(
+            arg,
+            "-C" | "-c"
+                | "--git-dir"
+                | "--work-tree"
+                | "--namespace"
+                | "--config-env"
+                | "--exec-path"
+        ) {
+            index += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            index += 1;
+            continue;
+        }
+        return Some(arg);
+    }
+    None
+}

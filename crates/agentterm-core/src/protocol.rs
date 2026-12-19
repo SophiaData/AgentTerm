@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::automation::{BotComm, BotCommPolicy, BotCommsSnapshot, WorkflowDispatchResult};
+use crate::automation::{
+    ApprovalAction, ApprovalDecisionResult, ApprovalRequestResult, BotComm, BotCommPolicy,
+    BotCommsSnapshot, InboxSnapshot, WorkflowDispatchResult, WorkflowInterjectResult,
+};
 use crate::model::{ApprovalRequest, ApprovalResponse, Capabilities, Host, SessionSnapshot};
 use crate::repository::BoardSnapshot;
 use crate::workflow::WorkflowSnapshot;
@@ -25,6 +28,11 @@ pub const WORKFLOW_ADVANCE: &str = "workflow/advance";
 pub const WORKFLOW_CHANGED: &str = "workflow/changed";
 pub const WORKFLOW_DISPATCH: &str = "workflow.dispatch";
 pub const WORKFLOW_SET_COMM_POLICY: &str = "workflow.set_comm_policy";
+pub const WORKFLOW_REQUEST_APPROVAL: &str = "workflow.request_approval";
+pub const WORKFLOW_DECIDE_APPROVAL: &str = "workflow.decide_approval";
+pub const WORKFLOW_INTERJECT: &str = "workflow.interject";
+pub const INBOX_SNAPSHOT: &str = "inbox.snapshot";
+pub const INBOX_CHANGED: &str = "inbox/changed";
 pub const BOT_COMMS_LIST: &str = "bot_comms.list";
 pub const BOT_COMMS_APPENDED: &str = "bot_comms/appended";
 
@@ -75,6 +83,11 @@ pub enum RpcResult {
     BoardExport(String),
     Workflow(WorkflowSnapshot),
     WorkflowDispatch(WorkflowDispatchResult),
+    WorkflowInterject(WorkflowInterjectResult),
+    ApprovalAction(ApprovalAction),
+    ApprovalRequest(ApprovalRequestResult),
+    ApprovalDecision(ApprovalDecisionResult),
+    Inbox(InboxSnapshot),
     BotComms(BotCommsSnapshot),
     BotComm(BotComm),
     BotCommPolicy(BotCommPolicy),
@@ -125,6 +138,14 @@ pub fn workflow_changed_seq(revision: u64, seq: u64) -> RpcEvent {
     RpcEvent {
         jsonrpc: "2.0".to_string(),
         method: WORKFLOW_CHANGED.to_string(),
+        params: serde_json::json!({ "revision": revision, "seq": seq }),
+    }
+}
+
+pub fn inbox_changed_seq(revision: u64, seq: u64) -> RpcEvent {
+    RpcEvent {
+        jsonrpc: "2.0".to_string(),
+        method: INBOX_CHANGED.to_string(),
         params: serde_json::json!({ "revision": revision, "seq": seq }),
     }
 }

@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新：2026-12-19。Phase 1/2/3、Phase 3b、看板前端对齐 U1–U3、Phase 4a/4b 与 v2.0 PR #142 设计系统壳层已合入 `main`；当前分支推进 v2.0 PR 2 租约、并发加固、有界 `review_loop` 与 Bot Comms 联动。过程记录写入 [任务日志](task-log/2026-12.md)，代码与验收证据写入 [测试记录](testing.md)。
+> 更新：2026-12-20。Phase 1/2/3、Phase 3b、看板前端对齐 U1–U3、Phase 4a/4b、v2.0 PR #142 设计系统壳层与 PR #143 租约/自动流转已合入 `main`；当前分支推进 v2.0 PR 3 的 Inbox、审批门禁、人工插话与 Threads Diff 行级联动。过程记录写入 [任务日志](task-log/2026-12.md)，代码与验收证据写入 [测试记录](testing.md)。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -30,7 +30,8 @@
 | Phase 4a 工作流控制面 | 已合入     | SQLite 持久化工作流图、受控 RPC/CAS/人工门禁与本地配对 daemon CLI 已合入；前端画布留作 Phase 4b                |
 | Phase 4b 工作流图界面 | 已合入     | Tauri 工作流桥、单 WS 双通道通知、抽屉内轻量图视图、标准三层模板与受控推进已接线                               |
 | v2.0 设计系统与壳层   | 已合入     | 五区桌面壳层、5 套主题、3 档响应式、Workflow 与 Bot Comms 入口通过 PR #142 合入                                |
-| v2.0 自动流转与租约   | 开发中     | 增量 SQLite Schema、单写者、epoch 租约、有界 `review_loop`、Bot Comms 与前端联动在本轮交付                     |
+| v2.0 自动流转与租约   | 已合入     | 增量 SQLite Schema、单写者、epoch 租约、有界 `review_loop`、Bot Comms 与前端联动已通过 PR #143 合入            |
+| v2.0 Inbox 与审批门禁 | 开发中     | 真实 Inbox、Approval Drawer、高危动作审批、幂等插话与 Threads 3-Scope Diff 行锚点正在 PR 3 交付                |
 
 产品工作使用 `P-xx`，基础设施切片使用 `I-xx`，避免一个编号对应两项能力。
 
@@ -69,13 +70,13 @@ Phase 4a 已由 PR #138 合入 `main`：SQLite WAL 持久化 `session` / `bot` �
 
 Phase 4b 已合入 `main`：在既有看板抽屉中增加纯 React/SVG 工作流图，展示 Planner/Coder/Reviewer、绑定 Worktree/session、四类受控边与事件回放；节点可直达既有 Diff/交付审阅。Tauri 工作流 IPC 校验项目登记后转发 daemon，并复用既有单条 WS 订阅向 WebView 转发 `workflow:changed` 与重连 `resync`，token 和长连接仍只由 Rust 持有。此切片不包含拖拽白板、Phase 2b、公网 Relay 或移动端真机联调。
 
-PR #142 已合入 `main`，交付 v2.0 设计系统与五区桌面壳层；PR 2 正在同一设计基线上增加 `worktree_leases`、`workflow_runs`、`thread_checkpoints`、`bot_comms` 与 `bot_comm_policies` 的增量迁移。daemon 以 `std::sync::mpsc` 单写者串行提交，租约使用 epoch 栅栏、心跳和 TTL，自动流转在预算与 `NOOP_DIFF` 等熔断器内运行，并把真实通信审计接入 Workflow 与 Bot Comms 面板。此切片保持已有表的数据语义并只做增量迁移，不新增 Tokio/Axum，不自动合并或发布。
+PR #142 与 PR #143 已合入 `main`：前者交付 v2.0 设计系统与五区桌面壳层，后者交付增量租约、自动流转和 Bot Comms 联动。PR 3 正在同一设计基线上增加真实 Inbox、审批门禁、幂等人工插话与 Threads 3-Scope Diff 行级锚点；审批和插话仍经单写者提交，提交后才广播事件，不新增 Tokio/Axum，不自动合并或发布。
 
 ## 唯一下一项
 
-**完成 v2.0 PR 2 的 GitHub Actions 质量门与人工复查，收口租约、自动流转和 Bot Comms 联动。**
+**完成 v2.0 PR 3 的 GitHub Actions 质量门与人工并行复审，收口 Inbox、审批门禁、人工插话和 Threads Diff 联动。**
 
-PR 2 的实现范围收敛在 `agentterm-core` / `agenttermd` 的增量存储与执行闭环、Tauri 桥接和 Workflow/Bot Comms 前端；未通过人工复查前不合并，也不把 Inbox、Auto 或后续自动化的规划能力计作已完成。
+PR 3 的实现范围收敛在审批/插话存储与执行闭环、Tauri 桥接、Inbox/Approval Drawer、Workflow 和 Threads Diff；未通过人工复审前不合并，也不把 Auto 或后续自动化规划能力计作已完成。
 
 ## 历史入口
 

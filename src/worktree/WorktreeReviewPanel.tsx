@@ -16,7 +16,27 @@ import type {
   WorktreeReviewLocation,
   WorktreeReviewTarget,
 } from "./types";
+import type { BotCommsSnapshot } from "../board/botCommsTypes";
 import { isReactImeComposing } from "../keyboard";
+
+type ReviewScope = "unstaged" | "loopCheckpoint" | "branchBase";
+
+const REVIEW_SCOPES: ReadonlyArray<readonly [ReviewScope, string]> = [
+  ["unstaged", "Uncommitted"],
+  ["loopCheckpoint", "Loop Checkpoint"],
+  ["branchBase", "Branch vs Base"],
+];
+
+function emptyDiffText(scope: ReviewScope): string {
+  switch (scope) {
+    case "loopCheckpoint":
+      return "当前 Worktree 还没有 AgentTerm Loop Checkpoint。";
+    case "branchBase":
+      return "当前分支相对 Base 没有 Diff，或尚未记录可验证的 Base SHA。";
+    default:
+      return "当前没有未提交 Diff。";
+  }
+}
 
 type Props = {
   project: Project;
@@ -63,9 +83,7 @@ export default function WorktreeReviewPanel({
   onStartHandoff,
 }: Props) {
   const [taskId, setTaskId] = useState(target?.worktreeId ?? "review");
-  const [scope, setScope] = useState<"latest-turn" | "branch" | "unstaged">(
-    "unstaged",
-  );
+  const [scope, setScope] = useState<ReviewScope>("unstaged");
   const [review, setReview] = useState<WorktreeReview | null>(null);
   const [loading, setLoading] = useState(false);
   const [annotation, setAnnotation] = useState<{
@@ -74,6 +92,14 @@ export default function WorktreeReviewPanel({
     side: "old" | "new";
   } | null>(null);
   const [annotationText, setAnnotationText] = useState("");
+  const [interjectMode, setInterjectMode] = useState<
+    "QUEUE_NEXT_TURN" | "INTERRUPT_AND_STEER"
+  >("QUEUE_NEXT_TURN");
+  const [sendingInterjection, setSendingInterjection] = useState(false);
+  const [workflowRunId, setWorkflowRunId] = useState<string | null>(
+    target?.runId ?? null,
+  );
+  const interjectionSequence = useRef(0);
   const [commitMessage, setCommitMessage] = useState("完成审阅后的修改");
   const [prTitle, setPrTitle] = useState("AgentTerm 工作项");
   const [prBody, setPrBody] = useState("## 变更\n\n请补充测试和验收结果。 ");
@@ -86,7 +112,11 @@ export default function WorktreeReviewPanel({
   const openedRequest = useRef<number | null>(null);
 
   const openReview = useCallback(
-    async (taskKey: string, attachedTarget?: WorktreeReviewTarget) => {
+    async (
+      taskKey: string,
+      attachedTarget?: WorktreeReviewTarget,
+      selectedScope: ReviewScope = scope,
+    ) => {
       if (!currentSession) {
         onNotice("请先打开一个会话，Worktree 写者租约需要绑定到当前会话");
         return;
@@ -104,6 +134,7 @@ export default function WorktreeReviewPanel({
                 branch: attachedTarget.branch,
               }
             : null,
+          scope: selectedScope,
         };
         const existing = await invoke<WorktreeReview | null>(
           "worktree_open_or_create",
@@ -116,14 +147,35 @@ export default function WorktreeReviewPanel({
         setLoading(false);
       }
     },
-    [currentSession?.info.id, onNotice, project.id],
+    [currentSession, onNotice, project.id, scope],
   );
 
   const refresh = useCallback(
     () =>
-      openReview(taskId, target?.worktreeId === taskId ? target : undefined),
-    [openReview, target, taskId],
+      openReview(
+        taskId,
+        target?.worktreeId === taskId ? target : undefined,
+        scope,
+      ),
+    [openReview, scope, target, taskId],
   );
+
+  const selectScope = async (nextScope: ReviewScope) => {
+    setScope(nextScope);
+    if (!review) return;
+    setLoading(true);
+    try {
+      const updated = await invoke<WorktreeReview>("worktree_snapshot", {
+        worktreeId: review.worktree.id,
+        scope: nextScope,
+      });
+      setReview(updated);
+    } catch (error) {
+      onNotice(`切换 Diff Scope 失败：${errorText(error)}`);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
     // External targets come only from an explicit Board action; editing taskId
@@ -132,12 +184,43 @@ export default function WorktreeReviewPanel({
     panelRef.current?.focus();
     if (openedRequest.current === target.requestId) return;
     setTaskId(target.worktreeId);
+    setScope("unstaged");
     setAnnotation(null);
     setHighlight(target.location ?? null);
     if (!currentSession) return;
     openedRequest.current = target.requestId;
-    void openReview(target.worktreeId, target);
+    void openReview(target.worktreeId, target, "unstaged");
   }, [currentSession, openReview, target]);
+
+  useEffect(() => {
+    if (target?.runId) {
+      setWorkflowRunId(target.runId);
+      return;
+    }
+    if (!target?.worktreeId) return;
+    let disposed = false;
+    void invoke<BotCommsSnapshot>("bot_comms_list", {
+      query: { limit: 200 },
+    })
+      .then((snapshot) => {
+        if (disposed) return;
+        const runs = snapshot.runs.filter(
+          (run) => run.worktreeId === target.worktreeId,
+        );
+        const run =
+          runs.find((candidate) => candidate.status === "RUNNING") ??
+          runs.find((candidate) => candidate.status === "WAITING_APPROVAL") ??
+          runs.find((candidate) => candidate.status === "PAUSED") ??
+          runs[0];
+        setWorkflowRunId(run?.id ?? null);
+      })
+      .catch(() => {
+        if (!disposed) setWorkflowRunId(null);
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [target?.runId, target?.worktreeId]);
 
   useEffect(() => {
     const line = highlightedLineRef.current;
@@ -189,6 +272,54 @@ export default function WorktreeReviewPanel({
       setAnnotationText("");
     } catch (error) {
       onNotice(`添加批注失败：${errorText(error)}`);
+    }
+  };
+
+  const sendInterjection = async () => {
+    if (!review || !annotation || !annotationText.trim()) return;
+    if (!workflowRunId) {
+      onNotice("当前 Worktree 没有可插话的工作流 Run");
+      return;
+    }
+    const instruction = `针对 ${annotation.path}:${annotation.line} (${annotation.side})：${annotationText.trim()}`;
+    setSendingInterjection(true);
+    try {
+      if (currentSession) {
+        const updated = await invoke<WorktreeReview>(
+          "worktree_add_annotation",
+          {
+            worktreeId: review.worktree.id,
+            sessionId: currentSession.info.id,
+            filePath: annotation.path,
+            line: annotation.line,
+            side: annotation.side,
+            text: annotationText.trim(),
+          },
+        );
+        setReview(updated);
+      }
+      interjectionSequence.current += 1;
+      await invoke("workflow_interject", {
+        request: {
+          runId: workflowRunId,
+          instruction,
+          mode: interjectMode,
+          idempotencyKey: `worktree-diff:${review.worktree.id}:${
+            interjectionSequence.current
+          }:${Date.now()}`,
+        },
+      });
+      setAnnotation(null);
+      setAnnotationText("");
+      onNotice(
+        interjectMode === "QUEUE_NEXT_TURN"
+          ? "行级意见已排队到下一轮"
+          : "已中断当前 Worker 并发送定向指令",
+      );
+    } catch (error) {
+      onNotice(`发送人工插话失败：${errorText(error)}`);
+    } finally {
+      setSendingInterjection(false);
     }
   };
 
@@ -327,25 +458,20 @@ export default function WorktreeReviewPanel({
         role="tablist"
         aria-label="Diff 范围"
       >
-        {(
-          [
-            ["latest-turn", "Latest Turn"],
-            ["branch", "Branch"],
-            ["unstaged", "Unstaged"],
-          ] as const
-        ).map(([id, label]) => (
+        {REVIEW_SCOPES.map(([id, label]) => (
           <button
             key={id}
             type="button"
             role="tab"
             aria-selected={scope === id}
-            onClick={() => setScope(id)}
+            disabled={loading}
+            onClick={() => void selectScope(id)}
           >
             {label}
           </button>
         ))}
       </div>
-      {scope === "unstaged" ? (
+      {scope === "unstaged" || review ? (
         <>
           <div className="worktree-review-controls">
             <label>
@@ -565,12 +691,16 @@ export default function WorktreeReviewPanel({
                     </section>
                   ))
                 ) : (
-                  <p className="worktree-review-empty">当前没有未提交 Diff。</p>
+                  <p className="worktree-review-empty">
+                    {emptyDiffText(scope)}
+                  </p>
                 )}
               </div>
               {currentAnnotation ? (
                 <div className="worktree-annotation-editor">
-                  <strong>批注 {currentAnnotation}</strong>
+                  <strong className="worktree-anchor-chip">
+                    行锚点 {currentAnnotation}
+                  </strong>
                   <textarea
                     value={annotationText}
                     onChange={(event) => setAnnotationText(event.target.value)}
@@ -578,6 +708,28 @@ export default function WorktreeReviewPanel({
                     placeholder="写给当前 Agent 的定向修复意见"
                     autoFocus
                   />
+                  <div
+                    className="worktree-interject-mode"
+                    role="group"
+                    aria-label="人工插话模式"
+                  >
+                    <button
+                      type="button"
+                      className="at-subtle-button"
+                      aria-pressed={interjectMode === "QUEUE_NEXT_TURN"}
+                      onClick={() => setInterjectMode("QUEUE_NEXT_TURN")}
+                    >
+                      下一轮排队
+                    </button>
+                    <button
+                      type="button"
+                      className="at-subtle-button"
+                      aria-pressed={interjectMode === "INTERRUPT_AND_STEER"}
+                      onClick={() => setInterjectMode("INTERRUPT_AND_STEER")}
+                    >
+                      中断并转向
+                    </button>
+                  </div>
                   <div>
                     <button
                       type="button"
@@ -593,6 +745,23 @@ export default function WorktreeReviewPanel({
                       onClick={() => void addAnnotation()}
                     >
                       保存批注
+                    </button>
+                    <button
+                      type="button"
+                      className="at-subtle-button"
+                      disabled={
+                        !annotationText.trim() ||
+                        !workflowRunId ||
+                        sendingInterjection
+                      }
+                      title={
+                        workflowRunId
+                          ? undefined
+                          : "当前 Worktree 没有可插话的工作流 Run"
+                      }
+                      onClick={() => void sendInterjection()}
+                    >
+                      {sendingInterjection ? "发送中…" : "发送插话"}
                     </button>
                   </div>
                 </div>
@@ -691,11 +860,10 @@ export default function WorktreeReviewPanel({
         </>
       ) : (
         <div className="at-compact-empty worktree-scope-empty">
-          <strong>{scope === "latest-turn" ? "Latest Turn" : "Branch"}</strong>
-          <span>
-            当前 Review RPC 只返回未暂存工作树。该 Scope
-            的聚合数据将在后续任务中接入； 可切换到 Unstaged 查看真实 Diff。
-          </span>
+          <strong>
+            {scope === "loopCheckpoint" ? "Loop Checkpoint" : "Branch vs Base"}
+          </strong>
+          <span>{emptyDiffText(scope)}</span>
         </div>
       )}
     </aside>

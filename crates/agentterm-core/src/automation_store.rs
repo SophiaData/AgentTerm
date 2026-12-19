@@ -8,10 +8,13 @@ use rusqlite::{
 };
 
 use crate::automation::{
-    BotComm, BotCommDeliveryStatus, BotCommEdgeType, BotCommPolicy, BotCommPolicyUpdate,
-    BotCommsQuery, BotCommsSnapshot, CoderResult, LeaseOwnerRole, ReviewerResult, ThreadCheckpoint,
-    WorkflowDispatch, WorkflowDispatchResult, WorkflowRun, WorkflowRunStatus,
-    WorkflowTransitionResult, WorktreeLease, WorktreeLeaseRequest,
+    ApprovalAction, ApprovalActionRequest, ApprovalDecisionRequest, ApprovalDecisionResult,
+    ApprovalRequestResult, ApprovalStatus, BotComm, BotCommDeliveryStatus, BotCommEdgeType,
+    BotCommPolicy, BotCommPolicyUpdate, BotCommsQuery, BotCommsSnapshot, CoderResult, InboxItem,
+    InboxItemKind, InboxSnapshot, InterjectionMode, LeaseOwnerRole, ReviewerResult,
+    ThreadCheckpoint, WorkflowDispatch, WorkflowDispatchResult, WorkflowInterjectRequest,
+    WorkflowInterjectResult, WorkflowInterjection, WorkflowRun, WorkflowRunStatus,
+    WorkflowTransitionResult, WorktreeLease, WorktreeLeaseRequest, high_risk_action_type,
 };
 use crate::repository::{RepositoryError, SqliteBoardRepository};
 
@@ -91,6 +94,32 @@ pub(crate) fn create_automation_schema(connection: &Connection) -> Result<(), Re
             updated_at INTEGER NOT NULL,
             PRIMARY KEY (from_role, to_role, edge_type)
         );
+        CREATE TABLE IF NOT EXISTS workflow_approvals (
+            approval_id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL,
+            issue_id TEXT NOT NULL,
+            worktree_id TEXT NOT NULL,
+            action_type TEXT NOT NULL,
+            command TEXT NOT NULL,
+            status TEXT NOT NULL,
+            lease_epoch INTEGER NOT NULL,
+            idempotency_key TEXT NOT NULL UNIQUE,
+            decision_idempotency_key TEXT UNIQUE,
+            requested_at INTEGER NOT NULL,
+            decided_at INTEGER,
+            decided_by TEXT
+        );
+        CREATE TABLE IF NOT EXISTS workflow_interjections (
+            interjection_id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL,
+            instruction TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            status TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL UNIQUE,
+            loop_index INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            applied_at INTEGER
+        );
         CREATE UNIQUE INDEX IF NOT EXISTS workflow_runs_one_active_issue
             ON workflow_runs(issue_id)
             WHERE status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL');
@@ -101,7 +130,13 @@ pub(crate) fn create_automation_schema(connection: &Connection) -> Result<(), Re
         CREATE INDEX IF NOT EXISTS bot_comms_issue_idx
             ON bot_comms(issue_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS thread_checkpoints_run_idx
-            ON thread_checkpoints(run_id, loop_index DESC, turn_index DESC);",
+            ON thread_checkpoints(run_id, loop_index DESC, turn_index DESC);
+        CREATE INDEX IF NOT EXISTS workflow_approvals_run_idx
+            ON workflow_approvals(run_id, requested_at DESC);
+        CREATE INDEX IF NOT EXISTS workflow_approvals_status_idx
+            ON workflow_approvals(status, requested_at DESC);
+        CREATE INDEX IF NOT EXISTS workflow_interjections_run_idx
+            ON workflow_interjections(run_id, created_at ASC);",
     )?;
     for (column, declaration) in [
         ("current_loop", "INTEGER NOT NULL DEFAULT 0"),
@@ -1042,6 +1077,552 @@ impl SqliteBoardRepository {
         })
     }
 
+    pub fn inbox_snapshot(&self) -> Result<InboxSnapshot, RepositoryError> {
+        let connection = self.connection_guard()?;
+        let approvals = {
+            let mut statement = connection.prepare(
+                "SELECT approval_id, run_id, issue_id, worktree_id, action_type, command,
+                        status, lease_epoch, idempotency_key, decision_idempotency_key,
+                        requested_at, decided_at, decided_by
+                 FROM workflow_approvals
+                 ORDER BY requested_at DESC, approval_id DESC",
+            )?;
+            statement
+                .query_map([], read_approval_row)?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let runs = {
+            let mut statement = connection.prepare(
+                "SELECT id, issue_id, task_id, worktree_id, status, current_loop, max_loops,
+                        current_turns, max_turns, max_wall_secs, started_at, updated_at,
+                        last_diff_sha, pause_reason, consecutive_nonzero_exits, noop_diff_count,
+                        decision_repair_attempts
+                 FROM workflow_runs
+                 WHERE status IN ('WAITING_APPROVAL', 'INTERRUPTED', 'PAUSED')
+                 ORDER BY updated_at DESC, id DESC",
+            )?;
+            statement
+                .query_map([], read_run_row)?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let pending_run_ids = approvals
+            .iter()
+            .filter(|approval| approval.status == ApprovalStatus::Pending)
+            .map(|approval| approval.run_id.as_str())
+            .collect::<HashSet<_>>();
+        let mut items = Vec::new();
+        for run in &runs {
+            let reason = run.pause_reason.as_deref();
+            let (kind, title, detail) = match run.status {
+                WorkflowRunStatus::WaitingApproval if pending_run_ids.contains(run.id.as_str()) => {
+                    continue;
+                }
+                WorkflowRunStatus::WaitingApproval => (
+                    InboxItemKind::WaitingApproval,
+                    "工作流等待人工审批",
+                    format!("Run {} 正在等待人工决策", run.id),
+                ),
+                WorkflowRunStatus::Interrupted => (
+                    InboxItemKind::Interrupted,
+                    "工作流已中断",
+                    format!("Run {} 需要人工确认是否恢复", run.id),
+                ),
+                WorkflowRunStatus::Paused
+                    if matches!(
+                        reason,
+                        Some("MAX_LOOPS")
+                            | Some("NOOP_DIFF")
+                            | Some("MAX_WALL_SECS")
+                            | Some("POLICY_BLOCKED")
+                    ) =>
+                {
+                    (
+                        InboxItemKind::CircuitPaused,
+                        "工作流熔断暂停",
+                        reason.unwrap_or("预算或策略触发熔断").to_owned(),
+                    )
+                }
+                _ => continue,
+            };
+            items.push(InboxItem {
+                id: format!("run:{}", run.id),
+                kind,
+                title: title.into(),
+                detail,
+                run_id: Some(run.id.clone()),
+                task_id: Some(run.task_id.clone()),
+                worktree_id: run.worktree_id.clone(),
+                approval_id: None,
+                reason: run.pause_reason.clone(),
+                created_at: run.updated_at,
+            });
+        }
+        for approval in approvals
+            .iter()
+            .filter(|approval| approval.status == ApprovalStatus::Pending)
+        {
+            items.push(InboxItem {
+                id: format!("approval:{}", approval.approval_id),
+                kind: InboxItemKind::PendingHighRiskAction,
+                title: format!("审批高危动作 · {}", approval.action_type),
+                detail: approval.command.clone(),
+                run_id: Some(approval.run_id.clone()),
+                task_id: None,
+                worktree_id: Some(approval.worktree_id.clone()),
+                approval_id: Some(approval.approval_id.clone()),
+                reason: Some("HIGH_RISK_ACTION".into()),
+                created_at: approval.requested_at,
+            });
+        }
+        let approvals = approvals
+            .into_iter()
+            .filter(|approval| approval.status == ApprovalStatus::Pending)
+            .collect::<Vec<_>>();
+        items.sort_by(|left, right| {
+            right
+                .created_at
+                .cmp(&left.created_at)
+                .then_with(|| right.id.cmp(&left.id))
+        });
+        let revision = connection
+            .query_row(
+                "SELECT value FROM repository_meta WHERE key = 'board_revision'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .unwrap_or(0)
+            .max(0) as u64;
+        Ok(InboxSnapshot {
+            revision,
+            items,
+            approvals,
+            runs,
+        })
+    }
+
+    pub fn request_action_approval(
+        &self,
+        request: &ApprovalActionRequest,
+    ) -> Result<ApprovalRequestResult, RepositoryError> {
+        validate_nonempty(&request.run_id, "run_id")?;
+        validate_nonempty(&request.action_type, "action_type")?;
+        validate_nonempty(&request.command, "command")?;
+        validate_nonempty(&request.idempotency_key, "idempotency_key")?;
+        let expected = high_risk_action_type(&request.command).ok_or_else(|| {
+            RepositoryError::Invalid("该命令不需要人工审批，或尚未纳入受控动作范围".into())
+        })?;
+        if expected != request.action_type {
+            return Err(RepositoryError::Invalid("高危动作类型与命令不匹配".into()));
+        }
+        let now = if request.now == 0 {
+            current_millis()
+        } else {
+            request.now
+        };
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        if let Some(existing) = read_approval_by_key(&tx, &request.idempotency_key)? {
+            if existing.run_id != request.run_id
+                || existing.action_type != request.action_type
+                || existing.command != request.command
+            {
+                return Err(RepositoryError::Conflict("审批幂等键已用于其他动作".into()));
+            }
+            let run = read_run(&tx, &existing.run_id)?
+                .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+            let comm = tx
+                .query_row(
+                    "SELECT comm_id, run_id, issue_id, from_actor, to_actor, edge_type,
+                            loop_index, delivery_status, idempotency_key, payload_json,
+                            created_at, delivered_at
+                     FROM bot_comms WHERE idempotency_key = ?1",
+                    params![format!("approval:{}", existing.idempotency_key)],
+                    read_comm,
+                )
+                .optional()?
+                .ok_or_else(|| RepositoryError::NotFound("审批审计记录不存在".into()))?;
+            return Ok(ApprovalRequestResult {
+                lease_epoch: existing.lease_epoch,
+                approval: existing,
+                run,
+                comm,
+                created: false,
+            });
+        }
+        let mut run = read_run(&tx, &request.run_id)?
+            .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+        if run.status != WorkflowRunStatus::Running {
+            return Err(RepositoryError::Invalid(
+                "只有运行中的工作流可以请求高危动作审批".into(),
+            ));
+        }
+        let worktree_id = run
+            .worktree_id
+            .clone()
+            .ok_or_else(|| RepositoryError::Invalid("工作流运行缺少 Worktree".into()))?;
+        let mut lease = validate_lease(&tx, &worktree_id, &run.id, request.lease_epoch, now, None)?;
+        run.status = WorkflowRunStatus::WaitingApproval;
+        run.pause_reason = Some("PENDING_APPROVAL".into());
+        run.updated_at = now;
+        update_run(&tx, &run)?;
+        lease.lease_epoch = lease.lease_epoch.saturating_add(1);
+        lease.owner_role = LeaseOwnerRole::Human;
+        lease.child_pid = None;
+        lease.child_start_ts = None;
+        lease.heartbeat_at = now;
+        lease.expires_at = now.saturating_add(30_000);
+        replace_lease(&tx, &lease)?;
+        let approval = ApprovalAction {
+            approval_id: format!(
+                "approval-{:016x}",
+                stable_hash(&format!("{}:{}", run.id, request.idempotency_key))
+            ),
+            run_id: run.id.clone(),
+            issue_id: run.issue_id.clone(),
+            worktree_id,
+            action_type: request.action_type.clone(),
+            command: request.command.clone(),
+            status: ApprovalStatus::Pending,
+            lease_epoch: lease.lease_epoch,
+            idempotency_key: request.idempotency_key.clone(),
+            decision_idempotency_key: None,
+            requested_at: now,
+            decided_at: None,
+            decided_by: None,
+        };
+        insert_approval(&tx, &approval)?;
+        let comm = insert_bot_comm(
+            &tx,
+            system_comm(
+                &run,
+                "HUMAN",
+                &format!("approval:{}", approval.idempotency_key),
+                serde_json::json!({
+                    "kind": "approval_requested",
+                    "approvalId": approval.approval_id,
+                    "actionType": approval.action_type,
+                    "command": approval.command
+                }),
+                now,
+            ),
+        )?
+        .0;
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(ApprovalRequestResult {
+            lease_epoch: approval.lease_epoch,
+            approval,
+            run,
+            comm,
+            created: true,
+        })
+    }
+
+    pub fn decide_action_approval(
+        &self,
+        request: &ApprovalDecisionRequest,
+    ) -> Result<ApprovalDecisionResult, RepositoryError> {
+        validate_nonempty(&request.approval_id, "approval_id")?;
+        validate_nonempty(&request.idempotency_key, "idempotency_key")?;
+        let now = if request.now == 0 {
+            current_millis()
+        } else {
+            request.now
+        };
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let mut approval = read_approval(&tx, &request.approval_id)?
+            .ok_or_else(|| RepositoryError::NotFound("审批事项不存在".into()))?;
+        if let Some(existing_key) = approval.decision_idempotency_key.as_deref() {
+            if existing_key != request.idempotency_key {
+                return Err(RepositoryError::Conflict("审批已被其他决定处理".into()));
+            }
+            if (approval.status == ApprovalStatus::Approved) != request.approve {
+                return Err(RepositoryError::Conflict(
+                    "审批幂等键与既有裁决不一致".into(),
+                ));
+            }
+            let run = read_run(&tx, &approval.run_id)?
+                .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+            let comm = tx
+                .query_row(
+                    "SELECT comm_id, run_id, issue_id, from_actor, to_actor, edge_type,
+                            loop_index, delivery_status, idempotency_key, payload_json,
+                            created_at, delivered_at
+                     FROM bot_comms WHERE idempotency_key = ?1",
+                    params![format!("approval:decided:{}", approval.approval_id)],
+                    read_comm,
+                )
+                .optional()?
+                .ok_or_else(|| RepositoryError::NotFound("审批审计记录不存在".into()))?;
+            let lease_epoch = if approval.status == ApprovalStatus::Approved {
+                approval.lease_epoch.saturating_add(1)
+            } else {
+                approval.lease_epoch
+            };
+            return Ok(ApprovalDecisionResult {
+                approval,
+                run,
+                lease_epoch,
+                duplicate: true,
+                comm,
+            });
+        }
+        if approval.status != ApprovalStatus::Pending {
+            return Err(RepositoryError::Conflict("审批事项已处理".into()));
+        }
+        let mut run = read_run(&tx, &approval.run_id)?
+            .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+        let lease = validate_lease(
+            &tx,
+            &approval.worktree_id,
+            &approval.run_id,
+            request.lease_epoch,
+            now,
+            Some(LeaseOwnerRole::Human),
+        )?;
+        if lease.lease_epoch != approval.lease_epoch {
+            return Err(RepositoryError::StaleLease);
+        }
+        let decided_by = if request.decided_by.trim().is_empty() {
+            "HUMAN"
+        } else {
+            request.decided_by.trim()
+        };
+        approval.status = if request.approve {
+            ApprovalStatus::Approved
+        } else {
+            ApprovalStatus::Rejected
+        };
+        approval.decision_idempotency_key = Some(request.idempotency_key.clone());
+        approval.decided_at = Some(now);
+        approval.decided_by = Some(decided_by.to_owned());
+        update_approval(&tx, &approval)?;
+        let mut lease = lease;
+        if request.approve {
+            run.status = WorkflowRunStatus::Running;
+            run.pause_reason = None;
+            run.updated_at = now;
+            update_run(&tx, &run)?;
+            lease.lease_epoch = lease.lease_epoch.saturating_add(1);
+            lease.owner_role = LeaseOwnerRole::Coder;
+            lease.heartbeat_at = now;
+            lease.expires_at = now.saturating_add(30_000);
+            replace_lease(&tx, &lease)?;
+        } else {
+            run.status = WorkflowRunStatus::Interrupted;
+            run.pause_reason = Some("APPROVAL_REJECTED".into());
+            run.updated_at = now;
+            update_run(&tx, &run)?;
+            tx.execute(
+                "DELETE FROM worktree_leases
+                 WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3",
+                params![approval.worktree_id, approval.run_id, lease.lease_epoch],
+            )?;
+        }
+        let result_lease_epoch = if request.approve {
+            lease.lease_epoch
+        } else {
+            approval.lease_epoch
+        };
+        let comm = insert_bot_comm(
+            &tx,
+            system_comm(
+                &run,
+                "HUMAN",
+                &format!("approval:decided:{}", approval.approval_id),
+                serde_json::json!({
+                    "kind": if request.approve { "approval_approved" } else { "approval_rejected" },
+                    "approvalId": approval.approval_id,
+                    "actionType": approval.action_type,
+                    "decidedBy": decided_by,
+                    "leaseEpoch": lease.lease_epoch
+                }),
+                now,
+            ),
+        )?
+        .0;
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(ApprovalDecisionResult {
+            approval,
+            run,
+            lease_epoch: result_lease_epoch,
+            duplicate: false,
+            comm,
+        })
+    }
+
+    pub fn interject_workflow(
+        &self,
+        request: &WorkflowInterjectRequest,
+    ) -> Result<WorkflowInterjectResult, RepositoryError> {
+        validate_nonempty(&request.run_id, "run_id")?;
+        validate_nonempty(&request.instruction, "instruction")?;
+        validate_nonempty(&request.idempotency_key, "idempotency_key")?;
+        if request.instruction.len() > 16 * 1024 {
+            return Err(RepositoryError::Limit("人工插话超过 16 KiB".into()));
+        }
+        let now = if request.now == 0 {
+            current_millis()
+        } else {
+            request.now
+        };
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        if let Some(existing) = read_interjection_by_key(&tx, &request.idempotency_key)? {
+            if existing.run_id != request.run_id
+                || existing.instruction != request.instruction
+                || existing.mode != request.mode
+            {
+                return Err(RepositoryError::Conflict("插话幂等键已用于其他指令".into()));
+            }
+            let run = read_run(&tx, &existing.run_id)?
+                .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+            let lease_epoch = read_lease(&tx, run.worktree_id.as_deref().unwrap_or(""))?
+                .map(|lease| lease.lease_epoch)
+                .unwrap_or(0);
+            let comm = tx
+                .query_row(
+                    "SELECT comm_id, run_id, issue_id, from_actor, to_actor, edge_type,
+                            loop_index, delivery_status, idempotency_key, payload_json,
+                            created_at, delivered_at
+                     FROM bot_comms WHERE idempotency_key = ?1",
+                    params![format!("interjection:{}", existing.idempotency_key)],
+                    read_comm,
+                )
+                .optional()?
+                .ok_or_else(|| RepositoryError::NotFound("人工插话审计记录不存在".into()))?;
+            return Ok(WorkflowInterjectResult {
+                interjection: existing,
+                run,
+                lease_epoch,
+                comm,
+                created: false,
+                worker_pid: None,
+            });
+        }
+        let mut run = read_run(&tx, &request.run_id)?
+            .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+        if run.status != WorkflowRunStatus::Running {
+            return Err(RepositoryError::Invalid(
+                "只有运行中的工作流可以接收人工插话".into(),
+            ));
+        }
+        let worktree_id = run
+            .worktree_id
+            .clone()
+            .ok_or_else(|| RepositoryError::Invalid("工作流运行缺少 Worktree".into()))?;
+        let lease_epoch = if request.lease_epoch == 0 {
+            read_lease(&tx, &worktree_id)?
+                .ok_or(RepositoryError::StaleLease)?
+                .lease_epoch
+        } else {
+            request.lease_epoch
+        };
+        let mut lease = validate_lease(&tx, &worktree_id, &run.id, lease_epoch, now, None)?;
+        let interjection = WorkflowInterjection {
+            interjection_id: format!(
+                "interject-{:016x}",
+                stable_hash(&format!("{}:{}", run.id, request.idempotency_key))
+            ),
+            run_id: run.id.clone(),
+            instruction: request.instruction.clone(),
+            mode: request.mode,
+            status: if request.mode == InterjectionMode::InterruptAndSteer {
+                "APPLIED".into()
+            } else {
+                "QUEUED".into()
+            },
+            idempotency_key: request.idempotency_key.clone(),
+            loop_index: run.current_loop,
+            created_at: now,
+            applied_at: (request.mode == InterjectionMode::InterruptAndSteer).then_some(now),
+        };
+        insert_interjection(&tx, &interjection)?;
+        let worker_pid = lease.child_pid;
+        if request.mode == InterjectionMode::InterruptAndSteer {
+            lease.lease_epoch = lease.lease_epoch.saturating_add(1);
+            lease.owner_role = LeaseOwnerRole::Coder;
+            lease.child_pid = None;
+            lease.child_start_ts = None;
+            lease.heartbeat_at = now;
+            lease.expires_at = now.saturating_add(30_000);
+            replace_lease(&tx, &lease)?;
+            run.updated_at = now;
+            update_run(&tx, &run)?;
+        }
+        let comm = insert_bot_comm(
+            &tx,
+            BotComm {
+                comm_id: String::new(),
+                run_id: run.id.clone(),
+                issue_id: run.issue_id.clone(),
+                from_actor: "HUMAN".into(),
+                to_actor: "CODER".into(),
+                edge_type: BotCommEdgeType::Interjection,
+                loop_index: run.current_loop,
+                delivery_status: BotCommDeliveryStatus::Delivered,
+                idempotency_key: format!("interjection:{}", request.idempotency_key),
+                payload_json: serde_json::json!({
+                    "kind": "interjection",
+                    "mode": request.mode.as_str(),
+                    "instruction": request.instruction,
+                    "interjectionId": interjection.interjection_id
+                })
+                .to_string(),
+                created_at: now,
+                delivered_at: Some(now),
+            },
+        )?
+        .0;
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(WorkflowInterjectResult {
+            interjection,
+            run,
+            lease_epoch: lease.lease_epoch,
+            comm,
+            created: true,
+            worker_pid,
+        })
+    }
+
+    pub fn take_next_interjection(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<WorkflowInterjection>, RepositoryError> {
+        let now = current_millis();
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let next = tx
+            .query_row(
+                "SELECT interjection_id, run_id, instruction, mode, status, idempotency_key,
+                        loop_index, created_at, applied_at
+                 FROM workflow_interjections
+                 WHERE run_id = ?1 AND status = 'QUEUED' AND mode = 'QUEUE_NEXT_TURN'
+                 ORDER BY created_at ASC, interjection_id ASC LIMIT 1",
+                params![run_id],
+                read_interjection,
+            )
+            .optional()?;
+        let Some(mut interjection) = next else {
+            return Ok(None);
+        };
+        tx.execute(
+            "UPDATE workflow_interjections
+             SET status = 'APPLIED', applied_at = ?1
+             WHERE interjection_id = ?2 AND status = 'QUEUED'",
+            params![now, interjection.interjection_id],
+        )?;
+        interjection.status = "APPLIED".into();
+        interjection.applied_at = Some(now);
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(Some(interjection))
+    }
+
     pub fn recover_orphan_leases(
         &self,
         daemon_instance_id: &str,
@@ -1075,7 +1656,10 @@ impl SqliteBoardRepository {
         for lease in recoverable {
             let current = read_lease(&tx, &lease.worktree_id)?;
             if !current.is_some_and(|current| {
-                current.run_id == lease.run_id && current.lease_epoch == lease.lease_epoch
+                current.run_id == lease.run_id
+                    && current.lease_epoch == lease.lease_epoch
+                    && current.child_pid == lease.child_pid
+                    && current.child_start_ts == lease.child_start_ts
             }) {
                 continue;
             }
@@ -1449,6 +2033,164 @@ fn read_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkflowRun> {
         noop_diff_count: row.get(15)?,
         decision_repair_attempts: row.get(16)?,
     })
+}
+
+fn read_approval_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApprovalAction> {
+    Ok(ApprovalAction {
+        approval_id: row.get(0)?,
+        run_id: row.get(1)?,
+        issue_id: row.get(2)?,
+        worktree_id: row.get(3)?,
+        action_type: row.get(4)?,
+        command: row.get(5)?,
+        status: match row.get::<_, String>(6)?.as_str() {
+            "PENDING" => ApprovalStatus::Pending,
+            "APPROVED" => ApprovalStatus::Approved,
+            "REJECTED" => ApprovalStatus::Rejected,
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        },
+        lease_epoch: row.get(7)?,
+        idempotency_key: row.get(8)?,
+        decision_idempotency_key: row.get(9)?,
+        requested_at: row.get(10)?,
+        decided_at: row.get(11)?,
+        decided_by: row.get(12)?,
+    })
+}
+
+fn read_approval_by_key(
+    connection: &Connection,
+    key: &str,
+) -> Result<Option<ApprovalAction>, RepositoryError> {
+    Ok(connection
+        .query_row(
+            "SELECT approval_id, run_id, issue_id, worktree_id, action_type, command,
+                    status, lease_epoch, idempotency_key, decision_idempotency_key,
+                    requested_at, decided_at, decided_by
+             FROM workflow_approvals WHERE idempotency_key = ?1",
+            params![key],
+            read_approval_row,
+        )
+        .optional()?)
+}
+
+fn read_approval(
+    connection: &Connection,
+    approval_id: &str,
+) -> Result<Option<ApprovalAction>, RepositoryError> {
+    Ok(connection
+        .query_row(
+            "SELECT approval_id, run_id, issue_id, worktree_id, action_type, command,
+                    status, lease_epoch, idempotency_key, decision_idempotency_key,
+                    requested_at, decided_at, decided_by
+             FROM workflow_approvals WHERE approval_id = ?1",
+            params![approval_id],
+            read_approval_row,
+        )
+        .optional()?)
+}
+
+fn insert_approval(tx: &Transaction<'_>, approval: &ApprovalAction) -> Result<(), RepositoryError> {
+    tx.execute(
+        "INSERT INTO workflow_approvals
+            (approval_id, run_id, issue_id, worktree_id, action_type, command, status,
+             lease_epoch, idempotency_key, decision_idempotency_key, requested_at,
+             decided_at, decided_by)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        params![
+            approval.approval_id,
+            approval.run_id,
+            approval.issue_id,
+            approval.worktree_id,
+            approval.action_type,
+            approval.command,
+            approval.status.as_str(),
+            approval.lease_epoch,
+            approval.idempotency_key,
+            approval.decision_idempotency_key,
+            approval.requested_at,
+            approval.decided_at,
+            approval.decided_by,
+        ],
+    )?;
+    Ok(())
+}
+
+fn update_approval(tx: &Transaction<'_>, approval: &ApprovalAction) -> Result<(), RepositoryError> {
+    tx.execute(
+        "UPDATE workflow_approvals
+         SET status = ?2, decision_idempotency_key = ?3, decided_at = ?4, decided_by = ?5
+         WHERE approval_id = ?1",
+        params![
+            approval.approval_id,
+            approval.status.as_str(),
+            approval.decision_idempotency_key,
+            approval.decided_at,
+            approval.decided_by,
+        ],
+    )?;
+    Ok(())
+}
+
+fn read_interjection(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkflowInterjection> {
+    Ok(WorkflowInterjection {
+        interjection_id: row.get(0)?,
+        run_id: row.get(1)?,
+        instruction: row.get(2)?,
+        mode: InterjectionMode::parse(&row.get::<_, String>(3)?)
+            .ok_or(rusqlite::Error::InvalidQuery)?,
+        status: row.get(4)?,
+        idempotency_key: row.get(5)?,
+        loop_index: row.get(6)?,
+        created_at: row.get(7)?,
+        applied_at: row.get(8)?,
+    })
+}
+
+fn read_interjection_by_key(
+    connection: &Connection,
+    key: &str,
+) -> Result<Option<WorkflowInterjection>, RepositoryError> {
+    Ok(connection
+        .query_row(
+            "SELECT interjection_id, run_id, instruction, mode, status, idempotency_key,
+                    loop_index, created_at, applied_at
+             FROM workflow_interjections WHERE idempotency_key = ?1",
+            params![key],
+            read_interjection,
+        )
+        .optional()?)
+}
+
+fn insert_interjection(
+    tx: &Transaction<'_>,
+    interjection: &WorkflowInterjection,
+) -> Result<(), RepositoryError> {
+    tx.execute(
+        "INSERT INTO workflow_interjections
+            (interjection_id, run_id, instruction, mode, status, idempotency_key,
+             loop_index, created_at, applied_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            interjection.interjection_id,
+            interjection.run_id,
+            interjection.instruction,
+            interjection.mode.as_str(),
+            interjection.status,
+            interjection.idempotency_key,
+            interjection.loop_index,
+            interjection.created_at,
+            interjection.applied_at,
+        ],
+    )?;
+    Ok(())
+}
+
+fn current_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
 fn update_run(tx: &Transaction<'_>, run: &WorkflowRun) -> Result<(), RepositoryError> {
@@ -1866,6 +2608,200 @@ mod tests {
             })
             .unwrap_err();
         assert!(matches!(error, RepositoryError::StaleLease));
+    }
+
+    #[test]
+    fn high_risk_actions_require_idempotent_human_approval() {
+        assert_eq!(
+            high_risk_action_type("cd repo && git -C repo push origin main"),
+            Some("git_push")
+        );
+        assert_eq!(
+            high_risk_action_type("env CI=1 gh pr create --fill"),
+            Some("gh_pr_create")
+        );
+        assert_eq!(
+            high_risk_action_type("pnpm --filter web publish"),
+            Some("package_publish")
+        );
+        assert_eq!(high_risk_action_type("git branch push"), None);
+        assert_eq!(high_risk_action_type("echo git push"), None);
+
+        let fixture = Fixture::new("approval-gate");
+        let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+        let rejected = fixture
+            .repository
+            .request_action_approval(&ApprovalActionRequest {
+                run_id: dispatch.run.id.clone(),
+                action_type: "git_push".into(),
+                command: "git status".into(),
+                lease_epoch: dispatch.lease.lease_epoch,
+                idempotency_key: "not-high-risk".into(),
+                now: 1_100,
+            });
+        assert!(matches!(rejected, Err(RepositoryError::Invalid(_))));
+
+        let request = ApprovalActionRequest {
+            run_id: dispatch.run.id.clone(),
+            action_type: "git_push".into(),
+            command: "git push origin feat/ui".into(),
+            lease_epoch: dispatch.lease.lease_epoch,
+            idempotency_key: "push-1".into(),
+            now: 1_200,
+        };
+        let pending = fixture
+            .repository
+            .request_action_approval(&request)
+            .unwrap();
+        assert!(pending.created);
+        assert_eq!(pending.run.status, WorkflowRunStatus::WaitingApproval);
+        assert_eq!(pending.lease_epoch, dispatch.lease.lease_epoch + 1);
+        let duplicate_pending = fixture
+            .repository
+            .request_action_approval(&request)
+            .unwrap();
+        assert!(!duplicate_pending.created);
+        let inbox = fixture.repository.inbox_snapshot().unwrap();
+        assert_eq!(inbox.approvals.len(), 1);
+        assert_eq!(inbox.items.len(), 1);
+        assert_eq!(inbox.items[0].kind, InboxItemKind::PendingHighRiskAction);
+
+        let stale = fixture
+            .repository
+            .decide_action_approval(&ApprovalDecisionRequest {
+                approval_id: pending.approval.approval_id.clone(),
+                approve: true,
+                lease_epoch: dispatch.lease.lease_epoch,
+                idempotency_key: "approve-stale".into(),
+                decided_by: "human".into(),
+                now: 1_300,
+            })
+            .unwrap_err();
+        assert!(matches!(stale, RepositoryError::StaleLease));
+
+        let decision = ApprovalDecisionRequest {
+            approval_id: pending.approval.approval_id.clone(),
+            approve: true,
+            lease_epoch: pending.lease_epoch,
+            idempotency_key: "approve-1".into(),
+            decided_by: "human".into(),
+            now: 1_400,
+        };
+        let approved = fixture
+            .repository
+            .decide_action_approval(&decision)
+            .unwrap();
+        assert!(!approved.duplicate);
+        assert_eq!(approved.run.status, WorkflowRunStatus::Running);
+        assert_eq!(approved.lease_epoch, pending.lease_epoch + 1);
+        let duplicate_decision = fixture
+            .repository
+            .decide_action_approval(&decision)
+            .unwrap();
+        assert!(duplicate_decision.duplicate);
+
+        let second_pending = fixture
+            .repository
+            .request_action_approval(&ApprovalActionRequest {
+                run_id: dispatch.run.id.clone(),
+                action_type: "gh_pr_create".into(),
+                command: "gh pr create --fill".into(),
+                lease_epoch: approved.lease_epoch,
+                idempotency_key: "pr-1".into(),
+                now: 1_500,
+            })
+            .unwrap();
+        let rejected = fixture
+            .repository
+            .decide_action_approval(&ApprovalDecisionRequest {
+                approval_id: second_pending.approval.approval_id.clone(),
+                approve: false,
+                lease_epoch: second_pending.lease_epoch,
+                idempotency_key: "reject-1".into(),
+                decided_by: "human".into(),
+                now: 1_600,
+            })
+            .unwrap();
+        assert_eq!(rejected.run.status, WorkflowRunStatus::Interrupted);
+        assert_eq!(
+            rejected.run.pause_reason.as_deref(),
+            Some("APPROVAL_REJECTED")
+        );
+        let inbox = fixture.repository.inbox_snapshot().unwrap();
+        assert!(inbox.approvals.is_empty());
+        assert!(
+            inbox
+                .items
+                .iter()
+                .any(|item| item.kind == InboxItemKind::Interrupted)
+        );
+    }
+
+    #[test]
+    fn workflow_interjection_is_idempotent_and_interrupt_advances_epoch() {
+        let fixture = Fixture::new("interject");
+        let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+        fixture
+            .repository
+            .attach_lease_child(
+                "worktree-1",
+                &dispatch.run.id,
+                dispatch.lease.lease_epoch,
+                4242,
+                Some(77),
+                1_100,
+            )
+            .unwrap();
+        let queued = WorkflowInterjectRequest {
+            run_id: dispatch.run.id.clone(),
+            instruction: "下一轮补测试".into(),
+            mode: InterjectionMode::QueueNextTurn,
+            idempotency_key: "interject-1".into(),
+            lease_epoch: dispatch.lease.lease_epoch,
+            now: 1_200,
+        };
+        let first = fixture.repository.interject_workflow(&queued).unwrap();
+        assert!(first.created);
+        assert_eq!(first.interjection.status, "QUEUED");
+        assert_eq!(first.lease_epoch, dispatch.lease.lease_epoch);
+        let duplicate = fixture.repository.interject_workflow(&queued).unwrap();
+        assert!(!duplicate.created);
+        let mut conflicting = queued.clone();
+        conflicting.instruction = "不同指令".into();
+        assert!(matches!(
+            fixture.repository.interject_workflow(&conflicting),
+            Err(RepositoryError::Conflict(_))
+        ));
+        let applied = fixture
+            .repository
+            .take_next_interjection(&dispatch.run.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(applied.status, "APPLIED");
+
+        let interrupted = fixture
+            .repository
+            .interject_workflow(&WorkflowInterjectRequest {
+                run_id: dispatch.run.id.clone(),
+                instruction: "立即停止并转向".into(),
+                mode: InterjectionMode::InterruptAndSteer,
+                idempotency_key: "interject-2".into(),
+                lease_epoch: dispatch.lease.lease_epoch,
+                now: 1_300,
+            })
+            .unwrap();
+        assert_eq!(interrupted.worker_pid, Some(4242));
+        assert_eq!(interrupted.lease_epoch, dispatch.lease.lease_epoch + 1);
+        assert!(matches!(
+            fixture.repository.assert_worktree_lease(
+                "worktree-1",
+                &dispatch.run.id,
+                dispatch.lease.lease_epoch,
+                1_400,
+            ),
+            Err(RepositoryError::StaleLease)
+        ));
+        assert!(interrupted.comm.edge_type == BotCommEdgeType::Interjection);
     }
 
     #[test]

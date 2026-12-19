@@ -50,6 +50,7 @@ export type WorktreeReviewRequest = {
   worktreeId: string;
   path: string;
   branch: string;
+  runId?: string;
   location?: WorktreeReviewLocation;
 };
 

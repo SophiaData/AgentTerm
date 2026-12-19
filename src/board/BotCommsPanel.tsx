@@ -90,9 +90,6 @@ export default function BotCommsPanel() {
         }
       }
       if (needsAnotherLoad || bufferedWithGap || overflowed) {
-        pendingEventsRef.current = pendingEventsRef.current.filter(
-          (event) => event.seq === null || event.seq > lastSeq,
-        );
         loadQueuedRef.current = true;
       }
       lastSeqRef.current = lastSeq;
