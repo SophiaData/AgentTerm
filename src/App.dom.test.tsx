@@ -21,6 +21,14 @@ const emptyWorkbenchSnapshot = {
   dispatchActive: false,
   queue: [],
 };
+const emptyBoardSnapshot = {
+  schemaVersion: 1,
+  tasks: [],
+  worktrees: [],
+  attempts: [],
+  taskEvents: [],
+  reviewComments: [],
+};
 const swProps = vi.hoisted(() => ({
   latest: null as null | {
     activities?: Record<string, string>;
@@ -58,7 +66,11 @@ const session = {
 };
 
 beforeEach(() => {
-  invoke.mockResolvedValue(emptyWorkbenchSnapshot);
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "board_snapshot") return emptyBoardSnapshot;
+    if (command === "workbench_snapshot") return emptyWorkbenchSnapshot;
+    return emptyWorkbenchSnapshot;
+  });
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
     value: () => ({
@@ -148,28 +160,50 @@ function mockLauncher(
   return { close, start };
 }
 
+async function openUpdateFromSettings(
+  user: ReturnType<typeof userEvent.setup>,
+) {
+  await user.click(screen.getByRole("button", { name: "设置" }));
+  await user.click(screen.getByRole("menuitem", { name: "检查更新" }));
+}
+
 describe("App interactions", () => {
   it("marks a missing Tauri bridge without claiming task status succeeded", async () => {
     mockLauncher();
-    invoke.mockRejectedValueOnce(
-      new Error("Cannot read properties of undefined (reading 'invoke')"),
-    );
-    render(<App />);
-
-    const panel = screen.getByRole("complementary", {
-      name: "任务上下文与交付",
+    const user = userEvent.setup();
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "workbench_snapshot") {
+        throw new Error(
+          "Cannot read properties of undefined (reading 'invoke')",
+        );
+      }
+      return command === "board_snapshot"
+        ? emptyBoardSnapshot
+        : emptyWorkbenchSnapshot;
     });
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: /Board：/ }));
+
     const alert = await screen.findByRole("alert");
     expect(alert.getAttribute("data-bridge-unavailable")).toBe("true");
-    expect(panel.textContent).toContain("暂时无法确认任务状态");
-    expect(panel.textContent).not.toContain("可以安排新任务");
+    expect(alert.textContent).toContain("暂时无法确认任务状态");
+    expect(document.body.textContent).not.toContain("可以安排新任务");
     expect(screen.getByRole("button", { name: "重新读取状态" })).toBeTruthy();
   });
 
   it("keeps a real task backend error prominent and retryable", async () => {
     mockLauncher();
-    invoke.mockRejectedValueOnce(new Error("后端任务服务不可用"));
+    const user = userEvent.setup();
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "workbench_snapshot") {
+        throw new Error("后端任务服务不可用");
+      }
+      return command === "board_snapshot"
+        ? emptyBoardSnapshot
+        : emptyWorkbenchSnapshot;
+    });
     render(<App />);
+    await user.click(screen.getByRole("button", { name: /Board：/ }));
 
     const alert = await screen.findByRole("alert");
     expect(alert.getAttribute("data-bridge-unavailable")).toBeNull();
@@ -194,28 +228,72 @@ describe("App interactions", () => {
     expect(close).toHaveBeenCalledWith(session.info.id);
   });
 
-  it("keeps Worktree review and task context side panels mutually exclusive", async () => {
+  it("mounts the five primary spaces with honest Board, Workflow, Inbox and Auto content", async () => {
     mockLauncher();
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByRole("button", { name: "Worktree" }));
+    await user.click(screen.getByRole("button", { name: /Board：/ }));
+    expect(screen.getByRole("heading", { name: "Board" })).toBeTruthy();
+    expect(
+      await screen.findByRole("heading", { name: "多 Worktree 看板" }),
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: /Workflow：/ }));
+    expect(
+      await screen.findByRole("heading", {
+        name: "流转拓扑与 Bot 通信审计",
+      }),
+    ).toBeTruthy();
+    expect(await screen.findByText("还没有可展示的工作流")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "打开右侧抽屉" }));
+    expect(
+      screen.getByRole("complementary", { name: "右侧审阅抽屉" }),
+    ).toBeTruthy();
+    expect(await screen.findByText("最近通信审计")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByRole("complementary", { name: "右侧审阅抽屉" }),
+    ).toBeNull();
+    await user.keyboard("d");
+    expect(
+      screen.getByRole("complementary", { name: "右侧审阅抽屉" }),
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: /Inbox：/ }));
+    expect(screen.getByText("这里将汇总需要你决定的事项")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: /Auto：/ }));
+    expect(screen.getByText("自动化将在 v2.1 接入")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /立即运行|新增规则/ }),
+    ).toBeNull();
+  });
+
+  it("opens Worktree review in the responsive right drawer and closes it with Escape", async () => {
+    mockLauncher();
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "Worktree Diff" }));
     expect(
       screen.getByRole("complementary", { name: "Worktree 审阅" }),
     ).toBeTruthy();
 
-    await user.click(screen.getByRole("button", { name: "任务" }));
+    await user.click(screen.getByRole("button", { name: /Board：/ }));
+    expect(screen.getByText("Board", { selector: "h1" })).toBeTruthy();
+    expect(
+      screen.queryByRole("complementary", { name: "任务上下文与交付" }),
+    ).toBeNull();
+    await user.keyboard("{Escape}");
     expect(
       screen.queryByRole("complementary", { name: "Worktree 审阅" }),
     ).toBeNull();
-    expect(
-      screen.getByRole("complementary", { name: "任务上下文与交付" }),
-    ).toBeTruthy();
   });
 
   it("shows the authoritative update result", async () => {
     mockLauncher();
-    invoke.mockResolvedValueOnce(emptyWorkbenchSnapshot).mockResolvedValueOnce({
+    invoke.mockResolvedValueOnce({
       currentVersion: "0.2.0-rc.14",
       latestVersion: "0.2.0-rc.14",
       updateAvailable: false,
@@ -226,7 +304,7 @@ describe("App interactions", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(screen.getByRole("button", { name: "检查更新" }));
+    await openUpdateFromSettings(user);
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("check_for_update"),
     );
@@ -238,7 +316,6 @@ describe("App interactions", () => {
   it("renders an inline update card when a new version is available", async () => {
     mockLauncher(vi.fn(), []);
     invoke
-      .mockResolvedValueOnce(emptyWorkbenchSnapshot)
       .mockResolvedValueOnce({
         currentVersion: "0.2.0-rc.14",
         latestVersion: "0.2.0-rc.15",
@@ -260,7 +337,7 @@ describe("App interactions", () => {
       });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(screen.getByRole("button", { name: "检查更新" }));
+    await openUpdateFromSettings(user);
     expect(await screen.findByText("发现新版本 0.2.0-rc.15")).toBeTruthy();
     expect(screen.getByText("修复剪贴板与体验优化")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "立即更新" }));
@@ -327,7 +404,6 @@ describe("App interactions", () => {
   it("detects running sessions before updating and allows download-only without exiting", async () => {
     mockLauncher();
     invoke
-      .mockResolvedValueOnce(emptyWorkbenchSnapshot)
       .mockResolvedValueOnce({
         currentVersion: "0.2.0-rc.14",
         latestVersion: "0.2.0-rc.15",
@@ -353,7 +429,7 @@ describe("App interactions", () => {
 
     const user = userEvent.setup();
     render(<App />);
-    await user.click(screen.getByRole("button", { name: "检查更新" }));
+    await openUpdateFromSettings(user);
 
     const card = await screen.findByRole("status", { name: "版本更新" });
     expect(card.textContent).toContain("运行中的终端会话（1 个）");
@@ -372,15 +448,15 @@ describe("App interactions", () => {
       "install_update",
       expect.anything(),
     );
+    await user.click(screen.getByRole("button", { name: "设置" }));
     expect(
-      await screen.findByRole("button", { name: "安装 0.2.0-rc.15" }),
+      await screen.findByRole("menuitem", { name: "安装 0.2.0-rc.15" }),
     ).toBeTruthy();
   });
 
   it("blocks exit when active work appears during download", async () => {
     mockLauncher(vi.fn(), []);
     invoke
-      .mockResolvedValueOnce(emptyWorkbenchSnapshot)
       .mockResolvedValueOnce({
         currentVersion: "0.2.0-rc.14",
         latestVersion: "0.2.0-rc.15",
@@ -410,7 +486,7 @@ describe("App interactions", () => {
 
     const user = userEvent.setup();
     render(<App />);
-    await user.click(screen.getByRole("button", { name: "检查更新" }));
+    await openUpdateFromSettings(user);
     await user.click(await screen.findByRole("button", { name: "立即更新" }));
 
     const card = await screen.findByRole("status", { name: "版本更新" });
@@ -534,7 +610,9 @@ describe("App interactions", () => {
 
     expect(document.documentElement.dataset.theme).toBe("dark");
     await user.click(screen.getByRole("button", { name: /切换皮肤/ }));
-    await user.click(screen.getByRole("menuitemradio", { name: /清爽浅白/ }));
+    await user.click(
+      screen.getByRole("menuitemradio", { name: /Paper Light/ }),
+    );
 
     expect(document.documentElement.dataset.theme).toBe("light");
     expect(localStorage.getItem("agentterm-theme")).toBe("light");

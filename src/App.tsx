@@ -1,30 +1,18 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PRODUCT_NAME } from "./meta";
 import { loadStoredLayout, saveStoredLayout } from "./layout";
 import {
   THEMES,
   applyDocumentTheme,
-  getThemePreset,
   loadStoredTheme,
   saveStoredTheme,
   type ThemeId,
 } from "./theme";
 import TaskWorkbench from "./TaskWorkbench";
-import ProjectFiles from "./files/ProjectFiles";
-import WorktreeReviewPanel from "./worktree/WorktreeReviewPanel";
 import type {
   WorktreeReviewRequest,
   WorktreeReviewTarget,
 } from "./worktree/types";
-import ScheduledTasks from "./schedule/ScheduledTasks";
 import { displayPath } from "./projects/displayPath";
 import { useProjects } from "./projects/useProjects";
 import SessionWorkspace from "./terminal/SessionWorkspace";
@@ -60,62 +48,16 @@ import {
 import { useUpdateRecovery } from "./updates/useUpdateRecovery";
 import MobileApp from "./mobile/MobileApp";
 import RemoteApp from "./remote/RemoteApp";
+import WorkflowWorkspace from "./board/WorkflowWorkspace";
+import BotCommsPanel from "./board/BotCommsPanel";
+import AppShell, {
+  APP_SPACES,
+  type AppSpace,
+  type ShellCommand,
+} from "./shell/AppShell";
+import RightDrawer from "./shell/RightDrawer";
+import { isImeComposing } from "./keyboard";
 
-function toolStatusIcon(kind: string): string {
-  switch (kind) {
-    case "installed":
-      return "✓";
-    case "missing":
-      return "–";
-    default:
-      return "!";
-  }
-}
-
-function resizeWithPointer(
-  event: ReactPointerEvent<HTMLDivElement>,
-  start: number,
-  setWidth: (width: number) => void,
-  invert: boolean,
-) {
-  const target = event.currentTarget;
-  const startX = event.clientX;
-  target.setPointerCapture(event.pointerId);
-  const move = (next: PointerEvent) => {
-    if (!target.hasPointerCapture(event.pointerId)) return;
-    const delta = next.clientX - startX;
-    const width = start + (invert ? -delta : delta);
-    setWidth(Math.min(invert ? 720 : 420, Math.max(invert ? 280 : 160, width)));
-  };
-  const stop = () => {
-    target.removeEventListener("pointermove", move);
-    target.removeEventListener("pointerup", stop);
-    target.removeEventListener("pointercancel", stop);
-    target.removeEventListener("lostpointercapture", stop);
-    if (target.hasPointerCapture(event.pointerId)) {
-      target.releasePointerCapture(event.pointerId);
-    }
-  };
-  target.addEventListener("pointermove", move);
-  target.addEventListener("pointerup", stop);
-  target.addEventListener("pointercancel", stop);
-  target.addEventListener("lostpointercapture", stop);
-}
-
-function resizeWithKeyboard(
-  event: ReactKeyboardEvent<HTMLDivElement>,
-  current: number,
-  setWidth: (width: number) => void,
-  invert: boolean,
-) {
-  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-  event.preventDefault();
-  const direction = event.key === "ArrowRight" ? 1 : -1;
-  const delta = direction * (invert ? -16 : 16);
-  setWidth(
-    Math.min(invert ? 720 : 420, Math.max(invert ? 280 : 160, current + delta)),
-  );
-}
 import { emptyPlan } from "./workbenchState";
 
 function DesktopApp() {
@@ -126,12 +68,11 @@ function DesktopApp() {
   const updateRecovery = useUpdateRecovery();
   const [projectId, setProjectId] = useState<string | null>(null);
   const [toolId, setToolId] = useState<string | null>(null);
-  // First-release default: the task context is visible alongside the agent.
-  // Files remain one click away instead of competing with the primary flow.
-  const [recordsOpen, setRecordsOpen] = useState(true);
-  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [activeSpace, setActiveSpace] = useState<AppSpace>("threads");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [worktreeOpen, setWorktreeOpen] = useState(false);
+  const [botCommsOpen, setBotCommsOpen] = useState(false);
   const [worktreeTarget, setWorktreeTarget] =
     useState<WorktreeReviewTarget | null>(null);
   const [worktreeReturnsToBoard, setWorktreeReturnsToBoard] = useState(false);
@@ -142,9 +83,7 @@ function DesktopApp() {
   const [sideWidth, setSideWidth] = useState(420);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [narrowLayout, setNarrowLayout] = useState(false);
-  const [themeId, setThemeId] = useState<ThemeId>("dark");
-  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
-  const themePickerRef = useRef<HTMLDivElement | null>(null);
+  const [themeId, setThemeId] = useState<ThemeId>(() => loadStoredTheme());
   const [closeConfirmation, setCloseConfirmation] =
     useState<ActiveSession | null>(null);
   type UpdateNotice =
@@ -214,12 +153,9 @@ function DesktopApp() {
     () => launcher.sessions.filter((s) => s.statusUnknown).length,
     [launcher.sessions],
   );
+  const hasFileProject = Boolean(fileProject);
   const hasSidePanel =
-    recordsOpen ||
-    scheduleOpen ||
-    worktreeOpen ||
-    remoteOpen ||
-    (filesOpen && !!fileProject);
+    worktreeOpen || remoteOpen || (filesOpen && hasFileProject);
   const historyReloaded = useRef(false);
   const autoRestoreAttempted = useRef(false);
   const closeTriggerFocus = useRef<HTMLElement | null>(null);
@@ -233,24 +169,20 @@ function DesktopApp() {
     });
     setProjectId(request.projectId);
     setWorktreeReturnsToBoard(true);
+    setActiveSpace("threads");
     setWorktreeOpen(true);
     setRemoteOpen(false);
-    setRecordsOpen(false);
-    setScheduleOpen(false);
     setFilesOpen(false);
   }
 
   function closeWorktreeReview() {
     setWorktreeOpen(false);
     setWorktreeTarget(null);
-    if (worktreeReturnsToBoard) setRecordsOpen(true);
+    if (worktreeReturnsToBoard) setActiveSpace("board");
     setWorktreeReturnsToBoard(false);
   }
 
   useEffect(() => {
-    const storedTheme = loadStoredTheme();
-    setThemeId(storedTheme);
-    applyDocumentTheme(storedTheme);
     const layout = loadStoredLayout();
     if (!layout) return;
     setSidebarWidth(layout.sidebarWidth);
@@ -263,31 +195,12 @@ function DesktopApp() {
     applyDocumentTheme(themeId);
   }, [themeId]);
   useEffect(() => {
-    if (!themeMenuOpen) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (
-        themePickerRef.current &&
-        event.target instanceof Node &&
-        !themePickerRef.current.contains(event.target)
-      ) {
-        setThemeMenuOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setThemeMenuOpen(false);
-    };
-    window.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [themeMenuOpen]);
+    if (activeSpace !== "workflow" || hasSidePanel) setBotCommsOpen(false);
+  }, [activeSpace, hasSidePanel]);
   function selectTheme(nextTheme: ThemeId) {
     setThemeId(nextTheme);
     saveStoredTheme(nextTheme);
     applyDocumentTheme(nextTheme);
-    setThemeMenuOpen(false);
   }
   useEffect(() => {
     const media = window.matchMedia("(max-width: 900px)");
@@ -303,6 +216,7 @@ function DesktopApp() {
     if (!closeConfirmation) return;
     const previous = closeTriggerFocus.current;
     const escape = (event: KeyboardEvent) => {
+      if (isImeComposing(event)) return;
       if (event.key === "Escape") setCloseConfirmation(null);
     };
     window.addEventListener("keydown", escape);
@@ -321,6 +235,7 @@ function DesktopApp() {
   useEffect(() => {
     if (updateNotice?.kind !== "available") return;
     const escape = (event: KeyboardEvent) => {
+      if (isImeComposing(event)) return;
       if (event.key === "Escape") setUpdateNotice(null);
     };
     window.addEventListener("keydown", escape);
@@ -619,320 +534,398 @@ function DesktopApp() {
     );
   };
 
+  const daemonOnline =
+    !projects.error &&
+    !tools.error &&
+    !launcher.startError &&
+    unknownCount === 0;
+  const activeSpaceMeta =
+    APP_SPACES.find((space) => space.id === activeSpace) ?? APP_SPACES[1];
+  const breadcrumb =
+    activeSpace === "threads"
+      ? [
+          activeSpaceMeta.label,
+          currentSession?.label ?? selectedProject?.name ?? "新建会话",
+        ]
+      : [activeSpaceMeta.label, activeSpaceMeta.description];
+  const branchLabel = worktreeTarget?.branch ?? null;
+
+  const toggleSidebar = useCallback(() => {
+    if (narrowLayout) {
+      setSidebarOpen((open) => !open);
+      return;
+    }
+    setSidebarCollapsed((collapsed) => !collapsed);
+  }, [narrowLayout]);
+
+  const closeAllRightPanels = useCallback(() => {
+    setFilesOpen(false);
+    setWorktreeOpen(false);
+    setWorktreeTarget(null);
+    setWorktreeReturnsToBoard(false);
+    setRemoteOpen(false);
+    setBotCommsOpen(false);
+  }, []);
+
+  const toggleRightDrawer = useCallback(() => {
+    if (hasSidePanel) {
+      closeAllRightPanels();
+      return;
+    }
+    if (activeSpace === "workflow") {
+      setBotCommsOpen((open) => !open);
+      return;
+    }
+    if (!hasFileProject) return;
+    setWorktreeTarget(null);
+    setWorktreeReturnsToBoard(false);
+    setWorktreeOpen(true);
+    setFilesOpen(false);
+    setRemoteOpen(false);
+  }, [activeSpace, closeAllRightPanels, hasFileProject, hasSidePanel]);
+
+  function openRemoteDrawer() {
+    setRemoteOpen(true);
+    setFilesOpen(false);
+    setWorktreeOpen(false);
+    setWorktreeTarget(null);
+    setWorktreeReturnsToBoard(false);
+  }
+
+  function reconnectRuntime() {
+    setTaskNotice("正在重新连接 Runtime…");
+    void Promise.all([
+      tools.refresh(),
+      projects.refresh(),
+      launcher.reconcile(),
+      reloadHistory(),
+    ]).then(() => {
+      setTaskNotice("已重新检查 Runtime 与会话状态。");
+    });
+  }
+
+  const shellCommands: ShellCommand[] = [
+    ...APP_SPACES.map((space) => ({
+      id: `space-${space.id}`,
+      label: `${space.label} · ${space.description}`,
+      detail: "切换一级空间",
+      keywords: "空间 导航",
+      run: () => {
+        setActiveSpace(space.id);
+        if (narrowLayout) setSidebarOpen(false);
+      },
+    })),
+    ...THEMES.map((theme) => ({
+      id: `theme-${theme.id}`,
+      label: `主题 · ${theme.name}`,
+      detail: theme.description,
+      keywords: "皮肤 外观",
+      run: () => selectTheme(theme.id),
+    })),
+    {
+      id: "remote-pairing",
+      label: "远程配对",
+      detail: "打开远程 Host 与移动配对",
+      keywords: "host 手机",
+      run: openRemoteDrawer,
+    },
+    {
+      id: "check-update",
+      label: "检查更新",
+      detail: "查询当前版本与可用更新",
+      keywords: "升级 version",
+      run: () => void handleCheckUpdate(),
+    },
+  ];
+
   return (
-    <main
-      className={`session-workspace${hasSidePanel ? " has-side-panel" : ""}${sidebarOpen ? " is-sidebar-open" : ""}`}
-      style={
-        {
-          "--sidebar-width": `${sidebarWidth}px`,
-          "--side-panel-width": `${sideWidth}px`,
-          gridTemplateColumns: `${sidebarWidth}px 6px minmax(0, 1fr)${
-            hasSidePanel ? ` 6px ${sideWidth}px` : ""
-          }`,
-        } as CSSProperties
-      }
-    >
-      {sidebarOpen ? (
-        <button
-          type="button"
-          className="workspace-sidebar-backdrop"
-          aria-label="收起项目与会话栏"
-          onClick={() => setSidebarOpen(false)}
-        />
-      ) : null}
-      <aside
-        className="workspace-sidebar"
-        aria-label="项目与会话"
-        aria-hidden={narrowLayout && !sidebarOpen ? true : undefined}
-        inert={narrowLayout && !sidebarOpen ? true : undefined}
-      >
-        <div className="workspace-brand">
-          <span className="workspace-brand-icon" aria-hidden="true">
-            &gt;_
-          </span>
-          <strong>{PRODUCT_NAME}</strong>
-          <span className="workspace-local">本地</span>
-        </div>
-        <div className="sidebar-heading">
-          <h2>项目</h2>
-          <button
-            type="button"
-            className="sidebar-icon-button"
-            aria-label="添加项目"
-            title="添加已有项目目录"
-            disabled={projectBusy}
-            onClick={() => void projects.add()}
-          >
-            ＋
-          </button>
-        </div>
-        <button
-          type="button"
-          className="workspace-new-session"
-          onClick={launcher.showLauncher}
-          disabled={launcher.starting}
+    <AppShell
+      activeSpace={activeSpace}
+      onSpaceChange={(space) => {
+        setActiveSpace(space);
+        if (narrowLayout) setSidebarOpen(false);
+      }}
+      sidebar={
+        <div
+          className="workspace-sidebar at-context-sidebar"
+          aria-label="项目与会话"
         >
-          ＋ 新建会话
-        </button>
-        {projects.loading ? (
-          <p className="sidebar-message">正在读取项目…</p>
-        ) : null}
-        {projects.error ? (
-          <p className="sidebar-error" role="alert">
-            {projects.error}
-          </p>
-        ) : null}
-        <ul className="workspace-projects">
-          {projects.projects.map((project) => (
-            <li key={project.id}>
-              <button
-                type="button"
-                className="workspace-project"
-                aria-current={
-                  selectedProject?.id === project.id ? "true" : undefined
-                }
-                title={displayPath(project.path)}
-                onClick={() => {
-                  setProjectId(project.id);
-                  const recent = launcher.sessions
-                    .filter((s) => s.info.projectPath === project.path)
-                    .slice(-1)[0];
-                  if (recent) selectSession(recent);
-                  else launcher.showLauncher();
-                }}
-              >
-                <span aria-hidden="true">▱</span>
-                <span>{project.name}</span>
-              </button>
-              {launcher.sessions
-                .filter((s) => s.info.projectPath === project.path)
-                .map(sessionLink)}
-            </li>
-          ))}
-        </ul>
-        {!projects.loading && !projects.projects.length ? (
-          <p className="sidebar-message">
-            添加已有目录，在项目里打开 Agent 会话。
-          </p>
-        ) : null}
-        {launcher.sessions.some(
-          (s) => !projects.projects.some((p) => p.path === s.info.projectPath),
-        ) ? (
-          <div className="sidebar-current-session">
-            <h2>其他已打开会话</h2>
-            {launcher.sessions
-              .filter(
-                (s) =>
-                  !projects.projects.some((p) => p.path === s.info.projectPath),
-              )
-              .map(sessionLink)}
+          <div className="workspace-brand at-context-brand">
+            <span className="at-kicker">Context</span>
+            <strong>{PRODUCT_NAME}</strong>
+            <span className="workspace-local">本地</span>
           </div>
-        ) : null}
-        <section className="sidebar-tools" aria-labelledby="tool-status-title">
-          <div className="sidebar-heading sidebar-tools-heading">
-            <h2 id="tool-status-title">工具状态</h2>
+          <div className="sidebar-heading">
+            <h2>项目</h2>
             <button
               type="button"
               className="sidebar-icon-button"
-              aria-label="重新检测 CLI 工具"
-              title="重新检测 CLI 工具"
-              disabled={tools.loading || launcher.busy}
-              onClick={() => void tools.refresh()}
+              aria-label="添加项目"
+              title="添加已有项目目录"
+              disabled={projectBusy}
+              onClick={() => void projects.add()}
             >
-              ↻
-            </button>
-            <button
-              type="button"
-              className="ghost-button"
-              aria-expanded={worktreeOpen}
-              disabled={!fileProject}
-              onClick={() => {
-                if (worktreeOpen) {
-                  closeWorktreeReview();
-                  return;
-                }
-                setWorktreeTarget(null);
-                setWorktreeReturnsToBoard(recordsOpen);
-                setWorktreeOpen(true);
-                setRemoteOpen(false);
-                setRecordsOpen(false);
-                setScheduleOpen(false);
-                setFilesOpen(false);
-              }}
-            >
-              Worktree
+              ＋
             </button>
           </div>
-          {tools.loading && tools.tools.length === 0 ? (
-            <p className="sidebar-message">
-              正在检测 Claude Code、Codex 和 Agy…
+          <button
+            type="button"
+            className="workspace-new-session"
+            onClick={launcher.showLauncher}
+            disabled={launcher.starting}
+          >
+            ＋ 新建会话
+          </button>
+          {projects.loading ? (
+            <p className="sidebar-message">正在读取项目…</p>
+          ) : null}
+          {projects.error ? (
+            <p className="sidebar-error" role="alert">
+              {projects.error}
             </p>
-          ) : (
-            <ul className="sidebar-tool-list">
-              {tools.tools.map((tool) => (
-                <li key={tool.id} className="sidebar-tool-item">
-                  <span
-                    className={`status-chip status-${tool.state.kind}`}
-                    title={detailText(tool.state)}
-                  >
-                    <span className="status-icon" aria-hidden="true">
-                      {toolStatusIcon(tool.state.kind)}
-                    </span>
-                    <span>{badgeLabel(tool.state)}</span>
-                  </span>
-                  <strong>{tool.name}</strong>
-                </li>
-              ))}
-            </ul>
-          )}
-          {tools.error ? (
-            <div className="sidebar-inline-error" role="alert">
-              <strong>工具检测失败</strong>
-              <p>{tools.error}</p>
-              <small>下一步：点击右上角重新检测。</small>
+          ) : null}
+          <ul className="workspace-projects">
+            {projects.projects.map((project) => (
+              <li key={project.id}>
+                <button
+                  type="button"
+                  className="workspace-project"
+                  aria-current={
+                    selectedProject?.id === project.id ? "true" : undefined
+                  }
+                  title={displayPath(project.path)}
+                  onClick={() => {
+                    setProjectId(project.id);
+                    const recent = launcher.sessions
+                      .filter((s) => s.info.projectPath === project.path)
+                      .slice(-1)[0];
+                    if (recent) selectSession(recent);
+                    else launcher.showLauncher();
+                  }}
+                >
+                  <span aria-hidden="true">▱</span>
+                  <span>{project.name}</span>
+                </button>
+                {launcher.sessions
+                  .filter((s) => s.info.projectPath === project.path)
+                  .map(sessionLink)}
+              </li>
+            ))}
+          </ul>
+          {!projects.loading && !projects.projects.length ? (
+            <p className="sidebar-message">
+              添加已有目录，在项目里打开 Agent 会话。
+            </p>
+          ) : null}
+          {launcher.sessions.some(
+            (s) =>
+              !projects.projects.some((p) => p.path === s.info.projectPath),
+          ) ? (
+            <div className="sidebar-current-session">
+              <h2>其他已打开会话</h2>
+              {launcher.sessions
+                .filter(
+                  (s) =>
+                    !projects.projects.some(
+                      (p) => p.path === s.info.projectPath,
+                    ),
+                )
+                .map(sessionLink)}
             </div>
           ) : null}
-        </section>
-        <div className="sidebar-bottom">
-          {projects.projects.length ? (
-            <details className="sidebar-details">
-              <summary>项目管理（{projects.projects.length}）</summary>
-              <ul className="sidebar-project-settings-list">
-                {projects.projects.map((project) => {
-                  const isCurrent = selectedProject?.id === project.id;
-                  const hasSessions = launcher.sessions.some(
-                    (s) => s.info.projectPath === project.path,
-                  );
-                  const removingThis =
-                    projects.pendingRemoval?.id === project.id;
-                  return (
-                    <li
-                      key={project.id}
-                      className={`sidebar-project-setting-item${isCurrent ? " is-current" : ""}`}
-                    >
-                      <div className="sidebar-project-setting-head">
-                        <strong>{project.name}</strong>
-                        {isCurrent ? (
-                          <span className="sidebar-current-badge">当前</span>
-                        ) : null}
-                      </div>
-                      <p title={displayPath(project.path)}>
-                        {displayPath(project.path)}
-                      </p>
-                      {removingThis ? (
-                        <div className="sidebar-removal">
-                          <p>移除“{project.name}”的列表记录，项目文件保留。</p>
+          <section className="at-runtime-health" aria-label="Runtime 健康">
+            <div className="at-runtime-health-row">
+              <span
+                className="at-runtime-dot"
+                data-online={daemonOnline}
+                aria-hidden="true"
+              />
+              <strong>Runtime</strong>
+              <span>
+                {tools.loading
+                  ? "检测中"
+                  : `${tools.tools.filter((tool) => tool.state.kind === "installed").length}/${tools.tools.length} CLI 就绪`}
+              </span>
+              <button
+                type="button"
+                className="at-icon-button"
+                aria-label="重新检测 Runtime 与 CLI 工具"
+                disabled={tools.loading || launcher.busy}
+                onClick={() => {
+                  void tools.refresh();
+                  void launcher.reconcile();
+                }}
+              >
+                ↻
+              </button>
+            </div>
+            {tools.error ? (
+              <div className="sidebar-inline-error" role="alert">
+                <p>{tools.error}</p>
+              </div>
+            ) : null}
+          </section>
+          <div className="sidebar-bottom">
+            {projects.projects.length ? (
+              <details className="sidebar-details">
+                <summary>项目管理（{projects.projects.length}）</summary>
+                <ul className="sidebar-project-settings-list">
+                  {projects.projects.map((project) => {
+                    const isCurrent = selectedProject?.id === project.id;
+                    const hasSessions = launcher.sessions.some(
+                      (s) => s.info.projectPath === project.path,
+                    );
+                    const removingThis =
+                      projects.pendingRemoval?.id === project.id;
+                    return (
+                      <li
+                        key={project.id}
+                        className={`sidebar-project-setting-item${isCurrent ? " is-current" : ""}`}
+                      >
+                        <div className="sidebar-project-setting-head">
+                          <strong>{project.name}</strong>
+                          {isCurrent ? (
+                            <span className="sidebar-current-badge">当前</span>
+                          ) : null}
+                        </div>
+                        <p title={displayPath(project.path)}>
+                          {displayPath(project.path)}
+                        </p>
+                        {removingThis ? (
+                          <div className="sidebar-removal">
+                            <p>
+                              移除“{project.name}”的列表记录，项目文件保留。
+                            </p>
+                            <button
+                              type="button"
+                              className="ghost-button"
+                              disabled={projectBusy}
+                              onClick={projects.cancelRemove}
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              className="danger-button"
+                              disabled={projectBusy}
+                              onClick={() => void projects.confirmRemove()}
+                            >
+                              确认移除
+                            </button>
+                          </div>
+                        ) : (
                           <button
                             type="button"
                             className="ghost-button"
-                            disabled={projectBusy}
-                            onClick={projects.cancelRemove}
+                            disabled={projectBusy || hasSessions}
+                            title={
+                              hasSessions
+                                ? "请先关闭该项目的已打开会话"
+                                : undefined
+                            }
+                            onClick={() => projects.requestRemove(project.id)}
                           >
-                            取消
+                            移除项目记录
                           </button>
-                          <button
-                            type="button"
-                            className="danger-button"
-                            disabled={projectBusy}
-                            onClick={() => void projects.confirmRemove()}
-                          >
-                            确认移除
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          className="ghost-button"
-                          disabled={projectBusy || hasSessions}
-                          title={
-                            hasSessions
-                              ? "请先关闭该项目的已打开会话"
-                              : undefined
-                          }
-                          onClick={() => projects.requestRemove(project.id)}
-                        >
-                          移除项目记录
-                        </button>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            </details>
-          ) : null}
-          <p className="workspace-note">
-            {launcher.sessions.length
-              ? `${launcher.sessions.length} 个会话 · ${runningCount} 个进程运行中${unknownCount ? ` · ${unknownCount} 个状态未知` : ""}`
-              : "本机 CLI 会话工作区"}
-          </p>
-        </div>
-      </aside>
-      <div
-        className="workspace-splitter workspace-sidebar-splitter"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="调整项目栏宽度"
-        aria-valuemin={160}
-        aria-valuemax={420}
-        aria-valuenow={sidebarWidth}
-        tabIndex={0}
-        onPointerDown={(event) =>
-          resizeWithPointer(event, sidebarWidth, setSidebarWidth, false)
-        }
-        onKeyDown={(event) =>
-          resizeWithKeyboard(event, sidebarWidth, setSidebarWidth, false)
-        }
-      />
-
-      <section className="workspace-main" aria-label="Agent 会话工作区">
-        <header className="workspace-topbar">
-          <button
-            type="button"
-            className="workspace-mobile-sidebar-toggle"
-            aria-label="打开项目与会话栏"
-            aria-expanded={sidebarOpen}
-            onClick={() => setSidebarOpen((open) => !open)}
-          >
-            ☰
-          </button>
-          <div className="workspace-context">
-            <span>
-              {currentSession
-                ? (projects.projects.find(
-                    (p) => p.path === currentSession.info.projectPath,
-                  )?.name ?? currentSession.info.toolName)
-                : (selectedProject?.name ?? "工作区")}
-            </span>
-            <span className="workspace-context-separator">/</span>
-            <strong>
-              {currentSession ? currentSession.label : "新建会话"}
-            </strong>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </details>
+            ) : null}
+            <p className="workspace-note">
+              {launcher.sessions.length
+                ? `${launcher.sessions.length} 个会话 · ${runningCount} 个进程运行中${unknownCount ? ` · ${unknownCount} 个状态未知` : ""}`
+                : "本机 CLI 会话工作区"}
+            </p>
           </div>
-          <div className="workspace-topbar-actions">
+        </div>
+      }
+      sidebarCollapsed={sidebarCollapsed}
+      sidebarOpen={sidebarOpen}
+      narrowSidebar={narrowLayout}
+      onToggleSidebar={toggleSidebar}
+      onCloseSidebar={() => setSidebarOpen(false)}
+      breadcrumb={breadcrumb}
+      branchLabel={branchLabel}
+      rightDrawer={
+        hasSidePanel ? (
+          <RightDrawer
+            filesOpen={filesOpen}
+            filesProject={fileProject ?? null}
+            remoteOpen={remoteOpen}
+            worktreeOpen={worktreeOpen}
+            worktreeProject={worktreeProject ?? null}
+            worktreeSession={worktreeSession}
+            worktreeTarget={worktreeTarget}
+            tools={tools.tools}
+            onStartHandoff={(tool, mode, worktreeId, sourceSessionId) =>
+              worktreeSession
+                ? launcher.startHandoff(
+                    worktreeProject!,
+                    tool,
+                    worktreeId,
+                    mode,
+                    sourceSessionId,
+                  )
+                : Promise.resolve(false)
+            }
+            onNotice={setTaskNotice}
+            onCloseFiles={() => setFilesOpen(false)}
+            onCloseRemote={() => setRemoteOpen(false)}
+            onCloseWorktree={closeWorktreeReview}
+          />
+        ) : null
+      }
+      secondaryPanel={<BotCommsPanel />}
+      rightDrawerOpen={hasSidePanel || botCommsOpen}
+      onToggleRightDrawer={toggleRightDrawer}
+      onCloseRightDrawer={closeAllRightPanels}
+      activeSessions={runningCount}
+      daemonOnline={daemonOnline}
+      onReconnect={reconnectRuntime}
+      themeId={themeId}
+      onThemeChange={selectTheme}
+      onOpenRemote={openRemoteDrawer}
+      onCheckUpdate={() => void handleCheckUpdate()}
+      preparedUpdateVersion={preparedUpdate?.latestVersion ?? null}
+      onInstallPrepared={() => void triggerPreparedInstall()}
+      onManageProjects={() => {
+        if (narrowLayout) setSidebarOpen(true);
+        setSidebarCollapsed(false);
+        window.requestAnimationFrame(() => {
+          document
+            .querySelector<HTMLDetailsElement>(".sidebar-details")
+            ?.setAttribute("open", "");
+        });
+      }}
+      commands={shellCommands}
+    >
+      {activeSpace === "threads" ? (
+        <section className="workspace-main" aria-label="Agent 会话工作区">
+          <div className="threads-toolbar" aria-label="当前会话工具">
             <button
               type="button"
-              className="ghost-button"
+              className="at-subtle-button"
               disabled={!fileProject}
-              aria-expanded={filesOpen && !!fileProject}
-              aria-controls="project-files"
-              title="查看当前项目文件，不离开任务工作区"
+              aria-pressed={filesOpen && !!fileProject}
               onClick={() => {
-                setFilesOpen((open) => !open);
+                const opening = !(filesOpen && !!fileProject);
+                setFilesOpen(opening);
                 setWorktreeOpen(false);
                 setWorktreeTarget(null);
                 setWorktreeReturnsToBoard(false);
-                setRecordsOpen(false);
-                setScheduleOpen(false);
+                setRemoteOpen(false);
               }}
             >
               文件
             </button>
             <button
               type="button"
-              className="ghost-button"
+              className="at-subtle-button"
               aria-pressed={launcher.paneIds.length === 2}
               disabled={!currentSession || launcher.sessions.length < 2}
-              title="并排查看两个已有会话；选择其他会话会替换当前面板"
               onClick={() =>
                 launcher.paneIds.length === 2
                   ? launcher.single()
@@ -941,839 +934,691 @@ function DesktopApp() {
             >
               {launcher.paneIds.length === 2 ? "返回单屏" : "分屏查看"}
             </button>
-            <div className="workspace-theme-picker" ref={themePickerRef}>
-              <button
-                type="button"
-                className="ghost-button workspace-theme-trigger"
-                aria-haspopup="menu"
-                aria-expanded={themeMenuOpen}
-                aria-label={`切换皮肤，当前：${getThemePreset(themeId).name}`}
-                title={`皮肤：${getThemePreset(themeId).name}`}
-                onClick={() => setThemeMenuOpen((open) => !open)}
-              >
-                <span
-                  className="workspace-theme-swatch"
-                  style={{ background: getThemePreset(themeId).swatch }}
-                  aria-hidden="true"
-                />
-                <span>皮肤</span>
-              </button>
-              {themeMenuOpen ? (
-                <div
-                  className="workspace-theme-menu"
-                  role="menu"
-                  aria-label="选择界面皮肤"
-                >
-                  {THEMES.map((theme) => {
-                    const active = theme.id === themeId;
-                    return (
-                      <button
-                        key={theme.id}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={active}
-                        className="workspace-theme-option"
-                        onClick={() => selectTheme(theme.id)}
-                      >
-                        <span
-                          className="workspace-theme-swatch"
-                          style={{ background: theme.swatch }}
-                          aria-hidden="true"
-                        />
-                        <span className="workspace-theme-option-copy">
-                          <strong>{theme.name}</strong>
-                          <small>{theme.description}</small>
-                        </span>
-                        {active ? (
-                          <span
-                            className="workspace-theme-check"
-                            aria-hidden="true"
-                          >
-                            ✓
-                          </span>
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : null}
-            </div>
             <button
               type="button"
-              className="ghost-button"
-              aria-label="检查更新"
-              disabled={checkingUpdate || updateNotice?.kind === "downloading"}
-              onClick={() => void handleCheckUpdate()}
-            >
-              {checkingUpdate
-                ? "检查中…"
-                : updateNotice?.kind === "downloading"
-                  ? "更新中…"
-                  : "检查更新"}
-            </button>
-            {preparedUpdate ? (
-              <button
-                type="button"
-                className="primary-button workspace-update-ready"
-                disabled={
-                  checkingUpdate || updateNotice?.kind === "downloading"
+              className="at-subtle-button"
+              aria-pressed={worktreeOpen}
+              disabled={!fileProject}
+              onClick={() => {
+                if (worktreeOpen) {
+                  closeWorktreeReview();
+                  return;
                 }
-                onClick={() => void triggerPreparedInstall()}
-              >
-                安装 {preparedUpdate.latestVersion ?? "更新"}
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="ghost-button workspace-icon-action"
-              aria-expanded={scheduleOpen}
-              aria-controls="scheduled-tasks"
-              aria-label={scheduleOpen ? "收起定时任务" : "定时任务"}
-              title={
-                scheduleOpen
-                  ? "收起定时任务面板"
-                  : "查看或管理 Agent 创建的定时任务"
-              }
-              onClick={() => {
-                setScheduleOpen((open) => !open);
-                setWorktreeOpen(false);
                 setWorktreeTarget(null);
                 setWorktreeReturnsToBoard(false);
-                setRecordsOpen(false);
+                setWorktreeOpen(true);
+                setRemoteOpen(false);
                 setFilesOpen(false);
               }}
             >
-              <svg
-                viewBox="0 0 24 24"
-                width="16"
-                height="16"
-                aria-hidden="true"
-              >
-                <circle
-                  cx="12"
-                  cy="12"
-                  r="8.25"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                />
-                <path
-                  d="M12 7.5v5l3.25 2"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </button>
-            <button
-              type="button"
-              className="ghost-button"
-              aria-expanded={recordsOpen}
-              aria-controls="session-records"
-              onClick={() => {
-                setRecordsOpen((open) => !open);
-                setWorktreeOpen(false);
-                setWorktreeTarget(null);
-                setWorktreeReturnsToBoard(false);
-                setScheduleOpen(false);
-                setFilesOpen(false);
-              }}
-            >
-              {recordsOpen ? "收起任务" : "任务"}
-            </button>
-            <button
-              type="button"
-              className="ghost-button"
-              aria-expanded={remoteOpen}
-              aria-controls="remote-host-panel"
-              onClick={() => {
-                setRemoteOpen((open) => !open);
-                setWorktreeOpen(false);
-                setRecordsOpen(false);
-                setScheduleOpen(false);
-                setFilesOpen(false);
-              }}
-            >
-              {remoteOpen ? "收起远程 Host" : "远程 Host / 移动配对"}
+              Worktree Diff
             </button>
           </div>
-        </header>
-        {launcher.sessions.length ? (
-          <div
-            className="workspace-tabs"
-            role="tablist"
-            aria-label="已打开的会话"
-          >
-            {launcher.sessions.map((session) => (
-              <div className="workspace-tab-item" key={session.info.id}>
-                <button
-                  type="button"
-                  role="tab"
-                  id={`tab-${session.info.id}`}
-                  aria-controls={`pane-${session.info.id}`}
-                  aria-selected={launcher.activeId === session.info.id}
-                  tabIndex={
-                    launcher.activeId === session.info.id ||
-                    (!launcher.activeId && launcher.sessions[0] === session)
-                      ? 0
-                      : -1
-                  }
-                  className={`workspace-tab${
-                    session.running &&
-                    !session.statusUnknown &&
-                    sessionActivities[session.info.id] === "working"
-                      ? " is-working"
-                      : ""
-                  }`}
-                  title={displayPath(session.info.projectPath)}
-                  onClick={() => selectSession(session)}
-                  onKeyDown={(event) => {
-                    if (["Delete", "Backspace"].includes(event.key)) {
-                      event.preventDefault();
-                      requestClose(session);
-                      return;
-                    }
-                    const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
-                    if (!keys.includes(event.key)) return;
-                    event.preventDefault();
-                    const tabs = Array.from(
-                      event.currentTarget.parentElement?.parentElement?.querySelectorAll<HTMLButtonElement>(
-                        '[role="tab"]',
-                      ) ?? [],
-                    );
-                    const index = tabs.indexOf(event.currentTarget);
-                    const next =
-                      event.key === "Home"
-                        ? 0
-                        : event.key === "End"
-                          ? tabs.length - 1
-                          : (index +
-                              (event.key === "ArrowRight" ? 1 : -1) +
-                              tabs.length) %
-                            tabs.length;
-                    tabs[next]?.focus();
-                  }}
-                >
-                  <span
-                    className={`session-dot${
-                      session.statusUnknown
-                        ? " is-unknown"
-                        : !session.running
-                          ? ""
-                          : sessionActivities[session.info.id] === "working"
-                            ? " is-working"
-                            : " is-running"
-                    }`}
-                    aria-hidden="true"
-                  />
-                  <span
-                    className="session-agent-tag"
-                    data-agent={session.info.toolId}
-                    title={session.info.toolName}
-                  >
-                    {agentBadgeLabel(
-                      session.info.toolId,
-                      session.info.toolName,
-                    )}
-                  </span>
-                  <span className="workspace-tab-label">{session.label}</span>
-                  {session.running &&
-                  !session.statusUnknown &&
-                  sessionActivities[session.info.id] === "working" ? (
-                    <span className="workspace-tab-state is-working">
-                      输出中
-                    </span>
-                  ) : null}
-                </button>
-                <button
-                  type="button"
-                  className="workspace-tab-close"
-                  aria-label={`关闭 ${session.label}`}
-                  onClick={() => requestClose(session)}
-                >
-                  ×
-                </button>
-              </div>
-            ))}
-            <button
-              type="button"
-              className="workspace-tab-add"
-              aria-label="新建会话"
-              onClick={launcher.showLauncher}
-              disabled={launcher.starting}
+          {launcher.sessions.length ? (
+            <div
+              className="workspace-tabs"
+              role="tablist"
+              aria-label="已打开的会话"
             >
-              ＋
-            </button>
-          </div>
-        ) : null}
-        {updateRecovery.error || updateRecovery.recovery ? (
-          <section
-            className="workspace-recovery-banner"
-            aria-label="更新后恢复"
-          >
-            {updateRecovery.error ? (
-              <div className="workspace-recovery-error" role="alert">
-                <span>{updateRecovery.error}</span>
-                <button
-                  type="button"
-                  className="ghost-button"
-                  onClick={() => void updateRecovery.reload()}
-                >
-                  重试
-                </button>
-              </div>
-            ) : null}
-            {updateRecovery.recovery ? (
-              <>
-                <div className="workspace-recovery-header">
-                  <div>
-                    <strong>
-                      {updateRecovery.recovery.targetVersion
-                        ? `应用已更新至 ${updateRecovery.recovery.targetVersion}，发现更新前未结束的工作`
-                        : "发现上次退出前未结束的工作"}
-                    </strong>
-                    <span>
-                      可接续已确认的原对话；其余会话可按原项目新开终端
-                    </span>
-                  </div>
-                  <div className="workspace-recovery-header-actions">
-                    {updateRecovery.recovery.sessions.length > 0 ? (
-                      <button
-                        type="button"
-                        className="primary-button"
-                        disabled={
-                          restoringUpdates ||
-                          launcher.busy ||
-                          tools.loading ||
-                          !updateRecovery.recovery.sessions.some(
-                            (item) =>
-                              !!item.cliSessionId?.trim() &&
-                              tools.tools.some(
-                                (tool) =>
-                                  tool.id === item.toolId &&
-                                  tool.state.kind === "installed",
-                              ),
-                          )
-                        }
-                        onClick={() => void restoreAllSessions()}
-                      >
-                        {restoringUpdates ? "正在恢复…" : "恢复可接续会话"}
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="ghost-button"
-                      disabled={restoringUpdates}
-                      onClick={() => void updateRecovery.dismiss()}
-                    >
-                      暂不恢复
-                    </button>
-                  </div>
-                </div>
-                {updateRecovery.recovery.sessions.length > 0 ? (
-                  <ul className="workspace-recovery-list">
-                    {updateRecovery.recovery.sessions.map((item) => {
-                      const availableTool = tools.tools.find(
-                        (tool) =>
-                          tool.id === item.toolId &&
-                          tool.state.kind === "installed",
-                      );
-                      const label =
-                        item.title?.trim() ||
-                        `${item.toolName} · ${displayPath(item.projectPath)}`;
-                      const hasConversationId = !!item.cliSessionId?.trim();
-                      return (
-                        <li key={item.id} className="workspace-recovery-item">
-                          <div className="workspace-recovery-meta">
-                            <strong>{label}</strong>
-                            <span title={displayPath(item.projectPath)}>
-                              {item.toolName} · {displayPath(item.projectPath)}
-                            </span>
-                            {!hasConversationId ? (
-                              <span>无法确认原对话，请选择「新开终端」。</span>
-                            ) : null}
-                          </div>
-                          <div className="workspace-recovery-item-actions">
-                            <button
-                              type="button"
-                              className="ghost-button"
-                              disabled={
-                                restoringUpdates ||
-                                launcher.busy ||
-                                tools.loading ||
-                                !availableTool ||
-                                !hasConversationId
-                              }
-                              onClick={() => void restoreOneSession(item, true)}
-                            >
-                              恢复并继续
-                            </button>
-                            <button
-                              type="button"
-                              className="ghost-button"
-                              disabled={
-                                restoringUpdates ||
-                                launcher.busy ||
-                                tools.loading ||
-                                !availableTool
-                              }
-                              onClick={() =>
-                                void restoreOneSession(item, false)
-                              }
-                            >
-                              新开终端
-                            </button>
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                ) : null}
-                {updateRecovery.recovery.hadActiveDispatch ? (
-                  <div className="workspace-recovery-task-note">
-                    <span>
-                      更新前任务工作台有受控任务正在执行，可前往「任务记录」核实进程并接回。
-                    </span>
-                    <button
-                      type="button"
-                      className="ghost-button"
-                      onClick={() => {
-                        setRecordsOpen(true);
-                        setWorktreeOpen(false);
-                        setWorktreeTarget(null);
-                        setWorktreeReturnsToBoard(false);
-                        setScheduleOpen(false);
-                        setFilesOpen(false);
-                      }}
-                    >
-                      打开任务上下文
-                    </button>
-                  </div>
-                ) : null}
-                {updateRecovery.recovery.interruptedScheduledTaskId ? (
-                  <div className="workspace-recovery-task-note">
-                    <span>
-                      更新前定时任务（
-                      {updateRecovery.recovery.interruptedScheduledTaskId}
-                      ）被中断，可在「定时任务」中查看或立即重新运行。
-                    </span>
-                    <button
-                      type="button"
-                      className="ghost-button"
-                      onClick={() => {
-                        setScheduleOpen(true);
-                        setWorktreeOpen(false);
-                        setWorktreeTarget(null);
-                        setWorktreeReturnsToBoard(false);
-                        setRecordsOpen(false);
-                        setFilesOpen(false);
-                      }}
-                    >
-                      打开定时任务
-                    </button>
-                  </div>
-                ) : null}
-              </>
-            ) : null}
-          </section>
-        ) : null}
-        {closeConfirmation ? (
-          <div
-            className="workspace-close-confirmation"
-            role="alertdialog"
-            aria-modal="true"
-            aria-label="确认结束运行中的会话"
-          >
-            <span>
-              “{closeConfirmation.label}”仍在
-              {closeConfirmation.statusUnknown
-                ? "后台运行，当前连接状态未知"
-                : "运行"}
-              。结束会停止这个 CLI，尚未提交的输入可能丢失。
-            </span>
-            <button
-              type="button"
-              className="ghost-button"
-              autoFocus
-              disabled={launcher.busy}
-              onClick={() => setCloseConfirmation(null)}
-            >
-              继续使用
-            </button>
-            <button
-              type="button"
-              className="danger-button"
-              disabled={launcher.busy}
-              onClick={() => {
-                const target = closeConfirmation;
-                setCloseConfirmation(null);
-                void launcher.close(target.info.id);
-              }}
-            >
-              确认结束
-            </button>
-          </div>
-        ) : null}
-        <SessionWorkspace
-          sessions={launcher.sessions}
-          activities={sessionActivities}
-          themeId={themeId}
-          paneIds={launcher.paneIds}
-          activeId={launcher.activeId}
-          focusRequest={launcher.focusRequest}
-          closingId={launcher.closingId}
-          onFocus={(id) => {
-            const session = launcher.sessions.find((s) => s.info.id === id);
-            const project = projects.projects.find(
-              (p) => p.path === session?.info.projectPath,
-            );
-            if (project) setProjectId(project.id);
-            launcher.focus(id);
-          }}
-          onClose={(id) => void launcher.close(id)}
-          onExit={launcher.handleExit}
-          onConnection={launcher.handleConnection}
-          onRename={launcher.rename}
-          onPromptLine={(id, line) => void launcher.autoName(id, line)}
-          onOutputActivity={activity.reportOutput}
-          onUserInput={activity.reportInput}
-        />
-        {!currentSession ? (
-          <div className="workspace-start">
-            <div className="workspace-start-content">
-              {launcher.startError ? (
-                <div className="workspace-error-bar" role="alert">
-                  <span
-                    className="status-icon status-error-icon"
-                    aria-hidden="true"
-                  >
-                    !
-                  </span>
-                  <div>
-                    <strong>会话启动失败</strong>
-                    <p>{launcher.startError}</p>
-                    <small>下一步：检查所选工具状态后重试。</small>
-                  </div>
-                </div>
-              ) : null}
-              {tools.error ? (
-                <div className="workspace-error-bar" role="alert">
-                  <span
-                    className="status-icon status-error-icon"
-                    aria-hidden="true"
-                  >
-                    !
-                  </span>
-                  <div>
-                    <strong>工具检测失败</strong>
-                    <p>{tools.error}</p>
-                    <small>下一步：点击左侧工具状态旁的重新检测。</small>
-                  </div>
-                </div>
-              ) : null}
-              <span className="workspace-start-mark" aria-hidden="true">
-                &gt;_
-              </span>
-              <p className="workspace-kicker">AGENT WORKSPACE</p>
-              <h1>
-                {selectedProject
-                  ? `在 ${selectedProject.name} 中打开 Agent`
-                  : "从一个项目开始"}
-              </h1>
-              <p className="workspace-start-description">
-                {selectedProject
-                  ? "打开一个独立的 CLI 会话。已有会话继续保留，随时切换回来。"
-                  : "选择已有项目目录，把 Agent 的终端会话放在一起管理。"}
-              </p>
-              {selectedProject ? (
-                <>
-                  <div
-                    className="workspace-agent-options"
-                    role="group"
-                    aria-label="选择 CLI"
-                  >
-                    {tools.tools.map((tool) => (
-                      <button
-                        type="button"
-                        key={tool.id}
-                        className="workspace-agent-option"
-                        aria-pressed={selectedTool?.id === tool.id}
-                        disabled={
-                          launcher.busy || tool.state.kind !== "installed"
-                        }
-                        title={detailText(tool.state)}
-                        onClick={() => setToolId(tool.id)}
-                      >
-                        <strong>{tool.name}</strong>
-                        <span>
-                          {tool.state.kind === "installed"
-                            ? tool.id === "dsh"
-                              ? "打开 ACP 对话"
-                              : "打开原生 CLI"
-                            : badgeLabel(tool.state)}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                  {tools.loading ? (
-                    <p className="workspace-start-description">
-                      正在检测可用 CLI…
-                    </p>
-                  ) : null}
-                  {!tools.loading && !selectedTool ? (
-                    <p className="workspace-start-description">
-                      尚未找到可用 CLI，可在左下角重新检测。
-                    </p>
-                  ) : null}
+              {launcher.sessions.map((session) => (
+                <div className="workspace-tab-item" key={session.info.id}>
                   <button
                     type="button"
-                    className="primary-button workspace-start-button"
-                    disabled={projectBusy || tools.loading || !selectedTool}
-                    onClick={() => {
-                      if (selectedTool)
-                        void launcher.start(selectedProject, selectedTool);
+                    role="tab"
+                    id={`tab-${session.info.id}`}
+                    aria-controls={`pane-${session.info.id}`}
+                    aria-selected={launcher.activeId === session.info.id}
+                    tabIndex={
+                      launcher.activeId === session.info.id ||
+                      (!launcher.activeId && launcher.sessions[0] === session)
+                        ? 0
+                        : -1
+                    }
+                    className={`workspace-tab${
+                      session.running &&
+                      !session.statusUnknown &&
+                      sessionActivities[session.info.id] === "working"
+                        ? " is-working"
+                        : ""
+                    }`}
+                    title={displayPath(session.info.projectPath)}
+                    onClick={() => selectSession(session)}
+                    onKeyDown={(event) => {
+                      if (["Delete", "Backspace"].includes(event.key)) {
+                        event.preventDefault();
+                        requestClose(session);
+                        return;
+                      }
+                      const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
+                      if (!keys.includes(event.key)) return;
+                      event.preventDefault();
+                      const tabs = Array.from(
+                        event.currentTarget.parentElement?.parentElement?.querySelectorAll<HTMLButtonElement>(
+                          '[role="tab"]',
+                        ) ?? [],
+                      );
+                      const index = tabs.indexOf(event.currentTarget);
+                      const next =
+                        event.key === "Home"
+                          ? 0
+                          : event.key === "End"
+                            ? tabs.length - 1
+                            : (index +
+                                (event.key === "ArrowRight" ? 1 : -1) +
+                                tabs.length) %
+                              tabs.length;
+                      tabs[next]?.focus();
                     }}
                   >
-                    {launcher.busy
-                      ? "正在打开…"
-                      : `打开 ${selectedTool?.name ?? "Agent"} 会话`}
+                    <span
+                      className={`session-dot${
+                        session.statusUnknown
+                          ? " is-unknown"
+                          : !session.running
+                            ? ""
+                            : sessionActivities[session.info.id] === "working"
+                              ? " is-working"
+                              : " is-running"
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span
+                      className="session-agent-tag"
+                      data-agent={session.info.toolId}
+                      title={session.info.toolName}
+                    >
+                      {agentBadgeLabel(
+                        session.info.toolId,
+                        session.info.toolName,
+                      )}
+                    </span>
+                    <span className="workspace-tab-label">{session.label}</span>
+                    {session.running &&
+                    !session.statusUnknown &&
+                    sessionActivities[session.info.id] === "working" ? (
+                      <span className="workspace-tab-state is-working">
+                        输出中
+                      </span>
+                    ) : null}
                   </button>
-                  <p
-                    className="workspace-start-path"
-                    title={displayPath(selectedProject.path)}
+                  <button
+                    type="button"
+                    className="workspace-tab-close"
+                    aria-label={`关闭 ${session.label}`}
+                    onClick={() => requestClose(session)}
                   >
-                    {displayPath(selectedProject.path)}
-                  </p>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="primary-button workspace-start-button"
-                  disabled={projectBusy}
-                  onClick={() => void projects.add()}
-                >
-                  添加项目
-                </button>
-              )}
-
-              {history.error || recentHistory.length ? (
-                <section className="workspace-history" aria-label="最近会话">
-                  <div className="workspace-history-heading">
-                    <h2>最近会话</h2>
-                    <div className="workspace-history-heading-actions">
-                      <span>按原项目与工具新开</span>
-                      {closedHistory.length > 20 ? (
+                    ×
+                  </button>
+                </div>
+              ))}
+              <button
+                type="button"
+                className="workspace-tab-add"
+                aria-label="新建会话"
+                onClick={launcher.showLauncher}
+                disabled={launcher.starting}
+              >
+                ＋
+              </button>
+            </div>
+          ) : null}
+          {updateRecovery.error || updateRecovery.recovery ? (
+            <section
+              className="workspace-recovery-banner"
+              aria-label="更新后恢复"
+            >
+              {updateRecovery.error ? (
+                <div className="workspace-recovery-error" role="alert">
+                  <span>{updateRecovery.error}</span>
+                  <button
+                    type="button"
+                    className="ghost-button"
+                    onClick={() => void updateRecovery.reload()}
+                  >
+                    重试
+                  </button>
+                </div>
+              ) : null}
+              {updateRecovery.recovery ? (
+                <>
+                  <div className="workspace-recovery-header">
+                    <div>
+                      <strong>
+                        {updateRecovery.recovery.targetVersion
+                          ? `应用已更新至 ${updateRecovery.recovery.targetVersion}，发现更新前未结束的工作`
+                          : "发现上次退出前未结束的工作"}
+                      </strong>
+                      <span>
+                        可接续已确认的原对话；其余会话可按原项目新开终端
+                      </span>
+                    </div>
+                    <div className="workspace-recovery-header-actions">
+                      {updateRecovery.recovery.sessions.length > 0 ? (
                         <button
                           type="button"
-                          className="ghost-button"
-                          onClick={() => setHistoryExpanded((open) => !open)}
+                          className="primary-button"
+                          disabled={
+                            restoringUpdates ||
+                            launcher.busy ||
+                            tools.loading ||
+                            !updateRecovery.recovery.sessions.some(
+                              (item) =>
+                                !!item.cliSessionId?.trim() &&
+                                tools.tools.some(
+                                  (tool) =>
+                                    tool.id === item.toolId &&
+                                    tool.state.kind === "installed",
+                                ),
+                            )
+                          }
+                          onClick={() => void restoreAllSessions()}
                         >
-                          {historyExpanded
-                            ? "收起"
-                            : `展开全部（${closedHistory.length}）`}
+                          {restoringUpdates ? "正在恢复…" : "恢复可接续会话"}
                         </button>
                       ) : null}
-                    </div>
-                  </div>
-                  {history.error ? (
-                    <div className="workspace-history-error">
-                      <p className="tools-error" role="alert">
-                        {history.error}
-                      </p>
                       <button
                         type="button"
                         className="ghost-button"
-                        disabled={history.loading}
-                        onClick={() => void history.reload()}
+                        disabled={restoringUpdates}
+                        onClick={() => void updateRecovery.dismiss()}
                       >
-                        重新读取
+                        暂不恢复
+                      </button>
+                    </div>
+                  </div>
+                  {updateRecovery.recovery.sessions.length > 0 ? (
+                    <ul className="workspace-recovery-list">
+                      {updateRecovery.recovery.sessions.map((item) => {
+                        const availableTool = tools.tools.find(
+                          (tool) =>
+                            tool.id === item.toolId &&
+                            tool.state.kind === "installed",
+                        );
+                        const label =
+                          item.title?.trim() ||
+                          `${item.toolName} · ${displayPath(item.projectPath)}`;
+                        const hasConversationId = !!item.cliSessionId?.trim();
+                        return (
+                          <li key={item.id} className="workspace-recovery-item">
+                            <div className="workspace-recovery-meta">
+                              <strong>{label}</strong>
+                              <span title={displayPath(item.projectPath)}>
+                                {item.toolName} ·{" "}
+                                {displayPath(item.projectPath)}
+                              </span>
+                              {!hasConversationId ? (
+                                <span>
+                                  无法确认原对话，请选择「新开终端」。
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="workspace-recovery-item-actions">
+                              <button
+                                type="button"
+                                className="ghost-button"
+                                disabled={
+                                  restoringUpdates ||
+                                  launcher.busy ||
+                                  tools.loading ||
+                                  !availableTool ||
+                                  !hasConversationId
+                                }
+                                onClick={() =>
+                                  void restoreOneSession(item, true)
+                                }
+                              >
+                                恢复并继续
+                              </button>
+                              <button
+                                type="button"
+                                className="ghost-button"
+                                disabled={
+                                  restoringUpdates ||
+                                  launcher.busy ||
+                                  tools.loading ||
+                                  !availableTool
+                                }
+                                onClick={() =>
+                                  void restoreOneSession(item, false)
+                                }
+                              >
+                                新开终端
+                              </button>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : null}
+                  {updateRecovery.recovery.hadActiveDispatch ? (
+                    <div className="workspace-recovery-task-note">
+                      <span>
+                        更新前任务工作台有受控任务正在执行，可前往「任务记录」核实进程并接回。
+                      </span>
+                      <button
+                        type="button"
+                        className="ghost-button"
+                        onClick={() => {
+                          closeAllRightPanels();
+                          setActiveSpace("board");
+                        }}
+                      >
+                        打开任务上下文
                       </button>
                     </div>
                   ) : null}
-                  {recentHistory.length ? (
-                    <>
-                      <ul className="workspace-history-list">
-                        {recentHistory.map((record) => {
-                          const reopenTool = installedToolForRecord(
-                            record,
-                            tools.tools,
-                          );
-                          const registeredTool = tools.tools.find(
-                            (item) => item.id === record.toolId,
-                          );
-                          const reasonTitle = reopenTool
-                            ? displayPath(record.projectPath)
-                            : registeredTool
-                              ? `${record.toolName}${badgeLabel(registeredTool.state)}`
-                              : `未找到 ${record.toolName}`;
-                          return (
-                            <li
-                              key={record.id}
-                              className="workspace-history-item"
-                            >
-                              <div className="workspace-history-meta">
-                                <div className="workspace-history-title-row">
-                                  <span
-                                    className="session-agent-tag"
-                                    data-agent={record.toolId}
-                                    title={record.toolName}
-                                  >
-                                    {agentBadgeLabel(
-                                      record.toolId,
-                                      record.toolName,
-                                    )}
-                                  </span>
-                                  <strong>{historyDisplayTitle(record)}</strong>
-                                </div>
-                                <span title={displayPath(record.projectPath)}>
-                                  {historySubtitleText(record)}
-                                </span>
-                              </div>
-                              <div className="workspace-history-actions">
-                                {[
-                                  { label: "接续对话", resume: true },
-                                  { label: "再次打开", resume: false },
-                                ].map(({ label, resume }) => (
-                                  <button
-                                    key={label}
-                                    type="button"
-                                    className="ghost-button"
-                                    disabled={
-                                      launcher.busy ||
-                                      tools.loading ||
-                                      !reopenTool ||
-                                      (resume && !record.cliSessionId)
-                                    }
-                                    title={
-                                      resume && !record.cliSessionId
-                                        ? "该会话未记录可恢复标识，可使用右侧「再次打开」"
-                                        : reasonTitle
-                                    }
-                                    onClick={() => {
-                                      if (!reopenTool) return;
-                                      const existingProject =
-                                        projects.projects.find(
-                                          (p) => p.path === record.projectPath,
-                                        );
-                                      if (existingProject) {
-                                        setProjectId(existingProject.id);
-                                      }
-                                      void launcher.start(
-                                        existingProject ??
-                                          projectFromRecord(record),
-                                        reopenTool,
-                                        resume
-                                          ? {
-                                              resume: true,
-                                              cliSessionId:
-                                                record.cliSessionId ??
-                                                undefined,
-                                              title: record.title ?? undefined,
-                                            }
-                                          : undefined,
-                                      );
-                                    }}
-                                  >
-                                    {label}
-                                  </button>
-                                ))}
-                              </div>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                      <p className="workspace-history-note">
-                        历史记录只保存项目位置、时间与结束状态；再次打开会按原项目与工具新开终端。
-                      </p>
-                    </>
+                  {updateRecovery.recovery.interruptedScheduledTaskId ? (
+                    <div className="workspace-recovery-task-note">
+                      <span>
+                        更新前定时任务（
+                        {updateRecovery.recovery.interruptedScheduledTaskId}
+                        ）被中断，可在「定时任务」中查看或立即重新运行。
+                      </span>
+                      <button
+                        type="button"
+                        className="ghost-button"
+                        onClick={() => {
+                          closeAllRightPanels();
+                          setActiveSpace("auto");
+                        }}
+                      >
+                        查看 Auto 说明
+                      </button>
+                    </div>
                   ) : null}
-                </section>
+                </>
               ) : null}
-              <p className="workspace-entry-boundary">
-                此入口新开 CLI 会话；外部终端中的已有会话尚未接管。
-              </p>
+            </section>
+          ) : null}
+          {closeConfirmation ? (
+            <div
+              className="workspace-close-confirmation"
+              role="alertdialog"
+              aria-modal="true"
+              aria-label="确认结束运行中的会话"
+            >
+              <span>
+                “{closeConfirmation.label}”仍在
+                {closeConfirmation.statusUnknown
+                  ? "后台运行，当前连接状态未知"
+                  : "运行"}
+                。结束会停止这个 CLI，尚未提交的输入可能丢失。
+              </span>
+              <button
+                type="button"
+                className="ghost-button"
+                autoFocus
+                disabled={launcher.busy}
+                onClick={() => setCloseConfirmation(null)}
+              >
+                继续使用
+              </button>
+              <button
+                type="button"
+                className="danger-button"
+                disabled={launcher.busy}
+                onClick={() => {
+                  const target = closeConfirmation;
+                  setCloseConfirmation(null);
+                  void launcher.close(target.info.id);
+                }}
+              >
+                确认结束
+              </button>
+            </div>
+          ) : null}
+          <SessionWorkspace
+            sessions={launcher.sessions}
+            activities={sessionActivities}
+            themeId={themeId}
+            paneIds={launcher.paneIds}
+            activeId={launcher.activeId}
+            focusRequest={launcher.focusRequest}
+            closingId={launcher.closingId}
+            onFocus={(id) => {
+              const session = launcher.sessions.find((s) => s.info.id === id);
+              const project = projects.projects.find(
+                (p) => p.path === session?.info.projectPath,
+              );
+              if (project) setProjectId(project.id);
+              launcher.focus(id);
+            }}
+            onClose={(id) => void launcher.close(id)}
+            onExit={launcher.handleExit}
+            onConnection={launcher.handleConnection}
+            onRename={launcher.rename}
+            onPromptLine={(id, line) => void launcher.autoName(id, line)}
+            onOutputActivity={activity.reportOutput}
+            onUserInput={activity.reportInput}
+          />
+          {!currentSession ? (
+            <div className="workspace-start">
+              <div className="workspace-start-content">
+                {launcher.startError ? (
+                  <div className="workspace-error-bar" role="alert">
+                    <span
+                      className="status-icon status-error-icon"
+                      aria-hidden="true"
+                    >
+                      !
+                    </span>
+                    <div>
+                      <strong>会话启动失败</strong>
+                      <p>{launcher.startError}</p>
+                      <small>下一步：检查所选工具状态后重试。</small>
+                    </div>
+                  </div>
+                ) : null}
+                {tools.error ? (
+                  <div className="workspace-error-bar" role="alert">
+                    <span
+                      className="status-icon status-error-icon"
+                      aria-hidden="true"
+                    >
+                      !
+                    </span>
+                    <div>
+                      <strong>工具检测失败</strong>
+                      <p>{tools.error}</p>
+                      <small>下一步：点击左侧工具状态旁的重新检测。</small>
+                    </div>
+                  </div>
+                ) : null}
+                <span className="workspace-start-mark" aria-hidden="true">
+                  &gt;_
+                </span>
+                <p className="workspace-kicker">AGENT WORKSPACE</p>
+                <h1>
+                  {selectedProject
+                    ? `在 ${selectedProject.name} 中打开 Agent`
+                    : "从一个项目开始"}
+                </h1>
+                <p className="workspace-start-description">
+                  {selectedProject
+                    ? "打开一个独立的 CLI 会话。已有会话继续保留，随时切换回来。"
+                    : "选择已有项目目录，把 Agent 的终端会话放在一起管理。"}
+                </p>
+                {selectedProject ? (
+                  <>
+                    <div
+                      className="workspace-agent-options"
+                      role="group"
+                      aria-label="选择 CLI"
+                    >
+                      {tools.tools.map((tool) => (
+                        <button
+                          type="button"
+                          key={tool.id}
+                          className="workspace-agent-option"
+                          aria-pressed={selectedTool?.id === tool.id}
+                          disabled={
+                            launcher.busy || tool.state.kind !== "installed"
+                          }
+                          title={detailText(tool.state)}
+                          onClick={() => setToolId(tool.id)}
+                        >
+                          <strong>{tool.name}</strong>
+                          <span>
+                            {tool.state.kind === "installed"
+                              ? tool.id === "dsh"
+                                ? "打开 ACP 对话"
+                                : "打开原生 CLI"
+                              : badgeLabel(tool.state)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                    {tools.loading ? (
+                      <p className="workspace-start-description">
+                        正在检测可用 CLI…
+                      </p>
+                    ) : null}
+                    {!tools.loading && !selectedTool ? (
+                      <p className="workspace-start-description">
+                        尚未找到可用 CLI，可在左下角重新检测。
+                      </p>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="primary-button workspace-start-button"
+                      disabled={projectBusy || tools.loading || !selectedTool}
+                      onClick={() => {
+                        if (selectedTool)
+                          void launcher.start(selectedProject, selectedTool);
+                      }}
+                    >
+                      {launcher.busy
+                        ? "正在打开…"
+                        : `打开 ${selectedTool?.name ?? "Agent"} 会话`}
+                    </button>
+                    <p
+                      className="workspace-start-path"
+                      title={displayPath(selectedProject.path)}
+                    >
+                      {displayPath(selectedProject.path)}
+                    </p>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="primary-button workspace-start-button"
+                    disabled={projectBusy}
+                    onClick={() => void projects.add()}
+                  >
+                    添加项目
+                  </button>
+                )}
+
+                {history.error || recentHistory.length ? (
+                  <section className="workspace-history" aria-label="最近会话">
+                    <div className="workspace-history-heading">
+                      <h2>最近会话</h2>
+                      <div className="workspace-history-heading-actions">
+                        <span>按原项目与工具新开</span>
+                        {closedHistory.length > 20 ? (
+                          <button
+                            type="button"
+                            className="ghost-button"
+                            onClick={() => setHistoryExpanded((open) => !open)}
+                          >
+                            {historyExpanded
+                              ? "收起"
+                              : `展开全部（${closedHistory.length}）`}
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                    {history.error ? (
+                      <div className="workspace-history-error">
+                        <p className="tools-error" role="alert">
+                          {history.error}
+                        </p>
+                        <button
+                          type="button"
+                          className="ghost-button"
+                          disabled={history.loading}
+                          onClick={() => void history.reload()}
+                        >
+                          重新读取
+                        </button>
+                      </div>
+                    ) : null}
+                    {recentHistory.length ? (
+                      <>
+                        <ul className="workspace-history-list">
+                          {recentHistory.map((record) => {
+                            const reopenTool = installedToolForRecord(
+                              record,
+                              tools.tools,
+                            );
+                            const registeredTool = tools.tools.find(
+                              (item) => item.id === record.toolId,
+                            );
+                            const reasonTitle = reopenTool
+                              ? displayPath(record.projectPath)
+                              : registeredTool
+                                ? `${record.toolName}${badgeLabel(registeredTool.state)}`
+                                : `未找到 ${record.toolName}`;
+                            return (
+                              <li
+                                key={record.id}
+                                className="workspace-history-item"
+                              >
+                                <div className="workspace-history-meta">
+                                  <div className="workspace-history-title-row">
+                                    <span
+                                      className="session-agent-tag"
+                                      data-agent={record.toolId}
+                                      title={record.toolName}
+                                    >
+                                      {agentBadgeLabel(
+                                        record.toolId,
+                                        record.toolName,
+                                      )}
+                                    </span>
+                                    <strong>
+                                      {historyDisplayTitle(record)}
+                                    </strong>
+                                  </div>
+                                  <span title={displayPath(record.projectPath)}>
+                                    {historySubtitleText(record)}
+                                  </span>
+                                </div>
+                                <div className="workspace-history-actions">
+                                  {[
+                                    { label: "接续对话", resume: true },
+                                    { label: "再次打开", resume: false },
+                                  ].map(({ label, resume }) => (
+                                    <button
+                                      key={label}
+                                      type="button"
+                                      className="ghost-button"
+                                      disabled={
+                                        launcher.busy ||
+                                        tools.loading ||
+                                        !reopenTool ||
+                                        (resume && !record.cliSessionId)
+                                      }
+                                      title={
+                                        resume && !record.cliSessionId
+                                          ? "该会话未记录可恢复标识，可使用右侧「再次打开」"
+                                          : reasonTitle
+                                      }
+                                      onClick={() => {
+                                        if (!reopenTool) return;
+                                        const existingProject =
+                                          projects.projects.find(
+                                            (p) =>
+                                              p.path === record.projectPath,
+                                          );
+                                        if (existingProject) {
+                                          setProjectId(existingProject.id);
+                                        }
+                                        void launcher.start(
+                                          existingProject ??
+                                            projectFromRecord(record),
+                                          reopenTool,
+                                          resume
+                                            ? {
+                                                resume: true,
+                                                cliSessionId:
+                                                  record.cliSessionId ??
+                                                  undefined,
+                                                title:
+                                                  record.title ?? undefined,
+                                              }
+                                            : undefined,
+                                        );
+                                      }}
+                                    >
+                                      {label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                        <p className="workspace-history-note">
+                          历史记录只保存项目位置、时间与结束状态；再次打开会按原项目与工具新开终端。
+                        </p>
+                      </>
+                    ) : null}
+                  </section>
+                ) : null}
+                <p className="workspace-entry-boundary">
+                  此入口新开 CLI 会话；外部终端中的已有会话尚未接管。
+                </p>
+              </div>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+      {activeSpace === "board" ? (
+        <section
+          className="at-space board-space"
+          aria-labelledby="board-space-title"
+        >
+          <div className="at-space-heading">
+            <div>
+              <span className="at-kicker">Multi-worktree control</span>
+              <h1 id="board-space-title">Board</h1>
             </div>
           </div>
-        ) : null}
-      </section>
-      {recordsOpen ||
-      scheduleOpen ||
-      worktreeOpen ||
-      remoteOpen ||
-      (filesOpen && fileProject) ? (
-        <div
-          className="workspace-splitter workspace-side-panel-splitter"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="调整右侧面板宽度"
-          aria-valuemin={280}
-          aria-valuemax={720}
-          aria-valuenow={sideWidth}
-          tabIndex={0}
-          onPointerDown={(event) =>
-            resizeWithPointer(event, sideWidth, setSideWidth, true)
-          }
-          onKeyDown={(event) =>
-            resizeWithKeyboard(event, sideWidth, setSideWidth, true)
-          }
-        />
+          <TaskWorkbench
+            projects={projects.projects}
+            projectBusy={projects.busy || projects.loading}
+            projectError={projects.error}
+            draft={draft}
+            onDraftChange={setDraft}
+            onAddProject={projects.add}
+            onRefreshProjects={projects.refresh}
+            currentSession={
+              currentSession?.running ? currentSession.info : null
+            }
+            initialBoardTaskId={boardTaskId}
+            boardExpanded
+            onBoardTaskSelected={setBoardTaskId}
+            onOpenWorktreeReview={openWorktreeReview}
+          />
+        </section>
       ) : null}
-      {filesOpen && fileProject ? (
-        <ProjectFiles
-          key={fileProject.id}
-          project={fileProject}
-          onClose={() => setFilesOpen(false)}
-        />
+      {activeSpace === "workflow" ? (
+        <WorkflowWorkspace onOpenWorktreeReview={openWorktreeReview} />
       ) : null}
-      {scheduleOpen ? (
-        <ScheduledTasks
-          onClose={() => setScheduleOpen(false)}
-          onNotice={setTaskNotice}
-        />
-      ) : null}
-      {remoteOpen ? (
-        <aside
-          className="workspace-records"
-          id="remote-host-panel"
-          aria-label="远程 Host 与移动配对"
-        >
-          <div className="workspace-records-heading">
-            <strong>远程 Host / 移动配对</strong>
-            <button
-              type="button"
-              className="sidebar-icon-button"
-              aria-label="关闭远程 Host 面板"
-              onClick={() => setRemoteOpen(false)}
-            >
-              ×
-            </button>
+      {activeSpace === "inbox" ? (
+        <section className="at-space" aria-labelledby="inbox-space-title">
+          <div className="at-space-heading">
+            <div>
+              <span className="at-kicker">Decision queue</span>
+              <h1 id="inbox-space-title">Inbox</h1>
+            </div>
           </div>
-          <RemoteApp embedded />
-        </aside>
+          <div className="at-empty-state">
+            <strong>这里将汇总需要你决定的事项</strong>
+            <p>
+              PR 3 会接入人工终审、阻塞任务和等待确认的 Worktree。
+              当前版本不伪造待办数据，也不提供无后端连接的按钮。
+            </p>
+          </div>
+        </section>
       ) : null}
-      {worktreeOpen && worktreeProject ? (
-        <WorktreeReviewPanel
-          key={worktreeTarget?.requestId ?? "manual"}
-          project={worktreeProject}
-          currentSession={worktreeSession}
-          target={worktreeTarget}
-          tools={tools.tools}
-          onStartHandoff={(tool, mode, worktreeId, sourceSessionId) =>
-            worktreeSession
-              ? launcher.startHandoff(
-                  worktreeProject,
-                  tool,
-                  worktreeId,
-                  mode,
-                  sourceSessionId,
-                )
-              : Promise.resolve(false)
-          }
-          onClose={closeWorktreeReview}
-          onNotice={setTaskNotice}
-        />
+      {activeSpace === "auto" ? (
+        <section className="at-space" aria-labelledby="auto-space-title">
+          <div className="at-space-heading">
+            <div>
+              <span className="at-kicker">Automation · v2.1</span>
+              <h1 id="auto-space-title">Auto</h1>
+            </div>
+          </div>
+          <div className="at-empty-state">
+            <strong>自动化将在 v2.1 接入</strong>
+            <p>
+              这里将承载定时、事件触发与运行历史。v2.0
+              先完成五区壳层和视觉基线， 不展示尚未接通的规则或假开关。
+            </p>
+          </div>
+        </section>
       ) : null}
       {taskNotice || updateNotice ? (
         <div className="workspace-notices">
@@ -1916,48 +1761,7 @@ function DesktopApp() {
           ) : null}
         </div>
       ) : null}
-      {recordsOpen ? (
-        <aside
-          className="workspace-records"
-          id="session-records"
-          aria-label="任务上下文与交付"
-        >
-          <div className="workspace-records-heading">
-            <div className="workspace-records-title">
-              <span className="workspace-panel-kicker">当前工作</span>
-              <strong>任务上下文</strong>
-            </div>
-            <button
-              type="button"
-              className="sidebar-icon-button"
-              aria-label="关闭任务记录"
-              onClick={() => setRecordsOpen(false)}
-            >
-              ×
-            </button>
-          </div>
-          <p className="workspace-records-note">
-            在这里创建任务、跟进
-            Agent、核对文件和决定下一步。状态不确定时，系统会保留任务并提示核实。
-          </p>
-          <TaskWorkbench
-            projects={projects.projects}
-            projectBusy={projects.busy || projects.loading}
-            projectError={projects.error}
-            draft={draft}
-            onDraftChange={setDraft}
-            onAddProject={projects.add}
-            onRefreshProjects={projects.refresh}
-            currentSession={
-              currentSession?.running ? currentSession.info : null
-            }
-            initialBoardTaskId={boardTaskId}
-            onBoardTaskSelected={setBoardTaskId}
-            onOpenWorktreeReview={openWorktreeReview}
-          />
-        </aside>
-      ) : null}
-    </main>
+    </AppShell>
   );
 }
 

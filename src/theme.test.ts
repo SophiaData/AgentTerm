@@ -27,7 +27,9 @@ describe("theme presets and persistence", () => {
       expect(theme.terminal.background).not.toBe(theme.terminal.foreground);
       expect(theme.terminal.cursor).toBeTruthy();
     }
-    expect(getThemePreset("light").name).toBe("清爽浅白");
+    expect(getThemePreset("light").name).toBe("Paper Light");
+    expect(getThemePreset("dark").tokens.app).toBe("#0D0E11");
+    expect(getThemePreset("warm").tokens.statusWarn).toBe("#A16207");
   });
 
   it("persists valid themes and cleans invalid stored values", () => {
@@ -46,5 +48,9 @@ describe("theme presets and persistence", () => {
   it("applies the selected theme to document root", () => {
     applyDocumentTheme("warm");
     expect(document.documentElement.dataset.theme).toBe("warm");
+    expect(
+      document.documentElement.style.getPropertyValue("--at-surface-canvas"),
+    ).toBe("#F3F1ED");
+    expect(document.documentElement.style.colorScheme).toBe("light");
   });
 });

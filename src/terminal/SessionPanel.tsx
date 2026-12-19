@@ -9,6 +9,7 @@ import { agentBadgeLabel, sessionTitle, type SessionInfo } from "./types";
 import type { ThemeId } from "../theme";
 import type { RenameResult } from "./useLauncher";
 import { activityLabel, type SessionActivity } from "./useSessionActivity";
+import { isReactImeComposing } from "../keyboard";
 
 type Props = {
   session: SessionInfo;
@@ -133,6 +134,7 @@ export default function SessionPanel({
                   void submitRename();
                 }}
                 onKeyDown={(event) => {
+                  if (isReactImeComposing(event)) return;
                   if (event.key === "Escape") {
                     event.preventDefault();
                     cancelRename();
