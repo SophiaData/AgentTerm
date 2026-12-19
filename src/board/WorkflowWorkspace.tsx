@@ -1,8 +1,29 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import WorkflowGraphView from "./WorkflowGraphView";
 import type { BoardSnapshot, WorktreeRecord } from "./types";
 import type { WorktreeReviewRequest } from "../worktree/types";
+import {
+  BOT_COMM_EDGE_LABELS,
+  WORKFLOW_RUN_STATUS_LABELS,
+  type BotCommPolicy,
+  type BotCommsSnapshot,
+  type WorkflowDispatchResult,
+  type WorkflowRun,
+} from "./botCommsTypes";
+
+type ChangedEvent = {
+  revision?: number | null;
+  seq?: number | null;
+  resync?: boolean;
+};
+
+function clampMaxLoopsDraft(value: string): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return 1;
+  return Math.min(12, Math.max(1, Math.trunc(parsed)));
+}
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -14,37 +35,109 @@ export default function WorkflowWorkspace({
   onOpenWorktreeReview: (request: WorktreeReviewRequest) => void;
 }) {
   const [snapshot, setSnapshot] = useState<BoardSnapshot | null>(null);
+  const [automation, setAutomation] = useState<BotCommsSnapshot | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [selectedWorktreeId, setSelectedWorktreeId] = useState<string | null>(
+    null,
+  );
+  const [maxLoopsInput, setMaxLoopsInput] = useState("3");
   const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [policyBusy, setPolicyBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const fullLoadRef = useRef(false);
+  const fullQueuedRef = useRef(false);
+  const fullTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  const loadRef = useRef<(quiet?: boolean) => Promise<void>>(
+    async () => undefined,
+  );
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (quiet = false) => {
+    if (fullLoadRef.current) {
+      fullQueuedRef.current = true;
+      return;
+    }
+    fullLoadRef.current = true;
+    if (!quiet) setLoading(true);
     try {
-      const next = await invoke<BoardSnapshot>("board_snapshot");
-      setSnapshot(next);
+      const [nextBoard, nextAutomation] = await Promise.all([
+        invoke<BoardSnapshot>("board_snapshot"),
+        invoke<BotCommsSnapshot>("bot_comms_list", {
+          query: { limit: 200 },
+        }),
+      ]);
+      if (!mountedRef.current) return;
+      setSnapshot((current) =>
+        current && nextBoard.revision < current.revision ? current : nextBoard,
+      );
+      setAutomation((current) =>
+        current && nextAutomation.revision < current.revision
+          ? current
+          : { ...nextAutomation, comms: [] },
+      );
       setError(null);
       setSelectedTaskId((current) => {
-        if (current && next.tasks.some((task) => task.id === current)) {
+        if (current && nextBoard.tasks.some((task) => task.id === current)) {
           return current;
         }
         return (
-          next.tasks.find((task) => task.status === "InProgress")?.id ??
-          next.tasks.find((task) => task.status !== "Done")?.id ??
-          next.tasks[0]?.id ??
+          nextBoard.tasks.find((task) => task.status === "InProgress")?.id ??
+          nextBoard.tasks.find((task) => task.status !== "Done")?.id ??
+          nextBoard.tasks[0]?.id ??
           null
         );
       });
     } catch (cause) {
-      setError(errorText(cause));
+      if (mountedRef.current) setError(errorText(cause));
     } finally {
-      setLoading(false);
+      fullLoadRef.current = false;
+      if (mountedRef.current) setLoading(false);
+      if (mountedRef.current && fullQueuedRef.current) {
+        fullQueuedRef.current = false;
+        void loadRef.current(true);
+      }
     }
   }, []);
+  loadRef.current = load;
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    let disposed = false;
+    let unlisteners: UnlistenFn[] = [];
+    mountedRef.current = true;
+    const reload = () => {
+      if (disposed || fullTimerRef.current !== null) return;
+      fullTimerRef.current = setTimeout(() => {
+        fullTimerRef.current = null;
+        void loadRef.current(true);
+      }, 60);
+    };
+    void Promise.all([
+      listen<ChangedEvent>("workflow:changed", reload),
+      listen<ChangedEvent>("board:changed", reload),
+    ])
+      .then((stops) => {
+        if (disposed) {
+          stops.forEach((stop) => stop());
+          return;
+        }
+        unlisteners = stops;
+        void loadRef.current();
+      })
+      .catch((cause: unknown) => {
+        if (!disposed) {
+          setError(errorText(cause));
+          setLoading(false);
+        }
+      });
+    return () => {
+      disposed = true;
+      mountedRef.current = false;
+      unlisteners.forEach((stop) => stop());
+      if (fullTimerRef.current !== null) clearTimeout(fullTimerRef.current);
+    };
+  }, []);
 
   const selectedTask = useMemo(
     () => snapshot?.tasks.find((task) => task.id === selectedTaskId) ?? null,
@@ -64,6 +157,31 @@ export default function WorkflowWorkspace({
       ) ?? [],
     [selectedTaskId, snapshot],
   );
+  const runs = useMemo(
+    () =>
+      automation?.runs?.filter((run) => run.taskId === selectedTaskId) ?? [],
+    [automation, selectedTaskId],
+  );
+  const policies = useMemo(
+    () =>
+      automation?.policies?.filter((policy) => policy.edgeType !== "system") ??
+      [],
+    [automation],
+  );
+
+  useEffect(() => {
+    if (
+      selectedWorktreeId &&
+      worktrees.some((worktree) => worktree.id === selectedWorktreeId)
+    ) {
+      return;
+    }
+    setSelectedWorktreeId(
+      worktrees.find((worktree) => !worktree.archived)?.id ??
+        worktrees[0]?.id ??
+        null,
+    );
+  }, [selectedWorktreeId, worktrees]);
 
   function openWorktree(worktree: WorktreeRecord) {
     if (!selectedTask) return;
@@ -73,6 +191,99 @@ export default function WorkflowWorkspace({
       path: worktree.path,
       branch: worktree.branch,
     });
+  }
+
+  async function dispatchWorkflow() {
+    if (!selectedTask || !selectedWorktreeId || busy) return;
+    const maxLoops = clampMaxLoopsDraft(maxLoopsInput);
+    setMaxLoopsInput(String(maxLoops));
+    setBusy(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const result = await invoke<WorkflowDispatchResult>("workflow_dispatch", {
+        dispatch: {
+          issueId: selectedTask.id,
+          taskId: selectedTask.id,
+          worktreeId: selectedWorktreeId,
+          budgets: { maxLoops },
+        },
+      });
+      if (!mountedRef.current) return;
+      setFeedback(result.created ? "已派发新的有界运行" : "该事项已有活跃运行");
+      await load(true);
+    } catch (cause) {
+      if (mountedRef.current) setError(errorText(cause));
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
+  }
+
+  async function togglePolicy(policy: BotCommPolicy) {
+    const key = `${policy.fromRole}:${policy.toRole}:${policy.edgeType}`;
+    if (policyBusy) return;
+    const optimistic = { ...policy, allowed: !policy.allowed };
+    setPolicyBusy(key);
+    setError(null);
+    setAutomation((current) =>
+      current
+        ? {
+            ...current,
+            policies: current.policies.map((item) =>
+              item.fromRole === policy.fromRole &&
+              item.toRole === policy.toRole &&
+              item.edgeType === policy.edgeType
+                ? optimistic
+                : item,
+            ),
+          }
+        : current,
+    );
+    try {
+      const updated = await invoke<BotCommPolicy>("workflow_set_comm_policy", {
+        update: {
+          fromRole: policy.fromRole,
+          toRole: policy.toRole,
+          edgeType: policy.edgeType,
+          allowed: !policy.allowed,
+        },
+      });
+      if (!mountedRef.current) return;
+      setAutomation((current) =>
+        current
+          ? {
+              ...current,
+              policies: current.policies.map((item) =>
+                item.fromRole === updated.fromRole &&
+                item.toRole === updated.toRole &&
+                item.edgeType === updated.edgeType
+                  ? updated
+                  : item,
+              ),
+            }
+          : current,
+      );
+    } catch (cause) {
+      if (mountedRef.current) {
+        setAutomation((current) =>
+          current
+            ? {
+                ...current,
+                policies: current.policies.map((item) =>
+                  item.fromRole === policy.fromRole &&
+                  item.toRole === policy.toRole &&
+                  item.edgeType === policy.edgeType
+                    ? policy
+                    : item,
+                ),
+              }
+            : current,
+        );
+        setError(errorText(cause));
+      }
+    } finally {
+      if (mountedRef.current) setPolicyBusy(null);
+    }
   }
 
   return (
@@ -99,6 +310,11 @@ export default function WorkflowWorkspace({
         <div className="at-inline-error" role="alert">
           <strong>无法读取工作流</strong>
           <span>{error}</span>
+        </div>
+      ) : null}
+      {feedback ? (
+        <div className="at-inline-feedback" role="status">
+          {feedback}
         </div>
       ) : null}
 
@@ -128,6 +344,111 @@ export default function WorkflowWorkspace({
           </nav>
           {selectedTask ? (
             <div className="workflow-workspace-graph">
+              <div className="workflow-automation-grid">
+                <section
+                  className="workflow-rule-card"
+                  aria-labelledby="workflow-dispatch-budget"
+                >
+                  <div>
+                    <span className="at-kicker">Bounded run</span>
+                    <strong id="workflow-dispatch-budget">派发预算</strong>
+                  </div>
+                  <div className="workflow-rule-controls">
+                    <label>
+                      <span>Worktree</span>
+                      <select
+                        value={selectedWorktreeId ?? ""}
+                        onChange={(event) =>
+                          setSelectedWorktreeId(event.target.value || null)
+                        }
+                      >
+                        {worktrees.length === 0 ? (
+                          <option value="">尚无 Worktree</option>
+                        ) : null}
+                        {worktrees.map((worktree) => (
+                          <option key={worktree.id} value={worktree.id}>
+                            {worktree.branch}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      <span>max_loops</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={12}
+                        value={maxLoopsInput}
+                        onChange={(event) =>
+                          setMaxLoopsInput(event.target.value)
+                        }
+                        onBlur={() =>
+                          setMaxLoopsInput(
+                            String(clampMaxLoopsDraft(maxLoopsInput)),
+                          )
+                        }
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="at-subtle-button"
+                      disabled={!selectedWorktreeId || busy}
+                      onClick={() => void dispatchWorkflow()}
+                    >
+                      {busy ? "派发中…" : "派发有界运行"}
+                    </button>
+                  </div>
+                </section>
+
+                <section
+                  className="workflow-rule-card"
+                  aria-labelledby="workflow-comm-policy"
+                >
+                  <div>
+                    <span className="at-kicker">Communication policy</span>
+                    <strong id="workflow-comm-policy">方向性通信权限</strong>
+                  </div>
+                  <div className="workflow-policy-list">
+                    {policies.map((policy) => {
+                      const key = `${policy.fromRole}:${policy.toRole}:${policy.edgeType}`;
+                      return (
+                        <label key={key}>
+                          <input
+                            type="checkbox"
+                            checked={policy.allowed}
+                            disabled={policyBusy !== null}
+                            onChange={() => void togglePolicy(policy)}
+                          />
+                          <span>
+                            {policy.fromRole} → {policy.toRole}
+                          </span>
+                          <small>{BOT_COMM_EDGE_LABELS[policy.edgeType]}</small>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </section>
+              </div>
+
+              <section
+                className="workflow-runs"
+                aria-labelledby="workflow-runs-title"
+              >
+                <div className="workflow-section-heading">
+                  <strong id="workflow-runs-title">实时流转状态</strong>
+                  <span>{runs.length} 条</span>
+                </div>
+                {runs.length === 0 ? (
+                  <p className="workflow-run-empty">该任务尚无有界运行。</p>
+                ) : (
+                  <ol>
+                    {runs.map((run) => (
+                      <WorkflowRunRow key={run.id} run={run} />
+                    ))}
+                  </ol>
+                )}
+              </section>
+
               <WorkflowGraphView
                 task={selectedTask}
                 worktrees={worktrees}
@@ -139,5 +460,39 @@ export default function WorkflowWorkspace({
         </div>
       ) : null}
     </section>
+  );
+}
+
+function WorkflowRunRow({ run }: { run: WorkflowRun }) {
+  return (
+    <li data-status={run.status}>
+      <div>
+        <strong>{run.id}</strong>
+        <span
+          className={`workflow-run-status status-${run.status.toLowerCase()}`}
+        >
+          {WORKFLOW_RUN_STATUS_LABELS[run.status]}
+        </span>
+      </div>
+      <dl>
+        <div>
+          <dt>Loop</dt>
+          <dd>
+            {run.currentLoop}/{run.maxLoops}
+          </dd>
+        </div>
+        <div>
+          <dt>Turns</dt>
+          <dd>
+            {run.currentTurns}/{run.maxTurns}
+          </dd>
+        </div>
+        <div>
+          <dt>Wall</dt>
+          <dd>{run.maxWallSecs}s</dd>
+        </div>
+      </dl>
+      {run.pauseReason ? <p>暂停原因：{run.pauseReason}</p> : null}
+    </li>
   );
 }
