@@ -7195,11 +7195,17 @@ kbd {
   color: var(--at-text-secondary);
 }
 
-.workflow-runs li p,
-.workflow-run-empty {
+.workflow-runs li p {
   margin: 7px 0 0;
   color: var(--at-status-warn);
   font-family: var(--at-font-mono);
+  font-size: 10px;
+}
+
+.workflow-run-empty {
+  margin: 7px 0 0;
+  color: var(--at-text-tertiary);
+  font-family: var(--at-font-sans);
   font-size: 10px;
 }
 

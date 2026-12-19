@@ -221,6 +221,8 @@ pub struct CoderResult {
     pub base_sha: String,
     pub diff_sha: String,
     pub exit_code: i32,
+    #[serde(default)]
+    pub stderr_tail: String,
     pub now: u64,
 }
 
@@ -393,6 +395,8 @@ pub struct BotCommsQuery {
 #[serde(rename_all = "camelCase")]
 pub struct BotCommsSnapshot {
     pub revision: u64,
+    #[serde(default)]
+    pub seq: u64,
     pub comms: Vec<BotComm>,
     pub policies: Vec<BotCommPolicy>,
     pub runs: Vec<WorkflowRun>,

@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
@@ -19,6 +19,7 @@ use crate::rpc::BoardService;
 
 const WORKER_POLL: Duration = Duration::from_millis(80);
 const REVIEW_OUTPUT_LIMIT: u64 = 64 * 1024;
+const DIAGNOSTIC_LIMIT: u64 = 8 * 1024;
 
 struct RunContext {
     service: BoardService,
@@ -37,6 +38,39 @@ struct RunContext {
 struct CoderCheckpoint {
     commit_sha: String,
     diff_sha: String,
+}
+
+struct SpawnedWorker {
+    child: ManagedChild,
+    stderr_path: PathBuf,
+}
+
+struct ReviewArtifacts {
+    repository_worktree: PathBuf,
+    snapshot: PathBuf,
+    outputs: Vec<PathBuf>,
+    stderr: Vec<PathBuf>,
+}
+
+impl Drop for ReviewArtifacts {
+    fn drop(&mut self) {
+        for path in self.outputs.iter().chain(&self.stderr) {
+            let _ = fs::remove_file(path);
+        }
+        let _ = Command::new("git")
+            .arg("-C")
+            .arg(&self.repository_worktree)
+            .args([
+                "-c",
+                "core.longpaths=true",
+                "worktree",
+                "remove",
+                "--force",
+                "--",
+            ])
+            .arg(&self.snapshot)
+            .output();
+    }
 }
 
 #[derive(Deserialize)]
@@ -83,10 +117,10 @@ pub(crate) fn start_coder(
         loop_index: dispatch.run.current_loop,
         lease_epoch: dispatch.lease.lease_epoch,
     };
-    let child = spawn_coder(&context, context.loop_index, context.lease_epoch)
+    let spawned = spawn_coder(&context, context.loop_index, context.lease_epoch)
         .map_err(|reason| fail_start(service, dispatch, &reason))?;
-    let pid = child.pid();
-    let start_ts = child.start_ts();
+    let pid = spawned.child.pid();
+    let start_ts = spawned.child.start_ts();
     if let Err(error) = service.attach_lease_child(
         context.worktree_id.clone(),
         context.run_id.clone(),
@@ -99,15 +133,18 @@ pub(crate) fn start_coder(
             context.lease_epoch,
             "LEASE_ATTACH_FAILED".into(),
         );
+        let _ = fs::remove_file(&spawned.stderr_path);
         return Err(error);
     }
     let key = worker_key(&context, context.loop_index, "coder");
-    let child = Arc::new(Mutex::new(child));
+    let stderr_path = spawned.stderr_path;
+    let child = Arc::new(Mutex::new(spawned.child));
     service.register_worker(key, Arc::clone(&child));
     let worker = context.service.clone();
+    let worker_stderr = stderr_path.clone();
     if let Err(error) = thread::Builder::new()
         .name(format!("agentterm-run-{}", short_hash(&context.run_id)))
-        .spawn(move || drive_run(context, base_sha, child))
+        .spawn(move || drive_run(context, base_sha, child, worker_stderr))
     {
         worker.unregister_worker(&worker_key_for(
             &dispatch.run.id,
@@ -119,6 +156,7 @@ pub(crate) fn start_coder(
             dispatch.lease.lease_epoch,
             "CODER_THREAD_START_FAILED".into(),
         );
+        let _ = fs::remove_file(&stderr_path);
         return Err(protocol::error(
             "INTERNAL",
             format!("无法启动 Coder 监控线程：{error}"),
@@ -141,16 +179,28 @@ fn fail_start(service: &BoardService, dispatch: &WorkflowDispatchResult, reason:
     )
 }
 
-fn drive_run(context: RunContext, base_sha: String, first_child: Arc<Mutex<ManagedChild>>) {
+fn drive_run(
+    context: RunContext,
+    base_sha: String,
+    first_child: Arc<Mutex<ManagedChild>>,
+    mut stderr_path: PathBuf,
+) {
     let mut loop_index = context.loop_index;
     let mut lease_epoch = context.lease_epoch;
     let mut child = first_child;
     loop {
         let key = worker_key(&context, loop_index, "coder");
         let Some(status) = wait_worker(&context.service, &key, &child) else {
+            let _ = fs::remove_file(&stderr_path);
             return;
         };
         drop(child);
+        let stderr_tail = if status.success() {
+            String::new()
+        } else {
+            read_bounded_tail(&stderr_path, DIAGNOSTIC_LIMIT).unwrap_or_default()
+        };
+        let _ = fs::remove_file(&stderr_path);
         if let Err(error) = context.service.assert_worktree_lease(
             context.worktree_id.clone(),
             context.run_id.clone(),
@@ -175,6 +225,7 @@ fn drive_run(context: RunContext, base_sha: String, first_child: Arc<Mutex<Manag
             base_sha: base_sha.clone(),
             diff_sha: checkpoint.diff_sha,
             exit_code,
+            stderr_tail,
             now: now_millis(),
         }) {
             Ok(transition) => transition,
@@ -223,17 +274,20 @@ fn drive_run(context: RunContext, base_sha: String, first_child: Arc<Mutex<Manag
                 return;
             }
         };
+        let next_child = next.child;
+        stderr_path = next.stderr_path;
         if let Err(error) = context.service.attach_lease_child(
             context.worktree_id.clone(),
             context.run_id.clone(),
             lease_epoch,
-            next.pid(),
-            next.start_ts(),
+            next_child.pid(),
+            next_child.start_ts(),
         ) {
+            let _ = fs::remove_file(&stderr_path);
             eprintln!("AgentTerm workflow lease attachment failed: {}", error.code);
             return;
         }
-        child = Arc::new(Mutex::new(next));
+        child = Arc::new(Mutex::new(next_child));
         context.service.register_worker(
             worker_key(&context, loop_index, "coder"),
             Arc::clone(&child),
@@ -256,10 +310,27 @@ fn run_reviewer_loop(
         )
         .map_err(|error| error.code)?;
     let snapshot = reviewer_snapshot(context, loop_index, commit_sha)?;
+    let mut artifacts = ReviewArtifacts {
+        repository_worktree: context.worktree_path.clone(),
+        snapshot: snapshot.clone(),
+        outputs: Vec::new(),
+        stderr: Vec::new(),
+    };
     let mut repair_attempts = 0_u32;
     loop {
-        let (child, output_path) =
-            spawn_reviewer(context, &snapshot, loop_index, lease_epoch, repair_attempts)?;
+        let output_path = reviewer_output_path(&context.run_id, loop_index, repair_attempts)?;
+        let stderr_path = reviewer_stderr_path(&context.run_id, loop_index, repair_attempts)?;
+        artifacts.outputs.push(output_path.clone());
+        artifacts.stderr.push(stderr_path.clone());
+        let child = spawn_reviewer(
+            context,
+            &snapshot,
+            &output_path,
+            &stderr_path,
+            loop_index,
+            lease_epoch,
+            repair_attempts,
+        )?;
         if let Err(error) = context.service.attach_lease_child(
             context.worktree_id.clone(),
             context.run_id.clone(),
@@ -274,17 +345,28 @@ fn run_reviewer_loop(
         context
             .service
             .register_worker(key.clone(), Arc::clone(&child));
-        if wait_worker(&context.service, &key, &child).is_none() {
+        let Some(status) = wait_worker(&context.service, &key, &child) else {
             return Err("INTERRUPTED".into());
-        }
+        };
         drop(child);
-        let output = read_bounded(&output_path)?;
-        match parse_review_envelope(&output) {
+        let stderr = read_bounded_tail(&stderr_path, DIAGNOSTIC_LIMIT).unwrap_or_default();
+        let diagnostic = if status.success() {
+            stderr
+        } else {
+            format!("exit={}; {}", status.code().unwrap_or(-1), stderr.trim())
+        };
+        let output = read_bounded_tail(&output_path, REVIEW_OUTPUT_LIMIT)?;
+        let parsed = if status.success() {
+            parse_review_envelope(&output)
+        } else {
+            Err(())
+        };
+        match parsed {
             Ok(review) => return Ok(review),
             Err(()) => {
                 let transition = context
                     .service
-                    .record_invalid_reviewer_output(context.run_id.clone(), lease_epoch)
+                    .record_invalid_reviewer_output(context.run_id.clone(), lease_epoch, diagnostic)
                     .map_err(|error| error.code)?;
                 if transition.circuit_breaker.is_some() {
                     return Err("INVALID_REVIEW_DECISION".into());
@@ -299,7 +381,7 @@ fn spawn_coder(
     context: &RunContext,
     loop_index: u32,
     lease_epoch: u64,
-) -> Result<ManagedChild, String> {
+) -> Result<SpawnedWorker, String> {
     let prompt = format!(
         "You are the Coder for AgentTerm run {}. Work only in {}. Implement task {} ({}), \
          commit all changes on the current branch, and exit only after the commit is complete.",
@@ -317,23 +399,44 @@ fn spawn_coder(
         lease_epoch,
         false,
     );
-    ManagedChild::spawn(&mut command).map_err(|error| error.to_string())
+    let stderr_path = worker_stderr_path(&context.run_id, loop_index, "coder")?;
+    let stderr = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&stderr_path)
+        .map_err(|error| format!("无法创建 Coder 诊断输出：{error}"))?;
+    command.stderr(Stdio::from(stderr));
+    match ManagedChild::spawn(&mut command) {
+        Ok(child) => Ok(SpawnedWorker { child, stderr_path }),
+        Err(error) => {
+            let _ = fs::remove_file(&stderr_path);
+            Err(error.to_string())
+        }
+    }
 }
 
 fn spawn_reviewer(
     context: &RunContext,
     snapshot: &Path,
+    output_path: &Path,
+    stderr_path: &Path,
     loop_index: u32,
     lease_epoch: u64,
     repair_attempts: u32,
-) -> Result<(ManagedChild, PathBuf), String> {
-    let output_path = reviewer_output_path(&context.run_id, loop_index, repair_attempts)?;
+) -> Result<ManagedChild, String> {
     let output = OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(true)
-        .open(&output_path)
+        .open(output_path)
         .map_err(|error| format!("无法创建 Reviewer 输出：{error}"))?;
+    let stderr = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(stderr_path)
+        .map_err(|error| format!("无法创建 Reviewer 诊断输出：{error}"))?;
     let prompt = if repair_attempts == 0 {
         format!(
             "You are the read-only Reviewer for AgentTerm run {}. Inspect snapshot {} \
@@ -358,10 +461,10 @@ fn spawn_reviewer(
         lease_epoch,
         true,
     );
-    command.stdout(Stdio::from(output)).stderr(Stdio::null());
-    ManagedChild::spawn(&mut command)
-        .map(|child| (child, output_path))
-        .map_err(|error| error.to_string())
+    command
+        .stdout(Stdio::from(output))
+        .stderr(Stdio::from(stderr));
+    ManagedChild::spawn(&mut command).map_err(|error| error.to_string())
 }
 
 fn role_command(
@@ -400,8 +503,7 @@ fn role_command(
         .env("AGENTTERM_WORKTREE", &context.worktree_path)
         .env("AGENTTERM_LOOP_INDEX", loop_index.to_string())
         .env("AGENTTERM_LEASE_EPOCH", lease_epoch.to_string())
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
+        .stdin(Stdio::null());
     if read_only {
         command.env("GIT_OPTIONAL_LOCKS", "0");
     } else {
@@ -613,17 +715,17 @@ fn git_text(
 }
 
 fn parse_review_envelope(output: &str) -> Result<(ReviewDecision, String), ()> {
-    let start = output.find('{').ok_or(())?;
-    let end = output.rfind('}').ok_or(())?;
-    if end < start {
-        return Err(());
+    for (start, _) in output.match_indices('{').rev() {
+        let mut deserializer = serde_json::Deserializer::from_str(&output[start..]);
+        let Ok(envelope) = ReviewEnvelope::deserialize(&mut deserializer) else {
+            continue;
+        };
+        let summary = envelope.summary.trim();
+        if !summary.is_empty() {
+            return Ok((envelope.decision, truncate_chars(summary, 2_000)));
+        }
     }
-    let envelope: ReviewEnvelope = serde_json::from_str(&output[start..=end]).map_err(|_| ())?;
-    let summary = envelope.summary.trim();
-    if summary.is_empty() {
-        return Err(());
-    }
-    Ok((envelope.decision, truncate_chars(summary, 2_000)))
+    Err(())
 }
 
 fn reviewer_output_path(
@@ -641,13 +743,43 @@ fn reviewer_output_path(
     )))
 }
 
-fn read_bounded(path: &Path) -> Result<String, String> {
-    let file = File::open(path).map_err(|error| error.to_string())?;
+fn reviewer_stderr_path(
+    run_id: &str,
+    loop_index: u32,
+    repair_attempts: u32,
+) -> Result<PathBuf, String> {
+    worker_path(&format!(
+        "review-{}-loop-{loop_index}-repair-{repair_attempts}.stderr",
+        short_hash(run_id)
+    ))
+}
+
+fn worker_stderr_path(run_id: &str, loop_index: u32, role: &str) -> Result<PathBuf, String> {
+    worker_path(&format!(
+        "{}-loop-{loop_index}-{role}.stderr",
+        short_hash(run_id)
+    ))
+}
+
+fn worker_path(file_name: &str) -> Result<PathBuf, String> {
+    let directory = crate::storage::data_dir()
+        .map_err(|error| error.to_string())?
+        .join("workflow-diagnostics");
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    Ok(directory.join(file_name))
+}
+
+fn read_bounded_tail(path: &Path, limit: u64) -> Result<String, String> {
+    let mut file = File::open(path).map_err(|error| error.to_string())?;
+    let length = file.metadata().map_err(|error| error.to_string())?.len();
+    if length > limit {
+        file.seek(SeekFrom::Start(length - limit))
+            .map_err(|error| error.to_string())?;
+    }
     let mut bytes = Vec::new();
-    file.take(REVIEW_OUTPUT_LIMIT)
-        .read_to_end(&mut bytes)
+    file.read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
-    String::from_utf8(bytes).map_err(|_| "Reviewer 输出不是 UTF-8".into())
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn pause(context: &RunContext, lease_epoch: u64, reason: &str) {
@@ -688,13 +820,16 @@ fn now_millis() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{now_millis, parse_review_envelope};
+    use super::{REVIEW_OUTPUT_LIMIT, now_millis, parse_review_envelope, read_bounded_tail};
     use agentterm_core::automation::ReviewDecision;
     use agentterm_core::protocol::{self, RpcRequest};
     use std::fs;
     use std::process::Command;
+    use std::sync::Mutex;
     use std::thread;
     use std::time::{Duration, Instant};
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn reviewer_output_requires_a_strong_decision_and_summary() {
@@ -709,6 +844,28 @@ mod tests {
             parse_review_envelope("{\"decision\":\"APPROVE\",\"summary\":\"ok\",\"extra\":true}")
                 .is_err()
         );
+        assert_eq!(
+            parse_review_envelope(
+                "{\"decision\":\"REQUEST_CHANGES\",\"summary\":\"old\"}\n\
+                 {\"decision\":\"APPROVE\",\"summary\":\"latest\"}"
+            )
+            .unwrap(),
+            (ReviewDecision::Approve, "latest".into())
+        );
+    }
+
+    #[test]
+    fn bounded_output_keeps_the_tail_json() {
+        let path = std::env::temp_dir().join(format!(
+            "agentterm-review-tail-{}-{}.log",
+            std::process::id(),
+            now_millis()
+        ));
+        let suffix = "{\"decision\":\"APPROVE\",\"summary\":\"tail\"}";
+        fs::write(&path, format!("{}{}", "x".repeat(80 * 1024), suffix)).unwrap();
+        let output = read_bounded_tail(&path, REVIEW_OUTPUT_LIMIT).unwrap();
+        assert!(output.ends_with(suffix));
+        let _ = fs::remove_file(path);
     }
 
     #[cfg(windows)]
@@ -747,6 +904,7 @@ mod tests {
 
     #[test]
     fn real_review_loop_pauses_after_three_request_changes_rounds() {
+        let _env_lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let root = std::env::temp_dir().join(format!(
             "agentterm-runtime-{}-{}",
             std::process::id(),
@@ -782,8 +940,12 @@ mod tests {
             "AGENTTERM_CODER_BIN",
             "AGENTTERM_CODER_ARGS_JSON",
             "AGENTTERM_REVIEWER_ARGS_JSON",
+            "AGENTTERM_DAEMON_DATA_DIR",
         ]
         .map(|key| (key, std::env::var_os(key)));
+        unsafe {
+            std::env::set_var("AGENTTERM_DAEMON_DATA_DIR", &data);
+        }
         if cfg!(windows) {
             let coder_script = root.join("coder.cmd");
             fs::write(
@@ -792,6 +954,13 @@ mod tests {
                  echo %AGENTTERM_LOOP_INDEX% >>progress.txt\r\n\
                  git add progress.txt\r\n\
                  git commit -m loop-%AGENTTERM_LOOP_INDEX%\r\n",
+            )
+            .unwrap();
+            let reviewer_script = root.join("reviewer.cmd");
+            fs::write(
+                &reviewer_script,
+                "@echo off\r\n\
+                 echo {\"decision\":\"REQUEST_CHANGES\",\"summary\":\"need changes\"}\r\n",
             )
             .unwrap();
             unsafe {
@@ -810,8 +979,7 @@ mod tests {
                     serde_json::to_string(&vec![
                         "/D",
                         "/C",
-                        "type",
-                        review_output.to_string_lossy().as_ref(),
+                        reviewer_script.to_string_lossy().as_ref(),
                     ])
                     .unwrap(),
                 );
@@ -923,5 +1091,21 @@ mod tests {
             comm.delivery_status == agentterm_core::automation::BotCommDeliveryStatus::Delivered
                 && comm.edge_type == agentterm_core::automation::BotCommEdgeType::ReviewLoop
         }));
+        assert_eq!(
+            fs::read_dir(project.join(".agentterm").join("review"))
+                .unwrap()
+                .count(),
+            0
+        );
+        assert_eq!(
+            fs::read_dir(data.join("workflow-review")).unwrap().count(),
+            0
+        );
+        assert_eq!(
+            fs::read_dir(data.join("workflow-diagnostics"))
+                .unwrap()
+                .count(),
+            0
+        );
     }
 }

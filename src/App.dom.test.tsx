@@ -26,6 +26,7 @@ const emptyWorkbenchSnapshot = {
   queue: [],
 };
 const emptyBoardSnapshot = {
+  revision: 0,
   schemaVersion: 1,
   tasks: [],
   worktrees: [],
@@ -73,7 +74,7 @@ beforeEach(() => {
   invoke.mockImplementation(async (command: string) => {
     if (command === "board_snapshot") return emptyBoardSnapshot;
     if (command === "bot_comms_list") {
-      return { revision: 0, comms: [], policies: [], runs: [] };
+      return { revision: 0, seq: 0, comms: [], policies: [], runs: [] };
     }
     if (command === "workbench_snapshot") return emptyWorkbenchSnapshot;
     return emptyWorkbenchSnapshot;

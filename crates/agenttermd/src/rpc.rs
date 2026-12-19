@@ -442,13 +442,19 @@ impl BoardService {
         &self,
         run_id: String,
         lease_epoch: u64,
+        diagnostic: String,
     ) -> Result<WorkflowTransitionResult, RpcError> {
         self.execute(
             None,
             ChangeKind::Workflow,
             |result: &WorkflowTransitionResult| result.comms.clone(),
             move |repository| {
-                repository.record_invalid_reviewer_output(&run_id, lease_epoch, now_millis())
+                repository.record_invalid_reviewer_output_with_diagnostic(
+                    &run_id,
+                    lease_epoch,
+                    now_millis(),
+                    &diagnostic,
+                )
             },
         )
     }
@@ -482,11 +488,16 @@ impl BoardService {
     }
 
     pub fn list_bot_comms(&self, query: BotCommsQuery) -> Result<BotCommsSnapshot, RpcError> {
+        let sequence = Arc::clone(&self.sequence);
         self.execute(
             None,
             ChangeKind::None,
             |_| Vec::new(),
-            move |repository| repository.list_bot_comms(&query),
+            move |repository| {
+                let mut snapshot = repository.list_bot_comms(&query)?;
+                snapshot.seq = sequence.load(Ordering::SeqCst);
+                Ok(snapshot)
+            },
         )
     }
 }
@@ -561,10 +572,11 @@ fn start_lease_heartbeat(
                         .lock()
                         .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))
                         .and_then(|repository| {
-                            repository.renew_daemon_leases(
+                            repository.renew_daemon_leases_checked(
                                 &daemon_instance_id,
                                 now_millis(),
                                 LEASE_TTL_SECS,
+                                crate::process::process_alive,
                             )
                         });
                     let _ = response.send(result);
@@ -1130,10 +1142,32 @@ fn create_task(
         repository.create_task(&task)
     })?;
     let snapshot = board.snapshot()?;
-    if let Some(task) = snapshot.tasks.iter().find(|task| task.id == task_id) {
-        auto_dispatch_todo(board, task, daemon_id);
+    if let Some(task) = snapshot
+        .tasks
+        .iter()
+        .find(|task| task.id == task_id)
+        .cloned()
+    {
+        let dispatch_board = board.clone();
+        let daemon_id = daemon_id.to_owned();
+        let failure_id = task.id.clone();
+        if let Err(error) = thread::Builder::new()
+            .name(format!("agentterm-dispatch-{}", task_id))
+            .spawn(move || auto_dispatch_todo(&dispatch_board, &task, &daemon_id))
+        {
+            let event = TaskEvent {
+                id: None,
+                task_id: failure_id,
+                worktree_id: None,
+                attempt_id: None,
+                kind: "WorkflowDispatchFailed".into(),
+                payload: format!("无法启动异步派发线程：{error}"),
+                created_at: now_millis(),
+            };
+            let _ = board.mutate(None, move |repository| repository.append_event(&event));
+        }
     }
-    board.snapshot()
+    Ok(snapshot)
 }
 
 fn auto_dispatch_todo(board: &BoardService, task: &BoardTask, daemon_id: &str) {
@@ -1749,25 +1783,28 @@ mod tests {
         let (_root, board) = board_fixture("todo-auto");
         let mut task = new_task(&project.to_string_lossy());
         task.id = "task-auto".into();
-        let response = board_snapshot(board_request(
-            &board,
-            protocol::BOARD_TASK_CREATE,
-            json!({ "task": task }),
-        ));
-        assert_eq!(response.tasks.len(), 1);
-        assert_eq!(response.worktrees.len(), 1, "{:?}", response.task_events);
-        let listed = board_request(
-            &board,
-            protocol::BOT_COMMS_LIST,
-            json!({ "issueId": "task-auto" }),
-        );
-        assert_eq!(
-            listed.result.unwrap()["value"]["runs"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
-        );
+        let response = board_request(&board, protocol::BOARD_TASK_CREATE, json!({ "task": task }));
+        assert!(response.error.is_none(), "{:?}", response.error);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let listed = loop {
+            let snapshot = board.snapshot().unwrap();
+            let listed = board
+                .list_bot_comms(agentterm_core::automation::BotCommsQuery {
+                    issue_id: Some("task-auto".into()),
+                    ..Default::default()
+                })
+                .unwrap();
+            if snapshot.worktrees.len() == 1 && listed.runs.len() == 1 {
+                break listed;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{:?}",
+                snapshot.task_events
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(listed.runs.len(), 1);
     }
 
     #[test]

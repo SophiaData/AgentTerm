@@ -38,6 +38,8 @@ pub struct DaemonStatus {
 #[serde(rename_all = "camelCase")]
 pub struct BoardChangedEvent {
     pub revision: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
     pub resync: bool,
 }
 
@@ -159,7 +161,12 @@ impl BoardSubscriptionConnection for DaemonBoardConnection {
                             .get("revision")
                             .and_then(Value::as_u64)
                             .ok_or("agenttermd WS 事件缺少 revision")?;
-                        return Ok(Some(protocol::board_changed(revision)));
+                        let seq = event
+                            .params
+                            .get("seq")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(revision);
+                        return Ok(Some(protocol::board_changed_seq(revision, seq)));
                     }
                     if event.method == protocol::WORKFLOW_CHANGED {
                         let revision = event
@@ -167,7 +174,12 @@ impl BoardSubscriptionConnection for DaemonBoardConnection {
                             .get("revision")
                             .and_then(Value::as_u64)
                             .ok_or("agenttermd WS 事件缺少 revision")?;
-                        return Ok(Some(protocol::workflow_changed(revision)));
+                        let seq = event
+                            .params
+                            .get("seq")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(revision);
+                        return Ok(Some(protocol::workflow_changed_seq(revision, seq)));
                     }
                     if event.method == protocol::BOT_COMMS_APPENDED {
                         return Ok(Some(event));
@@ -278,11 +290,13 @@ fn run_board_subscription<C, Connect, Sink>(
                 let connected_at = Instant::now();
                 let resync = BoardChangedEvent {
                     revision: None,
+                    seq: None,
                     resync: true,
                 };
                 if sink
                     .emit_board(BoardChangedEvent {
                         revision: None,
+                        seq: None,
                         resync: true,
                     })
                     .is_err()
@@ -323,6 +337,7 @@ fn run_board_subscription<C, Connect, Sink>(
                             };
                             let changed = BoardChangedEvent {
                                 revision: Some(revision),
+                                seq: event.params.get("seq").and_then(Value::as_u64),
                                 resync: false,
                             };
                             let forwarded = if event.method == protocol::WORKFLOW_CHANGED {
@@ -701,8 +716,8 @@ mod tests {
                 if attempt == 0 {
                     Ok(FakeConnection {
                         messages: VecDeque::from([
-                            Ok(Some(protocol::board_changed(1))),
-                            Ok(Some(protocol::workflow_changed(2))),
+                            Ok(Some(protocol::board_changed_seq(1, 10))),
+                            Ok(Some(protocol::workflow_changed_seq(2, 20))),
                             Ok(Some(protocol::bot_comm_appended(
                                 BotComm {
                                     comm_id: "comm-1".into(),
@@ -719,14 +734,14 @@ mod tests {
                                     delivered_at: Some(1),
                                 },
                                 2,
-                                3,
+                                30,
                             ))),
                             Err("disconnected".to_string()),
                         ]),
                     })
                 } else {
                     Ok(FakeConnection {
-                        messages: VecDeque::from([Ok(Some(protocol::board_changed(3)))]),
+                        messages: VecDeque::from([Ok(Some(protocol::board_changed_seq(3, 40)))]),
                     })
                 }
             },
@@ -742,18 +757,22 @@ mod tests {
             vec![
                 BoardChangedEvent {
                     revision: None,
+                    seq: None,
                     resync: true,
                 },
                 BoardChangedEvent {
                     revision: Some(1),
+                    seq: Some(10),
                     resync: false,
                 },
                 BoardChangedEvent {
                     revision: None,
+                    seq: None,
                     resync: true,
                 },
                 BoardChangedEvent {
                     revision: Some(3),
+                    seq: Some(40),
                     resync: false,
                 },
             ]
@@ -763,14 +782,17 @@ mod tests {
             vec![
                 BoardChangedEvent {
                     revision: None,
+                    seq: None,
                     resync: true,
                 },
                 BoardChangedEvent {
                     revision: Some(2),
+                    seq: Some(20),
                     resync: false,
                 },
                 BoardChangedEvent {
                     revision: None,
+                    seq: None,
                     resync: true,
                 },
             ]
@@ -778,7 +800,7 @@ mod tests {
         let bot_comms = bot_comms_events.lock().unwrap();
         assert_eq!(bot_comms.len(), 3);
         assert!(bot_comms[0].resync);
-        assert_eq!(bot_comms[1].seq, Some(3));
+        assert_eq!(bot_comms[1].seq, Some(30));
         assert_eq!(bot_comms[1].comm.as_ref().unwrap()["commId"], "comm-1");
         assert!(bot_comms[2].resync);
     }

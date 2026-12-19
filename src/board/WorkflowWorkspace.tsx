@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import WorkflowGraphView from "./WorkflowGraphView";
@@ -7,10 +7,33 @@ import type { WorktreeReviewRequest } from "../worktree/types";
 import {
   BOT_COMM_EDGE_LABELS,
   WORKFLOW_RUN_STATUS_LABELS,
+  type BotComm,
+  type BotCommsAppendedEvent,
   type BotCommPolicy,
   type BotCommsSnapshot,
+  type WorkflowDispatchResult,
   type WorkflowRun,
 } from "./botCommsTypes";
+
+type ChangedEvent = {
+  revision?: number | null;
+  seq?: number | null;
+  resync?: boolean;
+};
+
+function sortComms(comms: BotComm[]): BotComm[] {
+  return [...comms].sort(
+    (left, right) =>
+      right.createdAt - left.createdAt ||
+      right.commId.localeCompare(left.commId),
+  );
+}
+
+function mergeComms(comms: BotComm[], comm: BotComm): BotComm[] {
+  const byId = new Map(comms.map((item) => [item.commId, item]));
+  byId.set(comm.commId, comm);
+  return sortComms([...byId.values()]).slice(0, 200);
+}
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -33,8 +56,23 @@ export default function WorkflowWorkspace({
   const [policyBusy, setPolicyBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const fullLoadRef = useRef(false);
+  const fullQueuedRef = useRef(false);
+  const commsLoadRef = useRef(false);
+  const commsQueuedRef = useRef(false);
+  const fullTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const commsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const loadRef = useRef<(quiet?: boolean) => Promise<void>>(
+    async () => undefined,
+  );
+  const loadCommsRef = useRef<() => Promise<void>>(async () => undefined);
 
   const load = useCallback(async (quiet = false) => {
+    if (fullLoadRef.current) {
+      fullQueuedRef.current = true;
+      return;
+    }
+    fullLoadRef.current = true;
     if (!quiet) setLoading(true);
     try {
       const [nextBoard, nextAutomation] = await Promise.all([
@@ -43,8 +81,17 @@ export default function WorkflowWorkspace({
           query: { limit: 200 },
         }),
       ]);
-      setSnapshot(nextBoard);
-      setAutomation(nextAutomation);
+      setSnapshot((current) =>
+        current && nextBoard.revision < current.revision ? current : nextBoard,
+      );
+      setAutomation((current) =>
+        current && nextAutomation.revision < current.revision
+          ? current
+          : {
+              ...nextAutomation,
+              comms: sortComms(nextAutomation.comms),
+            },
+      );
       setError(null);
       setSelectedTaskId((current) => {
         if (current && nextBoard.tasks.some((task) => task.id === current)) {
@@ -60,20 +107,89 @@ export default function WorkflowWorkspace({
     } catch (cause) {
       setError(errorText(cause));
     } finally {
+      fullLoadRef.current = false;
       setLoading(false);
+      if (fullQueuedRef.current) {
+        fullQueuedRef.current = false;
+        void loadRef.current(true);
+      }
     }
   }, []);
+  loadRef.current = load;
+
+  const loadComms = useCallback(async () => {
+    if (commsLoadRef.current) {
+      commsQueuedRef.current = true;
+      return;
+    }
+    commsLoadRef.current = true;
+    try {
+      const next = await invoke<BotCommsSnapshot>("bot_comms_list", {
+        query: { limit: 200 },
+      });
+      setAutomation((current) =>
+        current && next.revision < current.revision
+          ? current
+          : { ...next, comms: sortComms(next.comms) },
+      );
+      setError(null);
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      commsLoadRef.current = false;
+      if (commsQueuedRef.current) {
+        commsQueuedRef.current = false;
+        void loadCommsRef.current();
+      }
+    }
+  }, []);
+  loadCommsRef.current = loadComms;
 
   useEffect(() => {
     let disposed = false;
     let unlisteners: UnlistenFn[] = [];
     const reload = () => {
-      if (!disposed) void load(true);
+      if (disposed || fullTimerRef.current !== null) return;
+      fullTimerRef.current = setTimeout(() => {
+        fullTimerRef.current = null;
+        void loadRef.current(true);
+      }, 60);
+    };
+    const reloadComms = () => {
+      if (disposed || commsTimerRef.current !== null) return;
+      commsTimerRef.current = setTimeout(() => {
+        commsTimerRef.current = null;
+        void loadCommsRef.current();
+      }, 60);
     };
     void Promise.all([
-      listen("workflow:changed", reload),
-      listen("board:changed", reload),
-      listen("bot_comms:appended", reload),
+      listen<ChangedEvent>("workflow:changed", reload),
+      listen<ChangedEvent>("board:changed", reload),
+      listen<BotCommsAppendedEvent>("bot_comms:appended", (event) => {
+        if (disposed) return;
+        const payload = event.payload;
+        if (payload.resync) {
+          reloadComms();
+          return;
+        }
+        const comm = payload.comm;
+        if (!comm) return;
+        setAutomation((current) => {
+          if (!current) return current;
+          if (payload.seq !== null && payload.seq <= current.seq) {
+            return current;
+          }
+          return {
+            ...current,
+            revision: Math.max(
+              current.revision,
+              payload.revision ?? current.revision,
+            ),
+            seq: Math.max(current.seq, payload.seq ?? current.seq),
+            comms: mergeComms(current.comms, comm),
+          };
+        });
+      }),
     ])
       .then((stops) => {
         if (disposed) {
@@ -81,7 +197,7 @@ export default function WorkflowWorkspace({
           return;
         }
         unlisteners = stops;
-        void load();
+        void loadRef.current();
       })
       .catch((cause: unknown) => {
         if (!disposed) {
@@ -92,8 +208,10 @@ export default function WorkflowWorkspace({
     return () => {
       disposed = true;
       unlisteners.forEach((stop) => stop());
+      if (fullTimerRef.current !== null) clearTimeout(fullTimerRef.current);
+      if (commsTimerRef.current !== null) clearTimeout(commsTimerRef.current);
     };
-  }, [load]);
+  }, []);
 
   const selectedTask = useMemo(
     () => snapshot?.tasks.find((task) => task.id === selectedTaskId) ?? null,
@@ -155,7 +273,7 @@ export default function WorkflowWorkspace({
     setError(null);
     setFeedback(null);
     try {
-      const result = await invoke<{ created: boolean }>("workflow_dispatch", {
+      const result = await invoke<WorkflowDispatchResult>("workflow_dispatch", {
         dispatch: {
           issueId: selectedTask.id,
           taskId: selectedTask.id,

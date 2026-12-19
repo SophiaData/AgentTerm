@@ -2,7 +2,8 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
 
 use crate::automation::{
     BotComm, BotCommDeliveryStatus, BotCommEdgeType, BotCommPolicy, BotCommPolicyUpdate,
@@ -158,11 +159,13 @@ impl SqliteBoardRepository {
         validate_nonempty(&request.task_id, "task_id")?;
         validate_nonempty(&request.worktree_id, "worktree_id")?;
         validate_nonempty(&request.daemon_instance_id, "daemon_instance_id")?;
-        if request.budgets.max_loops == 0
+        if !(1..=12).contains(&request.budgets.max_loops)
             || request.budgets.max_turns == 0
             || request.budgets.max_wall_secs == 0
         {
-            return Err(RepositoryError::Invalid("工作流预算必须大于 0".into()));
+            return Err(RepositoryError::Invalid(
+                "max_loops 必须在 1 到 12 之间，其余工作流预算必须大于 0".into(),
+            ));
         }
         let mut connection = self.connection_guard()?;
         let tx = connection.transaction()?;
@@ -380,8 +383,9 @@ impl SqliteBoardRepository {
         run.updated_at = now;
         update_run(&tx, &run)?;
         tx.execute(
-            "DELETE FROM worktree_leases WHERE worktree_id = ?1 AND run_id = ?2",
-            params![worktree_id, run.id],
+            "DELETE FROM worktree_leases
+             WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3",
+            params![worktree_id, run.id, lease.lease_epoch],
         )?;
         let comm = insert_bot_comm(
             &tx,
@@ -414,14 +418,51 @@ impl SqliteBoardRepository {
         now: u64,
         ttl_secs: u64,
     ) -> Result<usize, RepositoryError> {
-        let connection = self.connection_guard()?;
+        self.renew_daemon_leases_checked(daemon_instance_id, now, ttl_secs, |_| true)
+    }
+
+    pub fn renew_daemon_leases_checked(
+        &self,
+        daemon_instance_id: &str,
+        now: u64,
+        ttl_secs: u64,
+        process_alive: impl Fn(u32) -> bool,
+    ) -> Result<usize, RepositoryError> {
+        let mut connection = self.connection_guard()?;
         let expires_at = now.saturating_add(ttl_secs.saturating_mul(1000));
-        Ok(connection.execute(
-            "UPDATE worktree_leases
-             SET heartbeat_at = ?1, expires_at = ?2
-             WHERE daemon_instance_id = ?3 AND expires_at > ?1",
-            params![now, expires_at, daemon_instance_id],
-        )?)
+        let tx = connection.transaction()?;
+        let leases = {
+            let mut statement = tx.prepare(
+                "SELECT worktree_id, issue_id, run_id, lease_epoch, owner_role,
+                        daemon_instance_id, child_pid, child_start_ts, acquired_at,
+                        heartbeat_at, expires_at
+                 FROM worktree_leases
+                 WHERE daemon_instance_id = ?1 AND expires_at > ?2",
+            )?;
+            statement
+                .query_map(params![daemon_instance_id, now], read_lease_row)?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let mut renewed = 0;
+        for lease in leases {
+            if lease.child_pid.is_some_and(|pid| !process_alive(pid)) {
+                continue;
+            }
+            renewed += tx.execute(
+                "UPDATE worktree_leases
+                 SET heartbeat_at = ?1, expires_at = ?2
+                 WHERE worktree_id = ?3 AND run_id = ?4 AND lease_epoch = ?5",
+                params![
+                    now,
+                    expires_at,
+                    lease.worktree_id,
+                    lease.run_id,
+                    lease.lease_epoch
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(renewed)
     }
 
     pub fn record_coder_result(
@@ -515,7 +556,9 @@ impl SqliteBoardRepository {
                         "kind": "circuit_breaker",
                         "reason": reason,
                         "loopIndex": run.current_loop,
-                        "turns": run.current_turns
+                        "turns": run.current_turns,
+                        "exitCode": result.exit_code,
+                        "stderrTail": result.stderr_tail
                     }),
                     result.now,
                 ),
@@ -547,7 +590,9 @@ impl SqliteBoardRepository {
                 payload_json: serde_json::json!({
                     "kind": "review_request",
                     "checkpoint": checkpoint.git_ref,
-                    "diffSha": result.diff_sha
+                    "diffSha": result.diff_sha,
+                    "exitCode": result.exit_code,
+                    "stderrTail": result.stderr_tail
                 })
                 .to_string(),
                 created_at: result.now,
@@ -637,8 +682,9 @@ impl SqliteBoardRepository {
                 .0;
                 comms.push(comm);
                 tx.execute(
-                    "DELETE FROM worktree_leases WHERE worktree_id = ?1 AND run_id = ?2",
-                    params![worktree_id, run.id],
+                    "DELETE FROM worktree_leases
+                     WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3",
+                    params![worktree_id, run.id, lease.lease_epoch],
                 )?;
             }
             crate::automation::ReviewDecision::BlockedNeedsHuman => {
@@ -704,8 +750,9 @@ impl SqliteBoardRepository {
                     .0;
                     comms.push(comm);
                     tx.execute(
-                        "DELETE FROM worktree_leases WHERE worktree_id = ?1 AND run_id = ?2",
-                        params![worktree_id, run.id],
+                        "DELETE FROM worktree_leases
+                         WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3",
+                        params![worktree_id, run.id, lease.lease_epoch],
                     )?;
                 } else {
                     let (comm, _) = insert_bot_comm(
@@ -739,8 +786,9 @@ impl SqliteBoardRepository {
                         update_run(&tx, &run)?;
                         circuit_breaker = Some("POLICY_BLOCKED".into());
                         tx.execute(
-                            "DELETE FROM worktree_leases WHERE worktree_id = ?1 AND run_id = ?2",
-                            params![worktree_id, run.id],
+                            "DELETE FROM worktree_leases
+                             WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3",
+                            params![worktree_id, run.id, lease.lease_epoch],
                         )?;
                     } else {
                         run.current_loop = run.current_loop.saturating_add(1);
@@ -774,6 +822,16 @@ impl SqliteBoardRepository {
         run_id: &str,
         lease_epoch: u64,
         now: u64,
+    ) -> Result<WorkflowTransitionResult, RepositoryError> {
+        self.record_invalid_reviewer_output_with_diagnostic(run_id, lease_epoch, now, "")
+    }
+
+    pub fn record_invalid_reviewer_output_with_diagnostic(
+        &self,
+        run_id: &str,
+        lease_epoch: u64,
+        now: u64,
+        diagnostic: &str,
     ) -> Result<WorkflowTransitionResult, RepositoryError> {
         let mut connection = self.connection_guard()?;
         let tx = connection.transaction()?;
@@ -809,7 +867,8 @@ impl SqliteBoardRepository {
                 &format!("invalid-review:{}:{}", run.id, run.decision_repair_attempts),
                 serde_json::json!({
                     "kind": "decision_repair",
-                    "attempt": run.decision_repair_attempts
+                    "attempt": run.decision_repair_attempts,
+                    "diagnostic": diagnostic
                 }),
                 now,
             ),
@@ -817,8 +876,9 @@ impl SqliteBoardRepository {
         .0;
         if circuit.is_some() {
             tx.execute(
-                "DELETE FROM worktree_leases WHERE worktree_id = ?1 AND run_id = ?2",
-                params![worktree_id, run_id],
+                "DELETE FROM worktree_leases
+                 WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3",
+                params![worktree_id, run_id, lease.lease_epoch],
             )?;
         }
         bump_revision(&tx)?;
@@ -884,27 +944,33 @@ impl SqliteBoardRepository {
         let limit = query
             .limit
             .unwrap_or(DEFAULT_COMM_LIMIT)
-            .clamp(1, MAX_COMM_LIMIT) as usize;
-        let mut statement = connection.prepare(
+            .clamp(1, MAX_COMM_LIMIT);
+        let mut sql = String::from(
             "SELECT comm_id, run_id, issue_id, from_actor, to_actor, edge_type,
                     loop_index, delivery_status, idempotency_key, payload_json,
                     created_at, delivered_at
-             FROM bot_comms ORDER BY created_at DESC, comm_id DESC",
-        )?;
-        let mut comms = statement
-            .query_map([], read_comm)?
+             FROM bot_comms",
+        );
+        let mut clauses = Vec::new();
+        let mut values = Vec::<SqlValue>::new();
+        if let Some(run_id) = &query.run_id {
+            clauses.push("run_id = ?");
+            values.push(SqlValue::Text(run_id.clone()));
+        }
+        if let Some(issue_id) = &query.issue_id {
+            clauses.push("issue_id = ?");
+            values.push(SqlValue::Text(issue_id.clone()));
+        }
+        if !clauses.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&clauses.join(" AND "));
+        }
+        sql.push_str(" ORDER BY created_at DESC, comm_id DESC LIMIT ?");
+        values.push(SqlValue::Integer(limit as i64));
+        let mut statement = connection.prepare(&sql)?;
+        let comms = statement
+            .query_map(params_from_iter(values), read_comm)?
             .collect::<Result<Vec<_>, _>>()?;
-        comms.retain(|comm| {
-            query
-                .run_id
-                .as_deref()
-                .is_none_or(|run_id| comm.run_id == run_id)
-                && query
-                    .issue_id
-                    .as_deref()
-                    .is_none_or(|issue_id| comm.issue_id == issue_id)
-        });
-        comms.truncate(limit);
         let mut policy_statement = connection.prepare(
             "SELECT from_role, to_role, edge_type, allowed, updated_at
              FROM bot_comm_policies ORDER BY from_role, to_role, edge_type",
@@ -941,6 +1007,7 @@ impl SqliteBoardRepository {
             .max(0) as u64;
         Ok(BotCommsSnapshot {
             revision,
+            seq: 0,
             comms,
             policies,
             runs,
@@ -967,9 +1034,10 @@ impl SqliteBoardRepository {
                 .collect::<Result<Vec<_>, _>>()?
         };
         let mut comms = Vec::new();
+        let mut changed = false;
         for lease in leases {
-            if let (Some(pid), Some(started)) = (lease.child_pid, lease.child_start_ts)
-                && !stop_child(pid, started)
+            if let Some(pid) = lease.child_pid
+                && !stop_child(pid, lease.child_start_ts.unwrap_or(0))
             {
                 continue;
             }
@@ -990,7 +1058,14 @@ impl SqliteBoardRepository {
                 params![now, lease.worktree_id],
             )?;
             let run = read_run(&tx, &lease.run_id)?;
-            if let Some(mut run) = run {
+            if let Some(mut run) = run
+                && matches!(
+                    run.status,
+                    WorkflowRunStatus::Queued
+                        | WorkflowRunStatus::Running
+                        | WorkflowRunStatus::WaitingApproval
+                )
+            {
                 run.status = WorkflowRunStatus::Interrupted;
                 run.pause_reason = Some("ORPHAN_RECOVERED".into());
                 run.updated_at = now;
@@ -1020,8 +1095,59 @@ impl SqliteBoardRepository {
                 "DELETE FROM worktree_leases WHERE worktree_id = ?1 AND lease_epoch = ?2",
                 params![lease.worktree_id, lease.lease_epoch],
             )?;
+            changed = true;
         }
-        if !comms.is_empty() {
+        let orphan_run_ids = {
+            let mut statement = tx.prepare(
+                "SELECT run.id
+                 FROM workflow_runs run
+                 WHERE run.status = 'RUNNING'
+                   AND NOT EXISTS (
+                       SELECT 1 FROM worktree_leases lease WHERE lease.run_id = run.id
+                   )",
+            )?;
+            statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        for run_id in orphan_run_ids {
+            let Some(mut run) = read_run(&tx, &run_id)? else {
+                continue;
+            };
+            run.status = WorkflowRunStatus::Interrupted;
+            run.pause_reason = Some("ORPHAN_RECOVERED".into());
+            run.updated_at = now;
+            update_run(&tx, &run)?;
+            let comm = insert_bot_comm(
+                &tx,
+                system_comm(
+                    &run,
+                    "HUMAN",
+                    &format!("orphan-run:{daemon_instance_id}:{run_id}"),
+                    serde_json::json!({
+                        "kind": "orphan_run_recovered",
+                        "runId": run_id,
+                        "autoRestarted": false
+                    }),
+                    now,
+                ),
+            )?
+            .0;
+            comms.push(comm);
+            changed = true;
+        }
+        changed |= tx.execute(
+            "UPDATE attempts
+             SET status = 'INTERRUPTED', ended_at = ?1,
+                 summary = CASE WHEN summary = '' THEN 'daemon restarted' ELSE summary END
+             WHERE status = 'Running'
+               AND NOT EXISTS (
+                   SELECT 1 FROM worktree_leases lease
+                   WHERE lease.worktree_id = attempts.worktree_id
+               )",
+            params![now],
+        )? > 0;
+        if changed {
             bump_revision(&tx)?;
         }
         tx.commit()?;
@@ -1411,6 +1537,17 @@ fn strip_terminal_control(value: &str) -> String {
                         break;
                     }
                 }
+            } else if chars.peek().is_some_and(|next| *next == ']') {
+                chars.next();
+                while let Some(next) = chars.next() {
+                    if next == '\u{7}' {
+                        break;
+                    }
+                    if next == '\u{1b}' && chars.peek().is_some_and(|end| *end == '\\') {
+                        chars.next();
+                        break;
+                    }
+                }
             } else {
                 chars.next();
             }
@@ -1448,8 +1585,8 @@ fn clear_git_index_lock(worktree: &Path) {
     };
     if let Some(git_dir) = git_dir {
         let lock = git_dir.join("index.lock");
-        if lock.is_file() {
-            let _ = fs::remove_file(lock);
+        if fs::symlink_metadata(&lock).is_ok_and(|metadata| metadata.file_type().is_file()) {
+            let _ = fs::remove_file(&lock);
         }
     }
 }
@@ -1579,6 +1716,7 @@ mod tests {
                     base_sha: "base".into(),
                     diff_sha: diff.into(),
                     exit_code: 0,
+                    stderr_tail: String::new(),
                     now,
                 })
                 .unwrap()
@@ -1636,10 +1774,125 @@ mod tests {
                 base_sha: "base".into(),
                 diff_sha: "diff".into(),
                 exit_code: 0,
+                stderr_tail: String::new(),
                 now: 2_000,
             })
             .unwrap_err();
         assert!(matches!(error, RepositoryError::StaleLease));
+    }
+
+    #[test]
+    fn lease_renewal_skips_a_dead_child() {
+        let fixture = Fixture::new("dead-renewal");
+        let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+        fixture
+            .repository
+            .attach_lease_child(
+                "worktree-1",
+                &dispatch.run.id,
+                dispatch.lease.lease_epoch,
+                4242,
+                None,
+                1_100,
+            )
+            .unwrap();
+        assert_eq!(
+            fixture
+                .repository
+                .renew_daemon_leases_checked("daemon-a", 5_000, 30, |_| false)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            fixture
+                .repository
+                .renew_daemon_leases_checked("daemon-a", 5_000, 30, |pid| pid == 4242)
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn max_loops_is_bounded_for_server_dispatch() {
+        let fixture = Fixture::new("max-loops-validation");
+        for max_loops in [0, 13] {
+            let error = fixture
+                .repository
+                .dispatch_workflow(&WorkflowDispatch {
+                    run_id: String::new(),
+                    issue_id: "issue-1".into(),
+                    task_id: "task-1".into(),
+                    worktree_id: "worktree-1".into(),
+                    daemon_instance_id: "daemon-a".into(),
+                    budgets: crate::automation::WorkflowBudgets {
+                        max_loops,
+                        ..Default::default()
+                    },
+                    child_pid: None,
+                    child_start_ts: None,
+                    now: 1_000,
+                })
+                .unwrap_err();
+            assert!(matches!(error, RepositoryError::Invalid(_)));
+        }
+    }
+
+    #[test]
+    fn startup_recovery_interrupts_runs_without_a_lease() {
+        let fixture = Fixture::new("lease-less-run");
+        let dispatch = fixture.dispatch("daemon-before-crash", 3, 1_000);
+        fixture
+            .repository
+            .release_worktree_lease(
+                "worktree-1",
+                &dispatch.run.id,
+                dispatch.lease.lease_epoch,
+                1_100,
+            )
+            .unwrap();
+        let comms = fixture
+            .repository
+            .recover_orphan_leases("daemon-after-restart", 2_000, |_, _| true)
+            .unwrap();
+        assert_eq!(comms.len(), 1);
+        let snapshot = fixture
+            .repository
+            .list_bot_comms(&BotCommsQuery::default())
+            .unwrap();
+        assert_eq!(snapshot.runs[0].status, WorkflowRunStatus::Interrupted);
+        assert_eq!(
+            snapshot.runs[0].pause_reason.as_deref(),
+            Some("ORPHAN_RECOVERED")
+        );
+    }
+
+    #[test]
+    fn startup_recovery_calls_stop_child_when_platform_start_time_is_unknown() {
+        let fixture = Fixture::new("unknown-start-time");
+        let dispatch = fixture.dispatch("daemon-before-crash", 3, 1_000);
+        fixture
+            .repository
+            .attach_lease_child(
+                "worktree-1",
+                &dispatch.run.id,
+                dispatch.lease.lease_epoch,
+                4242,
+                None,
+                1_100,
+            )
+            .unwrap();
+        let observed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_seen = std::sync::Arc::clone(&observed);
+        fixture
+            .repository
+            .recover_orphan_leases("daemon-after-restart", 2_000, move |pid, started| {
+                assert_eq!(pid, 4242);
+                assert_eq!(started, 0);
+                stop_seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                false
+            })
+            .unwrap();
+        assert!(observed.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]
@@ -1813,7 +2066,7 @@ mod tests {
                 delivery_status: BotCommDeliveryStatus::Queued,
                 idempotency_key: "manual-comm".into(),
                 payload_json: serde_json::json!({
-                    "summary": "\u{1b}[31mred\u{1b}[0m"
+                    "summary": "\u{1b}[31mred\u{1b}[0m\u{1b}]0;title\u{7}ok\u{1b}]8;;link\u{1b}\\end"
                 })
                 .to_string(),
                 created_at: 2_000,

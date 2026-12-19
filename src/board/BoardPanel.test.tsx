@@ -13,6 +13,7 @@ import BoardPanel from "./BoardPanel";
 
 type BoardChangedPayload = {
   revision?: number | null;
+  seq?: number | null;
   resync?: boolean;
 };
 type BoardChangedHandler = (event: { payload: BoardChangedPayload }) => void;
@@ -35,6 +36,7 @@ const draft = {
   outputDir: ".",
 };
 const snapshot = {
+  revision: 1,
   schemaVersion: 1,
   tasks: [
     {
@@ -113,6 +115,7 @@ const inProgressSnapshot = {
   ],
 };
 const emptySnapshot = {
+  revision: 1,
   schemaVersion: 1,
   tasks: [{ ...snapshot.tasks[0], status: "Todo", activeAttemptId: null }],
   worktrees: [],

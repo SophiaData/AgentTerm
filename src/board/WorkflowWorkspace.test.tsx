@@ -20,6 +20,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
 
 const board: BoardSnapshot = {
+  revision: 2,
   schemaVersion: 2,
   tasks: [
     {
@@ -61,6 +62,7 @@ const policy: BotCommPolicy = {
 
 const automation: BotCommsSnapshot = {
   revision: 2,
+  seq: 1,
   comms: [],
   policies: [policy],
   runs: [
@@ -86,9 +88,18 @@ const automation: BotCommsSnapshot = {
   ],
 };
 
+let listeners: Record<string, Array<(event: { payload: unknown }) => void>> =
+  {};
+
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.listen.mockResolvedValue(() => undefined);
+  listeners = {};
+  mocks.listen.mockImplementation(
+    async (name: string, handler: (event: { payload: unknown }) => void) => {
+      listeners[name] = [...(listeners[name] ?? []), handler];
+      return () => undefined;
+    },
+  );
   mocks.invoke.mockImplementation(
     (command: string, args?: Record<string, unknown>) => {
       if (command === "board_snapshot") return Promise.resolve(board);
@@ -147,5 +158,63 @@ describe("WorkflowWorkspace", () => {
         },
       }),
     );
+  });
+
+  it("debounces board reloads and updates bot comms without reloading the board", async () => {
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    expect(await screen.findByText(/MAX_LOOPS/)).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        mocks.invoke.mock.calls.filter(
+          ([command]) => command === "board_snapshot",
+        ),
+      ).toHaveLength(1),
+    );
+
+    const appended = {
+      revision: 3,
+      seq: 2,
+      resync: false,
+      comm: {
+        commId: "comm-1",
+        runId: "run-1",
+        issueId: "task-1",
+        fromActor: "CODER",
+        toActor: "REVIEWER_SNAPSHOT",
+        edgeType: "review_loop",
+        loopIndex: 1,
+        deliveryStatus: "DELIVERED",
+        idempotencyKey: "key",
+        payloadJson: "{}",
+        createdAt: 1,
+        deliveredAt: 1,
+      },
+    };
+    const emit = (name: string, payload: unknown) => {
+      for (const handler of listeners[name] ?? []) handler({ payload });
+    };
+    emit("bot_comms:appended", appended);
+    emit("board:changed", { revision: 3, resync: false });
+    emit("workflow:changed", { revision: 3, resync: false });
+    emit("board:changed", { revision: 4, resync: false });
+
+    await waitFor(() =>
+      expect(
+        mocks.invoke.mock.calls.filter(
+          ([command]) => command === "board_snapshot",
+        ),
+      ).toHaveLength(2),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(
+      mocks.invoke.mock.calls.filter(
+        ([command]) => command === "board_snapshot",
+      ),
+    ).toHaveLength(2);
+    expect(
+      mocks.invoke.mock.calls.filter(
+        ([command]) => command === "bot_comms_list",
+      ),
+    ).toHaveLength(2);
   });
 });

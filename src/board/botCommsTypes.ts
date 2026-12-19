@@ -56,11 +56,33 @@ export type BotCommPolicy = {
   updatedAt: number;
 };
 
+export type WorktreeLease = {
+  worktreeId: string;
+  issueId: string;
+  runId: string;
+  leaseEpoch: number;
+  ownerRole: "CODER" | "REVIEWER_SNAPSHOT" | "HUMAN";
+  daemonInstanceId: string;
+  childPid: number | null;
+  childStartTs: number | null;
+  acquiredAt: number;
+  heartbeatAt: number;
+  expiresAt: number;
+};
+
 export type BotCommsSnapshot = {
   revision: number;
+  seq: number;
   comms: BotComm[];
   policies: BotCommPolicy[];
   runs: WorkflowRun[];
+};
+
+export type WorkflowDispatchResult = {
+  run: WorkflowRun;
+  lease: WorktreeLease;
+  created: boolean;
+  comms: BotComm[];
 };
 
 export type BotCommsQuery = {

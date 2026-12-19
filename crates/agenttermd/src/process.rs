@@ -5,6 +5,7 @@ use std::process::{Child, Command};
 pub struct ManagedChild {
     child: Child,
     start_ts: Option<u64>,
+    reaped: bool,
     #[cfg(windows)]
     job: JobHandle,
 }
@@ -31,6 +32,7 @@ impl ManagedChild {
         Ok(Self {
             child,
             start_ts,
+            reaped: false,
             #[cfg(windows)]
             job,
         })
@@ -45,21 +47,32 @@ impl ManagedChild {
     }
 
     pub fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
-        self.child.wait()
+        let status = self.child.wait()?;
+        self.reaped = true;
+        Ok(status)
     }
 
     pub fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
-        self.child.try_wait()
+        let status = self.child.try_wait()?;
+        if status.is_some() {
+            self.reaped = true;
+        }
+        Ok(status)
     }
 
     pub fn terminate(&mut self) {
+        if self.reaped {
+            return;
+        }
         #[cfg(windows)]
         unsafe {
             windows_sys::Win32::System::JobObjects::TerminateJobObject(self.job.0, 1);
         }
         #[cfg(unix)]
-        unsafe {
-            libc::kill(-(self.child.id() as i32), libc::SIGKILL);
+        if valid_process_group_id(self.child.id()) {
+            unsafe {
+                libc::kill(-(self.child.id() as i32), libc::SIGKILL);
+            }
         }
         #[cfg(not(any(unix, windows)))]
         {
@@ -70,8 +83,18 @@ impl ManagedChild {
 
 impl Drop for ManagedChild {
     fn drop(&mut self) {
-        self.terminate();
-        let _ = self.child.wait();
+        if self.reaped {
+            return;
+        }
+        match self.child.try_wait() {
+            Ok(Some(_)) => self.reaped = true,
+            Ok(None) => {
+                self.terminate();
+                let _ = self.child.wait();
+                self.reaped = true;
+            }
+            Err(_) => {}
+        }
     }
 }
 
@@ -167,7 +190,7 @@ pub fn stop_orphan(pid: u32, start_ts: u64) -> bool {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    if !process_group_alive(pid) {
+    if !valid_process_group_id(pid) || !process_group_alive(pid) {
         return true;
     }
     if start_ts != 0
@@ -202,7 +225,7 @@ pub fn stop_orphan(_: u32, _: u64) -> bool {
 }
 
 #[cfg(windows)]
-fn process_alive(pid: u32) -> bool {
+pub(crate) fn process_alive(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -248,22 +271,27 @@ fn process_start_ts(pid: u32) -> Option<u64> {
         .and_then(|millis| millis.checked_sub(11_644_473_600_000))
 }
 
-#[cfg(all(unix, target_os = "linux"))]
-fn process_alive(pid: u32) -> bool {
-    let result = unsafe { libc::kill(pid as i32, 0) };
-    result == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
-fn process_alive(pid: u32) -> bool {
+#[cfg(unix)]
+pub(crate) fn process_alive(pid: u32) -> bool {
+    if !valid_process_group_id(pid) {
+        return false;
+    }
     let result = unsafe { libc::kill(pid as i32, 0) };
     result == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 #[cfg(unix)]
 fn process_group_alive(pid: u32) -> bool {
+    if !valid_process_group_id(pid) {
+        return false;
+    }
     let result = unsafe { libc::kill(-(pid as i32), 0) };
     result == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(unix)]
+fn valid_process_group_id(pid: u32) -> bool {
+    pid != 0 && pid <= i32::MAX as u32
 }
 
 #[cfg(all(unix, target_os = "linux"))]

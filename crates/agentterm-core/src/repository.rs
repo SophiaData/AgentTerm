@@ -205,6 +205,8 @@ pub struct ReviewComment {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct BoardSnapshot {
+    #[serde(default)]
+    pub revision: u64,
     pub schema_version: u32,
     pub tasks: Vec<BoardTask>,
     pub worktrees: Vec<WorktreeRecord>,
@@ -1263,6 +1265,15 @@ fn read_snapshot(connection: &Connection) -> Result<BoardSnapshot, RepositoryErr
         })
         .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())?;
     Ok(BoardSnapshot {
+        revision: connection
+            .query_row(
+                "SELECT value FROM repository_meta WHERE key = 'board_revision'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .unwrap_or(0)
+            .max(0) as u64,
         schema_version: SCHEMA_VERSION as u32,
         tasks,
         worktrees,

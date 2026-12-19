@@ -65,6 +65,7 @@ export type ReviewComment = {
 };
 
 export type BoardSnapshot = {
+  revision: number;
   schemaVersion: number;
   tasks: BoardTask[];
   worktrees: WorktreeRecord[];

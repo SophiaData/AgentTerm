@@ -22,6 +22,7 @@ const BOARD_STATUSES: BoardStatus[] = [
 
 type BoardChangedPayload = {
   revision?: number | null;
+  seq?: number | null;
   resync?: boolean;
 };
 

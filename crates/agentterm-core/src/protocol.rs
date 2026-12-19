@@ -113,20 +113,12 @@ pub fn error(code: &str, message: impl Into<String>, retryable: bool) -> RpcErro
     }
 }
 
-pub fn board_changed(revision: u64) -> RpcEvent {
-    board_changed_seq(revision, revision)
-}
-
 pub fn board_changed_seq(revision: u64, seq: u64) -> RpcEvent {
     RpcEvent {
         jsonrpc: "2.0".to_string(),
         method: BOARD_CHANGED.to_string(),
         params: serde_json::json!({ "revision": revision, "seq": seq }),
     }
-}
-
-pub fn workflow_changed(revision: u64) -> RpcEvent {
-    workflow_changed_seq(revision, revision)
 }
 
 pub fn workflow_changed_seq(revision: u64, seq: u64) -> RpcEvent {

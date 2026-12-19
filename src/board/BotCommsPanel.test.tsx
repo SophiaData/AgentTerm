@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import BotCommsPanel from "./BotCommsPanel";
 import type {
@@ -33,6 +39,7 @@ const initialComm: BotComm = {
 
 const snapshot: BotCommsSnapshot = {
   revision: 2,
+  seq: 10,
   comms: [initialComm],
   policies: [],
   runs: [],
@@ -40,6 +47,14 @@ const snapshot: BotCommsSnapshot = {
 
 let appendedHandler:
   ((event: { payload: BotCommsAppendedEvent }) => void) | null = null;
+
+function appended(
+  seq: number,
+  comm: BotComm,
+  revision = seq,
+): BotCommsAppendedEvent {
+  return { revision, seq, resync: false, comm };
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -66,11 +81,7 @@ describe("BotCommsPanel", () => {
     });
 
     appendedHandler?.({
-      payload: {
-        revision: 3,
-        seq: 4,
-        resync: false,
-        comm: {
+      payload: appended(11, {
           ...initialComm,
           commId: "comm-2",
           fromActor: "REVIEWER_SNAPSHOT",
@@ -81,13 +92,110 @@ describe("BotCommsPanel", () => {
             kind: "request_changes",
             summary: "需要修改",
           }),
-        },
-      },
+        }),
     });
 
     expect(await screen.findByText("REVIEWER_SNAPSHOT → CODER")).toBeTruthy();
     expect(screen.getByText("BLOCKED_POLICY")).toBeTruthy();
     expect(screen.getByText("Loop 2")).toBeTruthy();
-    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(1));
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("deduplicates comm ids and sorts by time then comm id", async () => {
+    render(<BotCommsPanel />);
+    expect(await screen.findByText("CODER → REVIEWER_SNAPSHOT")).toBeTruthy();
+
+    const commZ: BotComm = {
+      ...initialComm,
+      commId: "comm-z",
+      fromActor: "Z_ACTOR",
+      toActor: "CODER",
+      createdAt: 3_000,
+      payloadJson: JSON.stringify({ kind: "comm-z" }),
+    };
+    const commA: BotComm = {
+      ...commZ,
+      commId: "comm-a",
+      fromActor: "A_ACTOR",
+      payloadJson: JSON.stringify({ kind: "comm-a" }),
+    };
+    appendedHandler?.({ payload: appended(11, commZ) });
+    appendedHandler?.({ payload: appended(12, { ...commZ, loopIndex: 3 }) });
+    appendedHandler?.({ payload: appended(13, commA) });
+
+    await waitFor(() => expect(screen.getByText("comm-a")).toBeTruthy());
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+    expect(
+      screen
+        .getAllByRole("listitem")
+        .map((item) => item.querySelector("p")?.textContent),
+    ).toEqual(["comm-z", "comm-a", "review_request"]);
+  });
+
+  it("buffers increments until the initial snapshot arrives", async () => {
+    let resolveLoad: (value: BotCommsSnapshot) => void = () => undefined;
+    mocks.invoke.mockReturnValueOnce(
+      new Promise<BotCommsSnapshot>((resolve) => {
+        resolveLoad = resolve;
+      }),
+    );
+    render(<BotCommsPanel />);
+
+    await waitFor(() => expect(appendedHandler).not.toBeNull());
+    appendedHandler?.({
+      payload: appended(11, {
+        ...initialComm,
+        commId: "comm-buffered",
+        fromActor: "BUFFERED_ACTOR",
+        toActor: "CODER",
+      }),
+    });
+    await act(async () => {
+      resolveLoad(snapshot);
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByText("BUFFERED_ACTOR → CODER")).toBeTruthy();
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("reloads after a sequence gap", async () => {
+    mocks.invoke
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce({ ...snapshot, seq: 12 });
+    render(<BotCommsPanel />);
+    expect(await screen.findByText("CODER → REVIEWER_SNAPSHOT")).toBeTruthy();
+
+    appendedHandler?.({
+      payload: appended(
+        12,
+        { ...initialComm, commId: "comm-gap", fromActor: "GAP_ACTOR" },
+        3,
+      ),
+    });
+
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(2));
+  });
+
+  it("resets the sequence baseline on resync", async () => {
+    mocks.invoke
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce({ ...snapshot, revision: 4, seq: 20 });
+    render(<BotCommsPanel />);
+    expect(await screen.findByText("CODER → REVIEWER_SNAPSHOT")).toBeTruthy();
+
+    appendedHandler?.({
+      payload: { revision: 4, seq: null, resync: true, comm: null },
+    });
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(2));
+    appendedHandler?.({
+      payload: appended(
+        21,
+        { ...initialComm, commId: "comm-after-resync", fromActor: "AFTER_RESYNC" },
+        5,
+      ),
+    });
+    expect(await screen.findByText("AFTER_RESYNC → REVIEWER_SNAPSHOT")).toBeTruthy();
+    expect(mocks.invoke).toHaveBeenCalledTimes(2);
   });
 });
