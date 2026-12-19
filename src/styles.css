@@ -6851,6 +6851,10 @@ kbd {
   display: none;
 }
 
+.at-review-shell[data-panes="comms"] .at-review-secondary {
+  border-left: 0;
+}
+
 .at-review-shell[data-tab="split"] .at-review-panes {
   grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
 }
@@ -7339,6 +7343,15 @@ kbd {
   .at-review-shell[data-tab] .at-review-primary,
   .at-review-shell[data-tab] .at-review-secondary {
     display: block;
+  }
+
+  .at-review-shell[data-panes="primary"] .at-review-panes,
+  .at-review-shell[data-panes="comms"] .at-review-panes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .at-review-shell[data-panes="comms"] .at-review-secondary {
+    border-left: 0;
   }
 
   .at-review-secondary {

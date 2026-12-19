@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PRODUCT_NAME } from "./meta";
 import { loadStoredLayout, saveStoredLayout } from "./layout";
 import {
@@ -72,6 +72,7 @@ function DesktopApp() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [worktreeOpen, setWorktreeOpen] = useState(false);
+  const [botCommsOpen, setBotCommsOpen] = useState(false);
   const [worktreeTarget, setWorktreeTarget] =
     useState<WorktreeReviewTarget | null>(null);
   const [worktreeReturnsToBoard, setWorktreeReturnsToBoard] = useState(false);
@@ -152,8 +153,9 @@ function DesktopApp() {
     () => launcher.sessions.filter((s) => s.statusUnknown).length,
     [launcher.sessions],
   );
+  const hasFileProject = Boolean(fileProject);
   const hasSidePanel =
-    worktreeOpen || remoteOpen || (filesOpen && !!fileProject);
+    worktreeOpen || remoteOpen || (filesOpen && hasFileProject);
   const historyReloaded = useRef(false);
   const autoRestoreAttempted = useRef(false);
   const closeTriggerFocus = useRef<HTMLElement | null>(null);
@@ -192,6 +194,9 @@ function DesktopApp() {
   useEffect(() => {
     applyDocumentTheme(themeId);
   }, [themeId]);
+  useEffect(() => {
+    if (activeSpace !== "workflow" || hasSidePanel) setBotCommsOpen(false);
+  }, [activeSpace, hasSidePanel]);
   function selectTheme(nextTheme: ThemeId) {
     setThemeId(nextTheme);
     saveStoredTheme(nextTheme);
@@ -545,34 +550,39 @@ function DesktopApp() {
       : [activeSpaceMeta.label, activeSpaceMeta.description];
   const branchLabel = worktreeTarget?.branch ?? null;
 
-  function toggleSidebar() {
+  const toggleSidebar = useCallback(() => {
     if (narrowLayout) {
       setSidebarOpen((open) => !open);
       return;
     }
     setSidebarCollapsed((collapsed) => !collapsed);
-  }
+  }, [narrowLayout]);
 
-  function closeAllRightPanels() {
+  const closeAllRightPanels = useCallback(() => {
     setFilesOpen(false);
     setWorktreeOpen(false);
     setWorktreeTarget(null);
     setWorktreeReturnsToBoard(false);
     setRemoteOpen(false);
-  }
+    setBotCommsOpen(false);
+  }, []);
 
-  function toggleRightDrawer() {
+  const toggleRightDrawer = useCallback(() => {
     if (hasSidePanel) {
       closeAllRightPanels();
       return;
     }
-    if (!fileProject) return;
+    if (activeSpace === "workflow") {
+      setBotCommsOpen((open) => !open);
+      return;
+    }
+    if (!hasFileProject) return;
     setWorktreeTarget(null);
     setWorktreeReturnsToBoard(false);
     setWorktreeOpen(true);
     setFilesOpen(false);
     setRemoteOpen(false);
-  }
+  }, [activeSpace, closeAllRightPanels, hasFileProject, hasSidePanel]);
 
   function openRemoteDrawer() {
     setRemoteOpen(true);
@@ -869,7 +879,7 @@ function DesktopApp() {
         ) : null
       }
       secondaryPanel={<BotCommsPanel />}
-      rightDrawerOpen={hasSidePanel}
+      rightDrawerOpen={hasSidePanel || botCommsOpen}
       onToggleRightDrawer={toggleRightDrawer}
       onCloseRightDrawer={closeAllRightPanels}
       activeSessions={runningCount}

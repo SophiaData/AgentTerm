@@ -246,6 +246,19 @@ describe("App interactions", () => {
       }),
     ).toBeTruthy();
     expect(await screen.findByText("还没有可展示的工作流")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "打开右侧抽屉" }));
+    expect(
+      screen.getByRole("complementary", { name: "右侧审阅抽屉" }),
+    ).toBeTruthy();
+    expect(await screen.findByText("最近通信审计")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByRole("complementary", { name: "右侧审阅抽屉" }),
+    ).toBeNull();
+    await user.keyboard("d");
+    expect(
+      screen.getByRole("complementary", { name: "右侧审阅抽屉" }),
+    ).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: /Inbox：/ }));
     expect(screen.getByText("这里将汇总需要你决定的事项")).toBeTruthy();

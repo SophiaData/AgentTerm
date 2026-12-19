@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { isEditableTarget, isImeComposing } from "../keyboard";
 import { THEMES, getThemePreset, type ThemeId } from "../theme";
 
@@ -151,19 +158,13 @@ export default function AppShell({
     typeof navigator !== "undefined" &&
     /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
 
-  function openPalette(title = "Command Palette") {
+  const openPalette = useCallback((title = "Command Palette") => {
     setPaletteTitle(title);
     setQuery("");
     setThemeMenuOpen(false);
     setSettingsOpen(false);
     setPaletteOpen(true);
-  }
-
-  function closeOverlays() {
-    setPaletteOpen(false);
-    setThemeMenuOpen(false);
-    setSettingsOpen(false);
-  }
+  }, []);
 
   useEffect(() => {
     if (!paletteOpen) return;
@@ -188,9 +189,19 @@ export default function AppShell({
         return;
       }
       if (event.key === "Escape") {
-        if (paletteOpen || themeMenuOpen || settingsOpen || rightDrawerOpen) {
+        if (paletteOpen) {
           event.preventDefault();
-          closeOverlays();
+          setPaletteOpen(false);
+          return;
+        }
+        if (themeMenuOpen || settingsOpen) {
+          event.preventDefault();
+          setThemeMenuOpen(false);
+          setSettingsOpen(false);
+          return;
+        }
+        if (rightDrawerOpen) {
+          event.preventDefault();
           onCloseRightDrawer();
         }
         return;
@@ -214,7 +225,16 @@ export default function AppShell({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  }, [
+    openPalette,
+    onCloseRightDrawer,
+    onToggleRightDrawer,
+    onToggleSidebar,
+    paletteOpen,
+    rightDrawerOpen,
+    settingsOpen,
+    themeMenuOpen,
+  ]);
 
   const filteredCommands = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -233,6 +253,21 @@ export default function AppShell({
 
   const theme = getThemePreset(themeId);
   const showSidebar = narrowSidebar ? sidebarOpen : !sidebarCollapsed;
+  const hasPrimaryDrawer = Boolean(rightDrawer);
+  const hasSecondaryDrawer = Boolean(secondaryPanel);
+  const drawerVisible =
+    (hasPrimaryDrawer || hasSecondaryDrawer) && rightDrawerOpen;
+  const activeReviewTab = !hasPrimaryDrawer
+    ? "comms"
+    : hasSecondaryDrawer
+      ? reviewTab
+      : "diff";
+  const reviewPanes =
+    hasPrimaryDrawer && hasSecondaryDrawer
+      ? "split"
+      : hasPrimaryDrawer
+        ? "primary"
+        : "comms";
 
   return (
     <div
@@ -449,7 +484,7 @@ export default function AppShell({
                 type="button"
                 aria-pressed={showSidebar}
                 aria-label={showSidebar ? "收起上下文侧栏" : "展开上下文侧栏"}
-                title={`${shortcutLabel("C", mac)} · 切换上下文侧栏`}
+                title="C · 切换上下文侧栏"
                 onClick={onToggleSidebar}
               >
                 Context
@@ -458,7 +493,7 @@ export default function AppShell({
                 type="button"
                 aria-pressed={rightDrawerOpen}
                 aria-label={rightDrawerOpen ? "关闭右侧抽屉" : "打开右侧抽屉"}
-                title={`${shortcutLabel("D", mac)} · 切换右侧抽屉`}
+                title="D · 切换右侧抽屉"
                 onClick={onToggleRightDrawer}
               >
                 Review
@@ -485,26 +520,33 @@ export default function AppShell({
 
         <div className="at-shell-body">
           <main className="at-main-view">{children}</main>
-          {rightDrawer && rightDrawerOpen ? (
+          {drawerVisible ? (
             <aside className="at-right-drawer" aria-label="右侧审阅抽屉">
-              <div className="at-review-shell" data-tab={reviewTab}>
+              <div
+                className="at-review-shell"
+                data-tab={activeReviewTab}
+                data-panes={reviewPanes}
+              >
                 <div
                   className="at-review-tabs"
                   role="tablist"
                   aria-label="右侧审阅视图"
                 >
-                  {(
-                    [
-                      ["diff", "Diff"],
-                      ["comms", "Bot Comms"],
-                      ["split", "Split"],
-                    ] as const
+                  {(hasPrimaryDrawer
+                    ? hasSecondaryDrawer
+                      ? ([
+                          ["diff", "Diff"],
+                          ["comms", "Bot Comms"],
+                          ["split", "Split"],
+                        ] as const)
+                      : ([["diff", "Diff"]] as const)
+                    : ([["comms", "Bot Comms"]] as const)
                   ).map(([id, label]) => (
                     <button
                       key={id}
                       type="button"
                       role="tab"
-                      aria-selected={reviewTab === id}
+                      aria-selected={activeReviewTab === id}
                       onClick={() => setReviewTab(id)}
                     >
                       {label}
@@ -512,17 +554,16 @@ export default function AppShell({
                   ))}
                 </div>
                 <div className="at-review-panes">
-                  <div className="at-review-primary" data-pane="diff">
-                    {rightDrawer}
-                  </div>
-                  <div className="at-review-secondary" data-pane="comms">
-                    {secondaryPanel ?? (
-                      <div className="at-compact-empty">
-                        <strong>暂无次面板</strong>
-                        <span>当前入口没有可审计的 Bot 通信。</span>
-                      </div>
-                    )}
-                  </div>
+                  {hasPrimaryDrawer ? (
+                    <div className="at-review-primary" data-pane="diff">
+                      {rightDrawer}
+                    </div>
+                  ) : null}
+                  {hasSecondaryDrawer ? (
+                    <div className="at-review-secondary" data-pane="comms">
+                      {secondaryPanel}
+                    </div>
+                  ) : null}
                 </div>
               </div>
             </aside>
@@ -566,7 +607,13 @@ export default function AppShell({
       </div>
 
       {paletteOpen ? (
-        <div className="at-palette-backdrop" role="presentation">
+        <div
+          className="at-palette-backdrop"
+          role="presentation"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setPaletteOpen(false);
+          }}
+        >
           <section
             className="at-command-palette"
             role="dialog"
@@ -598,6 +645,7 @@ export default function AppShell({
                 if (isImeComposing(event.nativeEvent)) return;
                 if (event.key === "Escape") {
                   event.preventDefault();
+                  event.stopPropagation();
                   setPaletteOpen(false);
                 }
                 if (event.key === "Enter") {

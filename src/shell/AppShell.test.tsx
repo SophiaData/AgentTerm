@@ -61,6 +61,16 @@ describe("AppShell v2", () => {
     expect(topbar.querySelector(".at-command-trigger")).toBeTruthy();
     expect(topbar.querySelector(".at-branch-chip")).toBeTruthy();
     expect(topbar.querySelector(".at-sidebar-toggle")).toBeTruthy();
+    expect(
+      screen
+        .getByRole("button", { name: "收起上下文侧栏" })
+        .getAttribute("title"),
+    ).toBe("C · 切换上下文侧栏");
+    expect(
+      screen
+        .getByRole("button", { name: "打开右侧抽屉" })
+        .getAttribute("title"),
+    ).toBe("D · 切换右侧抽屉");
     expect(screen.getByText("2 个活跃会话")).toBeTruthy();
     expect(screen.getByText("Runtime 在线")).toBeTruthy();
   });
@@ -143,5 +153,68 @@ describe("AppShell v2", () => {
     expect(
       view.container.querySelectorAll(".at-topbar-actions > *"),
     ).toHaveLength(3);
+  });
+
+  it("closes the palette, then menus, then the drawer with one action per Escape", async () => {
+    const onCloseRightDrawer = vi.fn();
+    renderShell({
+      rightDrawerOpen: true,
+      onCloseRightDrawer,
+    });
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    expect(
+      await screen.findByRole("dialog", { name: "Command Palette" }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
+    expect(screen.getByRole("menu", { name: "设置" })).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("menu", { name: "设置" })).toBeTruthy();
+    expect(onCloseRightDrawer).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("menu", { name: "设置" })).toBeNull();
+    expect(onCloseRightDrawer).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onCloseRightDrawer).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the command palette from its backdrop without closing the drawer", async () => {
+    const onCloseRightDrawer = vi.fn();
+    const { view } = renderShell({
+      rightDrawerOpen: true,
+      onCloseRightDrawer,
+    });
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+
+    const backdrop = view.container.querySelector(".at-palette-backdrop");
+    expect(backdrop).toBeTruthy();
+    fireEvent.click(backdrop!);
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(onCloseRightDrawer).not.toHaveBeenCalled();
+  });
+
+  it("defaults to Bot Comms when only the secondary drawer is available", () => {
+    renderShell({
+      activeSpace: "workflow",
+      rightDrawer: undefined,
+      rightDrawerOpen: true,
+    });
+
+    expect(
+      screen.getByRole("complementary", { name: "右侧审阅抽屉" }),
+    ).toBeTruthy();
+    expect(screen.getByText("Bot 通信")).toBeTruthy();
+    expect(
+      screen
+        .getByRole("tab", { name: "Bot Comms" })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(screen.queryByRole("tab", { name: "Diff" })).toBeNull();
   });
 });
