@@ -2,6 +2,7 @@
 
 - 任务：AgentTerm v2.0 PR 2，租约与并发加固、有界自动流转 `review_loop`、Bot Comms 后端与前端联动。
 - 分支：`feat/v2-autoflow-lease-bot-comms`，基于 PR #142 合入后的 `main` 提交 `b18899d`。
+- 当前 PR：<https://github.com/SophiaData/AgentTerm/pull/143>（Draft）。
 - 负责人：主 Agent 单线程实施与自检，未调用子 Agent。
 - 允许修改范围：`crates/agentterm-core`、`crates/agenttermd`、`src-tauri` 的看板/工作流桥接、`src/board` 与相关样式/测试、设计对应架构和状态文档。
 - 权威设计：`docs/design-system.md` v2.0；控制面演进背景见 `docs/decisions/agentterm-control-plane-evolution-rfc.md`。
