@@ -1382,6 +1382,7 @@ export default function TaskWorkbench({
   onRefreshProjects,
   currentSession,
   initialBoardTaskId,
+  boardExpanded = false,
   onBoardTaskSelected,
   onOpenWorktreeReview,
 }: {
@@ -1394,6 +1395,7 @@ export default function TaskWorkbench({
   onRefreshProjects: () => void;
   currentSession: SessionInfo | null;
   initialBoardTaskId?: string | null;
+  boardExpanded?: boolean;
   onBoardTaskSelected?: (taskId: string | null) => void;
   onOpenWorktreeReview: (request: WorktreeReviewRequest) => void;
 }) {
@@ -1621,6 +1623,7 @@ export default function TaskWorkbench({
         projects={projects}
         draft={draft}
         initialSelectedTaskId={initialBoardTaskId}
+        defaultExpanded={boardExpanded}
         onSelectedTaskChange={onBoardTaskSelected}
         onOpenWorktreeReview={onOpenWorktreeReview}
       />

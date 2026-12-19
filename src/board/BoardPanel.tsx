@@ -49,17 +49,21 @@ export default function BoardPanel({
   projects,
   draft,
   initialSelectedTaskId = null,
+  defaultExpanded = false,
   onSelectedTaskChange,
   onOpenWorktreeReview,
 }: {
   projects: Project[];
   draft: PlanInput;
   initialSelectedTaskId?: string | null;
+  defaultExpanded?: boolean;
   onSelectedTaskChange?: (taskId: string | null) => void;
   onOpenWorktreeReview: (request: WorktreeReviewRequest) => void;
 }) {
   const [snapshot, setSnapshot] = useState<BoardSnapshot | null>(null);
-  const [expanded, setExpanded] = useState(Boolean(initialSelectedTaskId));
+  const [expanded, setExpanded] = useState(
+    defaultExpanded || Boolean(initialSelectedTaskId),
+  );
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(
     initialSelectedTaskId,
   );

@@ -14,6 +14,7 @@ import type {
   AcpToolCall,
   AcpUsage,
 } from "./types";
+import { isReactImeComposing } from "../keyboard";
 
 type Props = {
   session: SessionInfo;
@@ -915,6 +916,7 @@ export default function AcpSessionView({
       className="acp-view"
       aria-label="ACP 会话面板"
       onKeyDown={(event) => {
+        if (isReactImeComposing(event)) return;
         if (
           event.key === "Escape" &&
           snapshot.busy &&

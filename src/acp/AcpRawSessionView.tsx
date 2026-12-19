@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { AcpSnapshot } from "./types";
 import type { SessionExit, SessionInfo } from "../terminal/types";
+import { isReactImeComposing } from "../keyboard";
 
 type Props = {
   session: SessionInfo;
@@ -145,6 +146,7 @@ export default function AcpRawSessionView({
           placeholder="发送一轮 ACP prompt；Ctrl/Cmd+Enter 发送"
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
+            if (isReactImeComposing(event)) return;
             if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
               event.preventDefault();
               void send();

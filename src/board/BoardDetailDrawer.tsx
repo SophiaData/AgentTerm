@@ -14,12 +14,9 @@ import type {
 } from "./types";
 import { activeAttemptFor, isAwaitingHumanReview } from "./types";
 import type { WorktreeReviewLocation } from "../worktree/types";
+import { isReactImeComposing } from "../keyboard";
 
 type FormKind = "worktree" | "comment" | "event" | "steer" | null;
-
-function isImeComposing(event: ReactKeyboardEvent<HTMLElement>): boolean {
-  return event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
-}
 
 export default function BoardDetailDrawer({
   task,
@@ -78,7 +75,7 @@ export default function BoardDetailDrawer({
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
     if (
-      isImeComposing(event) &&
+      isReactImeComposing(event) &&
       (event.key === "Enter" || event.key === "Escape")
     ) {
       event.stopPropagation();
