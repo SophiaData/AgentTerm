@@ -182,7 +182,9 @@ pub(crate) fn select_autopilot_target_for(
 }
 
 /// Legacy entry point: no explicit binding, so exactly one dispatchable
-/// candidate must exist in the project.
+/// candidate must exist in the project. Kept for the existing target-selection
+/// regression tests; production paths call `select_autopilot_target_for`.
+#[cfg(test)]
 pub(crate) fn select_autopilot_target(
     board: &agentterm_core::repository::BoardSnapshot,
     project_id: &str,
