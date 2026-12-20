@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 export type ThreadHandoff = {
@@ -26,6 +26,16 @@ function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
+function newDraftKey(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 function timeLabel(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return "时间未知";
   return new Date(value).toLocaleString("zh-CN", { hour12: false });
@@ -47,6 +57,9 @@ export default function ThreadHandoffPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  // A handoff draft keeps one idempotency key across retries; editing a field,
+  // switching the run or succeeding clears it so the next draft is new.
+  const draftKeyRef = useRef<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -81,6 +94,8 @@ export default function ThreadHandoffPanel({
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter(Boolean);
+      const draftKey =
+        draftKeyRef.current ?? (draftKeyRef.current = newDraftKey());
       const created = await invoke<ThreadHandoff>("thread_handoff_create", {
         request: {
           runId,
@@ -88,9 +103,10 @@ export default function ThreadHandoffPanel({
           toActor: "NEXT_THREAD",
           goal: goal.trim(),
           constraints: list,
-          idempotencyKey: `ui-handoff:${runId}:${Date.now()}`,
+          idempotencyKey: `ui-handoff:${runId}:${draftKey}`,
         },
       });
+      draftKeyRef.current = null;
       setFeedback(`已生成 Handoff ${created.handoffId}`);
       setGoal("");
       setConstraints("");
@@ -142,7 +158,10 @@ export default function ThreadHandoffPanel({
               <select
                 aria-label="Handoff 目标 Run"
                 value={runId}
-                onChange={(event) => setRunId(event.target.value)}
+                onChange={(event) => {
+                  setRunId(event.target.value);
+                  draftKeyRef.current = null;
+                }}
               >
                 {runs.length === 0 ? <option value="">尚无 Run</option> : null}
                 {runs.map((run) => (
@@ -157,7 +176,10 @@ export default function ThreadHandoffPanel({
               <input
                 aria-label="Handoff 任务目标"
                 value={goal}
-                onChange={(event) => setGoal(event.target.value)}
+                onChange={(event) => {
+                  setGoal(event.target.value);
+                  draftKeyRef.current = null;
+                }}
               />
             </label>
             <label>
@@ -166,7 +188,10 @@ export default function ThreadHandoffPanel({
                 aria-label="Handoff 未决约束"
                 rows={2}
                 value={constraints}
-                onChange={(event) => setConstraints(event.target.value)}
+                onChange={(event) => {
+                  setConstraints(event.target.value);
+                  draftKeyRef.current = null;
+                }}
               />
             </label>
             <button

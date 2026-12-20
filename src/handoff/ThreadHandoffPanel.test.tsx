@@ -52,4 +52,51 @@ describe("ThreadHandoffPanel", () => {
     ).toBeTruthy();
     expect(screen.getByText("补充测试", { exact: false })).toBeTruthy();
   });
+
+  it("keeps one handoff idempotency key across retries and rotates only after success or edits", async () => {
+    const user = userEvent.setup();
+    let createCalls = 0;
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "thread_handoff_list") return { revision: 3, items: [] };
+      if (command === "thread_handoff_create") {
+        createCalls += 1;
+        if (createCalls === 1) throw new Error("transient");
+        return { ...handoff, handoffId: `handoff:${createCalls}` };
+      }
+      throw new Error(`unexpected command ${command}`);
+    });
+    render(<ThreadHandoffPanel runs={[{ id: "run-1", status: "RUNNING" }]} />);
+    await user.click(
+      screen.getByRole("button", { name: "展开 Thread Handoff" }),
+    );
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("thread_handoff_list", {
+        query: { limit: 50 },
+      }),
+    );
+    await user.type(screen.getByLabelText("Handoff 任务目标"), "补齐 429 退避");
+    const submit = screen.getByRole("button", { name: "生成可审阅 Handoff" });
+    await user.click(submit);
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "transient",
+    );
+    await user.click(submit);
+    await waitFor(() => expect(createCalls).toBe(2));
+    const keys = mocks.invoke.mock.calls
+      .filter(([command]) => command === "thread_handoff_create")
+      .map(([, args]) => args.request.idempotencyKey as string);
+    expect(keys[0]).toMatch(/^ui-handoff:run-1:/);
+    expect(keys[1]).toBe(keys[0]);
+    await screen.findByText(/已生成 Handoff/);
+
+    await user.type(screen.getByLabelText("Handoff 任务目标"), "第二轮交接");
+    await user.click(
+      screen.getByRole("button", { name: "生成可审阅 Handoff" }),
+    );
+    await waitFor(() => expect(createCalls).toBe(3));
+    const afterEdit = mocks.invoke.mock.calls
+      .filter(([command]) => command === "thread_handoff_create")
+      .map(([, args]) => args.request.idempotencyKey as string);
+    expect(afterEdit[2]).not.toBe(keys[0]);
+  });
 });

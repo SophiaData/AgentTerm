@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { BotCommsSnapshot } from "../board/botCommsTypes";
 import type { BoardSnapshot } from "../board/types";
@@ -23,6 +23,18 @@ function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
+function newDraftId(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+type ExecutionDraft = { key: string; taskId: string };
+
 export default function AskOrchestrator({
   projects,
   onClose,
@@ -39,6 +51,9 @@ export default function AskOrchestrator({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  // One idempotency key / task id per parsed plan and draft. Retrying a failed
+  // submit reuses it; only a new parse, an edit or a success rotates it.
+  const draftRef = useRef<ExecutionDraft | null>(null);
 
   useEffect(() => {
     let disposed = false;
@@ -46,11 +61,13 @@ export default function AskOrchestrator({
       .then((snapshot) => {
         if (disposed || !snapshot || !Array.isArray(snapshot.runs)) return;
         setRuns(
-          snapshot.runs.map((run) => ({
-            runId: run.id,
-            status: run.status,
-            title: "",
-          })),
+          snapshot.runs
+            .filter((run) => run.status === "RUNNING")
+            .map((run) => ({
+              runId: run.id,
+              status: run.status,
+              title: "",
+            })),
         );
       })
       .catch(() => undefined);
@@ -70,6 +87,7 @@ export default function AskOrchestrator({
       const next = await invoke<OrchestratorPlan>("orchestrator_plan", {
         request: { input: input.trim(), runs, projects },
       });
+      draftRef.current = { key: newDraftId(), taskId: newDraftId() };
       setPlan(next);
     } catch (cause) {
       setError(errorText(cause));
@@ -84,9 +102,12 @@ export default function AskOrchestrator({
     setBusy(true);
     setError(null);
     setFeedback(null);
+    const draft =
+      draftRef.current ??
+      (draftRef.current = { key: newDraftId(), taskId: newDraftId() });
     try {
       if (plan.intent === "DISPATCH_TASK" && plan.dispatch) {
-        const taskId = crypto.randomUUID();
+        const taskId = draft.taskId;
         const board = await invoke<BoardSnapshot>("board_create_task", {
           task: {
             id: taskId,
@@ -113,7 +134,7 @@ export default function AskOrchestrator({
             runId: plan.interject.runId,
             instruction: plan.interject.instruction,
             mode: plan.interject.mode,
-            idempotencyKey: `orchestrator:${plan.interject.runId}:${Date.now()}`,
+            idempotencyKey: `orchestrator:${plan.interject.runId}:${draft.key}`,
           },
         });
         const message =
@@ -123,6 +144,7 @@ export default function AskOrchestrator({
         setFeedback(message);
         onNotice?.(message);
       }
+      draftRef.current = null;
     } catch (cause) {
       setError(errorText(cause));
     } finally {
@@ -171,9 +193,16 @@ export default function AskOrchestrator({
           placeholder="例如：派发：修复登录页布局回归　或　对 run-123 插话：先补测试再改实现"
           value={input}
           rows={3}
-          onChange={(event) => setInput(event.target.value)}
+          onChange={(event) => {
+            setInput(event.target.value);
+            draftRef.current = null;
+          }}
           onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (
+              event.nativeEvent.isComposing ||
+              event.nativeEvent.keyCode === 229
+            )
+              return;
             if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
               event.preventDefault();
               void parse();
@@ -251,7 +280,11 @@ export default function AskOrchestrator({
             {plan.intent !== "NEEDS_DETAILS" ? (
               <button
                 type="button"
-                className="primary-button"
+                className={
+                  plan.requiresConfirmation
+                    ? "danger-button"
+                    : "at-subtle-button"
+                }
                 disabled={!canExecute}
                 onClick={() => void execute()}
               >
