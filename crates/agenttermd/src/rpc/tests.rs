@@ -66,14 +66,24 @@ fn board_request(board: &BoardService, method: &str, params: serde_json::Value) 
 /// stderr files behind in the shared temp directory.
 struct TempStderrLog(PathBuf);
 
+/// Process-wide sequence so two tests creating a log for the same label within
+/// the same millisecond never race for one file name.
+static STDERR_LOG_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl TempStderrLog {
     fn create(label: &str) -> Self {
+        let sequence = STDERR_LOG_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "agentterm-thread-start-{label}-{}-{}.log",
+            "agentterm-thread-start-{label}-{}-{}-{sequence}.log",
             std::process::id(),
             super::now_millis()
         ));
-        fs::write(&path, b"monitor thread output").unwrap();
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .expect("create a unique temporary stderr log");
+        std::io::Write::write_all(&mut file, b"monitor thread output").unwrap();
         Self(path)
     }
 
@@ -1351,7 +1361,28 @@ fn retained_lease_pause_guidance_matches_the_observed_lease_state() {
         "{}",
         superseded.message
     );
+
+    // A read-back failure is reported as unavailable with storage-focused,
+    // retryable guidance instead of a stale-epoch claim. Closing the board's
+    // write queue makes list_bot_comms return Err, the same Err(_) arm as a
+    // missing or unreadable lease table.
     board.shutdown();
+    let unavailable = board.retained_lease_pause_guidance(&run_id, lease_epoch);
+    assert_eq!(
+        unavailable.state,
+        crate::rpc::workflow::RetainedLeaseState::Unavailable
+    );
+    assert!(unavailable.retryable);
+    assert!(
+        unavailable.message.contains("无法回读租约状态"),
+        "{}",
+        unavailable.message
+    );
+    assert!(
+        unavailable.message.contains("重试 workflow.pause"),
+        "{}",
+        unavailable.message
+    );
 }
 
 #[test]

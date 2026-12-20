@@ -435,6 +435,7 @@ impl BoardService {
                         "component": "rpc.workflow",
                         "runId": run_id,
                         "leaseEpoch": lease_epoch,
+                        "leaseRetained": guidance.state != RetainedLeaseState::SupersededOrMissing,
                         "leaseState": guidance.state.as_str(),
                         "retryable": guidance.retryable,
                         "guidance": guidance.message,

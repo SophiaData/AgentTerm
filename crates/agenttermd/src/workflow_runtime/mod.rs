@@ -309,10 +309,13 @@ pub(crate) fn handle_thread_start_failure(
                     "errorMessage": pause_error.message,
                 })
             );
+            let retained =
+                guidance.state != crate::rpc::workflow::RetainedLeaseState::SupersededOrMissing;
+            let retained_note = if retained { "，租约仍保留" } else { "" };
             protocol::error(
                 "WORKER_TERMINATION_FAILED",
                 format!(
-                    "Coder 监控线程启动失败，且子进程未能确认终止；未能写入暂停状态，租约仍保留：{}（{error}）。{}",
+                    "Coder 监控线程启动失败，且子进程未能确认终止；未能写入暂停状态{retained_note}：{}（{error}）。{}",
                     pause_error.message, guidance.message
                 ),
                 guidance.retryable,

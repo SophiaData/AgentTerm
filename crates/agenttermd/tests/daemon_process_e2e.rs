@@ -18,6 +18,7 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -39,15 +40,19 @@ struct Reply {
 }
 
 /// Minimal HTTP/1.1 client: one new loopback connection per request, exactly
-/// the framing the daemon's hand-written HTTP parser expects.
-fn http_raw(port: u16, method: &str, path: &str, token: Option<&str>, body: Option<&str>) -> Reply {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect to agenttermd");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(15)))
-        .expect("set read timeout");
-    stream
-        .set_write_timeout(Some(Duration::from_secs(15)))
-        .expect("set write timeout");
+/// the framing the daemon's hand-written HTTP parser expects. Transport
+/// failures are returned instead of panicking so startup probing can retry a
+/// transient refused/reset connection while the listener is still coming up.
+fn try_http_raw(
+    port: u16,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+) -> io::Result<Reply> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port))?;
+    stream.set_read_timeout(Some(Duration::from_secs(15)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(15)))?;
     let mut request =
         format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
     if let Some(token) = token {
@@ -61,25 +66,31 @@ fn http_raw(port: u16, method: &str, path: &str, token: Option<&str>, body: Opti
     if let Some(body) = body {
         request.push_str(body);
     }
-    stream
-        .write_all(request.as_bytes())
-        .expect("send HTTP request");
+    stream.write_all(request.as_bytes())?;
     let _ = stream.flush();
     let mut bytes = Vec::new();
-    stream.read_to_end(&mut bytes).expect("read HTTP response");
+    stream.read_to_end(&mut bytes)?;
+    let invalid = |message: &str| io::Error::new(io::ErrorKind::InvalidData, message.to_owned());
     let split = bytes
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
-        .expect("HTTP response has a header terminator");
-    let head = String::from_utf8(bytes[..split].to_vec()).expect("HTTP head is UTF-8");
+        .ok_or_else(|| invalid("HTTP response has a header terminator"))?;
+    let head =
+        String::from_utf8(bytes[..split].to_vec()).map_err(|_| invalid("HTTP head is UTF-8"))?;
     let status = head
         .lines()
         .next()
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse::<u16>().ok())
-        .expect("HTTP status line");
-    let body = String::from_utf8(bytes[split + 4..].to_vec()).expect("HTTP body is UTF-8");
-    Reply { status, body }
+        .ok_or_else(|| invalid("HTTP status line"))?;
+    let body = String::from_utf8(bytes[split + 4..].to_vec())
+        .map_err(|_| invalid("HTTP body is UTF-8"))?;
+    Ok(Reply { status, body })
+}
+
+fn http_raw(port: u16, method: &str, path: &str, token: Option<&str>, body: Option<&str>) -> Reply {
+    try_http_raw(port, method, path, token, body)
+        .unwrap_or_else(|error| panic!("HTTP {method} {path} request failed: {error}"))
 }
 
 /// A JSON-RPC client over independent HTTP connections. Cloneable and Send so
@@ -223,6 +234,25 @@ impl Harness {
     /// the background auto-dispatch (its git rev-parse check says no), so the
     /// test alone decides when workflow.dispatch runs.
     fn prepare_worktree(&self) -> String {
+        let origin = self.seed_origin();
+        self.add_worktree(&origin, "e2e/work", "wt")
+    }
+
+    /// Seeds the origin repository once and adds `count` linked worktrees,
+    /// each on its own branch and directory, so concurrent dispatches do not
+    /// all serialize on one worktree's lease. Returns (path, branch) pairs.
+    fn prepare_worktrees(&self, count: usize) -> Vec<(String, String)> {
+        let origin = self.seed_origin();
+        (0..count)
+            .map(|index| {
+                let branch = format!("e2e/work-{index}");
+                let path = self.add_worktree(&origin, &branch, &format!("wt-{index}"));
+                (path, branch)
+            })
+            .collect()
+    }
+
+    fn seed_origin(&self) -> PathBuf {
         let origin = self.root.join("origin");
         fs::create_dir_all(&origin).expect("create origin repo dir");
         run_git(&origin, &["init", "-q"]);
@@ -234,11 +264,15 @@ impl Harness {
         fs::write(origin.join("README.md"), "agentterm e2e seed\n").expect("write seed file");
         run_git(&origin, &["add", "README.md"]);
         run_git(&origin, &["commit", "-q", "-m", "seed"]);
-        let worktree = self.project.join("wt");
+        origin
+    }
+
+    fn add_worktree(&self, origin: &Path, branch: &str, dir: &str) -> String {
+        let worktree = self.project.join(dir);
         let output = Command::new("git")
             .arg("-C")
-            .arg(&origin)
-            .args(["worktree", "add", "-q", "-b", "e2e/work"])
+            .arg(origin)
+            .args(["worktree", "add", "-q", "-b", branch])
             .arg(&worktree)
             .arg("HEAD")
             .output()
@@ -317,7 +351,8 @@ impl Harness {
             log_path,
         };
         let health = wait_until("agenttermd /healthz to answer", STARTUP_TIMEOUT, || {
-            let reply = http_raw(handle.port, "GET", "/healthz", Some(&handle.token), None);
+            let reply =
+                try_http_raw(handle.port, "GET", "/healthz", Some(&handle.token), None).ok()?;
             if reply.status != 200 {
                 return None;
             }
@@ -434,12 +469,18 @@ fn create_task_via_rpc(client: &Client, task_id: &str, project_id: &str) {
     );
 }
 
-fn attach_worktree_via_rpc(client: &Client, worktree_id: &str, task_id: &str, path: &str) {
+fn attach_worktree_via_rpc(
+    client: &Client,
+    worktree_id: &str,
+    task_id: &str,
+    path: &str,
+    branch: &str,
+) {
     let worktree = json!({
         "id": worktree_id,
         "taskId": task_id,
         "path": path,
-        "branch": "e2e/work",
+        "branch": branch,
         "writerLeaseId": null,
         "archived": false,
     });
@@ -641,25 +682,39 @@ fn process_e2e_startup_auth_and_health_share_the_golden_contract() {
 #[test]
 fn process_e2e_concurrent_dispatch_over_real_http_connections_admits_only_one_run() {
     let harness = Harness::new("limit");
-    let worktree_path = harness.prepare_worktree();
+    let worktrees = harness.prepare_worktrees(4);
     let project_id = harness.project_id();
     let mut daemon = harness.start_daemon();
     let client = daemon.client();
-    create_task_via_rpc(&client, "task-limit", &project_id);
-    attach_worktree_via_rpc(&client, "wt-limit", "task-limit", &worktree_path);
+    for (index, (path, branch)) in worktrees.iter().enumerate() {
+        create_task_via_rpc(&client, &format!("task-limit-{index}"), &project_id);
+        attach_worktree_via_rpc(
+            &client,
+            &format!("wt-limit-{index}"),
+            &format!("task-limit-{index}"),
+            path,
+            branch,
+        );
+    }
 
     // Four independent HTTP clients (one fresh loopback connection each)
-    // dispatch four different issues against the same worktree at once. The
-    // daemon runs with AGENTTERM_MAX_CONCURRENT_WORKERS=1.
+    // dispatch four different issues against four distinct worktrees at once,
+    // released together by a barrier. The worktree leases never collide, so
+    // the only shared limit is the global AGENTTERM_MAX_CONCURRENT_WORKERS=1.
+    let barrier = Arc::new(Barrier::new(4));
     let responses: Vec<Value> = thread::scope(|scope| {
         let handles: Vec<_> = (0..4)
             .map(|index| {
                 let client = daemon.client();
                 let issue_id = format!("issue-limit-{index}");
+                let task_id = format!("task-limit-{index}");
+                let worktree_id = format!("wt-limit-{index}");
+                let barrier = Arc::clone(&barrier);
                 scope.spawn(move || {
+                    barrier.wait();
                     client.rpc(
                         protocol::WORKFLOW_DISPATCH,
-                        dispatch_params(&issue_id, "task-limit", "wt-limit"),
+                        dispatch_params(&issue_id, &task_id, &worktree_id),
                     )
                 })
             })
@@ -702,10 +757,27 @@ fn process_e2e_concurrent_dispatch_over_real_http_connections_admits_only_one_ru
         .as_u64()
         .expect("accepted dispatch lease epoch");
     assert_eq!(dispatch["lease"]["runId"], run_id.as_str());
+    // The admitted dispatch is one of the four distinct worktrees, and its
+    // run, lease and worktree agree on the same index.
+    let accepted_issue = dispatch["run"]["issueId"]
+        .as_str()
+        .expect("accepted dispatch issueId");
+    let accepted_index = accepted_issue
+        .strip_prefix("issue-limit-")
+        .expect("accepted dispatch belongs to one of the four attempted issues");
+    assert!(accepted_index.parse::<usize>().is_ok_and(|index| index < 4));
+    let expected_task_id = format!("task-limit-{accepted_index}");
+    let expected_worktree_id = format!("wt-limit-{accepted_index}");
+    assert_eq!(dispatch["run"]["taskId"], expected_task_id.as_str());
+    assert_eq!(dispatch["run"]["worktreeId"], expected_worktree_id.as_str());
+    assert_eq!(
+        dispatch["lease"]["worktreeId"],
+        expected_worktree_id.as_str()
+    );
 
     let lease = wait_for_running_lease(&client, &run_id);
     assert_eq!(lease["leaseEpoch"], lease_epoch);
-    assert_eq!(lease["worktreeId"], "wt-limit");
+    assert_eq!(lease["worktreeId"], expected_worktree_id.as_str());
     assert_eq!(lease["ownerRole"], "CODER");
     assert!(
         lease["childPid"].as_u64().is_some_and(|pid| pid > 0),
@@ -760,7 +832,13 @@ fn process_e2e_restart_recovers_a_retained_lease_into_an_interrupted_run() {
     let first_daemon_id = daemon.daemon_id.clone();
     let client = daemon.client();
     create_task_via_rpc(&client, "task-restart", &project_id);
-    attach_worktree_via_rpc(&client, "wt-restart", "task-restart", &worktree_path);
+    attach_worktree_via_rpc(
+        &client,
+        "wt-restart",
+        "task-restart",
+        &worktree_path,
+        "e2e/work",
+    );
     let dispatch = client.ok(
         protocol::WORKFLOW_DISPATCH,
         dispatch_params("issue-restart", "task-restart", "wt-restart"),
@@ -902,7 +980,13 @@ fn process_e2e_same_epoch_expired_lease_is_released_by_workflow_pause() {
     let mut daemon = harness.start_daemon();
     let client = daemon.client();
     create_task_via_rpc(&client, "task-expired", &project_id);
-    attach_worktree_via_rpc(&client, "wt-expired", "task-expired", &worktree_path);
+    attach_worktree_via_rpc(
+        &client,
+        "wt-expired",
+        "task-expired",
+        &worktree_path,
+        "e2e/work",
+    );
     let dispatch = client.ok(
         protocol::WORKFLOW_DISPATCH,
         dispatch_params("issue-expired", "task-expired", "wt-expired"),
