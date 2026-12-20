@@ -1803,3 +1803,175 @@ fn pause_keeping_lease_uses_its_own_idempotency_key() {
         "the release retry clears the lease"
     );
 }
+
+#[test]
+fn bot_comms_queries_filter_runs_by_status_worktree_and_window() {
+    let fixture = Fixture::new("bot-comms-run-filter");
+    for index in [2u32, 3] {
+        fixture
+            .repository
+            .attach_worktree(&WorktreeRecord {
+                id: format!("worktree-{index}"),
+                task_id: "task-1".into(),
+                path: fixture
+                    ._directory
+                    .join(format!("worktree-{index}"))
+                    .to_string_lossy()
+                    .into_owned(),
+                branch: format!("agentterm/task-1-{index}"),
+                writer_lease_id: None,
+                archived: false,
+            })
+            .unwrap();
+    }
+    let dispatch = |issue_id: &str, worktree_id: &str, now: u64| {
+        fixture
+            .repository
+            .dispatch_workflow(&WorkflowDispatch {
+                run_id: String::new(),
+                issue_id: issue_id.into(),
+                task_id: "task-1".into(),
+                worktree_id: worktree_id.into(),
+                daemon_instance_id: "daemon-a".into(),
+                budgets: crate::automation::WorkflowBudgets::default(),
+                initial_instruction: None,
+                child_pid: None,
+                child_start_ts: None,
+                now,
+            })
+            .unwrap()
+    };
+    let older_active = dispatch("issue-active-1", "worktree-1", 1_000);
+    let newer_active = dispatch("issue-active-2", "worktree-2", 1_100);
+    let newer_paused = dispatch("issue-paused", "worktree-3", 2_000);
+    fixture
+        .repository
+        .pause_workflow(
+            &newer_paused.run.id,
+            newer_paused.lease.lease_epoch,
+            "BOT_COMMS_FILTER_TEST",
+            3_000,
+        )
+        .unwrap();
+
+    // `limit` alone still caps comms and runs together: the newest PAUSED run
+    // hides both older RUNNING runs behind a one-row window.
+    let bounded = fixture
+        .repository
+        .list_bot_comms(&BotCommsQuery {
+            limit: Some(1),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert!(bounded.runs_truncated);
+    assert_eq!(bounded.runs.len(), 1);
+    assert_eq!(bounded.runs[0].id, newer_paused.run.id);
+    assert_eq!(bounded.runs[0].status, WorkflowRunStatus::Paused);
+    assert!(
+        bounded
+            .runs
+            .iter()
+            .all(|run| run.status != WorkflowRunStatus::Running)
+    );
+    assert_eq!(bounded.comms.len(), 1);
+
+    // AskOrchestrator's query: server-side RUNNING filter with a separate runs
+    // window and a one-row comms page.
+    let active = fixture
+        .repository
+        .list_bot_comms(&BotCommsQuery {
+            limit: Some(1),
+            run_status: Some(WorkflowRunStatus::Running),
+            run_limit: Some(200),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert!(!active.runs_truncated);
+    assert_eq!(
+        active
+            .runs
+            .iter()
+            .map(|run| run.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![newer_active.run.id.as_str(), older_active.run.id.as_str()]
+    );
+    assert!(
+        active
+            .runs
+            .iter()
+            .all(|run| run.status == WorkflowRunStatus::Running)
+    );
+    assert_eq!(active.comms.len(), 1, "limit still caps the comms page");
+
+    // Without a separate run_limit the status filter inherits `limit` and still
+    // caps the run window, so the caller must pass run_limit explicitly.
+    let narrow_active = fixture
+        .repository
+        .list_bot_comms(&BotCommsQuery {
+            limit: Some(1),
+            run_status: Some(WorkflowRunStatus::Running),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert!(narrow_active.runs_truncated);
+    assert_eq!(narrow_active.runs.len(), 1);
+    assert_eq!(narrow_active.runs[0].id, newer_active.run.id);
+
+    // WorktreeReviewPanel's query: server-side worktree scope for runs and leases.
+    let scoped = fixture
+        .repository
+        .list_bot_comms(&BotCommsQuery {
+            limit: Some(200),
+            worktree_id: Some("worktree-1".into()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert_eq!(scoped.runs.len(), 1);
+    assert_eq!(scoped.runs[0].id, older_active.run.id);
+    assert_eq!(scoped.leases.len(), 1);
+    assert_eq!(scoped.leases[0].worktree_id, "worktree-1");
+    assert_eq!(scoped.leases[0].run_id, older_active.run.id);
+
+    // Combining the status filter with a worktree scope intersects both.
+    let scoped_active = fixture
+        .repository
+        .list_bot_comms(&BotCommsQuery {
+            limit: Some(1),
+            run_status: Some(WorkflowRunStatus::Running),
+            run_limit: Some(200),
+            worktree_id: Some("worktree-2".into()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert_eq!(scoped_active.runs.len(), 1);
+    assert_eq!(scoped_active.runs[0].id, newer_active.run.id);
+
+    let scoped_without_active = fixture
+        .repository
+        .list_bot_comms(&BotCommsQuery {
+            worktree_id: Some("worktree-3".into()),
+            run_status: Some(WorkflowRunStatus::Running),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert!(scoped_without_active.runs.is_empty());
+    assert!(!scoped_without_active.runs_truncated);
+    assert!(scoped_without_active.leases.is_empty());
+}
+
+#[test]
+fn running_runs_have_a_partial_index_for_the_dispatch_count() {
+    let fixture = Fixture::new("running-runs-index");
+    let connection = fixture.repository.connection_guard().unwrap();
+    let definition: String = connection
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'workflow_runs_running_idx'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        definition.contains("WHERE status = 'RUNNING'"),
+        "{definition}"
+    );
+}

@@ -325,4 +325,116 @@ describe("WorktreeReviewPanel", () => {
       ),
     );
   });
+
+  it("scopes the run lookup to the worktree and reports a truncated run window", async () => {
+    const target: WorktreeReviewTarget = {
+      requestId: 11,
+      projectId: "project-1",
+      worktreeId: "wt-review",
+      path: "E:\\AgentTerm\\worktrees\\review",
+      branch: "feature/linked",
+    };
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "bot_comms_list") {
+        return {
+          revision: 1,
+          seq: 0,
+          comms: [],
+          policies: [],
+          runs: [
+            {
+              id: "run-window-edge",
+              worktreeId: "wt-review",
+              taskId: "task-review",
+              status: "PAUSED",
+            },
+          ],
+          runsTruncated: true,
+          leases: [],
+        };
+      }
+      if (command === "worktree_open_or_create") return reviewWithDiff;
+      return review;
+    });
+    render(<WorktreeReviewPanel {...props} target={target} />);
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("bot_comms_list", {
+        query: { limit: 200, worktreeId: "wt-review" },
+      }),
+    );
+    expect(
+      await screen.findByText(
+        "该 Worktree 的自动化运行超过 200 条，仅从最近 200 条中匹配可插话的 Run。",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("selects this worktree's RUNNING run from the scoped lookup for interjection", async () => {
+    const target: WorktreeReviewTarget = {
+      requestId: 12,
+      projectId: "project-1",
+      worktreeId: "wt-review",
+      path: "E:\\AgentTerm\\worktrees\\review",
+      branch: "feature/linked",
+    };
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "bot_comms_list") {
+        return {
+          revision: 1,
+          seq: 0,
+          comms: [],
+          policies: [],
+          runs: [
+            {
+              id: "run-other-newest",
+              worktreeId: "wt-other",
+              taskId: "task-other",
+              status: "RUNNING",
+            },
+            {
+              id: "run-review-paused",
+              worktreeId: "wt-review",
+              taskId: "task-review",
+              status: "PAUSED",
+            },
+            {
+              id: "run-review-live",
+              worktreeId: "wt-review",
+              taskId: "task-review",
+              status: "RUNNING",
+            },
+          ],
+          runsTruncated: false,
+          leases: [],
+        };
+      }
+      if (command === "worktree_open_or_create") return reviewWithDiff;
+      if (command === "worktree_add_annotation") return reviewWithDiff;
+      if (command === "workflow_interject") return {};
+      return review;
+    });
+    render(<WorktreeReviewPanel {...props} target={target} />);
+    const line = await screen.findByRole("button", { name: /检查目标行/ });
+    fireEvent.click(line);
+    fireEvent.change(
+      screen.getByPlaceholderText("写给当前 Agent 的定向修复意见"),
+      { target: { value: "补一个边界测试" } },
+    );
+    const send = screen.getByRole("button", {
+      name: "发送插话",
+    }) as HTMLButtonElement;
+    await waitFor(() => expect(send.title).toBe(""));
+    expect(
+      screen.queryByText(/该 Worktree 的自动化运行超过 200 条/),
+    ).toBeNull();
+    fireEvent.click(send);
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("workflow_interject", {
+        request: expect.objectContaining({
+          runId: "run-review-live",
+          mode: "QUEUE_NEXT_TURN",
+        }),
+      }),
+    );
+  });
 });

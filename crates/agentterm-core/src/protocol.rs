@@ -48,6 +48,11 @@ pub const THREAD_HANDOFF: &str = "thread.handoff";
 pub const THREAD_HANDOFF_LIST: &str = "thread.handoff_list";
 pub const ORCHESTRATOR_PLAN: &str = "orchestrator.plan";
 
+/// Error code for `RepositoryError::StaleLease` (missing, mismatched or expired
+/// worktree lease). `workflow.pause` matches on this exact code before taking
+/// the expired-lease retry path, so the RPC mapping and that caller share it.
+pub const ERR_STALE_LEASE: &str = "ERR_STALE_LEASE";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RpcRequest {
     pub jsonrpc: String,

@@ -20,25 +20,12 @@ impl BoardService {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut slots = Vec::with_capacity(registry.len());
         for (key, child) in registry.iter() {
-            let mut parts = key.rsplitn(4, ':');
-            let role = parts.next().unwrap_or("worker").to_owned();
-            let epoch_raw = parts.next().unwrap_or_default();
-            let loop_raw = parts.next().unwrap_or_default();
-            let run_id = parts.next().unwrap_or_default().to_owned();
-            let lease_epoch = epoch_raw
-                .strip_prefix("epoch-")
-                .and_then(|value| value.parse::<u64>().ok())
-                .unwrap_or(0);
-            let loop_index = loop_raw
-                .strip_prefix("loop-")
-                .and_then(|value| value.parse::<u32>().ok())
-                .unwrap_or(0);
             let pid = child.lock().map(|worker| worker.pid()).unwrap_or(0);
             slots.push(RuntimeWorkerSlot {
-                run_id,
-                role,
-                loop_index,
-                lease_epoch,
+                run_id: key.run_id.clone(),
+                role: key.role.as_str().to_owned(),
+                loop_index: key.loop_index,
+                lease_epoch: key.lease_epoch,
                 pid,
             });
         }
@@ -47,6 +34,8 @@ impl BoardService {
                 .cmp(&right.run_id)
                 .then_with(|| left.role.cmp(&right.role))
                 .then_with(|| left.loop_index.cmp(&right.loop_index))
+                .then_with(|| left.lease_epoch.cmp(&right.lease_epoch))
+                .then_with(|| left.pid.cmp(&right.pid))
         });
         slots
     }
@@ -127,7 +116,7 @@ impl BoardService {
 
     pub(crate) fn register_worker(
         &self,
-        key: String,
+        key: WorkerKey,
         child: Arc<Mutex<crate::process::ManagedChild>>,
     ) {
         self.workers
@@ -139,7 +128,10 @@ impl BoardService {
         self.emit_runtime_change();
     }
 
-    pub(crate) fn unregister_worker(&self, key: &str) {
+    /// Removes a Worker registration unconditionally. Only the RPC test cleanup
+    /// uses this; production stops go through `unregister_worker_if_same`.
+    #[cfg(test)]
+    pub(crate) fn unregister_worker(&self, key: &WorkerKey) {
         let removed = self
             .workers
             .lock()
@@ -147,6 +139,25 @@ impl BoardService {
             .remove(key)
             .is_some();
         if removed {
+            self.emit_runtime_change();
+        }
+    }
+
+    /// Same as `unregister_worker`, but removes the entry only when it still
+    /// points at `child`. A Worker thread that is finishing (exit/timeout)
+    /// must not drop a replacement Worker registered later under the same key.
+    pub(crate) fn unregister_worker_if_same(
+        &self,
+        key: &WorkerKey,
+        child: &Arc<Mutex<crate::process::ManagedChild>>,
+    ) {
+        let mut registry = self.workers.lock().expect("worker registry poisoned");
+        let owns = registry
+            .get(key)
+            .is_some_and(|current| Arc::ptr_eq(current, child));
+        if owns {
+            registry.remove(key);
+            drop(registry);
             self.emit_runtime_change();
         }
     }

@@ -113,7 +113,7 @@ describe("AskOrchestrator", () => {
     render(<AskOrchestrator projects={[]} onClose={() => {}} />);
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("bot_comms_list", {
-        query: { limit: 1 },
+        query: { limit: 1, runStatus: "RUNNING", runLimit: 200 },
       }),
     );
     const input = screen.getByLabelText("Orchestrator 自然语言指令");
@@ -153,7 +153,7 @@ describe("AskOrchestrator", () => {
     );
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("bot_comms_list", {
-        query: { limit: 1 },
+        query: { limit: 1, runStatus: "RUNNING", runLimit: 200 },
       }),
     );
     const input = screen.getByLabelText("Orchestrator 自然语言指令");
@@ -226,7 +226,7 @@ describe("AskOrchestrator", () => {
     );
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("bot_comms_list", {
-        query: { limit: 1 },
+        query: { limit: 1, runStatus: "RUNNING", runLimit: 200 },
       }),
     );
     await user.type(
@@ -250,5 +250,108 @@ describe("AskOrchestrator", () => {
     await user.click(go);
     expect(onOpenBoard).toHaveBeenCalledTimes(1);
     expect(onOpenBoard).toHaveBeenCalledWith(createCall[1].task.id);
+  });
+
+  it("shows every active run behind newer finished runs and sends them to the planner", async () => {
+    const user = userEvent.setup();
+    const allRuns = [
+      { id: "run-done-newest", status: "COMPLETED", updatedAt: 500 },
+      { id: "run-paused-newer", status: "PAUSED", updatedAt: 400 },
+      { id: "run-live-older-one", status: "RUNNING", updatedAt: 300 },
+      { id: "run-live-older-two", status: "RUNNING", updatedAt: 200 },
+    ];
+    mocks.invoke.mockImplementation(
+      async (
+        command: string,
+        payload?: {
+          query?: { limit?: number; runStatus?: string; runLimit?: number };
+          request?: PlanRequest;
+        },
+      ) => {
+        if (command === "bot_comms_list") {
+          // Emulate the daemon: `limit` caps comms and, unless runLimit is
+          // set, workflow_runs too; runStatus filters runs in SQL.
+          const query = payload?.query ?? {};
+          const limit = query.limit ?? 200;
+          const runLimit = query.runLimit ?? limit;
+          const matching = query.runStatus
+            ? allRuns.filter((run) => run.status === query.runStatus)
+            : allRuns;
+          return {
+            revision: 1,
+            comms: [],
+            policies: [],
+            runs: matching.slice(0, runLimit),
+            runsTruncated: matching.length > runLimit,
+            leases: [],
+          };
+        }
+        if (command === "orchestrator_plan") return planFor(payload!.request!);
+        throw new Error(`unexpected command ${command}`);
+      },
+    );
+    render(
+      <AskOrchestrator
+        projects={[{ id: "project-1", name: "AgentTerm" }]}
+        onClose={() => {}}
+      />,
+    );
+    expect(
+      await screen.findByText(
+        "活跃 Run：run-live-older-one、run-live-older-two",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/run-done-newest/)).toBeNull();
+    expect(screen.queryByText(/run-paused-newer/)).toBeNull();
+    const lookup = mocks.invoke.mock.calls.find(
+      ([command]) => command === "bot_comms_list",
+    )!;
+    expect(lookup[1]).toEqual({
+      query: { limit: 1, runStatus: "RUNNING", runLimit: 200 },
+    });
+    expect(lookup[1]).not.toEqual({ query: { limit: 1 } });
+
+    await user.type(
+      screen.getByLabelText("Orchestrator 自然语言指令"),
+      "派发：修复登录页",
+    );
+    await user.click(screen.getByRole("button", { name: "解析意图" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        "orchestrator_plan",
+        expect.anything(),
+      ),
+    );
+    const planCall = mocks.invoke.mock.calls.find(
+      ([command]) => command === "orchestrator_plan",
+    )!;
+    expect(planCall[1].request.runs).toEqual([
+      { runId: "run-live-older-one", status: "RUNNING", title: "" },
+      { runId: "run-live-older-two", status: "RUNNING", title: "" },
+    ]);
+  });
+
+  it("shows concurrent RUNNING runs and flags a truncated active-run window", async () => {
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "bot_comms_list") {
+        return {
+          revision: 1,
+          runs: [
+            { id: "run-live-a", status: "RUNNING" },
+            { id: "run-live-b", status: "RUNNING" },
+            { id: "run-live-c", status: "RUNNING" },
+          ],
+          runsTruncated: true,
+        };
+      }
+      throw new Error(`unexpected command ${command}`);
+    });
+    render(<AskOrchestrator projects={[]} onClose={() => {}} />);
+    expect(
+      await screen.findByText(/活跃 Run：run-live-a、run-live-b、run-live-c/),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/运行中 Run 超过 200 条，仅显示最近 200 条/),
+    ).toBeTruthy();
   });
 });

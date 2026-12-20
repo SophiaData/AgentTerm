@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import WorkflowGraphView from "./WorkflowGraphView";
@@ -11,6 +11,7 @@ import {
   type BotCommsSnapshot,
   type WorkflowDispatchResult,
   type WorkflowRun,
+  type WorktreeLease,
 } from "./botCommsTypes";
 
 type ChangedEvent = {
@@ -29,7 +30,11 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export default function WorkflowWorkspace({
+// `bot_comms_list` caps workflow_runs at `limit`; the run list stays on that
+// newest-200 window, while retained leases outside it are fetched back by id.
+const RUN_WINDOW_LIMIT = 200;
+
+function WorkflowWorkspace({
   onOpenWorktreeReview,
   focusRun,
 }: {
@@ -49,6 +54,14 @@ export default function WorkflowWorkspace({
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [focusHint, setFocusHint] = useState<string | null>(null);
+  const [windowLeaseRuns, setWindowLeaseRuns] = useState<WorkflowRun[]>([]);
+  const [windowLeaseHint, setWindowLeaseHint] = useState<string | null>(null);
+  const [leaseRetryRunId, setLeaseRetryRunId] = useState<string | null>(null);
+  const leaseRetryRef = useRef(false);
+  const [leaseRetryError, setLeaseRetryError] = useState<{
+    runId: string;
+    message: string;
+  } | null>(null);
   const fullLoadRef = useRef(false);
   const fullQueuedRef = useRef(false);
   const fullTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -68,10 +81,51 @@ export default function WorkflowWorkspace({
       const [nextBoard, nextAutomation] = await Promise.all([
         invoke<BoardSnapshot>("board_snapshot"),
         invoke<BotCommsSnapshot>("bot_comms_list", {
-          query: { limit: 200 },
+          query: { limit: RUN_WINDOW_LIMIT },
         }),
       ]);
       if (!mountedRef.current) return;
+      // `leases` is not truncated with the runs window. A paused run that kept
+      // its lease can fall outside the newest runs, so look those runs up by
+      // id instead of silently losing its recovery entry.
+      const listedRunIds = new Set(nextAutomation.runs.map((run) => run.id));
+      const orphanLeases = (nextAutomation.leases ?? []).filter(
+        (lease) => !listedRunIds.has(lease.runId),
+      );
+      let nextWindowLeaseRuns: WorkflowRun[] = [];
+      let nextWindowLeaseHint: string | null = null;
+      if (orphanLeases.length > 0) {
+        const fetched = await Promise.all(
+          orphanLeases.map(async (lease) => {
+            try {
+              const snapshot = await invoke<BotCommsSnapshot>(
+                "bot_comms_list",
+                { query: { runId: lease.runId, limit: 1 } },
+              );
+              return (
+                snapshot?.runs?.find((run) => run.id === lease.runId) ?? null
+              );
+            } catch {
+              return null;
+            }
+          }),
+        );
+        if (!mountedRef.current) return;
+        nextWindowLeaseRuns = fetched.filter(
+          (run): run is WorkflowRun =>
+            run !== null &&
+            run.status === "PAUSED" &&
+            run.pauseReason === "WORKER_TERMINATION_FAILED",
+        );
+        if (nextWindowLeaseRuns.length > 0) {
+          nextWindowLeaseHint = `最近 ${RUN_WINDOW_LIMIT} 条运行之外仍有保留租约的暂停运行：${nextWindowLeaseRuns
+            .map((run) => run.id)
+            .join("、")}。已按 run id 补拉，可在对应任务中重试停止并释放租约。`;
+        }
+      }
+      if (!mountedRef.current) return;
+      setWindowLeaseRuns(nextWindowLeaseRuns);
+      setWindowLeaseHint(nextWindowLeaseHint);
       setSnapshot((current) =>
         current && nextBoard.revision < current.revision ? current : nextBoard,
       );
@@ -152,7 +206,7 @@ export default function WorkflowWorkspace({
       if (loading || !automation) return;
       appliedFocusSeq.current = focusRun.seq;
       setFocusHint(
-        `未在当前最近 200 条自动化运行中找到 ${focusRun.runId}，可能已超出列表范围。`,
+        `未在当前最近 ${RUN_WINDOW_LIMIT} 条自动化运行中找到 ${focusRun.runId}，可能已超出列表范围。`,
       );
       return;
     }
@@ -182,11 +236,17 @@ export default function WorkflowWorkspace({
       ) ?? [],
     [selectedTaskId, snapshot],
   );
-  const runs = useMemo(
-    () =>
-      automation?.runs?.filter((run) => run.taskId === selectedTaskId) ?? [],
-    [automation, selectedTaskId],
-  );
+  const runs = useMemo(() => {
+    const listed =
+      automation?.runs?.filter((run) => run.taskId === selectedTaskId) ?? [];
+    const listedIds = new Set(listed.map((run) => run.id));
+    return [
+      ...listed,
+      ...windowLeaseRuns.filter(
+        (run) => run.taskId === selectedTaskId && !listedIds.has(run.id),
+      ),
+    ];
+  }, [automation, selectedTaskId, windowLeaseRuns]);
   const policies = useMemo(
     () =>
       automation?.policies?.filter((policy) => policy.edgeType !== "system") ??
@@ -323,6 +383,35 @@ export default function WorkflowWorkspace({
     }
   }
 
+  async function retryReleaseRetainedLease(
+    run: WorkflowRun,
+    lease: WorktreeLease,
+  ) {
+    if (leaseRetryRef.current) return;
+    leaseRetryRef.current = true;
+    setLeaseRetryRunId(run.id);
+    setLeaseRetryError(null);
+    setFeedback(null);
+    setError(null);
+    try {
+      await invoke("workflow_pause", {
+        runId: run.id,
+        leaseEpoch: lease.leaseEpoch,
+        reason: "OPERATOR_RETRY_RELEASE_LEASE",
+      });
+      if (!mountedRef.current) return;
+      setFeedback(`已停止 Worker 并释放运行 ${run.id} 的租约`);
+      await load(true);
+    } catch (cause) {
+      if (mountedRef.current) {
+        setLeaseRetryError({ runId: run.id, message: errorText(cause) });
+      }
+    } finally {
+      leaseRetryRef.current = false;
+      if (mountedRef.current) setLeaseRetryRunId(null);
+    }
+  }
+
   return (
     <section
       className="at-space workflow-workspace"
@@ -358,6 +447,11 @@ export default function WorkflowWorkspace({
         <div className="at-inline-feedback" role="status">
           {focusHint}
         </div>
+      ) : null}
+      {windowLeaseHint ? (
+        <p className="workflow-lease-window-note" role="status">
+          {windowLeaseHint}
+        </p>
       ) : null}
 
       {!loading && snapshot && snapshot.tasks.length === 0 ? (
@@ -484,9 +578,33 @@ export default function WorkflowWorkspace({
                   <p className="workflow-run-empty">该任务尚无有界运行。</p>
                 ) : (
                   <ol>
-                    {runs.map((run) => (
-                      <WorkflowRunRow key={run.id} run={run} />
-                    ))}
+                    {runs.map((run) => {
+                      const lease = automation?.leases?.find(
+                        (candidate) => candidate.runId === run.id,
+                      );
+                      const retainedLease =
+                        run.status === "PAUSED" &&
+                        run.pauseReason === "WORKER_TERMINATION_FAILED"
+                          ? lease
+                          : undefined;
+                      return (
+                        <WorkflowRunRow
+                          key={run.id}
+                          run={run}
+                          retainedLease={retainedLease}
+                          leaseRetryDisabled={leaseRetryRunId !== null}
+                          leaseRetryBusy={leaseRetryRunId === run.id}
+                          leaseRetryError={
+                            leaseRetryError?.runId === run.id
+                              ? leaseRetryError.message
+                              : null
+                          }
+                          onRetryReleaseLease={(target, retained) =>
+                            void retryReleaseRetainedLease(target, retained)
+                          }
+                        />
+                      );
+                    })}
                   </ol>
                 )}
               </section>
@@ -505,7 +623,23 @@ export default function WorkflowWorkspace({
   );
 }
 
-function WorkflowRunRow({ run }: { run: WorkflowRun }) {
+export default memo(WorkflowWorkspace);
+
+function WorkflowRunRow({
+  run,
+  retainedLease,
+  leaseRetryDisabled,
+  leaseRetryBusy,
+  leaseRetryError,
+  onRetryReleaseLease,
+}: {
+  run: WorkflowRun;
+  retainedLease?: WorktreeLease;
+  leaseRetryDisabled?: boolean;
+  leaseRetryBusy?: boolean;
+  leaseRetryError?: string | null;
+  onRetryReleaseLease?: (run: WorkflowRun, lease: WorktreeLease) => void;
+}) {
   return (
     <li data-status={run.status}>
       <div>
@@ -535,6 +669,30 @@ function WorkflowRunRow({ run }: { run: WorkflowRun }) {
         </div>
       </dl>
       {run.pauseReason ? <p>暂停原因：{run.pauseReason}</p> : null}
+      {retainedLease ? (
+        <div className="workflow-lease-warning">
+          <strong>保留租约告警</strong>
+          <span>
+            旧 Worker 未能可靠终止：运行已暂停，但 worktree 租约仍被保留（epoch{" "}
+            {retainedLease.leaseEpoch}
+            ），期间不会放行新的写入者。确认旧进程状态后重试停止并释放租约。
+          </span>
+          {leaseRetryError ? (
+            <p className="at-inline-error" role="alert">
+              重试仍未释放租约：{leaseRetryError}
+            </p>
+          ) : null}
+          <button
+            type="button"
+            className="at-subtle-button"
+            aria-label="重试停止并释放租约"
+            disabled={leaseRetryDisabled}
+            onClick={() => onRetryReleaseLease?.(run, retainedLease)}
+          >
+            {leaseRetryBusy ? "重试中…" : "重试停止并释放租约"}
+          </button>
+        </div>
+      ) : null}
     </li>
   );
 }

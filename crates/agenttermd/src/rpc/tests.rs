@@ -1,6 +1,6 @@
 use super::{
-    BoardService, BotCommsQuery, WorkflowDispatch, WorkflowRunStatus, add_approval,
-    handle_with_board, new_state,
+    BoardService, BotCommsQuery, WorkerKey, WorkerRole, WorkflowDispatch, WorkflowRunStatus,
+    add_approval, handle_with_board, new_state,
 };
 use agentterm_core::model::{ApprovalOption, ApprovalRequest, SessionSnapshot, SessionState};
 use agentterm_core::protocol::{self, RpcRequest, RpcResponse};
@@ -41,6 +41,10 @@ fn temp_board_project(label: &str) -> PathBuf {
     ));
     fs::create_dir_all(&root).unwrap();
     root.canonicalize().unwrap()
+}
+
+fn worker_key(run_id: &str, loop_index: u32, lease_epoch: u64, role: WorkerRole) -> WorkerKey {
+    WorkerKey::new(run_id, loop_index, lease_epoch, role)
 }
 
 fn board_request(board: &BoardService, method: &str, params: serde_json::Value) -> RpcResponse {
@@ -352,7 +356,7 @@ fn rejected_approval_keeps_lease_when_worker_termination_fails() {
         panic!("poison worker mutex");
     })
     .join();
-    let worker_key = format!("{run_id}:loop-1:epoch-{pending_epoch}:coder");
+    let worker_key = worker_key(&run_id, 1, pending_epoch, WorkerRole::Coder);
     board.register_worker(worker_key.clone(), worker);
 
     let decision = |key: &str| {
@@ -447,7 +451,7 @@ fn worker_slot_register_and_unregister_emit_runtime_changed() {
     let child = std::sync::Arc::new(std::sync::Mutex::new(
         crate::process::ManagedChild::spawn(&mut command).unwrap(),
     ));
-    let key = "run-broadcast:loop-1:epoch-1:coder".to_owned();
+    let key = worker_key("run-broadcast", 1, 1, WorkerRole::Coder);
     board.register_worker(key.clone(), std::sync::Arc::clone(&child));
     let registered = events.try_iter().collect::<Vec<_>>();
     let runtime = registered
@@ -475,6 +479,89 @@ fn worker_slot_register_and_unregister_emit_runtime_changed() {
     if let Ok(mut child) = child.lock() {
         let _ = child.terminate();
     }
+    board.shutdown();
+}
+
+#[test]
+fn structured_worker_keys_scope_termination_to_run_and_lease_epoch() {
+    let (_root, board) = board_fixture("typed-worker-keys");
+    let old_coder = worker_key("run-typed", 3, 4, WorkerRole::Coder);
+    let old_reviewer = worker_key("run-typed", 3, 4, WorkerRole::Reviewer);
+    let boundary_coder = worker_key("run-typed", 2, 5, WorkerRole::Coder);
+    let newer_coder = worker_key("run-typed", 3, 6, WorkerRole::Coder);
+    let other_run_coder = worker_key("run-typed-other", 3, 4, WorkerRole::Coder);
+    let old_coder_child = spawn_pause_sleeper();
+    let old_reviewer_child = spawn_pause_sleeper();
+    let boundary_child = spawn_pause_sleeper();
+    let newer_child = spawn_pause_sleeper();
+    let other_run_child = spawn_pause_sleeper();
+    board.register_worker(old_coder.clone(), std::sync::Arc::clone(&old_coder_child));
+    board.register_worker(
+        old_reviewer.clone(),
+        std::sync::Arc::clone(&old_reviewer_child),
+    );
+    board.register_worker(
+        boundary_coder.clone(),
+        std::sync::Arc::clone(&boundary_child),
+    );
+    board.register_worker(newer_coder.clone(), std::sync::Arc::clone(&newer_child));
+    board.register_worker(
+        other_run_coder.clone(),
+        std::sync::Arc::clone(&other_run_child),
+    );
+
+    let runtime = board.runtime_status().unwrap();
+    assert_eq!(runtime.active_workers, 5);
+    let reviewer_slot = runtime
+        .workers
+        .iter()
+        .find(|slot| slot.run_id == "run-typed" && slot.role == "reviewer")
+        .expect("the reviewer slot keeps its role");
+    assert_eq!(reviewer_slot.loop_index, 3);
+    assert_eq!(reviewer_slot.lease_epoch, 4);
+    assert_eq!(reviewer_slot.pid, old_reviewer_child.lock().unwrap().pid());
+
+    assert!(board.terminate_run_workers_up_to("run-typed", 5));
+
+    let remaining = board
+        .workers
+        .lock()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(remaining.len(), 2, "{remaining:?}");
+    assert!(remaining.contains(&newer_coder), "{remaining:?}");
+    assert!(remaining.contains(&other_run_coder), "{remaining:?}");
+    assert!(!remaining.contains(&old_coder));
+    assert!(!remaining.contains(&old_reviewer));
+    assert!(!remaining.contains(&boundary_coder));
+    assert_eq!(board.runtime_status().unwrap().active_workers, 2);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    for child in [&old_coder_child, &old_reviewer_child, &boundary_child] {
+        loop {
+            match child.lock().unwrap().try_wait().unwrap() {
+                Some(_) => break,
+                None if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                None => panic!("terminated worker is still running"),
+            }
+        }
+    }
+    for child in [&newer_child, &other_run_child] {
+        assert!(
+            child.lock().unwrap().try_wait().unwrap().is_none(),
+            "workers outside the run and epoch bound must stay alive"
+        );
+    }
+
+    assert!(
+        board.terminate_run_workers_up_to("run-typed", 5),
+        "a second bounded termination with nothing left in range is still success"
+    );
+    assert_eq!(board.runtime_status().unwrap().active_workers, 2);
     board.shutdown();
 }
 
@@ -563,7 +650,7 @@ fn approved_approval_pauses_and_does_not_spawn_second_worker_when_termination_fa
         panic!("poison worker mutex");
     })
     .join();
-    let worker_key = format!("{run_id}:loop-1:epoch-{pending_epoch}:coder");
+    let worker_key = worker_key(&run_id, 1, pending_epoch, WorkerRole::Coder);
     board.register_worker(worker_key.clone(), worker);
     let workers_before = board.workers.lock().unwrap().len();
 
@@ -586,9 +673,7 @@ fn approved_approval_pauses_and_does_not_spawn_second_worker_when_termination_fa
     assert_eq!(workers.len(), workers_before);
     assert!(workers.contains_key(&worker_key));
     assert!(
-        workers
-            .keys()
-            .all(|key| key.starts_with(&format!("{run_id}:"))),
+        workers.keys().all(|key| key.run_id == run_id),
         "the approved path must not spawn a second worker while the old one is alive"
     );
     drop(workers);
@@ -696,8 +781,8 @@ fn workflow_pause_terminates_active_workers_before_releasing_the_lease() {
     let (board, run_id, lease_epoch, worktree_id) = pause_test_run("pause-terminates");
     let coder = spawn_pause_sleeper();
     let reviewer = spawn_pause_sleeper();
-    let coder_key = format!("{run_id}:loop-1:epoch-{lease_epoch}:coder");
-    let reviewer_key = format!("{run_id}:loop-1:epoch-{lease_epoch}:reviewer");
+    let coder_key = worker_key(&run_id, 1, lease_epoch, WorkerRole::Coder);
+    let reviewer_key = worker_key(&run_id, 1, lease_epoch, WorkerRole::Reviewer);
     board.register_worker(coder_key, std::sync::Arc::clone(&coder));
     board.register_worker(reviewer_key, std::sync::Arc::clone(&reviewer));
     assert_eq!(board.runtime_status().unwrap().active_workers, 2);
@@ -720,9 +805,7 @@ fn workflow_pause_terminates_active_workers_before_releasing_the_lease() {
     {
         let workers = board.workers.lock().unwrap();
         assert!(
-            workers
-                .keys()
-                .all(|key| !key.starts_with(&format!("{run_id}:"))),
+            workers.keys().all(|key| key.run_id != run_id),
             "terminated workers must be removed from the registry: {:?}",
             workers.keys().collect::<Vec<_>>()
         );
@@ -762,6 +845,107 @@ fn workflow_pause_terminates_active_workers_before_releasing_the_lease() {
 }
 
 #[test]
+fn workflow_pause_rejects_a_blank_reason_before_signalling_workers() {
+    let (board, run_id, lease_epoch, worktree_id) = pause_test_run("pause-blank-reason");
+    let worker = spawn_pause_sleeper();
+    let key = worker_key(&run_id, 1, lease_epoch, WorkerRole::Coder);
+    board.register_worker(key.clone(), std::sync::Arc::clone(&worker));
+
+    let rejected = board_request(
+        &board,
+        protocol::WORKFLOW_PAUSE,
+        json!({
+            "runId": run_id,
+            "leaseEpoch": lease_epoch,
+            "reason": "   "
+        }),
+    );
+    let error = rejected
+        .error
+        .expect("a blank pause reason must be rejected");
+    assert_eq!(error.code, "INVALID_PARAMS");
+    assert!(
+        board.workers.lock().unwrap().contains_key(&key),
+        "a blank reason must be rejected before any termination signal is sent"
+    );
+    assert!(
+        worker.lock().unwrap().try_wait().unwrap().is_none(),
+        "a blank reason must not terminate the Worker"
+    );
+    let snapshot = board
+        .list_bot_comms(BotCommsQuery {
+            run_id: Some(run_id.clone()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert_eq!(snapshot.runs[0].status, WorkflowRunStatus::Running);
+    assert_eq!(snapshot.leases.len(), 1);
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .assert_worktree_lease(&worktree_id, &run_id, lease_epoch, 0)
+        .expect("a blank reason must not release the lease");
+    board.unregister_worker(&key);
+    let _ = worker.lock().unwrap().terminate();
+    board.shutdown();
+}
+
+#[test]
+fn workflow_pause_rejects_an_oversized_or_nul_reason_before_signalling_workers() {
+    let (board, run_id, lease_epoch, worktree_id) = pause_test_run("pause-invalid-reason");
+    let worker = spawn_pause_sleeper();
+    let key = worker_key(&run_id, 1, lease_epoch, WorkerRole::Coder);
+    board.register_worker(key.clone(), std::sync::Arc::clone(&worker));
+
+    let reasons = ["a".repeat(513), "bad\0reason".to_string()];
+    for reason in &reasons {
+        let rejected = board_request(
+            &board,
+            protocol::WORKFLOW_PAUSE,
+            json!({
+                "runId": run_id,
+                "leaseEpoch": lease_epoch,
+                "reason": reason
+            }),
+        );
+        let error = rejected
+            .error
+            .unwrap_or_else(|| panic!("an invalid pause reason must be rejected: {reason:?}"));
+        assert_eq!(error.code, "INVALID_PARAMS", "{reason:?}");
+        assert!(
+            board.workers.lock().unwrap().contains_key(&key),
+            "an invalid reason must be rejected before any termination signal is sent"
+        );
+        assert!(
+            worker.lock().unwrap().try_wait().unwrap().is_none(),
+            "an invalid reason must not terminate the Worker"
+        );
+        let snapshot = board
+            .list_bot_comms(BotCommsQuery {
+                run_id: Some(run_id.clone()),
+                ..BotCommsQuery::default()
+            })
+            .unwrap();
+        assert_eq!(
+            snapshot.runs[0].status,
+            WorkflowRunStatus::Running,
+            "{reason:?}"
+        );
+        assert_eq!(snapshot.leases.len(), 1, "{reason:?}");
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .assert_worktree_lease(&worktree_id, &run_id, lease_epoch, 0)
+            .expect("an invalid reason must not release the lease");
+    }
+    board.unregister_worker(&key);
+    let _ = worker.lock().unwrap().terminate();
+    board.shutdown();
+}
+
+#[test]
 fn workflow_pause_refuses_to_release_the_lease_when_a_worker_cannot_be_terminated() {
     let (board, run_id, lease_epoch, worktree_id) = pause_test_run("pause-refuses");
     let worker = spawn_pause_sleeper();
@@ -771,7 +955,7 @@ fn workflow_pause_refuses_to_release_the_lease_when_a_worker_cannot_be_terminate
         panic!("poison worker mutex");
     })
     .join();
-    let worker_key = format!("{run_id}:loop-1:epoch-{lease_epoch}:coder");
+    let worker_key = worker_key(&run_id, 1, lease_epoch, WorkerRole::Coder);
     board.register_worker(worker_key.clone(), std::sync::Arc::clone(&worker));
 
     let pause = || {
@@ -808,6 +992,13 @@ fn workflow_pause_refuses_to_release_the_lease_when_a_worker_cannot_be_terminate
     assert_eq!(
         run.pause_reason.as_deref(),
         Some("WORKER_TERMINATION_FAILED")
+    );
+    assert!(
+        snapshot
+            .leases
+            .iter()
+            .any(|lease| lease.run_id == run_id && lease.lease_epoch == lease_epoch),
+        "the snapshot must expose the retained lease with its epoch for the operator retry"
     );
     let keep_lease_comm_id = snapshot
         .comms
@@ -863,6 +1054,645 @@ fn workflow_pause_refuses_to_release_the_lease_when_a_worker_cannot_be_terminate
             .assert_worktree_lease(&worktree_id, &run_id, lease_epoch, 0)
             .is_err()
     );
+    let released = board.list_bot_comms(BotCommsQuery::default()).unwrap();
+    assert!(
+        released.leases.iter().all(|lease| lease.run_id != run_id),
+        "the snapshot must stop reporting the released lease"
+    );
+    board.shutdown();
+}
+
+#[test]
+fn workflow_pause_releases_an_expired_retained_lease_for_the_same_epoch() {
+    let (board, run_id, lease_epoch, worktree_id) = pause_test_run("pause-expired-retry");
+    let kept = board
+        .repository
+        .lock()
+        .unwrap()
+        .pause_workflow_keeping_lease(
+            &run_id,
+            lease_epoch,
+            "WORKER_TERMINATION_FAILED",
+            super::now_millis(),
+        )
+        .unwrap();
+    assert_eq!(kept.run.status, WorkflowRunStatus::Paused);
+    assert_eq!(kept.lease.lease_epoch, lease_epoch);
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .heartbeat_worktree_lease(&worktree_id, &run_id, lease_epoch, 0, 0)
+        .expect("a zero-second heartbeat leaves the retained lease expired");
+
+    let before = board
+        .list_bot_comms(BotCommsQuery {
+            run_id: Some(run_id.clone()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    let retained = before
+        .leases
+        .iter()
+        .find(|lease| lease.run_id == run_id && lease.lease_epoch == lease_epoch)
+        .expect("the expired retained lease is still reported before the retry");
+    assert!(
+        retained.expires_at <= super::now_millis(),
+        "the retained lease must be expired for this test: {retained:?}"
+    );
+
+    let worker = spawn_pause_sleeper();
+    let key = worker_key(&run_id, 1, lease_epoch, WorkerRole::Coder);
+    board.register_worker(key.clone(), std::sync::Arc::clone(&worker));
+    assert_eq!(board.runtime_status().unwrap().active_workers, 1);
+
+    let retried = board_request(
+        &board,
+        protocol::WORKFLOW_PAUSE,
+        json!({
+            "runId": run_id,
+            "leaseEpoch": lease_epoch,
+            "reason": "OPERATOR_RETRY_RELEASE_LEASE"
+        }),
+    );
+    assert!(retried.error.is_none(), "{:?}", retried.error);
+    let result = retried
+        .result
+        .expect("the same-epoch retry returns a transition");
+    assert_eq!(result["kind"], "WorkflowPaused");
+    {
+        let workers = board.workers.lock().unwrap();
+        assert!(
+            !workers.contains_key(&key),
+            "the matching same-epoch Worker must be unregistered by the expired retry"
+        );
+    }
+    assert_eq!(board.runtime_status().unwrap().active_workers, 0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match worker.lock().unwrap().try_wait().unwrap() {
+            Some(_) => break,
+            None if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            None => panic!("the expired retry must terminate the matching Worker"),
+        }
+    }
+
+    let after = board
+        .list_bot_comms(BotCommsQuery {
+            run_id: Some(run_id.clone()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert!(
+        after.leases.iter().all(|lease| lease.run_id != run_id),
+        "the expired retained lease must be released after the same-epoch retry: {:?}",
+        after.leases
+    );
+    let run = after
+        .runs
+        .iter()
+        .find(|run| run.id == run_id)
+        .expect("the run is still listed");
+    assert_eq!(run.status, WorkflowRunStatus::Paused);
+    assert_eq!(
+        run.pause_reason.as_deref(),
+        Some("OPERATOR_RETRY_RELEASE_LEASE")
+    );
+    board.shutdown();
+}
+
+#[test]
+fn workflow_pause_rejects_a_mismatched_or_taken_over_lease_after_expiry() {
+    let (board, run_id, lease_epoch, worktree_id) = pause_test_run("pause-expired-stale");
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .pause_workflow_keeping_lease(
+            &run_id,
+            lease_epoch,
+            "WORKER_TERMINATION_FAILED",
+            super::now_millis(),
+        )
+        .unwrap();
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .heartbeat_worktree_lease(&worktree_id, &run_id, lease_epoch, 0, 0)
+        .unwrap();
+
+    let old_worker = spawn_pause_sleeper();
+    let old_key = worker_key(&run_id, 1, lease_epoch, WorkerRole::Coder);
+    board.register_worker(old_key.clone(), std::sync::Arc::clone(&old_worker));
+
+    let wrong_epoch = board_request(
+        &board,
+        protocol::WORKFLOW_PAUSE,
+        json!({
+            "runId": run_id,
+            "leaseEpoch": lease_epoch + 1,
+            "reason": "OPERATOR_RETRY_RELEASE_LEASE"
+        }),
+    );
+    assert_eq!(
+        wrong_epoch
+            .error
+            .expect("a different epoch must be rejected")
+            .code,
+        "ERR_STALE_LEASE"
+    );
+    let snapshot = board
+        .list_bot_comms(BotCommsQuery {
+            run_id: Some(run_id.clone()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert!(
+        snapshot
+            .leases
+            .iter()
+            .any(|lease| lease.run_id == run_id && lease.lease_epoch == lease_epoch),
+        "rejecting a wrong epoch must not delete the expired retained lease"
+    );
+    assert_eq!(snapshot.runs[0].status, WorkflowRunStatus::Paused);
+    assert_eq!(
+        snapshot.runs[0].pause_reason.as_deref(),
+        Some("WORKER_TERMINATION_FAILED")
+    );
+    assert!(
+        board.workers.lock().unwrap().contains_key(&old_key),
+        "a mismatched epoch must not unregister the old epoch Worker"
+    );
+    assert!(
+        old_worker.lock().unwrap().try_wait().unwrap().is_none(),
+        "a mismatched epoch must not terminate the old epoch Worker"
+    );
+
+    // Another run takes over the same worktree after the retained lease expired.
+    let takeover = board
+        .repository
+        .lock()
+        .unwrap()
+        .dispatch_workflow(&WorkflowDispatch {
+            run_id: "run-takeover".into(),
+            issue_id: "issue-takeover".into(),
+            task_id: "task-pause-expired-stale".into(),
+            worktree_id: worktree_id.clone(),
+            daemon_instance_id: "daemon-test".into(),
+            budgets: agentterm_core::automation::WorkflowBudgets::default(),
+            initial_instruction: None,
+            child_pid: None,
+            child_start_ts: None,
+            now: super::now_millis(),
+        })
+        .unwrap();
+    assert!(takeover.created);
+    let takeover_epoch = takeover.lease.lease_epoch;
+    assert!(takeover_epoch > lease_epoch);
+    let takeover_worker = spawn_pause_sleeper();
+    let takeover_key = worker_key("run-takeover", 1, takeover_epoch, WorkerRole::Coder);
+    board.register_worker(
+        takeover_key.clone(),
+        std::sync::Arc::clone(&takeover_worker),
+    );
+
+    let stale_run = board_request(
+        &board,
+        protocol::WORKFLOW_PAUSE,
+        json!({
+            "runId": run_id,
+            "leaseEpoch": lease_epoch,
+            "reason": "OPERATOR_RETRY_RELEASE_LEASE"
+        }),
+    );
+    assert_eq!(
+        stale_run
+            .error
+            .expect("an old run must not release another run's lease")
+            .code,
+        "ERR_STALE_LEASE"
+    );
+    {
+        let workers = board.workers.lock().unwrap();
+        assert!(
+            workers.contains_key(&old_key),
+            "a stale pause must not unregister the old epoch Worker"
+        );
+        assert!(
+            workers.contains_key(&takeover_key),
+            "a stale pause must not unregister the new owner's Worker"
+        );
+    }
+    assert!(
+        old_worker.lock().unwrap().try_wait().unwrap().is_none(),
+        "a stale pause must not terminate the old epoch Worker"
+    );
+    assert!(
+        takeover_worker
+            .lock()
+            .unwrap()
+            .try_wait()
+            .unwrap()
+            .is_none(),
+        "a stale pause must not terminate the new owner's Worker"
+    );
+    let old_view = board
+        .list_bot_comms(BotCommsQuery {
+            run_id: Some(run_id.clone()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert!(
+        old_view.leases.is_empty(),
+        "the old run no longer owns a lease: {:?}",
+        old_view.leases
+    );
+    assert_eq!(old_view.runs[0].status, WorkflowRunStatus::Paused);
+    assert_eq!(
+        old_view.runs[0].pause_reason.as_deref(),
+        Some("WORKER_TERMINATION_FAILED")
+    );
+    let takeover_view = board
+        .list_bot_comms(BotCommsQuery {
+            run_id: Some("run-takeover".into()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert_eq!(takeover_view.runs.len(), 1);
+    assert_eq!(takeover_view.runs[0].status, WorkflowRunStatus::Running);
+    assert_eq!(takeover_view.leases.len(), 1);
+    assert_eq!(takeover_view.leases[0].run_id, "run-takeover");
+    assert_eq!(takeover_view.leases[0].lease_epoch, takeover_epoch);
+    board.unregister_worker(&old_key);
+    board.unregister_worker(&takeover_key);
+    let _ = old_worker.lock().unwrap().terminate();
+    let _ = takeover_worker.lock().unwrap().terminate();
+    board.shutdown();
+}
+
+#[test]
+fn list_bot_comms_reports_run_truncation_and_honours_run_filters() {
+    let (board, first_run_id, _first_epoch, worktree_id) = pause_test_run("comms-window");
+    let base_now = super::now_millis().saturating_add(60_000);
+    for index in 0..205_u64 {
+        let run_id = format!("run-window-{index:03}");
+        let dispatched = board
+            .repository
+            .lock()
+            .unwrap()
+            .dispatch_workflow(&WorkflowDispatch {
+                run_id: run_id.clone(),
+                issue_id: format!("issue-window-{index:03}"),
+                task_id: "task-comms-window".into(),
+                worktree_id: worktree_id.clone(),
+                daemon_instance_id: "daemon-test".into(),
+                budgets: agentterm_core::automation::WorkflowBudgets::default(),
+                initial_instruction: None,
+                child_pid: None,
+                child_start_ts: None,
+                now: base_now + index * 40_000,
+            })
+            .unwrap();
+        assert!(dispatched.created, "{run_id}");
+    }
+    // 206 runs exist; the default limit of 200 hides the first run and
+    // run-window-000..004.
+    let hidden_oldest = "run-window-004".to_string();
+
+    let page = board.list_bot_comms(BotCommsQuery::default()).unwrap();
+    assert!(
+        page.runs_truncated,
+        "206 runs with limit 200 must be flagged"
+    );
+    assert_eq!(page.runs.len(), 200);
+    assert_eq!(page.runs[0].id, "run-window-204");
+    assert!(page.runs.iter().all(|run| run.id != hidden_oldest));
+    assert!(page.runs.iter().all(|run| run.id != first_run_id));
+
+    let exact = board
+        .list_bot_comms(BotCommsQuery {
+            run_id: Some(hidden_oldest.clone()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert_eq!(exact.runs.len(), 1);
+    assert_eq!(exact.runs[0].id, hidden_oldest);
+    assert!(!exact.runs_truncated);
+
+    let by_issue = board
+        .list_bot_comms(BotCommsQuery {
+            issue_id: Some("issue-window-004".into()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert_eq!(by_issue.runs.len(), 1);
+    assert_eq!(by_issue.runs[0].id, hidden_oldest);
+
+    // A second worktree acquires a newer lease; list_bot_comms orders leases
+    // by acquired_at DESC and still applies the run/issue filters.
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .attach_worktree(&WorktreeRecord {
+            id: "worktree-comms-window-b".into(),
+            task_id: "task-comms-window".into(),
+            path: "/tmp/comms-window-b".into(),
+            branch: "comms-window-b".into(),
+            writer_lease_id: None,
+            archived: false,
+        })
+        .unwrap();
+    let secondary = board
+        .repository
+        .lock()
+        .unwrap()
+        .dispatch_workflow(&WorkflowDispatch {
+            run_id: "run-secondary".into(),
+            issue_id: "issue-secondary".into(),
+            task_id: "task-comms-window".into(),
+            worktree_id: "worktree-comms-window-b".into(),
+            daemon_instance_id: "daemon-test".into(),
+            budgets: agentterm_core::automation::WorkflowBudgets::default(),
+            initial_instruction: None,
+            child_pid: None,
+            child_start_ts: None,
+            now: base_now + 300 * 40_000,
+        })
+        .unwrap();
+    assert!(secondary.created);
+
+    let all = board.list_bot_comms(BotCommsQuery::default()).unwrap();
+    assert_eq!(all.leases.len(), 2, "{:?}", all.leases);
+    assert_eq!(
+        all.leases[0].run_id, "run-secondary",
+        "newest acquired_at first: {:?}",
+        all.leases
+    );
+    assert_eq!(all.leases[1].run_id, "run-window-204");
+    assert!(all.leases[0].acquired_at >= all.leases[1].acquired_at);
+
+    let filtered_by_issue = board
+        .list_bot_comms(BotCommsQuery {
+            issue_id: Some("issue-secondary".into()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert_eq!(filtered_by_issue.leases.len(), 1);
+    assert_eq!(filtered_by_issue.leases[0].run_id, "run-secondary");
+    assert_eq!(filtered_by_issue.runs.len(), 1);
+    assert_eq!(filtered_by_issue.runs[0].id, "run-secondary");
+
+    let filtered_by_run = board
+        .list_bot_comms(BotCommsQuery {
+            run_id: Some("run-window-204".into()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert_eq!(filtered_by_run.leases.len(), 1);
+    assert_eq!(filtered_by_run.leases[0].run_id, "run-window-204");
+    assert_eq!(filtered_by_run.runs.len(), 1);
+    assert_eq!(filtered_by_run.runs[0].id, "run-window-204");
+    board.shutdown();
+}
+
+#[test]
+fn workflow_dispatch_counts_active_runs_beyond_the_bounded_snapshot_window() {
+    let (_root, mut board) = board_fixture("dispatch-window");
+    board.set_max_concurrent_workers(1);
+    let mut task = new_task("project");
+    task.id = "task-dispatch-window".into();
+    board.repository.lock().unwrap().create_task(&task).unwrap();
+    for worktree_id in ["worktree-dispatch-window", "worktree-dispatch-history"] {
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .attach_worktree(&WorktreeRecord {
+                id: worktree_id.into(),
+                task_id: "task-dispatch-window".into(),
+                path: format!("/tmp/{worktree_id}"),
+                branch: worktree_id.into(),
+                writer_lease_id: None,
+                archived: false,
+            })
+            .unwrap();
+    }
+    let dispatch_request = |issue_id: &str, worktree_id: &str, now: u64| {
+        json!({
+            "dispatch": {
+                "issueId": issue_id,
+                "taskId": "task-dispatch-window",
+                "worktreeId": worktree_id,
+                "daemonInstanceId": "daemon-test",
+                "now": now
+            }
+        })
+    };
+    let base_now = super::now_millis();
+    let hidden_issue = "issue-hidden-active";
+    let hidden = board_request(
+        &board,
+        protocol::WORKFLOW_DISPATCH,
+        dispatch_request(hidden_issue, "worktree-dispatch-window", base_now),
+    );
+    assert!(hidden.error.is_none(), "{:?}", hidden.error);
+    let hidden_value = hidden.result.unwrap()["value"].clone();
+    assert_eq!(hidden_value["created"], true);
+    let hidden_run_id = hidden_value["run"]["id"].as_str().unwrap().to_owned();
+
+    // 205 newer finished runs (on a second worktree, so the hidden run keeps
+    // its lease row) push the still-RUNNING run out of the newest-200 window.
+    for index in 0..205_u64 {
+        let now = base_now + (index + 1) * 40_000;
+        let run_id = format!("run-dispatch-history-{index:03}");
+        let dispatched = board
+            .repository
+            .lock()
+            .unwrap()
+            .dispatch_workflow(&WorkflowDispatch {
+                run_id: run_id.clone(),
+                issue_id: format!("issue-dispatch-history-{index:03}"),
+                task_id: "task-dispatch-window".into(),
+                worktree_id: "worktree-dispatch-history".into(),
+                daemon_instance_id: "daemon-test".into(),
+                budgets: agentterm_core::automation::WorkflowBudgets::default(),
+                initial_instruction: None,
+                child_pid: None,
+                child_start_ts: None,
+                now,
+            })
+            .unwrap();
+        assert!(dispatched.created, "{run_id}");
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .pause_workflow(
+                &run_id,
+                dispatched.lease.lease_epoch,
+                "DISPATCH_TEST_HISTORY",
+                now,
+            )
+            .unwrap();
+    }
+
+    let window = board.list_bot_comms(BotCommsQuery::default()).unwrap();
+    assert!(window.runs_truncated);
+    assert_eq!(window.runs.len(), 200);
+    assert!(
+        window.runs.iter().all(|run| run.id != hidden_run_id),
+        "the RUNNING run must be outside the newest-200 window for this test"
+    );
+    assert!(
+        window
+            .runs
+            .iter()
+            .all(|run| run.status == WorkflowRunStatus::Paused),
+        "the bounded snapshot must not show the hidden RUNNING run"
+    );
+    assert_eq!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_dispatch_counts(hidden_issue)
+            .unwrap(),
+        (1, true),
+        "dispatch counts cover the whole repository, not the UI window"
+    );
+
+    // The hidden RUNNING run still counts toward max_concurrent_workers (1),
+    // although the bounded snapshot reports zero running runs.
+    let capped = board_request(
+        &board,
+        protocol::WORKFLOW_DISPATCH,
+        dispatch_request(
+            "issue-dispatch-new",
+            "worktree-dispatch-history",
+            base_now + 206 * 40_000,
+        ),
+    );
+    assert_eq!(
+        capped
+            .error
+            .expect("a hidden RUNNING run must exhaust the concurrency cap")
+            .code,
+        "LIMIT_EXCEEDED"
+    );
+
+    // A visible RUNNING run brings the bounded snapshot to its cap, while the
+    // same-issue active run is still only visible to the full-store counts.
+    let visible = board
+        .repository
+        .lock()
+        .unwrap()
+        .dispatch_workflow(&WorkflowDispatch {
+            run_id: "run-dispatch-visible".into(),
+            issue_id: "issue-dispatch-visible".into(),
+            task_id: "task-dispatch-window".into(),
+            worktree_id: "worktree-dispatch-history".into(),
+            daemon_instance_id: "daemon-test".into(),
+            budgets: agentterm_core::automation::WorkflowBudgets::default(),
+            initial_instruction: None,
+            child_pid: None,
+            child_start_ts: None,
+            now: base_now + 207 * 40_000,
+        })
+        .unwrap();
+    assert!(visible.created);
+    let window = board.list_bot_comms(BotCommsQuery::default()).unwrap();
+    assert_eq!(window.runs.len(), 200);
+    assert!(window.runs.iter().all(|run| run.id != hidden_run_id));
+    assert_eq!(
+        window
+            .runs
+            .iter()
+            .filter(|run| run.status == WorkflowRunStatus::Running)
+            .count(),
+        1,
+        "only the visible RUNNING run is inside the bounded snapshot"
+    );
+    assert_eq!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_dispatch_counts(hidden_issue)
+            .unwrap(),
+        (2, true)
+    );
+
+    // Idempotent re-dispatch of the hidden active issue must return the
+    // existing run (created: false), not be rejected by the concurrency cap.
+    let retried = board_request(
+        &board,
+        protocol::WORKFLOW_DISPATCH,
+        dispatch_request(
+            hidden_issue,
+            "worktree-dispatch-window",
+            base_now + 208 * 40_000,
+        ),
+    );
+    assert!(retried.error.is_none(), "{:?}", retried.error);
+    let retried_value = retried.result.unwrap()["value"].clone();
+    assert_eq!(retried_value["created"], false);
+    assert_eq!(
+        retried_value["run"]["id"].as_str(),
+        Some(hidden_run_id.as_str())
+    );
+    assert_eq!(retried_value["run"]["status"], "RUNNING");
+
+    let hidden_view = board
+        .list_bot_comms(BotCommsQuery {
+            run_id: Some(hidden_run_id.clone()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert_eq!(hidden_view.runs.len(), 1);
+    assert_eq!(hidden_view.runs[0].status, WorkflowRunStatus::Running);
+
+    // A visible active issue is idempotent for the same reason.
+    let visible_retry = board_request(
+        &board,
+        protocol::WORKFLOW_DISPATCH,
+        dispatch_request(
+            "issue-dispatch-visible",
+            "worktree-dispatch-history",
+            base_now + 209 * 40_000,
+        ),
+    );
+    assert!(visible_retry.error.is_none(), "{:?}", visible_retry.error);
+    assert_eq!(visible_retry.result.unwrap()["value"]["created"], false);
+    board.shutdown();
+}
+
+#[test]
+fn worker_unregistration_only_removes_the_same_child_registration() {
+    let (_root, board) = board_fixture("worker-unregister-identity");
+    let first = spawn_pause_sleeper();
+    let replacement = spawn_pause_sleeper();
+    let key = worker_key("run-registry-identity", 1, 7, WorkerRole::Coder);
+    board.register_worker(key.clone(), std::sync::Arc::clone(&first));
+    board.register_worker(key.clone(), std::sync::Arc::clone(&replacement));
+    board.unregister_worker_if_same(&key, &first);
+    assert!(
+        board
+            .workers
+            .lock()
+            .unwrap()
+            .get(&key)
+            .is_some_and(|current| std::sync::Arc::ptr_eq(current, &replacement)),
+        "an old thread must not unregister a replacement Worker at the same key"
+    );
+    assert_eq!(board.runtime_status().unwrap().active_workers, 1);
+    board.unregister_worker_if_same(&key, &replacement);
+    assert_eq!(board.runtime_status().unwrap().active_workers, 0);
+    let _ = first.lock().unwrap().terminate();
+    let _ = replacement.lock().unwrap().terminate();
     board.shutdown();
 }
 
@@ -889,7 +1719,7 @@ fn workflow_pause_with_stale_lease_epoch_does_not_terminate_new_epoch_workers() 
     );
 
     let worker = spawn_pause_sleeper();
-    let worker_key = format!("{run_id}:loop-1:epoch-{new_epoch}:coder");
+    let worker_key = worker_key(&run_id, 1, new_epoch, WorkerRole::Coder);
     board.register_worker(worker_key.clone(), std::sync::Arc::clone(&worker));
 
     let stale = board_request(
@@ -965,8 +1795,8 @@ fn epoch_bounded_termination_spares_a_newer_epoch_worker() {
     let new_epoch = old_epoch + 1;
     let old_worker = spawn_pause_sleeper();
     let new_worker = spawn_pause_sleeper();
-    let old_key = format!("{run_id}:loop-1:epoch-{old_epoch}:coder");
-    let new_key = format!("{run_id}:loop-1:epoch-{new_epoch}:coder");
+    let old_key = worker_key(&run_id, 1, old_epoch, WorkerRole::Coder);
+    let new_key = worker_key(&run_id, 1, new_epoch, WorkerRole::Coder);
     board.register_worker(old_key.clone(), std::sync::Arc::clone(&old_worker));
     board.register_worker(new_key.clone(), std::sync::Arc::clone(&new_worker));
 
@@ -1042,7 +1872,7 @@ fn workflow_interject_termination_failure_pauses_and_keeps_the_bumped_lease() {
         panic!("poison worker mutex");
     })
     .join();
-    let worker_key = format!("{run_id}:loop-1:epoch-{old_epoch}:coder");
+    let worker_key = worker_key(&run_id, 1, old_epoch, WorkerRole::Coder);
     board.register_worker(worker_key.clone(), std::sync::Arc::clone(&worker));
 
     let interjected = board_request(
@@ -1804,4 +2634,125 @@ fn closing_and_reopening_a_client_keeps_the_daemon_session_snapshot() {
         sessions[0].get("id").and_then(serde_json::Value::as_str),
         Some("s-reconnect")
     );
+}
+
+#[test]
+fn bot_comms_list_filters_active_runs_and_worktrees_over_the_wire() {
+    let (root, board) = board_fixture("bot-comms-run-filter-rpc");
+    let mut task = new_task("project");
+    task.id = "task-bot-comms-filter".into();
+    board.repository.lock().unwrap().create_task(&task).unwrap();
+    for worktree_id in [
+        "worktree-filter-a",
+        "worktree-filter-b",
+        "worktree-filter-c",
+    ] {
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .attach_worktree(&WorktreeRecord {
+                id: worktree_id.into(),
+                task_id: "task-bot-comms-filter".into(),
+                path: root.join(worktree_id).to_string_lossy().into_owned(),
+                branch: worktree_id.into(),
+                writer_lease_id: None,
+                archived: false,
+            })
+            .unwrap();
+    }
+    let dispatch = |issue_id: &str, worktree_id: &str, now: u64| {
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .dispatch_workflow(&WorkflowDispatch {
+                run_id: String::new(),
+                issue_id: issue_id.into(),
+                task_id: "task-bot-comms-filter".into(),
+                worktree_id: worktree_id.into(),
+                daemon_instance_id: "daemon-test".into(),
+                budgets: agentterm_core::automation::WorkflowBudgets::default(),
+                initial_instruction: None,
+                child_pid: None,
+                child_start_ts: None,
+                now,
+            })
+            .unwrap()
+    };
+    let older_active = dispatch("issue-filter-a", "worktree-filter-a", 1_000);
+    let newer_active = dispatch("issue-filter-b", "worktree-filter-b", 1_100);
+    let newer_paused = dispatch("issue-filter-c", "worktree-filter-c", 2_000);
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .pause_workflow(
+            &newer_paused.run.id,
+            newer_paused.lease.lease_epoch,
+            "BOT_COMMS_FILTER_TEST",
+            3_000,
+        )
+        .unwrap();
+
+    // The historical `{ limit: 1 }` shape (what AskOrchestrator used to send)
+    // silently returns only the newest PAUSED run.
+    let bounded = board_request(&board, protocol::BOT_COMMS_LIST, json!({ "limit": 1 }));
+    assert!(bounded.error.is_none(), "{:?}", bounded.error);
+    let bounded = bounded.result.unwrap()["value"].clone();
+    assert_eq!(bounded["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        bounded["runs"][0]["id"].as_str(),
+        Some(newer_paused.run.id.as_str())
+    );
+    assert_eq!(bounded["runsTruncated"], true);
+    assert_eq!(bounded["comms"].as_array().unwrap().len(), 1);
+
+    // AskOrchestrator's camelCase query: server-side RUNNING filter with its
+    // own runs window, while `limit` still caps the comms page at one row.
+    let active = board_request(
+        &board,
+        protocol::BOT_COMMS_LIST,
+        json!({ "limit": 1, "runStatus": "RUNNING", "runLimit": 200 }),
+    );
+    assert!(active.error.is_none(), "{:?}", active.error);
+    let active = active.result.unwrap()["value"].clone();
+    let active_ids = active["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|run| run["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        active_ids,
+        vec![newer_active.run.id.as_str(), older_active.run.id.as_str()]
+    );
+    assert_eq!(active["runsTruncated"], false);
+    assert_eq!(active["comms"].as_array().unwrap().len(), 1);
+
+    // WorktreeReviewPanel's camelCase query: the worktree scope applies to
+    // runs and leases server-side.
+    let scoped = board_request(
+        &board,
+        protocol::BOT_COMMS_LIST,
+        json!({ "limit": 200, "worktreeId": "worktree-filter-a" }),
+    );
+    assert!(scoped.error.is_none(), "{:?}", scoped.error);
+    let scoped = scoped.result.unwrap()["value"].clone();
+    assert_eq!(scoped["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        scoped["runs"][0]["id"].as_str(),
+        Some(older_active.run.id.as_str())
+    );
+    let scoped_leases = scoped["leases"].as_array().unwrap();
+    assert_eq!(scoped_leases.len(), 1);
+    assert_eq!(
+        scoped_leases[0]["worktreeId"].as_str(),
+        Some("worktree-filter-a")
+    );
+    assert_eq!(
+        scoped_leases[0]["runId"].as_str(),
+        Some(older_active.run.id.as_str())
+    );
+    board.shutdown();
 }

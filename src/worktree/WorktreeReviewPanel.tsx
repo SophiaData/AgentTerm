@@ -27,6 +27,9 @@ const REVIEW_SCOPES: ReadonlyArray<readonly [ReviewScope, string]> = [
   ["branchBase", "Branch vs Base"],
 ];
 
+// Matches the daemon's `limit` clamp; `bot_comms_list` also caps workflow_runs.
+const WORKTREE_RUN_LOOKUP_LIMIT = 200;
+
 function emptyDiffText(scope: ReviewScope): string {
   switch (scope) {
     case "loopCheckpoint":
@@ -99,6 +102,7 @@ export default function WorktreeReviewPanel({
   const [workflowRunId, setWorkflowRunId] = useState<string | null>(
     target?.runId ?? null,
   );
+  const [workflowRunsTruncated, setWorkflowRunsTruncated] = useState(false);
   const interjectionSequence = useRef(0);
   const [commitMessage, setCommitMessage] = useState("完成审阅后的修改");
   const [prTitle, setPrTitle] = useState("AgentTerm 工作项");
@@ -195,12 +199,19 @@ export default function WorktreeReviewPanel({
   useEffect(() => {
     if (target?.runId) {
       setWorkflowRunId(target.runId);
+      setWorkflowRunsTruncated(false);
       return;
     }
     if (!target?.worktreeId) return;
     let disposed = false;
+    setWorkflowRunsTruncated(false);
     void invoke<BotCommsSnapshot>("bot_comms_list", {
-      query: { limit: 200 },
+      // `limit` caps workflow_runs too; scope the window to this worktree so
+      // runs of other worktrees cannot push its run out of the newest 200.
+      query: {
+        limit: WORKTREE_RUN_LOOKUP_LIMIT,
+        worktreeId: target.worktreeId,
+      },
     })
       .then((snapshot) => {
         if (disposed) return;
@@ -213,9 +224,13 @@ export default function WorktreeReviewPanel({
           runs.find((candidate) => candidate.status === "PAUSED") ??
           runs[0];
         setWorkflowRunId(run?.id ?? null);
+        setWorkflowRunsTruncated(snapshot.runsTruncated === true);
       })
       .catch(() => {
-        if (!disposed) setWorkflowRunId(null);
+        if (!disposed) {
+          setWorkflowRunId(null);
+          setWorkflowRunsTruncated(false);
+        }
       });
     return () => {
       disposed = true;
@@ -471,6 +486,12 @@ export default function WorktreeReviewPanel({
           </button>
         ))}
       </div>
+      {workflowRunsTruncated ? (
+        <p className="worktree-run-window-note" role="status">
+          该 Worktree 的自动化运行超过 {WORKTREE_RUN_LOOKUP_LIMIT} 条，仅从最近{" "}
+          {WORKTREE_RUN_LOOKUP_LIMIT} 条中匹配可插话的 Run。
+        </p>
+      ) : null}
       {scope === "unstaged" || review ? (
         <>
           <div className="worktree-review-controls">

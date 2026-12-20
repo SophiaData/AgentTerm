@@ -81,21 +81,11 @@ impl BoardService {
             ChangeKind::Workflow,
             |result: &WorkflowDispatchResult| result.comms.clone(),
             move |repository| {
-                let snapshot = repository.list_bot_comms(&BotCommsQuery::default())?;
-                let already_active = snapshot.runs.iter().any(|run| {
-                    run.issue_id == request.issue_id
-                        && matches!(
-                            run.status,
-                            WorkflowRunStatus::Queued
-                                | WorkflowRunStatus::Running
-                                | WorkflowRunStatus::WaitingApproval
-                        )
-                });
-                let running = snapshot
-                    .runs
-                    .iter()
-                    .filter(|run| run.status == WorkflowRunStatus::Running)
-                    .count();
+                // Concurrency and idempotency decisions must see every run:
+                // `list_bot_comms` is bounded to the newest 200 rows for
+                // display and would miss an older active run.
+                let (running, already_active) =
+                    repository.workflow_dispatch_counts(&request.issue_id)?;
                 if !already_active && running >= max_workers {
                     return Err(RepositoryError::Limit(
                         "活跃 Coder 已达到全局并发上限".into(),
@@ -283,9 +273,10 @@ impl BoardService {
     }
 
     /// Read-only lease precondition for `workflow.pause`. Worker termination
-    /// matches by run id prefix, so it would also terminate Workers registered
-    /// under a newer lease epoch. A missing run or a stale `(run_id, lease_epoch)`
-    /// must fail here, before any process is touched.
+    /// selects registered Workers by the typed `WorkerKey` (`run_id` plus an
+    /// integer `lease_epoch` upper bound), so a stale `(run_id, lease_epoch)`
+    /// must fail here, before any process is touched. A missing run is
+    /// `NOT_FOUND`; a missing, mismatched or expired lease is `ERR_STALE_LEASE`.
     fn assert_active_run_lease(&self, run_id: String, lease_epoch: u64) -> Result<(), RpcError> {
         self.execute(
             None,
@@ -351,24 +342,126 @@ impl BoardService {
         }
     }
 
+    /// Pause and release a retained lease that has already expired, once the
+    /// Workers of that run and epoch have been terminated.
+    fn pause_expired_workflow_and_release(
+        &self,
+        run_id: String,
+        lease_epoch: u64,
+        reason: String,
+    ) -> Result<WorkflowTransitionResult, RpcError> {
+        self.execute(
+            None,
+            ChangeKind::Workflow,
+            |result: &WorkflowTransitionResult| result.comms.clone(),
+            move |repository| {
+                repository.pause_expired_workflow_and_release(
+                    &run_id,
+                    lease_epoch,
+                    &reason,
+                    now_millis(),
+                )
+            },
+        )
+    }
+
+    /// Retained-lease pause after a failed Worker termination when the lease
+    /// has already expired: the run still becomes Paused and keeps the lease.
+    fn pause_expired_workflow_keeping_lease(
+        &self,
+        run_id: String,
+        lease_epoch: u64,
+    ) -> Result<(), RpcError> {
+        let result = self.execute(
+            None,
+            ChangeKind::Workflow,
+            |result: &WorkflowTransitionResult| result.comms.clone(),
+            move |repository| {
+                repository.pause_expired_workflow_keeping_lease(
+                    &run_id,
+                    lease_epoch,
+                    "WORKER_TERMINATION_FAILED",
+                    now_millis(),
+                )
+            },
+        );
+        if let Err(error) = &result {
+            eprintln!(
+                "AgentTerm pause-with-expired-retained-lease write failed: {} {}",
+                error.code, error.message
+            );
+        }
+        result.map(|_| ())
+    }
+
     /// Public `workflow.pause` RPC path. It first proves the caller still owns
-    /// the active lease for this run and epoch, then terminates every Worker of
-    /// the run, and only then pauses and releases the lease. When termination
-    /// fails the run is marked Paused but the lease is kept, so no second Worker
-    /// can enter the worktree while the old one is alive; retrying with the same
-    /// epoch completes the pause and releases the lease.
+    /// the active lease for this run and epoch, or that the retained lease of
+    /// exactly this `(run_id, lease_epoch)` has expired, then sends
+    /// termination to every Worker of the run, and only then pauses and
+    /// releases the lease. Success of termination means the termination signal
+    /// was delivered and the registration was removed; it does not wait for
+    /// the OS process to fully exit. When termination fails the run is marked
+    /// Paused but the lease is kept, so no second Worker can enter the worktree
+    /// while the old one is alive; retrying with the same epoch completes the
+    /// pause and releases the lease, also after that lease expired.
     pub(crate) fn pause_workflow_rpc(
         &self,
         run_id: String,
         lease_epoch: u64,
         reason: String,
     ) -> Result<WorkflowTransitionResult, RpcError> {
-        self.assert_active_run_lease(run_id.clone(), lease_epoch)?;
+        // Reject an invalid reason before any termination signal is sent; the
+        // storage layer would only refuse it after the Workers were signalled.
+        if reason.trim().is_empty() || reason.len() > 512 || reason.contains('\0') {
+            return Err(protocol::error("INVALID_PARAMS", "reason 无效", false));
+        }
+        let expired = match self.assert_active_run_lease(run_id.clone(), lease_epoch) {
+            Ok(()) => false,
+            Err(error) if error.code == protocol::ERR_STALE_LEASE => {
+                let check_run_id = run_id.clone();
+                self.execute(
+                    None,
+                    ChangeKind::None,
+                    |_| Vec::new(),
+                    move |repository| {
+                        repository
+                            .assert_run_worktree_lease_allow_expired(&check_run_id, lease_epoch)
+                            .map(|_| ())
+                    },
+                )?;
+                true
+            }
+            Err(error) => return Err(error),
+        };
         if !self.terminate_run_workers_up_to(&run_id, lease_epoch) {
-            let keep_lease = self.pause_workflow_keeping_lease(run_id, lease_epoch);
+            let keep_lease = if expired {
+                self.pause_expired_workflow_keeping_lease(run_id, lease_epoch)
+            } else {
+                match self.pause_workflow_keeping_lease(run_id.clone(), lease_epoch) {
+                    // The lease expired while the termination attempt was
+                    // running: still record Paused with
+                    // WORKER_TERMINATION_FAILED and keep the lease row rather
+                    // than failing this retry with a stale-lease error.
+                    Err(error) if error.code == protocol::ERR_STALE_LEASE => {
+                        self.pause_expired_workflow_keeping_lease(run_id, lease_epoch)
+                    }
+                    result => result,
+                }
+            };
             return Err(self.worker_termination_failure(keep_lease));
         }
-        self.pause_workflow(run_id, lease_epoch, reason)
+        if expired {
+            return self.pause_expired_workflow_and_release(run_id, lease_epoch, reason);
+        }
+        match self.pause_workflow(run_id.clone(), lease_epoch, reason.clone()) {
+            // The lease can expire between the precheck and this pause after
+            // the Workers were already terminated. Take the same expired-lease
+            // release path instead of leaving the run stuck.
+            Err(error) if error.code == protocol::ERR_STALE_LEASE => {
+                self.pause_expired_workflow_and_release(run_id, lease_epoch, reason)
+            }
+            result => result,
+        }
     }
 
     pub fn set_bot_comm_policy(
@@ -552,19 +645,16 @@ impl BoardService {
         )
     }
 
-    /// Terminates only Workers whose registered lease epoch is <= `lease_epoch`.
-    /// An operator RPC validates epoch E and then terminates Workers; a
-    /// concurrent approve/interject can bump the run to E+1 and register a new
-    /// Worker in between. Matching by run id alone would kill that new Worker.
-    /// Keys whose epoch cannot be attributed are never terminated here.
+    /// Terminates only Workers of `run_id` whose registered `lease_epoch` is
+    /// <= the bound. An operator RPC validates epoch E and then terminates
+    /// Workers; a concurrent approve/interject can bump the run to E+1 and
+    /// register a new Worker in between. Matching by run id alone would kill
+    /// that new Worker.
+    ///
+    /// `true` means the termination signal was delivered (or the Worker was
+    /// already observed exiting) for every matching Worker and their
+    /// registrations were removed; it does not wait for the OS process to exit.
     pub(super) fn terminate_run_workers_up_to(&self, run_id: &str, lease_epoch: u64) -> bool {
-        self.terminate_matching_workers(run_id, |key| {
-            worker_lease_epoch(run_id, key).is_some_and(|epoch| epoch <= lease_epoch)
-        })
-    }
-
-    fn terminate_matching_workers(&self, run_id: &str, matches: impl Fn(&str) -> bool) -> bool {
-        let prefix = format!("{run_id}:");
         let workers = {
             let registry = self
                 .workers
@@ -572,7 +662,7 @@ impl BoardService {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let keys = registry
                 .keys()
-                .filter(|key| key.starts_with(&prefix) && matches(key.as_str()))
+                .filter(|key| key.run_id == run_id && key.lease_epoch <= lease_epoch)
                 .cloned()
                 .collect::<Vec<_>>();
             keys.into_iter()
@@ -580,7 +670,7 @@ impl BoardService {
                 .collect::<Vec<_>>()
         };
         let mut all_terminated = true;
-        let mut terminated_keys = Vec::new();
+        let mut terminated_workers = Vec::new();
         for (key, worker) in workers {
             let result = match worker.lock() {
                 Ok(mut worker) => match worker.try_wait() {
@@ -590,35 +680,29 @@ impl BoardService {
                 Err(_) => Err(std::io::Error::other("worker lock poisoned")),
             };
             match result {
-                Ok(()) => terminated_keys.push(key),
+                Ok(()) => terminated_workers.push((key, worker)),
                 Err(error) => {
                     all_terminated = false;
                     eprintln!("AgentTerm worker termination failed for {run_id}: {error}");
                 }
             }
         }
-        if !terminated_keys.is_empty() {
+        if !terminated_workers.is_empty() {
             let mut registry = self
                 .workers
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            for key in terminated_keys {
-                registry.remove(&key);
+            for (key, worker) in terminated_workers {
+                if registry
+                    .get(&key)
+                    .is_some_and(|current| Arc::ptr_eq(current, &worker))
+                {
+                    registry.remove(&key);
+                }
             }
             drop(registry);
             self.emit_runtime_change();
         }
         all_terminated
     }
-}
-
-/// Lease epoch encoded in a runtime Worker key
-/// (`{run_id}:loop-{n}:epoch-{epoch}:{role}`). Keys without an attributable
-/// epoch return None so a bounded termination never kills a Worker it cannot
-/// prove belongs to an epoch at or below the bound.
-fn worker_lease_epoch(run_id: &str, key: &str) -> Option<u64> {
-    let rest = key.strip_prefix(run_id)?.strip_prefix(':')?;
-    let mut parts = rest.split(':');
-    let _loop_index = parts.next()?;
-    parts.next()?.strip_prefix("epoch-")?.parse::<u64>().ok()
 }

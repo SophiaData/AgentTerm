@@ -51,17 +51,14 @@ import RemoteApp from "./remote/RemoteApp";
 import WorkflowWorkspace from "./board/WorkflowWorkspace";
 import BotCommsPanel from "./board/BotCommsPanel";
 import InboxWorkspace from "./inbox/InboxWorkspace";
-import AppShell, {
-  APP_SPACES,
-  type AppSpace,
-  type ShellCommand,
-} from "./shell/AppShell";
+import AppShell, { APP_SPACES, type ShellCommand } from "./shell/AppShell";
 import RightDrawer from "./shell/RightDrawer";
 import { isImeComposing } from "./keyboard";
 import { useRuntimeStatus } from "./runtime/useRuntimeStatus";
 import RuntimeInspector from "./runtime/RuntimeInspector";
 import AskOrchestrator from "./orchestrator/AskOrchestrator";
 import AutoWorkspace from "./AutoWorkspace";
+import { useWorkspaceNavigation } from "./useWorkspaceNavigation";
 
 import { emptyPlan } from "./workbenchState";
 
@@ -72,11 +69,20 @@ function DesktopApp() {
   const history = useSessionHistory();
   const updateRecovery = useUpdateRecovery();
   const runtimeStatus = useRuntimeStatus();
+  const {
+    activeSpace,
+    setActiveSpace,
+    workflowFocus,
+    boardTaskId,
+    setBoardTaskId,
+    openWorkflowRun,
+    openBoardTask,
+    openWorkflowSpace,
+  } = useWorkspaceNavigation();
   const [runtimeInspectorOpen, setRuntimeInspectorOpen] = useState(false);
   const [askOrchestratorOpen, setAskOrchestratorOpen] = useState(false);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [toolId, setToolId] = useState<string | null>(null);
-  const [activeSpace, setActiveSpace] = useState<AppSpace>("threads");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [worktreeOpen, setWorktreeOpen] = useState(false);
@@ -86,12 +92,6 @@ function DesktopApp() {
   const [worktreeReturnsToBoard, setWorktreeReturnsToBoard] = useState(false);
   const worktreeRequestSequence = useRef(0);
   const [remoteOpen, setRemoteOpen] = useState(false);
-  const [boardTaskId, setBoardTaskId] = useState<string | null>(null);
-  const [workflowFocus, setWorkflowFocus] = useState<{
-    runId: string;
-    seq: number;
-  } | null>(null);
-  const workflowFocusSeq = useRef(0);
   const [sidebarWidth, setSidebarWidth] = useState(228);
   const [sideWidth, setSideWidth] = useState(420);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -174,19 +174,22 @@ function DesktopApp() {
   const closeTriggerFocus = useRef<HTMLElement | null>(null);
   const reloadHistory = history.reload;
 
-  function openWorktreeReview(request: WorktreeReviewRequest) {
-    worktreeRequestSequence.current += 1;
-    setWorktreeTarget({
-      ...request,
-      requestId: worktreeRequestSequence.current,
-    });
-    setProjectId(request.projectId);
-    setWorktreeReturnsToBoard(true);
-    setActiveSpace("threads");
-    setWorktreeOpen(true);
-    setRemoteOpen(false);
-    setFilesOpen(false);
-  }
+  const openWorktreeReview = useCallback(
+    (request: WorktreeReviewRequest) => {
+      worktreeRequestSequence.current += 1;
+      setWorktreeTarget({
+        ...request,
+        requestId: worktreeRequestSequence.current,
+      });
+      setProjectId(request.projectId);
+      setWorktreeReturnsToBoard(true);
+      setActiveSpace("threads");
+      setWorktreeOpen(true);
+      setRemoteOpen(false);
+      setFilesOpen(false);
+    },
+    [setActiveSpace],
+  );
 
   function closeWorktreeReview() {
     setWorktreeOpen(false);
@@ -196,22 +199,18 @@ function DesktopApp() {
   }
 
   // Auto rules deep-link to the workflow task context and its Handoff panel.
-  function openWorkflowRun(runId: string) {
-    workflowFocusSeq.current += 1;
-    setWorkflowFocus({ runId, seq: workflowFocusSeq.current });
-    setActiveSpace("workflow");
-    setFilesOpen(false);
-    setWorktreeOpen(false);
-    setWorktreeTarget(null);
-    setRemoteOpen(false);
-    setRuntimeInspectorOpen(false);
-    setBotCommsOpen(true);
-  }
-
-  function openBoardTask(taskId: string) {
-    setBoardTaskId(taskId);
-    setActiveSpace("board");
-  }
+  const openAutoWorkflowRun = useCallback(
+    (runId: string) => {
+      openWorkflowRun(runId);
+      setFilesOpen(false);
+      setWorktreeOpen(false);
+      setWorktreeTarget(null);
+      setRemoteOpen(false);
+      setRuntimeInspectorOpen(false);
+      setBotCommsOpen(true);
+    },
+    [openWorkflowRun],
+  );
 
   useEffect(() => {
     const layout = loadStoredLayout();
@@ -1689,12 +1688,12 @@ function DesktopApp() {
         />
       ) : null}
       {activeSpace === "inbox" ? (
-        <InboxWorkspace onOpenWorkflow={() => setActiveSpace("workflow")} />
+        <InboxWorkspace onOpenWorkflow={openWorkflowSpace} />
       ) : null}
       {activeSpace === "auto" ? (
         <AutoWorkspace
           projects={projects.projects}
-          onOpenRun={openWorkflowRun}
+          onOpenRun={openAutoWorkflowRun}
           onOpenTask={openBoardTask}
         />
       ) : null}

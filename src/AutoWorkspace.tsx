@@ -1,45 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import type { Project } from "./projects/types";
+import AutoRuleForm, {
+  EMPTY_RULE_FORM,
+  type RuleFormValues,
+} from "./AutoRuleForm";
+import AutoRuleList from "./AutoRuleList";
+import {
+  errorText,
+  useAutopilotRules,
+  type DryRunResult,
+  type Rule,
+  type RulePending,
+} from "./useAutopilotRules";
 
-type ScheduleSpec = { kind: "interval"; minutes: number };
-type Run = {
-  startedAtMs: number;
-  finishedAtMs: number;
-  status: string;
-  output: string;
-};
-type Rule = {
-  id: string;
-  name: string;
-  projectId: string;
-  schedule: ScheduleSpec;
-  prompt: string;
-  maxLoops: number;
-  maxWallSecs: number;
-  concurrencyLimit: number;
-  enabled: boolean;
-  nextRunAtMs: number;
-  lastRun?: Run;
-  lastIdempotencyKey?: string;
-  lastRunId?: string | null;
-  taskId?: string | null;
-  error?: string | null;
-};
-type BoardTaskOption = {
-  id: string;
-  projectId: string;
-  title: string;
-  status: string;
-};
-type DryRunResult = { accepted: boolean; summary: string };
-type RulePending = "toggle" | "dry-run";
 type ParsedNumber = { ok: true; value: number } | { ok: false; error: string };
-
-function errorText(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
-}
 
 function parseBound(
   raw: string,
@@ -59,17 +34,7 @@ function parseBound(
   return { ok: true, value };
 }
 
-function timeLabel(value: number): string {
-  if (
-    !Number.isFinite(value) ||
-    value <= 0 ||
-    value === Number.MAX_SAFE_INTEGER
-  )
-    return "未安排";
-  return new Date(value).toLocaleString("zh-CN", { hour12: false });
-}
-
-export default function AutoWorkspace({
+function AutoWorkspace({
   projects,
   onOpenRun,
   onOpenTask,
@@ -78,135 +43,46 @@ export default function AutoWorkspace({
   onOpenRun?: (runId: string) => void;
   onOpenTask?: (taskId: string) => void;
 }) {
-  const [rules, setRules] = useState<Rule[]>([]);
-  const [boardTasks, setBoardTasks] = useState<BoardTaskOption[]>([]);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const {
+    rules,
+    boardTasks,
+    workflowRuns,
+    workflowRunsDegraded,
+    loadError,
+    load,
+    mountedRef,
+  } = useAutopilotRules();
   const [actionError, setActionError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [pending, setPending] = useState<Record<string, RulePending>>({});
-  const [name, setName] = useState("");
-  const [projectId, setProjectId] = useState("");
-  const [taskId, setTaskId] = useState("");
-  const [minutesInput, setMinutesInput] = useState("30");
-  const [prompt, setPrompt] = useState("");
-  const [maxLoopsInput, setMaxLoopsInput] = useState("3");
-  const [maxWallSecsInput, setMaxWallSecsInput] = useState("1800");
+  const [form, setForm] = useState<RuleFormValues>(() => ({
+    ...EMPTY_RULE_FORM,
+  }));
   const [editingId, setEditingId] = useState<string | null>(null);
-  const mountedRef = useRef(true);
-  const loadSeqRef = useRef(0);
-  const boardTasksSeqRef = useRef(0);
   const pendingRef = useRef<Set<string>>(new Set());
   const savingRef = useRef(false);
 
-  const load = useCallback(async () => {
-    const seq = ++loadSeqRef.current;
-    try {
-      const next = await invoke<Rule[]>("autopilot_list");
-      if (!mountedRef.current || seq !== loadSeqRef.current) return;
-      setRules(Array.isArray(next) ? next : []);
-      setLoadError(null);
-    } catch (cause) {
-      if (!mountedRef.current || seq !== loadSeqRef.current) return;
-      setLoadError(errorText(cause));
-    }
-  }, []);
-
-  const loadBoardTasks = useCallback(async () => {
-    const seq = ++boardTasksSeqRef.current;
-    try {
-      const board = await invoke<{
-        tasks?: Array<{
-          id: string;
-          projectId: string;
-          title: string;
-          status: string;
-        }>;
-        worktrees?: Array<{
-          taskId: string;
-          archived: boolean;
-          writerLeaseId: string | null;
-        }>;
-      }>("board_snapshot");
-      if (!mountedRef.current || seq !== boardTasksSeqRef.current) return;
-      if (
-        !board ||
-        !Array.isArray(board.tasks) ||
-        !Array.isArray(board.worktrees)
-      ) {
-        // Keep the previous options rather than clearing the selector on a
-        // malformed snapshot; the next successful read replaces them.
-        return;
-      }
-      const idleTaskIds = new Set(
-        board.worktrees
-          .filter(
-            (worktree) =>
-              !worktree.archived && !(worktree.writerLeaseId ?? "").trim(),
-          )
-          .map((worktree) => worktree.taskId),
-      );
-      setBoardTasks(
-        board.tasks
-          .filter((task) => task.status !== "Done" && idleTaskIds.has(task.id))
-          .map((task) => ({
-            id: task.id,
-            projectId: task.projectId,
-            title: task.title,
-            status: task.status,
-          })),
-      );
-    } catch {
-      // The task selector is optional; a board read failure must not hide rules
-      // or discard the options that were already loaded.
-    }
-  }, []);
-
   useEffect(() => {
-    let disposed = false;
-    mountedRef.current = true;
-    const unlisten: Array<() => void> = [];
-    const reload = () => {
-      if (disposed) return;
-      void load();
-      void loadBoardTasks();
-    };
-    void load();
-    void loadBoardTasks();
-    const timer = window.setInterval(() => void load(), 15000);
-    for (const eventName of ["workflow:changed", "scheduled-tasks-changed"]) {
-      void listen(eventName, reload)
-        .then((stop) => {
-          if (disposed) stop();
-          else unlisten.push(stop);
-        })
-        .catch(() => undefined);
-    }
-    return () => {
-      disposed = true;
-      mountedRef.current = false;
-      loadSeqRef.current += 1;
-      boardTasksSeqRef.current += 1;
-      for (const stop of unlisten) stop();
-      window.clearInterval(timer);
-    };
-  }, [load, loadBoardTasks]);
-
-  useEffect(() => {
-    if (projectId && projects.some((project) => project.id === projectId)) {
+    if (
+      form.projectId &&
+      projects.some((project) => project.id === form.projectId)
+    ) {
       return;
     }
-    setProjectId(projects[0]?.id ?? "");
-  }, [projectId, projects]);
+    setForm((current) => {
+      const nextProjectId = projects[0]?.id ?? "";
+      if (current.projectId === nextProjectId) return current;
+      return { ...current, projectId: nextProjectId };
+    });
+  }, [form.projectId, projects]);
 
   function reset() {
     setEditingId(null);
-    setName("");
-    setTaskId("");
-    setPrompt("");
-    setMinutesInput("30");
-    setMaxLoopsInput("3");
-    setMaxWallSecsInput("1800");
+    setForm((current) => ({
+      ...EMPTY_RULE_FORM,
+      projectId: current.projectId,
+    }));
     setActionError(null);
   }
 
@@ -215,19 +91,30 @@ export default function AutoWorkspace({
     setActionError(null);
     setFeedback(null);
     setEditingId(rule.id);
-    setName(rule.name);
-    setProjectId(rule.projectId);
-    setTaskId(rule.taskId ?? "");
-    setMinutesInput(String(rule.schedule.minutes));
-    setPrompt(rule.prompt);
-    setMaxLoopsInput(String(rule.maxLoops));
-    setMaxWallSecsInput(String(rule.maxWallSecs));
+    setForm({
+      name: rule.name,
+      projectId: rule.projectId,
+      taskId: rule.taskId ?? "",
+      minutesInput: String(rule.schedule.minutes),
+      prompt: rule.prompt,
+      maxLoopsInput: String(rule.maxLoops),
+      maxWallSecsInput: String(rule.maxWallSecs),
+    });
   }
 
   async function save() {
     if (savingRef.current) return;
     setActionError(null);
     setFeedback(null);
+    const {
+      name,
+      projectId,
+      taskId,
+      minutesInput,
+      prompt,
+      maxLoopsInput,
+      maxWallSecsInput,
+    } = form;
     if (!name.trim()) {
       setActionError("请填写规则名称");
       return;
@@ -364,9 +251,11 @@ export default function AutoWorkspace({
     }
   }
 
-  const taskOptions = boardTasks.filter((task) => task.projectId === projectId);
+  const taskOptions = boardTasks.filter(
+    (task) => task.projectId === form.projectId,
+  );
   const selectedTaskMissing =
-    taskId !== "" && !taskOptions.some((task) => task.id === taskId);
+    form.taskId !== "" && !taskOptions.some((task) => task.id === form.taskId);
 
   return (
     <section
@@ -402,243 +291,33 @@ export default function AutoWorkspace({
         </div>
       ) : null}
       <div className="autopilot-grid">
-        <section className="autopilot-card" aria-label="Autopilot 规则列表">
-          <div className="autopilot-card-heading">
-            <h2>规则台</h2>
-            <span>{rules.length}/50</span>
-          </div>
-          {rules.length === 0 ? (
-            <div className="at-empty-state">
-              <strong>还没有受控规则</strong>
-              <p>创建后规则默认关闭，启用前请检查项目、预算与提示词。</p>
-            </div>
-          ) : (
-            <ul className="autopilot-rule-list">
-              {rules.map((rule) => {
-                const rulePending = pending[rule.id];
-                const rowBusy = Boolean(rulePending) || saving;
-                return (
-                  <li key={rule.id} className="autopilot-rule">
-                    <div>
-                      <strong>{rule.name}</strong>
-                      <span>
-                        {rule.enabled ? "已启用" : "已停用"} · 下次{" "}
-                        {timeLabel(rule.nextRunAtMs)}
-                      </span>
-                      <span>
-                        最近 {rule.lastRun?.status ?? "尚未运行"} ·{" "}
-                        <span className="autopilot-numeric">
-                          loops {rule.maxLoops} · wall {rule.maxWallSecs}s
-                        </span>
-                      </span>
-                      <span>
-                        {rule.taskId
-                          ? `绑定 Board 任务：${rule.taskId}`
-                          : "目标任务：自动选择唯一候选"}
-                      </span>
-                      {rule.lastIdempotencyKey || rule.lastRunId ? (
-                        <span className="autopilot-rule-run-link">
-                          {rule.lastIdempotencyKey ? (
-                            <>
-                              最近幂等键 <code>{rule.lastIdempotencyKey}</code>
-                            </>
-                          ) : null}
-                          {rule.lastIdempotencyKey && rule.lastRunId
-                            ? " · "
-                            : null}
-                          {rule.lastRunId ? (
-                            <>
-                              关联 Run <code>{rule.lastRunId}</code>
-                            </>
-                          ) : null}
-                        </span>
-                      ) : null}
-                      {rule.error ? (
-                        <p className="autopilot-rule-error">
-                          规则内容无法读取，请编辑后重新保存：{rule.error}
-                        </p>
-                      ) : null}
-                    </div>
-                    <div className="autopilot-actions">
-                      {onOpenRun && rule.lastRunId ? (
-                        <button
-                          type="button"
-                          className="at-subtle-button"
-                          aria-label={`打开运行上下文：${rule.name}`}
-                          onClick={() => {
-                            if (rule.lastRunId) onOpenRun(rule.lastRunId);
-                          }}
-                        >
-                          打开 Handoff 运行
-                        </button>
-                      ) : null}
-                      {onOpenTask && rule.taskId ? (
-                        <button
-                          type="button"
-                          className="at-subtle-button"
-                          aria-label={`在 Board 查看任务：${rule.name}`}
-                          onClick={() => {
-                            if (rule.taskId) onOpenTask(rule.taskId);
-                          }}
-                        >
-                          在 Board 查看任务
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        className="at-subtle-button"
-                        aria-label={`${rule.enabled ? "停用" : "启用"}规则：${rule.name}`}
-                        disabled={rowBusy}
-                        onClick={() => void toggle(rule)}
-                      >
-                        {rulePending === "toggle"
-                          ? "提交中…"
-                          : rule.enabled
-                            ? "停用"
-                            : "启用"}
-                      </button>
-                      <button
-                        type="button"
-                        className="at-subtle-button"
-                        aria-label={`Dry-Run 规则：${rule.name}`}
-                        disabled={rowBusy}
-                        onClick={() => void dryRun(rule)}
-                      >
-                        {rulePending === "dry-run" ? "预检中…" : "Dry-Run"}
-                      </button>
-                      <button
-                        type="button"
-                        className="at-subtle-button"
-                        aria-label={`编辑规则：${rule.name}`}
-                        disabled={rowBusy}
-                        onClick={() => edit(rule)}
-                      >
-                        编辑
-                      </button>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
-        <section className="autopilot-card" aria-label="Autopilot 规则表单">
-          <div className="autopilot-card-heading">
-            <h2>{editingId ? "编辑规则" : "新建规则"}</h2>
-            {editingId ? (
-              <button
-                type="button"
-                className="at-subtle-button"
-                disabled={saving}
-                onClick={reset}
-              >
-                取消
-              </button>
-            ) : null}
-          </div>
-          <label className="autopilot-field">
-            <span>名称</span>
-            <input
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="例如：每日检查"
-            />
-          </label>
-          <label className="autopilot-field">
-            <span>项目</span>
-            <select
-              value={projectId}
-              onChange={(event) => {
-                setProjectId(event.target.value);
-                setTaskId("");
-              }}
-            >
-              {projects.map((project) => (
-                <option key={project.id} value={project.id}>
-                  {project.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="autopilot-field">
-            <span>目标任务</span>
-            <select
-              value={taskId}
-              onChange={(event) => setTaskId(event.target.value)}
-            >
-              <option value="">自动选择唯一候选</option>
-              {selectedTaskMissing ? (
-                <option value={taskId}>{taskId}（当前绑定）</option>
-              ) : null}
-              {taskOptions.map((task) => (
-                <option key={task.id} value={task.id}>
-                  {task.title} · {task.id}（{task.status}）
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="autopilot-field">
-            <span>间隔（分钟）</span>
-            <input
-              type="number"
-              min={1}
-              max={10080}
-              step={1}
-              inputMode="numeric"
-              value={minutesInput}
-              onChange={(event) => setMinutesInput(event.target.value)}
-            />
-          </label>
-          <label className="autopilot-field">
-            <span>目标提示词</span>
-            <textarea
-              value={prompt}
-              onChange={(event) => setPrompt(event.target.value)}
-              rows={5}
-              placeholder="描述要在项目工作树中完成的受控任务"
-            />
-          </label>
-          <div className="autopilot-budget-row">
-            <label className="autopilot-field">
-              <span>最大循环轮数（1–8）</span>
-              <input
-                type="number"
-                min={1}
-                max={8}
-                step={1}
-                inputMode="numeric"
-                value={maxLoopsInput}
-                onChange={(event) => setMaxLoopsInput(event.target.value)}
-              />
-            </label>
-            <label className="autopilot-field">
-              <span>最长运行时间（秒，60–10800）</span>
-              <input
-                type="number"
-                min={60}
-                max={10800}
-                step={1}
-                inputMode="numeric"
-                value={maxWallSecsInput}
-                onChange={(event) => setMaxWallSecsInput(event.target.value)}
-              />
-            </label>
-          </div>
-          <p className="autopilot-safety-note">
-            所有运行走现有 workflow.dispatch、review_loop 与 worktree lease。git
-            push、gh pr create、发布操作仍进入 Inbox
-            人工审批，不会自动推送；无人值守运行缺少审批门禁时会拒绝启动。
-          </p>
-          <button
-            type="button"
-            className="at-subtle-button"
-            disabled={saving || !name.trim() || !projectId || !prompt.trim()}
-            onClick={() => void save()}
-          >
-            {saving ? "保存中…" : editingId ? "保存规则" : "创建规则"}
-          </button>
-        </section>
+        <AutoRuleList
+          rules={rules}
+          pending={pending}
+          saving={saving}
+          projects={projects}
+          workflowRuns={workflowRuns}
+          workflowRunsDegraded={workflowRunsDegraded}
+          onOpenRun={onOpenRun}
+          onOpenTask={onOpenTask}
+          onToggle={(rule) => void toggle(rule)}
+          onDryRun={(rule) => void dryRun(rule)}
+          onEdit={edit}
+        />
+        <AutoRuleForm
+          projects={projects}
+          value={form}
+          onChange={(patch) => setForm((current) => ({ ...current, ...patch }))}
+          taskOptions={taskOptions}
+          selectedTaskMissing={selectedTaskMissing}
+          editing={editingId !== null}
+          saving={saving}
+          onReset={reset}
+          onSave={() => void save()}
+        />
       </div>
     </section>
   );
 }
+
+export default memo(AutoWorkspace);

@@ -10,6 +10,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import AutoWorkspace from "./AutoWorkspace";
+import { formatRunDuration } from "./useAutopilotRules";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
@@ -688,11 +689,11 @@ describe("AutoWorkspace", () => {
     await act(async () => {
       handlers["workflow:changed"]();
     });
-    expect(snapshotCalls).toBe(2);
+    await waitFor(() => expect(snapshotCalls).toBe(2));
     await act(async () => {
       handlers["scheduled-tasks-changed"]();
     });
-    expect(snapshotCalls).toBe(3);
+    await waitFor(() => expect(snapshotCalls).toBe(3));
     // The newest request answers first; the older one answers afterwards and
     // must not overwrite its options.
     await act(async () => {
@@ -774,5 +775,438 @@ describe("AutoWorkspace", () => {
       "task-1",
     ]);
     expect(select.options[1].textContent).toContain("空闲任务");
+  });
+
+  it("summarizes the last run from the workflow run linked by lastRunId", async () => {
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "autopilot_list")
+        return Promise.resolve([
+          makeRule({
+            lastRunId: "run-7",
+            lastRun: {
+              startedAtMs: 1_000,
+              finishedAtMs: 4_000,
+              status: "旧调度状态",
+              output: "",
+            },
+          }),
+        ]);
+      if (command === "bot_comms_list")
+        return Promise.resolve({
+          revision: 1,
+          seq: 0,
+          comms: [],
+          policies: [],
+          leases: [],
+          runs: [
+            {
+              id: "run-7",
+              status: "DONE",
+              startedAt: 1_000,
+              updatedAt: 11_000,
+            },
+          ],
+        });
+      return Promise.resolve([]);
+    });
+    render(<AutoWorkspace projects={projects} />);
+    expect(
+      await screen.findByText("最近一次运行：已完成 · 耗时 10 秒"),
+    ).toBeTruthy();
+  });
+
+  it("marks an in-flight linked run without inventing a duration", async () => {
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "autopilot_list")
+        return Promise.resolve([makeRule({ lastRunId: "run-live" })]);
+      if (command === "bot_comms_list")
+        return Promise.resolve({
+          revision: 1,
+          seq: 0,
+          comms: [],
+          policies: [],
+          leases: [],
+          runs: [
+            {
+              id: "run-live",
+              status: "RUNNING",
+              startedAt: 1_000,
+              updatedAt: 2_000,
+            },
+          ],
+        });
+      return Promise.resolve([]);
+    });
+    render(<AutoWorkspace projects={projects} />);
+    expect(
+      await screen.findByText("最近一次运行：运行中 · 进行中"),
+    ).toBeTruthy();
+  });
+
+  it("degrades the last-run summary to the scheduled record beyond 200 workflow runs", async () => {
+    const runs = Array.from({ length: 201 }, (_, index) => ({
+      id: index === 200 ? "run-old" : `run-${index}`,
+      status: "DONE",
+      startedAt: 1_000,
+      updatedAt: 11_000,
+    }));
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "autopilot_list")
+        return Promise.resolve([
+          makeRule({
+            lastRunId: "run-old",
+            lastRun: {
+              startedAtMs: 10_000,
+              finishedAtMs: 13_500,
+              status: "成功",
+              output: "",
+            },
+          }),
+        ]);
+      if (command === "bot_comms_list")
+        return Promise.resolve({
+          revision: 1,
+          seq: 0,
+          comms: [],
+          policies: [],
+          leases: [],
+          runs,
+        });
+      return Promise.resolve([]);
+    });
+    render(<AutoWorkspace projects={projects} />);
+    expect(
+      await screen.findByText("最近一次运行：成功 · 耗时 4 秒"),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("（Workflow 运行超过 200 条，已降级为调度记录）"),
+    ).toBeTruthy();
+    const notice = document.querySelector(".autopilot-rule-degraded");
+    expect(notice?.textContent).toContain("仅最近 200 条用于最近一次运行摘要");
+    expect(notice?.textContent).toContain("其余规则降级为调度记录");
+  });
+
+  it("shows a never-run rule and filters the rule list by project", async () => {
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "autopilot_list")
+        return Promise.resolve([
+          makeRule({ id: "rule-a", name: "规则甲", projectId: "/a" }),
+          makeRule({ id: "rule-b", name: "规则乙", projectId: "/b" }),
+        ]);
+      return Promise.resolve([]);
+    });
+    render(
+      <AutoWorkspace
+        projects={[
+          { id: "/a", name: "A", path: "/a" },
+          { id: "/b", name: "B", path: "/b" },
+        ]}
+      />,
+    );
+    await screen.findByText("规则甲");
+    expect(screen.getAllByText("最近一次运行：尚未运行")).toHaveLength(2);
+    expect(screen.getByText("2/50")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("按项目筛选"), {
+      target: { value: "/b" },
+    });
+    expect(screen.queryByText("规则甲")).toBeNull();
+    expect(screen.getByText("规则乙")).toBeTruthy();
+    expect(screen.getByText("1/2 条")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("按项目筛选"), {
+      target: { value: "" },
+    });
+    expect(screen.getByText("规则甲")).toBeTruthy();
+    expect(screen.getByText("2/50")).toBeTruthy();
+  });
+
+  it("degrades the last-run summary when the daemon reports runsTruncated", async () => {
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "autopilot_list")
+        return Promise.resolve([
+          makeRule({
+            lastRunId: "run-beyond-window",
+            lastRun: {
+              startedAtMs: 1_000,
+              finishedAtMs: 6_000,
+              status: "成功",
+              output: "",
+            },
+          }),
+        ]);
+      if (command === "bot_comms_list")
+        return Promise.resolve({
+          revision: 1,
+          seq: 0,
+          comms: [],
+          policies: [],
+          leases: [],
+          runs: [],
+          runsTruncated: true,
+        });
+      return Promise.resolve([]);
+    });
+    render(<AutoWorkspace projects={projects} />);
+    expect(
+      await screen.findByText("最近一次运行：成功 · 耗时 5 秒"),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("（Workflow 运行超过 200 条，已降级为调度记录）"),
+    ).toBeTruthy();
+    expect(
+      document.querySelector(".autopilot-rule-degraded")?.textContent,
+    ).toContain("其余规则降级为调度记录");
+  });
+
+  it("reports an unknown duration for a linked run whose startedAt is zero", async () => {
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "autopilot_list")
+        return Promise.resolve([makeRule({ lastRunId: "run-zero" })]);
+      if (command === "bot_comms_list")
+        return Promise.resolve({
+          revision: 1,
+          seq: 0,
+          comms: [],
+          policies: [],
+          leases: [],
+          runs: [
+            {
+              id: "run-zero",
+              status: "DONE",
+              startedAt: 0,
+              updatedAt: 5_000,
+            },
+          ],
+        });
+      return Promise.resolve([]);
+    });
+    render(<AutoWorkspace projects={projects} />);
+    expect(
+      await screen.findByText("最近一次运行：已完成 · 耗时未知"),
+    ).toBeTruthy();
+  });
+
+  it("shows an out-of-window unknown summary instead of never-run for a lastRunId without lastRun", async () => {
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "autopilot_list")
+        return Promise.resolve([
+          makeRule({ lastRunId: "run-older-than-window" }),
+        ]);
+      if (command === "bot_comms_list")
+        return Promise.resolve({
+          revision: 1,
+          seq: 0,
+          comms: [],
+          policies: [],
+          leases: [],
+          runs: [],
+          runsTruncated: true,
+        });
+      return Promise.resolve([]);
+    });
+    render(<AutoWorkspace projects={projects} />);
+    expect(
+      await screen.findByText("最近一次运行：记录超出窗口 · 耗时未知"),
+    ).toBeTruthy();
+    expect(screen.queryByText("最近一次运行：尚未运行")).toBeNull();
+    expect(
+      screen.getByText("（Workflow 运行超过 200 条，超出查找窗口）"),
+    ).toBeTruthy();
+    expect(screen.queryByText(/已降级为调度记录/)).toBeNull();
+  });
+
+  it("reports an unknown duration when a linked run ends before it starts", async () => {
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "autopilot_list")
+        return Promise.resolve([makeRule({ lastRunId: "run-backwards" })]);
+      if (command === "bot_comms_list")
+        return Promise.resolve({
+          revision: 1,
+          seq: 0,
+          comms: [],
+          policies: [],
+          leases: [],
+          runs: [
+            {
+              id: "run-backwards",
+              status: "DONE",
+              startedAt: 5_000,
+              updatedAt: 4_000,
+            },
+          ],
+          runsTruncated: false,
+        });
+      return Promise.resolve([]);
+    });
+    render(<AutoWorkspace projects={projects} />);
+    expect(
+      await screen.findByText("最近一次运行：已完成 · 耗时未知"),
+    ).toBeTruthy();
+  });
+
+  it("shows an unknown status for a missing lastRunId without truncation", async () => {
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "autopilot_list")
+        return Promise.resolve([makeRule({ lastRunId: "run-missing" })]);
+      if (command === "bot_comms_list")
+        return Promise.resolve({
+          revision: 1,
+          seq: 0,
+          comms: [],
+          policies: [],
+          leases: [],
+          runs: [],
+          runsTruncated: false,
+        });
+      return Promise.resolve([]);
+    });
+    render(<AutoWorkspace projects={projects} />);
+    expect(
+      await screen.findByText("最近一次运行：状态未知 · 耗时未知"),
+    ).toBeTruthy();
+    expect(document.querySelector(".autopilot-rule-degraded-note")).toBeNull();
+    expect(document.querySelector(".autopilot-rule-degraded")).toBeNull();
+    expect(screen.queryByText(/超出查找窗口/)).toBeNull();
+  });
+
+  it("formats last-run durations across boundary values", () => {
+    expect(formatRunDuration(Number.NaN)).toBe("耗时未知");
+    expect(formatRunDuration(-1)).toBe("耗时未知");
+    expect(formatRunDuration(0)).toBe("不足 1 秒");
+    expect(formatRunDuration(499)).toBe("不足 1 秒");
+    expect(formatRunDuration(500)).toBe("1 秒");
+    expect(formatRunDuration(59_499)).toBe("59 秒");
+    expect(formatRunDuration(59_500)).toBe("1 分");
+    expect(formatRunDuration(60_000)).toBe("1 分");
+    expect(formatRunDuration(61_000)).toBe("1 分 1 秒");
+  });
+
+  it("debounces workflow and scheduled events into one three-way refresh", async () => {
+    vi.useFakeTimers();
+    try {
+      const handlers: Record<string, () => void> = {};
+      mocks.listen.mockImplementation((event: string, handler: () => void) => {
+        handlers[event] = handler;
+        return Promise.resolve(() => {});
+      });
+      mocks.invoke.mockImplementation((command: string) => {
+        if (command === "bot_comms_list")
+          return Promise.resolve({ runs: [], runsTruncated: false });
+        return Promise.resolve([]);
+      });
+      render(<AutoWorkspace projects={projects} />);
+      await act(async () => {});
+      expect(screen.getByText("还没有受控规则")).toBeTruthy();
+      expect(countCalls("autopilot_list")).toBe(1);
+      expect(countCalls("board_snapshot")).toBe(1);
+      expect(countCalls("bot_comms_list")).toBe(1);
+
+      await act(async () => {
+        handlers["workflow:changed"]();
+        handlers["scheduled-tasks-changed"]();
+        handlers["workflow:changed"]();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(119);
+      });
+      expect(countCalls("autopilot_list")).toBe(1);
+      expect(countCalls("board_snapshot")).toBe(1);
+      expect(countCalls("bot_comms_list")).toBe(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(countCalls("autopilot_list")).toBe(2);
+      expect(countCalls("board_snapshot")).toBe(2);
+      expect(countCalls("bot_comms_list")).toBe(2);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(countCalls("autopilot_list")).toBe(2);
+      expect(countCalls("board_snapshot")).toBe(2);
+      expect(countCalls("bot_comms_list")).toBe(2);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears a pending debounced reload on unmount", async () => {
+    vi.useFakeTimers();
+    try {
+      const handlers: Record<string, () => void> = {};
+      const stop = vi.fn();
+      mocks.listen.mockImplementation((event: string, handler: () => void) => {
+        handlers[event] = handler;
+        return Promise.resolve(stop);
+      });
+      const view = render(<AutoWorkspace projects={projects} />);
+      await act(async () => {});
+      expect(screen.getByText("还没有受控规则")).toBeTruthy();
+      expect(countCalls("autopilot_list")).toBe(1);
+      expect(countCalls("board_snapshot")).toBe(1);
+      expect(countCalls("bot_comms_list")).toBe(1);
+
+      await act(async () => {
+        handlers["workflow:changed"]();
+      });
+      view.unmount();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(countCalls("autopilot_list")).toBe(1);
+      expect(countCalls("board_snapshot")).toBe(1);
+      expect(countCalls("bot_comms_list")).toBe(1);
+      expect(stop).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears the project filter when the chosen project disappears after a reload", async () => {
+    const handlers: Record<string, () => void> = {};
+    mocks.listen.mockImplementation((event: string, handler: () => void) => {
+      handlers[event] = handler;
+      return Promise.resolve(() => {});
+    });
+    let phase = 0;
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "autopilot_list") {
+        if (phase === 1)
+          return Promise.resolve([
+            makeRule({ id: "rule-a", name: "规则甲", projectId: "/a" }),
+          ]);
+        return Promise.resolve([
+          makeRule({ id: "rule-a", name: "规则甲", projectId: "/a" }),
+          makeRule({ id: "rule-b", name: "规则乙", projectId: "/b" }),
+        ]);
+      }
+      if (command === "bot_comms_list")
+        return Promise.resolve({ runs: [], runsTruncated: false });
+      return Promise.resolve([]);
+    });
+    render(<AutoWorkspace projects={[{ id: "/a", name: "A", path: "/a" }]} />);
+    await screen.findByText("规则乙");
+    const select = () =>
+      screen.getByLabelText("按项目筛选") as HTMLSelectElement;
+    fireEvent.change(select(), { target: { value: "/b" } });
+    expect(screen.queryByText("规则甲")).toBeNull();
+    expect(screen.getByText("规则乙")).toBeTruthy();
+
+    phase = 1;
+    await act(async () => {
+      handlers["workflow:changed"]();
+    });
+    await waitFor(() => expect(screen.queryByText("规则乙")).toBeNull());
+    expect(select().value).toBe("");
+    expect(screen.getByText("规则甲")).toBeTruthy();
+
+    phase = 2;
+    await act(async () => {
+      handlers["workflow:changed"]();
+    });
+    await waitFor(() => expect(screen.getByText("规则乙")).toBeTruthy());
+    expect(select().value).toBe("");
+    expect(screen.getByText("2/50")).toBeTruthy();
   });
 });
