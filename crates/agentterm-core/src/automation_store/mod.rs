@@ -60,9 +60,24 @@ impl SqliteBoardRepository {
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))
     }
 
+    /// Dispatch without a global worker cap. Callers that enforce a cap must
+    /// use `dispatch_workflow_with_limit` so the count and the insert share one
+    /// transaction.
     pub fn dispatch_workflow(
         &self,
         request: &WorkflowDispatch,
+    ) -> Result<WorkflowDispatchResult, RepositoryError> {
+        self.dispatch_workflow_with_limit(request, usize::MAX)
+    }
+
+    /// Dispatch a workflow run while enforcing the global RUNNING cap in the
+    /// same IMMEDIATE transaction as the insert. The earlier separate
+    /// count-then-dispatch pair released the connection between the two reads,
+    /// so a second dispatcher could pass the cap in that window.
+    pub fn dispatch_workflow_with_limit(
+        &self,
+        request: &WorkflowDispatch,
+        max_workers: usize,
     ) -> Result<WorkflowDispatchResult, RepositoryError> {
         validate_nonempty(&request.issue_id, "issue_id")?;
         validate_nonempty(&request.task_id, "task_id")?;
@@ -101,6 +116,19 @@ impl SqliteBoardRepository {
                 created: false,
                 comms: Vec::new(),
             });
+        }
+        // Counted inside the same transaction as the insert below. An active
+        // run of this issue was returned above, so the cap never blocks an
+        // idempotent retry; a new run must fit under the global cap.
+        let running: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM workflow_runs WHERE status = 'RUNNING'",
+            [],
+            |row| row.get(0),
+        )?;
+        if usize::try_from(running.max(0)).unwrap_or(usize::MAX) >= max_workers {
+            return Err(RepositoryError::Limit(
+                "活跃 Coder 已达到全局并发上限".into(),
+            ));
         }
         let worktree_task = tx
             .query_row(

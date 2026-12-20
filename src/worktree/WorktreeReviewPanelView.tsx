@@ -19,7 +19,6 @@ export default function WorktreeReviewPanelView({
     scope,
     review,
     loading,
-    annotation,
     setAnnotation,
     annotationText,
     setAnnotationText,

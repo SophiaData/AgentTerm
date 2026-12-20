@@ -1987,3 +1987,137 @@ fn running_runs_have_a_partial_index_for_the_dispatch_count() {
         "the dispatch count must keep using the partial index: {plan:?}"
     );
 }
+
+fn capped_dispatch(issue_id: &str, now: u64) -> WorkflowDispatch {
+    WorkflowDispatch {
+        run_id: String::new(),
+        issue_id: issue_id.into(),
+        task_id: "task-1".into(),
+        worktree_id: "worktree-1".into(),
+        daemon_instance_id: "daemon-a".into(),
+        budgets: crate::automation::WorkflowBudgets::default(),
+        initial_instruction: None,
+        child_pid: None,
+        child_start_ts: None,
+        now,
+    }
+}
+
+#[test]
+fn dispatch_with_limit_rejects_at_the_cap_without_writing_and_keeps_idempotent_retries() {
+    let fixture = Fixture::new("dispatch-limit");
+    let first = fixture
+        .repository
+        .dispatch_workflow_with_limit(&capped_dispatch("issue-1", 1_000), 1)
+        .unwrap();
+    assert!(first.created);
+    let before = fixture
+        .repository
+        .list_bot_comms(&BotCommsQuery::default())
+        .unwrap();
+    assert_eq!(before.runs.len(), 1);
+
+    let rejected = fixture
+        .repository
+        .dispatch_workflow_with_limit(&capped_dispatch("issue-2", 2_000), 1)
+        .expect_err("a second new issue must not pass the global RUNNING cap");
+    assert!(
+        matches!(rejected, RepositoryError::Limit(_)),
+        "{rejected:?}"
+    );
+    assert_eq!(rejected.to_string(), "活跃 Coder 已达到全局并发上限");
+
+    let after = fixture
+        .repository
+        .list_bot_comms(&BotCommsQuery::default())
+        .unwrap();
+    assert_eq!(
+        after.revision, before.revision,
+        "a rejected dispatch must not bump the revision"
+    );
+    assert_eq!(after.runs.len(), 1);
+    assert_eq!(after.comms.len(), before.comms.len());
+    assert_eq!(after.leases.len(), 1);
+    assert_eq!(after.runs[0].id, first.run.id);
+    assert_eq!(
+        fixture
+            .repository
+            .workflow_dispatch_counts("issue-2")
+            .unwrap(),
+        (1, false),
+        "the rejected issue must not have gained a run"
+    );
+
+    // The same issue's retry is idempotent and is not blocked by the cap.
+    let retried = fixture
+        .repository
+        .dispatch_workflow_with_limit(&capped_dispatch("issue-1", 3_000), 1)
+        .unwrap();
+    assert!(!retried.created);
+    assert_eq!(retried.run.id, first.run.id);
+    assert_eq!(retried.lease.lease_epoch, first.lease.lease_epoch);
+
+    // Releasing the lease and pausing the run frees the slot.
+    fixture
+        .repository
+        .pause_workflow(
+            &first.run.id,
+            first.lease.lease_epoch,
+            "DISPATCH_LIMIT_TEST",
+            4_000,
+        )
+        .unwrap();
+    let next = fixture
+        .repository
+        .dispatch_workflow_with_limit(&capped_dispatch("issue-2", 5_000), 1)
+        .unwrap();
+    assert!(next.created);
+    assert_eq!(next.run.status, WorkflowRunStatus::Running);
+    assert_eq!(next.run.issue_id, "issue-2");
+}
+
+#[test]
+fn concurrent_capped_dispatches_admit_only_one_new_run() {
+    let Fixture {
+        _directory: directory,
+        repository,
+    } = Fixture::new("dispatch-limit-race");
+    let repository = std::sync::Arc::new(repository);
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let handles: Vec<_> = (0..2)
+        .map(|index| {
+            let repository = std::sync::Arc::clone(&repository);
+            let barrier = std::sync::Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                repository.dispatch_workflow_with_limit(
+                    &capped_dispatch(&format!("issue-race-{index}"), 1_000 + index as u64),
+                    1,
+                )
+            })
+        })
+        .collect();
+    let results: Vec<_> = handles
+        .into_iter()
+        .map(|handle| handle.join().unwrap())
+        .collect();
+    let created = results
+        .iter()
+        .filter(|result| matches!(result, Ok(value) if value.created))
+        .count();
+    let limited = results
+        .iter()
+        .filter(|result| matches!(result, Err(RepositoryError::Limit(_))))
+        .count();
+    assert_eq!((created, limited), (1, 1));
+    let snapshot = repository
+        .list_bot_comms(&BotCommsQuery::default())
+        .unwrap();
+    assert_eq!(
+        snapshot.runs.len(),
+        1,
+        "the rejected dispatch must not leave a run row"
+    );
+    assert_eq!(snapshot.leases.len(), 1);
+    let _ = directory;
+}

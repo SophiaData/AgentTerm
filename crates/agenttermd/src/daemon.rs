@@ -232,10 +232,21 @@ fn handle_connection(
         return Ok(());
     }
     let response = match request.path.as_str() {
-        "/healthz" => HttpResponse::json(
-            200,
-            serde_json::json!({ "status": "ok", "daemonId": daemon_id }),
-        ),
+        "/healthz" => {
+            // Self-describing status: the desktop shell reads the protocol
+            // version and feature list here to surface an old daemon instead
+            // of silently degrading the read filters it does not implement.
+            let capabilities = rpc::capabilities(daemon_id.to_string());
+            HttpResponse::json(
+                200,
+                serde_json::json!({
+                    "status": "ok",
+                    "daemonId": daemon_id,
+                    "protocolVersion": capabilities.protocol_version,
+                    "features": capabilities.features,
+                }),
+            )
+        }
         "/capabilities" => HttpResponse::json(200, rpc::capabilities(daemon_id.to_string())),
         "/rpc" if request.method == "POST" => {
             if request.body.len() > MAX_RPC_BYTES {

@@ -1754,6 +1754,94 @@ fn workflow_dispatch_counts_active_runs_beyond_the_bounded_snapshot_window() {
 }
 
 #[test]
+fn workflow_dispatch_limit_rejection_leaves_no_run_lease_or_revision_delta() {
+    let (_root, mut board) = board_fixture("dispatch-limit-rpc");
+    board.set_max_concurrent_workers(1);
+    let mut task = new_task("project");
+    task.id = "task-dispatch-limit".into();
+    board.repository.lock().unwrap().create_task(&task).unwrap();
+    for worktree_id in ["worktree-dispatch-limit-a", "worktree-dispatch-limit-b"] {
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .attach_worktree(&WorktreeRecord {
+                id: worktree_id.into(),
+                task_id: "task-dispatch-limit".into(),
+                path: format!("/tmp/{worktree_id}"),
+                branch: worktree_id.into(),
+                writer_lease_id: None,
+                archived: false,
+            })
+            .unwrap();
+    }
+    let dispatch = |issue: &str, worktree: &str, now: u64| {
+        json!({
+            "dispatch": {
+                "issueId": issue,
+                "taskId": "task-dispatch-limit",
+                "worktreeId": worktree,
+                "daemonInstanceId": "daemon-test",
+                "now": now
+            }
+        })
+    };
+    let base_now = super::now_millis();
+    let first = board_request(
+        &board,
+        protocol::WORKFLOW_DISPATCH,
+        dispatch("issue-limit-a", "worktree-dispatch-limit-a", base_now),
+    );
+    assert!(first.error.is_none(), "{:?}", first.error);
+    let before = board.list_bot_comms(BotCommsQuery::default()).unwrap();
+    let rejected = board_request(
+        &board,
+        protocol::WORKFLOW_DISPATCH,
+        dispatch(
+            "issue-limit-b",
+            "worktree-dispatch-limit-b",
+            base_now + 1_000,
+        ),
+    );
+    assert_eq!(
+        rejected
+            .error
+            .expect("a second new issue must be rejected by the global cap")
+            .code,
+        "LIMIT_EXCEEDED"
+    );
+    let after = board.list_bot_comms(BotCommsQuery::default()).unwrap();
+    assert_eq!(
+        after.revision, before.revision,
+        "the rejected dispatch must not bump the revision"
+    );
+    assert_eq!(after.runs.len(), 1);
+    assert_eq!(after.comms.len(), before.comms.len());
+    assert_eq!(after.leases.len(), 1);
+    assert_eq!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_dispatch_counts("issue-limit-b")
+            .unwrap(),
+        (1, false)
+    );
+    let retry = board_request(
+        &board,
+        protocol::WORKFLOW_DISPATCH,
+        dispatch(
+            "issue-limit-a",
+            "worktree-dispatch-limit-a",
+            base_now + 2_000,
+        ),
+    );
+    assert!(retry.error.is_none(), "{:?}", retry.error);
+    assert_eq!(retry.result.unwrap()["value"]["created"], false);
+    board.shutdown();
+}
+
+#[test]
 fn worker_unregistration_only_removes_the_same_child_registration() {
     let (_root, board) = board_fixture("worker-unregister-identity");
     let first = spawn_pause_sleeper();
