@@ -405,6 +405,26 @@ impl SqliteBoardRepository {
         Ok(())
     }
 
+    pub fn release_worktree_lease_if_present(
+        &self,
+        worktree_id: &str,
+        run_id: &str,
+        lease_epoch: u64,
+    ) -> Result<bool, RepositoryError> {
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let changed = tx.execute(
+            "DELETE FROM worktree_leases
+             WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3",
+            params![worktree_id, run_id, lease_epoch],
+        )?;
+        if changed > 0 {
+            bump_revision(&tx)?;
+        }
+        tx.commit()?;
+        Ok(changed > 0)
+    }
+
     pub fn attach_lease_child(
         &self,
         worktree_id: &str,
@@ -1422,11 +1442,6 @@ impl SqliteBoardRepository {
             run.pause_reason = Some("APPROVAL_REJECTED".into());
             run.updated_at = now;
             update_run(&tx, &run)?;
-            tx.execute(
-                "DELETE FROM worktree_leases
-                 WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3",
-                params![approval.worktree_id, approval.run_id, lease.lease_epoch],
-            )?;
         }
         let result_lease_epoch = if request.approve {
             lease.lease_epoch
@@ -2735,6 +2750,23 @@ mod tests {
             rejected.run.pause_reason.as_deref(),
             Some("APPROVAL_REJECTED")
         );
+        assert!(fixture
+            .repository
+            .assert_worktree_lease(
+                "worktree-1",
+                &dispatch.run.id,
+                second_pending.lease_epoch,
+                1_700,
+            )
+            .is_ok());
+        assert!(fixture
+            .repository
+            .release_worktree_lease_if_present(
+                "worktree-1",
+                &dispatch.run.id,
+                second_pending.lease_epoch,
+            )
+            .unwrap());
         let inbox = fixture.repository.inbox_snapshot().unwrap();
         assert!(inbox.approvals.is_empty());
         assert!(

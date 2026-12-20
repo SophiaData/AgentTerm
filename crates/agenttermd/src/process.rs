@@ -109,7 +109,11 @@ impl ManagedChild {
             if result == 0 {
                 return Ok(());
             }
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ESRCH) {
+                return Ok(());
+            }
+            return Err(error);
         }
         #[cfg(not(any(unix, windows)))]
         {

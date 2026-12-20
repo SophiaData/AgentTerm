@@ -430,6 +430,22 @@ impl BoardService {
         )
     }
 
+    fn release_worktree_lease_if_present(
+        &self,
+        worktree_id: String,
+        run_id: String,
+        lease_epoch: u64,
+    ) -> Result<bool, RpcError> {
+        self.execute(
+            None,
+            ChangeKind::Workflow,
+            |_| Vec::new(),
+            move |repository| {
+                repository.release_worktree_lease_if_present(&worktree_id, &run_id, lease_epoch)
+            },
+        )
+    }
+
     pub(crate) fn assert_worktree_lease(
         &self,
         worktree_id: String,
@@ -559,7 +575,13 @@ impl BoardService {
             move |repository| repository.request_action_approval(&request),
         )?;
         if result.created || result.approval.status == ApprovalStatus::Pending {
-            let _ = self.terminate_run_workers(&run_id);
+            if !self.terminate_run_workers(&run_id) {
+                return Err(protocol::error(
+                    "WORKER_TERMINATION_FAILED",
+                    "旧 Worker 未能可靠终止，审批请求保留以便重试",
+                    true,
+                ));
+            }
         }
         Ok(result)
     }
@@ -581,24 +603,27 @@ impl BoardService {
             |result: &ApprovalDecisionResult| vec![result.comm.clone()],
             move |repository| repository.decide_action_approval(&request),
         )?;
-        let workers_terminated = if result.duplicate {
-            true
-        } else {
+        let should_terminate = !result.duplicate || result.approval.status == ApprovalStatus::Rejected;
+        let workers_terminated = if should_terminate {
             self.terminate_run_workers(&result.approval.run_id)
+        } else {
+            true
         };
+        if should_terminate && !workers_terminated {
+            return Err(protocol::error(
+                "WORKER_TERMINATION_FAILED",
+                "旧 Worker 未能可靠终止，保留租约以便恢复",
+                true,
+            ));
+        }
+        if should_terminate && !approve {
+            self.release_worktree_lease_if_present(
+                result.approval.worktree_id.clone(),
+                result.approval.run_id.clone(),
+                result.approval.lease_epoch,
+            )?;
+        }
         if approve && !result.duplicate && self.workflow_runtime_enabled {
-            if !workers_terminated {
-                let _ = self.pause_workflow(
-                    result.run.id.clone(),
-                    result.lease_epoch,
-                    "WORKER_TERMINATION_FAILED".into(),
-                );
-                return Err(protocol::error(
-                    "WORKER_TERMINATION_FAILED",
-                    "旧 Worker 未能可靠终止，已暂停运行以便恢复",
-                    true,
-                ));
-            }
             let note = format!(
                 "Human approved controlled action {}: {}. Execute only this approved action after verifying the worktree, then continue the task.",
                 result.approval.action_type, result.approval.command

@@ -1,4 +1,5 @@
 use std::fs::{self, OpenOptions};
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -7,7 +8,8 @@ use agentterm_core::automation::high_risk_action_type;
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     if args.first().is_some_and(|arg| arg == "--approval-git-push") {
-        let _ = gate_loop("git_push", "git push", true)?;
+        let command = push_hook_command(args)?;
+        let _ = gate_loop("git_push", &command, true)?;
         return Ok(());
     }
     let separator = args.iter().position(|arg| arg == "--");
@@ -38,6 +40,29 @@ fn option_value<'a>(args: &'a [String], name: &str) -> Result<&'a str, String> {
 
 fn normalize(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn push_hook_command(args: &[String]) -> Result<String, String> {
+    let remote = args
+        .get(1)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| "pre-push hook 缺少 remote 参数".to_string())?;
+    if args.get(2).is_none() {
+        return Err("pre-push hook 缺少 remote URL 参数".into());
+    }
+    let mut input = String::new();
+    std::io::stdin()
+        .read_to_string(&mut input)
+        .map_err(|error| format!("无法读取 pre-push ref 输入：{error}"))?;
+    let refs = input
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(2))
+        .filter(|target| !target.is_empty())
+        .collect::<Vec<_>>();
+    if refs.is_empty() {
+        return Err("pre-push hook 缺少目标 ref".into());
+    }
+    Ok(format!("git push {remote} {}", refs.join(" ")))
 }
 
 fn gate_loop(action_type: &str, command: &str, allow_push_prefix: bool) -> Result<bool, String> {
@@ -75,10 +100,7 @@ fn consume_approval(action_type: &str, command: &str, allow_push_prefix: bool) -
     };
     let approved = normalize(&approved);
     let expected = normalize(command);
-    let allowed = approved == expected
-        || (allow_push_prefix
-            && expected == "git push"
-            && high_risk_action_type(&approved) == Some("git_push"));
+    let allowed = approved == expected && (!allow_push_prefix || expected.starts_with("git push "));
     if !allowed {
         return false;
     }
@@ -203,6 +225,15 @@ mod tests {
         }
         unsafe {
             std::env::set_var("AGENTTERM_APPROVED_ACTION_TYPE", "git_push");
+            std::env::remove_var("AGENTTERM_LEASE_EPOCH");
+            std::env::remove_var("AGENTTERM_APPROVED_LEASE_EPOCH");
+        }
+        assert!(!consume_approval(
+            "git_push",
+            "git push origin feat/pr3",
+            false
+        ));
+        unsafe {
             std::env::set_var("AGENTTERM_LEASE_EPOCH", "7");
             std::env::set_var("AGENTTERM_APPROVED_LEASE_EPOCH", "7");
         }
@@ -280,16 +311,32 @@ mod tests {
             std::env::set_var("AGENTTERM_LEASE_EPOCH", "9");
             std::env::set_var("AGENTTERM_APPROVAL_USE_FILE", &marker);
         }
-        for command in ["git rebase origin main echo push", "git branch push"] {
+        for command in [
+            "git rebase origin main echo push",
+            "git branch push",
+            "git push upstream refs/heads/main",
+            "git push origin refs/heads/other",
+        ] {
             unsafe {
                 std::env::set_var("AGENTTERM_APPROVED_COMMAND", command);
             }
-            assert!(!consume_approval("git_push", "git push", true));
+            assert!(!consume_approval(
+                "git_push",
+                "git push origin refs/heads/main",
+                true
+            ));
         }
         unsafe {
-            std::env::set_var("AGENTTERM_APPROVED_COMMAND", "git -C repo push origin main");
+            std::env::set_var(
+                "AGENTTERM_APPROVED_COMMAND",
+                "git push origin refs/heads/main",
+            );
         }
-        assert!(consume_approval("git_push", "git push", true));
+        assert!(consume_approval(
+            "git_push",
+            "git push origin refs/heads/main",
+            true
+        ));
         let _ = fs::remove_file(&marker);
         unsafe {
             for (name, value) in [
@@ -319,6 +366,58 @@ mod tests {
             match previous {
                 Some(value) => std::env::set_var("AGENTTERM_APPROVAL_TIMEOUT_SECS", value),
                 None => std::env::remove_var("AGENTTERM_APPROVAL_TIMEOUT_SECS"),
+            }
+        }
+    }
+
+    #[test]
+    fn gate_loop_returns_after_a_short_timeout() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let request_dir = std::env::temp_dir().join(format!(
+            "agentterm-approval-timeout-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let previous = [
+            std::env::var_os("AGENTTERM_APPROVAL_REQUEST_DIR"),
+            std::env::var_os("AGENTTERM_APPROVAL_TIMEOUT_SECS"),
+            std::env::var_os("AGENTTERM_APPROVED_COMMAND"),
+            std::env::var_os("AGENTTERM_APPROVED_ACTION_TYPE"),
+            std::env::var_os("AGENTTERM_LEASE_EPOCH"),
+            std::env::var_os("AGENTTERM_APPROVED_LEASE_EPOCH"),
+        ];
+        unsafe {
+            std::env::set_var("AGENTTERM_APPROVAL_REQUEST_DIR", &request_dir);
+            std::env::set_var("AGENTTERM_APPROVAL_TIMEOUT_SECS", "1");
+            std::env::remove_var("AGENTTERM_APPROVED_COMMAND");
+            std::env::remove_var("AGENTTERM_APPROVED_ACTION_TYPE");
+            std::env::remove_var("AGENTTERM_LEASE_EPOCH");
+            std::env::remove_var("AGENTTERM_APPROVED_LEASE_EPOCH");
+        }
+        let error = super::gate_loop(
+            "git_push",
+            "git push origin refs/heads/main",
+            false,
+        )
+        .unwrap_err();
+        assert!(error.contains("超时"));
+        let _ = fs::remove_dir_all(&request_dir);
+        unsafe {
+            for (name, value) in [
+                ("AGENTTERM_APPROVAL_REQUEST_DIR", previous[0].clone()),
+                ("AGENTTERM_APPROVAL_TIMEOUT_SECS", previous[1].clone()),
+                ("AGENTTERM_APPROVED_COMMAND", previous[2].clone()),
+                ("AGENTTERM_APPROVED_ACTION_TYPE", previous[3].clone()),
+                ("AGENTTERM_LEASE_EPOCH", previous[4].clone()),
+                ("AGENTTERM_APPROVED_LEASE_EPOCH", previous[5].clone()),
+            ] {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
             }
         }
     }

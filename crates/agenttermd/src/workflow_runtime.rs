@@ -957,7 +957,7 @@ fn write_git_pre_push_hook(directory: &Path, gate: &Path) -> Result<(), String> 
         .replace('\\', "/")
         .replace('\'', "'\\''");
     let script = format!(
-        "#!/bin/sh\nif [ -n \"$AGENTTERM_APPROVAL_IN_PROGRESS\" ]; then exit 0; fi\nexec '{gate}' --approval-gate --approval-git-push\n"
+        "#!/bin/sh\nif [ -n \"$AGENTTERM_APPROVAL_IN_PROGRESS\" ]; then exit 0; fi\nexec '{gate}' --approval-gate --approval-git-push \"$1\" \"$2\"\n"
     );
     let path = directory.join("pre-push");
     fs::write(&path, script).map_err(|error| error.to_string())?;
