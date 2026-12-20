@@ -307,7 +307,9 @@ pub(crate) fn repository_error(error: RepositoryError) -> RpcError {
         ),
         RepositoryError::Invalid(message) => protocol::error("INVALID_PARAMS", message, false),
         RepositoryError::NotFound(message) => protocol::error("NOT_FOUND", message, false),
-        RepositoryError::Limit(message) => protocol::error("LIMIT_EXCEEDED", message, false),
+        RepositoryError::Limit(message) => {
+            protocol::error(protocol::ERR_LIMIT_EXCEEDED, message, false)
+        }
         RepositoryError::Io(error) => protocol::error("INTERNAL", error.to_string(), true),
         RepositoryError::Sqlite(error) => protocol::error("INTERNAL", error.to_string(), true),
         RepositoryError::Json(error) => protocol::error("INTERNAL", error.to_string(), false),

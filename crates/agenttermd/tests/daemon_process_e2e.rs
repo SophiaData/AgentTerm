@@ -730,7 +730,7 @@ fn process_e2e_concurrent_dispatch_over_real_http_connections_admits_only_one_ru
     for response in &responses {
         match response.get("error") {
             Some(error) => {
-                assert_eq!(error["code"], "LIMIT_EXCEEDED", "{error}");
+                assert_eq!(error["code"], protocol::ERR_LIMIT_EXCEEDED, "{error}");
                 assert_eq!(error["retryable"], false);
                 rejected.push(response.clone());
             }
@@ -951,7 +951,7 @@ fn process_e2e_restart_recovers_a_retained_lease_into_an_interrupted_run() {
         protocol::WORKFLOW_PAUSE,
         json!({"runId": run_id, "leaseEpoch": lease_epoch, "reason": "E2E_OLD_EPOCH_RETRY"}),
     );
-    assert_eq!(replay["code"], "ERR_STALE_LEASE");
+    assert_eq!(replay["code"], protocol::ERR_STALE_LEASE);
     assert_eq!(replay["retryable"], false);
     let after_replay = client.dashboard();
     let run = after_replay["runs"]
@@ -1026,7 +1026,7 @@ fn process_e2e_same_epoch_expired_lease_is_released_by_workflow_pause() {
         protocol::WORKFLOW_PAUSE,
         json!({"runId": run_id, "leaseEpoch": lease_epoch + 1, "reason": "E2E_WRONG_EPOCH"}),
     );
-    assert_eq!(wrong_epoch["code"], "ERR_STALE_LEASE");
+    assert_eq!(wrong_epoch["code"], protocol::ERR_STALE_LEASE);
     let still = client.dashboard();
     let still_run = still["runs"]
         .as_array()

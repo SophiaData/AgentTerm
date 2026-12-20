@@ -364,7 +364,7 @@ impl BoardService {
                 repository.pause_workflow_keeping_lease(
                     &run_id,
                     lease_epoch,
-                    "WORKER_TERMINATION_FAILED",
+                    protocol::ERR_WORKER_TERMINATION_FAILED,
                     now_millis(),
                 )
             },
@@ -422,7 +422,7 @@ impl BoardService {
     ) -> RpcError {
         match keep_lease {
             Ok(()) => protocol::error(
-                "WORKER_TERMINATION_FAILED",
+                protocol::ERR_WORKER_TERMINATION_FAILED,
                 "旧 Worker 未能可靠终止，运行已暂停但租约仍保留，请用同一 runId 与 leaseEpoch 重试 workflow.pause 以释放租约",
                 true,
             ),
@@ -444,7 +444,7 @@ impl BoardService {
                     })
                 );
                 protocol::error(
-                    "WORKER_TERMINATION_FAILED",
+                    protocol::ERR_WORKER_TERMINATION_FAILED,
                     format!(
                         "旧 Worker 未能可靠终止，且未能写入暂停状态：{}。{}",
                         error.message, guidance.message
@@ -452,6 +452,25 @@ impl BoardService {
                     guidance.retryable,
                 )
             }
+        }
+    }
+
+    /// Pause after a Worker could not be terminated, keeping the lease. The
+    /// lease can expire while the termination attempt is running: the regular
+    /// keeping-lease write then fails with ERR_STALE_LEASE, so take the
+    /// expired-lease keeping path instead. `workflow.pause`, an approved
+    /// action decision and an interrupting interjection all leave the run
+    /// Paused with the same retained lease across that boundary.
+    fn pause_workflow_keeping_lease_or_expired(
+        &self,
+        run_id: String,
+        lease_epoch: u64,
+    ) -> Result<(), RpcError> {
+        match self.pause_workflow_keeping_lease(run_id.clone(), lease_epoch) {
+            Err(error) if error.code == protocol::ERR_STALE_LEASE => {
+                self.pause_expired_workflow_keeping_lease(run_id, lease_epoch)
+            }
+            result => result,
         }
     }
 
@@ -493,7 +512,7 @@ impl BoardService {
                 repository.pause_expired_workflow_keeping_lease(
                     &run_id,
                     lease_epoch,
-                    "WORKER_TERMINATION_FAILED",
+                    protocol::ERR_WORKER_TERMINATION_FAILED,
                     now_millis(),
                 )
             },
@@ -550,16 +569,7 @@ impl BoardService {
             let keep_lease = if expired {
                 self.pause_expired_workflow_keeping_lease(run_id.clone(), lease_epoch)
             } else {
-                match self.pause_workflow_keeping_lease(run_id.clone(), lease_epoch) {
-                    // The lease expired while the termination attempt was
-                    // running: still record Paused with
-                    // WORKER_TERMINATION_FAILED and keep the lease row rather
-                    // than failing this retry with a stale-lease error.
-                    Err(error) if error.code == protocol::ERR_STALE_LEASE => {
-                        self.pause_expired_workflow_keeping_lease(run_id.clone(), lease_epoch)
-                    }
-                    result => result,
-                }
+                self.pause_workflow_keeping_lease_or_expired(run_id.clone(), lease_epoch)
             };
             return Err(self.worker_termination_failure(&run_id, lease_epoch, keep_lease));
         }
@@ -630,7 +640,7 @@ impl BoardService {
             && !self.terminate_run_workers_up_to(&run_id, result.lease_epoch)
         {
             return Err(protocol::error(
-                "WORKER_TERMINATION_FAILED",
+                protocol::ERR_WORKER_TERMINATION_FAILED,
                 "旧 Worker 未能可靠终止，审批请求保留以便重试",
                 true,
             ));
@@ -668,8 +678,10 @@ impl BoardService {
             // lease still held: releasing it while the old Worker is alive would
             // allow a second writer on the same worktree.
             if approve && !result.duplicate && self.workflow_runtime_enabled {
-                let keep_lease =
-                    self.pause_workflow_keeping_lease(result.run.id.clone(), result.lease_epoch);
+                let keep_lease = self.pause_workflow_keeping_lease_or_expired(
+                    result.run.id.clone(),
+                    result.lease_epoch,
+                );
                 return Err(self.worker_termination_failure(
                     &result.run.id,
                     result.lease_epoch,
@@ -677,7 +689,7 @@ impl BoardService {
                 ));
             }
             return Err(protocol::error(
-                "WORKER_TERMINATION_FAILED",
+                protocol::ERR_WORKER_TERMINATION_FAILED,
                 "旧 Worker 未能可靠终止，保留租约以便恢复",
                 true,
             ));
@@ -726,8 +738,10 @@ impl BoardService {
                 // Interjection already bumped the lease epoch. Pause the run but
                 // keep that lease held so the still-alive old Worker cannot get
                 // a second writer alongside it.
-                let keep_lease =
-                    self.pause_workflow_keeping_lease(result.run.id.clone(), result.lease_epoch);
+                let keep_lease = self.pause_workflow_keeping_lease_or_expired(
+                    result.run.id.clone(),
+                    result.lease_epoch,
+                );
                 return Err(self.worker_termination_failure(
                     &result.run.id,
                     result.lease_epoch,
