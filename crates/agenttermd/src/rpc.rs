@@ -674,7 +674,7 @@ impl BoardService {
     fn terminate_run_workers(&self, run_id: &str) -> bool {
         let prefix = format!("{run_id}:");
         let workers = {
-            let mut registry = self
+            let registry = self
                 .workers
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -695,10 +695,7 @@ impl BoardService {
                     Ok(Some(_)) => Ok(()),
                     _ => worker.terminate(),
                 },
-                Err(_) => Err(std::io::Error::new(
-                    std::io::ErrorKind::Other,
-                    "worker lock poisoned",
-                )),
+                Err(_) => Err(std::io::Error::other("worker lock poisoned")),
             };
             match result {
                 Ok(()) => terminated_keys.push(key),
