@@ -556,7 +556,7 @@ pub(super) fn read_lease_for_run_epoch(
     run_id: &str,
     lease_epoch: u64,
 ) -> Result<WorktreeLease, RepositoryError> {
-    Ok(connection
+    connection
         .query_row(
             "SELECT worktree_id, issue_id, run_id, lease_epoch, owner_role,
                     daemon_instance_id, child_pid, child_start_ts, acquired_at,
@@ -566,7 +566,7 @@ pub(super) fn read_lease_for_run_epoch(
             read_lease_row,
         )
         .optional()?
-        .ok_or(RepositoryError::StaleLease)?)
+        .ok_or(RepositoryError::StaleLease)
 }
 
 pub(super) fn read_lease(
