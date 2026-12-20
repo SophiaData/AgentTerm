@@ -736,6 +736,7 @@ fn backoff_context(
         lease_epoch: dispatched.lease.lease_epoch,
         started_at: dispatched.run.started_at,
         max_wall_secs: dispatched.run.max_wall_secs,
+        initial_instruction: None,
     }
 }
 
