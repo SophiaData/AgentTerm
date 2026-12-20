@@ -1,0 +1,466 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import type { BoardSnapshot, WorktreeRecord } from "./types";
+import type { WorktreeReviewRequest } from "../worktree/types";
+import type {
+  BotCommPolicy,
+  BotCommsSnapshot,
+  WorkflowDispatchResult,
+  WorkflowRun,
+  WorktreeLease,
+} from "./botCommsTypes";
+import { useDebouncedEventRefresh } from "../shared/async/useDebouncedEventRefresh";
+import { useLatestRequestGuard } from "../shared/async/useLatestRequestGuard";
+
+export type WorkflowWorkspaceProps = {
+  onOpenWorktreeReview: (request: WorktreeReviewRequest) => void;
+  focusRun?: { runId: string; seq: number } | null;
+};
+
+export function clampMaxLoopsDraft(value: string): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return 1;
+  return Math.min(12, Math.max(1, Math.trunc(parsed)));
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+// `bot_comms_list` caps workflow_runs at `limit`; the run list stays on that
+// newest-200 window, while retained leases outside it are fetched back by id.
+const RUN_WINDOW_LIMIT = 200;
+// One reload never fans out into an unbounded number of per-run lookups.
+const WINDOW_LEASE_LOOKUP_LIMIT = 20;
+
+type WindowLeaseLookup = {
+  runId: string;
+  run: WorkflowRun | null;
+  failed: boolean;
+};
+
+export function useWorkflowWorkspace({
+  onOpenWorktreeReview,
+  focusRun,
+}: WorkflowWorkspaceProps) {
+  const guard = useLatestRequestGuard();
+  const [snapshot, setSnapshot] = useState<BoardSnapshot | null>(null);
+  const [automation, setAutomation] = useState<BotCommsSnapshot | null>(null);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [selectedWorktreeId, setSelectedWorktreeId] = useState<string | null>(
+    null,
+  );
+  const [maxLoopsInput, setMaxLoopsInput] = useState("3");
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [policyBusy, setPolicyBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [focusHint, setFocusHint] = useState<string | null>(null);
+  const [windowLeaseRuns, setWindowLeaseRuns] = useState<WorkflowRun[]>([]);
+  const [windowLeaseHint, setWindowLeaseHint] = useState<string | null>(null);
+  const [leaseRetryRunId, setLeaseRetryRunId] = useState<string | null>(null);
+  const leaseRetryRef = useRef(false);
+  const [leaseRetryError, setLeaseRetryError] = useState<{
+    runId: string;
+    message: string;
+  } | null>(null);
+  const fullLoadRef = useRef(false);
+  const fullQueuedRef = useRef(false);
+  const loadRef = useRef<(quiet?: boolean) => Promise<void>>(
+    async () => undefined,
+  );
+
+  // Per-run lookups for leases outside the runs window. They run after the
+  // main snapshot is already on screen, and a newer snapshot or unmount
+  // invalidates their result through the shared sequence number.
+  const reconcileWindowLeases = useCallback(async (orphanRunIds: string[]) => {
+    const leaseSeq = guard.begin();
+    const lookupIds = orphanRunIds.slice(0, WINDOW_LEASE_LOOKUP_LIMIT);
+    const omitted = orphanRunIds.length - lookupIds.length;
+    const results = await Promise.all(
+      lookupIds.map(async (runId): Promise<WindowLeaseLookup> => {
+        try {
+          const snapshot = await invoke<BotCommsSnapshot>("bot_comms_list", {
+            query: { runId, limit: 1 },
+          });
+          return {
+            runId,
+            run: snapshot?.runs?.find((run) => run.id === runId) ?? null,
+            failed: false,
+          };
+        } catch {
+          return { runId, run: null, failed: true };
+        }
+      }),
+    );
+    if (!guard.isCurrent(leaseSeq)) return;
+    const recovered = results.filter(
+      (entry): entry is WindowLeaseLookup & { run: WorkflowRun } =>
+        entry.run !== null &&
+        entry.run.status === "PAUSED" &&
+        entry.run.pauseReason === "WORKER_TERMINATION_FAILED",
+    );
+    const failedRunIds = results
+      .filter((entry) => entry.failed)
+      .map((entry) => entry.runId);
+    setWindowLeaseRuns(recovered.map((entry) => entry.run));
+    const notes: string[] = [];
+    if (recovered.length > 0) {
+      notes.push(
+        `最近 ${RUN_WINDOW_LIMIT} 条运行之外仍有保留租约的暂停运行：${recovered
+          .map((entry) => entry.runId)
+          .join("、")}。已按 run id 补拉，可在对应任务中重试停止并释放租约。`,
+      );
+    }
+    if (failedRunIds.length > 0) {
+      notes.push(
+        `以下窗口外保留租约的 Run 补拉失败，状态未确认，请稍后刷新重试：${failedRunIds.join("、")}。`,
+      );
+    }
+    if (omitted > 0) {
+      notes.push(
+        `另有 ${omitted} 条窗口外保留租约的 Run 超过单次补拉上限 ${WINDOW_LEASE_LOOKUP_LIMIT} 条，未补拉。`,
+      );
+    }
+    setWindowLeaseHint(notes.length > 0 ? notes.join(" ") : null);
+  }, []);
+  const load = useCallback(
+    async (quiet = false) => {
+      const seq = guard.begin();
+      if (fullLoadRef.current) {
+        fullQueuedRef.current = true;
+        return;
+      }
+      fullLoadRef.current = true;
+      if (!quiet) setLoading(true);
+      try {
+        const [nextBoard, nextAutomation] = await Promise.all([
+          invoke<BoardSnapshot>("board_snapshot"),
+          invoke<BotCommsSnapshot>("bot_comms_list", {
+            query: { limit: RUN_WINDOW_LIMIT },
+          }),
+        ]);
+        if (!guard.isCurrent(seq)) return;
+        // `leases` is not truncated with the runs window. A paused run that kept
+        // its lease can fall outside the newest runs, so look those runs up by
+        // id instead of silently losing its recovery entry. The lease table is
+        // keyed by worktree, so the same run id can appear on several rows and
+        // must only be looked up (and rendered) once.
+        const listedRunIds = new Set(nextAutomation.runs.map((run) => run.id));
+        const orphanRunIds = Array.from(
+          new Set(
+            (nextAutomation.leases ?? [])
+              .map((lease) => lease.runId)
+              .filter((runId) => !listedRunIds.has(runId)),
+          ),
+        );
+        // The main snapshot is applied first and never waits for the per-run
+        // lookups; the lookups publish their own result when they finish.
+        setWindowLeaseRuns([]);
+        setWindowLeaseHint(null);
+        setSnapshot((current) =>
+          current && nextBoard.revision < current.revision
+            ? current
+            : nextBoard,
+        );
+        setAutomation((current) =>
+          current && nextAutomation.revision < current.revision
+            ? current
+            : { ...nextAutomation, comms: [] },
+        );
+        setError(null);
+        setSelectedTaskId((current) => {
+          if (current && nextBoard.tasks.some((task) => task.id === current)) {
+            return current;
+          }
+          return (
+            nextBoard.tasks.find((task) => task.status === "InProgress")?.id ??
+            nextBoard.tasks.find((task) => task.status !== "Done")?.id ??
+            nextBoard.tasks[0]?.id ??
+            null
+          );
+        });
+        if (orphanRunIds.length > 0) {
+          void reconcileWindowLeases(orphanRunIds);
+        }
+      } catch (cause) {
+        if (guard.active) setError(errorText(cause));
+      } finally {
+        fullLoadRef.current = false;
+        if (guard.active) setLoading(false);
+        if (guard.active && fullQueuedRef.current) {
+          fullQueuedRef.current = false;
+          void loadRef.current(true);
+        }
+      }
+    },
+    [reconcileWindowLeases],
+  );
+  loadRef.current = load;
+
+  useDebouncedEventRefresh(
+    ["workflow:changed", "board:changed"],
+    () => {
+      void loadRef.current(true);
+    },
+    {
+      delayMs: 60,
+      onSubscribed: () => {
+        void loadRef.current();
+      },
+      onError: (cause) => {
+        setError(errorText(cause));
+        setLoading(false);
+      },
+    },
+  );
+
+  const appliedFocusSeq = useRef(0);
+  useEffect(() => {
+    if (!focusRun || appliedFocusSeq.current === focusRun.seq) return;
+    const run = automation?.runs?.find((item) => item.id === focusRun.runId);
+    if (!run) {
+      // The first automation read may not have finished yet; wait for it
+      // before reporting that the deep-linked run is outside the list.
+      if (loading || !automation) return;
+      appliedFocusSeq.current = focusRun.seq;
+      setFocusHint(
+        `未在当前最近 ${RUN_WINDOW_LIMIT} 条自动化运行中找到 ${focusRun.runId}，可能已超出列表范围。`,
+      );
+      return;
+    }
+    // Apply the deep link once. Later automation reloads must not pull the
+    // selection back after the operator navigates to another task.
+    appliedFocusSeq.current = focusRun.seq;
+    setFocusHint(null);
+    setSelectedTaskId(run.taskId);
+    setSelectedWorktreeId(run.worktreeId ?? null);
+  }, [focusRun, automation, loading]);
+
+  const selectedTask = useMemo(
+    () => snapshot?.tasks.find((task) => task.id === selectedTaskId) ?? null,
+    [selectedTaskId, snapshot],
+  );
+  const worktrees = useMemo(
+    () =>
+      snapshot?.worktrees.filter(
+        (worktree) => worktree.taskId === selectedTaskId,
+      ) ?? [],
+    [selectedTaskId, snapshot],
+  );
+  const attempts = useMemo(
+    () =>
+      snapshot?.attempts.filter(
+        (attempt) => attempt.taskId === selectedTaskId,
+      ) ?? [],
+    [selectedTaskId, snapshot],
+  );
+  const runs = useMemo(() => {
+    const listed =
+      automation?.runs?.filter((run) => run.taskId === selectedTaskId) ?? [];
+    const listedIds = new Set(listed.map((run) => run.id));
+    return [
+      ...listed,
+      ...windowLeaseRuns.filter(
+        (run) => run.taskId === selectedTaskId && !listedIds.has(run.id),
+      ),
+    ];
+  }, [automation, selectedTaskId, windowLeaseRuns]);
+  const policies = useMemo(
+    () =>
+      automation?.policies?.filter((policy) => policy.edgeType !== "system") ??
+      [],
+    [automation],
+  );
+
+  useEffect(() => {
+    if (
+      selectedWorktreeId &&
+      worktrees.some((worktree) => worktree.id === selectedWorktreeId)
+    ) {
+      return;
+    }
+    setSelectedWorktreeId(
+      worktrees.find((worktree) => !worktree.archived)?.id ??
+        worktrees[0]?.id ??
+        null,
+    );
+  }, [selectedWorktreeId, worktrees]);
+
+  function openWorktree(worktree: WorktreeRecord) {
+    if (!selectedTask) return;
+    const run =
+      automation?.runs.find(
+        (candidate) =>
+          candidate.worktreeId === worktree.id &&
+          (candidate.status === "RUNNING" ||
+            candidate.status === "WAITING_APPROVAL" ||
+            candidate.status === "PAUSED"),
+      ) ??
+      automation?.runs.find(
+        (candidate) => candidate.worktreeId === worktree.id,
+      );
+    onOpenWorktreeReview({
+      projectId: selectedTask.projectId,
+      worktreeId: worktree.id,
+      path: worktree.path,
+      branch: worktree.branch,
+      runId: run?.id,
+    });
+  }
+
+  async function dispatchWorkflow() {
+    if (!selectedTask || !selectedWorktreeId || busy) return;
+    const maxLoops = clampMaxLoopsDraft(maxLoopsInput);
+    setMaxLoopsInput(String(maxLoops));
+    setBusy(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const result = await invoke<WorkflowDispatchResult>("workflow_dispatch", {
+        dispatch: {
+          issueId: selectedTask.id,
+          taskId: selectedTask.id,
+          worktreeId: selectedWorktreeId,
+          budgets: { maxLoops },
+        },
+      });
+      if (!guard.active) return;
+      setFeedback(result.created ? "已派发新的有界运行" : "该事项已有活跃运行");
+      await load(true);
+    } catch (cause) {
+      if (guard.active) setError(errorText(cause));
+    } finally {
+      if (guard.active) setBusy(false);
+    }
+  }
+
+  async function togglePolicy(policy: BotCommPolicy) {
+    const key = `${policy.fromRole}:${policy.toRole}:${policy.edgeType}`;
+    if (policyBusy) return;
+    const optimistic = { ...policy, allowed: !policy.allowed };
+    setPolicyBusy(key);
+    setError(null);
+    setAutomation((current) =>
+      current
+        ? {
+            ...current,
+            policies: current.policies.map((item) =>
+              item.fromRole === policy.fromRole &&
+              item.toRole === policy.toRole &&
+              item.edgeType === policy.edgeType
+                ? optimistic
+                : item,
+            ),
+          }
+        : current,
+    );
+    try {
+      const updated = await invoke<BotCommPolicy>("workflow_set_comm_policy", {
+        update: {
+          fromRole: policy.fromRole,
+          toRole: policy.toRole,
+          edgeType: policy.edgeType,
+          allowed: !policy.allowed,
+        },
+      });
+      if (!guard.active) return;
+      setAutomation((current) =>
+        current
+          ? {
+              ...current,
+              policies: current.policies.map((item) =>
+                item.fromRole === updated.fromRole &&
+                item.toRole === updated.toRole &&
+                item.edgeType === updated.edgeType
+                  ? updated
+                  : item,
+              ),
+            }
+          : current,
+      );
+    } catch (cause) {
+      if (guard.active) {
+        setAutomation((current) =>
+          current
+            ? {
+                ...current,
+                policies: current.policies.map((item) =>
+                  item.fromRole === policy.fromRole &&
+                  item.toRole === policy.toRole &&
+                  item.edgeType === policy.edgeType
+                    ? policy
+                    : item,
+                ),
+              }
+            : current,
+        );
+        setError(errorText(cause));
+      }
+    } finally {
+      if (guard.active) setPolicyBusy(null);
+    }
+  }
+
+  async function retryReleaseRetainedLease(
+    run: WorkflowRun,
+    lease: WorktreeLease,
+  ) {
+    if (leaseRetryRef.current) return;
+    leaseRetryRef.current = true;
+    setLeaseRetryRunId(run.id);
+    setLeaseRetryError(null);
+    setFeedback(null);
+    setError(null);
+    try {
+      await invoke("workflow_pause", {
+        runId: run.id,
+        leaseEpoch: lease.leaseEpoch,
+        reason: "OPERATOR_RETRY_RELEASE_LEASE",
+      });
+      if (!guard.active) return;
+      setFeedback(`已停止 Worker 并释放运行 ${run.id} 的租约`);
+      await load(true);
+    } catch (cause) {
+      if (guard.active) {
+        setLeaseRetryError({ runId: run.id, message: errorText(cause) });
+      }
+    } finally {
+      leaseRetryRef.current = false;
+      if (guard.active) setLeaseRetryRunId(null);
+    }
+  }
+
+  return {
+    snapshot,
+    automation,
+    selectedTaskId,
+    selectedWorktreeId,
+    maxLoopsInput,
+    loading,
+    busy,
+    policyBusy,
+    error,
+    feedback,
+    focusHint,
+    windowLeaseHint,
+    leaseRetryRunId,
+    leaseRetryError,
+    selectedTask,
+    worktrees,
+    attempts,
+    runs,
+    policies,
+    load,
+    openWorktree,
+    dispatchWorkflow,
+    togglePolicy,
+    retryReleaseRetainedLease,
+    setSelectedTaskId,
+    setSelectedWorktreeId,
+    setMaxLoopsInput,
+  };
+}
+
+export type WorkflowWorkspaceModel = ReturnType<typeof useWorkflowWorkspace>;

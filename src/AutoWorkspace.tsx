@@ -50,7 +50,7 @@ function AutoWorkspace({
     workflowRunsDegraded,
     loadError,
     load,
-    mountedRef,
+    requestGuard,
   } = useAutopilotRules();
   const [actionError, setActionError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -171,10 +171,10 @@ function AutoWorkspace({
     try {
       if (editingId) await invoke("autopilot_update", { id: editingId, draft });
       else await invoke("autopilot_create", { draft });
-      if (!mountedRef.current) return;
+      if (!requestGuard.active) return;
       reset();
       await load();
-      if (!mountedRef.current) return;
+      if (!requestGuard.active) return;
       setFeedback(
         wasEditing
           ? repairingCorruptRule
@@ -183,10 +183,10 @@ function AutoWorkspace({
           : "规则已创建，默认停用",
       );
     } catch (cause) {
-      if (mountedRef.current) setActionError(errorText(cause));
+      if (requestGuard.active) setActionError(errorText(cause));
     } finally {
       savingRef.current = false;
-      if (mountedRef.current) setSaving(false);
+      if (requestGuard.active) setSaving(false);
     }
   }
 
@@ -202,19 +202,19 @@ function AutoWorkspace({
         id: rule.id,
         enabled: nextEnabled,
       });
-      if (!mountedRef.current) return;
+      if (!requestGuard.active) return;
       await load();
-      if (!mountedRef.current) return;
+      if (!requestGuard.active) return;
       setFeedback(
         nextEnabled
           ? `已启用规则「${rule.name}」`
           : `已停用规则「${rule.name}」`,
       );
     } catch (cause) {
-      if (mountedRef.current) setActionError(errorText(cause));
+      if (requestGuard.active) setActionError(errorText(cause));
     } finally {
       pendingRef.current.delete(rule.id);
-      if (mountedRef.current) {
+      if (requestGuard.active) {
         setPending((current) => {
           const next = { ...current };
           delete next[rule.id];
@@ -234,14 +234,14 @@ function AutoWorkspace({
       const result = await invoke<DryRunResult>("autopilot_dry_run", {
         id: rule.id,
       });
-      if (!mountedRef.current) return;
+      if (!requestGuard.active) return;
       if (result.accepted) setFeedback(result.summary);
       else setActionError(result.summary);
     } catch (cause) {
-      if (mountedRef.current) setActionError(errorText(cause));
+      if (requestGuard.active) setActionError(errorText(cause));
     } finally {
       pendingRef.current.delete(rule.id);
-      if (mountedRef.current) {
+      if (requestGuard.active) {
         setPending((current) => {
           const next = { ...current };
           delete next[rule.id];
