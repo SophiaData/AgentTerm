@@ -1,0 +1,164 @@
+# v2.3 跨语言契约黄金测试与 Daemon 跨进程 E2E 交接（task-17）
+
+- 负责人：agentterm-dev-ds（task-17 / task-18）
+- 分支 `feat/v2.3-contracts-e2e-hardening`，Draft PR [#151](https://github.com/SophiaData/AgentTerm/pull/151)，base `main`
+- 分支起点 `429e74f`（#150 head）。#150 已合入 main（tip `1eb85cf`），`git diff 429e74f 1eb85cf` 为空，故相对 main 的 diff 只有本分支改动
+- 不修改 #150、不 force push、不合并；验证以 GitHub Actions `Project quality` 为准
+- 提交：`a33c8fa`（UI 收口）、`515410f`（daemon 保留租约指引）、`af3970b`（共享黄金夹具）、`fea3fbe`（真子进程 E2E）、随后本 handoff 的 docs 提交
+
+## 1. 阶段 A：PR #150 遗留低危项
+
+### A1 看板窗口外保留租约提示
+
+- `src/board/useWorkflowWorkspace.ts`：新增 `windowLeaseHintRunIdsRef` 记录当前 `windowLeaseHint` 覆盖的 runId。`reconcileWindowLeases` 成功写入提示时同步记录（无提示则清空）；`load` 收到新快照后，若存在旧提示且新 `orphanRunIds` 不再包含其中任一 runId，则在 `reconcileWindowLeases` 整体写入之前先清 `windowLeaseHint` 与 ref；`orphanRunIds` 为空时同样清理。不会提前清掉仍然 orphaned 的旧提示。
+- 测试 `src/board/WorkflowWorkspace.test.tsx`：新增 `clears a stale window-lease hint when the next snapshot no longer reports its run as orphaned`（首轮提示 run-stale-hint；刷新后新快照只含 run-next-orphan，断言旧提示在新 lookup 返回前即消失，随后出现 run-next-orphan 的新提示）。
+
+### A2 WorktreeReviewPanel 乱序守卫
+
+- `src/worktree/useWorktreeReviewPanel.ts`：原先 `openReview`、`selectScope` 与 `workflowRunId` 查询共用一个 `guard`，改为三个独立的 `useLatestRequestGuard()`：`runLookupGuard`（仅 workflowRunId lookup effect 与 catch 的 invalidate）、`openReviewGuard`、`scopeGuard`。
+- `openReview`：`openReviewGuard.begin()` 后 `scopeGuard.invalidate()`，await 之后仅当 `openReviewGuard.isCurrent(seq)` 才 `setReview` / `setLoading(false)` / `onNotice`；依赖加入 `openReviewGuard, scopeGuard`。
+- `selectScope`：`scopeGuard.begin()`，await 之后同样按 `isCurrent` 守卫 `setReview` / loading / notice。
+- 效果：快速切换 Diff Scope（unstaged/staged 等）时旧 diff 不覆盖新 diff；切换 target 时旧的 openReview 迟到响应不会写入新 target，且旧的 runId lookup 也不会干扰新 target 的 diff。
+- 测试 `src/worktree/WorktreeReviewPanel.test.tsx`：新增 `keeps the newest Diff Scope snapshot when an older scope response resolves late`（同一批次点 `Loop Checkpoint` 与 `Branch vs Base` 两个 scope 标签，先 resolve 较新的 Branch，再 resolve 旧的 Loop Checkpoint，断言仍显示 Branch 的最新 diff）、`keeps the newest target when a previous openReview resolves after the target switched`（旧 target 的 openReview 挂起 → 切到新 target 并显示新 diff → 旧响应 resolve 后仍显示新 diff）。
+
+### A3 确定性 fake timers
+
+- `src/board/WorkflowWorkspace.test.tsx`：`keeps an in-flight load current and runs a queued refresh after it` 去掉真实 `setTimeout(150)`，改为 `vi.useFakeTimers()` + `await act(async () => { …; await vi.advanceTimersByTimeAsync(60); })`，`afterEach` 改为 `{ cleanup(); vi.useRealTimers(); }`。
+
+### A4 Rust 保留租约暂停写入失败语义
+
+- `crates/agenttermd/src/rpc/workflow.rs`：
+  - 新增 `pub(crate) enum RetainedLeaseState { ExpiredSameEpoch, ActiveSameEpoch, SupersededOrMissing, Unavailable }`（`as_str()` → `expired_same_epoch` / `active_same_epoch` / `superseded_or_missing` / `unavailable`）与 `RetainedLeaseGuidance { state, retryable, message }`。
+  - `BoardService::retained_lease_pause_guidance(run_id, lease_epoch)`：经 `list_bot_comms(run_id 过滤)` 回读 leases，同 runId+leaseEpoch 存在且 `expires_at <= now` → `ExpiredSameEpoch`（retryable=true，指引同一 runId+leaseEpoch 重试 `workflow.pause` 以暂停并释放）；存在未过期 → `ActiveSameEpoch`（retryable=true，多为存储错误，检查日志/SQLite 后同 epoch 重试）；不存在 → `SupersededOrMissing`（retryable=false，不要用旧 epoch 重试，改用 `bot_comms.list` 核对当前状态与 leaseEpoch）；回读失败 → `Unavailable`（retryable=true）。
+  - `BoardService::worker_termination_failure(run_id, lease_epoch, keep_lease)`：`Ok(())` → `WORKER_TERMINATION_FAILED` retryable=true「旧 Worker 未能可靠终止，运行已暂停但租约仍保留，请用同一 runId 与 leaseEpoch 重试 workflow.pause 以释放租约」；`Err` → 结构化 `eprintln!`（`event=worker_termination_failed_pause_write_failed`、`runId`、`leaseEpoch`、`leaseState`、`retryable`、`guidance`、`errorCode`、`errorMessage`），RPC 文案「…：{pause error}。{guidance}」，`retryable = guidance.retryable`。
+  - 三处调用（`pause_workflow_rpc`、`decide_action_approval` 的 approve 且非 duplicate 且 runtime enabled、`interject` 的旧 worker 未终止分支）统一传入 `&run_id, lease_epoch`；`decide_action_approval` 其余分支保持原文案/true。
+- `crates/agenttermd/src/rpc/mod.rs`：`mod workflow;` → `pub(crate) mod workflow;`（供 workflow_runtime 引用状态枚举）。
+- `crates/agenttermd/src/workflow_runtime/mod.rs` `handle_thread_start_failure` 的 `pause_workflow_keeping_lease` 失败分支复用 `retained_lease_pause_guidance`：结构化日志新增 `leaseState`、`retryable`、`guidance`，`leaseRetained = state != SupersededOrMissing`；错误文案追加指引，`retryable = guidance.retryable`。
+- 测试 `crates/agenttermd/src/rpc/tests.rs`：新增 `retained_lease_pause_guidance_matches_the_observed_lease_state`（同一 run 依次观察 Active → heartbeat 置过期 → Expired → 新 epoch 接管后 SupersededOrMissing 且 `!retryable`、文案含「不要用旧 epoch 重试 workflow.pause」）。
+- 测试清理：新增 `TempStderrLog`（`Drop` 删除临时文件），`a_failed_monitor_thread_start_that_cannot_stop_the_worker_keeps_the_lease` 与 `a_failed_monitor_thread_start_reports_a_rejected_pause_write_with_the_real_error` 改用它，后者新增「租约已过期但仍保留」「重试 workflow.pause」文案断言。
+
+## 2. 阶段 B：TS ↔ Rust 共享 JSON 黄金夹具（`contracts/golden/`）
+
+夹具为 `JSON.stringify(…, null, 2)` + 末尾换行；Rust（serde）与 TS（Vitest `node:fs`）读取同一文件。
+
+| 文件 | 关键字段 | 校验方 |
+|---|---|---|
+| `healthz.json` | status、daemonId、protocolVersion=1、43 项 features | core `golden_contracts.rs`、TS `daemonGoldenContract.test.ts`、daemon E2E 场景 1 |
+| `healthz-legacy.json` | status、daemonId（缺 protocolVersion/features） | core、TS（`daemonCompatibilityIssues` 报未上报协议版本） |
+| `capabilities.json` | protocolVersion、daemonId、schemaVersion=2、features、maxRpcBytes=262144、maxEventBytes=262144、maxConnections=16 | core、TS、daemon `golden_contracts.rs`（`rpc::capabilities("daemon-golden")`）、daemon E2E 场景 1 |
+| `daemon-status.json` | connected、address、daemonId、error=null、protocolVersion、features | Tauri `daemon_client.rs` `golden_contract_tests`、TS |
+| `daemon-status-legacy.json` | protocolVersion=null、features=[] | Tauri、TS |
+| `bot-comms-query.json` | runId、issueId、limit、runStatus、runLimit、worktreeId（6 个可选过滤字段） | core、TS |
+| `bot-comms-query-future.json` | 上述 6 字段 + 未知 `futureFilter` | core（反序列化等于 query、未知字段被忽略）、TS |
+| `bot-comms-snapshot.json` | revision、seq、comms[1]、policies[1]、runs[1]、runsTruncated、leases[1] | core、TS |
+| `workflow-run.json` | `WorkflowRun` 全字段（RUNNING 样例） | core、TS 字段键 |
+| `worktree-lease.json` | `WorktreeLease` 全字段（CODER 样例） | core、TS 字段键 |
+| `rpc-error-stale-lease.json` | `ERR_STALE_LEASE` retryable=false | core、TS |
+| `rpc-error-worker-termination-failed.json` | `WORKER_TERMINATION_FAILED` retryable=true | core、TS |
+| `rpc-error-limit-exceeded.json` | `LIMIT_EXCEEDED` retryable=false | core、TS |
+
+测试：
+
+- `crates/agentterm-core/tests/golden_contracts.rs`（6 个）：`capabilities_golden_matches_the_protocol_constants_and_round_trips`、`healthz_golden_matches_the_protocol_constants_and_legacy_shape_is_tolerated`、`bot_comms_query_golden_covers_all_six_filters_and_tolerates_unknown_fields`、`bot_comms_snapshot_golden_round_trips_runs_leases_and_truncation_flag`、`workflow_run_and_worktree_lease_goldens_round_trip`、`rpc_error_goldens_round_trip_and_the_stale_lease_code_matches_the_protocol_constant`。断言 serde 反序列化 → 再序列化与夹具 JSON 相等、枚举值、`PROTOCOL_VERSION`、3 个 `FEATURE_*` 常量在 features 中精确存在、query 恰好 6 个键。
+- `crates/agenttermd/tests/golden_contracts.rs`（1 个）：`daemon_capabilities_match_the_shared_golden_fixture`。
+- `src-tauri/src/daemon_client.rs`：抽出纯函数 `daemon_status_from_health(address, result) -> DaemonStatus`（`health()` 复用），`#[cfg(test)] mod golden_contract_tests` 的 `daemon_status_ipc_shape_matches_the_shared_golden_fixtures` 校验两份 DaemonStatus 夹具。
+- `src/shared/daemonGoldenContract.test.ts`（5 个）：常量与 `daemonCompatibilityIssues`（当前 / 旧版 / 离线 / 错版本）、DaemonStatus、BotCommsQuery 与未知字段、BotCommsSnapshot/WorkflowRun/WorktreeLease 字段键、RpcError 与 `ERR_STALE_LEASE`。
+- `tsconfig.json`：`types` 调为 `["node", "vite/client", "vitest/globals"]`。
+- 纳入既有流水线：`pnpm check:frontend` 含 `pnpm test`（vitest 自动发现 `src/**/*.test.ts`）；`pnpm check:rust` 含 `cargo test --workspace`（自动发现 `crates/*/tests/*.rs` 与 `src-tauri` 单测），未改 project-policy。
+
+## 3. 阶段 C：`agenttermd` 真子进程 E2E
+
+文件 `crates/agenttermd/tests/daemon_process_e2e.rs`，5 个 `#[test]`，启动 `env!("CARGO_BIN_EXE_agenttermd")`：`--port 0`、`AGENTTERM_DAEMON_DATA_DIR=<隔离临时目录>`、`AGENTTERM_MAX_CONCURRENT_WORKERS=1`、`AGENTTERM_CODER_BIN=<sleeper 脚本>`、`AGENTTERM_CODER_ARGS_JSON=[]`。真实 TCP HTTP（手写最小 HTTP/1.1 客户端）与 `tungstenite` WebSocket。
+
+| 场景 | 测试函数 | 覆盖点 |
+|---|---|---|
+| 1 启动、鉴权、健康检查 | `process_e2e_startup_auth_and_health_share_the_golden_contract` | 无 token / 错 token 访问 `/healthz`、`/capabilities` → 401 且 error 为「需要有效的 Bearer token」；匿名 POST `/rpc` → 401；`/identity` 无需 token 且 daemonId 一致；`/healthz`、`/capabilities` 替换 daemonId 后等于共享黄金夹具；`hello`/`capabilities` RPC 的 `result.value` 与 `/capabilities` 完全相等；healthz 与 capabilities 的 protocolVersion/features 一致 |
+| 2 跨进程并发派发限流 | `process_e2e_concurrent_dispatch_over_real_http_connections_admits_only_one_run` | 4 个线程各自独立 HTTP 连接同时 `workflow.dispatch` 4 个不同 issueId（同一 attached worktree）→ 恰好 1 个成功 `created=true`、run RUNNING、lease 带真实 childPid；3 个 `LIMIT_EXCEEDED` retryable=false；`bot_comms.list` runs=1、leases=1、无孤儿 run/lease；同 epoch `workflow.pause` 后 run PAUSED 且租约释放 |
+| 3 重启恢复保留租约 | `process_e2e_restart_recovers_a_retained_lease_into_an_interrupted_run` | 派发 RUNNING 后 `daemon/stop`；直接以 `SqliteBoardRepository::open` 回读确认 run 仍 RUNNING、租约仍保留；同 data dir 起新 daemon（daemonId 不同）→ run INTERRUPTED、`pauseReason=ORPHAN_RECOVERED`、leases 空、存在 `orphan-recovery:<newDaemonId>:` 前缀 system comm（payload `kind=orphan_lease_recovered`、`worktreeId`、`leaseEpoch`、`autoRestarted=false`）；旧 `(runId, leaseEpoch)` 再 `workflow.pause` → `ERR_STALE_LEASE` retryable=false，run 仍 INTERRUPTED 且无租约 |
+| 3b 同 epoch 过期租约经 `workflow.pause` 恢复 | `process_e2e_same_epoch_expired_lease_is_released_by_workflow_pause` | 运行中对同一 SQLite 文件 `SqliteBoardRepository::heartbeat_worktree_lease("wt-expired", run_id, lease_epoch, 0, 0)` 使 `expiresAt=0`（daemon 心跳只续 `expires_at > now` 的租约，过期状态稳定）；`assert_run_worktree_lease_allow_expired` 仍可读；错误 epoch `workflow.pause` → `ERR_STALE_LEASE` 且 RUNNING 与过期租约都保留；同 runId+leaseEpoch `workflow.pause` 成功：run PAUSED、`pauseReason=E2E_EXPIRED_RETRY`、租约删除（实际终止运行中的 sleeper） |
+| 4 WebSocket 断线重连与 daemon 重启 | `process_e2e_websocket_events_resume_after_reconnect_and_restart_without_revision_loss` | WS 连接带 Bearer，先 `hello` 得 Capabilities；两次 `board/taskCreate` 的 `board/changed` revision r0+1、r0+2，seq 连续 +1；断开后创建 task 不回放，重连前 `board/snapshot` = r0+3 且 tasks=3；重连同 token，再 taskCreate → revision r0+4、seq 严格递增；`daemon/stop` 重启后 snapshot revision 仍 r0+4、tasks=4，新事件 revision/seq 均 r0+5，snapshot 最终 r0+5 |
+
+实现要点：
+
+- 临时 git：`git init` 一个 origin 仓并提交 seed，`git worktree add -b e2e/work <project>/wt HEAD`；把 `fs::canonicalize` 结果作为 `projectId` / `worktree.path`；先 `board/taskCreate` 再 `board/worktreeAttach`（taskCreate 时 project 目录不是 git 工作树，不触发后台 auto-dispatch）。
+- sleeper：Windows 为 `.cmd`（`@echo off` + `ping -n 60 127.0.0.1 >NUL`）；Unix 为 `#!/bin/sh` + `sleep 60` 并 chmod 755。
+- 等待：`wait_until` 25 ms 轮询 + 20 s deadline；无固定 sleep。`DaemonHandle::drop` 在子进程仍在时 `kill()` + `wait()`；`Harness::drop` 递归删除本测试自建的临时目录。E2E 本地连续 4 次全通过，`%TEMP%` 无 `agenttermd-e2e-*` 残留。
+- 本地 Windows 实际耗时：5 个用例并行 1.6–4.9 s（首轮；后续重复约 1.7 s）。
+- 各用例独立随机端口、独立临时目录，可并行；未修改进程级环境变量。
+
+## 4. 阶段 D：剩余热路径模块化盘点（不拆分，留 v2.4）
+
+结论：本 PR 已含 A/B/C 大量改动，再做行为等价拆分会扩大评审面；按「宁精勿滥」只列清单不拆。按行数统计（`src/**/*.{ts,tsx}`、`crates/**/*.rs`、`src-tauri/src/**/*.rs`，不含测试文件；新文件 `daemon_process_e2e.rs` 1080 行、`files` 行数含末尾换行）：
+
+| 文件 | 行数 |
+|---|---|
+| `src-tauri/src/sessions.rs` | 4212 |
+| `crates/agentterm-core/src/repository.rs` | 2910 |
+| `src-tauri/src/task_relay.rs` | 2782 |
+| `src-tauri/src/acp.rs` | 2639 |
+| `src-tauri/src/task_ledger.rs` | 2369 |
+| `src-tauri/src/task_document.rs` | 2091 |
+| `src-tauri/src/task_commands.rs` | 1968 |
+| `src/TaskWorkbench.tsx` | 1893 |
+| `src/App.tsx` | 1857 |
+| `crates/agenttermd/src/rpc/mod.rs` | 1695 |
+| `src-tauri/src/worktree.rs` | 1578 |
+| `src-tauri/src/schedule_mcp.rs` | 1502 |
+| `src-tauri/src/task_team.rs` | 1453 |
+| `crates/agentterm-core/src/automation_store/mod.rs` | 1424 |
+| `crates/agentterm-core/src/automation.rs` | 1377 |
+| `crates/agenttermd/src/workflow_runtime/mod.rs` | 1306 |
+| `src-tauri/src/autopilot.rs` | 1209 |
+| `src-tauri/src/task_process.rs` | 1202 |
+| `src-tauri/src/updates.rs` | 1140 |
+| `src/acp/AcpSessionView.tsx` | 1133 |
+| `crates/agenttermd/tests/daemon_process_e2e.rs`（新增） | 1080 |
+| `src-tauri/src/daemon_client.rs` | 991 |
+| `crates/agenttermd/src/daemon.rs` | 852 |
+| `src-tauri/src/task_board.rs` | 841 |
+| `crates/agenttermd/src/rpc/workflow.rs` | 827 |
+| `src-tauri/src/session_history.rs` | 823 |
+| `src/shell/AppShell.tsx` | 806 |
+| `src/acp/AcpComposer.tsx` | 798 |
+| `src-tauri/src/tools.rs` | 770 |
+| `src-tauri/src/scheduled_tasks/mod.rs` | 743 |
+| `src/board/BoardDetailDrawer.tsx` | 730 |
+| `src-tauri/src/projects.rs` | 716 |
+| `crates/agentterm-core/src/automation_store/leases.rs` | 648 |
+| `src/board/WorkflowGraphView.tsx` | 634 |
+| `src/workbenchState.ts` | 595 |
+| `src/terminal/useLauncher.ts` | 586 |
+| `src/acp/AcpRichText.tsx` | 578 |
+| `crates/agenttermd/src/process.rs` | 565 |
+| `crates/agenttermd/src/cli.rs` | 531 |
+| `src/worktree/WorktreeReviewPanelView.tsx` | 510 |
+| `src/board/BoardPanel.tsx` | 508 |
+| `src/board/useWorkflowWorkspace.ts` | 503 |
+
+测试文件：`crates/agenttermd/src/rpc/tests.rs` 3139、`crates/agentterm-core/src/automation_store/tests.rs` 2132、`crates/agenttermd/src/workflow_runtime/tests.rs` 1858、`src/taskWorkbench.test.tsx` 1777、`src/AutoWorkspace.test.tsx` 1213、`src/board/WorkflowWorkspace.test.tsx` 1134、`src-tauri/src/scheduled_tasks/tests.rs` 968、`src/App.dom.test.tsx` 852、`src/worktree/WorktreeReviewPanel.test.tsx` 814。
+
+v2.4 候选方向（仅评估，未实施）：`rpc/mod.rs` 的 RPC 路由/参数解析与各 handler 分文件；`automation_store/mod.rs` 按 board / workflow / bot comms 子域拆分（租约已独立为 `leases.rs`）；`App.tsx` 的顶层空间装配与状态编排拆 Hook；`sessions.rs` 的会话生命周期 / 终端事件拆分；测试模块共用 fixture 工厂。
+
+## 5. 验证记录
+
+本地（Windows，rustc 1.100.0 / clippy 0.1.100）：
+
+- `pnpm test`：44 个文件、429 passed（含 `daemonGoldenContract.test.ts` 5、`WorkflowWorkspace.test.tsx` 16、`WorktreeReviewPanel.test.tsx` 14）。
+- `pnpm typecheck`、`pnpm lint`、`pnpm format:check`、`node scripts/contract_tests.mjs`（15 ok）、`node scripts/check-release-config.mjs` 全部通过。
+- `cargo test --workspace`：exit 0；汇总 349 + 65 + 6 + 18 + 72 + 5 + 1 = 516 passed，4 ignored。其中 `rpc` 72（含新增 guidance 用例）、core `golden_contracts` 6、daemon `golden_contracts` 1、`daemon_process_e2e` 5。`cargo test -p agentterm --lib golden_contract_tests`：1 passed。
+- E2E 套件本地连续运行 4 次均 5/5 通过（含 `--test-threads=1` 与默认并行），临时目录无残留。
+- `cargo fmt --all -- --check`、`git diff --check` 通过。
+- clippy：`cargo clippy -p agentterm-core -p agenttermd --all-targets -- -D warnings` 在本机 1.100 只剩既有 `cli.rs` 的 `chunks_exact_to_as_chunks`（本次未改的代码）；`-A clippy::chunks-exact-to-as-chunks` 后 core/daemon 全通过。`cargo clippy -p agentterm --all-targets -- -D warnings` 同理只剩既有 `scheduled_tasks/schedule.rs` 的 `needless_range_loop`，允许后通过。CI 固定 Rust 1.90.0，无这两个新 lint。
+- 未在本机执行 `pnpm build`、`pnpm check:frontend` / `pnpm check:rust` 全量入口（只跑了组成检查）；完整验证以 CI 为准。
+
+CI：`Project quality` run [50655673751](https://github.com/SophiaData/AgentTerm/actions/runs/50655673751) 对代码 head `fea3fbe` 四个 job 全部 success（changes / frontend / rust-windows / quality (macos-latest)）。本 handoff 的 docs 提交会触发同一工作流对新 head 的再一次运行，结论见 PR #151 checks。
+
+## 6. 已知边界
+
+- `retained_lease_pause_guidance` 是写失败后的回读推断：回读本身失败归类 `unavailable` 且 `retryable=true`（提示检查存储与日志后同 epoch 重试）；不会自动重试写操作。
+- `pause_workflow_keeping_lease` 成功时 `WORKER_TERMINATION_FAILED` 文案统一为「请用同一 runId 与 leaseEpoch 重试 workflow.pause 以释放租约」，`retryable=true` 不变。
+- 过期租约用例通过直接写同一 SQLite 文件把 `expiresAt` 置 0 模拟心跳超时，不等待真实 30 s TTL；只覆盖同 epoch 的 `workflow.pause` 恢复与错 epoch 拒绝。
+- 重启场景走优雅 `daemon/stop`（终止 worker、保留 RUNNING run 与租约），未覆盖 SIGKILL 强杀 daemon；恢复走新进程启动时的 `recover_orphan_leases`。
+- WebSocket 断线期间事件不回放（现有设计）：重连客户端先用 `board/snapshot` 取 revision，再消费后续事件；测试断言重连后 revision 不丢、seq 持续递增以及 daemon 重启后 revision 不回到旧值。
+- 黄金夹具为手写共享 JSON，靠双侧测试防漂移；`BotCommsQuery` 仍不加 `deny_unknown_fields`（向前兼容），未知字段行为由 `bot-comms-query-future.json` 固定。
+- 阶段 D 未做任何拆分；文件行数会随后续 PR 变化，清单为本次盘点结果。
