@@ -91,6 +91,7 @@ beforeEach(() => {
       return { revision: 0, items: [], approvals: [], runs: [] };
     }
     if (command === "workbench_snapshot") return emptyWorkbenchSnapshot;
+    if (command === "autopilot_list") return [];
     return emptyWorkbenchSnapshot;
   });
   listen.mockResolvedValue(() => undefined);
@@ -287,10 +288,13 @@ describe("App interactions", () => {
     expect(await screen.findByText("当前没有需要你决策的事项")).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: /Auto：/ }));
-    expect(screen.getByText("自动化将在 v2.1 接入")).toBeTruthy();
-    expect(
-      screen.queryByRole("button", { name: /立即运行|新增规则/ }),
-    ).toBeNull();
+    expect(screen.getByRole("heading", { name: "Auto" })).toBeTruthy();
+    expect(await screen.findByText("还没有受控规则")).toBeTruthy();
+    const createButton = screen.getByRole("button", {
+      name: "创建规则",
+    }) as HTMLButtonElement;
+    expect(createButton.disabled).toBe(true);
+    expect(screen.getByText("规则台")).toBeTruthy();
   });
 
   it("opens Worktree review in the responsive right drawer and closes it with Escape", async () => {
