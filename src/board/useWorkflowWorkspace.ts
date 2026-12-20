@@ -443,12 +443,12 @@ export function useWorkflowWorkspace({
   }
 
   async function togglePolicy(policy: BotCommPolicy) {
-    const key = `${policy.fromRole}:${policy.toRole}:${policy.edgeType}`;
     // Ref first: it is set synchronously, so a second call in the same frame
     // (before the disabled checkbox re-renders) is rejected without touching
     // the in-flight request's overlay, busy state or server write.
     if (policyBusyRef.current || policyBusy) return;
     policyBusyRef.current = true;
+    const key = `${policy.fromRole}:${policy.toRole}:${policy.edgeType}`;
     const optimistic = { ...policy, allowed: !policy.allowed };
     pendingPolicyRef.current = optimistic;
     setPolicyBusy(key);
@@ -473,9 +473,6 @@ export function useWorkflowWorkspace({
         },
       });
       if (!guard.active) return;
-      // Only clear the overlay this request installed; never a newer one.
-      if (pendingPolicyRef.current === optimistic)
-        pendingPolicyRef.current = null;
       setAutomation((current) =>
         current
           ? {
@@ -488,9 +485,6 @@ export function useWorkflowWorkspace({
       );
     } catch (cause) {
       if (guard.active) {
-        if (pendingPolicyRef.current === optimistic) {
-          pendingPolicyRef.current = null;
-        }
         setAutomation((current) =>
           current
             ? {
@@ -504,6 +498,9 @@ export function useWorkflowWorkspace({
         setError(errorText(cause));
       }
     } finally {
+      // Clear only the overlay this request installed; never a newer one.
+      if (pendingPolicyRef.current === optimistic)
+        pendingPolicyRef.current = null;
       // The ref is released even when the guard is inactive (unmount), the
       // mutex belongs to this call; the React state only updates while mounted.
       policyBusyRef.current = false;
