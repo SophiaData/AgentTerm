@@ -982,10 +982,18 @@ fn epoch_bounded_termination_spares_a_newer_epoch_worker() {
             "the bound must not terminate a worker registered under a newer epoch"
         );
     }
-    assert!(
-        old_worker.lock().unwrap().try_wait().unwrap().is_some(),
-        "the old epoch worker must be gone"
-    );
+    // Windows delivers the job-object termination asynchronously; wait for
+    // the bounded worker to exit instead of assuming it is already reaped.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match old_worker.lock().unwrap().try_wait().unwrap() {
+            Some(_) => break,
+            None if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            None => panic!("the old epoch worker must be terminated by the bound"),
+        }
+    }
     assert!(
         new_worker.lock().unwrap().try_wait().unwrap().is_none(),
         "the new epoch worker must still be running"
