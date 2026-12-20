@@ -8,7 +8,7 @@
 
 ### workflow_runtime 与审批门禁
 
-- `workflow_runtime/mod.rs` 2443 → 1135 行，测试抽到 `workflow_runtime/tests.rs`（1312 行）；拆分保留 12 个 `#[test]`。
+- `workflow_runtime/mod.rs` 2443 → 1135 行，测试抽到 `workflow_runtime/tests.rs`（1317 行）；拆分保留 12 个 `#[test]`。
 - 无人值守运行 fail-closed：`spawn_coder` 在 `ApprovalGate::prepare` 之后调用 `ApprovalGate::require_unattended_gate`；`issue_id.trim_start()` 以 `autopilot:` 开头且 gate 为 `None` 时拒绝启动 Coder，错误进入该次运行的失败记录。普通交互式运行保持原行为。
 - `workflow.dispatch` 新增可选 `initialInstruction`（trim 后非空，最多 16000 字符）；只在首个 Coder turn 以 `Scheduled directive for this run:` 注入，之后 review 续轮 / 限流重启不重复注入。Autopilot 不再调用 `workflow.interject` 冒充 `HUMAN`。
 - `workflow.pause` 新增公开 RPC（`runId` / `leaseEpoch` / `reason`），供调度器在派发后检测到取消时暂停运行。
