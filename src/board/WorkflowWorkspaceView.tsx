@@ -228,9 +228,7 @@ export default function WorkflowWorkspaceView({
                               ? leaseRetryError.message
                               : null
                           }
-                          onRetryReleaseLease={(target, retained) =>
-                            void retryReleaseRetainedLease(target, retained)
-                          }
+                          onRetryReleaseLease={retryReleaseRetainedLease}
                         />
                       );
                     })}

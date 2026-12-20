@@ -18,7 +18,10 @@ const WorkflowRunRow = memo(function WorkflowRunRow({
   leaseRetryDisabled?: boolean;
   leaseRetryBusy?: boolean;
   leaseRetryError?: string | null;
-  onRetryReleaseLease?: (run: WorkflowRun, lease: WorktreeLease) => void;
+  onRetryReleaseLease?: (
+    run: WorkflowRun,
+    lease: WorktreeLease,
+  ) => void | Promise<void>;
 }) {
   return (
     <li data-status={run.status}>

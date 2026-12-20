@@ -32,7 +32,10 @@ export function useDaemonCompatibilityIssues(): string[] {
           sameCompatibilityIssues(previous, next) ? previous : next,
         );
       } catch {
-        if (alive) setIssues([]);
+        // Reuse the previous empty array so a daemon that keeps failing does
+        // not trigger a fresh render every poll.
+        if (alive)
+          setIssues((previous) => (previous.length === 0 ? previous : []));
       } finally {
         inFlight = false;
       }

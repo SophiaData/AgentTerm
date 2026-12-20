@@ -244,8 +244,10 @@ pub(crate) fn handle_thread_start_failure(
     stderr_path: &Path,
 ) -> RpcError {
     let stopped = stop_worker_registration(service, key, child);
-    let _ = fs::remove_file(stderr_path);
     if stopped {
+        // Only a confirmed stop makes the log disposable: when the child may
+        // still be writing the stderr file stays for diagnosis.
+        let _ = fs::remove_file(stderr_path);
         let _ = service.pause_running_workflow(
             run_id.to_owned(),
             lease_epoch,
@@ -257,6 +259,8 @@ pub(crate) fn handle_thread_start_failure(
             true,
         );
     }
+    // The pause reason is persisted by the keeping-lease path; the trigger is
+    // the monitor thread that could not start. Keep `reason` as the old name.
     eprintln!(
         "{}",
         serde_json::json!({
@@ -264,34 +268,49 @@ pub(crate) fn handle_thread_start_failure(
             "component": "workflow_runtime",
             "operation": "start_coder_run",
             "reason": "CODER_THREAD_START_FAILED",
+            "triggerReason": "CODER_THREAD_START_FAILED",
+            "pauseReason": "WORKER_TERMINATION_FAILED",
             "runId": run_id,
             "leaseEpoch": lease_epoch,
             "leaseRetained": true,
             "detail": error.to_string(),
         })
     );
-    if let Err(pause_error) = service.pause_workflow_keeping_lease(run_id.to_owned(), lease_epoch) {
-        eprintln!(
-            "{}",
-            serde_json::json!({
-                "event": "worker_termination_failed_pause_write_failed",
-                "component": "workflow_runtime",
-                "operation": "start_coder_run",
-                "reason": "CODER_THREAD_START_FAILED",
-                "runId": run_id,
-                "leaseEpoch": lease_epoch,
-                "leaseRetained": true,
-                "errorCode": pause_error.code,
-            })
-        );
-    }
-    protocol::error(
-        "WORKER_TERMINATION_FAILED",
-        format!(
-            "Coder 监控线程启动失败，且子进程未能确认终止；运行已暂停但租约保留，请重试：{error}"
+    match service.pause_workflow_keeping_lease(run_id.to_owned(), lease_epoch) {
+        Ok(()) => protocol::error(
+            "WORKER_TERMINATION_FAILED",
+            format!(
+                "Coder 监控线程启动失败，且子进程未能确认终止；运行已暂停但租约保留，请重试：{error}"
+            ),
+            true,
         ),
-        true,
-    )
+        Err(pause_error) => {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": "worker_termination_failed_pause_write_failed",
+                    "component": "workflow_runtime",
+                    "operation": "start_coder_run",
+                    "reason": "CODER_THREAD_START_FAILED",
+                    "triggerReason": "CODER_THREAD_START_FAILED",
+                    "pauseReason": "WORKER_TERMINATION_FAILED",
+                    "runId": run_id,
+                    "leaseEpoch": lease_epoch,
+                    "leaseRetained": true,
+                    "errorCode": pause_error.code,
+                    "errorMessage": pause_error.message,
+                })
+            );
+            protocol::error(
+                "WORKER_TERMINATION_FAILED",
+                format!(
+                    "Coder 监控线程启动失败，且子进程未能确认终止；未能写入暂停状态，租约仍保留：{}（{error}）",
+                    pause_error.message
+                ),
+                true,
+            )
+        }
+    }
 }
 
 fn fail_start(

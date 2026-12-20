@@ -9,7 +9,7 @@
 
 - WorkflowWorkspace 窗口外保留租约补拉：按 runId 去重，单次上限 `WINDOW_LEASE_LOOKUP_LIMIT = 20`；主快照先应用，补拉失败与超上限分别提示（`leaseRetryError` / `windowLeaseHint`）；补拉序号（最新请求守卫）防止旧补拉覆盖新快照。
 - WorktreeReviewPanel：target 切换到无 run 时在任何新的 `bot_comms_list` 之前同步清空 `workflowRunId` 与 `workflowRunsTruncated`，避免旧 run 被插话。
-- `workflow_runtime::handle_thread_start_failure`：Coder 监控线程启动失败时，终止 Worker 成功后走原 `pause_running_workflow`；终止失败则 `pause_workflow_keeping_lease` 保留租约、删除 stderr 文件、写结构化告警并返回可重试的 `WORKER_TERMINATION_FAILED`。`rpc::pause_workflow_keeping_lease` 改为 `pub(crate)`。
+- `workflow_runtime::handle_thread_start_failure`：Coder 监控线程启动失败时，终止 Worker 成功后走原 `pause_running_workflow` 并删除 stderr；终止失败则 `pause_workflow_keeping_lease` 保留租约、保留 stderr、写结构化告警并返回可重试的 `WORKER_TERMINATION_FAILED`（暂停写入被拒时错误如实说明「未能写入暂停状态，租约仍保留」并附 pause 错误）。`rpc::pause_workflow_keeping_lease` 改为 `pub(crate)`。
 - `automation_store` 测试补断言：派发计数查询 `EXPLAIN QUERY PLAN` 命中 `workflow_runs_running_idx`。
 - 测试：`src/board/WorkflowWorkspace.test.tsx` 3 个新用例、`src/worktree/WorktreeReviewPanel.test.tsx` 1 个新用例、`crates/agenttermd/src/rpc/tests.rs` `a_failed_monitor_thread_start_that_cannot_stop_the_worker_keeps_the_lease`。
 
@@ -36,7 +36,7 @@
 
 ## 5. 契约说明
 
-- `BotCommsQuery` 仍不加 `deny_unknown_fields`：客户端（新版 daemon 前的旧 Tauri/Web 壳）可能发送当前 daemon 未识别的查询字段，忽略未知字段才能保持向前兼容；字段语义由 capability（`bot_comms.list.runFilters` / `bot_comms.list.worktreeScope`）协商，不靠反序列化失败。
+- `BotCommsQuery` 仍不加 `deny_unknown_fields`：新版客户端向旧版 daemon 发送新过滤字段时，旧 daemon 需忽略未知字段才能保持向前兼容；字段语义由 capability（`bot_comms.list.runFilters` / `bot_comms.list.worktreeScope`）协商，不靠反序列化失败。
 
 ## 6. 未完成 / 已知边界
 
@@ -46,5 +46,17 @@
 
 ## 7. 验证记录
 
-- 本地：`cargo fmt --all`、`git diff --check`、Prettier、eslint（改动目录 0 告警）、`pnpm exec tsc --noEmit` 通过；定向 vitest：`asyncGuards` 6/6、`daemonCompatibility` 8/8、`AppShell` 10/10、`WorkflowWorkspace` / `WorktreeReviewPanel` / `AutoWorkspace` 均通过（4 个文件 62/62）。未在本地跑 `cargo test` / clippy / 全量前端检查，以 CI 为准。
+- 本地：`cargo fmt --all`、`git diff --check`、Prettier、eslint（改动文件 0 告警）、`pnpm exec tsc --noEmit` 通过；定向 vitest：`WorktreeReviewPanel` 12/12、`WorkflowWorkspace` 15/15、`daemonCompatibility` 8/8、`asyncGuards` 6/6、`AppShell` 10/10（5 个文件 51/51）。未在本地跑 `cargo test` / clippy / 全量前端检查，以 CI 为准。
 - CI：最新 head 的 `Project quality` 结论与 run 链接见 PR #150 正文。
+
+## 8. PR #150 第 1 轮 Gemini 复审修复
+
+- `useWorktreeReviewPanel`：`workflowRunId` 查询 effect 在提前返回之前无条件 `guard.invalidate()`，并把 `guard` 加入依赖。切换 target 后旧 Worktree 的迟到 `bot_comms_list` 响应不再覆盖新 target 的 runId（新 target 自带 runId 或 target 被清空都成立）。测试：`WorktreeReviewPanel.test.tsx` 新增「keeps the runId of a target that brings its own run when the previous worktree lookup resolves late」「does not revive a runId when a cleared target's previous lookup resolves late」。
+- `useWorkflowWorkspace::load`：`guard.begin()` 移到 `fullLoadRef` 重入判断之后，在途期间收到的刷新只入队、不作废在途请求；catch 改用 `guard.isCurrent(seq)`，`guard` 进入相关 `useCallback` 依赖。存在窗口外保留租约时保留仍在补拉中的旧行与提示，直到本轮补拉整体替换。测试：`WorkflowWorkspace.test.tsx` 新增「keeps an in-flight load current and runs a queued refresh after it」。
+- `retryReleaseRetainedLease` 改为 `useCallback` 并直接传给 memo 化的 `WorkflowRunRow`（prop 允许返回 `Promise<void>`），不再因内联箭头每次渲染失效。
+- `workflow_runtime::handle_thread_start_failure`：stderr 只在 `stop_worker_registration` 确认终止（`stopped`）后删除；`pause_workflow_keeping_lease` 的 `Err` 分支返回可重试的 `WORKER_TERMINATION_FAILED`，文案为「…未能写入暂停状态，租约仍保留：<pause_error.message>（<error>）」，不再声称运行已暂停；两处结构化告警补 `triggerReason: CODER_THREAD_START_FAILED` 与 `pauseReason: WORKER_TERMINATION_FAILED`（保留 `reason` 与 `errorCode`/`errorMessage`）。测试：`rpc/tests.rs` 新增 `a_failed_monitor_thread_start_reports_a_rejected_pause_write_with_the_real_error`（过期租约使暂停写入被拒），`a_failed_monitor_thread_start_that_cannot_stop_the_worker_keeps_the_lease` 改为断言 stderr 保留。
+- `automation_store::tests::concurrent_capped_dispatches_admit_only_one_new_run`：改为同一 SQLite 文件上的两个独立 `SqliteBoardRepository` 连接（真正触发 `BEGIN IMMEDIATE` 写锁竞争），由第三个连接回读提交结果。
+- `agentterm-core::protocol::PROTOCOL_VERSION = 1`，`rpc::capabilities` 引用该常量。
+- `useDaemonCompatibilityIssues` 的 catch 用函数式更新复用空数组，轮询失败不再产生新数组。
+- 第 5 节 `BotCommsQuery` 兼容方向更正为「新版客户端 → 旧版 daemon」。
+- 新增测试计数（相对 PR base `33e68cd`）：前端 23 个用例（`asyncGuards` 6、`daemonCompatibility` 8、`AppShell` 2、`WorkflowWorkspace` 4、`WorktreeReviewPanel` 3）；Rust 6 个测试函数（`automation_store` 2、`rpc` 3、`daemon` 1）。

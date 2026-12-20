@@ -74,64 +74,69 @@ export function useWorkflowWorkspace({
   // Per-run lookups for leases outside the runs window. They run after the
   // main snapshot is already on screen, and a newer snapshot or unmount
   // invalidates their result through the shared sequence number.
-  const reconcileWindowLeases = useCallback(async (orphanRunIds: string[]) => {
-    const leaseSeq = guard.begin();
-    const lookupIds = orphanRunIds.slice(0, WINDOW_LEASE_LOOKUP_LIMIT);
-    const omitted = orphanRunIds.length - lookupIds.length;
-    const results = await Promise.all(
-      lookupIds.map(async (runId): Promise<WindowLeaseLookup> => {
-        try {
-          const snapshot = await invoke<BotCommsSnapshot>("bot_comms_list", {
-            query: { runId, limit: 1 },
-          });
-          return {
-            runId,
-            run: snapshot?.runs?.find((run) => run.id === runId) ?? null,
-            failed: false,
-          };
-        } catch {
-          return { runId, run: null, failed: true };
-        }
-      }),
-    );
-    if (!guard.isCurrent(leaseSeq)) return;
-    const recovered = results.filter(
-      (entry): entry is WindowLeaseLookup & { run: WorkflowRun } =>
-        entry.run !== null &&
-        entry.run.status === "PAUSED" &&
-        entry.run.pauseReason === "WORKER_TERMINATION_FAILED",
-    );
-    const failedRunIds = results
-      .filter((entry) => entry.failed)
-      .map((entry) => entry.runId);
-    setWindowLeaseRuns(recovered.map((entry) => entry.run));
-    const notes: string[] = [];
-    if (recovered.length > 0) {
-      notes.push(
-        `最近 ${RUN_WINDOW_LIMIT} 条运行之外仍有保留租约的暂停运行：${recovered
-          .map((entry) => entry.runId)
-          .join("、")}。已按 run id 补拉，可在对应任务中重试停止并释放租约。`,
+  const reconcileWindowLeases = useCallback(
+    async (orphanRunIds: string[]) => {
+      const leaseSeq = guard.begin();
+      const lookupIds = orphanRunIds.slice(0, WINDOW_LEASE_LOOKUP_LIMIT);
+      const omitted = orphanRunIds.length - lookupIds.length;
+      const results = await Promise.all(
+        lookupIds.map(async (runId): Promise<WindowLeaseLookup> => {
+          try {
+            const snapshot = await invoke<BotCommsSnapshot>("bot_comms_list", {
+              query: { runId, limit: 1 },
+            });
+            return {
+              runId,
+              run: snapshot?.runs?.find((run) => run.id === runId) ?? null,
+              failed: false,
+            };
+          } catch {
+            return { runId, run: null, failed: true };
+          }
+        }),
       );
-    }
-    if (failedRunIds.length > 0) {
-      notes.push(
-        `以下窗口外保留租约的 Run 补拉失败，状态未确认，请稍后刷新重试：${failedRunIds.join("、")}。`,
+      if (!guard.isCurrent(leaseSeq)) return;
+      const recovered = results.filter(
+        (entry): entry is WindowLeaseLookup & { run: WorkflowRun } =>
+          entry.run !== null &&
+          entry.run.status === "PAUSED" &&
+          entry.run.pauseReason === "WORKER_TERMINATION_FAILED",
       );
-    }
-    if (omitted > 0) {
-      notes.push(
-        `另有 ${omitted} 条窗口外保留租约的 Run 超过单次补拉上限 ${WINDOW_LEASE_LOOKUP_LIMIT} 条，未补拉。`,
-      );
-    }
-    setWindowLeaseHint(notes.length > 0 ? notes.join(" ") : null);
-  }, []);
+      const failedRunIds = results
+        .filter((entry) => entry.failed)
+        .map((entry) => entry.runId);
+      setWindowLeaseRuns(recovered.map((entry) => entry.run));
+      const notes: string[] = [];
+      if (recovered.length > 0) {
+        notes.push(
+          `最近 ${RUN_WINDOW_LIMIT} 条运行之外仍有保留租约的暂停运行：${recovered
+            .map((entry) => entry.runId)
+            .join("、")}。已按 run id 补拉，可在对应任务中重试停止并释放租约。`,
+        );
+      }
+      if (failedRunIds.length > 0) {
+        notes.push(
+          `以下窗口外保留租约的 Run 补拉失败，状态未确认，请稍后刷新重试：${failedRunIds.join("、")}。`,
+        );
+      }
+      if (omitted > 0) {
+        notes.push(
+          `另有 ${omitted} 条窗口外保留租约的 Run 超过单次补拉上限 ${WINDOW_LEASE_LOOKUP_LIMIT} 条，未补拉。`,
+        );
+      }
+      setWindowLeaseHint(notes.length > 0 ? notes.join(" ") : null);
+    },
+    [guard],
+  );
   const load = useCallback(
     async (quiet = false) => {
-      const seq = guard.begin();
       if (fullLoadRef.current) {
         fullQueuedRef.current = true;
         return;
       }
+      // Only a load that really starts owns a sequence number: asking for a
+      // reload while one is in flight must not supersede the in-flight request.
+      const seq = guard.begin();
       fullLoadRef.current = true;
       if (!quiet) setLoading(true);
       try {
@@ -157,8 +162,18 @@ export function useWorkflowWorkspace({
         );
         // The main snapshot is applied first and never waits for the per-run
         // lookups; the lookups publish their own result when they finish.
-        setWindowLeaseRuns([]);
-        setWindowLeaseHint(null);
+        if (orphanRunIds.length > 0) {
+          // Keep previously recovered rows that are still orphaned and the
+          // previous hint on screen until this round's lookups replace them as
+          // a whole, so a routine refresh does not flash the warning away.
+          const pending = new Set(orphanRunIds);
+          setWindowLeaseRuns((current) =>
+            current.filter((run) => pending.has(run.id)),
+          );
+        } else {
+          setWindowLeaseRuns([]);
+          setWindowLeaseHint(null);
+        }
         setSnapshot((current) =>
           current && nextBoard.revision < current.revision
             ? current
@@ -185,7 +200,7 @@ export function useWorkflowWorkspace({
           void reconcileWindowLeases(orphanRunIds);
         }
       } catch (cause) {
-        if (guard.active) setError(errorText(cause));
+        if (guard.isCurrent(seq)) setError(errorText(cause));
       } finally {
         fullLoadRef.current = false;
         if (guard.active) setLoading(false);
@@ -195,7 +210,7 @@ export function useWorkflowWorkspace({
         }
       }
     },
-    [reconcileWindowLeases],
+    [guard, reconcileWindowLeases],
   );
   loadRef.current = load;
 
@@ -403,34 +418,36 @@ export function useWorkflowWorkspace({
     }
   }
 
-  async function retryReleaseRetainedLease(
-    run: WorkflowRun,
-    lease: WorktreeLease,
-  ) {
-    if (leaseRetryRef.current) return;
-    leaseRetryRef.current = true;
-    setLeaseRetryRunId(run.id);
-    setLeaseRetryError(null);
-    setFeedback(null);
-    setError(null);
-    try {
-      await invoke("workflow_pause", {
-        runId: run.id,
-        leaseEpoch: lease.leaseEpoch,
-        reason: "OPERATOR_RETRY_RELEASE_LEASE",
-      });
-      if (!guard.active) return;
-      setFeedback(`已停止 Worker 并释放运行 ${run.id} 的租约`);
-      await load(true);
-    } catch (cause) {
-      if (guard.active) {
-        setLeaseRetryError({ runId: run.id, message: errorText(cause) });
+  // Stable identity so the memoized WorkflowRunRow is not re-rendered on
+  // every keystroke in the workspace.
+  const retryReleaseRetainedLease = useCallback(
+    async (run: WorkflowRun, lease: WorktreeLease) => {
+      if (leaseRetryRef.current) return;
+      leaseRetryRef.current = true;
+      setLeaseRetryRunId(run.id);
+      setLeaseRetryError(null);
+      setFeedback(null);
+      setError(null);
+      try {
+        await invoke("workflow_pause", {
+          runId: run.id,
+          leaseEpoch: lease.leaseEpoch,
+          reason: "OPERATOR_RETRY_RELEASE_LEASE",
+        });
+        if (!guard.active) return;
+        setFeedback(`已停止 Worker 并释放运行 ${run.id} 的租约`);
+        await load(true);
+      } catch (cause) {
+        if (guard.active) {
+          setLeaseRetryError({ runId: run.id, message: errorText(cause) });
+        }
+      } finally {
+        leaseRetryRef.current = false;
+        if (guard.active) setLeaseRetryRunId(null);
       }
-    } finally {
-      leaseRetryRef.current = false;
-      if (guard.active) setLeaseRetryRunId(null);
-    }
-  }
+    },
+    [guard, load],
+  );
 
   return {
     snapshot,

@@ -1095,8 +1095,8 @@ fn a_failed_monitor_thread_start_that_cannot_stop_the_worker_keeps_the_lease() {
     assert_eq!(rpc_error.code, "WORKER_TERMINATION_FAILED");
     assert!(rpc_error.retryable);
     assert!(
-        !stderr.exists(),
-        "a failed start must clean its stderr file"
+        stderr.exists(),
+        "the stderr log must stay while the child may still be writing"
     );
     assert!(board.workers.lock().unwrap().contains_key(&worker_key));
     board
@@ -1141,6 +1141,99 @@ fn a_failed_monitor_thread_start_that_cannot_stop_the_worker_keeps_the_lease() {
             .contains("\"leaseRetained\":true")
     );
 
+    let _ = fs::remove_file(&stderr);
+    board.unregister_worker(&worker_key);
+    drop(worker);
+}
+
+#[test]
+fn a_failed_monitor_thread_start_reports_a_rejected_pause_write_with_the_real_error() {
+    let (board, run_id, lease_epoch, worktree_id) = pause_test_run("thread-start-pause-failed");
+    let worker = spawn_pause_sleeper();
+    let poisoned = std::sync::Arc::clone(&worker);
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoned.lock().expect("lock worker to poison it");
+        panic!("poison worker mutex");
+    })
+    .join();
+    let worker_key = worker_key(&run_id, 1, lease_epoch, WorkerRole::Coder);
+    board.register_worker(worker_key.clone(), std::sync::Arc::clone(&worker));
+    // Expire the retained lease so the keeping-lease pause is rejected with
+    // the real StaleLease RPC error instead of being persisted.
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .heartbeat_worktree_lease(&worktree_id, &run_id, lease_epoch, 0, 0)
+        .expect("a zero-second heartbeat leaves the retained lease expired");
+    let stderr = std::env::temp_dir().join(format!(
+        "agentterm-thread-start-pause-failed-{}-{}.log",
+        std::process::id(),
+        super::now_millis()
+    ));
+    fs::write(&stderr, b"monitor thread output").unwrap();
+    let error = std::io::Error::other("monitor thread unavailable");
+
+    let rpc_error = crate::workflow_runtime::handle_thread_start_failure(
+        &board,
+        &run_id,
+        lease_epoch,
+        &worker_key,
+        &worker,
+        &error,
+        &stderr,
+    );
+
+    assert_eq!(rpc_error.code, "WORKER_TERMINATION_FAILED");
+    assert!(rpc_error.retryable);
+    assert!(
+        rpc_error.message.contains("未能写入暂停状态，租约仍保留"),
+        "{}",
+        rpc_error.message
+    );
+    assert!(
+        rpc_error.message.contains("Worktree 租约 epoch 已过期"),
+        "the real pause error message must be included: {}",
+        rpc_error.message
+    );
+    assert!(
+        !rpc_error.message.contains("运行已暂停"),
+        "a rejected pause write must not claim the run is paused: {}",
+        rpc_error.message
+    );
+    assert!(
+        rpc_error.message.contains("monitor thread unavailable"),
+        "the original thread start error must stay in the message: {}",
+        rpc_error.message
+    );
+    assert!(
+        stderr.exists(),
+        "the stderr log must stay while the child may still be writing"
+    );
+    assert!(board.workers.lock().unwrap().contains_key(&worker_key));
+    let snapshot = board
+        .repository
+        .lock()
+        .unwrap()
+        .list_bot_comms(&BotCommsQuery {
+            run_id: Some(run_id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let run = snapshot.runs.iter().find(|run| run.id == run_id).unwrap();
+    assert_eq!(
+        run.status,
+        WorkflowRunStatus::Running,
+        "the rejected pause write must not change the run status"
+    );
+    assert!(
+        snapshot
+            .leases
+            .iter()
+            .any(|lease| lease.run_id == run_id && lease.lease_epoch == lease_epoch),
+        "the lease row must stay while the child may still be writing"
+    );
+    let _ = fs::remove_file(&stderr);
     board.unregister_worker(&worker_key);
     drop(worker);
 }

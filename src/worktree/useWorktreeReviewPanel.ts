@@ -163,6 +163,12 @@ export function useWorktreeReviewPanel({
   }, [currentSession, openReview, target]);
 
   useEffect(() => {
+    // A new target supersedes any lookup still in flight. This must run before
+    // the early returns below: a target that already carries a runId (or a
+    // cleared target) does not start a lookup, so without this invalidation a
+    // slow response from the previous worktree would still pass isCurrent()
+    // and overwrite workflowRunId with the wrong worktree's run.
+    guard.invalidate();
     if (target?.runId) {
       setWorkflowRunId(target.runId);
       setWorkflowRunsTruncated(false);
@@ -201,7 +207,7 @@ export function useWorktreeReviewPanel({
           setWorkflowRunsTruncated(false);
         }
       });
-  }, [target?.runId, target?.worktreeId]);
+  }, [guard, target?.runId, target?.worktreeId]);
 
   useEffect(() => {
     const line = highlightedLineRef.current;

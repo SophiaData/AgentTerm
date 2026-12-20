@@ -954,4 +954,78 @@ describe("WorkflowWorkspace", () => {
     expect(lookups[19]).toBe("run-capped-19");
     expect(lookups).not.toContain("run-capped-20");
   });
+
+  it("keeps an in-flight load current and runs a queued refresh after it", async () => {
+    const firstBoard: BoardSnapshot = {
+      ...board,
+      revision: 5,
+      tasks: [{ ...board.tasks[0], title: "第一次快照" }],
+    };
+    const secondBoard: BoardSnapshot = {
+      ...board,
+      revision: 6,
+      tasks: [{ ...board.tasks[0], title: "第二次快照" }],
+    };
+    const boardResolvers: Array<(value: BoardSnapshot) => void> = [];
+    const commsResolvers: Array<(value: BotCommsSnapshot) => void> = [];
+    let boardCalls = 0;
+    let mainCommsCalls = 0;
+    const original = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "board_snapshot") {
+          boardCalls += 1;
+          return new Promise<BoardSnapshot>((resolve) => {
+            boardResolvers.push(resolve);
+          });
+        }
+        if (command === "bot_comms_list") {
+          const query = (args?.query ?? {}) as { runId?: string };
+          if (!query.runId) {
+            mainCommsCalls += 1;
+            return new Promise<BotCommsSnapshot>((resolve) => {
+              commsResolvers.push(resolve);
+            });
+          }
+        }
+        return original?.(command, args) ?? Promise.resolve(null);
+      },
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    await waitFor(() => expect(boardCalls).toBe(1));
+    expect(mainCommsCalls).toBe(1);
+    await waitFor(() =>
+      expect(listeners["board:changed"]?.length ?? 0).toBeGreaterThan(0),
+    );
+
+    // Refresh arrives while the first load is still waiting on its snapshot.
+    for (const handler of listeners["board:changed"] ?? []) {
+      handler({ payload: { revision: 6, resync: false } });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 150));
+
+    // The request that was already in flight was not superseded or duplicated;
+    // the refresh is queued behind it.
+    expect(boardCalls).toBe(1);
+    expect(mainCommsCalls).toBe(1);
+
+    await act(async () => {
+      commsResolvers[0]({ ...automation, revision: 5 });
+      boardResolvers[0](firstBoard);
+    });
+
+    expect(await screen.findByText("第一次快照")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // The queued refresh now issues its own request and converges to it.
+    await waitFor(() => expect(boardCalls).toBe(2));
+    expect(mainCommsCalls).toBe(2);
+    await act(async () => {
+      commsResolvers[1]({ ...automation, revision: 6 });
+      boardResolvers[1](secondBoard);
+    });
+    expect(await screen.findByText("第二次快照")).toBeTruthy();
+    expect(boardCalls).toBe(2);
+    expect(mainCommsCalls).toBe(2);
+  });
 });

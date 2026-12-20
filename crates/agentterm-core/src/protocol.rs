@@ -10,6 +10,11 @@ use crate::model::{ApprovalRequest, ApprovalResponse, Capabilities, Host, Sessio
 use crate::repository::BoardSnapshot;
 use crate::workflow::WorkflowSnapshot;
 
+/// Protocol version both the daemon and the desktop client speak. Reported in
+/// `capabilities` and `/healthz` and compared by the shell's compatibility
+/// banner (`EXPECTED_DAEMON_PROTOCOL_VERSION` on the TypeScript side).
+pub const PROTOCOL_VERSION: u32 = 1;
+
 pub const BOARD_SNAPSHOT: &str = "board/snapshot";
 pub const BOARD_TASK_CREATE: &str = "board/taskCreate";
 pub const BOARD_WORKTREE_ATTACH: &str = "board/worktreeAttach";

@@ -2080,18 +2080,24 @@ fn dispatch_with_limit_rejects_at_the_cap_without_writing_and_keeps_idempotent_r
 fn concurrent_capped_dispatches_admit_only_one_new_run() {
     let Fixture {
         _directory: directory,
-        repository,
+        repository: first,
     } = Fixture::new("dispatch-limit-race");
-    let repository = std::sync::Arc::new(repository);
+    // Two independent connections to the same database file. Sharing one
+    // repository would serialise both dispatches on its single
+    // Mutex<Connection> and never exercise SQLite's BEGIN IMMEDIATE write-lock
+    // contention.
+    let second = SqliteBoardRepository::open(directory.join("board.sqlite3"))
+        .expect("open a second independent connection");
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-    let handles: Vec<_> = (0..2)
-        .map(|index| {
-            let repository = std::sync::Arc::clone(&repository);
+    let handles: Vec<_> = [("issue-race-0", first), ("issue-race-1", second)]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (issue_id, repository))| {
             let barrier = std::sync::Arc::clone(&barrier);
             std::thread::spawn(move || {
                 barrier.wait();
                 repository.dispatch_workflow_with_limit(
-                    &capped_dispatch(&format!("issue-race-{index}"), 1_000 + index as u64),
+                    &capped_dispatch(issue_id, 1_000 + index as u64),
                     1,
                 )
             })
@@ -2110,7 +2116,10 @@ fn concurrent_capped_dispatches_admit_only_one_new_run() {
         .filter(|result| matches!(result, Err(RepositoryError::Limit(_))))
         .count();
     assert_eq!((created, limited), (1, 1));
-    let snapshot = repository
+    // Both connections are closed with their threads; read the committed
+    // state through a third independent connection.
+    let snapshot = SqliteBoardRepository::open(directory.join("board.sqlite3"))
+        .unwrap()
         .list_bot_comms(&BotCommsQuery::default())
         .unwrap();
     assert_eq!(
@@ -2119,5 +2128,4 @@ fn concurrent_capped_dispatches_admit_only_one_new_run() {
         "the rejected dispatch must not leave a run row"
     );
     assert_eq!(snapshot.leases.len(), 1);
-    let _ = directory;
 }

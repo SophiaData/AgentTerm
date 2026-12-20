@@ -513,7 +513,7 @@ pub fn new_state() -> SharedState {
 
 pub fn capabilities(daemon_id: String) -> Capabilities {
     Capabilities {
-        protocol_version: 1,
+        protocol_version: protocol::PROTOCOL_VERSION,
         daemon_id,
         schema_version: 2,
         features: vec![
