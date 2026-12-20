@@ -22,7 +22,7 @@ mod updates;
 mod worktree;
 
 use std::sync::{Arc, Condvar, Mutex};
-use tauri::{Manager, WindowEvent};
+use tauri::{Emitter, Manager, WindowEvent};
 
 struct SchedulerTickerStop(Arc<(Mutex<bool>, Condvar)>);
 
@@ -198,6 +198,12 @@ pub fn run() {
                 .map_err(std::io::Error::other)?;
             app.state::<scheduled_tasks::Scheduler>()
                 .attach_projects(app.state::<projects::ProjectStore>().inner().handle())
+                .map_err(std::io::Error::other)?;
+            let app_handle = app.handle().clone();
+            app.state::<scheduled_tasks::Scheduler>()
+                .attach_change_notifier(Arc::new(move || {
+                    let _ = app_handle.emit("scheduled-tasks-changed", ());
+                }))
                 .map_err(std::io::Error::other)?;
             app.state::<updates::UpdateManager>()
                 .configure_recovery(directory.join("agentterm-update-recovery.json"))

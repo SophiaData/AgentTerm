@@ -73,6 +73,10 @@ describe("AutoWorkspace", () => {
       "workflow:changed",
       expect.any(Function),
     );
+    expect(mocks.listen).toHaveBeenCalledWith(
+      "scheduled-tasks-changed",
+      expect.any(Function),
+    );
   });
 
   it("shows a rejected dry-run and invoke failures as alerts", async () => {
@@ -257,10 +261,10 @@ describe("AutoWorkspace", () => {
     });
   });
 
-  it("reloads on workflow:changed without clearing operation feedback", async () => {
-    const handlers: Array<() => void> = [];
-    mocks.listen.mockImplementation((_event: string, handler: () => void) => {
-      handlers.push(handler);
+  it("reloads on workflow:changed and scheduled-tasks-changed without clearing operation feedback", async () => {
+    const handlers: Record<string, () => void> = {};
+    mocks.listen.mockImplementation((event: string, handler: () => void) => {
+      handlers[event] = handler;
       return Promise.resolve(() => {});
     });
     mocks.invoke.mockImplementation((command: string) => {
@@ -275,13 +279,23 @@ describe("AutoWorkspace", () => {
       .setup()
       .click(screen.getByRole("button", { name: "Dry-Run 规则：每日检查" }));
     expect(await screen.findByText("只读预检通过")).toBeTruthy();
-    expect(handlers).toHaveLength(1);
+    expect(Object.keys(handlers)).toEqual([
+      "workflow:changed",
+      "scheduled-tasks-changed",
+    ]);
     const before = countCalls("autopilot_list");
     await act(async () => {
-      handlers[0]();
+      handlers["workflow:changed"]();
     });
     await waitFor(() =>
       expect(countCalls("autopilot_list")).toBeGreaterThan(before),
+    );
+    const beforeScheduled = countCalls("autopilot_list");
+    await act(async () => {
+      handlers["scheduled-tasks-changed"]();
+    });
+    await waitFor(() =>
+      expect(countCalls("autopilot_list")).toBeGreaterThan(beforeScheduled),
     );
     expect(screen.getByText("只读预检通过").getAttribute("role")).toBe(
       "status",
@@ -444,23 +458,321 @@ describe("AutoWorkspace", () => {
     });
   });
 
-  it("unregisters a workflow listener that only resolves after unmount", async () => {
-    let resolveListener: ((stop: () => void) => void) | undefined;
+  it("unregisters event listeners that only resolve after unmount", async () => {
+    const resolvers: Array<(stop: () => void) => void> = [];
     mocks.listen.mockImplementation(
       () =>
         new Promise((resolve) => {
-          resolveListener = resolve;
+          resolvers.push(resolve);
         }),
     );
     const view = render(<AutoWorkspace projects={projects} />);
     expect(await screen.findByText("还没有受控规则")).toBeTruthy();
-    expect(resolveListener).toBeDefined();
+    expect(resolvers).toHaveLength(2);
     view.unmount();
     const stop = vi.fn();
     await act(async () => {
-      resolveListener?.(stop);
+      resolvers.forEach((resolve) => resolve(stop));
       await Promise.resolve();
     });
-    expect(stop).toHaveBeenCalledTimes(1);
+    expect(stop).toHaveBeenCalledTimes(2);
+  });
+
+  it("lists idle board tasks for the project and submits the selected taskId", async () => {
+    const task = (
+      id: string,
+      projectId: string,
+      title: string,
+      status: string,
+    ) => ({
+      id,
+      projectId,
+      title,
+      status,
+      maxReviewRounds: 3,
+      reviewRound: 0,
+      humanApproved: false,
+      activeAttemptId: null,
+      writerLeaseId: null,
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    const worktree = (
+      id: string,
+      taskId: string,
+      archived = false,
+      writerLeaseId: string | null = null,
+    ) => ({
+      id,
+      taskId,
+      path: "/worktree",
+      branch: "b",
+      writerLeaseId,
+      archived,
+    });
+    const createCalls: unknown[] = [];
+    mocks.invoke.mockImplementation((command: string, args?: unknown) => {
+      if (command === "autopilot_list") return Promise.resolve([]);
+      if (command === "board_snapshot")
+        return Promise.resolve({
+          revision: 1,
+          schemaVersion: 1,
+          tasks: [
+            task("task-1", "/project", "空闲任务", "Todo"),
+            task("task-2", "/project", "进行中任务", "InProgress"),
+            task("task-3", "/project", "已完成任务", "Done"),
+            task("task-4", "/project", "有租约任务", "Todo"),
+            task("task-5", "/other", "别的项目任务", "Todo"),
+          ],
+          worktrees: [
+            worktree("wt-1", "task-1"),
+            worktree("wt-2", "task-2"),
+            worktree("wt-3", "task-3"),
+            worktree("wt-4", "task-4", false, "lease-1"),
+            worktree("wt-5", "task-5"),
+          ],
+          attempts: [],
+          taskEvents: [],
+          reviewComments: [],
+        });
+      if (command === "autopilot_create") {
+        createCalls.push(args);
+        return Promise.resolve({});
+      }
+      return Promise.resolve([]);
+    });
+    render(<AutoWorkspace projects={projects} />);
+    const select = screen.getByLabelText("目标任务") as HTMLSelectElement;
+    await waitFor(() =>
+      expect(Array.from(select.options).map((option) => option.value)).toEqual([
+        "",
+        "task-1",
+        "task-2",
+      ]),
+    );
+    expect(select.value).toBe("");
+    expect(select.options[1].textContent).toContain("空闲任务");
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("名称"), "巡检");
+    await user.type(screen.getByLabelText("目标提示词"), "检查任务");
+    fireEvent.change(select, { target: { value: "task-2" } });
+    expect(select.value).toBe("task-2");
+    await user.click(screen.getByRole("button", { name: "创建规则" }));
+    await waitFor(() => expect(createCalls).toHaveLength(1));
+    expect(createCalls[0]).toMatchObject({
+      draft: { taskId: "task-2" },
+    });
+  });
+
+  it("keeps an existing task binding when editing a rule", async () => {
+    const existing = makeRule({ taskId: "task-7" });
+    const updateCalls: unknown[] = [];
+    mocks.invoke.mockImplementation((command: string, args?: unknown) => {
+      if (command === "autopilot_list") return Promise.resolve([existing]);
+      if (command === "autopilot_update") {
+        updateCalls.push(args);
+        return Promise.resolve(existing);
+      }
+      return Promise.resolve([]);
+    });
+    render(<AutoWorkspace projects={projects} />);
+    await screen.findByText("每日检查");
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "编辑规则：每日检查" }),
+    );
+    const select = screen.getByLabelText("目标任务") as HTMLSelectElement;
+    expect(select.value).toBe("task-7");
+    await user.click(screen.getByRole("button", { name: "保存规则" }));
+    await waitFor(() => expect(updateCalls).toHaveLength(1));
+    expect(updateCalls[0]).toMatchObject({
+      id: "rule-1",
+      draft: { taskId: "task-7" },
+    });
+  });
+
+  it("shows the last idempotency key and run link and lets the operator jump to them", async () => {
+    const onOpenRun = vi.fn();
+    const onOpenTask = vi.fn();
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "autopilot_list")
+        return Promise.resolve([
+          makeRule({
+            taskId: "task-9",
+            lastIdempotencyKey: "autopilot:rule-1:1700000000000",
+            lastRunId: "run-7",
+          }),
+        ]);
+      return Promise.resolve([]);
+    });
+    render(
+      <AutoWorkspace
+        projects={projects}
+        onOpenRun={onOpenRun}
+        onOpenTask={onOpenTask}
+      />,
+    );
+    await screen.findByText("每日检查");
+    expect(screen.getByText("autopilot:rule-1:1700000000000")).toBeTruthy();
+    expect(screen.getByText("run-7")).toBeTruthy();
+    expect(screen.getByText("绑定 Board 任务：task-9")).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "打开运行上下文：每日检查" }),
+    );
+    expect(onOpenRun).toHaveBeenCalledWith("run-7");
+    await user.click(
+      screen.getByRole("button", { name: "在 Board 查看任务：每日检查" }),
+    );
+    expect(onOpenTask).toHaveBeenCalledWith("task-9");
+  });
+
+  it("ignores an out-of-order board_snapshot response from an older reload", async () => {
+    const handlers: Record<string, () => void> = {};
+    mocks.listen.mockImplementation((event: string, handler: () => void) => {
+      handlers[event] = handler;
+      return Promise.resolve(() => {});
+    });
+    const boardFor = (id: string, title: string) => ({
+      revision: 1,
+      schemaVersion: 1,
+      tasks: [
+        {
+          id,
+          projectId: "/project",
+          title,
+          status: "Todo",
+          maxReviewRounds: 3,
+          reviewRound: 0,
+          humanApproved: false,
+          activeAttemptId: null,
+          writerLeaseId: null,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      worktrees: [
+        {
+          id: `wt-${id}`,
+          taskId: id,
+          path: "/worktree",
+          branch: "b",
+          writerLeaseId: null,
+          archived: false,
+        },
+      ],
+      attempts: [],
+      taskEvents: [],
+      reviewComments: [],
+    });
+    let snapshotCalls = 0;
+    const pending: Array<(value: unknown) => void> = [];
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "autopilot_list") return Promise.resolve([]);
+      if (command === "board_snapshot") {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1)
+          return Promise.resolve(boardFor("task-old", "旧任务"));
+        return new Promise((resolve) => {
+          pending.push(resolve);
+        });
+      }
+      return Promise.resolve([]);
+    });
+    render(<AutoWorkspace projects={projects} />);
+    const optionValues = () =>
+      Array.from(
+        (screen.getByLabelText("目标任务") as HTMLSelectElement).options,
+      ).map((option) => option.value);
+    await waitFor(() => expect(optionValues()).toEqual(["", "task-old"]));
+    await act(async () => {
+      handlers["workflow:changed"]();
+    });
+    expect(snapshotCalls).toBe(2);
+    await act(async () => {
+      handlers["scheduled-tasks-changed"]();
+    });
+    expect(snapshotCalls).toBe(3);
+    // The newest request answers first; the older one answers afterwards and
+    // must not overwrite its options.
+    await act(async () => {
+      pending[1](boardFor("task-new", "新任务"));
+    });
+    await waitFor(() => expect(optionValues()).toEqual(["", "task-new"]));
+    await act(async () => {
+      pending[0](boardFor("task-stale", "过期任务"));
+    });
+    expect(optionValues()).toEqual(["", "task-new"]);
+  });
+
+  it("keeps the loaded task options when a board_snapshot reload fails", async () => {
+    const handlers: Record<string, () => void> = {};
+    mocks.listen.mockImplementation((event: string, handler: () => void) => {
+      handlers[event] = handler;
+      return Promise.resolve(() => {});
+    });
+    let snapshotCalls = 0;
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "autopilot_list") return Promise.resolve([]);
+      if (command === "board_snapshot") {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) {
+          return Promise.resolve({
+            revision: 1,
+            schemaVersion: 1,
+            tasks: [
+              {
+                id: "task-1",
+                projectId: "/project",
+                title: "空闲任务",
+                status: "Todo",
+                maxReviewRounds: 3,
+                reviewRound: 0,
+                humanApproved: false,
+                activeAttemptId: null,
+                writerLeaseId: null,
+                createdAt: 1,
+                updatedAt: 1,
+              },
+            ],
+            worktrees: [
+              {
+                id: "wt-1",
+                taskId: "task-1",
+                path: "/worktree",
+                branch: "b",
+                writerLeaseId: null,
+                archived: false,
+              },
+            ],
+            attempts: [],
+            taskEvents: [],
+            reviewComments: [],
+          });
+        }
+        return Promise.reject(new Error("daemon 离线"));
+      }
+      return Promise.resolve([]);
+    });
+    render(<AutoWorkspace projects={projects} />);
+    const select = screen.getByLabelText("目标任务") as HTMLSelectElement;
+    await waitFor(() =>
+      expect(Array.from(select.options).map((option) => option.value)).toEqual([
+        "",
+        "task-1",
+      ]),
+    );
+    await act(async () => {
+      handlers["workflow:changed"]();
+    });
+    await waitFor(() => expect(snapshotCalls).toBe(2));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(Array.from(select.options).map((option) => option.value)).toEqual([
+      "",
+      "task-1",
+    ]);
+    expect(select.options[1].textContent).toContain("空闲任务");
   });
 });

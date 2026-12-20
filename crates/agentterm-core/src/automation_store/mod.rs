@@ -212,12 +212,42 @@ impl SqliteBoardRepository {
         reason: &str,
         now: u64,
     ) -> Result<WorkflowTransitionResult, RepositoryError> {
+        self.pause_workflow_transition(run_id, lease_epoch, reason, now, false)
+    }
+
+    /// Pause a still-Running run on behalf of the drive loop. The operator
+    /// `pause_workflow` is also the retry path that releases a lease retained
+    /// after a Worker termination failure; the drive loop must never take that
+    /// path once the run was paused outside its control. This variant checks
+    /// `run.status == Running` inside the same transaction and refuses to
+    /// release the retained lease otherwise.
+    pub fn pause_running_workflow(
+        &self,
+        run_id: &str,
+        lease_epoch: u64,
+        reason: &str,
+        now: u64,
+    ) -> Result<WorkflowTransitionResult, RepositoryError> {
+        self.pause_workflow_transition(run_id, lease_epoch, reason, now, true)
+    }
+
+    fn pause_workflow_transition(
+        &self,
+        run_id: &str,
+        lease_epoch: u64,
+        reason: &str,
+        now: u64,
+        require_running: bool,
+    ) -> Result<WorkflowTransitionResult, RepositoryError> {
         validate_nonempty(run_id, "run_id")?;
         validate_nonempty(reason, "reason")?;
         let mut connection = self.connection_guard()?;
         let tx = write_transaction(&mut connection)?;
         let mut run = read_run(&tx, run_id)?
             .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+        if require_running {
+            ensure_run_running(&run, "暂停该工作流运行")?;
+        }
         let worktree_id = run
             .worktree_id
             .clone()
@@ -241,6 +271,59 @@ impl SqliteBoardRepository {
                 serde_json::json!({
                     "kind": "workflow_paused",
                     "reason": reason
+                }),
+                now,
+            ),
+        )?
+        .0;
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(WorkflowTransitionResult {
+            run,
+            lease,
+            checkpoint: None,
+            comms: vec![comm],
+            circuit_breaker: Some(reason.to_owned()),
+        })
+    }
+
+    /// Pause the run while keeping its worktree lease held. Used when a Worker
+    /// could not be reliably terminated: the old process may still be writing,
+    /// so the lease stays with the current epoch and keeps blocking a second
+    /// writer until a retry of `workflow.pause` terminates the Worker and
+    /// releases it.
+    pub fn pause_workflow_keeping_lease(
+        &self,
+        run_id: &str,
+        lease_epoch: u64,
+        reason: &str,
+        now: u64,
+    ) -> Result<WorkflowTransitionResult, RepositoryError> {
+        validate_nonempty(run_id, "run_id")?;
+        validate_nonempty(reason, "reason")?;
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let mut run = read_run(&tx, run_id)?
+            .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+        let worktree_id = run
+            .worktree_id
+            .clone()
+            .ok_or_else(|| RepositoryError::Invalid("工作流运行缺少 Worktree".into()))?;
+        let lease = validate_lease(&tx, &worktree_id, run_id, lease_epoch, now, None)?;
+        run.status = WorkflowRunStatus::Paused;
+        run.pause_reason = Some(reason.to_owned());
+        run.updated_at = now;
+        update_run(&tx, &run)?;
+        let comm = insert_bot_comm(
+            &tx,
+            system_comm(
+                &run,
+                "HUMAN",
+                &format!("pause-keep-lease:{reason}:{}:{}", run.id, lease.lease_epoch),
+                serde_json::json!({
+                    "kind": "workflow_paused",
+                    "reason": reason,
+                    "leaseRetained": true
                 }),
                 now,
             ),
@@ -281,6 +364,7 @@ impl SqliteBoardRepository {
             result.now,
             Some(LeaseOwnerRole::Coder),
         )?;
+        ensure_run_running(&run, "记录旧 Coder 的结果")?;
         run.current_turns = run.current_turns.saturating_add(1);
         run.consecutive_nonzero_exits = if result.exit_code == 0 {
             0
@@ -450,6 +534,7 @@ impl SqliteBoardRepository {
             result.now,
             Some(LeaseOwnerRole::ReviewerSnapshot),
         )?;
+        ensure_run_running(&run, "记录旧 Reviewer 的决定")?;
         let mut comms = Vec::new();
         let mut circuit_breaker = None;
         match result.decision {
@@ -641,6 +726,7 @@ impl SqliteBoardRepository {
             now,
             Some(LeaseOwnerRole::ReviewerSnapshot),
         )?;
+        ensure_run_running(&run, "记录旧 Reviewer 的无效输出")?;
         run.decision_repair_attempts = run.decision_repair_attempts.saturating_add(1);
         let circuit = if run.decision_repair_attempts >= 2 {
             run.status = WorkflowRunStatus::Paused;
@@ -821,6 +907,21 @@ fn circuit_reason(run: &WorkflowRun, now: u64) -> Option<String> {
         return Some("NOOP_DIFF".into());
     }
     None
+}
+
+/// A lease epoch alone is not permission to advance a run: a pause that kept
+/// its lease (WORKER_TERMINATION_FAILED) still owns the same epoch, so an old
+/// drive loop could otherwise append a coder result, bump the epoch and escape
+/// the paused state. Every result-recording transition requires Running.
+fn ensure_run_running(run: &WorkflowRun, action: &str) -> Result<(), RepositoryError> {
+    if run.status == WorkflowRunStatus::Running {
+        Ok(())
+    } else {
+        Err(RepositoryError::Conflict(format!(
+            "工作流运行当前状态为 {}，已拒绝{action}",
+            run.status.as_str()
+        )))
+    }
 }
 
 fn read_run(connection: &Connection, run_id: &str) -> Result<Option<WorkflowRun>, RepositoryError> {

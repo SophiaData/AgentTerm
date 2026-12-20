@@ -36,7 +36,11 @@ function formatTime(value: number): string {
   });
 }
 
-export default function BotCommsPanel() {
+export default function BotCommsPanel({
+  focusRun,
+}: {
+  focusRun?: { runId: string; seq: number } | null;
+} = {}) {
   const [snapshot, setSnapshot] = useState<BotCommsSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -265,6 +269,7 @@ export default function BotCommsPanel() {
       <ThreadHandoffPanel
         runs={snapshot?.runs ?? []}
         revision={snapshot?.revision}
+        focusRun={focusRun}
       />
     </section>
   );

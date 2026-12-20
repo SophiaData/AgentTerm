@@ -23,7 +23,15 @@ type Rule = {
   nextRunAtMs: number;
   lastRun?: Run;
   lastIdempotencyKey?: string;
+  lastRunId?: string | null;
+  taskId?: string | null;
   error?: string | null;
+};
+type BoardTaskOption = {
+  id: string;
+  projectId: string;
+  title: string;
+  status: string;
 };
 type DryRunResult = { accepted: boolean; summary: string };
 type RulePending = "toggle" | "dry-run";
@@ -61,8 +69,17 @@ function timeLabel(value: number): string {
   return new Date(value).toLocaleString("zh-CN", { hour12: false });
 }
 
-export default function AutoWorkspace({ projects }: { projects: Project[] }) {
+export default function AutoWorkspace({
+  projects,
+  onOpenRun,
+  onOpenTask,
+}: {
+  projects: Project[];
+  onOpenRun?: (runId: string) => void;
+  onOpenTask?: (taskId: string) => void;
+}) {
   const [rules, setRules] = useState<Rule[]>([]);
+  const [boardTasks, setBoardTasks] = useState<BoardTaskOption[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -70,6 +87,7 @@ export default function AutoWorkspace({ projects }: { projects: Project[] }) {
   const [pending, setPending] = useState<Record<string, RulePending>>({});
   const [name, setName] = useState("");
   const [projectId, setProjectId] = useState("");
+  const [taskId, setTaskId] = useState("");
   const [minutesInput, setMinutesInput] = useState("30");
   const [prompt, setPrompt] = useState("");
   const [maxLoopsInput, setMaxLoopsInput] = useState("3");
@@ -77,6 +95,7 @@ export default function AutoWorkspace({ projects }: { projects: Project[] }) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const loadSeqRef = useRef(0);
+  const boardTasksSeqRef = useRef(0);
   const pendingRef = useRef<Set<string>>(new Set());
   const savingRef = useRef(false);
 
@@ -93,28 +112,85 @@ export default function AutoWorkspace({ projects }: { projects: Project[] }) {
     }
   }, []);
 
+  const loadBoardTasks = useCallback(async () => {
+    const seq = ++boardTasksSeqRef.current;
+    try {
+      const board = await invoke<{
+        tasks?: Array<{
+          id: string;
+          projectId: string;
+          title: string;
+          status: string;
+        }>;
+        worktrees?: Array<{
+          taskId: string;
+          archived: boolean;
+          writerLeaseId: string | null;
+        }>;
+      }>("board_snapshot");
+      if (!mountedRef.current || seq !== boardTasksSeqRef.current) return;
+      if (
+        !board ||
+        !Array.isArray(board.tasks) ||
+        !Array.isArray(board.worktrees)
+      ) {
+        // Keep the previous options rather than clearing the selector on a
+        // malformed snapshot; the next successful read replaces them.
+        return;
+      }
+      const idleTaskIds = new Set(
+        board.worktrees
+          .filter(
+            (worktree) =>
+              !worktree.archived && !(worktree.writerLeaseId ?? "").trim(),
+          )
+          .map((worktree) => worktree.taskId),
+      );
+      setBoardTasks(
+        board.tasks
+          .filter((task) => task.status !== "Done" && idleTaskIds.has(task.id))
+          .map((task) => ({
+            id: task.id,
+            projectId: task.projectId,
+            title: task.title,
+            status: task.status,
+          })),
+      );
+    } catch {
+      // The task selector is optional; a board read failure must not hide rules
+      // or discard the options that were already loaded.
+    }
+  }, []);
+
   useEffect(() => {
     let disposed = false;
     mountedRef.current = true;
-    let unlisten: (() => void) | undefined;
+    const unlisten: Array<() => void> = [];
+    const reload = () => {
+      if (disposed) return;
+      void load();
+      void loadBoardTasks();
+    };
     void load();
+    void loadBoardTasks();
     const timer = window.setInterval(() => void load(), 15000);
-    void listen("workflow:changed", () => {
-      if (!disposed) void load();
-    })
-      .then((stop) => {
-        if (disposed) stop();
-        else unlisten = stop;
-      })
-      .catch(() => undefined);
+    for (const eventName of ["workflow:changed", "scheduled-tasks-changed"]) {
+      void listen(eventName, reload)
+        .then((stop) => {
+          if (disposed) stop();
+          else unlisten.push(stop);
+        })
+        .catch(() => undefined);
+    }
     return () => {
       disposed = true;
       mountedRef.current = false;
       loadSeqRef.current += 1;
-      unlisten?.();
+      boardTasksSeqRef.current += 1;
+      for (const stop of unlisten) stop();
       window.clearInterval(timer);
     };
-  }, [load]);
+  }, [load, loadBoardTasks]);
 
   useEffect(() => {
     if (projectId && projects.some((project) => project.id === projectId)) {
@@ -126,6 +202,7 @@ export default function AutoWorkspace({ projects }: { projects: Project[] }) {
   function reset() {
     setEditingId(null);
     setName("");
+    setTaskId("");
     setPrompt("");
     setMinutesInput("30");
     setMaxLoopsInput("3");
@@ -140,6 +217,7 @@ export default function AutoWorkspace({ projects }: { projects: Project[] }) {
     setEditingId(rule.id);
     setName(rule.name);
     setProjectId(rule.projectId);
+    setTaskId(rule.taskId ?? "");
     setMinutesInput(String(rule.schedule.minutes));
     setPrompt(rule.prompt);
     setMaxLoopsInput(String(rule.maxLoops));
@@ -197,6 +275,9 @@ export default function AutoWorkspace({ projects }: { projects: Project[] }) {
       // repaired corrupt rule both start disabled until an operator verifies
       // the saved content and enables it explicitly.
       enabled: existing && !existing.error ? existing.enabled : false,
+      // An empty selection omits the field entirely: the backend then uses
+      // the legacy "unique dispatchable candidate" selection.
+      ...(taskId ? { taskId } : {}),
     };
     savingRef.current = true;
     setSaving(true);
@@ -283,6 +364,10 @@ export default function AutoWorkspace({ projects }: { projects: Project[] }) {
     }
   }
 
+  const taskOptions = boardTasks.filter((task) => task.projectId === projectId);
+  const selectedTaskMissing =
+    taskId !== "" && !taskOptions.some((task) => task.id === taskId);
+
   return (
     <section
       className="at-space autopilot-space"
@@ -346,6 +431,28 @@ export default function AutoWorkspace({ projects }: { projects: Project[] }) {
                           loops {rule.maxLoops} · wall {rule.maxWallSecs}s
                         </span>
                       </span>
+                      <span>
+                        {rule.taskId
+                          ? `绑定 Board 任务：${rule.taskId}`
+                          : "目标任务：自动选择唯一候选"}
+                      </span>
+                      {rule.lastIdempotencyKey || rule.lastRunId ? (
+                        <span className="autopilot-rule-run-link">
+                          {rule.lastIdempotencyKey ? (
+                            <>
+                              最近幂等键 <code>{rule.lastIdempotencyKey}</code>
+                            </>
+                          ) : null}
+                          {rule.lastIdempotencyKey && rule.lastRunId
+                            ? " · "
+                            : null}
+                          {rule.lastRunId ? (
+                            <>
+                              关联 Run <code>{rule.lastRunId}</code>
+                            </>
+                          ) : null}
+                        </span>
+                      ) : null}
                       {rule.error ? (
                         <p className="autopilot-rule-error">
                           规则内容无法读取，请编辑后重新保存：{rule.error}
@@ -353,6 +460,30 @@ export default function AutoWorkspace({ projects }: { projects: Project[] }) {
                       ) : null}
                     </div>
                     <div className="autopilot-actions">
+                      {onOpenRun && rule.lastRunId ? (
+                        <button
+                          type="button"
+                          className="at-subtle-button"
+                          aria-label={`打开运行上下文：${rule.name}`}
+                          onClick={() => {
+                            if (rule.lastRunId) onOpenRun(rule.lastRunId);
+                          }}
+                        >
+                          打开 Handoff 运行
+                        </button>
+                      ) : null}
+                      {onOpenTask && rule.taskId ? (
+                        <button
+                          type="button"
+                          className="at-subtle-button"
+                          aria-label={`在 Board 查看任务：${rule.name}`}
+                          onClick={() => {
+                            if (rule.taskId) onOpenTask(rule.taskId);
+                          }}
+                        >
+                          在 Board 查看任务
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         className="at-subtle-button"
@@ -417,11 +548,31 @@ export default function AutoWorkspace({ projects }: { projects: Project[] }) {
             <span>项目</span>
             <select
               value={projectId}
-              onChange={(event) => setProjectId(event.target.value)}
+              onChange={(event) => {
+                setProjectId(event.target.value);
+                setTaskId("");
+              }}
             >
               {projects.map((project) => (
                 <option key={project.id} value={project.id}>
                   {project.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="autopilot-field">
+            <span>目标任务</span>
+            <select
+              value={taskId}
+              onChange={(event) => setTaskId(event.target.value)}
+            >
+              <option value="">自动选择唯一候选</option>
+              {selectedTaskMissing ? (
+                <option value={taskId}>{taskId}（当前绑定）</option>
+              ) : null}
+              {taskOptions.map((task) => (
+                <option key={task.id} value={task.id}>
+                  {task.title} · {task.id}（{task.status}）
                 </option>
               ))}
             </select>

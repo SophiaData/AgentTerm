@@ -4,7 +4,7 @@ use tauri::State;
 use crate::projects::ProjectStore;
 use crate::scheduled_tasks::{
     AutopilotPayload, ScheduleSpec, ScheduledRun, ScheduledTask, ScheduledTaskDraft, Scheduler,
-    select_autopilot_target,
+    select_autopilot_target_for,
 };
 
 pub(crate) const AUTOPILOT_MAX_LOOPS_LIMIT: u32 = 8;
@@ -24,6 +24,10 @@ pub struct AutopilotRuleDraft {
     pub max_wall_secs: u64,
     pub concurrency_limit: usize,
     pub enabled: bool,
+    /// Optional explicit Board task binding; omitted or null means the legacy
+    /// "unique dispatchable candidate" selection.
+    #[serde(default)]
+    pub task_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -41,6 +45,10 @@ pub struct AutopilotRule {
     pub next_run_at_ms: u64,
     pub last_run: Option<ScheduledRun>,
     pub last_idempotency_key: Option<String>,
+    /// The Board task this rule is bound to, when the stored payload has one.
+    pub task_id: Option<String>,
+    /// The run id parsed from the last run output (`run=...`), when present.
+    pub last_run_id: Option<String>,
     /// Present only when the stored rule cannot be parsed. The entry stays
     /// visible so it can be edited and repaired instead of breaking the list.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -100,6 +108,35 @@ pub(crate) fn idempotency_key_from_output(output: &str) -> Option<String> {
     (!token.is_empty()).then(|| token.to_owned())
 }
 
+/// Reads the run id the scheduler appends to a dispatched run's output
+/// (`run={id}`). Scans right-to-left for a `run=` marker at a word boundary
+/// (start of output or a preceding byte that is not an ASCII letter, digit or
+/// `_`), so `dry_run=true`, `rerun=1` or `overrun=2` cannot be mistaken for
+/// a run id; an empty token is skipped and the scan continues leftwards.
+pub(crate) fn run_id_from_output(output: &str) -> Option<String> {
+    const MARKER: &str = "run=";
+    let mut search_end = output.len();
+    while let Some(index) = output[..search_end].rfind(MARKER) {
+        search_end = index;
+        if index > 0 {
+            let previous = output.as_bytes()[index - 1];
+            if previous.is_ascii_alphanumeric() || previous == b'_' {
+                continue;
+            }
+        }
+        let start = index + MARKER.len();
+        let token: String = output[start..]
+            .chars()
+            .take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-'))
+            .collect();
+        let token = token.trim_end_matches(['.', '-']);
+        if !token.is_empty() {
+            return Some(token.to_owned());
+        }
+    }
+    None
+}
+
 fn to_rule(task: ScheduledTask) -> Result<AutopilotRule, String> {
     let data = payload(&task)?;
     let schedule = task.schedule.clone().ok_or("Autopilot 规则缺少 schedule")?;
@@ -107,6 +144,9 @@ fn to_rule(task: ScheduledTask) -> Result<AutopilotRule, String> {
     let last_idempotency_key = last_run
         .as_ref()
         .and_then(|run| idempotency_key_from_output(&run.output));
+    let last_run_id = last_run
+        .as_ref()
+        .and_then(|run| run_id_from_output(&run.output));
     Ok(AutopilotRule {
         id: task.id,
         name: task.name,
@@ -120,6 +160,11 @@ fn to_rule(task: ScheduledTask) -> Result<AutopilotRule, String> {
         next_run_at_ms: task.next_run_at_ms,
         last_run,
         last_idempotency_key,
+        task_id: data
+            .task_id
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty()),
+        last_run_id,
         error: None,
     })
 }
@@ -133,6 +178,9 @@ fn corrupt_rule(task: ScheduledTask, error: String) -> AutopilotRule {
     let last_idempotency_key = last_run
         .as_ref()
         .and_then(|run| idempotency_key_from_output(&run.output));
+    let last_run_id = last_run
+        .as_ref()
+        .and_then(|run| run_id_from_output(&run.output));
     AutopilotRule {
         id: task.id,
         name: task.name,
@@ -146,6 +194,8 @@ fn corrupt_rule(task: ScheduledTask, error: String) -> AutopilotRule {
         next_run_at_ms: task.next_run_at_ms,
         last_run,
         last_idempotency_key,
+        task_id: None,
+        last_run_id,
         error: Some(error),
     }
 }
@@ -156,12 +206,17 @@ fn make_draft(draft: AutopilotRuleDraft) -> Result<ScheduledTaskDraft, String> {
         draft.max_wall_secs,
         draft.concurrency_limit,
     )?;
+    let task_id = draft
+        .task_id
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty());
     let payload = AutopilotPayload {
         project_id: draft.project_id.clone(),
         prompt: draft.prompt,
         max_loops: draft.max_loops,
         max_wall_secs: draft.max_wall_secs,
         concurrency_limit: draft.concurrency_limit,
+        task_id,
     };
     Ok(ScheduledTaskDraft {
         name: draft.name,
@@ -276,7 +331,7 @@ fn dry_run_with(
             ));
         }
     };
-    let target = match select_autopilot_target(&board, &project_id) {
+    let target = match select_autopilot_target_for(&board, &project_id, data.task_id.as_deref()) {
         Ok(target) => target,
         Err(error) => return Ok(rejected_dry_run(&key, error)),
     };
@@ -357,6 +412,7 @@ mod tests {
             max_wall_secs: 1800,
             concurrency_limit: 1,
             enabled: false,
+            task_id: None,
         }
     }
 
@@ -461,6 +517,7 @@ mod tests {
             max_loops: 3,
             max_wall_secs: 1800,
             concurrency_limit: 2,
+            task_id: None,
         };
         let parallel = scheduled_task("autopilot", &serde_json::to_string(&payload).unwrap());
         assert!(
@@ -765,6 +822,7 @@ mod tests {
             max_loops: 9,
             max_wall_secs: 1800,
             concurrency_limit: 1,
+            task_id: None,
         };
         let too_many_loops = scheduled_task("autopilot", &serde_json::to_string(&payload).unwrap());
         let error = run_autopilot(&too_many_loops, &cancel, 1, None).unwrap_err();
@@ -815,14 +873,14 @@ mod tests {
         // Real failure strings wrap the key in full-width brackets and colons.
         assert_eq!(
             idempotency_key_from_output(
-                "Autopilot workflow.dispatch 失败（idempotencyKey=autopilot:rule-1:1700000000000）：daemon offline"
+                "Autopilot workflow.dispatch 失败：daemon offline（idempotencyKey=autopilot:rule-1:1700000000000）"
             )
             .as_deref(),
             Some("autopilot:rule-1:1700000000000")
         );
         assert_eq!(
             idempotency_key_from_output(
-                "Autopilot 派发响应解析失败（idempotencyKey=autopilot:rule-1:1700000000000）：missing field `run`"
+                "Autopilot 派发响应解析失败：missing field `run`（idempotencyKey=autopilot:rule-1:1700000000000）"
             )
             .as_deref(),
             Some("autopilot:rule-1:1700000000000")
@@ -836,14 +894,14 @@ mod tests {
         );
         assert_eq!(
             idempotency_key_from_output(
-                "Autopilot 派发后运行未进入 RUNNING（run=r1，状态=PAUSED，暂停原因=CODER_START_FAILED，idempotencyKey=autopilot:rule-1:1700000000000）"
+                "Autopilot 派发后运行未进入 RUNNING（状态=PAUSED，暂停原因=CODER_START_FAILED，run=r1，idempotencyKey=autopilot:rule-1:1700000000000）"
             )
             .as_deref(),
             Some("autopilot:rule-1:1700000000000")
         );
         assert_eq!(
             idempotency_key_from_output(
-                "Autopilot 运行在派发后被取消（run=r1，idempotencyKey=autopilot:rule-1:1700000000000，已请求暂停该运行）"
+                "Autopilot 运行在派发后被取消（已请求暂停该运行；run=r1，idempotencyKey=autopilot:rule-1:1700000000000）"
             )
             .as_deref(),
             Some("autopilot:rule-1:1700000000000")
@@ -857,5 +915,294 @@ mod tests {
             idempotency_key_from_output("idempotencyKey=autopilot:t:5）").as_deref(),
             Some("autopilot:t:5")
         );
+    }
+
+    #[test]
+    fn run_id_parser_reads_the_run_marker_from_dispatch_output() {
+        assert_eq!(
+            run_id_from_output(
+                "Autopilot 已派发 workflow.dispatch，run=run-1a2b，idempotencyKey=autopilot:task-1:1"
+            )
+            .as_deref(),
+            Some("run-1a2b")
+        );
+        assert_eq!(
+            run_id_from_output(
+                "Autopilot 运行在派发后被取消（已请求暂停该运行；run=r1，idempotencyKey=autopilot:rule-1:1）"
+            )
+            .as_deref(),
+            Some("r1")
+        );
+        assert_eq!(run_id_from_output("idempotencyKey=autopilot:t:1"), None);
+        assert_eq!(run_id_from_output("run="), None);
+        // `run=` must start a word: flags such as `dry_run=true`, `rerun=1`
+        // or `overrun=2` are not run ids.
+        assert_eq!(run_id_from_output("dry_run=true"), None);
+        assert_eq!(run_id_from_output("rerun=manual"), None);
+        assert_eq!(run_id_from_output("overrun=2"), None);
+        assert_eq!(
+            run_id_from_output("dry_run=true，run=run-9"),
+            Some("run-9".into())
+        );
+        assert_eq!(run_id_from_output("x run=abc"), Some("abc".into()));
+        assert_eq!(
+            run_id_from_output("（run=r1，idempotencyKey=autopilot:t:1）"),
+            Some("r1".into())
+        );
+        assert_eq!(run_id_from_output("run=   "), None);
+        assert_eq!(run_id_from_output("run=."), None);
+        // An empty or punctuation-only marker is skipped; the scan continues left.
+        assert_eq!(
+            run_id_from_output("run=run-1，run=  "),
+            Some("run-1".into())
+        );
+        assert_eq!(
+            run_id_from_output("run=run-1，dry_run=true"),
+            Some("run-1".into())
+        );
+        assert_eq!(
+            run_id_from_output("run=run-1，rerun=run-2"),
+            Some("run-1".into())
+        );
+        assert_eq!(
+            run_id_from_output("run=run-1，run=run-2"),
+            Some("run-2".into())
+        );
+        assert_eq!(run_id_from_output("run=run-1."), Some("run-1".into()));
+    }
+
+    #[test]
+    fn task_id_is_optional_and_old_payloads_and_drafts_stay_compatible() {
+        let legacy_payload: AutopilotPayload = serde_json::from_str(
+            r#"{"projectId":"project-1","prompt":"检查","maxLoops":3,"maxWallSecs":1800,"concurrencyLimit":1}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy_payload.task_id, None);
+        let legacy_draft: AutopilotRuleDraft = serde_json::from_value(serde_json::json!({
+            "name": "每日检查",
+            "projectId": "project-1",
+            "schedule": {"kind": "interval", "minutes": 30},
+            "prompt": "检查",
+            "maxLoops": 3,
+            "maxWallSecs": 1800,
+            "concurrencyLimit": 1,
+            "enabled": false
+        }))
+        .unwrap();
+        assert_eq!(legacy_draft.task_id, None);
+
+        let mut draft = rule_draft();
+        draft.task_id = Some("  task-2  ".into());
+        let saved = make_draft(draft).unwrap();
+        assert!(
+            saved.prompt.contains(r#""taskId":"task-2""#),
+            "{}",
+            saved.prompt
+        );
+        let payload: AutopilotPayload = serde_json::from_str(&saved.prompt).unwrap();
+        assert_eq!(payload.task_id.as_deref(), Some("task-2"));
+        let bound: AutopilotRuleDraft = serde_json::from_value(serde_json::json!({
+            "name": "每日检查",
+            "projectId": "project-1",
+            "schedule": {"kind": "interval", "minutes": 30},
+            "prompt": "检查",
+            "maxLoops": 3,
+            "maxWallSecs": 1800,
+            "concurrencyLimit": 1,
+            "enabled": false,
+            "taskId": "task-2"
+        }))
+        .unwrap();
+        assert_eq!(bound.task_id.as_deref(), Some("task-2"));
+
+        // An empty binding is the same as no binding.
+        let mut blank = rule_draft();
+        blank.task_id = Some("   ".into());
+        let payload: AutopilotPayload =
+            serde_json::from_str(&make_draft(blank).unwrap().prompt).unwrap();
+        assert_eq!(payload.task_id, None);
+    }
+
+    #[test]
+    fn explicit_task_id_selects_the_bound_task_among_multiple_candidates() {
+        let root = std::env::temp_dir().join(format!(
+            "agentterm-autopilot-bound-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let first = root.join("first");
+        let second = root.join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let board: agentterm_core::repository::BoardSnapshot =
+            serde_json::from_value(serde_json::json!({
+                "schemaVersion": 1,
+                "tasks": [
+                    {
+                        "id": "task-1", "projectId": "project-1", "title": "第一个",
+                        "status": "Todo", "maxReviewRounds": 3, "reviewRound": 0,
+                        "humanApproved": false, "activeAttemptId": null,
+                        "writerLeaseId": null, "createdAt": 1, "updatedAt": 1
+                    },
+                    {
+                        "id": "task-2", "projectId": "project-1", "title": "第二个",
+                        "status": "InProgress", "maxReviewRounds": 3, "reviewRound": 0,
+                        "humanApproved": false, "activeAttemptId": null,
+                        "writerLeaseId": null, "createdAt": 1, "updatedAt": 1
+                    }
+                ],
+                "worktrees": [
+                    {
+                        "id": "worktree-1", "taskId": "task-1",
+                        "path": first.display().to_string(), "branch": "a",
+                        "writerLeaseId": null, "archived": false
+                    },
+                    {
+                        "id": "worktree-2", "taskId": "task-2",
+                        "path": second.display().to_string(), "branch": "b",
+                        "writerLeaseId": null, "archived": false
+                    }
+                ],
+                "attempts": [], "taskEvents": [], "reviewComments": []
+            }))
+            .unwrap();
+
+        // Without a binding two candidates remain ambiguous.
+        assert!(
+            select_autopilot_target_for(&board, "project-1", None)
+                .unwrap_err()
+                .contains("多个可派发")
+        );
+        // With a binding the named task wins even though another candidate exists.
+        let target = select_autopilot_target_for(&board, "project-1", Some("task-2")).unwrap();
+        assert_eq!(target.task_id, "task-2");
+        assert_eq!(target.worktree_id, "worktree-2");
+
+        assert!(
+            select_autopilot_target_for(&board, "project-1", Some("task-missing"))
+                .unwrap_err()
+                .contains("不存在")
+        );
+        assert!(
+            select_autopilot_target_for(&board, "other-project", Some("task-2"))
+                .unwrap_err()
+                .contains("不属于该项目")
+        );
+
+        let mut done = board.clone();
+        done.tasks[1].status = agentterm_core::repository::BoardStatus::Done;
+        assert!(
+            select_autopilot_target_for(&done, "project-1", Some("task-2"))
+                .unwrap_err()
+                .contains("已完成")
+        );
+
+        let mut archived = board.clone();
+        archived.worktrees[1].archived = true;
+        assert!(
+            select_autopilot_target_for(&archived, "project-1", Some("task-2"))
+                .unwrap_err()
+                .contains("没有未归档")
+        );
+
+        let mut leased = board.clone();
+        leased.worktrees[1].writer_lease_id = Some("lease-1".into());
+        assert!(
+            select_autopilot_target_for(&leased, "project-1", Some("task-2"))
+                .unwrap_err()
+                .contains("没有未归档")
+        );
+
+        let mut missing_dir = board.clone();
+        missing_dir.worktrees[1].path = root.join("missing").display().to_string();
+        assert!(
+            select_autopilot_target_for(&missing_dir, "project-1", Some("task-2"))
+                .unwrap_err()
+                .contains("没有未归档")
+        );
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn dry_run_reports_the_explicitly_bound_task() {
+        let (root, projects, project) = temp_project("dry-run-bound");
+        let scheduler = Scheduler::default();
+        let mut draft = rule_draft();
+        draft.project_id = project.id.clone();
+        draft.task_id = Some("task-1".into());
+        let rule = create_rule(&projects, &scheduler, draft).unwrap();
+        assert_eq!(rule.task_id.as_deref(), Some("task-1"));
+
+        let accepted = dry_run_with(&projects, &scheduler, &rule.id, || {
+            Ok(board_with(&project.id, "Todo", &root, false))
+        })
+        .unwrap();
+        assert!(accepted.accepted, "{}", accepted.summary);
+        assert!(
+            accepted.summary.contains("任务 task-1"),
+            "{}",
+            accepted.summary
+        );
+        assert!(
+            accepted.summary.contains("Worktree worktree-1"),
+            "{}",
+            accepted.summary
+        );
+    }
+
+    #[test]
+    fn rule_view_exposes_task_binding_and_run_id_from_the_last_output() {
+        let mut draft = rule_draft();
+        draft.task_id = Some("task-9".into());
+        let prompt = make_draft(draft).unwrap().prompt;
+        let mut task = scheduled_task("autopilot", &prompt);
+        task.runs.push(ScheduledRun {
+            started_at_ms: 100,
+            finished_at_ms: 200,
+            status: "success".into(),
+            exit_code: Some(0),
+            output: "Autopilot 已派发 workflow.dispatch，run=run-42，idempotencyKey=autopilot:task-1:1700000000000"
+                .into(),
+        });
+        let rule = to_rule(task).unwrap();
+        assert_eq!(rule.task_id.as_deref(), Some("task-9"));
+        assert_eq!(rule.last_run_id.as_deref(), Some("run-42"));
+        assert_eq!(
+            rule.last_idempotency_key.as_deref(),
+            Some("autopilot:task-1:1700000000000")
+        );
+
+        let view = serde_json::to_value(&rule).unwrap();
+        assert_eq!(view["taskId"], "task-9");
+        assert_eq!(view["lastRunId"], "run-42");
+
+        let legacy = to_rule(scheduled_task(
+            "autopilot",
+            &make_draft(rule_draft()).unwrap().prompt,
+        ))
+        .unwrap();
+        assert_eq!(legacy.task_id, None);
+        assert_eq!(legacy.last_run_id, None);
+
+        // Stored legacy payloads may carry a blank or padded task binding.
+        let mut draft = rule_draft();
+        draft.task_id = Some("task-9".into());
+        let prompt = make_draft(draft).unwrap().prompt;
+        let blank = to_rule(scheduled_task(
+            "autopilot",
+            &prompt.replace(r#""taskId":"task-9""#, r#""taskId":"   ""#),
+        ))
+        .unwrap();
+        assert_eq!(blank.task_id, None);
+        let padded = to_rule(scheduled_task(
+            "autopilot",
+            &prompt.replace(r#""taskId":"task-9""#, r#""taskId":" task-2 ""#),
+        ))
+        .unwrap();
+        assert_eq!(padded.task_id.as_deref(), Some("task-2"));
     }
 }

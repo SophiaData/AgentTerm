@@ -1330,6 +1330,201 @@ fn unattended_autopilot_runs_fail_closed_without_an_approval_gate() {
 }
 
 #[test]
+fn unattended_coder_env_strips_publish_credentials_and_keeps_other_variables() {
+    let _env_lock = super::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let credentials = [
+        ("GH_TOKEN", "gh-secret"),
+        ("npm_token", "npm-secret"),
+        ("NODE_AUTH_TOKEN", "node-auth-secret"),
+        ("NPM_CONFIG__AUTH", "npm-auth-secret"),
+        ("NPM_CONFIG__AUTHTOKEN", "npm-authtoken-secret"),
+        (
+            "NPM_CONFIG_//registry.npmjs.org/:_AUTHTOKEN",
+            "npm-scoped-secret",
+        ),
+        ("NPM_CONFIG_//registry.npmjs.org/:_AUTH", "npm-scoped-auth"),
+        ("AWS_SECRET_ACCESS_KEY", "aws-secret"),
+        ("AZURE_CLIENT_SECRET", "azure-secret"),
+        ("GOOGLE_APPLICATION_CREDENTIALS", "google-secret"),
+        ("GOOGLE_OAUTH_ACCESS_TOKEN", "google-oauth-secret"),
+        ("CLOUDSDK_AUTH_ACCESS_TOKEN", "cloudsdk-secret"),
+        (
+            "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
+            "cloudsdk-credential-file",
+        ),
+        ("TWINE_PASSWORD", "twine-secret"),
+        ("PYPI_API_TOKEN", "pypi-secret"),
+        ("DOCKER_AUTH_CONFIG", "docker-secret"),
+        ("CARGO_REGISTRY_TOKEN", "cargo-secret"),
+        ("CARGO_REGISTRIES_CRATES_IO_TOKEN", "cargo-crates-secret"),
+        ("GIT_ASKPASS", "git-askpass"),
+        ("GITLAB_TOKEN", "gitlab-secret"),
+        ("GL_TOKEN", "gl-secret"),
+    ];
+    let config = [
+        ("NPM_CONFIG_REGISTRY", "https://registry.npmjs.org/"),
+        ("NPM_CONFIG_PROXY", "http://proxy.invalid:8080"),
+        ("NPM_CONFIG_HTTPS_PROXY", "http://proxy.invalid:8080"),
+        ("NPM_CONFIG_CACHE", "/tmp/npm-cache"),
+        ("NPM_CONFIG_CAFILE", "/tmp/ca.pem"),
+        ("GOOGLE_CLOUD_PROJECT", "demo-project"),
+        ("GOOGLE_API_KEY", "google-api-project-key"),
+        ("CARGO_REGISTRIES_CRATES_IO_PROTOCOL", "sparse"),
+        ("CLOUDSDK_CORE_PROJECT", "demo-project"),
+    ];
+    let benign = "AGENTTERM_SANITIZE_TEST_BENIGN";
+    let mut previous = Vec::new();
+    for (key, value) in credentials
+        .iter()
+        .copied()
+        .chain(config.iter().copied())
+        .chain([(benign, "keep")])
+    {
+        previous.push((key, std::env::var_os(key)));
+        unsafe { std::env::set_var(key, value) };
+    }
+
+    let mut command = Command::new("cmd");
+    super::apply_unattended_env_sanitization(&mut command);
+    let envs = command
+        .get_envs()
+        .map(|(key, value)| {
+            (
+                key.to_string_lossy().to_ascii_uppercase(),
+                value.map(|value| value.to_string_lossy().into_owned()),
+            )
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for (key, _) in credentials {
+        assert_eq!(
+            envs.get(&key.to_ascii_uppercase()),
+            Some(&None),
+            "{key} must be removed from the unattended Coder child environment"
+        );
+    }
+    for (key, value) in config {
+        assert!(
+            !envs.contains_key(&key.to_ascii_uppercase()),
+            "{key} is ordinary tool configuration and must stay inherited"
+        );
+        assert_eq!(
+            std::env::var(key).ok().as_deref(),
+            Some(value),
+            "{key} must keep its value in the parent environment"
+        );
+    }
+    assert_eq!(
+        envs.get("GIT_TERMINAL_PROMPT")
+            .and_then(|value| value.as_deref()),
+        Some("0")
+    );
+    assert!(
+        !envs.contains_key(benign),
+        "variables outside the credential list must stay inherited"
+    );
+
+    for (key, value) in previous {
+        unsafe {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+
+    assert!(super::is_unattended_issue("autopilot:task-1:1"));
+    assert!(super::is_unattended_issue("  AuToPiLoT:task-1:1"));
+    assert!(!super::is_unattended_issue("issue-1"));
+}
+
+#[test]
+fn unattended_reviewer_spawn_strips_publish_credentials_and_keeps_other_variables() {
+    let _env_lock = super::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let root = std::env::temp_dir().join(format!(
+        "agentterm-reviewer-env-{}-{}",
+        std::process::id(),
+        now_millis()
+    ));
+    let snapshot = root.join("snapshot");
+    fs::create_dir_all(&snapshot).unwrap();
+    let output_path = root.join("review-output.txt");
+    let stderr_path = root.join("review-stderr.txt");
+    let (board, dispatched) = backoff_fixture(&root, "reviewer-env");
+    let mut context = backoff_context(&board, &dispatched);
+    context.issue_id = "autopilot:reviewer-env".into();
+
+    let previous = [
+        "AGENTTERM_REVIEWER_BIN",
+        "AGENTTERM_REVIEWER_ARGS_JSON",
+        "GH_TOKEN",
+        "NPM_TOKEN",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "NPM_CONFIG_REGISTRY",
+        "GOOGLE_CLOUD_PROJECT",
+    ]
+    .map(|key| (key, std::env::var_os(key)));
+    unsafe {
+        std::env::set_var("GH_TOKEN", "reviewer-gh-secret");
+        std::env::set_var("NPM_TOKEN", "reviewer-npm-secret");
+        std::env::set_var("GOOGLE_APPLICATION_CREDENTIALS", "reviewer-google.json");
+        std::env::set_var("NPM_CONFIG_REGISTRY", "https://registry.npmjs.org/");
+        std::env::set_var("GOOGLE_CLOUD_PROJECT", "demo-project");
+    }
+    #[cfg(windows)]
+    {
+        let script = root.join("dump-env.cmd");
+        fs::write(&script, "@echo off\r\nset\r\n").unwrap();
+        unsafe {
+            std::env::set_var("AGENTTERM_REVIEWER_BIN", "cmd.exe");
+            std::env::set_var(
+                "AGENTTERM_REVIEWER_ARGS_JSON",
+                serde_json::to_string(&vec!["/D", "/C", script.to_string_lossy().as_ref()])
+                    .unwrap(),
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        unsafe {
+            std::env::set_var("AGENTTERM_REVIEWER_BIN", "/bin/sh");
+            std::env::set_var("AGENTTERM_REVIEWER_ARGS_JSON", "[\"-c\",\"env\"]");
+        }
+    }
+
+    let mut child = super::spawn_reviewer(
+        &context,
+        &snapshot,
+        &output_path,
+        &stderr_path,
+        1,
+        context.lease_epoch,
+        0,
+    )
+    .expect("the unattended reviewer must spawn");
+    let status = child.wait().unwrap();
+    assert!(status.success(), "reviewer env dump failed: {status:?}");
+    let output = String::from_utf8_lossy(&fs::read(&output_path).unwrap_or_default()).into_owned();
+    for key in ["GH_TOKEN", "NPM_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS"] {
+        assert!(
+            !output.contains(&format!("{key}=")),
+            "{key} must not reach the unattended Reviewer environment"
+        );
+    }
+    assert!(
+        output.to_ascii_uppercase().contains("NPM_CONFIG_REGISTRY="),
+        "ordinary npm registry configuration must stay inherited"
+    );
+    assert!(output.contains("GOOGLE_CLOUD_PROJECT="));
+
+    restore_env(previous);
+    board.shutdown();
+}
+
+#[test]
 fn empty_gate_directories_are_removed_without_touching_files() {
     let root = std::env::temp_dir().join(format!(
         "agentterm-gate-dirs-{}-{}",

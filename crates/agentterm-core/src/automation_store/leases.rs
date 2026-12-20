@@ -54,6 +54,47 @@ impl SqliteBoardRepository {
         validate_lease(&connection, worktree_id, run_id, lease_epoch, now, None)
     }
 
+    /// Read-only lease precondition keyed by run id. Operator paths that may
+    /// terminate Workers must check this before touching any process, because
+    /// Worker termination matches by run id and would otherwise kill Workers
+    /// belonging to a newer lease epoch. Lookup order mirrors
+    /// `pause_workflow`: a missing run is NotFound, a missing, mismatched or
+    /// expired lease is StaleLease.
+    pub fn assert_run_worktree_lease(
+        &self,
+        run_id: &str,
+        lease_epoch: u64,
+        now: u64,
+    ) -> Result<WorktreeLease, RepositoryError> {
+        validate_nonempty(run_id, "run_id")?;
+        let connection = self.connection_guard()?;
+        let run = read_run(&connection, run_id)?
+            .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+        let worktree_id = run
+            .worktree_id
+            .ok_or_else(|| RepositoryError::Invalid("工作流运行缺少 Worktree".into()))?;
+        validate_lease(&connection, &worktree_id, run_id, lease_epoch, now, None)
+    }
+
+    /// Read-only precondition for the drive loop: the lease epoch must still be
+    /// valid AND the run must still be Running. A run paused while keeping its
+    /// lease (WORKER_TERMINATION_FAILED) still owns the same epoch, so a lease
+    /// check alone would let the old loop respawn a Coder or release the lease.
+    pub fn assert_running_run_worktree_lease(
+        &self,
+        worktree_id: &str,
+        run_id: &str,
+        lease_epoch: u64,
+        now: u64,
+    ) -> Result<WorktreeLease, RepositoryError> {
+        let connection = self.connection_guard()?;
+        let lease = validate_lease(&connection, worktree_id, run_id, lease_epoch, now, None)?;
+        let run = read_run(&connection, run_id)?
+            .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+        ensure_run_running(&run, "推进该租约对应的工作流运行")?;
+        Ok(lease)
+    }
+
     pub fn release_worktree_lease(
         &self,
         worktree_id: &str,

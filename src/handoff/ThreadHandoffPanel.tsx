@@ -74,9 +74,11 @@ export function handoffMarkdown(item: ThreadHandoff): string {
 export default function ThreadHandoffPanel({
   runs,
   revision,
+  focusRun,
 }: {
   runs: { id: string; status: string }[];
   revision?: number;
+  focusRun?: { runId: string; seq: number } | null;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [items, setItems] = useState<ThreadHandoff[]>([]);
@@ -135,6 +137,15 @@ export default function ThreadHandoffPanel({
   useEffect(() => {
     if (!runId && runs.length) setRunId(runs[runs.length - 1].id);
   }, [runId, runs]);
+
+  // A deep link from an Autopilot rule opens the Handoff form and preselects
+  // the run that the rule's last dispatch produced.
+  useEffect(() => {
+    if (!focusRun) return;
+    setExpanded(true);
+    setRunId(focusRun.runId);
+    draftKeyRef.current = null;
+  }, [focusRun]);
 
   async function createHandoff() {
     if (!runId || busy) return;
@@ -224,6 +235,9 @@ export default function ThreadHandoffPanel({
                 }}
               >
                 {runs.length === 0 ? <option value="">尚无 Run</option> : null}
+                {runId && !runs.some((run) => run.id === runId) ? (
+                  <option value={runId}>{runId}（不在当前列表）</option>
+                ) : null}
                 {runs.map((run) => (
                   <option key={run.id} value={run.id}>
                     {run.id} · {run.status}

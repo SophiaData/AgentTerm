@@ -31,8 +31,10 @@ function errorText(error: unknown): string {
 
 export default function WorkflowWorkspace({
   onOpenWorktreeReview,
+  focusRun,
 }: {
   onOpenWorktreeReview: (request: WorktreeReviewRequest) => void;
+  focusRun?: { runId: string; seq: number } | null;
 }) {
   const [snapshot, setSnapshot] = useState<BoardSnapshot | null>(null);
   const [automation, setAutomation] = useState<BotCommsSnapshot | null>(null);
@@ -46,6 +48,7 @@ export default function WorkflowWorkspace({
   const [policyBusy, setPolicyBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [focusHint, setFocusHint] = useState<string | null>(null);
   const fullLoadRef = useRef(false);
   const fullQueuedRef = useRef(false);
   const fullTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -138,6 +141,28 @@ export default function WorkflowWorkspace({
       if (fullTimerRef.current !== null) clearTimeout(fullTimerRef.current);
     };
   }, []);
+
+  const appliedFocusSeq = useRef(0);
+  useEffect(() => {
+    if (!focusRun || appliedFocusSeq.current === focusRun.seq) return;
+    const run = automation?.runs?.find((item) => item.id === focusRun.runId);
+    if (!run) {
+      // The first automation read may not have finished yet; wait for it
+      // before reporting that the deep-linked run is outside the list.
+      if (loading || !automation) return;
+      appliedFocusSeq.current = focusRun.seq;
+      setFocusHint(
+        `未在当前最近 200 条自动化运行中找到 ${focusRun.runId}，可能已超出列表范围。`,
+      );
+      return;
+    }
+    // Apply the deep link once. Later automation reloads must not pull the
+    // selection back after the operator navigates to another task.
+    appliedFocusSeq.current = focusRun.seq;
+    setFocusHint(null);
+    setSelectedTaskId(run.taskId);
+    setSelectedWorktreeId(run.worktreeId ?? null);
+  }, [focusRun, automation, loading]);
 
   const selectedTask = useMemo(
     () => snapshot?.tasks.find((task) => task.id === selectedTaskId) ?? null,
@@ -327,6 +352,11 @@ export default function WorkflowWorkspace({
       {feedback ? (
         <div className="at-inline-feedback" role="status">
           {feedback}
+        </div>
+      ) : null}
+      {focusHint ? (
+        <div className="at-inline-feedback" role="status">
+          {focusHint}
         </div>
       ) : null}
 

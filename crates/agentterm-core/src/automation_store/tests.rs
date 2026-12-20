@@ -1587,3 +1587,219 @@ fn thread_handoff_uses_checkpoint_review_and_idempotency() {
             .any(|comm| comm.edge_type == BotCommEdgeType::Handoff)
     );
 }
+
+#[test]
+fn paused_run_that_keeps_its_lease_rejects_old_worker_results() {
+    let fixture = Fixture::new("paused-keeps-lease");
+    let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+    let run_id = dispatch.run.id.clone();
+    let epoch = dispatch.lease.lease_epoch;
+    let kept = fixture
+        .repository
+        .pause_workflow_keeping_lease(&run_id, epoch, "WORKER_TERMINATION_FAILED", 2_000)
+        .unwrap();
+    assert_eq!(kept.run.status, WorkflowRunStatus::Paused);
+    assert_eq!(kept.lease.lease_epoch, epoch);
+    let internal = fixture
+        .repository
+        .pause_running_workflow(&run_id, epoch, "MAX_WALL_SECS", 2_050)
+        .unwrap_err();
+    assert!(
+        matches!(internal, RepositoryError::Conflict(_)),
+        "{internal:?}"
+    );
+    assert!(
+        fixture
+            .repository
+            .assert_worktree_lease("worktree-1", &run_id, epoch, 0)
+            .is_ok(),
+        "the drive loop's own pause must not release a retained lease"
+    );
+
+    let coder = fixture
+        .repository
+        .record_coder_result(&CoderResult {
+            run_id: run_id.clone(),
+            lease_epoch: epoch,
+            thread_id: "thread-1".into(),
+            commit_sha: "commit-x".into(),
+            base_sha: "base".into(),
+            diff_sha: "diff-x".into(),
+            exit_code: 0,
+            stderr_tail: String::new(),
+            now: 2_100,
+        })
+        .unwrap_err();
+    assert!(matches!(coder, RepositoryError::Conflict(_)), "{coder:?}");
+    let snapshot = fixture
+        .repository
+        .list_bot_comms(&BotCommsQuery::default())
+        .unwrap();
+    let run = snapshot.runs.iter().find(|run| run.id == run_id).unwrap();
+    assert_eq!(run.status, WorkflowRunStatus::Paused);
+    assert_eq!(
+        run.pause_reason.as_deref(),
+        Some("WORKER_TERMINATION_FAILED")
+    );
+    assert_eq!(
+        run.current_turns, 0,
+        "a rejected result must not be recorded"
+    );
+    assert_eq!(
+        run.current_loop, 1,
+        "a rejected result must not bump the epoch"
+    );
+    assert_eq!(run.decision_repair_attempts, 0);
+    assert_eq!(
+        run.last_diff_sha.as_deref(),
+        None,
+        "a rejected result must not overwrite the diff"
+    );
+    let lease = fixture
+        .repository
+        .assert_worktree_lease("worktree-1", &run_id, epoch, 0)
+        .expect("the retained lease keeps its original epoch");
+    assert_eq!(lease.lease_epoch, epoch);
+}
+
+#[test]
+fn paused_run_that_keeps_its_lease_rejects_old_reviewer_results() {
+    let fixture = Fixture::new("paused-keeps-lease-reviewer");
+    let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+    let run_id = dispatch.run.id.clone();
+    let epoch = dispatch.lease.lease_epoch;
+    let recorded = fixture
+        .repository
+        .record_coder_result(&CoderResult {
+            run_id: run_id.clone(),
+            lease_epoch: epoch,
+            thread_id: "thread-1".into(),
+            commit_sha: "commit-x".into(),
+            base_sha: "base".into(),
+            diff_sha: "diff-x".into(),
+            exit_code: 0,
+            stderr_tail: String::new(),
+            now: 1_500,
+        })
+        .unwrap();
+    assert_eq!(recorded.run.status, WorkflowRunStatus::Running);
+    let reviewer_epoch = recorded.lease.lease_epoch;
+    assert_eq!(recorded.lease.owner_role, LeaseOwnerRole::ReviewerSnapshot);
+    assert_eq!(reviewer_epoch, epoch + 1);
+
+    let kept = fixture
+        .repository
+        .pause_workflow_keeping_lease(&run_id, reviewer_epoch, "WORKER_TERMINATION_FAILED", 2_000)
+        .unwrap();
+    assert_eq!(kept.run.status, WorkflowRunStatus::Paused);
+    assert_eq!(kept.lease.lease_epoch, reviewer_epoch);
+    assert_eq!(kept.lease.owner_role, LeaseOwnerRole::ReviewerSnapshot);
+
+    // The lease epoch and role still match a Reviewer result; only the run
+    // status gate can reject it now that the run is Paused with that lease.
+    let review = fixture
+        .repository
+        .record_reviewer_decision(&ReviewerResult {
+            run_id: run_id.clone(),
+            lease_epoch: reviewer_epoch,
+            decision: crate::automation::ReviewDecision::Approve,
+            summary: "late review".into(),
+            now: 2_100,
+        })
+        .unwrap_err();
+    assert!(matches!(review, RepositoryError::Conflict(_)), "{review:?}");
+    let invalid = fixture
+        .repository
+        .record_invalid_reviewer_output(&run_id, reviewer_epoch, 2_100)
+        .unwrap_err();
+    assert!(
+        matches!(invalid, RepositoryError::Conflict(_)),
+        "{invalid:?}"
+    );
+
+    let snapshot = fixture
+        .repository
+        .list_bot_comms(&BotCommsQuery::default())
+        .unwrap();
+    let run = snapshot.runs.iter().find(|run| run.id == run_id).unwrap();
+    assert_eq!(run.status, WorkflowRunStatus::Paused);
+    assert_eq!(
+        run.pause_reason.as_deref(),
+        Some("WORKER_TERMINATION_FAILED")
+    );
+    assert_eq!(run.current_loop, 1);
+    assert_eq!(
+        run.decision_repair_attempts, 0,
+        "a rejected invalid-output must not bump the repair attempts"
+    );
+    let lease = fixture
+        .repository
+        .assert_worktree_lease("worktree-1", &run_id, reviewer_epoch, 0)
+        .expect("the retained reviewer lease keeps its epoch");
+    assert_eq!(lease.lease_epoch, reviewer_epoch);
+    assert_eq!(lease.owner_role, LeaseOwnerRole::ReviewerSnapshot);
+}
+
+#[test]
+fn pause_keeping_lease_uses_its_own_idempotency_key() {
+    let fixture = Fixture::new("pause-keep-comms");
+    let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+    let run_id = dispatch.run.id.clone();
+    let epoch = dispatch.lease.lease_epoch;
+    let kept = fixture
+        .repository
+        .pause_workflow_keeping_lease(&run_id, epoch, "WORKER_TERMINATION_FAILED", 2_000)
+        .unwrap();
+    assert!(
+        kept.comms[0]
+            .payload_json
+            .contains("\"leaseRetained\":true"),
+        "{}",
+        kept.comms[0].payload_json
+    );
+    let kept_again = fixture
+        .repository
+        .pause_workflow_keeping_lease(&run_id, epoch, "WORKER_TERMINATION_FAILED", 2_050)
+        .unwrap();
+    assert_eq!(
+        kept_again.comms[0].comm_id, kept.comms[0].comm_id,
+        "retrying keep-lease pause with the same reason stays idempotent"
+    );
+
+    let paused = fixture
+        .repository
+        .pause_workflow(&run_id, epoch, "WORKER_TERMINATION_FAILED", 2_100)
+        .unwrap();
+    assert_ne!(
+        paused.comms[0].comm_id, kept.comms[0].comm_id,
+        "the release retry with the same reason must not reuse the leaseRetained comm"
+    );
+    assert!(!paused.comms[0].payload_json.contains("leaseRetained"));
+    assert_eq!(
+        kept.comms[0].idempotency_key,
+        format!("pause-keep-lease:WORKER_TERMINATION_FAILED:{run_id}:{epoch}")
+    );
+    assert_eq!(
+        paused.comms[0].idempotency_key,
+        format!("pause:WORKER_TERMINATION_FAILED:{run_id}:{epoch}")
+    );
+    let snapshot = fixture
+        .repository
+        .list_bot_comms(&BotCommsQuery::default())
+        .unwrap();
+    assert_eq!(
+        snapshot
+            .comms
+            .iter()
+            .filter(|comm| comm.idempotency_key.starts_with("pause"))
+            .count(),
+        2
+    );
+    assert!(
+        fixture
+            .repository
+            .assert_worktree_lease("worktree-1", &run_id, epoch, 0)
+            .is_err(),
+        "the release retry clears the lease"
+    );
+}

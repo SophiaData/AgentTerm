@@ -33,8 +33,11 @@ pub(super) fn wait_rate_limit_backoff(
         if now >= wall_deadline {
             return BackoffExit::WallDeadline;
         }
+        // A run paused while keeping its lease (WORKER_TERMINATION_FAILED)
+        // must stop the retry loop just like a lost lease: a respawn after the
+        // backoff would otherwise escape the paused state.
         if service
-            .assert_worktree_lease(
+            .assert_running_worktree_lease(
                 context.worktree_id.clone(),
                 context.run_id.clone(),
                 lease_epoch,
