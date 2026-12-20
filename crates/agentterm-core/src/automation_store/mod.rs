@@ -6,30 +6,10 @@
 //! mappers and transaction helpers; every module extends the single
 //! SqliteBoardRepository type without changing its public signatures or the
 //! SQLite schema.
-#![allow(unused_imports)]
-use std::collections::HashSet;
-use std::fs;
-use std::path::{Path, PathBuf};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use rusqlite::types::Value as SqlValue;
-use rusqlite::{
-    Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
-};
-
-use crate::automation::{
-    ApprovalAction, ApprovalActionRequest, ApprovalDecisionRequest, ApprovalDecisionResult,
-    ApprovalRequestResult, ApprovalStatus, BotComm, BotCommDeliveryStatus, BotCommEdgeType,
-    BotCommPolicy, BotCommPolicyUpdate, BotCommsQuery, BotCommsSnapshot, CoderResult, InboxItem,
-    InboxItemKind, InboxSnapshot, InterjectionMode, LeaseOwnerRole, MAX_INITIAL_INSTRUCTION_CHARS,
-    MAX_TURNS_HARD_LIMIT, MAX_WALL_SECS_HARD_LIMIT, ProviderRateLimit, ProviderRateLimitReport,
-    RUNTIME_RATE_LIMIT_BACKOFF_BASE_MS, RUNTIME_RATE_LIMIT_BACKOFF_MAX_MS, ReviewerResult,
-    RuntimeStatus, RuntimeWorkerSlot, ThreadCheckpoint, ThreadHandoff, ThreadHandoffList,
-    ThreadHandoffQuery, ThreadHandoffRequest, WorkflowDispatch, WorkflowDispatchResult,
-    WorkflowInterjectRequest, WorkflowInterjectResult, WorkflowInterjection, WorkflowRun,
-    WorkflowRunStatus, WorkflowTransitionResult, WorktreeLease, WorktreeLeaseRequest,
-    high_risk_action_type, redact_sensitive_text,
-};
-use crate::repository::{RepositoryError, SqliteBoardRepository};
+use crate::automation::{WorkflowRun, WorkflowRunStatus};
+use crate::repository::RepositoryError;
 
 mod approvals;
 mod bot_comms;
@@ -43,12 +23,6 @@ mod tests;
 mod workflow_results;
 mod workflow_runs;
 
-use approvals::*;
-use bot_comms::*;
-use handoff::*;
-use interjections::*;
-use leases::*;
-use runtime::*;
 pub(crate) use schema::create_automation_schema;
 
 fn write_transaction(connection: &mut Connection) -> Result<Transaction<'_>, RepositoryError> {

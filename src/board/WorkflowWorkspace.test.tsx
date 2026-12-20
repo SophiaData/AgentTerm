@@ -1202,6 +1202,123 @@ describe("WorkflowWorkspace", () => {
     ).toBeTruthy();
   });
 
+  it("keeps the window-lease hint when a late snapshot has an older revision", async () => {
+    const staleRun = {
+      ...automation.runs[0],
+      id: "run-hinted",
+      issueId: "issue-run-hinted",
+      status: "PAUSED" as const,
+      pauseReason: "WORKER_TERMINATION_FAILED",
+    };
+    const recentRun = {
+      ...automation.runs[0],
+      id: "run-recent",
+      issueId: "issue-run-recent",
+      pauseReason: "MAX_LOOPS" as const,
+    };
+    let mainCalls = 0;
+    let boardCalls = 0;
+    let lateLookupCalls = 0;
+    const original = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "board_snapshot") {
+          boardCalls += 1;
+          // The second response is the older snapshot: a lower revision and
+          // an outdated task title that must not replace the newer one.
+          return Promise.resolve({
+            ...board,
+            revision: boardCalls === 2 ? 4 : boardCalls === 3 ? 6 : 5,
+            tasks: [
+              {
+                ...board.tasks[0],
+                title: boardCalls === 2 ? "过期快照" : "最新快照",
+              },
+            ],
+          });
+        }
+        if (command === "bot_comms_list") {
+          const query = (args?.query ?? {}) as { runId?: string };
+          if (query.runId === "run-hinted") {
+            return Promise.resolve({
+              ...automation,
+              revision: 5,
+              runs: [staleRun],
+              leases: [windowLease("run-hinted")],
+            });
+          }
+          if (query.runId === "run-late-orphan") {
+            lateLookupCalls += 1;
+            return Promise.resolve({
+              ...automation,
+              revision: 4,
+              runs: [],
+              leases: [],
+            });
+          }
+          mainCalls += 1;
+          if (mainCalls === 1) {
+            return Promise.resolve({
+              ...automation,
+              revision: 5,
+              runs: [recentRun],
+              runsTruncated: true,
+              leases: [windowLease("run-hinted")],
+            });
+          }
+          if (mainCalls === 2) {
+            // A late response from an older snapshot: lower board and
+            // automation revisions and a different orphaned run. If its
+            // window-lease cleanup ran anyway it would wipe the live hint.
+            return Promise.resolve({
+              ...automation,
+              revision: 4,
+              runs: [recentRun],
+              runsTruncated: true,
+              leases: [windowLease("run-late-orphan")],
+            });
+          }
+          // A genuinely newer snapshot still owns the cleanup path.
+          return Promise.resolve({
+            ...automation,
+            revision: 6,
+            runs: [recentRun],
+            runsTruncated: true,
+            leases: [],
+          });
+        }
+        return original?.(command, args) ?? Promise.resolve(null);
+      },
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    expect(
+      await screen.findByText(
+        /最近 200 条运行之外仍有保留租约的暂停运行：run-hinted/,
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("保留租约告警")).toBeTruthy();
+    expect(screen.getByText("最新快照")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => expect(mainCalls).toBe(2));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // The stale response is ignored as a whole: the newer snapshot and the
+    // hint matching its orphan set stay on screen, while the stale orphan
+    // list never starts a lookup or clears the hint refs.
+    expect(screen.getByText("最新快照")).toBeTruthy();
+    expect(screen.queryByText("过期快照")).toBeNull();
+    expect(screen.getByText("保留租约告警")).toBeTruthy();
+    expect(screen.getByText("run-hinted", { selector: "strong" })).toBeTruthy();
+    expect(lateLookupCalls).toBe(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => expect(mainCalls).toBe(3));
+    // A fresh snapshot with no orphaned leases clears the hint again.
+    await waitFor(() => expect(screen.queryByText("保留租约告警")).toBeNull());
+  });
+
   it("keeps an in-flight load current and runs a queued refresh after it", async () => {
     const firstBoard: BoardSnapshot = {
       ...board,

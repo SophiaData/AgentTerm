@@ -53,10 +53,14 @@ fn try_http_raw(
     try_http_raw_with_timeout(port, method, path, token, body, Duration::from_secs(15))
 }
 
-/// Same one-shot loopback request, but bounded from end to end: connecting,
-/// writing the request and reading the response each get at most `timeout`.
-/// `DaemonHandle::drop` uses a short timeout so a daemon that is alive and
-/// listening but wedged cannot stall teardown for the default 15 seconds.
+/// Same one-shot loopback request, but bounded by a single wall-clock deadline:
+/// connecting, writing the request and reading the whole response must all
+/// finish before `timeout` has elapsed. The read loop re-arms the socket
+/// timeout with the time left before the same deadline on every chunk, so a
+/// server that trickles one byte at a time cannot keep the request alive
+/// past it either. `DaemonHandle::drop` uses a short timeout so a daemon that
+/// is alive and listening but wedged (or slow) cannot stall teardown for the
+/// default 15 seconds.
 fn try_http_raw_with_timeout(
     port: u16,
     method: &str,
@@ -65,10 +69,21 @@ fn try_http_raw_with_timeout(
     body: Option<&str>,
     timeout: Duration,
 ) -> io::Result<Reply> {
+    let deadline = Instant::now() + timeout;
+    let remaining = || -> io::Result<Duration> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "HTTP request exceeded its wall-clock deadline",
+            ))
+        } else {
+            Ok(left)
+        }
+    };
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&address, timeout)?;
-    stream.set_read_timeout(Some(timeout))?;
-    stream.set_write_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(remaining()?))?;
     let mut request =
         format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
     if let Some(token) = token {
@@ -85,7 +100,16 @@ fn try_http_raw_with_timeout(
     stream.write_all(request.as_bytes())?;
     let _ = stream.flush();
     let mut bytes = Vec::new();
-    stream.read_to_end(&mut bytes)?;
+    let mut chunk = [0_u8; 4096];
+    loop {
+        stream.set_read_timeout(Some(remaining()?))?;
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => bytes.extend_from_slice(&chunk[..read]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
     let invalid = |message: &str| io::Error::new(io::ErrorKind::InvalidData, message.to_owned());
     let split = bytes
         .windows(4)
@@ -470,6 +494,11 @@ impl DaemonHandle {
         else {
             return;
         };
+        // `WorktreeLease.child_start_ts` is `Option<u64>`: the daemon attaches
+        // it wherever the platform reports a process start time (Windows,
+        // Linux, macOS) and leaves it unset on other Unix targets. 0 is the
+        // daemon's "no start-time check" value for `stop_orphan`, so cleanup
+        // keeps working (and never panics) when the field is absent.
         let start_ts = lease["childStartTs"].as_u64().unwrap_or(0);
         if !self.workers.contains(&(pid, start_ts)) {
             self.workers.push((pid, start_ts));
@@ -602,6 +631,16 @@ fn wait_for_running_lease(client: &Client, run_id: &str) -> Value {
             let lease = leases
                 .iter()
                 .find(|lease| lease["runId"] == run_id && lease["childPid"].is_u64())?;
+            // `attach_lease_child` stores the pid and its start timestamp in
+            // the same update. The lease field is optional only for Unix
+            // targets without a start-time source; on the platforms this E2E
+            // runs on, a missing/zero `childStartTs` would make orphan cleanup
+            // skip the PID-reuse check, so wait for the real value too.
+            if cfg!(any(windows, target_os = "linux", target_os = "macos"))
+                && lease["childStartTs"].as_u64().is_none_or(|ts| ts == 0)
+            {
+                return None;
+            }
             Some(lease.clone())
         },
     )
@@ -1320,5 +1359,51 @@ fn try_http_raw_with_timeout_bounds_a_stalled_loopback_response() {
     assert!(
         elapsed < Duration::from_secs(2),
         "the bounded request should give up after ~150ms, took {elapsed:?}"
+    );
+}
+
+/// A server that answers one byte at a time resets a per-read timeout on
+/// every chunk. `try_http_raw_with_timeout` must still give up when the one
+/// wall-clock deadline it was given has elapsed.
+#[test]
+fn try_http_raw_with_timeout_stops_a_trickling_loopback_response() {
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let trickling_server = thread::spawn(move || {
+        if let Ok((mut stream, _peer)) = listener.accept() {
+            // Bounded on its own as well, so a client without an overall
+            // deadline would finish this loop after ~4s and fail the timing
+            // assertion instead of hanging the test forever.
+            for _ in 0..100 {
+                if release_rx.try_recv().is_ok() || stream.write_all(b"H").is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(40));
+            }
+        }
+    });
+    let started = Instant::now();
+    let result = try_http_raw_with_timeout(
+        port,
+        "POST",
+        "/rpc",
+        None,
+        Some("{}"),
+        Duration::from_millis(300),
+    );
+    let elapsed = started.elapsed();
+    let _ = release_tx.send(());
+    trickling_server.join().unwrap();
+    assert!(
+        result.is_err(),
+        "a trickling server must not produce a reply before a complete head"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "the whole request must honour one deadline, took {elapsed:?}"
     );
 }

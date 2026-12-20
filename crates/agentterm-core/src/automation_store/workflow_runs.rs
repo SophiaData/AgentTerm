@@ -1,7 +1,19 @@
 //! Workflow dispatch admission and the Pause transitions, including the
 //! retained-lease pause variants.
 
-use super::*;
+use super::bot_comms::{insert_bot_comm, system_comm};
+use super::leases::{read_lease_for_run, read_lease_for_run_epoch, upsert_lease, validate_lease};
+use super::{
+    bump_revision, ensure_run_running, read_active_run_for_issue, read_run, stable_hash,
+    update_run, validate_nonempty, write_transaction,
+};
+use crate::automation::{
+    BotComm, BotCommDeliveryStatus, BotCommEdgeType, LeaseOwnerRole, MAX_INITIAL_INSTRUCTION_CHARS,
+    MAX_TURNS_HARD_LIMIT, MAX_WALL_SECS_HARD_LIMIT, WorkflowDispatch, WorkflowDispatchResult,
+    WorkflowRunStatus, WorkflowTransitionResult, WorktreeLeaseRequest,
+};
+use crate::repository::{RepositoryError, SqliteBoardRepository};
+use rusqlite::{Connection, OptionalExtension, params};
 
 impl SqliteBoardRepository {
     pub(super) fn connection_guard(

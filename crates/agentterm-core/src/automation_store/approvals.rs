@@ -1,6 +1,19 @@
 //! Inbox snapshot, action approval requests and decisions.
 
-use super::*;
+use super::bot_comms::{insert_bot_comm, read_comm, system_comm};
+use super::leases::{replace_lease, validate_lease};
+use super::{
+    bump_revision, current_millis, read_run, read_run_row, stable_hash, update_run,
+    validate_nonempty, write_transaction,
+};
+use crate::automation::{
+    ApprovalAction, ApprovalActionRequest, ApprovalDecisionRequest, ApprovalDecisionResult,
+    ApprovalRequestResult, ApprovalStatus, InboxItem, InboxItemKind, InboxSnapshot, LeaseOwnerRole,
+    WorkflowRunStatus, high_risk_action_type,
+};
+use crate::repository::{RepositoryError, SqliteBoardRepository};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use std::collections::HashSet;
 
 impl SqliteBoardRepository {
     pub fn inbox_snapshot(&self) -> Result<InboxSnapshot, RepositoryError> {

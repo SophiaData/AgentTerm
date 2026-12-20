@@ -612,6 +612,7 @@ mod tests {
         drop(child);
     }
 
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
     fn pid_alive_reports_the_current_process_and_its_start_timestamp() {
         let pid = std::process::id();
@@ -623,6 +624,7 @@ mod tests {
         assert!(pid_alive(pid, 0));
     }
 
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
     fn pid_alive_rejects_a_mismatched_start_timestamp() {
         let pid = std::process::id();
@@ -631,6 +633,7 @@ mod tests {
         assert!(!pid_alive(pid, start_ts.saturating_add(100_000)));
     }
 
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
     fn pid_alive_is_false_for_an_exited_child_even_before_it_is_reaped() {
         let mut command = if cfg!(windows) {
@@ -659,6 +662,7 @@ mod tests {
         assert!(!pid_alive(pid, start_ts));
     }
 
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
     fn stop_orphan_refuses_to_kill_a_process_with_a_different_start_timestamp() {
         let mut command = if cfg!(windows) {

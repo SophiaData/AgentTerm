@@ -1,6 +1,15 @@
 //! Structured thread handoff creation and listing.
 
-use super::*;
+use super::bot_comms::{insert_bot_comm, read_comm};
+use super::{
+    bump_revision, current_millis, read_run, stable_hash, validate_nonempty, write_transaction,
+};
+use crate::automation::{
+    BotComm, BotCommDeliveryStatus, BotCommEdgeType, ThreadHandoff, ThreadHandoffList,
+    ThreadHandoffQuery, ThreadHandoffRequest, redact_sensitive_text,
+};
+use crate::repository::{RepositoryError, SqliteBoardRepository};
+use rusqlite::{OptionalExtension, params};
 
 impl SqliteBoardRepository {
     pub fn create_thread_handoff(

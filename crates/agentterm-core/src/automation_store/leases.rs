@@ -1,6 +1,16 @@
 //! Worktree lease lifecycle, renewal and orphan recovery.
 
-use super::*;
+use super::bot_comms::{insert_bot_comm, system_comm};
+use super::{
+    bump_revision, ensure_run_running, read_run, update_run, validate_nonempty, write_transaction,
+};
+use crate::automation::{
+    BotComm, LeaseOwnerRole, WorkflowRunStatus, WorktreeLease, WorktreeLeaseRequest,
+};
+use crate::repository::{RepositoryError, SqliteBoardRepository};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use std::fs;
+use std::path::{Path, PathBuf};
 
 impl SqliteBoardRepository {
     pub fn acquire_worktree_lease(

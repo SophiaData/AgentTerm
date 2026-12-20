@@ -74,6 +74,13 @@ export function useWorkflowWorkspace({
   } | null>(null);
   const fullLoadRef = useRef(false);
   const fullQueuedRef = useRef(false);
+  // Highest board/automation revisions that `load` has accepted. The state
+  // updaters below ignore a response older than the state they would
+  // replace; side effects driven by that response (window-lease hint
+  // cleanup, per-run lookups) must follow the same monotonic rule, since
+  // they run before React evaluates those updaters.
+  const appliedBoardRevisionRef = useRef<number | null>(null);
+  const appliedAutomationRevisionRef = useRef<number | null>(null);
   const loadRef = useRef<(quiet?: boolean) => Promise<void>>(
     async () => undefined,
   );
@@ -170,42 +177,21 @@ export function useWorkflowWorkspace({
               .filter((runId) => !listedRunIds.has(runId)),
           ),
         );
-        // The main snapshot is applied first and never waits for the per-run
-        // lookups; the lookups publish their own result when they finish.
-        if (orphanRunIds.length > 0) {
-          // The previous hint names the run ids whose lease lookups produced
-          // it and the number of orphaned leases those lookups omitted. Once
-          // this snapshot no longer reports one of the ids as orphaned (it is
-          // back in the runs window or its lease is gone), or its omitted
-          // count differs (the "另有 N 条…未补拉" part would be wrong), drop
-          // the stale warning now; this round's reconcile writes the new one
-          // as a whole when it lands.
-          const pending = new Set(orphanRunIds);
-          const hintedRunIds = windowLeaseHintRunIdsRef.current;
-          const omitted = Math.max(
-            0,
-            orphanRunIds.length - WINDOW_LEASE_LOOKUP_LIMIT,
-          );
-          if (
-            hintedRunIds.size > 0 &&
-            (!Array.from(hintedRunIds).every((runId) => pending.has(runId)) ||
-              windowLeaseHintOmittedRef.current !== omitted)
-          ) {
-            windowLeaseHintRunIdsRef.current = new Set();
-            windowLeaseHintOmittedRef.current = 0;
-            setWindowLeaseHint(null);
-          }
-          // Keep previously recovered rows that are still orphaned and the
-          // rest of the hint on screen until this round's lookups replace them
-          // as a whole, so a routine refresh does not flash the warning away.
-          setWindowLeaseRuns((current) =>
-            current.filter((run) => pending.has(run.id)),
-          );
-        } else {
-          windowLeaseHintRunIdsRef.current = new Set();
-          windowLeaseHintOmittedRef.current = 0;
-          setWindowLeaseRuns([]);
-          setWindowLeaseHint(null);
+        // `setSnapshot` / `setAutomation` below ignore a response whose
+        // revision is older than the state they would replace. The window
+        // lease hint belongs to that same state: a late, out-of-order
+        // snapshot must not clear a hint that still matches the newer
+        // automation state on screen (nor start lookups from its stale
+        // orphan list).
+        const boardIsStale =
+          appliedBoardRevisionRef.current !== null &&
+          nextBoard.revision < appliedBoardRevisionRef.current;
+        const automationIsStale =
+          appliedAutomationRevisionRef.current !== null &&
+          nextAutomation.revision < appliedAutomationRevisionRef.current;
+        if (!boardIsStale) appliedBoardRevisionRef.current = nextBoard.revision;
+        if (!automationIsStale) {
+          appliedAutomationRevisionRef.current = nextAutomation.revision;
         }
         setSnapshot((current) =>
           current && nextBoard.revision < current.revision
@@ -217,6 +203,45 @@ export function useWorkflowWorkspace({
             ? current
             : { ...nextAutomation, comms: [] },
         );
+        // The main snapshot is applied first and never waits for the per-run
+        // lookups; the lookups publish their own result when they finish.
+        if (!boardIsStale && !automationIsStale) {
+          if (orphanRunIds.length > 0) {
+            // The previous hint names the run ids whose lease lookups produced
+            // it and the number of orphaned leases those lookups omitted. Once
+            // this snapshot no longer reports one of the ids as orphaned (it is
+            // back in the runs window or its lease is gone), or its omitted
+            // count differs (the "另有 N 条…未补拉" part would be wrong), drop
+            // the stale warning now; this round's reconcile writes the new one
+            // as a whole when it lands.
+            const pending = new Set(orphanRunIds);
+            const hintedRunIds = windowLeaseHintRunIdsRef.current;
+            const omitted = Math.max(
+              0,
+              orphanRunIds.length - WINDOW_LEASE_LOOKUP_LIMIT,
+            );
+            if (
+              hintedRunIds.size > 0 &&
+              (!Array.from(hintedRunIds).every((runId) => pending.has(runId)) ||
+                windowLeaseHintOmittedRef.current !== omitted)
+            ) {
+              windowLeaseHintRunIdsRef.current = new Set();
+              windowLeaseHintOmittedRef.current = 0;
+              setWindowLeaseHint(null);
+            }
+            // Keep previously recovered rows that are still orphaned and the
+            // rest of the hint on screen until this round's lookups replace them
+            // as a whole, so a routine refresh does not flash the warning away.
+            setWindowLeaseRuns((current) =>
+              current.filter((run) => pending.has(run.id)),
+            );
+          } else {
+            windowLeaseHintRunIdsRef.current = new Set();
+            windowLeaseHintOmittedRef.current = 0;
+            setWindowLeaseRuns([]);
+            setWindowLeaseHint(null);
+          }
+        }
         setError(null);
         setSelectedTaskId((current) => {
           if (current && nextBoard.tasks.some((task) => task.id === current)) {
@@ -229,7 +254,7 @@ export function useWorkflowWorkspace({
             null
           );
         });
-        if (orphanRunIds.length > 0) {
+        if (orphanRunIds.length > 0 && !boardIsStale && !automationIsStale) {
           void reconcileWindowLeases(orphanRunIds);
         }
       } catch (cause) {
