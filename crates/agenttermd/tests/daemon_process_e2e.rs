@@ -15,7 +15,7 @@
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Barrier};
@@ -50,9 +50,25 @@ fn try_http_raw(
     token: Option<&str>,
     body: Option<&str>,
 ) -> io::Result<Reply> {
-    let mut stream = TcpStream::connect(("127.0.0.1", port))?;
-    stream.set_read_timeout(Some(Duration::from_secs(15)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(15)))?;
+    try_http_raw_with_timeout(port, method, path, token, body, Duration::from_secs(15))
+}
+
+/// Same one-shot loopback request, but bounded from end to end: connecting,
+/// writing the request and reading the response each get at most `timeout`.
+/// `DaemonHandle::drop` uses a short timeout so a daemon that is alive and
+/// listening but wedged cannot stall teardown for the default 15 seconds.
+fn try_http_raw_with_timeout(
+    port: u16,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+    timeout: Duration,
+) -> io::Result<Reply> {
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&address, timeout)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
     let mut request =
         format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
     if let Some(token) = token {
@@ -471,8 +487,19 @@ impl Drop for DaemonHandle {
         // a Job Object on Windows) and joins its writer. Drop also runs while
         // a test is already unwinding, so every error here is ignored.
         let request = r#"{"jsonrpc":"2.0","id":"drop-stop","method":"daemon/stop","params":null}"#;
-        let _ = try_http_raw(self.port, "POST", "/rpc", Some(&self.token), Some(request));
+        // Start the graceful budget before sending the stop request and cap the
+        // request itself: a daemon that still accepts connections on loopback
+        // but is deadlocked must not be able to stretch teardown to the
+        // default 15s HTTP timeout.
         let graceful = Instant::now() + Duration::from_secs(2);
+        let _ = try_http_raw_with_timeout(
+            self.port,
+            "POST",
+            "/rpc",
+            Some(&self.token),
+            Some(request),
+            Duration::from_millis(500),
+        );
         let mut exited = false;
         while Instant::now() < graceful {
             match child.try_wait() {
@@ -1259,4 +1286,39 @@ fn process_e2e_websocket_events_resume_after_reconnect_and_restart_without_revis
     assert_eq!(final_snapshot["tasks"].as_array().map(Vec::len), Some(5));
     drop(third);
     restarted.stop();
+}
+
+/// A loopback server that accepts the connection but never answers must not
+/// keep `try_http_raw_with_timeout` (and therefore `DaemonHandle::drop`)
+/// waiting for the default 15s timeout.
+#[test]
+fn try_http_raw_with_timeout_bounds_a_stalled_loopback_response() {
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let silent_server = thread::spawn(move || {
+        if let Ok((_stream, _peer)) = listener.accept() {
+            let _ = release_rx.recv_timeout(Duration::from_secs(10));
+        }
+    });
+    let started = Instant::now();
+    let result = try_http_raw_with_timeout(
+        port,
+        "POST",
+        "/rpc",
+        None,
+        Some("{}"),
+        Duration::from_millis(150),
+    );
+    let elapsed = started.elapsed();
+    let _ = release_tx.send(());
+    silent_server.join().unwrap();
+    assert!(result.is_err(), "a silent server must not produce a reply");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "the bounded request should give up after ~150ms, took {elapsed:?}"
+    );
 }

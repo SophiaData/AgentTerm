@@ -61,7 +61,7 @@ pub struct ControlState {
 pub type SharedState = Arc<Mutex<ControlState>>;
 
 #[derive(Clone, Copy)]
-pub(crate) enum ChangeKind {
+enum ChangeKind {
     None,
     Board,
     Workflow,
@@ -147,7 +147,7 @@ mod control;
 mod dispatch;
 mod tasks;
 mod worktrees;
-pub(crate) use board::broadcast;
+use board::broadcast;
 pub use control::{add_approval, stopping, sync_approval};
 pub use dispatch::*;
-pub(crate) use worktrees::*;
+use worktrees::*;

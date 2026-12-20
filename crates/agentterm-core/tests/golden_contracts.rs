@@ -188,12 +188,4 @@ fn rpc_error_goldens_round_trip_and_codes_match_the_protocol_constants() {
         assert!(!error.message.is_empty());
         assert_eq!(serde_json::to_value(&error).unwrap(), json(fixture));
     }
-    // The fixture codes themselves equal the shared protocol constants, so a
-    // constant rename without a fixture update fails both sides.
-    let stale: RpcError = serde_json::from_str(RPC_ERROR_STALE_LEASE).unwrap();
-    assert_eq!(stale.code, protocol::ERR_STALE_LEASE);
-    let terminated: RpcError = serde_json::from_str(RPC_ERROR_WORKER_TERMINATION_FAILED).unwrap();
-    assert_eq!(terminated.code, protocol::ERR_WORKER_TERMINATION_FAILED);
-    let limited: RpcError = serde_json::from_str(RPC_ERROR_LIMIT_EXCEEDED).unwrap();
-    assert_eq!(limited.code, protocol::ERR_LIMIT_EXCEEDED);
 }

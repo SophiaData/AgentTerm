@@ -3,7 +3,7 @@
 
 use super::*;
 
-pub(crate) fn ensure_dispatch_worktree(
+pub(super) fn ensure_dispatch_worktree(
     mut dispatch: WorkflowDispatch,
     board: &BoardService,
 ) -> Result<WorkflowDispatch, RpcError> {
@@ -101,7 +101,7 @@ pub(crate) fn ensure_dispatch_worktree(
     Ok(dispatch)
 }
 
-pub(crate) fn hex_prefix(value: &str, length: usize) -> String {
+pub(super) fn hex_prefix(value: &str, length: usize) -> String {
     let digest = Sha256::digest(value.as_bytes());
     digest
         .iter()
@@ -112,7 +112,7 @@ pub(crate) fn hex_prefix(value: &str, length: usize) -> String {
         .collect()
 }
 
-pub(crate) fn canonical_project_root(raw: &str) -> Result<std::path::PathBuf, RpcError> {
+pub(super) fn canonical_project_root(raw: &str) -> Result<std::path::PathBuf, RpcError> {
     let path = Path::new(raw);
     if raw.trim().is_empty()
         || !path.is_absolute()
@@ -132,7 +132,7 @@ pub(crate) fn canonical_project_root(raw: &str) -> Result<std::path::PathBuf, Rp
     Ok(canonical)
 }
 
-pub(crate) fn path_has_no_links(root: &Path, relative: &Path) -> Result<bool, RpcError> {
+pub(super) fn path_has_no_links(root: &Path, relative: &Path) -> Result<bool, RpcError> {
     let mut current = root.to_path_buf();
     for component in relative.components() {
         current.push(component.as_os_str());
@@ -156,7 +156,7 @@ fn is_reparse_point(_: &fs::Metadata) -> bool {
     false
 }
 
-pub(crate) fn canonical_worktree_path(raw: &str) -> Result<std::path::PathBuf, RpcError> {
+pub(super) fn canonical_worktree_path(raw: &str) -> Result<std::path::PathBuf, RpcError> {
     let path = Path::new(raw);
     if raw.trim().is_empty()
         || !path.is_absolute()

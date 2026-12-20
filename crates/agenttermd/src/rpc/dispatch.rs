@@ -281,7 +281,7 @@ pub fn handle_with_board(
     }
 }
 
-pub(crate) fn lock_error(
+pub(super) fn lock_error(
     _: std::sync::PoisonError<std::sync::MutexGuard<'_, ControlState>>,
 ) -> RpcError {
     protocol::error("INTERNAL", "控制面状态不可用", true)
@@ -296,7 +296,7 @@ fn board_result(
     operation(board)
 }
 
-pub(crate) fn repository_error(error: RepositoryError) -> RpcError {
+pub(super) fn repository_error(error: RepositoryError) -> RpcError {
     match error {
         RepositoryError::LeaseConflict => {
             protocol::error("CONFLICT", "Worktree 已被其他写者租约占用", false)
@@ -337,7 +337,7 @@ struct ProviderNameParams {
     provider: String,
 }
 
-pub(crate) fn parse_params<T: for<'de> Deserialize<'de>>(
+pub(super) fn parse_params<T: for<'de> Deserialize<'de>>(
     params: &serde_json::Value,
 ) -> Result<T, RpcError> {
     serde_json::from_value(params.clone())
@@ -392,7 +392,7 @@ struct BotCommPolicyParams {
     update: BotCommPolicyUpdate,
 }
 
-pub(crate) fn workflow_read_binding(binding: &WorkflowBinding) -> WorkflowReadBinding {
+pub(super) fn workflow_read_binding(binding: &WorkflowBinding) -> WorkflowReadBinding {
     WorkflowReadBinding {
         project_id: binding.project_id.clone(),
         task_id: binding.task_id.clone(),
@@ -401,13 +401,13 @@ pub(crate) fn workflow_read_binding(binding: &WorkflowBinding) -> WorkflowReadBi
     }
 }
 
-pub(crate) fn now_millis() -> u64 {
+pub(super) fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
 }
 
-pub(crate) fn invalid_params(message: &str) -> RpcError {
+pub(super) fn invalid_params(message: &str) -> RpcError {
     protocol::error("INVALID_PARAMS", message, false)
 }

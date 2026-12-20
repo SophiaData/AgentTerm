@@ -34,13 +34,13 @@ impl BoardService {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_max_concurrent_workers(&mut self, limit: usize) {
+    pub(super) fn set_max_concurrent_workers(&mut self, limit: usize) {
         Arc::get_mut(&mut self.inner)
             .expect("a test board must be uniquely owned to change its limits")
             .max_concurrent_workers = limit;
     }
 
-    pub(crate) fn open_with_runtime(
+    pub(super) fn open_with_runtime(
         database_path: &Path,
         legacy_path: &Path,
         daemon_instance_id: &str,
@@ -118,7 +118,7 @@ impl BoardService {
         )
     }
 
-    pub(crate) fn execute<T: Send + 'static>(
+    pub(super) fn execute<T: Send + 'static>(
         &self,
         expected_revision: Option<u64>,
         change: ChangeKind,
@@ -189,7 +189,7 @@ impl BoardService {
             .map_err(|_| protocol::error("INTERNAL", "看板写线程已退出", true))?
     }
 
-    pub(crate) fn mutate<T: Send + 'static>(
+    pub(super) fn mutate<T: Send + 'static>(
         &self,
         expected_revision: Option<u64>,
         operation: impl FnOnce(&SqliteBoardRepository) -> Result<T, RepositoryError> + Send + 'static,
@@ -202,7 +202,7 @@ impl BoardService {
         )
     }
 
-    pub(crate) fn migrate_legacy(
+    pub(super) fn migrate_legacy(
         &self,
         expected_revision: Option<u64>,
     ) -> Result<BoardSnapshot, RpcError> {
@@ -216,7 +216,7 @@ impl BoardService {
         self.snapshot()
     }
 
-    pub(crate) fn export_json(&self) -> Result<String, RpcError> {
+    pub(super) fn export_json(&self) -> Result<String, RpcError> {
         let path = crate::storage::data_dir()
             .map_err(|error| protocol::error("INTERNAL", error.to_string(), true))?
             .join(format!("agentterm-board-export-{}.json", now_millis()));
@@ -358,7 +358,7 @@ fn broadcast_change(
     }
 }
 
-pub(crate) fn broadcast(subscribers: &Mutex<Vec<SyncSender<RpcEvent>>>, event: RpcEvent) {
+pub(super) fn broadcast(subscribers: &Mutex<Vec<SyncSender<RpcEvent>>>, event: RpcEvent) {
     subscribers
         .lock()
         .expect("board subscriber lock poisoned")

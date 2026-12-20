@@ -115,7 +115,7 @@ pub(super) fn system_comm(
     }
 }
 
-pub fn sanitize_payload_json(payload: &str) -> Result<String, RepositoryError> {
+pub(super) fn sanitize_payload_json(payload: &str) -> Result<String, RepositoryError> {
     let value: serde_json::Value = serde_json::from_str(payload)
         .unwrap_or_else(|_| serde_json::Value::String(payload.to_owned()));
     let sanitized = sanitize_json(value);

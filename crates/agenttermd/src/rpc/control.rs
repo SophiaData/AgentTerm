@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(crate) fn respond_permission(
+pub(super) fn respond_permission(
     params: &serde_json::Value,
     state: &SharedState,
 ) -> Result<RpcResult, RpcError> {
@@ -47,7 +47,7 @@ pub(crate) fn respond_permission(
     Ok(RpcResult::Approval(response))
 }
 
-pub(crate) fn sync_permission(
+pub(super) fn sync_permission(
     params: &serde_json::Value,
     state: &SharedState,
 ) -> Result<RpcResult, RpcError> {
@@ -78,7 +78,7 @@ pub(crate) fn sync_permission(
     Ok(RpcResult::Empty)
 }
 
-pub(crate) fn clear_permission(
+pub(super) fn clear_permission(
     params: &serde_json::Value,
     state: &SharedState,
 ) -> Result<RpcResult, RpcError> {
@@ -93,7 +93,7 @@ pub(crate) fn clear_permission(
     Ok(RpcResult::Empty)
 }
 
-pub(crate) fn drain_permission_responses(
+pub(super) fn drain_permission_responses(
     params: &serde_json::Value,
     state: &SharedState,
 ) -> Result<RpcResult, RpcError> {
@@ -112,7 +112,7 @@ pub(crate) fn drain_permission_responses(
     Ok(RpcResult::ApprovalResponses(selected))
 }
 
-pub(crate) fn register_host(
+pub(super) fn register_host(
     params: &serde_json::Value,
     state: &SharedState,
 ) -> Result<RpcResult, RpcError> {
@@ -172,7 +172,7 @@ pub(crate) fn register_host(
     Ok(RpcResult::Hosts(guard.hosts.clone()))
 }
 
-pub(crate) fn connect_host(
+pub(super) fn connect_host(
     params: &serde_json::Value,
     state: &SharedState,
 ) -> Result<RpcResult, RpcError> {
@@ -220,7 +220,7 @@ pub(crate) fn connect_host(
     Ok(RpcResult::Empty)
 }
 
-pub(crate) fn register_session(
+pub(super) fn register_session(
     params: &serde_json::Value,
     state: &SharedState,
 ) -> Result<RpcResult, RpcError> {

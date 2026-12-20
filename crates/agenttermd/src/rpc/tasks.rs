@@ -94,7 +94,7 @@ struct AppendEventParams {
     expected_revision: Option<u64>,
 }
 
-pub(crate) fn create_task(
+pub(super) fn create_task(
     params: &serde_json::Value,
     board: &BoardService,
     daemon_id: &str,
@@ -152,7 +152,7 @@ pub(crate) fn create_task(
     Ok(snapshot)
 }
 
-pub(crate) fn auto_dispatch_todo(board: &BoardService, task: &BoardTask, daemon_id: &str) {
+pub(super) fn auto_dispatch_todo(board: &BoardService, task: &BoardTask, daemon_id: &str) {
     let Ok(project_root) = canonical_project_root(&task.project_id) else {
         return;
     };
@@ -198,7 +198,7 @@ pub(crate) fn auto_dispatch_todo(board: &BoardService, task: &BoardTask, daemon_
     }
 }
 
-pub(crate) fn attach_worktree(
+pub(super) fn attach_worktree(
     params: &serde_json::Value,
     board: &BoardService,
 ) -> Result<BoardSnapshot, RpcError> {
@@ -229,7 +229,7 @@ pub(crate) fn attach_worktree(
     board.snapshot()
 }
 
-pub(crate) fn acquire_lease(
+pub(super) fn acquire_lease(
     params: &serde_json::Value,
     board: &BoardService,
 ) -> Result<BoardSnapshot, RpcError> {
@@ -240,7 +240,7 @@ pub(crate) fn acquire_lease(
     board.snapshot()
 }
 
-pub(crate) fn release_lease(
+pub(super) fn release_lease(
     params: &serde_json::Value,
     board: &BoardService,
 ) -> Result<BoardSnapshot, RpcError> {
@@ -251,7 +251,7 @@ pub(crate) fn release_lease(
     board.snapshot()
 }
 
-pub(crate) fn start_attempt(
+pub(super) fn start_attempt(
     params: &serde_json::Value,
     board: &BoardService,
 ) -> Result<BoardSnapshot, RpcError> {
@@ -265,7 +265,7 @@ pub(crate) fn start_attempt(
     board.snapshot()
 }
 
-pub(crate) fn steer(
+pub(super) fn steer(
     params: &serde_json::Value,
     board: &BoardService,
 ) -> Result<BoardSnapshot, RpcError> {
@@ -283,7 +283,7 @@ pub(crate) fn steer(
     board.snapshot()
 }
 
-pub(crate) fn add_comment(
+pub(super) fn add_comment(
     params: &serde_json::Value,
     board: &BoardService,
 ) -> Result<BoardSnapshot, RpcError> {
@@ -296,7 +296,7 @@ pub(crate) fn add_comment(
     board.snapshot()
 }
 
-pub(crate) fn reviewer_decision(
+pub(super) fn reviewer_decision(
     params: &serde_json::Value,
     board: &BoardService,
 ) -> Result<BoardSnapshot, RpcError> {
@@ -312,7 +312,7 @@ pub(crate) fn reviewer_decision(
     board.snapshot()
 }
 
-pub(crate) fn human_finalize(
+pub(super) fn human_finalize(
     params: &serde_json::Value,
     board: &BoardService,
 ) -> Result<BoardSnapshot, RpcError> {
@@ -323,7 +323,7 @@ pub(crate) fn human_finalize(
     board.snapshot()
 }
 
-pub(crate) fn append_event(
+pub(super) fn append_event(
     params: &serde_json::Value,
     board: &BoardService,
 ) -> Result<BoardSnapshot, RpcError> {

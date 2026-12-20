@@ -356,7 +356,21 @@ impl BoardService {
         run_id: String,
         lease_epoch: u64,
     ) -> Result<(), RpcError> {
-        let result = self.execute(
+        let result = self.pause_workflow_keeping_lease_attempt(run_id, lease_epoch);
+        if let Err(error) = &result {
+            Self::log_retained_lease_pause_failure(error);
+        }
+        result
+    }
+
+    /// The keeping-lease write without the failure log, so callers that can
+    /// still fall back to the expired-lease path only log a final failure.
+    fn pause_workflow_keeping_lease_attempt(
+        &self,
+        run_id: String,
+        lease_epoch: u64,
+    ) -> Result<(), RpcError> {
+        self.execute(
             None,
             ChangeKind::Workflow,
             |result: &WorkflowTransitionResult| result.comms.clone(),
@@ -368,14 +382,15 @@ impl BoardService {
                     now_millis(),
                 )
             },
+        )
+        .map(|_| ())
+    }
+
+    fn log_retained_lease_pause_failure(error: &RpcError) {
+        eprintln!(
+            "AgentTerm pause-with-retained-lease write failed: {} {}",
+            error.code, error.message
         );
-        if let Err(error) = &result {
-            eprintln!(
-                "AgentTerm pause-with-retained-lease write failed: {} {}",
-                error.code, error.message
-            );
-        }
-        result.map(|_| ())
     }
 
     /// What the current lease table says about the `(run_id, lease_epoch)`
@@ -466,12 +481,16 @@ impl BoardService {
         run_id: String,
         lease_epoch: u64,
     ) -> Result<(), RpcError> {
-        match self.pause_workflow_keeping_lease(run_id.clone(), lease_epoch) {
+        let result = match self.pause_workflow_keeping_lease_attempt(run_id.clone(), lease_epoch) {
             Err(error) if error.code == protocol::ERR_STALE_LEASE => {
-                self.pause_expired_workflow_keeping_lease(run_id, lease_epoch)
+                self.pause_expired_workflow_keeping_lease_attempt(run_id, lease_epoch)
             }
             result => result,
+        };
+        if let Err(error) = &result {
+            Self::log_retained_lease_pause_failure(error);
         }
+        result
     }
 
     /// Pause and release a retained lease that has already expired, once the
@@ -504,7 +523,21 @@ impl BoardService {
         run_id: String,
         lease_epoch: u64,
     ) -> Result<(), RpcError> {
-        let result = self.execute(
+        let result = self.pause_expired_workflow_keeping_lease_attempt(run_id, lease_epoch);
+        if let Err(error) = &result {
+            Self::log_retained_lease_pause_failure(error);
+        }
+        result
+    }
+
+    /// The expired-lease keeping write without the failure log; see
+    /// `pause_workflow_keeping_lease_attempt`.
+    fn pause_expired_workflow_keeping_lease_attempt(
+        &self,
+        run_id: String,
+        lease_epoch: u64,
+    ) -> Result<(), RpcError> {
+        self.execute(
             None,
             ChangeKind::Workflow,
             |result: &WorkflowTransitionResult| result.comms.clone(),
@@ -516,14 +549,8 @@ impl BoardService {
                     now_millis(),
                 )
             },
-        );
-        if let Err(error) = &result {
-            eprintln!(
-                "AgentTerm pause-with-expired-retained-lease write failed: {} {}",
-                error.code, error.message
-            );
-        }
-        result.map(|_| ())
+        )
+        .map(|_| ())
     }
 
     /// Public `workflow.pause` RPC path. It first proves the caller still owns

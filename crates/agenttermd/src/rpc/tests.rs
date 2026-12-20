@@ -2537,12 +2537,14 @@ fn interject_with_an_expired_lease_after_termination_failure_pauses_and_keeps_th
         run.pause_reason.as_deref(),
         Some(protocol::ERR_WORKER_TERMINATION_FAILED)
     );
+    let lease = snapshot
+        .leases
+        .iter()
+        .find(|lease| lease.run_id == run_id && lease.lease_epoch == new_epoch)
+        .expect("the bumped lease must remain while the old worker is still alive");
     assert!(
-        snapshot
-            .leases
-            .iter()
-            .any(|lease| lease.run_id == run_id && lease.lease_epoch == new_epoch),
-        "the bumped lease must remain while the old worker is still alive"
+        lease.expires_at <= super::now_millis(),
+        "the lease is past its expiry but retained: {lease:?}"
     );
     assert!(
         snapshot.comms.iter().any(|comm| {
