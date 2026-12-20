@@ -174,24 +174,6 @@ impl BoardService {
         )
     }
 
-    pub(crate) fn assert_worktree_lease(
-        &self,
-        worktree_id: String,
-        run_id: String,
-        lease_epoch: u64,
-    ) -> Result<(), RpcError> {
-        self.execute(
-            None,
-            ChangeKind::None,
-            |_| Vec::new(),
-            move |repository| {
-                repository
-                    .assert_worktree_lease(&worktree_id, &run_id, lease_epoch, now_millis())
-                    .map(|_| ())
-            },
-        )
-    }
-
     /// Read-only drive-loop precondition: the lease epoch is still valid and
     /// the run is still Running. A run paused while keeping its lease still
     /// owns the same epoch, so the lease check alone must not let the loop
