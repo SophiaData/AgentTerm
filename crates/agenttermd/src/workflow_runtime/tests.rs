@@ -1330,6 +1330,69 @@ fn unattended_autopilot_runs_fail_closed_without_an_approval_gate() {
 }
 
 #[test]
+fn unattended_coder_env_strips_publish_credentials_and_keeps_other_variables() {
+    let _env_lock = super::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let credentials = [
+        ("GH_TOKEN", "gh-secret"),
+        ("npm_token", "npm-secret"),
+        ("AWS_SECRET_ACCESS_KEY", "aws-secret"),
+        ("AZURE_CLIENT_SECRET", "azure-secret"),
+        ("GOOGLE_APPLICATION_CREDENTIALS", "google-secret"),
+        ("TWINE_PASSWORD", "twine-secret"),
+        ("PYPI_API_TOKEN", "pypi-secret"),
+        ("DOCKER_AUTH_CONFIG", "docker-secret"),
+        ("CARGO_REGISTRY_TOKEN", "cargo-secret"),
+    ];
+    let benign = "AGENTTERM_SANITIZE_TEST_BENIGN";
+    let mut previous = Vec::new();
+    for (key, value) in credentials.iter().copied().chain([(benign, "keep")]) {
+        previous.push((key, std::env::var_os(key)));
+        std::env::set_var(key, value);
+    }
+
+    let mut command = Command::new("cmd");
+    super::apply_unattended_env_sanitization(&mut command);
+    let envs = command
+        .get_envs()
+        .map(|(key, value)| {
+            (
+                key.to_string_lossy().to_ascii_uppercase(),
+                value.map(|value| value.to_string_lossy().into_owned()),
+            )
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for (key, _) in credentials {
+        assert_eq!(
+            envs.get(&key.to_ascii_uppercase()),
+            Some(&None),
+            "{key} must be removed from the unattended Coder child environment"
+        );
+    }
+    assert_eq!(
+        envs.get("GIT_TERMINAL_PROMPT")
+            .and_then(|value| value.as_deref()),
+        Some("0")
+    );
+    assert!(
+        !envs.contains_key(benign),
+        "variables outside the credential list must stay inherited"
+    );
+
+    for (key, value) in previous {
+        match value {
+            Some(value) => std::env::set_var(key, value),
+            None => std::env::remove_var(key),
+        }
+    }
+
+    assert!(super::is_unattended_issue("autopilot:task-1:1"));
+    assert!(super::is_unattended_issue("  AuToPiLoT:task-1:1"));
+    assert!(!super::is_unattended_issue("issue-1"));
+}
+
+#[test]
 fn empty_gate_directories_are_removed_without_touching_files() {
     let root = std::env::temp_dir().join(format!(
         "agentterm-gate-dirs-{}-{}",

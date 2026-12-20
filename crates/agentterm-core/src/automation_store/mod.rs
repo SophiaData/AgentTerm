@@ -257,6 +257,59 @@ impl SqliteBoardRepository {
         })
     }
 
+    /// Pause the run while keeping its worktree lease held. Used when a Worker
+    /// could not be reliably terminated: the old process may still be writing,
+    /// so the lease stays with the current epoch and keeps blocking a second
+    /// writer until a retry of `workflow.pause` terminates the Worker and
+    /// releases it.
+    pub fn pause_workflow_keeping_lease(
+        &self,
+        run_id: &str,
+        lease_epoch: u64,
+        reason: &str,
+        now: u64,
+    ) -> Result<WorkflowTransitionResult, RepositoryError> {
+        validate_nonempty(run_id, "run_id")?;
+        validate_nonempty(reason, "reason")?;
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let mut run = read_run(&tx, run_id)?
+            .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+        let worktree_id = run
+            .worktree_id
+            .clone()
+            .ok_or_else(|| RepositoryError::Invalid("工作流运行缺少 Worktree".into()))?;
+        let lease = validate_lease(&tx, &worktree_id, run_id, lease_epoch, now, None)?;
+        run.status = WorkflowRunStatus::Paused;
+        run.pause_reason = Some(reason.to_owned());
+        run.updated_at = now;
+        update_run(&tx, &run)?;
+        let comm = insert_bot_comm(
+            &tx,
+            system_comm(
+                &run,
+                "HUMAN",
+                &format!("pause:{reason}:{}:{}", run.id, lease.lease_epoch),
+                serde_json::json!({
+                    "kind": "workflow_paused",
+                    "reason": reason,
+                    "leaseRetained": true
+                }),
+                now,
+            ),
+        )?
+        .0;
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(WorkflowTransitionResult {
+            run,
+            lease,
+            checkpoint: None,
+            comms: vec![comm],
+            circuit_breaker: Some(reason.to_owned()),
+        })
+    }
+
     pub fn record_coder_result(
         &self,
         result: &CoderResult,

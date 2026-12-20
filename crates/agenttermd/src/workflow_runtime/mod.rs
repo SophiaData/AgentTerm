@@ -737,6 +737,9 @@ fn spawn_coder(
             context.max_wall_secs.to_string(),
         );
     }
+    if is_unattended_issue(&context.issue_id) {
+        apply_unattended_env_sanitization(&mut command);
+    }
     let stderr_path = worker_stderr_path(&context.run_id, loop_index, lease_epoch, "coder")?;
     let stderr = OpenOptions::new()
         .create(true)

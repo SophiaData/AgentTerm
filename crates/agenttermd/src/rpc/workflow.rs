@@ -253,23 +253,62 @@ impl BoardService {
         )
     }
 
-    /// Public `workflow.pause` RPC path. The DB-only `pause_workflow` above stays
-    /// the fallback for recovery paths that already tried to stop workers; going
-    /// through it alone from the RPC would release the worktree lease while the
-    /// old Coder/Reviewer is still writing, letting a second Worker double-write
-    /// the same worktree. Terminate every Worker of the run first and refuse to
-    /// pause when termination fails, leaving the run and its lease untouched so
-    /// the caller can retry.
+    /// Read-only lease precondition for `workflow.pause`. Worker termination
+    /// matches by run id prefix, so it would also terminate Workers registered
+    /// under a newer lease epoch. A missing run or a stale `(run_id, lease_epoch)`
+    /// must fail here, before any process is touched.
+    fn assert_active_run_lease(&self, run_id: String, lease_epoch: u64) -> Result<(), RpcError> {
+        self.execute(
+            None,
+            ChangeKind::None,
+            |_| Vec::new(),
+            move |repository| {
+                repository
+                    .assert_run_worktree_lease(&run_id, lease_epoch, now_millis())
+                    .map(|_| ())
+            },
+        )
+    }
+
+    /// Stop the run after a Worker failed to terminate, without releasing its
+    /// worktree lease. The old process may still be writing; releasing the lease
+    /// would let another Worker acquire the same worktree and double-write it.
+    /// A retry of `workflow.pause` with the current epoch terminates the Worker
+    /// and releases the lease.
+    fn pause_workflow_keeping_lease(&self, run_id: String, lease_epoch: u64) {
+        let _ = self.execute(
+            None,
+            ChangeKind::Workflow,
+            |result: &WorkflowTransitionResult| result.comms.clone(),
+            move |repository| {
+                repository.pause_workflow_keeping_lease(
+                    &run_id,
+                    lease_epoch,
+                    "WORKER_TERMINATION_FAILED",
+                    now_millis(),
+                )
+            },
+        );
+    }
+
+    /// Public `workflow.pause` RPC path. It first proves the caller still owns
+    /// the active lease for this run and epoch, then terminates every Worker of
+    /// the run, and only then pauses and releases the lease. When termination
+    /// fails the run is marked Paused but the lease is kept, so no second Worker
+    /// can enter the worktree while the old one is alive; retrying with the same
+    /// epoch completes the pause and releases the lease.
     pub(crate) fn pause_workflow_rpc(
         &self,
         run_id: String,
         lease_epoch: u64,
         reason: String,
     ) -> Result<WorkflowTransitionResult, RpcError> {
+        self.assert_active_run_lease(run_id.clone(), lease_epoch)?;
         if !self.terminate_run_workers(&run_id) {
+            self.pause_workflow_keeping_lease(run_id, lease_epoch);
             return Err(protocol::error(
                 "WORKER_TERMINATION_FAILED",
-                "旧 Worker 未能可靠终止，运行尚未暂停且租约仍保留，请重试",
+                "旧 Worker 未能可靠终止，运行已暂停但租约仍保留，请重试",
                 true,
             ));
         }
@@ -362,16 +401,16 @@ impl BoardService {
             true
         };
         if should_terminate && !workers_terminated {
+            // The approval decision already committed (approve bumped the lease
+            // epoch and set the run Running). Keep the run Paused with that
+            // lease still held: releasing it while the old Worker is alive would
+            // allow a second writer on the same worktree.
             if approve && !result.duplicate && self.workflow_runtime_enabled {
-                let _ = self.pause_workflow(
-                    result.run.id.clone(),
-                    result.lease_epoch,
-                    "WORKER_TERMINATION_FAILED".into(),
-                );
+                self.pause_workflow_keeping_lease(result.run.id.clone(), result.lease_epoch);
             }
             return Err(protocol::error(
                 "WORKER_TERMINATION_FAILED",
-                "旧 Worker 未能可靠终止，保留租约以便恢复",
+                "旧 Worker 未能可靠终止，运行已暂停且租约仍保留，请重试",
                 true,
             ));
         }
@@ -416,14 +455,13 @@ impl BoardService {
         )?;
         if result.created && interrupt {
             if !self.terminate_run_workers(&run_id) {
-                let _ = self.pause_workflow(
-                    result.run.id.clone(),
-                    result.lease_epoch,
-                    "WORKER_TERMINATION_FAILED".into(),
-                );
+                // Interjection already bumped the lease epoch. Pause the run but
+                // keep that lease held so the still-alive old Worker cannot get
+                // a second writer alongside it.
+                self.pause_workflow_keeping_lease(result.run.id.clone(), result.lease_epoch);
                 return Err(protocol::error(
                     "WORKER_TERMINATION_FAILED",
-                    "旧 Worker 未能可靠终止，已暂停运行以便恢复",
+                    "旧 Worker 未能可靠终止，运行已暂停且租约仍保留，请重试",
                     true,
                 ));
             }

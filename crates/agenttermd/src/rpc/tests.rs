@@ -608,7 +608,33 @@ fn approved_approval_pauses_and_does_not_spawn_second_worker_when_termination_fa
         run.pause_reason.as_deref(),
         Some("WORKER_TERMINATION_FAILED")
     );
+    let approved_epoch = pending_epoch + 1;
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .assert_worktree_lease("worktree-approved-termination", &run_id, approved_epoch, 0)
+        .expect("the bumped lease must remain while the old worker is still alive");
     board.unregister_worker(&worker_key);
+    let paused = board_request(
+        &board,
+        protocol::WORKFLOW_PAUSE,
+        json!({
+            "runId": run_id,
+            "leaseEpoch": approved_epoch,
+            "reason": "CLEANUP_AFTER_APPROVAL"
+        }),
+    );
+    assert!(paused.error.is_none(), "{:?}", paused.error);
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .assert_worktree_lease("worktree-approved-termination", &run_id, approved_epoch, 0,)
+            .is_err(),
+        "retrying workflow.pause with the current epoch must release the retained lease"
+    );
 }
 fn pause_test_run(label: &str) -> (BoardService, String, u64, String) {
     let (_root, board) = board_fixture(label);
@@ -778,7 +804,11 @@ fn workflow_pause_refuses_to_release_the_lease_when_a_worker_cannot_be_terminate
         .list_bot_comms(&BotCommsQuery::default())
         .unwrap();
     let run = snapshot.runs.iter().find(|run| run.id == run_id).unwrap();
-    assert_eq!(run.status, WorkflowRunStatus::Running);
+    assert_eq!(run.status, WorkflowRunStatus::Paused);
+    assert_eq!(
+        run.pause_reason.as_deref(),
+        Some("WORKER_TERMINATION_FAILED")
+    );
 
     board.unregister_worker(&worker_key);
     drop(worker);
@@ -793,6 +823,86 @@ fn workflow_pause_refuses_to_release_the_lease_when_a_worker_cannot_be_terminate
             .assert_worktree_lease(&worktree_id, &run_id, lease_epoch, 0)
             .is_err()
     );
+    board.shutdown();
+}
+
+#[test]
+fn workflow_pause_with_stale_lease_epoch_does_not_terminate_new_epoch_workers() {
+    let (board, run_id, old_epoch, worktree_id) = pause_test_run("pause-stale-epoch");
+    let interjected = board_request(
+        &board,
+        protocol::WORKFLOW_INTERJECT,
+        json!({
+            "runId": run_id,
+            "instruction": "steer the run",
+            "mode": "INTERRUPT_AND_STEER",
+            "idempotencyKey": "pause-stale-epoch-interject",
+            "leaseEpoch": old_epoch,
+            "now": super::now_millis()
+        }),
+    );
+    assert!(interjected.error.is_none(), "{:?}", interjected.error);
+    let new_epoch = old_epoch + 1;
+    assert_eq!(
+        interjected.result.unwrap()["value"]["leaseEpoch"].as_u64(),
+        Some(new_epoch)
+    );
+
+    let worker = spawn_pause_sleeper();
+    let worker_key = format!("{run_id}:loop-1:epoch-{new_epoch}:coder");
+    board.register_worker(worker_key.clone(), std::sync::Arc::clone(&worker));
+
+    let stale = board_request(
+        &board,
+        protocol::WORKFLOW_PAUSE,
+        json!({
+            "runId": run_id,
+            "leaseEpoch": old_epoch,
+            "reason": "STALE_CALLER"
+        }),
+    );
+    let error = stale.error.expect("a stale lease epoch must be rejected");
+    assert_eq!(error.code, "ERR_STALE_LEASE");
+    assert!(
+        board.workers.lock().unwrap().contains_key(&worker_key),
+        "a stale workflow.pause must not terminate the new epoch Worker"
+    );
+    assert!(
+        worker.lock().unwrap().try_wait().unwrap().is_none(),
+        "the new epoch Worker must still be running"
+    );
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .assert_worktree_lease(&worktree_id, &run_id, new_epoch, 0)
+        .expect("the new epoch lease must remain active");
+    let snapshot = board
+        .repository
+        .lock()
+        .unwrap()
+        .list_bot_comms(&BotCommsQuery::default())
+        .unwrap();
+    let run = snapshot.runs.iter().find(|run| run.id == run_id).unwrap();
+    assert_eq!(run.status, WorkflowRunStatus::Running);
+
+    let missing = board_request(
+        &board,
+        protocol::WORKFLOW_PAUSE,
+        json!({
+            "runId": "run-does-not-exist",
+            "leaseEpoch": new_epoch,
+            "reason": "MISSING_RUN"
+        }),
+    );
+    assert_eq!(
+        missing.error.expect("an unknown run must be rejected").code,
+        "NOT_FOUND"
+    );
+    assert!(board.workers.lock().unwrap().contains_key(&worker_key));
+
+    board.unregister_worker(&worker_key);
+    let _ = worker.lock().unwrap().terminate();
     board.shutdown();
 }
 
