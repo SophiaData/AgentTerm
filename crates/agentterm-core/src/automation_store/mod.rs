@@ -900,6 +900,27 @@ impl SqliteBoardRepository {
         Ok(comm)
     }
 
+    /// Full-store preconditions for `workflow.dispatch`: how many runs are
+    /// currently RUNNING across all rows, and whether `issue_id` already has an
+    /// active run (QUEUED / RUNNING / WAITING_APPROVAL). `list_bot_comms` is
+    /// bounded to the newest rows for display, so dispatch decisions must not
+    /// read its truncated snapshot.
+    pub fn workflow_dispatch_counts(
+        &self,
+        issue_id: &str,
+    ) -> Result<(usize, bool), RepositoryError> {
+        validate_nonempty(issue_id, "issue_id")?;
+        let connection = self.connection_guard()?;
+        let running: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM workflow_runs WHERE status = 'RUNNING'",
+            [],
+            |row| row.get(0),
+        )?;
+        let running = usize::try_from(running.max(0)).unwrap_or(usize::MAX);
+        let already_active = read_active_run_for_issue(&connection, issue_id)?.is_some();
+        Ok((running, already_active))
+    }
+
     pub fn list_bot_comms(
         &self,
         query: &BotCommsQuery,

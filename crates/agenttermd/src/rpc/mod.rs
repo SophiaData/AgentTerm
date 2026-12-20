@@ -175,6 +175,13 @@ impl BoardService {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_max_concurrent_workers(&mut self, limit: usize) {
+        Arc::get_mut(&mut self.inner)
+            .expect("a test board must be uniquely owned to change its limits")
+            .max_concurrent_workers = limit;
+    }
+
     fn open_with_runtime(
         database_path: &Path,
         legacy_path: &Path,

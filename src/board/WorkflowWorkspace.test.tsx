@@ -507,6 +507,154 @@ describe("WorkflowWorkspace", () => {
     ]);
   });
 
+  it("blocks a same-frame double click on lease retry before React disables the button", async () => {
+    const pauseCalls: unknown[] = [];
+    const pending: Array<(value: unknown) => void> = [];
+    const original = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "bot_comms_list") {
+          return Promise.resolve({
+            ...automation,
+            leases: [
+              {
+                worktreeId: "worktree-1",
+                issueId: "task-1",
+                runId: "run-1",
+                leaseEpoch: 5,
+                ownerRole: "CODER",
+                daemonInstanceId: "daemon-test",
+                childPid: 4321,
+                childStartTs: 1,
+                acquiredAt: 1,
+                heartbeatAt: 2,
+                expiresAt: 9_999_999_999_999,
+              },
+            ],
+            runs: [
+              {
+                ...automation.runs[0],
+                status: "PAUSED",
+                pauseReason: "WORKER_TERMINATION_FAILED",
+              },
+            ],
+          });
+        }
+        if (command === "workflow_pause") {
+          pauseCalls.push(args);
+          return new Promise((resolve) => {
+            pending.push(resolve);
+          });
+        }
+        return original?.(command, args) ?? Promise.resolve(null);
+      },
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    expect(await screen.findByText("保留租约告警")).toBeTruthy();
+    const button = screen.getByRole("button", {
+      name: "重试停止并释放租约",
+    }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+
+    act(() => {
+      fireEvent.click(button);
+      fireEvent.click(button);
+    });
+
+    expect(pauseCalls).toHaveLength(1);
+    expect(button.disabled).toBe(true);
+    expect(button.textContent).toBe("重试中…");
+    await act(async () => {
+      pending[0]({ run: automation.runs[0], lease: {} });
+    });
+    expect(
+      await screen.findByText("已停止 Worker 并释放运行 run-1 的租约"),
+    ).toBeTruthy();
+    expect(pauseCalls).toHaveLength(1);
+  });
+
+  it("disables every retained-lease retry row but only marks the clicked row as retrying", async () => {
+    const pauseCalls: unknown[] = [];
+    const pending: Array<(value: unknown) => void> = [];
+    const original = mocks.invoke.getMockImplementation();
+    const retainedLease = (runId: string) => ({
+      worktreeId: "worktree-1",
+      issueId: "task-1",
+      runId,
+      leaseEpoch: 5,
+      ownerRole: "CODER",
+      daemonInstanceId: "daemon-test",
+      childPid: 4321,
+      childStartTs: 1,
+      acquiredAt: 1,
+      heartbeatAt: 2,
+      expiresAt: 9_999_999_999_999,
+    });
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "bot_comms_list") {
+          return Promise.resolve({
+            ...automation,
+            leases: [retainedLease("run-1"), retainedLease("run-2")],
+            runs: [
+              {
+                ...automation.runs[0],
+                status: "PAUSED",
+                pauseReason: "WORKER_TERMINATION_FAILED",
+              },
+              {
+                ...automation.runs[0],
+                id: "run-2",
+                status: "PAUSED",
+                pauseReason: "WORKER_TERMINATION_FAILED",
+              },
+            ],
+          });
+        }
+        if (command === "workflow_pause") {
+          pauseCalls.push(args);
+          return new Promise((resolve) => {
+            pending.push(resolve);
+          });
+        }
+        return original?.(command, args) ?? Promise.resolve(null);
+      },
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole("button", { name: "重试停止并释放租约" }),
+      ).toHaveLength(2),
+    );
+    const buttons = screen.getAllByRole("button", {
+      name: "重试停止并释放租约",
+    }) as HTMLButtonElement[];
+    act(() => {
+      fireEvent.click(buttons[0]);
+    });
+    expect(pauseCalls).toHaveLength(1);
+    expect(buttons[0].disabled).toBe(true);
+    expect(buttons[1].disabled).toBe(true);
+    expect(buttons[0].textContent).toBe("重试中…");
+    expect(buttons[1].textContent).toBe("重试停止并释放租约");
+    await act(async () => {
+      pending[0]({ run: automation.runs[0], lease: {} });
+    });
+    expect(
+      await screen.findByText("已停止 Worker 并释放运行 run-1 的租约"),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        (
+          screen.getAllByRole("button", {
+            name: "重试停止并释放租约",
+          })[0] as HTMLButtonElement
+        ).disabled,
+      ).toBe(false),
+    );
+    expect(pauseCalls).toHaveLength(1);
+  });
+
   it("reports a deep-linked run that is missing from the loaded automation list", async () => {
     render(
       <WorkflowWorkspace

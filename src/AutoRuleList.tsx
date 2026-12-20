@@ -140,8 +140,9 @@ export default function AutoRuleList({
                     </span>
                     {summary?.degraded ? (
                       <span className="autopilot-rule-degraded-note">
-                        （Workflow 运行超过 {AUTOPILOT_RUN_LOOKUP_LIMIT}{" "}
-                        条，已降级为调度记录）
+                        {summary.source === "scheduled"
+                          ? `（Workflow 运行超过 ${AUTOPILOT_RUN_LOOKUP_LIMIT} 条，已降级为调度记录）`
+                          : `（Workflow 运行超过 ${AUTOPILOT_RUN_LOOKUP_LIMIT} 条，超出查找窗口）`}
                       </span>
                     ) : null}
                     {" · "}

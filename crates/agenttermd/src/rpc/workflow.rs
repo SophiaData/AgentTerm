@@ -81,21 +81,11 @@ impl BoardService {
             ChangeKind::Workflow,
             |result: &WorkflowDispatchResult| result.comms.clone(),
             move |repository| {
-                let snapshot = repository.list_bot_comms(&BotCommsQuery::default())?;
-                let already_active = snapshot.runs.iter().any(|run| {
-                    run.issue_id == request.issue_id
-                        && matches!(
-                            run.status,
-                            WorkflowRunStatus::Queued
-                                | WorkflowRunStatus::Running
-                                | WorkflowRunStatus::WaitingApproval
-                        )
-                });
-                let running = snapshot
-                    .runs
-                    .iter()
-                    .filter(|run| run.status == WorkflowRunStatus::Running)
-                    .count();
+                // Concurrency and idempotency decisions must see every run:
+                // `list_bot_comms` is bounded to the newest 200 rows for
+                // display and would miss an older active run.
+                let (running, already_active) =
+                    repository.workflow_dispatch_counts(&request.issue_id)?;
                 if !already_active && running >= max_workers {
                     return Err(RepositoryError::Limit(
                         "活跃 Coder 已达到全局并发上限".into(),
@@ -420,6 +410,11 @@ impl BoardService {
         lease_epoch: u64,
         reason: String,
     ) -> Result<WorkflowTransitionResult, RpcError> {
+        // Reject an invalid reason before any termination signal is sent; the
+        // storage layer would only refuse it after the Workers were signalled.
+        if reason.trim().is_empty() || reason.len() > 512 || reason.contains('\0') {
+            return Err(protocol::error("INVALID_PARAMS", "reason 无效", false));
+        }
         let expired = match self.assert_active_run_lease(run_id.clone(), lease_epoch) {
             Ok(()) => false,
             Err(error) if error.code == protocol::ERR_STALE_LEASE => {

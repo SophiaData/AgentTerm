@@ -140,6 +140,25 @@ impl BoardService {
         }
     }
 
+    /// Same as `unregister_worker`, but removes the entry only when it still
+    /// points at `child`. A Worker thread that is finishing (exit/timeout)
+    /// must not drop a replacement Worker registered later under the same key.
+    pub(crate) fn unregister_worker_if_same(
+        &self,
+        key: &WorkerKey,
+        child: &Arc<Mutex<crate::process::ManagedChild>>,
+    ) {
+        let mut registry = self.workers.lock().expect("worker registry poisoned");
+        let owns = registry
+            .get(key)
+            .is_some_and(|current| Arc::ptr_eq(current, child));
+        if owns {
+            registry.remove(key);
+            drop(registry);
+            self.emit_runtime_change();
+        }
+    }
+
     pub(crate) fn workers_stopping(&self) -> bool {
         self.worker_stop.load(Ordering::SeqCst)
     }

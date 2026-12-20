@@ -51,6 +51,7 @@ function WorkflowWorkspace({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [focusHint, setFocusHint] = useState<string | null>(null);
   const [leaseRetryRunId, setLeaseRetryRunId] = useState<string | null>(null);
+  const leaseRetryRef = useRef(false);
   const [leaseRetryError, setLeaseRetryError] = useState<{
     runId: string;
     message: string;
@@ -333,7 +334,8 @@ function WorkflowWorkspace({
     run: WorkflowRun,
     lease: WorktreeLease,
   ) {
-    if (leaseRetryRunId) return;
+    if (leaseRetryRef.current) return;
+    leaseRetryRef.current = true;
     setLeaseRetryRunId(run.id);
     setLeaseRetryError(null);
     setFeedback(null);
@@ -352,6 +354,7 @@ function WorkflowWorkspace({
         setLeaseRetryError({ runId: run.id, message: errorText(cause) });
       }
     } finally {
+      leaseRetryRef.current = false;
       if (mountedRef.current) setLeaseRetryRunId(null);
     }
   }
@@ -531,7 +534,8 @@ function WorkflowWorkspace({
                           key={run.id}
                           run={run}
                           retainedLease={retainedLease}
-                          leaseRetryBusy={leaseRetryRunId !== null}
+                          leaseRetryDisabled={leaseRetryRunId !== null}
+                          leaseRetryBusy={leaseRetryRunId === run.id}
                           leaseRetryError={
                             leaseRetryError?.runId === run.id
                               ? leaseRetryError.message
@@ -566,12 +570,14 @@ export default memo(WorkflowWorkspace);
 function WorkflowRunRow({
   run,
   retainedLease,
+  leaseRetryDisabled,
   leaseRetryBusy,
   leaseRetryError,
   onRetryReleaseLease,
 }: {
   run: WorkflowRun;
   retainedLease?: WorktreeLease;
+  leaseRetryDisabled?: boolean;
   leaseRetryBusy?: boolean;
   leaseRetryError?: string | null;
   onRetryReleaseLease?: (run: WorkflowRun, lease: WorktreeLease) => void;
@@ -622,7 +628,7 @@ function WorkflowRunRow({
             type="button"
             className="at-subtle-button"
             aria-label="重试停止并释放租约"
-            disabled={leaseRetryBusy}
+            disabled={leaseRetryDisabled}
             onClick={() => onRetryReleaseLease?.(run, retainedLease)}
           >
             {leaseRetryBusy ? "重试中…" : "重试停止并释放租约"}

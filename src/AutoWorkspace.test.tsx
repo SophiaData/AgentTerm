@@ -1008,6 +1008,64 @@ describe("AutoWorkspace", () => {
       await screen.findByText("最近一次运行：记录超出窗口 · 耗时未知"),
     ).toBeTruthy();
     expect(screen.queryByText("最近一次运行：尚未运行")).toBeNull();
+    expect(
+      screen.getByText("（Workflow 运行超过 200 条，超出查找窗口）"),
+    ).toBeTruthy();
+    expect(screen.queryByText(/已降级为调度记录/)).toBeNull();
+  });
+
+  it("reports an unknown duration when a linked run ends before it starts", async () => {
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "autopilot_list")
+        return Promise.resolve([makeRule({ lastRunId: "run-backwards" })]);
+      if (command === "bot_comms_list")
+        return Promise.resolve({
+          revision: 1,
+          seq: 0,
+          comms: [],
+          policies: [],
+          leases: [],
+          runs: [
+            {
+              id: "run-backwards",
+              status: "DONE",
+              startedAt: 5_000,
+              updatedAt: 4_000,
+            },
+          ],
+          runsTruncated: false,
+        });
+      return Promise.resolve([]);
+    });
+    render(<AutoWorkspace projects={projects} />);
+    expect(
+      await screen.findByText("最近一次运行：已完成 · 耗时未知"),
+    ).toBeTruthy();
+  });
+
+  it("shows an unknown status for a missing lastRunId without truncation", async () => {
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "autopilot_list")
+        return Promise.resolve([makeRule({ lastRunId: "run-missing" })]);
+      if (command === "bot_comms_list")
+        return Promise.resolve({
+          revision: 1,
+          seq: 0,
+          comms: [],
+          policies: [],
+          leases: [],
+          runs: [],
+          runsTruncated: false,
+        });
+      return Promise.resolve([]);
+    });
+    render(<AutoWorkspace projects={projects} />);
+    expect(
+      await screen.findByText("最近一次运行：状态未知 · 耗时未知"),
+    ).toBeTruthy();
+    expect(document.querySelector(".autopilot-rule-degraded-note")).toBeNull();
+    expect(document.querySelector(".autopilot-rule-degraded")).toBeNull();
+    expect(screen.queryByText(/超出查找窗口/)).toBeNull();
   });
 
   it("formats last-run durations across boundary values", () => {
@@ -1023,60 +1081,86 @@ describe("AutoWorkspace", () => {
   });
 
   it("debounces workflow and scheduled events into one three-way refresh", async () => {
-    const handlers: Record<string, () => void> = {};
-    mocks.listen.mockImplementation((event: string, handler: () => void) => {
-      handlers[event] = handler;
-      return Promise.resolve(() => {});
-    });
-    mocks.invoke.mockImplementation((command: string) => {
-      if (command === "bot_comms_list")
-        return Promise.resolve({ runs: [], runsTruncated: false });
-      return Promise.resolve([]);
-    });
-    render(<AutoWorkspace projects={projects} />);
-    await screen.findByText("还没有受控规则");
-    await waitFor(() => expect(countCalls("autopilot_list")).toBe(1));
-    await waitFor(() => expect(countCalls("board_snapshot")).toBe(1));
-    await waitFor(() => expect(countCalls("bot_comms_list")).toBe(1));
+    vi.useFakeTimers();
+    try {
+      const handlers: Record<string, () => void> = {};
+      mocks.listen.mockImplementation((event: string, handler: () => void) => {
+        handlers[event] = handler;
+        return Promise.resolve(() => {});
+      });
+      mocks.invoke.mockImplementation((command: string) => {
+        if (command === "bot_comms_list")
+          return Promise.resolve({ runs: [], runsTruncated: false });
+        return Promise.resolve([]);
+      });
+      render(<AutoWorkspace projects={projects} />);
+      await act(async () => {});
+      expect(screen.getByText("还没有受控规则")).toBeTruthy();
+      expect(countCalls("autopilot_list")).toBe(1);
+      expect(countCalls("board_snapshot")).toBe(1);
+      expect(countCalls("bot_comms_list")).toBe(1);
 
-    await act(async () => {
-      handlers["workflow:changed"]();
-      handlers["scheduled-tasks-changed"]();
-      handlers["workflow:changed"]();
-    });
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(countCalls("autopilot_list")).toBe(1);
-    await waitFor(() => expect(countCalls("autopilot_list")).toBe(2));
-    await waitFor(() => expect(countCalls("board_snapshot")).toBe(2));
-    await waitFor(() => expect(countCalls("bot_comms_list")).toBe(2));
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(countCalls("autopilot_list")).toBe(2);
-    expect(countCalls("board_snapshot")).toBe(2);
-    expect(countCalls("bot_comms_list")).toBe(2);
+      await act(async () => {
+        handlers["workflow:changed"]();
+        handlers["scheduled-tasks-changed"]();
+        handlers["workflow:changed"]();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(119);
+      });
+      expect(countCalls("autopilot_list")).toBe(1);
+      expect(countCalls("board_snapshot")).toBe(1);
+      expect(countCalls("bot_comms_list")).toBe(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(countCalls("autopilot_list")).toBe(2);
+      expect(countCalls("board_snapshot")).toBe(2);
+      expect(countCalls("bot_comms_list")).toBe(2);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(countCalls("autopilot_list")).toBe(2);
+      expect(countCalls("board_snapshot")).toBe(2);
+      expect(countCalls("bot_comms_list")).toBe(2);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
   });
 
   it("clears a pending debounced reload on unmount", async () => {
-    const handlers: Record<string, () => void> = {};
-    const stop = vi.fn();
-    mocks.listen.mockImplementation((event: string, handler: () => void) => {
-      handlers[event] = handler;
-      return Promise.resolve(stop);
-    });
-    const view = render(<AutoWorkspace projects={projects} />);
-    await screen.findByText("还没有受控规则");
-    await waitFor(() => expect(countCalls("autopilot_list")).toBe(1));
-    await waitFor(() => expect(countCalls("board_snapshot")).toBe(1));
-    await waitFor(() => expect(countCalls("bot_comms_list")).toBe(1));
+    vi.useFakeTimers();
+    try {
+      const handlers: Record<string, () => void> = {};
+      const stop = vi.fn();
+      mocks.listen.mockImplementation((event: string, handler: () => void) => {
+        handlers[event] = handler;
+        return Promise.resolve(stop);
+      });
+      const view = render(<AutoWorkspace projects={projects} />);
+      await act(async () => {});
+      expect(screen.getByText("还没有受控规则")).toBeTruthy();
+      expect(countCalls("autopilot_list")).toBe(1);
+      expect(countCalls("board_snapshot")).toBe(1);
+      expect(countCalls("bot_comms_list")).toBe(1);
 
-    await act(async () => {
-      handlers["workflow:changed"]();
-    });
-    view.unmount();
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    expect(countCalls("autopilot_list")).toBe(1);
-    expect(countCalls("board_snapshot")).toBe(1);
-    expect(countCalls("bot_comms_list")).toBe(1);
-    expect(stop).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        handlers["workflow:changed"]();
+      });
+      view.unmount();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(countCalls("autopilot_list")).toBe(1);
+      expect(countCalls("board_snapshot")).toBe(1);
+      expect(countCalls("bot_comms_list")).toBe(1);
+      expect(stop).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
   });
 
   it("clears the project filter when the chosen project disappears after a reload", async () => {

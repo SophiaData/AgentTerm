@@ -1003,7 +1003,7 @@ fn wait_worker(
             .ok()
             .and_then(|mut child| child.try_wait().ok().flatten());
         if let Some(status) = status {
-            service.unregister_worker(key);
+            service.unregister_worker_if_same(key, child);
             return WorkerWait::Exited(status);
         }
         if now_millis() >= wall_deadline {
@@ -1034,7 +1034,7 @@ fn stop_worker_registration(
         }
     };
     if stopped {
-        service.unregister_worker(key);
+        service.unregister_worker_if_same(key, child);
     }
     stopped
 }

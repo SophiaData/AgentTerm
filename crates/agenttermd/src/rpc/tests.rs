@@ -845,6 +845,53 @@ fn workflow_pause_terminates_active_workers_before_releasing_the_lease() {
 }
 
 #[test]
+fn workflow_pause_rejects_a_blank_reason_before_signalling_workers() {
+    let (board, run_id, lease_epoch, worktree_id) = pause_test_run("pause-blank-reason");
+    let worker = spawn_pause_sleeper();
+    let key = worker_key(&run_id, 1, lease_epoch, WorkerRole::Coder);
+    board.register_worker(key.clone(), std::sync::Arc::clone(&worker));
+
+    let rejected = board_request(
+        &board,
+        protocol::WORKFLOW_PAUSE,
+        json!({
+            "runId": run_id,
+            "leaseEpoch": lease_epoch,
+            "reason": "   "
+        }),
+    );
+    let error = rejected
+        .error
+        .expect("a blank pause reason must be rejected");
+    assert_eq!(error.code, "INVALID_PARAMS");
+    assert!(
+        board.workers.lock().unwrap().contains_key(&key),
+        "a blank reason must be rejected before any termination signal is sent"
+    );
+    assert!(
+        worker.lock().unwrap().try_wait().unwrap().is_none(),
+        "a blank reason must not terminate the Worker"
+    );
+    let snapshot = board
+        .list_bot_comms(BotCommsQuery {
+            run_id: Some(run_id.clone()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert_eq!(snapshot.runs[0].status, WorkflowRunStatus::Running);
+    assert_eq!(snapshot.leases.len(), 1);
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .assert_worktree_lease(&worktree_id, &run_id, lease_epoch, 0)
+        .expect("a blank reason must not release the lease");
+    board.unregister_worker(&key);
+    let _ = worker.lock().unwrap().terminate();
+    board.shutdown();
+}
+
+#[test]
 fn workflow_pause_refuses_to_release_the_lease_when_a_worker_cannot_be_terminated() {
     let (board, run_id, lease_epoch, worktree_id) = pause_test_run("pause-refuses");
     let worker = spawn_pause_sleeper();
@@ -1000,6 +1047,11 @@ fn workflow_pause_releases_an_expired_retained_lease_for_the_same_epoch() {
         "the retained lease must be expired for this test: {retained:?}"
     );
 
+    let worker = spawn_pause_sleeper();
+    let key = worker_key(&run_id, 1, lease_epoch, WorkerRole::Coder);
+    board.register_worker(key.clone(), std::sync::Arc::clone(&worker));
+    assert_eq!(board.runtime_status().unwrap().active_workers, 1);
+
     let retried = board_request(
         &board,
         protocol::WORKFLOW_PAUSE,
@@ -1014,6 +1066,24 @@ fn workflow_pause_releases_an_expired_retained_lease_for_the_same_epoch() {
         .result
         .expect("the same-epoch retry returns a transition");
     assert_eq!(result["kind"], "WorkflowPaused");
+    {
+        let workers = board.workers.lock().unwrap();
+        assert!(
+            !workers.contains_key(&key),
+            "the matching same-epoch Worker must be unregistered by the expired retry"
+        );
+    }
+    assert_eq!(board.runtime_status().unwrap().active_workers, 0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match worker.lock().unwrap().try_wait().unwrap() {
+            Some(_) => break,
+            None if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            None => panic!("the expired retry must terminate the matching Worker"),
+        }
+    }
 
     let after = board
         .list_bot_comms(BotCommsQuery {
@@ -1060,6 +1130,10 @@ fn workflow_pause_rejects_a_mismatched_or_taken_over_lease_after_expiry() {
         .heartbeat_worktree_lease(&worktree_id, &run_id, lease_epoch, 0, 0)
         .unwrap();
 
+    let old_worker = spawn_pause_sleeper();
+    let old_key = worker_key(&run_id, 1, lease_epoch, WorkerRole::Coder);
+    board.register_worker(old_key.clone(), std::sync::Arc::clone(&old_worker));
+
     let wrong_epoch = board_request(
         &board,
         protocol::WORKFLOW_PAUSE,
@@ -1094,6 +1168,14 @@ fn workflow_pause_rejects_a_mismatched_or_taken_over_lease_after_expiry() {
         snapshot.runs[0].pause_reason.as_deref(),
         Some("WORKER_TERMINATION_FAILED")
     );
+    assert!(
+        board.workers.lock().unwrap().contains_key(&old_key),
+        "a mismatched epoch must not unregister the old epoch Worker"
+    );
+    assert!(
+        old_worker.lock().unwrap().try_wait().unwrap().is_none(),
+        "a mismatched epoch must not terminate the old epoch Worker"
+    );
 
     // Another run takes over the same worktree after the retained lease expired.
     let takeover = board
@@ -1116,6 +1198,12 @@ fn workflow_pause_rejects_a_mismatched_or_taken_over_lease_after_expiry() {
     assert!(takeover.created);
     let takeover_epoch = takeover.lease.lease_epoch;
     assert!(takeover_epoch > lease_epoch);
+    let takeover_worker = spawn_pause_sleeper();
+    let takeover_key = worker_key("run-takeover", 1, takeover_epoch, WorkerRole::Coder);
+    board.register_worker(
+        takeover_key.clone(),
+        std::sync::Arc::clone(&takeover_worker),
+    );
 
     let stale_run = board_request(
         &board,
@@ -1132,6 +1220,30 @@ fn workflow_pause_rejects_a_mismatched_or_taken_over_lease_after_expiry() {
             .expect("an old run must not release another run's lease")
             .code,
         "ERR_STALE_LEASE"
+    );
+    {
+        let workers = board.workers.lock().unwrap();
+        assert!(
+            workers.contains_key(&old_key),
+            "a stale pause must not unregister the old epoch Worker"
+        );
+        assert!(
+            workers.contains_key(&takeover_key),
+            "a stale pause must not unregister the new owner's Worker"
+        );
+    }
+    assert!(
+        old_worker.lock().unwrap().try_wait().unwrap().is_none(),
+        "a stale pause must not terminate the old epoch Worker"
+    );
+    assert!(
+        takeover_worker
+            .lock()
+            .unwrap()
+            .try_wait()
+            .unwrap()
+            .is_none(),
+        "a stale pause must not terminate the new owner's Worker"
     );
     let old_view = board
         .list_bot_comms(BotCommsQuery {
@@ -1160,6 +1272,10 @@ fn workflow_pause_rejects_a_mismatched_or_taken_over_lease_after_expiry() {
     assert_eq!(takeover_view.leases.len(), 1);
     assert_eq!(takeover_view.leases[0].run_id, "run-takeover");
     assert_eq!(takeover_view.leases[0].lease_epoch, takeover_epoch);
+    board.unregister_worker(&old_key);
+    board.unregister_worker(&takeover_key);
+    let _ = old_worker.lock().unwrap().terminate();
+    let _ = takeover_worker.lock().unwrap().terminate();
     board.shutdown();
 }
 
@@ -1286,6 +1402,243 @@ fn list_bot_comms_reports_run_truncation_and_honours_run_filters() {
     assert_eq!(filtered_by_run.leases[0].run_id, "run-window-204");
     assert_eq!(filtered_by_run.runs.len(), 1);
     assert_eq!(filtered_by_run.runs[0].id, "run-window-204");
+    board.shutdown();
+}
+
+#[test]
+fn workflow_dispatch_counts_active_runs_beyond_the_bounded_snapshot_window() {
+    let (_root, mut board) = board_fixture("dispatch-window");
+    board.set_max_concurrent_workers(1);
+    let mut task = new_task("project");
+    task.id = "task-dispatch-window".into();
+    board.repository.lock().unwrap().create_task(&task).unwrap();
+    for worktree_id in ["worktree-dispatch-window", "worktree-dispatch-history"] {
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .attach_worktree(&WorktreeRecord {
+                id: worktree_id.into(),
+                task_id: "task-dispatch-window".into(),
+                path: format!("/tmp/{worktree_id}"),
+                branch: worktree_id.into(),
+                writer_lease_id: None,
+                archived: false,
+            })
+            .unwrap();
+    }
+    let dispatch_request = |issue_id: &str, worktree_id: &str, now: u64| {
+        json!({
+            "dispatch": {
+                "issueId": issue_id,
+                "taskId": "task-dispatch-window",
+                "worktreeId": worktree_id,
+                "daemonInstanceId": "daemon-test",
+                "now": now
+            }
+        })
+    };
+    let base_now = super::now_millis();
+    let hidden_issue = "issue-hidden-active";
+    let hidden = board_request(
+        &board,
+        protocol::WORKFLOW_DISPATCH,
+        dispatch_request(hidden_issue, "worktree-dispatch-window", base_now),
+    );
+    assert!(hidden.error.is_none(), "{:?}", hidden.error);
+    let hidden_value = hidden.result.unwrap()["value"].clone();
+    assert_eq!(hidden_value["created"], true);
+    let hidden_run_id = hidden_value["run"]["id"].as_str().unwrap().to_owned();
+
+    // 205 newer finished runs (on a second worktree, so the hidden run keeps
+    // its lease row) push the still-RUNNING run out of the newest-200 window.
+    for index in 0..205_u64 {
+        let now = base_now + (index + 1) * 40_000;
+        let run_id = format!("run-dispatch-history-{index:03}");
+        let dispatched = board
+            .repository
+            .lock()
+            .unwrap()
+            .dispatch_workflow(&WorkflowDispatch {
+                run_id: run_id.clone(),
+                issue_id: format!("issue-dispatch-history-{index:03}"),
+                task_id: "task-dispatch-window".into(),
+                worktree_id: "worktree-dispatch-history".into(),
+                daemon_instance_id: "daemon-test".into(),
+                budgets: agentterm_core::automation::WorkflowBudgets::default(),
+                initial_instruction: None,
+                child_pid: None,
+                child_start_ts: None,
+                now,
+            })
+            .unwrap();
+        assert!(dispatched.created, "{run_id}");
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .pause_workflow(
+                &run_id,
+                dispatched.lease.lease_epoch,
+                "DISPATCH_TEST_HISTORY",
+                now,
+            )
+            .unwrap();
+    }
+
+    let window = board.list_bot_comms(BotCommsQuery::default()).unwrap();
+    assert!(window.runs_truncated);
+    assert_eq!(window.runs.len(), 200);
+    assert!(
+        window.runs.iter().all(|run| run.id != hidden_run_id),
+        "the RUNNING run must be outside the newest-200 window for this test"
+    );
+    assert!(
+        window
+            .runs
+            .iter()
+            .all(|run| run.status == WorkflowRunStatus::Paused),
+        "the bounded snapshot must not show the hidden RUNNING run"
+    );
+    assert_eq!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_dispatch_counts(hidden_issue)
+            .unwrap(),
+        (1, true),
+        "dispatch counts cover the whole repository, not the UI window"
+    );
+
+    // The hidden RUNNING run still counts toward max_concurrent_workers (1),
+    // although the bounded snapshot reports zero running runs.
+    let capped = board_request(
+        &board,
+        protocol::WORKFLOW_DISPATCH,
+        dispatch_request(
+            "issue-dispatch-new",
+            "worktree-dispatch-history",
+            base_now + 206 * 40_000,
+        ),
+    );
+    assert_eq!(
+        capped
+            .error
+            .expect("a hidden RUNNING run must exhaust the concurrency cap")
+            .code,
+        "LIMIT_EXCEEDED"
+    );
+
+    // A visible RUNNING run brings the bounded snapshot to its cap, while the
+    // same-issue active run is still only visible to the full-store counts.
+    let visible = board
+        .repository
+        .lock()
+        .unwrap()
+        .dispatch_workflow(&WorkflowDispatch {
+            run_id: "run-dispatch-visible".into(),
+            issue_id: "issue-dispatch-visible".into(),
+            task_id: "task-dispatch-window".into(),
+            worktree_id: "worktree-dispatch-history".into(),
+            daemon_instance_id: "daemon-test".into(),
+            budgets: agentterm_core::automation::WorkflowBudgets::default(),
+            initial_instruction: None,
+            child_pid: None,
+            child_start_ts: None,
+            now: base_now + 207 * 40_000,
+        })
+        .unwrap();
+    assert!(visible.created);
+    let window = board.list_bot_comms(BotCommsQuery::default()).unwrap();
+    assert_eq!(window.runs.len(), 200);
+    assert!(window.runs.iter().all(|run| run.id != hidden_run_id));
+    assert_eq!(
+        window
+            .runs
+            .iter()
+            .filter(|run| run.status == WorkflowRunStatus::Running)
+            .count(),
+        1,
+        "only the visible RUNNING run is inside the bounded snapshot"
+    );
+    assert_eq!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_dispatch_counts(hidden_issue)
+            .unwrap(),
+        (2, true)
+    );
+
+    // Idempotent re-dispatch of the hidden active issue must return the
+    // existing run (created: false), not be rejected by the concurrency cap.
+    let retried = board_request(
+        &board,
+        protocol::WORKFLOW_DISPATCH,
+        dispatch_request(
+            hidden_issue,
+            "worktree-dispatch-window",
+            base_now + 208 * 40_000,
+        ),
+    );
+    assert!(retried.error.is_none(), "{:?}", retried.error);
+    let retried_value = retried.result.unwrap()["value"].clone();
+    assert_eq!(retried_value["created"], false);
+    assert_eq!(
+        retried_value["run"]["id"].as_str(),
+        Some(hidden_run_id.as_str())
+    );
+    assert_eq!(retried_value["run"]["status"], "RUNNING");
+
+    let hidden_view = board
+        .list_bot_comms(BotCommsQuery {
+            run_id: Some(hidden_run_id.clone()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert_eq!(hidden_view.runs.len(), 1);
+    assert_eq!(hidden_view.runs[0].status, WorkflowRunStatus::Running);
+
+    // A visible active issue is idempotent for the same reason.
+    let visible_retry = board_request(
+        &board,
+        protocol::WORKFLOW_DISPATCH,
+        dispatch_request(
+            "issue-dispatch-visible",
+            "worktree-dispatch-history",
+            base_now + 209 * 40_000,
+        ),
+    );
+    assert!(visible_retry.error.is_none(), "{:?}", visible_retry.error);
+    assert_eq!(visible_retry.result.unwrap()["value"]["created"], false);
+    board.shutdown();
+}
+
+#[test]
+fn worker_unregistration_only_removes_the_same_child_registration() {
+    let (_root, board) = board_fixture("worker-unregister-identity");
+    let first = spawn_pause_sleeper();
+    let replacement = spawn_pause_sleeper();
+    let key = worker_key("run-registry-identity", 1, 7, WorkerRole::Coder);
+    board.register_worker(key.clone(), std::sync::Arc::clone(&first));
+    board.register_worker(key.clone(), std::sync::Arc::clone(&replacement));
+    board.unregister_worker_if_same(&key, &first);
+    assert!(
+        board
+            .workers
+            .lock()
+            .unwrap()
+            .get(&key)
+            .is_some_and(|current| std::sync::Arc::ptr_eq(current, &replacement)),
+        "an old thread must not unregister a replacement Worker at the same key"
+    );
+    assert_eq!(board.runtime_status().unwrap().active_workers, 1);
+    board.unregister_worker_if_same(&key, &replacement);
+    assert_eq!(board.runtime_status().unwrap().active_workers, 0);
+    let _ = first.lock().unwrap().terminate();
+    let _ = replacement.lock().unwrap().terminate();
     board.shutdown();
 }
 
