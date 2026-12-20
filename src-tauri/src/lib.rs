@@ -1,4 +1,5 @@
 mod acp;
+mod autopilot;
 mod daemon_client;
 mod journal;
 mod project_files;
@@ -136,6 +137,11 @@ pub fn run() {
             task_board::thread_handoff_create,
             task_board::thread_handoff_list,
             task_board::orchestrator_plan,
+            autopilot::autopilot_list,
+            autopilot::autopilot_create,
+            autopilot::autopilot_update,
+            autopilot::autopilot_set_enabled,
+            autopilot::autopilot_dry_run,
             task_commands::request_stop_controlled_task,
             task_commands::preview_task_artifact,
             scheduled_tasks::list_scheduled_tasks,

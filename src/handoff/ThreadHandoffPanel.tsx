@@ -91,6 +91,7 @@ export default function ThreadHandoffPanel({
     handoffId: string;
     copied: boolean;
   } | null>(null);
+  const mountedRef = useRef(true);
   // A handoff draft keeps one idempotency key across retries; editing a field,
   // switching the run or succeeding clears it so the next draft is new.
   const draftKeyRef = useRef<string | null>(null);
@@ -109,6 +110,12 @@ export default function ThreadHandoffPanel({
     } finally {
       setLoading(false);
     }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -155,6 +162,7 @@ export default function ThreadHandoffPanel({
 
   async function copyHandoff(item: ThreadHandoff) {
     const copied = await copyToClipboard(handoffMarkdown(item));
+    if (!mountedRef.current) return;
     setCopyStatus({ handoffId: item.handoffId, copied });
   }
 

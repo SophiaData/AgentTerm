@@ -61,6 +61,7 @@ import { isImeComposing } from "./keyboard";
 import { useRuntimeStatus } from "./runtime/useRuntimeStatus";
 import RuntimeInspector from "./runtime/RuntimeInspector";
 import AskOrchestrator from "./orchestrator/AskOrchestrator";
+import AutoWorkspace from "./AutoWorkspace";
 
 import { emptyPlan } from "./workbenchState";
 
@@ -1665,21 +1666,7 @@ function DesktopApp() {
         <InboxWorkspace onOpenWorkflow={() => setActiveSpace("workflow")} />
       ) : null}
       {activeSpace === "auto" ? (
-        <section className="at-space" aria-labelledby="auto-space-title">
-          <div className="at-space-heading">
-            <div>
-              <span className="at-kicker">Automation · v2.1</span>
-              <h1 id="auto-space-title">Auto</h1>
-            </div>
-          </div>
-          <div className="at-empty-state">
-            <strong>自动化将在 v2.1 接入</strong>
-            <p>
-              这里将承载定时、事件触发与运行历史。v2.0
-              先完成五区壳层和视觉基线， 不展示尚未接通的规则或假开关。
-            </p>
-          </div>
-        </section>
+        <AutoWorkspace projects={projects.projects} />
       ) : null}
       {taskNotice || updateNotice ? (
         <div className="workspace-notices">

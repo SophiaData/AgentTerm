@@ -503,13 +503,20 @@ pub fn thread_handoff_create(
 
 fn thread_handoff_list_scoped(
     query: ThreadHandoffQuery,
-    ensure_project: impl FnOnce(&str) -> Result<(), String>,
+    mut ensure_project: impl FnMut(&str) -> Result<(), String>,
     call: impl FnOnce(serde_json::Value) -> Result<ThreadHandoffList, String>,
 ) -> Result<ThreadHandoffList, String> {
+    let scoped_to_run = query.run_id.as_deref().is_some_and(|run_id| !run_id.is_empty());
     if let Some(run_id) = query.run_id.as_deref().filter(|run_id| !run_id.is_empty()) {
         ensure_project(run_id)?;
     }
-    call(serde_json::to_value(query).map_err(|error| error.to_string())?)
+    let mut snapshot = call(serde_json::to_value(query).map_err(|error| error.to_string())?)?;
+    if !scoped_to_run {
+        snapshot
+            .items
+            .retain(|item| ensure_project(&item.run_id).is_ok());
+    }
+    Ok(snapshot)
 }
 
 #[tauri::command(async)]
@@ -731,19 +738,39 @@ mod tests {
         assert!(error.contains("项目未登记"), "{error}");
         assert!(!queried);
 
-        let mut ensured_without_run = false;
-        thread_handoff_list_scoped(
+        let handoff = |run_id: &str| ThreadHandoff {
+            comm: BotComm {
+                comm_id: format!("comm-{run_id}"),
+                run_id: run_id.into(),
+                issue_id: "issue".into(),
+                from_actor: "SYSTEM".into(),
+                to_actor: "HUMAN".into(),
+                edge_type: agentterm_core::automation::BotCommEdgeType::Handoff,
+                loop_index: 1,
+                delivery_status: agentterm_core::automation::BotCommDeliveryStatus::Delivered,
+                idempotency_key: format!("key-{run_id}"),
+                payload_json: "{}".into(),
+                created_at: 0,
+                delivered_at: Some(0),
+            },
+            handoff_id: format!("handoff-{run_id}"), run_id: run_id.into(), issue_id: "issue".into(),
+            task_title: "task".into(), worktree_id: "worktree".into(), worktree_path: "/tmp".into(),
+            branch: "main".into(), checkpoint_ref: None, checkpoint_commit: None,
+            reviewer_decision: None, reviewer_summary: None, goal: "goal".into(), constraints: vec![],
+            from_actor: "SYSTEM".into(), to_actor: "HUMAN".into(), created_at: 0,
+        };
+        let filtered = thread_handoff_list_scoped(
             ThreadHandoffQuery::default(),
-            |_| {
-                ensured_without_run = true;
-                Ok(())
+            |run_id| {
+                if run_id == "run-registered" { Ok(()) } else { Err("项目未登记".into()) }
             },
             |params| {
                 assert!(params["runId"].is_null());
-                Ok(ThreadHandoffList::default())
+                Ok(ThreadHandoffList { revision: 1, items: vec![handoff("run-registered"), handoff("run-missing")] })
             },
         )
         .unwrap();
-        assert!(!ensured_without_run);
+        assert_eq!(filtered.items.len(), 1);
+        assert_eq!(filtered.items[0].run_id, "run-registered");
     }
 }

@@ -170,7 +170,7 @@ export default function RuntimeInspector({
                   <button
                     type="button"
                     className="at-subtle-button at-runtime-limit-clear"
-                    disabled={clearing === limit.provider}
+                    disabled={clearing !== null}
                     onClick={() => void clearRateLimit(limit.provider)}
                   >
                     {clearing === limit.provider ? "清除中…" : "清除限流"}

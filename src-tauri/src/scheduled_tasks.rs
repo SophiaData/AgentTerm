@@ -163,7 +163,6 @@ impl Scheduler {
         Ok(task)
     }
 
-    #[cfg(test)]
     pub fn update(&self, id: &str, draft: ScheduledTaskDraft) -> Result<ScheduledTask, String> {
         let mut inner = self.lock()?;
         load_if_configured(&mut inner)?;
@@ -475,7 +474,7 @@ fn normalize_draft(
         Some(value) => Some(clean_token(value, "来源会话", 160)?),
         None => existing.and_then(|task| task.source_session_id.clone()),
     };
-    if !matches!(draft.tool_id.as_str(), "claude" | "codex" | "agy") {
+    if !matches!(draft.tool_id.as_str(), "claude" | "codex" | "agy" | "autopilot") {
         return Err("请选择 Claude Code、Codex 或 Agy".into());
     }
     validate_schedule(&draft.schedule)?;
@@ -816,6 +815,9 @@ fn failed_run(message: &str) -> ScheduledRun {
 }
 
 fn run_process(task: &ScheduledTask, cancel: &AtomicBool) -> Result<(i32, String), String> {
+    if task.tool_id == "autopilot" {
+        return run_autopilot(task, cancel);
+    }
     let binary = resolve_tool(&task.tool_id)?;
     let cwd = normalize_project_dir(&task.project_path)?;
     let (program, mut args) = command_for_tool(&binary, &task.tool_id, task.model.as_deref())?;
@@ -835,6 +837,88 @@ fn run_process(task: &ScheduledTask, cancel: &AtomicBool) -> Result<(i32, String
         captured.exit_code,
         trim_output(&String::from_utf8_lossy(&captured.output)),
     ))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AutopilotPayload {
+    pub project_id: String,
+    pub prompt: String,
+    pub max_loops: u32,
+    pub max_wall_secs: u64,
+    pub concurrency_limit: usize,
+}
+
+fn run_autopilot(task: &ScheduledTask, cancel: &AtomicBool) -> Result<(i32, String), String> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err("Autopilot 运行已取消".into());
+    }
+    let payload: AutopilotPayload = serde_json::from_str(&task.prompt)
+        .map_err(|error| format!("Autopilot 规则内容无效：{error}"))?;
+    if payload.concurrency_limit != 1 {
+        return Err("当前单写者调度器只允许 Autopilot 并发上限为 1".into());
+    }
+    let snapshot = crate::daemon_client::rpc_with_start(
+        "board/snapshot".into(),
+        serde_json::Value::Null,
+    )?;
+    let board: agentterm_core::repository::BoardSnapshot = serde_json::from_value(
+        snapshot
+            .get("value")
+            .cloned()
+            .ok_or("daemon 看板响应缺少 value")?,
+    )
+    .map_err(|error| format!("Autopilot 看板响应解析失败：{error}"))?;
+    let board_task = board
+        .tasks
+        .iter()
+        .find(|candidate| candidate.project_id == payload.project_id)
+        .ok_or_else(|| "Autopilot 项目尚未登记 Board 任务，无法安全派发".to_string())?;
+    let worktree = board
+        .worktrees
+        .iter()
+        .find(|candidate| candidate.task_id == board_task.id && !candidate.archived)
+        .ok_or_else(|| "Autopilot 任务没有可用 Worktree，无法安全派发".to_string())?;
+    let idempotency_key = format!("autopilot:{}:{}", task.id, task.next_run_at_ms);
+    let dispatch = serde_json::json!({
+        "dispatch": {
+            "issueId": idempotency_key.clone(),
+            "taskId": board_task.id,
+            "worktreeId": worktree.id,
+            "budgets": {
+                "maxLoops": payload.max_loops,
+                "maxTurns": 8,
+                "maxWallSecs": payload.max_wall_secs
+            },
+            "now": now_ms()
+        }
+    });
+    let result = crate::daemon_client::rpc_with_start(
+        agentterm_core::protocol::WORKFLOW_DISPATCH.to_string(),
+        dispatch,
+    )?;
+    let workflow: agentterm_core::automation::WorkflowDispatchResult = serde_json::from_value(
+        result
+            .get("value")
+            .cloned()
+            .ok_or("Autopilot workflow.dispatch 响应缺少 value")?,
+    )
+    .map_err(|error| format!("Autopilot 派发响应解析失败：{error}"))?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err("Autopilot 运行已取消".into());
+    }
+    let _ = crate::daemon_client::rpc_with_start(
+        agentterm_core::protocol::WORKFLOW_INTERJECT.to_string(),
+        serde_json::json!({
+            "runId": workflow.run.id,
+            "instruction": payload.prompt,
+            "mode": "INTERRUPT_AND_STEER",
+            "idempotencyKey": format!("{idempotency_key}:prompt"),
+            "leaseEpoch": workflow.lease.lease_epoch,
+            "now": now_ms()
+        }),
+    )?;
+    Ok((0, format!("Autopilot 已派发 workflow.dispatch，idempotencyKey={idempotency_key}")))
 }
 
 fn process_error_text(error: ProcessError, timeout_minutes: u64) -> String {
