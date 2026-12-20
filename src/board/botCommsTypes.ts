@@ -76,6 +76,8 @@ export type BotCommsSnapshot = {
   comms: BotComm[];
   policies: BotCommPolicy[];
   runs: WorkflowRun[];
+  /** Worktree leases currently held; older daemons omit this array. */
+  leases?: WorktreeLease[];
 };
 
 export type WorkflowDispatchResult = {

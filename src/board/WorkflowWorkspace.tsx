@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import WorkflowGraphView from "./WorkflowGraphView";
@@ -11,6 +11,7 @@ import {
   type BotCommsSnapshot,
   type WorkflowDispatchResult,
   type WorkflowRun,
+  type WorktreeLease,
 } from "./botCommsTypes";
 
 type ChangedEvent = {
@@ -29,7 +30,7 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export default function WorkflowWorkspace({
+function WorkflowWorkspace({
   onOpenWorktreeReview,
   focusRun,
 }: {
@@ -49,6 +50,11 @@ export default function WorkflowWorkspace({
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [focusHint, setFocusHint] = useState<string | null>(null);
+  const [leaseRetryRunId, setLeaseRetryRunId] = useState<string | null>(null);
+  const [leaseRetryError, setLeaseRetryError] = useState<{
+    runId: string;
+    message: string;
+  } | null>(null);
   const fullLoadRef = useRef(false);
   const fullQueuedRef = useRef(false);
   const fullTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -323,6 +329,33 @@ export default function WorkflowWorkspace({
     }
   }
 
+  async function retryReleaseRetainedLease(
+    run: WorkflowRun,
+    lease: WorktreeLease,
+  ) {
+    if (leaseRetryRunId) return;
+    setLeaseRetryRunId(run.id);
+    setLeaseRetryError(null);
+    setFeedback(null);
+    setError(null);
+    try {
+      await invoke("workflow_pause", {
+        runId: run.id,
+        leaseEpoch: lease.leaseEpoch,
+        reason: "OPERATOR_RETRY_RELEASE_LEASE",
+      });
+      if (!mountedRef.current) return;
+      setFeedback(`已停止 Worker 并释放运行 ${run.id} 的租约`);
+      await load(true);
+    } catch (cause) {
+      if (mountedRef.current) {
+        setLeaseRetryError({ runId: run.id, message: errorText(cause) });
+      }
+    } finally {
+      if (mountedRef.current) setLeaseRetryRunId(null);
+    }
+  }
+
   return (
     <section
       className="at-space workflow-workspace"
@@ -484,9 +517,32 @@ export default function WorkflowWorkspace({
                   <p className="workflow-run-empty">该任务尚无有界运行。</p>
                 ) : (
                   <ol>
-                    {runs.map((run) => (
-                      <WorkflowRunRow key={run.id} run={run} />
-                    ))}
+                    {runs.map((run) => {
+                      const lease = automation?.leases?.find(
+                        (candidate) => candidate.runId === run.id,
+                      );
+                      const retainedLease =
+                        run.status === "PAUSED" &&
+                        run.pauseReason === "WORKER_TERMINATION_FAILED"
+                          ? lease
+                          : undefined;
+                      return (
+                        <WorkflowRunRow
+                          key={run.id}
+                          run={run}
+                          retainedLease={retainedLease}
+                          leaseRetryBusy={leaseRetryRunId === run.id}
+                          leaseRetryError={
+                            leaseRetryError?.runId === run.id
+                              ? leaseRetryError.message
+                              : null
+                          }
+                          onRetryReleaseLease={(target, retained) =>
+                            void retryReleaseRetainedLease(target, retained)
+                          }
+                        />
+                      );
+                    })}
                   </ol>
                 )}
               </section>
@@ -505,7 +561,21 @@ export default function WorkflowWorkspace({
   );
 }
 
-function WorkflowRunRow({ run }: { run: WorkflowRun }) {
+export default memo(WorkflowWorkspace);
+
+function WorkflowRunRow({
+  run,
+  retainedLease,
+  leaseRetryBusy,
+  leaseRetryError,
+  onRetryReleaseLease,
+}: {
+  run: WorkflowRun;
+  retainedLease?: WorktreeLease;
+  leaseRetryBusy?: boolean;
+  leaseRetryError?: string | null;
+  onRetryReleaseLease?: (run: WorkflowRun, lease: WorktreeLease) => void;
+}) {
   return (
     <li data-status={run.status}>
       <div>
@@ -535,6 +605,30 @@ function WorkflowRunRow({ run }: { run: WorkflowRun }) {
         </div>
       </dl>
       {run.pauseReason ? <p>暂停原因：{run.pauseReason}</p> : null}
+      {retainedLease ? (
+        <div className="workflow-lease-warning">
+          <strong>保留租约告警</strong>
+          <span>
+            旧 Worker 未能可靠终止：运行已暂停，但 worktree 租约仍被保留（epoch{" "}
+            {retainedLease.leaseEpoch}
+            ），期间不会放行新的写入者。确认旧进程状态后重试停止并释放租约。
+          </span>
+          {leaseRetryError ? (
+            <p className="at-inline-error" role="alert">
+              重试仍未释放租约：{leaseRetryError}
+            </p>
+          ) : null}
+          <button
+            type="button"
+            className="at-subtle-button"
+            aria-label="重试停止并释放租约"
+            disabled={leaseRetryBusy}
+            onClick={() => onRetryReleaseLease?.(run, retainedLease)}
+          >
+            {leaseRetryBusy ? "重试中…" : "重试停止并释放租约"}
+          </button>
+        </div>
+      ) : null}
     </li>
   );
 }
