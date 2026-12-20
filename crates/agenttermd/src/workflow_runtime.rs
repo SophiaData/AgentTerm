@@ -20,6 +20,9 @@ use crate::process::ManagedChild;
 use crate::rpc::BoardService;
 
 const WORKER_POLL: Duration = Duration::from_millis(80);
+/// Upper bound for one backoff sleep slice so shutdown, the wall-clock budget
+/// and lease takeovers are observed while a 429 retry window is pending.
+const RATE_LIMIT_BACKOFF_SLICE: Duration = Duration::from_millis(250);
 const REVIEW_OUTPUT_LIMIT: u64 = 64 * 1024;
 const DIAGNOSTIC_LIMIT: u64 = 8 * 1024;
 const GATE_TOOLS: &[&str] = &["git", "gh", "npm", "pnpm", "cargo", "docker"];
@@ -105,6 +108,13 @@ enum WorkerWait {
     Stopping,
     TimedOut,
     ApprovalRequested,
+}
+
+enum BackoffExit {
+    Elapsed,
+    Stopping,
+    WallDeadline,
+    LeaseLost,
 }
 
 struct ApprovalGate {
@@ -317,9 +327,49 @@ fn drive_run(
             if let Ok(limit) = reported
                 && rate_limit_attempts < RUNTIME_RATE_LIMIT_RETRY_ATTEMPTS
             {
-                let wait = limit.retry_at.saturating_sub(now_millis());
-                if wait > 0 {
-                    thread::sleep(Duration::from_millis(wait));
+                // The exited child is gone: detach it so the lease heartbeat
+                // keeps renewing the lease for the whole backoff window.
+                if let Err(error) = context.service.detach_lease_child(
+                    context.worktree_id.clone(),
+                    context.run_id.clone(),
+                    lease_epoch,
+                ) {
+                    eprintln!(
+                        "AgentTerm coder rate-limit lease detach failed: {}",
+                        error.code
+                    );
+                    return;
+                }
+                match wait_rate_limit_backoff(
+                    &context.service,
+                    &context,
+                    lease_epoch,
+                    limit.retry_at,
+                    wall_deadline,
+                ) {
+                    BackoffExit::Elapsed => {}
+                    BackoffExit::Stopping => return,
+                    BackoffExit::WallDeadline => {
+                        pause(&context, lease_epoch, "MAX_WALL_SECS");
+                        return;
+                    }
+                    BackoffExit::LeaseLost => {
+                        eprintln!("AgentTerm stale coder lease during rate-limit backoff");
+                        return;
+                    }
+                }
+                // Re-check right before respawning so an interrupt/takeover
+                // that bumped the lease epoch cannot run an old Coder twice.
+                if let Err(error) = context.service.assert_worktree_lease(
+                    context.worktree_id.clone(),
+                    context.run_id.clone(),
+                    lease_epoch,
+                ) {
+                    eprintln!(
+                        "AgentTerm stale coder lease before rate-limit respawn: {}",
+                        error.code
+                    );
+                    return;
                 }
                 rate_limit_attempts += 1;
                 match spawn_coder(&context, loop_index, lease_epoch, None, None) {
@@ -480,6 +530,16 @@ fn run_reviewer_loop(
     let mut repair_attempts = 0_u32;
     let mut reviewer_rate_limit_attempts = 0_u32;
     loop {
+        // A backoff retry or a repair attempt may follow an interrupt/takeover;
+        // never spawn a stale reviewer for an epoch that lost the lease.
+        context
+            .service
+            .assert_worktree_lease(
+                context.worktree_id.clone(),
+                context.run_id.clone(),
+                lease_epoch,
+            )
+            .map_err(|error| error.code)?;
         let output_path =
             reviewer_output_path(&context.run_id, loop_index, lease_epoch, repair_attempts)?;
         let stderr_path =
@@ -554,9 +614,33 @@ fn run_reviewer_loop(
             if let Ok(limit) = reported
                 && reviewer_rate_limit_attempts < RUNTIME_RATE_LIMIT_RETRY_ATTEMPTS
             {
-                let wait = limit.retry_at.saturating_sub(now_millis());
-                if wait > 0 {
-                    thread::sleep(Duration::from_millis(wait));
+                if let Err(error) = context.service.detach_lease_child(
+                    context.worktree_id.clone(),
+                    context.run_id.clone(),
+                    lease_epoch,
+                ) {
+                    eprintln!(
+                        "AgentTerm reviewer rate-limit lease detach failed: {}",
+                        error.code
+                    );
+                    return Err("LEASE_ATTACH_FAILED".into());
+                }
+                match wait_rate_limit_backoff(
+                    &context.service,
+                    context,
+                    lease_epoch,
+                    limit.retry_at,
+                    context
+                        .started_at
+                        .saturating_add(context.max_wall_secs.saturating_mul(1_000)),
+                ) {
+                    BackoffExit::Elapsed => {}
+                    BackoffExit::Stopping => return Err("INTERRUPTED".into()),
+                    BackoffExit::WallDeadline => return Err("MAX_WALL_SECS".into()),
+                    BackoffExit::LeaseLost => {
+                        eprintln!("AgentTerm stale reviewer lease during rate-limit backoff");
+                        return Err("LEASE_ATTACH_FAILED".into());
+                    }
                 }
                 reviewer_rate_limit_attempts += 1;
                 continue;
@@ -1114,6 +1198,43 @@ fn read_gate_request(directory: &Path) -> Option<(GateApprovalRequest, String)> 
         ));
     }
     None
+}
+
+/// Waits until `retry_at` while staying responsive to stop requests, the wall
+/// deadline and lease takeovers. Never sleeps for a whole backoff window.
+fn wait_rate_limit_backoff(
+    service: &BoardService,
+    context: &RunContext,
+    lease_epoch: u64,
+    retry_at: u64,
+    wall_deadline: u64,
+) -> BackoffExit {
+    loop {
+        if service.workers_stopping() {
+            return BackoffExit::Stopping;
+        }
+        let now = now_millis();
+        if now >= wall_deadline {
+            return BackoffExit::WallDeadline;
+        }
+        if service
+            .assert_worktree_lease(
+                context.worktree_id.clone(),
+                context.run_id.clone(),
+                lease_epoch,
+            )
+            .is_err()
+        {
+            return BackoffExit::LeaseLost;
+        }
+        if now >= retry_at {
+            return BackoffExit::Elapsed;
+        }
+        let remaining = retry_at.min(wall_deadline).saturating_sub(now).max(1);
+        thread::sleep(Duration::from_millis(
+            remaining.min(RATE_LIMIT_BACKOFF_SLICE.as_millis() as u64),
+        ));
+    }
 }
 
 fn wait_worker(
@@ -1801,6 +1922,215 @@ mod tests {
     }
 
     #[test]
+    fn coder_rate_limit_backoff_counts_attempts_and_clears_after_success() {
+        let _env_lock = super::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let root = std::env::temp_dir().join(format!(
+            "agentterm-rate-limit-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        let project = root.join("project");
+        let data = root.join("data");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&project)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        git(&["init"]);
+        git(&["config", "user.email", "agentterm@example.test"]);
+        git(&["config", "user.name", "AgentTerm Test"]);
+        fs::write(project.join("progress.txt"), "0\n").unwrap();
+        git(&["add", "progress.txt"]);
+        git(&["commit", "-m", "initial"]);
+
+        let previous = [
+            "AGENTTERM_CODER_BIN",
+            "AGENTTERM_CODER_ARGS_JSON",
+            "AGENTTERM_REVIEWER_ARGS_JSON",
+            "AGENTTERM_DAEMON_DATA_DIR",
+        ]
+        .map(|key| (key, std::env::var_os(key)));
+        unsafe {
+            std::env::set_var("AGENTTERM_DAEMON_DATA_DIR", &data);
+        }
+        if cfg!(windows) {
+            let coder_script = root.join("coder.cmd");
+            fs::write(
+                &coder_script,
+                "@echo off\r\n\
+                 setlocal EnableDelayedExpansion\r\n\
+                 set attempt=0\r\n\
+                 if exist count.txt set /p attempt=<count.txt\r\n\
+                 set /a attempt=attempt+1\r\n\
+                 >count.txt echo !attempt!\r\n\
+                 if !attempt! leq 3 (\r\n\
+                   echo HTTP 429 too many requests retry-after: 1 1>&2\r\n\
+                   exit /b 1\r\n\
+                 )\r\n\
+                 echo %AGENTTERM_LOOP_INDEX%>>progress.txt\r\n\
+                 git add progress.txt\r\n\
+                 git commit -m \"coder after 429\" >NUL\r\n",
+            )
+            .unwrap();
+            let reviewer_script = root.join("reviewer.cmd");
+            fs::write(
+                &reviewer_script,
+                "@echo off\r\n\
+                 echo {\"decision\":\"APPROVE\",\"summary\":\"recovered after 429\"}\r\n",
+            )
+            .unwrap();
+            unsafe {
+                std::env::set_var("AGENTTERM_CODER_BIN", "cmd.exe");
+                std::env::set_var(
+                    "AGENTTERM_CODER_ARGS_JSON",
+                    serde_json::to_string(&vec![
+                        "/D",
+                        "/C",
+                        coder_script.to_string_lossy().as_ref(),
+                    ])
+                    .unwrap(),
+                );
+                std::env::set_var(
+                    "AGENTTERM_REVIEWER_ARGS_JSON",
+                    serde_json::to_string(&vec![
+                        "/D",
+                        "/C",
+                        reviewer_script.to_string_lossy().as_ref(),
+                    ])
+                    .unwrap(),
+                );
+            }
+        } else {
+            let coder_script = root.join("coder.sh");
+            fs::write(
+                &coder_script,
+                "#!/bin/sh\n\
+                 set -eu\n\
+                 attempt=0\n\
+                 if [ -f count.txt ]; then attempt=$(cat count.txt); fi\n\
+                 attempt=$((attempt + 1))\n\
+                 echo \"$attempt\" > count.txt\n\
+                 if [ \"$attempt\" -le 3 ]; then\n\
+                   echo \"HTTP 429 too many requests retry-after: 1\" >&2\n\
+                   exit 1\n\
+                 fi\n\
+                 echo \"$AGENTTERM_LOOP_INDEX\" >> progress.txt\n\
+                 git add progress.txt\n\
+                 git commit -m \"coder after 429\" >/dev/null\n",
+            )
+            .unwrap();
+            let reviewer_script = root.join("reviewer.sh");
+            fs::write(
+                &reviewer_script,
+                "#!/bin/sh\n\
+                 printf '%s\\n' '{\"decision\":\"APPROVE\",\"summary\":\"recovered after 429\"}'\n",
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                for script in [&coder_script, &reviewer_script] {
+                    let mut permissions = fs::metadata(script).unwrap().permissions();
+                    permissions.set_mode(0o755);
+                    fs::set_permissions(script, permissions).unwrap();
+                }
+            }
+            unsafe {
+                std::env::set_var("AGENTTERM_CODER_BIN", "/bin/sh");
+                std::env::set_var(
+                    "AGENTTERM_CODER_ARGS_JSON",
+                    serde_json::to_string(&vec![coder_script.to_string_lossy().as_ref()]).unwrap(),
+                );
+                std::env::set_var(
+                    "AGENTTERM_REVIEWER_ARGS_JSON",
+                    serde_json::to_string(&vec![reviewer_script.to_string_lossy().as_ref()])
+                        .unwrap(),
+                );
+            }
+        }
+
+        let board = crate::rpc::BoardService::open(
+            &data.join("board.sqlite3"),
+            &data.join("snapshot.json"),
+            "daemon-runtime-test",
+        )
+        .unwrap();
+        let task = serde_json::json!({
+            "task": {
+                "id": "task-rate-limit",
+                "projectId": project.canonicalize().unwrap().to_string_lossy(),
+                "title": "429 退避与恢复",
+                "status": "Todo",
+                "maxReviewRounds": 3,
+                "reviewRound": 0,
+                "humanApproved": false,
+                "activeAttemptId": null,
+                "writerLeaseId": null,
+                "createdAt": 1,
+                "updatedAt": 1
+            }
+        });
+        let response = crate::rpc::handle_with_board(
+            RpcRequest {
+                jsonrpc: "2.0".into(),
+                id: "create".into(),
+                method: protocol::BOARD_TASK_CREATE.into(),
+                params: task,
+            },
+            &crate::rpc::new_state(),
+            Some(&board),
+            "daemon-runtime-test",
+        );
+        assert!(response.error.is_none(), "{:?}", response.error);
+
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let mut seen_attempts = std::collections::BTreeSet::new();
+        let run = loop {
+            let snapshot = board
+                .list_bot_comms(agentterm_core::automation::BotCommsQuery::default())
+                .unwrap();
+            let runtime = board.runtime_status().unwrap();
+            for limit in runtime.rate_limits {
+                seen_attempts.insert(limit.attempts);
+            }
+            if let Some(run) = snapshot.runs.first()
+                && run.status != agentterm_core::automation::WorkflowRunStatus::Running
+            {
+                break run.clone();
+            }
+            assert!(Instant::now() < deadline, "{snapshot:?}");
+            thread::sleep(Duration::from_millis(50));
+        };
+        let runtime_after = board.runtime_status().unwrap();
+        board.shutdown();
+        restore_env(previous);
+
+        assert_eq!(
+            run.status,
+            agentterm_core::automation::WorkflowRunStatus::Done,
+            "pause_reason={:?}",
+            run.pause_reason
+        );
+        assert!(
+            seen_attempts.contains(&1) && seen_attempts.contains(&2) && seen_attempts.contains(&3),
+            "observed attempts: {seen_attempts:?}"
+        );
+        assert!(
+            runtime_after.rate_limits.is_empty(),
+            "successful coder turn clears the provider limit: {:?}",
+            runtime_after.rate_limits
+        );
+    }
+
+    #[test]
     fn wait_worker_enforces_the_wall_clock_deadline() {
         let data = std::env::temp_dir().join(format!(
             "agentterm-wait-timeout-{}-{}",
@@ -1836,6 +2166,190 @@ mod tests {
         assert!(matches!(result, super::WorkerWait::TimedOut));
         assert!(started.elapsed() < Duration::from_secs(2));
         board.shutdown();
+    }
+
+    fn backoff_fixture(
+        root: &std::path::Path,
+        label: &str,
+    ) -> (
+        crate::rpc::BoardService,
+        agentterm_core::automation::WorkflowDispatchResult,
+    ) {
+        let project = root.join("project");
+        let worktree = project.join("worktree");
+        let data = root.join("data");
+        fs::create_dir_all(&worktree).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let project = project.canonicalize().unwrap();
+        let worktree = worktree.canonicalize().unwrap();
+        let board = crate::rpc::BoardService::open_for_test_with_runtime(
+            &data.join("board.sqlite3"),
+            &data.join("snapshot.json"),
+            "daemon-runtime-test",
+            false,
+        )
+        .unwrap();
+        let task_id = format!("task-{label}");
+        let worktree_id = format!("worktree-{label}");
+        let state = crate::rpc::new_state();
+        let created = crate::rpc::handle_with_board(
+            RpcRequest {
+                jsonrpc: "2.0".into(),
+                id: "create".into(),
+                method: protocol::BOARD_TASK_CREATE.into(),
+                params: serde_json::json!({
+                    "task": {
+                        "id": task_id,
+                        "projectId": project.to_string_lossy(),
+                        "title": "退避租约测试",
+                        "status": "Todo",
+                        "maxReviewRounds": 3,
+                        "reviewRound": 0,
+                        "humanApproved": false,
+                        "activeAttemptId": null,
+                        "writerLeaseId": null,
+                        "createdAt": 1,
+                        "updatedAt": 1
+                    }
+                }),
+            },
+            &state,
+            Some(&board),
+            "daemon-runtime-test",
+        );
+        assert!(created.error.is_none(), "{:?}", created.error);
+        let attached = crate::rpc::handle_with_board(
+            RpcRequest {
+                jsonrpc: "2.0".into(),
+                id: "attach".into(),
+                method: protocol::BOARD_WORKTREE_ATTACH.into(),
+                params: serde_json::json!({
+                    "worktree": {
+                        "id": worktree_id,
+                        "taskId": task_id,
+                        "path": worktree.to_string_lossy(),
+                        "branch": format!("agentterm/{label}"),
+                        "writerLeaseId": null,
+                        "archived": false
+                    }
+                }),
+            },
+            &state,
+            Some(&board),
+            "daemon-runtime-test",
+        );
+        assert!(attached.error.is_none(), "{:?}", attached.error);
+        let dispatched = board
+            .dispatch_workflow(agentterm_core::automation::WorkflowDispatch {
+                run_id: String::new(),
+                issue_id: format!("issue-{label}"),
+                task_id,
+                worktree_id,
+                daemon_instance_id: "daemon-runtime-test".into(),
+                budgets: agentterm_core::automation::WorkflowBudgets::default(),
+                child_pid: None,
+                child_start_ts: None,
+                now: now_millis(),
+            })
+            .unwrap();
+        assert_eq!(dispatched.run.status.as_str(), "RUNNING");
+        (board, dispatched)
+    }
+
+    fn backoff_context(
+        board: &crate::rpc::BoardService,
+        dispatched: &agentterm_core::automation::WorkflowDispatchResult,
+    ) -> super::RunContext {
+        super::RunContext {
+            service: board.clone(),
+            run_id: dispatched.run.id.clone(),
+            task_id: dispatched.run.task_id.clone(),
+            task_title: "退避租约测试".into(),
+            issue_id: dispatched.run.issue_id.clone(),
+            worktree_id: dispatched.run.worktree_id.clone().unwrap(),
+            worktree_path: std::path::PathBuf::from("."),
+            project_root: std::path::PathBuf::from("."),
+            thread_id: "thread-backoff".into(),
+            loop_index: dispatched.run.current_loop,
+            lease_epoch: dispatched.lease.lease_epoch,
+            started_at: dispatched.run.started_at,
+            max_wall_secs: dispatched.run.max_wall_secs,
+        }
+    }
+
+    #[test]
+    fn rate_limit_backoff_wakes_for_elapsed_deadline_lease_loss_and_stop() {
+        let root = std::env::temp_dir().join(format!(
+            "agentterm-backoff-wait-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        let (board, dispatched) = backoff_fixture(&root, "lease");
+        let context = backoff_context(&board, &dispatched);
+        let epoch = context.lease_epoch;
+        // Deadline already reached: do not sleep at all.
+        let exit = super::wait_rate_limit_backoff(
+            &board,
+            &context,
+            epoch,
+            now_millis().saturating_add(60_000),
+            now_millis().saturating_sub(1),
+        );
+        assert!(matches!(exit, super::BackoffExit::WallDeadline));
+        // Normal retry window elapses quickly without a long blocking sleep.
+        let started = Instant::now();
+        let retry_at = now_millis().saturating_add(200);
+        let exit = super::wait_rate_limit_backoff(
+            &board,
+            &context,
+            epoch,
+            retry_at,
+            now_millis().saturating_add(60_000),
+        );
+        assert!(matches!(exit, super::BackoffExit::Elapsed));
+        assert!(started.elapsed() < Duration::from_secs(3));
+
+        // A pause/takeover while waiting must abort the wait, not respawn later.
+        let worker_board = board.clone();
+        let worker = thread::spawn(move || {
+            super::wait_rate_limit_backoff(
+                &worker_board,
+                &context,
+                epoch,
+                now_millis().saturating_add(60_000),
+                now_millis().saturating_add(120_000),
+            )
+        });
+        thread::sleep(Duration::from_millis(120));
+        board
+            .pause_workflow(dispatched.run.id.clone(), epoch, "TEST_TAKEOVER".into())
+            .unwrap();
+        let started = Instant::now();
+        let exit = worker.join().unwrap();
+        assert!(matches!(exit, super::BackoffExit::LeaseLost));
+        assert!(started.elapsed() < Duration::from_secs(3));
+        board.shutdown();
+
+        // Shutdown during a long window returns promptly instead of sleeping it out.
+        let (board, dispatched) = backoff_fixture(&root, "stop");
+        let context = backoff_context(&board, &dispatched);
+        let epoch = context.lease_epoch;
+        let worker_board = board.clone();
+        let worker = thread::spawn(move || {
+            super::wait_rate_limit_backoff(
+                &worker_board,
+                &context,
+                epoch,
+                now_millis().saturating_add(60_000),
+                now_millis().saturating_add(120_000),
+            )
+        });
+        thread::sleep(Duration::from_millis(120));
+        let started = Instant::now();
+        board.shutdown();
+        let exit = worker.join().unwrap();
+        assert!(matches!(exit, super::BackoffExit::Stopping));
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 
     #[test]

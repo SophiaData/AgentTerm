@@ -788,28 +788,90 @@ pub struct ThreadHandoffList {
     pub items: Vec<ThreadHandoff>,
 }
 
+fn contains_credential_prefix(lower: &str, prefix: &str) -> bool {
+    let mut rest = lower;
+    while let Some(index) = rest.find(prefix) {
+        let boundary = rest[..index].chars().next_back();
+        if boundary.is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')) {
+            return true;
+        }
+        rest = &rest[index + prefix.len()..];
+    }
+    false
+}
+
 /// Masks credential-shaped substrings before handoff text is persisted. The
 /// audit stream must stay reviewable without leaking provider tokens.
 pub fn redact_sensitive_text(value: &str) -> String {
     let mut output = String::with_capacity(value.len());
+    let mut redact_next = 0usize;
+    let mut in_private_key = false;
+    let mut private_key_ending = false;
     for token in value.split_whitespace() {
         if !output.is_empty() {
             output.push(' ');
         }
-        let lower = token.to_ascii_lowercase();
-        let looks_secret = lower.starts_with("bearer")
-            || lower.starts_with("sk-")
-            || lower.starts_with("ghp_")
-            || lower.starts_with("gho_")
-            || lower.starts_with("github_pat_")
-            || lower.starts_with("xoxb-")
+        let trimmed = token.trim_matches(|ch: char| {
+            matches!(
+                ch,
+                '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | ',' | ';'
+            )
+        });
+        let lower = trimmed.to_ascii_lowercase();
+        if in_private_key {
+            output.push_str("[REDACTED]");
+            if lower.starts_with("-----end") {
+                private_key_ending = true;
+            }
+            if private_key_ending && lower.ends_with("-----") {
+                in_private_key = false;
+                private_key_ending = false;
+            }
+            continue;
+        }
+        if redact_next > 0 {
+            redact_next -= 1;
+            output.push_str("[REDACTED]");
+            continue;
+        }
+        if lower.starts_with("-----begin") {
+            // PEM headers are split on spaces too ("-----BEGIN RSA PRIVATE
+            // KEY-----"), so redact from the BEGIN token through the END line.
+            in_private_key = !lower.ends_with("-----") || !lower.contains("-----end");
+            private_key_ending = lower.contains("-----end");
+            output.push_str("[REDACTED]");
+            continue;
+        }
+        let prefixes = [
+            "sk-",
+            "ghp_",
+            "gho_",
+            "ghs_",
+            "ghu_",
+            "github_pat_",
+            "xoxb-",
+            "xoxp-",
+            "aiza",
+            "akia",
+            "eyj",
+        ];
+        let is_bearer = lower.starts_with("bearer");
+        let is_authorization = lower.contains("authorization:");
+        let looks_secret = is_bearer
+            || is_authorization
+            || prefixes
+                .iter()
+                .any(|prefix| contains_credential_prefix(&lower, prefix))
             || lower.contains("api_key=")
             || lower.contains("apikey=")
             || lower.contains("password=")
             || lower.contains("secret=")
-            || lower.contains("token=")
-            || lower.contains("authorization:")
-            || lower.starts_with("eyj");
+            || lower.contains("token=");
+        if is_authorization {
+            redact_next = 2;
+        } else if is_bearer {
+            redact_next = 1;
+        }
         if looks_secret {
             output.push_str("[REDACTED]");
         } else {
@@ -966,24 +1028,40 @@ pub fn plan_orchestrator(request: &OrchestratorPlanRequest) -> OrchestratorPlan 
     let is_interject = interject_words.iter().any(|word| lower.contains(word));
     let is_dispatch = dispatch_words.iter().any(|word| lower.contains(word));
     if is_interject {
-        let explicit = request
-            .runs
-            .iter()
-            .find(|run| lower.contains(&run.run_id.to_ascii_lowercase()));
         let running: Vec<&OrchestratorRun> = request
             .runs
             .iter()
             .filter(|run| run.status == "RUNNING")
             .collect();
-        let target = explicit.or_else(|| {
-            if running.len() == 1 {
-                Some(running[0])
-            } else if request.runs.len() == 1 {
-                Some(&request.runs[0])
-            } else {
-                None
+        if running.is_empty() {
+            return needs(
+                "当前没有运行中的 Run 可以插话；请等待 Run 运行或先派发新任务。",
+                "没有运行中的 Run",
+            );
+        }
+        // An explicitly named run that is not RUNNING must not silently fall
+        // back to another active run: answer with the real reason instead.
+        let mentioned = request
+            .runs
+            .iter()
+            .filter(|run| {
+                !run.run_id.is_empty() && lower.contains(&run.run_id.to_ascii_lowercase())
+            })
+            .max_by_key(|run| run.run_id.len());
+        let target = match mentioned {
+            Some(run) if run.status == "RUNNING" => Some(run),
+            Some(run) => {
+                return needs(
+                    &format!(
+                        "Run {} 当前状态是 {}，只有 RUNNING 的 Run 可以插话。",
+                        run.run_id, run.status
+                    ),
+                    "目标 Run 未在运行",
+                );
             }
-        });
+            None if running.len() == 1 => Some(running[0]),
+            None => None,
+        };
         let Some(target) = target else {
             return needs(
                 "有多个活跃 Run，请指明要对哪个 Run 插话（例如 run:<id>）。",
@@ -1108,6 +1186,52 @@ mod orchestration_tests {
         assert!(redacted.contains("keep this plan"));
     }
 
+    #[test]
+    fn redaction_covers_authorization_headers_quoted_and_named_provider_tokens() {
+        let header = redact_sensitive_text("Authorization: Bearer opaque-session-token-value");
+        assert!(!header.contains("opaque-session-token-value"));
+        assert!(!header.contains("Bearer"));
+        assert!(!header.contains("Authorization"));
+        assert!(header.contains("[REDACTED]"));
+        let bare = redact_sensitive_text("header bearer bare-opaque-token next");
+        assert!(!bare.contains("bare-opaque-token"));
+        assert!(bare.ends_with(" next"));
+        let quoted = redact_sensitive_text(
+            "key \"sk-quoted-secret-value\" and 'AIzaSyA-secret' and (AKIAEXAMPLE123)",
+        );
+        assert!(!quoted.contains("sk-quoted-secret-value"));
+        assert!(!quoted.contains("AIzaSyA-secret"));
+        assert!(!quoted.contains("AKIAEXAMPLE123"));
+        assert!(quoted.contains("[REDACTED]"));
+        for token in [
+            "ghs_abcdef012345",
+            "ghu_abcdef012345",
+            "xoxp-123-456",
+            "sk-live-secret",
+            "ghp_abcdef012345",
+            "xoxb-123-456",
+        ] {
+            let redacted = redact_sensitive_text(&format!("value {token} end"));
+            assert!(!redacted.contains(token), "{redacted}");
+            assert!(redacted.contains("value"));
+            assert!(redacted.contains("end"));
+        }
+        let json = redact_sensitive_text("{\"apiKey\":\"sk-json-secret-value\",\"ok\":true}");
+        assert!(!json.contains("sk-json-secret-value"), "{json}");
+        let pem = redact_sensitive_text(
+            "before -----BEGIN RSA PRIVATE KEY----- MIIEowIBAAKCAQEA secretbody -----END RSA PRIVATE KEY----- after",
+        );
+        assert!(!pem.contains("MIIEowIBAAKCAQEA"), "{pem}");
+        assert!(!pem.contains("secretbody"));
+        assert!(pem.contains("before"));
+        assert!(pem.contains("after"));
+        // Ordinary words that merely contain a prefix stay readable.
+        assert_eq!(
+            redact_sensitive_text("keep this disk-usage plan"),
+            "keep this disk-usage plan"
+        );
+    }
+
     fn project(id: &str, name: &str) -> OrchestratorProject {
         OrchestratorProject {
             id: id.into(),
@@ -1179,5 +1303,36 @@ mod orchestration_tests {
         });
         assert_eq!(many_runs.intent, OrchestratorIntent::NeedsDetails);
         assert_eq!(many_runs.candidates.len(), 2);
+    }
+
+    #[test]
+    fn interjections_only_target_running_runs() {
+        let paused_only = plan_orchestrator(&OrchestratorPlanRequest {
+            input: "对 run-1 插话：先补测试再改实现".into(),
+            runs: vec![run("run-1", "PAUSED")],
+            projects: Vec::new(),
+        });
+        assert_eq!(paused_only.intent, OrchestratorIntent::NeedsDetails);
+        assert!(paused_only.interject.is_none());
+        assert!(!paused_only.requires_confirmation);
+
+        let completed_only = plan_orchestrator(&OrchestratorPlanRequest {
+            input: "转向 run-2：只修热修分支".into(),
+            runs: vec![run("run-1", "RUNNING"), run("run-2", "COMPLETED")],
+            projects: Vec::new(),
+        });
+        assert_eq!(completed_only.intent, OrchestratorIntent::NeedsDetails);
+        assert!(completed_only.interject.is_none());
+
+        let paused_and_running = plan_orchestrator(&OrchestratorPlanRequest {
+            input: "转向 run-1：只修热修分支".into(),
+            runs: vec![run("run-1", "RUNNING"), run("run-2", "PAUSED")],
+            projects: Vec::new(),
+        });
+        assert_eq!(paused_and_running.intent, OrchestratorIntent::InterjectRun);
+        assert_eq!(
+            paused_and_running.interject.unwrap().run_id,
+            "run-1".to_string()
+        );
     }
 }

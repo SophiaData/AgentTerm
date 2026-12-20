@@ -462,6 +462,28 @@ impl SqliteBoardRepository {
         Ok(lease)
     }
 
+    /// Releases the dead child reference on a still-valid lease so the
+    /// lease heartbeat keeps renewing it while a rate-limit backoff runs.
+    pub fn detach_lease_child(
+        &self,
+        worktree_id: &str,
+        run_id: &str,
+        lease_epoch: u64,
+        now: u64,
+    ) -> Result<WorktreeLease, RepositoryError> {
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let mut lease = validate_lease(&tx, worktree_id, run_id, lease_epoch, now, None)?;
+        lease.child_pid = None;
+        lease.child_start_ts = None;
+        lease.heartbeat_at = now;
+        lease.expires_at = now.saturating_add(30_000);
+        replace_lease(&tx, &lease)?;
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(lease)
+    }
+
     pub fn pause_workflow(
         &self,
         run_id: &str,
@@ -1151,7 +1173,14 @@ impl SqliteBoardRepository {
             "RATE_LIMITED"
         };
         let attempts = match previous {
-            Some((attempts, retry_at)) if retry_at > now => attempts.saturating_add(1),
+            // The retry fires once the previous window has elapsed, so keep
+            // counting retries inside one consecutive backoff chain; only a
+            // success (clear_provider_rate_limit) or a long idle gap resets it.
+            Some((attempts, retry_at))
+                if now <= retry_at.saturating_add(RUNTIME_RATE_LIMIT_BACKOFF_MAX_MS) =>
+            {
+                attempts.saturating_add(1)
+            }
             _ => 1,
         }
         .max(1);
@@ -1500,6 +1529,8 @@ impl SqliteBoardRepository {
                 "SELECT comm_id, run_id, issue_id, from_actor, to_actor, edge_type, loop_index,
                         delivery_status, idempotency_key, payload_json, created_at, delivered_at
                  FROM bot_comms WHERE edge_type = 'handoff' AND run_id = ?1
+                   AND CASE WHEN json_valid(payload_json)
+                            THEN json_extract(payload_json, '$.kind') END = 'thread_handoff'
                  ORDER BY created_at DESC, comm_id DESC LIMIT ?2",
             )?;
             let mapped = statement.query_map(params![run_id, limit], read_comm)?;
@@ -1510,6 +1541,8 @@ impl SqliteBoardRepository {
                 "SELECT comm_id, run_id, issue_id, from_actor, to_actor, edge_type, loop_index,
                         delivery_status, idempotency_key, payload_json, created_at, delivered_at
                  FROM bot_comms WHERE edge_type = 'handoff'
+                   AND CASE WHEN json_valid(payload_json)
+                            THEN json_extract(payload_json, '$.kind') END = 'thread_handoff'
                  ORDER BY created_at DESC, comm_id DESC LIMIT ?1",
             )?;
             let mapped = statement.query_map(params![limit], read_comm)?;
@@ -4019,6 +4052,188 @@ mod tests {
                 .rate_limits
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn provider_rate_limit_keeps_exponential_backoff_after_retry_deadline() {
+        let fixture = Fixture::new("rate-limit-exponential");
+        let report = ProviderRateLimitReport {
+            provider: "codex".into(),
+            http_status: Some(429),
+            reason: "429 too many requests".into(),
+            retry_after_ms: None,
+            now: 1_000,
+        };
+        let first = fixture
+            .repository
+            .record_provider_rate_limit(&report)
+            .unwrap();
+        assert_eq!(first.attempts, 1);
+        assert_eq!(first.backoff_ms, RUNTIME_RATE_LIMIT_BACKOFF_BASE_MS);
+        // Real retries happen only after the previous window has elapsed.
+        let second = fixture
+            .repository
+            .record_provider_rate_limit(&ProviderRateLimitReport {
+                now: first.retry_at,
+                ..report.clone()
+            })
+            .unwrap();
+        assert_eq!(second.attempts, 2);
+        assert_eq!(second.backoff_ms, RUNTIME_RATE_LIMIT_BACKOFF_BASE_MS * 2);
+        assert_eq!(second.retry_at, first.retry_at + second.backoff_ms);
+        let third = fixture
+            .repository
+            .record_provider_rate_limit(&ProviderRateLimitReport {
+                now: second.retry_at + 250,
+                ..report.clone()
+            })
+            .unwrap();
+        assert_eq!(third.attempts, 3);
+        assert_eq!(third.backoff_ms, RUNTIME_RATE_LIMIT_BACKOFF_BASE_MS * 4);
+        // An idle gap beyond the decay window starts a fresh chain.
+        let stale = fixture
+            .repository
+            .record_provider_rate_limit(&ProviderRateLimitReport {
+                now: third.retry_at + RUNTIME_RATE_LIMIT_BACKOFF_MAX_MS + 1,
+                ..report.clone()
+            })
+            .unwrap();
+        assert_eq!(stale.attempts, 1);
+        // A success clears the record, so the next 429 also starts at one.
+        assert!(
+            fixture
+                .repository
+                .clear_provider_rate_limit("codex")
+                .unwrap()
+        );
+        let after_clear = fixture
+            .repository
+            .record_provider_rate_limit(&ProviderRateLimitReport {
+                now: stale.retry_at + 1_000,
+                ..report
+            })
+            .unwrap();
+        assert_eq!(after_clear.attempts, 1);
+        assert_eq!(after_clear.backoff_ms, RUNTIME_RATE_LIMIT_BACKOFF_BASE_MS);
+    }
+
+    #[test]
+    fn detached_lease_child_keeps_heartbeat_renewing_during_backoff() {
+        let fixture = Fixture::new("detached-lease");
+        let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+        let worktree = "worktree-1";
+        let run_id = dispatch.run.id.clone();
+        let epoch = dispatch.lease.lease_epoch;
+        fixture
+            .repository
+            .attach_lease_child(worktree, &run_id, epoch, 424_242, Some(1_000), 1_000)
+            .unwrap();
+        // While the lease still points at a dead child the heartbeat skips it.
+        let skipped = fixture
+            .repository
+            .renew_daemon_leases_checked(
+                "daemon-a",
+                20_000,
+                crate::automation::LEASE_TTL_SECS,
+                |_, _| false,
+            )
+            .unwrap();
+        assert_eq!(skipped, 0);
+        let detached = fixture
+            .repository
+            .detach_lease_child(worktree, &run_id, epoch, 20_000)
+            .unwrap();
+        assert_eq!(detached.child_pid, None);
+        assert_eq!(detached.child_start_ts, None);
+        assert_eq!(detached.expires_at, 50_000);
+        for (now, expected_expiry) in [(40_000, 70_000), (60_000, 90_000)] {
+            let renewed = fixture
+                .repository
+                .renew_daemon_leases_checked(
+                    "daemon-a",
+                    now,
+                    crate::automation::LEASE_TTL_SECS,
+                    |_, _| false,
+                )
+                .unwrap();
+            assert_eq!(renewed, 1);
+            let lease = fixture
+                .repository
+                .assert_worktree_lease(worktree, &run_id, epoch, now)
+                .unwrap();
+            assert_eq!(lease.expires_at, expected_expiry);
+            assert_eq!(lease.child_pid, None);
+        }
+        assert!(
+            fixture
+                .repository
+                .assert_worktree_lease(worktree, &run_id, epoch, 80_000)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn thread_handoff_list_filters_kind_before_sql_limit() {
+        let fixture = Fixture::new("thread-handoff-limit");
+        let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+        let run_id = dispatch.run.id.clone();
+        let request = ThreadHandoffRequest {
+            run_id: run_id.clone(),
+            from_actor: "CODER".into(),
+            to_actor: "NEXT_THREAD".into(),
+            goal: "保留历史交接".into(),
+            constraints: Vec::new(),
+            idempotency_key: "early-handoff".into(),
+            now: 2_000,
+        };
+        let (handoff, created) = fixture.repository.create_thread_handoff(&request).unwrap();
+        assert!(created);
+        {
+            let mut connection = fixture.repository.connection.lock().unwrap();
+            let tx = write_transaction(&mut connection).unwrap();
+            for index in 0..60_u32 {
+                let comm = BotComm {
+                    comm_id: format!("comm-dispatch-filler-{index:02}"),
+                    run_id: run_id.clone(),
+                    issue_id: "issue-1".into(),
+                    from_actor: "SYSTEM".into(),
+                    to_actor: "CODER".into(),
+                    edge_type: BotCommEdgeType::Handoff,
+                    loop_index: 1,
+                    delivery_status: BotCommDeliveryStatus::Delivered,
+                    idempotency_key: format!("dispatch:filler:{index:02}"),
+                    payload_json: serde_json::json!({ "kind": "dispatch", "taskId": "task-1" })
+                        .to_string(),
+                    created_at: 10_000 + u64::from(index),
+                    delivered_at: None,
+                };
+                insert_bot_comm(&tx, comm.clone()).unwrap();
+                // Also fill the per-run window with non-handoff transport rows.
+                let mut per_run = comm;
+                per_run.comm_id = format!("comm-run-dispatch-filler-{index:02}");
+                per_run.idempotency_key = format!("dispatch:run-filler:{index:02}");
+                insert_bot_comm(&tx, per_run).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        let all = fixture
+            .repository
+            .list_thread_handoffs(&ThreadHandoffQuery {
+                run_id: None,
+                limit: None,
+            })
+            .unwrap();
+        assert_eq!(all.items.len(), 1);
+        assert_eq!(all.items[0].handoff_id, handoff.handoff_id);
+        let by_run = fixture
+            .repository
+            .list_thread_handoffs(&ThreadHandoffQuery {
+                run_id: Some(run_id),
+                limit: None,
+            })
+            .unwrap();
+        assert_eq!(by_run.items.len(), 1);
+        assert_eq!(by_run.items[0].handoff_id, handoff.handoff_id);
     }
 
     #[test]

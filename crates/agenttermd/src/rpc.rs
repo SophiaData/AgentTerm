@@ -448,6 +448,24 @@ impl BoardService {
         )
     }
 
+    pub(crate) fn detach_lease_child(
+        &self,
+        worktree_id: String,
+        run_id: String,
+        lease_epoch: u64,
+    ) -> Result<(), RpcError> {
+        self.execute(
+            None,
+            ChangeKind::None,
+            |_| Vec::new(),
+            move |repository| {
+                repository
+                    .detach_lease_child(&worktree_id, &run_id, lease_epoch, now_millis())
+                    .map(|_| ())
+            },
+        )
+    }
+
     fn release_worktree_lease_if_present(
         &self,
         worktree_id: String,
@@ -764,8 +782,22 @@ impl BoardService {
             for key in terminated_keys {
                 registry.remove(&key);
             }
+            drop(registry);
+            self.emit_runtime_change();
         }
         all_terminated
+    }
+
+    fn emit_runtime_change(&self) {
+        let revision = self.revision.load(Ordering::SeqCst);
+        let seq = self
+            .sequence
+            .fetch_add(1, Ordering::SeqCst)
+            .saturating_add(1);
+        broadcast(
+            &self.subscribers,
+            protocol::runtime_changed_seq(revision, seq),
+        );
     }
 }
 
@@ -922,13 +954,21 @@ impl BoardService {
             .lock()
             .expect("worker registry poisoned")
             .insert(key, child);
+        // Runtime slots are part of runtime.status, so slot changes must notify
+        // the runtime subscribers (same channel as rate-limit updates).
+        self.emit_runtime_change();
     }
 
     pub(crate) fn unregister_worker(&self, key: &str) {
-        self.workers
+        let removed = self
+            .workers
             .lock()
             .expect("worker registry poisoned")
-            .remove(key);
+            .remove(key)
+            .is_some();
+        if removed {
+            self.emit_runtime_change();
+        }
     }
 
     pub(crate) fn workers_stopping(&self) -> bool {
@@ -2640,6 +2680,54 @@ mod tests {
         assert_eq!(plan["value"]["intent"], "DISPATCH_TASK");
         assert_eq!(plan["value"]["dispatch"]["projectId"], "project-1");
     }
+
+    #[test]
+    fn worker_slot_register_and_unregister_emit_runtime_changed() {
+        let (_root, board) = board_fixture("runtime-worker-broadcast");
+        let events = board.subscribe();
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("cmd");
+            command.args(["/C", "ping", "-n", "20", "127.0.0.1 >NUL"]);
+            command
+        } else {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "sleep 20"]);
+            command
+        };
+        let child = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::process::ManagedChild::spawn(&mut command).unwrap(),
+        ));
+        let key = "run-broadcast:loop-1:epoch-1:coder".to_owned();
+        board.register_worker(key.clone(), std::sync::Arc::clone(&child));
+        let registered = events.try_iter().collect::<Vec<_>>();
+        let runtime = registered
+            .iter()
+            .find(|event| event.method == protocol::RUNTIME_CHANGED)
+            .expect("register must emit runtime_changed");
+        assert!(runtime.params["seq"].as_u64().unwrap() >= 1);
+        assert_eq!(board.runtime_status().unwrap().active_workers, 1);
+
+        board.unregister_worker(&key);
+        let unregistered = events.try_iter().collect::<Vec<_>>();
+        assert!(
+            unregistered
+                .iter()
+                .any(|event| event.method == protocol::RUNTIME_CHANGED),
+            "unregister must emit runtime_changed"
+        );
+        assert_eq!(board.runtime_status().unwrap().active_workers, 0);
+
+        board.unregister_worker(&key);
+        assert!(
+            events.try_iter().next().is_none(),
+            "no event for a missing worker"
+        );
+        if let Ok(mut child) = child.lock() {
+            let _ = child.terminate();
+        }
+        board.shutdown();
+    }
+
     #[test]
     fn approved_approval_pauses_and_does_not_spawn_second_worker_when_termination_fails() {
         let root = std::env::temp_dir().join(format!(
