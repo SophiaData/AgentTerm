@@ -506,7 +506,10 @@ fn thread_handoff_list_scoped(
     mut ensure_project: impl FnMut(&str) -> Result<(), String>,
     call: impl FnOnce(serde_json::Value) -> Result<ThreadHandoffList, String>,
 ) -> Result<ThreadHandoffList, String> {
-    let scoped_to_run = query.run_id.as_deref().is_some_and(|run_id| !run_id.is_empty());
+    let scoped_to_run = query
+        .run_id
+        .as_deref()
+        .is_some_and(|run_id| !run_id.is_empty());
     if let Some(run_id) = query.run_id.as_deref().filter(|run_id| !run_id.is_empty()) {
         ensure_project(run_id)?;
     }
@@ -753,20 +756,38 @@ mod tests {
                 created_at: 0,
                 delivered_at: Some(0),
             },
-            handoff_id: format!("handoff-{run_id}"), run_id: run_id.into(), issue_id: "issue".into(),
-            task_title: "task".into(), worktree_id: "worktree".into(), worktree_path: "/tmp".into(),
-            branch: "main".into(), checkpoint_ref: None, checkpoint_commit: None,
-            reviewer_decision: None, reviewer_summary: None, goal: "goal".into(), constraints: vec![],
-            from_actor: "SYSTEM".into(), to_actor: "HUMAN".into(), created_at: 0,
+            handoff_id: format!("handoff-{run_id}"),
+            run_id: run_id.into(),
+            issue_id: "issue".into(),
+            task_title: "task".into(),
+            worktree_id: "worktree".into(),
+            worktree_path: "/tmp".into(),
+            branch: "main".into(),
+            checkpoint_ref: None,
+            checkpoint_commit: None,
+            reviewer_decision: None,
+            reviewer_summary: None,
+            goal: "goal".into(),
+            constraints: vec![],
+            from_actor: "SYSTEM".into(),
+            to_actor: "HUMAN".into(),
+            created_at: 0,
         };
         let filtered = thread_handoff_list_scoped(
             ThreadHandoffQuery::default(),
             |run_id| {
-                if run_id == "run-registered" { Ok(()) } else { Err("项目未登记".into()) }
+                if run_id == "run-registered" {
+                    Ok(())
+                } else {
+                    Err("项目未登记".into())
+                }
             },
             |params| {
                 assert!(params["runId"].is_null());
-                Ok(ThreadHandoffList { revision: 1, items: vec![handoff("run-registered"), handoff("run-missing")] })
+                Ok(ThreadHandoffList {
+                    revision: 1,
+                    items: vec![handoff("run-registered"), handoff("run-missing")],
+                })
             },
         )
         .unwrap();

@@ -474,7 +474,10 @@ fn normalize_draft(
         Some(value) => Some(clean_token(value, "来源会话", 160)?),
         None => existing.and_then(|task| task.source_session_id.clone()),
     };
-    if !matches!(draft.tool_id.as_str(), "claude" | "codex" | "agy" | "autopilot") {
+    if !matches!(
+        draft.tool_id.as_str(),
+        "claude" | "codex" | "agy" | "autopilot"
+    ) {
         return Err("请选择 Claude Code、Codex 或 Agy".into());
     }
     validate_schedule(&draft.schedule)?;
@@ -858,10 +861,8 @@ fn run_autopilot(task: &ScheduledTask, cancel: &AtomicBool) -> Result<(i32, Stri
     if payload.concurrency_limit != 1 {
         return Err("当前单写者调度器只允许 Autopilot 并发上限为 1".into());
     }
-    let snapshot = crate::daemon_client::rpc_with_start(
-        "board/snapshot".into(),
-        serde_json::Value::Null,
-    )?;
+    let snapshot =
+        crate::daemon_client::rpc_with_start("board/snapshot".into(), serde_json::Value::Null)?;
     let board: agentterm_core::repository::BoardSnapshot = serde_json::from_value(
         snapshot
             .get("value")
@@ -918,7 +919,10 @@ fn run_autopilot(task: &ScheduledTask, cancel: &AtomicBool) -> Result<(i32, Stri
             "now": now_ms()
         }),
     )?;
-    Ok((0, format!("Autopilot 已派发 workflow.dispatch，idempotencyKey={idempotency_key}")))
+    Ok((
+        0,
+        format!("Autopilot 已派发 workflow.dispatch，idempotencyKey={idempotency_key}"),
+    ))
 }
 
 fn process_error_text(error: ProcessError, timeout_minutes: u64) -> String {
