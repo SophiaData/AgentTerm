@@ -118,7 +118,6 @@ impl SqliteBoardRepository {
 
     /// Releases the dead child reference on a still-valid lease so the
     /// lease heartbeat keeps renewing it while a rate-limit backoff runs.
-
     pub fn detach_lease_child(
         &self,
         worktree_id: &str,

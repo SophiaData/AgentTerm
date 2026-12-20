@@ -8,11 +8,11 @@
 
 ### 后端模块拆分（行为与协议不变）
 
-| 原文件 | 行数 | 拆分后文件（行数） |
-| --- | ---: | --- |
+| 原文件                                          | 行数 | 拆分后文件（行数）                                                                                                                                                             |
+| ----------------------------------------------- | ---: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `crates/agentterm-core/src/automation_store.rs` | 4311 | `automation_store/mod.rs` 1103、`schema.rs` 190、`leases.rs` 565、`approvals.rs` 480、`interjections.rs` 229、`runtime.rs` 176、`handoff.rs` 309、`tests.rs` 1314（合计 4366） |
-| `crates/agenttermd/src/rpc.rs` | 3570 | `rpc/mod.rs` 1624、`runtime.rs` 157、`workflow.rs` 477、`tests.rs` 1315（合计 3573） |
-| `crates/agenttermd/src/workflow_runtime.rs` | 2844 | `workflow_runtime/mod.rs` 2443、`approval_gate.rs` 211、`checkpoint.rs` 149、`rate_limit.rs` 73（合计 2876） |
+| `crates/agenttermd/src/rpc.rs`                  | 3570 | `rpc/mod.rs` 1624、`runtime.rs` 157、`workflow.rs` 477、`tests.rs` 1315（合计 3573）                                                                                           |
+| `crates/agenttermd/src/workflow_runtime.rs`     | 2844 | `workflow_runtime/mod.rs` 2443、`approval_gate.rs` 211、`checkpoint.rs` 149、`rate_limit.rs` 73（合计 2876）                                                                   |
 
 - `automation_store`：按 schema / leases / approvals / interjections / runtime / handoff 领域拆出子模块，`SqliteBoardRepository` 的 `pub fn` 方法与 SQLite Schema 未改，`create_automation_schema` 仍由 `crate::automation_store` 导出；原 26 个 `#[test]` 集中到 `tests.rs`。
 - `rpc`：`runtime.rs` 承载 `runtime.status`、限流上报/清理、`thread.handoff` / `thread.handoff_list`、`orchestrator.plan` 与 Worker 槽位登记；`workflow.rs` 承载派发、审批、插话、Worker 回收与 Worktree 租约校验；`mod.rs` 保留请求分发、参数类型、广播与事件 helper；原 18 个 `#[test]` 集中到 `tests.rs`。
