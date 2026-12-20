@@ -257,4 +257,19 @@ describe("WorkflowWorkspace", () => {
       }),
     );
   });
+
+  it("reports a deep-linked run that is missing from the loaded automation list", async () => {
+    render(
+      <WorkflowWorkspace
+        onOpenWorktreeReview={vi.fn()}
+        focusRun={{ runId: "run-missing", seq: 1 }}
+      />,
+    );
+    expect(
+      await screen.findByText(
+        "未在当前最近 200 条自动化运行中找到 run-missing，可能已超出列表范围。",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });

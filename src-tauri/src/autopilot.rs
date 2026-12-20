@@ -109,17 +109,32 @@ pub(crate) fn idempotency_key_from_output(output: &str) -> Option<String> {
 }
 
 /// Reads the run id the scheduler appends to a dispatched run's output
-/// (`run={id}`), using the same last-marker, legal-token rule as the
-/// idempotency key parser.
+/// (`run={id}`). Scans right-to-left for a `run=` marker at a word boundary
+/// (start of output or a preceding byte that is not an ASCII letter, digit or
+/// `_`), so `dry_run=true`, `rerun=1` or `overrun=2` cannot be mistaken for
+/// a run id; an empty token is skipped and the scan continues leftwards.
 pub(crate) fn run_id_from_output(output: &str) -> Option<String> {
     const MARKER: &str = "run=";
-    let start = output.rfind(MARKER)? + MARKER.len();
-    let token: String = output[start..]
-        .chars()
-        .take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-'))
-        .collect();
-    let token = token.trim_end_matches(['.', '-']);
-    (!token.is_empty()).then(|| token.to_owned())
+    let mut search_end = output.len();
+    while let Some(index) = output[..search_end].rfind(MARKER) {
+        search_end = index;
+        if index > 0 {
+            let previous = output.as_bytes()[index - 1];
+            if previous.is_ascii_alphanumeric() || previous == b'_' {
+                continue;
+            }
+        }
+        let start = index + MARKER.len();
+        let token: String = output[start..]
+            .chars()
+            .take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-'))
+            .collect();
+        let token = token.trim_end_matches(['.', '-']);
+        if !token.is_empty() {
+            return Some(token.to_owned());
+        }
+    }
+    None
 }
 
 fn to_rule(task: ScheduledTask) -> Result<AutopilotRule, String> {
@@ -145,7 +160,10 @@ fn to_rule(task: ScheduledTask) -> Result<AutopilotRule, String> {
         next_run_at_ms: task.next_run_at_ms,
         last_run,
         last_idempotency_key,
-        task_id: data.task_id,
+        task_id: data
+            .task_id
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty()),
         last_run_id,
         error: None,
     })
@@ -855,14 +873,14 @@ mod tests {
         // Real failure strings wrap the key in full-width brackets and colons.
         assert_eq!(
             idempotency_key_from_output(
-                "Autopilot workflow.dispatch 失败（idempotencyKey=autopilot:rule-1:1700000000000）：daemon offline"
+                "Autopilot workflow.dispatch 失败：daemon offline（idempotencyKey=autopilot:rule-1:1700000000000）"
             )
             .as_deref(),
             Some("autopilot:rule-1:1700000000000")
         );
         assert_eq!(
             idempotency_key_from_output(
-                "Autopilot 派发响应解析失败（idempotencyKey=autopilot:rule-1:1700000000000）：missing field `run`"
+                "Autopilot 派发响应解析失败：missing field `run`（idempotencyKey=autopilot:rule-1:1700000000000）"
             )
             .as_deref(),
             Some("autopilot:rule-1:1700000000000")
@@ -876,14 +894,14 @@ mod tests {
         );
         assert_eq!(
             idempotency_key_from_output(
-                "Autopilot 派发后运行未进入 RUNNING（run=r1，状态=PAUSED，暂停原因=CODER_START_FAILED，idempotencyKey=autopilot:rule-1:1700000000000）"
+                "Autopilot 派发后运行未进入 RUNNING（状态=PAUSED，暂停原因=CODER_START_FAILED，run=r1，idempotencyKey=autopilot:rule-1:1700000000000）"
             )
             .as_deref(),
             Some("autopilot:rule-1:1700000000000")
         );
         assert_eq!(
             idempotency_key_from_output(
-                "Autopilot 运行在派发后被取消（run=r1，idempotencyKey=autopilot:rule-1:1700000000000，已请求暂停该运行）"
+                "Autopilot 运行在派发后被取消（已请求暂停该运行；run=r1，idempotencyKey=autopilot:rule-1:1700000000000）"
             )
             .as_deref(),
             Some("autopilot:rule-1:1700000000000")
@@ -910,13 +928,47 @@ mod tests {
         );
         assert_eq!(
             run_id_from_output(
-                "Autopilot 运行在派发后被取消（run=r1，idempotencyKey=autopilot:rule-1:1，已请求暂停该运行）"
+                "Autopilot 运行在派发后被取消（已请求暂停该运行；run=r1，idempotencyKey=autopilot:rule-1:1）"
             )
             .as_deref(),
             Some("r1")
         );
         assert_eq!(run_id_from_output("idempotencyKey=autopilot:t:1"), None);
         assert_eq!(run_id_from_output("run="), None);
+        // `run=` must start a word: flags such as `dry_run=true`, `rerun=1`
+        // or `overrun=2` are not run ids.
+        assert_eq!(run_id_from_output("dry_run=true"), None);
+        assert_eq!(run_id_from_output("rerun=manual"), None);
+        assert_eq!(run_id_from_output("overrun=2"), None);
+        assert_eq!(
+            run_id_from_output("dry_run=true，run=run-9"),
+            Some("run-9".into())
+        );
+        assert_eq!(run_id_from_output("x run=abc"), Some("abc".into()));
+        assert_eq!(
+            run_id_from_output("（run=r1，idempotencyKey=autopilot:t:1）"),
+            Some("r1".into())
+        );
+        assert_eq!(run_id_from_output("run=   "), None);
+        assert_eq!(run_id_from_output("run=."), None);
+        // An empty or punctuation-only marker is skipped; the scan continues left.
+        assert_eq!(
+            run_id_from_output("run=run-1，run=  "),
+            Some("run-1".into())
+        );
+        assert_eq!(
+            run_id_from_output("run=run-1，dry_run=true"),
+            Some("run-1".into())
+        );
+        assert_eq!(
+            run_id_from_output("run=run-1，rerun=run-2"),
+            Some("run-1".into())
+        );
+        assert_eq!(
+            run_id_from_output("run=run-1，run=run-2"),
+            Some("run-2".into())
+        );
+        assert_eq!(run_id_from_output("run=run-1."), Some("run-1".into()));
     }
 
     #[test]
@@ -1135,5 +1187,22 @@ mod tests {
         .unwrap();
         assert_eq!(legacy.task_id, None);
         assert_eq!(legacy.last_run_id, None);
+
+        // Stored legacy payloads may carry a blank or padded task binding.
+        let mut draft = rule_draft();
+        draft.task_id = Some("task-9".into());
+        let prompt = make_draft(draft).unwrap().prompt;
+        let blank = to_rule(scheduled_task(
+            "autopilot",
+            &prompt.replace(r#""taskId":"task-9""#, r#""taskId":"   ""#),
+        ))
+        .unwrap();
+        assert_eq!(blank.task_id, None);
+        let padded = to_rule(scheduled_task(
+            "autopilot",
+            &prompt.replace(r#""taskId":"task-9""#, r#""taskId":" task-2 ""#),
+        ))
+        .unwrap();
+        assert_eq!(padded.task_id.as_deref(), Some("task-2"));
     }
 }

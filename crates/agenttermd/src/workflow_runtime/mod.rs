@@ -188,7 +188,7 @@ pub(crate) fn start_coder_run(
         pid,
         start_ts,
     ) {
-        let _ = service.pause_workflow(
+        let _ = service.pause_running_workflow(
             context.run_id.clone(),
             context.lease_epoch,
             "LEASE_ATTACH_FAILED".into(),
@@ -213,7 +213,7 @@ pub(crate) fn start_coder_run(
             lease_epoch,
             "coder",
         ));
-        let _ = service.pause_workflow(
+        let _ = service.pause_running_workflow(
             run.id.clone(),
             lease_epoch,
             "CODER_THREAD_START_FAILED".into(),
@@ -234,7 +234,8 @@ fn fail_start(
     lease_epoch: u64,
     reason: &str,
 ) -> RpcError {
-    let _ = service.pause_workflow(run.id.clone(), lease_epoch, "CODER_START_FAILED".into());
+    let _ =
+        service.pause_running_workflow(run.id.clone(), lease_epoch, "CODER_START_FAILED".into());
     protocol::error(
         "CODER_START_FAILED",
         format!("无法启动 Coder：{reason}"),
@@ -283,6 +284,18 @@ fn drive_run(
         };
         drop(gate.take());
         drop(child);
+        // The run may have been paused while keeping this lease epoch alive
+        // (WORKER_TERMINATION_FAILED). Stop driving before any rate-limit
+        // bookkeeping, internal pause or Reviewer spawn can escape Paused.
+        if let Err(error) = context.service.assert_running_worktree_lease(
+            context.worktree_id.clone(),
+            context.run_id.clone(),
+            lease_epoch,
+        ) {
+            let _ = fs::remove_file(&stderr_path);
+            eprintln!("AgentTerm coder turn no longer advances: {}", error.code);
+            return;
+        }
         let stderr_tail = if status.success() {
             String::new()
         } else {
@@ -341,13 +354,13 @@ fn drive_run(
                 }
                 // Re-check right before respawning so an interrupt/takeover
                 // that bumped the lease epoch cannot run an old Coder twice.
-                if let Err(error) = context.service.assert_worktree_lease(
+                if let Err(error) = context.service.assert_running_worktree_lease(
                     context.worktree_id.clone(),
                     context.run_id.clone(),
                     lease_epoch,
                 ) {
                     eprintln!(
-                        "AgentTerm stale coder lease before rate-limit respawn: {}",
+                        "AgentTerm coder is no longer running before rate-limit respawn: {}",
                         error.code
                     );
                     return;
@@ -406,12 +419,12 @@ fn drive_run(
                 .service
                 .clear_provider_rate_limit(provider_label("coder"));
         }
-        if let Err(error) = context.service.assert_worktree_lease(
+        if let Err(error) = context.service.assert_running_worktree_lease(
             context.worktree_id.clone(),
             context.run_id.clone(),
             lease_epoch,
         ) {
-            eprintln!("AgentTerm stale coder lease: {}", error.code);
+            eprintln!("AgentTerm coder is no longer running: {}", error.code);
             return;
         }
         let exit_code = status.code().unwrap_or(1);
@@ -511,7 +524,7 @@ fn run_reviewer_loop(
 ) -> Result<(ReviewDecision, String), String> {
     context
         .service
-        .assert_worktree_lease(
+        .assert_running_worktree_lease(
             context.worktree_id.clone(),
             context.run_id.clone(),
             lease_epoch,
@@ -527,11 +540,12 @@ fn run_reviewer_loop(
     let mut repair_attempts = 0_u32;
     let mut reviewer_rate_limit_attempts = 0_u32;
     loop {
-        // A backoff retry or a repair attempt may follow an interrupt/takeover;
-        // never spawn a stale reviewer for an epoch that lost the lease.
+        // A backoff retry or a repair attempt may follow an interrupt/takeover
+        // or an operator pause that kept the lease; never spawn a Reviewer for
+        // an epoch that lost the lease or for a run that is no longer Running.
         context
             .service
-            .assert_worktree_lease(
+            .assert_running_worktree_lease(
                 context.worktree_id.clone(),
                 context.run_id.clone(),
                 lease_epoch,
@@ -809,6 +823,11 @@ fn spawn_reviewer(
         lease_epoch,
         true,
     );
+    // The Reviewer inherits the Coder's binary fallback and args override, so
+    // an unattended Autopilot run must give it the same minimal environment.
+    if is_unattended_issue(&context.issue_id) {
+        apply_unattended_env_sanitization(&mut command);
+    }
     command
         .stdout(Stdio::from(output))
         .stderr(Stdio::from(stderr));
@@ -973,7 +992,7 @@ fn wait_worker(
                 })
                 .is_err()
             {
-                let _ = service.pause_workflow(
+                let _ = service.pause_running_workflow(
                     gate.run_id.to_owned(),
                     gate.lease_epoch,
                     "APPROVAL_REQUEST_FAILED".into(),
@@ -1119,10 +1138,21 @@ fn read_bounded_tail(path: &Path, limit: u64) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// Internal pause for a failure the drive loop itself observed. The run may
+/// meanwhile have been paused by an operator RPC while keeping its lease
+/// (WORKER_TERMINATION_FAILED); `pause_running_workflow` refuses to touch such
+/// a run, so the retained lease is never released by the old loop.
 fn pause(context: &RunContext, lease_epoch: u64, reason: &str) {
-    let _ = context
-        .service
-        .pause_workflow(context.run_id.clone(), lease_epoch, reason.to_owned());
+    if let Err(error) = context.service.pause_running_workflow(
+        context.run_id.clone(),
+        lease_epoch,
+        reason.to_owned(),
+    ) {
+        eprintln!(
+            "AgentTerm internal pause skipped ({reason}): {}",
+            error.code
+        );
+    }
 }
 
 fn worker_key(context: &RunContext, loop_index: u32, lease_epoch: u64, role: &str) -> String {

@@ -128,7 +128,9 @@ pub(crate) fn select_autopilot_target_for(
         })
     };
     let bound_task_id = task_id.map(str::trim).filter(|id| !id.is_empty());
-    let board_task = match bound_task_id {
+    // Resolve the Worktree once, together with the task, so the candidate and
+    // the final pair can never disagree about which Worktree was idle.
+    let (board_task, worktree) = match bound_task_id {
         Some(bound) => {
             let task = board
                 .tasks
@@ -147,20 +149,23 @@ pub(crate) fn select_autopilot_target_for(
                     "Autopilot 绑定的 Board 任务 {bound} 已完成，无法安全派发"
                 ));
             }
-            if idle_worktree(&task.id).is_none() {
-                return Err(format!(
+            let worktree = idle_worktree(&task.id).ok_or_else(|| {
+                format!(
                     "Autopilot 绑定的 Board 任务 {bound} 没有未归档、无 lease 且目录存在的可用 Worktree，无法安全派发"
-                ));
-            }
-            task
+                )
+            })?;
+            (task, worktree)
         }
         None => {
-            let mut candidates = board.tasks.iter().filter(|task| {
-                task.project_id == project_id
-                    && task.status != agentterm_core::repository::BoardStatus::Done
-                    && idle_worktree(&task.id).is_some()
+            let mut candidates = board.tasks.iter().filter_map(|task| {
+                if task.project_id != project_id
+                    || task.status == agentterm_core::repository::BoardStatus::Done
+                {
+                    return None;
+                }
+                idle_worktree(&task.id).map(|worktree| (task, worktree))
             });
-            let board_task = candidates.next().ok_or_else(|| {
+            let candidate = candidates.next().ok_or_else(|| {
                 "Autopilot 项目没有未完成且 Worktree 空闲可用的 Board 任务，无法安全派发"
                     .to_string()
             })?;
@@ -170,11 +175,9 @@ pub(crate) fn select_autopilot_target_for(
                         .into(),
                 );
             }
-            board_task
+            candidate
         }
     };
-    let worktree = idle_worktree(&board_task.id)
-        .ok_or_else(|| "Autopilot 任务没有可用 Worktree，无法安全派发".to_string())?;
     Ok(AutopilotTarget {
         task_id: board_task.id.clone(),
         worktree_id: worktree.id.clone(),
@@ -232,10 +235,13 @@ pub(crate) fn abort_dispatched_run(
 ) -> String {
     match pause_autopilot_run(run_id, lease_epoch, reason) {
         Ok(()) => {
-            format!("{message}（run={run_id}，idempotencyKey={idempotency_key}，已请求暂停该运行）")
+            format!("{message}（已请求暂停该运行；run={run_id}，idempotencyKey={idempotency_key}）")
         }
+        // Dynamic error text goes before the markers: the output parser reads
+        // the last `run=` / `idempotencyKey=` occurrence, so error text that
+        // itself mentions one of them must never come after our own values.
         Err(error) => format!(
-            "{message}（run={run_id}，idempotencyKey={idempotency_key}，自动暂停失败：{error}；请到运行态人工停止）"
+            "{message}（自动暂停失败：{error}；请到运行态人工停止；run={run_id}，idempotencyKey={idempotency_key}）"
         ),
     }
 }
@@ -287,7 +293,7 @@ pub(crate) fn run_autopilot(
         crate::daemon_client::rpc_with_start(agentterm_core::protocol::WORKFLOW_DISPATCH, dispatch)
             .map_err(|error| {
                 format!(
-                    "Autopilot workflow.dispatch 失败（idempotencyKey={idempotency_key}）：{error}"
+                    "Autopilot workflow.dispatch 失败：{error}（idempotencyKey={idempotency_key}）"
                 )
             })?;
     let workflow: agentterm_core::automation::WorkflowDispatchResult =
@@ -297,7 +303,7 @@ pub(crate) fn run_autopilot(
             )
         })?)
         .map_err(|error| {
-            format!("Autopilot 派发响应解析失败（idempotencyKey={idempotency_key}）：{error}")
+            format!("Autopilot 派发响应解析失败：{error}（idempotencyKey={idempotency_key}）")
         })?;
     if cancel.load(Ordering::SeqCst) {
         return Err(abort_dispatched_run(
@@ -310,10 +316,10 @@ pub(crate) fn run_autopilot(
     }
     if workflow.run.status != agentterm_core::automation::WorkflowRunStatus::Running {
         return Err(format!(
-            "Autopilot 派发后运行未进入 RUNNING（run={}，状态={}，暂停原因={}，idempotencyKey={idempotency_key}）",
-            workflow.run.id,
+            "Autopilot 派发后运行未进入 RUNNING（状态={}，暂停原因={}，run={}，idempotencyKey={idempotency_key}）",
             workflow.run.status.as_str(),
             workflow.run.pause_reason.as_deref().unwrap_or("无"),
+            workflow.run.id,
         ));
     }
     Ok((

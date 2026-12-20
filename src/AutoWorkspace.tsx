@@ -95,6 +95,7 @@ export default function AutoWorkspace({
   const [editingId, setEditingId] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const loadSeqRef = useRef(0);
+  const boardTasksSeqRef = useRef(0);
   const pendingRef = useRef<Set<string>>(new Set());
   const savingRef = useRef(false);
 
@@ -112,6 +113,7 @@ export default function AutoWorkspace({
   }, []);
 
   const loadBoardTasks = useCallback(async () => {
+    const seq = ++boardTasksSeqRef.current;
     try {
       const board = await invoke<{
         tasks?: Array<{
@@ -126,13 +128,14 @@ export default function AutoWorkspace({
           writerLeaseId: string | null;
         }>;
       }>("board_snapshot");
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== boardTasksSeqRef.current) return;
       if (
         !board ||
         !Array.isArray(board.tasks) ||
         !Array.isArray(board.worktrees)
       ) {
-        setBoardTasks([]);
+        // Keep the previous options rather than clearing the selector on a
+        // malformed snapshot; the next successful read replaces them.
         return;
       }
       const idleTaskIds = new Set(
@@ -154,8 +157,8 @@ export default function AutoWorkspace({
           })),
       );
     } catch {
-      // The task selector is optional; a board read failure must not hide rules.
-      if (mountedRef.current) setBoardTasks([]);
+      // The task selector is optional; a board read failure must not hide rules
+      // or discard the options that were already loaded.
     }
   }, []);
 
@@ -183,6 +186,7 @@ export default function AutoWorkspace({
       disposed = true;
       mountedRef.current = false;
       loadSeqRef.current += 1;
+      boardTasksSeqRef.current += 1;
       for (const stop of unlisten) stop();
       window.clearInterval(timer);
     };

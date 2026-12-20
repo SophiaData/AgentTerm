@@ -41,14 +41,19 @@ pub(super) fn is_unattended_issue(issue_id: &str) -> bool {
 }
 
 /// Credential variables that permit a remote push, package publish or cloud
-/// API call. An unattended Coder has no human watching it, and the PATH shim
-/// gate can be bypassed with an absolute path, so these are removed from its
-/// child environment instead of relying on the shims alone.
+/// API call. An unattended Autopilot Worker has no human watching it, and the
+/// PATH shim gate can be bypassed with an absolute path, so these are removed
+/// from its child environment instead of relying on the shims alone. Only
+/// credential names are listed: ordinary registry, proxy, cache and project
+/// configuration must stay available to the build/test tools.
 const UNATTENDED_STRIPPED_ENV: &[&str] = &[
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "GH_ENTERPRISE_TOKEN",
     "GITHUB_ENTERPRISE_TOKEN",
+    "GIT_ASKPASS",
+    "GITLAB_TOKEN",
+    "GL_TOKEN",
     "NPM_TOKEN",
     "NODE_AUTH_TOKEN",
     "YARN_NPM_AUTH_TOKEN",
@@ -80,15 +85,18 @@ const UNATTENDED_STRIPPED_ENV: &[&str] = &[
     "HF_TOKEN",
     "HUGGING_FACE_HUB_TOKEN",
     "PUB_TOKEN",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_OAUTH_ACCESS_TOKEN",
+    "GOOGLE_OAUTH_TOKEN",
+    "GOOGLE_ACCESS_TOKEN",
 ];
 
 /// Credential families that are stripped by prefix: cloud provider keys are
-/// named ad hoc (AWS_SECRET_ACCESS_KEY, AZURE_CLIENT_SECRET,
-/// GOOGLE_APPLICATION_CREDENTIALS) and cannot be enumerated exactly.
+/// named ad hoc (AWS_SECRET_ACCESS_KEY, AZURE_CLIENT_SECRET) and cannot be
+/// enumerated exactly. These families do not also carry ordinary tool config.
 const UNATTENDED_STRIPPED_ENV_PREFIXES: &[&str] = &[
     "AWS_",
     "AZURE_",
-    "GOOGLE_",
     "GCLOUD_",
     "GCP_",
     "TWINE_",
@@ -96,10 +104,8 @@ const UNATTENDED_STRIPPED_ENV_PREFIXES: &[&str] = &[
     "DOCKER_",
     "GH_",
     "GITHUB_",
-    "NPM_",
     "NODE_AUTH_",
     "CARGO_REGISTRY_",
-    "CARGO_REGISTRIES_",
     "CLOUDFLARE_",
     "VERCEL_",
     "NETLIFY_",
@@ -107,10 +113,34 @@ const UNATTENDED_STRIPPED_ENV_PREFIXES: &[&str] = &[
 
 fn is_unattended_stripped_env(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
-    UNATTENDED_STRIPPED_ENV.iter().any(|name| *name == upper)
+    if UNATTENDED_STRIPPED_ENV.iter().any(|name| *name == upper)
         || UNATTENDED_STRIPPED_ENV_PREFIXES
             .iter()
             .any(|prefix| upper.starts_with(prefix))
+    {
+        return true;
+    }
+    // `NPM_CONFIG_` and `CARGO_REGISTRIES_` also carry ordinary registry,
+    // proxy, cache or protocol settings (NPM_CONFIG_REGISTRY, NPM_CONFIG_PROXY,
+    // NPM_CONFIG_CACHE, NPM_CONFIG_CAFILE, CARGO_REGISTRIES_CRATES_IO_PROTOCOL).
+    // Strip only the members whose names mark a credential.
+    if upper.starts_with("NPM_CONFIG_") {
+        // e.g. NPM_CONFIG_//registry.npmjs.org/:_AUTHTOKEN
+        return upper.contains("_AUTHTOKEN") || upper.contains(":_AUTH");
+    }
+    if upper.starts_with("CARGO_REGISTRIES_") {
+        return upper.ends_with("_TOKEN");
+    }
+    // `CLOUDSDK_` also carries ordinary gcloud configuration
+    // (CLOUDSDK_CORE_PROJECT, CLOUDSDK_COMPUTE_ZONE), so strip only the
+    // credential-bearing members such as CLOUDSDK_AUTH_ACCESS_TOKEN or
+    // CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE.
+    if upper.starts_with("CLOUDSDK_") {
+        return upper.starts_with("CLOUDSDK_AUTH_")
+            || upper.contains("_TOKEN")
+            || upper.contains("CREDENTIAL");
+    }
+    false
 }
 
 /// Minimal-privilege environment for an unattended Autopilot Coder child.

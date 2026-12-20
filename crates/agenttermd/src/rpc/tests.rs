@@ -352,7 +352,7 @@ fn rejected_approval_keeps_lease_when_worker_termination_fails() {
         panic!("poison worker mutex");
     })
     .join();
-    let worker_key = format!("{run_id}:0:{pending_epoch}:CODER");
+    let worker_key = format!("{run_id}:loop-1:epoch-{pending_epoch}:coder");
     board.register_worker(worker_key.clone(), worker);
 
     let decision = |key: &str| {
@@ -563,7 +563,7 @@ fn approved_approval_pauses_and_does_not_spawn_second_worker_when_termination_fa
         panic!("poison worker mutex");
     })
     .join();
-    let worker_key = format!("{run_id}:0:{pending_epoch}:CODER");
+    let worker_key = format!("{run_id}:loop-1:epoch-{pending_epoch}:coder");
     board.register_worker(worker_key.clone(), worker);
     let workers_before = board.workers.lock().unwrap().len();
 
@@ -809,12 +809,52 @@ fn workflow_pause_refuses_to_release_the_lease_when_a_worker_cannot_be_terminate
         run.pause_reason.as_deref(),
         Some("WORKER_TERMINATION_FAILED")
     );
+    let keep_lease_comm_id = snapshot
+        .comms
+        .iter()
+        .find(|comm| {
+            comm.idempotency_key
+                == format!("pause-keep-lease:WORKER_TERMINATION_FAILED:{run_id}:{lease_epoch}")
+        })
+        .expect("the retained-lease pause must use its own idempotency key")
+        .comm_id
+        .clone();
+    assert!(
+        snapshot.comms.iter().any(|comm| {
+            comm.comm_id == keep_lease_comm_id
+                && comm.payload_json.contains("\"leaseRetained\":true")
+        }),
+        "the keep-lease comm must state leaseRetained"
+    );
 
     board.unregister_worker(&worker_key);
     drop(worker);
     let paused = pause();
     assert!(paused.error.is_none(), "{:?}", paused.error);
-    assert_eq!(paused.result.unwrap()["kind"], "WorkflowPaused");
+    let retried = paused
+        .result
+        .expect("the retried pause returns a transition");
+    assert_eq!(retried["kind"], "WorkflowPaused");
+    let retried_comm = &retried["value"]["comms"][0];
+    assert_ne!(
+        retried_comm["commId"].as_str().unwrap_or_default(),
+        keep_lease_comm_id,
+        "retrying workflow.pause with the same reason must return a new comm"
+    );
+    assert!(
+        retried_comm["idempotencyKey"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("pause:"),
+        "{retried_comm:?}"
+    );
+    assert!(
+        !retried_comm["payloadJson"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("leaseRetained"),
+        "the release retry must not claim the lease is still retained"
+    );
     assert!(
         board
             .repository
@@ -903,6 +943,147 @@ fn workflow_pause_with_stale_lease_epoch_does_not_terminate_new_epoch_workers() 
 
     board.unregister_worker(&worker_key);
     let _ = worker.lock().unwrap().terminate();
+    board.shutdown();
+}
+
+#[test]
+fn epoch_bounded_termination_spares_a_newer_epoch_worker() {
+    let (board, run_id, old_epoch, worktree_id) = pause_test_run("pause-epoch-bound");
+    let interjected = board_request(
+        &board,
+        protocol::WORKFLOW_INTERJECT,
+        json!({
+            "runId": run_id,
+            "instruction": "steer after the pause precheck",
+            "mode": "INTERRUPT_AND_STEER",
+            "idempotencyKey": "pause-epoch-bound-interject",
+            "leaseEpoch": old_epoch,
+            "now": super::now_millis()
+        }),
+    );
+    assert!(interjected.error.is_none(), "{:?}", interjected.error);
+    let new_epoch = old_epoch + 1;
+    let old_worker = spawn_pause_sleeper();
+    let new_worker = spawn_pause_sleeper();
+    let old_key = format!("{run_id}:loop-1:epoch-{old_epoch}:coder");
+    let new_key = format!("{run_id}:loop-1:epoch-{new_epoch}:coder");
+    board.register_worker(old_key.clone(), std::sync::Arc::clone(&old_worker));
+    board.register_worker(new_key.clone(), std::sync::Arc::clone(&new_worker));
+
+    assert!(
+        board.terminate_run_workers_up_to(&run_id, old_epoch),
+        "workers at or below the bound must be terminated"
+    );
+    {
+        let workers = board.workers.lock().unwrap();
+        assert!(!workers.contains_key(&old_key));
+        assert!(
+            workers.contains_key(&new_key),
+            "the bound must not terminate a worker registered under a newer epoch"
+        );
+    }
+    assert!(
+        old_worker.lock().unwrap().try_wait().unwrap().is_some(),
+        "the old epoch worker must be gone"
+    );
+    assert!(
+        new_worker.lock().unwrap().try_wait().unwrap().is_none(),
+        "the new epoch worker must still be running"
+    );
+
+    // The stale caller then reaches the database and is rejected, but the new
+    // epoch worker and its lease remain untouched.
+    let stale = board_request(
+        &board,
+        protocol::WORKFLOW_PAUSE,
+        json!({
+            "runId": run_id,
+            "leaseEpoch": old_epoch,
+            "reason": "STALE_CALLER_AFTER_BUMP"
+        }),
+    );
+    assert_eq!(
+        stale
+            .error
+            .expect("a stale lease epoch must be rejected")
+            .code,
+        "ERR_STALE_LEASE"
+    );
+    assert!(board.workers.lock().unwrap().contains_key(&new_key));
+    assert!(new_worker.lock().unwrap().try_wait().unwrap().is_none());
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .assert_worktree_lease(&worktree_id, &run_id, new_epoch, 0)
+        .expect("the new epoch lease must remain active");
+
+    board.unregister_worker(&new_key);
+    drop(new_worker);
+    drop(old_worker);
+    board.shutdown();
+}
+
+#[test]
+fn workflow_interject_termination_failure_pauses_and_keeps_the_bumped_lease() {
+    let (board, run_id, old_epoch, worktree_id) = pause_test_run("interject-termination");
+    let worker = spawn_pause_sleeper();
+    let poisoned = std::sync::Arc::clone(&worker);
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoned.lock().expect("lock worker to poison it");
+        panic!("poison worker mutex");
+    })
+    .join();
+    let worker_key = format!("{run_id}:loop-1:epoch-{old_epoch}:coder");
+    board.register_worker(worker_key.clone(), std::sync::Arc::clone(&worker));
+
+    let interjected = board_request(
+        &board,
+        protocol::WORKFLOW_INTERJECT,
+        json!({
+            "runId": run_id,
+            "instruction": "steer the run",
+            "mode": "INTERRUPT_AND_STEER",
+            "idempotencyKey": "interject-termination-failure",
+            "leaseEpoch": old_epoch,
+            "now": super::now_millis()
+        }),
+    );
+    let error = interjected
+        .error
+        .expect("a failed worker termination must fail the interjection");
+    assert_eq!(error.code, "WORKER_TERMINATION_FAILED");
+    let new_epoch = old_epoch + 1;
+    assert!(board.workers.lock().unwrap().contains_key(&worker_key));
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .assert_worktree_lease(&worktree_id, &run_id, new_epoch, 0)
+        .expect("the bumped lease must remain while the old worker is still alive");
+    let snapshot = board
+        .repository
+        .lock()
+        .unwrap()
+        .list_bot_comms(&BotCommsQuery::default())
+        .unwrap();
+    let run = snapshot.runs.iter().find(|run| run.id == run_id).unwrap();
+    assert_eq!(run.status, WorkflowRunStatus::Paused);
+    assert_eq!(
+        run.pause_reason.as_deref(),
+        Some("WORKER_TERMINATION_FAILED")
+    );
+    assert!(
+        snapshot.comms.iter().any(|comm| {
+            comm.idempotency_key
+                == format!("pause-keep-lease:WORKER_TERMINATION_FAILED:{run_id}:{new_epoch}")
+                && comm.payload_json.contains("\"leaseRetained\":true")
+        }),
+        "the interjection failure must record a retain-lease pause comm for the bumped epoch"
+    );
+
+    board.unregister_worker(&worker_key);
+    drop(worker);
     board.shutdown();
 }
 
