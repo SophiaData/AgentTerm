@@ -1410,7 +1410,7 @@ mod tests {
     use agentterm_core::automation::{InterjectionMode, ReviewDecision, WorkflowInterjectRequest};
     use agentterm_core::protocol::{self, RpcRequest};
     use std::fs;
-    use std::process::{Command, Stdio};
+    use std::process::Command;
     use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -1534,6 +1534,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn batch_agent_prompt_is_not_interpreted_by_cmd() {
+        use std::process::Stdio;
+
         let _env_lock = super::TEST_ENV_LOCK
             .lock()
             .unwrap_or_else(|error| error.into_inner());
