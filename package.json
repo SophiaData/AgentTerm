@@ -16,10 +16,10 @@
     "check:frontend": "node scripts/check_project.mjs frontend",
     "check:rust": "node scripts/check_project.mjs rust",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
     "lint": "eslint src --max-warnings=0",
-    "format": "prettier --write README.md CLAUDE.md CHANGELOG.md docs src scripts/*.mjs index.html package.json vite.config.ts tsconfig.json eslint.config.js src-tauri/*.json",
-    "format:check": "prettier --check README.md CLAUDE.md CHANGELOG.md docs src scripts/*.mjs index.html package.json vite.config.ts tsconfig.json eslint.config.js src-tauri/*.json"
+    "format": "prettier --write README.md CLAUDE.md CHANGELOG.md docs src scripts/*.mjs index.html package.json vite.config.ts tsconfig.json tsconfig.test.json eslint.config.js src-tauri/*.json",
+    "format:check": "prettier --check README.md CLAUDE.md CHANGELOG.md docs src scripts/*.mjs index.html package.json vite.config.ts tsconfig.json tsconfig.test.json eslint.config.js src-tauri/*.json"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.5",

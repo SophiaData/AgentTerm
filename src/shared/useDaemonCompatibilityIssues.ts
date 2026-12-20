@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import {
   daemonCompatibilityIssues,
   sameCompatibilityIssues,
-  type DaemonHealthSnapshot,
+  type DaemonStatus,
 } from "./daemonCompatibility";
 
 export const DAEMON_COMPATIBILITY_POLL_MS = 30_000;
@@ -23,9 +23,7 @@ export function useDaemonCompatibilityIssues(): string[] {
       if (inFlight) return;
       inFlight = true;
       try {
-        const status = await invoke<DaemonHealthSnapshot | null>(
-          "daemon_status",
-        );
+        const status = await invoke<DaemonStatus | null>("daemon_status");
         if (!alive) return;
         const next = daemonCompatibilityIssues(status);
         setIssues((previous) =>

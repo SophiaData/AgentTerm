@@ -2,12 +2,21 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  ERR_STALE_LEASE,
   EXPECTED_DAEMON_PROTOCOL_VERSION,
+  LIMIT_EXCEEDED,
   REQUIRED_DAEMON_FEATURES,
+  WORKER_TERMINATION_FAILED,
   daemonCompatibilityIssues,
+  type DaemonCapabilities,
   type DaemonHealthSnapshot,
+  type DaemonHealthz,
+  type DaemonRpcError,
+  type DaemonStatus,
 } from "./daemonCompatibility";
 import type {
+  BotComm,
+  BotCommPolicy,
   BotCommsQuery,
   BotCommsSnapshot,
   WorkflowRun,
@@ -27,36 +36,125 @@ function golden<T>(name: string): T {
   return JSON.parse(goldenText(name)) as T;
 }
 
-type Healthz = {
-  status: string;
-  daemonId: string;
-  protocolVersion?: number;
-  features?: string[];
+// Every expected key table below is typed against the production type it
+// guards. Adding or removing a field on that type fails typecheck here until
+// the runtime key assertion (and the shared golden fixture) is updated too.
+const HEALTHZ_KEYS: Record<keyof DaemonHealthz, true> = {
+  status: true,
+  daemonId: true,
+  protocolVersion: true,
+  features: true,
 };
-type Capabilities = {
-  protocolVersion: number;
-  daemonId: string;
-  schemaVersion: number;
-  features: string[];
-  maxRpcBytes: number;
-  maxEventBytes: number;
-  maxConnections: number;
+const LEGACY_HEALTHZ_KEYS: Partial<Record<keyof DaemonHealthz, true>> = {
+  status: true,
+  daemonId: true,
 };
-type DaemonStatus = {
-  connected: boolean;
-  address: string;
-  daemonId: string | null;
-  error: string | null;
-  protocolVersion: number | null;
-  features: string[];
+const CAPABILITIES_KEYS: Record<keyof DaemonCapabilities, true> = {
+  protocolVersion: true,
+  daemonId: true,
+  schemaVersion: true,
+  features: true,
+  maxRpcBytes: true,
+  maxEventBytes: true,
+  maxConnections: true,
 };
-type RpcErrorGolden = { code: string; message: string; retryable: boolean };
+const DAEMON_STATUS_KEYS: Record<keyof DaemonStatus, true> = {
+  connected: true,
+  address: true,
+  daemonId: true,
+  error: true,
+  protocolVersion: true,
+  features: true,
+};
+const RPC_ERROR_KEYS: Record<keyof DaemonRpcError, true> = {
+  code: true,
+  message: true,
+  retryable: true,
+};
+const WORKFLOW_RUN_KEYS: Record<keyof WorkflowRun, true> = {
+  id: true,
+  issueId: true,
+  taskId: true,
+  worktreeId: true,
+  status: true,
+  currentLoop: true,
+  maxLoops: true,
+  currentTurns: true,
+  maxTurns: true,
+  maxWallSecs: true,
+  startedAt: true,
+  updatedAt: true,
+  lastDiffSha: true,
+  pauseReason: true,
+  consecutiveNonzeroExits: true,
+  noopDiffCount: true,
+  decisionRepairAttempts: true,
+};
+const WORKTREE_LEASE_KEYS: Record<keyof WorktreeLease, true> = {
+  worktreeId: true,
+  issueId: true,
+  runId: true,
+  leaseEpoch: true,
+  ownerRole: true,
+  daemonInstanceId: true,
+  childPid: true,
+  childStartTs: true,
+  acquiredAt: true,
+  heartbeatAt: true,
+  expiresAt: true,
+};
+const BOT_COMS_SNAPSHOT_KEYS: Record<keyof BotCommsSnapshot, true> = {
+  revision: true,
+  seq: true,
+  comms: true,
+  policies: true,
+  runs: true,
+  runsTruncated: true,
+  leases: true,
+};
+const BOT_COM_KEYS: Record<keyof BotComm, true> = {
+  commId: true,
+  runId: true,
+  issueId: true,
+  fromActor: true,
+  toActor: true,
+  edgeType: true,
+  loopIndex: true,
+  deliveryStatus: true,
+  idempotencyKey: true,
+  payloadJson: true,
+  createdAt: true,
+  deliveredAt: true,
+};
+const BOT_COMM_POLICY_KEYS: Record<keyof BotCommPolicy, true> = {
+  fromRole: true,
+  toRole: true,
+  edgeType: true,
+  allowed: true,
+  updatedAt: true,
+};
+const BOT_COMS_QUERY_KEYS: Record<keyof BotCommsQuery, true> = {
+  runId: true,
+  issueId: true,
+  limit: true,
+  runStatus: true,
+  runLimit: true,
+  worktreeId: true,
+};
+
+function expectGoldenKeys(value: object, keys: object): void {
+  expect(Object.keys(value).sort()).toEqual(Object.keys(keys).sort());
+}
 
 describe("shared golden daemon contract", () => {
   it("pins the client compatibility constants to the golden healthz and capabilities payloads", () => {
-    const healthz = golden<Healthz>("healthz.json");
-    const capabilities = golden<Capabilities>("capabilities.json");
+    const healthz = golden<DaemonHealthz>("healthz.json");
+    const capabilities = golden<DaemonCapabilities>("capabilities.json");
     const daemonStatus = golden<DaemonStatus>("daemon-status.json");
+
+    expectGoldenKeys(healthz, HEALTHZ_KEYS);
+    expectGoldenKeys(capabilities, CAPABILITIES_KEYS);
+    expectGoldenKeys(daemonStatus, DAEMON_STATUS_KEYS);
 
     expect(healthz.protocolVersion).toBe(EXPECTED_DAEMON_PROTOCOL_VERSION);
     expect(capabilities.protocolVersion).toBe(EXPECTED_DAEMON_PROTOCOL_VERSION);
@@ -90,8 +188,10 @@ describe("shared golden daemon contract", () => {
   });
 
   it("keeps the legacy healthz shape compatible and explains what it is missing", () => {
-    const legacy = golden<Healthz>("healthz-legacy.json");
+    const legacy = golden<DaemonHealthz>("healthz-legacy.json");
     const legacyStatus = golden<DaemonStatus>("daemon-status-legacy.json");
+    expectGoldenKeys(legacy, LEGACY_HEALTHZ_KEYS);
+    expectGoldenKeys(legacyStatus, DAEMON_STATUS_KEYS);
     expect(legacy.protocolVersion).toBeUndefined();
     expect(legacy.features).toBeUndefined();
     expect(legacyStatus.protocolVersion).toBeNull();
@@ -129,25 +229,7 @@ describe("shared golden daemon contract", () => {
     const lease = golden<WorktreeLease>("worktree-lease.json");
     const snapshot = golden<BotCommsSnapshot>("bot-comms-snapshot.json");
 
-    expect(Object.keys(run).sort()).toEqual([
-      "consecutiveNonzeroExits",
-      "currentLoop",
-      "currentTurns",
-      "decisionRepairAttempts",
-      "id",
-      "issueId",
-      "lastDiffSha",
-      "maxLoops",
-      "maxTurns",
-      "maxWallSecs",
-      "noopDiffCount",
-      "pauseReason",
-      "startedAt",
-      "status",
-      "taskId",
-      "updatedAt",
-      "worktreeId",
-    ]);
+    expectGoldenKeys(run, WORKFLOW_RUN_KEYS);
     const status: WorkflowRun["status"] = run.status;
     expect([
       "QUEUED",
@@ -161,39 +243,25 @@ describe("shared golden daemon contract", () => {
     expect(run.lastDiffSha).toBeNull();
     expect(run.pauseReason).toBeNull();
 
-    expect(Object.keys(lease).sort()).toEqual([
-      "acquiredAt",
-      "childPid",
-      "childStartTs",
-      "daemonInstanceId",
-      "expiresAt",
-      "heartbeatAt",
-      "issueId",
-      "leaseEpoch",
-      "ownerRole",
-      "runId",
-      "worktreeId",
-    ]);
+    expectGoldenKeys(lease, WORKTREE_LEASE_KEYS);
     const ownerRole: WorktreeLease["ownerRole"] = lease.ownerRole;
     expect(["CODER", "REVIEWER_SNAPSHOT", "HUMAN"]).toContain(ownerRole);
     expect(typeof lease.leaseEpoch).toBe("number");
 
-    expect(Object.keys(snapshot).sort()).toEqual([
-      "comms",
-      "leases",
-      "policies",
-      "revision",
-      "runs",
-      "runsTruncated",
-      "seq",
-    ]);
+    expectGoldenKeys(snapshot, BOT_COMS_SNAPSHOT_KEYS);
     expect(snapshot.runs).toHaveLength(1);
     expect(snapshot.runs[0]).toEqual(run);
     expect(snapshot.leases).toHaveLength(1);
     expect(snapshot.leases?.[0]).toEqual(lease);
     expect(snapshot.runsTruncated).toBe(false);
+    expect(snapshot.comms).toHaveLength(1);
+    expectGoldenKeys(snapshot.comms[0], BOT_COM_KEYS);
     expect(snapshot.comms[0].runId).toBe(run.id);
     expect(snapshot.comms[0].payloadJson).toContain("golden");
+    expect(snapshot.policies).toHaveLength(1);
+    expectGoldenKeys(snapshot.policies[0], BOT_COMM_POLICY_KEYS);
+    expect(snapshot.policies[0].fromRole).toBe(lease.ownerRole);
+    expect(snapshot.policies[0].allowed).toBe(true);
   });
 
   it("accepts all six bot comms filters and tolerates an unknown future field", () => {
@@ -201,14 +269,7 @@ describe("shared golden daemon contract", () => {
     const future = golden<BotCommsQuery & { futureFilter?: unknown }>(
       "bot-comms-query-future.json",
     );
-    expect(Object.keys(query).sort()).toEqual([
-      "issueId",
-      "limit",
-      "runId",
-      "runLimit",
-      "runStatus",
-      "worktreeId",
-    ]);
+    expectGoldenKeys(query, BOT_COMS_QUERY_KEYS);
     expect(query.runId).toBe("run-golden");
     expect(query.issueId).toBe("issue-golden");
     expect(query.limit).toBe(50);
@@ -226,29 +287,25 @@ describe("shared golden daemon contract", () => {
   });
 
   it("keeps the golden rpc error envelopes shaped as code/message/retryable", () => {
-    const stale = golden<RpcErrorGolden>("rpc-error-stale-lease.json");
-    const terminated = golden<RpcErrorGolden>(
+    const stale = golden<DaemonRpcError>("rpc-error-stale-lease.json");
+    const terminated = golden<DaemonRpcError>(
       "rpc-error-worker-termination-failed.json",
     );
-    const limited = golden<RpcErrorGolden>("rpc-error-limit-exceeded.json");
+    const limited = golden<DaemonRpcError>("rpc-error-limit-exceeded.json");
     expect(stale).toMatchObject({
-      code: "ERR_STALE_LEASE",
+      code: ERR_STALE_LEASE,
       retryable: false,
     });
     expect(terminated).toMatchObject({
-      code: "WORKER_TERMINATION_FAILED",
+      code: WORKER_TERMINATION_FAILED,
       retryable: true,
     });
     expect(limited).toMatchObject({
-      code: "LIMIT_EXCEEDED",
+      code: LIMIT_EXCEEDED,
       retryable: false,
     });
     for (const error of [stale, terminated, limited]) {
-      expect(Object.keys(error).sort()).toEqual([
-        "code",
-        "message",
-        "retryable",
-      ]);
+      expectGoldenKeys(error, RPC_ERROR_KEYS);
       expect(error.message.length).toBeGreaterThan(0);
     }
   });
