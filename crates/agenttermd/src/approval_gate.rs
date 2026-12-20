@@ -58,7 +58,11 @@ fn gate_loop(action_type: &str, command: &str, allow_push_prefix: bool) -> Resul
 }
 
 fn consume_approval(action_type: &str, command: &str, allow_push_prefix: bool) -> bool {
-    if std::env::var("AGENTTERM_APPROVED_ACTION_TYPE").ok().as_deref() != Some(action_type) {
+    if std::env::var("AGENTTERM_APPROVED_ACTION_TYPE")
+        .ok()
+        .as_deref()
+        != Some(action_type)
+    {
         return false;
     }
     if std::env::var("AGENTTERM_APPROVED_LEASE_EPOCH").ok()
@@ -202,10 +206,22 @@ mod tests {
             std::env::set_var("AGENTTERM_LEASE_EPOCH", "7");
             std::env::set_var("AGENTTERM_APPROVED_LEASE_EPOCH", "7");
         }
-        assert!(!consume_approval("gh_pr_create", "git push origin feat/pr3", false));
-        unsafe { std::env::set_var("AGENTTERM_LEASE_EPOCH", "8"); }
-        assert!(!consume_approval("git_push", "git push origin feat/pr3", false));
-        unsafe { std::env::set_var("AGENTTERM_LEASE_EPOCH", "7"); }
+        assert!(!consume_approval(
+            "gh_pr_create",
+            "git push origin feat/pr3",
+            false
+        ));
+        unsafe {
+            std::env::set_var("AGENTTERM_LEASE_EPOCH", "8");
+        }
+        assert!(!consume_approval(
+            "git_push",
+            "git push origin feat/pr3",
+            false
+        ));
+        unsafe {
+            std::env::set_var("AGENTTERM_LEASE_EPOCH", "7");
+        }
         assert!(!consume_approval("git_push", "git push origin main", false));
         assert!(consume_approval("git_push", "git push origin feat/pr3", false));
         assert!(!consume_approval("git_push", "git push origin feat/pr3", false));
@@ -257,10 +273,14 @@ mod tests {
             std::env::set_var("AGENTTERM_APPROVAL_USE_FILE", &marker);
         }
         for command in ["git rebase origin main echo push", "git branch push"] {
-            unsafe { std::env::set_var("AGENTTERM_APPROVED_COMMAND", command); }
+            unsafe {
+                std::env::set_var("AGENTTERM_APPROVED_COMMAND", command);
+            }
             assert!(!consume_approval("git_push", "git push", true));
         }
-        unsafe { std::env::set_var("AGENTTERM_APPROVED_COMMAND", "git -C repo push origin main"); }
+        unsafe {
+            std::env::set_var("AGENTTERM_APPROVED_COMMAND", "git -C repo push origin main");
+        }
         assert!(consume_approval("git_push", "git push", true));
         let _ = fs::remove_file(&marker);
         unsafe {
@@ -271,7 +291,10 @@ mod tests {
                 ("AGENTTERM_LEASE_EPOCH", previous[3].clone()),
                 ("AGENTTERM_APPROVAL_USE_FILE", previous[4].clone()),
             ] {
-                match value { Some(value) => std::env::set_var(name, value), None => std::env::remove_var(name) }
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
             }
         }
     }
@@ -280,7 +303,9 @@ mod tests {
     fn approval_timeout_never_accepts_a_non_positive_override() {
         let _lock = ENV_LOCK.lock().unwrap();
         let previous = std::env::var_os("AGENTTERM_APPROVAL_TIMEOUT_SECS");
-        unsafe { std::env::set_var("AGENTTERM_APPROVAL_TIMEOUT_SECS", "0"); }
+        unsafe {
+            std::env::set_var("AGENTTERM_APPROVAL_TIMEOUT_SECS", "0");
+        }
         assert_eq!(super::approval_timeout(), Duration::from_secs(1_800));
         unsafe {
             match previous {

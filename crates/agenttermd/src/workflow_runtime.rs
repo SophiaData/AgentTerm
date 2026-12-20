@@ -8,8 +8,8 @@ use std::thread;
 use std::time::Duration;
 
 use agentterm_core::automation::{
-    high_risk_action_type, ApprovalActionRequest, CoderResult, ReviewDecision, ReviewerResult,
-    WorkflowDispatchResult, WorkflowRun,
+    ApprovalActionRequest, CoderResult, ReviewDecision, ReviewerResult, WorkflowDispatchResult,
+    WorkflowRun, high_risk_action_type,
 };
 use agentterm_core::protocol::{self, RpcError};
 use serde::Deserialize;
