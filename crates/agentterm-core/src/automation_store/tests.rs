@@ -1631,26 +1631,6 @@ fn paused_run_that_keeps_its_lease_rejects_old_worker_results() {
         })
         .unwrap_err();
     assert!(matches!(coder, RepositoryError::Conflict(_)), "{coder:?}");
-    let review = fixture
-        .repository
-        .record_reviewer_decision(&ReviewerResult {
-            run_id: run_id.clone(),
-            lease_epoch: epoch,
-            decision: crate::automation::ReviewDecision::Approve,
-            summary: "late review".into(),
-            now: 2_100,
-        })
-        .unwrap_err();
-    assert!(matches!(review, RepositoryError::Conflict(_)), "{review:?}");
-    let invalid = fixture
-        .repository
-        .record_invalid_reviewer_output(&run_id, epoch, 2_100)
-        .unwrap_err();
-    assert!(
-        matches!(invalid, RepositoryError::Conflict(_)),
-        "{invalid:?}"
-    );
-
     let snapshot = fixture
         .repository
         .list_bot_comms(&BotCommsQuery::default())
@@ -1680,6 +1660,84 @@ fn paused_run_that_keeps_its_lease_rejects_old_worker_results() {
         .assert_worktree_lease("worktree-1", &run_id, epoch, 0)
         .expect("the retained lease keeps its original epoch");
     assert_eq!(lease.lease_epoch, epoch);
+}
+
+#[test]
+fn paused_run_that_keeps_its_lease_rejects_old_reviewer_results() {
+    let fixture = Fixture::new("paused-keeps-lease-reviewer");
+    let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+    let run_id = dispatch.run.id.clone();
+    let epoch = dispatch.lease.lease_epoch;
+    let recorded = fixture
+        .repository
+        .record_coder_result(&CoderResult {
+            run_id: run_id.clone(),
+            lease_epoch: epoch,
+            thread_id: "thread-1".into(),
+            commit_sha: "commit-x".into(),
+            base_sha: "base".into(),
+            diff_sha: "diff-x".into(),
+            exit_code: 0,
+            stderr_tail: String::new(),
+            now: 1_500,
+        })
+        .unwrap();
+    assert_eq!(recorded.run.status, WorkflowRunStatus::Running);
+    let reviewer_epoch = recorded.lease.lease_epoch;
+    assert_eq!(recorded.lease.owner_role, LeaseOwnerRole::ReviewerSnapshot);
+    assert_eq!(reviewer_epoch, epoch + 1);
+
+    let kept = fixture
+        .repository
+        .pause_workflow_keeping_lease(&run_id, reviewer_epoch, "WORKER_TERMINATION_FAILED", 2_000)
+        .unwrap();
+    assert_eq!(kept.run.status, WorkflowRunStatus::Paused);
+    assert_eq!(kept.lease.lease_epoch, reviewer_epoch);
+    assert_eq!(kept.lease.owner_role, LeaseOwnerRole::ReviewerSnapshot);
+
+    // The lease epoch and role still match a Reviewer result; only the run
+    // status gate can reject it now that the run is Paused with that lease.
+    let review = fixture
+        .repository
+        .record_reviewer_decision(&ReviewerResult {
+            run_id: run_id.clone(),
+            lease_epoch: reviewer_epoch,
+            decision: crate::automation::ReviewDecision::Approve,
+            summary: "late review".into(),
+            now: 2_100,
+        })
+        .unwrap_err();
+    assert!(matches!(review, RepositoryError::Conflict(_)), "{review:?}");
+    let invalid = fixture
+        .repository
+        .record_invalid_reviewer_output(&run_id, reviewer_epoch, 2_100)
+        .unwrap_err();
+    assert!(
+        matches!(invalid, RepositoryError::Conflict(_)),
+        "{invalid:?}"
+    );
+
+    let snapshot = fixture
+        .repository
+        .list_bot_comms(&BotCommsQuery::default())
+        .unwrap();
+    let run = snapshot.runs.iter().find(|run| run.id == run_id).unwrap();
+    assert_eq!(run.status, WorkflowRunStatus::Paused);
+    assert_eq!(
+        run.pause_reason.as_deref(),
+        Some("WORKER_TERMINATION_FAILED")
+    );
+    assert_eq!(run.current_loop, 1);
+    assert_eq!(
+        run.decision_repair_attempts, 0,
+        "a rejected invalid-output must not bump the repair attempts"
+    );
+    let lease = fixture
+        .repository
+        .assert_worktree_lease("worktree-1", &run_id, reviewer_epoch, 0)
+        .expect("the retained reviewer lease keeps its epoch");
+    assert_eq!(lease.lease_epoch, reviewer_epoch);
+    assert_eq!(lease.owner_role, LeaseOwnerRole::ReviewerSnapshot);
 }
 
 #[test]
