@@ -646,3 +646,693 @@ fn git_subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
     }
     None
 }
+
+pub const RUNTIME_RATE_LIMIT_BACKOFF_BASE_MS: u64 = 30_000;
+pub const RUNTIME_RATE_LIMIT_BACKOFF_MAX_MS: u64 = 15 * 60 * 1_000;
+pub const RUNTIME_RATE_LIMIT_RETRY_ATTEMPTS: u32 = 3;
+
+/// One active worker slot as observed by the daemon's in-memory registry.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeWorkerSlot {
+    pub run_id: String,
+    pub role: String,
+    pub loop_index: u32,
+    pub lease_epoch: u64,
+    pub pid: u32,
+}
+
+/// Persisted provider rate-limit / quota state. `retry_at` is an absolute
+/// unix-millisecond instant so clients can render a stable countdown.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderRateLimit {
+    pub provider: String,
+    pub state: String,
+    pub http_status: Option<u16>,
+    pub reason: String,
+    pub attempts: u32,
+    pub backoff_ms: u64,
+    pub retry_at: u64,
+    pub recorded_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeStatus {
+    pub revision: u64,
+    pub generated_at: u64,
+    pub max_workers: u32,
+    pub active_workers: u32,
+    pub workers: Vec<RuntimeWorkerSlot>,
+    pub rate_limits: Vec<ProviderRateLimit>,
+    pub running_runs: u32,
+    pub paused_runs: u32,
+    pub waiting_approval_runs: u32,
+    pub queued_runs: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderRateLimitReport {
+    pub provider: String,
+    #[serde(default)]
+    pub http_status: Option<u16>,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub retry_after_ms: Option<u64>,
+    #[serde(default)]
+    pub now: u64,
+}
+
+/// Detects a provider-side 429 / quota message in captured worker stderr.
+/// Returns `(http_status, quota_exhausted)` when the text looks rate limited.
+pub fn detect_rate_limit(stderr: &str) -> Option<(Option<u16>, bool)> {
+    let lower = stderr.to_ascii_lowercase();
+    let quota = lower.contains("insufficient_quota")
+        || lower.contains("quota exceeded")
+        || lower.contains("usage limit")
+        || lower.contains("quota exhausted")
+        || lower.contains("exceeded your current quota");
+    let rate = lower.contains("429")
+        || lower.contains("rate limit")
+        || lower.contains("rate_limit")
+        || lower.contains("too many requests")
+        || lower.contains("overloaded");
+    if !rate && !quota {
+        return None;
+    }
+    let status = if lower.contains("429") || lower.contains("too many requests") {
+        Some(429)
+    } else if lower.contains("529") || lower.contains("overloaded") {
+        Some(529)
+    } else {
+        None
+    };
+    Some((status, quota))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadHandoffRequest {
+    pub run_id: String,
+    #[serde(default)]
+    pub from_actor: String,
+    #[serde(default)]
+    pub to_actor: String,
+    #[serde(default)]
+    pub goal: String,
+    #[serde(default)]
+    pub constraints: Vec<String>,
+    pub idempotency_key: String,
+    #[serde(default)]
+    pub now: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadHandoff {
+    pub comm: BotComm,
+    pub handoff_id: String,
+    pub run_id: String,
+    pub issue_id: String,
+    pub task_title: String,
+    pub worktree_id: String,
+    pub worktree_path: String,
+    pub branch: String,
+    pub checkpoint_ref: Option<String>,
+    pub checkpoint_commit: Option<String>,
+    pub reviewer_decision: Option<String>,
+    pub reviewer_summary: Option<String>,
+    pub goal: String,
+    pub constraints: Vec<String>,
+    pub from_actor: String,
+    pub to_actor: String,
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadHandoffQuery {
+    #[serde(default)]
+    pub run_id: Option<String>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadHandoffList {
+    pub revision: u64,
+    pub items: Vec<ThreadHandoff>,
+}
+
+fn contains_credential_prefix(lower: &str, prefix: &str) -> bool {
+    let mut rest = lower;
+    while let Some(index) = rest.find(prefix) {
+        let boundary = rest[..index].chars().next_back();
+        if boundary.is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')) {
+            return true;
+        }
+        rest = &rest[index + prefix.len()..];
+    }
+    false
+}
+
+/// Masks credential-shaped substrings before handoff text is persisted. The
+/// audit stream must stay reviewable without leaking provider tokens.
+pub fn redact_sensitive_text(value: &str) -> String {
+    let mut output = String::with_capacity(value.len());
+    let mut redact_next = 0usize;
+    let mut in_private_key = false;
+    let mut private_key_ending = false;
+    for token in value.split_whitespace() {
+        if !output.is_empty() {
+            output.push(' ');
+        }
+        let trimmed = token.trim_matches(|ch: char| {
+            matches!(
+                ch,
+                '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | ',' | ';'
+            )
+        });
+        let lower = trimmed.to_ascii_lowercase();
+        if in_private_key {
+            output.push_str("[REDACTED]");
+            if lower.starts_with("-----end") {
+                private_key_ending = true;
+            }
+            if private_key_ending && lower.ends_with("-----") {
+                in_private_key = false;
+                private_key_ending = false;
+            }
+            continue;
+        }
+        if redact_next > 0 {
+            redact_next -= 1;
+            output.push_str("[REDACTED]");
+            continue;
+        }
+        if lower.starts_with("-----begin") {
+            // PEM headers are split on spaces too ("-----BEGIN RSA PRIVATE
+            // KEY-----"), so redact from the BEGIN token through the END line.
+            in_private_key = !lower.ends_with("-----") || !lower.contains("-----end");
+            private_key_ending = lower.contains("-----end");
+            output.push_str("[REDACTED]");
+            continue;
+        }
+        let prefixes = [
+            "sk-",
+            "ghp_",
+            "gho_",
+            "ghs_",
+            "ghu_",
+            "github_pat_",
+            "xoxb-",
+            "xoxp-",
+            "aiza",
+            "akia",
+            "eyj",
+        ];
+        let is_bearer = lower.starts_with("bearer");
+        let is_authorization = lower.contains("authorization:");
+        let looks_secret = is_bearer
+            || is_authorization
+            || prefixes
+                .iter()
+                .any(|prefix| contains_credential_prefix(&lower, prefix))
+            || lower.contains("api_key=")
+            || lower.contains("apikey=")
+            || lower.contains("password=")
+            || lower.contains("secret=")
+            || lower.contains("token=");
+        if is_authorization {
+            redact_next = 2;
+        } else if is_bearer {
+            redact_next = 1;
+        }
+        if looks_secret {
+            output.push_str("[REDACTED]");
+        } else {
+            output.push_str(token);
+        }
+    }
+    output.chars().take(2_000).collect()
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum OrchestratorIntent {
+    DispatchTask,
+    InterjectRun,
+    NeedsDetails,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchestratorRun {
+    pub run_id: String,
+    pub status: String,
+    #[serde(default)]
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchestratorProject {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchestratorPlanRequest {
+    pub input: String,
+    #[serde(default)]
+    pub runs: Vec<OrchestratorRun>,
+    #[serde(default)]
+    pub projects: Vec<OrchestratorProject>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchestratorCandidate {
+    pub id: String,
+    pub label: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchestratorDispatch {
+    pub project_id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchestratorInterject {
+    pub run_id: String,
+    pub instruction: String,
+    pub mode: InterjectionMode,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchestratorPlan {
+    pub intent: OrchestratorIntent,
+    pub summary: String,
+    #[serde(default)]
+    pub question: Option<String>,
+    #[serde(default)]
+    pub dispatch: Option<OrchestratorDispatch>,
+    #[serde(default)]
+    pub interject: Option<OrchestratorInterject>,
+    pub requires_confirmation: bool,
+    #[serde(default)]
+    pub candidates: Vec<OrchestratorCandidate>,
+}
+
+fn orchestrator_after_colon(input: &str) -> Option<String> {
+    for separator in ['：', ':'] {
+        if let Some((_, rest)) = input.split_once(separator) {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Deterministically maps a natural-language request onto a structured
+/// orchestrator plan. It never mutates state; the caller executes the plan.
+pub fn plan_orchestrator(request: &OrchestratorPlanRequest) -> OrchestratorPlan {
+    let input = request.input.trim();
+    let lower = input.to_ascii_lowercase();
+    let candidates: Vec<OrchestratorCandidate> = request
+        .runs
+        .iter()
+        .map(|run| OrchestratorCandidate {
+            id: run.run_id.clone(),
+            label: format!("Run {} · {}", run.run_id, run.status),
+            kind: "run".into(),
+        })
+        .chain(
+            request
+                .projects
+                .iter()
+                .map(|project| OrchestratorCandidate {
+                    id: project.id.clone(),
+                    label: format!("项目 {}", project.name),
+                    kind: "project".into(),
+                }),
+        )
+        .collect();
+    let needs = |question: &str, summary: &str| OrchestratorPlan {
+        intent: OrchestratorIntent::NeedsDetails,
+        summary: summary.into(),
+        question: Some(question.into()),
+        dispatch: None,
+        interject: None,
+        requires_confirmation: false,
+        candidates: candidates.clone(),
+    };
+    if input.is_empty() {
+        return needs("描述你要派发的任务，或要插话的 Run。", "需要更多信息");
+    }
+    let interject_words = [
+        "插话",
+        "转向",
+        "改为",
+        "改成",
+        "调整方向",
+        "steer",
+        "redirect",
+        "interject",
+        "change of plan",
+        "停止当前",
+        "立刻",
+        "立即",
+    ];
+    let dispatch_words = [
+        "派发",
+        "新建任务",
+        "创建任务",
+        "新任务",
+        "dispatch",
+        "new task",
+        "assign",
+    ];
+    let is_interject = interject_words.iter().any(|word| lower.contains(word));
+    let is_dispatch = dispatch_words.iter().any(|word| lower.contains(word));
+    if is_interject {
+        let running: Vec<&OrchestratorRun> = request
+            .runs
+            .iter()
+            .filter(|run| run.status == "RUNNING")
+            .collect();
+        if running.is_empty() {
+            return needs(
+                "当前没有运行中的 Run 可以插话；请等待 Run 运行或先派发新任务。",
+                "没有运行中的 Run",
+            );
+        }
+        // An explicitly named run that is not RUNNING must not silently fall
+        // back to another active run: answer with the real reason instead.
+        let mentioned = request
+            .runs
+            .iter()
+            .filter(|run| {
+                !run.run_id.is_empty() && lower.contains(&run.run_id.to_ascii_lowercase())
+            })
+            .max_by_key(|run| run.run_id.len());
+        let target = match mentioned {
+            Some(run) if run.status == "RUNNING" => Some(run),
+            Some(run) => {
+                return needs(
+                    &format!(
+                        "Run {} 当前状态是 {}，只有 RUNNING 的 Run 可以插话。",
+                        run.run_id, run.status
+                    ),
+                    "目标 Run 未在运行",
+                );
+            }
+            None if running.len() == 1 => Some(running[0]),
+            None => None,
+        };
+        let Some(target) = target else {
+            return needs(
+                "有多个活跃 Run，请指明要对哪个 Run 插话（例如 run:<id>）。",
+                "需要指定 Run",
+            );
+        };
+        let instruction = orchestrator_after_colon(input)
+            .unwrap_or_else(|| input.to_owned())
+            .trim()
+            .to_owned();
+        if instruction.is_empty() {
+            return needs("请写明要传达给 Worker 的具体指令。", "缺少插话内容");
+        }
+        let high_risk_words = [
+            "立刻",
+            "立即",
+            "马上",
+            "强制",
+            "停止当前",
+            "interrupt",
+            "stop now",
+            "abort",
+            "force",
+        ];
+        let high_risk = high_risk_words.iter().any(|word| lower.contains(word));
+        let mode = if high_risk {
+            InterjectionMode::InterruptAndSteer
+        } else {
+            InterjectionMode::QueueNextTurn
+        };
+        return OrchestratorPlan {
+            intent: OrchestratorIntent::InterjectRun,
+            summary: if high_risk {
+                format!(
+                    "立即中断 Run {} 当前回合并在下一回合改用新指令",
+                    target.run_id
+                )
+            } else {
+                format!(
+                    "在 Run {} 的下一回合排队插入指令（不打断当前 Worker）",
+                    target.run_id
+                )
+            },
+            question: None,
+            dispatch: None,
+            interject: Some(OrchestratorInterject {
+                run_id: target.run_id.clone(),
+                instruction,
+                mode,
+            }),
+            requires_confirmation: high_risk,
+            candidates: candidates.clone(),
+        };
+    }
+    if is_dispatch {
+        let title = orchestrator_after_colon(input)
+            .unwrap_or_else(|| input.to_owned())
+            .trim()
+            .trim_end_matches(['。', '.', '!', '！'])
+            .to_owned();
+        if title.is_empty() {
+            return needs("请写明要派发的新任务标题。", "缺少任务标题");
+        }
+        let explicit_project = request
+            .projects
+            .iter()
+            .find(|project| lower.contains(&project.id.to_ascii_lowercase()));
+        let named_project = request
+            .projects
+            .iter()
+            .find(|project| !project.name.trim().is_empty() && input.contains(project.name.trim()));
+        let project = explicit_project.or(named_project).or_else(|| {
+            if request.projects.len() == 1 {
+                Some(&request.projects[0])
+            } else {
+                None
+            }
+        });
+        let Some(project) = project else {
+            return needs(
+                "请在指令中写明项目名称或 project:<id>，以便把任务派发到对应仓库。",
+                "需要选择项目",
+            );
+        };
+        return OrchestratorPlan {
+            intent: OrchestratorIntent::DispatchTask,
+            summary: format!("在项目「{}」创建任务并派发 Coder", project.name),
+            question: None,
+            dispatch: Some(OrchestratorDispatch {
+                project_id: project.id.clone(),
+                title,
+            }),
+            interject: None,
+            requires_confirmation: false,
+            candidates,
+        };
+    }
+    needs(
+        "明确说“派发 <任务>”或“对 Run <id> 插话：<指令>”，也可以直接用 run:<id> / project:<id>。",
+        "无法判断意图",
+    )
+}
+
+#[cfg(test)]
+mod orchestration_tests {
+    use super::*;
+
+    #[test]
+    fn detects_rate_limits_and_redacts_credentials() {
+        assert_eq!(
+            detect_rate_limit("HTTP 429 Too Many Requests"),
+            Some((Some(429), false))
+        );
+        assert_eq!(
+            detect_rate_limit("insufficient_quota: quota exceeded"),
+            Some((None, true))
+        );
+        assert!(detect_rate_limit("normal failure").is_none());
+        let redacted = redact_sensitive_text("use sk-live-secret and keep this plan");
+        assert!(!redacted.contains("sk-live-secret"));
+        assert!(redacted.contains("[REDACTED]"));
+        assert!(redacted.contains("keep this plan"));
+    }
+
+    #[test]
+    fn redaction_covers_authorization_headers_quoted_and_named_provider_tokens() {
+        let header = redact_sensitive_text("Authorization: Bearer opaque-session-token-value");
+        assert!(!header.contains("opaque-session-token-value"));
+        assert!(!header.contains("Bearer"));
+        assert!(!header.contains("Authorization"));
+        assert!(header.contains("[REDACTED]"));
+        let bare = redact_sensitive_text("header bearer bare-opaque-token next");
+        assert!(!bare.contains("bare-opaque-token"));
+        assert!(bare.ends_with(" next"));
+        let quoted = redact_sensitive_text(
+            "key \"sk-quoted-secret-value\" and 'AIzaSyA-secret' and (AKIAEXAMPLE123)",
+        );
+        assert!(!quoted.contains("sk-quoted-secret-value"));
+        assert!(!quoted.contains("AIzaSyA-secret"));
+        assert!(!quoted.contains("AKIAEXAMPLE123"));
+        assert!(quoted.contains("[REDACTED]"));
+        for token in [
+            "ghs_abcdef012345",
+            "ghu_abcdef012345",
+            "xoxp-123-456",
+            "sk-live-secret",
+            "ghp_abcdef012345",
+            "xoxb-123-456",
+        ] {
+            let redacted = redact_sensitive_text(&format!("value {token} end"));
+            assert!(!redacted.contains(token), "{redacted}");
+            assert!(redacted.contains("value"));
+            assert!(redacted.contains("end"));
+        }
+        let json = redact_sensitive_text("{\"apiKey\":\"sk-json-secret-value\",\"ok\":true}");
+        assert!(!json.contains("sk-json-secret-value"), "{json}");
+        let pem = redact_sensitive_text(
+            "before -----BEGIN RSA PRIVATE KEY----- MIIEowIBAAKCAQEA secretbody -----END RSA PRIVATE KEY----- after",
+        );
+        assert!(!pem.contains("MIIEowIBAAKCAQEA"), "{pem}");
+        assert!(!pem.contains("secretbody"));
+        assert!(pem.contains("before"));
+        assert!(pem.contains("after"));
+        // Ordinary words that merely contain a prefix stay readable.
+        assert_eq!(
+            redact_sensitive_text("keep this disk-usage plan"),
+            "keep this disk-usage plan"
+        );
+    }
+
+    fn project(id: &str, name: &str) -> OrchestratorProject {
+        OrchestratorProject {
+            id: id.into(),
+            name: name.into(),
+        }
+    }
+
+    fn run(id: &str, status: &str) -> OrchestratorRun {
+        OrchestratorRun {
+            run_id: id.into(),
+            status: status.into(),
+            title: String::new(),
+        }
+    }
+
+    #[test]
+    fn dispatches_new_tasks_with_project_resolution() {
+        let plan = plan_orchestrator(&OrchestratorPlanRequest {
+            input: "派发：修复登录页面的布局回归".into(),
+            runs: Vec::new(),
+            projects: vec![project("p1", "AgentTerm")],
+        });
+        assert_eq!(plan.intent, OrchestratorIntent::DispatchTask);
+        let dispatch = plan.dispatch.unwrap();
+        assert_eq!(dispatch.project_id, "p1");
+        assert_eq!(dispatch.title, "修复登录页面的布局回归");
+        assert!(!plan.requires_confirmation);
+    }
+
+    #[test]
+    fn queues_interjections_by_default_and_requires_confirmation_for_interrupts() {
+        let queued = plan_orchestrator(&OrchestratorPlanRequest {
+            input: "对 run-1 插话：先补测试再改实现".into(),
+            runs: vec![run("run-1", "RUNNING")],
+            projects: Vec::new(),
+        });
+        assert_eq!(queued.intent, OrchestratorIntent::InterjectRun);
+        assert!(!queued.requires_confirmation);
+        let queued_action = queued.interject.unwrap();
+        assert_eq!(queued_action.run_id, "run-1");
+        assert_eq!(queued_action.mode, InterjectionMode::QueueNextTurn);
+        assert_eq!(queued_action.instruction, "先补测试再改实现");
+
+        let interrupt = plan_orchestrator(&OrchestratorPlanRequest {
+            input: "立刻停止当前并转向 run-1：只修热修分支".into(),
+            runs: vec![run("run-1", "RUNNING")],
+            projects: Vec::new(),
+        });
+        assert!(interrupt.requires_confirmation);
+        assert_eq!(
+            interrupt.interject.unwrap().mode,
+            InterjectionMode::InterruptAndSteer
+        );
+    }
+
+    #[test]
+    fn asks_for_details_when_intent_or_target_is_ambiguous() {
+        let vague = plan_orchestrator(&OrchestratorPlanRequest {
+            input: "帮我看看这个".into(),
+            runs: vec![run("run-1", "RUNNING")],
+            projects: Vec::new(),
+        });
+        assert_eq!(vague.intent, OrchestratorIntent::NeedsDetails);
+        assert!(vague.question.is_some());
+        let many_runs = plan_orchestrator(&OrchestratorPlanRequest {
+            input: "转向：先修测试".into(),
+            runs: vec![run("run-1", "RUNNING"), run("run-2", "RUNNING")],
+            projects: Vec::new(),
+        });
+        assert_eq!(many_runs.intent, OrchestratorIntent::NeedsDetails);
+        assert_eq!(many_runs.candidates.len(), 2);
+    }
+
+    #[test]
+    fn interjections_only_target_running_runs() {
+        let paused_only = plan_orchestrator(&OrchestratorPlanRequest {
+            input: "对 run-1 插话：先补测试再改实现".into(),
+            runs: vec![run("run-1", "PAUSED")],
+            projects: Vec::new(),
+        });
+        assert_eq!(paused_only.intent, OrchestratorIntent::NeedsDetails);
+        assert!(paused_only.interject.is_none());
+        assert!(!paused_only.requires_confirmation);
+
+        let completed_only = plan_orchestrator(&OrchestratorPlanRequest {
+            input: "转向 run-2：只修热修分支".into(),
+            runs: vec![run("run-1", "RUNNING"), run("run-2", "COMPLETED")],
+            projects: Vec::new(),
+        });
+        assert_eq!(completed_only.intent, OrchestratorIntent::NeedsDetails);
+        assert!(completed_only.interject.is_none());
+
+        let paused_and_running = plan_orchestrator(&OrchestratorPlanRequest {
+            input: "转向 run-1：只修热修分支".into(),
+            runs: vec![run("run-1", "RUNNING"), run("run-2", "PAUSED")],
+            projects: Vec::new(),
+        });
+        assert_eq!(paused_and_running.intent, OrchestratorIntent::InterjectRun);
+        assert_eq!(
+            paused_and_running.interject.unwrap().run_id,
+            "run-1".to_string()
+        );
+    }
+}

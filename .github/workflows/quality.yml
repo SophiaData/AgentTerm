@@ -132,7 +132,9 @@ jobs:
   quality:
     name: quality (macos-latest)
     needs: changes
-    if: github.event_name != 'pull_request'
+    # Pull requests that touch Rust must also exercise Unix-only process-group
+    # cleanup (ESRCH in process.rs), so run the macOS quality gate for any Rust change.
+    if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
     runs-on: macos-latest
     timeout-minutes: 35
     steps:

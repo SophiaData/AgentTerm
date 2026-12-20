@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::automation::{
     ApprovalAction, ApprovalDecisionResult, ApprovalRequestResult, BotComm, BotCommPolicy,
-    BotCommsSnapshot, InboxSnapshot, WorkflowDispatchResult, WorkflowInterjectResult,
+    BotCommsSnapshot, InboxSnapshot, OrchestratorPlan, ProviderRateLimit, RuntimeStatus,
+    ThreadHandoff, ThreadHandoffList, WorkflowDispatchResult, WorkflowInterjectResult,
 };
 use crate::model::{ApprovalRequest, ApprovalResponse, Capabilities, Host, SessionSnapshot};
 use crate::repository::BoardSnapshot;
@@ -35,6 +36,13 @@ pub const INBOX_SNAPSHOT: &str = "inbox.snapshot";
 pub const INBOX_CHANGED: &str = "inbox/changed";
 pub const BOT_COMMS_LIST: &str = "bot_comms.list";
 pub const BOT_COMMS_APPENDED: &str = "bot_comms/appended";
+pub const RUNTIME_STATUS: &str = "runtime.status";
+pub const RUNTIME_CHANGED: &str = "runtime/changed";
+pub const RUNTIME_REPORT_RATE_LIMIT: &str = "runtime.report_rate_limit";
+pub const RUNTIME_CLEAR_RATE_LIMIT: &str = "runtime.clear_rate_limit";
+pub const THREAD_HANDOFF: &str = "thread.handoff";
+pub const THREAD_HANDOFF_LIST: &str = "thread.handoff_list";
+pub const ORCHESTRATOR_PLAN: &str = "orchestrator.plan";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RpcRequest {
@@ -91,6 +99,12 @@ pub enum RpcResult {
     BotComms(BotCommsSnapshot),
     BotComm(BotComm),
     BotCommPolicy(BotCommPolicy),
+    RuntimeStatus(RuntimeStatus),
+    ProviderRateLimit(ProviderRateLimit),
+    RateLimitCleared(bool),
+    ThreadHandoff(ThreadHandoff),
+    ThreadHandoffList(ThreadHandoffList),
+    OrchestratorPlan(OrchestratorPlan),
     Empty,
 }
 
@@ -146,6 +160,14 @@ pub fn inbox_changed_seq(revision: u64, seq: u64) -> RpcEvent {
     RpcEvent {
         jsonrpc: "2.0".to_string(),
         method: INBOX_CHANGED.to_string(),
+        params: serde_json::json!({ "revision": revision, "seq": seq }),
+    }
+}
+
+pub fn runtime_changed_seq(revision: u64, seq: u64) -> RpcEvent {
+    RpcEvent {
+        jsonrpc: "2.0".to_string(),
+        method: RUNTIME_CHANGED.to_string(),
         params: serde_json::json!({ "revision": revision, "seq": seq }),
     }
 }

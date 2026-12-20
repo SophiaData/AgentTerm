@@ -8,6 +8,11 @@ import {
 } from "react";
 import { isEditableTarget, isImeComposing } from "../keyboard";
 import { THEMES, getThemePreset, type ThemeId } from "../theme";
+import {
+  RATE_LIMIT_STATE_LABELS,
+  formatCountdown,
+  type RuntimeStatus,
+} from "../runtime/runtimeTypes";
 
 export type AppSpace = "inbox" | "threads" | "board" | "workflow" | "auto";
 
@@ -59,6 +64,15 @@ type Props = {
   onInstallPrepared?: () => void;
   onManageProjects: () => void;
   commands: ShellCommand[];
+  runtimeStatus?: RuntimeStatus | null;
+  runtimeError?: string | null;
+  runtimeInspectorOpen?: boolean;
+  onOpenRuntimeInspector?: () => void;
+  inspector?: ReactNode;
+  askOrchestratorOpen?: boolean;
+  onOpenAskOrchestrator?: () => void;
+  onCloseAskOrchestrator?: () => void;
+  askOrchestrator?: ReactNode;
 };
 
 function SpaceIcon({ id }: { id: AppSpace }) {
@@ -144,7 +158,17 @@ export default function AppShell({
   onInstallPrepared,
   onManageProjects,
   commands,
+  runtimeStatus = null,
+  runtimeError = null,
+  runtimeInspectorOpen = false,
+  onOpenRuntimeInspector,
+  inspector,
+  askOrchestratorOpen = false,
+  onOpenAskOrchestrator,
+  onCloseAskOrchestrator,
+  askOrchestrator,
 }: Props) {
+  const [clock, setClock] = useState(() => Date.now());
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteTitle, setPaletteTitle] = useState("Command Palette");
   const [query, setQuery] = useState("");
@@ -175,6 +199,14 @@ export default function AppShell({
   }, [paletteOpen]);
 
   useEffect(() => {
+    if (!runtimeStatus?.rateLimits.some((limit) => limit.retryAt > Date.now()))
+      return;
+    setClock(Date.now());
+    const timer = window.setInterval(() => setClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [runtimeStatus]);
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (isImeComposing(event)) return;
       const commandKey = event.metaKey || event.ctrlKey;
@@ -185,10 +217,16 @@ export default function AppShell({
       }
       if (commandKey && event.key.toLowerCase() === "j") {
         event.preventDefault();
-        openPalette("Ask Orchestrator");
+        if (onOpenAskOrchestrator) onOpenAskOrchestrator();
+        else openPalette("Ask Orchestrator");
         return;
       }
       if (event.key === "Escape") {
+        if (askOrchestratorOpen && onCloseAskOrchestrator) {
+          event.preventDefault();
+          onCloseAskOrchestrator();
+          return;
+        }
         if (paletteOpen) {
           event.preventDefault();
           setPaletteOpen(false);
@@ -200,7 +238,7 @@ export default function AppShell({
           setSettingsOpen(false);
           return;
         }
-        if (rightDrawerOpen) {
+        if (rightDrawerOpen || runtimeInspectorOpen) {
           event.preventDefault();
           onCloseRightDrawer();
         }
@@ -232,8 +270,12 @@ export default function AppShell({
     onToggleSidebar,
     paletteOpen,
     rightDrawerOpen,
+    runtimeInspectorOpen,
     settingsOpen,
     themeMenuOpen,
+    askOrchestratorOpen,
+    onCloseAskOrchestrator,
+    onOpenAskOrchestrator,
   ]);
 
   const filteredCommands = useMemo(() => {
@@ -520,7 +562,14 @@ export default function AppShell({
 
         <div className="at-shell-body">
           <main className="at-main-view">{children}</main>
-          {drawerVisible ? (
+          {runtimeInspectorOpen && inspector ? (
+            <aside
+              className="at-right-drawer at-runtime-inspector-drawer"
+              aria-label="运行态 Inspector"
+            >
+              {inspector}
+            </aside>
+          ) : drawerVisible ? (
             <aside className="at-right-drawer" aria-label="右侧审阅抽屉">
               <div
                 className="at-review-shell"
@@ -575,12 +624,62 @@ export default function AppShell({
             <span className="at-runtime-dot" data-online={daemonOnline} />
             <span>{activeSessions} 个活跃会话</span>
             <span>{daemonOnline ? "Runtime 在线" : "Runtime 离线"}</span>
+            {runtimeError ? (
+              <span className="at-runtime-error" title={runtimeError}>
+                遥测受限
+              </span>
+            ) : null}
+            {runtimeStatus ? (
+              <>
+                <span className="at-runtime-slots" title="活跃 Worker 槽位">
+                  Worker {runtimeStatus.activeWorkers}/
+                  {runtimeStatus.maxWorkers}
+                </span>
+                {runtimeStatus.rateLimits.map((limit) => (
+                  <button
+                    key={limit.provider}
+                    type="button"
+                    className="at-runtime-alert"
+                    data-state={limit.state}
+                    title={limit.reason || "Provider 限流"}
+                    onClick={onOpenRuntimeInspector}
+                  >
+                    {limit.provider}{" "}
+                    {RATE_LIMIT_STATE_LABELS[limit.state] ?? limit.state}{" "}
+                    <span className="at-runtime-countdown">
+                      {limit.retryAt > clock
+                        ? formatCountdown(limit.retryAt - clock)
+                        : "可重试"}
+                    </span>
+                  </button>
+                ))}
+              </>
+            ) : null}
           </div>
           <div className="at-statusbar-right">
+            {onOpenRuntimeInspector ? (
+              <button
+                type="button"
+                className="at-subtle-button"
+                aria-pressed={runtimeInspectorOpen}
+                aria-label="运行态 Inspector"
+                onClick={onOpenRuntimeInspector}
+              >
+                Runtime
+                <span className="at-runtime-count">
+                  {runtimeStatus
+                    ? `${runtimeStatus.activeWorkers}/${runtimeStatus.maxWorkers}`
+                    : "—"}
+                </span>
+              </button>
+            ) : null}
             <button
               type="button"
               className="at-subtle-button"
-              onClick={() => openPalette("Ask Orchestrator")}
+              onClick={() => {
+                if (onOpenAskOrchestrator) onOpenAskOrchestrator();
+                else openPalette("Ask Orchestrator");
+              }}
             >
               Ask Orchestrator
               <kbd>{shortcutLabel("J", mac)}</kbd>
@@ -605,6 +704,8 @@ export default function AppShell({
           </div>
         </footer>
       </div>
+
+      {askOrchestratorOpen && askOrchestrator ? askOrchestrator : null}
 
       {paletteOpen ? (
         <div

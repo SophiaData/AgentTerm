@@ -21,6 +21,7 @@ const BOARD_CHANGED_EVENT: &str = "board:changed";
 const WORKFLOW_CHANGED_EVENT: &str = "workflow:changed";
 const INBOX_CHANGED_EVENT: &str = "inbox:changed";
 const BOT_COMMS_APPENDED_EVENT: &str = "bot_comms:appended";
+const RUNTIME_CHANGED_EVENT: &str = "runtime:changed";
 const RECONNECT_INITIAL: Duration = Duration::from_millis(250);
 const RECONNECT_MAX: Duration = Duration::from_secs(5);
 const RECONNECT_STABLE: Duration = Duration::from_secs(5);
@@ -105,6 +106,7 @@ trait BoardEventSink {
     fn emit_workflow(&self, event: BoardChangedEvent) -> Result<(), String>;
     fn emit_inbox(&self, event: BoardChangedEvent) -> Result<(), String>;
     fn emit_bot_comms(&self, event: BotCommsAppendedEvent) -> Result<(), String>;
+    fn emit_runtime(&self, event: BoardChangedEvent) -> Result<(), String>;
 }
 
 struct TauriBoardEventSink {
@@ -133,6 +135,12 @@ impl BoardEventSink for TauriBoardEventSink {
     fn emit_bot_comms(&self, event: BotCommsAppendedEvent) -> Result<(), String> {
         self.app
             .emit(BOT_COMMS_APPENDED_EVENT, event)
+            .map_err(|error| error.to_string())
+    }
+
+    fn emit_runtime(&self, event: BoardChangedEvent) -> Result<(), String> {
+        self.app
+            .emit(RUNTIME_CHANGED_EVENT, event)
             .map_err(|error| error.to_string())
     }
 }
@@ -202,6 +210,19 @@ impl BoardSubscriptionConnection for DaemonBoardConnection {
                             .and_then(Value::as_u64)
                             .unwrap_or(revision);
                         return Ok(Some(protocol::inbox_changed_seq(revision, seq)));
+                    }
+                    if event.method == protocol::RUNTIME_CHANGED {
+                        let revision = event
+                            .params
+                            .get("revision")
+                            .and_then(Value::as_u64)
+                            .ok_or("agenttermd WS 事件缺少 revision")?;
+                        let seq = event
+                            .params
+                            .get("seq")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(revision);
+                        return Ok(Some(protocol::runtime_changed_seq(revision, seq)));
                     }
                     if event.method == protocol::BOT_COMMS_APPENDED {
                         return Ok(Some(event));
@@ -332,6 +353,13 @@ fn run_board_subscription<C, Connect, Sink>(
                         })
                         .is_err()
                     || sink
+                        .emit_runtime(BoardChangedEvent {
+                            revision: None,
+                            seq: None,
+                            resync: true,
+                        })
+                        .is_err()
+                    || sink
                         .emit_bot_comms(BotCommsAppendedEvent {
                             revision: None,
                             seq: None,
@@ -374,6 +402,8 @@ fn run_board_subscription<C, Connect, Sink>(
                                 sink.emit_workflow(changed)
                             } else if event.method == protocol::INBOX_CHANGED {
                                 sink.emit_inbox(changed)
+                            } else if event.method == protocol::RUNTIME_CHANGED {
+                                sink.emit_runtime(changed)
                             } else {
                                 sink.emit_board(changed)
                             };
@@ -729,6 +759,10 @@ mod tests {
 
         fn emit_bot_comms(&self, event: super::BotCommsAppendedEvent) -> Result<(), String> {
             self.bot_comms_events.lock().unwrap().push(event);
+            Ok(())
+        }
+
+        fn emit_runtime(&self, _event: BoardChangedEvent) -> Result<(), String> {
             Ok(())
         }
     }

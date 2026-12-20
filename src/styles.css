@@ -8017,3 +8017,254 @@ kbd {
     scroll-behavior: auto;
   }
 }
+
+/* Runtime telemetry status bar and inspector (v2 telemetry orchestration). */
+.at-statusbar .at-runtime-slots {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.at-statusbar .at-runtime-alert {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  max-width: 280px;
+  padding: 0 7px;
+  overflow: hidden;
+  border: var(--at-border-width) solid var(--at-status-warn);
+  border-radius: var(--at-radius-sm);
+  background: transparent;
+  color: var(--at-status-warn);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.at-statusbar .at-runtime-alert[data-state="QUOTA_EXHAUSTED"] {
+  border-color: var(--at-status-err);
+  color: var(--at-status-err);
+}
+.at-statusbar .at-runtime-countdown,
+.at-statusbar .at-runtime-count {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+.at-runtime-inspector-drawer {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.at-runtime-inspector {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 0 10px 14px;
+  overflow-y: auto;
+  color: var(--at-text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.at-runtime-inspector h3 {
+  margin: 10px 0 2px;
+  color: var(--at-text-primary);
+  font-size: 11px;
+  font-weight: 600;
+}
+.at-runtime-inspector-actions {
+  display: flex;
+  gap: 4px;
+}
+.at-runtime-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin: 6px 0 0;
+}
+.at-runtime-summary > div {
+  display: grid;
+  gap: 2px;
+  padding: 7px 8px;
+  border: var(--at-border-width) solid var(--at-border-subtle);
+  border-radius: var(--at-radius-md);
+  background: var(--at-surface);
+}
+.at-runtime-summary dt {
+  color: var(--at-text-tertiary);
+  font-size: 10px;
+}
+.at-runtime-summary dd {
+  margin: 0;
+  color: var(--at-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.at-runtime-workers,
+.at-runtime-limits {
+  display: grid;
+  gap: 6px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.at-runtime-workers li,
+.at-runtime-limits li {
+  display: grid;
+  gap: 2px;
+  padding: 7px 8px;
+  border: var(--at-border-width) solid var(--at-border-subtle);
+  border-radius: var(--at-radius-md);
+  background: var(--at-surface);
+}
+.at-runtime-limits li {
+  border-color: var(--at-status-warn);
+}
+.at-runtime-limits p,
+.at-runtime-empty {
+  margin: 0;
+  color: var(--at-text-secondary);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.at-thread-handoff {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: var(--at-border-width) solid var(--at-border-subtle);
+}
+.at-handoff-heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.at-handoff-form {
+  display: grid;
+  gap: 6px;
+}
+.at-handoff-form label {
+  display: grid;
+  gap: 3px;
+  color: var(--at-text-tertiary);
+  font-size: 10px;
+}
+.at-handoff-form input,
+.at-handoff-form select,
+.at-handoff-form textarea {
+  min-height: 26px;
+  padding: 4px 6px;
+  border: var(--at-border-width) solid var(--at-border-subtle);
+  border-radius: var(--at-radius-sm);
+  background: var(--at-surface);
+  color: var(--at-text-primary);
+  font: inherit;
+  font-size: 11px;
+}
+.at-handoff-list {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.at-handoff-list li {
+  display: grid;
+  gap: 4px;
+  padding: 8px;
+  border: var(--at-border-width) solid var(--at-border-subtle);
+  border-radius: var(--at-radius-md);
+  background: var(--at-surface);
+}
+.at-handoff-list li > div:first-child {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.at-handoff-list dl,
+.at-orchestrator-plan dl {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+}
+.at-handoff-list dl > div,
+.at-orchestrator-plan dl > div {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 6px;
+}
+.at-handoff-list dt,
+.at-orchestrator-plan dt {
+  color: var(--at-text-tertiary);
+  font-size: 10px;
+}
+.at-handoff-list dd,
+.at-orchestrator-plan dd {
+  margin: 0;
+  color: var(--at-text-primary);
+  overflow-wrap: anywhere;
+}
+.at-ask-orchestrator {
+  grid-template-rows: auto auto auto auto auto minmax(0, 1fr);
+  width: min(640px, calc(100vw - 32px));
+  max-height: min(620px, 80vh);
+  overflow-y: auto;
+}
+.at-orchestrator-hint {
+  margin: 0;
+  padding: 8px 12px 0;
+  color: var(--at-text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.at-orchestrator-input {
+  margin: 8px 12px;
+  padding: 7px 8px;
+  resize: vertical;
+  border: var(--at-border-width) solid var(--at-border-subtle);
+  border-radius: var(--at-radius-sm);
+  background: var(--at-surface);
+  color: var(--at-text-primary);
+  font: inherit;
+  font-size: 12px;
+}
+.at-orchestrator-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+}
+.at-orchestrator-meta {
+  overflow: hidden;
+  color: var(--at-text-tertiary);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.at-orchestrator-plan {
+  display: grid;
+  gap: 6px;
+  margin: 10px 12px 12px;
+  padding: 10px;
+  border: var(--at-border-width) solid var(--at-border-subtle);
+  border-radius: var(--at-radius-md);
+  background: var(--at-surface);
+  color: var(--at-text-secondary);
+  font-size: 11px;
+}
+.at-orchestrator-plan strong {
+  color: var(--at-text-primary);
+}
+.at-orchestrator-plan p {
+  margin: 0;
+  line-height: 1.5;
+}
+.at-orchestrator-confirm {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--at-status-warn);
+}
+.at-ask-orchestrator .at-inline-error,
+.at-ask-orchestrator .at-inline-feedback {
+  margin: 6px 12px;
+}
