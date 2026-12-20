@@ -754,11 +754,11 @@ fn role_command(
     let mut command = Command::new(resolved.program);
     command.args(resolved.prefix_args);
     let stdin_prompt = (resolved.batch_wrapper || configured_cmd).then(|| prompt.to_owned());
+    command.args(args);
     if stdin_prompt.is_none() {
         command.arg(prompt);
     }
     command
-        .args(args)
         .current_dir(directory)
         .env("AGENTTERM_ROLE", role.to_ascii_uppercase())
         .env("AGENTTERM_RUN_ID", &context.run_id)

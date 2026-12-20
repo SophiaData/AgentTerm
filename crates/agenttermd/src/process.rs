@@ -310,6 +310,7 @@ pub fn stop_orphan(pid: u32, start_ts: u64) -> bool {
     }
     let graceful = Instant::now() + Duration::from_millis(500);
     while process_group_alive(pid) && Instant::now() < graceful {
+        reap_if_own_child(pid);
         thread::sleep(Duration::from_millis(20));
     }
     if process_group_alive(pid) {
@@ -318,10 +319,20 @@ pub fn stop_orphan(pid: u32, start_ts: u64) -> bool {
         }
         let forced = Instant::now() + Duration::from_secs(1);
         while process_group_alive(pid) && Instant::now() < forced {
+            reap_if_own_child(pid);
             thread::sleep(Duration::from_millis(20));
         }
     }
+    reap_if_own_child(pid);
     !process_group_alive(pid)
+}
+
+#[cfg(unix)]
+fn reap_if_own_child(pid: u32) {
+    let mut status = 0;
+    unsafe {
+        libc::waitpid(pid as i32, &mut status, libc::WNOHANG);
+    }
 }
 
 #[cfg(not(any(unix, windows)))]
