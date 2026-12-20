@@ -47,4 +47,4 @@
 ## 7. 验证记录
 
 - 本地：`cargo fmt --all`、`git diff --check`、Prettier、eslint（改动目录 0 告警）、`pnpm exec tsc --noEmit` 通过；定向 vitest：`asyncGuards` 6/6、`daemonCompatibility` 8/8、`AppShell` 10/10、`WorkflowWorkspace` / `WorktreeReviewPanel` / `AutoWorkspace` 均通过（4 个文件 62/62）。未在本地跑 `cargo test` / clippy / 全量前端检查，以 CI 为准。
-- CI：最新 head `5469bf6` 的 run 结果见 PR #150 正文。
+- CI：最新 head 的 `Project quality` 结论与 run 链接见 PR #150 正文。
