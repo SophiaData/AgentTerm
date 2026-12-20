@@ -1193,12 +1193,17 @@ fn wall_clock_timeout_terminates_worker_and_releases_the_run() {
     }
     assert!(
         board
+            .repository
+            .lock()
+            .unwrap()
             .assert_worktree_lease(
-                "worktree-wall".into(),
-                dispatch.run.id,
+                "worktree-wall",
+                &dispatch.run.id,
                 dispatch.lease.lease_epoch,
+                0,
             )
-            .is_err()
+            .is_err(),
+        "a MAX_WALL_SECS pause releases the worktree lease"
     );
     board.shutdown();
     for (key, value) in previous {
