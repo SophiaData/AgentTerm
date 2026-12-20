@@ -637,7 +637,7 @@ fn wait_for_running_lease(client: &Client, run_id: &str) -> Value {
             // runs on, a missing/zero `childStartTs` would make orphan cleanup
             // skip the PID-reuse check, so wait for the real value too.
             if cfg!(any(windows, target_os = "linux", target_os = "macos"))
-                && !lease["childStartTs"].as_u64().is_some_and(|ts| ts > 0)
+                && lease["childStartTs"].as_u64().is_none_or(|ts| ts == 0)
             {
                 return None;
             }
