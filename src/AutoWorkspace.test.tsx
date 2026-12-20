@@ -775,4 +775,148 @@ describe("AutoWorkspace", () => {
     ]);
     expect(select.options[1].textContent).toContain("空闲任务");
   });
+
+  it("summarizes the last run from the workflow run linked by lastRunId", async () => {
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "autopilot_list")
+        return Promise.resolve([
+          makeRule({
+            lastRunId: "run-7",
+            lastRun: {
+              startedAtMs: 1_000,
+              finishedAtMs: 4_000,
+              status: "旧调度状态",
+              output: "",
+            },
+          }),
+        ]);
+      if (command === "bot_comms_list")
+        return Promise.resolve({
+          revision: 1,
+          seq: 0,
+          comms: [],
+          policies: [],
+          leases: [],
+          runs: [
+            {
+              id: "run-7",
+              status: "DONE",
+              startedAt: 1_000,
+              updatedAt: 11_000,
+            },
+          ],
+        });
+      return Promise.resolve([]);
+    });
+    render(<AutoWorkspace projects={projects} />);
+    expect(
+      await screen.findByText("最近一次运行：已完成 · 耗时 10 秒"),
+    ).toBeTruthy();
+  });
+
+  it("marks an in-flight linked run without inventing a duration", async () => {
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "autopilot_list")
+        return Promise.resolve([makeRule({ lastRunId: "run-live" })]);
+      if (command === "bot_comms_list")
+        return Promise.resolve({
+          revision: 1,
+          seq: 0,
+          comms: [],
+          policies: [],
+          leases: [],
+          runs: [
+            {
+              id: "run-live",
+              status: "RUNNING",
+              startedAt: 1_000,
+              updatedAt: 2_000,
+            },
+          ],
+        });
+      return Promise.resolve([]);
+    });
+    render(<AutoWorkspace projects={projects} />);
+    expect(
+      await screen.findByText("最近一次运行：运行中 · 耗时 进行中"),
+    ).toBeTruthy();
+  });
+
+  it("degrades the last-run summary to the scheduled record beyond 200 workflow runs", async () => {
+    const runs = Array.from({ length: 201 }, (_, index) => ({
+      id: index === 200 ? "run-old" : `run-${index}`,
+      status: "DONE",
+      startedAt: 1_000,
+      updatedAt: 11_000,
+    }));
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "autopilot_list")
+        return Promise.resolve([
+          makeRule({
+            lastRunId: "run-old",
+            lastRun: {
+              startedAtMs: 10_000,
+              finishedAtMs: 13_500,
+              status: "成功",
+              output: "",
+            },
+          }),
+        ]);
+      if (command === "bot_comms_list")
+        return Promise.resolve({
+          revision: 1,
+          seq: 0,
+          comms: [],
+          policies: [],
+          leases: [],
+          runs,
+        });
+      return Promise.resolve([]);
+    });
+    render(<AutoWorkspace projects={projects} />);
+    expect(
+      await screen.findByText("最近一次运行：成功 · 耗时 4 秒"),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("（Workflow 运行超过 200 条，已降级为调度记录）"),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Workflow 运行超过 200 条，仅最近 200 条用于最近一次运行摘要；其余规则降级为调度记录。",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("shows a never-run rule and filters the rule list by project", async () => {
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "autopilot_list")
+        return Promise.resolve([
+          makeRule({ id: "rule-a", name: "规则甲", projectId: "/a" }),
+          makeRule({ id: "rule-b", name: "规则乙", projectId: "/b" }),
+        ]);
+      return Promise.resolve([]);
+    });
+    render(
+      <AutoWorkspace
+        projects={[
+          { id: "/a", name: "A", path: "/a" },
+          { id: "/b", name: "B", path: "/b" },
+        ]}
+      />,
+    );
+    await screen.findByText("规则甲");
+    expect(screen.getAllByText("最近一次运行：尚未运行")).toHaveLength(2);
+    expect(screen.getByText("2/50")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("按项目筛选"), {
+      target: { value: "/b" },
+    });
+    expect(screen.queryByText("规则甲")).toBeNull();
+    expect(screen.getByText("规则乙")).toBeTruthy();
+    expect(screen.getByText("1/2 条")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("按项目筛选"), {
+      target: { value: "" },
+    });
+    expect(screen.getByText("规则甲")).toBeTruthy();
+    expect(screen.getByText("2/50")).toBeTruthy();
+  });
 });

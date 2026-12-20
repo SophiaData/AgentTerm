@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import ApprovalDrawer from "./ApprovalDrawer";
@@ -38,7 +38,7 @@ function formatTime(value: number): string {
   });
 }
 
-export default function InboxWorkspace({ onOpenWorkflow }: Props) {
+function InboxWorkspace({ onOpenWorkflow }: Props) {
   const [snapshot, setSnapshot] = useState<InboxSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -261,3 +261,5 @@ export default function InboxWorkspace({ onOpenWorkflow }: Props) {
     </section>
   );
 }
+
+export default memo(InboxWorkspace);
