@@ -232,10 +232,21 @@ fn handle_connection(
         return Ok(());
     }
     let response = match request.path.as_str() {
-        "/healthz" => HttpResponse::json(
-            200,
-            serde_json::json!({ "status": "ok", "daemonId": daemon_id }),
-        ),
+        "/healthz" => {
+            // Self-describing status: the desktop shell reads the protocol
+            // version and feature list here to surface an old daemon instead
+            // of silently degrading the read filters it does not implement.
+            let capabilities = rpc::capabilities(daemon_id.to_string());
+            HttpResponse::json(
+                200,
+                serde_json::json!({
+                    "status": "ok",
+                    "daemonId": daemon_id,
+                    "protocolVersion": capabilities.protocol_version,
+                    "features": capabilities.features,
+                }),
+            )
+        }
         "/capabilities" => HttpResponse::json(200, rpc::capabilities(daemon_id.to_string())),
         "/rpc" if request.method == "POST" => {
             if request.body.len() > MAX_RPC_BYTES {
@@ -685,6 +696,46 @@ mod tests {
             } else {
                 assert!(response.starts_with("HTTP/1.1 401"), "{response}");
             }
+        }
+    }
+
+    #[test]
+    fn healthz_reports_the_protocol_version_and_feature_list() {
+        let (_root, board) = board_service("healthz-capabilities");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let token = "expected".to_string();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let state = rpc::new_state();
+            handle_connection(stream, &token, "daemon-test", &state, board.as_ref())
+        });
+        let mut client = TcpStream::connect(address).unwrap();
+        write!(
+            client,
+            "GET /healthz HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer expected\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        server.join().unwrap().unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        let body = response.split("\r\n\r\n").nth(1).unwrap();
+        let value: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(value["status"], "ok");
+        assert_eq!(value["protocolVersion"], 1);
+        let features = value["features"].as_array().unwrap();
+        for name in [
+            agentterm_core::protocol::FEATURE_BOT_COMMS_RUN_FILTERS,
+            agentterm_core::protocol::FEATURE_BOT_COMMS_WORKTREE_SCOPE,
+            agentterm_core::protocol::FEATURE_WORKFLOW_RETAINED_LEASES,
+        ] {
+            assert!(
+                features
+                    .iter()
+                    .any(|feature| feature.as_str() == Some(name)),
+                "/healthz must advertise {name}: {features:?}"
+            );
         }
     }
 

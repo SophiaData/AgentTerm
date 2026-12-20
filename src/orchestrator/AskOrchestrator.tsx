@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { BotCommsSnapshot } from "../board/botCommsTypes";
 import type { BoardSnapshot } from "../board/types";
+import { useLatestRequestGuard } from "../shared/async/useLatestRequestGuard";
 
 // `bot_comms_list` caps both the comms page and the runs window with `limit`.
 // Active runs get their own server-filtered runs window instead, so newer
@@ -63,9 +64,10 @@ export default function AskOrchestrator({
   // One idempotency key / task id per parsed plan and draft. Retrying a failed
   // submit reuses it; only a new parse, an edit or a success rotates it.
   const draftRef = useRef<ExecutionDraft | null>(null);
+  const activeRunsGuard = useLatestRequestGuard();
 
   useEffect(() => {
-    let disposed = false;
+    const seq = activeRunsGuard.begin();
     // `limit` caps the comms page AND, by default, the runs window: `{ limit: 1 }`
     // returned at most the newest run and silently dropped older RUNNING runs.
     // Filter RUNNING server-side and give runs their own window instead.
@@ -77,7 +79,12 @@ export default function AskOrchestrator({
       },
     })
       .then((snapshot) => {
-        if (disposed || !snapshot || !Array.isArray(snapshot.runs)) return;
+        if (
+          !activeRunsGuard.isCurrent(seq) ||
+          !snapshot ||
+          !Array.isArray(snapshot.runs)
+        )
+          return;
         setRuns(
           snapshot.runs
             .filter((run) => run.status === "RUNNING")
@@ -90,10 +97,7 @@ export default function AskOrchestrator({
         setRunsTruncated(snapshot.runsTruncated === true);
       })
       .catch(() => undefined);
-    return () => {
-      disposed = true;
-    };
-  }, []);
+  }, [activeRunsGuard]);
 
   const parse = useCallback(async () => {
     if (!input.trim() || busy) return;

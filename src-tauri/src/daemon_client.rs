@@ -35,6 +35,12 @@ pub struct DaemonStatus {
     pub address: String,
     pub daemon_id: Option<String>,
     pub error: Option<String>,
+    /// Protocol version the daemon reports in `/healthz`. `None` when an
+    /// older daemon does not report it.
+    pub protocol_version: Option<u32>,
+    /// Feature names the daemon reports in `/healthz`. Empty for an older
+    /// daemon that does not report them.
+    pub features: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -542,6 +548,21 @@ fn http_json<T: DeserializeOwned>(
 fn health() -> Result<DaemonStatus, String> {
     let address = address()?;
     let result: Value = http_json("GET", "/healthz", None)?;
+    let protocol_version = result
+        .get("protocolVersion")
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok());
+    let features = result
+        .get("features")
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(DaemonStatus {
         connected: result.get("status").and_then(Value::as_str) == Some("ok"),
         address,
@@ -550,6 +571,8 @@ fn health() -> Result<DaemonStatus, String> {
             .and_then(Value::as_str)
             .map(str::to_owned),
         error: None,
+        protocol_version,
+        features,
     })
 }
 
@@ -680,6 +703,8 @@ pub fn daemon_status() -> DaemonStatus {
             address: "127.0.0.1:0".to_string(),
             daemon_id: None,
             error: Some(error),
+            protocol_version: None,
+            features: Vec::new(),
         },
     }
 }

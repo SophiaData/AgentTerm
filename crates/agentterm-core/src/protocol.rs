@@ -10,6 +10,11 @@ use crate::model::{ApprovalRequest, ApprovalResponse, Capabilities, Host, Sessio
 use crate::repository::BoardSnapshot;
 use crate::workflow::WorkflowSnapshot;
 
+/// Protocol version both the daemon and the desktop client speak. Reported in
+/// `capabilities` and `/healthz` and compared by the shell's compatibility
+/// banner (`EXPECTED_DAEMON_PROTOCOL_VERSION` on the TypeScript side).
+pub const PROTOCOL_VERSION: u32 = 1;
+
 pub const BOARD_SNAPSHOT: &str = "board/snapshot";
 pub const BOARD_TASK_CREATE: &str = "board/taskCreate";
 pub const BOARD_WORKTREE_ATTACH: &str = "board/worktreeAttach";
@@ -47,6 +52,18 @@ pub const RUNTIME_CLEAR_RATE_LIMIT: &str = "runtime.clear_rate_limit";
 pub const THREAD_HANDOFF: &str = "thread.handoff";
 pub const THREAD_HANDOFF_LIST: &str = "thread.handoff_list";
 pub const ORCHESTRATOR_PLAN: &str = "orchestrator.plan";
+
+/// Feature names that are not RPC method names. A client checks these in the
+/// `capabilities` features list (or the `/healthz` features) before relying
+/// on behaviour an older daemon does not implement, instead of silently
+/// degrading:
+/// * `bot_comms.list.runFilters`: `runStatus` and `runLimit` on the query.
+/// * `bot_comms.list.worktreeScope`: `worktreeId` on the query.
+/// * `workflow.retainedLeases`: `leases` on the snapshot and the
+///   retained-lease `workflow.pause` retry.
+pub const FEATURE_BOT_COMMS_RUN_FILTERS: &str = "bot_comms.list.runFilters";
+pub const FEATURE_BOT_COMMS_WORKTREE_SCOPE: &str = "bot_comms.list.worktreeScope";
+pub const FEATURE_WORKFLOW_RETAINED_LEASES: &str = "workflow.retainedLeases";
 
 /// Error code for `RepositoryError::StaleLease` (missing, mismatched or expired
 /// worktree lease). `workflow.pause` matches on this exact code before taking

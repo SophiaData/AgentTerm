@@ -215,20 +215,102 @@ pub(crate) fn start_coder_run(
         .name(format!("agentterm-run-{}", short_hash(&context.run_id)))
         .spawn(move || drive_run(context, base_sha, child, worker_stderr, gate))
     {
-        let _ = stop_worker_registration(service, &key, &spawn_child);
-        let _ = service.pause_running_workflow(
-            run.id.clone(),
+        return Err(handle_thread_start_failure(
+            service,
+            &run.id,
             lease_epoch,
-            "CODER_THREAD_START_FAILED".into(),
-        );
-        let _ = fs::remove_file(&stderr_path);
-        return Err(protocol::error(
-            "INTERNAL",
-            format!("无法启动 Coder 监控线程：{error}"),
-            true,
+            &key,
+            &spawn_child,
+            &error,
+            &stderr_path,
         ));
     }
     Ok(())
+}
+
+/// A registered Worker whose monitor thread could not start must still be
+/// stopped before its lease can be released. `stop_worker_registration`
+/// terminates the child first and only unregisters once that is confirmed;
+/// when it returns false the process may still be writing, so the run is
+/// paused with its lease retained (the same state the operator retry
+/// `workflow.pause` releases) instead of taking the releasing pause path.
+pub(crate) fn handle_thread_start_failure(
+    service: &BoardService,
+    run_id: &str,
+    lease_epoch: u64,
+    key: &WorkerKey,
+    child: &Arc<Mutex<ManagedChild>>,
+    error: &std::io::Error,
+    stderr_path: &Path,
+) -> RpcError {
+    let stopped = stop_worker_registration(service, key, child);
+    if stopped {
+        // Only a confirmed stop makes the log disposable: when the child may
+        // still be writing the stderr file stays for diagnosis.
+        let _ = fs::remove_file(stderr_path);
+        let _ = service.pause_running_workflow(
+            run_id.to_owned(),
+            lease_epoch,
+            "CODER_THREAD_START_FAILED".into(),
+        );
+        return protocol::error(
+            "INTERNAL",
+            format!("无法启动 Coder 监控线程：{error}"),
+            true,
+        );
+    }
+    // The pause reason is persisted by the keeping-lease path; the trigger is
+    // the monitor thread that could not start. Keep `reason` as the old name.
+    eprintln!(
+        "{}",
+        serde_json::json!({
+            "event": "worker_termination_failed",
+            "component": "workflow_runtime",
+            "operation": "start_coder_run",
+            "reason": "CODER_THREAD_START_FAILED",
+            "triggerReason": "CODER_THREAD_START_FAILED",
+            "pauseReason": "WORKER_TERMINATION_FAILED",
+            "runId": run_id,
+            "leaseEpoch": lease_epoch,
+            "leaseRetained": true,
+            "detail": error.to_string(),
+        })
+    );
+    match service.pause_workflow_keeping_lease(run_id.to_owned(), lease_epoch) {
+        Ok(()) => protocol::error(
+            "WORKER_TERMINATION_FAILED",
+            format!(
+                "Coder 监控线程启动失败，且子进程未能确认终止；运行已暂停但租约保留，请重试：{error}"
+            ),
+            true,
+        ),
+        Err(pause_error) => {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": "worker_termination_failed_pause_write_failed",
+                    "component": "workflow_runtime",
+                    "operation": "start_coder_run",
+                    "reason": "CODER_THREAD_START_FAILED",
+                    "triggerReason": "CODER_THREAD_START_FAILED",
+                    "pauseReason": "WORKER_TERMINATION_FAILED",
+                    "runId": run_id,
+                    "leaseEpoch": lease_epoch,
+                    "leaseRetained": true,
+                    "errorCode": pause_error.code,
+                    "errorMessage": pause_error.message,
+                })
+            );
+            protocol::error(
+                "WORKER_TERMINATION_FAILED",
+                format!(
+                    "Coder 监控线程启动失败，且子进程未能确认终止；未能写入暂停状态，租约仍保留：{}（{error}）",
+                    pause_error.message
+                ),
+                true,
+            )
+        }
+    }
 }
 
 fn fail_start(

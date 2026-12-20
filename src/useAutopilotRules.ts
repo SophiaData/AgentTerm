@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import {
   WORKFLOW_RUN_STATUS_LABELS,
   type WorkflowRun,
 } from "./board/botCommsTypes";
+import { useDebouncedEventRefresh } from "./shared/async/useDebouncedEventRefresh";
+import { useLatestRequestGuard } from "./shared/async/useLatestRequestGuard";
 
 export type ScheduleSpec = { kind: "interval"; minutes: number };
 export type ScheduledRun = {
@@ -55,26 +56,25 @@ export function useAutopilotRules() {
   const [workflowRuns, setWorkflowRuns] = useState<WorkflowRun[]>([]);
   const [workflowRunsDegraded, setWorkflowRunsDegraded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const mountedRef = useRef(true);
-  const loadSeqRef = useRef(0);
-  const boardTasksSeqRef = useRef(0);
-  const workflowRunsSeqRef = useRef(0);
+  const rulesGuard = useLatestRequestGuard();
+  const boardTasksGuard = useLatestRequestGuard();
+  const runsGuard = useLatestRequestGuard();
 
   const load = useCallback(async () => {
-    const seq = ++loadSeqRef.current;
+    const seq = rulesGuard.begin();
     try {
       const next = await invoke<Rule[]>("autopilot_list");
-      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      if (!rulesGuard.isCurrent(seq)) return;
       setRules(Array.isArray(next) ? next : []);
       setLoadError(null);
     } catch (cause) {
-      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      if (!rulesGuard.isCurrent(seq)) return;
       setLoadError(errorText(cause));
     }
-  }, []);
+  }, [rulesGuard]);
 
   const loadBoardTasks = useCallback(async () => {
-    const seq = ++boardTasksSeqRef.current;
+    const seq = boardTasksGuard.begin();
     try {
       const board = await invoke<{
         tasks?: Array<{
@@ -89,7 +89,7 @@ export function useAutopilotRules() {
           writerLeaseId: string | null;
         }>;
       }>("board_snapshot");
-      if (!mountedRef.current || seq !== boardTasksSeqRef.current) return;
+      if (!boardTasksGuard.isCurrent(seq)) return;
       if (
         !board ||
         !Array.isArray(board.tasks) ||
@@ -121,10 +121,10 @@ export function useAutopilotRules() {
       // The task selector is optional; a board read failure must not hide rules
       // or discard the options that were already loaded.
     }
-  }, []);
+  }, [boardTasksGuard]);
 
   const loadWorkflowRuns = useCallback(async () => {
-    const seq = ++workflowRunsSeqRef.current;
+    const seq = runsGuard.begin();
     try {
       const snapshot = await invoke<{
         runs?: WorkflowRun[];
@@ -132,7 +132,7 @@ export function useAutopilotRules() {
       } | null>("bot_comms_list", {
         query: { limit: AUTOPILOT_RUN_LOOKUP_LIMIT },
       });
-      if (!mountedRef.current || seq !== workflowRunsSeqRef.current) return;
+      if (!runsGuard.isCurrent(seq)) return;
       const raw = snapshot?.runs;
       const runs = Array.isArray(raw) ? raw : [];
       setWorkflowRuns(runs.slice(0, AUTOPILOT_RUN_LOOKUP_LIMIT));
@@ -143,51 +143,25 @@ export function useAutopilotRules() {
     } catch {
       // The workflow cross-reference is optional; keep the previous summary.
     }
-  }, []);
+  }, [runsGuard]);
 
   useEffect(() => {
-    let disposed = false;
-    mountedRef.current = true;
-    const unlisten: Array<() => void> = [];
-    const reload = () => {
-      if (disposed) return;
-      void load();
-      void loadBoardTasks();
-      void loadWorkflowRuns();
-    };
-    let reloadTimer: number | null = null;
-    const scheduleReload = () => {
-      if (disposed) return;
-      if (reloadTimer !== null) window.clearTimeout(reloadTimer);
-      reloadTimer = window.setTimeout(() => {
-        reloadTimer = null;
-        reload();
-      }, EVENT_RELOAD_DEBOUNCE_MS);
-    };
     void load();
     void loadBoardTasks();
     void loadWorkflowRuns();
     const timer = window.setInterval(() => void load(), 15000);
-    for (const eventName of ["workflow:changed", "scheduled-tasks-changed"]) {
-      void listen(eventName, scheduleReload)
-        .then((stop) => {
-          if (disposed) stop();
-          else unlisten.push(stop);
-        })
-        .catch(() => undefined);
-    }
-    return () => {
-      disposed = true;
-      mountedRef.current = false;
-      loadSeqRef.current += 1;
-      boardTasksSeqRef.current += 1;
-      workflowRunsSeqRef.current += 1;
-      if (reloadTimer !== null) window.clearTimeout(reloadTimer);
-      reloadTimer = null;
-      for (const stop of unlisten) stop();
-      window.clearInterval(timer);
-    };
+    return () => window.clearInterval(timer);
   }, [load, loadBoardTasks, loadWorkflowRuns]);
+
+  useDebouncedEventRefresh(
+    ["workflow:changed", "scheduled-tasks-changed"],
+    () => {
+      void load();
+      void loadBoardTasks();
+      void loadWorkflowRuns();
+    },
+    { delayMs: EVENT_RELOAD_DEBOUNCE_MS },
+  );
 
   return {
     rules,
@@ -196,7 +170,7 @@ export function useAutopilotRules() {
     workflowRunsDegraded,
     loadError,
     load,
-    mountedRef,
+    requestGuard: rulesGuard,
   };
 }
 

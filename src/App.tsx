@@ -59,6 +59,7 @@ import RuntimeInspector from "./runtime/RuntimeInspector";
 import AskOrchestrator from "./orchestrator/AskOrchestrator";
 import AutoWorkspace from "./AutoWorkspace";
 import { useWorkspaceNavigation } from "./useWorkspaceNavigation";
+import { useDaemonCompatibilityIssues } from "./shared/useDaemonCompatibilityIssues";
 
 import { emptyPlan } from "./workbenchState";
 
@@ -69,6 +70,7 @@ function DesktopApp() {
   const history = useSessionHistory();
   const updateRecovery = useUpdateRecovery();
   const runtimeStatus = useRuntimeStatus();
+  const daemonCompatibilityIssues = useDaemonCompatibilityIssues();
   const {
     activeSpace,
     setActiveSpace,
@@ -982,6 +984,7 @@ function DesktopApp() {
       }
       activeSessions={runningCount}
       daemonOnline={daemonOnline}
+      daemonCompatibilityIssues={daemonCompatibilityIssues}
       onReconnect={reconnectRuntime}
       themeId={themeId}
       onThemeChange={selectTheme}

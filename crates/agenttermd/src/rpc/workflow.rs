@@ -81,17 +81,10 @@ impl BoardService {
             ChangeKind::Workflow,
             |result: &WorkflowDispatchResult| result.comms.clone(),
             move |repository| {
-                // Concurrency and idempotency decisions must see every run:
-                // `list_bot_comms` is bounded to the newest 200 rows for
-                // display and would miss an older active run.
-                let (running, already_active) =
-                    repository.workflow_dispatch_counts(&request.issue_id)?;
-                if !already_active && running >= max_workers {
-                    return Err(RepositoryError::Limit(
-                        "活跃 Coder 已达到全局并发上限".into(),
-                    ));
-                }
-                repository.dispatch_workflow(&request)
+                // The concurrency count, the idempotency lookup and the
+                // insert all run in one IMMEDIATE transaction inside the
+                // repository, so two dispatchers cannot both pass the cap.
+                repository.dispatch_workflow_with_limit(&request, max_workers)
             },
         )?;
         if result.created
@@ -295,7 +288,7 @@ impl BoardService {
     /// would let another Worker acquire the same worktree and double-write it.
     /// A retry of `workflow.pause` with the current epoch terminates the Worker
     /// and releases the lease.
-    fn pause_workflow_keeping_lease(
+    pub(crate) fn pause_workflow_keeping_lease(
         &self,
         run_id: String,
         lease_epoch: u64,

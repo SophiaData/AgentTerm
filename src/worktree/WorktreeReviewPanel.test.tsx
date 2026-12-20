@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  act,
   cleanup,
   createEvent,
   fireEvent,
@@ -435,6 +436,237 @@ describe("WorktreeReviewPanel", () => {
           mode: "QUEUE_NEXT_TURN",
         }),
       }),
+    );
+  });
+
+  it("clears the previous run id as soon as the target switches to another worktree", async () => {
+    const target: WorktreeReviewTarget = {
+      requestId: 21,
+      projectId: "project-1",
+      worktreeId: "wt-review",
+      path: "E:\\AgentTerm\\worktrees\\review",
+      branch: "feature/linked",
+      runId: "run-previous",
+    };
+    let releaseNext!: () => void;
+    mocks.invoke.mockImplementation(
+      async (command: string, args?: Record<string, unknown>) => {
+        if (command === "bot_comms_list") {
+          const query = (args?.query ?? {}) as { worktreeId?: string };
+          if (query.worktreeId === "wt-next") {
+            await new Promise<void>((resolve) => {
+              releaseNext = resolve;
+            });
+            return {
+              revision: 1,
+              seq: 0,
+              comms: [],
+              policies: [],
+              runs: [
+                {
+                  id: "run-next",
+                  worktreeId: "wt-next",
+                  taskId: "task-review",
+                  status: "RUNNING",
+                },
+              ],
+              leases: [],
+            };
+          }
+        }
+        if (command === "worktree_add_annotation") return reviewWithDiff;
+        if (command === "workflow_interject") return {};
+        return reviewWithDiff;
+      },
+    );
+    const { rerender } = render(
+      <WorktreeReviewPanel {...props} target={target} />,
+    );
+    const line = await screen.findByRole("button", { name: /检查目标行/ });
+    fireEvent.click(line);
+    fireEvent.change(
+      screen.getByPlaceholderText("写给当前 Agent 的定向修复意见"),
+      { target: { value: "改用新运行" } },
+    );
+    const send = () =>
+      screen.getByRole("button", { name: "发送插话" }) as HTMLButtonElement;
+    await waitFor(() => expect(send().title).toBe(""));
+
+    const next: WorktreeReviewTarget = {
+      requestId: target.requestId,
+      projectId: "project-1",
+      worktreeId: "wt-next",
+      path: target.path,
+      branch: "feature/next",
+    };
+    rerender(<WorktreeReviewPanel {...props} target={next} />);
+    await waitFor(() => expect(send().disabled).toBe(true));
+    expect(send().title).toBe("当前 Worktree 没有可插话的工作流 Run");
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      "workflow_interject",
+      expect.anything(),
+    );
+
+    releaseNext();
+    await waitFor(() => expect(send().title).toBe(""));
+    expect(send().disabled).toBe(false);
+    fireEvent.click(send());
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("workflow_interject", {
+        request: expect.objectContaining({
+          runId: "run-next",
+          mode: "QUEUE_NEXT_TURN",
+        }),
+      }),
+    );
+  });
+
+  it("keeps the runId of a target that brings its own run when the previous worktree lookup resolves late", async () => {
+    let resolvePrevious!: (value: unknown) => void;
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "bot_comms_list") {
+          const query = (args?.query ?? {}) as { worktreeId?: string };
+          if (query.worktreeId === "wt-slow") {
+            return new Promise((resolve) => {
+              resolvePrevious = resolve;
+            });
+          }
+        }
+        if (command === "workflow_interject") return Promise.resolve({});
+        return Promise.resolve(reviewWithDiff);
+      },
+    );
+    const slow: WorktreeReviewTarget = {
+      requestId: 41,
+      projectId: "project-1",
+      worktreeId: "wt-slow",
+      path: "E:\\AgentTerm\\worktrees\\slow",
+      branch: "feature/slow",
+    };
+    const { rerender } = render(
+      <WorktreeReviewPanel {...props} target={slow} />,
+    );
+    await waitFor(() => expect(resolvePrevious).toBeTypeOf("function"));
+    fireEvent.click(await screen.findByRole("button", { name: /检查目标行/ }));
+    fireEvent.change(
+      screen.getByPlaceholderText("写给当前 Agent 的定向修复意见"),
+      { target: { value: "别发错 Worktree" } },
+    );
+    const send = () =>
+      screen.getByRole("button", { name: "发送插话" }) as HTMLButtonElement;
+    expect(send().disabled).toBe(true);
+
+    const withOwnRun: WorktreeReviewTarget = {
+      requestId: slow.requestId,
+      projectId: "project-1",
+      worktreeId: "wt-own-run",
+      path: slow.path,
+      branch: "feature/own-run",
+      runId: "run-B",
+    };
+    rerender(<WorktreeReviewPanel {...props} target={withOwnRun} />);
+    await waitFor(() => expect(send().disabled).toBe(false));
+    expect(send().title).toBe("");
+
+    await act(async () => {
+      resolvePrevious({
+        revision: 1,
+        seq: 0,
+        comms: [],
+        policies: [],
+        runs: [
+          {
+            id: "run-A",
+            worktreeId: "wt-slow",
+            taskId: "task-review",
+            status: "RUNNING",
+          },
+        ],
+        leases: [],
+      });
+      await Promise.resolve();
+    });
+
+    expect(send().disabled).toBe(false);
+    expect(send().title).toBe("");
+    fireEvent.click(send());
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("workflow_interject", {
+        request: expect.objectContaining({
+          runId: "run-B",
+          mode: "QUEUE_NEXT_TURN",
+        }),
+      }),
+    );
+    expect(mocks.invoke).not.toHaveBeenCalledWith("workflow_interject", {
+      request: expect.objectContaining({ runId: "run-A" }),
+    });
+  });
+
+  it("does not revive a runId when a cleared target's previous lookup resolves late", async () => {
+    let resolvePrevious!: (value: unknown) => void;
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "bot_comms_list") {
+          const query = (args?.query ?? {}) as { worktreeId?: string };
+          if (query.worktreeId === "wt-slow") {
+            return new Promise((resolve) => {
+              resolvePrevious = resolve;
+            });
+          }
+        }
+        if (command === "workflow_interject") return Promise.resolve({});
+        return Promise.resolve(reviewWithDiff);
+      },
+    );
+    const slow: WorktreeReviewTarget = {
+      requestId: 42,
+      projectId: "project-1",
+      worktreeId: "wt-slow",
+      path: "E:\\AgentTerm\\worktrees\\slow",
+      branch: "feature/slow",
+    };
+    const { rerender } = render(
+      <WorktreeReviewPanel {...props} target={slow} />,
+    );
+    await waitFor(() => expect(resolvePrevious).toBeTypeOf("function"));
+    fireEvent.click(await screen.findByRole("button", { name: /检查目标行/ }));
+    fireEvent.change(
+      screen.getByPlaceholderText("写给当前 Agent 的定向修复意见"),
+      { target: { value: "清空目标后不该可发送" } },
+    );
+    const send = () =>
+      screen.getByRole("button", { name: "发送插话" }) as HTMLButtonElement;
+    expect(send().disabled).toBe(true);
+
+    rerender(<WorktreeReviewPanel {...props} target={null} />);
+    expect(send().disabled).toBe(true);
+
+    await act(async () => {
+      resolvePrevious({
+        revision: 1,
+        seq: 0,
+        comms: [],
+        policies: [],
+        runs: [
+          {
+            id: "run-A",
+            worktreeId: "wt-slow",
+            taskId: "task-review",
+            status: "RUNNING",
+          },
+        ],
+        leases: [],
+      });
+      await Promise.resolve();
+    });
+
+    expect(send().disabled).toBe(true);
+    expect(send().title).toBe("当前 Worktree 没有可插话的工作流 Run");
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      "workflow_interject",
+      expect.anything(),
     );
   });
 });

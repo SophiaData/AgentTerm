@@ -55,6 +55,8 @@ type Props = {
   onCloseRightDrawer: () => void;
   activeSessions: number;
   daemonOnline: boolean;
+  /** Protocol/capability mismatches reported by the running agenttermd. */
+  daemonCompatibilityIssues?: readonly string[];
   onReconnect: () => void;
   themeId: ThemeId;
   onThemeChange: (theme: ThemeId) => void;
@@ -149,6 +151,7 @@ export default function AppShell({
   onCloseRightDrawer,
   activeSessions,
   daemonOnline,
+  daemonCompatibilityIssues = [],
   onReconnect,
   themeId,
   onThemeChange,
@@ -559,6 +562,18 @@ export default function AppShell({
             </button>
           </div>
         )}
+        {daemonCompatibilityIssues.length > 0 ? (
+          <div
+            className="at-offline-banner at-compatibility-banner"
+            role="status"
+            aria-label="daemon 协议兼容性"
+          >
+            <strong>daemon 协议不兼容</strong>
+            {daemonCompatibilityIssues.map((issue) => (
+              <span key={issue}>{issue}</span>
+            ))}
+          </div>
+        ) : null}
 
         <div className="at-shell-body">
           <main className="at-main-view">{children}</main>
