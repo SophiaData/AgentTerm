@@ -1,0 +1,5 @@
+{
+  "code": "WORKER_TERMINATION_FAILED",
+  "message": "旧 Worker 未能可靠终止，运行已暂停但租约仍保留",
+  "retryable": true
+}

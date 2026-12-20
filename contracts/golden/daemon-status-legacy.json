@@ -1,0 +1,8 @@
+{
+  "connected": true,
+  "address": "127.0.0.1:34567",
+  "daemonId": "daemon-golden",
+  "error": null,
+  "protocolVersion": null,
+  "features": []
+}

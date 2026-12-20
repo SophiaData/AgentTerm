@@ -1,0 +1,66 @@
+{
+  "revision": 42,
+  "seq": 7,
+  "comms": [
+    {
+      "commId": "comm-golden",
+      "runId": "run-golden",
+      "issueId": "issue-golden",
+      "fromActor": "CODER",
+      "toActor": "REVIEWER_SNAPSHOT",
+      "edgeType": "handoff",
+      "loopIndex": 1,
+      "deliveryStatus": "DELIVERED",
+      "idempotencyKey": "golden-comm",
+      "payloadJson": "{\"summary\":\"golden\"}",
+      "createdAt": 1700000001000,
+      "deliveredAt": 1700000002000
+    }
+  ],
+  "policies": [
+    {
+      "fromRole": "CODER",
+      "toRole": "REVIEWER_SNAPSHOT",
+      "edgeType": "handoff",
+      "allowed": true,
+      "updatedAt": 1700000003000
+    }
+  ],
+  "runs": [
+    {
+      "id": "run-golden",
+      "issueId": "issue-golden",
+      "taskId": "task-golden",
+      "worktreeId": "worktree-golden",
+      "status": "RUNNING",
+      "currentLoop": 1,
+      "maxLoops": 3,
+      "currentTurns": 2,
+      "maxTurns": 8,
+      "maxWallSecs": 1800,
+      "startedAt": 1700000000000,
+      "updatedAt": 1700000005000,
+      "lastDiffSha": null,
+      "pauseReason": null,
+      "consecutiveNonzeroExits": 0,
+      "noopDiffCount": 0,
+      "decisionRepairAttempts": 0
+    }
+  ],
+  "runsTruncated": false,
+  "leases": [
+    {
+      "worktreeId": "worktree-golden",
+      "issueId": "issue-golden",
+      "runId": "run-golden",
+      "leaseEpoch": 3,
+      "ownerRole": "CODER",
+      "daemonInstanceId": "daemon-golden",
+      "childPid": 4242,
+      "childStartTs": 1700000000100,
+      "acquiredAt": 1700000000000,
+      "heartbeatAt": 1700000005000,
+      "expiresAt": 1700000030000
+    }
+  ]
+}

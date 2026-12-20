@@ -1,0 +1,8 @@
+{
+  "runId": "run-golden",
+  "issueId": "issue-golden",
+  "limit": 50,
+  "runStatus": "PAUSED",
+  "runLimit": 20,
+  "worktreeId": "worktree-golden"
+}

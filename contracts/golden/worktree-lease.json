@@ -1,0 +1,13 @@
+{
+  "worktreeId": "worktree-golden",
+  "issueId": "issue-golden",
+  "runId": "run-golden",
+  "leaseEpoch": 3,
+  "ownerRole": "CODER",
+  "daemonInstanceId": "daemon-golden",
+  "childPid": 4242,
+  "childStartTs": 1700000000100,
+  "acquiredAt": 1700000000000,
+  "heartbeatAt": 1700000005000,
+  "expiresAt": 1700000030000
+}
