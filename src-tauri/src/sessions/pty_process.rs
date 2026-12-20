@@ -1,7 +1,7 @@
 //! PTY process backend for sessions: command construction, spawning, output
 //! pumping/UTF-8 buffering, Windows job objects and process-group teardown.
 //!
-//! Moved verbatim from `sessions.rs`; visibility widened to `pub(super)` only.
+//! Moved verbatim from `sessions.rs`; helpers used only here stay private, shared ones are `pub(super)`.
 
 use super::*;
 
@@ -13,7 +13,7 @@ pub(super) fn has_utf8_locale(value: Option<&std::ffi::OsStr>) -> bool {
 }
 
 #[cfg(windows)]
-pub(super) fn windows_console_codepage_utf8() {
+fn windows_console_codepage_utf8() {
     unsafe extern "system" {
         fn SetConsoleOutputCP(code_page: u32) -> i32;
         fn SetConsoleCP(code_page: u32) -> i32;
@@ -147,7 +147,7 @@ pub fn spawn_pty(
 #[derive(Default)]
 pub(super) struct Utf8Stream {
     /// Bytes of a character whose remaining bytes have not arrived yet.
-    pub(super) pending: Vec<u8>,
+    pending: Vec<u8>,
 }
 
 impl Utf8Stream {
@@ -232,7 +232,7 @@ pub(super) fn trim_buffer_front(data: &mut String, max_bytes: usize) {
     data.drain(..boundary);
 }
 
-pub(super) fn escape_sequence_complete(slice: &[u8]) -> bool {
+fn escape_sequence_complete(slice: &[u8]) -> bool {
     if slice.len() < 2 || slice[0] != 0x1b {
         return true;
     }
@@ -245,7 +245,7 @@ pub(super) fn escape_sequence_complete(slice: &[u8]) -> bool {
     }
 }
 
-pub(super) fn find_escape_end(rest: &[u8]) -> Option<usize> {
+fn find_escape_end(rest: &[u8]) -> Option<usize> {
     let limit = rest.len().min(256);
     for (index, byte) in rest[..limit].iter().enumerate() {
         if *byte == 0x07 || (0x40..=0x7e).contains(byte) {
@@ -349,7 +349,7 @@ pub(crate) fn kill_process_group(pgid: Option<libc::pid_t>) {
 
 #[cfg(windows)]
 pub struct WinJob {
-    pub(super) handle: *mut std::ffi::c_void,
+    handle: *mut std::ffi::c_void,
 }
 
 #[cfg(windows)]

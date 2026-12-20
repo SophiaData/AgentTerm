@@ -14,7 +14,7 @@ pub(super) struct SpawnedWorker {
     pub(super) gate: Option<ApprovalGate>,
 }
 
-pub(super) struct RoleInvocation {
+struct RoleInvocation {
     command: Command,
     stdin_prompt: Option<String>,
 }
@@ -188,7 +188,7 @@ pub(super) fn spawn_reviewer(
         .map_err(|error| error.to_string())
 }
 
-pub(super) fn role_command(
+fn role_command(
     role: &str,
     directory: &Path,
     prompt: &str,
@@ -245,7 +245,7 @@ pub(super) fn role_command(
 }
 
 #[cfg(windows)]
-pub(super) fn is_cmd_program(binary: &OsString) -> bool {
+fn is_cmd_program(binary: &OsString) -> bool {
     Path::new(binary)
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -253,7 +253,7 @@ pub(super) fn is_cmd_program(binary: &OsString) -> bool {
 }
 
 #[cfg(not(windows))]
-pub(super) fn is_cmd_program(_: &OsString) -> bool {
+fn is_cmd_program(_: &OsString) -> bool {
     false
 }
 
@@ -420,7 +420,7 @@ pub(super) fn reviewer_stderr_path(
     ))
 }
 
-pub(super) fn worker_stderr_path(
+fn worker_stderr_path(
     run_id: &str,
     loop_index: u32,
     lease_epoch: u64,
@@ -432,7 +432,7 @@ pub(super) fn worker_stderr_path(
     ))
 }
 
-pub(super) fn worker_path(file_name: &str) -> Result<PathBuf, String> {
+fn worker_path(file_name: &str) -> Result<PathBuf, String> {
     let directory = crate::storage::data_dir()
         .map_err(|error| error.to_string())?
         .join("workflow-diagnostics");

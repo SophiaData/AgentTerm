@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ReviewEnvelope {
+struct ReviewEnvelope {
     decision: ReviewDecision,
     summary: String,
 }
@@ -69,7 +69,7 @@ pub(super) fn strip_terminal_sequences(value: &str) -> String {
     output
 }
 
-pub(super) fn truncate_chars(value: &str, limit: usize) -> String {
+fn truncate_chars(value: &str, limit: usize) -> String {
     value.chars().take(limit).collect()
 }
 

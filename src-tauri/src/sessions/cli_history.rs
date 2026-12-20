@@ -1,7 +1,7 @@
 //! CLI session history lookup for resumed terminals: maps a tool launch back
 //! to the CLI session id recorded by claude, codex or agy history files.
 //!
-//! Moved verbatim from `sessions.rs`; visibility widened to `pub(super)` only.
+//! Moved verbatim from `sessions.rs`; helpers used only here stay private, shared ones are `pub(super)`.
 
 use super::*;
 
@@ -32,7 +32,7 @@ impl CliSessionStores {
     }
 }
 
-pub(super) fn normalize_comparable_path(path: &str) -> String {
+fn normalize_comparable_path(path: &str) -> String {
     let stripped = strip_windows_verbatim(std::path::Path::new(path));
     let mut text = stripped.to_string_lossy().replace('/', "\\");
     while text.len() > 3 && text.ends_with('\\') {
@@ -49,7 +49,7 @@ pub(super) fn normalize_comparable_path(path: &str) -> String {
     text
 }
 
-pub(super) fn encode_claude_project_dir(project_path: &str) -> String {
+fn encode_claude_project_dir(project_path: &str) -> String {
     let clean = strip_windows_verbatim(std::path::Path::new(project_path));
     clean
         .to_string_lossy()
@@ -64,19 +64,19 @@ pub(super) fn encode_claude_project_dir(project_path: &str) -> String {
         .collect()
 }
 
-pub(super) fn parse_rfc3339_ms(raw: &str) -> Option<u64> {
+fn parse_rfc3339_ms(raw: &str) -> Option<u64> {
     chrono::DateTime::parse_from_rfc3339(raw)
         .ok()
         .and_then(|dt| u64::try_from(dt.timestamp_millis()).ok())
 }
 
-pub(super) fn system_time_ms(time: std::time::SystemTime) -> Option<u64> {
+fn system_time_ms(time: std::time::SystemTime) -> Option<u64> {
     time.duration_since(std::time::UNIX_EPOCH)
         .ok()
         .map(|elapsed| elapsed.as_millis() as u64)
 }
 
-pub(super) fn read_claude_session_candidates(
+fn read_claude_session_candidates(
     claude_projects_dir: &std::path::Path,
     project_path: &str,
 ) -> Vec<(String, u64)> {
@@ -126,7 +126,7 @@ pub(super) fn read_claude_session_candidates(
     candidates
 }
 
-pub(super) fn collect_codex_files(
+fn collect_codex_files(
     dir: &std::path::Path,
     depth: usize,
     min_modified_ms: Option<u64>,
@@ -164,7 +164,7 @@ pub(super) fn collect_codex_files(
     }
 }
 
-pub(super) fn read_codex_session_candidates(
+fn read_codex_session_candidates(
     codex_sessions_dir: &std::path::Path,
     min_modified_ms: Option<u64>,
 ) -> Vec<(String, String, u64)> {
@@ -212,9 +212,7 @@ pub(super) fn read_codex_session_candidates(
     candidates
 }
 
-pub(super) fn read_agy_session_candidates(
-    agy_history_jsonl: &std::path::Path,
-) -> Vec<(String, String, u64)> {
+fn read_agy_session_candidates(agy_history_jsonl: &std::path::Path) -> Vec<(String, String, u64)> {
     let Ok(file) = std::fs::File::open(agy_history_jsonl) else {
         return Vec::new();
     };

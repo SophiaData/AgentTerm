@@ -6,7 +6,7 @@
 
 use super::*;
 
-pub(super) struct ReviewArtifacts {
+struct ReviewArtifacts {
     repository_worktree: PathBuf,
     snapshot: PathBuf,
     outputs: Vec<PathBuf>,
@@ -307,7 +307,7 @@ pub(super) fn drive_run(
     }
 }
 
-pub(super) fn run_reviewer_loop(
+fn run_reviewer_loop(
     context: &RunContext,
     loop_index: u32,
     lease_epoch: u64,
@@ -496,11 +496,6 @@ pub(super) fn worker_key(
     worker_key_for(&context.run_id, loop_index, lease_epoch, role)
 }
 
-pub(super) fn worker_key_for(
-    run_id: &str,
-    loop_index: u32,
-    lease_epoch: u64,
-    role: WorkerRole,
-) -> WorkerKey {
+fn worker_key_for(run_id: &str, loop_index: u32, lease_epoch: u64, role: WorkerRole) -> WorkerKey {
     WorkerKey::new(run_id, loop_index, lease_epoch, role)
 }
