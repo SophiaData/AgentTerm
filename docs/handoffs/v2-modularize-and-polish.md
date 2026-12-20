@@ -36,7 +36,8 @@
 ## 验证
 
 - 提交前本地只执行 `cargo fmt --all`（含 `--check`）与 Prettier 格式化；按任务约束不在本地运行任何自动测试 / 类型检查 / lint / 构建，完整验证交 GitHub Actions `Project quality`。
-- 待补：PR 的 `changes` / `frontend` / `rust-windows` / `quality (macos-latest)` 结果。
+- GitHub Actions `Project quality`（PR #146，run `50603643191`，head `dbfe89900e0dd365fc7f717083f369d076ee2ff3`）：`changes`、`frontend`、`rust-windows`、`quality (macos-latest)` 全部通过。
+- CI 首轮暴露并已修复：`automation_store/leases.rs` 的 `detach_lease_child` 文档注释与函数间空行触发 `clippy::empty_line_after_doc_comments`；交接文档未过 Prettier；`ThreadHandoffPanel` 复制失败用例需覆盖浏览器剪贴板回退分支。
 
 ## 已知边界
 
