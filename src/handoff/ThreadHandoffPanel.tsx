@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { copyToClipboard } from "../acp/AcpRichText";
 
 export type ThreadHandoff = {
   handoffId: string;
@@ -41,6 +42,35 @@ function timeLabel(value: number): string {
   return new Date(value).toLocaleString("zh-CN", { hour12: false });
 }
 
+export function handoffMarkdown(item: ThreadHandoff): string {
+  const checkpoint = item.checkpointRef ?? "尚未生成不可变 checkpoint";
+  const reviewer = item.reviewerDecision ?? "暂无 Reviewer 结论";
+  const lines = [
+    `# Thread Handoff：${item.handoffId}`,
+    "",
+    `- 交接：${item.fromActor} → ${item.toActor}`,
+    `- Run：${item.runId}`,
+    `- Issue：${item.issueId || "—"}`,
+    `- 任务：${item.taskTitle || "—"}`,
+    `- 目标：${item.goal || item.taskTitle || "—"}`,
+    `- Worktree：${item.worktreeId || "—"}${item.worktreePath ? `（${item.worktreePath}）` : ""}`,
+    `- 分支：${item.branch || "—"}`,
+    `- Checkpoint：${checkpoint}${item.checkpointCommit ? ` @ ${item.checkpointCommit}` : ""}`,
+    `- Reviewer：${reviewer}${item.reviewerSummary ? ` · ${item.reviewerSummary}` : ""}`,
+    `- 创建时间：${item.createdAt > 0 ? new Date(item.createdAt).toISOString() : "未知"}`,
+    "",
+    "## 未决约束",
+    "",
+    ...(item.constraints.length
+      ? item.constraints.map(
+          (constraint, index) => `${index + 1}. ${constraint}`,
+        )
+      : ["无"]),
+    "",
+  ];
+  return lines.join("\n");
+}
+
 export default function ThreadHandoffPanel({
   runs,
   revision,
@@ -57,12 +87,17 @@ export default function ThreadHandoffPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [copyStatus, setCopyStatus] = useState<{
+    handoffId: string;
+    copied: boolean;
+  } | null>(null);
   // A handoff draft keeps one idempotency key across retries; editing a field,
   // switching the run or succeeding clears it so the next draft is new.
   const draftKeyRef = useRef<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
+    setCopyStatus(null);
     try {
       const next = await invoke<ThreadHandoffList>("thread_handoff_list", {
         query: { limit: 50 },
@@ -116,6 +151,11 @@ export default function ThreadHandoffPanel({
     } finally {
       setBusy(false);
     }
+  }
+
+  async function copyHandoff(item: ThreadHandoff) {
+    const copied = await copyToClipboard(handoffMarkdown(item));
+    setCopyStatus({ handoffId: item.handoffId, copied });
   }
 
   return (
@@ -280,6 +320,29 @@ export default function ThreadHandoffPanel({
                       </dd>
                     </div>
                   </dl>
+                  <div className="at-handoff-actions">
+                    <button
+                      type="button"
+                      className="at-subtle-button"
+                      onClick={() => void copyHandoff(item)}
+                    >
+                      复制 Markdown 交接摘要
+                    </button>
+                    {copyStatus?.handoffId === item.handoffId ? (
+                      copyStatus.copied ? (
+                        <span className="at-handoff-copy-status" role="status">
+                          已复制 Markdown 交接摘要
+                        </span>
+                      ) : (
+                        <span
+                          className="at-handoff-copy-status is-error"
+                          role="alert"
+                        >
+                          复制失败，请检查剪贴板权限
+                        </span>
+                      )
+                    ) : null}
+                  </div>
                 </li>
               ))}
             </ol>

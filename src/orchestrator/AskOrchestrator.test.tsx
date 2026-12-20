@@ -195,4 +195,60 @@ describe("AskOrchestrator", () => {
       .map(([, payload]) => payload.request.idempotencyKey as string);
     expect(afterSuccess[2]).not.toBe(keys[0]);
   });
+
+  it("opens the board for the created todo task after confirmation", async () => {
+    const user = userEvent.setup();
+    const onOpenBoard = vi.fn();
+    mocks.invoke.mockImplementation(
+      async (
+        command: string,
+        payload?: {
+          request?: PlanRequest;
+          task?: { id: string; title: string };
+        },
+      ) => {
+        if (command === "bot_comms_list") return { revision: 1, runs: [] };
+        if (command === "orchestrator_plan") return planFor(payload!.request!);
+        if (command === "board_create_task") {
+          return {
+            tasks: [{ id: payload!.task!.id, title: payload!.task!.title }],
+          };
+        }
+        throw new Error(`unexpected command ${command}`);
+      },
+    );
+    render(
+      <AskOrchestrator
+        projects={[{ id: "project-1", name: "AgentTerm" }]}
+        onClose={() => {}}
+        onOpenBoard={onOpenBoard}
+      />,
+    );
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("bot_comms_list", {
+        query: { limit: 1 },
+      }),
+    );
+    await user.type(
+      screen.getByLabelText("Orchestrator 自然语言指令"),
+      "派发：修复登录页",
+    );
+    await user.click(screen.getByRole("button", { name: "解析意图" }));
+    const confirm = await screen.findByRole("button", {
+      name: "确认写入看板",
+    });
+    expect(
+      screen.queryByRole("button", { name: "前往 Board 挂载 Worktree" }),
+    ).toBeNull();
+    await user.click(confirm);
+    const go = await screen.findByRole("button", {
+      name: "前往 Board 挂载 Worktree",
+    });
+    const createCall = mocks.invoke.mock.calls.find(
+      ([command]) => command === "board_create_task",
+    )!;
+    await user.click(go);
+    expect(onOpenBoard).toHaveBeenCalledTimes(1);
+    expect(onOpenBoard).toHaveBeenCalledWith(createCall[1].task.id);
+  });
 });

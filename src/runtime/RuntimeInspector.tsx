@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import {
   RATE_LIMIT_STATE_LABELS,
   formatCountdown,
@@ -23,15 +24,30 @@ export default function RuntimeInspector({
 }: {
   status: RuntimeStatus | null;
   error: string | null;
-  refresh: () => void;
+  refresh: () => void | Promise<void>;
   onClose: () => void;
 }) {
   const [now, setNow] = useState(() => Date.now());
+  const [clearing, setClearing] = useState<string | null>(null);
+  const [clearError, setClearError] = useState<string | null>(null);
   useEffect(() => {
     if (!status?.rateLimits.some((limit) => limit.retryAt > Date.now())) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [status]);
+  async function clearRateLimit(provider: string) {
+    if (clearing) return;
+    setClearing(provider);
+    setClearError(null);
+    try {
+      await invoke<boolean>("runtime_clear_rate_limit", { provider });
+      await refresh();
+    } catch (cause) {
+      setClearError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setClearing(null);
+    }
+  }
   return (
     <section className="at-runtime-inspector" aria-label="运行态明细">
       <header className="at-comms-heading">
@@ -118,6 +134,11 @@ export default function RuntimeInspector({
             </ul>
           )}
           <h3>Provider 限流 / 配额</h3>
+          {clearError ? (
+            <div className="at-inline-error" role="alert">
+              {clearError}
+            </div>
+          ) : null}
           {status.rateLimits.length === 0 ? (
             <p className="at-runtime-empty">
               未观察到 429、rate limit 或配额异常。
@@ -146,6 +167,14 @@ export default function RuntimeInspector({
                     {Math.round(limit.backoffMs / 1000)}s
                   </span>
                   <p>{limit.reason || "未提供原因文本"}</p>
+                  <button
+                    type="button"
+                    className="at-subtle-button at-runtime-limit-clear"
+                    disabled={clearing === limit.provider}
+                    onClick={() => void clearRateLimit(limit.provider)}
+                  >
+                    {clearing === limit.provider ? "清除中…" : "清除限流"}
+                  </button>
                 </li>
               ))}
             </ul>

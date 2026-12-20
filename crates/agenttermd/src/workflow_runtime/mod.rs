@@ -14,18 +14,21 @@ use agentterm_core::automation::{
 };
 use agentterm_core::protocol::{self, RpcError};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 use crate::process::ManagedChild;
 use crate::rpc::BoardService;
 
+mod approval_gate;
+mod checkpoint;
+mod rate_limit;
+
+use approval_gate::*;
+use checkpoint::*;
+use rate_limit::*;
+
 const WORKER_POLL: Duration = Duration::from_millis(80);
-/// Upper bound for one backoff sleep slice so shutdown, the wall-clock budget
-/// and lease takeovers are observed while a 429 retry window is pending.
-const RATE_LIMIT_BACKOFF_SLICE: Duration = Duration::from_millis(250);
 const REVIEW_OUTPUT_LIMIT: u64 = 64 * 1024;
 const DIAGNOSTIC_LIMIT: u64 = 8 * 1024;
-const GATE_TOOLS: &[&str] = &["git", "gh", "npm", "pnpm", "cargo", "docker"];
 
 #[cfg(test)]
 pub(crate) static TEST_ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -44,11 +47,6 @@ struct RunContext {
     lease_epoch: u64,
     started_at: u64,
     max_wall_secs: u64,
-}
-
-struct CoderCheckpoint {
-    commit_sha: String,
-    diff_sha: String,
 }
 
 struct SpawnedWorker {
@@ -108,34 +106,6 @@ enum WorkerWait {
     Stopping,
     TimedOut,
     ApprovalRequested,
-}
-
-enum BackoffExit {
-    Elapsed,
-    Stopping,
-    WallDeadline,
-    LeaseLost,
-}
-
-struct ApprovalGate {
-    root: PathBuf,
-    bin_dir: PathBuf,
-    hooks_dir: PathBuf,
-    request_dir: PathBuf,
-    use_file: PathBuf,
-}
-
-struct GateWait<'a> {
-    request_dir: &'a Path,
-    run_id: &'a str,
-    lease_epoch: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GateApprovalRequest {
-    action_type: String,
-    command: String,
 }
 
 pub(crate) fn start_coder(
@@ -935,308 +905,6 @@ fn resolve_on_path(binary: &OsString) -> Option<PathBuf> {
     None
 }
 
-fn reviewer_snapshot(
-    context: &RunContext,
-    loop_index: u32,
-    commit_sha: &str,
-) -> Result<PathBuf, String> {
-    let long_review_root = context.project_root.join(".agentterm").join("review");
-    ensure_plain_parent(&context.project_root, &long_review_root)?;
-    let review_root = crate::process::short_path(&long_review_root);
-    let path = review_root.join(format!(
-        "{}-{}-loop-{}",
-        short_hash(&context.run_id),
-        short_hash(commit_sha),
-        loop_index
-    ));
-    if !path.join(".git").exists() {
-        let path_text = path.to_string_lossy();
-        git_text(
-            &context.worktree_path,
-            true,
-            &["worktree", "add", "--detach", &path_text, commit_sha],
-        )?;
-    }
-    Ok(path)
-}
-
-fn coder_checkpoint(
-    context: &RunContext,
-    loop_index: u32,
-    base_sha: &str,
-) -> Result<CoderCheckpoint, String> {
-    let commit_sha = git_text(&context.worktree_path, false, &["rev-parse", "HEAD"])?;
-    let checkpoint_ref = format!(
-        "refs/agentterm/checkpoints/{}/loop-{loop_index}",
-        context.thread_id
-    );
-    git_text(
-        &context.worktree_path,
-        false,
-        &["update-ref", &checkpoint_ref, &commit_sha],
-    )?;
-    let diff = git_bytes(
-        &context.worktree_path,
-        true,
-        &["diff", "--binary", base_sha, &commit_sha],
-    )?;
-    Ok(CoderCheckpoint {
-        commit_sha,
-        diff_sha: hex_digest(&diff),
-    })
-}
-
-fn ensure_plain_parent(root: &Path, target: &Path) -> Result<(), String> {
-    let root = fs::canonicalize(root).map_err(|error| error.to_string())?;
-    let mut current = root.clone();
-    let relative = target
-        .strip_prefix(root)
-        .map_err(|_| "Worktree 根目录超出项目目录".to_string())?;
-    for component in relative.components() {
-        current.push(component.as_os_str());
-        if current.exists() {
-            let metadata = fs::symlink_metadata(&current).map_err(|error| error.to_string())?;
-            if metadata.file_type().is_symlink() || is_reparse_point(&metadata) {
-                return Err("Worktree 根目录不能包含符号链接或 reparse point".into());
-            }
-        } else {
-            fs::create_dir(&current).map_err(|error| error.to_string())?;
-        }
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn is_reparse_point(metadata: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    metadata.file_attributes() & 0x400 != 0
-}
-
-#[cfg(not(windows))]
-fn is_reparse_point(_: &fs::Metadata) -> bool {
-    false
-}
-
-impl ApprovalGate {
-    fn prepare(run_id: &str, lease_epoch: u64) -> Result<Option<Self>, String> {
-        let Some(gate_binary) = gate_binary() else {
-            return Ok(None);
-        };
-        let root = crate::storage::data_dir()
-            .map_err(|error| error.to_string())?
-            .join("workflow-approval-gates")
-            .join(short_hash(run_id))
-            .join(format!("epoch-{lease_epoch}"));
-        let bin_dir = root.join("bin");
-        let hooks_dir = root.join("hooks");
-        let request_dir = root.join("requests");
-        fs::create_dir_all(&bin_dir).map_err(|error| error.to_string())?;
-        fs::create_dir_all(&hooks_dir).map_err(|error| error.to_string())?;
-        fs::create_dir_all(&request_dir).map_err(|error| error.to_string())?;
-        let mut wrapped = false;
-        for tool in GATE_TOOLS {
-            let Some(real) = resolve_on_path(&OsString::from(tool)) else {
-                continue;
-            };
-            write_gate_shim(&bin_dir, tool, &gate_binary, &real)?;
-            wrapped = true;
-        }
-        if !wrapped {
-            return Ok(None);
-        }
-        write_git_pre_push_hook(&hooks_dir, &gate_binary)?;
-        Ok(Some(Self {
-            use_file: root.join("approval.used"),
-            root,
-            bin_dir,
-            hooks_dir,
-            request_dir,
-        }))
-    }
-
-    fn cleanup(&self) {
-        for tool in GATE_TOOLS {
-            let _ = fs::remove_file(shim_path(&self.bin_dir, tool));
-        }
-        let _ = fs::remove_file(self.hooks_dir.join("pre-push"));
-        if let Ok(entries) = fs::read_dir(&self.request_dir) {
-            for entry in entries.flatten() {
-                if entry.file_type().is_ok_and(|file_type| file_type.is_file()) {
-                    let _ = fs::remove_file(entry.path());
-                }
-            }
-        }
-        let _ = fs::remove_file(&self.use_file);
-        let _ = fs::remove_dir(&self.bin_dir);
-        let _ = fs::remove_dir(&self.hooks_dir);
-        let _ = fs::remove_dir(&self.request_dir);
-        let _ = fs::remove_dir(&self.root);
-    }
-}
-
-impl Drop for ApprovalGate {
-    fn drop(&mut self) {
-        self.cleanup();
-    }
-}
-
-fn gate_binary() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("AGENTTERM_APPROVAL_GATE_BIN") {
-        let path = PathBuf::from(path);
-        return path.is_file().then_some(path);
-    }
-    let current = std::env::current_exe().ok()?;
-    let stem = current.file_stem()?.to_string_lossy();
-    (stem == "agenttermd").then_some(current)
-}
-
-fn shim_path(directory: &Path, tool: &str) -> PathBuf {
-    #[cfg(windows)]
-    {
-        directory.join(format!("{tool}.cmd"))
-    }
-    #[cfg(not(windows))]
-    {
-        directory.join(tool)
-    }
-}
-
-fn write_gate_shim(directory: &Path, tool: &str, gate: &Path, real: &Path) -> Result<(), String> {
-    let path = shim_path(directory, tool);
-    #[cfg(windows)]
-    {
-        let script = format!(
-            "@echo off\r\n\"{}\" --approval-gate --real \"{}\" --name {tool} -- %*\r\nexit /b %ERRORLEVEL%\r\n",
-            gate.display(),
-            real.display()
-        );
-        fs::write(path, script).map_err(|error| error.to_string())?;
-    }
-    #[cfg(not(windows))]
-    {
-        let script = format!(
-            "#!/bin/sh\nexec '{}' --approval-gate --real '{}' --name {tool} -- \"$@\"\n",
-            shell_quote(&gate.to_string_lossy()),
-            shell_quote(&real.to_string_lossy())
-        );
-        fs::write(&path, script).map_err(|error| error.to_string())?;
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut permissions = fs::metadata(&path)
-                .map_err(|error| error.to_string())?
-                .permissions();
-            permissions.set_mode(0o755);
-            fs::set_permissions(&path, permissions).map_err(|error| error.to_string())?;
-        }
-    }
-    Ok(())
-}
-
-fn write_git_pre_push_hook(directory: &Path, gate: &Path) -> Result<(), String> {
-    let gate = gate
-        .to_string_lossy()
-        .replace('\\', "/")
-        .replace('\'', "'\\''");
-    let script = format!(
-        "#!/bin/sh\nif [ -n \"$AGENTTERM_APPROVAL_IN_PROGRESS\" ]; then exit 0; fi\nexec '{gate}' --approval-gate --approval-git-push \"$1\" \"$2\"\n"
-    );
-    let path = directory.join("pre-push");
-    fs::write(&path, script).map_err(|error| error.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut permissions = fs::metadata(&path)
-            .map_err(|error| error.to_string())?
-            .permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&path, permissions).map_err(|error| error.to_string())?;
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn shell_quote(value: &str) -> String {
-    value.replace('\'', "'\\''")
-}
-
-fn read_gate_request(directory: &Path) -> Option<(GateApprovalRequest, String)> {
-    let mut entries = fs::read_dir(directory)
-        .ok()?
-        .flatten()
-        .filter(|entry| {
-            entry.file_type().is_ok_and(|file_type| file_type.is_file())
-                && entry
-                    .path()
-                    .extension()
-                    .is_some_and(|extension| extension == "json")
-        })
-        .collect::<Vec<_>>();
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let metadata = entry.metadata().ok()?;
-        if metadata.len() > 32 * 1024 {
-            continue;
-        }
-        let bytes = fs::read(entry.path()).ok()?;
-        let Ok(request) = serde_json::from_slice::<GateApprovalRequest>(&bytes) else {
-            continue;
-        };
-        let command = strip_terminal_sequences(&request.command)
-            .trim()
-            .chars()
-            .take(4_096)
-            .collect::<String>();
-        if command.is_empty() {
-            continue;
-        }
-        return Some((
-            GateApprovalRequest {
-                action_type: request.action_type,
-                command,
-            },
-            entry.file_name().to_string_lossy().into_owned(),
-        ));
-    }
-    None
-}
-
-/// Waits until `retry_at` while staying responsive to stop requests, the wall
-/// deadline and lease takeovers. Never sleeps for a whole backoff window.
-fn wait_rate_limit_backoff(
-    service: &BoardService,
-    context: &RunContext,
-    lease_epoch: u64,
-    retry_at: u64,
-    wall_deadline: u64,
-) -> BackoffExit {
-    loop {
-        if service.workers_stopping() {
-            return BackoffExit::Stopping;
-        }
-        let now = now_millis();
-        if now >= wall_deadline {
-            return BackoffExit::WallDeadline;
-        }
-        if service
-            .assert_worktree_lease(
-                context.worktree_id.clone(),
-                context.run_id.clone(),
-                lease_epoch,
-            )
-            .is_err()
-        {
-            return BackoffExit::LeaseLost;
-        }
-        if now >= retry_at {
-            return BackoffExit::Elapsed;
-        }
-        let remaining = retry_at.min(wall_deadline).saturating_sub(now).max(1);
-        thread::sleep(Duration::from_millis(
-            remaining.min(RATE_LIMIT_BACKOFF_SLICE.as_millis() as u64),
-        ));
-    }
-}
-
 fn wait_worker(
     service: &BoardService,
     key: &str,
@@ -1298,45 +966,6 @@ fn wait_worker(
         }
         thread::sleep(WORKER_POLL);
     }
-}
-
-fn git_bytes(
-    directory: &Path,
-    disable_optional_locks: bool,
-    args: &[&str],
-) -> Result<Vec<u8>, String> {
-    let mut command = Command::new("git");
-    if disable_optional_locks {
-        command.arg("--no-optional-locks");
-    }
-    command
-        .arg("-C")
-        .arg(directory)
-        .args(["-c", "core.longpaths=true"])
-        .args(args);
-    let output = command
-        .output()
-        .map_err(|error| format!("无法启动 git：{error}"))?;
-    if output.status.success() {
-        Ok(output.stdout)
-    } else {
-        let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        Err(if detail.is_empty() {
-            "git 命令失败".into()
-        } else {
-            detail
-        })
-    }
-}
-
-fn git_text(
-    directory: &Path,
-    disable_optional_locks: bool,
-    args: &[&str],
-) -> Result<String, String> {
-    String::from_utf8(git_bytes(directory, disable_optional_locks, args)?)
-        .map(|text| text.trim().to_owned())
-        .map_err(|_| "git 输出不是 UTF-8".into())
 }
 
 fn parse_review_envelope(output: &str) -> Result<(ReviewDecision, String), ()> {
@@ -1468,17 +1097,6 @@ fn worker_key_for(run_id: &str, loop_index: u32, lease_epoch: u64, role: &str) -
     format!("{run_id}:loop-{loop_index}:epoch-{lease_epoch}:{role}")
 }
 
-fn short_hash(value: &str) -> String {
-    hex_digest(value.as_bytes()).chars().take(12).collect()
-}
-
-fn hex_digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
 fn truncate_chars(value: &str, limit: usize) -> String {
     value.chars().take(limit).collect()
 }
@@ -1494,25 +1112,6 @@ fn provider_label(role: &str) -> String {
         .filter(|stem| !stem.trim().is_empty())
         .unwrap_or("provider");
     stem.to_ascii_lowercase().chars().take(40).collect()
-}
-
-fn parse_retry_after_ms(stderr: &str) -> Option<u64> {
-    let lower = stderr.to_ascii_lowercase();
-    for marker in ["retry-after", "retry_after", "retry after", "try again in"] {
-        let Some((_, tail)) = lower.split_once(marker) else {
-            continue;
-        };
-        let digits: String = tail
-            .chars()
-            .skip_while(|ch| !ch.is_ascii_digit())
-            .take_while(|ch| ch.is_ascii_digit())
-            .collect();
-        let seconds = digits.parse::<u64>().unwrap_or(0);
-        if seconds > 0 {
-            return Some(seconds.saturating_mul(1_000));
-        }
-    }
-    None
 }
 
 fn now_millis() -> u64 {

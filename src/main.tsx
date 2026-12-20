@@ -4,6 +4,9 @@ import App from "./App";
 import ErrorBoundary from "./ErrorBoundary";
 import { applyDocumentTheme, loadStoredTheme } from "./theme";
 import "./styles.css";
+import "./styles/runtime.css";
+import "./styles/handoff.css";
+import "./styles/orchestrator.css";
 import "@xterm/xterm/css/xterm.css";
 
 const root = document.getElementById("root");

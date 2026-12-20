@@ -132,6 +132,7 @@ pub fn run() {
             task_board::workflow_decide_approval,
             task_board::workflow_interject,
             task_board::runtime_status,
+            task_board::runtime_clear_rate_limit,
             task_board::thread_handoff_create,
             task_board::thread_handoff_list,
             task_board::orchestrator_plan,

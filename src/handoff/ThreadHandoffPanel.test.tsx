@@ -1,11 +1,20 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ThreadHandoffPanel from "./ThreadHandoffPanel";
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), writeText: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+  writeText: mocks.writeText,
+}));
 
 const handoff = {
   handoffId: "handoff:run-1:key-1",
@@ -28,6 +37,7 @@ const handoff = {
 
 beforeEach(() => {
   mocks.invoke.mockReset();
+  mocks.writeText.mockReset();
   mocks.invoke.mockResolvedValue({ revision: 3, items: [handoff] });
 });
 afterEach(() => cleanup());
@@ -98,5 +108,50 @@ describe("ThreadHandoffPanel", () => {
       .filter(([command]) => command === "thread_handoff_create")
       .map(([, args]) => args.request.idempotencyKey as string);
     expect(afterEdit[2]).not.toBe(keys[0]);
+  });
+
+  it("copies a Markdown handoff summary for an audit entry", async () => {
+    const user = userEvent.setup();
+    mocks.writeText.mockResolvedValue(undefined);
+    render(<ThreadHandoffPanel runs={[{ id: "run-1", status: "RUNNING" }]} />);
+    await user.click(
+      screen.getByRole("button", { name: "展开 Thread Handoff" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "复制 Markdown 交接摘要" }),
+    );
+    await waitFor(() => expect(mocks.writeText).toHaveBeenCalledTimes(1));
+    const markdown = mocks.writeText.mock.calls[0][0] as string;
+    expect(markdown).toContain("# Thread Handoff：handoff:run-1:key-1");
+    expect(markdown).toContain("补齐 429 退避");
+    expect(markdown).toContain("agentterm/task-1");
+    expect(markdown).toContain(
+      "refs/agentterm/checkpoints/thread-1/loop-1 @ commit-diff",
+    );
+    expect(markdown).toContain("request_changes · 补充测试");
+    expect(markdown).toContain("1. 不改变并发上限");
+    expect(markdown).toContain("CODER → NEXT_THREAD");
+    expect(await screen.findByText("已复制 Markdown 交接摘要")).toBeTruthy();
+  });
+
+  it("reports a copy failure without claiming the summary was copied", async () => {
+    mocks.writeText.mockRejectedValue(new Error("clipboard denied"));
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: vi.fn().mockRejectedValue(new Error("browser denied")),
+      },
+      configurable: true,
+    });
+    render(<ThreadHandoffPanel runs={[{ id: "run-1", status: "RUNNING" }]} />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "展开 Thread Handoff" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "复制 Markdown 交接摘要" }),
+    );
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "复制失败",
+    );
+    expect(screen.queryByText("已复制 Markdown 交接摘要")).toBeNull();
   });
 });

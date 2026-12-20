@@ -480,6 +480,15 @@ pub fn runtime_status() -> Result<RuntimeStatus, String> {
 }
 
 #[tauri::command(async)]
+pub fn runtime_clear_rate_limit(provider: String) -> Result<bool, String> {
+    automation_call(
+        agentterm_core::protocol::RUNTIME_CLEAR_RATE_LIMIT,
+        serde_json::json!({ "provider": provider }),
+        "RateLimitCleared",
+    )
+}
+
+#[tauri::command(async)]
 pub fn thread_handoff_create(
     projects: tauri::State<'_, crate::projects::ProjectStore>,
     request: ThreadHandoffRequest,
@@ -492,12 +501,32 @@ pub fn thread_handoff_create(
     )
 }
 
+fn thread_handoff_list_scoped(
+    query: ThreadHandoffQuery,
+    ensure_project: impl FnOnce(&str) -> Result<(), String>,
+    call: impl FnOnce(serde_json::Value) -> Result<ThreadHandoffList, String>,
+) -> Result<ThreadHandoffList, String> {
+    if let Some(run_id) = query.run_id.as_deref().filter(|run_id| !run_id.is_empty()) {
+        ensure_project(run_id)?;
+    }
+    call(serde_json::to_value(query).map_err(|error| error.to_string())?)
+}
+
 #[tauri::command(async)]
-pub fn thread_handoff_list(query: ThreadHandoffQuery) -> Result<ThreadHandoffList, String> {
-    automation_call(
-        agentterm_core::protocol::THREAD_HANDOFF_LIST,
-        serde_json::to_value(query).map_err(|error| error.to_string())?,
-        "ThreadHandoffList",
+pub fn thread_handoff_list(
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+    query: ThreadHandoffQuery,
+) -> Result<ThreadHandoffList, String> {
+    thread_handoff_list_scoped(
+        query,
+        |run_id| ensure_run_project(&projects, run_id),
+        |params| {
+            automation_call(
+                agentterm_core::protocol::THREAD_HANDOFF_LIST,
+                params,
+                "ThreadHandoffList",
+            )
+        },
     )
 }
 
@@ -662,5 +691,59 @@ mod tests {
 
         let error = resolve_worktree_path(&root, "linked").unwrap_err();
         assert!(error.contains("符号链接"), "{error}");
+    }
+
+    #[test]
+    fn handoff_list_checks_the_run_project_before_querying_the_daemon() {
+        let mut ensured = Vec::new();
+        let snapshot = thread_handoff_list_scoped(
+            ThreadHandoffQuery {
+                run_id: Some("run-1".into()),
+                limit: Some(10),
+            },
+            |run_id| {
+                ensured.push(run_id.to_owned());
+                Ok(())
+            },
+            |params| {
+                assert_eq!(params["runId"], "run-1");
+                assert_eq!(params["limit"], 10);
+                Ok(ThreadHandoffList::default())
+            },
+        )
+        .unwrap();
+        assert_eq!(ensured, vec!["run-1".to_string()]);
+        assert_eq!(snapshot, ThreadHandoffList::default());
+
+        let mut queried = false;
+        let error = thread_handoff_list_scoped(
+            ThreadHandoffQuery {
+                run_id: Some("run-missing".into()),
+                limit: None,
+            },
+            |_| Err("项目未登记".into()),
+            |_| {
+                queried = true;
+                Ok(ThreadHandoffList::default())
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("项目未登记"), "{error}");
+        assert!(!queried);
+
+        let mut ensured_without_run = false;
+        thread_handoff_list_scoped(
+            ThreadHandoffQuery::default(),
+            |_| {
+                ensured_without_run = true;
+                Ok(())
+            },
+            |params| {
+                assert!(params["runId"].is_null());
+                Ok(ThreadHandoffList::default())
+            },
+        )
+        .unwrap();
+        assert!(!ensured_without_run);
     }
 }

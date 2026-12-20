@@ -1,0 +1,1314 @@
+use super::*;
+
+use super::*;
+use crate::repository::{
+    AttemptRecord, AttemptRole, AttemptStatus, BoardRepository, BoardStatus, BoardTask,
+    WorktreeRecord,
+};
+
+struct Fixture {
+    _directory: PathBuf,
+    repository: SqliteBoardRepository,
+}
+
+impl Fixture {
+    fn new(label: &str) -> Self {
+        let directory = std::env::temp_dir().join(format!(
+            "agentterm-automation-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let repository = SqliteBoardRepository::open(directory.join("board.sqlite3")).unwrap();
+        repository
+            .create_task(&BoardTask {
+                id: "task-1".into(),
+                project_id: "project-1".into(),
+                title: "自动流转".into(),
+                status: BoardStatus::Todo,
+                max_review_rounds: 3,
+                review_round: 0,
+                human_approved: false,
+                active_attempt_id: None,
+                writer_lease_id: None,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        repository
+            .attach_worktree(&WorktreeRecord {
+                id: "worktree-1".into(),
+                task_id: "task-1".into(),
+                path: directory.join("worktree").to_string_lossy().into_owned(),
+                branch: "agentterm/task-1".into(),
+                writer_lease_id: None,
+                archived: false,
+            })
+            .unwrap();
+        Self {
+            _directory: directory,
+            repository,
+        }
+    }
+
+    fn dispatch(&self, daemon: &str, macro_loops: u32, now: u64) -> WorkflowDispatchResult {
+        self.repository
+            .dispatch_workflow(&WorkflowDispatch {
+                run_id: String::new(),
+                issue_id: "issue-1".into(),
+                task_id: "task-1".into(),
+                worktree_id: "worktree-1".into(),
+                daemon_instance_id: daemon.into(),
+                budgets: crate::automation::WorkflowBudgets {
+                    max_loops: macro_loops,
+                    ..Default::default()
+                },
+                child_pid: None,
+                child_start_ts: None,
+                now,
+            })
+            .unwrap()
+    }
+
+    fn coder(&self, run_id: &str, epoch: u64, diff: &str, now: u64) -> WorkflowTransitionResult {
+        self.repository
+            .record_coder_result(&CoderResult {
+                run_id: run_id.into(),
+                lease_epoch: epoch,
+                thread_id: "thread-1".into(),
+                commit_sha: format!("commit-{diff}"),
+                base_sha: "base".into(),
+                diff_sha: diff.into(),
+                exit_code: 0,
+                stderr_tail: String::new(),
+                now,
+            })
+            .unwrap()
+    }
+
+    fn review(
+        &self,
+        run_id: &str,
+        epoch: u64,
+        decision: crate::automation::ReviewDecision,
+        now: u64,
+    ) -> WorkflowTransitionResult {
+        self.repository
+            .record_reviewer_decision(&ReviewerResult {
+                run_id: run_id.into(),
+                lease_epoch: epoch,
+                decision,
+                summary: "review".into(),
+                now,
+            })
+            .unwrap()
+    }
+}
+
+#[test]
+fn duplicate_dispatch_is_idempotent_while_the_issue_is_active() {
+    let fixture = Fixture::new("idempotent");
+    let first = fixture.dispatch("daemon-a", 3, 1_000);
+    let second = fixture.dispatch("daemon-a", 3, 1_001);
+    assert!(first.created);
+    assert!(!second.created);
+    assert_eq!(first.run.id, second.run.id);
+    assert_eq!(
+        fixture
+            .repository
+            .list_bot_comms(&BotCommsQuery::default())
+            .unwrap()
+            .runs
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn stale_lease_epoch_is_rejected() {
+    let fixture = Fixture::new("stale");
+    let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+    let error = fixture
+        .repository
+        .record_coder_result(&CoderResult {
+            run_id: dispatch.run.id,
+            lease_epoch: dispatch.lease.lease_epoch.saturating_add(1),
+            thread_id: "thread-1".into(),
+            commit_sha: "commit".into(),
+            base_sha: "base".into(),
+            diff_sha: "diff".into(),
+            exit_code: 0,
+            stderr_tail: String::new(),
+            now: 2_000,
+        })
+        .unwrap_err();
+    assert!(matches!(error, RepositoryError::StaleLease));
+}
+
+#[test]
+fn high_risk_actions_require_idempotent_human_approval() {
+    assert_eq!(
+        high_risk_action_type("cd repo && git -C repo push origin main"),
+        Some("git_push")
+    );
+    assert_eq!(
+        high_risk_action_type("env CI=1 gh pr create --fill"),
+        Some("gh_pr_create")
+    );
+    assert_eq!(
+        high_risk_action_type("pnpm --filter web publish"),
+        Some("package_publish")
+    );
+    assert_eq!(high_risk_action_type("git branch push"), None);
+    assert_eq!(high_risk_action_type("echo git push"), None);
+
+    let fixture = Fixture::new("approval-gate");
+    let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+    let rejected = fixture
+        .repository
+        .request_action_approval(&ApprovalActionRequest {
+            run_id: dispatch.run.id.clone(),
+            action_type: "git_push".into(),
+            command: "git status".into(),
+            lease_epoch: dispatch.lease.lease_epoch,
+            idempotency_key: "not-high-risk".into(),
+            now: 1_100,
+        });
+    assert!(matches!(rejected, Err(RepositoryError::Invalid(_))));
+
+    let request = ApprovalActionRequest {
+        run_id: dispatch.run.id.clone(),
+        action_type: "git_push".into(),
+        command: "git push origin feat/ui".into(),
+        lease_epoch: dispatch.lease.lease_epoch,
+        idempotency_key: "push-1".into(),
+        now: 1_200,
+    };
+    let pending = fixture
+        .repository
+        .request_action_approval(&request)
+        .unwrap();
+    assert!(pending.created);
+    assert_eq!(pending.run.status, WorkflowRunStatus::WaitingApproval);
+    assert_eq!(pending.lease_epoch, dispatch.lease.lease_epoch + 1);
+    let duplicate_pending = fixture
+        .repository
+        .request_action_approval(&request)
+        .unwrap();
+    assert!(!duplicate_pending.created);
+    let inbox = fixture.repository.inbox_snapshot().unwrap();
+    assert_eq!(inbox.approvals.len(), 1);
+    assert_eq!(inbox.items.len(), 1);
+    assert_eq!(inbox.items[0].kind, InboxItemKind::PendingHighRiskAction);
+
+    let stale = fixture
+        .repository
+        .decide_action_approval(&ApprovalDecisionRequest {
+            approval_id: pending.approval.approval_id.clone(),
+            approve: true,
+            lease_epoch: dispatch.lease.lease_epoch,
+            idempotency_key: "approve-stale".into(),
+            decided_by: "human".into(),
+            now: 1_300,
+        })
+        .unwrap_err();
+    assert!(matches!(stale, RepositoryError::StaleLease));
+
+    let decision = ApprovalDecisionRequest {
+        approval_id: pending.approval.approval_id.clone(),
+        approve: true,
+        lease_epoch: pending.lease_epoch,
+        idempotency_key: "approve-1".into(),
+        decided_by: "human".into(),
+        now: 1_400,
+    };
+    let approved = fixture
+        .repository
+        .decide_action_approval(&decision)
+        .unwrap();
+    assert!(!approved.duplicate);
+    assert_eq!(approved.run.status, WorkflowRunStatus::Running);
+    assert_eq!(approved.lease_epoch, pending.lease_epoch + 1);
+    let duplicate_decision = fixture
+        .repository
+        .decide_action_approval(&decision)
+        .unwrap();
+    assert!(duplicate_decision.duplicate);
+
+    let second_pending = fixture
+        .repository
+        .request_action_approval(&ApprovalActionRequest {
+            run_id: dispatch.run.id.clone(),
+            action_type: "gh_pr_create".into(),
+            command: "gh pr create --fill".into(),
+            lease_epoch: approved.lease_epoch,
+            idempotency_key: "pr-1".into(),
+            now: 1_500,
+        })
+        .unwrap();
+    let rejected = fixture
+        .repository
+        .decide_action_approval(&ApprovalDecisionRequest {
+            approval_id: second_pending.approval.approval_id.clone(),
+            approve: false,
+            lease_epoch: second_pending.lease_epoch,
+            idempotency_key: "reject-1".into(),
+            decided_by: "human".into(),
+            now: 1_600,
+        })
+        .unwrap();
+    assert_eq!(rejected.run.status, WorkflowRunStatus::Interrupted);
+    assert_eq!(
+        rejected.run.pause_reason.as_deref(),
+        Some("APPROVAL_REJECTED")
+    );
+    assert!(
+        fixture
+            .repository
+            .assert_worktree_lease(
+                "worktree-1",
+                &dispatch.run.id,
+                second_pending.lease_epoch,
+                1_700,
+            )
+            .is_ok()
+    );
+    assert!(
+        fixture
+            .repository
+            .release_worktree_lease_if_present(
+                "worktree-1",
+                &dispatch.run.id,
+                second_pending.lease_epoch,
+            )
+            .unwrap()
+    );
+    let inbox = fixture.repository.inbox_snapshot().unwrap();
+    assert!(inbox.approvals.is_empty());
+    assert!(
+        inbox
+            .items
+            .iter()
+            .any(|item| item.kind == InboxItemKind::Interrupted)
+    );
+}
+
+#[test]
+fn workflow_interjection_is_idempotent_and_interrupt_advances_epoch() {
+    let fixture = Fixture::new("interject");
+    let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+    fixture
+        .repository
+        .attach_lease_child(
+            "worktree-1",
+            &dispatch.run.id,
+            dispatch.lease.lease_epoch,
+            4242,
+            Some(77),
+            1_100,
+        )
+        .unwrap();
+    let queued = WorkflowInterjectRequest {
+        run_id: dispatch.run.id.clone(),
+        instruction: "下一轮补测试".into(),
+        mode: InterjectionMode::QueueNextTurn,
+        idempotency_key: "interject-1".into(),
+        lease_epoch: dispatch.lease.lease_epoch,
+        now: 1_200,
+    };
+    let first = fixture.repository.interject_workflow(&queued).unwrap();
+    assert!(first.created);
+    assert_eq!(first.interjection.status, "QUEUED");
+    assert_eq!(first.lease_epoch, dispatch.lease.lease_epoch);
+    let duplicate = fixture.repository.interject_workflow(&queued).unwrap();
+    assert!(!duplicate.created);
+    let mut conflicting = queued.clone();
+    conflicting.instruction = "不同指令".into();
+    assert!(matches!(
+        fixture.repository.interject_workflow(&conflicting),
+        Err(RepositoryError::Conflict(_))
+    ));
+    let applied = fixture
+        .repository
+        .take_next_interjection(&dispatch.run.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(applied.status, "APPLIED");
+
+    let interrupted = fixture
+        .repository
+        .interject_workflow(&WorkflowInterjectRequest {
+            run_id: dispatch.run.id.clone(),
+            instruction: "立即停止并转向".into(),
+            mode: InterjectionMode::InterruptAndSteer,
+            idempotency_key: "interject-2".into(),
+            lease_epoch: dispatch.lease.lease_epoch,
+            now: 1_300,
+        })
+        .unwrap();
+    assert_eq!(interrupted.worker_pid, Some(4242));
+    assert_eq!(interrupted.lease_epoch, dispatch.lease.lease_epoch + 1);
+    assert!(matches!(
+        fixture.repository.assert_worktree_lease(
+            "worktree-1",
+            &dispatch.run.id,
+            dispatch.lease.lease_epoch,
+            1_400,
+        ),
+        Err(RepositoryError::StaleLease)
+    ));
+    assert!(interrupted.comm.edge_type == BotCommEdgeType::Interjection);
+
+    let advanced = fixture
+        .repository
+        .interject_workflow(&WorkflowInterjectRequest {
+            run_id: dispatch.run.id.clone(),
+            instruction: "再次转向".into(),
+            mode: InterjectionMode::InterruptAndSteer,
+            idempotency_key: "interject-3".into(),
+            lease_epoch: interrupted.lease_epoch,
+            now: 1_500,
+        })
+        .unwrap();
+    assert_eq!(advanced.lease_epoch, interrupted.lease_epoch + 1);
+    let replay = fixture
+        .repository
+        .interject_workflow(&WorkflowInterjectRequest {
+            run_id: dispatch.run.id.clone(),
+            instruction: "立即停止并转向".into(),
+            mode: InterjectionMode::InterruptAndSteer,
+            idempotency_key: "interject-2".into(),
+            lease_epoch: advanced.lease_epoch,
+            now: 1_600,
+        })
+        .unwrap();
+    assert!(!replay.created);
+    assert_eq!(replay.lease_epoch, interrupted.lease_epoch);
+}
+
+#[test]
+fn lease_epoch_stays_monotonic_after_release_and_reacquire() {
+    let fixture = Fixture::new("monotonic-epoch");
+    let first = fixture.dispatch("daemon-a", 3, 1_000);
+    fixture
+        .repository
+        .release_worktree_lease("worktree-1", &first.run.id, first.lease.lease_epoch, 1_100)
+        .unwrap();
+    let second = fixture
+        .repository
+        .acquire_worktree_lease(&WorktreeLeaseRequest {
+            worktree_id: "worktree-1".into(),
+            issue_id: "issue-1".into(),
+            run_id: "run-2".into(),
+            owner_role: LeaseOwnerRole::Coder,
+            daemon_instance_id: "daemon-b".into(),
+            child_pid: None,
+            child_start_ts: None,
+            now: 2_000,
+        })
+        .unwrap();
+    assert_eq!(first.lease.lease_epoch, 1);
+    assert_eq!(second.lease_epoch, 2);
+    let stale = fixture
+        .repository
+        .assert_worktree_lease("worktree-1", &first.run.id, first.lease.lease_epoch, 2_100)
+        .unwrap_err();
+    assert!(matches!(stale, RepositoryError::StaleLease));
+
+    fixture
+        .repository
+        .release_worktree_lease("worktree-1", "run-2", second.lease_epoch, 2_200)
+        .unwrap();
+    let third = fixture
+        .repository
+        .acquire_worktree_lease(&WorktreeLeaseRequest {
+            worktree_id: "worktree-1".into(),
+            issue_id: "issue-1".into(),
+            run_id: "run-3".into(),
+            owner_role: LeaseOwnerRole::Coder,
+            daemon_instance_id: "daemon-c".into(),
+            child_pid: None,
+            child_start_ts: None,
+            now: 3_000,
+        })
+        .unwrap();
+    assert_eq!(third.lease_epoch, 3);
+}
+
+#[test]
+fn lease_renewal_skips_a_dead_child() {
+    let fixture = Fixture::new("dead-renewal");
+    let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+    fixture
+        .repository
+        .attach_lease_child(
+            "worktree-1",
+            &dispatch.run.id,
+            dispatch.lease.lease_epoch,
+            4242,
+            None,
+            1_100,
+        )
+        .unwrap();
+    assert_eq!(
+        fixture
+            .repository
+            .renew_daemon_leases_checked("daemon-a", 5_000, 30, |_, _| false)
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        fixture
+            .repository
+            .renew_daemon_leases_checked("daemon-a", 5_000, 30, |pid, started| {
+                pid == 4242 && started == 0
+            })
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn max_loops_is_bounded_for_server_dispatch() {
+    let fixture = Fixture::new("max-loops-validation");
+    for max_loops in [0, 13] {
+        let error = fixture
+            .repository
+            .dispatch_workflow(&WorkflowDispatch {
+                run_id: String::new(),
+                issue_id: "issue-1".into(),
+                task_id: "task-1".into(),
+                worktree_id: "worktree-1".into(),
+                daemon_instance_id: "daemon-a".into(),
+                budgets: crate::automation::WorkflowBudgets {
+                    max_loops,
+                    ..Default::default()
+                },
+                child_pid: None,
+                child_start_ts: None,
+                now: 1_000,
+            })
+            .unwrap_err();
+        assert!(matches!(error, RepositoryError::Invalid(_)));
+    }
+}
+
+#[test]
+fn blocked_dispatch_policy_pauses_without_holding_a_lease() {
+    let fixture = Fixture::new("blocked-dispatch");
+    fixture
+        .repository
+        .set_bot_comm_policy(&BotCommPolicyUpdate {
+            from_role: "SYSTEM".into(),
+            to_role: "CODER".into(),
+            edge_type: BotCommEdgeType::Handoff,
+            allowed: false,
+            now: 900,
+        })
+        .unwrap();
+    let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+    assert_eq!(dispatch.run.status, WorkflowRunStatus::Paused);
+    assert_eq!(dispatch.run.pause_reason.as_deref(), Some("POLICY_BLOCKED"));
+    assert_eq!(
+        dispatch.comms[0].delivery_status,
+        BotCommDeliveryStatus::BlockedPolicy
+    );
+    assert!(matches!(
+        fixture.repository.assert_worktree_lease(
+            "worktree-1",
+            &dispatch.run.id,
+            dispatch.lease.lease_epoch,
+            1_100
+        ),
+        Err(RepositoryError::StaleLease)
+    ));
+}
+
+#[test]
+fn startup_recovery_interrupts_runs_without_a_lease() {
+    let fixture = Fixture::new("lease-less-run");
+    let dispatch = fixture.dispatch("daemon-before-crash", 3, 1_000);
+    fixture
+        .repository
+        .release_worktree_lease(
+            "worktree-1",
+            &dispatch.run.id,
+            dispatch.lease.lease_epoch,
+            1_100,
+        )
+        .unwrap();
+    let comms = fixture
+        .repository
+        .recover_orphan_leases("daemon-after-restart", 2_000, |_, _| true)
+        .unwrap();
+    assert_eq!(comms.len(), 1);
+    let snapshot = fixture
+        .repository
+        .list_bot_comms(&BotCommsQuery::default())
+        .unwrap();
+    assert_eq!(snapshot.runs[0].status, WorkflowRunStatus::Interrupted);
+    assert_eq!(
+        snapshot.runs[0].pause_reason.as_deref(),
+        Some("ORPHAN_RECOVERED")
+    );
+}
+
+#[test]
+fn recovery_clears_lease_pointers_and_waiting_runs() {
+    let fixture = Fixture::new("recovery-pointers");
+    for (run_id, issue_id, status) in [
+        ("run-waiting", "issue-waiting", "WAITING_APPROVAL"),
+        ("run-queued", "issue-queued", "QUEUED"),
+    ] {
+        fixture
+            .repository
+            .connection_guard()
+            .unwrap()
+            .execute(
+                "INSERT INTO workflow_runs
+                 (id, issue_id, task_id, worktree_id, status, current_loop, max_loops,
+                  current_turns, max_turns, max_wall_secs, started_at, updated_at)
+                 VALUES (?1, ?2, 'task-1', 'worktree-1', ?3, 1, 3, 0, 8, 1800, 10, 10)",
+                params![run_id, issue_id, status],
+            )
+            .unwrap();
+    }
+    let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+    fixture
+        .repository
+        .release_worktree_lease(
+            "worktree-1",
+            &dispatch.run.id,
+            dispatch.lease.lease_epoch,
+            1_100,
+        )
+        .unwrap();
+    fixture
+        .repository
+        .create_task(&BoardTask {
+            id: "task-with-attempt".into(),
+            project_id: "project-1".into(),
+            title: "恢复指针".into(),
+            status: BoardStatus::Todo,
+            max_review_rounds: 3,
+            review_round: 0,
+            human_approved: false,
+            active_attempt_id: None,
+            writer_lease_id: None,
+            created_at: 10,
+            updated_at: 10,
+        })
+        .unwrap();
+    fixture
+        .repository
+        .attach_worktree(&WorktreeRecord {
+            id: "worktree-2".into(),
+            task_id: "task-with-attempt".into(),
+            path: "worktree-2".into(),
+            branch: "recovery".into(),
+            writer_lease_id: None,
+            archived: false,
+        })
+        .unwrap();
+    fixture
+        .repository
+        .acquire_writer_lease("worktree-2", "lease-2")
+        .unwrap();
+    fixture
+        .repository
+        .start_attempt(
+            &AttemptRecord {
+                id: "attempt-2".into(),
+                task_id: "task-with-attempt".into(),
+                worktree_id: "worktree-2".into(),
+                role: AttemptRole::Coder,
+                status: AttemptStatus::Running,
+                session_id: None,
+                summary: "running".into(),
+                started_at: 20,
+                ended_at: None,
+            },
+            Some("lease-2"),
+        )
+        .unwrap();
+
+    fixture
+        .repository
+        .recover_orphan_leases("daemon-after-restart", 2_000, |_, _| true)
+        .unwrap();
+    let snapshot = fixture.repository.snapshot().unwrap();
+    let task = snapshot
+        .tasks
+        .iter()
+        .find(|task| task.id == "task-with-attempt")
+        .unwrap();
+    assert!(task.active_attempt_id.is_none());
+    assert!(task.writer_lease_id.is_none());
+    let worktree = snapshot
+        .worktrees
+        .iter()
+        .find(|worktree| worktree.id == "worktree-2")
+        .unwrap();
+    assert!(worktree.writer_lease_id.is_none());
+    let runs = fixture
+        .repository
+        .list_bot_comms(&BotCommsQuery::default())
+        .unwrap()
+        .runs;
+    for run in runs {
+        assert_eq!(run.status, WorkflowRunStatus::Interrupted);
+        assert_eq!(run.pause_reason.as_deref(), Some("ORPHAN_RECOVERED"));
+    }
+}
+
+#[test]
+fn startup_recovery_calls_stop_child_when_platform_start_time_is_unknown() {
+    let fixture = Fixture::new("unknown-start-time");
+    let dispatch = fixture.dispatch("daemon-before-crash", 3, 1_000);
+    fixture
+        .repository
+        .attach_lease_child(
+            "worktree-1",
+            &dispatch.run.id,
+            dispatch.lease.lease_epoch,
+            4242,
+            None,
+            1_100,
+        )
+        .unwrap();
+    let observed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_seen = std::sync::Arc::clone(&observed);
+    fixture
+        .repository
+        .recover_orphan_leases("daemon-after-restart", 2_000, move |pid, started| {
+            assert_eq!(pid, 4242);
+            assert_eq!(started, 0);
+            stop_seen.store(true, std::sync::atomic::Ordering::SeqCst);
+            false
+        })
+        .unwrap();
+    assert!(observed.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[test]
+fn startup_recovery_marks_orphans_interrupted_without_relaunching() {
+    let fixture = Fixture::new("recovery");
+    let dispatch = fixture.dispatch("daemon-before-crash", 3, 1_000);
+    fixture
+        .repository
+        .acquire_writer_lease("worktree-1", "legacy-lease")
+        .unwrap();
+    fixture
+        .repository
+        .start_attempt(
+            &AttemptRecord {
+                id: "attempt-1".into(),
+                task_id: "task-1".into(),
+                worktree_id: "worktree-1".into(),
+                role: AttemptRole::Coder,
+                status: AttemptStatus::Running,
+                session_id: None,
+                summary: "running".into(),
+                started_at: 1_001,
+                ended_at: None,
+            },
+            Some("legacy-lease"),
+        )
+        .unwrap();
+
+    let comms = fixture
+        .repository
+        .recover_orphan_leases("daemon-after-restart", 2_000, |_, _| true)
+        .unwrap();
+    assert_eq!(comms.len(), 1);
+    assert!(comms[0].payload_json.contains("\"autoRestarted\":false"));
+    let snapshot = fixture.repository.snapshot().unwrap();
+    assert_eq!(snapshot.attempts[0].status, AttemptStatus::Interrupted);
+    let comms = fixture
+        .repository
+        .list_bot_comms(&BotCommsQuery::default())
+        .unwrap();
+    assert_eq!(comms.runs[0].status, WorkflowRunStatus::Interrupted);
+    assert_eq!(
+        comms.runs[0].pause_reason.as_deref(),
+        Some("ORPHAN_RECOVERED")
+    );
+    assert_eq!(comms.runs.len(), 1);
+    assert_eq!(dispatch.lease.worktree_id, "worktree-1");
+}
+
+#[test]
+fn request_changes_loops_then_pauses_at_max_loops() {
+    let fixture = Fixture::new("max-loops");
+    let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+    let run_id = dispatch.run.id;
+    let mut epoch = dispatch.lease.lease_epoch;
+
+    let first = fixture.coder(&run_id, epoch, "diff-1", 1_100);
+    epoch = first.lease.lease_epoch;
+    let first_review = fixture.review(
+        &run_id,
+        epoch,
+        crate::automation::ReviewDecision::RequestChanges,
+        1_200,
+    );
+    assert_eq!(first_review.run.current_loop, 2);
+    epoch = first_review.lease.lease_epoch;
+
+    let second = fixture.coder(&run_id, epoch, "diff-2", 1_300);
+    epoch = second.lease.lease_epoch;
+    let second_review = fixture.review(
+        &run_id,
+        epoch,
+        crate::automation::ReviewDecision::RequestChanges,
+        1_400,
+    );
+    assert_eq!(second_review.run.current_loop, 3);
+    epoch = second_review.lease.lease_epoch;
+
+    let third = fixture.coder(&run_id, epoch, "diff-3", 1_500);
+    epoch = third.lease.lease_epoch;
+    let third_review = fixture.review(
+        &run_id,
+        epoch,
+        crate::automation::ReviewDecision::RequestChanges,
+        1_600,
+    );
+    assert_eq!(third_review.run.status, WorkflowRunStatus::Paused);
+    assert_eq!(third_review.run.pause_reason.as_deref(), Some("MAX_LOOPS"));
+    assert_eq!(third_review.circuit_breaker.as_deref(), Some("MAX_LOOPS"));
+}
+
+#[test]
+fn repeated_diff_sha_pauses_with_noop_circuit_breaker() {
+    let fixture = Fixture::new("noop");
+    let dispatch = fixture.dispatch("daemon-a", 5, 1_000);
+    let run_id = dispatch.run.id;
+    let first = fixture.coder(&run_id, dispatch.lease.lease_epoch, "same", 1_100);
+    let reviewed = fixture.review(
+        &run_id,
+        first.lease.lease_epoch,
+        crate::automation::ReviewDecision::RequestChanges,
+        1_200,
+    );
+    let second = fixture.coder(&run_id, reviewed.lease.lease_epoch, "same", 1_300);
+    assert_eq!(second.run.status, WorkflowRunStatus::Paused);
+    assert_eq!(second.circuit_breaker.as_deref(), Some("NOOP_DIFF"));
+}
+
+#[test]
+fn disabled_policy_blocks_review_loop_route_and_records_it() {
+    let fixture = Fixture::new("policy");
+    let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+    fixture
+        .repository
+        .set_bot_comm_policy(&BotCommPolicyUpdate {
+            from_role: "REVIEWER_SNAPSHOT".into(),
+            to_role: "CODER".into(),
+            edge_type: BotCommEdgeType::ReviewLoop,
+            allowed: false,
+            now: 1_050,
+        })
+        .unwrap();
+    let coder = fixture.coder(&dispatch.run.id, dispatch.lease.lease_epoch, "diff", 1_100);
+    let blocked = fixture.review(
+        &dispatch.run.id,
+        coder.lease.lease_epoch,
+        crate::automation::ReviewDecision::RequestChanges,
+        1_200,
+    );
+    assert_eq!(blocked.run.status, WorkflowRunStatus::Paused);
+    assert_eq!(blocked.run.pause_reason.as_deref(), Some("POLICY_BLOCKED"));
+    assert_eq!(
+        blocked.comms[0].delivery_status,
+        BotCommDeliveryStatus::BlockedPolicy
+    );
+}
+
+#[test]
+fn heartbeat_extends_ttl_without_changing_the_fence_epoch() {
+    let fixture = Fixture::new("heartbeat");
+    let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+    let renewed = fixture
+        .repository
+        .heartbeat_worktree_lease(
+            &dispatch.lease.worktree_id,
+            &dispatch.run.id,
+            dispatch.lease.lease_epoch,
+            20_000,
+            crate::automation::LEASE_TTL_SECS,
+        )
+        .unwrap();
+    assert_eq!(renewed.lease_epoch, dispatch.lease.lease_epoch);
+    assert_eq!(renewed.heartbeat_at, 20_000);
+    assert_eq!(renewed.expires_at, 50_000);
+}
+
+#[test]
+fn bot_comm_payload_removes_terminal_control_sequences() {
+    let fixture = Fixture::new("payload");
+    let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+    let comm = fixture
+        .repository
+        .route_bot_comm(&BotComm {
+            comm_id: String::new(),
+            run_id: dispatch.run.id,
+            issue_id: dispatch.run.issue_id,
+            from_actor: "CODER".into(),
+            to_actor: "REVIEWER_SNAPSHOT".into(),
+            edge_type: BotCommEdgeType::ReviewLoop,
+            loop_index: 1,
+            delivery_status: BotCommDeliveryStatus::Queued,
+            idempotency_key: "manual-comm".into(),
+            payload_json: serde_json::json!({
+                "summary": "\u{1b}[31mred\u{1b}[0m\u{1b}]0;title\u{7}ok\u{1b}]8;;link\u{1b}\\end"
+            })
+            .to_string(),
+            created_at: 2_000,
+            delivered_at: None,
+        })
+        .unwrap();
+    assert!(!comm.payload_json.contains('\u{1b}'));
+    assert!(comm.payload_json.contains("red"));
+}
+
+#[test]
+fn automation_schema_upgrades_an_existing_version_one_database_in_place() {
+    let fixture = Fixture::new("migration");
+    let path = fixture.repository.path().to_path_buf();
+    drop(fixture);
+    {
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "DROP TABLE bot_comm_policies;
+                 DROP TABLE bot_comms;
+                 DROP TABLE thread_checkpoints;
+                 DROP TABLE worktree_leases;
+                 DROP TABLE workflow_runs;
+                 UPDATE repository_meta SET value = 1 WHERE key = 'schema_version';",
+            )
+            .unwrap();
+    }
+
+    let reopened = SqliteBoardRepository::open(&path).unwrap();
+    let snapshot = reopened.snapshot().unwrap();
+    assert_eq!(snapshot.schema_version, 2);
+    assert_eq!(snapshot.tasks.len(), 1);
+    assert_eq!(
+        reopened
+            .connection_guard()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM bot_comm_policies", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        3
+    );
+}
+
+#[test]
+fn legacy_workflow_runs_columns_are_added_incrementally() {
+    let fixture = Fixture::new("legacy-columns");
+    let path = fixture.repository.path().to_path_buf();
+    drop(fixture);
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch(
+            "DROP TABLE workflow_runs;
+             CREATE TABLE workflow_runs (
+                 id TEXT PRIMARY KEY,
+                 issue_id TEXT NOT NULL,
+                 task_id TEXT NOT NULL,
+                 worktree_id TEXT,
+                 status TEXT NOT NULL,
+                 current_loop INTEGER NOT NULL DEFAULT 0,
+                 max_loops INTEGER NOT NULL DEFAULT 3,
+                 current_turns INTEGER NOT NULL DEFAULT 0,
+                 max_turns INTEGER NOT NULL DEFAULT 8,
+                 max_wall_secs INTEGER NOT NULL DEFAULT 1800,
+                 started_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL
+             );",
+        )
+        .unwrap();
+    drop(connection);
+
+    let reopened = SqliteBoardRepository::open(&path).unwrap();
+    let columns = {
+        let guard = reopened.connection_guard().unwrap();
+        let mut statement = guard.prepare("PRAGMA table_info(workflow_runs)").unwrap();
+        statement
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<HashSet<_>, _>>()
+            .unwrap()
+    };
+    for column in [
+        "last_diff_sha",
+        "pause_reason",
+        "consecutive_nonzero_exits",
+        "noop_diff_count",
+        "decision_repair_attempts",
+    ] {
+        assert!(columns.contains(column), "missing {column}");
+    }
+}
+
+#[test]
+fn malformed_reviewer_output_gets_one_repair_attempt_then_pauses() {
+    let fixture = Fixture::new("review-repair");
+    let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+    let coder = fixture.coder(&dispatch.run.id, dispatch.lease.lease_epoch, "diff", 1_100);
+    let first = fixture
+        .repository
+        .record_invalid_reviewer_output(&dispatch.run.id, coder.lease.lease_epoch, 1_200)
+        .unwrap();
+    assert!(first.circuit_breaker.is_none());
+    assert_eq!(first.run.decision_repair_attempts, 1);
+    let second = fixture
+        .repository
+        .record_invalid_reviewer_output(&dispatch.run.id, coder.lease.lease_epoch, 1_300)
+        .unwrap();
+    assert_eq!(
+        second.circuit_breaker.as_deref(),
+        Some("INVALID_REVIEW_DECISION")
+    );
+    assert_eq!(second.run.status, WorkflowRunStatus::Paused);
+}
+
+#[test]
+fn wall_budget_is_checked_before_dispatching_the_next_coder_loop() {
+    let fixture = Fixture::new("max-wall");
+    let dispatch = fixture
+        .repository
+        .dispatch_workflow(&WorkflowDispatch {
+            run_id: String::new(),
+            issue_id: "issue-1".into(),
+            task_id: "task-1".into(),
+            worktree_id: "worktree-1".into(),
+            daemon_instance_id: "daemon-a".into(),
+            budgets: crate::automation::WorkflowBudgets {
+                max_loops: 3,
+                max_turns: 8,
+                max_wall_secs: 10,
+            },
+            child_pid: None,
+            child_start_ts: None,
+            now: 1_000,
+        })
+        .unwrap();
+    let coder = fixture.coder(&dispatch.run.id, dispatch.lease.lease_epoch, "diff", 1_100);
+    let reviewed = fixture.review(
+        &dispatch.run.id,
+        coder.lease.lease_epoch,
+        crate::automation::ReviewDecision::RequestChanges,
+        12_000,
+    );
+    assert_eq!(reviewed.run.status, WorkflowRunStatus::Paused);
+    assert_eq!(reviewed.run.pause_reason.as_deref(), Some("MAX_WALL_SECS"));
+}
+
+#[test]
+fn provider_rate_limit_backs_off_and_clears() {
+    let fixture = Fixture::new("rate-limit");
+    let report = ProviderRateLimitReport {
+        provider: "codex".into(),
+        http_status: Some(429),
+        reason: "429 too many requests".into(),
+        retry_after_ms: None,
+        now: 1_000,
+    };
+    let first = fixture
+        .repository
+        .record_provider_rate_limit(&report)
+        .unwrap();
+    assert_eq!(first.state, "RATE_LIMITED");
+    assert_eq!(first.attempts, 1);
+    assert_eq!(first.retry_at, 1_000 + RUNTIME_RATE_LIMIT_BACKOFF_BASE_MS);
+    let status = fixture
+        .repository
+        .runtime_status_snapshot(2, 5_000)
+        .unwrap();
+    assert_eq!(status.max_workers, 2);
+    assert_eq!(status.rate_limits.len(), 1);
+    let second = fixture
+        .repository
+        .record_provider_rate_limit(&ProviderRateLimitReport {
+            now: 5_000,
+            ..report
+        })
+        .unwrap();
+    assert_eq!(second.attempts, 2);
+    assert!(second.backoff_ms > first.backoff_ms);
+    assert!(
+        fixture
+            .repository
+            .clear_provider_rate_limit("codex")
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .repository
+            .runtime_status_snapshot(2, 6_000)
+            .unwrap()
+            .rate_limits
+            .is_empty()
+    );
+}
+
+#[test]
+fn provider_rate_limit_keeps_exponential_backoff_after_retry_deadline() {
+    let fixture = Fixture::new("rate-limit-exponential");
+    let report = ProviderRateLimitReport {
+        provider: "codex".into(),
+        http_status: Some(429),
+        reason: "429 too many requests".into(),
+        retry_after_ms: None,
+        now: 1_000,
+    };
+    let first = fixture
+        .repository
+        .record_provider_rate_limit(&report)
+        .unwrap();
+    assert_eq!(first.attempts, 1);
+    assert_eq!(first.backoff_ms, RUNTIME_RATE_LIMIT_BACKOFF_BASE_MS);
+    // Real retries happen only after the previous window has elapsed.
+    let second = fixture
+        .repository
+        .record_provider_rate_limit(&ProviderRateLimitReport {
+            now: first.retry_at,
+            ..report.clone()
+        })
+        .unwrap();
+    assert_eq!(second.attempts, 2);
+    assert_eq!(second.backoff_ms, RUNTIME_RATE_LIMIT_BACKOFF_BASE_MS * 2);
+    assert_eq!(second.retry_at, first.retry_at + second.backoff_ms);
+    let third = fixture
+        .repository
+        .record_provider_rate_limit(&ProviderRateLimitReport {
+            now: second.retry_at + 250,
+            ..report.clone()
+        })
+        .unwrap();
+    assert_eq!(third.attempts, 3);
+    assert_eq!(third.backoff_ms, RUNTIME_RATE_LIMIT_BACKOFF_BASE_MS * 4);
+    // An idle gap beyond the decay window starts a fresh chain.
+    let stale = fixture
+        .repository
+        .record_provider_rate_limit(&ProviderRateLimitReport {
+            now: third.retry_at + RUNTIME_RATE_LIMIT_BACKOFF_MAX_MS + 1,
+            ..report.clone()
+        })
+        .unwrap();
+    assert_eq!(stale.attempts, 1);
+    // A success clears the record, so the next 429 also starts at one.
+    assert!(
+        fixture
+            .repository
+            .clear_provider_rate_limit("codex")
+            .unwrap()
+    );
+    let after_clear = fixture
+        .repository
+        .record_provider_rate_limit(&ProviderRateLimitReport {
+            now: stale.retry_at + 1_000,
+            ..report
+        })
+        .unwrap();
+    assert_eq!(after_clear.attempts, 1);
+    assert_eq!(after_clear.backoff_ms, RUNTIME_RATE_LIMIT_BACKOFF_BASE_MS);
+}
+
+#[test]
+fn detached_lease_child_keeps_heartbeat_renewing_during_backoff() {
+    let fixture = Fixture::new("detached-lease");
+    let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+    let worktree = "worktree-1";
+    let run_id = dispatch.run.id.clone();
+    let epoch = dispatch.lease.lease_epoch;
+    fixture
+        .repository
+        .attach_lease_child(worktree, &run_id, epoch, 424_242, Some(1_000), 1_000)
+        .unwrap();
+    // While the lease still points at a dead child the heartbeat skips it.
+    let skipped = fixture
+        .repository
+        .renew_daemon_leases_checked(
+            "daemon-a",
+            20_000,
+            crate::automation::LEASE_TTL_SECS,
+            |_, _| false,
+        )
+        .unwrap();
+    assert_eq!(skipped, 0);
+    let detached = fixture
+        .repository
+        .detach_lease_child(worktree, &run_id, epoch, 20_000)
+        .unwrap();
+    assert_eq!(detached.child_pid, None);
+    assert_eq!(detached.child_start_ts, None);
+    assert_eq!(detached.expires_at, 50_000);
+    for (now, expected_expiry) in [(40_000, 70_000), (60_000, 90_000)] {
+        let renewed = fixture
+            .repository
+            .renew_daemon_leases_checked(
+                "daemon-a",
+                now,
+                crate::automation::LEASE_TTL_SECS,
+                |_, _| false,
+            )
+            .unwrap();
+        assert_eq!(renewed, 1);
+        let lease = fixture
+            .repository
+            .assert_worktree_lease(worktree, &run_id, epoch, now)
+            .unwrap();
+        assert_eq!(lease.expires_at, expected_expiry);
+        assert_eq!(lease.child_pid, None);
+    }
+    assert!(
+        fixture
+            .repository
+            .assert_worktree_lease(worktree, &run_id, epoch, 80_000)
+            .is_ok()
+    );
+}
+
+#[test]
+fn thread_handoff_list_filters_kind_before_sql_limit() {
+    let fixture = Fixture::new("thread-handoff-limit");
+    let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+    let run_id = dispatch.run.id.clone();
+    let request = ThreadHandoffRequest {
+        run_id: run_id.clone(),
+        from_actor: "CODER".into(),
+        to_actor: "NEXT_THREAD".into(),
+        goal: "保留历史交接".into(),
+        constraints: Vec::new(),
+        idempotency_key: "early-handoff".into(),
+        now: 2_000,
+    };
+    let (handoff, created) = fixture.repository.create_thread_handoff(&request).unwrap();
+    assert!(created);
+    {
+        let mut connection = fixture.repository.connection.lock().unwrap();
+        let tx = write_transaction(&mut connection).unwrap();
+        for index in 0..60_u32 {
+            let comm = BotComm {
+                comm_id: format!("comm-dispatch-filler-{index:02}"),
+                run_id: run_id.clone(),
+                issue_id: "issue-1".into(),
+                from_actor: "SYSTEM".into(),
+                to_actor: "CODER".into(),
+                edge_type: BotCommEdgeType::Handoff,
+                loop_index: 1,
+                delivery_status: BotCommDeliveryStatus::Delivered,
+                idempotency_key: format!("dispatch:filler:{index:02}"),
+                payload_json: serde_json::json!({ "kind": "dispatch", "taskId": "task-1" })
+                    .to_string(),
+                created_at: 10_000 + u64::from(index),
+                delivered_at: None,
+            };
+            insert_bot_comm(&tx, comm.clone()).unwrap();
+            // Also fill the per-run window with non-handoff transport rows.
+            let mut per_run = comm;
+            per_run.comm_id = format!("comm-run-dispatch-filler-{index:02}");
+            per_run.idempotency_key = format!("dispatch:run-filler:{index:02}");
+            insert_bot_comm(&tx, per_run).unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    let all = fixture
+        .repository
+        .list_thread_handoffs(&ThreadHandoffQuery {
+            run_id: None,
+            limit: None,
+        })
+        .unwrap();
+    assert_eq!(all.items.len(), 1);
+    assert_eq!(all.items[0].handoff_id, handoff.handoff_id);
+    let by_run = fixture
+        .repository
+        .list_thread_handoffs(&ThreadHandoffQuery {
+            run_id: Some(run_id),
+            limit: None,
+        })
+        .unwrap();
+    assert_eq!(by_run.items.len(), 1);
+    assert_eq!(by_run.items[0].handoff_id, handoff.handoff_id);
+}
+
+#[test]
+fn thread_handoff_uses_checkpoint_review_and_idempotency() {
+    let fixture = Fixture::new("thread-handoff");
+    let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+    let coder = fixture.coder(&dispatch.run.id, dispatch.lease.lease_epoch, "diff", 1_100);
+    let _reviewed = fixture.review(
+        &dispatch.run.id,
+        coder.lease.lease_epoch,
+        crate::automation::ReviewDecision::RequestChanges,
+        1_200,
+    );
+    let request = ThreadHandoffRequest {
+        run_id: dispatch.run.id.clone(),
+        from_actor: String::new(),
+        to_actor: String::new(),
+        goal: String::new(),
+        constraints: vec![
+            "必须保留现有人工审批".into(),
+            "OPENAI_API_KEY=sk-test-secret-value".into(),
+        ],
+        idempotency_key: "handoff-1".into(),
+        now: 1_300,
+    };
+    let (handoff, created) = fixture.repository.create_thread_handoff(&request).unwrap();
+    assert!(created);
+    assert_eq!(handoff.task_title, "自动流转");
+    assert_eq!(handoff.goal, "自动流转");
+    assert_eq!(handoff.from_actor, "CODER");
+    assert_eq!(handoff.to_actor, "NEXT_THREAD");
+    assert_eq!(handoff.branch, "agentterm/task-1");
+    assert_eq!(handoff.worktree_id, "worktree-1");
+    assert_eq!(
+        handoff.checkpoint_ref.as_deref(),
+        Some("refs/agentterm/checkpoints/thread-1/loop-1")
+    );
+    assert_eq!(handoff.checkpoint_commit.as_deref(), Some("commit-diff"));
+    assert_eq!(
+        handoff.reviewer_decision.as_deref(),
+        Some("request_changes")
+    );
+    assert_eq!(handoff.reviewer_summary.as_deref(), Some("review"));
+    assert!(
+        handoff
+            .constraints
+            .iter()
+            .any(|item| item.contains("[REDACTED]"))
+    );
+    assert!(!handoff.comm.payload_json.contains("sk-test-secret-value"));
+    let (duplicate, created_again) = fixture.repository.create_thread_handoff(&request).unwrap();
+    assert!(!created_again);
+    assert_eq!(duplicate.handoff_id, handoff.handoff_id);
+    let listed = fixture
+        .repository
+        .list_thread_handoffs(&ThreadHandoffQuery {
+            run_id: Some(dispatch.run.id.clone()),
+            limit: None,
+        })
+        .unwrap();
+    assert_eq!(listed.items.len(), 1);
+    assert_eq!(listed.items[0].handoff_id, handoff.handoff_id);
+    let snapshot = fixture
+        .repository
+        .list_bot_comms(&BotCommsQuery::default())
+        .unwrap();
+    assert!(
+        snapshot
+            .comms
+            .iter()
+            .any(|comm| comm.edge_type == BotCommEdgeType::Handoff)
+    );
+}

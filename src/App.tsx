@@ -932,7 +932,7 @@ function DesktopApp() {
         <RuntimeInspector
           status={runtimeStatus.status}
           error={runtimeStatus.error}
-          refresh={() => void runtimeStatus.refresh()}
+          refresh={runtimeStatus.refresh}
           onClose={() => setRuntimeInspectorOpen(false)}
         />
       }
@@ -948,6 +948,12 @@ function DesktopApp() {
             }))}
             onClose={() => setAskOrchestratorOpen(false)}
             onNotice={(text) => setTaskNotice(text)}
+            onOpenBoard={(taskId) => {
+              closeAllRightPanels();
+              setAskOrchestratorOpen(false);
+              setBoardTaskId(taskId);
+              setActiveSpace("board");
+            }}
           />
         ) : null
       }
