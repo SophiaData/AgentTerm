@@ -861,8 +861,7 @@ fn run_autopilot(task: &ScheduledTask, cancel: &AtomicBool) -> Result<(i32, Stri
     if payload.concurrency_limit != 1 {
         return Err("当前单写者调度器只允许 Autopilot 并发上限为 1".into());
     }
-    let snapshot =
-        crate::daemon_client::rpc_with_start("board/snapshot".into(), serde_json::Value::Null)?;
+    let snapshot = crate::daemon_client::rpc_with_start("board/snapshot", serde_json::Value::Null)?;
     let board: agentterm_core::repository::BoardSnapshot = serde_json::from_value(
         snapshot
             .get("value")

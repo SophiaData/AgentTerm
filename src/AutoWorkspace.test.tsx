@@ -59,8 +59,9 @@ describe("AutoWorkspace", () => {
         projects={[{ id: "/project", name: "项目", path: "/project" }]}
       />,
     );
-    expect(screen.getByRole("button", { name: "创建规则" })).toHaveAttribute(
-      "disabled",
-    );
+    expect(
+      (screen.getByRole("button", { name: "创建规则" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
   });
 });
