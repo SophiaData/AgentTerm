@@ -1,6 +1,6 @@
 use super::{
-    BoardService, BotCommsQuery, WorkflowDispatch, WorkflowRunStatus, add_approval,
-    handle_with_board, new_state,
+    BoardService, BotCommsQuery, WorkerKey, WorkerRole, WorkflowDispatch, WorkflowRunStatus,
+    add_approval, handle_with_board, new_state,
 };
 use agentterm_core::model::{ApprovalOption, ApprovalRequest, SessionSnapshot, SessionState};
 use agentterm_core::protocol::{self, RpcRequest, RpcResponse};
@@ -41,6 +41,10 @@ fn temp_board_project(label: &str) -> PathBuf {
     ));
     fs::create_dir_all(&root).unwrap();
     root.canonicalize().unwrap()
+}
+
+fn worker_key(run_id: &str, loop_index: u32, lease_epoch: u64, role: WorkerRole) -> WorkerKey {
+    WorkerKey::new(run_id, loop_index, lease_epoch, role)
 }
 
 fn board_request(board: &BoardService, method: &str, params: serde_json::Value) -> RpcResponse {
@@ -352,7 +356,7 @@ fn rejected_approval_keeps_lease_when_worker_termination_fails() {
         panic!("poison worker mutex");
     })
     .join();
-    let worker_key = format!("{run_id}:loop-1:epoch-{pending_epoch}:coder");
+    let worker_key = worker_key(&run_id, 1, pending_epoch, WorkerRole::Coder);
     board.register_worker(worker_key.clone(), worker);
 
     let decision = |key: &str| {
@@ -447,7 +451,7 @@ fn worker_slot_register_and_unregister_emit_runtime_changed() {
     let child = std::sync::Arc::new(std::sync::Mutex::new(
         crate::process::ManagedChild::spawn(&mut command).unwrap(),
     ));
-    let key = "run-broadcast:loop-1:epoch-1:coder".to_owned();
+    let key = worker_key("run-broadcast", 1, 1, WorkerRole::Coder);
     board.register_worker(key.clone(), std::sync::Arc::clone(&child));
     let registered = events.try_iter().collect::<Vec<_>>();
     let runtime = registered
@@ -475,6 +479,89 @@ fn worker_slot_register_and_unregister_emit_runtime_changed() {
     if let Ok(mut child) = child.lock() {
         let _ = child.terminate();
     }
+    board.shutdown();
+}
+
+#[test]
+fn structured_worker_keys_scope_termination_to_run_and_lease_epoch() {
+    let (_root, board) = board_fixture("typed-worker-keys");
+    let old_coder = worker_key("run-typed", 3, 4, WorkerRole::Coder);
+    let old_reviewer = worker_key("run-typed", 3, 4, WorkerRole::Reviewer);
+    let boundary_coder = worker_key("run-typed", 2, 5, WorkerRole::Coder);
+    let newer_coder = worker_key("run-typed", 3, 6, WorkerRole::Coder);
+    let other_run_coder = worker_key("run-typed-other", 3, 4, WorkerRole::Coder);
+    let old_coder_child = spawn_pause_sleeper();
+    let old_reviewer_child = spawn_pause_sleeper();
+    let boundary_child = spawn_pause_sleeper();
+    let newer_child = spawn_pause_sleeper();
+    let other_run_child = spawn_pause_sleeper();
+    board.register_worker(old_coder.clone(), std::sync::Arc::clone(&old_coder_child));
+    board.register_worker(
+        old_reviewer.clone(),
+        std::sync::Arc::clone(&old_reviewer_child),
+    );
+    board.register_worker(
+        boundary_coder.clone(),
+        std::sync::Arc::clone(&boundary_child),
+    );
+    board.register_worker(newer_coder.clone(), std::sync::Arc::clone(&newer_child));
+    board.register_worker(
+        other_run_coder.clone(),
+        std::sync::Arc::clone(&other_run_child),
+    );
+
+    let runtime = board.runtime_status().unwrap();
+    assert_eq!(runtime.active_workers, 5);
+    let reviewer_slot = runtime
+        .workers
+        .iter()
+        .find(|slot| slot.run_id == "run-typed" && slot.role == "reviewer")
+        .expect("the reviewer slot keeps its role");
+    assert_eq!(reviewer_slot.loop_index, 3);
+    assert_eq!(reviewer_slot.lease_epoch, 4);
+    assert_eq!(reviewer_slot.pid, old_reviewer_child.lock().unwrap().pid());
+
+    assert!(board.terminate_run_workers_up_to("run-typed", 5));
+
+    let remaining = board
+        .workers
+        .lock()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(remaining.len(), 2, "{remaining:?}");
+    assert!(remaining.contains(&newer_coder), "{remaining:?}");
+    assert!(remaining.contains(&other_run_coder), "{remaining:?}");
+    assert!(!remaining.contains(&old_coder));
+    assert!(!remaining.contains(&old_reviewer));
+    assert!(!remaining.contains(&boundary_coder));
+    assert_eq!(board.runtime_status().unwrap().active_workers, 2);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    for child in [&old_coder_child, &old_reviewer_child, &boundary_child] {
+        loop {
+            match child.lock().unwrap().try_wait().unwrap() {
+                Some(_) => break,
+                None if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                None => panic!("terminated worker is still running"),
+            }
+        }
+    }
+    for child in [&newer_child, &other_run_child] {
+        assert!(
+            child.lock().unwrap().try_wait().unwrap().is_none(),
+            "workers outside the run and epoch bound must stay alive"
+        );
+    }
+
+    assert!(
+        board.terminate_run_workers_up_to("run-typed", 5),
+        "a second bounded termination with nothing left in range is still success"
+    );
+    assert_eq!(board.runtime_status().unwrap().active_workers, 2);
     board.shutdown();
 }
 
@@ -563,7 +650,7 @@ fn approved_approval_pauses_and_does_not_spawn_second_worker_when_termination_fa
         panic!("poison worker mutex");
     })
     .join();
-    let worker_key = format!("{run_id}:loop-1:epoch-{pending_epoch}:coder");
+    let worker_key = worker_key(&run_id, 1, pending_epoch, WorkerRole::Coder);
     board.register_worker(worker_key.clone(), worker);
     let workers_before = board.workers.lock().unwrap().len();
 
@@ -586,9 +673,7 @@ fn approved_approval_pauses_and_does_not_spawn_second_worker_when_termination_fa
     assert_eq!(workers.len(), workers_before);
     assert!(workers.contains_key(&worker_key));
     assert!(
-        workers
-            .keys()
-            .all(|key| key.starts_with(&format!("{run_id}:"))),
+        workers.keys().all(|key| key.run_id == run_id),
         "the approved path must not spawn a second worker while the old one is alive"
     );
     drop(workers);
@@ -696,8 +781,8 @@ fn workflow_pause_terminates_active_workers_before_releasing_the_lease() {
     let (board, run_id, lease_epoch, worktree_id) = pause_test_run("pause-terminates");
     let coder = spawn_pause_sleeper();
     let reviewer = spawn_pause_sleeper();
-    let coder_key = format!("{run_id}:loop-1:epoch-{lease_epoch}:coder");
-    let reviewer_key = format!("{run_id}:loop-1:epoch-{lease_epoch}:reviewer");
+    let coder_key = worker_key(&run_id, 1, lease_epoch, WorkerRole::Coder);
+    let reviewer_key = worker_key(&run_id, 1, lease_epoch, WorkerRole::Reviewer);
     board.register_worker(coder_key, std::sync::Arc::clone(&coder));
     board.register_worker(reviewer_key, std::sync::Arc::clone(&reviewer));
     assert_eq!(board.runtime_status().unwrap().active_workers, 2);
@@ -720,9 +805,7 @@ fn workflow_pause_terminates_active_workers_before_releasing_the_lease() {
     {
         let workers = board.workers.lock().unwrap();
         assert!(
-            workers
-                .keys()
-                .all(|key| !key.starts_with(&format!("{run_id}:"))),
+            workers.keys().all(|key| key.run_id != run_id),
             "terminated workers must be removed from the registry: {:?}",
             workers.keys().collect::<Vec<_>>()
         );
@@ -771,7 +854,7 @@ fn workflow_pause_refuses_to_release_the_lease_when_a_worker_cannot_be_terminate
         panic!("poison worker mutex");
     })
     .join();
-    let worker_key = format!("{run_id}:loop-1:epoch-{lease_epoch}:coder");
+    let worker_key = worker_key(&run_id, 1, lease_epoch, WorkerRole::Coder);
     board.register_worker(worker_key.clone(), std::sync::Arc::clone(&worker));
 
     let pause = || {
@@ -808,6 +891,13 @@ fn workflow_pause_refuses_to_release_the_lease_when_a_worker_cannot_be_terminate
     assert_eq!(
         run.pause_reason.as_deref(),
         Some("WORKER_TERMINATION_FAILED")
+    );
+    assert!(
+        snapshot
+            .leases
+            .iter()
+            .any(|lease| lease.run_id == run_id && lease.lease_epoch == lease_epoch),
+        "the snapshot must expose the retained lease with its epoch for the operator retry"
     );
     let keep_lease_comm_id = snapshot
         .comms
@@ -863,6 +953,11 @@ fn workflow_pause_refuses_to_release_the_lease_when_a_worker_cannot_be_terminate
             .assert_worktree_lease(&worktree_id, &run_id, lease_epoch, 0)
             .is_err()
     );
+    let released = board.list_bot_comms(BotCommsQuery::default()).unwrap();
+    assert!(
+        released.leases.iter().all(|lease| lease.run_id != run_id),
+        "the snapshot must stop reporting the released lease"
+    );
     board.shutdown();
 }
 
@@ -889,7 +984,7 @@ fn workflow_pause_with_stale_lease_epoch_does_not_terminate_new_epoch_workers() 
     );
 
     let worker = spawn_pause_sleeper();
-    let worker_key = format!("{run_id}:loop-1:epoch-{new_epoch}:coder");
+    let worker_key = worker_key(&run_id, 1, new_epoch, WorkerRole::Coder);
     board.register_worker(worker_key.clone(), std::sync::Arc::clone(&worker));
 
     let stale = board_request(
@@ -965,8 +1060,8 @@ fn epoch_bounded_termination_spares_a_newer_epoch_worker() {
     let new_epoch = old_epoch + 1;
     let old_worker = spawn_pause_sleeper();
     let new_worker = spawn_pause_sleeper();
-    let old_key = format!("{run_id}:loop-1:epoch-{old_epoch}:coder");
-    let new_key = format!("{run_id}:loop-1:epoch-{new_epoch}:coder");
+    let old_key = worker_key(&run_id, 1, old_epoch, WorkerRole::Coder);
+    let new_key = worker_key(&run_id, 1, new_epoch, WorkerRole::Coder);
     board.register_worker(old_key.clone(), std::sync::Arc::clone(&old_worker));
     board.register_worker(new_key.clone(), std::sync::Arc::clone(&new_worker));
 
@@ -1042,7 +1137,7 @@ fn workflow_interject_termination_failure_pauses_and_keeps_the_bumped_lease() {
         panic!("poison worker mutex");
     })
     .join();
-    let worker_key = format!("{run_id}:loop-1:epoch-{old_epoch}:coder");
+    let worker_key = worker_key(&run_id, 1, old_epoch, WorkerRole::Coder);
     board.register_worker(worker_key.clone(), std::sync::Arc::clone(&worker));
 
     let interjected = board_request(

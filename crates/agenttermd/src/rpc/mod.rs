@@ -68,6 +68,49 @@ enum ChangeKind {
     Runtime,
 }
 
+/// Role of a registered workflow Worker. The runtime slot protocol keeps
+/// reporting the lower-case string form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum WorkerRole {
+    Coder,
+    Reviewer,
+}
+
+impl WorkerRole {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Coder => "coder",
+            Self::Reviewer => "reviewer",
+        }
+    }
+}
+
+/// Structured key of a registered Worker. Lease epochs are compared as
+/// integers directly, so a bounded termination cannot misread a key.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct WorkerKey {
+    run_id: String,
+    loop_index: u32,
+    lease_epoch: u64,
+    role: WorkerRole,
+}
+
+impl WorkerKey {
+    pub(crate) fn new(
+        run_id: impl Into<String>,
+        loop_index: u32,
+        lease_epoch: u64,
+        role: WorkerRole,
+    ) -> Self {
+        Self {
+            run_id: run_id.into(),
+            loop_index,
+            lease_epoch,
+            role,
+        }
+    }
+}
+
 pub struct BoardState {
     repository: Arc<Mutex<SqliteBoardRepository>>,
     legacy_path: std::path::PathBuf,
@@ -81,7 +124,7 @@ pub struct BoardState {
     heartbeat_thread: Mutex<Option<thread::JoinHandle<()>>>,
     max_concurrent_workers: usize,
     workflow_runtime_enabled: bool,
-    workers: Mutex<HashMap<String, Arc<Mutex<crate::process::ManagedChild>>>>,
+    workers: Mutex<HashMap<WorkerKey, Arc<Mutex<crate::process::ManagedChild>>>>,
     dispatch_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     worker_stop: Arc<AtomicBool>,
 }

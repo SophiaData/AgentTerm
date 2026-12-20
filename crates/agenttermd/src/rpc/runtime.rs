@@ -20,25 +20,12 @@ impl BoardService {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut slots = Vec::with_capacity(registry.len());
         for (key, child) in registry.iter() {
-            let mut parts = key.rsplitn(4, ':');
-            let role = parts.next().unwrap_or("worker").to_owned();
-            let epoch_raw = parts.next().unwrap_or_default();
-            let loop_raw = parts.next().unwrap_or_default();
-            let run_id = parts.next().unwrap_or_default().to_owned();
-            let lease_epoch = epoch_raw
-                .strip_prefix("epoch-")
-                .and_then(|value| value.parse::<u64>().ok())
-                .unwrap_or(0);
-            let loop_index = loop_raw
-                .strip_prefix("loop-")
-                .and_then(|value| value.parse::<u32>().ok())
-                .unwrap_or(0);
             let pid = child.lock().map(|worker| worker.pid()).unwrap_or(0);
             slots.push(RuntimeWorkerSlot {
-                run_id,
-                role,
-                loop_index,
-                lease_epoch,
+                run_id: key.run_id.clone(),
+                role: key.role.as_str().to_owned(),
+                loop_index: key.loop_index,
+                lease_epoch: key.lease_epoch,
                 pid,
             });
         }
@@ -127,7 +114,7 @@ impl BoardService {
 
     pub(crate) fn register_worker(
         &self,
-        key: String,
+        key: WorkerKey,
         child: Arc<Mutex<crate::process::ManagedChild>>,
     ) {
         self.workers
@@ -139,7 +126,7 @@ impl BoardService {
         self.emit_runtime_change();
     }
 
-    pub(crate) fn unregister_worker(&self, key: &str) {
+    pub(crate) fn unregister_worker(&self, key: &WorkerKey) {
         let removed = self
             .workers
             .lock()

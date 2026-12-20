@@ -16,7 +16,7 @@ use agentterm_core::protocol::{self, RpcError};
 use serde::Deserialize;
 
 use crate::process::ManagedChild;
-use crate::rpc::BoardService;
+use crate::rpc::{BoardService, WorkerKey, WorkerRole};
 
 mod approval_gate;
 mod checkpoint;
@@ -196,7 +196,12 @@ pub(crate) fn start_coder_run(
         let _ = fs::remove_file(&spawned.stderr_path);
         return Err(error);
     }
-    let key = worker_key(&context, context.loop_index, context.lease_epoch, "coder");
+    let key = worker_key(
+        &context,
+        context.loop_index,
+        context.lease_epoch,
+        WorkerRole::Coder,
+    );
     let stderr_path = spawned.stderr_path;
     let gate = spawned.gate;
     let child = Arc::new(Mutex::new(spawned.child));
@@ -211,7 +216,7 @@ pub(crate) fn start_coder_run(
             &run.id,
             run.current_loop,
             lease_epoch,
-            "coder",
+            WorkerRole::Coder,
         ));
         let _ = service.pause_running_workflow(
             run.id.clone(),
@@ -260,7 +265,7 @@ fn drive_run(
         .started_at
         .saturating_add(context.max_wall_secs.saturating_mul(1_000));
     loop {
-        let key = worker_key(&context, loop_index, lease_epoch, "coder");
+        let key = worker_key(&context, loop_index, lease_epoch, WorkerRole::Coder);
         let gate_wait = gate.as_ref().map(|gate| GateWait {
             request_dir: &gate.request_dir,
             run_id: &context.run_id,
@@ -401,7 +406,7 @@ fn drive_run(
                         gate = spawned.gate;
                         child = Arc::new(Mutex::new(spawned.child));
                         context.service.register_worker(
-                            worker_key(&context, loop_index, lease_epoch, "coder"),
+                            worker_key(&context, loop_index, lease_epoch, WorkerRole::Coder),
                             Arc::clone(&child),
                         );
                         continue;
@@ -510,7 +515,7 @@ fn drive_run(
         }
         child = Arc::new(Mutex::new(next_child));
         context.service.register_worker(
-            worker_key(&context, loop_index, lease_epoch, "coder"),
+            worker_key(&context, loop_index, lease_epoch, WorkerRole::Coder),
             Arc::clone(&child),
         );
     }
@@ -575,7 +580,7 @@ fn run_reviewer_loop(
         ) {
             return Err(error.code);
         }
-        let key = worker_key(context, loop_index, lease_epoch, "reviewer");
+        let key = worker_key(context, loop_index, lease_epoch, WorkerRole::Reviewer);
         let child = Arc::new(Mutex::new(child));
         context
             .service
@@ -962,7 +967,7 @@ fn resolve_on_path(binary: &OsString) -> Option<PathBuf> {
 
 fn wait_worker(
     service: &BoardService,
-    key: &str,
+    key: &WorkerKey,
     child: &Arc<Mutex<ManagedChild>>,
     wall_deadline: u64,
     gate: Option<GateWait<'_>>,
@@ -1155,12 +1160,17 @@ fn pause(context: &RunContext, lease_epoch: u64, reason: &str) {
     }
 }
 
-fn worker_key(context: &RunContext, loop_index: u32, lease_epoch: u64, role: &str) -> String {
+fn worker_key(
+    context: &RunContext,
+    loop_index: u32,
+    lease_epoch: u64,
+    role: WorkerRole,
+) -> WorkerKey {
     worker_key_for(&context.run_id, loop_index, lease_epoch, role)
 }
 
-fn worker_key_for(run_id: &str, loop_index: u32, lease_epoch: u64, role: &str) -> String {
-    format!("{run_id}:loop-{loop_index}:epoch-{lease_epoch}:{role}")
+fn worker_key_for(run_id: &str, loop_index: u32, lease_epoch: u64, role: WorkerRole) -> WorkerKey {
+    WorkerKey::new(run_id, loop_index, lease_epoch, role)
 }
 
 fn truncate_chars(value: &str, limit: usize) -> String {

@@ -3,7 +3,7 @@ use agentterm_core::automation::{
     BotCommPolicy, BotCommPolicyUpdate, BotCommsQuery, BotCommsSnapshot, InboxSnapshot,
     OrchestratorPlan, OrchestratorPlanRequest, RuntimeStatus, ThreadHandoff, ThreadHandoffList,
     ThreadHandoffQuery, ThreadHandoffRequest, WorkflowDispatch, WorkflowDispatchResult,
-    WorkflowInterjectRequest, WorkflowInterjectResult,
+    WorkflowInterjectRequest, WorkflowInterjectResult, WorkflowTransitionResult,
 };
 use agentterm_core::repository::{
     AttemptRecord, BoardSnapshot, BoardTask, ReviewComment, TaskEvent, WorktreeRecord,
@@ -467,6 +467,29 @@ pub fn workflow_interject(
         agentterm_core::protocol::WORKFLOW_INTERJECT,
         serde_json::to_value(request).map_err(|error| error.to_string())?,
         "WorkflowInterject",
+    )
+}
+
+/// Operator retry for a run paused with `WORKER_TERMINATION_FAILED`: it
+/// terminates the still-registered Worker for the current lease epoch and
+/// releases the retained worktree lease. A stale epoch is rejected by the
+/// daemon before any process is touched.
+#[tauri::command(async)]
+pub fn workflow_pause(
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+    run_id: String,
+    lease_epoch: u64,
+    reason: String,
+) -> Result<WorkflowTransitionResult, String> {
+    ensure_run_project(&projects, &run_id)?;
+    automation_call(
+        agentterm_core::protocol::WORKFLOW_PAUSE,
+        serde_json::json!({
+            "runId": run_id,
+            "leaseEpoch": lease_epoch,
+            "reason": reason
+        }),
+        "WorkflowPaused",
     )
 }
 

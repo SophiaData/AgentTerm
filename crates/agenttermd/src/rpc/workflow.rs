@@ -552,19 +552,12 @@ impl BoardService {
         )
     }
 
-    /// Terminates only Workers whose registered lease epoch is <= `lease_epoch`.
-    /// An operator RPC validates epoch E and then terminates Workers; a
-    /// concurrent approve/interject can bump the run to E+1 and register a new
-    /// Worker in between. Matching by run id alone would kill that new Worker.
-    /// Keys whose epoch cannot be attributed are never terminated here.
+    /// Terminates only Workers of `run_id` whose registered `lease_epoch` is
+    /// <= the bound. An operator RPC validates epoch E and then terminates
+    /// Workers; a concurrent approve/interject can bump the run to E+1 and
+    /// register a new Worker in between. Matching by run id alone would kill
+    /// that new Worker.
     pub(super) fn terminate_run_workers_up_to(&self, run_id: &str, lease_epoch: u64) -> bool {
-        self.terminate_matching_workers(run_id, |key| {
-            worker_lease_epoch(run_id, key).is_some_and(|epoch| epoch <= lease_epoch)
-        })
-    }
-
-    fn terminate_matching_workers(&self, run_id: &str, matches: impl Fn(&str) -> bool) -> bool {
-        let prefix = format!("{run_id}:");
         let workers = {
             let registry = self
                 .workers
@@ -572,7 +565,7 @@ impl BoardService {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let keys = registry
                 .keys()
-                .filter(|key| key.starts_with(&prefix) && matches(key.as_str()))
+                .filter(|key| key.run_id == run_id && key.lease_epoch <= lease_epoch)
                 .cloned()
                 .collect::<Vec<_>>();
             keys.into_iter()
@@ -610,15 +603,4 @@ impl BoardService {
         }
         all_terminated
     }
-}
-
-/// Lease epoch encoded in a runtime Worker key
-/// (`{run_id}:loop-{n}:epoch-{epoch}:{role}`). Keys without an attributable
-/// epoch return None so a bounded termination never kills a Worker it cannot
-/// prove belongs to an epoch at or below the bound.
-fn worker_lease_epoch(run_id: &str, key: &str) -> Option<u64> {
-    let rest = key.strip_prefix(run_id)?.strip_prefix(':')?;
-    let mut parts = rest.split(':');
-    let _loop_index = parts.next()?;
-    parts.next()?.strip_prefix("epoch-")?.parse::<u64>().ok()
 }

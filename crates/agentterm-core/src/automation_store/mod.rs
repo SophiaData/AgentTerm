@@ -874,6 +874,15 @@ impl SqliteBoardRepository {
         let runs = run_statement
             .query_map([], read_run_row)?
             .collect::<Result<Vec<_>, _>>()?;
+        let mut lease_statement = connection.prepare(
+            "SELECT worktree_id, issue_id, run_id, lease_epoch, owner_role,
+                    daemon_instance_id, child_pid, child_start_ts, acquired_at,
+                    heartbeat_at, expires_at
+             FROM worktree_leases ORDER BY acquired_at, worktree_id",
+        )?;
+        let leases = lease_statement
+            .query_map([], read_lease_row)?
+            .collect::<Result<Vec<_>, _>>()?;
         let revision = connection
             .query_row(
                 "SELECT value FROM repository_meta WHERE key = 'board_revision'",
@@ -889,6 +898,7 @@ impl SqliteBoardRepository {
             comms,
             policies,
             runs,
+            leases,
         })
     }
 }

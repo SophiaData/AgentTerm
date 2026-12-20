@@ -409,6 +409,11 @@ pub struct BotCommsSnapshot {
     pub comms: Vec<BotComm>,
     pub policies: Vec<BotCommPolicy>,
     pub runs: Vec<WorkflowRun>,
+    /// Worktree leases currently held. A run paused with
+    /// `WORKER_TERMINATION_FAILED` keeps its lease, so clients need this to
+    /// offer the same-epoch `workflow.pause` retry instead of guessing.
+    #[serde(default)]
+    pub leases: Vec<WorktreeLease>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
