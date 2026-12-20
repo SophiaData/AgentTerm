@@ -202,9 +202,12 @@ export default function WorktreeReviewPanel({
       setWorkflowRunsTruncated(false);
       return;
     }
+    // Never leave the previous worktree's run eligible for interjection while
+    // the next worktree's lookup is in flight, or when the target is cleared.
+    setWorkflowRunId(null);
+    setWorkflowRunsTruncated(false);
     if (!target?.worktreeId) return;
     let disposed = false;
-    setWorkflowRunsTruncated(false);
     void invoke<BotCommsSnapshot>("bot_comms_list", {
       // `limit` caps workflow_runs too; scope the window to this worktree so
       // runs of other worktrees cannot push its run out of the newest 200.

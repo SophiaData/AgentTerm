@@ -437,4 +437,86 @@ describe("WorktreeReviewPanel", () => {
       }),
     );
   });
+
+  it("clears the previous run id as soon as the target switches to another worktree", async () => {
+    const target: WorktreeReviewTarget = {
+      requestId: 21,
+      projectId: "project-1",
+      worktreeId: "wt-review",
+      path: "E:\\AgentTerm\\worktrees\\review",
+      branch: "feature/linked",
+      runId: "run-previous",
+    };
+    let releaseNext!: () => void;
+    mocks.invoke.mockImplementation(
+      async (command: string, args?: Record<string, unknown>) => {
+        if (command === "bot_comms_list") {
+          const query = (args?.query ?? {}) as { worktreeId?: string };
+          if (query.worktreeId === "wt-next") {
+            await new Promise<void>((resolve) => {
+              releaseNext = resolve;
+            });
+            return {
+              revision: 1,
+              seq: 0,
+              comms: [],
+              policies: [],
+              runs: [
+                {
+                  id: "run-next",
+                  worktreeId: "wt-next",
+                  taskId: "task-review",
+                  status: "RUNNING",
+                },
+              ],
+              leases: [],
+            };
+          }
+        }
+        if (command === "worktree_add_annotation") return reviewWithDiff;
+        if (command === "workflow_interject") return {};
+        return reviewWithDiff;
+      },
+    );
+    const { rerender } = render(
+      <WorktreeReviewPanel {...props} target={target} />,
+    );
+    const line = await screen.findByRole("button", { name: /检查目标行/ });
+    fireEvent.click(line);
+    fireEvent.change(
+      screen.getByPlaceholderText("写给当前 Agent 的定向修复意见"),
+      { target: { value: "改用新运行" } },
+    );
+    const send = () =>
+      screen.getByRole("button", { name: "发送插话" }) as HTMLButtonElement;
+    await waitFor(() => expect(send().title).toBe(""));
+
+    const next: WorktreeReviewTarget = {
+      requestId: target.requestId,
+      projectId: "project-1",
+      worktreeId: "wt-next",
+      path: target.path,
+      branch: "feature/next",
+    };
+    rerender(<WorktreeReviewPanel {...props} target={next} />);
+    await waitFor(() => expect(send().disabled).toBe(true));
+    expect(send().title).toBe("当前 Worktree 没有可插话的工作流 Run");
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      "workflow_interject",
+      expect.anything(),
+    );
+
+    releaseNext();
+    await waitFor(() => expect(send().title).toBe(""));
+    expect(send().disabled).toBe(false);
+    fireEvent.click(send());
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("workflow_interject", {
+        request: expect.objectContaining({
+          runId: "run-next",
+          mode: "QUEUE_NEXT_TURN",
+        }),
+      }),
+    );
+  });
 });

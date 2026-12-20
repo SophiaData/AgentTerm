@@ -295,7 +295,7 @@ impl BoardService {
     /// would let another Worker acquire the same worktree and double-write it.
     /// A retry of `workflow.pause` with the current epoch terminates the Worker
     /// and releases the lease.
-    fn pause_workflow_keeping_lease(
+    pub(crate) fn pause_workflow_keeping_lease(
         &self,
         run_id: String,
         lease_epoch: u64,

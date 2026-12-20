@@ -9,7 +9,11 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WorkflowWorkspace from "./WorkflowWorkspace";
-import type { BotCommsSnapshot, BotCommPolicy } from "./botCommsTypes";
+import type {
+  BotCommsSnapshot,
+  BotCommPolicy,
+  WorktreeLease,
+} from "./botCommsTypes";
 import type { BoardSnapshot } from "./types";
 
 const mocks = vi.hoisted(() => ({
@@ -93,6 +97,22 @@ let listeners: Record<
   string,
   Array<(event: { payload: unknown }) => void>
 > = {};
+
+function windowLease(runId: string, worktreeId = "worktree-1"): WorktreeLease {
+  return {
+    worktreeId,
+    issueId: `issue-${runId}`,
+    runId,
+    leaseEpoch: 3,
+    ownerRole: "CODER",
+    daemonInstanceId: "daemon-test",
+    childPid: 4321,
+    childStartTs: 1,
+    acquiredAt: 1,
+    heartbeatAt: 2,
+    expiresAt: 9_999_999_999_999,
+  };
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -764,5 +784,174 @@ describe("WorkflowWorkspace", () => {
     expect(
       screen.queryByText(/最近 200 条运行之外仍有保留租约的暂停运行/),
     ).toBeNull();
+  });
+
+  it("deduplicates window-lease lookups, reports failed run ids and does not block the main view", async () => {
+    const duplicate = {
+      ...automation.runs[0],
+      id: "run-duplicate",
+      issueId: "issue-run-duplicate",
+      status: "PAUSED" as const,
+      pauseReason: "WORKER_TERMINATION_FAILED",
+    };
+    const slowRun = { ...duplicate, id: "run-slow", issueId: "issue-run-slow" };
+    let resolveSlow!: (value: BotCommsSnapshot) => void;
+    const runLookups: string[] = [];
+    const original = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "bot_comms_list") {
+          const query = (args?.query ?? {}) as { runId?: string };
+          if (query.runId) {
+            runLookups.push(query.runId);
+            if (query.runId === "run-duplicate") {
+              return Promise.resolve({
+                ...automation,
+                runs: [duplicate],
+                leases: [windowLease("run-duplicate")],
+              });
+            }
+            if (query.runId === "run-slow") {
+              return new Promise<BotCommsSnapshot>((resolve) => {
+                resolveSlow = resolve;
+              });
+            }
+            if (query.runId === "run-failing") {
+              return Promise.reject(new Error("daemon read failed"));
+            }
+          }
+          return Promise.resolve({
+            ...automation,
+            runs: [{ ...automation.runs[0], id: "run-recent" }],
+            runsTruncated: true,
+            leases: [
+              windowLease("run-duplicate"),
+              windowLease("run-duplicate", "worktree-2"),
+              windowLease("run-failing"),
+              windowLease("run-slow"),
+            ],
+          });
+        }
+        return original?.(command, args) ?? Promise.resolve(null);
+      },
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+
+    // The main snapshot is on screen while the slow lookup is still pending.
+    expect(await screen.findByText(/MAX_LOOPS/)).toBeTruthy();
+    expect(
+      screen.queryByText(/最近 200 条运行之外仍有保留租约的暂停运行/),
+    ).toBeNull();
+    await waitFor(() =>
+      expect(runLookups.filter((id) => id === "run-duplicate")).toHaveLength(1),
+    );
+    expect(runLookups).toHaveLength(3);
+
+    await act(async () => {
+      resolveSlow({
+        ...automation,
+        runs: [slowRun],
+        leases: [windowLease("run-slow")],
+      });
+    });
+
+    expect(
+      await screen.findByText(/最近 200 条运行之外仍有保留租约的暂停运行/),
+    ).toBeTruthy();
+    expect(screen.getByText(/已按 run id 补拉/)).toBeTruthy();
+    expect(
+      screen.getByText(
+        /以下窗口外保留租约的 Run 补拉失败，状态未确认，请稍后刷新重试：run-failing。/,
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getAllByText("run-duplicate", { selector: "strong" }),
+    ).toHaveLength(1);
+    expect(screen.getByText("run-slow", { selector: "strong" })).toBeTruthy();
+    expect(
+      screen.queryByText("run-failing", { selector: "strong" }),
+    ).toBeNull();
+    expect(screen.getAllByText("保留租约告警")).toHaveLength(2);
+  });
+
+  it("drops a window-lease lookup that resolves after a newer snapshot", async () => {
+    const staleRun = {
+      ...automation.runs[0],
+      id: "run-stale",
+      issueId: "issue-run-stale",
+      status: "PAUSED" as const,
+      pauseReason: "WORKER_TERMINATION_FAILED",
+    };
+    let resolveStale!: (value: BotCommsSnapshot) => void;
+    let mainCalls = 0;
+    const original = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "bot_comms_list") {
+          const query = (args?.query ?? {}) as { runId?: string };
+          if (query.runId === "run-stale") {
+            return new Promise<BotCommsSnapshot>((resolve) => {
+              resolveStale = resolve;
+            });
+          }
+          mainCalls += 1;
+          return Promise.resolve({
+            ...automation,
+            runs: [{ ...automation.runs[0], id: "run-recent" }],
+            leases: mainCalls === 1 ? [windowLease("run-stale")] : [],
+          });
+        }
+        return original?.(command, args) ?? Promise.resolve(null);
+      },
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    await waitFor(() => expect(mainCalls).toBe(1));
+    expect(await screen.findByText(/MAX_LOOPS/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => expect(mainCalls).toBe(2));
+    await act(async () => {
+      resolveStale({ ...automation, runs: [staleRun], leases: [] });
+    });
+
+    expect(
+      screen.queryByText(/最近 200 条运行之外仍有保留租约的暂停运行/),
+    ).toBeNull();
+    expect(screen.queryByText("run-stale", { selector: "strong" })).toBeNull();
+    expect(screen.queryByText("保留租约告警")).toBeNull();
+  });
+
+  it("caps window-lease lookups per reload and reports omitted leases", async () => {
+    const lookups: string[] = [];
+    const leases = Array.from({ length: 23 }, (_, index) =>
+      windowLease(`run-capped-${String(index).padStart(2, "0")}`),
+    );
+    const original = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "bot_comms_list") {
+          const query = (args?.query ?? {}) as { runId?: string };
+          if (query.runId) {
+            lookups.push(query.runId);
+            return Promise.resolve({ ...automation, runs: [], leases: [] });
+          }
+          return Promise.resolve({
+            ...automation,
+            runs: [],
+            runsTruncated: true,
+            leases,
+          });
+        }
+        return original?.(command, args) ?? Promise.resolve(null);
+      },
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    expect(
+      await screen.findByText(/超过单次补拉上限 20 条，未补拉/),
+    ).toBeTruthy();
+    expect(lookups).toHaveLength(20);
+    expect(lookups[0]).toBe("run-capped-00");
+    expect(lookups[19]).toBe("run-capped-19");
+    expect(lookups).not.toContain("run-capped-20");
   });
 });

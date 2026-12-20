@@ -1974,4 +1974,16 @@ fn running_runs_have_a_partial_index_for_the_dispatch_count() {
         definition.contains("WHERE status = 'RUNNING'"),
         "{definition}"
     );
+    let plan: Vec<String> = connection
+        .prepare("EXPLAIN QUERY PLAN SELECT COUNT(*) FROM workflow_runs WHERE status = 'RUNNING'")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|detail| detail.contains("workflow_runs_running_idx")),
+        "the dispatch count must keep using the partial index: {plan:?}"
+    );
 }

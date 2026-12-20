@@ -33,6 +33,14 @@ function errorText(error: unknown): string {
 // `bot_comms_list` caps workflow_runs at `limit`; the run list stays on that
 // newest-200 window, while retained leases outside it are fetched back by id.
 const RUN_WINDOW_LIMIT = 200;
+// One reload never fans out into an unbounded number of per-run lookups.
+const WINDOW_LEASE_LOOKUP_LIMIT = 20;
+
+type WindowLeaseLookup = {
+  runId: string;
+  run: WorkflowRun | null;
+  failed: boolean;
+};
 
 function WorkflowWorkspace({
   onOpenWorktreeReview,
@@ -69,94 +77,135 @@ function WorkflowWorkspace({
   const loadRef = useRef<(quiet?: boolean) => Promise<void>>(
     async () => undefined,
   );
+  const leaseLookupSeqRef = useRef(0);
 
-  const load = useCallback(async (quiet = false) => {
-    if (fullLoadRef.current) {
-      fullQueuedRef.current = true;
-      return;
-    }
-    fullLoadRef.current = true;
-    if (!quiet) setLoading(true);
-    try {
-      const [nextBoard, nextAutomation] = await Promise.all([
-        invoke<BoardSnapshot>("board_snapshot"),
-        invoke<BotCommsSnapshot>("bot_comms_list", {
-          query: { limit: RUN_WINDOW_LIMIT },
-        }),
-      ]);
-      if (!mountedRef.current) return;
-      // `leases` is not truncated with the runs window. A paused run that kept
-      // its lease can fall outside the newest runs, so look those runs up by
-      // id instead of silently losing its recovery entry.
-      const listedRunIds = new Set(nextAutomation.runs.map((run) => run.id));
-      const orphanLeases = (nextAutomation.leases ?? []).filter(
-        (lease) => !listedRunIds.has(lease.runId),
-      );
-      let nextWindowLeaseRuns: WorkflowRun[] = [];
-      let nextWindowLeaseHint: string | null = null;
-      if (orphanLeases.length > 0) {
-        const fetched = await Promise.all(
-          orphanLeases.map(async (lease) => {
-            try {
-              const snapshot = await invoke<BotCommsSnapshot>(
-                "bot_comms_list",
-                { query: { runId: lease.runId, limit: 1 } },
-              );
-              return (
-                snapshot?.runs?.find((run) => run.id === lease.runId) ?? null
-              );
-            } catch {
-              return null;
-            }
-          }),
-        );
-        if (!mountedRef.current) return;
-        nextWindowLeaseRuns = fetched.filter(
-          (run): run is WorkflowRun =>
-            run !== null &&
-            run.status === "PAUSED" &&
-            run.pauseReason === "WORKER_TERMINATION_FAILED",
-        );
-        if (nextWindowLeaseRuns.length > 0) {
-          nextWindowLeaseHint = `最近 ${RUN_WINDOW_LIMIT} 条运行之外仍有保留租约的暂停运行：${nextWindowLeaseRuns
-            .map((run) => run.id)
-            .join("、")}。已按 run id 补拉，可在对应任务中重试停止并释放租约。`;
+  // Per-run lookups for leases outside the runs window. They run after the
+  // main snapshot is already on screen, and a newer snapshot or unmount
+  // invalidates their result through the shared sequence number.
+  const reconcileWindowLeases = useCallback(async (orphanRunIds: string[]) => {
+    const seq = ++leaseLookupSeqRef.current;
+    const lookupIds = orphanRunIds.slice(0, WINDOW_LEASE_LOOKUP_LIMIT);
+    const omitted = orphanRunIds.length - lookupIds.length;
+    const results = await Promise.all(
+      lookupIds.map(async (runId): Promise<WindowLeaseLookup> => {
+        try {
+          const snapshot = await invoke<BotCommsSnapshot>("bot_comms_list", {
+            query: { runId, limit: 1 },
+          });
+          return {
+            runId,
+            run: snapshot?.runs?.find((run) => run.id === runId) ?? null,
+            failed: false,
+          };
+        } catch {
+          return { runId, run: null, failed: true };
         }
-      }
-      if (!mountedRef.current) return;
-      setWindowLeaseRuns(nextWindowLeaseRuns);
-      setWindowLeaseHint(nextWindowLeaseHint);
-      setSnapshot((current) =>
-        current && nextBoard.revision < current.revision ? current : nextBoard,
+      }),
+    );
+    if (!mountedRef.current || seq !== leaseLookupSeqRef.current) return;
+    const recovered = results.filter(
+      (entry): entry is WindowLeaseLookup & { run: WorkflowRun } =>
+        entry.run !== null &&
+        entry.run.status === "PAUSED" &&
+        entry.run.pauseReason === "WORKER_TERMINATION_FAILED",
+    );
+    const failedRunIds = results
+      .filter((entry) => entry.failed)
+      .map((entry) => entry.runId);
+    setWindowLeaseRuns(recovered.map((entry) => entry.run));
+    const notes: string[] = [];
+    if (recovered.length > 0) {
+      notes.push(
+        `最近 ${RUN_WINDOW_LIMIT} 条运行之外仍有保留租约的暂停运行：${recovered
+          .map((entry) => entry.runId)
+          .join("、")}。已按 run id 补拉，可在对应任务中重试停止并释放租约。`,
       );
-      setAutomation((current) =>
-        current && nextAutomation.revision < current.revision
-          ? current
-          : { ...nextAutomation, comms: [] },
-      );
-      setError(null);
-      setSelectedTaskId((current) => {
-        if (current && nextBoard.tasks.some((task) => task.id === current)) {
-          return current;
-        }
-        return (
-          nextBoard.tasks.find((task) => task.status === "InProgress")?.id ??
-          nextBoard.tasks.find((task) => task.status !== "Done")?.id ??
-          nextBoard.tasks[0]?.id ??
-          null
-        );
-      });
-    } catch (cause) {
-      if (mountedRef.current) setError(errorText(cause));
-    } finally {
-      fullLoadRef.current = false;
-      if (mountedRef.current) setLoading(false);
-      if (mountedRef.current && fullQueuedRef.current) {
-        fullQueuedRef.current = false;
-        void loadRef.current(true);
-      }
     }
+    if (failedRunIds.length > 0) {
+      notes.push(
+        `以下窗口外保留租约的 Run 补拉失败，状态未确认，请稍后刷新重试：${failedRunIds.join("、")}。`,
+      );
+    }
+    if (omitted > 0) {
+      notes.push(
+        `另有 ${omitted} 条窗口外保留租约的 Run 超过单次补拉上限 ${WINDOW_LEASE_LOOKUP_LIMIT} 条，未补拉。`,
+      );
+    }
+    setWindowLeaseHint(notes.length > 0 ? notes.join(" ") : null);
   }, []);
+  const load = useCallback(
+    async (quiet = false) => {
+      if (fullLoadRef.current) {
+        fullQueuedRef.current = true;
+        return;
+      }
+      fullLoadRef.current = true;
+      if (!quiet) setLoading(true);
+      try {
+        const [nextBoard, nextAutomation] = await Promise.all([
+          invoke<BoardSnapshot>("board_snapshot"),
+          invoke<BotCommsSnapshot>("bot_comms_list", {
+            query: { limit: RUN_WINDOW_LIMIT },
+          }),
+        ]);
+        if (!mountedRef.current) return;
+        // A newer snapshot invalidates every in-flight window-lease lookup.
+        leaseLookupSeqRef.current += 1;
+        // `leases` is not truncated with the runs window. A paused run that kept
+        // its lease can fall outside the newest runs, so look those runs up by
+        // id instead of silently losing its recovery entry. The lease table is
+        // keyed by worktree, so the same run id can appear on several rows and
+        // must only be looked up (and rendered) once.
+        const listedRunIds = new Set(nextAutomation.runs.map((run) => run.id));
+        const orphanRunIds = Array.from(
+          new Set(
+            (nextAutomation.leases ?? [])
+              .map((lease) => lease.runId)
+              .filter((runId) => !listedRunIds.has(runId)),
+          ),
+        );
+        // The main snapshot is applied first and never waits for the per-run
+        // lookups; the lookups publish their own result when they finish.
+        setWindowLeaseRuns([]);
+        setWindowLeaseHint(null);
+        setSnapshot((current) =>
+          current && nextBoard.revision < current.revision
+            ? current
+            : nextBoard,
+        );
+        setAutomation((current) =>
+          current && nextAutomation.revision < current.revision
+            ? current
+            : { ...nextAutomation, comms: [] },
+        );
+        setError(null);
+        setSelectedTaskId((current) => {
+          if (current && nextBoard.tasks.some((task) => task.id === current)) {
+            return current;
+          }
+          return (
+            nextBoard.tasks.find((task) => task.status === "InProgress")?.id ??
+            nextBoard.tasks.find((task) => task.status !== "Done")?.id ??
+            nextBoard.tasks[0]?.id ??
+            null
+          );
+        });
+        if (orphanRunIds.length > 0) {
+          void reconcileWindowLeases(orphanRunIds);
+        }
+      } catch (cause) {
+        if (mountedRef.current) setError(errorText(cause));
+      } finally {
+        fullLoadRef.current = false;
+        if (mountedRef.current) setLoading(false);
+        if (mountedRef.current && fullQueuedRef.current) {
+          fullQueuedRef.current = false;
+          void loadRef.current(true);
+        }
+      }
+    },
+    [reconcileWindowLeases],
+  );
   loadRef.current = load;
 
   useEffect(() => {

@@ -1063,6 +1063,89 @@ fn workflow_pause_refuses_to_release_the_lease_when_a_worker_cannot_be_terminate
 }
 
 #[test]
+fn a_failed_monitor_thread_start_that_cannot_stop_the_worker_keeps_the_lease() {
+    let (board, run_id, lease_epoch, worktree_id) = pause_test_run("thread-start-retained");
+    let worker = spawn_pause_sleeper();
+    let poisoned = std::sync::Arc::clone(&worker);
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoned.lock().expect("lock worker to poison it");
+        panic!("poison worker mutex");
+    })
+    .join();
+    let worker_key = worker_key(&run_id, 1, lease_epoch, WorkerRole::Coder);
+    board.register_worker(worker_key.clone(), std::sync::Arc::clone(&worker));
+    let stderr = std::env::temp_dir().join(format!(
+        "agentterm-thread-start-failure-{}-{}.log",
+        std::process::id(),
+        super::now_millis()
+    ));
+    fs::write(&stderr, b"monitor thread output").unwrap();
+    let error = std::io::Error::other("monitor thread unavailable");
+
+    let rpc_error = crate::workflow_runtime::handle_thread_start_failure(
+        &board,
+        &run_id,
+        lease_epoch,
+        &worker_key,
+        &worker,
+        &error,
+        &stderr,
+    );
+
+    assert_eq!(rpc_error.code, "WORKER_TERMINATION_FAILED");
+    assert!(rpc_error.retryable);
+    assert!(
+        !stderr.exists(),
+        "a failed start must clean its stderr file"
+    );
+    assert!(board.workers.lock().unwrap().contains_key(&worker_key));
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .assert_worktree_lease(&worktree_id, &run_id, lease_epoch, 0)
+        .expect("the lease must stay held while the child may still be writing");
+    let snapshot = board
+        .repository
+        .lock()
+        .unwrap()
+        .list_bot_comms(&BotCommsQuery {
+            run_id: Some(run_id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let run = snapshot.runs.iter().find(|run| run.id == run_id).unwrap();
+    assert_eq!(run.status, WorkflowRunStatus::Paused);
+    assert_eq!(
+        run.pause_reason.as_deref(),
+        Some("WORKER_TERMINATION_FAILED")
+    );
+    assert!(
+        snapshot
+            .leases
+            .iter()
+            .any(|lease| lease.run_id == run_id && lease.lease_epoch == lease_epoch),
+        "the lease row must remain for the operator retry"
+    );
+    let keep_lease_comm = snapshot
+        .comms
+        .iter()
+        .find(|comm| {
+            comm.idempotency_key
+                == format!("pause-keep-lease:WORKER_TERMINATION_FAILED:{run_id}:{lease_epoch}")
+        })
+        .expect("the retained-lease pause must use its own idempotency key");
+    assert!(
+        keep_lease_comm
+            .payload_json
+            .contains("\"leaseRetained\":true")
+    );
+
+    board.unregister_worker(&worker_key);
+    drop(worker);
+}
+
+#[test]
 fn workflow_pause_releases_an_expired_retained_lease_for_the_same_epoch() {
     let (board, run_id, lease_epoch, worktree_id) = pause_test_run("pause-expired-retry");
     let kept = board
