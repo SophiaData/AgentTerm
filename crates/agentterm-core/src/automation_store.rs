@@ -2750,23 +2750,27 @@ mod tests {
             rejected.run.pause_reason.as_deref(),
             Some("APPROVAL_REJECTED")
         );
-        assert!(fixture
-            .repository
-            .assert_worktree_lease(
-                "worktree-1",
-                &dispatch.run.id,
-                second_pending.lease_epoch,
-                1_700,
-            )
-            .is_ok());
-        assert!(fixture
-            .repository
-            .release_worktree_lease_if_present(
-                "worktree-1",
-                &dispatch.run.id,
-                second_pending.lease_epoch,
-            )
-            .unwrap());
+        assert!(
+            fixture
+                .repository
+                .assert_worktree_lease(
+                    "worktree-1",
+                    &dispatch.run.id,
+                    second_pending.lease_epoch,
+                    1_700,
+                )
+                .is_ok()
+        );
+        assert!(
+            fixture
+                .repository
+                .release_worktree_lease_if_present(
+                    "worktree-1",
+                    &dispatch.run.id,
+                    second_pending.lease_epoch,
+                )
+                .unwrap()
+        );
         let inbox = fixture.repository.inbox_snapshot().unwrap();
         assert!(inbox.approvals.is_empty());
         assert!(

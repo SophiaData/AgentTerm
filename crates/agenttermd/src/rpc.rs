@@ -603,7 +603,8 @@ impl BoardService {
             |result: &ApprovalDecisionResult| vec![result.comm.clone()],
             move |repository| repository.decide_action_approval(&request),
         )?;
-        let should_terminate = !result.duplicate || result.approval.status == ApprovalStatus::Rejected;
+        let should_terminate =
+            !result.duplicate || result.approval.status == ApprovalStatus::Rejected;
         let workers_terminated = if should_terminate {
             self.terminate_run_workers(&result.approval.run_id)
         } else {

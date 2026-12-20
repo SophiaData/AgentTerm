@@ -397,12 +397,8 @@ mod tests {
             std::env::remove_var("AGENTTERM_LEASE_EPOCH");
             std::env::remove_var("AGENTTERM_APPROVED_LEASE_EPOCH");
         }
-        let error = super::gate_loop(
-            "git_push",
-            "git push origin refs/heads/main",
-            false,
-        )
-        .unwrap_err();
+        let error =
+            super::gate_loop("git_push", "git push origin refs/heads/main", false).unwrap_err();
         assert!(error.contains("超时"));
         let _ = fs::remove_dir_all(&request_dir);
         unsafe {
