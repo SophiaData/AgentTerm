@@ -4,13 +4,21 @@ import type { Project } from "../projects/types";
 import type { PlanInput } from "../workbenchState";
 import BoardDetailDrawer from "./BoardDetailDrawer";
 import WorktreeOverview from "./WorktreeOverview";
-import type { BoardSnapshot, BoardStatus, BoardTask } from "./types";
+import type {
+  BoardSnapshot,
+  BoardStatus,
+  BoardTask,
+  WorktreeRecord,
+} from "./types";
 import {
   BOARD_STATUS_LABELS,
   activeAttemptFor,
   isAwaitingHumanReview,
 } from "./types";
-import type { WorktreeReviewRequest } from "../worktree/types";
+import type {
+  WorktreeReviewLocation,
+  WorktreeReviewRequest,
+} from "../worktree/types";
 
 const BOARD_STATUSES: BoardStatus[] = [
   "Todo",
@@ -309,6 +317,24 @@ export default function BoardPanel({
     ? (eventsByTask.get(selectedTask.id) ?? [])
     : [];
 
+  // Stable identity keeps the memoized drawer and its memoized children from
+  // re-rendering on BoardPanel state changes (loading/error/feedback) that do
+  // not touch the selected task's data.
+  const openSelectedWorktree = useCallback(
+    (worktree: WorktreeRecord, location?: WorktreeReviewLocation) => {
+      if (!selectedTask) return;
+      onOpenWorktreeReview({
+        projectId: selectedTask.projectId,
+        worktreeId: worktree.id,
+        path: worktree.path,
+        branch: worktree.branch,
+        location,
+      });
+    },
+    [onOpenWorktreeReview, selectedTask],
+  );
+  const closeDetail = useCallback(() => selectTask(null), [selectTask]);
+
   function focusTask(taskId: string) {
     const card = document.getElementById(`board-task-${taskId}`);
     card?.focus();
@@ -488,16 +514,8 @@ export default function BoardPanel({
               events={selectedEvents}
               busy={busy}
               mutate={mutate}
-              onOpenWorktree={(worktree, location) =>
-                onOpenWorktreeReview({
-                  projectId: selectedTask.projectId,
-                  worktreeId: worktree.id,
-                  path: worktree.path,
-                  branch: worktree.branch,
-                  location,
-                })
-              }
-              onClose={() => selectTask(null)}
+              onOpenWorktree={openSelectedWorktree}
+              onClose={closeDetail}
             />
           ) : null}
         </div>
