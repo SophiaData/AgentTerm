@@ -69,6 +69,8 @@ pub const FEATURE_WORKFLOW_RETAINED_LEASES: &str = "workflow.retainedLeases";
 /// worktree lease). `workflow.pause` matches on this exact code before taking
 /// the expired-lease retry path, so the RPC mapping and that caller share it.
 pub const ERR_STALE_LEASE: &str = "ERR_STALE_LEASE";
+pub const ERR_WORKER_TERMINATION_FAILED: &str = "WORKER_TERMINATION_FAILED";
+pub const ERR_LIMIT_EXCEEDED: &str = "LIMIT_EXCEEDED";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RpcRequest {

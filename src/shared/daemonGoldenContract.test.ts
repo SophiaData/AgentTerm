@@ -103,7 +103,7 @@ const WORKTREE_LEASE_KEYS: Record<keyof WorktreeLease, true> = {
   heartbeatAt: true,
   expiresAt: true,
 };
-const BOT_COMS_SNAPSHOT_KEYS: Record<keyof BotCommsSnapshot, true> = {
+const BOT_COMMS_SNAPSHOT_KEYS: Record<keyof BotCommsSnapshot, true> = {
   revision: true,
   seq: true,
   comms: true,
@@ -112,7 +112,7 @@ const BOT_COMS_SNAPSHOT_KEYS: Record<keyof BotCommsSnapshot, true> = {
   runsTruncated: true,
   leases: true,
 };
-const BOT_COM_KEYS: Record<keyof BotComm, true> = {
+const BOT_COMM_KEYS: Record<keyof BotComm, true> = {
   commId: true,
   runId: true,
   issueId: true,
@@ -133,7 +133,7 @@ const BOT_COMM_POLICY_KEYS: Record<keyof BotCommPolicy, true> = {
   allowed: true,
   updatedAt: true,
 };
-const BOT_COMS_QUERY_KEYS: Record<keyof BotCommsQuery, true> = {
+const BOT_COMMS_QUERY_KEYS: Record<keyof BotCommsQuery, true> = {
   runId: true,
   issueId: true,
   limit: true,
@@ -248,14 +248,14 @@ describe("shared golden daemon contract", () => {
     expect(["CODER", "REVIEWER_SNAPSHOT", "HUMAN"]).toContain(ownerRole);
     expect(typeof lease.leaseEpoch).toBe("number");
 
-    expectGoldenKeys(snapshot, BOT_COMS_SNAPSHOT_KEYS);
+    expectGoldenKeys(snapshot, BOT_COMMS_SNAPSHOT_KEYS);
     expect(snapshot.runs).toHaveLength(1);
     expect(snapshot.runs[0]).toEqual(run);
     expect(snapshot.leases).toHaveLength(1);
     expect(snapshot.leases?.[0]).toEqual(lease);
     expect(snapshot.runsTruncated).toBe(false);
     expect(snapshot.comms).toHaveLength(1);
-    expectGoldenKeys(snapshot.comms[0], BOT_COM_KEYS);
+    expectGoldenKeys(snapshot.comms[0], BOT_COMM_KEYS);
     expect(snapshot.comms[0].runId).toBe(run.id);
     expect(snapshot.comms[0].payloadJson).toContain("golden");
     expect(snapshot.policies).toHaveLength(1);
@@ -269,7 +269,7 @@ describe("shared golden daemon contract", () => {
     const future = golden<BotCommsQuery & { futureFilter?: unknown }>(
       "bot-comms-query-future.json",
     );
-    expectGoldenKeys(query, BOT_COMS_QUERY_KEYS);
+    expectGoldenKeys(query, BOT_COMMS_QUERY_KEYS);
     expect(query.runId).toBe("run-golden");
     expect(query.issueId).toBe("issue-golden");
     expect(query.limit).toBe(50);
