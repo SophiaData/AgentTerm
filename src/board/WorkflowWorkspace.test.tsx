@@ -1319,6 +1319,133 @@ describe("WorkflowWorkspace", () => {
     await waitFor(() => expect(screen.queryByText("保留租约告警")).toBeNull());
   });
 
+  it("clears and rebuilds the window-lease hint from fresh automation even when the board part is stale", async () => {
+    const staleRun = {
+      ...automation.runs[0],
+      id: "run-hinted",
+      issueId: "issue-run-hinted",
+      status: "PAUSED" as const,
+      pauseReason: "WORKER_TERMINATION_FAILED",
+    };
+    const otherRun = {
+      ...staleRun,
+      id: "run-other",
+      issueId: "issue-run-other",
+    };
+    const recentRun = {
+      ...automation.runs[0],
+      id: "run-recent",
+      issueId: "issue-run-recent",
+      pauseReason: "MAX_LOOPS" as const,
+    };
+    let mainCalls = 0;
+    let boardCalls = 0;
+    let otherLookupCalls = 0;
+    const original = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "board_snapshot") {
+          boardCalls += 1;
+          // Every board response after the first is older than the state on
+          // screen; only the automation half of those snapshots is fresh.
+          return Promise.resolve({
+            ...board,
+            revision: boardCalls === 1 ? 5 : 4,
+            tasks: [
+              {
+                ...board.tasks[0],
+                title: boardCalls === 1 ? "最新快照" : "过期快照",
+              },
+            ],
+          });
+        }
+        if (command === "bot_comms_list") {
+          const query = (args?.query ?? {}) as { runId?: string };
+          if (query.runId === "run-hinted") {
+            return Promise.resolve({
+              ...automation,
+              revision: 5,
+              runs: [staleRun],
+              leases: [windowLease("run-hinted")],
+            });
+          }
+          if (query.runId === "run-other") {
+            otherLookupCalls += 1;
+            return Promise.resolve({
+              ...automation,
+              revision: 7,
+              runs: [otherRun],
+              leases: [windowLease("run-other")],
+            });
+          }
+          mainCalls += 1;
+          if (mainCalls === 1) {
+            return Promise.resolve({
+              ...automation,
+              revision: 5,
+              runs: [recentRun],
+              runsTruncated: true,
+              leases: [windowLease("run-hinted")],
+            });
+          }
+          if (mainCalls === 2) {
+            // Fresh automation (revision 6) with no orphaned leases: the hint
+            // belongs to the automation state, so it must be cleared even
+            // though the board half of this response is stale.
+            return Promise.resolve({
+              ...automation,
+              revision: 6,
+              runs: [recentRun],
+              runsTruncated: true,
+              leases: [],
+            });
+          }
+          // Fresh automation (revision 7) reporting a different orphaned run:
+          // the lookup must start even though the board is stale again.
+          return Promise.resolve({
+            ...automation,
+            revision: 7,
+            runs: [recentRun],
+            runsTruncated: true,
+            leases: [windowLease("run-other")],
+          });
+        }
+        return original?.(command, args) ?? Promise.resolve(null);
+      },
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    expect(
+      await screen.findByText(
+        /最近 200 条运行之外仍有保留租约的暂停运行：run-hinted/,
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("保留租约告警")).toBeTruthy();
+    expect(screen.getByText("最新快照")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => expect(mainCalls).toBe(2));
+    await waitFor(() => expect(screen.queryByText("保留租约告警")).toBeNull());
+    // The stale board half was ignored, but the fresh automation half still
+    // owned the hint cleanup.
+    expect(screen.getByText("最新快照")).toBeTruthy();
+    expect(screen.queryByText("过期快照")).toBeNull();
+    expect(screen.queryByText("run-hinted", { selector: "strong" })).toBeNull();
+    expect(otherLookupCalls).toBe(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => expect(mainCalls).toBe(3));
+    // The fresh automation half also owns the reconcile lookup for its own
+    // orphaned run.
+    expect(
+      await screen.findByText(
+        /最近 200 条运行之外仍有保留租约的暂停运行：run-other/,
+      ),
+    ).toBeTruthy();
+    expect(otherLookupCalls).toBe(1);
+    expect(screen.getByText("最新快照")).toBeTruthy();
+    expect(screen.queryByText("过期快照")).toBeNull();
+  });
+
   it("keeps an in-flight load current and runs a queued refresh after it", async () => {
     const firstBoard: BoardSnapshot = {
       ...board,

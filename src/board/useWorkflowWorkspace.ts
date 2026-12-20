@@ -205,7 +205,7 @@ export function useWorkflowWorkspace({
         );
         // The main snapshot is applied first and never waits for the per-run
         // lookups; the lookups publish their own result when they finish.
-        if (!boardIsStale && !automationIsStale) {
+        if (!automationIsStale) {
           if (orphanRunIds.length > 0) {
             // The previous hint names the run ids whose lease lookups produced
             // it and the number of orphaned leases those lookups omitted. Once
@@ -254,7 +254,7 @@ export function useWorkflowWorkspace({
             null
           );
         });
-        if (orphanRunIds.length > 0 && !boardIsStale && !automationIsStale) {
+        if (orphanRunIds.length > 0 && !automationIsStale) {
           void reconcileWindowLeases(orphanRunIds);
         }
       } catch (cause) {
