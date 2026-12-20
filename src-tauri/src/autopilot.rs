@@ -374,9 +374,11 @@ mod tests {
 
     #[test]
     fn rule_draft_is_single_writer_and_bounded() {
-        let mut draft = rule_draft();
-        draft.concurrency_limit = 2;
-        assert!(make_draft(draft).unwrap_err().contains("并发上限为 1"));
+        for concurrency_limit in [0, 2] {
+            let mut draft = rule_draft();
+            draft.concurrency_limit = concurrency_limit;
+            assert!(make_draft(draft).unwrap_err().contains("并发上限为 1"));
+        }
 
         for max_loops in [0, 9] {
             let mut draft = rule_draft();

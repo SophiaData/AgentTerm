@@ -499,6 +499,114 @@ fn max_loops_is_bounded_for_server_dispatch() {
 }
 
 #[test]
+fn dispatch_hard_limits_bound_turns_and_wall_time() {
+    let fixture = Fixture::new("hard-budget-limits");
+    let attempt = |issue: &str, max_turns: u32, max_wall_secs: u64| {
+        fixture.repository.dispatch_workflow(&WorkflowDispatch {
+            run_id: String::new(),
+            issue_id: issue.into(),
+            task_id: "task-1".into(),
+            worktree_id: "worktree-1".into(),
+            daemon_instance_id: "daemon-a".into(),
+            budgets: crate::automation::WorkflowBudgets {
+                max_loops: 1,
+                max_turns,
+                max_wall_secs,
+            },
+            initial_instruction: None,
+            child_pid: None,
+            child_start_ts: None,
+            now: 1_000,
+        })
+    };
+    for (issue, max_turns, max_wall_secs) in [
+        ("issue-turns-zero", 0, 60),
+        ("issue-turns-high", 65, 60),
+        ("issue-wall-zero", 8, 0),
+        ("issue-wall-high", 8, 43_201),
+    ] {
+        let error = attempt(issue, max_turns, max_wall_secs).unwrap_err();
+        assert!(
+            matches!(error, RepositoryError::Invalid(_)),
+            "{issue}: {error:?}"
+        );
+    }
+    let boundary = attempt("issue-boundary", 64, 43_200).unwrap();
+    assert_eq!(boundary.run.max_turns, 64);
+    assert_eq!(boundary.run.max_wall_secs, 43_200);
+}
+
+#[test]
+fn dispatch_carries_a_trimmed_initial_instruction_only_when_present() {
+    let fixture = Fixture::new("initial-instruction");
+    let dispatch = fixture
+        .repository
+        .dispatch_workflow(&WorkflowDispatch {
+            run_id: String::new(),
+            issue_id: "issue-instruction".into(),
+            task_id: "task-1".into(),
+            worktree_id: "worktree-1".into(),
+            daemon_instance_id: "daemon-a".into(),
+            budgets: crate::automation::WorkflowBudgets::default(),
+            initial_instruction: Some("  只修改测试并汇报  ".into()),
+            child_pid: None,
+            child_start_ts: None,
+            now: 1_000,
+        })
+        .unwrap();
+    let payload: serde_json::Value = serde_json::from_str(&dispatch.comms[0].payload_json).unwrap();
+    assert_eq!(payload["kind"], "dispatch");
+    assert_eq!(payload["initialInstruction"], "只修改测试并汇报");
+
+    let blank_fixture = Fixture::new("blank-instruction");
+    let blank = blank_fixture
+        .repository
+        .dispatch_workflow(&WorkflowDispatch {
+            run_id: String::new(),
+            issue_id: "issue-blank".into(),
+            task_id: "task-1".into(),
+            worktree_id: "worktree-1".into(),
+            daemon_instance_id: "daemon-a".into(),
+            budgets: crate::automation::WorkflowBudgets::default(),
+            initial_instruction: Some("   ".into()),
+            child_pid: None,
+            child_start_ts: None,
+            now: 1_000,
+        })
+        .unwrap();
+    let payload: serde_json::Value = serde_json::from_str(&blank.comms[0].payload_json).unwrap();
+    assert!(payload.get("initialInstruction").is_none());
+
+    let long_fixture = Fixture::new("long-instruction");
+    let error = long_fixture
+        .repository
+        .dispatch_workflow(&WorkflowDispatch {
+            run_id: String::new(),
+            issue_id: "issue-long".into(),
+            task_id: "task-1".into(),
+            worktree_id: "worktree-1".into(),
+            daemon_instance_id: "daemon-a".into(),
+            budgets: crate::automation::WorkflowBudgets::default(),
+            initial_instruction: Some(
+                "x".repeat(crate::automation::MAX_INITIAL_INSTRUCTION_CHARS + 1),
+            ),
+            child_pid: None,
+            child_start_ts: None,
+            now: 1_000,
+        })
+        .unwrap_err();
+    assert!(matches!(error, RepositoryError::Invalid(_)), "{error:?}");
+    assert!(
+        long_fixture
+            .repository
+            .list_bot_comms(&BotCommsQuery::default())
+            .unwrap()
+            .runs
+            .is_empty()
+    );
+}
+
+#[test]
 fn blocked_dispatch_policy_pauses_without_holding_a_lease() {
     let fixture = Fixture::new("blocked-dispatch");
     fixture
