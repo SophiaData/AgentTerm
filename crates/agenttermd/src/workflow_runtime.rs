@@ -1931,13 +1931,21 @@ mod tests {
             let coder_script = root.join("coder.sh");
             fs::write(
                 &coder_script,
-                "#!/bin/sh\n\
-                 if [ -f first.marker ]; then\n\
-                   echo restarted > restarted.txt\n\
-                   exit 0\n\
-                 fi\n\
-                 echo first > first.marker\n\
-                 sleep 30\n",
+                format!(
+                    "#!/bin/sh\n\
+                     set -eu\n\
+                     if [ -f '{marker}' ]; then\n\
+                       echo restarted > '{restarted}'\n\
+                       echo redirected >> redirection.txt\n\
+                       git add .\n\
+                       git -c user.email=agentterm@example.test -c user.name='AgentTerm Test' commit -m restarted\n\
+                       exit 0\n\
+                     fi\n\
+                     echo first > '{marker}'\n\
+                     sleep 30\n",
+                    marker = root.join("first.marker").display(),
+                    restarted = root.join("restarted.txt").display(),
+                ),
             )
             .unwrap();
             let reviewer_script = root.join("reviewer.sh");
