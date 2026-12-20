@@ -59,9 +59,13 @@ export function useWorkflowWorkspace({
   const [focusHint, setFocusHint] = useState<string | null>(null);
   const [windowLeaseRuns, setWindowLeaseRuns] = useState<WorkflowRun[]>([]);
   const [windowLeaseHint, setWindowLeaseHint] = useState<string | null>(null);
-  // Run ids the current window-lease hint was computed from. A later snapshot
-  // that no longer reports one of them as orphaned makes that hint stale.
+  // Run ids the current window-lease hint was computed from, and how many
+  // orphaned leases that lookup round omitted. A later snapshot that no longer
+  // reports one of the ids as orphaned, or that changes the omitted count
+  // ("另有 N 条…未补拉"), makes the hint stale even if every looked-up run id
+  // is still orphaned.
   const windowLeaseHintRunIdsRef = useRef<Set<string>>(new Set());
+  const windowLeaseHintOmittedRef = useRef(0);
   const [leaseRetryRunId, setLeaseRetryRunId] = useState<string | null>(null);
   const leaseRetryRef = useRef(false);
   const [leaseRetryError, setLeaseRetryError] = useState<{
@@ -130,6 +134,7 @@ export function useWorkflowWorkspace({
       setWindowLeaseHint(notes.length > 0 ? notes.join(" ") : null);
       windowLeaseHintRunIdsRef.current =
         notes.length > 0 ? new Set(lookupIds) : new Set();
+      windowLeaseHintOmittedRef.current = notes.length > 0 ? omitted : 0;
     },
     [guard],
   );
@@ -169,17 +174,25 @@ export function useWorkflowWorkspace({
         // lookups; the lookups publish their own result when they finish.
         if (orphanRunIds.length > 0) {
           // The previous hint names the run ids whose lease lookups produced
-          // it. Once this snapshot no longer reports one of them as orphaned
-          // (it is back in the runs window or its lease is gone), drop the
-          // stale warning now; this round's reconcile writes the new one as a
-          // whole when it lands.
+          // it and the number of orphaned leases those lookups omitted. Once
+          // this snapshot no longer reports one of the ids as orphaned (it is
+          // back in the runs window or its lease is gone), or its omitted
+          // count differs (the "另有 N 条…未补拉" part would be wrong), drop
+          // the stale warning now; this round's reconcile writes the new one
+          // as a whole when it lands.
           const pending = new Set(orphanRunIds);
           const hintedRunIds = windowLeaseHintRunIdsRef.current;
+          const omitted = Math.max(
+            0,
+            orphanRunIds.length - WINDOW_LEASE_LOOKUP_LIMIT,
+          );
           if (
             hintedRunIds.size > 0 &&
-            !Array.from(hintedRunIds).every((runId) => pending.has(runId))
+            (!Array.from(hintedRunIds).every((runId) => pending.has(runId)) ||
+              windowLeaseHintOmittedRef.current !== omitted)
           ) {
             windowLeaseHintRunIdsRef.current = new Set();
+            windowLeaseHintOmittedRef.current = 0;
             setWindowLeaseHint(null);
           }
           // Keep previously recovered rows that are still orphaned and the
@@ -190,6 +203,7 @@ export function useWorkflowWorkspace({
           );
         } else {
           windowLeaseHintRunIdsRef.current = new Set();
+          windowLeaseHintOmittedRef.current = 0;
           setWindowLeaseRuns([]);
           setWindowLeaseHint(null);
         }

@@ -1048,6 +1048,160 @@ describe("WorkflowWorkspace", () => {
     ).toBeTruthy();
   });
 
+  it("clears the stale hint when the orphaned run set only partially overlaps the previous one", async () => {
+    const orphanRun = (id: string) => ({
+      ...automation.runs[0],
+      id,
+      issueId: `issue-${id}`,
+      status: "PAUSED" as const,
+      pauseReason: "WORKER_TERMINATION_FAILED",
+    });
+    const runA = orphanRun("run-partial-a");
+    const runB = orphanRun("run-partial-b");
+    const runC = orphanRun("run-partial-c");
+    let mainCalls = 0;
+    let deferLookups = false;
+    const pendingLookups = new Map<string, (value: BotCommsSnapshot) => void>();
+    const original = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "bot_comms_list") {
+          const query = (args?.query ?? {}) as { runId?: string };
+          const runId = query.runId;
+          if (runId && deferLookups) {
+            return new Promise<BotCommsSnapshot>((resolve) => {
+              pendingLookups.set(runId, resolve);
+            });
+          }
+          if (runId === "run-partial-a" || runId === "run-partial-b") {
+            const run = runId === "run-partial-a" ? runA : runB;
+            return Promise.resolve({
+              ...automation,
+              runs: [run],
+              leases: [windowLease(run.id)],
+            });
+          }
+          if (runId === "run-partial-c") {
+            return Promise.resolve({
+              ...automation,
+              runs: [runC],
+              leases: [windowLease("run-partial-c")],
+            });
+          }
+          mainCalls += 1;
+          const leases =
+            mainCalls === 1
+              ? [windowLease("run-partial-a"), windowLease("run-partial-b")]
+              : [windowLease("run-partial-a"), windowLease("run-partial-c")];
+          return Promise.resolve({
+            ...automation,
+            runs: [{ ...automation.runs[0], id: "run-recent" }],
+            runsTruncated: true,
+            leases,
+          });
+        }
+        return original?.(command, args) ?? Promise.resolve(null);
+      },
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    expect(
+      await screen.findByText(
+        /最近 200 条运行之外仍有保留租约的暂停运行：run-partial-a、run-partial-b/,
+      ),
+    ).toBeTruthy();
+
+    deferLookups = true;
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => expect(mainCalls).toBe(2));
+    // The next snapshot reports {run-partial-a, run-partial-c}: run-partial-b
+    // is no longer orphaned, so the {a, b} hint is stale as soon as the
+    // snapshot lands, even though run-partial-a is still orphaned.
+    await waitFor(() =>
+      expect(
+        screen.queryByText(/最近 200 条运行之外仍有保留租约的暂停运行/),
+      ).toBeNull(),
+    );
+    expect(
+      screen.queryByText("run-partial-b", { selector: "strong" }),
+    ).toBeNull();
+    expect(pendingLookups.has("run-partial-a")).toBe(true);
+    expect(pendingLookups.has("run-partial-c")).toBe(true);
+    expect(pendingLookups.has("run-partial-b")).toBe(false);
+
+    await act(async () => {
+      pendingLookups.get("run-partial-a")!({
+        ...automation,
+        runs: [runA],
+        leases: [windowLease("run-partial-a")],
+      });
+      pendingLookups.get("run-partial-c")!({
+        ...automation,
+        runs: [runC],
+        leases: [windowLease("run-partial-c")],
+      });
+    });
+    expect(
+      await screen.findByText(
+        /最近 200 条运行之外仍有保留租约的暂停运行：run-partial-a、run-partial-c/,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("clears the stale hint when the omitted orphan count changes", async () => {
+    let mainCalls = 0;
+    let orphanCount = 23;
+    const pendingLookups: Array<() => void> = [];
+    const original = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "bot_comms_list") {
+          const query = (args?.query ?? {}) as { runId?: string };
+          if (query.runId) {
+            if (mainCalls >= 2) {
+              return new Promise<BotCommsSnapshot>((resolve) => {
+                pendingLookups.push(() =>
+                  resolve({ ...automation, runs: [], leases: [] }),
+                );
+              });
+            }
+            return Promise.resolve({ ...automation, runs: [], leases: [] });
+          }
+          mainCalls += 1;
+          return Promise.resolve({
+            ...automation,
+            runs: [],
+            runsTruncated: true,
+            leases: Array.from({ length: orphanCount }, (_, index) =>
+              windowLease(`run-omitted-${String(index).padStart(2, "0")}`),
+            ),
+          });
+        }
+        return original?.(command, args) ?? Promise.resolve(null);
+      },
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    expect(
+      await screen.findByText(/另有 3 条窗口外保留租约的 Run/),
+    ).toBeTruthy();
+
+    // One fewer orphan: the first 20 looked-up run ids are unchanged, but the
+    // omitted count drops from 3 to 1, so the old "另有 3 条" hint is wrong.
+    orphanCount = 21;
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => expect(mainCalls).toBe(2));
+    await waitFor(() =>
+      expect(screen.queryByText(/另有 3 条窗口外保留租约的 Run/)).toBeNull(),
+    );
+    expect(pendingLookups.length).toBeGreaterThan(0);
+
+    await act(async () => {
+      for (const resolve of pendingLookups) resolve();
+    });
+    expect(
+      await screen.findByText(/另有 1 条窗口外保留租约的 Run/),
+    ).toBeTruthy();
+  });
+
   it("keeps an in-flight load current and runs a queued refresh after it", async () => {
     const firstBoard: BoardSnapshot = {
       ...board,
