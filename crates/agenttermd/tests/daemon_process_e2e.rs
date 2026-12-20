@@ -157,6 +157,16 @@ fn wait_until<T>(what: &str, timeout: Duration, mut probe: impl FnMut() -> Optio
     }
 }
 
+/// Confirms the OS process recorded on a lease as `childPid` is gone, not
+/// only that the dashboard stopped listing its lease. The daemon signals the
+/// worker and drops its registration before the OS has necessarily finished
+/// tearing the process down, so poll the process table with a bounded timeout.
+fn wait_for_pid_exit(pid: u32, start_ts: u64, what: &str) {
+    wait_until(what, WAIT_TIMEOUT, || {
+        (!agenttermd::process::pid_alive(pid, start_ts)).then_some(())
+    });
+}
+
 fn run_git(cwd: &Path, args: &[&str]) {
     let output = Command::new("git")
         .arg("-C")
@@ -349,6 +359,7 @@ impl Harness {
             token,
             daemon_id: String::new(),
             log_path,
+            workers: Vec::new(),
         };
         let health = wait_until("agenttermd /healthz to answer", STARTUP_TIMEOUT, || {
             let reply =
@@ -378,6 +389,10 @@ struct DaemonHandle {
     token: String,
     daemon_id: String,
     log_path: PathBuf,
+    /// `(childPid, childStartTs)` observed on a lease while the daemon ran.
+    /// Drop uses them to stop a worker process group still alive after the
+    /// daemon is gone, so an early panic cannot leak the 60s sleeper.
+    workers: Vec<(u32, u64)>,
 }
 
 impl DaemonHandle {
@@ -428,11 +443,58 @@ impl DaemonHandle {
     }
 }
 
+impl DaemonHandle {
+    /// Records the real worker process shown on a lease (both `childPid` and
+    /// `childStartTs`) so Drop can still stop it when a test panics before
+    /// reaching `daemon.stop()`.
+    fn track_worker(&mut self, lease: &Value) {
+        let Some(pid) = lease["childPid"]
+            .as_u64()
+            .and_then(|pid| u32::try_from(pid).ok())
+        else {
+            return;
+        };
+        let start_ts = lease["childStartTs"].as_u64().unwrap_or(0);
+        if !self.workers.contains(&(pid, start_ts)) {
+            self.workers.push((pid, start_ts));
+        }
+    }
+}
+
 impl Drop for DaemonHandle {
     fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        // Prefer the operator's bounded graceful stop over SIGKILL: the daemon
+        // then terminates its workers (each is its own process group on Unix,
+        // a Job Object on Windows) and joins its writer. Drop also runs while
+        // a test is already unwinding, so every error here is ignored.
+        let request = r#"{"jsonrpc":"2.0","id":"drop-stop","method":"daemon/stop","params":null}"#;
+        let _ = try_http_raw(self.port, "POST", "/rpc", Some(&self.token), Some(request));
+        let graceful = Instant::now() + Duration::from_secs(2);
+        let mut exited = false;
+        while Instant::now() < graceful {
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    exited = true;
+                    break;
+                }
+                Ok(None) => thread::sleep(Duration::from_millis(20)),
+                Err(_) => break,
+            }
+        }
+        if !exited {
             let _ = child.kill();
             let _ = child.wait();
+        }
+        // A killed daemon could not terminate its workers: the Unix worker is
+        // its own process group, so the sleeper would otherwise outlive the
+        // test for its full 60s. Stop every worker whose lease we recorded.
+        for &(pid, start_ts) in &self.workers {
+            if agenttermd::process::pid_alive(pid, start_ts) {
+                agenttermd::process::stop_orphan(pid, start_ts);
+            }
         }
     }
 }
@@ -522,6 +584,14 @@ struct WsClient {
     socket: tungstenite::WebSocket<TcpStream>,
 }
 
+/// Why `WsClient::read` returned: a timeout must not be reported as a closed
+/// socket (and vice versa), so diagnostics can tell which one happened.
+enum WsRead {
+    Message(Value),
+    Closed,
+    TimedOut,
+}
+
 impl WsClient {
     fn connect(port: u16, token: &str) -> Self {
         let address = format!("127.0.0.1:{port}");
@@ -550,16 +620,16 @@ impl WsClient {
         let _ = self.socket.flush();
     }
 
-    fn read(&mut self, timeout: Duration) -> Option<Value> {
+    fn read(&mut self, timeout: Duration) -> WsRead {
         let deadline = Instant::now() + timeout;
         loop {
             match self.socket.read() {
                 Ok(Message::Text(text)) => {
-                    return Some(
+                    return WsRead::Message(
                         serde_json::from_str(text.as_str()).expect("websocket text is JSON"),
                     );
                 }
-                Ok(Message::Close(_)) => return None,
+                Ok(Message::Close(_)) => return WsRead::Closed,
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(error))
                     if matches!(
@@ -567,19 +637,23 @@ impl WsClient {
                         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                     ) => {}
                 Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
-                    return None;
+                    return WsRead::Closed;
                 }
                 Err(error) => panic!("websocket read failed: {error}"),
             }
             if Instant::now() >= deadline {
-                return None;
+                return WsRead::TimedOut;
             }
         }
     }
 
     fn hello(&mut self) -> Value {
         self.send(json!({"jsonrpc": "2.0", "id": "hello-e2e", "method": "hello", "params": {}}));
-        let response = self.read(Duration::from_secs(5)).expect("hello response");
+        let response = match self.read(Duration::from_secs(5)) {
+            WsRead::Message(response) => response,
+            WsRead::TimedOut => panic!("timed out waiting for the hello response"),
+            WsRead::Closed => panic!("websocket closed before the hello response"),
+        };
         assert_eq!(response["id"], "hello-e2e");
         assert!(response.get("error").is_none(), "hello failed: {response}");
         response
@@ -589,8 +663,14 @@ impl WsClient {
         let deadline = Instant::now() + timeout;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let Some(message) = self.read(remaining) else {
-                panic!("timed out waiting for websocket event {method}");
+            let message = match self.read(remaining) {
+                WsRead::Message(message) => message,
+                WsRead::TimedOut => {
+                    panic!("timed out waiting for websocket event {method}")
+                }
+                WsRead::Closed => {
+                    panic!("websocket closed while waiting for websocket event {method}")
+                }
             };
             if message.get("method").and_then(Value::as_str) == Some(method) {
                 return message;
@@ -783,6 +863,7 @@ fn process_e2e_concurrent_dispatch_over_real_http_connections_admits_only_one_ru
         lease["childPid"].as_u64().is_some_and(|pid| pid > 0),
         "the real coder subprocess pid must be attached: {lease}"
     );
+    daemon.track_worker(&lease);
 
     let snapshot = client.dashboard();
     let runs = snapshot["runs"].as_array().expect("runs array");
@@ -820,6 +901,14 @@ fn process_e2e_concurrent_dispatch_over_real_http_connections_admits_only_one_ru
             .all(|lease| lease["runId"] != run_id.as_str()),
         "workflow.pause must release the lease: {after}"
     );
+    let worker_pid = u32::try_from(lease["childPid"].as_u64().expect("worker pid"))
+        .expect("worker pid fits u32");
+    let worker_start_ts = lease["childStartTs"].as_u64().unwrap_or(0);
+    wait_for_pid_exit(
+        worker_pid,
+        worker_start_ts,
+        "the paused concurrent-dispatch worker process to exit",
+    );
     daemon.stop();
 }
 
@@ -853,6 +942,7 @@ fn process_e2e_restart_recovers_a_retained_lease_into_an_interrupted_run() {
     let lease = wait_for_running_lease(&client, &run_id);
     assert_eq!(lease["leaseEpoch"], lease_epoch);
     assert_eq!(lease["worktreeId"], "wt-restart");
+    daemon.track_worker(&lease);
 
     // Graceful stop terminates the worker but leaves the run RUNNING and its
     // lease row retained in SQLite: shutdown returns before any status write.
@@ -1001,6 +1091,7 @@ fn process_e2e_same_epoch_expired_lease_is_released_by_workflow_pause() {
     let lease = wait_for_running_lease(&client, &run_id);
     assert_eq!(lease["leaseEpoch"], lease_epoch);
     assert_eq!(lease["worktreeId"], "wt-expired");
+    daemon.track_worker(&lease);
 
     // Simulate the lease clock running past expires_at while the worker and
     // its registration are still alive. Setting expires_at to 0 also stops the
@@ -1072,6 +1163,14 @@ fn process_e2e_same_epoch_expired_lease_is_released_by_workflow_pause() {
         .clone();
     assert_eq!(final_run["status"], "PAUSED");
     assert_eq!(final_run["pauseReason"], "E2E_EXPIRED_RETRY");
+    let worker_pid = u32::try_from(lease["childPid"].as_u64().expect("worker pid"))
+        .expect("worker pid fits u32");
+    let worker_start_ts = lease["childStartTs"].as_u64().unwrap_or(0);
+    wait_for_pid_exit(
+        worker_pid,
+        worker_start_ts,
+        "the expired-lease retry worker process to exit",
+    );
     daemon.stop();
 }
 
