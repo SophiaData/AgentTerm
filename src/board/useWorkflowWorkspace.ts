@@ -59,6 +59,9 @@ export function useWorkflowWorkspace({
   const [focusHint, setFocusHint] = useState<string | null>(null);
   const [windowLeaseRuns, setWindowLeaseRuns] = useState<WorkflowRun[]>([]);
   const [windowLeaseHint, setWindowLeaseHint] = useState<string | null>(null);
+  // Run ids the current window-lease hint was computed from. A later snapshot
+  // that no longer reports one of them as orphaned makes that hint stale.
+  const windowLeaseHintRunIdsRef = useRef<Set<string>>(new Set());
   const [leaseRetryRunId, setLeaseRetryRunId] = useState<string | null>(null);
   const leaseRetryRef = useRef(false);
   const [leaseRetryError, setLeaseRetryError] = useState<{
@@ -125,6 +128,8 @@ export function useWorkflowWorkspace({
         );
       }
       setWindowLeaseHint(notes.length > 0 ? notes.join(" ") : null);
+      windowLeaseHintRunIdsRef.current =
+        notes.length > 0 ? new Set(lookupIds) : new Set();
     },
     [guard],
   );
@@ -163,14 +168,28 @@ export function useWorkflowWorkspace({
         // The main snapshot is applied first and never waits for the per-run
         // lookups; the lookups publish their own result when they finish.
         if (orphanRunIds.length > 0) {
-          // Keep previously recovered rows that are still orphaned and the
-          // previous hint on screen until this round's lookups replace them as
-          // a whole, so a routine refresh does not flash the warning away.
+          // The previous hint names the run ids whose lease lookups produced
+          // it. Once this snapshot no longer reports one of them as orphaned
+          // (it is back in the runs window or its lease is gone), drop the
+          // stale warning now; this round's reconcile writes the new one as a
+          // whole when it lands.
           const pending = new Set(orphanRunIds);
+          const hintedRunIds = windowLeaseHintRunIdsRef.current;
+          if (
+            hintedRunIds.size > 0 &&
+            !Array.from(hintedRunIds).every((runId) => pending.has(runId))
+          ) {
+            windowLeaseHintRunIdsRef.current = new Set();
+            setWindowLeaseHint(null);
+          }
+          // Keep previously recovered rows that are still orphaned and the
+          // rest of the hint on screen until this round's lookups replace them
+          // as a whole, so a routine refresh does not flash the warning away.
           setWindowLeaseRuns((current) =>
             current.filter((run) => pending.has(run.id)),
           );
         } else {
+          windowLeaseHintRunIdsRef.current = new Set();
           setWindowLeaseRuns([]);
           setWindowLeaseHint(null);
         }

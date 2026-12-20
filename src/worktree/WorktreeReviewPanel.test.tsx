@@ -71,6 +71,25 @@ const reviewWithDiff: WorktreeReview = {
   ],
 };
 
+function reviewWithAddText(
+  text: string,
+  worktreeId = review.worktree.id,
+): WorktreeReview {
+  return {
+    ...reviewWithDiff,
+    worktree: { ...reviewWithDiff.worktree, id: worktreeId },
+    files: reviewWithDiff.files.map((file) => ({
+      ...file,
+      hunks: file.hunks.map((hunk) => ({
+        ...hunk,
+        lines: hunk.lines.map((line) =>
+          line.kind === "add" ? { ...line, text } : line,
+        ),
+      })),
+    })),
+  };
+}
+
 const props = {
   project: { id: "project-1", name: "Data", path: "E:\\Data" },
   currentSession: {
@@ -668,5 +687,127 @@ describe("WorktreeReviewPanel", () => {
       "workflow_interject",
       expect.anything(),
     );
+  });
+
+  it("keeps the newest Diff Scope snapshot when an older scope response resolves late", async () => {
+    const loopReview = reviewWithAddText("Loop Checkpoint 的旧 diff");
+    const branchReview = reviewWithAddText("Branch vs Base 的最新 diff");
+    let resolveLoop!: (value: WorktreeReview) => void;
+    let resolveBranch!: (value: WorktreeReview) => void;
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "worktree_snapshot") {
+          const scope = (args?.scope ?? "") as string;
+          if (scope === "loopCheckpoint") {
+            return new Promise<WorktreeReview>((resolve) => {
+              resolveLoop = resolve;
+            });
+          }
+          if (scope === "branchBase") {
+            return new Promise<WorktreeReview>((resolve) => {
+              resolveBranch = resolve;
+            });
+          }
+        }
+        return Promise.resolve(reviewWithDiff);
+      },
+    );
+    render(<WorktreeReviewPanel {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: "打开/创建 Worktree" }));
+    await screen.findByRole("button", { name: /检查目标行/ });
+
+    // Both clicks land before the loading state disables the tabs, so the two
+    // worktree_snapshot requests are genuinely in flight together.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("tab", { name: "Loop Checkpoint" }));
+      fireEvent.click(screen.getByRole("tab", { name: "Branch vs Base" }));
+    });
+    await waitFor(() => expect(resolveLoop).toBeTypeOf("function"));
+    expect(resolveBranch).toBeTypeOf("function");
+
+    await act(async () => {
+      resolveBranch(branchReview);
+      await Promise.resolve();
+    });
+    expect(
+      await screen.findByRole("button", { name: /Branch vs Base 的最新 diff/ }),
+    ).toBeTruthy();
+
+    await act(async () => {
+      resolveLoop(loopReview);
+      await Promise.resolve();
+    });
+    expect(
+      screen.getByRole("button", { name: /Branch vs Base 的最新 diff/ }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /Loop Checkpoint 的旧 diff/ }),
+    ).toBeNull();
+  });
+
+  it("keeps the newest target when a previous openReview resolves after the target switched", async () => {
+    const oldReview = reviewWithAddText("旧 target 的 diff", "wt-old");
+    const newReview = reviewWithAddText("新 target 的 diff", "wt-new");
+    let resolveOld!: (value: WorktreeReview | null) => void;
+    let openOldCalled = false;
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "worktree_open_or_create") {
+          const taskId = (args?.taskId ?? "") as string;
+          if (taskId === "wt-old") {
+            openOldCalled = true;
+            return new Promise<WorktreeReview | null>((resolve) => {
+              resolveOld = resolve;
+            });
+          }
+          return Promise.resolve(newReview);
+        }
+        if (command === "bot_comms_list") {
+          return Promise.resolve({
+            revision: 1,
+            seq: 0,
+            comms: [],
+            policies: [],
+            runs: [],
+            leases: [],
+          });
+        }
+        return Promise.resolve(review);
+      },
+    );
+    const oldTarget: WorktreeReviewTarget = {
+      requestId: 61,
+      projectId: "project-1",
+      worktreeId: "wt-old",
+      path: "E:\\AgentTerm\\worktrees\\old",
+      branch: "feature/old",
+    };
+    const newTarget: WorktreeReviewTarget = {
+      requestId: 62,
+      projectId: "project-1",
+      worktreeId: "wt-new",
+      path: "E:\\AgentTerm\\worktrees\\new",
+      branch: "feature/new",
+    };
+    const { rerender } = render(
+      <WorktreeReviewPanel {...props} target={oldTarget} />,
+    );
+    await waitFor(() => expect(openOldCalled).toBe(true));
+
+    rerender(<WorktreeReviewPanel {...props} target={newTarget} />);
+    expect(
+      await screen.findByRole("button", { name: /新 target 的 diff/ }),
+    ).toBeTruthy();
+
+    await act(async () => {
+      resolveOld(oldReview);
+      await Promise.resolve();
+    });
+    expect(
+      screen.getByRole("button", { name: /新 target 的 diff/ }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /旧 target 的 diff/ }),
+    ).toBeNull();
   });
 });
