@@ -1,0 +1,738 @@
+//! Scheduled tasks and Autopilot rules: types and the Scheduler facade here,
+//! with cron math in `schedule`, run/Autopilot dispatch in `autopilot_dispatch`,
+//! journal storage in `storage`, and Tauri commands at the bottom.
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::projects::{ProjectStore, normalize_project_dir};
+
+pub(crate) const AUTOPILOT_TOOL_ID: &str = "autopilot";
+/// Generic scheduled-task IPC never reads or mutates Autopilot rules; those
+/// go through the dedicated autopilot_* commands only.
+const AUTOPILOT_GENERIC_REJECTION: &str =
+    "Autopilot 规则只能通过 Auto 规则台管理，通用定时任务接口不读写 Autopilot 规则";
+const STORE_BYTES: u64 = 1024 * 1024;
+const TASK_LIMIT: usize = 50;
+const RUN_LIMIT: usize = 10;
+const OUTPUT_LIMIT: usize = 12_000;
+const MIN_INTERVAL_MINUTES: u64 = 1;
+const MAX_INTERVAL_MINUTES: u64 = 10_080;
+pub(crate) const MIN_TIMEOUT_MINUTES: u64 = 1;
+pub(crate) const MAX_TIMEOUT_MINUTES: u64 = 180;
+pub(crate) const TEXT_LIMIT: usize = 2_000;
+const MODEL_LIMIT: usize = 120;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum ScheduleSpec {
+    Interval {
+        minutes: u64,
+    },
+    Daily {
+        hour: u8,
+        minute: u8,
+    },
+    Cron {
+        expression: String,
+    },
+    /// Reserved for a future Git hook/poller adapter. The generic event IPC
+    /// can route an event now, but no Git listener is installed yet.
+    GitEvent {
+        event: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScheduledTask {
+    pub id: String,
+    pub name: String,
+    pub project_path: String,
+    pub tool_id: String,
+    pub model: Option<String>,
+    pub prompt: String,
+    pub interval_minutes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<ScheduleSpec>,
+    pub timeout_minutes: u64,
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approval_pending: bool,
+    pub next_run_at_ms: u64,
+    pub runs: Vec<ScheduledRun>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScheduledRun {
+    pub started_at_ms: u64,
+    pub finished_at_ms: u64,
+    pub status: String,
+    pub exit_code: Option<i32>,
+    pub output: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScheduledTaskDraft {
+    pub name: String,
+    pub project_path: String,
+    pub tool_id: String,
+    pub model: Option<String>,
+    pub prompt: String,
+    pub schedule: ScheduleSpec,
+    pub timeout_minutes: u64,
+    pub enabled: bool,
+    #[serde(default)]
+    pub approval_pending: bool,
+    #[serde(default)]
+    pub source_session_id: Option<String>,
+}
+
+#[derive(Default)]
+pub struct Scheduler {
+    state: Arc<Mutex<SchedulerInner>>,
+}
+
+#[derive(Default)]
+struct SchedulerInner {
+    path: Option<PathBuf>,
+    tasks: Vec<ScheduledTask>,
+    running: bool,
+    /// Empty when idle; otherwise the task id currently executing.
+    running_task: String,
+    cancel: Arc<AtomicBool>,
+    /// Shared project registry used to re-check Autopilot rules at execution
+    /// time (the rule may have been saved before a project was removed).
+    projects: Option<ProjectStore>,
+    /// Frontend refresh callback, set once during app setup. The scheduler
+    /// stays free of Tauri types so its unit tests can run without an AppHandle.
+    notifier: Option<ChangeNotifier>,
+}
+
+type ChangeNotifier = Arc<dyn Fn() + Send + Sync>;
+
+fn notify_changed(notifier: Option<ChangeNotifier>) {
+    if let Some(notify) = notifier {
+        notify();
+    }
+}
+
+impl Scheduler {
+    pub fn handle(&self) -> Scheduler {
+        Scheduler {
+            state: Arc::clone(&self.state),
+        }
+    }
+
+    pub fn configure(&self, path: PathBuf) -> Result<(), String> {
+        let mut inner = self.lock()?;
+        if inner.path.is_some() {
+            return Err("定时任务存储已经配置，不能切换".into());
+        }
+        let parent = path
+            .parent()
+            .filter(|parent| parent.is_dir())
+            .ok_or_else(|| "定时任务存储父目录必须已经存在".to_string())?;
+        let parent = parent.canonicalize().map_err(storage_error)?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| "定时任务存储路径无效".to_string())?;
+        inner.path = Some(parent.join(name));
+        Ok(())
+    }
+
+    /// Registers the shared project store the ticker uses for execution-time
+    /// revalidation. Backend-only, fixed once during app setup.
+    pub fn attach_projects(&self, projects: ProjectStore) -> Result<(), String> {
+        let mut inner = self.lock()?;
+        if inner.projects.is_some() {
+            return Err("项目登记依赖已经配置，不能切换".into());
+        }
+        inner.projects = Some(projects);
+        Ok(())
+    }
+
+    /// Registers the frontend refresh callback that fires after a journal
+    /// change or a run start/finish. Backend-only, fixed once during setup.
+    pub fn attach_change_notifier(
+        &self,
+        notify: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(), String> {
+        let mut inner = self.lock()?;
+        if inner.notifier.is_some() {
+            return Err("定时任务变更通知已经配置，不能切换".into());
+        }
+        inner.notifier = Some(notify);
+        Ok(())
+    }
+
+    fn projects_handle(&self) -> Result<Option<ProjectStore>, String> {
+        Ok(self.lock()?.projects.clone())
+    }
+
+    pub fn list(&self) -> Result<Vec<ScheduledTask>, String> {
+        let mut inner = self.lock()?;
+        load_if_configured(&mut inner)?;
+        Ok(inner.tasks.clone())
+    }
+
+    /// Generic panel list: Autopilot rules never cross this surface.
+    pub fn list_generic(&self) -> Result<Vec<ScheduledTask>, String> {
+        Ok(self
+            .list()?
+            .into_iter()
+            .filter(|task| !is_autopilot_task(task))
+            .collect())
+    }
+
+    /// Task list and running marker read under one lock, so the panel never
+    /// shows a task list from one instant and a running flag from another.
+    pub fn snapshot(&self) -> Result<(Vec<ScheduledTask>, Option<String>), String> {
+        let mut inner = self.lock()?;
+        load_if_configured(&mut inner)?;
+        let running = if inner.running && !inner.running_task.is_empty() {
+            Some(inner.running_task.clone())
+        } else {
+            None
+        };
+        Ok((inner.tasks.clone(), running))
+    }
+
+    /// Generic panel snapshot with Autopilot rules and their run marker hidden.
+    pub fn snapshot_generic(&self) -> Result<(Vec<ScheduledTask>, Option<String>), String> {
+        let (tasks, running) = self.snapshot()?;
+        let tasks: Vec<ScheduledTask> = tasks
+            .into_iter()
+            .filter(|task| !is_autopilot_task(task))
+            .collect();
+        let running = running.filter(|id| tasks.iter().any(|task| &task.id == id));
+        Ok((tasks, running))
+    }
+
+    pub fn save(&self, draft: ScheduledTaskDraft) -> Result<ScheduledTask, String> {
+        let mut task = normalize_draft(draft, None)?;
+        let mut inner = self.lock()?;
+        load_if_configured(&mut inner)?;
+        if inner.tasks.len() >= TASK_LIMIT {
+            return Err(format!("定时任务最多 {TASK_LIMIT} 个"));
+        }
+        task.id = unique_id(&inner.tasks);
+        inner.tasks.insert(0, task.clone());
+        persist(&inner)?;
+        let notify = inner.notifier.clone();
+        drop(inner);
+        notify_changed(notify);
+        Ok(task)
+    }
+
+    pub fn update(&self, id: &str, draft: ScheduledTaskDraft) -> Result<ScheduledTask, String> {
+        let mut inner = self.lock()?;
+        load_if_configured(&mut inner)?;
+        let existing = inner
+            .tasks
+            .iter()
+            .find(|task| task.id == id)
+            .cloned()
+            .ok_or_else(|| "定时任务不存在".to_string())?;
+        let updated = normalize_draft(draft, Some(&existing))?;
+        let task = inner
+            .tasks
+            .iter_mut()
+            .find(|task| task.id == id)
+            .ok_or_else(|| "定时任务不存在".to_string())?;
+        *task = updated.clone();
+        persist(&inner)?;
+        let notify = inner.notifier.clone();
+        drop(inner);
+        notify_changed(notify);
+        Ok(updated)
+    }
+
+    pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<ScheduledTask, String> {
+        self.set_enabled_scoped(id, enabled, true)
+    }
+
+    /// Generic panel entry point: refuses Autopilot rules.
+    pub fn set_enabled_generic(&self, id: &str, enabled: bool) -> Result<ScheduledTask, String> {
+        self.set_enabled_scoped(id, enabled, false)
+    }
+
+    fn set_enabled_scoped(
+        &self,
+        id: &str,
+        enabled: bool,
+        allow_autopilot: bool,
+    ) -> Result<ScheduledTask, String> {
+        let mut inner = self.lock()?;
+        load_if_configured(&mut inner)?;
+        let task = inner
+            .tasks
+            .iter_mut()
+            .find(|task| task.id == id)
+            .ok_or_else(|| "定时任务不存在".to_string())?;
+        if !allow_autopilot && is_autopilot_task(task) {
+            return Err(AUTOPILOT_GENERIC_REJECTION.into());
+        }
+        task.enabled = enabled;
+        if enabled {
+            task.approval_pending = false;
+            task.next_run_at_ms = next_run(&effective_schedule(task), now_ms())?;
+        }
+        let saved = task.clone();
+        persist(&inner)?;
+        let notify = inner.notifier.clone();
+        drop(inner);
+        notify_changed(notify);
+        Ok(saved)
+    }
+
+    /// Generic panel entry point: refuses Autopilot rules.
+    pub fn remove_generic(&self, id: &str) -> Result<(), String> {
+        self.remove_scoped(id, false)
+    }
+
+    fn remove_scoped(&self, id: &str, allow_autopilot: bool) -> Result<(), String> {
+        let mut inner = self.lock()?;
+        load_if_configured(&mut inner)?;
+        if !allow_autopilot
+            && inner
+                .tasks
+                .iter()
+                .any(|task| task.id == id && is_autopilot_task(task))
+        {
+            return Err(AUTOPILOT_GENERIC_REJECTION.into());
+        }
+        let before = inner.tasks.len();
+        inner.tasks.retain(|task| task.id != id);
+        if inner.tasks.len() == before {
+            return Err("定时任务不存在".into());
+        }
+        persist(&inner)?;
+        let notify = inner.notifier.clone();
+        drop(inner);
+        notify_changed(notify);
+        Ok(())
+    }
+
+    /// Generic panel entry point: refuses Autopilot rules.
+    pub fn run_now_generic(&self, id: &str) -> Result<ScheduledTask, String> {
+        self.run_now_scoped(id, false)
+    }
+
+    fn run_now_scoped(&self, id: &str, allow_autopilot: bool) -> Result<ScheduledTask, String> {
+        let (task, notify) = {
+            let mut inner = self.lock()?;
+            load_if_configured(&mut inner)?;
+            if inner.running {
+                return Err("已有定时任务正在运行，请等待结束后再试".into());
+            }
+            let task = inner
+                .tasks
+                .iter()
+                .find(|task| task.id == id)
+                .cloned()
+                .ok_or_else(|| "定时任务不存在".to_string())?;
+            if !allow_autopilot && is_autopilot_task(&task) {
+                return Err(AUTOPILOT_GENERIC_REJECTION.into());
+            }
+            // "Agent 创建的任务必须由用户确认" is a product invariant, so the
+            // backend enforces it too: a disabled-by-default draft can never be
+            // run through IPC just because a caller skipped the panel button.
+            if task.approval_pending {
+                return Err("任务尚未确认启用，请先在面板中确认".into());
+            }
+            inner.running = true;
+            inner.running_task = task.id.clone();
+            inner.cancel = Arc::new(AtomicBool::new(false));
+            (task, inner.notifier.clone())
+        };
+        notify_changed(notify);
+        // Execute on a worker thread so the panel stays responsive and the run
+        // can be cancelled. A manual run never advances the schedule, so
+        // pressing "run now" shortly before the next slot does not swallow it.
+        let scheduler = self.handle();
+        let scheduled = task.clone();
+        let trigger_ms = now_ms();
+        let spawn = std::thread::Builder::new()
+            .name("agentterm-scheduled-run".into())
+            .spawn(move || {
+                let cancel = scheduler.cancel_flag();
+                let projects = scheduler.projects_handle().ok().flatten();
+                let run =
+                    execute_task_with_cancel(&scheduled, &cancel, trigger_ms, projects.as_ref());
+                scheduler.complete_run(&scheduled.id, run, false);
+            });
+        if let Err(error) = spawn {
+            self.complete_run(
+                &task.id,
+                failed_run(&format!("无法启动定时任务：{error}")),
+                false,
+            );
+            return Err(format!("无法启动定时任务：{error}"));
+        }
+        Ok(task)
+    }
+
+    /// Marks matching Git/event triggers due and wakes the same bounded
+    /// scheduler path from a worker thread.
+    pub fn trigger_event(&self, event: &str) -> Result<(), String> {
+        let event = clean_token(event, "事件名", 120)?;
+        let mut inner = self.lock()?;
+        load_if_configured(&mut inner)?;
+        let now = now_ms();
+        let mut changed = false;
+        for task in &mut inner.tasks {
+            if task.enabled
+                && !task.approval_pending
+                && !is_autopilot_task(task)
+                && matches!(effective_schedule(task), ScheduleSpec::GitEvent { event: ref configured } if configured == &event)
+            {
+                task.next_run_at_ms = now;
+                changed = true;
+            }
+        }
+        if changed {
+            persist(&inner)?;
+        }
+        let notify = if changed {
+            inner.notifier.clone()
+        } else {
+            None
+        };
+        drop(inner);
+        notify_changed(notify);
+        if changed {
+            let scheduler = self.handle();
+            std::thread::Builder::new()
+                .name("agentterm-event-tick".into())
+                .spawn(move || {
+                    if let Err(error) = scheduler.tick() {
+                        eprintln!("AgentTerm event trigger tick failed: {error}");
+                    }
+                })
+                .map_err(|error| format!("无法启动事件调度线程：{error}"))?;
+        }
+        Ok(())
+    }
+
+    pub fn tick(&self) -> Result<(), String> {
+        let projects = self.projects_handle()?;
+        self.tick_with(move |task, cancel, slot_at_ms| {
+            execute_task_with_cancel(task, cancel, slot_at_ms, projects.as_ref())
+        })
+    }
+
+    fn tick_with(
+        &self,
+        execute: impl FnOnce(&ScheduledTask, &AtomicBool, u64) -> ScheduledRun,
+    ) -> Result<(), String> {
+        let due = {
+            let mut inner = self.lock()?;
+            load_if_configured(&mut inner)?;
+            if inner.running {
+                return Ok(());
+            }
+            let now = now_ms();
+            let task_id = inner
+                .tasks
+                .iter()
+                .filter(|task| task.enabled && !task.approval_pending && task.next_run_at_ms <= now)
+                .min_by_key(|task| task.next_run_at_ms)
+                .map(|task| task.id.clone());
+            let Some(task_id) = task_id else {
+                return Ok(());
+            };
+            let task = inner
+                .tasks
+                .iter_mut()
+                .find(|task| task.id == task_id)
+                .ok_or_else(|| "定时任务不存在".to_string())?;
+            let schedule = effective_schedule(task);
+            // Advance durably before starting a process with external side
+            // effects. If the disk is unavailable, the task is not executed.
+            // A crash after this write can skip one occurrence, but can never
+            // execute the same occurrence every 30 seconds.
+            // The idempotency anchor is the slot that actually fired, captured
+            // before the schedule advances to the next occurrence.
+            let slot_at_ms = task.next_run_at_ms;
+            task.schedule = Some(schedule.clone());
+            task.next_run_at_ms = next_run(&schedule, now)?;
+            let task_to_run = task.clone();
+            persist(&inner)?;
+            inner.running = true;
+            inner.running_task = task_to_run.id.clone();
+            inner.cancel = Arc::new(AtomicBool::new(false));
+            (task_to_run, slot_at_ms, inner.notifier.clone())
+        };
+        let (task, slot_at_ms, notify) = due;
+        notify_changed(notify);
+        let cancel = self.cancel_flag();
+        // A scheduled run has already advanced its slot, so a cancelled or
+        // failed run is recorded but not retried in place.
+        let run = execute(&task, &cancel, slot_at_ms);
+        self.complete_run(&task.id, run, true);
+        Ok(())
+    }
+
+    fn cancel_flag(&self) -> Arc<AtomicBool> {
+        self.state
+            .lock()
+            .map(|inner| Arc::clone(&inner.cancel))
+            .unwrap_or_else(|_| Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Persist the finished run and clear the running marker, even when the
+    /// underlying call failed. Never leaves the scheduler stuck as "running".
+    fn complete_run(&self, task_id: &str, run: ScheduledRun, normalize_schedule: bool) {
+        let Ok(mut inner) = self.state.lock() else {
+            return;
+        };
+        let notify = inner.notifier.clone();
+        inner.running = false;
+        inner.running_task.clear();
+        if let Err(error) = load_if_configured(&mut inner) {
+            eprintln!("AgentTerm could not reload scheduled tasks after a run: {error}");
+        } else if let Some(current) = inner.tasks.iter_mut().find(|item| item.id == task_id) {
+            if normalize_schedule {
+                current.schedule = Some(effective_schedule(current));
+            }
+            current.runs.insert(0, run);
+            current.runs.truncate(RUN_LIMIT);
+            if let Err(error) = persist(&inner) {
+                eprintln!("AgentTerm could not persist a scheduled run result: {error}");
+            }
+        }
+        drop(inner);
+        notify_changed(notify);
+    }
+
+    /// Id of the task currently executing, or `None` when idle.
+    pub fn running_task(&self) -> Result<core::option::Option<String>, String> {
+        let mut inner = self.lock()?;
+        load_if_configured(&mut inner)?;
+        if inner.running && !inner.running_task.is_empty() {
+            Ok(Some(inner.running_task.clone()))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Generic panel view of the run marker: Autopilot ids stay private.
+    pub fn running_task_generic(&self) -> Result<core::option::Option<String>, String> {
+        let Some(id) = self.running_task()? else {
+            return Ok(None);
+        };
+        let generic = self
+            .list()?
+            .iter()
+            .any(|task| task.id == id && !is_autopilot_task(task));
+        Ok(generic.then_some(id))
+    }
+
+    /// Ask the specified running task to stop its process tree.
+    /// A stale request must not stop another task that has since started.
+    pub fn cancel_run(&self, task_id: &str) -> Result<bool, String> {
+        let inner = self.lock()?;
+        if !inner.running || inner.running_task != task_id {
+            return Ok(false);
+        }
+        inner.cancel.store(true, Ordering::SeqCst);
+        Ok(true)
+    }
+
+    /// Cancel any in-flight run and wait for its result to be persisted, so a
+    /// graceful exit never leaves a run unrecorded or a child process orphaned.
+    pub fn shutdown(&self, timeout: Duration) -> Result<(), String> {
+        {
+            let inner = self.lock()?;
+            if !inner.running {
+                return Ok(());
+            }
+            inner.cancel.store(true, Ordering::SeqCst);
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            {
+                let inner = self.lock()?;
+                if !inner.running {
+                    return Ok(());
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err("定时任务仍在运行，请稍后重试退出".into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, SchedulerInner>, String> {
+        self.state
+            .lock()
+            .map_err(|_| "定时任务暂时不可用，请重试".to_string())
+    }
+}
+
+fn load_if_configured(inner: &mut SchedulerInner) -> Result<(), String> {
+    let Some(path) = inner.path.clone() else {
+        return Ok(());
+    };
+    inner.tasks = read_store(&path)?;
+    Ok(())
+}
+
+fn persist(inner: &SchedulerInner) -> Result<(), String> {
+    let Some(path) = &inner.path else {
+        return Ok(());
+    };
+    write_store(path, &inner.tasks)
+}
+
+fn normalize_draft(
+    draft: ScheduledTaskDraft,
+    existing: Option<&ScheduledTask>,
+) -> Result<ScheduledTask, String> {
+    let name = clean_text(&draft.name, "任务名称", 80)?;
+    let prompt = clean_text(&draft.prompt, "任务指令", TEXT_LIMIT)?;
+    if prompt.starts_with('-') {
+        return Err("任务指令不能以命令选项符号 - 开头".into());
+    }
+    let model = match draft
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        Some(value) => Some(clean_token(value, "模型名称", MODEL_LIMIT)?),
+        None => None,
+    };
+    let source_session_id = match draft
+        .source_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(value) => Some(clean_token(value, "来源会话", 160)?),
+        None => existing.and_then(|task| task.source_session_id.clone()),
+    };
+    if !matches!(
+        draft.tool_id.as_str(),
+        "claude" | "codex" | "agy" | "autopilot"
+    ) {
+        return Err("请选择 Claude Code、Codex、Agy 或 Autopilot".into());
+    }
+    validate_schedule(&draft.schedule)?;
+    if draft.tool_id == AUTOPILOT_TOOL_ID
+        && matches!(&draft.schedule, ScheduleSpec::GitEvent { .. })
+    {
+        return Err("Autopilot 规则只支持 Interval、Daily 或 Cron 调度".into());
+    }
+    if !(MIN_TIMEOUT_MINUTES..=MAX_TIMEOUT_MINUTES).contains(&draft.timeout_minutes) {
+        return Err("单次超时需在 1 到 180 分钟之间".into());
+    }
+    let project = normalize_project_dir(&draft.project_path)?;
+    let now = now_ms();
+    // Keep an existing slot only when the schedule itself is unchanged, so a
+    // paused task still reports the time it will run at once enabled instead of
+    // "now". A changed schedule always gets a freshly computed slot.
+    let next = existing
+        .filter(|task| effective_schedule(task) == draft.schedule)
+        .map(|task| task.next_run_at_ms)
+        .map(Ok)
+        .unwrap_or_else(|| next_run(&draft.schedule, now))?;
+    let interval_minutes = match draft.schedule {
+        ScheduleSpec::Interval { minutes } => minutes,
+        ScheduleSpec::Daily { .. } => 1440,
+        ScheduleSpec::Cron { .. } | ScheduleSpec::GitEvent { .. } => 1,
+    };
+    Ok(ScheduledTask {
+        id: existing.map(|task| task.id.clone()).unwrap_or_default(),
+        name,
+        project_path: project.display().to_string(),
+        tool_id: draft.tool_id,
+        model,
+        prompt,
+        interval_minutes,
+        schedule: Some(draft.schedule),
+        timeout_minutes: draft.timeout_minutes,
+        enabled: draft.enabled,
+        approval_pending: draft.approval_pending,
+        next_run_at_ms: next,
+        runs: existing.map(|task| task.runs.clone()).unwrap_or_default(),
+        source_session_id,
+    })
+}
+
+pub(crate) use autopilot_dispatch::*;
+pub(crate) use schedule::*;
+pub(crate) use storage::*;
+
+#[cfg(test)]
+mod tests;
+
+#[tauri::command(async)]
+pub fn list_scheduled_tasks(
+    state: tauri::State<'_, Scheduler>,
+) -> Result<Vec<ScheduledTask>, String> {
+    state.list_generic()
+}
+
+#[tauri::command(async)]
+pub fn scheduled_tasks_snapshot(
+    state: tauri::State<'_, Scheduler>,
+) -> Result<(Vec<ScheduledTask>, Option<String>), String> {
+    state.snapshot_generic()
+}
+
+#[tauri::command(async)]
+pub fn set_scheduled_task_enabled(
+    state: tauri::State<'_, Scheduler>,
+    id: String,
+    enabled: bool,
+) -> Result<ScheduledTask, String> {
+    state.set_enabled_generic(&id, enabled)
+}
+
+#[tauri::command(async)]
+pub fn remove_scheduled_task(state: tauri::State<'_, Scheduler>, id: String) -> Result<(), String> {
+    state.remove_generic(&id)
+}
+
+/// Starts the run and returns immediately; the panel polls for progress and
+/// offers "停止运行" while the task is executing.
+#[tauri::command(async)]
+pub fn run_scheduled_task_now(
+    state: tauri::State<'_, Scheduler>,
+    id: String,
+) -> Result<ScheduledTask, String> {
+    state.run_now_generic(&id)
+}
+
+#[tauri::command(async)]
+pub fn scheduled_task_running(
+    state: tauri::State<'_, Scheduler>,
+) -> Result<core::option::Option<String>, String> {
+    state.running_task_generic()
+}
+
+#[tauri::command(async)]
+pub fn cancel_scheduled_task(
+    state: tauri::State<'_, Scheduler>,
+    id: String,
+) -> Result<bool, String> {
+    state.cancel_run(&id)
+}
+
+#[tauri::command(async)]
+pub fn trigger_scheduled_event(
+    state: tauri::State<'_, Scheduler>,
+    event: String,
+) -> Result<(), String> {
+    state.trigger_event(&event)
+}
