@@ -53,7 +53,8 @@ export function useWorktreeReviewPanel({
   // Three independent latest-request guards: a run lookup, an openReview
   // response and a Diff Scope snapshot must never cancel or accept each
   // other's stale results. Only the run lookup is invalidated by the target
-  // effect; openReview invalidates the scope guard when it starts a review.
+  // effect. openReview and selectScope replace the same displayed review, so
+  // each invalidates the other's guard when it starts.
   const runLookupGuard = useLatestRequestGuard();
   const openReviewGuard = useLatestRequestGuard();
   const scopeGuard = useLatestRequestGuard();
@@ -147,6 +148,10 @@ export function useWorktreeReviewPanel({
     setScope(nextScope);
     if (!review) return;
     const requestSeq = scopeGuard.begin();
+    // A review open still in flight belongs to the snapshot this scope switch
+    // replaces; an older openReview response must not overwrite the new scope
+    // or clear its loading state before the scope snapshot lands.
+    openReviewGuard.invalidate();
     setLoading(true);
     try {
       const updated = await invoke<WorktreeReview>("worktree_snapshot", {

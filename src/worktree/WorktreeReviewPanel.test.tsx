@@ -745,6 +745,137 @@ describe("WorktreeReviewPanel", () => {
     ).toBeNull();
   });
 
+  async function openReviewRacingScope() {
+    const initialReview = reviewWithAddText("初始 diff");
+    const staleRefreshReview = reviewWithAddText("刷新后的旧 diff");
+    const scopeReview = reviewWithAddText("Loop Checkpoint 的最新 diff");
+    let openCalls = 0;
+    let resolveRefresh!: (value: WorktreeReview | null) => void;
+    let resolveScope!: (value: WorktreeReview) => void;
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "worktree_open_or_create") {
+          openCalls += 1;
+          if (openCalls === 1) return Promise.resolve(initialReview);
+          return new Promise<WorktreeReview | null>((resolve) => {
+            resolveRefresh = resolve;
+          });
+        }
+        if (command === "worktree_snapshot") {
+          expect(args?.scope).toBe("loopCheckpoint");
+          return new Promise<WorktreeReview>((resolve) => {
+            resolveScope = resolve;
+          });
+        }
+        if (command === "bot_comms_list") {
+          return Promise.resolve({
+            revision: 1,
+            seq: 0,
+            comms: [],
+            policies: [],
+            runs: [],
+            leases: [],
+          });
+        }
+        return Promise.resolve(reviewWithDiff);
+      },
+    );
+    const target: WorktreeReviewTarget = {
+      requestId: 71,
+      projectId: "project-1",
+      worktreeId: "wt-race",
+      path: "E:\\AgentTerm\\worktrees\\race",
+      branch: "feature/race",
+    };
+    render(<WorktreeReviewPanel {...props} target={target} />);
+    expect(
+      await screen.findByRole("button", { name: /初始 diff/ }),
+    ).toBeTruthy();
+    // Both clicks land before the loading state disables the tabs, so the
+    // refresh's openReview and the new scope snapshot are genuinely in flight
+    // together and resolve out of order.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "刷新 Diff" }));
+      fireEvent.click(screen.getByRole("tab", { name: "Loop Checkpoint" }));
+    });
+    await waitFor(() => expect(resolveRefresh).toBeTypeOf("function"));
+    await waitFor(() => expect(resolveScope).toBeTypeOf("function"));
+    return { staleRefreshReview, scopeReview, resolveRefresh, resolveScope };
+  }
+
+  it("keeps the newest Diff Scope snapshot when an in-flight openReview resolves after it", async () => {
+    const { staleRefreshReview, scopeReview, resolveRefresh, resolveScope } =
+      await openReviewRacingScope();
+
+    await act(async () => {
+      resolveScope(scopeReview);
+      await Promise.resolve();
+    });
+    expect(
+      await screen.findByRole("button", {
+        name: /Loop Checkpoint 的最新 diff/,
+      }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "准备中…" })).toBeNull();
+
+    await act(async () => {
+      resolveRefresh(staleRefreshReview);
+      await Promise.resolve();
+    });
+    expect(
+      screen.getByRole("button", { name: /Loop Checkpoint 的最新 diff/ }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /刷新后的旧 diff/ }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "准备中…" })).toBeNull();
+  });
+
+  it("keeps loading until the newest Diff Scope snapshot lands when a superseded openReview resolves early", async () => {
+    const { staleRefreshReview, scopeReview, resolveRefresh, resolveScope } =
+      await openReviewRacingScope();
+
+    await act(async () => {
+      resolveRefresh(staleRefreshReview);
+      await Promise.resolve();
+    });
+    // The superseded openReview must neither replace the displayed review nor
+    // clear the loading guard owned by the in-flight scope snapshot.
+    expect(screen.getByRole("button", { name: "准备中…" })).toBeTruthy();
+    expect(
+      (
+        screen.getByRole("tab", {
+          name: "Loop Checkpoint",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    expect(
+      screen.queryByRole("button", { name: /刷新后的旧 diff/ }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: /初始 diff/ })).toBeTruthy();
+
+    await act(async () => {
+      resolveScope(scopeReview);
+      await Promise.resolve();
+    });
+    expect(
+      await screen.findByRole("button", {
+        name: /Loop Checkpoint 的最新 diff/,
+      }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "准备中…" })).toBeNull();
+    expect(
+      (
+        screen.getByRole("tab", {
+          name: "Loop Checkpoint",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
+    expect(
+      screen.queryByRole("button", { name: /刷新后的旧 diff/ }),
+    ).toBeNull();
+  });
+
   it("keeps the newest target when a previous openReview resolves after the target switched", async () => {
     const oldReview = reviewWithAddText("旧 target 的 diff", "wt-old");
     const newReview = reviewWithAddText("新 target 的 diff", "wt-new");
