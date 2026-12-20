@@ -177,7 +177,12 @@ pub(crate) fn parse_cron_field(
     Ok(CronField { values, wildcard })
 }
 
-pub(crate) fn parse_cron_number(value: &str, minimum: u32, maximum: u32, label: &str) -> Result<u32, String> {
+pub(crate) fn parse_cron_number(
+    value: &str,
+    minimum: u32,
+    maximum: u32,
+    label: &str,
+) -> Result<u32, String> {
     let value = value
         .parse::<u32>()
         .map_err(|_| format!("Cron {label}段必须是数字"))?;

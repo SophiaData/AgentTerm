@@ -204,7 +204,11 @@ pub(crate) fn board_snapshot() -> Result<agentterm_core::repository::BoardSnapsh
     .map_err(|error| format!("Autopilot 看板响应解析失败：{error}"))
 }
 
-pub(crate) fn pause_autopilot_run(run_id: &str, lease_epoch: u64, reason: &str) -> Result<(), String> {
+pub(crate) fn pause_autopilot_run(
+    run_id: &str,
+    lease_epoch: u64,
+    reason: &str,
+) -> Result<(), String> {
     crate::daemon_client::rpc_with_start(
         agentterm_core::protocol::WORKFLOW_PAUSE,
         serde_json::json!({

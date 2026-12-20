@@ -132,7 +132,11 @@ pub(crate) fn read_existing(path: &Path) -> Result<(u64, Vec<ScheduledTask>), St
 /// Rewrite the journal as a single canonical record after dropping a torn tail.
 /// The caller already holds the store lock; the damaged file is archived by
 /// `replace_and_archive` instead of being deleted.
-pub(crate) fn repair_store(path: &Path, revision: Option<u64>, tasks: &[ScheduledTask]) -> Result<(), String> {
+pub(crate) fn repair_store(
+    path: &Path,
+    revision: Option<u64>,
+    tasks: &[ScheduledTask],
+) -> Result<(), String> {
     let revision = revision.unwrap_or_default().max(1);
     let record = StoreRecord {
         schema: 1,
@@ -167,7 +171,10 @@ pub(crate) fn digest_matches(record: &StoreRecord) -> Result<bool, String> {
     Ok(record.sha256 == hash_with_approval_field(record.revision, &record.tasks)?)
 }
 
-pub(crate) fn hash_with_approval_field(revision: u64, tasks: &[ScheduledTask]) -> Result<String, String> {
+pub(crate) fn hash_with_approval_field(
+    revision: u64,
+    tasks: &[ScheduledTask],
+) -> Result<String, String> {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct ApprovalFieldTask<'a> {
