@@ -1,0 +1,114 @@
+/* Runtime telemetry status bar and inspector (v2 telemetry orchestration). */
+.at-statusbar .at-runtime-slots {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.at-statusbar .at-runtime-alert {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  max-width: 280px;
+  padding: 0 7px;
+  overflow: hidden;
+  border: var(--at-border-width) solid var(--at-status-warn);
+  border-radius: var(--at-radius-sm);
+  background: transparent;
+  color: var(--at-status-warn);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.at-statusbar .at-runtime-alert[data-state="QUOTA_EXHAUSTED"] {
+  border-color: var(--at-status-err);
+  color: var(--at-status-err);
+}
+.at-statusbar .at-runtime-countdown,
+.at-statusbar .at-runtime-count {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+.at-runtime-inspector-drawer {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.at-runtime-inspector {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 0 10px 14px;
+  overflow-y: auto;
+  color: var(--at-text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.at-runtime-inspector h3 {
+  margin: 10px 0 2px;
+  color: var(--at-text-primary);
+  font-size: 11px;
+  font-weight: 600;
+}
+.at-runtime-inspector-actions {
+  display: flex;
+  gap: 4px;
+}
+.at-runtime-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin: 6px 0 0;
+}
+.at-runtime-summary > div {
+  display: grid;
+  gap: 2px;
+  padding: 7px 8px;
+  border: var(--at-border-width) solid var(--at-border-subtle);
+  border-radius: var(--at-radius-md);
+  background: var(--at-surface);
+}
+.at-runtime-summary dt {
+  color: var(--at-text-tertiary);
+  font-size: 10px;
+}
+.at-runtime-summary dd {
+  margin: 0;
+  color: var(--at-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.at-runtime-workers,
+.at-runtime-limits {
+  display: grid;
+  gap: 6px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.at-runtime-workers li,
+.at-runtime-limits li {
+  display: grid;
+  gap: 2px;
+  padding: 7px 8px;
+  border: var(--at-border-width) solid var(--at-border-subtle);
+  border-radius: var(--at-radius-md);
+  background: var(--at-surface);
+}
+.at-runtime-limits li {
+  border-color: var(--at-status-warn);
+}
+.at-runtime-limits p,
+.at-runtime-empty {
+  margin: 0;
+  color: var(--at-text-secondary);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* Outline action that clears one provider's recorded backoff. */
+.at-runtime-limit-clear {
+  justify-self: start;
+  margin-top: 2px;
+}

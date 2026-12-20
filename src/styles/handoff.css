@@ -1,0 +1,92 @@
+/* Thread handoff panel (v2 telemetry orchestration). */
+.at-thread-handoff {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: var(--at-border-width) solid var(--at-border-subtle);
+}
+.at-handoff-heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.at-handoff-form {
+  display: grid;
+  gap: 6px;
+}
+.at-handoff-form label {
+  display: grid;
+  gap: 3px;
+  color: var(--at-text-tertiary);
+  font-size: 10px;
+}
+.at-handoff-form input,
+.at-handoff-form select,
+.at-handoff-form textarea {
+  min-height: 26px;
+  padding: 4px 6px;
+  border: var(--at-border-width) solid var(--at-border-subtle);
+  border-radius: var(--at-radius-sm);
+  background: var(--at-surface);
+  color: var(--at-text-primary);
+  font: inherit;
+  font-size: 11px;
+}
+.at-handoff-list {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.at-handoff-list li {
+  display: grid;
+  gap: 4px;
+  padding: 8px;
+  border: var(--at-border-width) solid var(--at-border-subtle);
+  border-radius: var(--at-radius-md);
+  background: var(--at-surface);
+}
+.at-handoff-list li > div:first-child {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* Shared description-list grid, scoped to handoff history entries. */
+.at-handoff-list dl {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+}
+.at-handoff-list dl > div {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 6px;
+}
+.at-handoff-list dt {
+  color: var(--at-text-tertiary);
+  font-size: 10px;
+}
+.at-handoff-list dd {
+  margin: 0;
+  color: var(--at-text-primary);
+  overflow-wrap: anywhere;
+}
+
+/* Copy-Markdown action and its inline outcome for each handoff entry. */
+.at-handoff-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.at-handoff-copy-status {
+  color: var(--at-text-tertiary);
+  font-size: 10px;
+  line-height: 1.4;
+}
+.at-handoff-copy-status.is-error {
+  color: var(--at-status-err);
+}

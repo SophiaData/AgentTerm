@@ -39,10 +39,12 @@ export default function AskOrchestrator({
   projects,
   onClose,
   onNotice,
+  onOpenBoard,
 }: {
   projects: OrchestratorProject[];
   onClose: () => void;
   onNotice?: (text: string) => void;
+  onOpenBoard?: (taskId: string) => void;
 }) {
   const [input, setInput] = useState("");
   const [runs, setRuns] = useState<OrchestratorRun[]>([]);
@@ -51,6 +53,7 @@ export default function AskOrchestrator({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [createdTaskId, setCreatedTaskId] = useState<string | null>(null);
   // One idempotency key / task id per parsed plan and draft. Retrying a failed
   // submit reuses it; only a new parse, an edit or a success rotates it.
   const draftRef = useRef<ExecutionDraft | null>(null);
@@ -81,6 +84,7 @@ export default function AskOrchestrator({
     setBusy(true);
     setError(null);
     setFeedback(null);
+    setCreatedTaskId(null);
     setPlan(null);
     setConfirmed(false);
     try {
@@ -127,6 +131,7 @@ export default function AskOrchestrator({
         if (!task) throw new Error("任务创建后未出现在看板快照中");
         const message = `已创建结构化任务「${task.title}」并写入看板 Todo；在 Board 挂载 Worktree 后即可派发有界运行`;
         setFeedback(message);
+        setCreatedTaskId(task.id);
         onNotice?.(message);
       } else if (plan.intent === "INTERJECT_RUN" && plan.interject) {
         await invoke("workflow_interject", {
@@ -196,6 +201,7 @@ export default function AskOrchestrator({
           onChange={(event) => {
             setInput(event.target.value);
             draftRef.current = null;
+            setCreatedTaskId(null);
           }}
           onKeyDown={(event) => {
             if (
@@ -232,6 +238,17 @@ export default function AskOrchestrator({
         {feedback ? (
           <div className="at-inline-feedback" role="status">
             {feedback}
+          </div>
+        ) : null}
+        {createdTaskId && onOpenBoard ? (
+          <div className="at-orchestrator-next">
+            <button
+              type="button"
+              className="at-subtle-button"
+              onClick={() => onOpenBoard(createdTaskId)}
+            >
+              前往 Board 挂载 Worktree
+            </button>
           </div>
         ) : null}
         {plan ? (

@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import RuntimeInspector from "./RuntimeInspector";
 import type { RuntimeStatus } from "./runtimeTypes";
+
+const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 
 const now = Date.now();
 
@@ -43,6 +46,9 @@ const status: RuntimeStatus = {
   queuedRuns: 4,
 };
 
+beforeEach(() => {
+  mocks.invoke.mockReset();
+});
 afterEach(() => cleanup());
 
 describe("RuntimeInspector", () => {
@@ -115,5 +121,51 @@ describe("RuntimeInspector", () => {
     );
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears a provider rate limit and refreshes the snapshot", async () => {
+    mocks.invoke.mockResolvedValue(true);
+    const refresh = vi.fn(async () => undefined);
+    const user = userEvent.setup();
+    render(
+      <RuntimeInspector
+        status={status}
+        error={null}
+        refresh={refresh}
+        onClose={() => {}}
+      />,
+    );
+    const clearButtons = screen.getAllByRole("button", { name: "清除限流" });
+    expect(clearButtons).toHaveLength(2);
+    expect(clearButtons[0].className).toContain("at-subtle-button");
+    expect(clearButtons[0].className).not.toContain("primary");
+
+    await user.click(clearButtons[0]);
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("runtime_clear_rate_limit", {
+        provider: "codex",
+      }),
+    );
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+  });
+
+  it("reports a failed clear without refreshing the snapshot", async () => {
+    mocks.invoke.mockRejectedValue(new Error("permission denied"));
+    const refresh = vi.fn(async () => undefined);
+    const user = userEvent.setup();
+    render(
+      <RuntimeInspector
+        status={status}
+        error={null}
+        refresh={refresh}
+        onClose={() => {}}
+      />,
+    );
+    await user.click(screen.getAllByRole("button", { name: "清除限流" })[0]);
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "permission denied",
+    );
+    expect(refresh).not.toHaveBeenCalled();
+    expect(screen.getByText("429 退避中")).toBeTruthy();
   });
 });
