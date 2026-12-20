@@ -1,0 +1,221 @@
+//! Recovery assessment and ledger phase coordination for a dispatched attempt.
+
+use crate::task_document::{AttemptState, Document, DocumentStore};
+use crate::task_ledger::{Ledger, Phase, Snapshot};
+use crate::task_process::{self, ProcessControl, ProcessObservation};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use super::model::{AttemptRecovery, Outcome, Plan, RecoveryObservation, RelayError, Ticket};
+use super::runner::{run_recorded_with_control_with_binaries, validate_plan};
+
+/// Read-only assessment for a restarted coordinator. It does not mutate the
+/// document or ledger and never treats a probe result as permission to retry.
+#[allow(dead_code)]
+pub(crate) fn assess_recovery(document: &Document) -> Vec<AttemptRecovery> {
+    document
+        .events
+        .iter()
+        .filter(|event| event.state == AttemptState::Running)
+        .map(|event| AttemptRecovery {
+            attempt_id: event.attempt_id.clone(),
+            step_id: event.step_id.clone(),
+            observation: match event.process_identity.as_ref() {
+                None => RecoveryObservation::LaunchUncertain,
+                Some(identity) => match task_process::observe_process(identity) {
+                    ProcessObservation::Exited => RecoveryObservation::Exited,
+                    ProcessObservation::Alive => RecoveryObservation::Alive,
+                    ProcessObservation::Reused => RecoveryObservation::Reused,
+                    ProcessObservation::Unknown => RecoveryObservation::Unknown,
+                },
+            },
+        })
+        .collect()
+}
+
+/// Explicit continuation entry point. The caller represents the human
+/// confirmation step; the backend re-probes immediately before the ledger CAS
+/// and only continues when every unfinished prior attempt is definitely gone.
+#[allow(dead_code, clippy::too_many_arguments)]
+pub(crate) fn resume_recorded_after_recovery(
+    ledger: &Ledger,
+    task_id: &str,
+    generation: u64,
+    expected_revision: u64,
+    new_owner: &str,
+    plan: &Plan,
+    store: &DocumentStore,
+    control: ProcessControl,
+) -> Result<Outcome, RelayError> {
+    validate_plan(plan)?;
+    let binaries = [plan.worker.resolve()?, plan.reviewer.resolve()?];
+    resume_recorded_after_recovery_with_binaries(
+        ledger,
+        task_id,
+        generation,
+        expected_revision,
+        new_owner,
+        plan,
+        store,
+        &binaries,
+        control,
+    )
+}
+
+#[allow(dead_code, clippy::too_many_arguments)]
+pub(super) fn resume_recorded_after_recovery_with_binaries(
+    ledger: &Ledger,
+    task_id: &str,
+    generation: u64,
+    expected_revision: u64,
+    new_owner: &str,
+    plan: &Plan,
+    store: &DocumentStore,
+    binaries: &[PathBuf; 2],
+    control: ProcessControl,
+) -> Result<Outcome, RelayError> {
+    let snapshot = ledger.snapshot().map_err(ledger_error)?;
+    let active = snapshot.active.as_ref().ok_or(RelayError::Stale)?;
+    if snapshot.generation != generation
+        || snapshot.revision != expected_revision
+        || active.task_id != task_id
+        || active.phase != Phase::RecoveryRequired
+        || active.project_id
+            != plan
+                .project_dir
+                .canonicalize()
+                .map_err(|_| RelayError::InvalidPlan)?
+                .to_string_lossy()
+    {
+        return Err(RelayError::Stale);
+    }
+    let document = store.snapshot().map_err(RelayError::Document)?;
+    let cwd = plan
+        .project_dir
+        .canonicalize()
+        .map_err(|_| RelayError::InvalidPlan)?;
+    if document.plan.task_id != task_id
+        || document.plan.generation != generation
+        || document.plan.project_id != cwd.to_string_lossy()
+        || document.plan.goal != plan.goal
+    {
+        return Err(RelayError::InvalidPlan);
+    }
+    let assessment = assess_recovery(&document);
+    if assessment.is_empty()
+        || assessment
+            .iter()
+            .any(|item| item.observation != RecoveryObservation::Exited)
+    {
+        return Err(RelayError::RecoveryNotSafe(format!(
+            "旧尝试仍需核实：{assessment:?}"
+        )));
+    }
+    let resumed = ledger
+        .resume_after_recovery(new_owner, task_id, generation, expected_revision)
+        .map_err(ledger_error)?;
+    let ticket = Ticket {
+        task_id: task_id.into(),
+        owner_id: new_owner.into(),
+        generation,
+        revision: resumed.revision,
+    };
+    run_recorded_with_control_with_binaries(ledger, &ticket, plan, store, binaries, control)
+}
+
+pub(super) fn phase(
+    ledger: &Ledger,
+    ticket: &Ticket,
+    current: &Snapshot,
+    next: Phase,
+) -> Result<Snapshot, RelayError> {
+    let mut lock_retries = 0;
+    loop {
+        match ledger.set_phase(
+            &ticket.owner_id,
+            &ticket.task_id,
+            ticket.generation,
+            current.revision,
+            next,
+        ) {
+            Err(crate::task_ledger::LedgerError::LockUnavailable) if lock_retries < 4 => {
+                // Only contention before a transaction may be retried. Never
+                // retry I/O with an unknown commit state, or a CLI invocation.
+                lock_retries += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result.map_err(ledger_error),
+        }
+    }
+}
+
+pub(super) fn phase_from_current(
+    ledger: &Ledger,
+    ticket: &Ticket,
+    next: Phase,
+) -> Result<Snapshot, RelayError> {
+    let current = ledger.snapshot().map_err(ledger_error)?;
+    let active = current.active.as_ref().ok_or(RelayError::Stale)?;
+    if current.generation != ticket.generation
+        || active.task_id != ticket.task_id
+        || active.owner_id != ticket.owner_id
+    {
+        return Err(RelayError::Stale);
+    }
+    phase(ledger, ticket, &current, next)
+}
+
+pub(super) fn recover_after_failure(
+    ledger: &Ledger,
+    ticket: &Ticket,
+    last: &Snapshot,
+) -> Result<(), crate::task_ledger::LedgerError> {
+    use crate::task_ledger::LedgerError;
+    for retry in 0..5 {
+        let result = (|| {
+            let current = ledger.snapshot()?;
+            let Some(active) = &current.active else {
+                return Ok(());
+            };
+            if current.generation != ticket.generation
+                || active.task_id != ticket.task_id
+                || active.owner_id != ticket.owner_id
+                || !matches!(
+                    active.phase,
+                    Phase::Running | Phase::Verifying | Phase::Pausing
+                )
+            {
+                return Ok(());
+            }
+            // Only our last state or one intervening stop/handoff belongs to
+            // this dispatch. Recovery followed by a new dispatch advances
+            // further; an old failure must never overwrite that new attempt.
+            let next_revision = last.revision.checked_add(1) == Some(current.revision);
+            if current != *last
+                && !(next_revision && matches!(active.phase, Phase::Pausing | Phase::Verifying))
+            {
+                return Ok(());
+            }
+            ledger
+                .set_phase(
+                    &ticket.owner_id,
+                    &ticket.task_id,
+                    ticket.generation,
+                    current.revision,
+                    Phase::RecoveryRequired,
+                )
+                .map(|_| ())
+        })();
+        match result {
+            Err(LedgerError::LockUnavailable | LedgerError::Stale) if retry < 4 => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+    unreachable!("bounded recovery attempts always return")
+}
+
+pub(super) fn ledger_error(error: crate::task_ledger::LedgerError) -> RelayError {
+    RelayError::Ledger(error.to_string())
+}
