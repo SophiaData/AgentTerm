@@ -108,6 +108,14 @@ fn make_draft(draft: AutopilotRuleDraft) -> Result<ScheduledTaskDraft, String> {
     })
 }
 
+fn find_rule(state: &Scheduler, id: &str) -> Result<ScheduledTask, String> {
+    state
+        .list()?
+        .into_iter()
+        .find(|task| task.id == id && task.tool_id == "autopilot")
+        .ok_or_else(|| "Autopilot 规则不存在".to_string())
+}
+
 #[tauri::command(async)]
 pub fn autopilot_list(state: State<'_, Scheduler>) -> Result<Vec<AutopilotRule>, String> {
     state
@@ -135,6 +143,7 @@ pub fn autopilot_update(
     id: String,
     draft: AutopilotRuleDraft,
 ) -> Result<AutopilotRule, String> {
+    find_rule(&state, &id)?;
     projects.with_registered_project(&draft.project_id, |_, _| Ok(()))?;
     to_rule(state.update(&id, make_draft(draft)?)?)
 }
@@ -145,6 +154,7 @@ pub fn autopilot_set_enabled(
     id: String,
     enabled: bool,
 ) -> Result<AutopilotRule, String> {
+    find_rule(&state, &id)?;
     to_rule(state.set_enabled(&id, enabled)?)
 }
 
@@ -153,11 +163,7 @@ pub fn autopilot_dry_run(
     state: State<'_, Scheduler>,
     id: String,
 ) -> Result<AutopilotDryRun, String> {
-    let task = state
-        .list()?
-        .into_iter()
-        .find(|task| task.id == id)
-        .ok_or("Autopilot 规则不存在")?;
+    let task = find_rule(&state, &id)?;
     let data = payload(&task)?;
     Ok(AutopilotDryRun {
         accepted: true,
@@ -167,4 +173,139 @@ pub fn autopilot_dry_run(
             data.max_loops, data.max_wall_secs
         ),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    fn rule_draft() -> AutopilotRuleDraft {
+        AutopilotRuleDraft {
+            name: "每日检查".into(),
+            project_id: "project-1".into(),
+            schedule: ScheduleSpec::Interval { minutes: 30 },
+            prompt: "检查并整理失败的测试".into(),
+            max_loops: 3,
+            max_wall_secs: 1800,
+            concurrency_limit: 1,
+            enabled: false,
+        }
+    }
+
+    fn scheduled_task(tool_id: &str, prompt: &str) -> ScheduledTask {
+        ScheduledTask {
+            id: "task-1".into(),
+            name: "每日检查".into(),
+            project_path: "project-1".into(),
+            tool_id: tool_id.into(),
+            model: None,
+            prompt: prompt.into(),
+            interval_minutes: 30,
+            schedule: Some(ScheduleSpec::Interval { minutes: 30 }),
+            timeout_minutes: 30,
+            enabled: false,
+            approval_pending: false,
+            next_run_at_ms: 1_700_000_000_000,
+            runs: vec![],
+            source_session_id: None,
+        }
+    }
+
+    #[test]
+    fn rule_draft_is_single_writer_and_bounded() {
+        let mut draft = rule_draft();
+        draft.concurrency_limit = 2;
+        assert!(make_draft(draft).unwrap_err().contains("并发上限为 1"));
+
+        for max_loops in [0, 9] {
+            let mut draft = rule_draft();
+            draft.max_loops = max_loops;
+            assert!(make_draft(draft).unwrap_err().contains("max_loops"));
+        }
+        for max_wall_secs in [59, 10_801] {
+            let mut draft = rule_draft();
+            draft.max_wall_secs = max_wall_secs;
+            assert!(make_draft(draft).unwrap_err().contains("max_wall_secs"));
+        }
+    }
+
+    #[test]
+    fn rule_draft_persists_payload_budget_and_schedule() {
+        let draft = make_draft(rule_draft()).unwrap();
+        assert_eq!(draft.tool_id, "autopilot");
+        assert_eq!(draft.project_path, "project-1");
+        assert_eq!(draft.timeout_minutes, 30);
+        assert!(!draft.enabled);
+        assert_eq!(draft.schedule, ScheduleSpec::Interval { minutes: 30 });
+        let payload: AutopilotPayload = serde_json::from_str(&draft.prompt).unwrap();
+        assert_eq!(payload.project_id, "project-1");
+        assert_eq!(payload.prompt, "检查并整理失败的测试");
+        assert_eq!(payload.max_loops, 3);
+        assert_eq!(payload.max_wall_secs, 1800);
+        assert_eq!(payload.concurrency_limit, 1);
+    }
+
+    #[test]
+    fn rule_view_exposes_last_run_status_and_idempotency_key() {
+        let prompt = make_draft(rule_draft()).unwrap().prompt;
+        let mut task = scheduled_task("autopilot", &prompt);
+        task.runs.push(ScheduledRun {
+            started_at_ms: 100,
+            finished_at_ms: 200,
+            status: "success".into(),
+            exit_code: Some(0),
+            output:
+                "Autopilot 已派发 workflow.dispatch，idempotencyKey=autopilot:task-1:1700000000000"
+                    .into(),
+        });
+        let rule = to_rule(task).unwrap();
+        assert_eq!(rule.id, "task-1");
+        assert_eq!(rule.last_run.as_ref().unwrap().status, "success");
+        assert_eq!(
+            rule.last_idempotency_key.as_deref(),
+            Some("autopilot:task-1:1700000000000")
+        );
+        assert_eq!(rule.max_loops, 3);
+        assert_eq!(rule.next_run_at_ms, 1_700_000_000_000);
+    }
+
+    #[test]
+    fn rule_view_rejects_tasks_from_other_tools() {
+        let error = to_rule(scheduled_task("claude", "{}")).unwrap_err();
+        assert!(error.contains("不是 Autopilot 规则"), "{error}");
+    }
+
+    #[test]
+    fn autopilot_run_rejects_invalid_payload_or_non_single_writer_before_dispatch() {
+        let cancel = AtomicBool::new(false);
+        let invalid = scheduled_task("autopilot", "{not-json}");
+        assert!(
+            run_autopilot(&invalid, &cancel)
+                .unwrap_err()
+                .contains("Autopilot 规则内容无效")
+        );
+
+        let payload = AutopilotPayload {
+            project_id: "project-1".into(),
+            prompt: "检查".into(),
+            max_loops: 3,
+            max_wall_secs: 1800,
+            concurrency_limit: 2,
+        };
+        let parallel = scheduled_task("autopilot", &serde_json::to_string(&payload).unwrap());
+        assert!(
+            run_autopilot(&parallel, &cancel)
+                .unwrap_err()
+                .contains("并发上限为 1")
+        );
+
+        let valid = scheduled_task("autopilot", &make_draft(rule_draft()).unwrap().prompt);
+        let cancelled = AtomicBool::new(true);
+        assert!(
+            run_autopilot(&valid, &cancelled)
+                .unwrap_err()
+                .contains("已取消")
+        );
+    }
 }

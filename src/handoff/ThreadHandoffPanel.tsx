@@ -113,6 +113,7 @@ export default function ThreadHandoffPanel({
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
       mountedRef.current = false;
     };

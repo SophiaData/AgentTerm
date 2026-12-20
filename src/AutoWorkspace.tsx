@@ -56,13 +56,18 @@ export default function AutoWorkspace({ projects }: { projects: Project[] }) {
     }
   }, []);
   useEffect(() => {
-    void load();
+    let disposed = false;
     let unlisten: (() => void) | undefined;
+    void load();
     const timer = window.setInterval(() => void load(), 15000);
-    void listen("workflow:changed", () => void load()).then((stop) => {
-      unlisten = stop;
+    void listen("workflow:changed", () => {
+      if (!disposed) void load();
+    }).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
     });
     return () => {
+      disposed = true;
       unlisten?.();
       window.clearInterval(timer);
     };

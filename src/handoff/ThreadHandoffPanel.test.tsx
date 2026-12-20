@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { StrictMode } from "react";
 import {
   cleanup,
   fireEvent,
@@ -113,7 +114,11 @@ describe("ThreadHandoffPanel", () => {
   it("copies a Markdown handoff summary for an audit entry", async () => {
     const user = userEvent.setup();
     mocks.writeText.mockResolvedValue(undefined);
-    render(<ThreadHandoffPanel runs={[{ id: "run-1", status: "RUNNING" }]} />);
+    render(
+      <StrictMode>
+        <ThreadHandoffPanel runs={[{ id: "run-1", status: "RUNNING" }]} />
+      </StrictMode>,
+    );
     await user.click(
       screen.getByRole("button", { name: "展开 Thread Handoff" }),
     );
