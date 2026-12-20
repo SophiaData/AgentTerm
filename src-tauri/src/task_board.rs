@@ -1,7 +1,9 @@
 use agentterm_core::automation::{
     ApprovalActionRequest, ApprovalDecisionRequest, ApprovalDecisionResult, ApprovalRequestResult,
     BotCommPolicy, BotCommPolicyUpdate, BotCommsQuery, BotCommsSnapshot, InboxSnapshot,
-    WorkflowDispatch, WorkflowDispatchResult, WorkflowInterjectRequest, WorkflowInterjectResult,
+    OrchestratorPlan, OrchestratorPlanRequest, RuntimeStatus, ThreadHandoff, ThreadHandoffList,
+    ThreadHandoffQuery, ThreadHandoffRequest, WorkflowDispatch, WorkflowDispatchResult,
+    WorkflowInterjectRequest, WorkflowInterjectResult,
 };
 use agentterm_core::repository::{
     AttemptRecord, BoardSnapshot, BoardTask, ReviewComment, TaskEvent, WorktreeRecord,
@@ -465,6 +467,46 @@ pub fn workflow_interject(
         agentterm_core::protocol::WORKFLOW_INTERJECT,
         serde_json::to_value(request).map_err(|error| error.to_string())?,
         "WorkflowInterject",
+    )
+}
+
+#[tauri::command(async)]
+pub fn runtime_status() -> Result<RuntimeStatus, String> {
+    automation_call(
+        agentterm_core::protocol::RUNTIME_STATUS,
+        serde_json::Value::Null,
+        "RuntimeStatus",
+    )
+}
+
+#[tauri::command(async)]
+pub fn thread_handoff_create(
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+    request: ThreadHandoffRequest,
+) -> Result<ThreadHandoff, String> {
+    ensure_run_project(&projects, &request.run_id)?;
+    automation_call(
+        agentterm_core::protocol::THREAD_HANDOFF,
+        serde_json::to_value(request).map_err(|error| error.to_string())?,
+        "ThreadHandoff",
+    )
+}
+
+#[tauri::command(async)]
+pub fn thread_handoff_list(query: ThreadHandoffQuery) -> Result<ThreadHandoffList, String> {
+    automation_call(
+        agentterm_core::protocol::THREAD_HANDOFF_LIST,
+        serde_json::to_value(query).map_err(|error| error.to_string())?,
+        "ThreadHandoffList",
+    )
+}
+
+#[tauri::command(async)]
+pub fn orchestrator_plan(request: OrchestratorPlanRequest) -> Result<OrchestratorPlan, String> {
+    automation_call(
+        agentterm_core::protocol::ORCHESTRATOR_PLAN,
+        serde_json::to_value(request).map_err(|error| error.to_string())?,
+        "OrchestratorPlan",
     )
 }
 

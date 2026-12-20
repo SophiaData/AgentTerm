@@ -58,6 +58,9 @@ import AppShell, {
 } from "./shell/AppShell";
 import RightDrawer from "./shell/RightDrawer";
 import { isImeComposing } from "./keyboard";
+import { useRuntimeStatus } from "./runtime/useRuntimeStatus";
+import RuntimeInspector from "./runtime/RuntimeInspector";
+import AskOrchestrator from "./orchestrator/AskOrchestrator";
 
 import { emptyPlan } from "./workbenchState";
 
@@ -67,6 +70,9 @@ function DesktopApp() {
   const launcher = useLauncher();
   const history = useSessionHistory();
   const updateRecovery = useUpdateRecovery();
+  const runtimeStatus = useRuntimeStatus();
+  const [runtimeInspectorOpen, setRuntimeInspectorOpen] = useState(false);
+  const [askOrchestratorOpen, setAskOrchestratorOpen] = useState(false);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [toolId, setToolId] = useState<string | null>(null);
   const [activeSpace, setActiveSpace] = useState<AppSpace>("threads");
@@ -566,9 +572,14 @@ function DesktopApp() {
     setWorktreeReturnsToBoard(false);
     setRemoteOpen(false);
     setBotCommsOpen(false);
+    setRuntimeInspectorOpen(false);
   }, []);
 
   const toggleRightDrawer = useCallback(() => {
+    if (runtimeInspectorOpen) {
+      setRuntimeInspectorOpen(false);
+      return;
+    }
     if (hasSidePanel) {
       closeAllRightPanels();
       return;
@@ -583,7 +594,13 @@ function DesktopApp() {
     setWorktreeOpen(true);
     setFilesOpen(false);
     setRemoteOpen(false);
-  }, [activeSpace, closeAllRightPanels, hasFileProject, hasSidePanel]);
+  }, [
+    activeSpace,
+    closeAllRightPanels,
+    hasFileProject,
+    hasSidePanel,
+    runtimeInspectorOpen,
+  ]);
 
   function openRemoteDrawer() {
     setRemoteOpen(true);
@@ -623,6 +640,23 @@ function DesktopApp() {
       keywords: "皮肤 外观",
       run: () => selectTheme(theme.id),
     })),
+    {
+      id: "runtime-inspector",
+      label: "运行态 Inspector · Worker 槽位与 Provider 限流",
+      detail: "查看活跃 Worker、429/配额退避倒计时",
+      keywords: "runtime status worker 429 quota 遥测 运行态",
+      run: () => {
+        closeAllRightPanels();
+        setRuntimeInspectorOpen(true);
+      },
+    },
+    {
+      id: "ask-orchestrator",
+      label: "Ask Orchestrator · 自然语言派发或插话",
+      detail: "解析为结构化任务派发，或对活跃 Run 安全插话",
+      keywords: "orchestrator 编排 插话 派发 ask",
+      run: () => setAskOrchestratorOpen(true),
+    },
     {
       id: "remote-pairing",
       label: "远程配对",
@@ -880,9 +914,43 @@ function DesktopApp() {
         ) : null
       }
       secondaryPanel={<BotCommsPanel />}
-      rightDrawerOpen={hasSidePanel || botCommsOpen}
+      rightDrawerOpen={hasSidePanel || botCommsOpen || runtimeInspectorOpen}
       onToggleRightDrawer={toggleRightDrawer}
       onCloseRightDrawer={closeAllRightPanels}
+      runtimeStatus={runtimeStatus.status}
+      runtimeError={runtimeStatus.error}
+      runtimeInspectorOpen={runtimeInspectorOpen}
+      onOpenRuntimeInspector={() => {
+        if (runtimeInspectorOpen) {
+          setRuntimeInspectorOpen(false);
+          return;
+        }
+        closeAllRightPanels();
+        setRuntimeInspectorOpen(true);
+      }}
+      inspector={
+        <RuntimeInspector
+          status={runtimeStatus.status}
+          error={runtimeStatus.error}
+          refresh={() => void runtimeStatus.refresh()}
+          onClose={() => setRuntimeInspectorOpen(false)}
+        />
+      }
+      askOrchestratorOpen={askOrchestratorOpen}
+      onOpenAskOrchestrator={() => setAskOrchestratorOpen(true)}
+      onCloseAskOrchestrator={() => setAskOrchestratorOpen(false)}
+      askOrchestrator={
+        askOrchestratorOpen ? (
+          <AskOrchestrator
+            projects={projects.projects.map((project) => ({
+              id: project.id,
+              name: project.name,
+            }))}
+            onClose={() => setAskOrchestratorOpen(false)}
+            onNotice={(text) => setTaskNotice(text)}
+          />
+        ) : null
+      }
       activeSessions={runningCount}
       daemonOnline={daemonOnline}
       onReconnect={reconnectRuntime}

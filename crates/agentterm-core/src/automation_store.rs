@@ -11,10 +11,13 @@ use crate::automation::{
     ApprovalAction, ApprovalActionRequest, ApprovalDecisionRequest, ApprovalDecisionResult,
     ApprovalRequestResult, ApprovalStatus, BotComm, BotCommDeliveryStatus, BotCommEdgeType,
     BotCommPolicy, BotCommPolicyUpdate, BotCommsQuery, BotCommsSnapshot, CoderResult, InboxItem,
-    InboxItemKind, InboxSnapshot, InterjectionMode, LeaseOwnerRole, ReviewerResult,
-    ThreadCheckpoint, WorkflowDispatch, WorkflowDispatchResult, WorkflowInterjectRequest,
-    WorkflowInterjectResult, WorkflowInterjection, WorkflowRun, WorkflowRunStatus,
-    WorkflowTransitionResult, WorktreeLease, WorktreeLeaseRequest, high_risk_action_type,
+    InboxItemKind, InboxSnapshot, InterjectionMode, LeaseOwnerRole, ProviderRateLimit,
+    ProviderRateLimitReport, RUNTIME_RATE_LIMIT_BACKOFF_BASE_MS, RUNTIME_RATE_LIMIT_BACKOFF_MAX_MS,
+    ReviewerResult, RuntimeStatus, RuntimeWorkerSlot, ThreadCheckpoint, ThreadHandoff,
+    ThreadHandoffList, ThreadHandoffQuery, ThreadHandoffRequest, WorkflowDispatch,
+    WorkflowDispatchResult, WorkflowInterjectRequest, WorkflowInterjectResult,
+    WorkflowInterjection, WorkflowRun, WorkflowRunStatus, WorkflowTransitionResult, WorktreeLease,
+    WorktreeLeaseRequest, high_risk_action_type, redact_sensitive_text,
 };
 use crate::repository::{RepositoryError, SqliteBoardRepository};
 
@@ -137,7 +140,19 @@ pub(crate) fn create_automation_schema(connection: &Connection) -> Result<(), Re
         CREATE INDEX IF NOT EXISTS workflow_approvals_status_idx
             ON workflow_approvals(status, requested_at DESC);
         CREATE INDEX IF NOT EXISTS workflow_interjections_run_idx
-            ON workflow_interjections(run_id, created_at ASC);",
+            ON workflow_interjections(run_id, created_at ASC);
+        CREATE TABLE IF NOT EXISTS runtime_provider_limits (
+            provider TEXT PRIMARY KEY,
+            state TEXT NOT NULL,
+            http_status INTEGER,
+            reason TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 1,
+            backoff_ms INTEGER NOT NULL,
+            retry_at INTEGER NOT NULL,
+            recorded_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS runtime_provider_limits_retry_idx
+            ON runtime_provider_limits(retry_at ASC);",
     )?;
     for (column, declaration) in [
         ("current_loop", "INTEGER NOT NULL DEFAULT 0"),
@@ -1104,6 +1119,423 @@ impl SqliteBoardRepository {
         })
     }
 
+    pub fn record_provider_rate_limit(
+        &self,
+        report: &ProviderRateLimitReport,
+    ) -> Result<ProviderRateLimit, RepositoryError> {
+        let provider = report.provider.trim();
+        validate_nonempty(provider, "provider")?;
+        let now = if report.now == 0 {
+            current_millis()
+        } else {
+            report.now
+        };
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let previous = tx
+            .query_row(
+                "SELECT attempts, retry_at FROM runtime_provider_limits WHERE provider = ?1",
+                params![provider],
+                |row| Ok((row.get::<_, i64>(0)? as u32, row.get::<_, i64>(1)? as u64)),
+            )
+            .optional()?;
+        let reason: String = redact_sensitive_text(report.reason.trim())
+            .chars()
+            .take(280)
+            .collect();
+        let lower_reason = reason.to_ascii_lowercase();
+        let quota = lower_reason.contains("quota") || lower_reason.contains("usage limit");
+        let state = if quota {
+            "QUOTA_EXHAUSTED"
+        } else {
+            "RATE_LIMITED"
+        };
+        let attempts = match previous {
+            Some((attempts, retry_at)) if retry_at > now => attempts.saturating_add(1),
+            _ => 1,
+        }
+        .max(1);
+        let exponent = attempts.saturating_sub(1).min(8);
+        let fallback = RUNTIME_RATE_LIMIT_BACKOFF_BASE_MS
+            .saturating_mul(1_u64 << exponent)
+            .min(RUNTIME_RATE_LIMIT_BACKOFF_MAX_MS);
+        let backoff_ms = report
+            .retry_after_ms
+            .filter(|value| *value >= 1_000)
+            .unwrap_or(fallback)
+            .min(RUNTIME_RATE_LIMIT_BACKOFF_MAX_MS);
+        let retry_at = now.saturating_add(backoff_ms);
+        tx.execute(
+            "INSERT INTO runtime_provider_limits
+                (provider, state, http_status, reason, attempts, backoff_ms, retry_at, recorded_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(provider) DO UPDATE SET
+                state = excluded.state, http_status = excluded.http_status, reason = excluded.reason,
+                attempts = excluded.attempts, backoff_ms = excluded.backoff_ms,
+                retry_at = excluded.retry_at, recorded_at = excluded.recorded_at",
+            params![
+                provider,
+                state,
+                report.http_status.map(i64::from),
+                reason,
+                attempts as i64,
+                backoff_ms as i64,
+                retry_at as i64,
+                now as i64,
+            ],
+        )?;
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(ProviderRateLimit {
+            provider: provider.to_owned(),
+            state: state.to_owned(),
+            http_status: report.http_status,
+            reason,
+            attempts,
+            backoff_ms,
+            retry_at,
+            recorded_at: now,
+        })
+    }
+
+    pub fn clear_provider_rate_limit(&self, provider: &str) -> Result<bool, RepositoryError> {
+        let provider = provider.trim();
+        validate_nonempty(provider, "provider")?;
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let removed = tx.execute(
+            "DELETE FROM runtime_provider_limits WHERE provider = ?1",
+            params![provider],
+        )? > 0;
+        if removed {
+            bump_revision(&tx)?;
+            tx.commit()?;
+        }
+        Ok(removed)
+    }
+
+    pub fn runtime_status_snapshot(
+        &self,
+        max_workers: u32,
+        now: u64,
+    ) -> Result<RuntimeStatus, RepositoryError> {
+        let revision = self.board_revision()?;
+        let connection = self.connection_guard()?;
+        let mut limits = {
+            let mut statement = connection.prepare(
+                "SELECT provider, state, http_status, reason, attempts, backoff_ms, retry_at, recorded_at
+                 FROM runtime_provider_limits ORDER BY retry_at ASC, provider ASC",
+            )?;
+            let mapped = statement.query_map([], |row| {
+                Ok(ProviderRateLimit {
+                    provider: row.get(0)?,
+                    state: row.get(1)?,
+                    http_status: row.get::<_, Option<i64>>(2)?.map(|value| value as u16),
+                    reason: row.get(3)?,
+                    attempts: row.get::<_, i64>(4)? as u32,
+                    backoff_ms: row.get::<_, i64>(5)? as u64,
+                    retry_at: row.get::<_, i64>(6)? as u64,
+                    recorded_at: row.get::<_, i64>(7)? as u64,
+                })
+            })?;
+            mapped.collect::<Result<Vec<_>, _>>()?
+        };
+        limits.retain(|limit| limit.retry_at > now);
+        let mut status = RuntimeStatus {
+            revision,
+            generated_at: now,
+            max_workers,
+            active_workers: 0,
+            workers: Vec::new(),
+            rate_limits: limits,
+            running_runs: 0,
+            paused_runs: 0,
+            waiting_approval_runs: 0,
+            queued_runs: 0,
+        };
+        let mut statement =
+            connection.prepare("SELECT status, COUNT(*) FROM workflow_runs GROUP BY status")?;
+        let counts = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u32))
+        })?;
+        for count in counts {
+            let (name, value) = count?;
+            match name.as_str() {
+                "RUNNING" => status.running_runs = value,
+                "PAUSED" | "INTERRUPTED" => status.paused_runs += value,
+                "WAITING_APPROVAL" => status.waiting_approval_runs = value,
+                "QUEUED" => status.queued_runs = value,
+                _ => {}
+            }
+        }
+        Ok(status)
+    }
+
+    pub fn runtime_status_with_workers(
+        &self,
+        max_workers: u32,
+        slots: Vec<RuntimeWorkerSlot>,
+        now: u64,
+    ) -> Result<RuntimeStatus, RepositoryError> {
+        let mut status = self.runtime_status_snapshot(max_workers, now)?;
+        status.active_workers = slots.len() as u32;
+        status.workers = slots;
+        Ok(status)
+    }
+
+    pub fn create_thread_handoff(
+        &self,
+        request: &ThreadHandoffRequest,
+    ) -> Result<(ThreadHandoff, bool), RepositoryError> {
+        let run_id = request.run_id.trim();
+        validate_nonempty(run_id, "run_id")?;
+        let idempotency = request.idempotency_key.trim();
+        validate_nonempty(idempotency, "idempotency_key")?;
+        let key = format!("handoff:{idempotency}");
+        let now = if request.now == 0 {
+            current_millis()
+        } else {
+            request.now
+        };
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let existing = tx
+            .query_row(
+                "SELECT comm_id, run_id, issue_id, from_actor, to_actor, edge_type, loop_index,
+                        delivery_status, idempotency_key, payload_json, created_at, delivered_at
+                 FROM bot_comms WHERE idempotency_key = ?1",
+                params![key],
+                read_comm,
+            )
+            .optional()?;
+        if let Some(existing) = existing {
+            if existing.run_id != run_id {
+                return Err(RepositoryError::Conflict(
+                    "Handoff 幂等键已用于其他运行".into(),
+                ));
+            }
+            return Ok((handoff_from_comm(existing)?, false));
+        }
+        let run = read_run(&tx, run_id)?
+            .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+        let task_title: String = tx
+            .query_row(
+                "SELECT title FROM tasks WHERE id = ?1",
+                params![run.task_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or_default();
+        let (worktree_id, worktree_path, branch) = match run.worktree_id.clone() {
+            Some(id) => match tx
+                .query_row(
+                    "SELECT id, path, branch FROM worktrees WHERE id = ?1",
+                    params![id],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    },
+                )
+                .optional()?
+            {
+                Some(found) => found,
+                None => (id, String::new(), String::new()),
+            },
+            None => (String::new(), String::new(), String::new()),
+        };
+        let checkpoint = tx
+            .query_row(
+                "SELECT git_ref, commit_sha FROM thread_checkpoints WHERE run_id = ?1
+                 ORDER BY loop_index DESC, turn_index DESC, created_at DESC LIMIT 1",
+                params![run_id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let mut reviewer_decision = None;
+        let mut reviewer_summary = None;
+        {
+            let mut statement = tx.prepare(
+                "SELECT payload_json FROM bot_comms WHERE run_id = ?1 AND edge_type = 'review_loop'
+                 ORDER BY created_at DESC, comm_id DESC LIMIT 20",
+            )?;
+            let mut rows = statement.query(params![run_id])?;
+            while let Some(row) = rows.next()? {
+                let payload: String = row.get(0)?;
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(&payload) else {
+                    continue;
+                };
+                let kind = value
+                    .get("kind")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                let is_review = kind.starts_with("review_")
+                    || matches!(kind, "request_changes" | "needs_human" | "circuit_breaker");
+                if is_review {
+                    reviewer_decision = Some(kind.to_owned());
+                    reviewer_summary = value
+                        .get("summary")
+                        .and_then(serde_json::Value::as_str)
+                        .map(|summary| redact_sensitive_text(summary).chars().take(600).collect());
+                    break;
+                }
+            }
+        }
+        let goal_source = if request.goal.trim().is_empty() {
+            task_title.clone()
+        } else {
+            request.goal.clone()
+        };
+        let goal: String = redact_sensitive_text(goal_source.trim())
+            .chars()
+            .take(400)
+            .collect();
+        let mut constraints: Vec<String> = Vec::new();
+        for constraint in &request.constraints {
+            let clean: String = redact_sensitive_text(constraint.trim())
+                .chars()
+                .take(240)
+                .collect();
+            if !clean.is_empty() && !constraints.contains(&clean) && constraints.len() < 20 {
+                constraints.push(clean);
+            }
+        }
+        let derived = [
+            format!(
+                "maxLoops={} currentLoop={}",
+                run.max_loops, run.current_loop
+            ),
+            format!(
+                "maxTurns={} currentTurns={}",
+                run.max_turns, run.current_turns
+            ),
+        ];
+        for item in derived {
+            if constraints.len() < 24 {
+                constraints.push(item);
+            }
+        }
+        let default_actor = |value: &str, fallback: &str| -> String {
+            let trimmed = value.trim();
+            let chosen = if trimmed.is_empty() {
+                fallback
+            } else {
+                trimmed
+            };
+            chosen.chars().take(64).collect()
+        };
+        let from_actor = default_actor(&request.from_actor, "CODER");
+        let to_actor = default_actor(&request.to_actor, "NEXT_THREAD");
+        let comm_id = format!("comm-{:016x}", stable_hash(&format!("{}:{}", key, now)));
+        let payload = ThreadHandoffPayload {
+            kind: "thread_handoff".into(),
+            task_title: task_title.clone(),
+            worktree_id: worktree_id.clone(),
+            worktree_path: worktree_path.clone(),
+            branch: branch.clone(),
+            checkpoint_ref: checkpoint.as_ref().map(|value| value.0.clone()),
+            checkpoint_commit: checkpoint.as_ref().map(|value| value.1.clone()),
+            reviewer_decision: reviewer_decision.clone(),
+            reviewer_summary: reviewer_summary.clone(),
+            goal: goal.clone(),
+            constraints: constraints.clone(),
+        };
+        let payload_json = serde_json::to_string(&payload).map_err(|error| {
+            RepositoryError::Invalid(format!("Handoff 载荷序列化失败：{error}"))
+        })?;
+        let comm = BotComm {
+            comm_id,
+            run_id: run.id.clone(),
+            issue_id: run.issue_id.clone(),
+            from_actor: from_actor.clone(),
+            to_actor: to_actor.clone(),
+            edge_type: BotCommEdgeType::Handoff,
+            loop_index: run.current_loop,
+            delivery_status: BotCommDeliveryStatus::Delivered,
+            idempotency_key: key,
+            payload_json,
+            created_at: now,
+            delivered_at: None,
+        };
+        let (comm, created) = insert_bot_comm(&tx, comm)?;
+        bump_revision(&tx)?;
+        tx.commit()?;
+        let handoff = ThreadHandoff {
+            handoff_id: comm.comm_id.clone(),
+            run_id: comm.run_id.clone(),
+            issue_id: comm.issue_id.clone(),
+            task_title,
+            worktree_id,
+            worktree_path,
+            branch,
+            checkpoint_ref: payload.checkpoint_ref,
+            checkpoint_commit: payload.checkpoint_commit,
+            reviewer_decision,
+            reviewer_summary,
+            goal,
+            constraints,
+            from_actor,
+            to_actor,
+            created_at: now,
+            comm,
+        };
+        Ok((handoff, created))
+    }
+
+    pub fn list_thread_handoffs(
+        &self,
+        query: &ThreadHandoffQuery,
+    ) -> Result<ThreadHandoffList, RepositoryError> {
+        let limit = query.limit.unwrap_or(50).clamp(1, 200) as i64;
+        let revision = self.board_revision()?;
+        let comms: Vec<BotComm> = if let Some(run_id) = query
+            .run_id
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            let connection = self.connection_guard()?;
+            let mut statement = connection.prepare(
+                "SELECT comm_id, run_id, issue_id, from_actor, to_actor, edge_type, loop_index,
+                        delivery_status, idempotency_key, payload_json, created_at, delivered_at
+                 FROM bot_comms WHERE edge_type = 'handoff' AND run_id = ?1
+                 ORDER BY created_at DESC, comm_id DESC LIMIT ?2",
+            )?;
+            let mapped = statement.query_map(params![run_id, limit], read_comm)?;
+            mapped.collect::<Result<Vec<_>, _>>()?
+        } else {
+            let connection = self.connection_guard()?;
+            let mut statement = connection.prepare(
+                "SELECT comm_id, run_id, issue_id, from_actor, to_actor, edge_type, loop_index,
+                        delivery_status, idempotency_key, payload_json, created_at, delivered_at
+                 FROM bot_comms WHERE edge_type = 'handoff'
+                 ORDER BY created_at DESC, comm_id DESC LIMIT ?1",
+            )?;
+            let mapped = statement.query_map(params![limit], read_comm)?;
+            mapped.collect::<Result<Vec<_>, _>>()?
+        };
+        let mut items = Vec::with_capacity(comms.len());
+        for comm in comms {
+            // Workflow dispatch also uses the Handoff edge type; only the
+            // structured `thread_handoff` payloads belong in this history.
+            let is_thread_handoff = serde_json::from_str::<serde_json::Value>(&comm.payload_json)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("kind")
+                        .and_then(|kind| kind.as_str())
+                        .map(str::to_owned)
+                })
+                .as_deref()
+                == Some("thread_handoff");
+            if !is_thread_handoff {
+                continue;
+            }
+            items.push(handoff_from_comm(comm)?);
+        }
+        Ok(ThreadHandoffList { revision, items })
+    }
     pub fn inbox_snapshot(&self) -> Result<InboxSnapshot, RepositoryError> {
         let connection = self.connection_guard()?;
         let approvals = {
@@ -2354,6 +2786,51 @@ fn system_comm(
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadHandoffPayload {
+    #[serde(default)]
+    kind: String,
+    task_title: String,
+    worktree_id: String,
+    worktree_path: String,
+    branch: String,
+    #[serde(default)]
+    checkpoint_ref: Option<String>,
+    #[serde(default)]
+    checkpoint_commit: Option<String>,
+    #[serde(default)]
+    reviewer_decision: Option<String>,
+    #[serde(default)]
+    reviewer_summary: Option<String>,
+    goal: String,
+    #[serde(default)]
+    constraints: Vec<String>,
+}
+
+fn handoff_from_comm(comm: BotComm) -> Result<ThreadHandoff, RepositoryError> {
+    let payload: ThreadHandoffPayload = serde_json::from_str(&comm.payload_json)
+        .map_err(|error| RepositoryError::Invalid(format!("Handoff 载荷无法解析：{error}")))?;
+    Ok(ThreadHandoff {
+        handoff_id: comm.comm_id.clone(),
+        run_id: comm.run_id.clone(),
+        issue_id: comm.issue_id.clone(),
+        task_title: payload.task_title,
+        worktree_id: payload.worktree_id,
+        worktree_path: payload.worktree_path,
+        branch: payload.branch,
+        checkpoint_ref: payload.checkpoint_ref,
+        checkpoint_commit: payload.checkpoint_commit,
+        reviewer_decision: payload.reviewer_decision,
+        reviewer_summary: payload.reviewer_summary,
+        goal: payload.goal,
+        constraints: payload.constraints,
+        from_actor: comm.from_actor.clone(),
+        to_actor: comm.to_actor.clone(),
+        created_at: comm.created_at,
+        comm,
+    })
+}
 pub fn sanitize_payload_json(payload: &str) -> Result<String, RepositoryError> {
     let value: serde_json::Value = serde_json::from_str(payload)
         .unwrap_or_else(|_| serde_json::Value::String(payload.to_owned()));
@@ -3494,5 +3971,126 @@ mod tests {
         );
         assert_eq!(reviewed.run.status, WorkflowRunStatus::Paused);
         assert_eq!(reviewed.run.pause_reason.as_deref(), Some("MAX_WALL_SECS"));
+    }
+
+    #[test]
+    fn provider_rate_limit_backs_off_and_clears() {
+        let fixture = Fixture::new("rate-limit");
+        let report = ProviderRateLimitReport {
+            provider: "codex".into(),
+            http_status: Some(429),
+            reason: "429 too many requests".into(),
+            retry_after_ms: None,
+            now: 1_000,
+        };
+        let first = fixture
+            .repository
+            .record_provider_rate_limit(&report)
+            .unwrap();
+        assert_eq!(first.state, "RATE_LIMITED");
+        assert_eq!(first.attempts, 1);
+        assert_eq!(first.retry_at, 1_000 + RUNTIME_RATE_LIMIT_BACKOFF_BASE_MS);
+        let status = fixture
+            .repository
+            .runtime_status_snapshot(2, 5_000)
+            .unwrap();
+        assert_eq!(status.max_workers, 2);
+        assert_eq!(status.rate_limits.len(), 1);
+        let second = fixture
+            .repository
+            .record_provider_rate_limit(&ProviderRateLimitReport {
+                now: 5_000,
+                ..report
+            })
+            .unwrap();
+        assert_eq!(second.attempts, 2);
+        assert!(second.backoff_ms > first.backoff_ms);
+        assert!(
+            fixture
+                .repository
+                .clear_provider_rate_limit("codex")
+                .unwrap()
+        );
+        assert!(
+            fixture
+                .repository
+                .runtime_status_snapshot(2, 6_000)
+                .unwrap()
+                .rate_limits
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn thread_handoff_uses_checkpoint_review_and_idempotency() {
+        let fixture = Fixture::new("thread-handoff");
+        let dispatch = fixture.dispatch("daemon-a", 3, 1_000);
+        let coder = fixture.coder(&dispatch.run.id, dispatch.lease.lease_epoch, "diff", 1_100);
+        let _reviewed = fixture.review(
+            &dispatch.run.id,
+            coder.lease.lease_epoch,
+            crate::automation::ReviewDecision::RequestChanges,
+            1_200,
+        );
+        let request = ThreadHandoffRequest {
+            run_id: dispatch.run.id.clone(),
+            from_actor: String::new(),
+            to_actor: String::new(),
+            goal: String::new(),
+            constraints: vec![
+                "必须保留现有人工审批".into(),
+                "OPENAI_API_KEY=sk-test-secret-value".into(),
+            ],
+            idempotency_key: "handoff-1".into(),
+            now: 1_300,
+        };
+        let (handoff, created) = fixture.repository.create_thread_handoff(&request).unwrap();
+        assert!(created);
+        assert_eq!(handoff.task_title, "自动流转");
+        assert_eq!(handoff.goal, "自动流转");
+        assert_eq!(handoff.from_actor, "CODER");
+        assert_eq!(handoff.to_actor, "NEXT_THREAD");
+        assert_eq!(handoff.branch, "agentterm/task-1");
+        assert_eq!(handoff.worktree_id, "worktree-1");
+        assert_eq!(
+            handoff.checkpoint_ref.as_deref(),
+            Some("refs/agentterm/checkpoints/thread-1/loop-1")
+        );
+        assert_eq!(handoff.checkpoint_commit.as_deref(), Some("commit-diff"));
+        assert_eq!(
+            handoff.reviewer_decision.as_deref(),
+            Some("request_changes")
+        );
+        assert_eq!(handoff.reviewer_summary.as_deref(), Some("review"));
+        assert!(
+            handoff
+                .constraints
+                .iter()
+                .any(|item| item.contains("[REDACTED]"))
+        );
+        assert!(!handoff.comm.payload_json.contains("sk-test-secret-value"));
+        let (duplicate, created_again) =
+            fixture.repository.create_thread_handoff(&request).unwrap();
+        assert!(!created_again);
+        assert_eq!(duplicate.handoff_id, handoff.handoff_id);
+        let listed = fixture
+            .repository
+            .list_thread_handoffs(&ThreadHandoffQuery {
+                run_id: Some(dispatch.run.id.clone()),
+                limit: None,
+            })
+            .unwrap();
+        assert_eq!(listed.items.len(), 1);
+        assert_eq!(listed.items[0].handoff_id, handoff.handoff_id);
+        let snapshot = fixture
+            .repository
+            .list_bot_comms(&BotCommsQuery::default())
+            .unwrap();
+        assert!(
+            snapshot
+                .comms
+                .iter()
+                .any(|comm| comm.edge_type == BotCommEdgeType::Handoff)
+        );
     }
 }

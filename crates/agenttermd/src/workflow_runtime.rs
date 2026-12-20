@@ -8,8 +8,9 @@ use std::thread;
 use std::time::Duration;
 
 use agentterm_core::automation::{
-    ApprovalActionRequest, CoderResult, ReviewDecision, ReviewerResult, WorkflowDispatchResult,
-    WorkflowRun, high_risk_action_type,
+    ApprovalActionRequest, CoderResult, ProviderRateLimitReport, RUNTIME_RATE_LIMIT_RETRY_ATTEMPTS,
+    ReviewDecision, ReviewerResult, WorkflowDispatchResult, WorkflowRun, detect_rate_limit,
+    high_risk_action_type,
 };
 use agentterm_core::protocol::{self, RpcError};
 use serde::Deserialize;
@@ -262,6 +263,7 @@ fn drive_run(
     let mut loop_index = context.loop_index;
     let mut lease_epoch = context.lease_epoch;
     let mut child = first_child;
+    let mut rate_limit_attempts = 0_u32;
     let wall_deadline = context
         .started_at
         .saturating_add(context.max_wall_secs.saturating_mul(1_000));
@@ -296,6 +298,68 @@ fn drive_run(
             read_bounded_tail(&stderr_path, DIAGNOSTIC_LIMIT).unwrap_or_default()
         };
         let _ = fs::remove_file(&stderr_path);
+        if !status.success()
+            && let Some((http_status, quota)) = detect_rate_limit(&stderr_tail)
+        {
+            let reported = context
+                .service
+                .report_provider_rate_limit(ProviderRateLimitReport {
+                    provider: provider_label("coder"),
+                    http_status,
+                    reason: stderr_tail.chars().take(280).collect(),
+                    retry_after_ms: parse_retry_after_ms(&stderr_tail),
+                    now: 0,
+                });
+            if quota {
+                pause(&context, lease_epoch, "PROVIDER_QUOTA_EXHAUSTED");
+                return;
+            }
+            if let Ok(limit) = reported
+                && rate_limit_attempts < RUNTIME_RATE_LIMIT_RETRY_ATTEMPTS
+            {
+                let wait = limit.retry_at.saturating_sub(now_millis());
+                if wait > 0 {
+                    thread::sleep(Duration::from_millis(wait));
+                }
+                rate_limit_attempts += 1;
+                match spawn_coder(&context, loop_index, lease_epoch, None, None) {
+                    Ok(spawned) => {
+                        if let Err(error) = context.service.attach_lease_child(
+                            context.worktree_id.clone(),
+                            context.run_id.clone(),
+                            lease_epoch,
+                            spawned.child.pid(),
+                            spawned.child.start_ts(),
+                        ) {
+                            eprintln!(
+                                "AgentTerm coder respawn lease attach failed: {}",
+                                error.code
+                            );
+                            pause(&context, lease_epoch, "LEASE_ATTACH_FAILED");
+                            return;
+                        }
+                        stderr_path = spawned.stderr_path;
+                        gate = spawned.gate;
+                        child = Arc::new(Mutex::new(spawned.child));
+                        context.service.register_worker(
+                            worker_key(&context, loop_index, lease_epoch, "coder"),
+                            Arc::clone(&child),
+                        );
+                        continue;
+                    }
+                    Err(_) => {
+                        pause(&context, lease_epoch, "CODER_START_FAILED");
+                        return;
+                    }
+                }
+            }
+        }
+        if status.success() && rate_limit_attempts > 0 {
+            rate_limit_attempts = 0;
+            let _ = context
+                .service
+                .clear_provider_rate_limit(provider_label("coder"));
+        }
         if let Err(error) = context.service.assert_worktree_lease(
             context.worktree_id.clone(),
             context.run_id.clone(),
@@ -414,6 +478,7 @@ fn run_reviewer_loop(
         stderr: Vec::new(),
     };
     let mut repair_attempts = 0_u32;
+    let mut reviewer_rate_limit_attempts = 0_u32;
     loop {
         let output_path =
             reviewer_output_path(&context.run_id, loop_index, lease_epoch, repair_attempts)?;
@@ -465,6 +530,38 @@ fn run_reviewer_loop(
         } else {
             format!("exit={}; {}", status.code().unwrap_or(-1), stderr.trim())
         };
+        if status.success() && reviewer_rate_limit_attempts > 0 {
+            reviewer_rate_limit_attempts = 0;
+            let _ = context
+                .service
+                .clear_provider_rate_limit(provider_label("reviewer"));
+        }
+        if !status.success()
+            && let Some((http_status, quota)) = detect_rate_limit(&stderr)
+        {
+            let reported = context
+                .service
+                .report_provider_rate_limit(ProviderRateLimitReport {
+                    provider: provider_label("reviewer"),
+                    http_status,
+                    reason: stderr.chars().take(280).collect(),
+                    retry_after_ms: parse_retry_after_ms(&stderr),
+                    now: 0,
+                });
+            if quota {
+                return Err("PROVIDER_QUOTA_EXHAUSTED".into());
+            }
+            if let Ok(limit) = reported
+                && reviewer_rate_limit_attempts < RUNTIME_RATE_LIMIT_RETRY_ATTEMPTS
+            {
+                let wait = limit.retry_at.saturating_sub(now_millis());
+                if wait > 0 {
+                    thread::sleep(Duration::from_millis(wait));
+                }
+                reviewer_rate_limit_attempts += 1;
+                continue;
+            }
+        }
         let output = read_bounded_tail(&output_path, REVIEW_OUTPUT_LIMIT)?;
         let parsed = if status.success() {
             parse_review_envelope(&output)
@@ -1265,6 +1362,38 @@ fn truncate_chars(value: &str, limit: usize) -> String {
     value.chars().take(limit).collect()
 }
 
+fn provider_label(role: &str) -> String {
+    let upper = role.to_ascii_uppercase();
+    let binary = std::env::var_os(format!("AGENTTERM_{upper}_BIN"))
+        .or_else(|| std::env::var_os("AGENTTERM_CODER_BIN"))
+        .unwrap_or_else(|| "codex".into());
+    let stem = Path::new(&binary)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.trim().is_empty())
+        .unwrap_or("provider");
+    stem.to_ascii_lowercase().chars().take(40).collect()
+}
+
+fn parse_retry_after_ms(stderr: &str) -> Option<u64> {
+    let lower = stderr.to_ascii_lowercase();
+    for marker in ["retry-after", "retry_after", "retry after", "try again in"] {
+        let Some((_, tail)) = lower.split_once(marker) else {
+            continue;
+        };
+        let digits: String = tail
+            .chars()
+            .skip_while(|ch| !ch.is_ascii_digit())
+            .take_while(|ch| ch.is_ascii_digit())
+            .collect();
+        let seconds = digits.parse::<u64>().unwrap_or(0);
+        if seconds > 0 {
+            return Some(seconds.saturating_mul(1_000));
+        }
+    }
+    None
+}
+
 fn now_millis() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1275,8 +1404,8 @@ fn now_millis() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        REVIEW_OUTPUT_LIMIT, now_millis, parse_review_envelope, read_bounded_tail,
-        read_gate_request,
+        REVIEW_OUTPUT_LIMIT, now_millis, parse_retry_after_ms, parse_review_envelope,
+        read_bounded_tail, read_gate_request,
     };
     use agentterm_core::automation::{InterjectionMode, ReviewDecision, WorkflowInterjectRequest};
     use agentterm_core::protocol::{self, RpcRequest};
@@ -1285,6 +1414,19 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn retry_after_header_seconds_are_parsed_into_milliseconds() {
+        assert_eq!(
+            parse_retry_after_ms("HTTP 429 retry-after: 12"),
+            Some(12_000)
+        );
+        assert_eq!(
+            parse_retry_after_ms("rate limit; try again in 45 seconds"),
+            Some(45_000)
+        );
+        assert_eq!(parse_retry_after_ms("429 too many requests"), None);
+    }
 
     #[test]
     fn reviewer_output_requires_a_strong_decision_and_summary() {

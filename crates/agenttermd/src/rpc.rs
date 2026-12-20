@@ -16,9 +16,11 @@ use agentterm_core::automation::{
     ApprovalActionRequest, ApprovalDecisionRequest, ApprovalDecisionResult, ApprovalRequestResult,
     ApprovalStatus, BotComm, BotCommPolicy, BotCommPolicyUpdate, BotCommsQuery, BotCommsSnapshot,
     CoderResult, InboxSnapshot, InterjectionMode, LEASE_HEARTBEAT_SECS, LEASE_TTL_SECS,
-    MAX_ACTIVE_WORKERS_DEFAULT, ReviewerResult, WorkflowDispatch, WorkflowDispatchResult,
-    WorkflowInterjectRequest, WorkflowInterjectResult, WorkflowInterjection, WorkflowRunStatus,
-    WorkflowTransitionResult,
+    MAX_ACTIVE_WORKERS_DEFAULT, OrchestratorPlan, OrchestratorPlanRequest, ProviderRateLimit,
+    ProviderRateLimitReport, ReviewerResult, RuntimeStatus, RuntimeWorkerSlot, ThreadHandoff,
+    ThreadHandoffList, ThreadHandoffQuery, ThreadHandoffRequest, WorkflowDispatch,
+    WorkflowDispatchResult, WorkflowInterjectRequest, WorkflowInterjectResult,
+    WorkflowInterjection, WorkflowRunStatus, WorkflowTransitionResult, plan_orchestrator,
 };
 use agentterm_core::limits::{MAX_APPROVALS, MAX_CONNECTIONS, MAX_SESSIONS};
 use agentterm_core::model::{
@@ -58,6 +60,7 @@ enum ChangeKind {
     None,
     Board,
     Workflow,
+    Runtime,
 }
 
 pub struct BoardState {
@@ -107,6 +110,21 @@ impl BoardService {
         daemon_instance_id: &str,
     ) -> Result<Self, RepositoryError> {
         Self::open_with_runtime(database_path, legacy_path, daemon_instance_id, false)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_for_test_with_runtime(
+        database_path: &Path,
+        legacy_path: &Path,
+        daemon_instance_id: &str,
+        workflow_runtime_enabled: bool,
+    ) -> Result<Self, RepositoryError> {
+        Self::open_with_runtime(
+            database_path,
+            legacy_path,
+            daemon_instance_id,
+            workflow_runtime_enabled,
+        )
     }
 
     fn open_with_runtime(
@@ -752,6 +770,118 @@ impl BoardService {
 }
 
 impl BoardService {
+    fn active_worker_slots(&self) -> Vec<RuntimeWorkerSlot> {
+        let registry = self
+            .workers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut slots = Vec::with_capacity(registry.len());
+        for (key, child) in registry.iter() {
+            let mut parts = key.rsplitn(4, ':');
+            let role = parts.next().unwrap_or("worker").to_owned();
+            let epoch_raw = parts.next().unwrap_or_default();
+            let loop_raw = parts.next().unwrap_or_default();
+            let run_id = parts.next().unwrap_or_default().to_owned();
+            let lease_epoch = epoch_raw
+                .strip_prefix("epoch-")
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(0);
+            let loop_index = loop_raw
+                .strip_prefix("loop-")
+                .and_then(|value| value.parse::<u32>().ok())
+                .unwrap_or(0);
+            let pid = child.lock().map(|worker| worker.pid()).unwrap_or(0);
+            slots.push(RuntimeWorkerSlot {
+                run_id,
+                role,
+                loop_index,
+                lease_epoch,
+                pid,
+            });
+        }
+        slots.sort_by(|left, right| {
+            left.run_id
+                .cmp(&right.run_id)
+                .then_with(|| left.role.cmp(&right.role))
+                .then_with(|| left.loop_index.cmp(&right.loop_index))
+        });
+        slots
+    }
+
+    pub fn runtime_status(&self) -> Result<RuntimeStatus, RpcError> {
+        let slots = self.active_worker_slots();
+        let max_workers = u32::try_from(self.max_concurrent_workers).unwrap_or(u32::MAX);
+        let now = now_millis();
+        self.execute(
+            None,
+            ChangeKind::None,
+            |_| Vec::new(),
+            move |repository| repository.runtime_status_with_workers(max_workers, slots, now),
+        )
+    }
+
+    pub fn report_provider_rate_limit(
+        &self,
+        mut report: ProviderRateLimitReport,
+    ) -> Result<ProviderRateLimit, RpcError> {
+        if report.now == 0 {
+            report.now = now_millis();
+        }
+        self.execute(
+            None,
+            ChangeKind::Runtime,
+            |_| Vec::new(),
+            move |repository| repository.record_provider_rate_limit(&report),
+        )
+    }
+
+    pub fn clear_provider_rate_limit(&self, provider: String) -> Result<bool, RpcError> {
+        self.execute(
+            None,
+            ChangeKind::Runtime,
+            |_| Vec::new(),
+            move |repository| repository.clear_provider_rate_limit(&provider),
+        )
+    }
+
+    pub fn create_thread_handoff(
+        &self,
+        mut request: ThreadHandoffRequest,
+    ) -> Result<ThreadHandoff, RpcError> {
+        if request.now == 0 {
+            request.now = now_millis();
+        }
+        self.execute(
+            None,
+            ChangeKind::Workflow,
+            |handoff: &ThreadHandoff| vec![handoff.comm.clone()],
+            move |repository| {
+                repository
+                    .create_thread_handoff(&request)
+                    .map(|(handoff, _)| handoff)
+            },
+        )
+    }
+
+    pub fn list_thread_handoffs(
+        &self,
+        query: ThreadHandoffQuery,
+    ) -> Result<ThreadHandoffList, RpcError> {
+        self.execute(
+            None,
+            ChangeKind::None,
+            |_| Vec::new(),
+            move |repository| repository.list_thread_handoffs(&query),
+        )
+    }
+
+    pub fn orchestrator_plan(
+        &self,
+        request: OrchestratorPlanRequest,
+    ) -> Result<OrchestratorPlan, RpcError> {
+        Ok(plan_orchestrator(&request))
+    }
+
     pub fn shutdown(&self) {
         self.heartbeat_stop.store(true, Ordering::SeqCst);
         self.worker_stop.store(true, Ordering::SeqCst);
@@ -890,6 +1020,12 @@ fn broadcast_change(
             broadcast(subscribers, protocol::board_changed_seq(revision, seq));
             let seq = sequence.fetch_add(1, Ordering::SeqCst).saturating_add(1);
             broadcast(subscribers, protocol::inbox_changed_seq(revision, seq));
+            let seq = sequence.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+            broadcast(subscribers, protocol::runtime_changed_seq(revision, seq));
+        }
+        ChangeKind::Runtime => {
+            let seq = sequence.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+            broadcast(subscribers, protocol::runtime_changed_seq(revision, seq));
         }
     }
 }
@@ -947,6 +1083,13 @@ pub fn capabilities(daemon_id: String) -> Capabilities {
             protocol::INBOX_CHANGED.to_string(),
             protocol::BOT_COMMS_LIST.to_string(),
             protocol::BOT_COMMS_APPENDED.to_string(),
+            protocol::RUNTIME_STATUS.to_string(),
+            protocol::RUNTIME_CHANGED.to_string(),
+            protocol::RUNTIME_REPORT_RATE_LIMIT.to_string(),
+            protocol::RUNTIME_CLEAR_RATE_LIMIT.to_string(),
+            protocol::THREAD_HANDOFF.to_string(),
+            protocol::THREAD_HANDOFF_LIST.to_string(),
+            protocol::ORCHESTRATOR_PLAN.to_string(),
         ],
         max_rpc_bytes: agentterm_core::limits::MAX_RPC_BYTES,
         max_event_bytes: agentterm_core::limits::MAX_EVENT_BYTES,
@@ -1111,6 +1254,39 @@ pub fn handle_with_board(
             let query: BotCommsQuery = parse_params(&request.params)?;
             service.list_bot_comms(query).map(RpcResult::BotComms)
         }),
+        protocol::RUNTIME_STATUS => board_result(board, |service| {
+            service.runtime_status().map(RpcResult::RuntimeStatus)
+        }),
+        protocol::RUNTIME_REPORT_RATE_LIMIT => board_result(board, |service| {
+            let report: ProviderRateLimitReport = parse_params(&request.params)?;
+            service
+                .report_provider_rate_limit(report)
+                .map(RpcResult::ProviderRateLimit)
+        }),
+        protocol::RUNTIME_CLEAR_RATE_LIMIT => board_result(board, |service| {
+            let params: ProviderNameParams = parse_params(&request.params)?;
+            service
+                .clear_provider_rate_limit(params.provider)
+                .map(RpcResult::RateLimitCleared)
+        }),
+        protocol::THREAD_HANDOFF => board_result(board, |service| {
+            let request: ThreadHandoffRequest = parse_params(&request.params)?;
+            service
+                .create_thread_handoff(request)
+                .map(RpcResult::ThreadHandoff)
+        }),
+        protocol::THREAD_HANDOFF_LIST => board_result(board, |service| {
+            let query: ThreadHandoffQuery = parse_params(&request.params)?;
+            service
+                .list_thread_handoffs(query)
+                .map(RpcResult::ThreadHandoffList)
+        }),
+        protocol::ORCHESTRATOR_PLAN => board_result(board, |service| {
+            let request: OrchestratorPlanRequest = parse_params(&request.params)?;
+            service
+                .orchestrator_plan(request)
+                .map(RpcResult::OrchestratorPlan)
+        }),
         _ => Err(protocol::error(
             "METHOD_NOT_FOUND",
             "控制面不支持该方法",
@@ -1165,6 +1341,12 @@ fn repository_error(error: RepositoryError) -> RpcError {
         RepositoryError::Sqlite(error) => protocol::error("INTERNAL", error.to_string(), true),
         RepositoryError::Json(error) => protocol::error("INTERNAL", error.to_string(), false),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProviderNameParams {
+    provider: String,
 }
 
 fn parse_params<T: for<'de> Deserialize<'de>>(params: &serde_json::Value) -> Result<T, RpcError> {
@@ -2026,7 +2208,10 @@ pub fn stopping(state: &SharedState) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{BoardService, add_approval, handle_with_board, new_state};
+    use super::{
+        BoardService, BotCommsQuery, WorkflowDispatch, WorkflowRunStatus, add_approval,
+        handle_with_board, new_state,
+    };
     use agentterm_core::model::{ApprovalOption, ApprovalRequest, SessionSnapshot, SessionState};
     use agentterm_core::protocol::{self, RpcRequest, RpcResponse};
     use agentterm_core::repository::{
@@ -2415,6 +2600,177 @@ mod tests {
         );
     }
 
+    #[test]
+    fn runtime_status_routes_round_trip_and_orchestrator_plans() {
+        let (_root, board) = board_fixture("runtime-routes");
+        let initial = board_request(&board, protocol::RUNTIME_STATUS, json!({}));
+        assert!(initial.error.is_none(), "{:?}", initial.error);
+        let initial = initial.result.unwrap();
+        assert_eq!(initial["kind"], "RuntimeStatus");
+        assert_eq!(initial["value"]["activeWorkers"], 0);
+        let reported = board_request(
+            &board,
+            protocol::RUNTIME_REPORT_RATE_LIMIT,
+            json!({ "provider": "codex", "httpStatus": 429, "reason": "429 too many requests" }),
+        );
+        assert!(reported.error.is_none(), "{:?}", reported.error);
+        assert_eq!(reported.result.unwrap()["kind"], "ProviderRateLimit");
+        let listed = board_request(&board, protocol::RUNTIME_STATUS, json!({}));
+        let listed = listed.result.unwrap();
+        assert_eq!(listed["value"]["rateLimits"][0]["state"], "RATE_LIMITED");
+        assert_eq!(listed["value"]["rateLimits"][0]["provider"], "codex");
+        let cleared = board_request(
+            &board,
+            protocol::RUNTIME_CLEAR_RATE_LIMIT,
+            json!({ "provider": "codex" }),
+        );
+        assert!(cleared.error.is_none(), "{:?}", cleared.error);
+        assert_eq!(cleared.result.unwrap()["value"].as_bool(), Some(true));
+        let plan = board_request(
+            &board,
+            protocol::ORCHESTRATOR_PLAN,
+            json!({
+                "input": "派发：修复登录页回归",
+                "projects": [{ "id": "project-1", "name": "AgentTerm" }]
+            }),
+        );
+        assert!(plan.error.is_none(), "{:?}", plan.error);
+        let plan = plan.result.unwrap();
+        assert_eq!(plan["kind"], "OrchestratorPlan");
+        assert_eq!(plan["value"]["intent"], "DISPATCH_TASK");
+        assert_eq!(plan["value"]["dispatch"]["projectId"], "project-1");
+    }
+    #[test]
+    fn approved_approval_pauses_and_does_not_spawn_second_worker_when_termination_fails() {
+        let root = std::env::temp_dir().join(format!(
+            "agenttermd-approved-termination-{}-{}",
+            std::process::id(),
+            super::now_millis()
+        ));
+        fs::create_dir_all(root.join("worktree")).unwrap();
+        let board = BoardService::open_for_test_with_runtime(
+            &root.join("agentterm-board.sqlite3"),
+            &root.join("agentterm-board-snapshot.json"),
+            "daemon-test",
+            true,
+        )
+        .unwrap();
+        let mut task = new_task("project");
+        task.id = "task-approved-termination".into();
+        board.repository.lock().unwrap().create_task(&task).unwrap();
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .attach_worktree(&WorktreeRecord {
+                id: "worktree-approved-termination".into(),
+                task_id: task.id.clone(),
+                path: root.join("worktree").to_string_lossy().into_owned(),
+                branch: "approved-termination".into(),
+                writer_lease_id: None,
+                archived: false,
+            })
+            .unwrap();
+        let dispatch = board
+            .repository
+            .lock()
+            .unwrap()
+            .dispatch_workflow(&WorkflowDispatch {
+                run_id: String::new(),
+                issue_id: "issue-approved-termination".into(),
+                task_id: task.id.clone(),
+                worktree_id: "worktree-approved-termination".into(),
+                daemon_instance_id: "daemon-test".into(),
+                budgets: agentterm_core::automation::WorkflowBudgets::default(),
+                child_pid: None,
+                child_start_ts: None,
+                now: super::now_millis(),
+            })
+            .unwrap();
+        let run_id = dispatch.run.id.clone();
+        let lease_epoch = dispatch.lease.lease_epoch;
+        let requested = board_request(
+            &board,
+            protocol::WORKFLOW_REQUEST_APPROVAL,
+            json!({
+                "runId": run_id,
+                "actionType": "git_push",
+                "command": "git push origin feat/pr3",
+                "leaseEpoch": lease_epoch,
+                "idempotencyKey": "approved-termination-request",
+                "now": super::now_millis()
+            }),
+        );
+        assert!(requested.error.is_none(), "{:?}", requested.error);
+        let inbox = board.inbox_snapshot().unwrap();
+        let pending = inbox.approvals.first().expect("pending approval");
+        let approval_id = pending.approval_id.clone();
+        let pending_epoch = pending.lease_epoch;
+
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("cmd");
+            command.args(["/C", "ping", "-n", "30", "127.0.0.1"]);
+            command
+        } else {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "sleep 30"]);
+            command
+        };
+        let child = crate::process::ManagedChild::spawn(&mut command).unwrap();
+        let worker = std::sync::Arc::new(std::sync::Mutex::new(child));
+        let poisoned = std::sync::Arc::clone(&worker);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoned.lock().expect("lock worker to poison it");
+            panic!("poison worker mutex");
+        })
+        .join();
+        let worker_key = format!("{run_id}:0:{pending_epoch}:CODER");
+        board.register_worker(worker_key.clone(), worker);
+        let workers_before = board.workers.lock().unwrap().len();
+
+        let decided = board_request(
+            &board,
+            protocol::WORKFLOW_DECIDE_APPROVAL,
+            json!({
+                "approvalId": approval_id,
+                "approve": true,
+                "leaseEpoch": pending_epoch,
+                "idempotencyKey": "approved-termination-approve",
+                "now": super::now_millis()
+            }),
+        );
+        let error = decided
+            .error
+            .expect("termination failure must fail the approval");
+        assert_eq!(error.code, "WORKER_TERMINATION_FAILED");
+        let workers = board.workers.lock().unwrap();
+        assert_eq!(workers.len(), workers_before);
+        assert!(workers.contains_key(&worker_key));
+        assert!(
+            workers
+                .keys()
+                .all(|key| key.starts_with(&format!("{run_id}:"))),
+            "the approved path must not spawn a second worker while the old one is alive"
+        );
+        drop(workers);
+        let snapshot = board
+            .repository
+            .lock()
+            .unwrap()
+            .list_bot_comms(&BotCommsQuery::default())
+            .unwrap();
+        let run = snapshot
+            .runs
+            .iter()
+            .find(|run| run.id == run_id)
+            .expect("run remains");
+        assert_eq!(run.status, WorkflowRunStatus::Paused);
+        assert_eq!(
+            run.pause_reason.as_deref(),
+            Some("WORKER_TERMINATION_FAILED")
+        );
+        board.unregister_worker(&worker_key);
+    }
     #[test]
     fn wall_clock_timeout_terminates_worker_and_releases_the_run() {
         let _env_lock = crate::workflow_runtime::TEST_ENV_LOCK

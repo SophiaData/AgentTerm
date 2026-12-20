@@ -1,0 +1,242 @@
+import { useCallback, useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+
+export type ThreadHandoff = {
+  handoffId: string;
+  runId: string;
+  issueId: string;
+  taskTitle: string;
+  worktreeId: string;
+  worktreePath: string;
+  branch: string;
+  checkpointRef: string | null;
+  checkpointCommit: string | null;
+  reviewerDecision: string | null;
+  reviewerSummary: string | null;
+  goal: string;
+  constraints: string[];
+  fromActor: string;
+  toActor: string;
+  createdAt: number;
+};
+
+type ThreadHandoffList = { revision: number; items: ThreadHandoff[] };
+
+function errorText(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+function timeLabel(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "时间未知";
+  return new Date(value).toLocaleString("zh-CN", { hour12: false });
+}
+
+export default function ThreadHandoffPanel({
+  runs,
+  revision,
+}: {
+  runs: { id: string; status: string }[];
+  revision?: number;
+}) {
+  const [items, setItems] = useState<ThreadHandoff[]>([]);
+  const [runId, setRunId] = useState("");
+  const [goal, setGoal] = useState("");
+  const [constraints, setConstraints] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const next = await invoke<ThreadHandoffList>("thread_handoff_list", {
+        query: { limit: 50 },
+      });
+      if (next && Array.isArray(next.items)) setItems(next.items);
+      setError(null);
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load, revision]);
+
+  useEffect(() => {
+    if (!runId && runs.length) setRunId(runs[runs.length - 1].id);
+  }, [runId, runs]);
+
+  async function createHandoff() {
+    if (!runId || busy) return;
+    setBusy(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const list = constraints
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const created = await invoke<ThreadHandoff>("thread_handoff_create", {
+        request: {
+          runId,
+          fromActor: "CODER",
+          toActor: "NEXT_THREAD",
+          goal: goal.trim(),
+          constraints: list,
+          idempotencyKey: `ui-handoff:${runId}:${Date.now()}`,
+        },
+      });
+      setFeedback(`已生成 Handoff ${created.handoffId}`);
+      setGoal("");
+      setConstraints("");
+      await load();
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="at-thread-handoff" aria-label="Thread Handoff 审计">
+      <div className="at-comms-heading">
+        <div>
+          <span className="at-kicker">Thread Handoff</span>
+          <strong>结构化交接</strong>
+        </div>
+        <button
+          type="button"
+          className="at-icon-button"
+          aria-label="刷新 Thread Handoff"
+          disabled={loading}
+          onClick={() => void load()}
+        >
+          ↻
+        </button>
+      </div>
+      <div className="at-handoff-form">
+        <label>
+          <span>目标 Run</span>
+          <select
+            aria-label="Handoff 目标 Run"
+            value={runId}
+            onChange={(event) => setRunId(event.target.value)}
+          >
+            {runs.length === 0 ? <option value="">尚无 Run</option> : null}
+            {runs.map((run) => (
+              <option key={run.id} value={run.id}>
+                {run.id} · {run.status}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span>任务目标（留空沿用任务标题）</span>
+          <input
+            aria-label="Handoff 任务目标"
+            value={goal}
+            onChange={(event) => setGoal(event.target.value)}
+          />
+        </label>
+        <label>
+          <span>未决约束（每行一条）</span>
+          <textarea
+            aria-label="Handoff 未决约束"
+            rows={2}
+            value={constraints}
+            onChange={(event) => setConstraints(event.target.value)}
+          />
+        </label>
+        <button
+          type="button"
+          className="at-subtle-button"
+          disabled={!runId || busy}
+          onClick={() => void createHandoff()}
+        >
+          {busy ? "生成中…" : "生成可审阅 Handoff"}
+        </button>
+      </div>
+      {error ? (
+        <div className="at-inline-error" role="alert">
+          {error}
+        </div>
+      ) : null}
+      {feedback ? (
+        <div className="at-inline-feedback" role="status">
+          {feedback}
+        </div>
+      ) : null}
+      {!loading && items.length === 0 ? (
+        <div className="at-compact-empty">
+          <strong>暂无 Thread Handoff</strong>
+          <span>
+            生成后会写入 bot_comms 审计流，并在此显示最新不可变 checkpoint 与
+            Reviewer 结论。
+          </span>
+        </div>
+      ) : null}
+      {items.length ? (
+        <ol className="at-handoff-list">
+          {items.map((item) => (
+            <li key={item.handoffId}>
+              <div>
+                <strong>{item.goal || item.taskTitle || item.runId}</strong>
+                <time
+                  dateTime={
+                    item.createdAt > 0
+                      ? new Date(item.createdAt).toISOString()
+                      : undefined
+                  }
+                >
+                  {timeLabel(item.createdAt)}
+                </time>
+              </div>
+              <dl>
+                <div>
+                  <dt>Run</dt>
+                  <dd>{item.runId}</dd>
+                </div>
+                <div>
+                  <dt>Worktree / 分支</dt>
+                  <dd>
+                    {item.branch || "—"}
+                    {item.worktreeId ? ` · ${item.worktreeId}` : ""}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Checkpoint</dt>
+                  <dd>{item.checkpointRef ?? "尚未生成不可变 checkpoint"}</dd>
+                </div>
+                <div>
+                  <dt>Reviewer</dt>
+                  <dd>
+                    {item.reviewerDecision ?? "暂无 Reviewer 结论"}
+                    {item.reviewerSummary ? ` · ${item.reviewerSummary}` : ""}
+                  </dd>
+                </div>
+                <div>
+                  <dt>未决约束</dt>
+                  <dd>
+                    {item.constraints.length
+                      ? item.constraints.join("；")
+                      : "无"}
+                  </dd>
+                </div>
+                <div>
+                  <dt>交接</dt>
+                  <dd>
+                    {item.fromActor} → {item.toActor}
+                  </dd>
+                </div>
+              </dl>
+            </li>
+          ))}
+        </ol>
+      ) : null}
+    </section>
+  );
+}

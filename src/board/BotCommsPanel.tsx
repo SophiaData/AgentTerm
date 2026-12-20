@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import ThreadHandoffPanel from "../handoff/ThreadHandoffPanel";
 import {
   BOT_COMM_EDGE_LABELS,
   type BotComm,
@@ -261,6 +262,10 @@ export default function BotCommsPanel() {
           ))}
         </ol>
       ) : null}
+      <ThreadHandoffPanel
+        runs={snapshot?.runs ?? []}
+        revision={snapshot?.revision}
+      />
     </section>
   );
 }
