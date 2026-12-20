@@ -281,7 +281,7 @@ fn board_result(
     operation(board)
 }
 
-fn repository_error(error: RepositoryError) -> RpcError {
+pub(crate) fn repository_error(error: RepositoryError) -> RpcError {
     match error {
         RepositoryError::LeaseConflict => {
             protocol::error("CONFLICT", "Worktree 已被其他写者租约占用", false)
@@ -749,7 +749,7 @@ fn canonical_project_root(raw: &str) -> Result<std::path::PathBuf, RpcError> {
     Ok(canonical)
 }
 
-fn path_has_no_links(root: &Path, relative: &Path) -> Result<bool, RpcError> {
+pub(crate) fn path_has_no_links(root: &Path, relative: &Path) -> Result<bool, RpcError> {
     let mut current = root.to_path_buf();
     for component in relative.components() {
         current.push(component.as_os_str());

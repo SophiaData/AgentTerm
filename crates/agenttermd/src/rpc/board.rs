@@ -277,7 +277,7 @@ impl BoardService {
 }
 
 impl Drop for BoardService {
-    pub(crate) fn drop(&mut self) {
+    fn drop(&mut self) {
         if Arc::strong_count(&self.inner) == 1 {
             self.shutdown();
         }
