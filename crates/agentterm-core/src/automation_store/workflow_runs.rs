@@ -1,7 +1,9 @@
 use super::*;
 
 impl SqliteBoardRepository {
-    fn connection_guard(&self) -> Result<std::sync::MutexGuard<'_, Connection>, RepositoryError> {
+    pub(super) fn connection_guard(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Connection>, RepositoryError> {
         self.connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))
