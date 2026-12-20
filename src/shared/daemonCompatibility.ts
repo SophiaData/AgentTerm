@@ -11,6 +11,56 @@ export type DaemonHealthSnapshot = {
   features?: readonly string[] | null;
 };
 
+/**
+ * The full Tauri `daemon_status` IPC payload (see src-tauri/src/daemon_client.rs
+ * `DaemonStatus`): the compatibility subset plus the connection address and
+ * error. `DaemonHealthSnapshot` stays the minimal shape the banner needs so an
+ * older or partial payload still type-checks.
+ */
+export type DaemonStatus = {
+  connected: boolean;
+  address: string;
+  daemonId: string | null;
+  error: string | null;
+  protocolVersion: number | null;
+  features: string[];
+};
+
+/** `GET /healthz` body as written by the daemon (legacy daemons omit version fields). */
+export type DaemonHealthz = {
+  status: string;
+  daemonId: string;
+  protocolVersion?: number;
+  features?: string[];
+};
+
+/** Value of the daemon's `capabilities` RPC. */
+export type DaemonCapabilities = {
+  protocolVersion: number;
+  daemonId: string;
+  schemaVersion: number;
+  features: string[];
+  maxRpcBytes: number;
+  maxEventBytes: number;
+  maxConnections: number;
+};
+
+/** JSON-RPC error envelope (`protocol::RpcError`). */
+export type DaemonRpcError = {
+  code: string;
+  message: string;
+  retryable: boolean;
+};
+
+/**
+ * Error codes shared with `agentterm_core::protocol` / `agenttermd` RPC
+ * responses. `ERR_STALE_LEASE` is the code `workflow.pause` checks before its
+ * expired-lease retry; clients that surface a failed pause should not guess.
+ */
+export const ERR_STALE_LEASE = "ERR_STALE_LEASE";
+export const WORKER_TERMINATION_FAILED = "WORKER_TERMINATION_FAILED";
+export const LIMIT_EXCEEDED = "LIMIT_EXCEEDED";
+
 export const EXPECTED_DAEMON_PROTOCOL_VERSION = 1;
 
 /**

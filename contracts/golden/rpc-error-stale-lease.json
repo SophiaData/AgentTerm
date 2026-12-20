@@ -1,0 +1,5 @@
+{
+  "code": "ERR_STALE_LEASE",
+  "message": "Worktree 租约 epoch 已过期",
+  "retryable": false
+}

@@ -1,5 +1,68 @@
 use super::*;
 
+/// Observed state of the `(run_id, lease_epoch)` lease after a
+/// `pause_workflow_keeping_lease` write failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RetainedLeaseState {
+    /// The same lease is still stored but its `expires_at` has passed.
+    ExpiredSameEpoch,
+    /// The same lease is stored and still active, so the failed write was not
+    /// caused by the lease being stale (typically a storage error).
+    ActiveSameEpoch,
+    /// No lease for this runId/epoch remains (released or taken over by a
+    /// newer epoch); retrying with this epoch cannot work.
+    SupersededOrMissing,
+    /// The lease table could not be read back.
+    Unavailable,
+}
+
+impl RetainedLeaseState {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::ExpiredSameEpoch => "expired_same_epoch",
+            Self::ActiveSameEpoch => "active_same_epoch",
+            Self::SupersededOrMissing => "superseded_or_missing",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+/// Operator-facing guidance and `RpcError::retryable` for a failed
+/// retained-lease pause write.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RetainedLeaseGuidance {
+    pub(crate) state: RetainedLeaseState,
+    pub(crate) retryable: bool,
+    pub(crate) message: &'static str,
+}
+
+impl RetainedLeaseGuidance {
+    fn for_state(state: RetainedLeaseState) -> Self {
+        match state {
+            RetainedLeaseState::ExpiredSameEpoch => Self {
+                state,
+                retryable: true,
+                message: "该 runId/leaseEpoch 的租约已过期但仍保留，可用同一 runId 与 leaseEpoch 重试 workflow.pause 以暂停并释放租约。",
+            },
+            RetainedLeaseState::ActiveSameEpoch => Self {
+                state,
+                retryable: true,
+                message: "同一 runId/leaseEpoch 的租约仍然有效，暂停状态写入失败多为存储错误；请检查 agenttermd 日志与看板 SQLite，再用同一 runId 与 leaseEpoch 重试 workflow.pause。",
+            },
+            RetainedLeaseState::SupersededOrMissing => Self {
+                state,
+                retryable: false,
+                message: "当前已无该 runId/leaseEpoch 的租约（已被释放或被新的 epoch 接管），不要用旧 epoch 重试 workflow.pause；请用 bot_comms.list 核对该 run 的当前状态与 leaseEpoch。",
+            },
+            RetainedLeaseState::Unavailable => Self {
+                state,
+                retryable: true,
+                message: "无法回读租约状态；请检查 agenttermd 存储与日志，再用同一 runId 与 leaseEpoch 重试 workflow.pause。",
+            },
+        }
+    }
+}
+
 impl BoardService {
     pub fn workflow_snapshot(
         &self,
@@ -315,23 +378,80 @@ impl BoardService {
         result.map(|_| ())
     }
 
+    /// What the current lease table says about the `(run_id, lease_epoch)`
+    /// whose retained-lease pause write just failed. A same-epoch expired
+    /// lease can still be paused and released by retrying `workflow.pause`
+    /// with that runId/leaseEpoch; a superseded or missing lease cannot.
+    pub(crate) fn retained_lease_pause_guidance(
+        &self,
+        run_id: &str,
+        lease_epoch: u64,
+    ) -> RetainedLeaseGuidance {
+        let observed = self.list_bot_comms(BotCommsQuery {
+            run_id: Some(run_id.to_owned()),
+            ..BotCommsQuery::default()
+        });
+        let state = match observed {
+            Ok(snapshot) => match snapshot
+                .leases
+                .iter()
+                .find(|lease| lease.run_id == run_id && lease.lease_epoch == lease_epoch)
+            {
+                Some(lease) if lease.expires_at <= now_millis() => {
+                    RetainedLeaseState::ExpiredSameEpoch
+                }
+                Some(_) => RetainedLeaseState::ActiveSameEpoch,
+                None => RetainedLeaseState::SupersededOrMissing,
+            },
+            Err(_) => RetainedLeaseState::Unavailable,
+        };
+        RetainedLeaseGuidance::for_state(state)
+    }
+
     /// Error for a Worker that could not be terminated. Only reports that the
     /// run is Paused and the lease retained when that state was actually written.
-    fn worker_termination_failure(&self, keep_lease: Result<(), RpcError>) -> RpcError {
+    /// When the retained-lease pause write failed, the retry guidance is derived
+    /// from the lease observed now: the same-epoch expired lease stays
+    /// retryable through `workflow.pause`, while a superseded/missing lease or
+    /// an unreachable lease table needs a different follow-up.
+    pub(crate) fn worker_termination_failure(
+        &self,
+        run_id: &str,
+        lease_epoch: u64,
+        keep_lease: Result<(), RpcError>,
+    ) -> RpcError {
         match keep_lease {
             Ok(()) => protocol::error(
                 "WORKER_TERMINATION_FAILED",
-                "旧 Worker 未能可靠终止，运行已暂停但租约仍保留，请重试",
+                "旧 Worker 未能可靠终止，运行已暂停但租约仍保留，请用同一 runId 与 leaseEpoch 重试 workflow.pause 以释放租约",
                 true,
             ),
-            Err(error) => protocol::error(
-                "WORKER_TERMINATION_FAILED",
-                format!(
-                    "旧 Worker 未能可靠终止，且未能写入暂停状态，租约仍保留：{}",
-                    error.message
-                ),
-                true,
-            ),
+            Err(error) => {
+                let guidance = self.retained_lease_pause_guidance(run_id, lease_epoch);
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "worker_termination_failed_pause_write_failed",
+                        "component": "rpc.workflow",
+                        "runId": run_id,
+                        "leaseEpoch": lease_epoch,
+                        "leaseRetained": guidance.state != RetainedLeaseState::SupersededOrMissing,
+                        "leaseState": guidance.state.as_str(),
+                        "retryable": guidance.retryable,
+                        "guidance": guidance.message,
+                        "errorCode": error.code,
+                        "errorMessage": error.message,
+                    })
+                );
+                protocol::error(
+                    "WORKER_TERMINATION_FAILED",
+                    format!(
+                        "旧 Worker 未能可靠终止，且未能写入暂停状态：{}。{}",
+                        error.message, guidance.message
+                    ),
+                    guidance.retryable,
+                )
+            }
         }
     }
 
@@ -428,7 +548,7 @@ impl BoardService {
         };
         if !self.terminate_run_workers_up_to(&run_id, lease_epoch) {
             let keep_lease = if expired {
-                self.pause_expired_workflow_keeping_lease(run_id, lease_epoch)
+                self.pause_expired_workflow_keeping_lease(run_id.clone(), lease_epoch)
             } else {
                 match self.pause_workflow_keeping_lease(run_id.clone(), lease_epoch) {
                     // The lease expired while the termination attempt was
@@ -436,12 +556,12 @@ impl BoardService {
                     // WORKER_TERMINATION_FAILED and keep the lease row rather
                     // than failing this retry with a stale-lease error.
                     Err(error) if error.code == protocol::ERR_STALE_LEASE => {
-                        self.pause_expired_workflow_keeping_lease(run_id, lease_epoch)
+                        self.pause_expired_workflow_keeping_lease(run_id.clone(), lease_epoch)
                     }
                     result => result,
                 }
             };
-            return Err(self.worker_termination_failure(keep_lease));
+            return Err(self.worker_termination_failure(&run_id, lease_epoch, keep_lease));
         }
         if expired {
             return self.pause_expired_workflow_and_release(run_id, lease_epoch, reason);
@@ -547,18 +667,20 @@ impl BoardService {
             // epoch and set the run Running). Keep the run Paused with that
             // lease still held: releasing it while the old Worker is alive would
             // allow a second writer on the same worktree.
-            let message = if approve && !result.duplicate && self.workflow_runtime_enabled {
-                match self.pause_workflow_keeping_lease(result.run.id.clone(), result.lease_epoch) {
-                    Ok(()) => "旧 Worker 未能可靠终止，运行已暂停且租约仍保留，请重试".to_string(),
-                    Err(error) => format!(
-                        "旧 Worker 未能可靠终止，且未能写入暂停状态，租约仍保留：{}",
-                        error.message
-                    ),
-                }
-            } else {
-                "旧 Worker 未能可靠终止，保留租约以便恢复".to_string()
-            };
-            return Err(protocol::error("WORKER_TERMINATION_FAILED", message, true));
+            if approve && !result.duplicate && self.workflow_runtime_enabled {
+                let keep_lease =
+                    self.pause_workflow_keeping_lease(result.run.id.clone(), result.lease_epoch);
+                return Err(self.worker_termination_failure(
+                    &result.run.id,
+                    result.lease_epoch,
+                    keep_lease,
+                ));
+            }
+            return Err(protocol::error(
+                "WORKER_TERMINATION_FAILED",
+                "旧 Worker 未能可靠终止，保留租约以便恢复",
+                true,
+            ));
         }
         if should_terminate && !approve {
             self.release_worktree_lease_if_present(
@@ -606,7 +728,11 @@ impl BoardService {
                 // a second writer alongside it.
                 let keep_lease =
                     self.pause_workflow_keeping_lease(result.run.id.clone(), result.lease_epoch);
-                return Err(self.worker_termination_failure(keep_lease));
+                return Err(self.worker_termination_failure(
+                    &result.run.id,
+                    result.lease_epoch,
+                    keep_lease,
+                ));
             }
             if self.workflow_runtime_enabled {
                 let note = format!(

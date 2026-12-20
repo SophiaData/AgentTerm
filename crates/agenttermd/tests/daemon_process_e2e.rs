@@ -1,0 +1,1163 @@
+//! Real-subprocess lifecycle E2E tests for the agenttermd binary.
+//!
+//! Every test spawns the compiled binary (CARGO_BIN_EXE_agenttermd) with a
+//! random loopback port and an isolated temporary data directory, then talks
+//! to it over real TCP HTTP / WebSocket connections. No in-process BoardService
+//! is used here: the SQLite lock, the daemon single-instance lock, the worker
+//! process handling and the restart recovery path are all exercised across a
+//! real process boundary.
+//!
+//! The daemon is configured with AGENTTERM_CODER_BIN pointing at a sleeper
+//! script so a dispatched Coder stays RUNNING until the test pauses the run
+//! (or shuts the daemon down). Cleanup is guarded by Drop so a failing
+//! assertion or a failed spawn cannot leak the daemon process or its temp
+//! directory.
+
+use std::fs;
+use std::io::{self, Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Barrier};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use agentterm_core::automation::BotCommsQuery;
+use agentterm_core::protocol;
+use agentterm_core::repository::SqliteBoardRepository;
+use serde_json::{Value, json};
+use tungstenite::Message;
+use tungstenite::client::IntoClientRequest;
+
+const HEALTHZ_GOLDEN: &str = include_str!("../../../contracts/golden/healthz.json");
+const CAPABILITIES_GOLDEN: &str = include_str!("../../../contracts/golden/capabilities.json");
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
+const WAIT_TIMEOUT: Duration = Duration::from_secs(20);
+
+struct Reply {
+    status: u16,
+    body: String,
+}
+
+/// Minimal HTTP/1.1 client: one new loopback connection per request, exactly
+/// the framing the daemon's hand-written HTTP parser expects. Transport
+/// failures are returned instead of panicking so startup probing can retry a
+/// transient refused/reset connection while the listener is still coming up.
+fn try_http_raw(
+    port: u16,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+) -> io::Result<Reply> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port))?;
+    stream.set_read_timeout(Some(Duration::from_secs(15)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(15)))?;
+    let mut request =
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
+    if let Some(token) = token {
+        request.push_str(&format!("Authorization: Bearer {token}\r\n"));
+    }
+    if let Some(body) = body {
+        request.push_str("Content-Type: application/json\r\n");
+        request.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    request.push_str("\r\n");
+    if let Some(body) = body {
+        request.push_str(body);
+    }
+    stream.write_all(request.as_bytes())?;
+    let _ = stream.flush();
+    let mut bytes = Vec::new();
+    stream.read_to_end(&mut bytes)?;
+    let invalid = |message: &str| io::Error::new(io::ErrorKind::InvalidData, message.to_owned());
+    let split = bytes
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .ok_or_else(|| invalid("HTTP response has a header terminator"))?;
+    let head =
+        String::from_utf8(bytes[..split].to_vec()).map_err(|_| invalid("HTTP head is UTF-8"))?;
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| invalid("HTTP status line"))?;
+    let body = String::from_utf8(bytes[split + 4..].to_vec())
+        .map_err(|_| invalid("HTTP body is UTF-8"))?;
+    Ok(Reply { status, body })
+}
+
+fn http_raw(port: u16, method: &str, path: &str, token: Option<&str>, body: Option<&str>) -> Reply {
+    try_http_raw(port, method, path, token, body)
+        .unwrap_or_else(|error| panic!("HTTP {method} {path} request failed: {error}"))
+}
+
+/// A JSON-RPC client over independent HTTP connections. Cloneable and Send so
+/// concurrent-dispatch threads can each own their own connection.
+#[derive(Clone)]
+struct Client {
+    port: u16,
+    token: String,
+}
+
+impl Client {
+    fn rpc(&self, method: &str, params: Value) -> Value {
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": format!("e2e-{method}"),
+            "method": method,
+            "params": params,
+        })
+        .to_string();
+        let reply = http_raw(self.port, "POST", "/rpc", Some(&self.token), Some(&request));
+        assert_eq!(
+            reply.status, 200,
+            "{method} returned HTTP {}: {}",
+            reply.status, reply.body
+        );
+        serde_json::from_str(&reply.body).unwrap_or_else(|error| {
+            panic!("{method} returned invalid JSON ({error}): {}", reply.body)
+        })
+    }
+
+    fn ok(&self, method: &str, params: Value) -> Value {
+        let response = self.rpc(method, params);
+        assert!(
+            response.get("error").is_none(),
+            "{method} failed: {response}"
+        );
+        response["result"]["value"].clone()
+    }
+
+    fn error(&self, method: &str, params: Value) -> Value {
+        let response = self.rpc(method, params);
+        response
+            .get("error")
+            .cloned()
+            .unwrap_or_else(|| panic!("{method} unexpectedly succeeded: {response}"))
+    }
+
+    fn dashboard(&self) -> Value {
+        self.ok(protocol::BOT_COMMS_LIST, json!({}))
+    }
+}
+
+fn wait_until<T>(what: &str, timeout: Duration, mut probe: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(value) = probe() {
+            return value;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out after {timeout:?} waiting for {what}"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn run_git(cwd: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git -C {} {:?} failed:\nstdout: {}\nstderr: {}",
+        cwd.display(),
+        args,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Owns the temporary directory tree for one E2E scenario: a project
+/// directory, a separate seed git repository, the daemon data directory and
+/// the sleeper coder script.
+struct Harness {
+    root: PathBuf,
+    project: PathBuf,
+    data_dir: PathBuf,
+    sleeper: PathBuf,
+}
+
+impl Harness {
+    fn new(label: &str) -> Self {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "agenttermd-e2e-{label}-{}-{stamp}",
+            std::process::id()
+        ));
+        let project = root.join("project");
+        let data_dir = root.join("data");
+        fs::create_dir_all(&project).expect("create project dir");
+        fs::create_dir_all(&data_dir).expect("create data dir");
+        let sleeper = if cfg!(windows) {
+            let path = root.join("sleeper.cmd");
+            fs::write(&path, "@echo off\r\nping -n 60 127.0.0.1 >NUL\r\n").expect("write sleeper");
+            path
+        } else {
+            let path = root.join("sleeper.sh");
+            fs::write(&path, "#!/bin/sh\nsleep 60\n").expect("write sleeper");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+                    .expect("make sleeper executable");
+            }
+            path
+        };
+        Self {
+            root,
+            project,
+            data_dir,
+            sleeper,
+        }
+    }
+
+    fn project_id(&self) -> String {
+        fs::canonicalize(&self.project)
+            .expect("canonical project dir")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// Seeds a git repository outside the project and attaches a linked
+    /// worktree under the project directory. The project directory itself is
+    /// intentionally not a git work tree: board/taskCreate then never triggers
+    /// the background auto-dispatch (its git rev-parse check says no), so the
+    /// test alone decides when workflow.dispatch runs.
+    fn prepare_worktree(&self) -> String {
+        let origin = self.seed_origin();
+        self.add_worktree(&origin, "e2e/work", "wt")
+    }
+
+    /// Seeds the origin repository once and adds `count` linked worktrees,
+    /// each on its own branch and directory, so concurrent dispatches do not
+    /// all serialize on one worktree's lease. Returns (path, branch) pairs.
+    fn prepare_worktrees(&self, count: usize) -> Vec<(String, String)> {
+        let origin = self.seed_origin();
+        (0..count)
+            .map(|index| {
+                let branch = format!("e2e/work-{index}");
+                let path = self.add_worktree(&origin, &branch, &format!("wt-{index}"));
+                (path, branch)
+            })
+            .collect()
+    }
+
+    fn seed_origin(&self) -> PathBuf {
+        let origin = self.root.join("origin");
+        fs::create_dir_all(&origin).expect("create origin repo dir");
+        run_git(&origin, &["init", "-q"]);
+        run_git(
+            &origin,
+            &["config", "user.email", "agentterm-e2e@example.test"],
+        );
+        run_git(&origin, &["config", "user.name", "AgentTerm E2E"]);
+        fs::write(origin.join("README.md"), "agentterm e2e seed\n").expect("write seed file");
+        run_git(&origin, &["add", "README.md"]);
+        run_git(&origin, &["commit", "-q", "-m", "seed"]);
+        origin
+    }
+
+    fn add_worktree(&self, origin: &Path, branch: &str, dir: &str) -> String {
+        let worktree = self.project.join(dir);
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(origin)
+            .args(["worktree", "add", "-q", "-b", branch])
+            .arg(&worktree)
+            .arg("HEAD")
+            .output()
+            .expect("run git worktree add");
+        assert!(
+            output.status.success(),
+            "git worktree add failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        fs::canonicalize(&worktree)
+            .expect("canonical worktree dir")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn start_daemon(&self) -> DaemonHandle {
+        let runtime = self.data_dir.join("daemon");
+        fs::create_dir_all(&runtime).expect("create daemon runtime dir");
+        let endpoint_path = runtime.join("endpoint");
+        let token_path = runtime.join("session.token");
+        let _ = fs::remove_file(&endpoint_path);
+        let _ = fs::remove_file(&token_path);
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let log_path = self.root.join(format!("daemon-{stamp}.log"));
+        let log = fs::File::create(&log_path).expect("create daemon log");
+        let log_for_child = log.try_clone().expect("clone daemon log handle");
+        drop(log);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_agenttermd"))
+            .arg("--port")
+            .arg("0")
+            .env("AGENTTERM_DAEMON_DATA_DIR", &self.data_dir)
+            .env("AGENTTERM_MAX_CONCURRENT_WORKERS", "1")
+            .env("AGENTTERM_CODER_BIN", &self.sleeper)
+            .env("AGENTTERM_CODER_ARGS_JSON", "[]")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(log_for_child))
+            .spawn()
+            .expect("spawn the agenttermd binary");
+        let deadline = Instant::now() + STARTUP_TIMEOUT;
+        loop {
+            if let Some(status) = child.try_wait().expect("poll daemon startup") {
+                panic!(
+                    "agenttermd exited during startup with {status}; log:\n{}",
+                    fs::read_to_string(&log_path).unwrap_or_default()
+                );
+            }
+            if endpoint_path.is_file() && token_path.is_file() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "agenttermd did not publish its endpoint; log:\n{}",
+                fs::read_to_string(&log_path).unwrap_or_default()
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        let port: u16 = fs::read_to_string(&endpoint_path)
+            .expect("read endpoint file")
+            .trim()
+            .parse()
+            .expect("endpoint file is a port number");
+        let token = fs::read_to_string(&token_path)
+            .expect("read session token")
+            .trim()
+            .to_owned();
+        assert!(!token.is_empty(), "session token must not be empty");
+        let mut handle = DaemonHandle {
+            child: Some(child),
+            port,
+            token,
+            daemon_id: String::new(),
+            log_path,
+        };
+        let health = wait_until("agenttermd /healthz to answer", STARTUP_TIMEOUT, || {
+            let reply =
+                try_http_raw(handle.port, "GET", "/healthz", Some(&handle.token), None).ok()?;
+            if reply.status != 200 {
+                return None;
+            }
+            serde_json::from_str::<Value>(&reply.body).ok()
+        });
+        handle.daemon_id = health["daemonId"]
+            .as_str()
+            .expect("healthz daemonId")
+            .to_owned();
+        handle
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+struct DaemonHandle {
+    child: Option<Child>,
+    port: u16,
+    token: String,
+    daemon_id: String,
+    log_path: PathBuf,
+}
+
+impl DaemonHandle {
+    fn client(&self) -> Client {
+        Client {
+            port: self.port,
+            token: self.token.clone(),
+        }
+    }
+
+    /// The graceful stop the operator uses: the RPC only latches the stop
+    /// flag, then the serve loop shuts the board down (terminating workers and
+    /// joining the writer) and returns from the process entry point.
+    fn stop(&mut self) {
+        let response = self.client().rpc("daemon/stop", Value::Null);
+        assert!(
+            response.get("error").is_none(),
+            "daemon/stop failed: {response}"
+        );
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let status = self
+                .child
+                .as_mut()
+                .expect("daemon handle still owns its child")
+                .try_wait()
+                .expect("wait for agenttermd");
+            match status {
+                Some(status) => {
+                    self.child = None;
+                    assert!(
+                        status.success(),
+                        "agenttermd exited after daemon/stop with {status}; log:\n{}",
+                        fs::read_to_string(&self.log_path).unwrap_or_default()
+                    );
+                    return;
+                }
+                None => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "agenttermd did not exit after daemon/stop; log:\n{}",
+                        fs::read_to_string(&self.log_path).unwrap_or_default()
+                    );
+                    thread::sleep(Duration::from_millis(20));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for DaemonHandle {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn dispatch_params(issue_id: &str, task_id: &str, worktree_id: &str) -> Value {
+    json!({
+        "dispatch": {
+            "issueId": issue_id,
+            "taskId": task_id,
+            "worktreeId": worktree_id,
+            "budgets": {"maxLoops": 1, "maxTurns": 1, "maxWallSecs": 120},
+        }
+    })
+}
+
+fn create_task_via_rpc(client: &Client, task_id: &str, project_id: &str) {
+    let task = json!({
+        "id": task_id,
+        "projectId": project_id,
+        "title": format!("E2E task {task_id}"),
+        "status": "Todo",
+        "maxReviewRounds": 1,
+        "reviewRound": 0,
+        "humanApproved": false,
+        "activeAttemptId": null,
+        "writerLeaseId": null,
+        "createdAt": 0,
+        "updatedAt": 0,
+    });
+    let board = client.ok(protocol::BOARD_TASK_CREATE, json!({"task": task}));
+    assert!(
+        board["revision"].as_u64().is_some(),
+        "taskCreate must return the new board snapshot: {board}"
+    );
+}
+
+fn attach_worktree_via_rpc(
+    client: &Client,
+    worktree_id: &str,
+    task_id: &str,
+    path: &str,
+    branch: &str,
+) {
+    let worktree = json!({
+        "id": worktree_id,
+        "taskId": task_id,
+        "path": path,
+        "branch": branch,
+        "writerLeaseId": null,
+        "archived": false,
+    });
+    let board = client.ok(
+        protocol::BOARD_WORKTREE_ATTACH,
+        json!({"worktree": worktree}),
+    );
+    assert!(
+        board["worktrees"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["id"] == worktree_id)),
+        "worktreeAttach must expose the attached worktree: {board}"
+    );
+}
+
+/// Waits until the run is RUNNING and its lease shows the attached worker pid
+/// (start_coder attaches the child after spawning and before returning).
+fn wait_for_running_lease(client: &Client, run_id: &str) -> Value {
+    wait_until(
+        "the dispatched run to be RUNNING with a live-worker lease",
+        WAIT_TIMEOUT,
+        || {
+            let snapshot = client.dashboard();
+            let runs = snapshot["runs"].as_array()?;
+            let leases = snapshot["leases"].as_array()?;
+            let run = runs.iter().find(|run| run["id"] == run_id)?;
+            if run["status"] != "RUNNING" {
+                return None;
+            }
+            let lease = leases
+                .iter()
+                .find(|lease| lease["runId"] == run_id && lease["childPid"].is_u64())?;
+            Some(lease.clone())
+        },
+    )
+}
+
+struct WsClient {
+    socket: tungstenite::WebSocket<TcpStream>,
+}
+
+impl WsClient {
+    fn connect(port: u16, token: &str) -> Self {
+        let address = format!("127.0.0.1:{port}");
+        let mut request = format!("ws://{address}/ws")
+            .into_client_request()
+            .expect("build websocket request");
+        request.headers_mut().insert(
+            "Authorization",
+            tungstenite::http::HeaderValue::from_str(&format!("Bearer {token}"))
+                .expect("websocket authorization header"),
+        );
+        let stream = TcpStream::connect(&address).expect("connect websocket");
+        let (mut socket, _response) =
+            tungstenite::client::client(request, stream).expect("complete websocket handshake");
+        socket
+            .get_mut()
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .expect("set websocket read timeout");
+        Self { socket }
+    }
+
+    fn send(&mut self, value: Value) {
+        self.socket
+            .send(Message::Text(value.to_string().into()))
+            .expect("send websocket message");
+        let _ = self.socket.flush();
+    }
+
+    fn read(&mut self, timeout: Duration) -> Option<Value> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self.socket.read() {
+                Ok(Message::Text(text)) => {
+                    return Some(
+                        serde_json::from_str(text.as_str()).expect("websocket text is JSON"),
+                    );
+                }
+                Ok(Message::Close(_)) => return None,
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(error))
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) => {}
+                Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
+                    return None;
+                }
+                Err(error) => panic!("websocket read failed: {error}"),
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+        }
+    }
+
+    fn hello(&mut self) -> Value {
+        self.send(json!({"jsonrpc": "2.0", "id": "hello-e2e", "method": "hello", "params": {}}));
+        let response = self.read(Duration::from_secs(5)).expect("hello response");
+        assert_eq!(response["id"], "hello-e2e");
+        assert!(response.get("error").is_none(), "hello failed: {response}");
+        response
+    }
+
+    fn read_event(&mut self, method: &str, timeout: Duration) -> Value {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let Some(message) = self.read(remaining) else {
+                panic!("timed out waiting for websocket event {method}");
+            };
+            if message.get("method").and_then(Value::as_str) == Some(method) {
+                return message;
+            }
+        }
+    }
+}
+
+#[test]
+fn process_e2e_startup_auth_and_health_share_the_golden_contract() {
+    let harness = Harness::new("health");
+    let mut daemon = harness.start_daemon();
+    let golden_health: Value = serde_json::from_str(HEALTHZ_GOLDEN).expect("healthz golden JSON");
+    let golden_caps: Value =
+        serde_json::from_str(CAPABILITIES_GOLDEN).expect("capabilities golden JSON");
+
+    // Missing or wrong Bearer tokens are rejected before any route runs.
+    for path in ["/healthz", "/capabilities"] {
+        let missing = http_raw(daemon.port, "GET", path, None, None);
+        assert_eq!(
+            missing.status, 401,
+            "{path} without a token must be rejected: {}",
+            missing.body
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&missing.body).expect("error body JSON")["error"],
+            "需要有效的 Bearer token"
+        );
+        let wrong = http_raw(daemon.port, "GET", path, Some("not-the-token"), None);
+        assert_eq!(
+            wrong.status, 401,
+            "{path} with a wrong token must be rejected: {}",
+            wrong.body
+        );
+    }
+    let anonymous_rpc = http_raw(
+        daemon.port,
+        "POST",
+        "/rpc",
+        None,
+        Some(r#"{"jsonrpc":"2.0","id":"x","method":"hello","params":{}}"#),
+    );
+    assert_eq!(anonymous_rpc.status, 401);
+
+    // /identity stays unauthenticated on purpose, but only exposes a digest.
+    let identity = http_raw(daemon.port, "GET", "/identity", None, None);
+    assert_eq!(identity.status, 200);
+    let identity_json: Value = serde_json::from_str(&identity.body).expect("identity body JSON");
+    assert_eq!(identity_json["daemonId"], daemon.daemon_id.as_str());
+
+    // /healthz must equal the shared golden fixture once the runtime daemonId
+    // is substituted for the fixture placeholder.
+    let health_reply = http_raw(daemon.port, "GET", "/healthz", Some(&daemon.token), None);
+    assert_eq!(health_reply.status, 200, "{}", health_reply.body);
+    let mut health: Value = serde_json::from_str(&health_reply.body).expect("healthz JSON");
+    assert_eq!(health["daemonId"], daemon.daemon_id.as_str());
+    health["daemonId"] = golden_health["daemonId"].clone();
+    assert_eq!(health, golden_health);
+
+    let caps_reply = http_raw(
+        daemon.port,
+        "GET",
+        "/capabilities",
+        Some(&daemon.token),
+        None,
+    );
+    assert_eq!(caps_reply.status, 200, "{}", caps_reply.body);
+    let mut caps: Value = serde_json::from_str(&caps_reply.body).expect("capabilities JSON");
+    let runtime_caps = caps.clone();
+    assert_eq!(caps["daemonId"], daemon.daemon_id.as_str());
+    caps["daemonId"] = golden_caps["daemonId"].clone();
+    assert_eq!(caps, golden_caps);
+
+    // /healthz and /capabilities agree on the protocol version and features.
+    assert_eq!(health["protocolVersion"], caps["protocolVersion"]);
+    assert_eq!(health["features"], caps["features"]);
+
+    // The JSON-RPC handshake reports exactly what /capabilities advertises.
+    let client = daemon.client();
+    let hello = client.rpc("hello", json!({}));
+    assert!(hello.get("error").is_none(), "hello failed: {hello}");
+    assert_eq!(hello["result"]["kind"], "Capabilities");
+    assert_eq!(hello["result"]["value"], runtime_caps);
+    let capabilities_rpc = client.rpc("capabilities", json!({}));
+    assert_eq!(capabilities_rpc["result"]["value"], runtime_caps);
+    daemon.stop();
+}
+
+#[test]
+fn process_e2e_concurrent_dispatch_over_real_http_connections_admits_only_one_run() {
+    let harness = Harness::new("limit");
+    let worktrees = harness.prepare_worktrees(4);
+    let project_id = harness.project_id();
+    let mut daemon = harness.start_daemon();
+    let client = daemon.client();
+    for (index, (path, branch)) in worktrees.iter().enumerate() {
+        create_task_via_rpc(&client, &format!("task-limit-{index}"), &project_id);
+        attach_worktree_via_rpc(
+            &client,
+            &format!("wt-limit-{index}"),
+            &format!("task-limit-{index}"),
+            path,
+            branch,
+        );
+    }
+
+    // Four independent HTTP clients (one fresh loopback connection each)
+    // dispatch four different issues against four distinct worktrees at once,
+    // released together by a barrier. The worktree leases never collide, so
+    // the only shared limit is the global AGENTTERM_MAX_CONCURRENT_WORKERS=1.
+    let barrier = Arc::new(Barrier::new(4));
+    let responses: Vec<Value> = thread::scope(|scope| {
+        let handles: Vec<_> = (0..4)
+            .map(|index| {
+                let client = daemon.client();
+                let issue_id = format!("issue-limit-{index}");
+                let task_id = format!("task-limit-{index}");
+                let worktree_id = format!("wt-limit-{index}");
+                let barrier = Arc::clone(&barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    client.rpc(
+                        protocol::WORKFLOW_DISPATCH,
+                        dispatch_params(&issue_id, &task_id, &worktree_id),
+                    )
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("dispatch thread"))
+            .collect()
+    });
+
+    let mut accepted = Vec::new();
+    let mut rejected = Vec::new();
+    for response in &responses {
+        match response.get("error") {
+            Some(error) => {
+                assert_eq!(error["code"], "LIMIT_EXCEEDED", "{error}");
+                assert_eq!(error["retryable"], false);
+                rejected.push(response.clone());
+            }
+            None => {
+                assert_eq!(response["result"]["kind"], "WorkflowDispatch", "{response}");
+                accepted.push(response["result"]["value"].clone());
+            }
+        }
+    }
+    assert_eq!(
+        accepted.len(),
+        1,
+        "exactly one concurrent dispatch may be admitted: {responses:?}"
+    );
+    assert_eq!(rejected.len(), 3);
+    let dispatch = &accepted[0];
+    assert_eq!(dispatch["created"].as_bool(), Some(true));
+    assert_eq!(dispatch["run"]["status"], "RUNNING");
+    let run_id = dispatch["run"]["id"]
+        .as_str()
+        .expect("accepted dispatch run id")
+        .to_owned();
+    let lease_epoch = dispatch["lease"]["leaseEpoch"]
+        .as_u64()
+        .expect("accepted dispatch lease epoch");
+    assert_eq!(dispatch["lease"]["runId"], run_id.as_str());
+    // The admitted dispatch is one of the four distinct worktrees, and its
+    // run, lease and worktree agree on the same index.
+    let accepted_issue = dispatch["run"]["issueId"]
+        .as_str()
+        .expect("accepted dispatch issueId");
+    let accepted_index = accepted_issue
+        .strip_prefix("issue-limit-")
+        .expect("accepted dispatch belongs to one of the four attempted issues");
+    assert!(accepted_index.parse::<usize>().is_ok_and(|index| index < 4));
+    let expected_task_id = format!("task-limit-{accepted_index}");
+    let expected_worktree_id = format!("wt-limit-{accepted_index}");
+    assert_eq!(dispatch["run"]["taskId"], expected_task_id.as_str());
+    assert_eq!(dispatch["run"]["worktreeId"], expected_worktree_id.as_str());
+    assert_eq!(
+        dispatch["lease"]["worktreeId"],
+        expected_worktree_id.as_str()
+    );
+
+    let lease = wait_for_running_lease(&client, &run_id);
+    assert_eq!(lease["leaseEpoch"], lease_epoch);
+    assert_eq!(lease["worktreeId"], expected_worktree_id.as_str());
+    assert_eq!(lease["ownerRole"], "CODER");
+    assert!(
+        lease["childPid"].as_u64().is_some_and(|pid| pid > 0),
+        "the real coder subprocess pid must be attached: {lease}"
+    );
+
+    let snapshot = client.dashboard();
+    let runs = snapshot["runs"].as_array().expect("runs array");
+    let leases = snapshot["leases"].as_array().expect("leases array");
+    assert_eq!(runs.len(), 1, "only one run may exist: {snapshot}");
+    assert_eq!(leases.len(), 1, "only one lease may exist: {snapshot}");
+    assert_eq!(runs[0]["id"], run_id.as_str());
+    assert_eq!(runs[0]["status"], "RUNNING");
+    assert_eq!(leases[0]["runId"], run_id.as_str());
+    // No orphan lease (every lease has its run) and no orphan run (every run
+    // has its lease).
+    assert!(
+        runs.iter()
+            .all(|run| leases.iter().any(|lease| lease["runId"] == run["id"]))
+    );
+    assert!(
+        leases
+            .iter()
+            .all(|lease| runs.iter().any(|run| run["id"] == lease["runId"]))
+    );
+
+    // Pausing with the current epoch stops the sleeper worker and releases
+    // the lease; the real daemon then has no leftover run or lease.
+    let paused = client.ok(
+        protocol::WORKFLOW_PAUSE,
+        json!({"runId": run_id, "leaseEpoch": lease_epoch, "reason": "E2E_DISPATCH_CLEANUP"}),
+    );
+    assert_eq!(paused["run"]["status"], "PAUSED");
+    let after = client.dashboard();
+    assert!(
+        after["leases"]
+            .as_array()
+            .expect("leases array")
+            .iter()
+            .all(|lease| lease["runId"] != run_id.as_str()),
+        "workflow.pause must release the lease: {after}"
+    );
+    daemon.stop();
+}
+
+#[test]
+fn process_e2e_restart_recovers_a_retained_lease_into_an_interrupted_run() {
+    let harness = Harness::new("restart");
+    let worktree_path = harness.prepare_worktree();
+    let project_id = harness.project_id();
+    let mut daemon = harness.start_daemon();
+    let first_daemon_id = daemon.daemon_id.clone();
+    let client = daemon.client();
+    create_task_via_rpc(&client, "task-restart", &project_id);
+    attach_worktree_via_rpc(
+        &client,
+        "wt-restart",
+        "task-restart",
+        &worktree_path,
+        "e2e/work",
+    );
+    let dispatch = client.ok(
+        protocol::WORKFLOW_DISPATCH,
+        dispatch_params("issue-restart", "task-restart", "wt-restart"),
+    );
+    let run_id = dispatch["run"]["id"]
+        .as_str()
+        .expect("dispatched run id")
+        .to_owned();
+    let lease_epoch = dispatch["lease"]["leaseEpoch"]
+        .as_u64()
+        .expect("dispatched lease epoch");
+    let lease = wait_for_running_lease(&client, &run_id);
+    assert_eq!(lease["leaseEpoch"], lease_epoch);
+    assert_eq!(lease["worktreeId"], "wt-restart");
+
+    // Graceful stop terminates the worker but leaves the run RUNNING and its
+    // lease row retained in SQLite: shutdown returns before any status write.
+    daemon.stop();
+
+    {
+        let repository =
+            SqliteBoardRepository::open(harness.data_dir.join("agentterm-board.sqlite3"))
+                .expect("open the stopped daemon's SQLite file");
+        let persisted = repository
+            .list_bot_comms(&BotCommsQuery::default())
+            .expect("read the persisted bot comms snapshot");
+        let persisted = serde_json::to_value(&persisted).expect("snapshot to JSON");
+        let persisted_run = persisted["runs"]
+            .as_array()
+            .expect("persisted runs")
+            .iter()
+            .find(|run| run["id"] == run_id.as_str())
+            .expect("the run is persisted across the stop");
+        assert_eq!(persisted_run["status"], "RUNNING");
+        let persisted_lease = persisted["leases"]
+            .as_array()
+            .expect("persisted leases")
+            .iter()
+            .find(|lease| lease["runId"] == run_id.as_str())
+            .expect("the lease must be retained while the daemon is stopped");
+        assert_eq!(persisted_lease["leaseEpoch"], lease_epoch);
+        assert_eq!(persisted_lease["worktreeId"], "wt-restart");
+    }
+
+    // A brand new daemon process pointed at the same data directory runs
+    // orphan recovery during BoardService::open before it starts serving.
+    let mut restarted = harness.start_daemon();
+    assert_ne!(
+        restarted.daemon_id, first_daemon_id,
+        "a restart is a new daemon instance with its own token-derived id"
+    );
+    let client = restarted.client();
+    let recovered = wait_until(
+        "startup recovery to interrupt the run and delete its lease",
+        WAIT_TIMEOUT,
+        || {
+            let snapshot = client.dashboard();
+            let runs = snapshot["runs"].as_array()?;
+            let run = runs.iter().find(|run| run["id"] == run_id.as_str())?;
+            if run["status"] != "INTERRUPTED" {
+                return None;
+            }
+            Some(snapshot)
+        },
+    );
+    let runs = recovered["runs"].as_array().expect("runs array");
+    let run = runs
+        .iter()
+        .find(|run| run["id"] == run_id.as_str())
+        .expect("recovered run");
+    assert_eq!(run["pauseReason"], "ORPHAN_RECOVERED");
+    assert!(
+        recovered["leases"]
+            .as_array()
+            .expect("leases array")
+            .iter()
+            .all(|lease| lease["runId"] != run_id.as_str()),
+        "orphan recovery must delete the recovered lease: {recovered}"
+    );
+    let comms = recovered["comms"].as_array().expect("comms array");
+    let orphan_comm = comms
+        .iter()
+        .find(|comm| {
+            comm["idempotencyKey"]
+                .as_str()
+                .is_some_and(|key| key.starts_with("orphan-recovery:"))
+        })
+        .expect("orphan recovery must record a system comm");
+    assert!(
+        orphan_comm["idempotencyKey"]
+            .as_str()
+            .expect("orphan comm key")
+            .starts_with(&format!("orphan-recovery:{}:", restarted.daemon_id)),
+        "the idempotency key must name the recovering daemon: {orphan_comm}"
+    );
+    let payload: Value = serde_json::from_str(
+        orphan_comm["payloadJson"]
+            .as_str()
+            .expect("orphan comm payload"),
+    )
+    .expect("orphan comm payload JSON");
+    assert_eq!(payload["kind"], "orphan_lease_recovered");
+    assert_eq!(payload["worktreeId"], "wt-restart");
+    assert_eq!(payload["leaseEpoch"], lease_epoch);
+    assert_eq!(payload["autoRestarted"], false);
+
+    // The old epoch can never be replayed once its lease was recovered: the
+    // pause is refused as stale and the recovered run stays INTERRUPTED.
+    let replay = client.error(
+        protocol::WORKFLOW_PAUSE,
+        json!({"runId": run_id, "leaseEpoch": lease_epoch, "reason": "E2E_OLD_EPOCH_RETRY"}),
+    );
+    assert_eq!(replay["code"], "ERR_STALE_LEASE");
+    assert_eq!(replay["retryable"], false);
+    let after_replay = client.dashboard();
+    let run = after_replay["runs"]
+        .as_array()
+        .expect("runs array")
+        .iter()
+        .find(|run| run["id"] == run_id.as_str())
+        .expect("recovered run")
+        .clone();
+    assert_eq!(run["status"], "INTERRUPTED");
+    assert!(
+        after_replay["leases"]
+            .as_array()
+            .expect("leases array")
+            .iter()
+            .all(|lease| lease["runId"] != run_id.as_str())
+    );
+    restarted.stop();
+}
+
+#[test]
+fn process_e2e_same_epoch_expired_lease_is_released_by_workflow_pause() {
+    let harness = Harness::new("expired");
+    let worktree_path = harness.prepare_worktree();
+    let project_id = harness.project_id();
+    let mut daemon = harness.start_daemon();
+    let client = daemon.client();
+    create_task_via_rpc(&client, "task-expired", &project_id);
+    attach_worktree_via_rpc(
+        &client,
+        "wt-expired",
+        "task-expired",
+        &worktree_path,
+        "e2e/work",
+    );
+    let dispatch = client.ok(
+        protocol::WORKFLOW_DISPATCH,
+        dispatch_params("issue-expired", "task-expired", "wt-expired"),
+    );
+    let run_id = dispatch["run"]["id"]
+        .as_str()
+        .expect("dispatched run id")
+        .to_owned();
+    let lease_epoch = dispatch["lease"]["leaseEpoch"]
+        .as_u64()
+        .expect("dispatched lease epoch");
+    let lease = wait_for_running_lease(&client, &run_id);
+    assert_eq!(lease["leaseEpoch"], lease_epoch);
+    assert_eq!(lease["worktreeId"], "wt-expired");
+
+    // Simulate the lease clock running past expires_at while the worker and
+    // its registration are still alive. Setting expires_at to 0 also stops the
+    // daemon heartbeat from renewing it (it only renews unexpired leases), so
+    // the expired state is stable rather than a race with the heartbeat.
+    {
+        let repository =
+            SqliteBoardRepository::open(harness.data_dir.join("agentterm-board.sqlite3"))
+                .expect("open the daemon's SQLite file");
+        let expired = repository
+            .heartbeat_worktree_lease("wt-expired", &run_id, lease_epoch, 0, 0)
+            .expect("force the retained lease to be expired");
+        assert_eq!(expired.expires_at, 0);
+        let observed = repository
+            .assert_run_worktree_lease_allow_expired(&run_id, lease_epoch)
+            .expect("the same-epoch lease is still readable when expired");
+        assert_eq!(observed.lease_epoch, lease_epoch);
+        assert_eq!(observed.expires_at, 0);
+    }
+
+    // A different epoch is still refused and leaves the retained lease alone.
+    let wrong_epoch = client.error(
+        protocol::WORKFLOW_PAUSE,
+        json!({"runId": run_id, "leaseEpoch": lease_epoch + 1, "reason": "E2E_WRONG_EPOCH"}),
+    );
+    assert_eq!(wrong_epoch["code"], "ERR_STALE_LEASE");
+    let still = client.dashboard();
+    let still_run = still["runs"]
+        .as_array()
+        .expect("runs array")
+        .iter()
+        .find(|run| run["id"] == run_id.as_str())
+        .expect("the run is still present")
+        .clone();
+    assert_eq!(still_run["status"], "RUNNING");
+    assert!(
+        still["leases"]
+            .as_array()
+            .expect("leases array")
+            .iter()
+            .any(|lease| lease["runId"] == run_id.as_str() && lease["leaseEpoch"] == lease_epoch),
+        "a wrong-epoch pause must not delete the expired retained lease: {still}"
+    );
+
+    // Retrying workflow.pause with the same runId and leaseEpoch is the
+    // operator recovery for an expired retained lease: the live worker is
+    // terminated, the run is paused and the lease is released.
+    let paused = client.ok(
+        protocol::WORKFLOW_PAUSE,
+        json!({"runId": run_id, "leaseEpoch": lease_epoch, "reason": "E2E_EXPIRED_RETRY"}),
+    );
+    assert_eq!(paused["run"]["status"], "PAUSED");
+    assert_eq!(paused["run"]["pauseReason"], "E2E_EXPIRED_RETRY");
+    let after = client.dashboard();
+    assert!(
+        after["leases"]
+            .as_array()
+            .expect("leases array")
+            .iter()
+            .all(|lease| lease["runId"] != run_id.as_str()),
+        "the same-epoch retry must release the expired retained lease: {after}"
+    );
+    let final_run = after["runs"]
+        .as_array()
+        .expect("runs array")
+        .iter()
+        .find(|run| run["id"] == run_id.as_str())
+        .expect("the paused run")
+        .clone();
+    assert_eq!(final_run["status"], "PAUSED");
+    assert_eq!(final_run["pauseReason"], "E2E_EXPIRED_RETRY");
+    daemon.stop();
+}
+
+#[test]
+fn process_e2e_websocket_events_resume_after_reconnect_and_restart_without_revision_loss() {
+    let harness = Harness::new("websocket");
+    let project_id = harness.project_id();
+    let mut daemon = harness.start_daemon();
+    let client = daemon.client();
+    let initial = client.ok(protocol::BOARD_SNAPSHOT, json!({}));
+    let r0 = initial["revision"].as_u64().expect("initial revision");
+    assert_eq!(initial["tasks"].as_array().map(Vec::len), Some(0));
+
+    // First connection: the server requires hello before forwarding events.
+    let mut first = WsClient::connect(daemon.port, &daemon.token);
+    let hello = first.hello();
+    assert_eq!(hello["result"]["kind"], "Capabilities");
+    assert_eq!(hello["result"]["value"]["protocolVersion"], 1);
+
+    create_task_via_rpc(&client, "task-ws-1", &project_id);
+    let event1 = first.read_event(protocol::BOARD_CHANGED, WAIT_TIMEOUT);
+    assert_eq!(event1["params"]["revision"], r0 + 1);
+    let seq1 = event1["params"]["seq"].as_u64().expect("event1 seq");
+    assert_eq!(
+        seq1,
+        r0 + 1,
+        "the first event consumes the next sequence slot"
+    );
+
+    create_task_via_rpc(&client, "task-ws-2", &project_id);
+    let event2 = first.read_event(protocol::BOARD_CHANGED, WAIT_TIMEOUT);
+    assert_eq!(event2["params"]["revision"], r0 + 2);
+    let seq2 = event2["params"]["seq"].as_u64().expect("event2 seq");
+    assert_eq!(
+        seq2,
+        seq1 + 1,
+        "event seq is strictly monotonic on one connection"
+    );
+
+    // Drop the subscriber, then mutate while it is gone: these events are not
+    // replayed, so a reconnecting client must catch up from a snapshot.
+    drop(first);
+    create_task_via_rpc(&client, "task-ws-3", &project_id);
+    let missed = client.ok(protocol::BOARD_SNAPSHOT, json!({}));
+    assert_eq!(missed["revision"], r0 + 3);
+    assert_eq!(
+        missed["tasks"].as_array().map(Vec::len),
+        Some(3),
+        "the snapshot carries the three tasks created before reconnect"
+    );
+
+    // Reconnect without restarting: new events resume at the next revision.
+    let mut second = WsClient::connect(daemon.port, &daemon.token);
+    let hello = second.hello();
+    assert_eq!(hello["result"]["kind"], "Capabilities");
+    create_task_via_rpc(&client, "task-ws-4", &project_id);
+    let event4 = second.read_event(protocol::BOARD_CHANGED, WAIT_TIMEOUT);
+    assert_eq!(event4["params"]["revision"], r0 + 4);
+    let seq4 = event4["params"]["seq"].as_u64().expect("event4 seq");
+    assert!(
+        seq4 > seq2,
+        "event seq keeps increasing across a client reconnect: seq2={seq2} seq4={seq4}"
+    );
+    assert_eq!(seq4, r0 + 4);
+    drop(second);
+
+    // Restart the daemon on the same data directory: the board revision is
+    // persisted, and the fresh in-process sequence is seeded from it, so the
+    // next event carries revision r0 + 5 without any gap or reset.
+    daemon.stop();
+    let mut restarted = harness.start_daemon();
+    let client = restarted.client();
+    let persisted = client.ok(protocol::BOARD_SNAPSHOT, json!({}));
+    assert_eq!(persisted["revision"], r0 + 4);
+    assert_eq!(persisted["tasks"].as_array().map(Vec::len), Some(4));
+
+    let mut third = WsClient::connect(restarted.port, &restarted.token);
+    let hello = third.hello();
+    assert_eq!(hello["result"]["kind"], "Capabilities");
+    create_task_via_rpc(&client, "task-ws-5", &project_id);
+    let event5 = third.read_event(protocol::BOARD_CHANGED, WAIT_TIMEOUT);
+    assert_eq!(event5["params"]["revision"], r0 + 5);
+    assert_eq!(event5["params"]["seq"], r0 + 5);
+    let final_snapshot = client.ok(protocol::BOARD_SNAPSHOT, json!({}));
+    assert_eq!(final_snapshot["revision"], r0 + 5);
+    assert_eq!(final_snapshot["tasks"].as_array().map(Vec::len), Some(5));
+    drop(third);
+    restarted.stop();
+}

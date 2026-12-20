@@ -142,7 +142,10 @@ beforeEach(() => {
   );
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 describe("WorkflowWorkspace", () => {
   it("edits real communication policy and dispatches with max_loops", async () => {
@@ -955,6 +958,96 @@ describe("WorkflowWorkspace", () => {
     expect(lookups).not.toContain("run-capped-20");
   });
 
+  it("clears a stale window-lease hint when the next snapshot no longer reports its run as orphaned", async () => {
+    const staleRun = {
+      ...automation.runs[0],
+      id: "run-stale-hint",
+      issueId: "issue-run-stale-hint",
+      status: "PAUSED" as const,
+      pauseReason: "WORKER_TERMINATION_FAILED",
+    };
+    const nextRun = {
+      ...staleRun,
+      id: "run-next-orphan",
+      issueId: "issue-run-next-orphan",
+    };
+    let mainCalls = 0;
+    let resolveNextLookup!: (value: BotCommsSnapshot) => void;
+    const original = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "bot_comms_list") {
+          const query = (args?.query ?? {}) as { runId?: string };
+          if (query.runId === "run-stale-hint") {
+            return Promise.resolve({
+              ...automation,
+              runs: [staleRun],
+              leases: [windowLease("run-stale-hint")],
+            });
+          }
+          if (query.runId === "run-next-orphan") {
+            return new Promise<BotCommsSnapshot>((resolve) => {
+              resolveNextLookup = resolve;
+            });
+          }
+          mainCalls += 1;
+          if (mainCalls === 1) {
+            return Promise.resolve({
+              ...automation,
+              runs: [{ ...automation.runs[0], id: "run-recent" }],
+              runsTruncated: true,
+              leases: [windowLease("run-stale-hint")],
+            });
+          }
+          return Promise.resolve({
+            ...automation,
+            runs: [{ ...automation.runs[0], id: "run-recent" }],
+            runsTruncated: true,
+            leases: [windowLease("run-next-orphan")],
+          });
+        }
+        return original?.(command, args) ?? Promise.resolve(null);
+      },
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    expect(
+      await screen.findByText(/最近 200 条运行之外仍有保留租约的暂停运行/),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("run-stale-hint", { selector: "strong" }),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => expect(mainCalls).toBe(2));
+    // The new snapshot only reports run-next-orphan: the stale hint must go as
+    // soon as it is applied, without waiting for the new lookup to resolve.
+    await waitFor(() =>
+      expect(
+        screen.queryByText(/最近 200 条运行之外仍有保留租约的暂停运行/),
+      ).toBeNull(),
+    );
+    expect(
+      screen.queryByText("run-stale-hint", { selector: "strong" }),
+    ).toBeNull();
+    expect(resolveNextLookup).toBeTypeOf("function");
+
+    await act(async () => {
+      resolveNextLookup({
+        ...automation,
+        runs: [nextRun],
+        leases: [windowLease("run-next-orphan")],
+      });
+    });
+    expect(
+      await screen.findByText(
+        /最近 200 条运行之外仍有保留租约的暂停运行：run-next-orphan/,
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("run-next-orphan", { selector: "strong" }),
+    ).toBeTruthy();
+  });
+
   it("keeps an in-flight load current and runs a queued refresh after it", async () => {
     const firstBoard: BoardSnapshot = {
       ...board,
@@ -999,10 +1092,19 @@ describe("WorkflowWorkspace", () => {
     );
 
     // Refresh arrives while the first load is still waiting on its snapshot.
-    for (const handler of listeners["board:changed"] ?? []) {
-      handler({ payload: { revision: 6, resync: false } });
+    // The debounce is driven by fake timers so no wall-clock wait is needed
+    // to prove the refresh stays queued behind the in-flight request.
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        for (const handler of listeners["board:changed"] ?? []) {
+          handler({ payload: { revision: 6, resync: false } });
+        }
+        await vi.advanceTimersByTimeAsync(60);
+      });
+    } finally {
+      vi.useRealTimers();
     }
-    await new Promise((resolve) => setTimeout(resolve, 150));
 
     // The request that was already in flight was not superseded or duplicated;
     // the refresh is queued behind it.

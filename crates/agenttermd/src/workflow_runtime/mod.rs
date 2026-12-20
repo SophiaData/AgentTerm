@@ -285,6 +285,11 @@ pub(crate) fn handle_thread_start_failure(
             true,
         ),
         Err(pause_error) => {
+            // The write failed: say whether the same-epoch lease is merely
+            // expired (a workflow.pause retry with this epoch still applies),
+            // was superseded/missing (that retry cannot work), or cannot be
+            // read back because storage itself is failing.
+            let guidance = service.retained_lease_pause_guidance(run_id, lease_epoch);
             eprintln!(
                 "{}",
                 serde_json::json!({
@@ -296,18 +301,24 @@ pub(crate) fn handle_thread_start_failure(
                     "pauseReason": "WORKER_TERMINATION_FAILED",
                     "runId": run_id,
                     "leaseEpoch": lease_epoch,
-                    "leaseRetained": true,
+                    "leaseRetained": guidance.state != crate::rpc::workflow::RetainedLeaseState::SupersededOrMissing,
+                    "leaseState": guidance.state.as_str(),
+                    "retryable": guidance.retryable,
+                    "guidance": guidance.message,
                     "errorCode": pause_error.code,
                     "errorMessage": pause_error.message,
                 })
             );
+            let retained =
+                guidance.state != crate::rpc::workflow::RetainedLeaseState::SupersededOrMissing;
+            let retained_note = if retained { "，租约仍保留" } else { "" };
             protocol::error(
                 "WORKER_TERMINATION_FAILED",
                 format!(
-                    "Coder 监控线程启动失败，且子进程未能确认终止；未能写入暂停状态，租约仍保留：{}（{error}）",
-                    pause_error.message
+                    "Coder 监控线程启动失败，且子进程未能确认终止；未能写入暂停状态{retained_note}：{}（{error}）。{}",
+                    pause_error.message, guidance.message
                 ),
-                true,
+                guidance.retryable,
             )
         }
     }

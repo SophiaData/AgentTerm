@@ -545,9 +545,11 @@ fn http_json<T: DeserializeOwned>(
     serde_json::from_slice(body).map_err(|error| format!("daemon 响应无效：{error}"))
 }
 
-fn health() -> Result<DaemonStatus, String> {
-    let address = address()?;
-    let result: Value = http_json("GET", "/healthz", None)?;
+/// Translate a `/healthz` JSON body into the `daemon_status` IPC shape.
+/// A legacy daemon that omits `protocolVersion`/`features` still produces a
+/// connected status with `protocolVersion: None` and an empty feature list;
+/// the client then reports the compatibility issue instead of failing.
+fn daemon_status_from_health(address: String, result: &Value) -> DaemonStatus {
     let protocol_version = result
         .get("protocolVersion")
         .and_then(Value::as_u64)
@@ -563,7 +565,7 @@ fn health() -> Result<DaemonStatus, String> {
                 .collect()
         })
         .unwrap_or_default();
-    Ok(DaemonStatus {
+    DaemonStatus {
         connected: result.get("status").and_then(Value::as_str) == Some("ok"),
         address,
         daemon_id: result
@@ -573,7 +575,13 @@ fn health() -> Result<DaemonStatus, String> {
         error: None,
         protocol_version,
         features,
-    })
+    }
+}
+
+fn health() -> Result<DaemonStatus, String> {
+    let address = address()?;
+    let result: Value = http_json("GET", "/healthz", None)?;
+    Ok(daemon_status_from_health(address, &result))
 }
 
 pub fn ensure_running() -> Result<DaemonStatus, String> {
@@ -946,5 +954,37 @@ mod tests {
         assert_eq!(bot_comms[1].seq, Some(30));
         assert_eq!(bot_comms[1].comm.as_ref().unwrap()["commId"], "comm-1");
         assert!(bot_comms[2].resync);
+    }
+}
+
+#[cfg(test)]
+mod golden_contract_tests {
+    use super::daemon_status_from_health;
+    use serde_json::Value;
+
+    const HEALTHZ: &str = include_str!("../../contracts/golden/healthz.json");
+    const HEALTHZ_LEGACY: &str = include_str!("../../contracts/golden/healthz-legacy.json");
+    const DAEMON_STATUS: &str = include_str!("../../contracts/golden/daemon-status.json");
+    const DAEMON_STATUS_LEGACY: &str =
+        include_str!("../../contracts/golden/daemon-status-legacy.json");
+
+    #[test]
+    fn daemon_status_ipc_shape_matches_the_shared_golden_fixtures() {
+        let current: Value = serde_json::from_str(HEALTHZ).unwrap();
+        let status = daemon_status_from_health("127.0.0.1:34567".to_string(), &current);
+        assert_eq!(
+            serde_json::to_value(&status).unwrap(),
+            serde_json::from_str::<Value>(DAEMON_STATUS).unwrap()
+        );
+
+        let legacy: Value = serde_json::from_str(HEALTHZ_LEGACY).unwrap();
+        let status = daemon_status_from_health("127.0.0.1:34567".to_string(), &legacy);
+        assert!(status.connected);
+        assert!(status.protocol_version.is_none());
+        assert!(status.features.is_empty());
+        assert_eq!(
+            serde_json::to_value(&status).unwrap(),
+            serde_json::from_str::<Value>(DAEMON_STATUS_LEGACY).unwrap()
+        );
     }
 }

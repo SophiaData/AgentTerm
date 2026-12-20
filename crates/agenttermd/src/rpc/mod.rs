@@ -41,7 +41,7 @@ use sha2::{Digest, Sha256};
 mod runtime;
 #[cfg(test)]
 mod tests;
-mod workflow;
+pub(crate) mod workflow;
 
 const BOARD_EVENT_QUEUE: usize = 8;
 const BOARD_WRITE_QUEUE: usize = 256;

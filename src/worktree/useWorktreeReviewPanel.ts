@@ -50,7 +50,14 @@ export function useWorktreeReviewPanel({
   tools,
   onStartHandoff,
 }: WorktreeReviewPanelProps) {
-  const guard = useLatestRequestGuard();
+  // Three independent latest-request guards: a run lookup, an openReview
+  // response and a Diff Scope snapshot must never cancel or accept each
+  // other's stale results. Only the run lookup is invalidated by the target
+  // effect. openReview and selectScope replace the same displayed review, so
+  // each invalidates the other's guard when it starts.
+  const runLookupGuard = useLatestRequestGuard();
+  const openReviewGuard = useLatestRequestGuard();
+  const scopeGuard = useLatestRequestGuard();
   const [taskId, setTaskId] = useState(target?.worktreeId ?? "review");
   const [scope, setScope] = useState<ReviewScope>("unstaged");
   const [review, setReview] = useState<WorktreeReview | null>(null);
@@ -91,6 +98,10 @@ export function useWorktreeReviewPanel({
         onNotice("请先打开一个会话，Worktree 写者租约需要绑定到当前会话");
         return;
       }
+      const requestSeq = openReviewGuard.begin();
+      // A Diff Scope snapshot still in flight belongs to the review this open
+      // replaces; it must not land on top of the newly opened one.
+      scopeGuard.invalidate();
       setLoading(true);
       try {
         const args: Record<string, unknown> = {
@@ -110,14 +121,17 @@ export function useWorktreeReviewPanel({
           "worktree_open_or_create",
           args,
         );
+        if (!openReviewGuard.isCurrent(requestSeq)) return;
         setReview(existing);
       } catch (error) {
-        onNotice(`读取 Worktree 失败：${errorText(error)}`);
+        if (openReviewGuard.isCurrent(requestSeq)) {
+          onNotice(`读取 Worktree 失败：${errorText(error)}`);
+        }
       } finally {
-        setLoading(false);
+        if (openReviewGuard.isCurrent(requestSeq)) setLoading(false);
       }
     },
-    [currentSession, onNotice, project.id, scope],
+    [currentSession, onNotice, project.id, scope, openReviewGuard, scopeGuard],
   );
 
   const refresh = useCallback(
@@ -133,17 +147,25 @@ export function useWorktreeReviewPanel({
   const selectScope = async (nextScope: ReviewScope) => {
     setScope(nextScope);
     if (!review) return;
+    const requestSeq = scopeGuard.begin();
+    // A review open still in flight belongs to the snapshot this scope switch
+    // replaces; an older openReview response must not overwrite the new scope
+    // or clear its loading state before the scope snapshot lands.
+    openReviewGuard.invalidate();
     setLoading(true);
     try {
       const updated = await invoke<WorktreeReview>("worktree_snapshot", {
         worktreeId: review.worktree.id,
         scope: nextScope,
       });
+      if (!scopeGuard.isCurrent(requestSeq)) return;
       setReview(updated);
     } catch (error) {
-      onNotice(`切换 Diff Scope 失败：${errorText(error)}`);
+      if (scopeGuard.isCurrent(requestSeq)) {
+        onNotice(`切换 Diff Scope 失败：${errorText(error)}`);
+      }
     } finally {
-      setLoading(false);
+      if (scopeGuard.isCurrent(requestSeq)) setLoading(false);
     }
   };
 
@@ -168,7 +190,7 @@ export function useWorktreeReviewPanel({
     // cleared target) does not start a lookup, so without this invalidation a
     // slow response from the previous worktree would still pass isCurrent()
     // and overwrite workflowRunId with the wrong worktree's run.
-    guard.invalidate();
+    runLookupGuard.invalidate();
     if (target?.runId) {
       setWorkflowRunId(target.runId);
       setWorkflowRunsTruncated(false);
@@ -179,7 +201,7 @@ export function useWorktreeReviewPanel({
     setWorkflowRunId(null);
     setWorkflowRunsTruncated(false);
     if (!target?.worktreeId) return;
-    const lookupSeq = guard.begin();
+    const lookupSeq = runLookupGuard.begin();
     void invoke<BotCommsSnapshot>("bot_comms_list", {
       // `limit` caps workflow_runs too; scope the window to this worktree so
       // runs of other worktrees cannot push its run out of the newest 200.
@@ -189,7 +211,7 @@ export function useWorktreeReviewPanel({
       },
     })
       .then((snapshot) => {
-        if (!guard.isCurrent(lookupSeq)) return;
+        if (!runLookupGuard.isCurrent(lookupSeq)) return;
         const runs = snapshot.runs.filter(
           (run) => run.worktreeId === target.worktreeId,
         );
@@ -202,12 +224,12 @@ export function useWorktreeReviewPanel({
         setWorkflowRunsTruncated(snapshot.runsTruncated === true);
       })
       .catch(() => {
-        if (guard.isCurrent(lookupSeq)) {
+        if (runLookupGuard.isCurrent(lookupSeq)) {
           setWorkflowRunId(null);
           setWorkflowRunsTruncated(false);
         }
       });
-  }, [guard, target?.runId, target?.worktreeId]);
+  }, [runLookupGuard, target?.runId, target?.worktreeId]);
 
   useEffect(() => {
     const line = highlightedLineRef.current;

@@ -1,0 +1,5 @@
+{
+  "code": "LIMIT_EXCEEDED",
+  "message": "活跃 Coder 已达到全局并发上限",
+  "retryable": false
+}

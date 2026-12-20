@@ -14,7 +14,7 @@ use agentterm_core::workflow::{
 };
 use serde_json::json;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn board_fixture(label: &str) -> (PathBuf, BoardService) {
@@ -59,6 +59,43 @@ fn board_request(board: &BoardService, method: &str, params: serde_json::Value) 
         Some(board),
         "daemon-test",
     )
+}
+
+/// A temporary diagnostic log removed on drop, including when an assertion
+/// panics or the test returns early via `?`, so a failed test cannot leave
+/// stderr files behind in the shared temp directory.
+struct TempStderrLog(PathBuf);
+
+/// Process-wide sequence so two tests creating a log for the same label within
+/// the same millisecond never race for one file name.
+static STDERR_LOG_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl TempStderrLog {
+    fn create(label: &str) -> Self {
+        let sequence = STDERR_LOG_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "agentterm-thread-start-{label}-{}-{}-{sequence}.log",
+            std::process::id(),
+            super::now_millis()
+        ));
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .expect("create a unique temporary stderr log");
+        std::io::Write::write_all(&mut file, b"monitor thread output").unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempStderrLog {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 #[test]
@@ -1074,12 +1111,7 @@ fn a_failed_monitor_thread_start_that_cannot_stop_the_worker_keeps_the_lease() {
     .join();
     let worker_key = worker_key(&run_id, 1, lease_epoch, WorkerRole::Coder);
     board.register_worker(worker_key.clone(), std::sync::Arc::clone(&worker));
-    let stderr = std::env::temp_dir().join(format!(
-        "agentterm-thread-start-failure-{}-{}.log",
-        std::process::id(),
-        super::now_millis()
-    ));
-    fs::write(&stderr, b"monitor thread output").unwrap();
+    let stderr_log = TempStderrLog::create("failure");
     let error = std::io::Error::other("monitor thread unavailable");
 
     let rpc_error = crate::workflow_runtime::handle_thread_start_failure(
@@ -1089,13 +1121,13 @@ fn a_failed_monitor_thread_start_that_cannot_stop_the_worker_keeps_the_lease() {
         &worker_key,
         &worker,
         &error,
-        &stderr,
+        stderr_log.path(),
     );
 
     assert_eq!(rpc_error.code, "WORKER_TERMINATION_FAILED");
     assert!(rpc_error.retryable);
     assert!(
-        stderr.exists(),
+        stderr_log.path().exists(),
         "the stderr log must stay while the child may still be writing"
     );
     assert!(board.workers.lock().unwrap().contains_key(&worker_key));
@@ -1141,9 +1173,9 @@ fn a_failed_monitor_thread_start_that_cannot_stop_the_worker_keeps_the_lease() {
             .contains("\"leaseRetained\":true")
     );
 
-    let _ = fs::remove_file(&stderr);
     board.unregister_worker(&worker_key);
     drop(worker);
+    drop(stderr_log);
 }
 
 #[test]
@@ -1166,12 +1198,7 @@ fn a_failed_monitor_thread_start_reports_a_rejected_pause_write_with_the_real_er
         .unwrap()
         .heartbeat_worktree_lease(&worktree_id, &run_id, lease_epoch, 0, 0)
         .expect("a zero-second heartbeat leaves the retained lease expired");
-    let stderr = std::env::temp_dir().join(format!(
-        "agentterm-thread-start-pause-failed-{}-{}.log",
-        std::process::id(),
-        super::now_millis()
-    ));
-    fs::write(&stderr, b"monitor thread output").unwrap();
+    let stderr_log = TempStderrLog::create("pause-failed");
     let error = std::io::Error::other("monitor thread unavailable");
 
     let rpc_error = crate::workflow_runtime::handle_thread_start_failure(
@@ -1181,7 +1208,7 @@ fn a_failed_monitor_thread_start_reports_a_rejected_pause_write_with_the_real_er
         &worker_key,
         &worker,
         &error,
-        &stderr,
+        stderr_log.path(),
     );
 
     assert_eq!(rpc_error.code, "WORKER_TERMINATION_FAILED");
@@ -1207,7 +1234,17 @@ fn a_failed_monitor_thread_start_reports_a_rejected_pause_write_with_the_real_er
         rpc_error.message
     );
     assert!(
-        stderr.exists(),
+        rpc_error.message.contains("租约已过期但仍保留"),
+        "an expired same-epoch lease must point at the workflow.pause retry: {}",
+        rpc_error.message
+    );
+    assert!(
+        rpc_error.message.contains("重试 workflow.pause"),
+        "the guidance must name the retryable RPC: {}",
+        rpc_error.message
+    );
+    assert!(
+        stderr_log.path().exists(),
         "the stderr log must stay while the child may still be writing"
     );
     assert!(board.workers.lock().unwrap().contains_key(&worker_key));
@@ -1233,9 +1270,119 @@ fn a_failed_monitor_thread_start_reports_a_rejected_pause_write_with_the_real_er
             .any(|lease| lease.run_id == run_id && lease.lease_epoch == lease_epoch),
         "the lease row must stay while the child may still be writing"
     );
-    let _ = fs::remove_file(&stderr);
     board.unregister_worker(&worker_key);
     drop(worker);
+    drop(stderr_log);
+}
+
+#[test]
+fn retained_lease_pause_guidance_matches_the_observed_lease_state() {
+    let (board, run_id, lease_epoch, worktree_id) = pause_test_run("lease-guidance");
+
+    // The same epoch is still stored and unexpired: a failed pause write is
+    // not explained by a stale lease and stays retryable as a storage issue.
+    let active = board.retained_lease_pause_guidance(&run_id, lease_epoch);
+    assert_eq!(
+        active.state,
+        crate::rpc::workflow::RetainedLeaseState::ActiveSameEpoch
+    );
+    assert!(active.retryable);
+    assert!(active.message.contains("仍然有效"), "{}", active.message);
+    assert!(
+        active.message.contains("重试 workflow.pause"),
+        "{}",
+        active.message
+    );
+
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .pause_workflow_keeping_lease(
+            &run_id,
+            lease_epoch,
+            "WORKER_TERMINATION_FAILED",
+            super::now_millis(),
+        )
+        .unwrap();
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .heartbeat_worktree_lease(&worktree_id, &run_id, lease_epoch, 0, 0)
+        .unwrap();
+
+    // The same epoch expired but is still retained: retrying workflow.pause
+    // with this epoch is the documented operator recovery.
+    let expired = board.retained_lease_pause_guidance(&run_id, lease_epoch);
+    assert_eq!(
+        expired.state,
+        crate::rpc::workflow::RetainedLeaseState::ExpiredSameEpoch
+    );
+    assert!(expired.retryable);
+    assert!(
+        expired.message.contains("已过期但仍保留"),
+        "{}",
+        expired.message
+    );
+
+    // Another run takes over the worktree after expiry; the old epoch is gone.
+    let takeover = board
+        .repository
+        .lock()
+        .unwrap()
+        .dispatch_workflow(&WorkflowDispatch {
+            run_id: "run-takeover-guidance".into(),
+            issue_id: "issue-takeover-guidance".into(),
+            task_id: "task-lease-guidance".into(),
+            worktree_id,
+            daemon_instance_id: "daemon-test".into(),
+            budgets: agentterm_core::automation::WorkflowBudgets::default(),
+            initial_instruction: None,
+            child_pid: None,
+            child_start_ts: None,
+            now: super::now_millis(),
+        })
+        .unwrap();
+    assert!(takeover.created);
+    let superseded = board.retained_lease_pause_guidance(&run_id, lease_epoch);
+    assert_eq!(
+        superseded.state,
+        crate::rpc::workflow::RetainedLeaseState::SupersededOrMissing
+    );
+    assert!(
+        !superseded.retryable,
+        "a superseded epoch must not advertise the workflow.pause retry as retryable"
+    );
+    assert!(
+        superseded
+            .message
+            .contains("不要用旧 epoch 重试 workflow.pause"),
+        "{}",
+        superseded.message
+    );
+
+    // A read-back failure is reported as unavailable with storage-focused,
+    // retryable guidance instead of a stale-epoch claim. Closing the board's
+    // write queue makes list_bot_comms return Err, the same Err(_) arm as a
+    // missing or unreadable lease table.
+    board.shutdown();
+    let unavailable = board.retained_lease_pause_guidance(&run_id, lease_epoch);
+    assert_eq!(
+        unavailable.state,
+        crate::rpc::workflow::RetainedLeaseState::Unavailable
+    );
+    assert!(unavailable.retryable);
+    assert!(
+        unavailable.message.contains("无法回读租约状态"),
+        "{}",
+        unavailable.message
+    );
+    assert!(
+        unavailable.message.contains("重试 workflow.pause"),
+        "{}",
+        unavailable.message
+    );
 }
 
 #[test]

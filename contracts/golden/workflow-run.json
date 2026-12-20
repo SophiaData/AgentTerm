@@ -1,0 +1,19 @@
+{
+  "id": "run-golden",
+  "issueId": "issue-golden",
+  "taskId": "task-golden",
+  "worktreeId": "worktree-golden",
+  "status": "RUNNING",
+  "currentLoop": 1,
+  "maxLoops": 3,
+  "currentTurns": 2,
+  "maxTurns": 8,
+  "maxWallSecs": 1800,
+  "startedAt": 1700000000000,
+  "updatedAt": 1700000005000,
+  "lastDiffSha": null,
+  "pauseReason": null,
+  "consecutiveNonzeroExits": 0,
+  "noopDiffCount": 0,
+  "decisionRepairAttempts": 0
+}
