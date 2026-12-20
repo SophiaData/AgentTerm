@@ -1238,7 +1238,6 @@ impl SqliteBoardRepository {
             }
             let run = read_run(&tx, &existing.run_id)?
                 .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
-            let lease_epoch = existing.lease_epoch;
             let comm = tx
                 .query_row(
                     "SELECT comm_id, run_id, issue_id, from_actor, to_actor, edge_type,
@@ -1488,6 +1487,7 @@ impl SqliteBoardRepository {
             }
             let run = read_run(&tx, &existing.run_id)?
                 .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+            let lease_epoch = existing.lease_epoch;
             let comm = tx
                 .query_row(
                     "SELECT comm_id, run_id, issue_id, from_actor, to_actor, edge_type,
