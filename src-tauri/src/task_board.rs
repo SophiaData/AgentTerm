@@ -742,7 +742,7 @@ mod tests {
         assert!(!queried);
 
         let handoff = |run_id: &str| ThreadHandoff {
-            comm: BotComm {
+            comm: agentterm_core::automation::BotComm {
                 comm_id: format!("comm-{run_id}"),
                 run_id: run_id.into(),
                 issue_id: "issue".into(),

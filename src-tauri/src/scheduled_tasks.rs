@@ -895,7 +895,7 @@ fn run_autopilot(task: &ScheduledTask, cancel: &AtomicBool) -> Result<(i32, Stri
         }
     });
     let result = crate::daemon_client::rpc_with_start(
-        agentterm_core::protocol::WORKFLOW_DISPATCH.to_string(),
+        agentterm_core::protocol::WORKFLOW_DISPATCH,
         dispatch,
     )?;
     let workflow: agentterm_core::automation::WorkflowDispatchResult = serde_json::from_value(
@@ -909,7 +909,7 @@ fn run_autopilot(task: &ScheduledTask, cancel: &AtomicBool) -> Result<(i32, Stri
         return Err("Autopilot 运行已取消".into());
     }
     let _ = crate::daemon_client::rpc_with_start(
-        agentterm_core::protocol::WORKFLOW_INTERJECT.to_string(),
+        agentterm_core::protocol::WORKFLOW_INTERJECT,
         serde_json::json!({
             "runId": workflow.run.id,
             "instruction": payload.prompt,
