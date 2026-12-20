@@ -340,6 +340,56 @@ impl SqliteBoardRepository {
         })
     }
 
+    pub fn pause_expired_workflow_and_release(
+        &self,
+        run_id: &str,
+        lease_epoch: u64,
+        reason: &str,
+        now: u64,
+    ) -> Result<WorkflowTransitionResult, RepositoryError> {
+        validate_nonempty(run_id, "run_id")?;
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let mut run = read_run(&tx, run_id)?
+            .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+        let worktree_id = run
+            .worktree_id
+            .clone()
+            .ok_or_else(|| RepositoryError::Invalid("工作流运行缺少 Worktree".into()))?;
+        let lease = tx.query_row(
+            "SELECT worktree_id, issue_id, run_id, lease_epoch, owner_role, daemon_instance_id,
+                    child_pid, child_start_ts, acquired_at, heartbeat_at, expires_at
+             FROM worktree_leases WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3",
+            params![worktree_id, run_id, lease_epoch],
+            read_lease_row,
+        )?;
+        run.status = WorkflowRunStatus::Paused;
+        run.pause_reason = Some(reason.to_owned());
+        run.updated_at = now;
+        update_run(&tx, &run)?;
+        tx.execute("DELETE FROM worktree_leases WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3", params![lease.worktree_id, run_id, lease_epoch])?;
+        let comm = insert_bot_comm(
+            &tx,
+            system_comm(
+                &run,
+                "HUMAN",
+                &format!("pause:{reason}:{}:{}", run.id, lease.lease_epoch),
+                serde_json::json!({"kind":"workflow_paused","reason":reason,"leaseReleased":true}),
+                now,
+            ),
+        )?
+        .0;
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(WorkflowTransitionResult {
+            run,
+            lease,
+            checkpoint: None,
+            comms: vec![comm],
+            circuit_breaker: Some(reason.to_owned()),
+        })
+    }
+
     pub fn record_coder_result(
         &self,
         result: &CoderResult,
@@ -864,24 +914,42 @@ impl SqliteBoardRepository {
                 })
             })
             .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())?;
+        let run_limit = limit.saturating_add(1);
         let mut run_statement = connection.prepare(
             "SELECT id, issue_id, task_id, worktree_id, status, current_loop, max_loops,
                     current_turns, max_turns, max_wall_secs, started_at, updated_at,
                     last_diff_sha, pause_reason, consecutive_nonzero_exits, noop_diff_count,
                     decision_repair_attempts
-             FROM workflow_runs ORDER BY updated_at DESC, id DESC",
+             FROM workflow_runs ORDER BY updated_at DESC, id DESC LIMIT ?1",
         )?;
         let runs = run_statement
-            .query_map([], read_run_row)?
+            .query_map(params![run_limit as i64], read_run_row)?
             .collect::<Result<Vec<_>, _>>()?;
-        let mut lease_statement = connection.prepare(
+        let runs_truncated = runs.len() > limit as usize;
+        let runs = runs.into_iter().take(limit as usize).collect::<Vec<_>>();
+        let mut lease_sql = String::from(
             "SELECT worktree_id, issue_id, run_id, lease_epoch, owner_role,
                     daemon_instance_id, child_pid, child_start_ts, acquired_at,
-                    heartbeat_at, expires_at
-             FROM worktree_leases ORDER BY acquired_at, worktree_id",
-        )?;
+                    heartbeat_at, expires_at FROM worktree_leases",
+        );
+        let mut lease_values = Vec::<SqlValue>::new();
+        let mut lease_clauses = Vec::new();
+        if let Some(run_id) = &query.run_id {
+            lease_clauses.push("run_id = ?");
+            lease_values.push(SqlValue::Text(run_id.clone()));
+        }
+        if let Some(issue_id) = &query.issue_id {
+            lease_clauses.push("issue_id = ?");
+            lease_values.push(SqlValue::Text(issue_id.clone()));
+        }
+        if !lease_clauses.is_empty() {
+            lease_sql.push_str(" WHERE ");
+            lease_sql.push_str(&lease_clauses.join(" AND "));
+        }
+        lease_sql.push_str(" ORDER BY acquired_at DESC, worktree_id");
+        let mut lease_statement = connection.prepare(&lease_sql)?;
         let leases = lease_statement
-            .query_map([], read_lease_row)?
+            .query_map(params_from_iter(lease_values), read_lease_row)?
             .collect::<Result<Vec<_>, _>>()?;
         let revision = connection
             .query_row(
@@ -898,6 +966,7 @@ impl SqliteBoardRepository {
             comms,
             policies,
             runs,
+            runs_truncated,
             leases,
         })
     }

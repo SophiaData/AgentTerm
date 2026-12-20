@@ -123,15 +123,20 @@ export function useAutopilotRules() {
   const loadWorkflowRuns = useCallback(async () => {
     const seq = ++workflowRunsSeqRef.current;
     try {
-      const snapshot = await invoke<{ runs?: WorkflowRun[] } | null>(
-        "bot_comms_list",
-        { query: { limit: AUTOPILOT_RUN_LOOKUP_LIMIT } },
-      );
+      const snapshot = await invoke<{
+        runs?: WorkflowRun[];
+        runsTruncated?: boolean;
+      } | null>("bot_comms_list", {
+        query: { limit: AUTOPILOT_RUN_LOOKUP_LIMIT },
+      });
       if (!mountedRef.current || seq !== workflowRunsSeqRef.current) return;
       const raw = snapshot?.runs;
       const runs = Array.isArray(raw) ? raw : [];
       setWorkflowRuns(runs.slice(0, AUTOPILOT_RUN_LOOKUP_LIMIT));
-      setWorkflowRunsDegraded(runs.length > AUTOPILOT_RUN_LOOKUP_LIMIT);
+      setWorkflowRunsDegraded(
+        Boolean(snapshot?.runsTruncated) ||
+          runs.length > AUTOPILOT_RUN_LOOKUP_LIMIT,
+      );
     } catch {
       // The workflow cross-reference is optional; keep the previous summary.
     }
@@ -225,9 +230,22 @@ export function summarizeLastRun(
       statusLabel: WORKFLOW_RUN_STATUS_LABELS[linked.status] ?? linked.status,
       durationLabel: inFlight
         ? "进行中"
-        : formatRunDuration(linked.updatedAt - linked.startedAt),
+        : Number.isFinite(linked.startedAt) &&
+            linked.startedAt > 0 &&
+            Number.isFinite(linked.updatedAt) &&
+            linked.updatedAt >= linked.startedAt
+          ? formatRunDuration(linked.updatedAt - linked.startedAt)
+          : "耗时未知",
       source: "workflow",
       degraded: false,
+    };
+  }
+  if (!scheduled && rule.lastRunId) {
+    return {
+      statusLabel: workflowRunsDegraded ? "记录超出窗口" : "状态未知",
+      durationLabel: "耗时未知",
+      source: "workflow",
+      degraded: workflowRunsDegraded,
     };
   }
   if (!scheduled) return null;

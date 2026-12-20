@@ -34,6 +34,8 @@ impl BoardService {
                 .cmp(&right.run_id)
                 .then_with(|| left.role.cmp(&right.role))
                 .then_with(|| left.loop_index.cmp(&right.loop_index))
+                .then_with(|| left.lease_epoch.cmp(&right.lease_epoch))
+                .then_with(|| left.pid.cmp(&right.pid))
         });
         slots
     }

@@ -76,6 +76,48 @@ impl SqliteBoardRepository {
         validate_lease(&connection, &worktree_id, run_id, lease_epoch, now, None)
     }
 
+    pub fn assert_run_worktree_lease_allow_expired(
+        &self,
+        run_id: &str,
+        lease_epoch: u64,
+    ) -> Result<WorktreeLease, RepositoryError> {
+        validate_nonempty(run_id, "run_id")?;
+        let connection = self.connection_guard()?;
+        let run = read_run(&connection, run_id)?
+            .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+        let worktree_id = run
+            .worktree_id
+            .ok_or_else(|| RepositoryError::Invalid("工作流运行缺少 Worktree".into()))?;
+        connection
+            .query_row(
+                "SELECT worktree_id, issue_id, run_id, lease_epoch, owner_role,
+                        daemon_instance_id, child_pid, child_start_ts, acquired_at,
+                        heartbeat_at, expires_at FROM worktree_leases
+                 WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3",
+                params![worktree_id, run_id, lease_epoch],
+                read_lease_row,
+            )
+            .map_err(RepositoryError::from)
+    }
+
+    pub fn release_run_lease_if_present(
+        &self,
+        run_id: &str,
+        lease_epoch: u64,
+    ) -> Result<bool, RepositoryError> {
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let changed = tx.execute(
+            "DELETE FROM worktree_leases WHERE run_id = ?1 AND lease_epoch = ?2",
+            params![run_id, lease_epoch],
+        )?;
+        if changed > 0 {
+            bump_revision(&tx)?;
+        }
+        tx.commit()?;
+        Ok(changed > 0)
+    }
+
     /// Read-only precondition for the drive loop: the lease epoch must still be
     /// valid AND the run must still be Running. A run paused while keeping its
     /// lease (WORKER_TERMINATION_FAILED) still owns the same epoch, so a lease

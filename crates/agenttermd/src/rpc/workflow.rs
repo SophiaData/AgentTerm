@@ -363,10 +363,42 @@ impl BoardService {
         lease_epoch: u64,
         reason: String,
     ) -> Result<WorkflowTransitionResult, RpcError> {
-        self.assert_active_run_lease(run_id.clone(), lease_epoch)?;
+        let expired = match self.assert_active_run_lease(run_id.clone(), lease_epoch) {
+            Ok(()) => false,
+            Err(error) if error.code == "STALE_LEASE" => {
+                let check_run_id = run_id.clone();
+                self.execute(
+                    None,
+                    ChangeKind::None,
+                    |_| Vec::new(),
+                    move |repository| {
+                        repository
+                            .assert_run_worktree_lease_allow_expired(&check_run_id, lease_epoch)
+                            .map(|_| ())
+                    },
+                )?;
+                true
+            }
+            Err(error) => return Err(error),
+        };
         if !self.terminate_run_workers_up_to(&run_id, lease_epoch) {
             let keep_lease = self.pause_workflow_keeping_lease(run_id, lease_epoch);
             return Err(self.worker_termination_failure(keep_lease));
+        }
+        if expired {
+            return self.execute(
+                None,
+                ChangeKind::Workflow,
+                |result: &WorkflowTransitionResult| result.comms.clone(),
+                move |repository| {
+                    repository.pause_expired_workflow_and_release(
+                        &run_id,
+                        lease_epoch,
+                        &reason,
+                        now_millis(),
+                    )
+                },
+            );
         }
         self.pause_workflow(run_id, lease_epoch, reason)
     }
@@ -573,7 +605,7 @@ impl BoardService {
                 .collect::<Vec<_>>()
         };
         let mut all_terminated = true;
-        let mut terminated_keys = Vec::new();
+        let mut terminated_workers = Vec::new();
         for (key, worker) in workers {
             let result = match worker.lock() {
                 Ok(mut worker) => match worker.try_wait() {
@@ -583,20 +615,25 @@ impl BoardService {
                 Err(_) => Err(std::io::Error::other("worker lock poisoned")),
             };
             match result {
-                Ok(()) => terminated_keys.push(key),
+                Ok(()) => terminated_workers.push((key, worker)),
                 Err(error) => {
                     all_terminated = false;
                     eprintln!("AgentTerm worker termination failed for {run_id}: {error}");
                 }
             }
         }
-        if !terminated_keys.is_empty() {
+        if !terminated_workers.is_empty() {
             let mut registry = self
                 .workers
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            for key in terminated_keys {
-                registry.remove(&key);
+            for (key, worker) in terminated_workers {
+                if registry
+                    .get(&key)
+                    .is_some_and(|current| Arc::ptr_eq(current, &worker))
+                {
+                    registry.remove(&key);
+                }
             }
             drop(registry);
             self.emit_runtime_change();

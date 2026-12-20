@@ -1,7 +1,7 @@
 # v2.1-PR3 Worker 注册表强类型化与保留租约恢复闭环交接
 
 - 负责人：agentterm-dev-ds
-- 分支 `feat/v2.1-registry-recovery-modularize`，基线 `ed25344`（PR #148 head；base `feat/v2.1-autopilot-foundation`；#144～#148 未合并且本 PR 保持 Draft）
+- 分支 `feat/v2.1-registry-recovery-modularize`，基线 `ed25344`（PR #148 head；base `feat/v2.1-autopilot-hardening-and-modularize`；#144～#148 未合并且本 PR 保持 Draft）
 - 编辑范围：daemon Worker 注册表强类型 key；保留租约 Paused 运行的 `leases` 快照、`workflow_pause` 命令与 WorkflowWorkspace 告警 / 重试；AutoWorkspace 拆分与空间导航 Hook；规则最近运行摘要与按项目筛选
 
 ## 1. Daemon Worker 注册表强类型化

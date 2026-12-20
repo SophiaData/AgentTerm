@@ -129,7 +129,7 @@ export default function AutoRuleList({
                   >
                     <span className="autopilot-last-run-summary">
                       {summary
-                        ? `最近一次运行：${summary.statusLabel} · 耗时 ${summary.durationLabel}`
+                        ? `最近一次运行：${summary.statusLabel} · ${summary.durationLabel === "进行中" || summary.durationLabel === "耗时未知" ? summary.durationLabel : `耗时 ${summary.durationLabel}`}`
                         : "最近一次运行：尚未运行"}
                     </span>
                     {summary?.degraded ? (

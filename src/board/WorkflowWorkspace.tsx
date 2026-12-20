@@ -531,7 +531,7 @@ function WorkflowWorkspace({
                           key={run.id}
                           run={run}
                           retainedLease={retainedLease}
-                          leaseRetryBusy={leaseRetryRunId === run.id}
+                          leaseRetryBusy={leaseRetryRunId !== null}
                           leaseRetryError={
                             leaseRetryError?.runId === run.id
                               ? leaseRetryError.message

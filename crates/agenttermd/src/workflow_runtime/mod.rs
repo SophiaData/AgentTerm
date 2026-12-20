@@ -205,19 +205,14 @@ pub(crate) fn start_coder_run(
     let stderr_path = spawned.stderr_path;
     let gate = spawned.gate;
     let child = Arc::new(Mutex::new(spawned.child));
-    service.register_worker(key, Arc::clone(&child));
+    service.register_worker(key.clone(), Arc::clone(&child));
     let worker = context.service.clone();
     let worker_stderr = stderr_path.clone();
     if let Err(error) = thread::Builder::new()
         .name(format!("agentterm-run-{}", short_hash(&context.run_id)))
         .spawn(move || drive_run(context, base_sha, child, worker_stderr, gate))
     {
-        worker.unregister_worker(&worker_key_for(
-            &run.id,
-            run.current_loop,
-            lease_epoch,
-            WorkerRole::Coder,
-        ));
+        worker.unregister_worker(&key);
         let _ = service.pause_running_workflow(
             run.id.clone(),
             lease_epoch,
@@ -974,10 +969,7 @@ fn wait_worker(
 ) -> WorkerWait {
     loop {
         if service.workers_stopping() {
-            if let Ok(mut child) = child.lock() {
-                let _ = child.terminate();
-            }
-            service.unregister_worker(key);
+            stop_worker_registration(service, key, child);
             return WorkerWait::Stopping;
         }
         if let Some(gate) = gate.as_ref()
@@ -1003,10 +995,7 @@ fn wait_worker(
                     "APPROVAL_REQUEST_FAILED".into(),
                 );
             }
-            if let Ok(mut child) = child.lock() {
-                let _ = child.terminate();
-            }
-            service.unregister_worker(key);
+            stop_worker_registration(service, key, child);
             return WorkerWait::ApprovalRequested;
         }
         let status = child
@@ -1018,14 +1007,36 @@ fn wait_worker(
             return WorkerWait::Exited(status);
         }
         if now_millis() >= wall_deadline {
-            if let Ok(mut child) = child.lock() {
-                let _ = child.terminate();
-            }
-            service.unregister_worker(key);
+            stop_worker_registration(service, key, child);
             return WorkerWait::TimedOut;
         }
         thread::sleep(WORKER_POLL);
     }
+}
+
+fn stop_worker_registration(
+    service: &BoardService,
+    key: &WorkerKey,
+    child: &Arc<Mutex<ManagedChild>>,
+) -> bool {
+    let stopped = match child.lock() {
+        Ok(mut child) => match child.try_wait() {
+            Ok(Some(_)) => true,
+            Ok(None) => child.terminate().is_ok(),
+            Err(error) => {
+                eprintln!("AgentTerm worker status check failed: {error}");
+                false
+            }
+        },
+        Err(error) => {
+            eprintln!("AgentTerm worker lock failed: {error}");
+            false
+        }
+    };
+    if stopped {
+        service.unregister_worker(key);
+    }
+    stopped
 }
 
 fn parse_review_envelope(output: &str) -> Result<(ReviewDecision, String), ()> {
