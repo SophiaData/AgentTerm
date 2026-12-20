@@ -206,13 +206,16 @@ pub(crate) fn start_coder_run(
     let gate = spawned.gate;
     let child = Arc::new(Mutex::new(spawned.child));
     service.register_worker(key.clone(), Arc::clone(&child));
-    let worker = context.service.clone();
     let worker_stderr = stderr_path.clone();
+    // Keep the registration reachable when the monitor thread cannot start:
+    // dropping the closure alone only drops the child's Arc, so terminate and
+    // unregister explicitly through the same path as any other Worker stop.
+    let spawn_child = Arc::clone(&child);
     if let Err(error) = thread::Builder::new()
         .name(format!("agentterm-run-{}", short_hash(&context.run_id)))
         .spawn(move || drive_run(context, base_sha, child, worker_stderr, gate))
     {
-        worker.unregister_worker(&key);
+        let _ = stop_worker_registration(service, &key, &spawn_child);
         let _ = service.pause_running_workflow(
             run.id.clone(),
             lease_epoch,

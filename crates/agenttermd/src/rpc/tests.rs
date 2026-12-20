@@ -892,6 +892,60 @@ fn workflow_pause_rejects_a_blank_reason_before_signalling_workers() {
 }
 
 #[test]
+fn workflow_pause_rejects_an_oversized_or_nul_reason_before_signalling_workers() {
+    let (board, run_id, lease_epoch, worktree_id) = pause_test_run("pause-invalid-reason");
+    let worker = spawn_pause_sleeper();
+    let key = worker_key(&run_id, 1, lease_epoch, WorkerRole::Coder);
+    board.register_worker(key.clone(), std::sync::Arc::clone(&worker));
+
+    let reasons = ["a".repeat(513), "bad\0reason".to_string()];
+    for reason in &reasons {
+        let rejected = board_request(
+            &board,
+            protocol::WORKFLOW_PAUSE,
+            json!({
+                "runId": run_id,
+                "leaseEpoch": lease_epoch,
+                "reason": reason
+            }),
+        );
+        let error = rejected
+            .error
+            .unwrap_or_else(|| panic!("an invalid pause reason must be rejected: {reason:?}"));
+        assert_eq!(error.code, "INVALID_PARAMS", "{reason:?}");
+        assert!(
+            board.workers.lock().unwrap().contains_key(&key),
+            "an invalid reason must be rejected before any termination signal is sent"
+        );
+        assert!(
+            worker.lock().unwrap().try_wait().unwrap().is_none(),
+            "an invalid reason must not terminate the Worker"
+        );
+        let snapshot = board
+            .list_bot_comms(BotCommsQuery {
+                run_id: Some(run_id.clone()),
+                ..BotCommsQuery::default()
+            })
+            .unwrap();
+        assert_eq!(
+            snapshot.runs[0].status,
+            WorkflowRunStatus::Running,
+            "{reason:?}"
+        );
+        assert_eq!(snapshot.leases.len(), 1, "{reason:?}");
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .assert_worktree_lease(&worktree_id, &run_id, lease_epoch, 0)
+            .expect("an invalid reason must not release the lease");
+    }
+    board.unregister_worker(&key);
+    let _ = worker.lock().unwrap().terminate();
+    board.shutdown();
+}
+
+#[test]
 fn workflow_pause_refuses_to_release_the_lease_when_a_worker_cannot_be_terminated() {
     let (board, run_id, lease_epoch, worktree_id) = pause_test_run("pause-refuses");
     let worker = spawn_pause_sleeper();
@@ -2580,4 +2634,125 @@ fn closing_and_reopening_a_client_keeps_the_daemon_session_snapshot() {
         sessions[0].get("id").and_then(serde_json::Value::as_str),
         Some("s-reconnect")
     );
+}
+
+#[test]
+fn bot_comms_list_filters_active_runs_and_worktrees_over_the_wire() {
+    let (root, board) = board_fixture("bot-comms-run-filter-rpc");
+    let mut task = new_task("project");
+    task.id = "task-bot-comms-filter".into();
+    board.repository.lock().unwrap().create_task(&task).unwrap();
+    for worktree_id in [
+        "worktree-filter-a",
+        "worktree-filter-b",
+        "worktree-filter-c",
+    ] {
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .attach_worktree(&WorktreeRecord {
+                id: worktree_id.into(),
+                task_id: "task-bot-comms-filter".into(),
+                path: root.join(worktree_id).to_string_lossy().into_owned(),
+                branch: worktree_id.into(),
+                writer_lease_id: None,
+                archived: false,
+            })
+            .unwrap();
+    }
+    let dispatch = |issue_id: &str, worktree_id: &str, now: u64| {
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .dispatch_workflow(&WorkflowDispatch {
+                run_id: String::new(),
+                issue_id: issue_id.into(),
+                task_id: "task-bot-comms-filter".into(),
+                worktree_id: worktree_id.into(),
+                daemon_instance_id: "daemon-test".into(),
+                budgets: agentterm_core::automation::WorkflowBudgets::default(),
+                initial_instruction: None,
+                child_pid: None,
+                child_start_ts: None,
+                now,
+            })
+            .unwrap()
+    };
+    let older_active = dispatch("issue-filter-a", "worktree-filter-a", 1_000);
+    let newer_active = dispatch("issue-filter-b", "worktree-filter-b", 1_100);
+    let newer_paused = dispatch("issue-filter-c", "worktree-filter-c", 2_000);
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .pause_workflow(
+            &newer_paused.run.id,
+            newer_paused.lease.lease_epoch,
+            "BOT_COMMS_FILTER_TEST",
+            3_000,
+        )
+        .unwrap();
+
+    // The historical `{ limit: 1 }` shape (what AskOrchestrator used to send)
+    // silently returns only the newest PAUSED run.
+    let bounded = board_request(&board, protocol::BOT_COMMS_LIST, json!({ "limit": 1 }));
+    assert!(bounded.error.is_none(), "{:?}", bounded.error);
+    let bounded = bounded.result.unwrap()["value"].clone();
+    assert_eq!(bounded["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        bounded["runs"][0]["id"].as_str(),
+        Some(newer_paused.run.id.as_str())
+    );
+    assert_eq!(bounded["runsTruncated"], true);
+    assert_eq!(bounded["comms"].as_array().unwrap().len(), 1);
+
+    // AskOrchestrator's camelCase query: server-side RUNNING filter with its
+    // own runs window, while `limit` still caps the comms page at one row.
+    let active = board_request(
+        &board,
+        protocol::BOT_COMMS_LIST,
+        json!({ "limit": 1, "runStatus": "RUNNING", "runLimit": 200 }),
+    );
+    assert!(active.error.is_none(), "{:?}", active.error);
+    let active = active.result.unwrap()["value"].clone();
+    let active_ids = active["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|run| run["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        active_ids,
+        vec![newer_active.run.id.as_str(), older_active.run.id.as_str()]
+    );
+    assert_eq!(active["runsTruncated"], false);
+    assert_eq!(active["comms"].as_array().unwrap().len(), 1);
+
+    // WorktreeReviewPanel's camelCase query: the worktree scope applies to
+    // runs and leases server-side.
+    let scoped = board_request(
+        &board,
+        protocol::BOT_COMMS_LIST,
+        json!({ "limit": 200, "worktreeId": "worktree-filter-a" }),
+    );
+    assert!(scoped.error.is_none(), "{:?}", scoped.error);
+    let scoped = scoped.result.unwrap()["value"].clone();
+    assert_eq!(scoped["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        scoped["runs"][0]["id"].as_str(),
+        Some(older_active.run.id.as_str())
+    );
+    let scoped_leases = scoped["leases"].as_array().unwrap();
+    assert_eq!(scoped_leases.len(), 1);
+    assert_eq!(
+        scoped_leases[0]["worktreeId"].as_str(),
+        Some("worktree-filter-a")
+    );
+    assert_eq!(
+        scoped_leases[0]["runId"].as_str(),
+        Some(older_active.run.id.as_str())
+    );
+    board.shutdown();
 }

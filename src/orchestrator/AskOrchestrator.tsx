@@ -3,6 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 import type { BotCommsSnapshot } from "../board/botCommsTypes";
 import type { BoardSnapshot } from "../board/types";
 
+// `bot_comms_list` caps both the comms page and the runs window with `limit`.
+// Active runs get their own server-filtered runs window instead, so newer
+// finished runs cannot push them out of the snapshot.
+const ACTIVE_RUN_LIMIT = 200;
+
 type OrchestratorRun = { runId: string; status: string; title: string };
 type OrchestratorProject = { id: string; name: string };
 type OrchestratorPlan = {
@@ -48,6 +53,7 @@ export default function AskOrchestrator({
 }) {
   const [input, setInput] = useState("");
   const [runs, setRuns] = useState<OrchestratorRun[]>([]);
+  const [runsTruncated, setRunsTruncated] = useState(false);
   const [plan, setPlan] = useState<OrchestratorPlan | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -60,7 +66,16 @@ export default function AskOrchestrator({
 
   useEffect(() => {
     let disposed = false;
-    void invoke<BotCommsSnapshot>("bot_comms_list", { query: { limit: 1 } })
+    // `limit` caps the comms page AND, by default, the runs window: `{ limit: 1 }`
+    // returned at most the newest run and silently dropped older RUNNING runs.
+    // Filter RUNNING server-side and give runs their own window instead.
+    void invoke<BotCommsSnapshot>("bot_comms_list", {
+      query: {
+        limit: 1,
+        runStatus: "RUNNING",
+        runLimit: ACTIVE_RUN_LIMIT,
+      },
+    })
       .then((snapshot) => {
         if (disposed || !snapshot || !Array.isArray(snapshot.runs)) return;
         setRuns(
@@ -72,6 +87,7 @@ export default function AskOrchestrator({
               title: "",
             })),
         );
+        setRunsTruncated(snapshot.runsTruncated === true);
       })
       .catch(() => undefined);
     return () => {
@@ -227,6 +243,9 @@ export default function AskOrchestrator({
           {runs.length ? (
             <span className="at-orchestrator-meta">
               活跃 Run：{runs.map((run) => run.runId).join("、")}
+              {runsTruncated
+                ? `（运行中 Run 超过 ${ACTIVE_RUN_LIMIT} 条，仅显示最近 ${ACTIVE_RUN_LIMIT} 条）`
+                : ""}
             </span>
           ) : null}
         </div>

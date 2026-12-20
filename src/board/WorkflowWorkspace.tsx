@@ -30,6 +30,10 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+// `bot_comms_list` caps workflow_runs at `limit`; the run list stays on that
+// newest-200 window, while retained leases outside it are fetched back by id.
+const RUN_WINDOW_LIMIT = 200;
+
 function WorkflowWorkspace({
   onOpenWorktreeReview,
   focusRun,
@@ -50,6 +54,8 @@ function WorkflowWorkspace({
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [focusHint, setFocusHint] = useState<string | null>(null);
+  const [windowLeaseRuns, setWindowLeaseRuns] = useState<WorkflowRun[]>([]);
+  const [windowLeaseHint, setWindowLeaseHint] = useState<string | null>(null);
   const [leaseRetryRunId, setLeaseRetryRunId] = useState<string | null>(null);
   const leaseRetryRef = useRef(false);
   const [leaseRetryError, setLeaseRetryError] = useState<{
@@ -75,10 +81,51 @@ function WorkflowWorkspace({
       const [nextBoard, nextAutomation] = await Promise.all([
         invoke<BoardSnapshot>("board_snapshot"),
         invoke<BotCommsSnapshot>("bot_comms_list", {
-          query: { limit: 200 },
+          query: { limit: RUN_WINDOW_LIMIT },
         }),
       ]);
       if (!mountedRef.current) return;
+      // `leases` is not truncated with the runs window. A paused run that kept
+      // its lease can fall outside the newest runs, so look those runs up by
+      // id instead of silently losing its recovery entry.
+      const listedRunIds = new Set(nextAutomation.runs.map((run) => run.id));
+      const orphanLeases = (nextAutomation.leases ?? []).filter(
+        (lease) => !listedRunIds.has(lease.runId),
+      );
+      let nextWindowLeaseRuns: WorkflowRun[] = [];
+      let nextWindowLeaseHint: string | null = null;
+      if (orphanLeases.length > 0) {
+        const fetched = await Promise.all(
+          orphanLeases.map(async (lease) => {
+            try {
+              const snapshot = await invoke<BotCommsSnapshot>(
+                "bot_comms_list",
+                { query: { runId: lease.runId, limit: 1 } },
+              );
+              return (
+                snapshot?.runs?.find((run) => run.id === lease.runId) ?? null
+              );
+            } catch {
+              return null;
+            }
+          }),
+        );
+        if (!mountedRef.current) return;
+        nextWindowLeaseRuns = fetched.filter(
+          (run): run is WorkflowRun =>
+            run !== null &&
+            run.status === "PAUSED" &&
+            run.pauseReason === "WORKER_TERMINATION_FAILED",
+        );
+        if (nextWindowLeaseRuns.length > 0) {
+          nextWindowLeaseHint = `最近 ${RUN_WINDOW_LIMIT} 条运行之外仍有保留租约的暂停运行：${nextWindowLeaseRuns
+            .map((run) => run.id)
+            .join("、")}。已按 run id 补拉，可在对应任务中重试停止并释放租约。`;
+        }
+      }
+      if (!mountedRef.current) return;
+      setWindowLeaseRuns(nextWindowLeaseRuns);
+      setWindowLeaseHint(nextWindowLeaseHint);
       setSnapshot((current) =>
         current && nextBoard.revision < current.revision ? current : nextBoard,
       );
@@ -159,7 +206,7 @@ function WorkflowWorkspace({
       if (loading || !automation) return;
       appliedFocusSeq.current = focusRun.seq;
       setFocusHint(
-        `未在当前最近 200 条自动化运行中找到 ${focusRun.runId}，可能已超出列表范围。`,
+        `未在当前最近 ${RUN_WINDOW_LIMIT} 条自动化运行中找到 ${focusRun.runId}，可能已超出列表范围。`,
       );
       return;
     }
@@ -189,11 +236,17 @@ function WorkflowWorkspace({
       ) ?? [],
     [selectedTaskId, snapshot],
   );
-  const runs = useMemo(
-    () =>
-      automation?.runs?.filter((run) => run.taskId === selectedTaskId) ?? [],
-    [automation, selectedTaskId],
-  );
+  const runs = useMemo(() => {
+    const listed =
+      automation?.runs?.filter((run) => run.taskId === selectedTaskId) ?? [];
+    const listedIds = new Set(listed.map((run) => run.id));
+    return [
+      ...listed,
+      ...windowLeaseRuns.filter(
+        (run) => run.taskId === selectedTaskId && !listedIds.has(run.id),
+      ),
+    ];
+  }, [automation, selectedTaskId, windowLeaseRuns]);
   const policies = useMemo(
     () =>
       automation?.policies?.filter((policy) => policy.edgeType !== "system") ??
@@ -394,6 +447,11 @@ function WorkflowWorkspace({
         <div className="at-inline-feedback" role="status">
           {focusHint}
         </div>
+      ) : null}
+      {windowLeaseHint ? (
+        <p className="workflow-lease-window-note" role="status">
+          {windowLeaseHint}
+        </p>
       ) : null}
 
       {!loading && snapshot && snapshot.tasks.length === 0 ? (

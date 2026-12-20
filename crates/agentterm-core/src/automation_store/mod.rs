@@ -930,6 +930,11 @@ impl SqliteBoardRepository {
             .limit
             .unwrap_or(DEFAULT_COMM_LIMIT)
             .clamp(1, MAX_COMM_LIMIT);
+        // `limit` caps the comms page; `runs` gets its own window so a caller
+        // can ask for only active runs without pulling a large comms page.
+        // Without an explicit `run_limit` the historical same-cap behaviour
+        // is kept.
+        let run_limit = query.run_limit.unwrap_or(limit).clamp(1, MAX_COMM_LIMIT);
         let mut sql = String::from(
             "SELECT comm_id, run_id, issue_id, from_actor, to_actor, edge_type,
                     loop_index, delivery_status, idempotency_key, payload_json,
@@ -971,7 +976,6 @@ impl SqliteBoardRepository {
                 })
             })
             .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())?;
-        let run_limit = limit.saturating_add(1);
         let mut run_sql = String::from(
             "SELECT id, issue_id, task_id, worktree_id, status, current_loop, max_loops,
                     current_turns, max_turns, max_wall_secs, started_at, updated_at,
@@ -989,18 +993,29 @@ impl SqliteBoardRepository {
             run_clauses.push("issue_id = ?");
             run_values.push(SqlValue::Text(issue_id.clone()));
         }
+        if let Some(run_status) = query.run_status {
+            run_clauses.push("status = ?");
+            run_values.push(SqlValue::Text(run_status.as_str().into()));
+        }
+        if let Some(worktree_id) = &query.worktree_id {
+            run_clauses.push("worktree_id = ?");
+            run_values.push(SqlValue::Text(worktree_id.clone()));
+        }
         if !run_clauses.is_empty() {
             run_sql.push_str(" WHERE ");
             run_sql.push_str(&run_clauses.join(" AND "));
         }
         run_sql.push_str(" ORDER BY updated_at DESC, id DESC LIMIT ?");
-        run_values.push(SqlValue::Integer(run_limit as i64));
+        run_values.push(SqlValue::Integer(run_limit.saturating_add(1) as i64));
         let mut run_statement = connection.prepare(&run_sql)?;
         let runs = run_statement
             .query_map(params_from_iter(run_values), read_run_row)?
             .collect::<Result<Vec<_>, _>>()?;
-        let runs_truncated = runs.len() > limit as usize;
-        let runs = runs.into_iter().take(limit as usize).collect::<Vec<_>>();
+        let runs_truncated = runs.len() > run_limit as usize;
+        let runs = runs
+            .into_iter()
+            .take(run_limit as usize)
+            .collect::<Vec<_>>();
         let mut lease_sql = String::from(
             "SELECT worktree_id, issue_id, run_id, lease_epoch, owner_role,
                     daemon_instance_id, child_pid, child_start_ts, acquired_at,
@@ -1015,6 +1030,10 @@ impl SqliteBoardRepository {
         if let Some(issue_id) = &query.issue_id {
             lease_clauses.push("issue_id = ?");
             lease_values.push(SqlValue::Text(issue_id.clone()));
+        }
+        if let Some(worktree_id) = &query.worktree_id {
+            lease_clauses.push("worktree_id = ?");
+            lease_values.push(SqlValue::Text(worktree_id.clone()));
         }
         if !lease_clauses.is_empty() {
             lease_sql.push_str(" WHERE ");

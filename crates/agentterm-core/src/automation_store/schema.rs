@@ -107,6 +107,9 @@ pub(crate) fn create_automation_schema(connection: &Connection) -> Result<(), Re
             WHERE status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL');
         CREATE INDEX IF NOT EXISTS workflow_runs_issue_idx
             ON workflow_runs(issue_id, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS workflow_runs_running_idx
+            ON workflow_runs(id)
+            WHERE status = 'RUNNING';
         CREATE INDEX IF NOT EXISTS bot_comms_run_idx
             ON bot_comms(run_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS bot_comms_issue_idx

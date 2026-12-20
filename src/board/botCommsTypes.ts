@@ -91,7 +91,14 @@ export type WorkflowDispatchResult = {
 export type BotCommsQuery = {
   runId?: string;
   issueId?: string;
+  /** Caps `comms` and, unless `runLimit` is set, the `runs` window too. */
   limit?: number;
+  /** Server-side status filter for `runs`, e.g. only "RUNNING". */
+  runStatus?: WorkflowRunStatus;
+  /** Caps the `runs` window independently of `limit`; defaults to `limit`. */
+  runLimit?: number;
+  /** Server-side worktree filter for `runs` and `leases`. */
+  worktreeId?: string;
 };
 
 export type BotCommsAppendedEvent = {

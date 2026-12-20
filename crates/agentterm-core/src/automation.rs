@@ -389,6 +389,12 @@ pub struct BotCommPolicyUpdate {
     pub now: u64,
 }
 
+/// Query for `bot_comms.list`.
+///
+/// `limit` caps the `comms` page and, unless `run_limit` is set, the `runs`
+/// window as well. `run_status`, `run_limit` and `worktree_id` let a caller
+/// scope the `runs` (and, for `worktree_id`, `leases`) part of the snapshot
+/// without widening the comms page.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct BotCommsQuery {
@@ -396,8 +402,19 @@ pub struct BotCommsQuery {
     pub run_id: Option<String>,
     #[serde(default)]
     pub issue_id: Option<String>,
+    /// Caps the `comms` page and, by default, the `runs` window too.
     #[serde(default)]
     pub limit: Option<u32>,
+    /// Restricts the `runs` window to one status, e.g. `RUNNING`.
+    #[serde(default)]
+    pub run_status: Option<WorkflowRunStatus>,
+    /// Caps the `runs` window independently of `limit`; defaults to `limit`.
+    #[serde(default)]
+    pub run_limit: Option<u32>,
+    /// Restricts `runs` and `leases` to one worktree. `comms` has no worktree
+    /// column and stays scoped only by `run_id` / `issue_id`.
+    #[serde(default)]
+    pub worktree_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]

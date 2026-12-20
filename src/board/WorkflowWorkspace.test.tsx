@@ -669,4 +669,100 @@ describe("WorkflowWorkspace", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
   });
+
+  it("recovers a retained lease whose paused run fell outside the newest-200 window", async () => {
+    const pauseCalls: unknown[] = [];
+    const lease = {
+      worktreeId: "worktree-1",
+      issueId: "issue-window-outside",
+      runId: "run-window-outside",
+      leaseEpoch: 7,
+      ownerRole: "CODER",
+      daemonInstanceId: "daemon-test",
+      childPid: 4321,
+      childStartTs: 1,
+      acquiredAt: 1,
+      heartbeatAt: 2,
+      expiresAt: 9_999_999_999_999,
+    };
+    const outsideRun = {
+      ...automation.runs[0],
+      id: "run-window-outside",
+      issueId: "issue-window-outside",
+      status: "PAUSED" as const,
+      pauseReason: "WORKER_TERMINATION_FAILED",
+      updatedAt: 100,
+    };
+    let released = false;
+    const original = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "bot_comms_list") {
+          const query = (args?.query ?? {}) as { runId?: string };
+          if (query.runId === "run-window-outside") {
+            return Promise.resolve({
+              ...automation,
+              runs: [
+                released
+                  ? {
+                      ...outsideRun,
+                      pauseReason: "OPERATOR_RETRY_RELEASE_LEASE",
+                    }
+                  : outsideRun,
+              ],
+              leases: released ? [] : [lease],
+            });
+          }
+          return Promise.resolve({
+            ...automation,
+            // The newest window only holds a newer run; the paused run that
+            // retains the lease is outside it.
+            runs: [
+              {
+                ...automation.runs[0],
+                id: "run-recent",
+                pauseReason: "MAX_LOOPS",
+              },
+            ],
+            runsTruncated: true,
+            leases: released ? [] : [lease],
+          });
+        }
+        if (command === "workflow_pause") {
+          pauseCalls.push(args);
+          released = true;
+          return Promise.resolve({ run: outsideRun, lease: {} });
+        }
+        return original?.(command, args) ?? Promise.resolve(null);
+      },
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    expect(
+      await screen.findByText(/最近 200 条运行之外仍有保留租约的暂停运行/),
+    ).toBeTruthy();
+    expect(screen.getByText(/已按 run id 补拉/)).toBeTruthy();
+    expect(screen.getByText("保留租约告警")).toBeTruthy();
+    expect(
+      screen.getByText("run-window-outside", { selector: "strong" }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "重试停止并释放租约" }));
+    await waitFor(() =>
+      expect(pauseCalls).toEqual([
+        {
+          runId: "run-window-outside",
+          leaseEpoch: 7,
+          reason: "OPERATOR_RETRY_RELEASE_LEASE",
+        },
+      ]),
+    );
+    expect(
+      await screen.findByText(
+        "已停止 Worker 并释放运行 run-window-outside 的租约",
+      ),
+    ).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText("保留租约告警")).toBeNull());
+    expect(
+      screen.queryByText(/最近 200 条运行之外仍有保留租约的暂停运行/),
+    ).toBeNull();
+  });
 });
