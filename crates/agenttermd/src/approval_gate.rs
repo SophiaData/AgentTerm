@@ -90,8 +90,15 @@ fn consume_approval(action_type: &str, command: &str, allow_push_prefix: bool) -
     {
         return false;
     }
-    if std::env::var("AGENTTERM_APPROVED_LEASE_EPOCH").ok()
-        != std::env::var("AGENTTERM_LEASE_EPOCH").ok()
+    let Ok(approved_epoch) = std::env::var("AGENTTERM_APPROVED_LEASE_EPOCH") else {
+        return false;
+    };
+    let Ok(lease_epoch) = std::env::var("AGENTTERM_LEASE_EPOCH") else {
+        return false;
+    };
+    if approved_epoch.trim().is_empty()
+        || lease_epoch.trim().is_empty()
+        || approved_epoch != lease_epoch
     {
         return false;
     }
@@ -227,6 +234,32 @@ mod tests {
             std::env::set_var("AGENTTERM_APPROVED_ACTION_TYPE", "git_push");
             std::env::remove_var("AGENTTERM_LEASE_EPOCH");
             std::env::remove_var("AGENTTERM_APPROVED_LEASE_EPOCH");
+        }
+        assert!(!consume_approval(
+            "git_push",
+            "git push origin feat/pr3",
+            false
+        ));
+        unsafe {
+            std::env::set_var("AGENTTERM_LEASE_EPOCH", "7");
+        }
+        assert!(!consume_approval(
+            "git_push",
+            "git push origin feat/pr3",
+            false
+        ));
+        unsafe {
+            std::env::remove_var("AGENTTERM_LEASE_EPOCH");
+            std::env::set_var("AGENTTERM_APPROVED_LEASE_EPOCH", "7");
+        }
+        assert!(!consume_approval(
+            "git_push",
+            "git push origin feat/pr3",
+            false
+        ));
+        unsafe {
+            std::env::set_var("AGENTTERM_LEASE_EPOCH", "");
+            std::env::set_var("AGENTTERM_APPROVED_LEASE_EPOCH", "");
         }
         assert!(!consume_approval(
             "git_push",

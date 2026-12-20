@@ -574,14 +574,14 @@ impl BoardService {
             |result: &ApprovalRequestResult| vec![result.comm.clone()],
             move |repository| repository.request_action_approval(&request),
         )?;
-        if result.created || result.approval.status == ApprovalStatus::Pending {
-            if !self.terminate_run_workers(&run_id) {
-                return Err(protocol::error(
-                    "WORKER_TERMINATION_FAILED",
-                    "旧 Worker 未能可靠终止，审批请求保留以便重试",
-                    true,
-                ));
-            }
+        if (result.created || result.approval.status == ApprovalStatus::Pending)
+            && !self.terminate_run_workers(&run_id)
+        {
+            return Err(protocol::error(
+                "WORKER_TERMINATION_FAILED",
+                "旧 Worker 未能可靠终止，审批请求保留以便重试",
+                true,
+            ));
         }
         Ok(result)
     }
@@ -611,6 +611,13 @@ impl BoardService {
             true
         };
         if should_terminate && !workers_terminated {
+            if approve && !result.duplicate && self.workflow_runtime_enabled {
+                let _ = self.pause_workflow(
+                    result.run.id.clone(),
+                    result.lease_epoch,
+                    "WORKER_TERMINATION_FAILED".into(),
+                );
+            }
             return Err(protocol::error(
                 "WORKER_TERMINATION_FAILED",
                 "旧 Worker 未能可靠终止，保留租约以便恢复",
@@ -2297,6 +2304,115 @@ mod tests {
         let inbox_value = inbox.result.unwrap()["value"].clone();
         assert!(inbox_value["approvals"].as_array().unwrap().is_empty());
         assert!(inbox_value["items"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejected_approval_keeps_lease_when_worker_termination_fails() {
+        let (_root, board) = board_fixture("approval-termination");
+        let mut task = new_task("project");
+        task.id = "task-approval-termination".into();
+        board.repository.lock().unwrap().create_task(&task).unwrap();
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .attach_worktree(&WorktreeRecord {
+                id: "worktree-approval-termination".into(),
+                task_id: task.id.clone(),
+                path: "/tmp/approval-termination-worktree".into(),
+                branch: "approval-termination".into(),
+                writer_lease_id: None,
+                archived: false,
+            })
+            .unwrap();
+        let dispatch = board_request(
+            &board,
+            protocol::WORKFLOW_DISPATCH,
+            json!({
+                "dispatch": {
+                    "issueId": "issue-approval-termination",
+                    "taskId": task.id,
+                    "worktreeId": "worktree-approval-termination",
+                    "daemonInstanceId": "daemon-test",
+                    "now": super::now_millis()
+                }
+            }),
+        );
+        assert!(dispatch.error.is_none(), "{:?}", dispatch.error);
+        let dispatch_value = dispatch.result.unwrap()["value"].clone();
+        let lease_epoch = dispatch_value["lease"]["leaseEpoch"].as_u64().unwrap();
+        let run_id = dispatch_value["run"]["id"].as_str().unwrap().to_owned();
+        let requested = board_request(
+            &board,
+            protocol::WORKFLOW_REQUEST_APPROVAL,
+            json!({
+                "runId": run_id,
+                "actionType": "git_push",
+                "command": "git push origin feat/pr3",
+                "leaseEpoch": lease_epoch,
+                "idempotencyKey": "approval-termination-request",
+                "now": super::now_millis()
+            }),
+        );
+        assert!(requested.error.is_none(), "{:?}", requested.error);
+        let inbox = board.inbox_snapshot().unwrap();
+        let pending = inbox.approvals.first().expect("pending approval");
+        let approval_id = pending.approval_id.clone();
+        let pending_epoch = pending.lease_epoch;
+
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("cmd");
+            command.args(["/C", "ping", "-n", "30", "127.0.0.1"]);
+            command
+        } else {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "sleep 30"]);
+            command
+        };
+        let child = crate::process::ManagedChild::spawn(&mut command).unwrap();
+        let worker = std::sync::Arc::new(std::sync::Mutex::new(child));
+        let poisoned = std::sync::Arc::clone(&worker);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoned.lock().expect("lock worker to poison it");
+            panic!("poison worker mutex");
+        })
+        .join();
+        let worker_key = format!("{run_id}:0:{pending_epoch}:CODER");
+        board.register_worker(worker_key.clone(), worker);
+
+        let decision = |key: &str| {
+            board_request(
+                &board,
+                protocol::WORKFLOW_DECIDE_APPROVAL,
+                json!({
+                    "approvalId": approval_id,
+                    "approve": false,
+                    "leaseEpoch": pending_epoch,
+                    "idempotencyKey": key,
+                    "now": super::now_millis()
+                }),
+            )
+        };
+        let failed = decision("approval-termination-reject");
+        let error = failed.error.expect("termination failure must fail");
+        assert_eq!(error.code, "WORKER_TERMINATION_FAILED");
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .assert_worktree_lease("worktree-approval-termination", &run_id, pending_epoch, 0)
+            .expect("lease must remain while the old worker is not terminated");
+        board.unregister_worker(&worker_key);
+        let retried = decision("approval-termination-reject");
+        assert!(retried.error.is_none(), "{:?}", retried.error);
+        assert!(
+            board
+                .repository
+                .lock()
+                .unwrap()
+                .assert_worktree_lease("worktree-approval-termination", &run_id, pending_epoch, 0)
+                .is_err()
+        );
     }
 
     #[test]
