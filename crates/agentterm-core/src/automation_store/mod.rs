@@ -1,10 +1,11 @@
 //! SQLite-backed automation store.
 //!
 //! The repository implementation is split by domain: schema, leases, approvals,
-//! interjections, runtime telemetry and thread handoff. Shared row mappers,
-//! bot-comm helpers and the workflow state machine live here; every module
-//! extends the single SqliteBoardRepository type without changing its public
-//! signatures or the SQLite schema.
+//! interjections, runtime telemetry, thread handoff, bot comms, workflow
+//! dispatch/pause and workflow results. This module keeps only the shared row
+//! mappers and transaction helpers; every module extends the single
+//! SqliteBoardRepository type without changing its public signatures or the
+//! SQLite schema.
 #![allow(unused_imports)]
 use std::collections::HashSet;
 use std::fs;
@@ -30,10 +31,8 @@ use crate::automation::{
 };
 use crate::repository::{RepositoryError, SqliteBoardRepository};
 
-const DEFAULT_COMM_LIMIT: u32 = 200;
-const MAX_COMM_LIMIT: u32 = 500;
-
 mod approvals;
+mod bot_comms;
 mod handoff;
 mod interjections;
 mod leases;
@@ -41,8 +40,11 @@ mod runtime;
 mod schema;
 #[cfg(test)]
 mod tests;
+mod workflow_results;
+mod workflow_runs;
 
 use approvals::*;
+use bot_comms::*;
 use handoff::*;
 use interjections::*;
 use leases::*;
@@ -53,7 +55,6 @@ fn write_transaction(connection: &mut Connection) -> Result<Transaction<'_>, Rep
     Ok(connection.transaction_with_behavior(TransactionBehavior::Immediate)?)
 }
 
-mod workflow_runs;
 fn circuit_reason(run: &WorkflowRun, now: u64) -> Option<String> {
     if now.saturating_sub(run.started_at) > run.max_wall_secs.saturating_mul(1000) {
         return Some("MAX_WALL_SECS".into());
@@ -175,178 +176,6 @@ fn update_run(tx: &Transaction<'_>, run: &WorkflowRun) -> Result<(), RepositoryE
         ],
     )?;
     Ok(())
-}
-
-fn insert_bot_comm(
-    tx: &Transaction<'_>,
-    mut comm: BotComm,
-) -> Result<(BotComm, bool), RepositoryError> {
-    if let Some(existing) = tx
-        .query_row(
-            "SELECT comm_id, run_id, issue_id, from_actor, to_actor, edge_type,
-                    loop_index, delivery_status, idempotency_key, payload_json,
-                    created_at, delivered_at
-             FROM bot_comms WHERE idempotency_key = ?1",
-            params![comm.idempotency_key],
-            read_comm,
-        )
-        .optional()?
-    {
-        return Ok((existing, false));
-    }
-    validate_nonempty(&comm.idempotency_key, "idempotency_key")?;
-    if comm.comm_id.trim().is_empty() {
-        comm.comm_id = format!(
-            "comm-{:016x}",
-            stable_hash(&format!("{}:{}", comm.idempotency_key, comm.created_at))
-        );
-    }
-    comm.payload_json = sanitize_payload_json(&comm.payload_json)?;
-    let allowed = comm.edge_type == BotCommEdgeType::System
-        || tx
-            .query_row(
-                "SELECT allowed FROM bot_comm_policies
-                 WHERE from_role = ?1 AND to_role = ?2 AND edge_type = ?3",
-                params![comm.from_actor, comm.to_actor, comm.edge_type.as_str()],
-                |row| row.get::<_, i64>(0),
-            )
-            .optional()?
-            .is_none_or(|value| value != 0);
-    if !allowed {
-        comm.delivery_status = BotCommDeliveryStatus::BlockedPolicy;
-        comm.delivered_at = None;
-    } else {
-        comm.delivery_status = BotCommDeliveryStatus::Delivered;
-        comm.delivered_at = Some(comm.created_at);
-    }
-    tx.execute(
-        "INSERT INTO bot_comms
-            (comm_id, run_id, issue_id, from_actor, to_actor, edge_type, loop_index,
-             delivery_status, idempotency_key, payload_json, created_at, delivered_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-        params![
-            comm.comm_id,
-            comm.run_id,
-            comm.issue_id,
-            comm.from_actor,
-            comm.to_actor,
-            comm.edge_type.as_str(),
-            comm.loop_index,
-            comm.delivery_status.as_str(),
-            comm.idempotency_key,
-            comm.payload_json,
-            comm.created_at,
-            comm.delivered_at,
-        ],
-    )?;
-    Ok((comm, true))
-}
-
-fn read_comm(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotComm> {
-    Ok(BotComm {
-        comm_id: row.get(0)?,
-        run_id: row.get(1)?,
-        issue_id: row.get(2)?,
-        from_actor: row.get(3)?,
-        to_actor: row.get(4)?,
-        edge_type: parse_edge(&row.get::<_, String>(5)?)?,
-        loop_index: row.get(6)?,
-        delivery_status: BotCommDeliveryStatus::parse(&row.get::<_, String>(7)?)
-            .ok_or(rusqlite::Error::InvalidQuery)?,
-        idempotency_key: row.get(8)?,
-        payload_json: row.get(9)?,
-        created_at: row.get(10)?,
-        delivered_at: row.get(11)?,
-    })
-}
-
-fn parse_edge(value: &str) -> rusqlite::Result<BotCommEdgeType> {
-    BotCommEdgeType::parse(value).ok_or(rusqlite::Error::InvalidQuery)
-}
-
-fn system_comm(
-    run: &WorkflowRun,
-    to_actor: &str,
-    key: &str,
-    payload: serde_json::Value,
-    now: u64,
-) -> BotComm {
-    BotComm {
-        comm_id: String::new(),
-        run_id: run.id.clone(),
-        issue_id: run.issue_id.clone(),
-        from_actor: "SYSTEM".into(),
-        to_actor: to_actor.into(),
-        edge_type: BotCommEdgeType::System,
-        loop_index: run.current_loop,
-        delivery_status: BotCommDeliveryStatus::Delivered,
-        idempotency_key: key.into(),
-        payload_json: payload.to_string(),
-        created_at: now,
-        delivered_at: Some(now),
-    }
-}
-
-pub fn sanitize_payload_json(payload: &str) -> Result<String, RepositoryError> {
-    let value: serde_json::Value = serde_json::from_str(payload)
-        .unwrap_or_else(|_| serde_json::Value::String(payload.to_owned()));
-    let sanitized = sanitize_json(value);
-    Ok(sanitized.to_string())
-}
-
-fn sanitize_json(value: serde_json::Value) -> serde_json::Value {
-    match value {
-        serde_json::Value::String(text) => serde_json::Value::String(strip_terminal_control(&text)),
-        serde_json::Value::Array(items) => {
-            serde_json::Value::Array(items.into_iter().map(sanitize_json).collect())
-        }
-        serde_json::Value::Object(entries) => serde_json::Value::Object(
-            entries
-                .into_iter()
-                .map(|(key, value)| (strip_terminal_control(&key), sanitize_json(value)))
-                .collect(),
-        ),
-        other => other,
-    }
-}
-
-fn strip_terminal_control(value: &str) -> String {
-    let mut output = String::with_capacity(value.len());
-    let mut chars = value.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\u{1b}' {
-            if chars.peek().is_some_and(|next| *next == '[') {
-                chars.next();
-                for next in chars.by_ref() {
-                    if ('@'..='~').contains(&next) {
-                        break;
-                    }
-                }
-            } else if chars.peek().is_some_and(|next| *next == ']') {
-                chars.next();
-                while let Some(next) = chars.next() {
-                    if next == '\u{7}' {
-                        break;
-                    }
-                    if next == '\u{1b}' && chars.peek().is_some_and(|end| *end == '\\') {
-                        chars.next();
-                        break;
-                    }
-                }
-            } else {
-                chars.next();
-            }
-            continue;
-        }
-        if ch.is_control() {
-            if matches!(ch, '\n' | '\r' | '\t') {
-                output.push(' ');
-            }
-            continue;
-        }
-        output.push(ch);
-    }
-    output
 }
 
 fn bump_revision(tx: &Transaction<'_>) -> Result<u64, RepositoryError> {

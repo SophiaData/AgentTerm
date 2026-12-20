@@ -1,0 +1,301 @@
+//! Session, host registration and permission-approval control-plane handlers.
+
+use super::*;
+
+pub(crate) fn respond_permission(
+    params: &serde_json::Value,
+    state: &SharedState,
+) -> Result<RpcResult, RpcError> {
+    let (session_id, request_id, response) = protocol::parse_approval(params)?;
+    let mut guard = state.lock().map_err(lock_error)?;
+    let approval = guard
+        .approvals
+        .get(&request_id)
+        .ok_or_else(|| protocol::error("NOT_FOUND", "审批请求不存在或已处理", false))?;
+    if approval.session_id != session_id
+        || (response.revision != 0 && response.revision != approval.revision)
+    {
+        return Err(protocol::error(
+            "STALE_REVISION",
+            "审批状态已变化，请重新读取",
+            false,
+        ));
+    }
+    if guard.approval_responses.len() >= MAX_APPROVALS {
+        return Err(protocol::error(
+            "LIMIT",
+            "审批响应队列已满，请先让桌面端接收响应",
+            true,
+        ));
+    }
+    let response = ApprovalResponse {
+        revision: guard.revision.saturating_add(1),
+        session_id: Some(session_id.clone()),
+        ..response
+    };
+    guard.revision = response.revision;
+    guard.approvals.remove(&request_id);
+    guard.approval_responses.push(response.clone());
+    if let Some(session) = guard
+        .sessions
+        .iter_mut()
+        .find(|session| session.id == session_id)
+    {
+        session.state = SessionState::Running;
+        session.revision = response.revision;
+    }
+    Ok(RpcResult::Approval(response))
+}
+
+pub(crate) fn sync_permission(
+    params: &serde_json::Value,
+    state: &SharedState,
+) -> Result<RpcResult, RpcError> {
+    let session_id = required(params, "sessionId")?;
+    let request_id = required(params, "requestId")?;
+    let prompt = required(params, "prompt")?;
+    let options = params
+        .get("options")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| protocol::error("INVALID_PARAMS", "options is required", false))?
+        .iter()
+        .map(|value| {
+            serde_json::from_value(value.clone())
+                .map_err(|_| protocol::error("INVALID_PARAMS", "审批选项无效", false))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let approval = ApprovalRequest {
+        request_id,
+        session_id,
+        prompt,
+        options,
+        revision: params
+            .get("revision")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+    };
+    crate::rpc::sync_approval(state, approval)?;
+    Ok(RpcResult::Empty)
+}
+
+pub(crate) fn clear_permission(
+    params: &serde_json::Value,
+    state: &SharedState,
+) -> Result<RpcResult, RpcError> {
+    let session_id = required(params, "sessionId")?;
+    let mut guard = state.lock().map_err(lock_error)?;
+    guard
+        .approvals
+        .retain(|_, approval| approval.session_id != session_id);
+    guard
+        .approval_responses
+        .retain(|response| response.session_id.as_deref() != Some(session_id.as_str()));
+    Ok(RpcResult::Empty)
+}
+
+pub(crate) fn drain_permission_responses(
+    params: &serde_json::Value,
+    state: &SharedState,
+) -> Result<RpcResult, RpcError> {
+    let session_id = required(params, "sessionId")?;
+    let mut guard = state.lock().map_err(lock_error)?;
+    let mut selected = Vec::new();
+    let mut remaining = Vec::new();
+    for response in std::mem::take(&mut guard.approval_responses) {
+        if response.session_id.as_deref() == Some(session_id.as_str()) {
+            selected.push(response);
+        } else {
+            remaining.push(response);
+        }
+    }
+    guard.approval_responses = remaining;
+    Ok(RpcResult::ApprovalResponses(selected))
+}
+
+pub(crate) fn register_host(
+    params: &serde_json::Value,
+    state: &SharedState,
+) -> Result<RpcResult, RpcError> {
+    let id = required(params, "id")?;
+    let name = required(params, "name")?;
+    let address = required(params, "address")?;
+    let transport = match params.get("transport").and_then(serde_json::Value::as_str) {
+        Some("loopback") => TransportKind::Loopback,
+        Some("lan") => TransportKind::Lan,
+        Some("tailscale") => TransportKind::Tailscale,
+        _ => {
+            return Err(protocol::error(
+                "INVALID_PARAMS",
+                "transport 必须是 loopback、lan 或 tailscale",
+                false,
+            ));
+        }
+    };
+    if matches!(transport, TransportKind::Lan | TransportKind::Tailscale)
+        && !params
+            .get("enabled")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    {
+        return Err(protocol::error(
+            "HOST_DISABLED",
+            "LAN/Tailscale 直连必须由用户显式启用",
+            false,
+        ));
+    }
+    let pairing_token = params
+        .get("pairingToken")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    if pairing_token.is_none() {
+        return Err(protocol::error(
+            "INVALID_PARAMS",
+            "远端 Host 必须提供配对 Token",
+            false,
+        ));
+    }
+    let mut guard = state.lock().map_err(lock_error)?;
+    if guard.hosts.len() >= MAX_SESSIONS {
+        return Err(protocol::error("LIMIT", "Host 数量超过上限", false));
+    }
+    let host = Host {
+        id,
+        name,
+        address,
+        transport,
+        enabled: true,
+        pairing_token,
+    };
+    guard.hosts.retain(|item| item.id != host.id);
+    guard.hosts.push(host);
+    Ok(RpcResult::Hosts(guard.hosts.clone()))
+}
+
+pub(crate) fn connect_host(
+    params: &serde_json::Value,
+    state: &SharedState,
+) -> Result<RpcResult, RpcError> {
+    let id = required(params, "id")?;
+    let host = state
+        .lock()
+        .map_err(lock_error)?
+        .hosts
+        .iter()
+        .find(|host| host.id == id)
+        .cloned()
+        .ok_or_else(|| protocol::error("NOT_FOUND", "Host 未登记", false))?;
+    if !host.enabled {
+        return Err(protocol::error("HOST_DISABLED", "Host 未启用", false));
+    }
+    let token = host
+        .pairing_token
+        .ok_or_else(|| protocol::error("PAIRING_REQUIRED", "Host 需要重新配对", false))?;
+    let address = host
+        .address
+        .parse::<std::net::SocketAddr>()
+        .map_err(|_| protocol::error("INVALID_PARAMS", "Host 地址必须是 host:port", false))?;
+    let mut stream =
+        std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_secs(3))
+            .map_err(|_| protocol::error("HOST_UNREACHABLE", "无法连接远端 agenttermd", true))?;
+    use std::io::Write;
+    write!(
+        stream,
+        "GET /healthz HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+        address, token
+    )
+    .map_err(|_| protocol::error("HOST_UNREACHABLE", "远端控制面连接失败", true))?;
+    let mut response = String::new();
+    use std::io::Read;
+    stream
+        .read_to_string(&mut response)
+        .map_err(|_| protocol::error("HOST_UNREACHABLE", "远端控制面响应无效", true))?;
+    if !response.starts_with("HTTP/1.1 200") {
+        return Err(protocol::error(
+            "HOST_AUTH_FAILED",
+            "远端配对 Token 无效",
+            false,
+        ));
+    }
+    Ok(RpcResult::Empty)
+}
+
+pub(crate) fn register_session(
+    params: &serde_json::Value,
+    state: &SharedState,
+) -> Result<RpcResult, RpcError> {
+    let id = required(params, "id")?;
+    let tool_id = required(params, "toolId")?;
+    let snapshot = SessionSnapshot {
+        id,
+        project_id: params
+            .get("projectId")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        tool_id,
+        title: params
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        state: SessionState::Running,
+        revision: 1,
+    };
+    let mut guard = state.lock().map_err(lock_error)?;
+    if guard.sessions.len() >= MAX_SESSIONS {
+        return Err(protocol::error("LIMIT", "会话数量超过上限", false));
+    }
+    guard.sessions.retain(|session| session.id != snapshot.id);
+    guard.sessions.push(snapshot);
+    Ok(RpcResult::Sessions(guard.sessions.clone()))
+}
+
+fn required(params: &serde_json::Value, name: &str) -> Result<String, RpcError> {
+    params
+        .get(name)
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| protocol::error("INVALID_PARAMS", format!("{name} is required"), false))
+}
+
+#[allow(dead_code)]
+pub fn add_approval(state: &SharedState, approval: ApprovalRequest) -> Result<(), RpcError> {
+    let mut guard = state.lock().map_err(lock_error)?;
+    if guard.approvals.len() >= MAX_APPROVALS {
+        return Err(protocol::error("LIMIT", "审批请求队列已满", true));
+    }
+    if !guard
+        .sessions
+        .iter()
+        .any(|session| session.id == approval.session_id)
+    {
+        return Err(protocol::error("NOT_FOUND", "会话不存在", false));
+    }
+    guard
+        .approvals
+        .insert(approval.request_id.clone(), approval);
+    Ok(())
+}
+
+pub fn sync_approval(state: &SharedState, approval: ApprovalRequest) -> Result<(), RpcError> {
+    let mut guard = state.lock().map_err(lock_error)?;
+    if !guard
+        .sessions
+        .iter()
+        .any(|session| session.id == approval.session_id)
+    {
+        return Err(protocol::error("NOT_FOUND", "会话不存在", false));
+    }
+    if guard.approvals.len() >= MAX_APPROVALS && !guard.approvals.contains_key(&approval.request_id)
+    {
+        return Err(protocol::error("LIMIT", "审批请求队列已满", true));
+    }
+    guard
+        .approvals
+        .insert(approval.request_id.clone(), approval);
+    Ok(())
+}
+
+pub fn stopping(state: &SharedState) -> bool {
+    state.lock().map(|guard| guard.stopping).unwrap_or(true)
+}
