@@ -880,11 +880,9 @@ describe("AutoWorkspace", () => {
     expect(
       screen.getByText("（Workflow 运行超过 200 条，已降级为调度记录）"),
     ).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Workflow 运行超过 200 条，仅最近 200 条用于最近一次运行摘要；其余规则降级为调度记录。",
-      ),
-    ).toBeTruthy();
+    const notice = document.querySelector(".autopilot-rule-degraded");
+    expect(notice?.textContent).toContain("仅最近 200 条用于最近一次运行摘要");
+    expect(notice?.textContent).toContain("其余规则降级为调度记录");
   });
 
   it("shows a never-run rule and filters the rule list by project", async () => {

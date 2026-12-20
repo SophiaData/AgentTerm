@@ -619,7 +619,7 @@ fn wait_worker_enforces_the_wall_clock_deadline() {
     let started = Instant::now();
     let result = super::wait_worker(
         &board,
-        "timeout-test",
+        &crate::rpc::WorkerKey::new("timeout-test", 0, 0, crate::rpc::WorkerRole::Coder),
         &child,
         now_millis().saturating_sub(1),
         None,

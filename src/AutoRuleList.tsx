@@ -90,8 +90,8 @@ export default function AutoRuleList({
       </div>
       {workflowRunsDegraded ? (
         <p className="autopilot-rule-degraded">
-          Workflow 运行超过 {AUTOPILOT_RUN_LOOKUP_LIMIT}
-          条，仅最近 {AUTOPILOT_RUN_LOOKUP_LIMIT}{" "}
+          Workflow 运行超过 {AUTOPILOT_RUN_LOOKUP_LIMIT} 条，仅最近{" "}
+          {AUTOPILOT_RUN_LOOKUP_LIMIT}{" "}
           条用于最近一次运行摘要；其余规则降级为调度记录。
         </p>
       ) : null}
