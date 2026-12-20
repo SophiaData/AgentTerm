@@ -71,6 +71,11 @@ impl BoardService {
         request: WorkflowDispatch,
     ) -> Result<WorkflowDispatchResult, RpcError> {
         let max_workers = self.max_concurrent_workers;
+        let initial_instruction = request
+            .initial_instruction
+            .clone()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
         let result = self.execute(
             None,
             ChangeKind::Workflow,
@@ -103,7 +108,7 @@ impl BoardService {
             && result.run.status == WorkflowRunStatus::Running
             && self.workflow_runtime_enabled
         {
-            crate::workflow_runtime::start_coder(self, &result)?;
+            crate::workflow_runtime::start_coder(self, &result, initial_instruction.as_deref())?;
         }
         Ok(result)
     }
@@ -248,6 +253,29 @@ impl BoardService {
         )
     }
 
+    /// Public `workflow.pause` RPC path. The DB-only `pause_workflow` above stays
+    /// the fallback for recovery paths that already tried to stop workers; going
+    /// through it alone from the RPC would release the worktree lease while the
+    /// old Coder/Reviewer is still writing, letting a second Worker double-write
+    /// the same worktree. Terminate every Worker of the run first and refuse to
+    /// pause when termination fails, leaving the run and its lease untouched so
+    /// the caller can retry.
+    pub(crate) fn pause_workflow_rpc(
+        &self,
+        run_id: String,
+        lease_epoch: u64,
+        reason: String,
+    ) -> Result<WorkflowTransitionResult, RpcError> {
+        if !self.terminate_run_workers(&run_id) {
+            return Err(protocol::error(
+                "WORKER_TERMINATION_FAILED",
+                "旧 Worker 未能可靠终止，运行尚未暂停且租约仍保留，请重试",
+                true,
+            ));
+        }
+        self.pause_workflow(run_id, lease_epoch, reason)
+    }
+
     pub fn set_bot_comm_policy(
         &self,
         update: BotCommPolicyUpdate,
@@ -365,6 +393,7 @@ impl BoardService {
                 result.lease_epoch,
                 Some(&note),
                 Some(&result.approval.command),
+                None,
             )?;
         }
         Ok(result)
@@ -408,6 +437,7 @@ impl BoardService {
                     &result.run,
                     result.lease_epoch,
                     Some(&note),
+                    None,
                     None,
                 )?;
             }

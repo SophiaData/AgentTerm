@@ -210,35 +210,51 @@ impl SqliteBoardRepository {
     ) -> Result<ThreadHandoffList, RepositoryError> {
         let limit = query.limit.unwrap_or(50).clamp(1, 200) as i64;
         let revision = self.board_revision()?;
-        let comms: Vec<BotComm> = if let Some(run_id) = query
+        let run_id = query
             .run_id
             .as_deref()
-            .filter(|value| !value.trim().is_empty())
-        {
-            let connection = self.connection_guard()?;
-            let mut statement = connection.prepare(
-                "SELECT comm_id, run_id, issue_id, from_actor, to_actor, edge_type, loop_index,
-                        delivery_status, idempotency_key, payload_json, created_at, delivered_at
-                 FROM bot_comms WHERE edge_type = 'handoff' AND run_id = ?1
-                   AND CASE WHEN json_valid(payload_json)
-                            THEN json_extract(payload_json, '$.kind') END = 'thread_handoff'
-                 ORDER BY created_at DESC, comm_id DESC LIMIT ?2",
-            )?;
-            let mapped = statement.query_map(params![run_id, limit], read_comm)?;
-            mapped.collect::<Result<Vec<_>, _>>()?
-        } else {
-            let connection = self.connection_guard()?;
-            let mut statement = connection.prepare(
-                "SELECT comm_id, run_id, issue_id, from_actor, to_actor, edge_type, loop_index,
-                        delivery_status, idempotency_key, payload_json, created_at, delivered_at
-                 FROM bot_comms WHERE edge_type = 'handoff'
-                   AND CASE WHEN json_valid(payload_json)
-                            THEN json_extract(payload_json, '$.kind') END = 'thread_handoff'
-                 ORDER BY created_at DESC, comm_id DESC LIMIT ?1",
-            )?;
-            let mapped = statement.query_map(params![limit], read_comm)?;
-            mapped.collect::<Result<Vec<_>, _>>()?
-        };
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let project_ids: Option<Vec<String>> = query.project_ids.as_ref().map(|ids| {
+            ids.iter()
+                .map(|id| id.trim().to_owned())
+                .filter(|id| !id.is_empty())
+                .collect()
+        });
+        // An explicit empty project scope can never match anything.
+        if project_ids.as_ref().is_some_and(Vec::is_empty) {
+            return Ok(ThreadHandoffList {
+                revision,
+                items: Vec::new(),
+            });
+        }
+        let connection = self.connection_guard()?;
+        let mut sql = String::from(
+            "SELECT c.comm_id, c.run_id, c.issue_id, c.from_actor, c.to_actor, c.edge_type,
+                    c.loop_index, c.delivery_status, c.idempotency_key, c.payload_json,
+                    c.created_at, c.delivered_at
+             FROM bot_comms c
+             JOIN workflow_runs r ON r.id = c.run_id
+             JOIN tasks t ON t.id = r.task_id
+             WHERE c.edge_type = 'handoff'
+               AND CASE WHEN json_valid(c.payload_json)
+                        THEN json_extract(c.payload_json, '$.kind') END = 'thread_handoff'",
+        );
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(run_id) = run_id {
+            sql.push_str(" AND c.run_id = ?");
+            values.push(run_id.to_owned().into());
+        }
+        if let Some(project_ids) = project_ids {
+            let placeholders = vec!["?"; project_ids.len()].join(", ");
+            sql.push_str(&format!(" AND t.project_id IN ({placeholders})"));
+            values.extend(project_ids.into_iter().map(rusqlite::types::Value::from));
+        }
+        sql.push_str(" ORDER BY c.created_at DESC, c.comm_id DESC LIMIT ?");
+        values.push(limit.into());
+        let mut statement = connection.prepare(&sql)?;
+        let mapped = statement.query_map(rusqlite::params_from_iter(values), read_comm)?;
+        let comms = mapped.collect::<Result<Vec<_>, _>>()?;
         let mut items = Vec::with_capacity(comms.len());
         for comm in comms {
             // Workflow dispatch also uses the Handoff edge type; only the

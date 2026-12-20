@@ -1,4 +1,5 @@
 mod acp;
+mod autopilot;
 mod daemon_client;
 mod journal;
 mod project_files;
@@ -136,6 +137,11 @@ pub fn run() {
             task_board::thread_handoff_create,
             task_board::thread_handoff_list,
             task_board::orchestrator_plan,
+            autopilot::autopilot_list,
+            autopilot::autopilot_create,
+            autopilot::autopilot_update,
+            autopilot::autopilot_set_enabled,
+            autopilot::autopilot_dry_run,
             task_commands::request_stop_controlled_task,
             task_commands::preview_task_artifact,
             scheduled_tasks::list_scheduled_tasks,
@@ -189,6 +195,9 @@ pub fn run() {
                 .map_err(std::io::Error::other)?;
             app.state::<scheduled_tasks::Scheduler>()
                 .configure(directory.join("agentterm-scheduled-tasks.json"))
+                .map_err(std::io::Error::other)?;
+            app.state::<scheduled_tasks::Scheduler>()
+                .attach_projects(app.state::<projects::ProjectStore>().inner().handle())
                 .map_err(std::io::Error::other)?;
             app.state::<updates::UpdateManager>()
                 .configure_recovery(directory.join("agentterm-update-recovery.json"))

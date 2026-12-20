@@ -31,6 +31,27 @@ pub(super) struct GateApprovalRequest {
 }
 
 impl ApprovalGate {
+    /// Autopilot runs are unattended: a missing gate would silently start the
+    /// Coder without approval shims, so refuse to start it instead.
+    pub(super) fn require_unattended_gate(
+        issue_id: &str,
+        gate: Option<Self>,
+    ) -> Result<Option<Self>, String> {
+        // ASCII case-insensitive: "Autopilot:" must not slip past the marker.
+        let unattended = issue_id
+            .trim_start()
+            .as_bytes()
+            .get(.."autopilot:".len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"autopilot:"));
+        if gate.is_none() && unattended {
+            return Err(
+                "无人值守 Autopilot 运行必须启用审批门禁，但当前找不到 agenttermd 审批 gate 或可包装的受控工具；已拒绝启动 Coder"
+                    .into(),
+            );
+        }
+        Ok(gate)
+    }
+
     pub(super) fn prepare(run_id: &str, lease_epoch: u64) -> Result<Option<Self>, String> {
         let Some(gate_binary) = gate_binary() else {
             return Ok(None);
@@ -55,6 +76,8 @@ impl ApprovalGate {
             wrapped = true;
         }
         if !wrapped {
+            // Nothing to wrap: do not leave the empty gate directories behind.
+            remove_empty_gate_dirs(&root, &bin_dir, &hooks_dir, &request_dir);
             return Ok(None);
         }
         write_git_pre_push_hook(&hooks_dir, &gate_binary)?;
@@ -80,11 +103,26 @@ impl ApprovalGate {
             }
         }
         let _ = fs::remove_file(&self.use_file);
-        let _ = fs::remove_dir(&self.bin_dir);
-        let _ = fs::remove_dir(&self.hooks_dir);
-        let _ = fs::remove_dir(&self.request_dir);
-        let _ = fs::remove_dir(&self.root);
+        remove_empty_gate_dirs(
+            &self.root,
+            &self.bin_dir,
+            &self.hooks_dir,
+            &self.request_dir,
+        );
     }
+}
+
+/// Removes the gate directories only while they are empty; never deletes files.
+pub(super) fn remove_empty_gate_dirs(
+    root: &Path,
+    bin_dir: &Path,
+    hooks_dir: &Path,
+    request_dir: &Path,
+) {
+    let _ = fs::remove_dir(request_dir);
+    let _ = fs::remove_dir(hooks_dir);
+    let _ = fs::remove_dir(bin_dir);
+    let _ = fs::remove_dir(root);
 }
 
 impl Drop for ApprovalGate {

@@ -19,13 +19,14 @@ use crate::automation::{
     ApprovalAction, ApprovalActionRequest, ApprovalDecisionRequest, ApprovalDecisionResult,
     ApprovalRequestResult, ApprovalStatus, BotComm, BotCommDeliveryStatus, BotCommEdgeType,
     BotCommPolicy, BotCommPolicyUpdate, BotCommsQuery, BotCommsSnapshot, CoderResult, InboxItem,
-    InboxItemKind, InboxSnapshot, InterjectionMode, LeaseOwnerRole, ProviderRateLimit,
-    ProviderRateLimitReport, RUNTIME_RATE_LIMIT_BACKOFF_BASE_MS, RUNTIME_RATE_LIMIT_BACKOFF_MAX_MS,
-    ReviewerResult, RuntimeStatus, RuntimeWorkerSlot, ThreadCheckpoint, ThreadHandoff,
-    ThreadHandoffList, ThreadHandoffQuery, ThreadHandoffRequest, WorkflowDispatch,
-    WorkflowDispatchResult, WorkflowInterjectRequest, WorkflowInterjectResult,
-    WorkflowInterjection, WorkflowRun, WorkflowRunStatus, WorkflowTransitionResult, WorktreeLease,
-    WorktreeLeaseRequest, high_risk_action_type, redact_sensitive_text,
+    InboxItemKind, InboxSnapshot, InterjectionMode, LeaseOwnerRole, MAX_INITIAL_INSTRUCTION_CHARS,
+    MAX_TURNS_HARD_LIMIT, MAX_WALL_SECS_HARD_LIMIT, ProviderRateLimit, ProviderRateLimitReport,
+    RUNTIME_RATE_LIMIT_BACKOFF_BASE_MS, RUNTIME_RATE_LIMIT_BACKOFF_MAX_MS, ReviewerResult,
+    RuntimeStatus, RuntimeWorkerSlot, ThreadCheckpoint, ThreadHandoff, ThreadHandoffList,
+    ThreadHandoffQuery, ThreadHandoffRequest, WorkflowDispatch, WorkflowDispatchResult,
+    WorkflowInterjectRequest, WorkflowInterjectResult, WorkflowInterjection, WorkflowRun,
+    WorkflowRunStatus, WorkflowTransitionResult, WorktreeLease, WorktreeLeaseRequest,
+    high_risk_action_type, redact_sensitive_text,
 };
 use crate::repository::{RepositoryError, SqliteBoardRepository};
 
@@ -69,11 +70,25 @@ impl SqliteBoardRepository {
         validate_nonempty(&request.daemon_instance_id, "daemon_instance_id")?;
         if !(1..=12).contains(&request.budgets.max_loops)
             || request.budgets.max_turns == 0
+            || request.budgets.max_turns > MAX_TURNS_HARD_LIMIT
             || request.budgets.max_wall_secs == 0
+            || request.budgets.max_wall_secs > MAX_WALL_SECS_HARD_LIMIT
         {
-            return Err(RepositoryError::Invalid(
-                "max_loops 必须在 1 到 12 之间，其余工作流预算必须大于 0".into(),
-            ));
+            return Err(RepositoryError::Invalid(format!(
+                "max_loops 必须在 1 到 12 之间，max_turns 必须在 1 到 {MAX_TURNS_HARD_LIMIT} 之间，max_wall_secs 必须在 1 到 {MAX_WALL_SECS_HARD_LIMIT} 之间"
+            )));
+        }
+        let initial_instruction = request
+            .initial_instruction
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if initial_instruction
+            .is_some_and(|text| text.chars().count() > MAX_INITIAL_INSTRUCTION_CHARS)
+        {
+            return Err(RepositoryError::Invalid(format!(
+                "initial_instruction 不能超过 {MAX_INITIAL_INSTRUCTION_CHARS} 个字符"
+            )));
         }
         let mut connection = self.connection_guard()?;
         let tx = write_transaction(&mut connection)?;
@@ -140,6 +155,15 @@ impl SqliteBoardRepository {
                 now: request.now,
             },
         )?;
+        let mut dispatch_payload = serde_json::json!({
+            "kind": "dispatch",
+            "taskId": request.task_id,
+            "worktreeId": request.worktree_id
+        });
+        if let Some(instruction) = initial_instruction {
+            dispatch_payload["initialInstruction"] =
+                serde_json::Value::String(instruction.to_owned());
+        }
         let comm = insert_bot_comm(
             &tx,
             BotComm {
@@ -152,12 +176,7 @@ impl SqliteBoardRepository {
                 loop_index: 1,
                 delivery_status: BotCommDeliveryStatus::Delivered,
                 idempotency_key: format!("dispatch:{run_id}:loop:1"),
-                payload_json: serde_json::json!({
-                    "kind": "dispatch",
-                    "taskId": request.task_id,
-                    "worktreeId": request.worktree_id
-                })
-                .to_string(),
+                payload_json: dispatch_payload.to_string(),
                 created_at: request.now,
                 delivered_at: Some(request.now),
             },

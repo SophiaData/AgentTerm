@@ -501,13 +501,26 @@ pub fn thread_handoff_create(
     )
 }
 
+/// Narrows the daemon query to locally registered projects *before* its SQL
+/// LIMIT runs, so handoffs belonging to other/unregistered projects can never
+/// crowd out rows this window is allowed to show. Run-scoped queries first
+/// check that the run belongs to a registered project and surface any lookup
+/// error instead of silently treating it as an empty list.
 fn thread_handoff_list_scoped(
-    query: ThreadHandoffQuery,
+    mut query: ThreadHandoffQuery,
+    registered_project_ids: Vec<String>,
     ensure_project: impl FnOnce(&str) -> Result<(), String>,
     call: impl FnOnce(serde_json::Value) -> Result<ThreadHandoffList, String>,
 ) -> Result<ThreadHandoffList, String> {
-    if let Some(run_id) = query.run_id.as_deref().filter(|run_id| !run_id.is_empty()) {
-        ensure_project(run_id)?;
+    let run_id = query
+        .run_id
+        .take()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    query.project_ids = Some(registered_project_ids);
+    if let Some(run_id) = run_id {
+        ensure_project(&run_id)?;
+        query.run_id = Some(run_id);
     }
     call(serde_json::to_value(query).map_err(|error| error.to_string())?)
 }
@@ -517,8 +530,14 @@ pub fn thread_handoff_list(
     projects: tauri::State<'_, crate::projects::ProjectStore>,
     query: ThreadHandoffQuery,
 ) -> Result<ThreadHandoffList, String> {
+    let project_ids = projects
+        .list()?
+        .into_iter()
+        .map(|project| project.id)
+        .collect::<Vec<_>>();
     thread_handoff_list_scoped(
         query,
+        project_ids,
         |run_id| ensure_run_project(&projects, run_id),
         |params| {
             automation_call(
@@ -694,13 +713,15 @@ mod tests {
     }
 
     #[test]
-    fn handoff_list_checks_the_run_project_before_querying_the_daemon() {
+    fn handoff_list_pushes_project_scope_and_checks_run_projects_before_querying() {
         let mut ensured = Vec::new();
         let snapshot = thread_handoff_list_scoped(
             ThreadHandoffQuery {
-                run_id: Some("run-1".into()),
+                run_id: Some("  run-1  ".into()),
                 limit: Some(10),
+                project_ids: None,
             },
+            vec!["project-1".into()],
             |run_id| {
                 ensured.push(run_id.to_owned());
                 Ok(())
@@ -708,6 +729,7 @@ mod tests {
             |params| {
                 assert_eq!(params["runId"], "run-1");
                 assert_eq!(params["limit"], 10);
+                assert_eq!(params["projectIds"], serde_json::json!(["project-1"]));
                 Ok(ThreadHandoffList::default())
             },
         )
@@ -720,7 +742,9 @@ mod tests {
             ThreadHandoffQuery {
                 run_id: Some("run-missing".into()),
                 limit: None,
+                project_ids: None,
             },
+            vec!["project-1".into()],
             |_| Err("项目未登记".into()),
             |_| {
                 queried = true;
@@ -731,19 +755,58 @@ mod tests {
         assert!(error.contains("项目未登记"), "{error}");
         assert!(!queried);
 
-        let mut ensured_without_run = false;
-        thread_handoff_list_scoped(
-            ThreadHandoffQuery::default(),
-            |_| {
-                ensured_without_run = true;
-                Ok(())
+        // Other lookup failures are surfaced, never treated as "not registered".
+        let mut queried_after_error = false;
+        let error = thread_handoff_list_scoped(
+            ThreadHandoffQuery {
+                run_id: Some("run-1".into()),
+                limit: None,
+                project_ids: None,
             },
+            vec!["project-1".into()],
+            |_| Err("daemon 看板响应解析失败：timeout".into()),
+            |_| {
+                queried_after_error = true;
+                Ok(ThreadHandoffList::default())
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("解析失败"), "{error}");
+        assert!(!queried_after_error);
+
+        // A blank run id is unscoped: the registered project scope replaces
+        // any caller-supplied scope and is pushed into the daemon query.
+        let filtered = thread_handoff_list_scoped(
+            ThreadHandoffQuery {
+                run_id: Some("   ".into()),
+                limit: None,
+                project_ids: Some(vec!["spoofed-project".into()]),
+            },
+            vec!["project-1".into(), "project-2".into()],
+            |_| panic!("unscoped query must not look up a run project"),
             |params| {
                 assert!(params["runId"].is_null());
+                assert_eq!(
+                    params["projectIds"],
+                    serde_json::json!(["project-1", "project-2"])
+                );
                 Ok(ThreadHandoffList::default())
             },
         )
         .unwrap();
-        assert!(!ensured_without_run);
+        assert!(filtered.items.is_empty());
+
+        // An empty registered set is still an explicit empty filter, never an
+        // unfiltered query.
+        thread_handoff_list_scoped(
+            ThreadHandoffQuery::default(),
+            Vec::new(),
+            |_| panic!("unscoped query must not look up a run project"),
+            |params| {
+                assert_eq!(params["projectIds"], serde_json::json!([]));
+                Ok(ThreadHandoffList::default())
+            },
+        )
+        .unwrap();
     }
 }

@@ -91,24 +91,41 @@ export default function ThreadHandoffPanel({
     handoffId: string;
     copied: boolean;
   } | null>(null);
+  const mountedRef = useRef(true);
+  // Only the newest list response and the newest clipboard write may update
+  // state; older ones finish silently after unmount or after a newer request.
+  const loadSeqRef = useRef(0);
+  const copySeqRef = useRef(0);
   // A handoff draft keeps one idempotency key across retries; editing a field,
   // switching the run or succeeding clears it so the next draft is new.
   const draftKeyRef = useRef<string | null>(null);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setCopyStatus(null);
     try {
       const next = await invoke<ThreadHandoffList>("thread_handoff_list", {
         query: { limit: 50 },
       });
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       if (next && Array.isArray(next.items)) setItems(next.items);
       setError(null);
     } catch (cause) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setError(errorText(cause));
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) setLoading(false);
     }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+      copySeqRef.current += 1;
+    };
   }, []);
 
   useEffect(() => {
@@ -141,20 +158,23 @@ export default function ThreadHandoffPanel({
           idempotencyKey: `ui-handoff:${runId}:${draftKey}`,
         },
       });
+      if (!mountedRef.current) return;
       draftKeyRef.current = null;
       setFeedback(`已生成 Handoff ${created.handoffId}`);
       setGoal("");
       setConstraints("");
       await load();
     } catch (cause) {
-      setError(errorText(cause));
+      if (mountedRef.current) setError(errorText(cause));
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   async function copyHandoff(item: ThreadHandoff) {
+    const seq = ++copySeqRef.current;
     const copied = await copyToClipboard(handoffMarkdown(item));
+    if (!mountedRef.current || seq !== copySeqRef.current) return;
     setCopyStatus({ handoffId: item.handoffId, copied });
   }
 

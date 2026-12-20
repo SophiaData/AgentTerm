@@ -8,10 +8,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chrono::{Datelike, Local, NaiveTime, TimeZone};
 
 use crate::journal;
-use crate::projects::normalize_project_dir;
+use crate::projects::{ProjectStore, normalize_project_dir};
 use crate::task_process::{self, ProcessError};
 use crate::tools::{candidate_search_dirs, resolve_binary};
 
+pub(crate) const AUTOPILOT_TOOL_ID: &str = "autopilot";
+/// Generic scheduled-task IPC never reads or mutates Autopilot rules; those
+/// go through the dedicated autopilot_* commands only.
+const AUTOPILOT_GENERIC_REJECTION: &str =
+    "Autopilot 规则只能通过 Auto 规则台管理，通用定时任务接口不读写 Autopilot 规则";
 const STORE_BYTES: u64 = 1024 * 1024;
 const TASK_LIMIT: usize = 50;
 const RUN_LIMIT: usize = 10;
@@ -105,6 +110,9 @@ struct SchedulerInner {
     /// Empty when idle; otherwise the task id currently executing.
     running_task: String,
     cancel: Arc<AtomicBool>,
+    /// Shared project registry used to re-check Autopilot rules at execution
+    /// time (the rule may have been saved before a project was removed).
+    projects: Option<ProjectStore>,
 }
 
 impl Scheduler {
@@ -131,10 +139,34 @@ impl Scheduler {
         Ok(())
     }
 
+    /// Registers the shared project store the ticker uses for execution-time
+    /// revalidation. Backend-only, fixed once during app setup.
+    pub fn attach_projects(&self, projects: ProjectStore) -> Result<(), String> {
+        let mut inner = self.lock()?;
+        if inner.projects.is_some() {
+            return Err("项目登记依赖已经配置，不能切换".into());
+        }
+        inner.projects = Some(projects);
+        Ok(())
+    }
+
+    fn projects_handle(&self) -> Result<Option<ProjectStore>, String> {
+        Ok(self.lock()?.projects.clone())
+    }
+
     pub fn list(&self) -> Result<Vec<ScheduledTask>, String> {
         let mut inner = self.lock()?;
         load_if_configured(&mut inner)?;
         Ok(inner.tasks.clone())
+    }
+
+    /// Generic panel list: Autopilot rules never cross this surface.
+    pub fn list_generic(&self) -> Result<Vec<ScheduledTask>, String> {
+        Ok(self
+            .list()?
+            .into_iter()
+            .filter(|task| !is_autopilot_task(task))
+            .collect())
     }
 
     /// Task list and running marker read under one lock, so the panel never
@@ -150,6 +182,17 @@ impl Scheduler {
         Ok((inner.tasks.clone(), running))
     }
 
+    /// Generic panel snapshot with Autopilot rules and their run marker hidden.
+    pub fn snapshot_generic(&self) -> Result<(Vec<ScheduledTask>, Option<String>), String> {
+        let (tasks, running) = self.snapshot()?;
+        let tasks: Vec<ScheduledTask> = tasks
+            .into_iter()
+            .filter(|task| !is_autopilot_task(task))
+            .collect();
+        let running = running.filter(|id| tasks.iter().any(|task| &task.id == id));
+        Ok((tasks, running))
+    }
+
     pub fn save(&self, draft: ScheduledTaskDraft) -> Result<ScheduledTask, String> {
         let mut task = normalize_draft(draft, None)?;
         let mut inner = self.lock()?;
@@ -163,7 +206,6 @@ impl Scheduler {
         Ok(task)
     }
 
-    #[cfg(test)]
     pub fn update(&self, id: &str, draft: ScheduledTaskDraft) -> Result<ScheduledTask, String> {
         let mut inner = self.lock()?;
         load_if_configured(&mut inner)?;
@@ -185,6 +227,20 @@ impl Scheduler {
     }
 
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<ScheduledTask, String> {
+        self.set_enabled_scoped(id, enabled, true)
+    }
+
+    /// Generic panel entry point: refuses Autopilot rules.
+    pub fn set_enabled_generic(&self, id: &str, enabled: bool) -> Result<ScheduledTask, String> {
+        self.set_enabled_scoped(id, enabled, false)
+    }
+
+    fn set_enabled_scoped(
+        &self,
+        id: &str,
+        enabled: bool,
+        allow_autopilot: bool,
+    ) -> Result<ScheduledTask, String> {
         let mut inner = self.lock()?;
         load_if_configured(&mut inner)?;
         let task = inner
@@ -192,6 +248,9 @@ impl Scheduler {
             .iter_mut()
             .find(|task| task.id == id)
             .ok_or_else(|| "定时任务不存在".to_string())?;
+        if !allow_autopilot && is_autopilot_task(task) {
+            return Err(AUTOPILOT_GENERIC_REJECTION.into());
+        }
         task.enabled = enabled;
         if enabled {
             task.approval_pending = false;
@@ -202,9 +261,22 @@ impl Scheduler {
         Ok(saved)
     }
 
-    pub fn remove(&self, id: &str) -> Result<(), String> {
+    /// Generic panel entry point: refuses Autopilot rules.
+    pub fn remove_generic(&self, id: &str) -> Result<(), String> {
+        self.remove_scoped(id, false)
+    }
+
+    fn remove_scoped(&self, id: &str, allow_autopilot: bool) -> Result<(), String> {
         let mut inner = self.lock()?;
         load_if_configured(&mut inner)?;
+        if !allow_autopilot
+            && inner
+                .tasks
+                .iter()
+                .any(|task| task.id == id && is_autopilot_task(task))
+        {
+            return Err(AUTOPILOT_GENERIC_REJECTION.into());
+        }
         let before = inner.tasks.len();
         inner.tasks.retain(|task| task.id != id);
         if inner.tasks.len() == before {
@@ -213,7 +285,12 @@ impl Scheduler {
         persist(&inner)
     }
 
-    pub fn run_now(&self, id: &str) -> Result<ScheduledTask, String> {
+    /// Generic panel entry point: refuses Autopilot rules.
+    pub fn run_now_generic(&self, id: &str) -> Result<ScheduledTask, String> {
+        self.run_now_scoped(id, false)
+    }
+
+    fn run_now_scoped(&self, id: &str, allow_autopilot: bool) -> Result<ScheduledTask, String> {
         let task = {
             let mut inner = self.lock()?;
             load_if_configured(&mut inner)?;
@@ -226,6 +303,9 @@ impl Scheduler {
                 .find(|task| task.id == id)
                 .cloned()
                 .ok_or_else(|| "定时任务不存在".to_string())?;
+            if !allow_autopilot && is_autopilot_task(&task) {
+                return Err(AUTOPILOT_GENERIC_REJECTION.into());
+            }
             // "Agent 创建的任务必须由用户确认" is a product invariant, so the
             // backend enforces it too: a disabled-by-default draft can never be
             // run through IPC just because a caller skipped the panel button.
@@ -242,11 +322,14 @@ impl Scheduler {
         // pressing "run now" shortly before the next slot does not swallow it.
         let scheduler = self.handle();
         let scheduled = task.clone();
+        let trigger_ms = now_ms();
         let spawn = std::thread::Builder::new()
             .name("agentterm-scheduled-run".into())
             .spawn(move || {
                 let cancel = scheduler.cancel_flag();
-                let run = execute_task_with_cancel(&scheduled, &cancel);
+                let projects = scheduler.projects_handle().ok().flatten();
+                let run =
+                    execute_task_with_cancel(&scheduled, &cancel, trigger_ms, projects.as_ref());
                 scheduler.complete_run(&scheduled.id, run, false);
             });
         if let Err(error) = spawn {
@@ -271,6 +354,7 @@ impl Scheduler {
         for task in &mut inner.tasks {
             if task.enabled
                 && !task.approval_pending
+                && !is_autopilot_task(task)
                 && matches!(effective_schedule(task), ScheduleSpec::GitEvent { event: ref configured } if configured == &event)
             {
                 task.next_run_at_ms = now;
@@ -296,12 +380,15 @@ impl Scheduler {
     }
 
     pub fn tick(&self) -> Result<(), String> {
-        self.tick_with(execute_task_with_cancel)
+        let projects = self.projects_handle()?;
+        self.tick_with(move |task, cancel, slot_at_ms| {
+            execute_task_with_cancel(task, cancel, slot_at_ms, projects.as_ref())
+        })
     }
 
     fn tick_with(
         &self,
-        execute: impl FnOnce(&ScheduledTask, &AtomicBool) -> ScheduledRun,
+        execute: impl FnOnce(&ScheduledTask, &AtomicBool, u64) -> ScheduledRun,
     ) -> Result<(), String> {
         let due = {
             let mut inner = self.lock()?;
@@ -329,6 +416,9 @@ impl Scheduler {
             // effects. If the disk is unavailable, the task is not executed.
             // A crash after this write can skip one occurrence, but can never
             // execute the same occurrence every 30 seconds.
+            // The idempotency anchor is the slot that actually fired, captured
+            // before the schedule advances to the next occurrence.
+            let slot_at_ms = task.next_run_at_ms;
             task.schedule = Some(schedule.clone());
             task.next_run_at_ms = next_run(&schedule, now)?;
             let task_to_run = task.clone();
@@ -336,13 +426,13 @@ impl Scheduler {
             inner.running = true;
             inner.running_task = task_to_run.id.clone();
             inner.cancel = Arc::new(AtomicBool::new(false));
-            task_to_run
+            (task_to_run, slot_at_ms)
         };
-        let task = due;
+        let (task, slot_at_ms) = due;
         let cancel = self.cancel_flag();
         // A scheduled run has already advanced its slot, so a cancelled or
         // failed run is recorded but not retried in place.
-        let run = execute(&task, &cancel);
+        let run = execute(&task, &cancel, slot_at_ms);
         self.complete_run(&task.id, run, true);
         Ok(())
     }
@@ -388,6 +478,18 @@ impl Scheduler {
         } else {
             Ok(None)
         }
+    }
+
+    /// Generic panel view of the run marker: Autopilot ids stay private.
+    pub fn running_task_generic(&self) -> Result<core::option::Option<String>, String> {
+        let Some(id) = self.running_task()? else {
+            return Ok(None);
+        };
+        let generic = self
+            .list()?
+            .iter()
+            .any(|task| task.id == id && !is_autopilot_task(task));
+        Ok(generic.then_some(id))
     }
 
     /// Ask the specified running task to stop its process tree.
@@ -475,10 +577,18 @@ fn normalize_draft(
         Some(value) => Some(clean_token(value, "来源会话", 160)?),
         None => existing.and_then(|task| task.source_session_id.clone()),
     };
-    if !matches!(draft.tool_id.as_str(), "claude" | "codex" | "agy") {
-        return Err("请选择 Claude Code、Codex 或 Agy".into());
+    if !matches!(
+        draft.tool_id.as_str(),
+        "claude" | "codex" | "agy" | "autopilot"
+    ) {
+        return Err("请选择 Claude Code、Codex、Agy 或 Autopilot".into());
     }
     validate_schedule(&draft.schedule)?;
+    if draft.tool_id == AUTOPILOT_TOOL_ID
+        && matches!(&draft.schedule, ScheduleSpec::GitEvent { .. })
+    {
+        return Err("Autopilot 规则只支持 Interval、Daily 或 Cron 调度".into());
+    }
     if !(MIN_TIMEOUT_MINUTES..=MAX_TIMEOUT_MINUTES).contains(&draft.timeout_minutes) {
         return Err("单次超时需在 1 到 180 分钟之间".into());
     }
@@ -782,9 +892,18 @@ fn unique_id(tasks: &[ScheduledTask]) -> String {
     }
 }
 
-fn execute_task_with_cancel(task: &ScheduledTask, cancel: &AtomicBool) -> ScheduledRun {
+fn is_autopilot_task(task: &ScheduledTask) -> bool {
+    task.tool_id == AUTOPILOT_TOOL_ID
+}
+
+fn execute_task_with_cancel(
+    task: &ScheduledTask,
+    cancel: &AtomicBool,
+    trigger_ms: u64,
+    projects: Option<&ProjectStore>,
+) -> ScheduledRun {
     let started = now_ms();
-    let result = run_process(task, cancel);
+    let result = run_process(task, cancel, trigger_ms, projects);
     let finished = now_ms();
     match result {
         Ok((code, output)) => ScheduledRun {
@@ -815,7 +934,15 @@ fn failed_run(message: &str) -> ScheduledRun {
     }
 }
 
-fn run_process(task: &ScheduledTask, cancel: &AtomicBool) -> Result<(i32, String), String> {
+fn run_process(
+    task: &ScheduledTask,
+    cancel: &AtomicBool,
+    trigger_ms: u64,
+    projects: Option<&ProjectStore>,
+) -> Result<(i32, String), String> {
+    if is_autopilot_task(task) {
+        return run_autopilot(task, cancel, trigger_ms, projects);
+    }
     let binary = resolve_tool(&task.tool_id)?;
     let cwd = normalize_project_dir(&task.project_path)?;
     let (program, mut args) = command_for_tool(&binary, &task.tool_id, task.model.as_deref())?;
@@ -834,6 +961,196 @@ fn run_process(task: &ScheduledTask, cancel: &AtomicBool) -> Result<(i32, String
     Ok((
         captured.exit_code,
         trim_output(&String::from_utf8_lossy(&captured.output)),
+    ))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AutopilotPayload {
+    pub project_id: String,
+    pub prompt: String,
+    pub max_loops: u32,
+    pub max_wall_secs: u64,
+    pub concurrency_limit: usize,
+}
+
+/// The unique key for one Autopilot firing: the rule id plus the slot (scheduled)
+/// or trigger timestamp (manual) that actually fired, never the advanced slot.
+fn autopilot_idempotency_key(task_id: &str, trigger_ms: u64) -> String {
+    format!("autopilot:{task_id}:{trigger_ms}")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AutopilotTarget {
+    pub(crate) task_id: String,
+    pub(crate) worktree_id: String,
+}
+
+/// Picks the one unconsumed Board task to drive and an idle, materialized
+/// Worktree for it. Done tasks and archived/leased/missing worktrees never win.
+pub(crate) fn select_autopilot_target(
+    board: &agentterm_core::repository::BoardSnapshot,
+    project_id: &str,
+) -> Result<AutopilotTarget, String> {
+    let idle_worktree = |task_id: &str| {
+        board.worktrees.iter().find(|worktree| {
+            worktree.task_id == task_id
+                && !worktree.archived
+                && worktree
+                    .writer_lease_id
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or_default()
+                    .is_empty()
+                && !worktree.path.trim().is_empty()
+                && Path::new(&worktree.path).is_dir()
+        })
+    };
+    let mut candidates = board.tasks.iter().filter(|task| {
+        task.project_id == project_id
+            && task.status != agentterm_core::repository::BoardStatus::Done
+            && idle_worktree(&task.id).is_some()
+    });
+    let board_task = candidates.next().ok_or_else(|| {
+        "Autopilot 项目没有未完成且 Worktree 空闲可用的 Board 任务，无法安全派发".to_string()
+    })?;
+    if candidates.next().is_some() {
+        return Err(
+            "Autopilot 项目有多个可派发的未完成 Board 任务，无法唯一确定目标；请先收敛为一个"
+                .into(),
+        );
+    }
+    let worktree = idle_worktree(&board_task.id)
+        .ok_or_else(|| "Autopilot 任务没有可用 Worktree，无法安全派发".to_string())?;
+    Ok(AutopilotTarget {
+        task_id: board_task.id.clone(),
+        worktree_id: worktree.id.clone(),
+    })
+}
+
+pub(crate) fn board_snapshot() -> Result<agentterm_core::repository::BoardSnapshot, String> {
+    let snapshot = crate::daemon_client::rpc_with_start(
+        agentterm_core::protocol::BOARD_SNAPSHOT,
+        serde_json::Value::Null,
+    )?;
+    serde_json::from_value(
+        snapshot
+            .get("value")
+            .cloned()
+            .ok_or("daemon 看板响应缺少 value")?,
+    )
+    .map_err(|error| format!("Autopilot 看板响应解析失败：{error}"))
+}
+
+fn pause_autopilot_run(run_id: &str, lease_epoch: u64, reason: &str) -> Result<(), String> {
+    crate::daemon_client::rpc_with_start(
+        agentterm_core::protocol::WORKFLOW_PAUSE,
+        serde_json::json!({
+            "runId": run_id,
+            "leaseEpoch": lease_epoch,
+            "reason": reason,
+        }),
+    )
+    .map(|_| ())
+}
+
+/// Cancellation observed after dispatch must not leave an untracked run behind.
+fn abort_dispatched_run(
+    message: &str,
+    run_id: &str,
+    lease_epoch: u64,
+    idempotency_key: &str,
+    reason: &str,
+) -> String {
+    match pause_autopilot_run(run_id, lease_epoch, reason) {
+        Ok(()) => {
+            format!("{message}（run={run_id}，idempotencyKey={idempotency_key}，已请求暂停该运行）")
+        }
+        Err(error) => format!(
+            "{message}（run={run_id}，idempotencyKey={idempotency_key}，自动暂停失败：{error}；请到运行态人工停止）"
+        ),
+    }
+}
+
+pub(crate) fn run_autopilot(
+    task: &ScheduledTask,
+    cancel: &AtomicBool,
+    trigger_ms: u64,
+    projects: Option<&ProjectStore>,
+) -> Result<(i32, String), String> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err("Autopilot 运行已取消".into());
+    }
+    let payload: AutopilotPayload = serde_json::from_str(&task.prompt)
+        .map_err(|error| format!("Autopilot 规则内容无效：{error}"))?;
+    // Re-check budgets at execution time: the stored payload is the source of
+    // truth for the run, regardless of what the form or an older build allowed.
+    crate::autopilot::validate_rule_budget(
+        payload.max_loops,
+        payload.max_wall_secs,
+        payload.concurrency_limit,
+    )?;
+    let projects =
+        projects.ok_or_else(|| "Autopilot 项目登记尚未就绪，无法安全派发".to_string())?;
+    let project_id = projects
+        .with_registered_project(&payload.project_id, |_, text| Ok(text))
+        .map_err(|error| format!("Autopilot 项目未登记或已移除：{error}"))?;
+    let board = board_snapshot()?;
+    let target = select_autopilot_target(&board, &project_id)?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err("Autopilot 运行已取消".into());
+    }
+    let idempotency_key = autopilot_idempotency_key(&task.id, trigger_ms);
+    let dispatch = serde_json::json!({
+        "dispatch": {
+            "issueId": idempotency_key.clone(),
+            "taskId": target.task_id,
+            "worktreeId": target.worktree_id,
+            "budgets": {
+                "maxLoops": payload.max_loops,
+                "maxTurns": crate::autopilot::AUTOPILOT_MAX_TURNS,
+                "maxWallSecs": payload.max_wall_secs
+            },
+            "initialInstruction": payload.prompt,
+            "now": now_ms()
+        }
+    });
+    let result =
+        crate::daemon_client::rpc_with_start(agentterm_core::protocol::WORKFLOW_DISPATCH, dispatch)
+            .map_err(|error| {
+                format!(
+                    "Autopilot workflow.dispatch 失败（idempotencyKey={idempotency_key}）：{error}"
+                )
+            })?;
+    let workflow: agentterm_core::automation::WorkflowDispatchResult =
+        serde_json::from_value(result.get("value").cloned().ok_or_else(|| {
+            format!(
+                "Autopilot workflow.dispatch 响应缺少 value（idempotencyKey={idempotency_key}）"
+            )
+        })?)
+        .map_err(|error| {
+            format!("Autopilot 派发响应解析失败（idempotencyKey={idempotency_key}）：{error}")
+        })?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err(abort_dispatched_run(
+            "Autopilot 运行在派发后被取消",
+            &workflow.run.id,
+            workflow.lease.lease_epoch,
+            &idempotency_key,
+            "AUTOPILOT_CANCELLED",
+        ));
+    }
+    if workflow.run.status != agentterm_core::automation::WorkflowRunStatus::Running {
+        return Err(format!(
+            "Autopilot 派发后运行未进入 RUNNING（run={}，状态={}，暂停原因={}，idempotencyKey={idempotency_key}）",
+            workflow.run.id,
+            workflow.run.status.as_str(),
+            workflow.run.pause_reason.as_deref().unwrap_or("无"),
+        ));
+    }
+    Ok((
+        0,
+        format!("Autopilot 已派发 workflow.dispatch，idempotencyKey={idempotency_key}"),
     ))
 }
 
@@ -1500,7 +1817,7 @@ mod tests {
     fn concurrent_manual_runs_are_rejected() {
         let scheduler = Scheduler::default();
         scheduler.lock().unwrap().running = true;
-        let error = scheduler.run_now("missing").unwrap_err();
+        let error = scheduler.run_now_scoped("missing", true).unwrap_err();
         assert!(error.contains("已有定时任务正在运行"), "{error}");
     }
 
@@ -1513,7 +1830,9 @@ mod tests {
         let scheduler = Scheduler::default();
         scheduler.lock().unwrap().tasks.push(task);
 
-        let error = scheduler.run_now("task-pending-run").unwrap_err();
+        let error = scheduler
+            .run_now_scoped("task-pending-run", true)
+            .unwrap_err();
         assert!(error.contains("尚未确认启用"), "{error}");
         // The refusal must not leave the scheduler stuck as running.
         assert!(!scheduler.lock().unwrap().running);
@@ -1535,11 +1854,12 @@ mod tests {
         scheduler.configure(path.clone()).unwrap();
         let mut calls = 0;
         scheduler
-            .tick_with(|selected, _cancel| {
+            .tick_with(|selected, _cancel, slot_at_ms| {
                 let persisted = super::read_store(&path).unwrap();
                 assert!(persisted[0].next_run_at_ms > super::now_ms());
                 calls += 1;
                 assert_eq!(selected.id, "task-due");
+                assert_eq!(slot_at_ms, 1, "the fired slot, not the advanced one");
                 super::ScheduledRun {
                     started_at_ms: 10,
                     finished_at_ms: 11,
@@ -1550,7 +1870,7 @@ mod tests {
             })
             .unwrap();
         scheduler
-            .tick_with(|_, _| panic!("advanced task must not run twice"))
+            .tick_with(|_, _, _| panic!("advanced task must not run twice"))
             .unwrap();
         let saved = scheduler.list().unwrap().remove(0);
         assert_eq!(calls, 1);
@@ -1568,7 +1888,7 @@ mod tests {
         let scheduler = Scheduler::default();
         scheduler.lock().unwrap().tasks.push(task.clone());
         scheduler
-            .tick_with(|_, _| panic!("pending approval must not execute"))
+            .tick_with(|_, _, _| panic!("pending approval must not execute"))
             .unwrap();
         let enabled = scheduler.set_enabled(&task.id, true).unwrap();
         assert!(enabled.enabled);
@@ -1801,20 +2121,286 @@ mod tests {
             .unwrap();
         assert_eq!(updated.next_run_at_ms, saved.next_run_at_ms);
     }
+
+    fn board_task_json(id: &str, project: &str, status: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "projectId": project,
+            "title": "任务",
+            "status": status,
+            "maxReviewRounds": 3,
+            "reviewRound": 0,
+            "humanApproved": false,
+            "activeAttemptId": null,
+            "writerLeaseId": null,
+            "createdAt": 1,
+            "updatedAt": 1
+        })
+    }
+
+    fn worktree_json(
+        id: &str,
+        task: &str,
+        path: &Path,
+        archived: bool,
+        lease: Option<&str>,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "taskId": task,
+            "path": path.display().to_string(),
+            "branch": "branch",
+            "writerLeaseId": lease,
+            "archived": archived
+        })
+    }
+
+    fn board_snapshot(
+        tasks: Vec<serde_json::Value>,
+        worktrees: Vec<serde_json::Value>,
+    ) -> agentterm_core::repository::BoardSnapshot {
+        serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1,
+            "tasks": tasks,
+            "worktrees": worktrees,
+            "attempts": [],
+            "taskEvents": [],
+            "reviewComments": []
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn generic_scheduled_task_surface_hides_and_refuses_autopilot_rules() {
+        let scheduler = Scheduler::default();
+        let mut autopilot = super::normalize_draft(
+            ScheduledTaskDraft {
+                tool_id: "autopilot".into(),
+                prompt: "{}".into(),
+                enabled: false,
+                ..draft("规则")
+            },
+            None,
+        )
+        .unwrap();
+        autopilot.id = "task-autopilot".into();
+        let mut generic = super::normalize_draft(draft("通用任务"), None).unwrap();
+        generic.id = "task-generic".into();
+        scheduler.lock().unwrap().tasks.push(autopilot);
+        scheduler.lock().unwrap().tasks.push(generic);
+
+        assert_eq!(scheduler.list().unwrap().len(), 2);
+        let visible: Vec<String> = scheduler
+            .list_generic()
+            .unwrap()
+            .into_iter()
+            .map(|task| task.id)
+            .collect();
+        assert_eq!(visible, vec!["task-generic".to_string()]);
+        let (snapshot, _) = scheduler.snapshot_generic().unwrap();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].id, "task-generic");
+
+        for error in [
+            scheduler
+                .set_enabled_generic("task-autopilot", true)
+                .unwrap_err(),
+            scheduler.remove_generic("task-autopilot").unwrap_err(),
+            scheduler.run_now_generic("task-autopilot").unwrap_err(),
+        ] {
+            assert!(error.contains("Auto 规则台"), "{error}");
+        }
+        // Refusals must not mutate or remove the Autopilot rule.
+        let all = scheduler.list().unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(
+            !all.iter()
+                .find(|task| task.id == "task-autopilot")
+                .unwrap()
+                .enabled
+        );
+
+        // The dedicated paths still manage the same rule.
+        assert!(
+            scheduler
+                .set_enabled("task-autopilot", true)
+                .unwrap()
+                .enabled
+        );
+        scheduler.remove_scoped("task-autopilot", true).unwrap();
+        assert_eq!(scheduler.list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn generic_running_marker_hides_autopilot_but_cancel_can_still_stop_it() {
+        let scheduler = Scheduler::default();
+        let mut autopilot = super::normalize_draft(
+            ScheduledTaskDraft {
+                tool_id: "autopilot".into(),
+                prompt: "{}".into(),
+                enabled: false,
+                ..draft("规则")
+            },
+            None,
+        )
+        .unwrap();
+        autopilot.id = "task-autopilot".into();
+        let mut generic = super::normalize_draft(draft("通用任务"), None).unwrap();
+        generic.id = "task-generic".into();
+        {
+            let mut inner = scheduler.lock().unwrap();
+            inner.tasks.push(autopilot);
+            inner.tasks.push(generic);
+            inner.running = true;
+            inner.running_task = "task-autopilot".into();
+            inner.cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        }
+        assert_eq!(
+            scheduler.running_task().unwrap().as_deref(),
+            Some("task-autopilot")
+        );
+        assert_eq!(scheduler.running_task_generic().unwrap(), None);
+        // Stopping is the one safe generic control and remains available.
+        assert!(scheduler.cancel_run("task-autopilot").unwrap());
+        {
+            let mut inner = scheduler.lock().unwrap();
+            inner.running = true;
+            inner.running_task = "task-generic".into();
+            inner.cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        }
+        assert_eq!(
+            scheduler.running_task_generic().unwrap().as_deref(),
+            Some("task-generic")
+        );
+    }
+
+    #[test]
+    fn autopilot_schedule_and_tool_listing_are_guarded() {
+        let mut event_rule = draft("规则");
+        event_rule.tool_id = "autopilot".into();
+        event_rule.prompt = "{}".into();
+        event_rule.schedule = ScheduleSpec::GitEvent {
+            event: "push".into(),
+        };
+        let error = super::normalize_draft(event_rule, None).unwrap_err();
+        assert!(error.contains("只支持 Interval、Daily 或 Cron"), "{error}");
+
+        let mut unknown = draft("规则");
+        unknown.tool_id = "shell".into();
+        let error = super::normalize_draft(unknown, None).unwrap_err();
+        assert!(error.contains("Autopilot"), "{error}");
+    }
+
+    #[test]
+    fn autopilot_idempotency_key_anchors_the_fired_slot() {
+        assert_eq!(
+            super::autopilot_idempotency_key("task-1", 1_700_000_000_000),
+            "autopilot:task-1:1700000000000"
+        );
+        assert_ne!(
+            super::autopilot_idempotency_key("task-1", 10),
+            super::autopilot_idempotency_key("task-1", 20)
+        );
+    }
+
+    #[test]
+    fn autopilot_target_skips_done_leased_archived_and_missing_worktrees() {
+        let root =
+            std::env::temp_dir().join(format!("agentterm-autopilot-target-{}", super::now_ms()));
+        fs::create_dir_all(&root).unwrap();
+        let first_path = root.join("first");
+        let second_path = root.join("second");
+        fs::create_dir_all(&first_path).unwrap();
+        fs::create_dir_all(&second_path).unwrap();
+        let missing = root.join("missing");
+        let project = "project-1";
+
+        let done = board_snapshot(
+            vec![board_task_json("task-done", project, "Done")],
+            vec![worktree_json(
+                "wt-done",
+                "task-done",
+                &first_path,
+                false,
+                None,
+            )],
+        );
+        assert!(
+            super::select_autopilot_target(&done, project)
+                .unwrap_err()
+                .contains("没有未完成")
+        );
+
+        let archived = board_snapshot(
+            vec![board_task_json("task-1", project, "Todo")],
+            vec![worktree_json("wt-1", "task-1", &first_path, true, None)],
+        );
+        assert!(super::select_autopilot_target(&archived, project).is_err());
+
+        let leased = board_snapshot(
+            vec![board_task_json("task-1", project, "Todo")],
+            vec![worktree_json(
+                "wt-1",
+                "task-1",
+                &first_path,
+                false,
+                Some("lease-1"),
+            )],
+        );
+        assert!(super::select_autopilot_target(&leased, project).is_err());
+
+        let missing_path = board_snapshot(
+            vec![board_task_json("task-1", project, "Todo")],
+            vec![worktree_json("wt-1", "task-1", &missing, false, None)],
+        );
+        assert!(super::select_autopilot_target(&missing_path, project).is_err());
+
+        let ambiguous = board_snapshot(
+            vec![
+                board_task_json("task-1", project, "Todo"),
+                board_task_json("task-2", project, "InProgress"),
+            ],
+            vec![
+                worktree_json("wt-1", "task-1", &first_path, false, None),
+                worktree_json("wt-2", "task-2", &second_path, false, None),
+            ],
+        );
+        assert!(
+            super::select_autopilot_target(&ambiguous, project)
+                .unwrap_err()
+                .contains("多个")
+        );
+
+        let ready = board_snapshot(
+            vec![
+                board_task_json("task-done", project, "Done"),
+                board_task_json("task-1", project, "InReview"),
+                board_task_json("task-1", "other-project", "Todo"),
+            ],
+            vec![
+                worktree_json("wt-done", "task-done", &first_path, false, None),
+                worktree_json("wt-1", "task-1", &first_path, false, None),
+                worktree_json("wt-2", "task-2", &second_path, false, None),
+            ],
+        );
+        let target = super::select_autopilot_target(&ready, project).unwrap();
+        assert_eq!(target.task_id, "task-1");
+        assert_eq!(target.worktree_id, "wt-1");
+    }
 }
 
 #[tauri::command(async)]
 pub fn list_scheduled_tasks(
     state: tauri::State<'_, Scheduler>,
 ) -> Result<Vec<ScheduledTask>, String> {
-    state.list()
+    state.list_generic()
 }
 
 #[tauri::command(async)]
 pub fn scheduled_tasks_snapshot(
     state: tauri::State<'_, Scheduler>,
 ) -> Result<(Vec<ScheduledTask>, Option<String>), String> {
-    state.snapshot()
+    state.snapshot_generic()
 }
 
 #[tauri::command(async)]
@@ -1823,12 +2409,12 @@ pub fn set_scheduled_task_enabled(
     id: String,
     enabled: bool,
 ) -> Result<ScheduledTask, String> {
-    state.set_enabled(&id, enabled)
+    state.set_enabled_generic(&id, enabled)
 }
 
 #[tauri::command(async)]
 pub fn remove_scheduled_task(state: tauri::State<'_, Scheduler>, id: String) -> Result<(), String> {
-    state.remove(&id)
+    state.remove_generic(&id)
 }
 
 /// Starts the run and returns immediately; the panel polls for progress and
@@ -1838,14 +2424,14 @@ pub fn run_scheduled_task_now(
     state: tauri::State<'_, Scheduler>,
     id: String,
 ) -> Result<ScheduledTask, String> {
-    state.run_now(&id)
+    state.run_now_generic(&id)
 }
 
 #[tauri::command(async)]
 pub fn scheduled_task_running(
     state: tauri::State<'_, Scheduler>,
 ) -> Result<core::option::Option<String>, String> {
-    state.running_task()
+    state.running_task_generic()
 }
 
 #[tauri::command(async)]

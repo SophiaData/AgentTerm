@@ -520,6 +520,7 @@ fn approved_approval_pauses_and_does_not_spawn_second_worker_when_termination_fa
             worktree_id: "worktree-approved-termination".into(),
             daemon_instance_id: "daemon-test".into(),
             budgets: agentterm_core::automation::WorkflowBudgets::default(),
+            initial_instruction: None,
             child_pid: None,
             child_start_ts: None,
             now: super::now_millis(),
@@ -609,6 +610,192 @@ fn approved_approval_pauses_and_does_not_spawn_second_worker_when_termination_fa
     );
     board.unregister_worker(&worker_key);
 }
+fn pause_test_run(label: &str) -> (BoardService, String, u64, String) {
+    let (_root, board) = board_fixture(label);
+    let mut task = new_task("project");
+    task.id = format!("task-{label}");
+    let task_id = task.id.clone();
+    board.repository.lock().unwrap().create_task(&task).unwrap();
+    let worktree_id = format!("worktree-{label}");
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .attach_worktree(&WorktreeRecord {
+            id: worktree_id.clone(),
+            task_id,
+            path: "/tmp/pause-worktree".into(),
+            branch: "pause".into(),
+            writer_lease_id: None,
+            archived: false,
+        })
+        .unwrap();
+    let dispatched = board_request(
+        &board,
+        protocol::WORKFLOW_DISPATCH,
+        json!({
+            "dispatch": {
+                "issueId": format!("issue-{label}"),
+                "taskId": format!("task-{label}"),
+                "worktreeId": worktree_id,
+                "daemonInstanceId": "daemon-test",
+                "now": super::now_millis()
+            }
+        }),
+    );
+    assert!(dispatched.error.is_none(), "{:?}", dispatched.error);
+    let value = dispatched.result.unwrap()["value"].clone();
+    let run_id = value["run"]["id"].as_str().unwrap().to_owned();
+    let lease_epoch = value["lease"]["leaseEpoch"].as_u64().unwrap();
+    (board, run_id, lease_epoch, worktree_id)
+}
+
+fn spawn_pause_sleeper() -> std::sync::Arc<std::sync::Mutex<crate::process::ManagedChild>> {
+    let mut command = if cfg!(windows) {
+        let mut command = Command::new("cmd");
+        command.args(["/C", "ping", "-n", "30", "127.0.0.1"]);
+        command
+    } else {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "sleep 30"]);
+        command
+    };
+    std::sync::Arc::new(std::sync::Mutex::new(
+        crate::process::ManagedChild::spawn(&mut command).unwrap(),
+    ))
+}
+
+#[test]
+fn workflow_pause_terminates_active_workers_before_releasing_the_lease() {
+    let (board, run_id, lease_epoch, worktree_id) = pause_test_run("pause-terminates");
+    let coder = spawn_pause_sleeper();
+    let reviewer = spawn_pause_sleeper();
+    let coder_key = format!("{run_id}:loop-1:epoch-{lease_epoch}:coder");
+    let reviewer_key = format!("{run_id}:loop-1:epoch-{lease_epoch}:reviewer");
+    board.register_worker(coder_key, std::sync::Arc::clone(&coder));
+    board.register_worker(reviewer_key, std::sync::Arc::clone(&reviewer));
+    assert_eq!(board.runtime_status().unwrap().active_workers, 2);
+
+    let paused = board_request(
+        &board,
+        protocol::WORKFLOW_PAUSE,
+        json!({
+            "runId": run_id,
+            "leaseEpoch": lease_epoch,
+            "reason": "TEST_PAUSE"
+        }),
+    );
+    assert!(paused.error.is_none(), "{:?}", paused.error);
+    let result = paused.result.unwrap();
+    assert_eq!(result["kind"], "WorkflowPaused");
+    assert_eq!(result["value"]["run"]["status"], "PAUSED");
+    assert_eq!(result["value"]["run"]["pauseReason"], "TEST_PAUSE");
+
+    {
+        let workers = board.workers.lock().unwrap();
+        assert!(
+            workers
+                .keys()
+                .all(|key| !key.starts_with(&format!("{run_id}:"))),
+            "terminated workers must be removed from the registry: {:?}",
+            workers.keys().collect::<Vec<_>>()
+        );
+    }
+    assert_eq!(board.runtime_status().unwrap().active_workers, 0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    for worker in [&coder, &reviewer] {
+        loop {
+            match worker.lock().unwrap().try_wait().unwrap() {
+                Some(_) => break,
+                None if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                None => panic!("workflow.pause returned while a worker was still alive"),
+            }
+        }
+    }
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .assert_worktree_lease(&worktree_id, &run_id, lease_epoch, 0)
+            .is_err(),
+        "the lease must be released only after the workers are gone"
+    );
+    let snapshot = board
+        .repository
+        .lock()
+        .unwrap()
+        .list_bot_comms(&BotCommsQuery::default())
+        .unwrap();
+    let run = snapshot.runs.iter().find(|run| run.id == run_id).unwrap();
+    assert_eq!(run.status, WorkflowRunStatus::Paused);
+    assert_eq!(run.pause_reason.as_deref(), Some("TEST_PAUSE"));
+    board.shutdown();
+}
+
+#[test]
+fn workflow_pause_refuses_to_release_the_lease_when_a_worker_cannot_be_terminated() {
+    let (board, run_id, lease_epoch, worktree_id) = pause_test_run("pause-refuses");
+    let worker = spawn_pause_sleeper();
+    let poisoned = std::sync::Arc::clone(&worker);
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoned.lock().expect("lock worker to poison it");
+        panic!("poison worker mutex");
+    })
+    .join();
+    let worker_key = format!("{run_id}:loop-1:epoch-{lease_epoch}:coder");
+    board.register_worker(worker_key.clone(), std::sync::Arc::clone(&worker));
+
+    let pause = || {
+        board_request(
+            &board,
+            protocol::WORKFLOW_PAUSE,
+            json!({
+                "runId": run_id,
+                "leaseEpoch": lease_epoch,
+                "reason": "TEST_PAUSE"
+            }),
+        )
+    };
+    let refused = pause();
+    let error = refused
+        .error
+        .expect("a failed worker termination must fail workflow.pause");
+    assert_eq!(error.code, "WORKER_TERMINATION_FAILED");
+    assert!(board.workers.lock().unwrap().contains_key(&worker_key));
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .assert_worktree_lease(&worktree_id, &run_id, lease_epoch, 0)
+        .expect("the lease must remain while the old worker is still alive");
+    let snapshot = board
+        .repository
+        .lock()
+        .unwrap()
+        .list_bot_comms(&BotCommsQuery::default())
+        .unwrap();
+    let run = snapshot.runs.iter().find(|run| run.id == run_id).unwrap();
+    assert_eq!(run.status, WorkflowRunStatus::Running);
+
+    board.unregister_worker(&worker_key);
+    drop(worker);
+    let paused = pause();
+    assert!(paused.error.is_none(), "{:?}", paused.error);
+    assert_eq!(paused.result.unwrap()["kind"], "WorkflowPaused");
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .assert_worktree_lease(&worktree_id, &run_id, lease_epoch, 0)
+            .is_err()
+    );
+    board.shutdown();
+}
+
 #[test]
 fn wall_clock_timeout_terminates_worker_and_releases_the_run() {
     let _env_lock = crate::workflow_runtime::TEST_ENV_LOCK
@@ -693,6 +880,7 @@ fn wall_clock_timeout_terminates_worker_and_releases_the_run() {
                 max_wall_secs: 1,
                 ..Default::default()
             },
+            initial_instruction: None,
             child_pid: None,
             child_start_ts: None,
             now: super::now_millis(),
