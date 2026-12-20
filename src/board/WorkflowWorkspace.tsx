@@ -141,10 +141,14 @@ export default function WorkflowWorkspace({
     };
   }, []);
 
+  const appliedFocusSeq = useRef(0);
   useEffect(() => {
-    if (!focusRun) return;
+    if (!focusRun || appliedFocusSeq.current === focusRun.seq) return;
     const run = automation?.runs?.find((item) => item.id === focusRun.runId);
     if (!run) return;
+    // Apply the deep link once. Later automation reloads must not pull the
+    // selection back after the operator navigates to another task.
+    appliedFocusSeq.current = focusRun.seq;
     setSelectedTaskId(run.taskId);
     setSelectedWorktreeId(run.worktreeId ?? null);
   }, [focusRun, automation]);

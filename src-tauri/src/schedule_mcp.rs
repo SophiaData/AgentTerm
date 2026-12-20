@@ -1209,7 +1209,11 @@ mod tests {
             "only the generic task may be listed: {listed}"
         );
         assert_eq!(tasks[0]["id"], generic["id"]);
-        assert!(tasks.iter().all(|task| task["toolId"] != "autopilot"));
+        assert!(
+            tasks
+                .iter()
+                .all(|task| task["toolId"].as_str() != Some("autopilot"))
+        );
         assert!(!listed.to_string().contains(&autopilot.id));
         assert_eq!(text, "当前会话共有 1 个定时任务。");
         // The scheduler itself still stores both tasks.

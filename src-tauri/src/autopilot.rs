@@ -942,7 +942,11 @@ mod tests {
         let mut draft = rule_draft();
         draft.task_id = Some("  task-2  ".into());
         let saved = make_draft(draft).unwrap();
-        assert!(saved.prompt.contains(""taskId":"task-2""));
+        assert!(
+            saved.prompt.contains(r#""taskId":"task-2""#),
+            "{}",
+            saved.prompt
+        );
         let payload: AutopilotPayload = serde_json::from_str(&saved.prompt).unwrap();
         assert_eq!(payload.task_id.as_deref(), Some("task-2"));
         let bound: AutopilotRuleDraft = serde_json::from_value(serde_json::json!({

@@ -408,11 +408,12 @@ impl BoardService {
             if approve && !result.duplicate && self.workflow_runtime_enabled {
                 self.pause_workflow_keeping_lease(result.run.id.clone(), result.lease_epoch);
             }
-            return Err(protocol::error(
-                "WORKER_TERMINATION_FAILED",
-                "旧 Worker 未能可靠终止，运行已暂停且租约仍保留，请重试",
-                true,
-            ));
+            let message = if approve && !result.duplicate && self.workflow_runtime_enabled {
+                "旧 Worker 未能可靠终止，运行已暂停且租约仍保留，请重试"
+            } else {
+                "旧 Worker 未能可靠终止，保留租约以便恢复"
+            };
+            return Err(protocol::error("WORKER_TERMINATION_FAILED", message, true));
         }
         if should_terminate && !approve {
             self.release_worktree_lease_if_present(

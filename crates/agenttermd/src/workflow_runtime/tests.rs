@@ -1349,7 +1349,7 @@ fn unattended_coder_env_strips_publish_credentials_and_keeps_other_variables() {
     let mut previous = Vec::new();
     for (key, value) in credentials.iter().copied().chain([(benign, "keep")]) {
         previous.push((key, std::env::var_os(key)));
-        std::env::set_var(key, value);
+        unsafe { std::env::set_var(key, value) };
     }
 
     let mut command = Command::new("cmd");
@@ -1381,9 +1381,11 @@ fn unattended_coder_env_strips_publish_credentials_and_keeps_other_variables() {
     );
 
     for (key, value) in previous {
-        match value {
-            Some(value) => std::env::set_var(key, value),
-            None => std::env::remove_var(key),
+        unsafe {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
         }
     }
 
