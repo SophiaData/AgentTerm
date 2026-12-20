@@ -8,8 +8,8 @@ use std::thread;
 use std::time::Duration;
 
 use agentterm_core::automation::{
-    ApprovalActionRequest, CoderResult, ReviewDecision, ReviewerResult, WorkflowDispatchResult,
-    WorkflowRun,
+    high_risk_action_type, ApprovalActionRequest, CoderResult, ReviewDecision, ReviewerResult,
+    WorkflowDispatchResult, WorkflowRun,
 };
 use agentterm_core::protocol::{self, RpcError};
 use serde::Deserialize;
@@ -543,7 +543,15 @@ fn spawn_coder(
         if let Some(approved) = approved_command {
             command.env("AGENTTERM_APPROVED_COMMAND", approved);
             command.env("AGENTTERM_APPROVAL_USE_FILE", &gate.use_file);
+            if let Some(action_type) = high_risk_action_type(approved) {
+                command.env("AGENTTERM_APPROVED_ACTION_TYPE", action_type);
+            }
+            command.env("AGENTTERM_APPROVED_LEASE_EPOCH", lease_epoch.to_string());
         }
+        command.env(
+            "AGENTTERM_APPROVAL_TIMEOUT_SECS",
+            context.max_wall_secs.to_string(),
+        );
     }
     let stderr_path = worker_stderr_path(&context.run_id, loop_index, lease_epoch, "coder")?;
     let stderr = OpenOptions::new()
@@ -1021,7 +1029,7 @@ fn wait_worker(
     loop {
         if service.workers_stopping() {
             if let Ok(mut child) = child.lock() {
-                child.terminate();
+                let _ = child.terminate();
             }
             service.unregister_worker(key);
             return WorkerWait::Stopping;
@@ -1050,7 +1058,7 @@ fn wait_worker(
                 );
             }
             if let Ok(mut child) = child.lock() {
-                child.terminate();
+                let _ = child.terminate();
             }
             service.unregister_worker(key);
             return WorkerWait::ApprovalRequested;
@@ -1065,7 +1073,7 @@ fn wait_worker(
         }
         if now_millis() >= wall_deadline {
             if let Ok(mut child) = child.lock() {
-                child.terminate();
+                let _ = child.terminate();
             }
             service.unregister_worker(key);
             return WorkerWait::TimedOut;

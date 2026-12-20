@@ -517,6 +517,8 @@ pub struct WorkflowInterjection {
     pub mode: InterjectionMode,
     pub status: String,
     pub idempotency_key: String,
+    #[serde(default)]
+    pub lease_epoch: u64,
     pub loop_index: u32,
     pub created_at: u64,
     pub applied_at: Option<u64>,

@@ -92,24 +92,31 @@ impl ManagedChild {
         Ok(status)
     }
 
-    pub fn terminate(&mut self) {
+    pub fn terminate(&mut self) -> io::Result<()> {
         if self.reaped {
-            return;
+            return Ok(());
         }
         #[cfg(windows)]
         unsafe {
-            windows_sys::Win32::System::JobObjects::TerminateJobObject(self.job.0, 1);
+            if windows_sys::Win32::System::JobObjects::TerminateJobObject(self.job.0, 1) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            return Ok(());
         }
         #[cfg(unix)]
         if valid_process_group_id(self.child.id()) {
-            unsafe {
-                libc::kill(-(self.child.id() as i32), libc::SIGKILL);
+            let result = unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL) };
+            if result == 0 {
+                return Ok(());
             }
+            return Err(io::Error::last_os_error());
         }
         #[cfg(not(any(unix, windows)))]
         {
-            let _ = self.child.kill();
+            return self.child.kill();
         }
+        #[allow(unreachable_code)]
+        self.child.kill()
     }
 }
 
@@ -121,7 +128,7 @@ impl Drop for ManagedChild {
         match self.child.try_wait() {
             Ok(Some(_)) => self.reaped = true,
             Ok(None) => {
-                self.terminate();
+                let _ = self.terminate();
                 let _ = self.child.wait();
                 self.reaped = true;
             }

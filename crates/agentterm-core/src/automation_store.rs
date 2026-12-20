@@ -116,6 +116,7 @@ pub(crate) fn create_automation_schema(connection: &Connection) -> Result<(), Re
             mode TEXT NOT NULL,
             status TEXT NOT NULL,
             idempotency_key TEXT NOT NULL UNIQUE,
+            lease_epoch INTEGER NOT NULL DEFAULT 0,
             loop_index INTEGER NOT NULL,
             created_at INTEGER NOT NULL,
             applied_at INTEGER
@@ -152,6 +153,12 @@ pub(crate) fn create_automation_schema(connection: &Connection) -> Result<(), Re
     ] {
         ensure_column(connection, "workflow_runs", column, declaration)?;
     }
+    ensure_column(
+        connection,
+        "workflow_interjections",
+        "lease_epoch",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
     connection.execute_batch(
         "INSERT OR IGNORE INTO bot_comm_policies
             (from_role, to_role, edge_type, allowed, updated_at)
@@ -1231,6 +1238,7 @@ impl SqliteBoardRepository {
             }
             let run = read_run(&tx, &existing.run_id)?
                 .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+            let lease_epoch = existing.lease_epoch;
             let comm = tx
                 .query_row(
                     "SELECT comm_id, run_id, issue_id, from_actor, to_actor, edge_type,
@@ -1480,9 +1488,6 @@ impl SqliteBoardRepository {
             }
             let run = read_run(&tx, &existing.run_id)?
                 .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
-            let lease_epoch = read_lease(&tx, run.worktree_id.as_deref().unwrap_or(""))?
-                .map(|lease| lease.lease_epoch)
-                .unwrap_or(0);
             let comm = tx
                 .query_row(
                     "SELECT comm_id, run_id, issue_id, from_actor, to_actor, edge_type,
@@ -1522,6 +1527,18 @@ impl SqliteBoardRepository {
             request.lease_epoch
         };
         let mut lease = validate_lease(&tx, &worktree_id, &run.id, lease_epoch, now, None)?;
+        let worker_pid = lease.child_pid;
+        if request.mode == InterjectionMode::InterruptAndSteer {
+            lease.lease_epoch = lease.lease_epoch.saturating_add(1);
+            lease.owner_role = LeaseOwnerRole::Coder;
+            lease.child_pid = None;
+            lease.child_start_ts = None;
+            lease.heartbeat_at = now;
+            lease.expires_at = now.saturating_add(30_000);
+            replace_lease(&tx, &lease)?;
+            run.updated_at = now;
+            update_run(&tx, &run)?;
+        }
         let interjection = WorkflowInterjection {
             interjection_id: format!(
                 "interject-{:016x}",
@@ -1536,23 +1553,12 @@ impl SqliteBoardRepository {
                 "QUEUED".into()
             },
             idempotency_key: request.idempotency_key.clone(),
+            lease_epoch: lease.lease_epoch,
             loop_index: run.current_loop,
             created_at: now,
             applied_at: (request.mode == InterjectionMode::InterruptAndSteer).then_some(now),
         };
         insert_interjection(&tx, &interjection)?;
-        let worker_pid = lease.child_pid;
-        if request.mode == InterjectionMode::InterruptAndSteer {
-            lease.lease_epoch = lease.lease_epoch.saturating_add(1);
-            lease.owner_role = LeaseOwnerRole::Coder;
-            lease.child_pid = None;
-            lease.child_start_ts = None;
-            lease.heartbeat_at = now;
-            lease.expires_at = now.saturating_add(30_000);
-            replace_lease(&tx, &lease)?;
-            run.updated_at = now;
-            update_run(&tx, &run)?;
-        }
         let comm = insert_bot_comm(
             &tx,
             BotComm {
@@ -1599,7 +1605,7 @@ impl SqliteBoardRepository {
         let next = tx
             .query_row(
                 "SELECT interjection_id, run_id, instruction, mode, status, idempotency_key,
-                        loop_index, created_at, applied_at
+                        lease_epoch, loop_index, created_at, applied_at
                  FROM workflow_interjections
                  WHERE run_id = ?1 AND status = 'QUEUED' AND mode = 'QUEUE_NEXT_TURN'
                  ORDER BY created_at ASC, interjection_id ASC LIMIT 1",
@@ -2141,9 +2147,10 @@ fn read_interjection(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkflowInterj
             .ok_or(rusqlite::Error::InvalidQuery)?,
         status: row.get(4)?,
         idempotency_key: row.get(5)?,
-        loop_index: row.get(6)?,
-        created_at: row.get(7)?,
-        applied_at: row.get(8)?,
+        lease_epoch: row.get(6)?,
+        loop_index: row.get(7)?,
+        created_at: row.get(8)?,
+        applied_at: row.get(9)?,
     })
 }
 
@@ -2154,7 +2161,7 @@ fn read_interjection_by_key(
     Ok(connection
         .query_row(
             "SELECT interjection_id, run_id, instruction, mode, status, idempotency_key,
-                    loop_index, created_at, applied_at
+                    lease_epoch, loop_index, created_at, applied_at
              FROM workflow_interjections WHERE idempotency_key = ?1",
             params![key],
             read_interjection,
@@ -2169,8 +2176,8 @@ fn insert_interjection(
     tx.execute(
         "INSERT INTO workflow_interjections
             (interjection_id, run_id, instruction, mode, status, idempotency_key,
-             loop_index, created_at, applied_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             lease_epoch, loop_index, created_at, applied_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             interjection.interjection_id,
             interjection.run_id,
@@ -2178,6 +2185,7 @@ fn insert_interjection(
             interjection.mode.as_str(),
             interjection.status,
             interjection.idempotency_key,
+            interjection.lease_epoch,
             interjection.loop_index,
             interjection.created_at,
             interjection.applied_at,
@@ -2802,6 +2810,32 @@ mod tests {
             Err(RepositoryError::StaleLease)
         ));
         assert!(interrupted.comm.edge_type == BotCommEdgeType::Interjection);
+
+        let advanced = fixture
+            .repository
+            .interject_workflow(&WorkflowInterjectRequest {
+                run_id: dispatch.run.id.clone(),
+                instruction: "再次转向".into(),
+                mode: InterjectionMode::InterruptAndSteer,
+                idempotency_key: "interject-3".into(),
+                lease_epoch: interrupted.lease_epoch,
+                now: 1_500,
+            })
+            .unwrap();
+        assert_eq!(advanced.lease_epoch, interrupted.lease_epoch + 1);
+        let replay = fixture
+            .repository
+            .interject_workflow(&WorkflowInterjectRequest {
+                run_id: dispatch.run.id.clone(),
+                instruction: "立即停止并转向".into(),
+                mode: InterjectionMode::InterruptAndSteer,
+                idempotency_key: "interject-2".into(),
+                lease_epoch: advanced.lease_epoch,
+                now: 1_600,
+            })
+            .unwrap();
+        assert!(!replay.created);
+        assert_eq!(replay.lease_epoch, interrupted.lease_epoch);
     }
 
     #[test]

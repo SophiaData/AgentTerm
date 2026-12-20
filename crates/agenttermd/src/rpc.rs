@@ -14,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use agentterm_core::automation::{
     ApprovalActionRequest, ApprovalDecisionRequest, ApprovalDecisionResult, ApprovalRequestResult,
+    ApprovalStatus,
     BotComm, BotCommPolicy, BotCommPolicyUpdate, BotCommsQuery, BotCommsSnapshot, CoderResult,
     InboxSnapshot, InterjectionMode, LEASE_HEARTBEAT_SECS, LEASE_TTL_SECS,
     MAX_ACTIVE_WORKERS_DEFAULT, ReviewerResult, WorkflowDispatch, WorkflowDispatchResult,
@@ -558,8 +559,8 @@ impl BoardService {
             |result: &ApprovalRequestResult| vec![result.comm.clone()],
             move |repository| repository.request_action_approval(&request),
         )?;
-        if result.created {
-            self.terminate_run_workers(&run_id);
+        if result.created || result.approval.status == ApprovalStatus::Pending {
+            let _ = self.terminate_run_workers(&run_id);
         }
         Ok(result)
     }
@@ -581,7 +582,24 @@ impl BoardService {
             |result: &ApprovalDecisionResult| vec![result.comm.clone()],
             move |repository| repository.decide_action_approval(&request),
         )?;
+        let workers_terminated = if result.duplicate {
+            true
+        } else {
+            self.terminate_run_workers(&result.approval.run_id)
+        };
         if approve && !result.duplicate && self.workflow_runtime_enabled {
+            if !workers_terminated {
+                let _ = self.pause_workflow(
+                    result.run.id.clone(),
+                    result.lease_epoch,
+                    "WORKER_TERMINATION_FAILED".into(),
+                );
+                return Err(protocol::error(
+                    "WORKER_TERMINATION_FAILED",
+                    "旧 Worker 未能可靠终止，已暂停运行以便恢复",
+                    true,
+                ));
+            }
             let note = format!(
                 "Human approved controlled action {}: {}. Execute only this approved action after verifying the worktree, then continue the task.",
                 result.approval.action_type, result.approval.command
@@ -613,7 +631,18 @@ impl BoardService {
             move |repository| repository.interject_workflow(&request),
         )?;
         if result.created && interrupt {
-            self.terminate_run_workers(&run_id);
+            if !self.terminate_run_workers(&run_id) {
+                let _ = self.pause_workflow(
+                    result.run.id.clone(),
+                    result.lease_epoch,
+                    "WORKER_TERMINATION_FAILED".into(),
+                );
+                return Err(protocol::error(
+                    "WORKER_TERMINATION_FAILED",
+                    "旧 Worker 未能可靠终止，已暂停运行以便恢复",
+                    true,
+                ));
+            }
             if self.workflow_runtime_enabled {
                 let note = format!(
                     "Human interrupted the previous worker and steered the task: {}",
@@ -643,7 +672,7 @@ impl BoardService {
         )
     }
 
-    fn terminate_run_workers(&self, run_id: &str) {
+    fn terminate_run_workers(&self, run_id: &str) -> bool {
         let prefix = format!("{run_id}:");
         let workers = {
             let mut registry = self
@@ -656,14 +685,40 @@ impl BoardService {
                 .cloned()
                 .collect::<Vec<_>>();
             keys.into_iter()
-                .filter_map(|key| registry.remove(&key))
+                .filter_map(|key| registry.get(&key).map(|worker| (key, Arc::clone(worker))))
                 .collect::<Vec<_>>()
         };
-        for worker in workers {
-            if let Ok(mut worker) = worker.lock() {
-                worker.terminate();
+        let mut all_terminated = true;
+        let mut terminated_keys = Vec::new();
+        for (key, worker) in workers {
+            let result = match worker.lock() {
+                Ok(mut worker) => match worker.try_wait() {
+                    Ok(Some(_)) => Ok(()),
+                    _ => worker.terminate(),
+                },
+                Err(_) => Err(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    "worker lock poisoned",
+                )),
+            };
+            match result {
+                Ok(()) => terminated_keys.push(key),
+                Err(error) => {
+                    all_terminated = false;
+                    eprintln!("AgentTerm worker termination failed for {run_id}: {error}");
+                }
             }
         }
+        if !terminated_keys.is_empty() {
+            let mut registry = self
+                .workers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for key in terminated_keys {
+                registry.remove(&key);
+            }
+        }
+        all_terminated
     }
 }
 
@@ -674,7 +729,7 @@ impl BoardService {
         if let Ok(workers) = self.workers.lock() {
             for worker in workers.values() {
                 if let Ok(mut worker) = worker.lock() {
-                    worker.terminate();
+                    let _ = worker.terminate();
                 }
             }
         }
