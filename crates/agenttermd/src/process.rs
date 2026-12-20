@@ -45,14 +45,17 @@ impl ManagedChild {
             return Err(error);
         }
         if let Some(input) = input {
-            let result = child
-                .stdin
-                .take()
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidInput, "子进程未配置标准输入管道")
+            let stdin = child.stdin.take().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "子进程未配置标准输入管道")
+            })?;
+            let input = input.to_vec();
+            if let Err(error) = std::thread::Builder::new()
+                .name("agentterm-stdin-writer".into())
+                .spawn(move || {
+                    let mut stdin = stdin;
+                    let _ = stdin.write_all(&input);
                 })
-                .and_then(|mut stdin| stdin.write_all(input));
-            if let Err(error) = result {
+            {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(error);
@@ -89,24 +92,35 @@ impl ManagedChild {
         Ok(status)
     }
 
-    pub fn terminate(&mut self) {
+    pub fn terminate(&mut self) -> io::Result<()> {
         if self.reaped {
-            return;
+            return Ok(());
         }
         #[cfg(windows)]
         unsafe {
-            windows_sys::Win32::System::JobObjects::TerminateJobObject(self.job.0, 1);
+            if windows_sys::Win32::System::JobObjects::TerminateJobObject(self.job.0, 1) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            return Ok(());
         }
         #[cfg(unix)]
         if valid_process_group_id(self.child.id()) {
-            unsafe {
-                libc::kill(-(self.child.id() as i32), libc::SIGKILL);
+            let result = unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL) };
+            if result == 0 {
+                return Ok(());
             }
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ESRCH) {
+                return Ok(());
+            }
+            return Err(error);
         }
         #[cfg(not(any(unix, windows)))]
         {
-            let _ = self.child.kill();
+            return self.child.kill();
         }
+        #[allow(unreachable_code)]
+        self.child.kill()
     }
 }
 
@@ -118,7 +132,7 @@ impl Drop for ManagedChild {
         match self.child.try_wait() {
             Ok(Some(_)) => self.reaped = true,
             Ok(None) => {
-                self.terminate();
+                let _ = self.terminate();
                 let _ = self.child.wait();
                 self.reaped = true;
             }
@@ -511,6 +525,29 @@ mod tests {
         let start_ts = child.start_ts().unwrap_or(0);
         assert!(stop_orphan(pid, start_ts));
         assert!(!pid_alive(pid, start_ts));
+        drop(child);
+    }
+
+    #[test]
+    fn large_stdin_input_does_not_block_spawn() {
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("cmd");
+            command.args(["/C", "ping -n 3 127.0.0.1 >NUL"]);
+            command
+        } else {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "sleep 2"]);
+            command
+        };
+        command.stdin(std::process::Stdio::piped());
+        let input = vec![b'x'; 1024 * 1024];
+        let started = Instant::now();
+        let child = ManagedChild::spawn_with_input(&mut command, Some(&input)).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "spawn blocked while writing {} bytes",
+            input.len()
+        );
         drop(child);
     }
 }

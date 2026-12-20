@@ -806,19 +806,94 @@ pub fn parse_diff(input: &str) -> Result<Vec<DiffFile>, String> {
     Ok(files)
 }
 
-fn diff(info: &WorktreeInfo) -> Result<Vec<DiffFile>, String> {
-    let output = run_command(
-        "git",
-        Path::new(&info.path),
-        &[
-            "--no-pager",
-            "diff",
-            "--no-ext-diff",
-            "--no-color",
-            "--unified=3",
-        ],
-    )?;
+#[derive(Clone, Copy)]
+enum DiffScope {
+    Unstaged,
+    LoopCheckpoint,
+    BranchBase,
+}
+
+impl DiffScope {
+    fn parse(value: Option<&str>) -> Result<Self, String> {
+        match value.unwrap_or("unstaged") {
+            "unstaged" => Ok(Self::Unstaged),
+            "loopCheckpoint" => Ok(Self::LoopCheckpoint),
+            "branchBase" => Ok(Self::BranchBase),
+            _ => Err("不支持的 Diff Scope".into()),
+        }
+    }
+}
+
+fn diff(info: &WorktreeInfo, scope: DiffScope) -> Result<Vec<DiffFile>, String> {
+    let output = match scope {
+        DiffScope::Unstaged => run_command(
+            "git",
+            Path::new(&info.path),
+            &[
+                "--no-pager",
+                "diff",
+                "--no-ext-diff",
+                "--no-color",
+                "--unified=3",
+            ],
+        )?,
+        DiffScope::LoopCheckpoint => {
+            let refs = run_command(
+                "git",
+                Path::new(&info.path),
+                &[
+                    "for-each-ref",
+                    "--sort=-creatordate",
+                    "--format=%(objectname)",
+                    "refs/agentterm/checkpoints/",
+                ],
+            )?;
+            let Some(commit) = refs.lines().map(str::trim).find(|line| !line.is_empty()) else {
+                return Ok(Vec::new());
+            };
+            if !valid_commit_sha(commit) {
+                return Err("AgentTerm checkpoint ref 指向无效提交".into());
+            }
+            run_command(
+                "git",
+                Path::new(&info.path),
+                &[
+                    "--no-pager",
+                    "show",
+                    "--format=",
+                    "--root",
+                    "--no-ext-diff",
+                    "--no-color",
+                    "--unified=3",
+                    commit,
+                ],
+            )?
+        }
+        DiffScope::BranchBase => {
+            let base = info.base_sha.trim();
+            if !valid_commit_sha(base) {
+                return Err("Worktree 缺少可验证的 Base SHA".into());
+            }
+            let range = format!("{base}...HEAD");
+            run_command_owned(
+                "git",
+                Path::new(&info.path),
+                &[
+                    "--no-pager".into(),
+                    "diff".into(),
+                    "--no-ext-diff".into(),
+                    "--no-color".into(),
+                    "--unified=3".into(),
+                    range,
+                ],
+            )?
+        }
+    };
     parse_diff(&output)
+}
+
+fn valid_commit_sha(value: &str) -> bool {
+    (7..=64).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn untracked_files(info: &WorktreeInfo) -> Result<Vec<String>, String> {
@@ -842,16 +917,25 @@ fn parse_untracked_files(output: &str) -> Result<Vec<String>, String> {
     Ok(files)
 }
 
-fn review(manager: &WorktreeManager, entry: &Entry) -> Result<WorktreeReview, String> {
+fn review(
+    manager: &WorktreeManager,
+    entry: &Entry,
+    scope: DiffScope,
+) -> Result<WorktreeReview, String> {
     Ok(WorktreeReview {
         worktree: entry.info.clone(),
-        files: diff(&entry.info)?,
-        untracked_files: untracked_files(&entry.info)?,
+        files: diff(&entry.info, scope)?,
+        untracked_files: if matches!(scope, DiffScope::Unstaged) {
+            untracked_files(&entry.info)?
+        } else {
+            Vec::new()
+        },
         annotations: manager.annotations(&entry.info.id)?,
     })
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn worktree_open_or_create(
     manager: tauri::State<'_, WorktreeManager>,
     projects: tauri::State<'_, ProjectStore>,
@@ -860,6 +944,7 @@ pub fn worktree_open_or_create(
     task_id: String,
     session_id: String,
     attached_worktree: Option<AttachedWorktree>,
+    scope: Option<String>,
 ) -> Result<WorktreeReview, String> {
     let info = if let Some(attached) = attached_worktree {
         open_attached_worktree(&manager, &projects, &project_id, &task_id, &attached)?
@@ -870,7 +955,7 @@ pub fn worktree_open_or_create(
         manager.claim_writer(&info.id, &session_id, &sessions)?;
     }
     let entry = manager.entry(&info.id)?;
-    review(&manager, &entry)
+    review(&manager, &entry, DiffScope::parse(scope.as_deref())?)
 }
 
 fn open_attached_worktree(
@@ -1103,9 +1188,10 @@ pub fn worktree_archive(
 pub fn worktree_snapshot(
     manager: tauri::State<'_, WorktreeManager>,
     worktree_id: String,
+    scope: Option<String>,
 ) -> Result<WorktreeReview, String> {
     let entry = manager.entry(&worktree_id)?;
-    review(&manager, &entry)
+    review(&manager, &entry, DiffScope::parse(scope.as_deref())?)
 }
 
 #[tauri::command]
@@ -1142,7 +1228,7 @@ pub fn worktree_add_annotation(
     )?;
     let annotations = manager.annotations(&worktree_id)?;
     persist_metadata(&manager, &entry.info, annotations, &entry.task_key)?;
-    review(&manager, &entry)
+    review(&manager, &entry, DiffScope::Unstaged)
 }
 
 #[tauri::command]
@@ -1173,7 +1259,7 @@ pub fn worktree_remove_annotation(
     }
     let annotations = manager.remove_annotation(&worktree_id, &annotation)?;
     persist_metadata(&manager, &entry.info, annotations, &entry.task_key)?;
-    review(&manager, &entry)
+    review(&manager, &entry, DiffScope::Unstaged)
 }
 
 #[tauri::command]
@@ -1276,7 +1362,7 @@ pub fn worktree_handoff(
 ) -> Result<String, String> {
     let entry = manager.entry(&worktree_id)?;
     manager.require_writer(&worktree_id, &session_id, &sessions)?;
-    let handoff = build_handoff(&review(&manager, &entry)?);
+    let handoff = build_handoff(&review(&manager, &entry, DiffScope::Unstaged)?);
     if let Some(target_session_id) = target_session_id
         && target_session_id != session_id
     {
