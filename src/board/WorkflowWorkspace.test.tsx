@@ -4,11 +4,13 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WorkflowWorkspace from "./WorkflowWorkspace";
+import { useWorkflowWorkspace } from "./useWorkflowWorkspace";
 import type {
   BotCommsSnapshot,
   BotCommPolicy,
@@ -334,6 +336,217 @@ describe("WorkflowWorkspace", () => {
       ).toHaveLength(1),
     );
     expect(checkbox.checked).toBe(false);
+  });
+
+  it("keeps a policy update single-flight through rapid clicks and releases the lock after settlement", async () => {
+    const secondPolicy: BotCommPolicy = {
+      fromRole: "CODER",
+      toRole: "REVIEWER_SNAPSHOT",
+      edgeType: "handoff",
+      allowed: true,
+      updatedAt: 1,
+    };
+    const twoPolicies = { ...automation, policies: [policy, secondPolicy] };
+    const policyCalls: unknown[] = [];
+    const pending: Array<(value: BotCommPolicy) => void> = [];
+    let automationReads = 0;
+    const original = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "workflow_set_comm_policy") {
+          policyCalls.push(args);
+          return new Promise<BotCommPolicy>((resolve) => {
+            pending.push(resolve);
+          });
+        }
+        if (command === "bot_comms_list") {
+          automationReads += 1;
+          return Promise.resolve(twoPolicies);
+        }
+        return original?.(command, args) ?? Promise.resolve(null);
+      },
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    const firstBox = (await screen.findByRole("checkbox", {
+      name: /REVIEWER_SNAPSHOT → CODER/,
+    })) as HTMLInputElement;
+    const secondBox = screen.getByRole("checkbox", {
+      name: /CODER → REVIEWER_SNAPSHOT/,
+    }) as HTMLInputElement;
+    expect(firstBox.checked).toBe(true);
+    expect(secondBox.checked).toBe(true);
+    expect(automationReads).toBe(1);
+
+    // Three clicks inside one act: the first policy, another policy, then the
+    // first again. Exactly one server write may be in flight.
+    act(() => {
+      fireEvent.click(firstBox);
+      fireEvent.click(secondBox);
+      fireEvent.click(firstBox);
+    });
+    expect(policyCalls).toHaveLength(1);
+    expect(policyCalls[0]).toMatchObject({
+      update: {
+        fromRole: "REVIEWER_SNAPSHOT",
+        toRole: "CODER",
+        edgeType: "review_loop",
+        allowed: false,
+      },
+    });
+    expect(firstBox.checked).toBe(false);
+    expect(secondBox.checked).toBe(true);
+    expect(firstBox.disabled).toBe(true);
+    expect(secondBox.disabled).toBe(true);
+
+    // A refresh while the first request is in flight returns the pre-mutation
+    // snapshot; the first request's overlay must still win, and the blocked
+    // clicks must not have replaced or cleared it.
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => expect(automationReads).toBe(2));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.getByRole("button", { name: "刷新" })).toBeTruthy();
+    expect(firstBox.checked).toBe(false);
+    expect(secondBox.checked).toBe(true);
+
+    await act(async () => {
+      pending[0]({ ...policy, allowed: false, updatedAt: 5 });
+    });
+    await waitFor(() => expect(firstBox.disabled).toBe(false));
+    expect(policyCalls).toHaveLength(1);
+    expect(firstBox.checked).toBe(false);
+    expect(secondBox.checked).toBe(true);
+
+    // The single-flight lock is released after settlement: the other policy
+    // can toggle now.
+    act(() => {
+      fireEvent.click(secondBox);
+    });
+    await waitFor(() => expect(policyCalls).toHaveLength(2));
+    expect(policyCalls[1]).toMatchObject({
+      update: {
+        fromRole: "CODER",
+        toRole: "REVIEWER_SNAPSHOT",
+        edgeType: "handoff",
+        allowed: false,
+      },
+    });
+    await act(async () => {
+      pending[1]({ ...secondPolicy, allowed: false, updatedAt: 6 });
+    });
+    await waitFor(() => expect(secondBox.disabled).toBe(false));
+    expect(firstBox.checked).toBe(false);
+    expect(secondBox.checked).toBe(false);
+  });
+
+  it("blocks a same-tick second togglePolicy before React re-renders and keeps the first flight's overlay", async () => {
+    const secondPolicy: BotCommPolicy = {
+      fromRole: "CODER",
+      toRole: "REVIEWER_SNAPSHOT",
+      edgeType: "handoff",
+      allowed: true,
+      updatedAt: 1,
+    };
+    const twoPolicies = { ...automation, policies: [policy, secondPolicy] };
+    const policyCalls: unknown[] = [];
+    const pending: Array<(value: BotCommPolicy) => void> = [];
+    let automationReads = 0;
+    const original = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "workflow_set_comm_policy") {
+          policyCalls.push(args);
+          return new Promise<BotCommPolicy>((resolve) => {
+            pending.push(resolve);
+          });
+        }
+        if (command === "bot_comms_list") {
+          automationReads += 1;
+          return Promise.resolve(twoPolicies);
+        }
+        return original?.(command, args) ?? Promise.resolve(null);
+      },
+    );
+    const { result } = renderHook(() =>
+      useWorkflowWorkspace({ onOpenWorktreeReview: vi.fn() }),
+    );
+    await waitFor(() => expect(result.current.policies).toHaveLength(2));
+    expect(result.current.policyBusy).toBeNull();
+    const firstPolicy = result.current.policies[0];
+    const otherPolicy = result.current.policies[1];
+    expect(firstPolicy.allowed).toBe(true);
+    expect(otherPolicy.allowed).toBe(true);
+
+    // Three calls read the same render closure: `policyBusy` state is still
+    // null because React has not re-rendered between them. Only the synchronous
+    // ref mutex can reject the second (other policy) and third (same policy)
+    // call before they overwrite or clear the first flight's overlay.
+    let firstFlight!: Promise<void>;
+    let blockedOther!: Promise<void>;
+    let blockedDoubleClick!: Promise<void>;
+    act(() => {
+      firstFlight = result.current.togglePolicy(firstPolicy);
+      blockedOther = result.current.togglePolicy(otherPolicy);
+      blockedDoubleClick = result.current.togglePolicy(firstPolicy);
+    });
+    expect(policyCalls).toHaveLength(1);
+    expect(policyCalls[0]).toMatchObject({
+      update: {
+        fromRole: "REVIEWER_SNAPSHOT",
+        toRole: "CODER",
+        edgeType: "review_loop",
+        allowed: false,
+      },
+    });
+    expect(result.current.policyBusy).toBe(
+      "REVIEWER_SNAPSHOT:CODER:review_loop",
+    );
+    expect(result.current.policies[0].allowed).toBe(false);
+    expect(result.current.policies[1].allowed).toBe(true);
+
+    // A refresh while the first request is in flight returns the pre-mutation
+    // snapshot; the first call's overlay must survive the blocked calls.
+    await act(async () => {
+      await result.current.load(true);
+    });
+    expect(automationReads).toBe(2);
+    expect(result.current.policies[0].allowed).toBe(false);
+    expect(result.current.policies[1].allowed).toBe(true);
+
+    await act(async () => {
+      pending[0]({ ...firstPolicy, allowed: false, updatedAt: 5 });
+      await firstFlight;
+      await blockedOther;
+      await blockedDoubleClick;
+    });
+    await waitFor(() => expect(result.current.policyBusy).toBeNull());
+    expect(result.current.policies[0].allowed).toBe(false);
+    expect(result.current.policies[0].updatedAt).toBe(5);
+    expect(result.current.policies[1].allowed).toBe(true);
+
+    // The mutex is released after settlement: a later toggle of the other
+    // policy goes through.
+    let secondFlight!: Promise<void>;
+    act(() => {
+      secondFlight = result.current.togglePolicy(result.current.policies[1]);
+    });
+    expect(policyCalls).toHaveLength(2);
+    expect(policyCalls[1]).toMatchObject({
+      update: {
+        fromRole: "CODER",
+        toRole: "REVIEWER_SNAPSHOT",
+        edgeType: "handoff",
+        allowed: false,
+      },
+    });
+    await act(async () => {
+      pending[1]({ ...secondPolicy, allowed: false, updatedAt: 6 });
+      await secondFlight;
+    });
+    await waitFor(() => expect(result.current.policyBusy).toBeNull());
+    expect(result.current.policies[0].allowed).toBe(false);
+    expect(result.current.policies[1].allowed).toBe(false);
   });
 
   it("shows the retained-lease warning and retries workflow.pause with the current epoch", async () => {

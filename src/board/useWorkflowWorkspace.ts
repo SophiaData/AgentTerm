@@ -84,6 +84,11 @@ export function useWorkflowWorkspace({
   // was before that call, so the flip is overlaid on every accepted snapshot
   // until the mutation settles (success replaces it, failure rolls it back).
   const pendingPolicyRef = useRef<BotCommPolicy | null>(null);
+  // Synchronous mutex for the policy mutation. `policyBusy` only disables the
+  // checkboxes after React re-renders, so a same-frame second click (another
+  // policy, or a double click on the same one) would still see `policyBusy ===
+  // null`; the ref is what actually keeps one `togglePolicy` in flight.
+  const policyBusyRef = useRef(false);
   const [leaseRetryError, setLeaseRetryError] = useState<{
     runId: string;
     message: string;
@@ -215,10 +220,13 @@ export function useWorkflowWorkspace({
             : nextBoard,
         );
         setAutomation((current) => {
-          const accepted =
-            current && nextAutomation.revision < current.revision
-              ? current
-              : { ...nextAutomation, comms: [] };
+          // A stale response is ignored as a whole: the accepted state already
+          // carries any pending optimistic policy, so rebuilding it would only
+          // allocate a new object and re-render for nothing.
+          if (current && nextAutomation.revision < current.revision) {
+            return current;
+          }
+          const accepted = { ...nextAutomation, comms: [] };
           const pendingPolicy = pendingPolicyRef.current;
           if (!pendingPolicy) return accepted;
           return {
@@ -436,7 +444,11 @@ export function useWorkflowWorkspace({
 
   async function togglePolicy(policy: BotCommPolicy) {
     const key = `${policy.fromRole}:${policy.toRole}:${policy.edgeType}`;
-    if (policyBusy) return;
+    // Ref first: it is set synchronously, so a second call in the same frame
+    // (before the disabled checkbox re-renders) is rejected without touching
+    // the in-flight request's overlay, busy state or server write.
+    if (policyBusyRef.current || policyBusy) return;
+    policyBusyRef.current = true;
     const optimistic = { ...policy, allowed: !policy.allowed };
     pendingPolicyRef.current = optimistic;
     setPolicyBusy(key);
@@ -461,24 +473,24 @@ export function useWorkflowWorkspace({
         },
       });
       if (!guard.active) return;
-      pendingPolicyRef.current = null;
+      // Only clear the overlay this request installed; never a newer one.
+      if (pendingPolicyRef.current === optimistic)
+        pendingPolicyRef.current = null;
       setAutomation((current) =>
         current
           ? {
               ...current,
               policies: current.policies.map((item) =>
-                item.fromRole === updated.fromRole &&
-                item.toRole === updated.toRole &&
-                item.edgeType === updated.edgeType
-                  ? updated
-                  : item,
+                isSamePolicy(item, updated) ? updated : item,
               ),
             }
           : current,
       );
     } catch (cause) {
       if (guard.active) {
-        pendingPolicyRef.current = null;
+        if (pendingPolicyRef.current === optimistic) {
+          pendingPolicyRef.current = null;
+        }
         setAutomation((current) =>
           current
             ? {
@@ -492,6 +504,9 @@ export function useWorkflowWorkspace({
         setError(errorText(cause));
       }
     } finally {
+      // The ref is released even when the guard is inactive (unmount), the
+      // mutex belongs to this call; the React state only updates while mounted.
+      policyBusyRef.current = false;
       if (guard.active) setPolicyBusy(null);
     }
   }
