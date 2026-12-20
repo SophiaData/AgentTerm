@@ -33,6 +33,17 @@ const RUN_WINDOW_LIMIT = 200;
 // One reload never fans out into an unbounded number of per-run lookups.
 const WINDOW_LEASE_LOOKUP_LIMIT = 20;
 
+function isSamePolicy(
+  left: Pick<BotCommPolicy, "fromRole" | "toRole" | "edgeType">,
+  right: Pick<BotCommPolicy, "fromRole" | "toRole" | "edgeType">,
+): boolean {
+  return (
+    left.fromRole === right.fromRole &&
+    left.toRole === right.toRole &&
+    left.edgeType === right.edgeType
+  );
+}
+
 type WindowLeaseLookup = {
   runId: string;
   run: WorkflowRun | null;
@@ -68,6 +79,11 @@ export function useWorkflowWorkspace({
   const windowLeaseHintOmittedRef = useRef(0);
   const [leaseRetryRunId, setLeaseRetryRunId] = useState<string | null>(null);
   const leaseRetryRef = useRef(false);
+  // Optimistic policy flip whose `workflow_set_comm_policy` call is still in
+  // flight. A refresh accepted by the revision guard can carry the list as it
+  // was before that call, so the flip is overlaid on every accepted snapshot
+  // until the mutation settles (success replaces it, failure rolls it back).
+  const pendingPolicyRef = useRef<BotCommPolicy | null>(null);
   const [leaseRetryError, setLeaseRetryError] = useState<{
     runId: string;
     message: string;
@@ -198,11 +214,20 @@ export function useWorkflowWorkspace({
             ? current
             : nextBoard,
         );
-        setAutomation((current) =>
-          current && nextAutomation.revision < current.revision
-            ? current
-            : { ...nextAutomation, comms: [] },
-        );
+        setAutomation((current) => {
+          const accepted =
+            current && nextAutomation.revision < current.revision
+              ? current
+              : { ...nextAutomation, comms: [] };
+          const pendingPolicy = pendingPolicyRef.current;
+          if (!pendingPolicy) return accepted;
+          return {
+            ...accepted,
+            policies: accepted.policies.map((item) =>
+              isSamePolicy(item, pendingPolicy) ? pendingPolicy : item,
+            ),
+          };
+        });
         // The main snapshot is applied first and never waits for the per-run
         // lookups; the lookups publish their own result when they finish.
         if (!automationIsStale) {
@@ -413,6 +438,7 @@ export function useWorkflowWorkspace({
     const key = `${policy.fromRole}:${policy.toRole}:${policy.edgeType}`;
     if (policyBusy) return;
     const optimistic = { ...policy, allowed: !policy.allowed };
+    pendingPolicyRef.current = optimistic;
     setPolicyBusy(key);
     setError(null);
     setAutomation((current) =>
@@ -420,11 +446,7 @@ export function useWorkflowWorkspace({
         ? {
             ...current,
             policies: current.policies.map((item) =>
-              item.fromRole === policy.fromRole &&
-              item.toRole === policy.toRole &&
-              item.edgeType === policy.edgeType
-                ? optimistic
-                : item,
+              isSamePolicy(item, optimistic) ? optimistic : item,
             ),
           }
         : current,
@@ -439,6 +461,7 @@ export function useWorkflowWorkspace({
         },
       });
       if (!guard.active) return;
+      pendingPolicyRef.current = null;
       setAutomation((current) =>
         current
           ? {
@@ -455,16 +478,13 @@ export function useWorkflowWorkspace({
       );
     } catch (cause) {
       if (guard.active) {
+        pendingPolicyRef.current = null;
         setAutomation((current) =>
           current
             ? {
                 ...current,
                 policies: current.policies.map((item) =>
-                  item.fromRole === policy.fromRole &&
-                  item.toRole === policy.toRole &&
-                  item.edgeType === policy.edgeType
-                    ? policy
-                    : item,
+                  isSamePolicy(item, policy) ? policy : item,
                 ),
               }
             : current,

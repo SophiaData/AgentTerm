@@ -282,6 +282,60 @@ describe("WorkflowWorkspace", () => {
     );
   });
 
+  it("keeps an in-flight optimistic policy flip when a refresh lands before the mutation resolves", async () => {
+    const original = mocks.invoke.getMockImplementation();
+    let finishPolicy!: (value: BotCommPolicy) => void;
+    const policyUpdate = new Promise<BotCommPolicy>((resolve) => {
+      finishPolicy = resolve;
+    });
+    let automationReads = 0;
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "workflow_set_comm_policy") return policyUpdate;
+        if (command === "bot_comms_list") {
+          automationReads += 1;
+          return Promise.resolve(automation);
+        }
+        return original?.(command, args) ?? Promise.resolve(null);
+      },
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    expect(await screen.findByText(/MAX_LOOPS/)).toBeTruthy();
+    await waitFor(() => expect(automationReads).toBe(1));
+
+    const checkbox = screen.getByRole("checkbox", {
+      name: /REVIEWER_SNAPSHOT → CODER/,
+    }) as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+    fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(false);
+
+    // A manual refresh re-reads the still-unmutated automation snapshot (same
+    // revision, allowed=true) while the policy RPC is still in flight. The
+    // revision guard accepts that response, but it must not undo the pending
+    // optimistic flip.
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => expect(automationReads).toBe(2));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.getByRole("button", { name: "刷新" })).toBeTruthy();
+    expect(checkbox.checked).toBe(false);
+
+    await act(async () => {
+      finishPolicy({ ...policy, allowed: false, updatedAt: 5 });
+      await policyUpdate;
+    });
+    await waitFor(() =>
+      expect(
+        mocks.invoke.mock.calls.filter(
+          ([command]) => command === "workflow_set_comm_policy",
+        ),
+      ).toHaveLength(1),
+    );
+    expect(checkbox.checked).toBe(false);
+  });
+
   it("shows the retained-lease warning and retries workflow.pause with the current epoch", async () => {
     let released = false;
     const pauseCalls: unknown[] = [];
