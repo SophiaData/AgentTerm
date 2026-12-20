@@ -1,4 +1,7 @@
 import {
+  memo,
+  useCallback,
+  useMemo,
   useState,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -12,13 +15,13 @@ import type {
   TaskEvent,
   WorktreeRecord,
 } from "./types";
-import { activeAttemptFor, isAwaitingHumanReview } from "./types";
 import type { WorktreeReviewLocation } from "../worktree/types";
 import { isReactImeComposing } from "../keyboard";
+import { deriveBoardDetailView, pickCommentWorktree } from "./boardDetailModel";
 
 type FormKind = "worktree" | "comment" | "event" | "steer" | null;
 
-export default function BoardDetailDrawer({
+function BoardDetailDrawer({
   task,
   worktrees,
   attempts,
@@ -56,34 +59,32 @@ export default function BoardDetailDrawer({
   const [steerText, setSteerText] = useState("");
   const [eventKind, setEventKind] = useState("Note");
   const [eventPayload, setEventPayload] = useState("");
-  const activeAttempt = activeAttemptFor(task, attempts);
-  const coderAttempt =
-    activeAttempt?.role === "Coder" && activeAttempt.status === "Running"
-      ? activeAttempt
-      : null;
-  const coderWorktree = coderAttempt
-    ? worktrees.find((worktree) => worktree.id === coderAttempt.worktreeId)
-    : undefined;
-  const needsHumanAction = isAwaitingHumanReview(task);
-  const showReviewerActions =
-    activeAttempt?.role === "Reviewer" || task.status === "InReview";
-  const activeWorktreeIds = new Set(
-    worktrees
-      .filter((worktree) => !worktree.archived)
-      .map((worktree) => worktree.id),
+  const {
+    activeAttempt,
+    coderAttempt,
+    coderWorktree,
+    needsHumanAction,
+    showReviewerActions,
+    activeWorktreeIds,
+  } = useMemo(
+    () => deriveBoardDetailView(task, worktrees, attempts),
+    [task, worktrees, attempts],
   );
 
-  function handleKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
-    if (
-      isReactImeComposing(event) &&
-      (event.key === "Enter" || event.key === "Escape")
-    ) {
-      event.stopPropagation();
-      if (event.key === "Enter") event.preventDefault();
-      return;
-    }
-    if (event.key === "Escape") onClose();
-  }
+  const handleKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLElement>) => {
+      if (
+        isReactImeComposing(event) &&
+        (event.key === "Enter" || event.key === "Escape")
+      ) {
+        event.stopPropagation();
+        if (event.key === "Enter") event.preventDefault();
+        return;
+      }
+      if (event.key === "Escape") onClose();
+    },
+    [onClose],
+  );
 
   async function submitWorktree(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -200,31 +201,38 @@ export default function BoardDetailDrawer({
     }
   }
 
-  function openCommentForm(worktreeId?: string) {
-    const selectedWorktree =
-      worktrees.find((worktree) => worktree.id === worktreeId) ??
-      worktrees.find((worktree) => worktree.id === activeAttempt?.worktreeId) ??
-      worktrees.find((worktree) => !worktree.archived) ??
-      worktrees[0];
-    if (!selectedWorktree) return;
-    setCommentWorktree(selectedWorktree.id);
-    setCommentFile("");
-    setCommentLine("1");
-    setCommentText("");
-    setForm("comment");
-  }
+  const openCommentForm = useCallback(
+    (worktreeId?: string) => {
+      const selectedWorktree = pickCommentWorktree(
+        worktrees,
+        worktreeId,
+        activeAttempt,
+      );
+      if (!selectedWorktree) return;
+      setCommentWorktree(selectedWorktree.id);
+      setCommentFile("");
+      setCommentLine("1");
+      setCommentText("");
+      setForm("comment");
+    },
+    [worktrees, activeAttempt],
+  );
 
-  function openComment(comment: ReviewComment) {
-    const worktree = worktrees.find(
-      (candidate) => candidate.id === comment.worktreeId && !candidate.archived,
-    );
-    if (!worktree) return;
-    onOpenWorktree(worktree, {
-      filePath: comment.filePath,
-      line: comment.line,
-      side: comment.side === "old" ? "old" : "new",
-    });
-  }
+  const openComment = useCallback(
+    (comment: ReviewComment) => {
+      const worktree = worktrees.find(
+        (candidate) =>
+          candidate.id === comment.worktreeId && !candidate.archived,
+      );
+      if (!worktree) return;
+      onOpenWorktree(worktree, {
+        filePath: comment.filePath,
+        line: comment.line,
+        side: comment.side === "old" ? "old" : "new",
+      });
+    },
+    [worktrees, onOpenWorktree],
+  );
 
   return (
     <aside
@@ -448,7 +456,7 @@ export default function BoardDetailDrawer({
           task={task}
           worktrees={worktrees}
           attempts={attempts}
-          onOpenWorktree={(worktree) => onOpenWorktree(worktree)}
+          onOpenWorktree={onOpenWorktree}
         />
 
         <section className="board-detail-section">
@@ -727,3 +735,5 @@ export default function BoardDetailDrawer({
     </aside>
   );
 }
+
+export default memo(BoardDetailDrawer);

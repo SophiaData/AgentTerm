@@ -33,6 +33,17 @@ const RUN_WINDOW_LIMIT = 200;
 // One reload never fans out into an unbounded number of per-run lookups.
 const WINDOW_LEASE_LOOKUP_LIMIT = 20;
 
+function isSamePolicy(
+  left: Pick<BotCommPolicy, "fromRole" | "toRole" | "edgeType">,
+  right: Pick<BotCommPolicy, "fromRole" | "toRole" | "edgeType">,
+): boolean {
+  return (
+    left.fromRole === right.fromRole &&
+    left.toRole === right.toRole &&
+    left.edgeType === right.edgeType
+  );
+}
+
 type WindowLeaseLookup = {
   runId: string;
   run: WorkflowRun | null;
@@ -68,6 +79,16 @@ export function useWorkflowWorkspace({
   const windowLeaseHintOmittedRef = useRef(0);
   const [leaseRetryRunId, setLeaseRetryRunId] = useState<string | null>(null);
   const leaseRetryRef = useRef(false);
+  // Optimistic policy flip whose `workflow_set_comm_policy` call is still in
+  // flight. A refresh accepted by the revision guard can carry the list as it
+  // was before that call, so the flip is overlaid on every accepted snapshot
+  // until the mutation settles (success replaces it, failure rolls it back).
+  const pendingPolicyRef = useRef<BotCommPolicy | null>(null);
+  // Synchronous mutex for the policy mutation. `policyBusy` only disables the
+  // checkboxes after React re-renders, so a same-frame second click (another
+  // policy, or a double click on the same one) would still see `policyBusy ===
+  // null`; the ref is what actually keeps one `togglePolicy` in flight.
+  const policyBusyRef = useRef(false);
   const [leaseRetryError, setLeaseRetryError] = useState<{
     runId: string;
     message: string;
@@ -198,14 +219,26 @@ export function useWorkflowWorkspace({
             ? current
             : nextBoard,
         );
-        setAutomation((current) =>
-          current && nextAutomation.revision < current.revision
-            ? current
-            : { ...nextAutomation, comms: [] },
-        );
+        setAutomation((current) => {
+          // A stale response is ignored as a whole: the accepted state already
+          // carries any pending optimistic policy, so rebuilding it would only
+          // allocate a new object and re-render for nothing.
+          if (current && nextAutomation.revision < current.revision) {
+            return current;
+          }
+          const accepted = { ...nextAutomation, comms: [] };
+          const pendingPolicy = pendingPolicyRef.current;
+          if (!pendingPolicy) return accepted;
+          return {
+            ...accepted,
+            policies: accepted.policies.map((item) =>
+              isSamePolicy(item, pendingPolicy) ? pendingPolicy : item,
+            ),
+          };
+        });
         // The main snapshot is applied first and never waits for the per-run
         // lookups; the lookups publish their own result when they finish.
-        if (!boardIsStale && !automationIsStale) {
+        if (!automationIsStale) {
           if (orphanRunIds.length > 0) {
             // The previous hint names the run ids whose lease lookups produced
             // it and the number of orphaned leases those lookups omitted. Once
@@ -254,7 +287,7 @@ export function useWorkflowWorkspace({
             null
           );
         });
-        if (orphanRunIds.length > 0 && !boardIsStale && !automationIsStale) {
+        if (orphanRunIds.length > 0 && !automationIsStale) {
           void reconcileWindowLeases(orphanRunIds);
         }
       } catch (cause) {
@@ -411,8 +444,13 @@ export function useWorkflowWorkspace({
 
   async function togglePolicy(policy: BotCommPolicy) {
     const key = `${policy.fromRole}:${policy.toRole}:${policy.edgeType}`;
-    if (policyBusy) return;
+    // Ref first: it is set synchronously, so a second call in the same frame
+    // (before the disabled checkbox re-renders) is rejected without touching
+    // the in-flight request's overlay, busy state or server write.
+    if (policyBusyRef.current || policyBusy) return;
+    policyBusyRef.current = true;
     const optimistic = { ...policy, allowed: !policy.allowed };
+    pendingPolicyRef.current = optimistic;
     setPolicyBusy(key);
     setError(null);
     setAutomation((current) =>
@@ -420,11 +458,7 @@ export function useWorkflowWorkspace({
         ? {
             ...current,
             policies: current.policies.map((item) =>
-              item.fromRole === policy.fromRole &&
-              item.toRole === policy.toRole &&
-              item.edgeType === policy.edgeType
-                ? optimistic
-                : item,
+              isSamePolicy(item, optimistic) ? optimistic : item,
             ),
           }
         : current,
@@ -439,32 +473,30 @@ export function useWorkflowWorkspace({
         },
       });
       if (!guard.active) return;
+      // Only clear the overlay this request installed; never a newer one.
+      if (pendingPolicyRef.current === optimistic)
+        pendingPolicyRef.current = null;
       setAutomation((current) =>
         current
           ? {
               ...current,
               policies: current.policies.map((item) =>
-                item.fromRole === updated.fromRole &&
-                item.toRole === updated.toRole &&
-                item.edgeType === updated.edgeType
-                  ? updated
-                  : item,
+                isSamePolicy(item, updated) ? updated : item,
               ),
             }
           : current,
       );
     } catch (cause) {
       if (guard.active) {
+        if (pendingPolicyRef.current === optimistic) {
+          pendingPolicyRef.current = null;
+        }
         setAutomation((current) =>
           current
             ? {
                 ...current,
                 policies: current.policies.map((item) =>
-                  item.fromRole === policy.fromRole &&
-                  item.toRole === policy.toRole &&
-                  item.edgeType === policy.edgeType
-                    ? policy
-                    : item,
+                  isSamePolicy(item, policy) ? policy : item,
                 ),
               }
             : current,
@@ -472,6 +504,9 @@ export function useWorkflowWorkspace({
         setError(errorText(cause));
       }
     } finally {
+      // The ref is released even when the guard is inactive (unmount), the
+      // mutex belongs to this call; the React state only updates while mounted.
+      policyBusyRef.current = false;
       if (guard.active) setPolicyBusy(null);
     }
   }

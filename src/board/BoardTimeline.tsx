@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { ReviewComment, TaskEvent } from "./types";
 
 type TimelineItem =
@@ -44,7 +45,7 @@ function timeLabel(value: number): string {
   });
 }
 
-export default function BoardTimeline({
+function BoardTimeline({
   comments,
   events,
   activeWorktreeIds,
@@ -116,3 +117,5 @@ export default function BoardTimeline({
     </ol>
   );
 }
+
+export default memo(BoardTimeline);

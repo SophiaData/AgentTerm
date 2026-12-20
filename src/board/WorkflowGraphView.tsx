@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -123,7 +124,7 @@ function eventTime(timestamp: number): string {
   });
 }
 
-export default function WorkflowGraphView({
+function WorkflowGraphView({
   task,
   worktrees,
   attempts,
@@ -631,3 +632,5 @@ export default function WorkflowGraphView({
     </section>
   );
 }
+
+export default memo(WorkflowGraphView);

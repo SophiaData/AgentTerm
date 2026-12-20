@@ -89,7 +89,7 @@ fn decode(value: &str) -> Result<String, LedgerError> {
 }
 
 // FNV-1a is a damage detector only. The local OS account remains the trust boundary.
-pub(super) fn checksum(bytes: &[u8]) -> u64 {
+fn checksum(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf29ce484222325, |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
     })

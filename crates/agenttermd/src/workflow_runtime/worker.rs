@@ -1,0 +1,461 @@
+//! Worker process lifecycle for workflow runs: role command construction and
+//! program resolution, spawning, polling/waiting, termination and the bounded
+//! diagnostic/output helpers around a child process.
+//!
+//! Moved verbatim from `workflow_runtime/mod.rs`.
+
+use super::*;
+
+const WORKER_POLL: Duration = Duration::from_millis(80);
+
+pub(super) struct SpawnedWorker {
+    pub(super) child: ManagedChild,
+    pub(super) stderr_path: PathBuf,
+    pub(super) gate: Option<ApprovalGate>,
+}
+
+struct RoleInvocation {
+    command: Command,
+    stdin_prompt: Option<String>,
+}
+
+pub(super) struct ResolvedProgram {
+    pub(super) program: OsString,
+    pub(super) prefix_args: Vec<OsString>,
+    pub(super) batch_wrapper: bool,
+}
+
+pub(super) enum WorkerWait {
+    Exited(ExitStatus),
+    Stopping,
+    TimedOut,
+    ApprovalRequested,
+}
+
+pub(super) fn spawn_coder(
+    context: &RunContext,
+    loop_index: u32,
+    lease_epoch: u64,
+    prompt_note: Option<&str>,
+    approved_command: Option<&str>,
+    initial_instruction: Option<&str>,
+) -> Result<SpawnedWorker, String> {
+    let queued = context
+        .service
+        .take_next_interjection(context.run_id.clone())
+        .map_err(|error| format!("无法读取排队中的人工插话：{}", error.code))?;
+    let mut prompt = format!(
+        "You are the Coder for AgentTerm run {}. Work only in {}. Implement task {} ({}), \
+         commit all changes on the current branch, and exit only after the commit is complete. \
+         High-risk operations (git push, gh pr create/release, package/image publish) are blocked \
+         unless a human approval directive explicitly authorizes the exact command.",
+        context.run_id,
+        context.worktree_path.display(),
+        context.task_title,
+        context.task_id
+    );
+    if let Some(note) = prompt_note {
+        prompt.push_str("\n\nHuman directive:\n");
+        prompt.push_str(note);
+    }
+    if let Some(instruction) = initial_instruction {
+        prompt.push_str("\n\nScheduled directive for this run:\n");
+        prompt.push_str(instruction);
+    }
+    if let Some(interjection) = queued {
+        prompt.push_str("\n\nQueued human interjection for this turn:\n");
+        prompt.push_str(&interjection.instruction);
+    }
+    let gate = ApprovalGate::prepare(&context.run_id, lease_epoch)?;
+    let gate = ApprovalGate::require_unattended_gate(&context.issue_id, gate)?;
+    let RoleInvocation {
+        mut command,
+        stdin_prompt,
+    } = role_command(
+        "coder",
+        &context.worktree_path,
+        &prompt,
+        context,
+        loop_index,
+        lease_epoch,
+        false,
+    );
+    if let Some(gate) = &gate {
+        let original_path = std::env::var_os("PATH").unwrap_or_default();
+        if let Ok(path) = std::env::join_paths(
+            std::iter::once(gate.bin_dir.clone()).chain(std::env::split_paths(&original_path)),
+        ) {
+            command.env("PATH", path);
+        }
+        command.env("AGENTTERM_APPROVAL_REQUEST_DIR", &gate.request_dir);
+        command.env("GIT_CONFIG_COUNT", "1");
+        command.env("GIT_CONFIG_KEY_0", "core.hooksPath");
+        command.env("GIT_CONFIG_VALUE_0", &gate.hooks_dir);
+        if let Some(approved) = approved_command {
+            command.env("AGENTTERM_APPROVED_COMMAND", approved);
+            command.env("AGENTTERM_APPROVAL_USE_FILE", &gate.use_file);
+            if let Some(action_type) = high_risk_action_type(approved) {
+                command.env("AGENTTERM_APPROVED_ACTION_TYPE", action_type);
+            }
+            command.env("AGENTTERM_APPROVED_LEASE_EPOCH", lease_epoch.to_string());
+        }
+        command.env(
+            "AGENTTERM_APPROVAL_TIMEOUT_SECS",
+            context.max_wall_secs.to_string(),
+        );
+    }
+    if is_unattended_issue(&context.issue_id) {
+        apply_unattended_env_sanitization(&mut command);
+    }
+    let stderr_path = worker_stderr_path(&context.run_id, loop_index, lease_epoch, "coder")?;
+    let stderr = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&stderr_path)
+        .map_err(|error| format!("无法创建 Coder 诊断输出：{error}"))?;
+    command.stderr(Stdio::from(stderr));
+    match ManagedChild::spawn_with_input(&mut command, stdin_prompt.as_deref().map(str::as_bytes)) {
+        Ok(child) => Ok(SpawnedWorker {
+            child,
+            stderr_path,
+            gate,
+        }),
+        Err(error) => {
+            let _ = fs::remove_file(&stderr_path);
+            Err(error.to_string())
+        }
+    }
+}
+
+pub(super) fn spawn_reviewer(
+    context: &RunContext,
+    snapshot: &Path,
+    output_path: &Path,
+    stderr_path: &Path,
+    loop_index: u32,
+    lease_epoch: u64,
+    repair_attempts: u32,
+) -> Result<ManagedChild, String> {
+    let output = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(output_path)
+        .map_err(|error| format!("无法创建 Reviewer 输出：{error}"))?;
+    let stderr = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(stderr_path)
+        .map_err(|error| format!("无法创建 Reviewer 诊断输出：{error}"))?;
+    let prompt = if repair_attempts == 0 {
+        format!(
+            "You are the read-only Reviewer for AgentTerm run {}. Inspect snapshot {} \
+             and return exactly one JSON object with keys decision and summary. decision \
+             must be APPROVE, REQUEST_CHANGES, or BLOCKED_NEEDS_HUMAN.",
+            context.run_id,
+            snapshot.display()
+        )
+    } else {
+        format!(
+            "Your previous review for AgentTerm run {} was not valid. Return only \
+             JSON: {{\"decision\":\"APPROVE|REQUEST_CHANGES|BLOCKED_NEEDS_HUMAN\",\"summary\":\"...\"}}.",
+            context.run_id
+        )
+    };
+    let RoleInvocation {
+        mut command,
+        stdin_prompt,
+    } = role_command(
+        "reviewer",
+        snapshot,
+        &prompt,
+        context,
+        loop_index,
+        lease_epoch,
+        true,
+    );
+    // The Reviewer inherits the Coder's binary fallback and args override, so
+    // an unattended Autopilot run must give it the same minimal environment.
+    if is_unattended_issue(&context.issue_id) {
+        apply_unattended_env_sanitization(&mut command);
+    }
+    command
+        .stdout(Stdio::from(output))
+        .stderr(Stdio::from(stderr));
+    ManagedChild::spawn_with_input(&mut command, stdin_prompt.as_deref().map(str::as_bytes))
+        .map_err(|error| error.to_string())
+}
+
+fn role_command(
+    role: &str,
+    directory: &Path,
+    prompt: &str,
+    context: &RunContext,
+    loop_index: u32,
+    lease_epoch: u64,
+    read_only: bool,
+) -> RoleInvocation {
+    let upper = role.to_ascii_uppercase();
+    let binary = std::env::var_os(format!("AGENTTERM_{upper}_BIN"))
+        .or_else(|| std::env::var_os("AGENTTERM_CODER_BIN"))
+        .unwrap_or_else(|| "codex".into());
+    let args = std::env::var(format!("AGENTTERM_{upper}_ARGS_JSON"))
+        .ok()
+        .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
+        .unwrap_or_else(|| {
+            if read_only {
+                vec!["exec".into(), "--sandbox".into(), "read-only".into()]
+            } else {
+                vec!["exec".into(), "--full-auto".into()]
+            }
+        });
+    let configured_cmd = is_cmd_program(&binary);
+    let resolved = resolve_program(binary);
+    let mut command = Command::new(resolved.program);
+    command.args(resolved.prefix_args);
+    let stdin_prompt = (resolved.batch_wrapper || configured_cmd).then(|| prompt.to_owned());
+    command.args(args);
+    if stdin_prompt.is_none() {
+        command.arg(prompt);
+    }
+    command
+        .current_dir(directory)
+        .env("AGENTTERM_ROLE", role.to_ascii_uppercase())
+        .env("AGENTTERM_RUN_ID", &context.run_id)
+        .env("AGENTTERM_ISSUE_ID", &context.issue_id)
+        .env("AGENTTERM_WORKTREE", &context.worktree_path)
+        .env("AGENTTERM_LOOP_INDEX", loop_index.to_string())
+        .env("AGENTTERM_LEASE_EPOCH", lease_epoch.to_string())
+        .stdin(if stdin_prompt.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+    if read_only {
+        command.env("GIT_OPTIONAL_LOCKS", "0");
+    } else {
+        command.stdout(Stdio::null());
+    }
+    RoleInvocation {
+        command,
+        stdin_prompt,
+    }
+}
+
+#[cfg(windows)]
+fn is_cmd_program(binary: &OsString) -> bool {
+    Path::new(binary)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("cmd"))
+}
+
+#[cfg(not(windows))]
+fn is_cmd_program(_: &OsString) -> bool {
+    false
+}
+
+pub(super) fn resolve_program(binary: OsString) -> ResolvedProgram {
+    let path = Path::new(&binary);
+    let resolved = if path.components().count() > 1 || path.extension().is_some() {
+        path.to_path_buf()
+    } else {
+        resolve_on_path(&binary).unwrap_or_else(|| path.to_path_buf())
+    };
+    #[cfg(windows)]
+    if resolved
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat")
+        })
+    {
+        return ResolvedProgram {
+            program: OsString::from("cmd.exe"),
+            prefix_args: vec![
+                OsString::from("/D"),
+                OsString::from("/S"),
+                OsString::from("/C"),
+                OsString::from("call"),
+                resolved.into_os_string(),
+            ],
+            batch_wrapper: true,
+        };
+    }
+    ResolvedProgram {
+        program: resolved.into_os_string(),
+        prefix_args: Vec::new(),
+        batch_wrapper: false,
+    }
+}
+
+pub(super) fn resolve_on_path(binary: &OsString) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    #[cfg(windows)]
+    let extensions = std::env::var("PATHEXT")
+        .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
+        .split(';')
+        .filter(|extension| !extension.is_empty())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    #[cfg(not(windows))]
+    let extensions = vec![String::new()];
+    for directory in std::env::split_paths(&path) {
+        for extension in &extensions {
+            let candidate = directory.join(format!("{}{}", binary.to_string_lossy(), extension));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn wait_worker(
+    service: &BoardService,
+    key: &WorkerKey,
+    child: &Arc<Mutex<ManagedChild>>,
+    wall_deadline: u64,
+    gate: Option<GateWait<'_>>,
+) -> WorkerWait {
+    loop {
+        if service.workers_stopping() {
+            stop_worker_registration(service, key, child);
+            return WorkerWait::Stopping;
+        }
+        if let Some(gate) = gate.as_ref()
+            && let Some((request, file_name)) = read_gate_request(gate.request_dir)
+        {
+            if service
+                .request_action_approval(ApprovalActionRequest {
+                    run_id: gate.run_id.to_owned(),
+                    action_type: request.action_type,
+                    command: request.command,
+                    lease_epoch: gate.lease_epoch,
+                    idempotency_key: format!(
+                        "approval-gate:{}:{}:{file_name}",
+                        gate.run_id, gate.lease_epoch
+                    ),
+                    now: now_millis(),
+                })
+                .is_err()
+            {
+                let _ = service.pause_running_workflow(
+                    gate.run_id.to_owned(),
+                    gate.lease_epoch,
+                    "APPROVAL_REQUEST_FAILED".into(),
+                );
+            }
+            stop_worker_registration(service, key, child);
+            return WorkerWait::ApprovalRequested;
+        }
+        let status = child
+            .lock()
+            .ok()
+            .and_then(|mut child| child.try_wait().ok().flatten());
+        if let Some(status) = status {
+            service.unregister_worker_if_same(key, child);
+            return WorkerWait::Exited(status);
+        }
+        if now_millis() >= wall_deadline {
+            stop_worker_registration(service, key, child);
+            return WorkerWait::TimedOut;
+        }
+        thread::sleep(WORKER_POLL);
+    }
+}
+
+pub(super) fn stop_worker_registration(
+    service: &BoardService,
+    key: &WorkerKey,
+    child: &Arc<Mutex<ManagedChild>>,
+) -> bool {
+    let stopped = match child.lock() {
+        Ok(mut child) => match child.try_wait() {
+            Ok(Some(_)) => true,
+            Ok(None) => child.terminate().is_ok(),
+            Err(error) => {
+                eprintln!("AgentTerm worker status check failed: {error}");
+                false
+            }
+        },
+        Err(error) => {
+            eprintln!("AgentTerm worker lock failed: {error}");
+            false
+        }
+    };
+    if stopped {
+        service.unregister_worker_if_same(key, child);
+    }
+    stopped
+}
+
+pub(super) fn reviewer_output_path(
+    run_id: &str,
+    loop_index: u32,
+    lease_epoch: u64,
+    repair_attempts: u32,
+) -> Result<PathBuf, String> {
+    let directory = crate::storage::data_dir()
+        .map_err(|error| error.to_string())?
+        .join("workflow-review");
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    Ok(directory.join(format!(
+        "{}-loop-{loop_index}-epoch-{lease_epoch}-repair-{repair_attempts}.json",
+        short_hash(run_id),
+    )))
+}
+
+pub(super) fn reviewer_stderr_path(
+    run_id: &str,
+    loop_index: u32,
+    lease_epoch: u64,
+    repair_attempts: u32,
+) -> Result<PathBuf, String> {
+    worker_path(&format!(
+        "review-{}-loop-{loop_index}-epoch-{lease_epoch}-repair-{repair_attempts}.stderr",
+        short_hash(run_id),
+    ))
+}
+
+fn worker_stderr_path(
+    run_id: &str,
+    loop_index: u32,
+    lease_epoch: u64,
+    role: &str,
+) -> Result<PathBuf, String> {
+    worker_path(&format!(
+        "{}-loop-{loop_index}-epoch-{lease_epoch}-{role}.stderr",
+        short_hash(run_id)
+    ))
+}
+
+fn worker_path(file_name: &str) -> Result<PathBuf, String> {
+    let directory = crate::storage::data_dir()
+        .map_err(|error| error.to_string())?
+        .join("workflow-diagnostics");
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    Ok(directory.join(file_name))
+}
+
+pub(super) fn read_bounded_tail(path: &Path, limit: u64) -> Result<String, String> {
+    let mut file = File::open(path).map_err(|error| error.to_string())?;
+    let length = file.metadata().map_err(|error| error.to_string())?.len();
+    if length > limit {
+        file.seek(SeekFrom::Start(length - limit))
+            .map_err(|error| error.to_string())?;
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+pub(super) fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}

@@ -4,13 +4,24 @@ import type { Project } from "../projects/types";
 import type { PlanInput } from "../workbenchState";
 import BoardDetailDrawer from "./BoardDetailDrawer";
 import WorktreeOverview from "./WorktreeOverview";
-import type { BoardSnapshot, BoardStatus, BoardTask } from "./types";
+import type {
+  AttemptRecord,
+  BoardSnapshot,
+  BoardStatus,
+  BoardTask,
+  ReviewComment,
+  TaskEvent,
+  WorktreeRecord,
+} from "./types";
 import {
   BOARD_STATUS_LABELS,
   activeAttemptFor,
   isAwaitingHumanReview,
 } from "./types";
-import type { WorktreeReviewRequest } from "../worktree/types";
+import type {
+  WorktreeReviewLocation,
+  WorktreeReviewRequest,
+} from "../worktree/types";
 
 const BOARD_STATUSES: BoardStatus[] = [
   "Todo",
@@ -19,6 +30,14 @@ const BOARD_STATUSES: BoardStatus[] = [
   "Blocked",
   "Done",
 ];
+
+// Shared empty fallbacks: a fresh [] on every render would give the memoized
+// drawer (and its memoized timeline/graph children) a new prop reference for
+// tasks that have no rows yet, defeating the memo comparison.
+const EMPTY_WORKTREES: WorktreeRecord[] = [];
+const EMPTY_ATTEMPTS: AttemptRecord[] = [];
+const EMPTY_COMMENTS: ReviewComment[] = [];
+const EMPTY_EVENTS: TaskEvent[] = [];
 
 type BoardChangedPayload = {
   revision?: number | null;
@@ -227,30 +246,36 @@ export default function BoardPanel({
     }
   }, [selectedTaskId, selectTask, snapshot]);
 
-  async function mutate(
-    command: string,
-    args: Record<string, unknown>,
-    success?: string,
-  ): Promise<boolean> {
-    if (busy) return false;
-    mutationInFlight.current = true;
-    requestSequence.current += 1;
-    setBusy(true);
-    try {
-      applySnapshot(await invoke<BoardSnapshot>(command, args));
-      setError(null);
-      setFeedback(success ?? null);
-      return true;
-    } catch (cause) {
-      setFeedback(null);
-      setError(cause instanceof Error ? cause.message : String(cause));
-      return false;
-    } finally {
-      mutationInFlight.current = false;
-      setBusy(false);
-      drainSilentRef.current();
-    }
-  }
+  // Stable identity: the drawer is memoized on shallow props, so this must not
+  // be re-created by unrelated BoardPanel renders (loading/error/feedback).
+  // It changes only when the `busy` guard value or the snapshot applier does.
+  const mutate = useCallback(
+    async (
+      command: string,
+      args: Record<string, unknown>,
+      success?: string,
+    ): Promise<boolean> => {
+      if (busy) return false;
+      mutationInFlight.current = true;
+      requestSequence.current += 1;
+      setBusy(true);
+      try {
+        applySnapshot(await invoke<BoardSnapshot>(command, args));
+        setError(null);
+        setFeedback(success ?? null);
+        return true;
+      } catch (cause) {
+        setFeedback(null);
+        setError(cause instanceof Error ? cause.message : String(cause));
+        return false;
+      } finally {
+        mutationInFlight.current = false;
+        setBusy(false);
+        drainSilentRef.current();
+      }
+    },
+    [busy, applySnapshot],
+  );
 
   async function exportBoard(): Promise<void> {
     if (busy) return;
@@ -297,17 +322,35 @@ export default function BoardPanel({
   const selectedTask =
     snapshot?.tasks.find((task) => task.id === selectedTaskId) ?? null;
   const selectedWorktrees = selectedTask
-    ? (worktreesByTask.get(selectedTask.id) ?? [])
-    : [];
+    ? (worktreesByTask.get(selectedTask.id) ?? EMPTY_WORKTREES)
+    : EMPTY_WORKTREES;
   const selectedAttempts = selectedTask
-    ? (attemptsByTask.get(selectedTask.id) ?? [])
-    : [];
+    ? (attemptsByTask.get(selectedTask.id) ?? EMPTY_ATTEMPTS)
+    : EMPTY_ATTEMPTS;
   const selectedComments = selectedTask
-    ? (commentsByTask.get(selectedTask.id) ?? [])
-    : [];
+    ? (commentsByTask.get(selectedTask.id) ?? EMPTY_COMMENTS)
+    : EMPTY_COMMENTS;
   const selectedEvents = selectedTask
-    ? (eventsByTask.get(selectedTask.id) ?? [])
-    : [];
+    ? (eventsByTask.get(selectedTask.id) ?? EMPTY_EVENTS)
+    : EMPTY_EVENTS;
+
+  // Stable identity keeps the memoized drawer and its memoized children from
+  // re-rendering on BoardPanel state changes (loading/error/feedback) that do
+  // not touch the selected task's data.
+  const openSelectedWorktree = useCallback(
+    (worktree: WorktreeRecord, location?: WorktreeReviewLocation) => {
+      if (!selectedTask) return;
+      onOpenWorktreeReview({
+        projectId: selectedTask.projectId,
+        worktreeId: worktree.id,
+        path: worktree.path,
+        branch: worktree.branch,
+        location,
+      });
+    },
+    [onOpenWorktreeReview, selectedTask],
+  );
+  const closeDetail = useCallback(() => selectTask(null), [selectTask]);
 
   function focusTask(taskId: string) {
     const card = document.getElementById(`board-task-${taskId}`);
@@ -488,16 +531,8 @@ export default function BoardPanel({
               events={selectedEvents}
               busy={busy}
               mutate={mutate}
-              onOpenWorktree={(worktree, location) =>
-                onOpenWorktreeReview({
-                  projectId: selectedTask.projectId,
-                  worktreeId: worktree.id,
-                  path: worktree.path,
-                  branch: worktree.branch,
-                  location,
-                })
-              }
-              onClose={() => selectTask(null)}
+              onOpenWorktree={openSelectedWorktree}
+              onClose={closeDetail}
             />
           ) : null}
         </div>
