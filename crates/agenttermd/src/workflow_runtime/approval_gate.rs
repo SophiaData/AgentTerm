@@ -6,6 +6,9 @@
 
 use super::*;
 
+/// High-risk tools that receive PATH shims so their calls go through the approval gate.
+const GATE_TOOLS: &[&str] = &["git", "gh", "npm", "pnpm", "cargo", "docker"];
+
 pub(super) struct ApprovalGate {
     root: PathBuf,
     pub(super) bin_dir: PathBuf,
