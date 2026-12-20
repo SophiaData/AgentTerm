@@ -8133,6 +8133,11 @@ kbd {
   padding-top: 8px;
   border-top: var(--at-border-width) solid var(--at-border-subtle);
 }
+.at-handoff-heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 .at-handoff-form {
   display: grid;
   gap: 6px;

@@ -526,7 +526,7 @@ fn run_reviewer_loop(
         drop(child);
         let stderr = read_bounded_tail(&stderr_path, DIAGNOSTIC_LIMIT).unwrap_or_default();
         let diagnostic = if status.success() {
-            stderr
+            stderr.clone()
         } else {
             format!("exit={}; {}", status.code().unwrap_or(-1), stderr.trim())
         };

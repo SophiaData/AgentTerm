@@ -55,6 +55,17 @@ vi.mock("./terminal/SessionWorkspace", () => ({
 }));
 vi.mock("./files/ProjectFiles", () => ({ default: () => null }));
 
+function queueInvokeResponses(responses: Record<string, unknown[]>) {
+  const fallback = invoke.getMockImplementation();
+  invoke.mockImplementation(async (command: string, args?: unknown) => {
+    const queue = responses[command];
+    if (queue?.length) {
+      return queue.length > 1 ? queue.shift() : queue[0];
+    }
+    return fallback ? fallback(command, args) : emptyWorkbenchSnapshot;
+  });
+}
+
 const session = {
   info: {
     id: "session-1",
@@ -305,14 +316,18 @@ describe("App interactions", () => {
 
   it("shows the authoritative update result", async () => {
     mockLauncher();
-    invoke.mockResolvedValueOnce({
-      currentVersion: "0.2.0-rc.14",
-      latestVersion: "0.2.0-rc.14",
-      updateAvailable: false,
-      downloadUrl: null,
-      notes: null,
-      channel: "prerelease",
-      message: "当前已是 0.2.0-rc.14",
+    queueInvokeResponses({
+      check_for_update: [
+        {
+          currentVersion: "0.2.0-rc.14",
+          latestVersion: "0.2.0-rc.14",
+          updateAvailable: false,
+          downloadUrl: null,
+          notes: null,
+          channel: "prerelease",
+          message: "当前已是 0.2.0-rc.14",
+        },
+      ],
     });
     const user = userEvent.setup();
     render(<App />);
@@ -327,26 +342,28 @@ describe("App interactions", () => {
 
   it("renders an inline update card when a new version is available", async () => {
     mockLauncher(vi.fn(), []);
-    invoke
-      .mockResolvedValueOnce({
-        currentVersion: "0.2.0-rc.14",
-        latestVersion: "0.2.0-rc.15",
-        updateAvailable: true,
-        downloadUrl: "https://example.com/setup.exe",
-        notes: "修复剪贴板与体验优化",
-        channel: "prerelease",
-        message: "发现新版本 0.2.0-rc.15",
-      })
-      .mockResolvedValueOnce({
-        liveSessions: [],
-        dispatchActive: false,
-        scheduledTaskId: null,
-        hasActiveWork: false,
-      })
-      .mockResolvedValueOnce({
-        status: "installing",
-        version: "0.2.0-rc.15",
-      });
+    queueInvokeResponses({
+      check_for_update: [
+        {
+          currentVersion: "0.2.0-rc.14",
+          latestVersion: "0.2.0-rc.15",
+          updateAvailable: true,
+          downloadUrl: "https://example.com/setup.exe",
+          notes: "修复剪贴板与体验优化",
+          channel: "prerelease",
+          message: "发现新版本 0.2.0-rc.15",
+        },
+      ],
+      get_update_activity: [
+        {
+          liveSessions: [],
+          dispatchActive: false,
+          scheduledTaskId: null,
+          hasActiveWork: false,
+        },
+      ],
+      install_update: [{ status: "installing", version: "0.2.0-rc.15" }],
+    });
     const user = userEvent.setup();
     render(<App />);
     await openUpdateFromSettings(user);
@@ -415,29 +432,36 @@ describe("App interactions", () => {
 
   it("detects running sessions before updating and allows download-only without exiting", async () => {
     mockLauncher();
-    invoke
-      .mockResolvedValueOnce({
-        currentVersion: "0.2.0-rc.14",
-        latestVersion: "0.2.0-rc.15",
-        updateAvailable: true,
-        downloadUrl:
-          "https://github.com/SophiaData/AgentTerm/releases/download/v0.2.0-rc.15/AgentTerm-0.2.0-rc.15-windows-x64-setup.exe",
-        notes: "修复恢复问题",
-        channel: "pre-release",
-        message: "发现测试更新 0.2.0-rc.15",
-      })
-      .mockResolvedValueOnce({
-        liveSessions: [session.info],
-        dispatchActive: false,
-        scheduledTaskId: null,
-        hasActiveWork: true,
-      })
-      .mockResolvedValueOnce({
-        downloadUrl:
-          "https://github.com/SophiaData/AgentTerm/releases/download/v0.2.0-rc.15/AgentTerm-0.2.0-rc.15-windows-x64-setup.exe",
-        latestVersion: "0.2.0-rc.15",
-        ready: true,
-      });
+    queueInvokeResponses({
+      check_for_update: [
+        {
+          currentVersion: "0.2.0-rc.14",
+          latestVersion: "0.2.0-rc.15",
+          updateAvailable: true,
+          downloadUrl:
+            "https://github.com/SophiaData/AgentTerm/releases/download/v0.2.0-rc.15/AgentTerm-0.2.0-rc.15-windows-x64-setup.exe",
+          notes: "修复恢复问题",
+          channel: "pre-release",
+          message: "发现测试更新 0.2.0-rc.15",
+        },
+      ],
+      get_update_activity: [
+        {
+          liveSessions: [session.info],
+          dispatchActive: false,
+          scheduledTaskId: null,
+          hasActiveWork: true,
+        },
+      ],
+      download_update: [
+        {
+          downloadUrl:
+            "https://github.com/SophiaData/AgentTerm/releases/download/v0.2.0-rc.15/AgentTerm-0.2.0-rc.15-windows-x64-setup.exe",
+          latestVersion: "0.2.0-rc.15",
+          ready: true,
+        },
+      ],
+    });
 
     const user = userEvent.setup();
     render(<App />);
@@ -468,33 +492,40 @@ describe("App interactions", () => {
 
   it("blocks exit when active work appears during download", async () => {
     mockLauncher(vi.fn(), []);
-    invoke
-      .mockResolvedValueOnce({
-        currentVersion: "0.2.0-rc.14",
-        latestVersion: "0.2.0-rc.15",
-        updateAvailable: true,
-        downloadUrl:
-          "https://github.com/SophiaData/AgentTerm/releases/download/v0.2.0-rc.15/AgentTerm-0.2.0-rc.15-windows-x64-setup.exe",
-        notes: "修复恢复问题",
-        channel: "pre-release",
-        message: "发现测试更新 0.2.0-rc.15",
-      })
-      .mockResolvedValueOnce({
-        liveSessions: [],
-        dispatchActive: false,
-        scheduledTaskId: null,
-        hasActiveWork: false,
-      })
-      .mockResolvedValueOnce({
-        status: "blocked",
-        installerReady: true,
-        activity: {
-          liveSessions: [],
-          dispatchActive: true,
-          scheduledTaskId: "nightly-job",
-          hasActiveWork: true,
+    queueInvokeResponses({
+      check_for_update: [
+        {
+          currentVersion: "0.2.0-rc.14",
+          latestVersion: "0.2.0-rc.15",
+          updateAvailable: true,
+          downloadUrl:
+            "https://github.com/SophiaData/AgentTerm/releases/download/v0.2.0-rc.15/AgentTerm-0.2.0-rc.15-windows-x64-setup.exe",
+          notes: "修复恢复问题",
+          channel: "pre-release",
+          message: "发现测试更新 0.2.0-rc.15",
         },
-      });
+      ],
+      get_update_activity: [
+        {
+          liveSessions: [],
+          dispatchActive: false,
+          scheduledTaskId: null,
+          hasActiveWork: false,
+        },
+      ],
+      install_update: [
+        {
+          status: "blocked",
+          installerReady: true,
+          activity: {
+            liveSessions: [],
+            dispatchActive: true,
+            scheduledTaskId: "nightly-job",
+            hasActiveWork: true,
+          },
+        },
+      ],
+    });
 
     const user = userEvent.setup();
     render(<App />);
