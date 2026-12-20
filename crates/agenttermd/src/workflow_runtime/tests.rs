@@ -1425,7 +1425,7 @@ fn first_coder_turn_rate_limit_retry_keeps_the_initial_instruction() {
                    echo HTTP 429 too many requests retry-after: 1 1>&2\r\n\
                    exit /b 1\r\n\
                  )\r\n\
-                 echo %AGENTTERM_LOOP_INDEX%>>progress.txt\r\n\
+                 >>progress.txt echo %AGENTTERM_LOOP_INDEX%\r\n\
                  git add progress.txt\r\n\
                  git commit -m \"coder after 429\" >NUL\r\n",
                 prompts = root.display()
