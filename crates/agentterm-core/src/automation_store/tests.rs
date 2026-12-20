@@ -1596,7 +1596,12 @@ fn paused_run_that_keeps_its_lease_rejects_old_worker_results() {
     let epoch = dispatch.lease.lease_epoch;
     let kept = fixture
         .repository
-        .pause_workflow_keeping_lease(&run_id, epoch, "WORKER_TERMINATION_FAILED", 2_000)
+        .pause_workflow_keeping_lease(
+            &run_id,
+            epoch,
+            crate::protocol::ERR_WORKER_TERMINATION_FAILED,
+            2_000,
+        )
         .unwrap();
     assert_eq!(kept.run.status, WorkflowRunStatus::Paused);
     assert_eq!(kept.lease.lease_epoch, epoch);
@@ -1639,7 +1644,7 @@ fn paused_run_that_keeps_its_lease_rejects_old_worker_results() {
     assert_eq!(run.status, WorkflowRunStatus::Paused);
     assert_eq!(
         run.pause_reason.as_deref(),
-        Some("WORKER_TERMINATION_FAILED")
+        Some(crate::protocol::ERR_WORKER_TERMINATION_FAILED)
     );
     assert_eq!(
         run.current_turns, 0,
@@ -1689,7 +1694,12 @@ fn paused_run_that_keeps_its_lease_rejects_old_reviewer_results() {
 
     let kept = fixture
         .repository
-        .pause_workflow_keeping_lease(&run_id, reviewer_epoch, "WORKER_TERMINATION_FAILED", 2_000)
+        .pause_workflow_keeping_lease(
+            &run_id,
+            reviewer_epoch,
+            crate::protocol::ERR_WORKER_TERMINATION_FAILED,
+            2_000,
+        )
         .unwrap();
     assert_eq!(kept.run.status, WorkflowRunStatus::Paused);
     assert_eq!(kept.lease.lease_epoch, reviewer_epoch);
@@ -1725,7 +1735,7 @@ fn paused_run_that_keeps_its_lease_rejects_old_reviewer_results() {
     assert_eq!(run.status, WorkflowRunStatus::Paused);
     assert_eq!(
         run.pause_reason.as_deref(),
-        Some("WORKER_TERMINATION_FAILED")
+        Some(crate::protocol::ERR_WORKER_TERMINATION_FAILED)
     );
     assert_eq!(run.current_loop, 1);
     assert_eq!(
@@ -1748,7 +1758,12 @@ fn pause_keeping_lease_uses_its_own_idempotency_key() {
     let epoch = dispatch.lease.lease_epoch;
     let kept = fixture
         .repository
-        .pause_workflow_keeping_lease(&run_id, epoch, "WORKER_TERMINATION_FAILED", 2_000)
+        .pause_workflow_keeping_lease(
+            &run_id,
+            epoch,
+            crate::protocol::ERR_WORKER_TERMINATION_FAILED,
+            2_000,
+        )
         .unwrap();
     assert!(
         kept.comms[0]
@@ -1759,7 +1774,12 @@ fn pause_keeping_lease_uses_its_own_idempotency_key() {
     );
     let kept_again = fixture
         .repository
-        .pause_workflow_keeping_lease(&run_id, epoch, "WORKER_TERMINATION_FAILED", 2_050)
+        .pause_workflow_keeping_lease(
+            &run_id,
+            epoch,
+            crate::protocol::ERR_WORKER_TERMINATION_FAILED,
+            2_050,
+        )
         .unwrap();
     assert_eq!(
         kept_again.comms[0].comm_id, kept.comms[0].comm_id,
@@ -1768,7 +1788,12 @@ fn pause_keeping_lease_uses_its_own_idempotency_key() {
 
     let paused = fixture
         .repository
-        .pause_workflow(&run_id, epoch, "WORKER_TERMINATION_FAILED", 2_100)
+        .pause_workflow(
+            &run_id,
+            epoch,
+            crate::protocol::ERR_WORKER_TERMINATION_FAILED,
+            2_100,
+        )
         .unwrap();
     assert_ne!(
         paused.comms[0].comm_id, kept.comms[0].comm_id,

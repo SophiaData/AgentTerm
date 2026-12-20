@@ -270,8 +270,16 @@ pub fn stop_orphan(pid: u32, start_ts: u64) -> bool {
     if !process_alive(pid) {
         return true;
     }
-    if start_ts != 0 && process_start_ts(pid).is_some_and(|actual| actual.abs_diff(start_ts) > 20) {
-        return true;
+    // Fail closed like the Unix branch: when the caller pinned a start time
+    // and we cannot read the candidate's own start time, refusing to terminate
+    // is safer than killing a process whose PID may have been reused.
+    if start_ts != 0 {
+        let Some(actual) = process_start_ts(pid) else {
+            return true;
+        };
+        if actual.abs_diff(start_ts) > 20 {
+            return true;
+        }
     }
     let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
     if handle.is_null() {
@@ -400,7 +408,37 @@ pub(crate) fn process_alive(pid: u32) -> bool {
         .is_some_and(|state| !matches!(state, "Z" | "X"))
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+/// Real process state from libproc. `None` means the kernel has no such
+/// process (or refused to describe it); a zombie still yields a record with
+/// `pbi_status == SZOMB` until its parent reaps it.
+#[cfg(target_os = "macos")]
+fn macos_process_info(pid: u32) -> Option<libc::proc_bsdinfo> {
+    if !valid_process_group_id(pid) {
+        return None;
+    }
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            std::ptr::from_mut(&mut info).cast(),
+            size,
+        )
+    };
+    (written == size).then_some(info)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn process_alive(pid: u32) -> bool {
+    // `kill(pid, 0)` also succeeds for a zombie; `proc_pidinfo` reports the
+    // process state, so exclude `SZOMB` just like the Linux `/proc/<pid>/stat`
+    // check and the Windows exit-code check do.
+    macos_process_info(pid).is_some_and(|info| info.pbi_status != libc::SZOMB)
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 pub(crate) fn process_alive(pid: u32) -> bool {
     if !valid_process_group_id(pid) {
         return false;
@@ -450,7 +488,19 @@ fn process_start_ts(pid: u32) -> Option<u64> {
     )
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn process_start_ts(pid: u32) -> Option<u64> {
+    let info = macos_process_info(pid)?;
+    // Same epoch-millisecond unit as the Linux btime+tick and Windows FILETIME
+    // paths, so the shared 20ms PID-reuse tolerance means the same thing here.
+    Some(
+        info.pbi_start_tvsec
+            .saturating_mul(1_000)
+            .saturating_add(info.pbi_start_tvusec / 1_000),
+    )
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 fn process_start_ts(_: u32) -> Option<u64> {
     None
 }
@@ -558,6 +608,82 @@ mod tests {
             started.elapsed() < Duration::from_secs(1),
             "spawn blocked while writing {} bytes",
             input.len()
+        );
+        drop(child);
+    }
+
+    #[test]
+    fn pid_alive_reports_the_current_process_and_its_start_timestamp() {
+        let pid = std::process::id();
+        let start_ts =
+            process_start_ts(pid).expect("the current process reports a start timestamp");
+        assert!(start_ts > 0, "start timestamp must be non-zero: {start_ts}");
+        assert!(pid_alive(pid, start_ts));
+        // Zero means "do not check the start time".
+        assert!(pid_alive(pid, 0));
+    }
+
+    #[test]
+    fn pid_alive_rejects_a_mismatched_start_timestamp() {
+        let pid = std::process::id();
+        let start_ts =
+            process_start_ts(pid).expect("the current process reports a start timestamp");
+        assert!(!pid_alive(pid, start_ts.saturating_add(100_000)));
+    }
+
+    #[test]
+    fn pid_alive_is_false_for_an_exited_child_even_before_it_is_reaped() {
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("cmd");
+            command.args(["/C", "exit 0"]);
+            command
+        } else {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "exit 0"]);
+            command
+        };
+        let mut child = command.spawn().unwrap();
+        let pid = child.id();
+        let start_ts = process_start_ts(pid).unwrap_or(0);
+        // The parent has not called wait() yet, so on Unix the child is a
+        // zombie: it must already count as dead instead of lingering alive.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && pid_alive(pid, start_ts) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !pid_alive(pid, start_ts),
+            "an exited child must not be reported alive before it is reaped"
+        );
+        child.wait().unwrap();
+        assert!(!pid_alive(pid, start_ts));
+    }
+
+    #[test]
+    fn stop_orphan_refuses_to_kill_a_process_with_a_different_start_timestamp() {
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("cmd");
+            command.args(["/C", "ping -n 30 127.0.0.1 >NUL"]);
+            command
+        } else {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "sleep 30"]);
+            command
+        };
+        let child = ManagedChild::spawn(&mut command).unwrap();
+        let pid = child.pid();
+        let start_ts = child
+            .start_ts()
+            .expect("a live ManagedChild reports its start timestamp");
+        assert!(start_ts > 0);
+        let wrong_start_ts = start_ts.saturating_add(100_000);
+        assert!(!pid_alive(pid, wrong_start_ts));
+        // `true` here means "nothing left to stop for that identity": the
+        // mismatched start time must make stop_orphan leave the process alone.
+        assert!(stop_orphan(pid, wrong_start_ts));
+        assert!(
+            pid_alive(pid, start_ts),
+            "a process with a different start timestamp must never be terminated"
         );
         drop(child);
     }

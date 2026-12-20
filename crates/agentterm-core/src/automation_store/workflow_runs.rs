@@ -1,0 +1,429 @@
+//! Workflow dispatch admission and the Pause transitions, including the
+//! retained-lease pause variants.
+
+use super::*;
+
+impl SqliteBoardRepository {
+    pub(super) fn connection_guard(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Connection>, RepositoryError> {
+        self.connection
+            .lock()
+            .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))
+    }
+
+    /// Dispatch without a global worker cap. Callers that enforce a cap must
+    /// use `dispatch_workflow_with_limit` so the count and the insert share one
+    /// transaction.
+    pub fn dispatch_workflow(
+        &self,
+        request: &WorkflowDispatch,
+    ) -> Result<WorkflowDispatchResult, RepositoryError> {
+        self.dispatch_workflow_with_limit(request, usize::MAX)
+    }
+
+    /// Dispatch a workflow run while enforcing the global RUNNING cap in the
+    /// same IMMEDIATE transaction as the insert. The earlier separate
+    /// count-then-dispatch pair released the connection between the two reads,
+    /// so a second dispatcher could pass the cap in that window.
+    pub fn dispatch_workflow_with_limit(
+        &self,
+        request: &WorkflowDispatch,
+        max_workers: usize,
+    ) -> Result<WorkflowDispatchResult, RepositoryError> {
+        validate_nonempty(&request.issue_id, "issue_id")?;
+        validate_nonempty(&request.task_id, "task_id")?;
+        validate_nonempty(&request.worktree_id, "worktree_id")?;
+        validate_nonempty(&request.daemon_instance_id, "daemon_instance_id")?;
+        if !(1..=12).contains(&request.budgets.max_loops)
+            || request.budgets.max_turns == 0
+            || request.budgets.max_turns > MAX_TURNS_HARD_LIMIT
+            || request.budgets.max_wall_secs == 0
+            || request.budgets.max_wall_secs > MAX_WALL_SECS_HARD_LIMIT
+        {
+            return Err(RepositoryError::Invalid(format!(
+                "max_loops 必须在 1 到 12 之间，max_turns 必须在 1 到 {MAX_TURNS_HARD_LIMIT} 之间，max_wall_secs 必须在 1 到 {MAX_WALL_SECS_HARD_LIMIT} 之间"
+            )));
+        }
+        let initial_instruction = request
+            .initial_instruction
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if initial_instruction
+            .is_some_and(|text| text.chars().count() > MAX_INITIAL_INSTRUCTION_CHARS)
+        {
+            return Err(RepositoryError::Invalid(format!(
+                "initial_instruction 不能超过 {MAX_INITIAL_INSTRUCTION_CHARS} 个字符"
+            )));
+        }
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        if let Some(existing) = read_active_run_for_issue(&tx, &request.issue_id)? {
+            let lease = read_lease_for_run(&tx, &existing.id)?
+                .ok_or_else(|| RepositoryError::Invalid("活跃运行缺少 Worktree 租约".into()))?;
+            return Ok(WorkflowDispatchResult {
+                run: existing,
+                lease,
+                created: false,
+                comms: Vec::new(),
+            });
+        }
+        // Counted inside the same transaction as the insert below. An active
+        // run of this issue was returned above, so the cap never blocks an
+        // idempotent retry; a new run must fit under the global cap.
+        let running: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM workflow_runs WHERE status = 'RUNNING'",
+            [],
+            |row| row.get(0),
+        )?;
+        if usize::try_from(running.max(0)).unwrap_or(usize::MAX) >= max_workers {
+            return Err(RepositoryError::Limit(
+                "活跃 Coder 已达到全局并发上限".into(),
+            ));
+        }
+        let worktree_task = tx
+            .query_row(
+                "SELECT task_id FROM worktrees WHERE id = ?1 AND archived = 0",
+                params![request.worktree_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| RepositoryError::NotFound("Worktree 不存在或已归档".into()))?;
+        if worktree_task != request.task_id {
+            return Err(RepositoryError::Invalid("Worktree 与任务绑定不一致".into()));
+        }
+        let run_id = if request.run_id.trim().is_empty() {
+            format!(
+                "run-{:016x}-{:x}",
+                stable_hash(&request.issue_id),
+                request.now
+            )
+        } else {
+            request.run_id.clone()
+        };
+        validate_nonempty(&run_id, "run_id")?;
+        tx.execute(
+            "INSERT INTO workflow_runs
+                (id, issue_id, task_id, worktree_id, status, current_loop, max_loops,
+                 current_turns, max_turns, max_wall_secs, started_at, updated_at,
+                 last_diff_sha, pause_reason, consecutive_nonzero_exits, noop_diff_count,
+                 decision_repair_attempts)
+             VALUES (?1, ?2, ?3, ?4, 'RUNNING', 1, ?5, 0, ?6, ?7, ?8, ?8,
+                     NULL, NULL, 0, 0, 0)",
+            params![
+                run_id,
+                request.issue_id,
+                request.task_id,
+                request.worktree_id,
+                request.budgets.max_loops,
+                request.budgets.max_turns,
+                request.budgets.max_wall_secs,
+                request.now,
+            ],
+        )?;
+        let lease = upsert_lease(
+            &tx,
+            &WorktreeLeaseRequest {
+                worktree_id: request.worktree_id.clone(),
+                issue_id: request.issue_id.clone(),
+                run_id: run_id.clone(),
+                owner_role: LeaseOwnerRole::Coder,
+                daemon_instance_id: request.daemon_instance_id.clone(),
+                child_pid: request.child_pid,
+                child_start_ts: request.child_start_ts,
+                now: request.now,
+            },
+        )?;
+        let mut dispatch_payload = serde_json::json!({
+            "kind": "dispatch",
+            "taskId": request.task_id,
+            "worktreeId": request.worktree_id
+        });
+        if let Some(instruction) = initial_instruction {
+            dispatch_payload["initialInstruction"] =
+                serde_json::Value::String(instruction.to_owned());
+        }
+        let comm = insert_bot_comm(
+            &tx,
+            BotComm {
+                comm_id: format!("comm-{:016x}", stable_hash(&format!("dispatch:{run_id}"))),
+                run_id: run_id.clone(),
+                issue_id: request.issue_id.clone(),
+                from_actor: "SYSTEM".into(),
+                to_actor: "CODER".into(),
+                edge_type: BotCommEdgeType::Handoff,
+                loop_index: 1,
+                delivery_status: BotCommDeliveryStatus::Delivered,
+                idempotency_key: format!("dispatch:{run_id}:loop:1"),
+                payload_json: dispatch_payload.to_string(),
+                created_at: request.now,
+                delivered_at: Some(request.now),
+            },
+        )?
+        .0;
+        let mut run = read_run(&tx, &run_id)?
+            .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+        if comm.delivery_status == BotCommDeliveryStatus::BlockedPolicy {
+            run.status = WorkflowRunStatus::Paused;
+            run.pause_reason = Some("POLICY_BLOCKED".into());
+            run.updated_at = request.now;
+            update_run(&tx, &run)?;
+            tx.execute(
+                "DELETE FROM worktree_leases
+                 WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3",
+                params![request.worktree_id, run.id, lease.lease_epoch],
+            )?;
+        }
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(WorkflowDispatchResult {
+            run,
+            lease,
+            created: true,
+            comms: vec![comm],
+        })
+    }
+
+    pub fn pause_workflow(
+        &self,
+        run_id: &str,
+        lease_epoch: u64,
+        reason: &str,
+        now: u64,
+    ) -> Result<WorkflowTransitionResult, RepositoryError> {
+        self.pause_workflow_transition(run_id, lease_epoch, reason, now, false)
+    }
+
+    /// Pause a still-Running run on behalf of the drive loop. The operator
+    /// `pause_workflow` is also the retry path that releases a lease retained
+    /// after a Worker termination failure; the drive loop must never take that
+    /// path once the run was paused outside its control. This variant checks
+    /// `run.status == Running` inside the same transaction and refuses to
+    /// release the retained lease otherwise.
+    pub fn pause_running_workflow(
+        &self,
+        run_id: &str,
+        lease_epoch: u64,
+        reason: &str,
+        now: u64,
+    ) -> Result<WorkflowTransitionResult, RepositoryError> {
+        self.pause_workflow_transition(run_id, lease_epoch, reason, now, true)
+    }
+
+    fn pause_workflow_transition(
+        &self,
+        run_id: &str,
+        lease_epoch: u64,
+        reason: &str,
+        now: u64,
+        require_running: bool,
+    ) -> Result<WorkflowTransitionResult, RepositoryError> {
+        validate_nonempty(run_id, "run_id")?;
+        validate_nonempty(reason, "reason")?;
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let mut run = read_run(&tx, run_id)?
+            .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+        if require_running {
+            ensure_run_running(&run, "暂停该工作流运行")?;
+        }
+        let worktree_id = run
+            .worktree_id
+            .clone()
+            .ok_or_else(|| RepositoryError::Invalid("工作流运行缺少 Worktree".into()))?;
+        let lease = validate_lease(&tx, &worktree_id, run_id, lease_epoch, now, None)?;
+        run.status = WorkflowRunStatus::Paused;
+        run.pause_reason = Some(reason.to_owned());
+        run.updated_at = now;
+        update_run(&tx, &run)?;
+        tx.execute(
+            "DELETE FROM worktree_leases
+             WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3",
+            params![worktree_id, run.id, lease.lease_epoch],
+        )?;
+        let comm = insert_bot_comm(
+            &tx,
+            system_comm(
+                &run,
+                "HUMAN",
+                &format!("pause:{reason}:{}:{}", run.id, lease.lease_epoch),
+                serde_json::json!({
+                    "kind": "workflow_paused",
+                    "reason": reason
+                }),
+                now,
+            ),
+        )?
+        .0;
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(WorkflowTransitionResult {
+            run,
+            lease,
+            checkpoint: None,
+            comms: vec![comm],
+            circuit_breaker: Some(reason.to_owned()),
+        })
+    }
+
+    /// Pause the run while keeping its worktree lease held. Used when a Worker
+    /// could not be reliably terminated: the old process may still be writing,
+    /// so the lease stays with the current epoch and keeps blocking a second
+    /// writer until a retry of `workflow.pause` terminates the Worker and
+    /// releases it.
+    pub fn pause_workflow_keeping_lease(
+        &self,
+        run_id: &str,
+        lease_epoch: u64,
+        reason: &str,
+        now: u64,
+    ) -> Result<WorkflowTransitionResult, RepositoryError> {
+        self.pause_workflow_keeping_lease_transition(run_id, lease_epoch, reason, now, false)
+    }
+
+    /// Operator-retry variant of `pause_workflow_keeping_lease` that also
+    /// accepts an already expired lease. A failed Worker termination must still
+    /// leave the run Paused, and the lease row must stay (not be released) so
+    /// the operator keeps seeing the retained-lease warning until a later retry
+    /// terminates the old Worker and releases the lease.
+    pub fn pause_expired_workflow_keeping_lease(
+        &self,
+        run_id: &str,
+        lease_epoch: u64,
+        reason: &str,
+        now: u64,
+    ) -> Result<WorkflowTransitionResult, RepositoryError> {
+        self.pause_workflow_keeping_lease_transition(run_id, lease_epoch, reason, now, true)
+    }
+
+    fn pause_workflow_keeping_lease_transition(
+        &self,
+        run_id: &str,
+        lease_epoch: u64,
+        reason: &str,
+        now: u64,
+        allow_expired: bool,
+    ) -> Result<WorkflowTransitionResult, RepositoryError> {
+        validate_nonempty(run_id, "run_id")?;
+        validate_nonempty(reason, "reason")?;
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let mut run = read_run(&tx, run_id)?
+            .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+        let worktree_id = run
+            .worktree_id
+            .clone()
+            .ok_or_else(|| RepositoryError::Invalid("工作流运行缺少 Worktree".into()))?;
+        let lease = if allow_expired {
+            read_lease_for_run_epoch(&tx, &worktree_id, run_id, lease_epoch)?
+        } else {
+            validate_lease(&tx, &worktree_id, run_id, lease_epoch, now, None)?
+        };
+        run.status = WorkflowRunStatus::Paused;
+        run.pause_reason = Some(reason.to_owned());
+        run.updated_at = now;
+        update_run(&tx, &run)?;
+        let comm = insert_bot_comm(
+            &tx,
+            system_comm(
+                &run,
+                "HUMAN",
+                &format!("pause-keep-lease:{reason}:{}:{}", run.id, lease.lease_epoch),
+                serde_json::json!({
+                    "kind": "workflow_paused",
+                    "reason": reason,
+                    "leaseRetained": true
+                }),
+                now,
+            ),
+        )?
+        .0;
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(WorkflowTransitionResult {
+            run,
+            lease,
+            checkpoint: None,
+            comms: vec![comm],
+            circuit_breaker: Some(reason.to_owned()),
+        })
+    }
+
+    /// Operator retry for a retained lease that has already expired: the
+    /// Workers were terminated, so the run may be paused and the stale lease
+    /// row released. A missing row, a mismatched epoch or a lease now owned by
+    /// another run is `StaleLease` (`ERR_STALE_LEASE`).
+    pub fn pause_expired_workflow_and_release(
+        &self,
+        run_id: &str,
+        lease_epoch: u64,
+        reason: &str,
+        now: u64,
+    ) -> Result<WorkflowTransitionResult, RepositoryError> {
+        validate_nonempty(run_id, "run_id")?;
+        validate_nonempty(reason, "reason")?;
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let mut run = read_run(&tx, run_id)?
+            .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+        let worktree_id = run
+            .worktree_id
+            .clone()
+            .ok_or_else(|| RepositoryError::Invalid("工作流运行缺少 Worktree".into()))?;
+        let lease = read_lease_for_run_epoch(&tx, &worktree_id, run_id, lease_epoch)?;
+        run.status = WorkflowRunStatus::Paused;
+        run.pause_reason = Some(reason.to_owned());
+        run.updated_at = now;
+        update_run(&tx, &run)?;
+        tx.execute(
+            "DELETE FROM worktree_leases WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3",
+            params![lease.worktree_id, run_id, lease_epoch],
+        )?;
+        let comm = insert_bot_comm(
+            &tx,
+            system_comm(
+                &run,
+                "HUMAN",
+                &format!("pause:{reason}:{}:{}", run.id, lease.lease_epoch),
+                serde_json::json!({
+                    "kind": "workflow_paused",
+                    "reason": reason,
+                    "leaseReleased": true
+                }),
+                now,
+            ),
+        )?
+        .0;
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(WorkflowTransitionResult {
+            run,
+            lease,
+            checkpoint: None,
+            comms: vec![comm],
+            circuit_breaker: Some(reason.to_owned()),
+        })
+    }
+
+    /// Full-store preconditions for `workflow.dispatch`: how many runs are
+    /// currently RUNNING across all rows, and whether `issue_id` already has an
+    /// active run (QUEUED / RUNNING / WAITING_APPROVAL). `list_bot_comms` is
+    /// bounded to the newest rows for display, so dispatch decisions must not
+    /// read its truncated snapshot.
+    pub fn workflow_dispatch_counts(
+        &self,
+        issue_id: &str,
+    ) -> Result<(usize, bool), RepositoryError> {
+        validate_nonempty(issue_id, "issue_id")?;
+        let connection = self.connection_guard()?;
+        let running: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM workflow_runs WHERE status = 'RUNNING'",
+            [],
+            |row| row.get(0),
+        )?;
+        let running = usize::try_from(running.max(0)).unwrap_or(usize::MAX);
+        let already_active = read_active_run_for_issue(&connection, issue_id)?.is_some();
+        Ok((running, already_active))
+    }
+}

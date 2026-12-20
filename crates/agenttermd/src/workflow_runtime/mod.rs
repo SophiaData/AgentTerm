@@ -269,7 +269,7 @@ pub(crate) fn handle_thread_start_failure(
             "operation": "start_coder_run",
             "reason": "CODER_THREAD_START_FAILED",
             "triggerReason": "CODER_THREAD_START_FAILED",
-            "pauseReason": "WORKER_TERMINATION_FAILED",
+            "pauseReason": protocol::ERR_WORKER_TERMINATION_FAILED,
             "runId": run_id,
             "leaseEpoch": lease_epoch,
             "leaseRetained": true,
@@ -278,7 +278,7 @@ pub(crate) fn handle_thread_start_failure(
     );
     match service.pause_workflow_keeping_lease(run_id.to_owned(), lease_epoch) {
         Ok(()) => protocol::error(
-            "WORKER_TERMINATION_FAILED",
+            protocol::ERR_WORKER_TERMINATION_FAILED,
             format!(
                 "Coder 监控线程启动失败，且子进程未能确认终止；运行已暂停但租约保留，请重试：{error}"
             ),
@@ -298,7 +298,7 @@ pub(crate) fn handle_thread_start_failure(
                     "operation": "start_coder_run",
                     "reason": "CODER_THREAD_START_FAILED",
                     "triggerReason": "CODER_THREAD_START_FAILED",
-                    "pauseReason": "WORKER_TERMINATION_FAILED",
+                    "pauseReason": protocol::ERR_WORKER_TERMINATION_FAILED,
                     "runId": run_id,
                     "leaseEpoch": lease_epoch,
                     "leaseRetained": guidance.state != crate::rpc::workflow::RetainedLeaseState::SupersededOrMissing,
@@ -313,7 +313,7 @@ pub(crate) fn handle_thread_start_failure(
                 guidance.state != crate::rpc::workflow::RetainedLeaseState::SupersededOrMissing;
             let retained_note = if retained { "，租约仍保留" } else { "" };
             protocol::error(
-                "WORKER_TERMINATION_FAILED",
+                protocol::ERR_WORKER_TERMINATION_FAILED,
                 format!(
                     "Coder 监控线程启动失败，且子进程未能确认终止；未能写入暂停状态{retained_note}：{}（{error}）。{}",
                     pause_error.message, guidance.message

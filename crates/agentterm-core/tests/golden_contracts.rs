@@ -168,15 +168,19 @@ fn workflow_run_and_worktree_lease_goldens_round_trip() {
 }
 
 #[test]
-fn rpc_error_goldens_round_trip_and_the_stale_lease_code_matches_the_protocol_constant() {
+fn rpc_error_goldens_round_trip_and_codes_match_the_protocol_constants() {
     for (fixture, code, retryable) in [
-        (RPC_ERROR_STALE_LEASE, "ERR_STALE_LEASE", false),
+        (RPC_ERROR_STALE_LEASE, protocol::ERR_STALE_LEASE, false),
         (
             RPC_ERROR_WORKER_TERMINATION_FAILED,
-            "WORKER_TERMINATION_FAILED",
+            protocol::ERR_WORKER_TERMINATION_FAILED,
             true,
         ),
-        (RPC_ERROR_LIMIT_EXCEEDED, "LIMIT_EXCEEDED", false),
+        (
+            RPC_ERROR_LIMIT_EXCEEDED,
+            protocol::ERR_LIMIT_EXCEEDED,
+            false,
+        ),
     ] {
         let error: RpcError = serde_json::from_str(fixture).expect("rpc error golden parses");
         assert_eq!(error.code, code);
@@ -184,6 +188,4 @@ fn rpc_error_goldens_round_trip_and_the_stale_lease_code_matches_the_protocol_co
         assert!(!error.message.is_empty());
         assert_eq!(serde_json::to_value(&error).unwrap(), json(fixture));
     }
-    let stale: RpcError = serde_json::from_str(RPC_ERROR_STALE_LEASE).unwrap();
-    assert_eq!(stale.code, protocol::ERR_STALE_LEASE);
 }

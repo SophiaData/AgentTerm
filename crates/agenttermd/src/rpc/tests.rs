@@ -297,7 +297,7 @@ fn approval_rpc_blocks_stale_epochs_and_releases_the_inbox_item() {
             "now": super::now_millis()
         }),
     );
-    assert_eq!(stale.error.unwrap().code, "ERR_STALE_LEASE");
+    assert_eq!(stale.error.unwrap().code, protocol::ERR_STALE_LEASE);
 
     let approved = board_request(
         &board,
@@ -411,7 +411,7 @@ fn rejected_approval_keeps_lease_when_worker_termination_fails() {
     };
     let failed = decision("approval-termination-reject");
     let error = failed.error.expect("termination failure must fail");
-    assert_eq!(error.code, "WORKER_TERMINATION_FAILED");
+    assert_eq!(error.code, protocol::ERR_WORKER_TERMINATION_FAILED);
     board
         .repository
         .lock()
@@ -705,7 +705,7 @@ fn approved_approval_pauses_and_does_not_spawn_second_worker_when_termination_fa
     let error = decided
         .error
         .expect("termination failure must fail the approval");
-    assert_eq!(error.code, "WORKER_TERMINATION_FAILED");
+    assert_eq!(error.code, protocol::ERR_WORKER_TERMINATION_FAILED);
     let workers = board.workers.lock().unwrap();
     assert_eq!(workers.len(), workers_before);
     assert!(workers.contains_key(&worker_key));
@@ -728,7 +728,7 @@ fn approved_approval_pauses_and_does_not_spawn_second_worker_when_termination_fa
     assert_eq!(run.status, WorkflowRunStatus::Paused);
     assert_eq!(
         run.pause_reason.as_deref(),
-        Some("WORKER_TERMINATION_FAILED")
+        Some(protocol::ERR_WORKER_TERMINATION_FAILED)
     );
     let approved_epoch = pending_epoch + 1;
     board
@@ -1010,7 +1010,7 @@ fn workflow_pause_refuses_to_release_the_lease_when_a_worker_cannot_be_terminate
     let error = refused
         .error
         .expect("a failed worker termination must fail workflow.pause");
-    assert_eq!(error.code, "WORKER_TERMINATION_FAILED");
+    assert_eq!(error.code, protocol::ERR_WORKER_TERMINATION_FAILED);
     assert!(board.workers.lock().unwrap().contains_key(&worker_key));
     board
         .repository
@@ -1028,7 +1028,7 @@ fn workflow_pause_refuses_to_release_the_lease_when_a_worker_cannot_be_terminate
     assert_eq!(run.status, WorkflowRunStatus::Paused);
     assert_eq!(
         run.pause_reason.as_deref(),
-        Some("WORKER_TERMINATION_FAILED")
+        Some(protocol::ERR_WORKER_TERMINATION_FAILED)
     );
     assert!(
         snapshot
@@ -1124,7 +1124,7 @@ fn a_failed_monitor_thread_start_that_cannot_stop_the_worker_keeps_the_lease() {
         stderr_log.path(),
     );
 
-    assert_eq!(rpc_error.code, "WORKER_TERMINATION_FAILED");
+    assert_eq!(rpc_error.code, protocol::ERR_WORKER_TERMINATION_FAILED);
     assert!(rpc_error.retryable);
     assert!(
         stderr_log.path().exists(),
@@ -1150,7 +1150,7 @@ fn a_failed_monitor_thread_start_that_cannot_stop_the_worker_keeps_the_lease() {
     assert_eq!(run.status, WorkflowRunStatus::Paused);
     assert_eq!(
         run.pause_reason.as_deref(),
-        Some("WORKER_TERMINATION_FAILED")
+        Some(protocol::ERR_WORKER_TERMINATION_FAILED)
     );
     assert!(
         snapshot
@@ -1211,7 +1211,7 @@ fn a_failed_monitor_thread_start_reports_a_rejected_pause_write_with_the_real_er
         stderr_log.path(),
     );
 
-    assert_eq!(rpc_error.code, "WORKER_TERMINATION_FAILED");
+    assert_eq!(rpc_error.code, protocol::ERR_WORKER_TERMINATION_FAILED);
     assert!(rpc_error.retryable);
     assert!(
         rpc_error.message.contains("未能写入暂停状态，租约仍保留"),
@@ -1301,7 +1301,7 @@ fn retained_lease_pause_guidance_matches_the_observed_lease_state() {
         .pause_workflow_keeping_lease(
             &run_id,
             lease_epoch,
-            "WORKER_TERMINATION_FAILED",
+            protocol::ERR_WORKER_TERMINATION_FAILED,
             super::now_millis(),
         )
         .unwrap();
@@ -1395,7 +1395,7 @@ fn workflow_pause_releases_an_expired_retained_lease_for_the_same_epoch() {
         .pause_workflow_keeping_lease(
             &run_id,
             lease_epoch,
-            "WORKER_TERMINATION_FAILED",
+            protocol::ERR_WORKER_TERMINATION_FAILED,
             super::now_millis(),
         )
         .unwrap();
@@ -1496,7 +1496,7 @@ fn workflow_pause_rejects_a_mismatched_or_taken_over_lease_after_expiry() {
         .pause_workflow_keeping_lease(
             &run_id,
             lease_epoch,
-            "WORKER_TERMINATION_FAILED",
+            protocol::ERR_WORKER_TERMINATION_FAILED,
             super::now_millis(),
         )
         .unwrap();
@@ -1525,7 +1525,7 @@ fn workflow_pause_rejects_a_mismatched_or_taken_over_lease_after_expiry() {
             .error
             .expect("a different epoch must be rejected")
             .code,
-        "ERR_STALE_LEASE"
+        protocol::ERR_STALE_LEASE
     );
     let snapshot = board
         .list_bot_comms(BotCommsQuery {
@@ -1543,7 +1543,7 @@ fn workflow_pause_rejects_a_mismatched_or_taken_over_lease_after_expiry() {
     assert_eq!(snapshot.runs[0].status, WorkflowRunStatus::Paused);
     assert_eq!(
         snapshot.runs[0].pause_reason.as_deref(),
-        Some("WORKER_TERMINATION_FAILED")
+        Some(protocol::ERR_WORKER_TERMINATION_FAILED)
     );
     assert!(
         board.workers.lock().unwrap().contains_key(&old_key),
@@ -1596,7 +1596,7 @@ fn workflow_pause_rejects_a_mismatched_or_taken_over_lease_after_expiry() {
             .error
             .expect("an old run must not release another run's lease")
             .code,
-        "ERR_STALE_LEASE"
+        protocol::ERR_STALE_LEASE
     );
     {
         let workers = board.workers.lock().unwrap();
@@ -1636,7 +1636,7 @@ fn workflow_pause_rejects_a_mismatched_or_taken_over_lease_after_expiry() {
     assert_eq!(old_view.runs[0].status, WorkflowRunStatus::Paused);
     assert_eq!(
         old_view.runs[0].pause_reason.as_deref(),
-        Some("WORKER_TERMINATION_FAILED")
+        Some(protocol::ERR_WORKER_TERMINATION_FAILED)
     );
     let takeover_view = board
         .list_bot_comms(BotCommsQuery {
@@ -1904,7 +1904,7 @@ fn workflow_dispatch_counts_active_runs_beyond_the_bounded_snapshot_window() {
             .error
             .expect("a hidden RUNNING run must exhaust the concurrency cap")
             .code,
-        "LIMIT_EXCEEDED"
+        protocol::ERR_LIMIT_EXCEEDED
     );
 
     // A visible RUNNING run brings the bounded snapshot to its cap, while the
@@ -2048,7 +2048,7 @@ fn workflow_dispatch_limit_rejection_leaves_no_run_lease_or_revision_delta() {
             .error
             .expect("a second new issue must be rejected by the global cap")
             .code,
-        "LIMIT_EXCEEDED"
+        protocol::ERR_LIMIT_EXCEEDED
     );
     let after = board.list_bot_comms(BotCommsQuery::default()).unwrap();
     assert_eq!(
@@ -2143,7 +2143,7 @@ fn workflow_pause_with_stale_lease_epoch_does_not_terminate_new_epoch_workers() 
         }),
     );
     let error = stale.error.expect("a stale lease epoch must be rejected");
-    assert_eq!(error.code, "ERR_STALE_LEASE");
+    assert_eq!(error.code, protocol::ERR_STALE_LEASE);
     assert!(
         board.workers.lock().unwrap().contains_key(&worker_key),
         "a stale workflow.pause must not terminate the new epoch Worker"
@@ -2256,7 +2256,7 @@ fn epoch_bounded_termination_spares_a_newer_epoch_worker() {
             .error
             .expect("a stale lease epoch must be rejected")
             .code,
-        "ERR_STALE_LEASE"
+        protocol::ERR_STALE_LEASE
     );
     assert!(board.workers.lock().unwrap().contains_key(&new_key));
     assert!(new_worker.lock().unwrap().try_wait().unwrap().is_none());
@@ -2301,7 +2301,7 @@ fn workflow_interject_termination_failure_pauses_and_keeps_the_bumped_lease() {
     let error = interjected
         .error
         .expect("a failed worker termination must fail the interjection");
-    assert_eq!(error.code, "WORKER_TERMINATION_FAILED");
+    assert_eq!(error.code, protocol::ERR_WORKER_TERMINATION_FAILED);
     let new_epoch = old_epoch + 1;
     assert!(board.workers.lock().unwrap().contains_key(&worker_key));
     board
@@ -2320,7 +2320,7 @@ fn workflow_interject_termination_failure_pauses_and_keeps_the_bumped_lease() {
     assert_eq!(run.status, WorkflowRunStatus::Paused);
     assert_eq!(
         run.pause_reason.as_deref(),
-        Some("WORKER_TERMINATION_FAILED")
+        Some(protocol::ERR_WORKER_TERMINATION_FAILED)
     );
     assert!(
         snapshot.comms.iter().any(|comm| {
@@ -2329,6 +2329,233 @@ fn workflow_interject_termination_failure_pauses_and_keeps_the_bumped_lease() {
                 && comm.payload_json.contains("\"leaseRetained\":true")
         }),
         "the interjection failure must record a retain-lease pause comm for the bumped epoch"
+    );
+
+    board.unregister_worker(&worker_key);
+    drop(worker);
+    board.shutdown();
+}
+
+#[test]
+fn approved_action_with_an_expired_lease_after_termination_failure_pauses_and_keeps_the_lease() {
+    let root = std::env::temp_dir().join(format!(
+        "agenttermd-approved-expired-termination-{}-{}",
+        std::process::id(),
+        super::now_millis()
+    ));
+    fs::create_dir_all(root.join("worktree")).unwrap();
+    let board = BoardService::open_for_test_with_runtime(
+        &root.join("agentterm-board.sqlite3"),
+        &root.join("agentterm-board-snapshot.json"),
+        "daemon-test",
+        true,
+    )
+    .unwrap();
+    let mut task = new_task("project");
+    task.id = "task-approved-expired".into();
+    board.repository.lock().unwrap().create_task(&task).unwrap();
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .attach_worktree(&WorktreeRecord {
+            id: "worktree-approved-expired".into(),
+            task_id: task.id.clone(),
+            path: root.join("worktree").to_string_lossy().into_owned(),
+            branch: "approved-expired".into(),
+            writer_lease_id: None,
+            archived: false,
+        })
+        .unwrap();
+    let dispatch = board
+        .repository
+        .lock()
+        .unwrap()
+        .dispatch_workflow(&WorkflowDispatch {
+            run_id: String::new(),
+            issue_id: "issue-approved-expired".into(),
+            task_id: task.id.clone(),
+            worktree_id: "worktree-approved-expired".into(),
+            daemon_instance_id: "daemon-test".into(),
+            budgets: agentterm_core::automation::WorkflowBudgets::default(),
+            initial_instruction: None,
+            child_pid: None,
+            child_start_ts: None,
+            now: super::now_millis(),
+        })
+        .unwrap();
+    let run_id = dispatch.run.id.clone();
+    let requested = board_request(
+        &board,
+        protocol::WORKFLOW_REQUEST_APPROVAL,
+        json!({
+            "runId": run_id,
+            "actionType": "git_push",
+            "command": "git push origin feat/expired",
+            "leaseEpoch": dispatch.lease.lease_epoch,
+            "idempotencyKey": "approved-expired-request",
+            "now": super::now_millis()
+        }),
+    );
+    assert!(requested.error.is_none(), "{:?}", requested.error);
+    let inbox = board.inbox_snapshot().unwrap();
+    let pending = inbox.approvals.first().expect("pending approval");
+    let approval_id = pending.approval_id.clone();
+    let pending_epoch = pending.lease_epoch;
+
+    let worker = spawn_pause_sleeper();
+    let poisoned = std::sync::Arc::clone(&worker);
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoned.lock().expect("lock worker to poison it");
+        panic!("poison worker mutex");
+    })
+    .join();
+    let worker_key = worker_key(&run_id, 1, pending_epoch, WorkerRole::Coder);
+    board.register_worker(worker_key.clone(), worker);
+
+    // Decide at an old timestamp: the approved decision checks the lease at
+    // `now` (still valid there) and renews it to `now + 30s`, which is already
+    // in the past for the real clock used by the keeping-lease pause write.
+    let decided = board_request(
+        &board,
+        protocol::WORKFLOW_DECIDE_APPROVAL,
+        json!({
+            "approvalId": approval_id,
+            "approve": true,
+            "leaseEpoch": pending_epoch,
+            "idempotencyKey": "approved-expired-approve",
+            "now": 1_000u64
+        }),
+    );
+    let error = decided
+        .error
+        .expect("termination failure must fail the approval");
+    assert_eq!(error.code, protocol::ERR_WORKER_TERMINATION_FAILED);
+    assert!(error.retryable);
+    assert!(
+        error.message.contains("运行已暂停但租约仍保留"),
+        "an expired lease during termination must still reach the paused state: {}",
+        error.message
+    );
+    assert!(board.workers.lock().unwrap().contains_key(&worker_key));
+
+    let approved_epoch = pending_epoch + 1;
+    let snapshot = board
+        .repository
+        .lock()
+        .unwrap()
+        .list_bot_comms(&BotCommsQuery::default())
+        .unwrap();
+    let run = snapshot
+        .runs
+        .iter()
+        .find(|run| run.id == run_id)
+        .expect("run remains");
+    assert_eq!(run.status, WorkflowRunStatus::Paused);
+    assert_eq!(
+        run.pause_reason.as_deref(),
+        Some(protocol::ERR_WORKER_TERMINATION_FAILED)
+    );
+    assert!(
+        snapshot.comms.iter().any(|comm| {
+            comm.idempotency_key
+                == format!(
+                    "pause-keep-lease:{}:{run_id}:{approved_epoch}",
+                    protocol::ERR_WORKER_TERMINATION_FAILED
+                )
+                && comm.payload_json.contains("\"leaseRetained\":true")
+        }),
+        "the approved path must record the expired-lease keeping pause comm"
+    );
+    let lease = snapshot
+        .leases
+        .iter()
+        .find(|lease| lease.run_id == run_id && lease.lease_epoch == approved_epoch)
+        .expect("the bumped lease must remain while the old worker is still alive");
+    assert!(
+        lease.expires_at <= super::now_millis(),
+        "the lease is past its expiry but retained: {lease:?}"
+    );
+
+    board.unregister_worker(&worker_key);
+    board.shutdown();
+}
+
+#[test]
+fn interject_with_an_expired_lease_after_termination_failure_pauses_and_keeps_the_lease() {
+    let (board, run_id, old_epoch, _worktree_id) = pause_test_run("interject-expired-termination");
+    let worker = spawn_pause_sleeper();
+    let poisoned = std::sync::Arc::clone(&worker);
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoned.lock().expect("lock worker to poison it");
+        panic!("poison worker mutex");
+    })
+    .join();
+    let worker_key = worker_key(&run_id, 1, old_epoch, WorkerRole::Coder);
+    board.register_worker(worker_key.clone(), std::sync::Arc::clone(&worker));
+
+    // Interjecting at an old timestamp passes the lease check there but renews
+    // the bumped lease to `now + 30s`, already expired for the real clock the
+    // keeping-lease pause write uses.
+    let interjected = board_request(
+        &board,
+        protocol::WORKFLOW_INTERJECT,
+        json!({
+            "runId": run_id,
+            "instruction": "steer the expired run",
+            "mode": "INTERRUPT_AND_STEER",
+            "idempotencyKey": "interject-expired-termination",
+            "leaseEpoch": old_epoch,
+            "now": 1_000u64
+        }),
+    );
+    let error = interjected
+        .error
+        .expect("a failed worker termination must fail the interjection");
+    assert_eq!(error.code, protocol::ERR_WORKER_TERMINATION_FAILED);
+    assert!(
+        error.message.contains("运行已暂停但租约仍保留"),
+        "an expired lease during termination must still reach the paused state: {}",
+        error.message
+    );
+    let new_epoch = old_epoch + 1;
+    assert!(board.workers.lock().unwrap().contains_key(&worker_key));
+
+    let snapshot = board
+        .repository
+        .lock()
+        .unwrap()
+        .list_bot_comms(&BotCommsQuery::default())
+        .unwrap();
+    let run = snapshot
+        .runs
+        .iter()
+        .find(|run| run.id == run_id)
+        .expect("run remains");
+    assert_eq!(run.status, WorkflowRunStatus::Paused);
+    assert_eq!(
+        run.pause_reason.as_deref(),
+        Some(protocol::ERR_WORKER_TERMINATION_FAILED)
+    );
+    let lease = snapshot
+        .leases
+        .iter()
+        .find(|lease| lease.run_id == run_id && lease.lease_epoch == new_epoch)
+        .expect("the bumped lease must remain while the old worker is still alive");
+    assert!(
+        lease.expires_at <= super::now_millis(),
+        "the lease is past its expiry but retained: {lease:?}"
+    );
+    assert!(
+        snapshot.comms.iter().any(|comm| {
+            comm.idempotency_key
+                == format!(
+                    "pause-keep-lease:{}:{run_id}:{new_epoch}",
+                    protocol::ERR_WORKER_TERMINATION_FAILED
+                )
+                && comm.payload_json.contains("\"leaseRetained\":true")
+        }),
+        "the interjection must record the expired-lease keeping pause comm"
     );
 
     board.unregister_worker(&worker_key);
