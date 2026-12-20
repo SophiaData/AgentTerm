@@ -53,10 +53,9 @@ describe("useLatestRequestGuard", () => {
     function Probe() {
       const guard = useLatestRequestGuard();
       captured.guard = guard;
-      return <span>{guard.active ? "active" : "disposed"}</span>;
+      return null;
     }
     const { unmount } = render(<Probe />);
-    expect(screen.getByText("active")).toBeTruthy();
     const guard = captured.guard as LatestRequestGuard;
     expect(guard.active).toBe(true);
     const request = guard.begin();

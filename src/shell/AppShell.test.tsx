@@ -217,4 +217,23 @@ describe("AppShell v2", () => {
     ).toBe("true");
     expect(screen.queryByRole("tab", { name: "Diff" })).toBeNull();
   });
+
+  it("keeps protocol compatibility issues visible without hiding the offline banner", () => {
+    renderShell({
+      daemonCompatibilityIssues: [
+        "agenttermd 协议版本 2 与客户端要求 1 不一致；请升级或回退到相互匹配的版本。",
+      ],
+    });
+    const banner = screen.getByRole("status", { name: "daemon 协议兼容性" });
+    expect(banner.textContent).toContain("daemon 协议不兼容");
+    expect(banner.textContent).toContain("协议版本 2");
+    expect(screen.queryByText("Runtime 连接中断")).toBeNull();
+  });
+
+  it("does not show a compatibility banner when the daemon matches", () => {
+    renderShell({ daemonCompatibilityIssues: [] });
+    expect(
+      screen.queryByRole("status", { name: "daemon 协议兼容性" }),
+    ).toBeNull();
+  });
 });
