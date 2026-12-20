@@ -261,10 +261,6 @@ impl Scheduler {
         Ok(saved)
     }
 
-    pub fn remove(&self, id: &str) -> Result<(), String> {
-        self.remove_scoped(id, true)
-    }
-
     /// Generic panel entry point: refuses Autopilot rules.
     pub fn remove_generic(&self, id: &str) -> Result<(), String> {
         self.remove_scoped(id, false)
@@ -287,10 +283,6 @@ impl Scheduler {
             return Err("定时任务不存在".into());
         }
         persist(&inner)
-    }
-
-    pub fn run_now(&self, id: &str) -> Result<ScheduledTask, String> {
-        self.run_now_scoped(id, true)
     }
 
     /// Generic panel entry point: refuses Autopilot rules.
@@ -1825,7 +1817,7 @@ mod tests {
     fn concurrent_manual_runs_are_rejected() {
         let scheduler = Scheduler::default();
         scheduler.lock().unwrap().running = true;
-        let error = scheduler.run_now("missing").unwrap_err();
+        let error = scheduler.run_now_scoped("missing", true).unwrap_err();
         assert!(error.contains("已有定时任务正在运行"), "{error}");
     }
 
@@ -1838,7 +1830,9 @@ mod tests {
         let scheduler = Scheduler::default();
         scheduler.lock().unwrap().tasks.push(task);
 
-        let error = scheduler.run_now("task-pending-run").unwrap_err();
+        let error = scheduler
+            .run_now_scoped("task-pending-run", true)
+            .unwrap_err();
         assert!(error.contains("尚未确认启用"), "{error}");
         // The refusal must not leave the scheduler stuck as running.
         assert!(!scheduler.lock().unwrap().running);
@@ -2233,7 +2227,7 @@ mod tests {
                 .unwrap()
                 .enabled
         );
-        scheduler.remove("task-autopilot").unwrap();
+        scheduler.remove_scoped("task-autopilot", true).unwrap();
         assert_eq!(scheduler.list().unwrap().len(), 1);
     }
 

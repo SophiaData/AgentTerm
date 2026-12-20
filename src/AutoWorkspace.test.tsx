@@ -34,8 +34,7 @@ function makeRule(overrides: Record<string, unknown> = {}) {
 }
 
 function countCalls(command: string): number {
-  return mocks.invoke.mock.calls.filter(([name]: [string]) => name === command)
-    .length;
+  return mocks.invoke.mock.calls.filter((call) => call[0] === command).length;
 }
 
 beforeEach(() => {
