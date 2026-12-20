@@ -76,6 +76,10 @@ impl SqliteBoardRepository {
         validate_lease(&connection, &worktree_id, run_id, lease_epoch, now, None)
     }
 
+    /// Same lookup as `assert_run_worktree_lease`, but the lease may already be
+    /// expired. Used only by the operator `workflow.pause` retry path: a
+    /// mismatched epoch, a lease now owned by another run, or a missing row is
+    /// still `StaleLease` (`ERR_STALE_LEASE`).
     pub fn assert_run_worktree_lease_allow_expired(
         &self,
         run_id: &str,
@@ -88,34 +92,7 @@ impl SqliteBoardRepository {
         let worktree_id = run
             .worktree_id
             .ok_or_else(|| RepositoryError::Invalid("工作流运行缺少 Worktree".into()))?;
-        connection
-            .query_row(
-                "SELECT worktree_id, issue_id, run_id, lease_epoch, owner_role,
-                        daemon_instance_id, child_pid, child_start_ts, acquired_at,
-                        heartbeat_at, expires_at FROM worktree_leases
-                 WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3",
-                params![worktree_id, run_id, lease_epoch],
-                read_lease_row,
-            )
-            .map_err(RepositoryError::from)
-    }
-
-    pub fn release_run_lease_if_present(
-        &self,
-        run_id: &str,
-        lease_epoch: u64,
-    ) -> Result<bool, RepositoryError> {
-        let mut connection = self.connection_guard()?;
-        let tx = write_transaction(&mut connection)?;
-        let changed = tx.execute(
-            "DELETE FROM worktree_leases WHERE run_id = ?1 AND lease_epoch = ?2",
-            params![run_id, lease_epoch],
-        )?;
-        if changed > 0 {
-            bump_revision(&tx)?;
-        }
-        tx.commit()?;
-        Ok(changed > 0)
+        read_lease_for_run_epoch(&connection, &worktree_id, run_id, lease_epoch)
     }
 
     /// Read-only precondition for the drive loop: the lease epoch must still be
@@ -567,6 +544,29 @@ pub(super) fn validate_lease(
         return Err(RepositoryError::StaleLease);
     }
     Ok(lease)
+}
+
+/// Reads the lease for exactly `(worktree_id, run_id, lease_epoch)` without
+/// checking `expires_at`. Missing or mismatched rows are `StaleLease`, so
+/// operator paths that allow an expired lease keep the `ERR_STALE_LEASE`
+/// contract for every other mismatch.
+pub(super) fn read_lease_for_run_epoch(
+    connection: &Connection,
+    worktree_id: &str,
+    run_id: &str,
+    lease_epoch: u64,
+) -> Result<WorktreeLease, RepositoryError> {
+    Ok(connection
+        .query_row(
+            "SELECT worktree_id, issue_id, run_id, lease_epoch, owner_role,
+                    daemon_instance_id, child_pid, child_start_ts, acquired_at,
+                    heartbeat_at, expires_at FROM worktree_leases
+             WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3",
+            params![worktree_id, run_id, lease_epoch],
+            read_lease_row,
+        )
+        .optional()?
+        .ok_or(RepositoryError::StaleLease)?)
 }
 
 pub(super) fn read_lease(

@@ -616,16 +616,18 @@ fn wait_worker_enforces_the_wall_clock_deadline() {
     };
     let child = crate::process::ManagedChild::spawn(&mut command).unwrap();
     let child = Arc::new(Mutex::new(child));
+    let key = crate::rpc::WorkerKey::new("timeout-test", 0, 0, crate::rpc::WorkerRole::Coder);
+    board.register_worker(key.clone(), Arc::clone(&child));
+    assert_eq!(board.runtime_status().unwrap().active_workers, 1);
     let started = Instant::now();
-    let result = super::wait_worker(
-        &board,
-        &crate::rpc::WorkerKey::new("timeout-test", 0, 0, crate::rpc::WorkerRole::Coder),
-        &child,
-        now_millis().saturating_sub(1),
-        None,
-    );
+    let result = super::wait_worker(&board, &key, &child, now_millis().saturating_sub(1), None);
     assert!(matches!(result, super::WorkerWait::TimedOut));
     assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(
+        board.runtime_status().unwrap().active_workers,
+        0,
+        "a timed-out worker is terminated and unregistered"
+    );
     board.shutdown();
 }
 

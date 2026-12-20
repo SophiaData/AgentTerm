@@ -109,7 +109,12 @@ fn ensure_run_project(
 ) -> Result<(), String> {
     let automation = automation_call::<BotCommsSnapshot>(
         agentterm_core::protocol::BOT_COMMS_LIST,
-        serde_json::to_value(BotCommsQuery::default()).map_err(|error| error.to_string())?,
+        serde_json::to_value(BotCommsQuery {
+            run_id: Some(run_id.to_owned()),
+            limit: Some(1),
+            ..BotCommsQuery::default()
+        })
+        .map_err(|error| error.to_string())?,
         "BotComms",
     )?;
     let run = automation

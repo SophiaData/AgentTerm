@@ -783,9 +783,11 @@ fn repository_error(error: RepositoryError) -> RpcError {
         RepositoryError::LeaseConflict => {
             protocol::error("CONFLICT", "Worktree 已被其他写者租约占用", false)
         }
-        RepositoryError::StaleLease => {
-            protocol::error("ERR_STALE_LEASE", "Worktree 租约 epoch 已过期", false)
-        }
+        RepositoryError::StaleLease => protocol::error(
+            protocol::ERR_STALE_LEASE,
+            "Worktree 租约 epoch 已过期",
+            false,
+        ),
         RepositoryError::Conflict(message) => protocol::error("CONFLICT", message, false),
         RepositoryError::StaleRevision => protocol::error(
             "STALE_REVISION",

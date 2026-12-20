@@ -283,9 +283,10 @@ impl BoardService {
     }
 
     /// Read-only lease precondition for `workflow.pause`. Worker termination
-    /// matches by run id prefix, so it would also terminate Workers registered
-    /// under a newer lease epoch. A missing run or a stale `(run_id, lease_epoch)`
-    /// must fail here, before any process is touched.
+    /// selects registered Workers by the typed `WorkerKey` (`run_id` plus an
+    /// integer `lease_epoch` upper bound), so a stale `(run_id, lease_epoch)`
+    /// must fail here, before any process is touched. A missing run is
+    /// `NOT_FOUND`; a missing, mismatched or expired lease is `ERR_STALE_LEASE`.
     fn assert_active_run_lease(&self, run_id: String, lease_epoch: u64) -> Result<(), RpcError> {
         self.execute(
             None,
@@ -351,12 +352,68 @@ impl BoardService {
         }
     }
 
+    /// Pause and release a retained lease that has already expired, once the
+    /// Workers of that run and epoch have been terminated.
+    fn pause_expired_workflow_and_release(
+        &self,
+        run_id: String,
+        lease_epoch: u64,
+        reason: String,
+    ) -> Result<WorkflowTransitionResult, RpcError> {
+        self.execute(
+            None,
+            ChangeKind::Workflow,
+            |result: &WorkflowTransitionResult| result.comms.clone(),
+            move |repository| {
+                repository.pause_expired_workflow_and_release(
+                    &run_id,
+                    lease_epoch,
+                    &reason,
+                    now_millis(),
+                )
+            },
+        )
+    }
+
+    /// Retained-lease pause after a failed Worker termination when the lease
+    /// has already expired: the run still becomes Paused and keeps the lease.
+    fn pause_expired_workflow_keeping_lease(
+        &self,
+        run_id: String,
+        lease_epoch: u64,
+    ) -> Result<(), RpcError> {
+        let result = self.execute(
+            None,
+            ChangeKind::Workflow,
+            |result: &WorkflowTransitionResult| result.comms.clone(),
+            move |repository| {
+                repository.pause_expired_workflow_keeping_lease(
+                    &run_id,
+                    lease_epoch,
+                    "WORKER_TERMINATION_FAILED",
+                    now_millis(),
+                )
+            },
+        );
+        if let Err(error) = &result {
+            eprintln!(
+                "AgentTerm pause-with-expired-retained-lease write failed: {} {}",
+                error.code, error.message
+            );
+        }
+        result.map(|_| ())
+    }
+
     /// Public `workflow.pause` RPC path. It first proves the caller still owns
-    /// the active lease for this run and epoch, then terminates every Worker of
-    /// the run, and only then pauses and releases the lease. When termination
-    /// fails the run is marked Paused but the lease is kept, so no second Worker
-    /// can enter the worktree while the old one is alive; retrying with the same
-    /// epoch completes the pause and releases the lease.
+    /// the active lease for this run and epoch, or that the retained lease of
+    /// exactly this `(run_id, lease_epoch)` has expired, then sends
+    /// termination to every Worker of the run, and only then pauses and
+    /// releases the lease. Success of termination means the termination signal
+    /// was delivered and the registration was removed; it does not wait for
+    /// the OS process to fully exit. When termination fails the run is marked
+    /// Paused but the lease is kept, so no second Worker can enter the worktree
+    /// while the old one is alive; retrying with the same epoch completes the
+    /// pause and releases the lease, also after that lease expired.
     pub(crate) fn pause_workflow_rpc(
         &self,
         run_id: String,
@@ -365,7 +422,7 @@ impl BoardService {
     ) -> Result<WorkflowTransitionResult, RpcError> {
         let expired = match self.assert_active_run_lease(run_id.clone(), lease_epoch) {
             Ok(()) => false,
-            Err(error) if error.code == "STALE_LEASE" => {
+            Err(error) if error.code == protocol::ERR_STALE_LEASE => {
                 let check_run_id = run_id.clone();
                 self.execute(
                     None,
@@ -382,25 +439,34 @@ impl BoardService {
             Err(error) => return Err(error),
         };
         if !self.terminate_run_workers_up_to(&run_id, lease_epoch) {
-            let keep_lease = self.pause_workflow_keeping_lease(run_id, lease_epoch);
+            let keep_lease = if expired {
+                self.pause_expired_workflow_keeping_lease(run_id, lease_epoch)
+            } else {
+                match self.pause_workflow_keeping_lease(run_id.clone(), lease_epoch) {
+                    // The lease expired while the termination attempt was
+                    // running: still record Paused with
+                    // WORKER_TERMINATION_FAILED and keep the lease row rather
+                    // than failing this retry with a stale-lease error.
+                    Err(error) if error.code == protocol::ERR_STALE_LEASE => {
+                        self.pause_expired_workflow_keeping_lease(run_id, lease_epoch)
+                    }
+                    result => result,
+                }
+            };
             return Err(self.worker_termination_failure(keep_lease));
         }
         if expired {
-            return self.execute(
-                None,
-                ChangeKind::Workflow,
-                |result: &WorkflowTransitionResult| result.comms.clone(),
-                move |repository| {
-                    repository.pause_expired_workflow_and_release(
-                        &run_id,
-                        lease_epoch,
-                        &reason,
-                        now_millis(),
-                    )
-                },
-            );
+            return self.pause_expired_workflow_and_release(run_id, lease_epoch, reason);
         }
-        self.pause_workflow(run_id, lease_epoch, reason)
+        match self.pause_workflow(run_id.clone(), lease_epoch, reason.clone()) {
+            // The lease can expire between the precheck and this pause after
+            // the Workers were already terminated. Take the same expired-lease
+            // release path instead of leaving the run stuck.
+            Err(error) if error.code == protocol::ERR_STALE_LEASE => {
+                self.pause_expired_workflow_and_release(run_id, lease_epoch, reason)
+            }
+            result => result,
+        }
     }
 
     pub fn set_bot_comm_policy(
@@ -589,6 +655,10 @@ impl BoardService {
     /// Workers; a concurrent approve/interject can bump the run to E+1 and
     /// register a new Worker in between. Matching by run id alone would kill
     /// that new Worker.
+    ///
+    /// `true` means the termination signal was delivered (or the Worker was
+    /// already observed exiting) for every matching Worker and their
+    /// registrations were removed; it does not wait for the OS process to exit.
     pub(super) fn terminate_run_workers_up_to(&self, run_id: &str, lease_epoch: u64) -> bool {
         let workers = {
             let registry = self

@@ -42,6 +42,9 @@ export type RulePending = "toggle" | "dry-run";
 /** Most automation runs read for the last-run summary lookup. */
 export const AUTOPILOT_RUN_LOOKUP_LIMIT = 200;
 
+/** Coalesces the three-way reload bursts caused by workflow/scheduled events. */
+export const EVENT_RELOAD_DEBOUNCE_MS = 120;
+
 export function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
@@ -152,12 +155,21 @@ export function useAutopilotRules() {
       void loadBoardTasks();
       void loadWorkflowRuns();
     };
+    let reloadTimer: number | null = null;
+    const scheduleReload = () => {
+      if (disposed) return;
+      if (reloadTimer !== null) window.clearTimeout(reloadTimer);
+      reloadTimer = window.setTimeout(() => {
+        reloadTimer = null;
+        reload();
+      }, EVENT_RELOAD_DEBOUNCE_MS);
+    };
     void load();
     void loadBoardTasks();
     void loadWorkflowRuns();
     const timer = window.setInterval(() => void load(), 15000);
     for (const eventName of ["workflow:changed", "scheduled-tasks-changed"]) {
-      void listen(eventName, reload)
+      void listen(eventName, scheduleReload)
         .then((stop) => {
           if (disposed) stop();
           else unlisten.push(stop);
@@ -170,6 +182,8 @@ export function useAutopilotRules() {
       loadSeqRef.current += 1;
       boardTasksSeqRef.current += 1;
       workflowRunsSeqRef.current += 1;
+      if (reloadTimer !== null) window.clearTimeout(reloadTimer);
+      reloadTimer = null;
       for (const stop of unlisten) stop();
       window.clearInterval(timer);
     };

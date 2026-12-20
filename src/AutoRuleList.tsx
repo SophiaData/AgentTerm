@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Project } from "./projects/types";
 import type { WorkflowRun } from "./board/botCommsTypes";
 import {
@@ -59,6 +59,12 @@ export default function AutoRuleList({
   )
     ? projectFilter
     : "";
+  useEffect(() => {
+    // The selected project disappeared (removed or reloaded with a new rule
+    // list): clear the stale selection so it cannot silently re-apply if that
+    // project shows up again later.
+    if (effectiveFilter === "" && projectFilter !== "") setProjectFilter("");
+  }, [effectiveFilter, projectFilter]);
   const visibleRules = effectiveFilter
     ? rules.filter((rule) => rule.projectId === effectiveFilter)
     : rules;

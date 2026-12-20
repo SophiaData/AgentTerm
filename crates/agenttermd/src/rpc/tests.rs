@@ -962,6 +962,334 @@ fn workflow_pause_refuses_to_release_the_lease_when_a_worker_cannot_be_terminate
 }
 
 #[test]
+fn workflow_pause_releases_an_expired_retained_lease_for_the_same_epoch() {
+    let (board, run_id, lease_epoch, worktree_id) = pause_test_run("pause-expired-retry");
+    let kept = board
+        .repository
+        .lock()
+        .unwrap()
+        .pause_workflow_keeping_lease(
+            &run_id,
+            lease_epoch,
+            "WORKER_TERMINATION_FAILED",
+            super::now_millis(),
+        )
+        .unwrap();
+    assert_eq!(kept.run.status, WorkflowRunStatus::Paused);
+    assert_eq!(kept.lease.lease_epoch, lease_epoch);
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .heartbeat_worktree_lease(&worktree_id, &run_id, lease_epoch, 0, 0)
+        .expect("a zero-second heartbeat leaves the retained lease expired");
+
+    let before = board
+        .list_bot_comms(BotCommsQuery {
+            run_id: Some(run_id.clone()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    let retained = before
+        .leases
+        .iter()
+        .find(|lease| lease.run_id == run_id && lease.lease_epoch == lease_epoch)
+        .expect("the expired retained lease is still reported before the retry");
+    assert!(
+        retained.expires_at <= super::now_millis(),
+        "the retained lease must be expired for this test: {retained:?}"
+    );
+
+    let retried = board_request(
+        &board,
+        protocol::WORKFLOW_PAUSE,
+        json!({
+            "runId": run_id,
+            "leaseEpoch": lease_epoch,
+            "reason": "OPERATOR_RETRY_RELEASE_LEASE"
+        }),
+    );
+    assert!(retried.error.is_none(), "{:?}", retried.error);
+    let result = retried
+        .result
+        .expect("the same-epoch retry returns a transition");
+    assert_eq!(result["kind"], "WorkflowPaused");
+
+    let after = board
+        .list_bot_comms(BotCommsQuery {
+            run_id: Some(run_id.clone()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert!(
+        after.leases.iter().all(|lease| lease.run_id != run_id),
+        "the expired retained lease must be released after the same-epoch retry: {:?}",
+        after.leases
+    );
+    let run = after
+        .runs
+        .iter()
+        .find(|run| run.id == run_id)
+        .expect("the run is still listed");
+    assert_eq!(run.status, WorkflowRunStatus::Paused);
+    assert_eq!(
+        run.pause_reason.as_deref(),
+        Some("OPERATOR_RETRY_RELEASE_LEASE")
+    );
+    board.shutdown();
+}
+
+#[test]
+fn workflow_pause_rejects_a_mismatched_or_taken_over_lease_after_expiry() {
+    let (board, run_id, lease_epoch, worktree_id) = pause_test_run("pause-expired-stale");
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .pause_workflow_keeping_lease(
+            &run_id,
+            lease_epoch,
+            "WORKER_TERMINATION_FAILED",
+            super::now_millis(),
+        )
+        .unwrap();
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .heartbeat_worktree_lease(&worktree_id, &run_id, lease_epoch, 0, 0)
+        .unwrap();
+
+    let wrong_epoch = board_request(
+        &board,
+        protocol::WORKFLOW_PAUSE,
+        json!({
+            "runId": run_id,
+            "leaseEpoch": lease_epoch + 1,
+            "reason": "OPERATOR_RETRY_RELEASE_LEASE"
+        }),
+    );
+    assert_eq!(
+        wrong_epoch
+            .error
+            .expect("a different epoch must be rejected")
+            .code,
+        "ERR_STALE_LEASE"
+    );
+    let snapshot = board
+        .list_bot_comms(BotCommsQuery {
+            run_id: Some(run_id.clone()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert!(
+        snapshot
+            .leases
+            .iter()
+            .any(|lease| lease.run_id == run_id && lease.lease_epoch == lease_epoch),
+        "rejecting a wrong epoch must not delete the expired retained lease"
+    );
+    assert_eq!(snapshot.runs[0].status, WorkflowRunStatus::Paused);
+    assert_eq!(
+        snapshot.runs[0].pause_reason.as_deref(),
+        Some("WORKER_TERMINATION_FAILED")
+    );
+
+    // Another run takes over the same worktree after the retained lease expired.
+    let takeover = board
+        .repository
+        .lock()
+        .unwrap()
+        .dispatch_workflow(&WorkflowDispatch {
+            run_id: "run-takeover".into(),
+            issue_id: "issue-takeover".into(),
+            task_id: "task-pause-expired-stale".into(),
+            worktree_id: worktree_id.clone(),
+            daemon_instance_id: "daemon-test".into(),
+            budgets: agentterm_core::automation::WorkflowBudgets::default(),
+            initial_instruction: None,
+            child_pid: None,
+            child_start_ts: None,
+            now: super::now_millis(),
+        })
+        .unwrap();
+    assert!(takeover.created);
+    let takeover_epoch = takeover.lease.lease_epoch;
+    assert!(takeover_epoch > lease_epoch);
+
+    let stale_run = board_request(
+        &board,
+        protocol::WORKFLOW_PAUSE,
+        json!({
+            "runId": run_id,
+            "leaseEpoch": lease_epoch,
+            "reason": "OPERATOR_RETRY_RELEASE_LEASE"
+        }),
+    );
+    assert_eq!(
+        stale_run
+            .error
+            .expect("an old run must not release another run's lease")
+            .code,
+        "ERR_STALE_LEASE"
+    );
+    let old_view = board
+        .list_bot_comms(BotCommsQuery {
+            run_id: Some(run_id.clone()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert!(
+        old_view.leases.is_empty(),
+        "the old run no longer owns a lease: {:?}",
+        old_view.leases
+    );
+    assert_eq!(old_view.runs[0].status, WorkflowRunStatus::Paused);
+    assert_eq!(
+        old_view.runs[0].pause_reason.as_deref(),
+        Some("WORKER_TERMINATION_FAILED")
+    );
+    let takeover_view = board
+        .list_bot_comms(BotCommsQuery {
+            run_id: Some("run-takeover".into()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert_eq!(takeover_view.runs.len(), 1);
+    assert_eq!(takeover_view.runs[0].status, WorkflowRunStatus::Running);
+    assert_eq!(takeover_view.leases.len(), 1);
+    assert_eq!(takeover_view.leases[0].run_id, "run-takeover");
+    assert_eq!(takeover_view.leases[0].lease_epoch, takeover_epoch);
+    board.shutdown();
+}
+
+#[test]
+fn list_bot_comms_reports_run_truncation_and_honours_run_filters() {
+    let (board, first_run_id, _first_epoch, worktree_id) = pause_test_run("comms-window");
+    let base_now = super::now_millis().saturating_add(60_000);
+    for index in 0..205_u64 {
+        let run_id = format!("run-window-{index:03}");
+        let dispatched = board
+            .repository
+            .lock()
+            .unwrap()
+            .dispatch_workflow(&WorkflowDispatch {
+                run_id: run_id.clone(),
+                issue_id: format!("issue-window-{index:03}"),
+                task_id: "task-comms-window".into(),
+                worktree_id: worktree_id.clone(),
+                daemon_instance_id: "daemon-test".into(),
+                budgets: agentterm_core::automation::WorkflowBudgets::default(),
+                initial_instruction: None,
+                child_pid: None,
+                child_start_ts: None,
+                now: base_now + index * 40_000,
+            })
+            .unwrap();
+        assert!(dispatched.created, "{run_id}");
+    }
+    // 206 runs exist; the default limit of 200 hides the first run and
+    // run-window-000..004.
+    let hidden_oldest = "run-window-004".to_string();
+
+    let page = board.list_bot_comms(BotCommsQuery::default()).unwrap();
+    assert!(
+        page.runs_truncated,
+        "206 runs with limit 200 must be flagged"
+    );
+    assert_eq!(page.runs.len(), 200);
+    assert_eq!(page.runs[0].id, "run-window-204");
+    assert!(page.runs.iter().all(|run| run.id != hidden_oldest));
+    assert!(page.runs.iter().all(|run| run.id != first_run_id));
+
+    let exact = board
+        .list_bot_comms(BotCommsQuery {
+            run_id: Some(hidden_oldest.clone()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert_eq!(exact.runs.len(), 1);
+    assert_eq!(exact.runs[0].id, hidden_oldest);
+    assert!(!exact.runs_truncated);
+
+    let by_issue = board
+        .list_bot_comms(BotCommsQuery {
+            issue_id: Some("issue-window-004".into()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert_eq!(by_issue.runs.len(), 1);
+    assert_eq!(by_issue.runs[0].id, hidden_oldest);
+
+    // A second worktree acquires a newer lease; list_bot_comms orders leases
+    // by acquired_at DESC and still applies the run/issue filters.
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .attach_worktree(&WorktreeRecord {
+            id: "worktree-comms-window-b".into(),
+            task_id: "task-comms-window".into(),
+            path: "/tmp/comms-window-b".into(),
+            branch: "comms-window-b".into(),
+            writer_lease_id: None,
+            archived: false,
+        })
+        .unwrap();
+    let secondary = board
+        .repository
+        .lock()
+        .unwrap()
+        .dispatch_workflow(&WorkflowDispatch {
+            run_id: "run-secondary".into(),
+            issue_id: "issue-secondary".into(),
+            task_id: "task-comms-window".into(),
+            worktree_id: "worktree-comms-window-b".into(),
+            daemon_instance_id: "daemon-test".into(),
+            budgets: agentterm_core::automation::WorkflowBudgets::default(),
+            initial_instruction: None,
+            child_pid: None,
+            child_start_ts: None,
+            now: base_now + 300 * 40_000,
+        })
+        .unwrap();
+    assert!(secondary.created);
+
+    let all = board.list_bot_comms(BotCommsQuery::default()).unwrap();
+    assert_eq!(all.leases.len(), 2, "{:?}", all.leases);
+    assert_eq!(
+        all.leases[0].run_id, "run-secondary",
+        "newest acquired_at first: {:?}",
+        all.leases
+    );
+    assert_eq!(all.leases[1].run_id, "run-window-204");
+    assert!(all.leases[0].acquired_at >= all.leases[1].acquired_at);
+
+    let filtered_by_issue = board
+        .list_bot_comms(BotCommsQuery {
+            issue_id: Some("issue-secondary".into()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert_eq!(filtered_by_issue.leases.len(), 1);
+    assert_eq!(filtered_by_issue.leases[0].run_id, "run-secondary");
+    assert_eq!(filtered_by_issue.runs.len(), 1);
+    assert_eq!(filtered_by_issue.runs[0].id, "run-secondary");
+
+    let filtered_by_run = board
+        .list_bot_comms(BotCommsQuery {
+            run_id: Some("run-window-204".into()),
+            ..BotCommsQuery::default()
+        })
+        .unwrap();
+    assert_eq!(filtered_by_run.leases.len(), 1);
+    assert_eq!(filtered_by_run.leases[0].run_id, "run-window-204");
+    assert_eq!(filtered_by_run.runs.len(), 1);
+    assert_eq!(filtered_by_run.runs[0].id, "run-window-204");
+    board.shutdown();
+}
+
+#[test]
 fn workflow_pause_with_stale_lease_epoch_does_not_terminate_new_epoch_workers() {
     let (board, run_id, old_epoch, worktree_id) = pause_test_run("pause-stale-epoch");
     let interjected = board_request(

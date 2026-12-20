@@ -299,6 +299,32 @@ impl SqliteBoardRepository {
         reason: &str,
         now: u64,
     ) -> Result<WorkflowTransitionResult, RepositoryError> {
+        self.pause_workflow_keeping_lease_transition(run_id, lease_epoch, reason, now, false)
+    }
+
+    /// Operator-retry variant of `pause_workflow_keeping_lease` that also
+    /// accepts an already expired lease. A failed Worker termination must still
+    /// leave the run Paused, and the lease row must stay (not be released) so
+    /// the operator keeps seeing the retained-lease warning until a later retry
+    /// terminates the old Worker and releases the lease.
+    pub fn pause_expired_workflow_keeping_lease(
+        &self,
+        run_id: &str,
+        lease_epoch: u64,
+        reason: &str,
+        now: u64,
+    ) -> Result<WorkflowTransitionResult, RepositoryError> {
+        self.pause_workflow_keeping_lease_transition(run_id, lease_epoch, reason, now, true)
+    }
+
+    fn pause_workflow_keeping_lease_transition(
+        &self,
+        run_id: &str,
+        lease_epoch: u64,
+        reason: &str,
+        now: u64,
+        allow_expired: bool,
+    ) -> Result<WorkflowTransitionResult, RepositoryError> {
         validate_nonempty(run_id, "run_id")?;
         validate_nonempty(reason, "reason")?;
         let mut connection = self.connection_guard()?;
@@ -309,7 +335,11 @@ impl SqliteBoardRepository {
             .worktree_id
             .clone()
             .ok_or_else(|| RepositoryError::Invalid("工作流运行缺少 Worktree".into()))?;
-        let lease = validate_lease(&tx, &worktree_id, run_id, lease_epoch, now, None)?;
+        let lease = if allow_expired {
+            read_lease_for_run_epoch(&tx, &worktree_id, run_id, lease_epoch)?
+        } else {
+            validate_lease(&tx, &worktree_id, run_id, lease_epoch, now, None)?
+        };
         run.status = WorkflowRunStatus::Paused;
         run.pause_reason = Some(reason.to_owned());
         run.updated_at = now;
@@ -340,6 +370,10 @@ impl SqliteBoardRepository {
         })
     }
 
+    /// Operator retry for a retained lease that has already expired: the
+    /// Workers were terminated, so the run may be paused and the stale lease
+    /// row released. A missing row, a mismatched epoch or a lease now owned by
+    /// another run is `StaleLease` (`ERR_STALE_LEASE`).
     pub fn pause_expired_workflow_and_release(
         &self,
         run_id: &str,
@@ -348,6 +382,7 @@ impl SqliteBoardRepository {
         now: u64,
     ) -> Result<WorkflowTransitionResult, RepositoryError> {
         validate_nonempty(run_id, "run_id")?;
+        validate_nonempty(reason, "reason")?;
         let mut connection = self.connection_guard()?;
         let tx = write_transaction(&mut connection)?;
         let mut run = read_run(&tx, run_id)?
@@ -356,25 +391,26 @@ impl SqliteBoardRepository {
             .worktree_id
             .clone()
             .ok_or_else(|| RepositoryError::Invalid("工作流运行缺少 Worktree".into()))?;
-        let lease = tx.query_row(
-            "SELECT worktree_id, issue_id, run_id, lease_epoch, owner_role, daemon_instance_id,
-                    child_pid, child_start_ts, acquired_at, heartbeat_at, expires_at
-             FROM worktree_leases WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3",
-            params![worktree_id, run_id, lease_epoch],
-            read_lease_row,
-        )?;
+        let lease = read_lease_for_run_epoch(&tx, &worktree_id, run_id, lease_epoch)?;
         run.status = WorkflowRunStatus::Paused;
         run.pause_reason = Some(reason.to_owned());
         run.updated_at = now;
         update_run(&tx, &run)?;
-        tx.execute("DELETE FROM worktree_leases WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3", params![lease.worktree_id, run_id, lease_epoch])?;
+        tx.execute(
+            "DELETE FROM worktree_leases WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3",
+            params![lease.worktree_id, run_id, lease_epoch],
+        )?;
         let comm = insert_bot_comm(
             &tx,
             system_comm(
                 &run,
                 "HUMAN",
                 &format!("pause:{reason}:{}:{}", run.id, lease.lease_epoch),
-                serde_json::json!({"kind":"workflow_paused","reason":reason,"leaseReleased":true}),
+                serde_json::json!({
+                    "kind": "workflow_paused",
+                    "reason": reason,
+                    "leaseReleased": true
+                }),
                 now,
             ),
         )?
@@ -915,15 +951,32 @@ impl SqliteBoardRepository {
             })
             .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())?;
         let run_limit = limit.saturating_add(1);
-        let mut run_statement = connection.prepare(
+        let mut run_sql = String::from(
             "SELECT id, issue_id, task_id, worktree_id, status, current_loop, max_loops,
                     current_turns, max_turns, max_wall_secs, started_at, updated_at,
                     last_diff_sha, pause_reason, consecutive_nonzero_exits, noop_diff_count,
                     decision_repair_attempts
-             FROM workflow_runs ORDER BY updated_at DESC, id DESC LIMIT ?1",
-        )?;
+             FROM workflow_runs",
+        );
+        let mut run_values = Vec::<SqlValue>::new();
+        let mut run_clauses = Vec::new();
+        if let Some(run_id) = &query.run_id {
+            run_clauses.push("id = ?");
+            run_values.push(SqlValue::Text(run_id.clone()));
+        }
+        if let Some(issue_id) = &query.issue_id {
+            run_clauses.push("issue_id = ?");
+            run_values.push(SqlValue::Text(issue_id.clone()));
+        }
+        if !run_clauses.is_empty() {
+            run_sql.push_str(" WHERE ");
+            run_sql.push_str(&run_clauses.join(" AND "));
+        }
+        run_sql.push_str(" ORDER BY updated_at DESC, id DESC LIMIT ?");
+        run_values.push(SqlValue::Integer(run_limit as i64));
+        let mut run_statement = connection.prepare(&run_sql)?;
         let runs = run_statement
-            .query_map(params![run_limit as i64], read_run_row)?
+            .query_map(params_from_iter(run_values), read_run_row)?
             .collect::<Result<Vec<_>, _>>()?;
         let runs_truncated = runs.len() > limit as usize;
         let runs = runs.into_iter().take(limit as usize).collect::<Vec<_>>();
