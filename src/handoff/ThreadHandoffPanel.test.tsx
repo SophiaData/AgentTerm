@@ -136,6 +136,12 @@ describe("ThreadHandoffPanel", () => {
 
   it("reports a copy failure without claiming the summary was copied", async () => {
     mocks.writeText.mockRejectedValue(new Error("clipboard denied"));
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: vi.fn().mockRejectedValue(new Error("browser denied")),
+      },
+      configurable: true,
+    });
     render(<ThreadHandoffPanel runs={[{ id: "run-1", status: "RUNNING" }]} />);
     fireEvent.click(
       screen.getByRole("button", { name: "展开 Thread Handoff" }),
