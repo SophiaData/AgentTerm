@@ -128,6 +128,9 @@ impl BoardService {
         self.emit_runtime_change();
     }
 
+    /// Removes a Worker registration unconditionally. Only the RPC test cleanup
+    /// uses this; production stops go through `unregister_worker_if_same`.
+    #[cfg(test)]
     pub(crate) fn unregister_worker(&self, key: &WorkerKey) {
         let removed = self
             .workers
