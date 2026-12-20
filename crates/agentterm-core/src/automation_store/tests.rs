@@ -66,6 +66,7 @@ impl Fixture {
                     max_loops: macro_loops,
                     ..Default::default()
                 },
+                initial_instruction: None,
                 child_pid: None,
                 child_start_ts: None,
                 now,
@@ -487,6 +488,7 @@ fn max_loops_is_bounded_for_server_dispatch() {
                     max_loops,
                     ..Default::default()
                 },
+                initial_instruction: None,
                 child_pid: None,
                 child_start_ts: None,
                 now: 1_000,
@@ -995,6 +997,7 @@ fn wall_budget_is_checked_before_dispatching_the_next_coder_loop() {
                 max_turns: 8,
                 max_wall_secs: 10,
             },
+            initial_instruction: None,
             child_pid: None,
             child_start_ts: None,
             now: 1_000,
@@ -1226,6 +1229,7 @@ fn thread_handoff_list_filters_kind_before_sql_limit() {
         .list_thread_handoffs(&ThreadHandoffQuery {
             run_id: None,
             limit: None,
+            project_ids: None,
         })
         .unwrap();
     assert_eq!(all.items.len(), 1);
@@ -1235,10 +1239,172 @@ fn thread_handoff_list_filters_kind_before_sql_limit() {
         .list_thread_handoffs(&ThreadHandoffQuery {
             run_id: Some(run_id),
             limit: None,
+            project_ids: None,
         })
         .unwrap();
     assert_eq!(by_run.items.len(), 1);
     assert_eq!(by_run.items[0].handoff_id, handoff.handoff_id);
+}
+
+#[test]
+fn thread_handoff_list_applies_project_scope_before_sql_limit() {
+    let fixture = Fixture::new("thread-handoff-project-scope");
+    let first = fixture.dispatch("daemon-a", 3, 1_000);
+    let first_request = ThreadHandoffRequest {
+        run_id: first.run.id.clone(),
+        from_actor: "CODER".into(),
+        to_actor: "NEXT_THREAD".into(),
+        goal: "项目一交接".into(),
+        constraints: Vec::new(),
+        idempotency_key: "project-one-handoff".into(),
+        now: 2_000,
+    };
+    let (first_handoff, _) = fixture
+        .repository
+        .create_thread_handoff(&first_request)
+        .unwrap();
+
+    fixture
+        .repository
+        .create_task(&BoardTask {
+            id: "task-2".into(),
+            project_id: "project-2".into(),
+            title: "另一个项目".into(),
+            status: BoardStatus::Todo,
+            max_review_rounds: 3,
+            review_round: 0,
+            human_approved: false,
+            active_attempt_id: None,
+            writer_lease_id: None,
+            created_at: 1,
+            updated_at: 1,
+        })
+        .unwrap();
+    fixture
+        .repository
+        .attach_worktree(&WorktreeRecord {
+            id: "worktree-2".into(),
+            task_id: "task-2".into(),
+            path: fixture
+                ._directory
+                .join("worktree-2")
+                .to_string_lossy()
+                .into_owned(),
+            branch: "agentterm/task-2".into(),
+            writer_lease_id: None,
+            archived: false,
+        })
+        .unwrap();
+    let second = fixture
+        .repository
+        .dispatch_workflow(&WorkflowDispatch {
+            run_id: String::new(),
+            issue_id: "issue-2".into(),
+            task_id: "task-2".into(),
+            worktree_id: "worktree-2".into(),
+            daemon_instance_id: "daemon-a".into(),
+            budgets: crate::automation::WorkflowBudgets::default(),
+            initial_instruction: None,
+            child_pid: None,
+            child_start_ts: None,
+            now: 3_000,
+        })
+        .unwrap();
+    assert!(second.created);
+    for index in 0..55_u32 {
+        let request = ThreadHandoffRequest {
+            run_id: second.run.id.clone(),
+            from_actor: "CODER".into(),
+            to_actor: "NEXT_THREAD".into(),
+            goal: format!("项目二交接 {index}"),
+            constraints: Vec::new(),
+            idempotency_key: format!("project-two-handoff-{index:02}"),
+            now: 10_000 + u64::from(index),
+        };
+        fixture.repository.create_thread_handoff(&request).unwrap();
+    }
+
+    // 55 newer foreign handoffs would have filled the global LIMIT 50 window
+    // before the old post-query filter ran.
+    let unscoped = fixture
+        .repository
+        .list_thread_handoffs(&ThreadHandoffQuery::default())
+        .unwrap();
+    assert_eq!(unscoped.items.len(), 50);
+    assert!(
+        unscoped
+            .items
+            .iter()
+            .all(|item| item.run_id == second.run.id)
+    );
+
+    let scoped = fixture
+        .repository
+        .list_thread_handoffs(&ThreadHandoffQuery {
+            run_id: None,
+            limit: None,
+            project_ids: Some(vec!["project-1".into()]),
+        })
+        .unwrap();
+    assert_eq!(scoped.items.len(), 1);
+    assert_eq!(scoped.items[0].handoff_id, first_handoff.handoff_id);
+
+    let trimmed_run = fixture
+        .repository
+        .list_thread_handoffs(&ThreadHandoffQuery {
+            run_id: Some(format!("  {}  ", first.run.id)),
+            limit: None,
+            project_ids: Some(vec!["project-1".into()]),
+        })
+        .unwrap();
+    assert_eq!(trimmed_run.items.len(), 1);
+    assert_eq!(trimmed_run.items[0].run_id, first.run.id);
+
+    let limited_second = fixture
+        .repository
+        .list_thread_handoffs(&ThreadHandoffQuery {
+            run_id: None,
+            limit: Some(2),
+            project_ids: Some(vec!["project-2".into()]),
+        })
+        .unwrap();
+    assert_eq!(limited_second.items.len(), 2);
+    assert!(
+        limited_second
+            .items
+            .iter()
+            .all(|item| item.run_id == second.run.id)
+    );
+
+    let combined = fixture
+        .repository
+        .list_thread_handoffs(&ThreadHandoffQuery {
+            run_id: None,
+            limit: None,
+            project_ids: Some(vec!["project-1".into(), "project-2".into()]),
+        })
+        .unwrap();
+    assert_eq!(combined.items.len(), 50);
+
+    let empty_scope = fixture
+        .repository
+        .list_thread_handoffs(&ThreadHandoffQuery {
+            run_id: None,
+            limit: None,
+            project_ids: Some(Vec::new()),
+        })
+        .unwrap();
+    assert!(empty_scope.items.is_empty());
+
+    let wrong_scope = fixture
+        .repository
+        .list_thread_handoffs(&ThreadHandoffQuery {
+            run_id: Some(first.run.id.clone()),
+            limit: None,
+            project_ids: Some(vec!["project-2".into()]),
+        })
+        .unwrap();
+    assert!(wrong_scope.items.is_empty());
 }
 
 #[test]
@@ -1297,6 +1463,7 @@ fn thread_handoff_uses_checkpoint_review_and_idempotency() {
         .list_thread_handoffs(&ThreadHandoffQuery {
             run_id: Some(dispatch.run.id.clone()),
             limit: None,
+            project_ids: None,
         })
         .unwrap();
     assert_eq!(listed.items.len(), 1);

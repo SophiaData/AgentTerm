@@ -4,7 +4,14 @@ use tauri::State;
 use crate::projects::ProjectStore;
 use crate::scheduled_tasks::{
     AutopilotPayload, ScheduleSpec, ScheduledRun, ScheduledTask, ScheduledTaskDraft, Scheduler,
+    select_autopilot_target,
 };
+
+pub(crate) const AUTOPILOT_MAX_LOOPS_LIMIT: u32 = 8;
+pub(crate) const AUTOPILOT_MAX_WALL_SECS_MIN: u64 = 60;
+pub(crate) const AUTOPILOT_MAX_WALL_SECS_LIMIT: u64 = 10_800;
+/// The per-run turn budget the scheduler always dispatches with.
+pub(crate) const AUTOPILOT_MAX_TURNS: u32 = 8;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -34,6 +41,10 @@ pub struct AutopilotRule {
     pub next_run_at_ms: u64,
     pub last_run: Option<ScheduledRun>,
     pub last_idempotency_key: Option<String>,
+    /// Present only when the stored rule cannot be parsed. The entry stays
+    /// visible so it can be edited and repaired instead of breaking the list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -44,23 +55,56 @@ pub struct AutopilotDryRun {
     pub summary: String,
 }
 
+/// Budgets and single-writer concurrency are re-checked wherever a rule is
+/// accepted or executed, not only in the panel form.
+pub(crate) fn validate_rule_budget(
+    max_loops: u32,
+    max_wall_secs: u64,
+    concurrency_limit: usize,
+) -> Result<(), String> {
+    if concurrency_limit != 1 {
+        return Err("当前单写者调度器只允许并发上限为 1".into());
+    }
+    if !(1..=AUTOPILOT_MAX_LOOPS_LIMIT).contains(&max_loops) {
+        return Err(format!(
+            "max_loops 需在 1 到 {AUTOPILOT_MAX_LOOPS_LIMIT} 之间"
+        ));
+    }
+    if !(AUTOPILOT_MAX_WALL_SECS_MIN..=AUTOPILOT_MAX_WALL_SECS_LIMIT).contains(&max_wall_secs) {
+        return Err(format!(
+            "max_wall_secs 需在 {AUTOPILOT_MAX_WALL_SECS_MIN} 到 {AUTOPILOT_MAX_WALL_SECS_LIMIT} 之间"
+        ));
+    }
+    Ok(())
+}
+
 fn payload(task: &ScheduledTask) -> Result<AutopilotPayload, String> {
-    if task.tool_id != "autopilot" {
+    if task.tool_id != crate::scheduled_tasks::AUTOPILOT_TOOL_ID {
         return Err("不是 Autopilot 规则".into());
     }
     serde_json::from_str(&task.prompt).map_err(|error| format!("Autopilot 规则无效：{error}"))
+}
+
+/// Reads the idempotency key the scheduler appends to a dispatched run's
+/// output. Takes the last marker and the whole following token, so extra log
+/// lines before it or punctuation after it do not change the result.
+pub(crate) fn idempotency_key_from_output(output: &str) -> Option<String> {
+    const MARKER: &str = "idempotencyKey=";
+    let start = output.rfind(MARKER)? + MARKER.len();
+    let token: String = output[start..]
+        .chars()
+        .take_while(|ch| !ch.is_whitespace() && !"，。；,;".contains(*ch))
+        .collect();
+    (!token.is_empty()).then_some(token)
 }
 
 fn to_rule(task: ScheduledTask) -> Result<AutopilotRule, String> {
     let data = payload(&task)?;
     let schedule = task.schedule.clone().ok_or("Autopilot 规则缺少 schedule")?;
     let last_run = task.runs.first().cloned();
-    let last_idempotency_key = last_run.as_ref().and_then(|run| {
-        run.output
-            .split("idempotencyKey=")
-            .nth(1)
-            .map(str::to_owned)
-    });
+    let last_idempotency_key = last_run
+        .as_ref()
+        .and_then(|run| idempotency_key_from_output(&run.output));
     Ok(AutopilotRule {
         id: task.id,
         name: task.name,
@@ -74,19 +118,42 @@ fn to_rule(task: ScheduledTask) -> Result<AutopilotRule, String> {
         next_run_at_ms: task.next_run_at_ms,
         last_run,
         last_idempotency_key,
+        error: None,
     })
 }
 
+/// Placeholder view for one unreadable rule; other rules still list normally.
+fn corrupt_rule(task: ScheduledTask, error: String) -> AutopilotRule {
+    let schedule = task.schedule.clone().unwrap_or(ScheduleSpec::Interval {
+        minutes: task.interval_minutes.max(1),
+    });
+    let last_run = task.runs.first().cloned();
+    let last_idempotency_key = last_run
+        .as_ref()
+        .and_then(|run| idempotency_key_from_output(&run.output));
+    AutopilotRule {
+        id: task.id,
+        name: task.name,
+        project_id: task.project_path,
+        schedule,
+        prompt: String::new(),
+        max_loops: agentterm_core::automation::DEFAULT_MAX_LOOPS,
+        max_wall_secs: agentterm_core::automation::DEFAULT_MAX_WALL_SECS,
+        concurrency_limit: 1,
+        enabled: task.enabled,
+        next_run_at_ms: task.next_run_at_ms,
+        last_run,
+        last_idempotency_key,
+        error: Some(error),
+    }
+}
+
 fn make_draft(draft: AutopilotRuleDraft) -> Result<ScheduledTaskDraft, String> {
-    if draft.concurrency_limit != 1 {
-        return Err("当前单写者调度器只允许并发上限为 1".into());
-    }
-    if !(1..=8).contains(&draft.max_loops) {
-        return Err("max_loops 需在 1 到 8 之间".into());
-    }
-    if !(60..=10_800).contains(&draft.max_wall_secs) {
-        return Err("max_wall_secs 需在 60 到 10800 之间".into());
-    }
+    validate_rule_budget(
+        draft.max_loops,
+        draft.max_wall_secs,
+        draft.concurrency_limit,
+    )?;
     let payload = AutopilotPayload {
         project_id: draft.project_id.clone(),
         prompt: draft.prompt,
@@ -97,7 +164,7 @@ fn make_draft(draft: AutopilotRuleDraft) -> Result<ScheduledTaskDraft, String> {
     Ok(ScheduledTaskDraft {
         name: draft.name,
         project_path: draft.project_id,
-        tool_id: "autopilot".into(),
+        tool_id: crate::scheduled_tasks::AUTOPILOT_TOOL_ID.into(),
         model: None,
         prompt: serde_json::to_string(&payload).map_err(|error| error.to_string())?,
         schedule: draft.schedule,
@@ -108,22 +175,121 @@ fn make_draft(draft: AutopilotRuleDraft) -> Result<ScheduledTaskDraft, String> {
     })
 }
 
+/// Existence + tool scope only. The stored payload may be corrupt; editing the
+/// rule is how an operator repairs it, so update must not depend on it.
 fn find_rule(state: &Scheduler, id: &str) -> Result<ScheduledTask, String> {
     state
         .list()?
         .into_iter()
-        .find(|task| task.id == id && task.tool_id == "autopilot")
+        .find(|task| task.id == id && task.tool_id == crate::scheduled_tasks::AUTOPILOT_TOOL_ID)
         .ok_or_else(|| "Autopilot 规则不存在".to_string())
+}
+
+fn list_rules(state: &Scheduler) -> Result<Vec<AutopilotRule>, String> {
+    Ok(state
+        .list()?
+        .into_iter()
+        .filter(|task| task.tool_id == crate::scheduled_tasks::AUTOPILOT_TOOL_ID)
+        .map(|task| match to_rule(task.clone()) {
+            Ok(rule) => rule,
+            Err(error) => corrupt_rule(task, error),
+        })
+        .collect())
+}
+
+/// Canonical project id for both the stored payload and the task path, so the
+/// board task's project id always matches what the scheduler saved.
+fn registered_project_id(projects: &ProjectStore, raw: &str) -> Result<String, String> {
+    projects.with_registered_project(raw, |_, text| Ok(text))
+}
+
+fn create_rule(
+    projects: &ProjectStore,
+    state: &Scheduler,
+    mut draft: AutopilotRuleDraft,
+) -> Result<AutopilotRule, String> {
+    draft.project_id = registered_project_id(projects, &draft.project_id)?;
+    to_rule(state.save(make_draft(draft)?)?)
+}
+
+fn update_rule(
+    projects: &ProjectStore,
+    state: &Scheduler,
+    id: &str,
+    mut draft: AutopilotRuleDraft,
+) -> Result<AutopilotRule, String> {
+    find_rule(state, id)?;
+    draft.project_id = registered_project_id(projects, &draft.project_id)?;
+    to_rule(state.update(id, make_draft(draft)?)?)
+}
+
+fn set_enabled_rule(state: &Scheduler, id: &str, enabled: bool) -> Result<AutopilotRule, String> {
+    let task = find_rule(state, id)?;
+    payload(&task).map_err(|error| format!("{error}；请先编辑并重新保存该规则"))?;
+    to_rule(state.set_enabled(id, enabled)?)
+}
+
+fn rejected_dry_run(key: &str, reason: String) -> AutopilotDryRun {
+    AutopilotDryRun {
+        accepted: false,
+        idempotency_key: key.to_owned(),
+        summary: format!("只读预检未通过：{reason}"),
+    }
+}
+
+/// Read-only preflight: validates the rule, its project registration and the
+/// board/worktree match without dispatching or writing anything.
+fn dry_run_with(
+    projects: &ProjectStore,
+    state: &Scheduler,
+    id: &str,
+    load_board: impl FnOnce() -> Result<agentterm_core::repository::BoardSnapshot, String>,
+) -> Result<AutopilotDryRun, String> {
+    let task = find_rule(state, id)?;
+    let key = format!("dry-run:{id}:{}", task.next_run_at_ms);
+    let data = match payload(&task) {
+        Ok(data) => data,
+        Err(error) => return Ok(rejected_dry_run(&key, error)),
+    };
+    if let Err(error) =
+        validate_rule_budget(data.max_loops, data.max_wall_secs, data.concurrency_limit)
+    {
+        return Ok(rejected_dry_run(&key, error));
+    }
+    let project_id = match registered_project_id(projects, &data.project_id) {
+        Ok(project_id) => project_id,
+        Err(error) => return Ok(rejected_dry_run(&key, format!("项目未登记：{error}"))),
+    };
+    let board = match load_board() {
+        Ok(board) => board,
+        Err(error) => {
+            return Ok(rejected_dry_run(
+                &key,
+                format!("无法读取 Board 快照：{error}"),
+            ));
+        }
+    };
+    let target = match select_autopilot_target(&board, &project_id) {
+        Ok(target) => target,
+        Err(error) => return Ok(rejected_dry_run(&key, error)),
+    };
+    Ok(AutopilotDryRun {
+        accepted: true,
+        idempotency_key: key,
+        summary: format!(
+            "只读预检通过：将通过 workflow.dispatch 把任务 {} 的 Worktree {} 交给现有 review_loop，max_loops={}、max_turns={}、max_wall_secs={}；所有高危动作仍需 Inbox 人工审批。",
+            target.task_id,
+            target.worktree_id,
+            data.max_loops,
+            AUTOPILOT_MAX_TURNS,
+            data.max_wall_secs
+        ),
+    })
 }
 
 #[tauri::command(async)]
 pub fn autopilot_list(state: State<'_, Scheduler>) -> Result<Vec<AutopilotRule>, String> {
-    state
-        .list()?
-        .into_iter()
-        .filter(|task| task.tool_id == "autopilot")
-        .map(to_rule)
-        .collect()
+    list_rules(&state)
 }
 
 #[tauri::command(async)]
@@ -132,8 +298,7 @@ pub fn autopilot_create(
     state: State<'_, Scheduler>,
     draft: AutopilotRuleDraft,
 ) -> Result<AutopilotRule, String> {
-    projects.with_registered_project(&draft.project_id, |_, _| Ok(()))?;
-    to_rule(state.save(make_draft(draft)?)?)
+    create_rule(&projects, &state, draft)
 }
 
 #[tauri::command(async)]
@@ -143,9 +308,7 @@ pub fn autopilot_update(
     id: String,
     draft: AutopilotRuleDraft,
 ) -> Result<AutopilotRule, String> {
-    find_rule(&state, &id)?;
-    projects.with_registered_project(&draft.project_id, |_, _| Ok(()))?;
-    to_rule(state.update(&id, make_draft(draft)?)?)
+    update_rule(&projects, &state, &id, draft)
 }
 
 #[tauri::command(async)]
@@ -154,25 +317,21 @@ pub fn autopilot_set_enabled(
     id: String,
     enabled: bool,
 ) -> Result<AutopilotRule, String> {
-    find_rule(&state, &id)?;
-    to_rule(state.set_enabled(&id, enabled)?)
+    set_enabled_rule(&state, &id, enabled)
 }
 
 #[tauri::command(async)]
 pub fn autopilot_dry_run(
+    projects: State<'_, ProjectStore>,
     state: State<'_, Scheduler>,
     id: String,
 ) -> Result<AutopilotDryRun, String> {
-    let task = find_rule(&state, &id)?;
-    let data = payload(&task)?;
-    Ok(AutopilotDryRun {
-        accepted: true,
-        idempotency_key: format!("dry-run:{}:{}", id, task.next_run_at_ms),
-        summary: format!(
-            "将以 max_loops={}、max_wall_secs={} 通过 workflow.dispatch 进入现有 review_loop，所有高危动作仍需 Inbox 人工审批。",
-            data.max_loops, data.max_wall_secs
-        ),
-    })
+    dry_run_with(
+        &projects,
+        &state,
+        &id,
+        crate::scheduled_tasks::board_snapshot,
+    )
 }
 
 #[cfg(test)]
@@ -282,7 +441,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let invalid = scheduled_task("autopilot", "{not-json}");
         assert!(
-            run_autopilot(&invalid, &cancel)
+            run_autopilot(&invalid, &cancel, 1_700_000_000_000, None)
                 .unwrap_err()
                 .contains("Autopilot 规则内容无效")
         );
@@ -296,7 +455,7 @@ mod tests {
         };
         let parallel = scheduled_task("autopilot", &serde_json::to_string(&payload).unwrap());
         assert!(
-            run_autopilot(&parallel, &cancel)
+            run_autopilot(&parallel, &cancel, 1_700_000_000_000, None)
                 .unwrap_err()
                 .contains("并发上限为 1")
         );
@@ -304,9 +463,301 @@ mod tests {
         let valid = scheduled_task("autopilot", &make_draft(rule_draft()).unwrap().prompt);
         let cancelled = AtomicBool::new(true);
         assert!(
-            run_autopilot(&valid, &cancelled)
+            run_autopilot(&valid, &cancelled, 1_700_000_000_000, None)
                 .unwrap_err()
                 .contains("已取消")
+        );
+    }
+
+    fn temp_project(label: &str) -> (std::path::PathBuf, ProjectStore, crate::projects::Project) {
+        let path = std::env::temp_dir().join(format!(
+            "agentterm-autopilot-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        let projects = ProjectStore::default();
+        let project = projects.add(&path.to_string_lossy()).unwrap();
+        (path, projects, project)
+    }
+
+    fn board_with(
+        project_id: &str,
+        task_status: &str,
+        worktree_path: &std::path::Path,
+        archived: bool,
+    ) -> agentterm_core::repository::BoardSnapshot {
+        serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1,
+            "tasks": [{
+                "id": "task-1",
+                "projectId": project_id,
+                "title": "自动任务",
+                "status": task_status,
+                "maxReviewRounds": 3,
+                "reviewRound": 0,
+                "humanApproved": false,
+                "activeAttemptId": null,
+                "writerLeaseId": null,
+                "createdAt": 1,
+                "updatedAt": 1
+            }],
+            "worktrees": [{
+                "id": "worktree-1",
+                "taskId": "task-1",
+                "path": worktree_path.display().to_string(),
+                "branch": "branch",
+                "writerLeaseId": null,
+                "archived": archived
+            }],
+            "attempts": [],
+            "taskEvents": [],
+            "reviewComments": []
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn rule_commands_require_registered_projects_and_store_canonical_ids() {
+        let (_dir, projects, project) = temp_project("registered");
+        let scheduler = Scheduler::default();
+        let raw_with_separator = format!("{}{}", project.path, std::path::MAIN_SEPARATOR);
+        let mut draft = rule_draft();
+        draft.project_id = raw_with_separator;
+        let rule = create_rule(&projects, &scheduler, draft).unwrap();
+        assert_eq!(rule.project_id, project.id);
+        assert_eq!(rule.error, None);
+        let stored = scheduler.list().unwrap().remove(0);
+        assert_eq!(stored.project_path, project.id);
+        let payload: AutopilotPayload = serde_json::from_str(&stored.prompt).unwrap();
+        assert_eq!(payload.project_id, project.id);
+        assert_eq!(rule.max_loops, 3);
+
+        // An existing directory that is not registered is refused before saving.
+        let other = std::env::temp_dir().join(format!(
+            "agentterm-autopilot-unregistered-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&other).unwrap();
+        let before = scheduler.list().unwrap().len();
+        let mut unregistered = rule_draft();
+        unregistered.project_id = other.display().to_string();
+        let error = create_rule(&projects, &scheduler, unregistered).unwrap_err();
+        assert!(error.contains("未登记"), "{error}");
+        assert_eq!(scheduler.list().unwrap().len(), before);
+
+        // Editing an enabled rule keeps the enabled flag the caller saves.
+        let mut enabled = rule_draft();
+        enabled.project_id = project.id.clone();
+        enabled.enabled = true;
+        enabled.name = "已启用规则".into();
+        let updated = update_rule(&projects, &scheduler, &rule.id, enabled).unwrap();
+        assert!(updated.enabled);
+        assert_eq!(updated.name, "已启用规则");
+    }
+
+    #[test]
+    fn corrupt_rules_are_isolated_and_can_be_repaired_by_update() {
+        let (_dir, projects, project) = temp_project("corrupt");
+        let scheduler = Scheduler::default();
+        let mut draft = rule_draft();
+        draft.project_id = project.id.clone();
+        let healthy = create_rule(&projects, &scheduler, draft).unwrap();
+
+        let mut broken = make_draft(AutopilotRuleDraft {
+            project_id: project.id.clone(),
+            ..rule_draft()
+        })
+        .unwrap();
+        broken.name = "损坏规则".into();
+        broken.prompt = "{not-json".into();
+        let broken_task = scheduler.save(broken).unwrap();
+
+        let listed = list_rules(&scheduler).unwrap();
+        assert_eq!(listed.len(), 2);
+        let corrupt = listed
+            .iter()
+            .find(|rule| rule.id == broken_task.id)
+            .unwrap();
+        assert!(
+            corrupt
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("Autopilot 规则无效")
+        );
+        assert_eq!(corrupt.name, "损坏规则");
+        assert_eq!(corrupt.project_id, project.id);
+        assert!(corrupt.prompt.is_empty());
+        let healthy_view = listed.iter().find(|rule| rule.id == healthy.id).unwrap();
+        assert_eq!(healthy_view.error, None);
+
+        // Enabling a corrupt rule is refused with a repair hint.
+        let error = set_enabled_rule(&scheduler, &broken_task.id, true).unwrap_err();
+        assert!(error.contains("请先编辑并重新保存该规则"), "{error}");
+        assert!(
+            !scheduler
+                .list()
+                .unwrap()
+                .iter()
+                .find(|task| task.id == broken_task.id)
+                .unwrap()
+                .enabled
+        );
+
+        // Editing the same id with a valid draft repairs it.
+        let mut repair = rule_draft();
+        repair.project_id = project.id.clone();
+        repair.name = "修复后的规则".into();
+        let repaired = update_rule(&projects, &scheduler, &broken_task.id, repair).unwrap();
+        assert_eq!(repaired.error, None);
+        assert_eq!(repaired.name, "修复后的规则");
+        assert_eq!(
+            list_rules(&scheduler)
+                .unwrap()
+                .iter()
+                .filter(|rule| rule.error.is_some())
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn dry_run_performs_read_only_preflight_and_reports_real_budget() {
+        let (root, projects, project) = temp_project("dry-run");
+        let scheduler = Scheduler::default();
+        let mut draft = rule_draft();
+        draft.project_id = project.id.clone();
+        let rule = create_rule(&projects, &scheduler, draft).unwrap();
+
+        let accepted = dry_run_with(&projects, &scheduler, &rule.id, || {
+            Ok(board_with(&project.id, "Todo", &root, false))
+        })
+        .unwrap();
+        assert!(accepted.accepted, "{}", accepted.summary);
+        assert!(
+            accepted.summary.contains("max_turns=8"),
+            "{}",
+            accepted.summary
+        );
+        assert!(
+            accepted.summary.contains("max_loops=3"),
+            "{}",
+            accepted.summary
+        );
+        assert!(
+            accepted.summary.contains("max_wall_secs=1800"),
+            "{}",
+            accepted.summary
+        );
+        assert!(accepted.idempotency_key.starts_with("dry-run:"));
+
+        let done = dry_run_with(&projects, &scheduler, &rule.id, || {
+            Ok(board_with(&project.id, "Done", &root, false))
+        })
+        .unwrap();
+        assert!(!done.accepted);
+        assert!(done.summary.contains("没有未完成"), "{}", done.summary);
+
+        let archived = dry_run_with(&projects, &scheduler, &rule.id, || {
+            Ok(board_with(&project.id, "Todo", &root, true))
+        })
+        .unwrap();
+        assert!(!archived.accepted);
+
+        let snapshot_error =
+            dry_run_with(
+                &projects,
+                &scheduler,
+                &rule.id,
+                || Err("daemon 离线".into()),
+            )
+            .unwrap();
+        assert!(!snapshot_error.accepted);
+        assert!(
+            snapshot_error.summary.contains("daemon 离线"),
+            "{}",
+            snapshot_error.summary
+        );
+
+        // Dry-run is read-only: the stored rule and its run history are intact.
+        let stored = scheduler.list().unwrap().remove(0);
+        assert_eq!(stored.runs.len(), 0);
+        assert_eq!(stored.enabled, rule.enabled);
+
+        // Removing the project turns the preflight into a clear rejection
+        // without asking the daemon for the board.
+        projects.remove(&project.id).unwrap();
+        let removed = dry_run_with(&projects, &scheduler, &rule.id, || {
+            panic!("must not query the board when the project is unregistered")
+        })
+        .unwrap();
+        assert!(!removed.accepted);
+        assert!(
+            removed.summary.contains("项目未登记"),
+            "{}",
+            removed.summary
+        );
+    }
+
+    #[test]
+    fn autopilot_execution_revalidates_budget_and_project_before_dispatch() {
+        let cancel = AtomicBool::new(false);
+        let mut payload = AutopilotPayload {
+            project_id: "project-1".into(),
+            prompt: "检查".into(),
+            max_loops: 9,
+            max_wall_secs: 1800,
+            concurrency_limit: 1,
+        };
+        let too_many_loops = scheduled_task("autopilot", &serde_json::to_string(&payload).unwrap());
+        let error = run_autopilot(&too_many_loops, &cancel, 1, None).unwrap_err();
+        assert!(error.contains("max_loops"), "{error}");
+        payload.max_loops = 3;
+        payload.max_wall_secs = 10_801;
+        let too_long = scheduled_task("autopilot", &serde_json::to_string(&payload).unwrap());
+        let error = run_autopilot(&too_long, &cancel, 1, None).unwrap_err();
+        assert!(error.contains("max_wall_secs"), "{error}");
+        payload.max_wall_secs = 1800;
+        let valid = scheduled_task("autopilot", &serde_json::to_string(&payload).unwrap());
+        let error = run_autopilot(&valid, &cancel, 1, None).unwrap_err();
+        assert!(error.contains("项目登记尚未就绪"), "{error}");
+
+        // A project removed after the rule was saved is refused before dispatch.
+        let (_dir, projects, project) = temp_project("removed");
+        let mut draft = rule_draft();
+        draft.project_id = project.id.clone();
+        let saved = make_draft(draft).unwrap();
+        let task = scheduled_task("autopilot", &saved.prompt);
+        projects.remove(&project.id).unwrap();
+        let error = run_autopilot(&task, &cancel, 1, Some(&projects)).unwrap_err();
+        assert!(error.contains("未登记"), "{error}");
+    }
+
+    #[test]
+    fn idempotency_key_parser_reads_the_last_marker_token() {
+        assert_eq!(
+            idempotency_key_from_output(
+                "Autopilot 已派发 workflow.dispatch，idempotencyKey=autopilot:task-1:1700000000000"
+            )
+            .as_deref(),
+            Some("autopilot:task-1:1700000000000")
+        );
+        assert_eq!(
+            idempotency_key_from_output(
+                "line1\nnoise idempotencyKey=old\nfinal idempotencyKey=autopilot:t:2。"
+            )
+            .as_deref(),
+            Some("autopilot:t:2")
+        );
+        assert_eq!(idempotency_key_from_output("idempotencyKey="), None);
+        assert_eq!(idempotency_key_from_output("nothing"), None);
+        assert_eq!(
+            idempotency_key_from_output("idempotencyKey=autopilot:t:3 extra").as_deref(),
+            Some("autopilot:t:3")
         );
     }
 }

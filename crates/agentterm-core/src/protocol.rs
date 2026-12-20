@@ -4,6 +4,7 @@ use crate::automation::{
     ApprovalAction, ApprovalDecisionResult, ApprovalRequestResult, BotComm, BotCommPolicy,
     BotCommsSnapshot, InboxSnapshot, OrchestratorPlan, ProviderRateLimit, RuntimeStatus,
     ThreadHandoff, ThreadHandoffList, WorkflowDispatchResult, WorkflowInterjectResult,
+    WorkflowTransitionResult,
 };
 use crate::model::{ApprovalRequest, ApprovalResponse, Capabilities, Host, SessionSnapshot};
 use crate::repository::BoardSnapshot;
@@ -32,6 +33,9 @@ pub const WORKFLOW_SET_COMM_POLICY: &str = "workflow.set_comm_policy";
 pub const WORKFLOW_REQUEST_APPROVAL: &str = "workflow.request_approval";
 pub const WORKFLOW_DECIDE_APPROVAL: &str = "workflow.decide_approval";
 pub const WORKFLOW_INTERJECT: &str = "workflow.interject";
+/// Pauses a running workflow with the caller's current lease epoch. Used by the
+/// scheduler to stop a run it dispatched when the local run was cancelled.
+pub const WORKFLOW_PAUSE: &str = "workflow.pause";
 pub const INBOX_SNAPSHOT: &str = "inbox.snapshot";
 pub const INBOX_CHANGED: &str = "inbox/changed";
 pub const BOT_COMMS_LIST: &str = "bot_comms.list";
@@ -92,6 +96,7 @@ pub enum RpcResult {
     Workflow(WorkflowSnapshot),
     WorkflowDispatch(WorkflowDispatchResult),
     WorkflowInterject(WorkflowInterjectResult),
+    WorkflowPaused(WorkflowTransitionResult),
     ApprovalAction(ApprovalAction),
     ApprovalRequest(ApprovalRequestResult),
     ApprovalDecision(ApprovalDecisionResult),

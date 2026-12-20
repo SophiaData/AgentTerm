@@ -708,6 +708,7 @@ fn backoff_fixture(
             worktree_id,
             daemon_instance_id: "daemon-runtime-test".into(),
             budgets: agentterm_core::automation::WorkflowBudgets::default(),
+            initial_instruction: None,
             child_pid: None,
             child_start_ts: None,
             now: now_millis(),
@@ -1292,4 +1293,25 @@ fn restore_env<const N: usize>(previous: [(&str, Option<std::ffi::OsString>); N]
             }
         }
     }
+}
+
+#[test]
+fn unattended_autopilot_runs_fail_closed_without_an_approval_gate() {
+    let error = match super::ApprovalGate::require_unattended_gate(
+        "autopilot:task-1:1700000000000",
+        None,
+    ) {
+        Err(error) => error,
+        Ok(_) => panic!("an unattended Autopilot run without a gate must be refused"),
+    };
+    assert!(error.contains("无人值守"), "{error}");
+    assert!(error.contains("已拒绝启动 Coder"), "{error}");
+
+    // Leading whitespace must not be used to slip past the unattended marker.
+    assert!(super::ApprovalGate::require_unattended_gate("  autopilot:task-1:1", None).is_err());
+
+    // Human-driven runs and approved-action restarts keep the previous
+    // best-effort gate behavior.
+    assert!(super::ApprovalGate::require_unattended_gate("issue-1", None).is_ok());
+    assert!(super::ApprovalGate::require_unattended_gate("issue-autopilot:1", None).is_ok());
 }

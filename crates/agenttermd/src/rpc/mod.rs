@@ -664,6 +664,12 @@ pub fn handle_with_board(
                 .interject_workflow(request)
                 .map(RpcResult::WorkflowInterject)
         }),
+        protocol::WORKFLOW_PAUSE => board_result(board, |service| {
+            let params: WorkflowPauseParams = parse_params(&request.params)?;
+            service
+                .pause_workflow(params.run_id, params.lease_epoch, params.reason)
+                .map(RpcResult::WorkflowPaused)
+        }),
         protocol::INBOX_SNAPSHOT => board_result(board, |service| {
             service.inbox_snapshot().map(RpcResult::Inbox)
         }),
@@ -899,6 +905,14 @@ struct WorkflowDispatchParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkflowPauseParams {
+    run_id: String,
+    lease_epoch: u64,
+    reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BotCommPolicyParams {
     update: BotCommPolicyUpdate,
 }
@@ -1115,6 +1129,7 @@ fn auto_dispatch_todo(board: &BoardService, task: &BoardTask, daemon_id: &str) {
         worktree_id: String::new(),
         daemon_instance_id: daemon_id.to_owned(),
         budgets: Default::default(),
+        initial_instruction: None,
         child_pid: None,
         child_start_ts: None,
         now: now_millis(),

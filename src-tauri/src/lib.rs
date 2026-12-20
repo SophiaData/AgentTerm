@@ -196,6 +196,9 @@ pub fn run() {
             app.state::<scheduled_tasks::Scheduler>()
                 .configure(directory.join("agentterm-scheduled-tasks.json"))
                 .map_err(std::io::Error::other)?;
+            app.state::<scheduled_tasks::Scheduler>()
+                .attach_projects(app.state::<projects::ProjectStore>().inner().handle())
+                .map_err(std::io::Error::other)?;
             app.state::<updates::UpdateManager>()
                 .configure_recovery(directory.join("agentterm-update-recovery.json"))
                 .map_err(std::io::Error::other)?;

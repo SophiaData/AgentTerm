@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::journal;
 
@@ -14,9 +14,9 @@ pub struct Project {
     pub path: String,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct ProjectStore {
-    data: Mutex<ProjectData>,
+    data: Arc<Mutex<ProjectData>>,
 }
 
 #[derive(Default)]
@@ -26,6 +26,12 @@ struct ProjectData {
 }
 
 impl ProjectStore {
+    /// Cheap shared handle so the scheduler can re-check project registration
+    /// at execution time.
+    pub fn handle(&self) -> Self {
+        self.clone()
+    }
+
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, ProjectData>, String> {
         self.data
             .lock()

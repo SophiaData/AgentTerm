@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   RATE_LIMIT_STATE_LABELS,
@@ -30,22 +30,31 @@ export default function RuntimeInspector({
   const [now, setNow] = useState(() => Date.now());
   const [clearing, setClearing] = useState<string | null>(null);
   const [clearError, setClearError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   useEffect(() => {
     if (!status?.rateLimits.some((limit) => limit.retryAt > Date.now())) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [status]);
   async function clearRateLimit(provider: string) {
-    if (clearing) return;
+    if (clearing || !mountedRef.current) return;
     setClearing(provider);
     setClearError(null);
     try {
       await invoke<boolean>("runtime_clear_rate_limit", { provider });
+      if (!mountedRef.current) return;
       await refresh();
     } catch (cause) {
-      setClearError(cause instanceof Error ? cause.message : String(cause));
+      if (mountedRef.current)
+        setClearError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setClearing(null);
+      if (mountedRef.current) setClearing(null);
     }
   }
   return (

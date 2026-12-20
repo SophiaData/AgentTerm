@@ -520,6 +520,7 @@ fn approved_approval_pauses_and_does_not_spawn_second_worker_when_termination_fa
             worktree_id: "worktree-approved-termination".into(),
             daemon_instance_id: "daemon-test".into(),
             budgets: agentterm_core::automation::WorkflowBudgets::default(),
+            initial_instruction: None,
             child_pid: None,
             child_start_ts: None,
             now: super::now_millis(),
@@ -693,6 +694,7 @@ fn wall_clock_timeout_terminates_worker_and_releases_the_run() {
                 max_wall_secs: 1,
                 ..Default::default()
             },
+            initial_instruction: None,
             child_pid: None,
             child_start_ts: None,
             now: super::now_millis(),

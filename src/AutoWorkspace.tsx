@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Project } from "./projects/types";
@@ -23,7 +23,33 @@ type Rule = {
   nextRunAtMs: number;
   lastRun?: Run;
   lastIdempotencyKey?: string;
+  error?: string | null;
 };
+type DryRunResult = { accepted: boolean; summary: string };
+type RulePending = "toggle" | "dry-run";
+type ParsedNumber = { ok: true; value: number } | { ok: false; error: string };
+
+function errorText(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+function parseBound(
+  raw: string,
+  label: string,
+  min: number,
+  max: number,
+): ParsedNumber {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return { ok: false, error: `${label}必须是整数` };
+  const value = Number(trimmed);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    return {
+      ok: false,
+      error: `${label}需在 ${min} 到 ${max} 之间`,
+    };
+  }
+  return { ok: true, value };
+}
 
 function timeLabel(value: number): string {
   if (
@@ -37,106 +63,216 @@ function timeLabel(value: number): string {
 
 export default function AutoWorkspace({ projects }: { projects: Project[] }) {
   const [rules, setRules] = useState<Rule[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [pending, setPending] = useState<Record<string, RulePending>>({});
   const [name, setName] = useState("");
   const [projectId, setProjectId] = useState("");
-  const [minutes, setMinutes] = useState(30);
+  const [minutesInput, setMinutesInput] = useState("30");
   const [prompt, setPrompt] = useState("");
-  const [maxLoops, setMaxLoops] = useState(3);
-  const [maxWallSecs, setMaxWallSecs] = useState(1800);
+  const [maxLoopsInput, setMaxLoopsInput] = useState("3");
+  const [maxWallSecsInput, setMaxWallSecsInput] = useState("1800");
   const [editingId, setEditingId] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const pendingRef = useRef<Set<string>>(new Set());
+  const savingRef = useRef(false);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     try {
-      setRules(await invoke<Rule[]>("autopilot_list"));
-      setError(null);
+      const next = await invoke<Rule[]>("autopilot_list");
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      setRules(Array.isArray(next) ? next : []);
+      setLoadError(null);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      setLoadError(errorText(cause));
     }
   }, []);
+
   useEffect(() => {
     let disposed = false;
+    mountedRef.current = true;
     let unlisten: (() => void) | undefined;
     void load();
     const timer = window.setInterval(() => void load(), 15000);
     void listen("workflow:changed", () => {
       if (!disposed) void load();
-    }).then((stop) => {
-      if (disposed) stop();
-      else unlisten = stop;
-    });
+    })
+      .then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      })
+      .catch(() => undefined);
     return () => {
       disposed = true;
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
       unlisten?.();
       window.clearInterval(timer);
     };
   }, [load]);
+
   useEffect(() => {
-    if (!projectId && projects[0]) setProjectId(projects[0].id);
+    if (projectId && projects.some((project) => project.id === projectId)) {
+      return;
+    }
+    setProjectId(projects[0]?.id ?? "");
   }, [projectId, projects]);
 
   function reset() {
     setEditingId(null);
     setName("");
     setPrompt("");
-    setMinutes(30);
-    setMaxLoops(3);
-    setMaxWallSecs(1800);
+    setMinutesInput("30");
+    setMaxLoopsInput("3");
+    setMaxWallSecsInput("1800");
   }
+
   function edit(rule: Rule) {
+    if (savingRef.current || pendingRef.current.has(rule.id)) return;
+    setActionError(null);
+    setFeedback(null);
     setEditingId(rule.id);
     setName(rule.name);
     setProjectId(rule.projectId);
-    setMinutes(rule.schedule.minutes);
+    setMinutesInput(String(rule.schedule.minutes));
     setPrompt(rule.prompt);
-    setMaxLoops(rule.maxLoops);
-    setMaxWallSecs(rule.maxWallSecs);
+    setMaxLoopsInput(String(rule.maxLoops));
+    setMaxWallSecsInput(String(rule.maxWallSecs));
   }
+
   async function save() {
-    if (!name.trim() || !projectId || !prompt.trim() || busy) return;
-    setBusy(true);
-    setError(null);
+    if (savingRef.current) return;
+    setActionError(null);
+    setFeedback(null);
+    if (!name.trim()) {
+      setActionError("请填写规则名称");
+      return;
+    }
+    if (!prompt.trim()) {
+      setActionError("请填写目标提示词");
+      return;
+    }
+    if (!projects.some((project) => project.id === projectId)) {
+      setActionError("请选择已登记的项目");
+      return;
+    }
+    const minutes = parseBound(minutesInput, "间隔（分钟）", 1, 10080);
+    if (!minutes.ok) {
+      setActionError(minutes.error);
+      return;
+    }
+    const maxLoops = parseBound(maxLoopsInput, "最大循环轮数", 1, 8);
+    if (!maxLoops.ok) {
+      setActionError(maxLoops.error);
+      return;
+    }
+    const maxWallSecs = parseBound(
+      maxWallSecsInput,
+      "最长运行时间（秒）",
+      60,
+      10800,
+    );
+    if (!maxWallSecs.ok) {
+      setActionError(maxWallSecs.error);
+      return;
+    }
+    const wasEditing = editingId !== null;
+    const existing = rules.find((rule) => rule.id === editingId);
     const draft = {
       name: name.trim(),
       projectId,
-      schedule: { kind: "interval", minutes },
+      schedule: { kind: "interval" as const, minutes: minutes.value },
       prompt: prompt.trim(),
-      maxLoops,
-      maxWallSecs,
+      maxLoops: maxLoops.value,
+      maxWallSecs: maxWallSecs.value,
       concurrencyLimit: 1,
-      enabled: false,
+      // Editing keeps whatever enabled state the stored rule has; only a new
+      // rule starts disabled until an operator enables it explicitly.
+      enabled: existing?.enabled ?? false,
     };
+    savingRef.current = true;
+    setSaving(true);
     try {
       if (editingId) await invoke("autopilot_update", { id: editingId, draft });
       else await invoke("autopilot_create", { draft });
+      if (!mountedRef.current) return;
       reset();
       await load();
+      if (!mountedRef.current) return;
+      setFeedback(
+        wasEditing ? "规则已保存，启用状态保持不变" : "规则已创建，默认停用",
+      );
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (mountedRef.current) setActionError(errorText(cause));
     } finally {
-      setBusy(false);
+      savingRef.current = false;
+      if (mountedRef.current) setSaving(false);
     }
   }
+
   async function toggle(rule: Rule) {
+    if (savingRef.current || pendingRef.current.has(rule.id)) return;
+    const nextEnabled = !rule.enabled;
+    pendingRef.current.add(rule.id);
+    setPending((current) => ({ ...current, [rule.id]: "toggle" }));
+    setActionError(null);
+    setFeedback(null);
     try {
       await invoke("autopilot_set_enabled", {
         id: rule.id,
-        enabled: !rule.enabled,
+        enabled: nextEnabled,
       });
+      if (!mountedRef.current) return;
       await load();
+      if (!mountedRef.current) return;
+      setFeedback(
+        nextEnabled
+          ? `已启用规则「${rule.name}」`
+          : `已停用规则「${rule.name}」`,
+      );
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (mountedRef.current) setActionError(errorText(cause));
+    } finally {
+      pendingRef.current.delete(rule.id);
+      if (mountedRef.current) {
+        setPending((current) => {
+          const next = { ...current };
+          delete next[rule.id];
+          return next;
+        });
+      }
     }
   }
+
   async function dryRun(rule: Rule) {
+    if (savingRef.current || pendingRef.current.has(rule.id)) return;
+    pendingRef.current.add(rule.id);
+    setPending((current) => ({ ...current, [rule.id]: "dry-run" }));
+    setActionError(null);
+    setFeedback(null);
     try {
-      const result = await invoke<{ summary: string }>("autopilot_dry_run", {
+      const result = await invoke<DryRunResult>("autopilot_dry_run", {
         id: rule.id,
       });
-      setError(result.summary);
+      if (!mountedRef.current) return;
+      if (result.accepted) setFeedback(result.summary);
+      else setActionError(result.summary);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (mountedRef.current) setActionError(errorText(cause));
+    } finally {
+      pendingRef.current.delete(rule.id);
+      if (mountedRef.current) {
+        setPending((current) => {
+          const next = { ...current };
+          delete next[rule.id];
+          return next;
+        });
+      }
     }
   }
 
@@ -158,9 +294,19 @@ export default function AutoWorkspace({ projects }: { projects: Project[] }) {
           刷新
         </button>
       </div>
-      {error ? (
-        <div className="at-inline-error" role="status">
-          {error}
+      {loadError ? (
+        <div className="at-inline-error" role="alert">
+          {loadError}
+        </div>
+      ) : null}
+      {actionError ? (
+        <div className="at-inline-error" role="alert">
+          {actionError}
+        </div>
+      ) : null}
+      {feedback ? (
+        <div className="at-inline-feedback" role="status">
+          {feedback}
         </div>
       ) : null}
       <div className="autopilot-grid">
@@ -176,44 +322,65 @@ export default function AutoWorkspace({ projects }: { projects: Project[] }) {
             </div>
           ) : (
             <ul className="autopilot-rule-list">
-              {rules.map((rule) => (
-                <li key={rule.id} className="autopilot-rule">
-                  <div>
-                    <strong>{rule.name}</strong>
-                    <span>
-                      {rule.enabled ? "已启用" : "已停用"} · 下次{" "}
-                      {timeLabel(rule.nextRunAtMs)}
-                    </span>
-                    <span>
-                      最近 {rule.lastRun?.status ?? "尚未运行"} · loops{" "}
-                      {rule.maxLoops} · wall {rule.maxWallSecs}s
-                    </span>
-                  </div>
-                  <div className="autopilot-actions">
-                    <button
-                      type="button"
-                      className="at-subtle-button"
-                      onClick={() => void toggle(rule)}
-                    >
-                      {rule.enabled ? "停用" : "启用"}
-                    </button>
-                    <button
-                      type="button"
-                      className="at-subtle-button"
-                      onClick={() => void dryRun(rule)}
-                    >
-                      Dry-Run
-                    </button>
-                    <button
-                      type="button"
-                      className="at-subtle-button"
-                      onClick={() => edit(rule)}
-                    >
-                      编辑
-                    </button>
-                  </div>
-                </li>
-              ))}
+              {rules.map((rule) => {
+                const rulePending = pending[rule.id];
+                const rowBusy = Boolean(rulePending) || saving;
+                return (
+                  <li key={rule.id} className="autopilot-rule">
+                    <div>
+                      <strong>{rule.name}</strong>
+                      <span>
+                        {rule.enabled ? "已启用" : "已停用"} · 下次{" "}
+                        {timeLabel(rule.nextRunAtMs)}
+                      </span>
+                      <span>
+                        最近 {rule.lastRun?.status ?? "尚未运行"} ·{" "}
+                        <span className="autopilot-numeric">
+                          loops {rule.maxLoops} · wall {rule.maxWallSecs}s
+                        </span>
+                      </span>
+                      {rule.error ? (
+                        <p className="autopilot-rule-error">
+                          规则内容无法读取，请编辑后重新保存：{rule.error}
+                        </p>
+                      ) : null}
+                    </div>
+                    <div className="autopilot-actions">
+                      <button
+                        type="button"
+                        className="at-subtle-button"
+                        aria-label={`${rule.enabled ? "停用" : "启用"}规则：${rule.name}`}
+                        disabled={rowBusy}
+                        onClick={() => void toggle(rule)}
+                      >
+                        {rulePending === "toggle"
+                          ? "提交中…"
+                          : rule.enabled
+                            ? "停用"
+                            : "启用"}
+                      </button>
+                      <button
+                        type="button"
+                        className="at-subtle-button"
+                        aria-label={`Dry-Run 规则：${rule.name}`}
+                        disabled={rowBusy}
+                        onClick={() => void dryRun(rule)}
+                      >
+                        {rulePending === "dry-run" ? "预检中…" : "Dry-Run"}
+                      </button>
+                      <button
+                        type="button"
+                        className="at-subtle-button"
+                        aria-label={`编辑规则：${rule.name}`}
+                        disabled={rowBusy}
+                        onClick={() => edit(rule)}
+                      >
+                        编辑
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>
@@ -224,6 +391,7 @@ export default function AutoWorkspace({ projects }: { projects: Project[] }) {
               <button
                 type="button"
                 className="at-subtle-button"
+                disabled={saving}
                 onClick={reset}
               >
                 取消
@@ -257,8 +425,10 @@ export default function AutoWorkspace({ projects }: { projects: Project[] }) {
               type="number"
               min={1}
               max={10080}
-              value={minutes}
-              onChange={(event) => setMinutes(Number(event.target.value) || 1)}
+              step={1}
+              inputMode="numeric"
+              value={minutesInput}
+              onChange={(event) => setMinutesInput(event.target.value)}
             />
           </label>
           <label className="autopilot-field">
@@ -272,41 +442,42 @@ export default function AutoWorkspace({ projects }: { projects: Project[] }) {
           </label>
           <div className="autopilot-budget-row">
             <label className="autopilot-field">
-              <span>max_loops</span>
+              <span>最大循环轮数（1–8）</span>
               <input
                 type="number"
                 min={1}
                 max={8}
-                value={maxLoops}
-                onChange={(event) =>
-                  setMaxLoops(Number(event.target.value) || 1)
-                }
+                step={1}
+                inputMode="numeric"
+                value={maxLoopsInput}
+                onChange={(event) => setMaxLoopsInput(event.target.value)}
               />
             </label>
             <label className="autopilot-field">
-              <span>max_wall_secs</span>
+              <span>最长运行时间（秒，60–10800）</span>
               <input
                 type="number"
                 min={60}
                 max={10800}
-                value={maxWallSecs}
-                onChange={(event) =>
-                  setMaxWallSecs(Number(event.target.value) || 60)
-                }
+                step={1}
+                inputMode="numeric"
+                value={maxWallSecsInput}
+                onChange={(event) => setMaxWallSecsInput(event.target.value)}
               />
             </label>
           </div>
           <p className="autopilot-safety-note">
             所有运行走现有 workflow.dispatch、review_loop 与 worktree lease。git
-            push、gh pr create、发布操作仍进入 Inbox 人工审批，不会自动推送。
+            push、gh pr create、发布操作仍进入 Inbox
+            人工审批，不会自动推送；无人值守运行缺少审批门禁时会拒绝启动。
           </p>
           <button
             type="button"
             className="at-subtle-button"
-            disabled={busy || !name.trim() || !projectId || !prompt.trim()}
+            disabled={saving || !name.trim() || !projectId || !prompt.trim()}
             onClick={() => void save()}
           >
-            {busy ? "保存中…" : editingId ? "保存规则" : "创建规则"}
+            {saving ? "保存中…" : editingId ? "保存规则" : "创建规则"}
           </button>
         </section>
       </div>

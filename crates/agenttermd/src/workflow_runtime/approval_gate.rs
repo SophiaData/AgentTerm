@@ -31,6 +31,21 @@ pub(super) struct GateApprovalRequest {
 }
 
 impl ApprovalGate {
+    /// Autopilot runs are unattended: a missing gate would silently start the
+    /// Coder without approval shims, so refuse to start it instead.
+    pub(super) fn require_unattended_gate(
+        issue_id: &str,
+        gate: Option<Self>,
+    ) -> Result<Option<Self>, String> {
+        if gate.is_none() && issue_id.trim_start().starts_with("autopilot:") {
+            return Err(
+                "无人值守 Autopilot 运行必须启用审批门禁，但当前找不到 agenttermd 审批 gate 或可包装的受控工具；已拒绝启动 Coder"
+                    .into(),
+            );
+        }
+        Ok(gate)
+    }
+
     pub(super) fn prepare(run_id: &str, lease_epoch: u64) -> Result<Option<Self>, String> {
         let Some(gate_binary) = gate_binary() else {
             return Ok(None);

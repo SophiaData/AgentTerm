@@ -71,6 +71,11 @@ impl BoardService {
         request: WorkflowDispatch,
     ) -> Result<WorkflowDispatchResult, RpcError> {
         let max_workers = self.max_concurrent_workers;
+        let initial_instruction = request
+            .initial_instruction
+            .clone()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
         let result = self.execute(
             None,
             ChangeKind::Workflow,
@@ -103,7 +108,7 @@ impl BoardService {
             && result.run.status == WorkflowRunStatus::Running
             && self.workflow_runtime_enabled
         {
-            crate::workflow_runtime::start_coder(self, &result)?;
+            crate::workflow_runtime::start_coder(self, &result, initial_instruction.as_deref())?;
         }
         Ok(result)
     }
@@ -365,6 +370,7 @@ impl BoardService {
                 result.lease_epoch,
                 Some(&note),
                 Some(&result.approval.command),
+                None,
             )?;
         }
         Ok(result)
@@ -408,6 +414,7 @@ impl BoardService {
                     &result.run,
                     result.lease_epoch,
                     Some(&note),
+                    None,
                     None,
                 )?;
             }

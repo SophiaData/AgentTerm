@@ -8020,25 +8020,32 @@ kbd {
 .autopilot-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.3fr) minmax(320px, 0.7fr);
-  gap: 18px;
+  gap: 16px;
   align-items: start;
+  max-width: 1440px;
+  margin: 0 auto;
 }
 .autopilot-card {
-  border: 1px solid var(--border-subtle);
-  border-radius: 16px;
-  padding: 18px;
-  background: var(--surface-raised);
+  border: var(--at-border-width) solid var(--at-border-subtle);
+  border-radius: var(--at-radius-lg);
+  padding: 16px;
+  background: var(--at-surface-elevated);
 }
 .autopilot-card-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 .autopilot-card-heading h2 {
   margin: 0;
-  font-size: 1.02rem;
+  font-size: 15px;
+}
+.autopilot-card-heading > span {
+  color: var(--at-text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 .autopilot-rule-list {
   display: grid;
@@ -8051,19 +8058,40 @@ kbd {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  padding: 14px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
+  gap: 12px;
+  padding: 12px;
+  border: var(--at-border-width) solid var(--at-border-subtle);
+  border-radius: var(--at-radius-md);
+  background: var(--at-surface);
 }
 .autopilot-rule > div:first-child {
   display: grid;
   gap: 4px;
   min-width: 0;
 }
+.autopilot-rule strong {
+  color: var(--at-text-primary);
+  font-size: 13px;
+}
 .autopilot-rule span {
-  color: var(--text-muted);
-  font-size: 0.84rem;
+  color: var(--at-text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.autopilot-rule .autopilot-numeric {
+  color: var(--at-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.autopilot-rule-error {
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  border-left: 2px solid var(--at-status-err);
+  border-radius: var(--at-radius-sm);
+  background: var(--at-diff-del-bg);
+  color: var(--at-diff-del-fg);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 .autopilot-actions {
   display: flex;
@@ -8071,28 +8099,43 @@ kbd {
   justify-content: flex-end;
   gap: 6px;
 }
+.autopilot-actions .at-subtle-button {
+  border-radius: var(--at-radius-sm);
+  font-size: 12px;
+}
 .autopilot-field {
   display: grid;
   gap: 6px;
   margin-bottom: 12px;
-  color: var(--text-muted);
-  font-size: 0.84rem;
+  color: var(--at-text-secondary);
+  font-size: 12px;
 }
 .autopilot-field input,
 .autopilot-field select,
 .autopilot-field textarea {
   width: 100%;
   box-sizing: border-box;
-  border: 1px solid var(--border-subtle);
-  border-radius: 9px;
-  padding: 9px 10px;
-  color: var(--text-primary);
-  background: var(--surface-base);
+  border: var(--at-border-width) solid var(--at-border-default);
+  border-radius: var(--at-radius-sm);
+  padding: 8px 10px;
+  color: var(--at-text-primary);
+  background: var(--at-surface-canvas);
   font: inherit;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 .autopilot-field textarea {
   resize: vertical;
   min-height: 108px;
+  font-variant-numeric: normal;
+}
+.autopilot-field input:focus-visible,
+.autopilot-field select:focus-visible,
+.autopilot-field textarea:focus-visible,
+.autopilot-actions .at-subtle-button:focus-visible,
+.autopilot-card .at-subtle-button:focus-visible {
+  outline: 2px solid var(--at-focus-ring);
+  outline-offset: 2px;
 }
 .autopilot-budget-row {
   display: grid;
@@ -8101,19 +8144,25 @@ kbd {
 }
 .autopilot-safety-note {
   margin: 4px 0 14px;
-  color: var(--text-muted);
-  font-size: 0.82rem;
-  line-height: 1.5;
+  color: var(--at-text-secondary);
+  font-size: 12px;
+  line-height: 1.55;
 }
-@media (max-width: 900px) {
+@media (max-width: 1360px) {
   .autopilot-grid {
     grid-template-columns: 1fr;
+    max-width: 960px;
   }
+}
+@media (max-width: 1100px) {
   .autopilot-rule {
     align-items: flex-start;
     flex-direction: column;
   }
   .autopilot-actions {
     justify-content: flex-start;
+  }
+  .autopilot-budget-row {
+    grid-template-columns: 1fr;
   }
 }

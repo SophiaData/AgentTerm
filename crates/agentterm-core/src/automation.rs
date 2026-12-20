@@ -3,6 +3,11 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_MAX_LOOPS: u32 = 3;
 pub const DEFAULT_MAX_TURNS: u32 = 8;
 pub const DEFAULT_MAX_WALL_SECS: u64 = 1800;
+/// Hard upper bounds accepted by the workflow dispatcher, independent of the
+/// initiating surface (IPC, Autopilot or future adapters).
+pub const MAX_TURNS_HARD_LIMIT: u32 = 64;
+pub const MAX_WALL_SECS_HARD_LIMIT: u64 = 43_200;
+pub const MAX_INITIAL_INSTRUCTION_CHARS: usize = 16_000;
 pub const LEASE_HEARTBEAT_SECS: u64 = 10;
 pub const LEASE_TTL_SECS: u64 = 30;
 pub const MAX_ACTIVE_WORKERS_DEFAULT: usize = 2;
@@ -179,6 +184,10 @@ pub struct WorkflowDispatch {
     pub daemon_instance_id: String,
     #[serde(default)]
     pub budgets: WorkflowBudgets,
+    /// Optional goal the dispatcher hands to the first Coder turn. Autopilot
+    /// uses it instead of impersonating a human interjection after dispatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_instruction: Option<String>,
     #[serde(default)]
     pub child_pid: Option<u32>,
     #[serde(default)]
@@ -779,6 +788,11 @@ pub struct ThreadHandoffQuery {
     pub run_id: Option<String>,
     #[serde(default)]
     pub limit: Option<u32>,
+    /// Restricts handoffs to runs whose task belongs to one of these project
+    /// ids. Applied in SQL before LIMIT. None means unfiltered; an empty list
+    /// intentionally returns no rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]

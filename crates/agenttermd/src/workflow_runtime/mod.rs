@@ -111,6 +111,7 @@ enum WorkerWait {
 pub(crate) fn start_coder(
     service: &BoardService,
     dispatch: &WorkflowDispatchResult,
+    initial_instruction: Option<&str>,
 ) -> Result<(), RpcError> {
     start_coder_run(
         service,
@@ -118,6 +119,7 @@ pub(crate) fn start_coder(
         dispatch.lease.lease_epoch,
         None,
         None,
+        initial_instruction,
     )
 }
 
@@ -127,6 +129,7 @@ pub(crate) fn start_coder_run(
     lease_epoch: u64,
     prompt_note: Option<&str>,
     approved_command: Option<&str>,
+    initial_instruction: Option<&str>,
 ) -> Result<(), RpcError> {
     let worktree_id = run
         .worktree_id
@@ -168,6 +171,7 @@ pub(crate) fn start_coder_run(
         context.lease_epoch,
         prompt_note,
         approved_command,
+        initial_instruction,
     )
     .map_err(|reason| fail_start(service, run, lease_epoch, &reason))?;
     let pid = spawned.child.pid();
@@ -342,7 +346,7 @@ fn drive_run(
                     return;
                 }
                 rate_limit_attempts += 1;
-                match spawn_coder(&context, loop_index, lease_epoch, None, None) {
+                match spawn_coder(&context, loop_index, lease_epoch, None, None, None) {
                     Ok(spawned) => {
                         if let Err(error) = context.service.attach_lease_child(
                             context.worktree_id.clone(),
@@ -446,7 +450,7 @@ fn drive_run(
         }
         loop_index = transition.run.current_loop;
         lease_epoch = transition.lease.lease_epoch;
-        let next = match spawn_coder(&context, loop_index, lease_epoch, None, None) {
+        let next = match spawn_coder(&context, loop_index, lease_epoch, None, None, None) {
             Ok(next) => next,
             Err(reason) => {
                 pause(&context, lease_epoch, &reason);
@@ -644,6 +648,7 @@ fn spawn_coder(
     lease_epoch: u64,
     prompt_note: Option<&str>,
     approved_command: Option<&str>,
+    initial_instruction: Option<&str>,
 ) -> Result<SpawnedWorker, String> {
     let queued = context
         .service
@@ -663,11 +668,16 @@ fn spawn_coder(
         prompt.push_str("\n\nHuman directive:\n");
         prompt.push_str(note);
     }
+    if let Some(instruction) = initial_instruction {
+        prompt.push_str("\n\nScheduled directive for this run:\n");
+        prompt.push_str(instruction);
+    }
     if let Some(interjection) = queued {
         prompt.push_str("\n\nQueued human interjection for this turn:\n");
         prompt.push_str(&interjection.instruction);
     }
     let gate = ApprovalGate::prepare(&context.run_id, lease_epoch)?;
+    let gate = ApprovalGate::require_unattended_gate(&context.issue_id, gate)?;
     let RoleInvocation {
         mut command,
         stdin_prompt,
