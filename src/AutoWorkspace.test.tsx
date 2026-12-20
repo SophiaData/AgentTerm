@@ -838,7 +838,7 @@ describe("AutoWorkspace", () => {
     });
     render(<AutoWorkspace projects={projects} />);
     expect(
-      await screen.findByText("最近一次运行：运行中 · 耗时 进行中"),
+      await screen.findByText("最近一次运行：运行中 · 进行中"),
     ).toBeTruthy();
   });
 
