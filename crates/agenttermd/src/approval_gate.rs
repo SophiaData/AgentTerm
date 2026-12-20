@@ -223,8 +223,16 @@ mod tests {
             std::env::set_var("AGENTTERM_LEASE_EPOCH", "7");
         }
         assert!(!consume_approval("git_push", "git push origin main", false));
-        assert!(consume_approval("git_push", "git push origin feat/pr3", false));
-        assert!(!consume_approval("git_push", "git push origin feat/pr3", false));
+        assert!(consume_approval(
+            "git_push",
+            "git push origin feat/pr3",
+            false
+        ));
+        assert!(!consume_approval(
+            "git_push",
+            "git push origin feat/pr3",
+            false
+        ));
         let _ = fs::remove_file(&marker);
         unsafe {
             match previous_command {
