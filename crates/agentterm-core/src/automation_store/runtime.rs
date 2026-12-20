@@ -1,6 +1,12 @@
 //! Provider rate-limit telemetry and runtime status snapshots.
 
-use super::*;
+use super::{bump_revision, current_millis, validate_nonempty, write_transaction};
+use crate::automation::{
+    ProviderRateLimit, ProviderRateLimitReport, RUNTIME_RATE_LIMIT_BACKOFF_BASE_MS,
+    RUNTIME_RATE_LIMIT_BACKOFF_MAX_MS, RuntimeStatus, RuntimeWorkerSlot, redact_sensitive_text,
+};
+use crate::repository::{RepositoryError, SqliteBoardRepository};
+use rusqlite::{OptionalExtension, params};
 
 impl SqliteBoardRepository {
     pub fn record_provider_rate_limit(

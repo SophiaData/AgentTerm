@@ -1,6 +1,8 @@
 //! Automation schema creation and additive column upgrades.
 
-use super::*;
+use crate::repository::RepositoryError;
+use rusqlite::Connection;
+use std::collections::HashSet;
 
 pub(crate) fn create_automation_schema(connection: &Connection) -> Result<(), RepositoryError> {
     connection.execute_batch(

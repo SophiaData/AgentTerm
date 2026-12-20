@@ -1,10 +1,24 @@
-use super::*;
+use std::collections::HashSet;
+use std::fs;
+use std::path::PathBuf;
 
-use super::*;
+use rusqlite::{Connection, params};
+
+use super::bot_comms::insert_bot_comm;
+use super::write_transaction;
+use crate::automation::{
+    ApprovalActionRequest, ApprovalDecisionRequest, BotComm, BotCommDeliveryStatus,
+    BotCommEdgeType, BotCommPolicyUpdate, BotCommsQuery, CoderResult, InboxItemKind,
+    InterjectionMode, LeaseOwnerRole, ProviderRateLimitReport, RUNTIME_RATE_LIMIT_BACKOFF_BASE_MS,
+    RUNTIME_RATE_LIMIT_BACKOFF_MAX_MS, ReviewerResult, ThreadHandoffQuery, ThreadHandoffRequest,
+    WorkflowDispatch, WorkflowDispatchResult, WorkflowInterjectRequest, WorkflowRunStatus,
+    WorkflowTransitionResult, WorktreeLeaseRequest, high_risk_action_type,
+};
 use crate::repository::{
     AttemptRecord, AttemptRole, AttemptStatus, BoardRepository, BoardStatus, BoardTask,
     WorktreeRecord,
 };
+use crate::repository::{RepositoryError, SqliteBoardRepository};
 
 struct Fixture {
     _directory: PathBuf,
