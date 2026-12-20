@@ -40,7 +40,7 @@ impl BoardService {
             .max_concurrent_workers = limit;
     }
 
-    fn open_with_runtime(
+    pub(crate) fn open_with_runtime(
         database_path: &Path,
         legacy_path: &Path,
         daemon_instance_id: &str,
@@ -118,7 +118,7 @@ impl BoardService {
         )
     }
 
-    fn execute<T: Send + 'static>(
+    pub(crate) fn execute<T: Send + 'static>(
         &self,
         expected_revision: Option<u64>,
         change: ChangeKind,
@@ -189,7 +189,7 @@ impl BoardService {
             .map_err(|_| protocol::error("INTERNAL", "看板写线程已退出", true))?
     }
 
-    fn mutate<T: Send + 'static>(
+    pub(crate) fn mutate<T: Send + 'static>(
         &self,
         expected_revision: Option<u64>,
         operation: impl FnOnce(&SqliteBoardRepository) -> Result<T, RepositoryError> + Send + 'static,
@@ -202,7 +202,10 @@ impl BoardService {
         )
     }
 
-    fn migrate_legacy(&self, expected_revision: Option<u64>) -> Result<BoardSnapshot, RpcError> {
+    pub(crate) fn migrate_legacy(
+        &self,
+        expected_revision: Option<u64>,
+    ) -> Result<BoardSnapshot, RpcError> {
         let legacy_path = self.legacy_path.clone();
         self.execute(
             expected_revision,
@@ -213,7 +216,7 @@ impl BoardService {
         self.snapshot()
     }
 
-    fn export_json(&self) -> Result<String, RpcError> {
+    pub(crate) fn export_json(&self) -> Result<String, RpcError> {
         let path = crate::storage::data_dir()
             .map_err(|error| protocol::error("INTERNAL", error.to_string(), true))?
             .join(format!("agentterm-board-export-{}.json", now_millis()));
@@ -274,7 +277,7 @@ impl BoardService {
 }
 
 impl Drop for BoardService {
-    fn drop(&mut self) {
+    pub(crate) fn drop(&mut self) {
         if Arc::strong_count(&self.inner) == 1 {
             self.shutdown();
         }
@@ -355,7 +358,7 @@ fn broadcast_change(
     }
 }
 
-fn broadcast(subscribers: &Mutex<Vec<SyncSender<RpcEvent>>>, event: RpcEvent) {
+pub(crate) fn broadcast(subscribers: &Mutex<Vec<SyncSender<RpcEvent>>>, event: RpcEvent) {
     subscribers
         .lock()
         .expect("board subscriber lock poisoned")

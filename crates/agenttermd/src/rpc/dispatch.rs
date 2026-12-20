@@ -465,7 +465,7 @@ struct BotCommPolicyParams {
     update: BotCommPolicyUpdate,
 }
 
-fn workflow_read_binding(binding: &WorkflowBinding) -> WorkflowReadBinding {
+pub(crate) fn workflow_read_binding(binding: &WorkflowBinding) -> WorkflowReadBinding {
     WorkflowReadBinding {
         project_id: binding.project_id.clone(),
         task_id: binding.task_id.clone(),
@@ -474,7 +474,7 @@ fn workflow_read_binding(binding: &WorkflowBinding) -> WorkflowReadBinding {
     }
 }
 
-fn now_millis() -> u64 {
+pub(crate) fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
