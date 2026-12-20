@@ -47,6 +47,10 @@ struct RunContext {
     lease_epoch: u64,
     started_at: u64,
     max_wall_secs: u64,
+    /// The scheduled directive of an Autopilot run. Injected into the first
+    /// Coder turn only; kept on the context so a same-turn rate-limit retry
+    /// does not silently drop it.
+    initial_instruction: Option<String>,
 }
 
 struct SpawnedWorker {
@@ -164,6 +168,7 @@ pub(crate) fn start_coder_run(
         lease_epoch,
         started_at: run.started_at,
         max_wall_secs: run.max_wall_secs,
+        initial_instruction: initial_instruction.map(str::to_owned),
     };
     let spawned = spawn_coder(
         &context,
@@ -248,6 +253,8 @@ fn drive_run(
     let mut lease_epoch = context.lease_epoch;
     let mut child = first_child;
     let mut rate_limit_attempts = 0_u32;
+    let mut initial_instruction_pending =
+        context.loop_index == 1 && context.initial_instruction.is_some();
     let wall_deadline = context
         .started_at
         .saturating_add(context.max_wall_secs.saturating_mul(1_000));
@@ -346,7 +353,22 @@ fn drive_run(
                     return;
                 }
                 rate_limit_attempts += 1;
-                match spawn_coder(&context, loop_index, lease_epoch, None, None, None) {
+                // A retry of the first Coder turn is still the same turn, so
+                // it keeps the scheduled directive. Later loops and review
+                // continuations must not inject it again.
+                let retry_instruction = if loop_index == 1 && initial_instruction_pending {
+                    context.initial_instruction.as_deref()
+                } else {
+                    None
+                };
+                match spawn_coder(
+                    &context,
+                    loop_index,
+                    lease_epoch,
+                    None,
+                    None,
+                    retry_instruction,
+                ) {
                     Ok(spawned) => {
                         if let Err(error) = context.service.attach_lease_child(
                             context.worktree_id.clone(),
@@ -417,6 +439,7 @@ fn drive_run(
                 return;
             }
         };
+        initial_instruction_pending = false;
         if transition.circuit_breaker.is_some() {
             return;
         }

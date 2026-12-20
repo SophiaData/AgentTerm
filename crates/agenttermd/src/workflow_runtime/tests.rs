@@ -1310,8 +1310,350 @@ fn unattended_autopilot_runs_fail_closed_without_an_approval_gate() {
     // Leading whitespace must not be used to slip past the unattended marker.
     assert!(super::ApprovalGate::require_unattended_gate("  autopilot:task-1:1", None).is_err());
 
+    // The marker is matched ASCII case-insensitively.
+    for issue_id in [
+        "Autopilot:task-1:1",
+        "AUTOPILOT:task-1:2",
+        "  aUtOpIlOt:task-1:3",
+    ] {
+        assert!(
+            super::ApprovalGate::require_unattended_gate(issue_id, None).is_err(),
+            "{issue_id}"
+        );
+    }
+
     // Human-driven runs and approved-action restarts keep the previous
     // best-effort gate behavior.
     assert!(super::ApprovalGate::require_unattended_gate("issue-1", None).is_ok());
     assert!(super::ApprovalGate::require_unattended_gate("issue-autopilot:1", None).is_ok());
+}
+
+#[test]
+fn empty_gate_directories_are_removed_without_touching_files() {
+    let root = std::env::temp_dir().join(format!(
+        "agentterm-gate-dirs-{}-{}",
+        std::process::id(),
+        now_millis()
+    ));
+    let bin = root.join("bin");
+    let hooks = root.join("hooks");
+    let requests = root.join("requests");
+    for directory in [&bin, &hooks, &requests] {
+        fs::create_dir_all(directory).unwrap();
+    }
+    super::approval_gate::remove_empty_gate_dirs(&root, &bin, &hooks, &requests);
+    assert!(
+        !root.exists(),
+        "the empty directories created before finding no wrappable tool must be removed"
+    );
+
+    // A directory that still holds a shim is not deleted.
+    let kept = root.join("kept");
+    let kept_bin = kept.join("bin");
+    fs::create_dir_all(&kept_bin).unwrap();
+    fs::write(kept_bin.join("git"), b"shim").unwrap();
+    let kept_hooks = kept.join("hooks");
+    let kept_requests = kept.join("requests");
+    fs::create_dir_all(&kept_hooks).unwrap();
+    fs::create_dir_all(&kept_requests).unwrap();
+    super::approval_gate::remove_empty_gate_dirs(&kept, &kept_bin, &kept_hooks, &kept_requests);
+    assert!(kept_bin.join("git").is_file());
+    assert!(kept.exists());
+}
+
+#[test]
+fn first_coder_turn_rate_limit_retry_keeps_the_initial_instruction() {
+    let _env_lock = super::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let root = std::env::temp_dir().join(format!(
+        "agentterm-instruction-retry-{}-{}",
+        std::process::id(),
+        now_millis()
+    ));
+    // The project directory is deliberately not a git work tree: creating a
+    // task must not auto-dispatch a run without the scheduled directive. The
+    // worktree itself is a standalone repository holding the commits.
+    let project = root.join("project");
+    let data = root.join("data");
+    let worktree = project.join("worktree");
+    fs::create_dir_all(&worktree).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(&worktree)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    git(&["init"]);
+    git(&["config", "user.email", "agentterm@example.test"]);
+    git(&["config", "user.name", "AgentTerm Test"]);
+    fs::write(worktree.join("progress.txt"), "0\n").unwrap();
+    git(&["add", "progress.txt"]);
+    git(&["commit", "-m", "initial"]);
+
+    let previous = [
+        "AGENTTERM_CODER_BIN",
+        "AGENTTERM_CODER_ARGS_JSON",
+        "AGENTTERM_REVIEWER_ARGS_JSON",
+        "AGENTTERM_DAEMON_DATA_DIR",
+        "AGENTTERM_APPROVAL_GATE_BIN",
+    ]
+    .map(|key| (key, std::env::var_os(key)));
+    unsafe {
+        std::env::set_var("AGENTTERM_DAEMON_DATA_DIR", &data);
+        std::env::remove_var("AGENTTERM_APPROVAL_GATE_BIN");
+    }
+    let marker = root.join("reviewed.marker");
+    if cfg!(windows) {
+        let coder_script = root.join("coder.cmd");
+        fs::write(
+            &coder_script,
+            format!(
+                "@echo off\r\n\
+                 setlocal EnableDelayedExpansion\r\n\
+                 set attempt=0\r\n\
+                 if exist count.txt set /p attempt=<count.txt\r\n\
+                 set /a attempt=attempt+1\r\n\
+                 >count.txt echo !attempt!\r\n\
+                 more > \"{prompts}\\prompt-!attempt!.txt\"\r\n\
+                 if !attempt! leq 1 (\r\n\
+                   echo HTTP 429 too many requests retry-after: 1 1>&2\r\n\
+                   exit /b 1\r\n\
+                 )\r\n\
+                 echo %AGENTTERM_LOOP_INDEX%>>progress.txt\r\n\
+                 git add progress.txt\r\n\
+                 git commit -m \"coder after 429\" >NUL\r\n",
+                prompts = root.display()
+            ),
+        )
+        .unwrap();
+        let reviewer_script = root.join("reviewer.cmd");
+        fs::write(
+            &reviewer_script,
+            format!(
+                "@echo off\r\n\
+                 if exist \"{marker}\" goto approved\r\n\
+                 echo reviewed>\"{marker}\"\r\n\
+                 echo {{\"decision\":\"REQUEST_CHANGES\",\"summary\":\"first pass needs another loop\"}}\r\n\
+                 exit /b 0\r\n\
+                 :approved\r\n\
+                 echo {{\"decision\":\"APPROVE\",\"summary\":\"done after second loop\"}}\r\n",
+                marker = marker.display()
+            ),
+        )
+        .unwrap();
+        unsafe {
+            std::env::set_var("AGENTTERM_CODER_BIN", "cmd.exe");
+            std::env::set_var(
+                "AGENTTERM_CODER_ARGS_JSON",
+                serde_json::to_string(&vec!["/D", "/C", coder_script.to_string_lossy().as_ref()])
+                    .unwrap(),
+            );
+            std::env::set_var(
+                "AGENTTERM_REVIEWER_ARGS_JSON",
+                serde_json::to_string(&vec![
+                    "/D",
+                    "/C",
+                    reviewer_script.to_string_lossy().as_ref(),
+                ])
+                .unwrap(),
+            );
+        }
+    } else {
+        let coder_script = root.join("coder.sh");
+        fs::write(
+            &coder_script,
+            format!(
+                "#!/bin/sh\n\
+                 set -eu\n\
+                 attempt=0\n\
+                 if [ -f count.txt ]; then attempt=$(cat count.txt); fi\n\
+                 attempt=$((attempt + 1))\n\
+                 echo \"$attempt\" > count.txt\n\
+                 printf '%s' \"$1\" > \"{prompts}/prompt-$attempt.txt\"\n\
+                 if [ \"$attempt\" -le 1 ]; then\n\
+                   echo \"HTTP 429 too many requests retry-after: 1\" >&2\n\
+                   exit 1\n\
+                 fi\n\
+                 echo \"$AGENTTERM_LOOP_INDEX\" >> progress.txt\n\
+                 git add progress.txt\n\
+                 git commit -m \"coder after 429\" >/dev/null\n",
+                prompts = root.display()
+            ),
+        )
+        .unwrap();
+        let reviewer_script = root.join("reviewer.sh");
+        fs::write(
+            &reviewer_script,
+            format!(
+                "#!/bin/sh\n\
+                 if [ -f \"{marker}\" ]; then\n\
+                   echo '{{\"decision\":\"APPROVE\",\"summary\":\"done after second loop\"}}'\n\
+                   exit 0\n\
+                 fi\n\
+                 echo reviewed > \"{marker}\"\n\
+                 echo '{{\"decision\":\"REQUEST_CHANGES\",\"summary\":\"first pass needs another loop\"}}'\n",
+                marker = marker.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for script in [&coder_script, &reviewer_script] {
+                let mut permissions = fs::metadata(script).unwrap().permissions();
+                permissions.set_mode(0o755);
+                fs::set_permissions(script, permissions).unwrap();
+            }
+        }
+        unsafe {
+            std::env::set_var("AGENTTERM_CODER_BIN", "/bin/sh");
+            std::env::set_var(
+                "AGENTTERM_CODER_ARGS_JSON",
+                serde_json::to_string(&vec![coder_script.to_string_lossy().as_ref()]).unwrap(),
+            );
+            std::env::set_var(
+                "AGENTTERM_REVIEWER_ARGS_JSON",
+                serde_json::to_string(&vec![reviewer_script.to_string_lossy().as_ref()]).unwrap(),
+            );
+        }
+    }
+
+    let board = crate::rpc::BoardService::open(
+        &data.join("board.sqlite3"),
+        &data.join("snapshot.json"),
+        "daemon-instruction-retry-test",
+    )
+    .unwrap();
+    let now = now_millis();
+    let created = crate::rpc::handle_with_board(
+        RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: "create".into(),
+            method: protocol::BOARD_TASK_CREATE.into(),
+            params: serde_json::json!({
+                "task": {
+                    "id": "task-instruction-retry",
+                    "projectId": project.canonicalize().unwrap().to_string_lossy(),
+                    "title": "429 retry keeps directive",
+                    "status": "Todo",
+                    "maxReviewRounds": 3,
+                    "reviewRound": 0,
+                    "humanApproved": false,
+                    "activeAttemptId": null,
+                    "writerLeaseId": null,
+                    "createdAt": 1,
+                    "updatedAt": 1
+                }
+            }),
+        },
+        &crate::rpc::new_state(),
+        Some(&board),
+        "daemon-instruction-retry-test",
+    );
+    assert!(created.error.is_none(), "{:?}", created.error);
+    let attached = crate::rpc::handle_with_board(
+        RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: "attach".into(),
+            method: protocol::BOARD_WORKTREE_ATTACH.into(),
+            params: serde_json::json!({
+                "worktree": {
+                    "id": "worktree-instruction-retry",
+                    "taskId": "task-instruction-retry",
+                    "path": worktree.canonicalize().unwrap().to_string_lossy(),
+                    "branch": "agentterm/instruction-retry",
+                    "writerLeaseId": null,
+                    "archived": false
+                }
+            }),
+        },
+        &crate::rpc::new_state(),
+        Some(&board),
+        "daemon-instruction-retry-test",
+    );
+    assert!(attached.error.is_none(), "{:?}", attached.error);
+    let instruction = "Directive-marker-429-first-turn";
+    let dispatched = crate::rpc::handle_with_board(
+        RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: "dispatch".into(),
+            method: protocol::WORKFLOW_DISPATCH.into(),
+            params: serde_json::json!({
+                "dispatch": {
+                    "issueId": "issue-instruction-retry",
+                    "taskId": "task-instruction-retry",
+                    "worktreeId": "worktree-instruction-retry",
+                    "budgets": { "maxLoops": 3, "maxTurns": 4, "maxWallSecs": 120 },
+                    "initialInstruction": instruction,
+                    "now": now
+                }
+            }),
+        },
+        &crate::rpc::new_state(),
+        Some(&board),
+        "daemon-instruction-retry-test",
+    );
+    assert!(dispatched.error.is_none(), "{:?}", dispatched.error);
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let run = loop {
+        let snapshot = board
+            .list_bot_comms(agentterm_core::automation::BotCommsQuery::default())
+            .unwrap();
+        if let Some(run) = snapshot.runs.first()
+            && run.status != agentterm_core::automation::WorkflowRunStatus::Running
+        {
+            break run.clone();
+        }
+        assert!(Instant::now() < deadline, "{snapshot:?}");
+        thread::sleep(Duration::from_millis(50));
+    };
+    board.shutdown();
+    let prompts: Vec<String> = (1..=3)
+        .map(|index| {
+            fs::read_to_string(root.join(format!("prompt-{index}.txt"))).unwrap_or_else(|error| {
+                panic!("coder prompt {index} was not recorded: {error}");
+            })
+        })
+        .collect();
+    restore_env(previous);
+
+    assert_eq!(
+        run.status,
+        agentterm_core::automation::WorkflowRunStatus::Done,
+        "pause_reason={:?}",
+        run.pause_reason
+    );
+    let directive = "Scheduled directive for this run:";
+    assert!(
+        prompts[0].contains(directive) && prompts[0].contains(instruction),
+        "the first Coder turn lost the scheduled directive: {:?}",
+        prompts[0]
+    );
+    assert!(
+        prompts[1].contains(directive) && prompts[1].contains(instruction),
+        "the first-turn 429 retry lost the scheduled directive: {:?}",
+        prompts[1]
+    );
+    assert!(
+        !prompts[2].contains(directive) && !prompts[2].contains(instruction),
+        "loop 2 must not repeat the scheduled directive: {:?}",
+        prompts[2]
+    );
+    assert_eq!(
+        prompts
+            .iter()
+            .filter(|prompt| prompt.contains(directive))
+            .count(),
+        2
+    );
+    assert!(
+        marker.is_file(),
+        "the reviewer never requested a second loop"
+    );
 }

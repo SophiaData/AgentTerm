@@ -1122,15 +1122,15 @@ pub(crate) fn run_autopilot(
                     "Autopilot workflow.dispatch 失败（idempotencyKey={idempotency_key}）：{error}"
                 )
             })?;
-    let workflow: agentterm_core::automation::WorkflowDispatchResult = serde_json::from_value(
-        result
-            .get("value")
-            .cloned()
-            .ok_or("Autopilot workflow.dispatch 响应缺少 value")?,
-    )
-    .map_err(|error| {
-        format!("Autopilot 派发响应解析失败（idempotencyKey={idempotency_key}）：{error}")
-    })?;
+    let workflow: agentterm_core::automation::WorkflowDispatchResult =
+        serde_json::from_value(result.get("value").cloned().ok_or_else(|| {
+            format!(
+                "Autopilot workflow.dispatch 响应缺少 value（idempotencyKey={idempotency_key}）"
+            )
+        })?)
+        .map_err(|error| {
+            format!("Autopilot 派发响应解析失败（idempotencyKey={idempotency_key}）：{error}")
+        })?;
     if cancel.load(Ordering::SeqCst) {
         return Err(abort_dispatched_run(
             "Autopilot 运行在派发后被取消",

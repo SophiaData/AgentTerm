@@ -572,7 +572,7 @@ fn list_schedules(
     scheduler: &Scheduler,
     context: &AgentContext,
 ) -> Result<(String, Value), String> {
-    let tasks = scheduler.list()?;
+    let tasks = scheduler.list_generic()?;
     let current: Vec<_> = tasks
         .into_iter()
         .filter(|task| task.source_session_id.as_deref() == Some(&context.session_id))

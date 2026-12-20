@@ -667,7 +667,7 @@ pub fn handle_with_board(
         protocol::WORKFLOW_PAUSE => board_result(board, |service| {
             let params: WorkflowPauseParams = parse_params(&request.params)?;
             service
-                .pause_workflow(params.run_id, params.lease_epoch, params.reason)
+                .pause_workflow_rpc(params.run_id, params.lease_epoch, params.reason)
                 .map(RpcResult::WorkflowPaused)
         }),
         protocol::INBOX_SNAPSHOT => board_result(board, |service| {

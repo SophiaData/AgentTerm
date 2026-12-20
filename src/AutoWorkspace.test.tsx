@@ -405,4 +405,62 @@ describe("AutoWorkspace", () => {
     expect(alert.textContent).toContain("daemon 不可用");
     expect(screen.getByText("还没有受控规则")).toBeTruthy();
   });
+
+  it("saves a repaired corrupt rule as disabled and tells the operator to enable it manually", async () => {
+    const corrupt = makeRule({
+      enabled: true,
+      error: "Autopilot 规则无效：expected value at line 1",
+      prompt: "",
+    });
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "autopilot_list") return Promise.resolve([corrupt]);
+      if (command === "autopilot_update") return Promise.resolve(corrupt);
+      return Promise.resolve([]);
+    });
+    render(<AutoWorkspace projects={projects} />);
+    await screen.findByText("每日检查");
+    expect(screen.getByText(/规则内容无法读取/)).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "编辑规则：每日检查" }),
+    );
+    await user.type(screen.getByLabelText("目标提示词"), "修复后的提示词");
+    await user.click(screen.getByRole("button", { name: "保存规则" }));
+    expect(
+      await screen.findByText("损坏规则已修复保存，默认停用，请核验后手动启用"),
+    ).toBeTruthy();
+    expect(mocks.invoke).toHaveBeenCalledWith("autopilot_update", {
+      id: "rule-1",
+      draft: {
+        name: "每日检查",
+        projectId: "/project",
+        schedule: { kind: "interval", minutes: 30 },
+        prompt: "修复后的提示词",
+        maxLoops: 3,
+        maxWallSecs: 1800,
+        concurrencyLimit: 1,
+        enabled: false,
+      },
+    });
+  });
+
+  it("unregisters a workflow listener that only resolves after unmount", async () => {
+    let resolveListener: ((stop: () => void) => void) | undefined;
+    mocks.listen.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveListener = resolve;
+        }),
+    );
+    const view = render(<AutoWorkspace projects={projects} />);
+    expect(await screen.findByText("还没有受控规则")).toBeTruthy();
+    expect(resolveListener).toBeDefined();
+    view.unmount();
+    const stop = vi.fn();
+    await act(async () => {
+      resolveListener?.(stop);
+      await Promise.resolve();
+    });
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
 });

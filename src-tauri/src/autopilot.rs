@@ -86,16 +86,18 @@ fn payload(task: &ScheduledTask) -> Result<AutopilotPayload, String> {
 }
 
 /// Reads the idempotency key the scheduler appends to a dispatched run's
-/// output. Takes the last marker and the whole following token, so extra log
-/// lines before it or punctuation after it do not change the result.
+/// output. Takes the last marker and only the legal key characters that follow
+/// it (`autopilot:{ruleId}:{triggerMs}`), so error messages that wrap the key in
+/// Chinese brackets or punctuation never leak into `lastIdempotencyKey`.
 pub(crate) fn idempotency_key_from_output(output: &str) -> Option<String> {
     const MARKER: &str = "idempotencyKey=";
     let start = output.rfind(MARKER)? + MARKER.len();
     let token: String = output[start..]
         .chars()
-        .take_while(|ch| !ch.is_whitespace() && !"，。；,;".contains(*ch))
+        .take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, ':' | '_' | '.' | '-'))
         .collect();
-    (!token.is_empty()).then_some(token)
+    let token = token.trim_end_matches(':');
+    (!token.is_empty()).then(|| token.to_owned())
 }
 
 fn to_rule(task: ScheduledTask) -> Result<AutopilotRule, String> {
@@ -218,8 +220,13 @@ fn update_rule(
     id: &str,
     mut draft: AutopilotRuleDraft,
 ) -> Result<AutopilotRule, String> {
-    find_rule(state, id)?;
+    let existing = find_rule(state, id)?;
     draft.project_id = registered_project_id(projects, &draft.project_id)?;
+    // Repairing an unreadable rule must never enable it as a side effect: the
+    // operator verifies the rewritten rule, then enables it explicitly.
+    if payload(&existing).is_err() {
+        draft.enabled = false;
+    }
     to_rule(state.update(id, make_draft(draft)?)?)
 }
 
@@ -628,6 +635,50 @@ mod tests {
     }
 
     #[test]
+    fn repairing_a_corrupt_rule_never_enables_it_as_a_side_effect() {
+        let (_dir, projects, project) = temp_project("corrupt-repair-enabled");
+        let scheduler = Scheduler::default();
+        let mut broken = make_draft(AutopilotRuleDraft {
+            project_id: project.id.clone(),
+            ..rule_draft()
+        })
+        .unwrap();
+        broken.name = "曾启用但损坏".into();
+        broken.prompt = "{not-json".into();
+        broken.enabled = true;
+        let broken_task = scheduler.save(broken).unwrap();
+        let listed = list_rules(&scheduler).unwrap();
+        let view = listed
+            .iter()
+            .find(|rule| rule.id == broken_task.id)
+            .unwrap();
+        assert!(view.error.is_some());
+        assert!(view.enabled, "the stored enabled flag stays visible");
+
+        let mut repair = rule_draft();
+        repair.project_id = project.id.clone();
+        repair.name = "修复后默认停用".into();
+        repair.enabled = true;
+        let repaired = update_rule(&projects, &scheduler, &broken_task.id, repair).unwrap();
+        assert_eq!(repaired.error, None);
+        assert!(
+            !repaired.enabled,
+            "a repair must not enable the rule implicitly"
+        );
+        let stored = scheduler
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|task| task.id == broken_task.id)
+            .unwrap();
+        assert!(!stored.enabled);
+
+        let enabled = set_enabled_rule(&scheduler, &broken_task.id, true).unwrap();
+        assert!(enabled.enabled);
+        assert_eq!(enabled.error, None);
+    }
+
+    #[test]
     fn dry_run_performs_read_only_preflight_and_reports_real_budget() {
         let (root, projects, project) = temp_project("dry-run");
         let scheduler = Scheduler::default();
@@ -760,6 +811,51 @@ mod tests {
         assert_eq!(
             idempotency_key_from_output("idempotencyKey=autopilot:t:3 extra").as_deref(),
             Some("autopilot:t:3")
+        );
+        // Real failure strings wrap the key in full-width brackets and colons.
+        assert_eq!(
+            idempotency_key_from_output(
+                "Autopilot workflow.dispatch 失败（idempotencyKey=autopilot:rule-1:1700000000000）：daemon offline"
+            )
+            .as_deref(),
+            Some("autopilot:rule-1:1700000000000")
+        );
+        assert_eq!(
+            idempotency_key_from_output(
+                "Autopilot 派发响应解析失败（idempotencyKey=autopilot:rule-1:1700000000000）：missing field `run`"
+            )
+            .as_deref(),
+            Some("autopilot:rule-1:1700000000000")
+        );
+        assert_eq!(
+            idempotency_key_from_output(
+                "Autopilot workflow.dispatch 响应缺少 value（idempotencyKey=autopilot:rule-1:1700000000000）"
+            )
+            .as_deref(),
+            Some("autopilot:rule-1:1700000000000")
+        );
+        assert_eq!(
+            idempotency_key_from_output(
+                "Autopilot 派发后运行未进入 RUNNING（run=r1，状态=PAUSED，暂停原因=CODER_START_FAILED，idempotencyKey=autopilot:rule-1:1700000000000）"
+            )
+            .as_deref(),
+            Some("autopilot:rule-1:1700000000000")
+        );
+        assert_eq!(
+            idempotency_key_from_output(
+                "Autopilot 运行在派发后被取消（run=r1，idempotencyKey=autopilot:rule-1:1700000000000，已请求暂停该运行）"
+            )
+            .as_deref(),
+            Some("autopilot:rule-1:1700000000000")
+        );
+        assert_eq!(
+            idempotency_key_from_output("idempotencyKey=autopilot:t:4：next").as_deref(),
+            Some("autopilot:t:4")
+        );
+        assert_eq!(idempotency_key_from_output("idempotencyKey=：："), None);
+        assert_eq!(
+            idempotency_key_from_output("idempotencyKey=autopilot:t:5）").as_deref(),
+            Some("autopilot:t:5")
         );
     }
 }

@@ -130,6 +130,7 @@ export default function AutoWorkspace({ projects }: { projects: Project[] }) {
     setMinutesInput("30");
     setMaxLoopsInput("3");
     setMaxWallSecsInput("1800");
+    setActionError(null);
   }
 
   function edit(rule: Rule) {
@@ -183,6 +184,7 @@ export default function AutoWorkspace({ projects }: { projects: Project[] }) {
     }
     const wasEditing = editingId !== null;
     const existing = rules.find((rule) => rule.id === editingId);
+    const repairingCorruptRule = Boolean(existing?.error);
     const draft = {
       name: name.trim(),
       projectId,
@@ -191,9 +193,10 @@ export default function AutoWorkspace({ projects }: { projects: Project[] }) {
       maxLoops: maxLoops.value,
       maxWallSecs: maxWallSecs.value,
       concurrencyLimit: 1,
-      // Editing keeps whatever enabled state the stored rule has; only a new
-      // rule starts disabled until an operator enables it explicitly.
-      enabled: existing?.enabled ?? false,
+      // Editing a readable rule keeps its enabled state. A new rule and a
+      // repaired corrupt rule both start disabled until an operator verifies
+      // the saved content and enables it explicitly.
+      enabled: existing && !existing.error ? existing.enabled : false,
     };
     savingRef.current = true;
     setSaving(true);
@@ -205,7 +208,11 @@ export default function AutoWorkspace({ projects }: { projects: Project[] }) {
       await load();
       if (!mountedRef.current) return;
       setFeedback(
-        wasEditing ? "规则已保存，启用状态保持不变" : "规则已创建，默认停用",
+        wasEditing
+          ? repairingCorruptRule
+            ? "损坏规则已修复保存，默认停用，请核验后手动启用"
+            : "规则已保存，启用状态保持不变"
+          : "规则已创建，默认停用",
       );
     } catch (cause) {
       if (mountedRef.current) setActionError(errorText(cause));
