@@ -41,21 +41,21 @@
 
 夹具为 `JSON.stringify(…, null, 2)` + 末尾换行；Rust（serde）与 TS（Vitest `node:fs`）读取同一文件。
 
-| 文件 | 关键字段 | 校验方 |
-|---|---|---|
-| `healthz.json` | status、daemonId、protocolVersion=1、43 项 features | core `golden_contracts.rs`、TS `daemonGoldenContract.test.ts`、daemon E2E 场景 1 |
-| `healthz-legacy.json` | status、daemonId（缺 protocolVersion/features） | core、TS（`daemonCompatibilityIssues` 报未上报协议版本） |
-| `capabilities.json` | protocolVersion、daemonId、schemaVersion=2、features、maxRpcBytes=262144、maxEventBytes=262144、maxConnections=16 | core、TS、daemon `golden_contracts.rs`（`rpc::capabilities("daemon-golden")`）、daemon E2E 场景 1 |
-| `daemon-status.json` | connected、address、daemonId、error=null、protocolVersion、features | Tauri `daemon_client.rs` `golden_contract_tests`、TS |
-| `daemon-status-legacy.json` | protocolVersion=null、features=[] | Tauri、TS |
-| `bot-comms-query.json` | runId、issueId、limit、runStatus、runLimit、worktreeId（6 个可选过滤字段） | core、TS |
-| `bot-comms-query-future.json` | 上述 6 字段 + 未知 `futureFilter` | core（反序列化等于 query、未知字段被忽略）、TS |
-| `bot-comms-snapshot.json` | revision、seq、comms[1]、policies[1]、runs[1]、runsTruncated、leases[1] | core、TS |
-| `workflow-run.json` | `WorkflowRun` 全字段（RUNNING 样例） | core、TS 字段键 |
-| `worktree-lease.json` | `WorktreeLease` 全字段（CODER 样例） | core、TS 字段键 |
-| `rpc-error-stale-lease.json` | `ERR_STALE_LEASE` retryable=false | core、TS |
-| `rpc-error-worker-termination-failed.json` | `WORKER_TERMINATION_FAILED` retryable=true | core、TS |
-| `rpc-error-limit-exceeded.json` | `LIMIT_EXCEEDED` retryable=false | core、TS |
+| 文件                                       | 关键字段                                                                                                          | 校验方                                                                                            |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `healthz.json`                             | status、daemonId、protocolVersion=1、43 项 features                                                               | core `golden_contracts.rs`、TS `daemonGoldenContract.test.ts`、daemon E2E 场景 1                  |
+| `healthz-legacy.json`                      | status、daemonId（缺 protocolVersion/features）                                                                   | core、TS（`daemonCompatibilityIssues` 报未上报协议版本）                                          |
+| `capabilities.json`                        | protocolVersion、daemonId、schemaVersion=2、features、maxRpcBytes=262144、maxEventBytes=262144、maxConnections=16 | core、TS、daemon `golden_contracts.rs`（`rpc::capabilities("daemon-golden")`）、daemon E2E 场景 1 |
+| `daemon-status.json`                       | connected、address、daemonId、error=null、protocolVersion、features                                               | Tauri `daemon_client.rs` `golden_contract_tests`、TS                                              |
+| `daemon-status-legacy.json`                | protocolVersion=null、features=[]                                                                                 | Tauri、TS                                                                                         |
+| `bot-comms-query.json`                     | runId、issueId、limit、runStatus、runLimit、worktreeId（6 个可选过滤字段）                                        | core、TS                                                                                          |
+| `bot-comms-query-future.json`              | 上述 6 字段 + 未知 `futureFilter`                                                                                 | core（反序列化等于 query、未知字段被忽略）、TS                                                    |
+| `bot-comms-snapshot.json`                  | revision、seq、comms[1]、policies[1]、runs[1]、runsTruncated、leases[1]                                           | core、TS                                                                                          |
+| `workflow-run.json`                        | `WorkflowRun` 全字段（RUNNING 样例）                                                                              | core、TS 字段键                                                                                   |
+| `worktree-lease.json`                      | `WorktreeLease` 全字段（CODER 样例）                                                                              | core、TS 字段键                                                                                   |
+| `rpc-error-stale-lease.json`               | `ERR_STALE_LEASE` retryable=false                                                                                 | core、TS                                                                                          |
+| `rpc-error-worker-termination-failed.json` | `WORKER_TERMINATION_FAILED` retryable=true                                                                        | core、TS                                                                                          |
+| `rpc-error-limit-exceeded.json`            | `LIMIT_EXCEEDED` retryable=false                                                                                  | core、TS                                                                                          |
 
 测试：
 
@@ -70,13 +70,13 @@
 
 文件 `crates/agenttermd/tests/daemon_process_e2e.rs`，5 个 `#[test]`，启动 `env!("CARGO_BIN_EXE_agenttermd")`：`--port 0`、`AGENTTERM_DAEMON_DATA_DIR=<隔离临时目录>`、`AGENTTERM_MAX_CONCURRENT_WORKERS=1`、`AGENTTERM_CODER_BIN=<sleeper 脚本>`、`AGENTTERM_CODER_ARGS_JSON=[]`。真实 TCP HTTP（手写最小 HTTP/1.1 客户端）与 `tungstenite` WebSocket。
 
-| 场景 | 测试函数 | 覆盖点 |
-|---|---|---|
-| 1 启动、鉴权、健康检查 | `process_e2e_startup_auth_and_health_share_the_golden_contract` | 无 token / 错 token 访问 `/healthz`、`/capabilities` → 401 且 error 为「需要有效的 Bearer token」；匿名 POST `/rpc` → 401；`/identity` 无需 token 且 daemonId 一致；`/healthz`、`/capabilities` 替换 daemonId 后等于共享黄金夹具；`hello`/`capabilities` RPC 的 `result.value` 与 `/capabilities` 完全相等；healthz 与 capabilities 的 protocolVersion/features 一致 |
-| 2 跨进程并发派发限流 | `process_e2e_concurrent_dispatch_over_real_http_connections_admits_only_one_run` | 4 个线程各自独立 HTTP 连接同时 `workflow.dispatch` 4 个不同 issueId（同一 attached worktree）→ 恰好 1 个成功 `created=true`、run RUNNING、lease 带真实 childPid；3 个 `LIMIT_EXCEEDED` retryable=false；`bot_comms.list` runs=1、leases=1、无孤儿 run/lease；同 epoch `workflow.pause` 后 run PAUSED 且租约释放 |
-| 3 重启恢复保留租约 | `process_e2e_restart_recovers_a_retained_lease_into_an_interrupted_run` | 派发 RUNNING 后 `daemon/stop`；直接以 `SqliteBoardRepository::open` 回读确认 run 仍 RUNNING、租约仍保留；同 data dir 起新 daemon（daemonId 不同）→ run INTERRUPTED、`pauseReason=ORPHAN_RECOVERED`、leases 空、存在 `orphan-recovery:<newDaemonId>:` 前缀 system comm（payload `kind=orphan_lease_recovered`、`worktreeId`、`leaseEpoch`、`autoRestarted=false`）；旧 `(runId, leaseEpoch)` 再 `workflow.pause` → `ERR_STALE_LEASE` retryable=false，run 仍 INTERRUPTED 且无租约 |
-| 3b 同 epoch 过期租约经 `workflow.pause` 恢复 | `process_e2e_same_epoch_expired_lease_is_released_by_workflow_pause` | 运行中对同一 SQLite 文件 `SqliteBoardRepository::heartbeat_worktree_lease("wt-expired", run_id, lease_epoch, 0, 0)` 使 `expiresAt=0`（daemon 心跳只续 `expires_at > now` 的租约，过期状态稳定）；`assert_run_worktree_lease_allow_expired` 仍可读；错误 epoch `workflow.pause` → `ERR_STALE_LEASE` 且 RUNNING 与过期租约都保留；同 runId+leaseEpoch `workflow.pause` 成功：run PAUSED、`pauseReason=E2E_EXPIRED_RETRY`、租约删除（实际终止运行中的 sleeper） |
-| 4 WebSocket 断线重连与 daemon 重启 | `process_e2e_websocket_events_resume_after_reconnect_and_restart_without_revision_loss` | WS 连接带 Bearer，先 `hello` 得 Capabilities；两次 `board/taskCreate` 的 `board/changed` revision r0+1、r0+2，seq 连续 +1；断开后创建 task 不回放，重连前 `board/snapshot` = r0+3 且 tasks=3；重连同 token，再 taskCreate → revision r0+4、seq 严格递增；`daemon/stop` 重启后 snapshot revision 仍 r0+4、tasks=4，新事件 revision/seq 均 r0+5，snapshot 最终 r0+5 |
+| 场景                                         | 测试函数                                                                                | 覆盖点                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| -------------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1 启动、鉴权、健康检查                       | `process_e2e_startup_auth_and_health_share_the_golden_contract`                         | 无 token / 错 token 访问 `/healthz`、`/capabilities` → 401 且 error 为「需要有效的 Bearer token」；匿名 POST `/rpc` → 401；`/identity` 无需 token 且 daemonId 一致；`/healthz`、`/capabilities` 替换 daemonId 后等于共享黄金夹具；`hello`/`capabilities` RPC 的 `result.value` 与 `/capabilities` 完全相等；healthz 与 capabilities 的 protocolVersion/features 一致                                                                                                             |
+| 2 跨进程并发派发限流                         | `process_e2e_concurrent_dispatch_over_real_http_connections_admits_only_one_run`        | 4 个线程各自独立 HTTP 连接同时 `workflow.dispatch` 4 个不同 issueId（同一 attached worktree）→ 恰好 1 个成功 `created=true`、run RUNNING、lease 带真实 childPid；3 个 `LIMIT_EXCEEDED` retryable=false；`bot_comms.list` runs=1、leases=1、无孤儿 run/lease；同 epoch `workflow.pause` 后 run PAUSED 且租约释放                                                                                                                                                                  |
+| 3 重启恢复保留租约                           | `process_e2e_restart_recovers_a_retained_lease_into_an_interrupted_run`                 | 派发 RUNNING 后 `daemon/stop`；直接以 `SqliteBoardRepository::open` 回读确认 run 仍 RUNNING、租约仍保留；同 data dir 起新 daemon（daemonId 不同）→ run INTERRUPTED、`pauseReason=ORPHAN_RECOVERED`、leases 空、存在 `orphan-recovery:<newDaemonId>:` 前缀 system comm（payload `kind=orphan_lease_recovered`、`worktreeId`、`leaseEpoch`、`autoRestarted=false`）；旧 `(runId, leaseEpoch)` 再 `workflow.pause` → `ERR_STALE_LEASE` retryable=false，run 仍 INTERRUPTED 且无租约 |
+| 3b 同 epoch 过期租约经 `workflow.pause` 恢复 | `process_e2e_same_epoch_expired_lease_is_released_by_workflow_pause`                    | 运行中对同一 SQLite 文件 `SqliteBoardRepository::heartbeat_worktree_lease("wt-expired", run_id, lease_epoch, 0, 0)` 使 `expiresAt=0`（daemon 心跳只续 `expires_at > now` 的租约，过期状态稳定）；`assert_run_worktree_lease_allow_expired` 仍可读；错误 epoch `workflow.pause` → `ERR_STALE_LEASE` 且 RUNNING 与过期租约都保留；同 runId+leaseEpoch `workflow.pause` 成功：run PAUSED、`pauseReason=E2E_EXPIRED_RETRY`、租约删除（实际终止运行中的 sleeper）                     |
+| 4 WebSocket 断线重连与 daemon 重启           | `process_e2e_websocket_events_resume_after_reconnect_and_restart_without_revision_loss` | WS 连接带 Bearer，先 `hello` 得 Capabilities；两次 `board/taskCreate` 的 `board/changed` revision r0+1、r0+2，seq 连续 +1；断开后创建 task 不回放，重连前 `board/snapshot` = r0+3 且 tasks=3；重连同 token，再 taskCreate → revision r0+4、seq 严格递增；`daemon/stop` 重启后 snapshot revision 仍 r0+4、tasks=4，新事件 revision/seq 均 r0+5，snapshot 最终 r0+5                                                                                                                |
 
 实现要点：
 
@@ -90,50 +90,50 @@
 
 结论：本 PR 已含 A/B/C 大量改动，再做行为等价拆分会扩大评审面；按「宁精勿滥」只列清单不拆。按行数统计（`src/**/*.{ts,tsx}`、`crates/**/*.rs`、`src-tauri/src/**/*.rs`，不含测试文件；新文件 `daemon_process_e2e.rs` 1080 行、`files` 行数含末尾换行）：
 
-| 文件 | 行数 |
-|---|---|
-| `src-tauri/src/sessions.rs` | 4212 |
-| `crates/agentterm-core/src/repository.rs` | 2910 |
-| `src-tauri/src/task_relay.rs` | 2782 |
-| `src-tauri/src/acp.rs` | 2639 |
-| `src-tauri/src/task_ledger.rs` | 2369 |
-| `src-tauri/src/task_document.rs` | 2091 |
-| `src-tauri/src/task_commands.rs` | 1968 |
-| `src/TaskWorkbench.tsx` | 1893 |
-| `src/App.tsx` | 1857 |
-| `crates/agenttermd/src/rpc/mod.rs` | 1695 |
-| `src-tauri/src/worktree.rs` | 1578 |
-| `src-tauri/src/schedule_mcp.rs` | 1502 |
-| `src-tauri/src/task_team.rs` | 1453 |
-| `crates/agentterm-core/src/automation_store/mod.rs` | 1424 |
-| `crates/agentterm-core/src/automation.rs` | 1377 |
-| `crates/agenttermd/src/workflow_runtime/mod.rs` | 1306 |
-| `src-tauri/src/autopilot.rs` | 1209 |
-| `src-tauri/src/task_process.rs` | 1202 |
-| `src-tauri/src/updates.rs` | 1140 |
-| `src/acp/AcpSessionView.tsx` | 1133 |
+| 文件                                                    | 行数 |
+| ------------------------------------------------------- | ---- |
+| `src-tauri/src/sessions.rs`                             | 4212 |
+| `crates/agentterm-core/src/repository.rs`               | 2910 |
+| `src-tauri/src/task_relay.rs`                           | 2782 |
+| `src-tauri/src/acp.rs`                                  | 2639 |
+| `src-tauri/src/task_ledger.rs`                          | 2369 |
+| `src-tauri/src/task_document.rs`                        | 2091 |
+| `src-tauri/src/task_commands.rs`                        | 1968 |
+| `src/TaskWorkbench.tsx`                                 | 1893 |
+| `src/App.tsx`                                           | 1857 |
+| `crates/agenttermd/src/rpc/mod.rs`                      | 1695 |
+| `src-tauri/src/worktree.rs`                             | 1578 |
+| `src-tauri/src/schedule_mcp.rs`                         | 1502 |
+| `src-tauri/src/task_team.rs`                            | 1453 |
+| `crates/agentterm-core/src/automation_store/mod.rs`     | 1424 |
+| `crates/agentterm-core/src/automation.rs`               | 1377 |
+| `crates/agenttermd/src/workflow_runtime/mod.rs`         | 1306 |
+| `src-tauri/src/autopilot.rs`                            | 1209 |
+| `src-tauri/src/task_process.rs`                         | 1202 |
+| `src-tauri/src/updates.rs`                              | 1140 |
+| `src/acp/AcpSessionView.tsx`                            | 1133 |
 | `crates/agenttermd/tests/daemon_process_e2e.rs`（新增） | 1080 |
-| `src-tauri/src/daemon_client.rs` | 991 |
-| `crates/agenttermd/src/daemon.rs` | 852 |
-| `src-tauri/src/task_board.rs` | 841 |
-| `crates/agenttermd/src/rpc/workflow.rs` | 827 |
-| `src-tauri/src/session_history.rs` | 823 |
-| `src/shell/AppShell.tsx` | 806 |
-| `src/acp/AcpComposer.tsx` | 798 |
-| `src-tauri/src/tools.rs` | 770 |
-| `src-tauri/src/scheduled_tasks/mod.rs` | 743 |
-| `src/board/BoardDetailDrawer.tsx` | 730 |
-| `src-tauri/src/projects.rs` | 716 |
-| `crates/agentterm-core/src/automation_store/leases.rs` | 648 |
-| `src/board/WorkflowGraphView.tsx` | 634 |
-| `src/workbenchState.ts` | 595 |
-| `src/terminal/useLauncher.ts` | 586 |
-| `src/acp/AcpRichText.tsx` | 578 |
-| `crates/agenttermd/src/process.rs` | 565 |
-| `crates/agenttermd/src/cli.rs` | 531 |
-| `src/worktree/WorktreeReviewPanelView.tsx` | 510 |
-| `src/board/BoardPanel.tsx` | 508 |
-| `src/board/useWorkflowWorkspace.ts` | 503 |
+| `src-tauri/src/daemon_client.rs`                        | 991  |
+| `crates/agenttermd/src/daemon.rs`                       | 852  |
+| `src-tauri/src/task_board.rs`                           | 841  |
+| `crates/agenttermd/src/rpc/workflow.rs`                 | 827  |
+| `src-tauri/src/session_history.rs`                      | 823  |
+| `src/shell/AppShell.tsx`                                | 806  |
+| `src/acp/AcpComposer.tsx`                               | 798  |
+| `src-tauri/src/tools.rs`                                | 770  |
+| `src-tauri/src/scheduled_tasks/mod.rs`                  | 743  |
+| `src/board/BoardDetailDrawer.tsx`                       | 730  |
+| `src-tauri/src/projects.rs`                             | 716  |
+| `crates/agentterm-core/src/automation_store/leases.rs`  | 648  |
+| `src/board/WorkflowGraphView.tsx`                       | 634  |
+| `src/workbenchState.ts`                                 | 595  |
+| `src/terminal/useLauncher.ts`                           | 586  |
+| `src/acp/AcpRichText.tsx`                               | 578  |
+| `crates/agenttermd/src/process.rs`                      | 565  |
+| `crates/agenttermd/src/cli.rs`                          | 531  |
+| `src/worktree/WorktreeReviewPanelView.tsx`              | 510  |
+| `src/board/BoardPanel.tsx`                              | 508  |
+| `src/board/useWorkflowWorkspace.ts`                     | 503  |
 
 测试文件：`crates/agenttermd/src/rpc/tests.rs` 3139、`crates/agentterm-core/src/automation_store/tests.rs` 2132、`crates/agenttermd/src/workflow_runtime/tests.rs` 1858、`src/taskWorkbench.test.tsx` 1777、`src/AutoWorkspace.test.tsx` 1213、`src/board/WorkflowWorkspace.test.tsx` 1134、`src-tauri/src/scheduled_tasks/tests.rs` 968、`src/App.dom.test.tsx` 852、`src/worktree/WorktreeReviewPanel.test.tsx` 814。
 
@@ -151,7 +151,7 @@ v2.4 候选方向（仅评估，未实施）：`rpc/mod.rs` 的 RPC 路由/参�
 - clippy：`cargo clippy -p agentterm-core -p agenttermd --all-targets -- -D warnings` 在本机 1.100 只剩既有 `cli.rs` 的 `chunks_exact_to_as_chunks`（本次未改的代码）；`-A clippy::chunks-exact-to-as-chunks` 后 core/daemon 全通过。`cargo clippy -p agentterm --all-targets -- -D warnings` 同理只剩既有 `scheduled_tasks/schedule.rs` 的 `needless_range_loop`，允许后通过。CI 固定 Rust 1.90.0，无这两个新 lint。
 - 未在本机执行 `pnpm build`、`pnpm check:frontend` / `pnpm check:rust` 全量入口（只跑了组成检查）；完整验证以 CI 为准。
 
-CI：`Project quality` run [50655673751](https://github.com/SophiaData/AgentTerm/actions/runs/50655673751) 对代码 head `fea3fbe` 四个 job 全部 success（changes / frontend / rust-windows / quality (macos-latest)）。本 handoff 的 docs 提交会触发同一工作流对新 head 的再一次运行，结论见 PR #151 checks。
+CI：代码 head `fea3fbe` 的 `Project quality` run [50655673751](https://github.com/SophiaData/AgentTerm/actions/runs/50655673751) 四个 job 全部 success（changes / frontend / rust-windows / quality (macos-latest)）。随后仅新增本 handoff 的 docs 提交在 run [50656176001](https://github.com/SophiaData/AgentTerm/actions/runs/50656176001) 中 frontend 因本文件未过 Prettier 格式检查失败（其余三个 job success）；已对本文档执行 `pnpm exec prettier --write` 并重跑，最终 head 的结论与链接见 PR #151 checks。
 
 ## 6. 已知边界
 
