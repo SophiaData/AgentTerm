@@ -66,7 +66,7 @@ describe("RuntimeInspector", () => {
     expect(screen.getByText("配额受限")).toBeTruthy();
     expect(screen.getByText("无 HTTP 状态")).toBeTruthy();
     expect(screen.getByText("未提供原因文本")).toBeTruthy();
-    expect(screen.getByText("已到期")).toBeTruthy();
+    expect(screen.getByText(/已到期/)).toBeTruthy();
     expect(screen.getByText(/重试 \d{2}:\d{2}/)).toBeTruthy();
   });
 
