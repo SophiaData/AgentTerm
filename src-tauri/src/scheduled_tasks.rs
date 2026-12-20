@@ -852,7 +852,10 @@ pub(crate) struct AutopilotPayload {
     pub concurrency_limit: usize,
 }
 
-fn run_autopilot(task: &ScheduledTask, cancel: &AtomicBool) -> Result<(i32, String), String> {
+pub(crate) fn run_autopilot(
+    task: &ScheduledTask,
+    cancel: &AtomicBool,
+) -> Result<(i32, String), String> {
     if cancel.load(Ordering::SeqCst) {
         return Err("Autopilot 运行已取消".into());
     }

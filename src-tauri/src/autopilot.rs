@@ -178,6 +178,7 @@ pub fn autopilot_dry_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scheduled_tasks::run_autopilot;
     use std::sync::atomic::AtomicBool;
 
     fn rule_draft() -> AutopilotRuleDraft {
