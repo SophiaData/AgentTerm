@@ -2,21 +2,21 @@
 
 - 负责人：agentterm-dev-ds
 - 分支 `feat/v2.1-autopilot-hardening-and-modularize`，基线 `6e1e594`（PR #147 head；#144 → #145 → #146 → #147 仍未合并，PR #147 保持 Draft）
-- 编辑范围：`workflow.pause` 租约 epoch 预检与终止失败语义、无人值守 Coder 环境净化、Autopilot 可选 `taskId` 绑定、运行联动与事件推送、`scheduled_tasks` 模块拆分、`schedule_mcp` 回归测试
+- 编辑范围：`workflow.pause` 租约 epoch 预检与终止失败语义、无人值守 Worker 环境净化、Autopilot 可选 `taskId` 绑定、运行联动与事件推送、`scheduled_tasks` 模块拆分、`schedule_mcp` 回归测试
 
 ## 变更范围
 
 ### workflow.pause 过期 epoch 与租约保留
 
 - `automation_store::Repository::assert_run_worktree_lease(run_id, lease_epoch, now)`：只读校验。run 不存在返回 `NotFound`，缺少 Worktree 返回 `Invalid`，epoch 不匹配或租约过期返回 `StaleLease`；不修改任何状态。
-- `workflow.pause` 在调用 `terminate_run_workers` 之前先用上述断言校验 `(runId, leaseEpoch)`：过期 epoch 直接返回 `ERR_STALE_LEASE`，不存在的 run 返回 `NOT_FOUND`，都不会触碰新 epoch 注册的 Worker、租约或运行状态。
+- `workflow.pause` 在调用 `terminate_run_workers_up_to` 之前先用上述断言校验 `(runId, leaseEpoch)`：过期 epoch 直接返回 `ERR_STALE_LEASE`，不存在的 run 返回 `NOT_FOUND`，都不会触碰新 epoch 注册的 Worker、租约或运行状态。
 - 终止失败（`WORKER_TERMINATION_FAILED`）统一保留租约：新增 `pause_workflow_keeping_lease`，仅把运行的 `status` 写为 `Paused`、`pauseReason = WORKER_TERMINATION_FAILED`，不释放租约，并写入一条 `workflow_paused` 系统消息（payload 含 `leaseRetained: true`）。`pause_workflow_rpc`、`decide_action_approval`（approve）与 `interject_workflow` 的终止失败分支都改用该路径；approve / interject 传入已 bump 的新 epoch，保证能命中当前租约。
 - 重试路径不变：Worker 确认退出后，用同一 epoch 再次调用 `workflow.pause` 即可暂停并释放租约。
-- 复审加固——状态门槛：
+- 状态门槛：
   - `record_coder_result`、`record_reviewer_decision`、`record_invalid_reviewer_output_with_diagnostic` 在事务内（`validate_lease` 之后）显式要求 `run.status == Running`，否则返回 `Conflict`；Paused 但保留同 epoch 租约的运行不再接受旧 Worker 的结果。
   - 新增 `pause_running_workflow`（与 `pause_workflow` 共用事务，事务内要求 `Running`）。驱动循环的内部暂停（`MAX_WALL_SECS`、`PROVIDER_QUOTA_EXHAUSTED`、`CODER_START_FAILED`、`LEASE_ATTACH_FAILED`、`CODER_THREAD_START_FAILED`、`APPROVAL_REQUEST_FAILED` 等）一律走该变体，无法释放外部保留的租约。
   - `BoardService::assert_running_worktree_lease`（`assert_running_run_worktree_lease`：租约有效且运行 `Running`）用于 `drive_run`（Worker 退出后、429 退避前、重 spawn 前、记录结果前）与 `run_reviewer_loop` 的每次 spawn 前；非 `Running` 立即退出，不再拉起 Reviewer 或重 spawn Coder。429 退避期间运行转为 Paused 时按 `LeaseLost` 退出。
-- 复审加固——按 epoch 有界的终止：
+- 按 epoch 有界的终止：
   - `terminate_run_workers_up_to(run_id, lease_epoch)` 只终止 key `{run_id}:loop-{n}:epoch-{epoch}:{role}` 可解析出 `epoch <= lease_epoch` 的 Worker；无法归属 epoch 的 key 不终止。`workflow.pause`、`request_action_approval`、`decide_action_approval`、`interject_workflow` 全部改用该函数，覆盖「预检通过后 epoch 已被并发 bump 并注册了新 Worker」的窗口。
   - `pause_workflow_keeping_lease` 返回 `Result<(), RpcError>`：写入失败时记录日志，`WORKER_TERMINATION_FAILED` 文案如实说明「未能写入暂停状态，租约仍保留：…」，只有确实写入了 Paused 才返回「运行已暂停但租约仍保留」。
   - 保留租约的系统消息使用独立幂等键 `pause-keep-lease:{reason}:{run_id}:{lease_epoch}`；随后以同一 reason 重试 `workflow.pause` 产生 `pause:{reason}:…` 新记录，不再复用 `leaseRetained: true` 的旧消息。
@@ -32,16 +32,16 @@
 
 已覆盖：
 
-- 通过环境变量传入的常见远程推送 / 发布 / 云厂商凭证，在无人值守 Coder 子进程里不可见。
+- 通过环境变量传入的常见远程推送 / 发布 / 云厂商凭证，在无人值守 Coder 与 Reviewer 子进程里不可见。
 - 因 `GIT_TERMINAL_PROMPT=0`，git 不会在无人值守时提示输入用户名口令。
 
-未覆盖（OS 级边界，本轮不宣称已隔离）：
+未覆盖（OS 级边界，不宣称已隔离）：
 
 - 只按变量名剥离；不阻止 Worker 读取磁盘上的凭据文件（如 `~/.git-credentials`、`~/.netrc`、`~/.npmrc`、`gh` 的 hosts 配置）。
 - 不阻止 SSH agent、git credential helper、`gh` 已登录会话或系统钥匙串被使用；凭据若由 helper 而非环境变量提供，仍可用。
 - PATH shim / `core.hooksPath` 仍可被绝对路径、`--no-verify` 或显式 `-c core.hooksPath=…` 绕过；脚本可直接调用 HTTP API 或云 SDK，不经过被包裹的 CLI。
 - 无网络出口限制、无文件系统 / 注册表权限收窄，也不是 OS 级沙箱（未使用 seccomp、AppContainer、Job Object 网络限制等）。
-- 只作用于无人值守运行的 `spawn_coder` 与 `spawn_reviewer`；其它进程不在本轮净化范围。
+- 只作用于无人值守运行的 `spawn_coder` 与 `spawn_reviewer`；其它进程不在净化范围。
 
 ### Autopilot 可选显式 taskId 绑定
 
@@ -51,7 +51,7 @@
 - `AutoWorkspace.tsx`：项目选择后新增可选「目标任务」下拉（默认「自动选择唯一候选」），候选来自 `board_snapshot` 中同项目、非 Done 且存在未归档无 lease Worktree 的任务；读取失败不阻塞规则台。编辑已有规则时保留其绑定；草稿仅在选了任务时带 `taskId`（不选则不下发该字段，保持旧规则语义）。
 - 规则卡片显示绑定的 `taskId`（或「自动选择唯一候选」）、最近幂等键与关联 Run id，并提供「打开 Handoff 运行」「在 Board 查看任务」两个入口。
 - 联动：`App.tsx` 增加 `workflowFocus` 状态并把 `onOpenRun` / `onOpenTask` 传给 `AutoWorkspace`；`WorkflowWorkspace` 接收 `focusRun` 后切到该 Run 所属任务与 Worktree；`BotCommsPanel` → `ThreadHandoffPanel` 接收 `focusRun` 后展开并预选该 Run（不在当前列表时仍保留 selected 值并显示提示项），同时打开右侧抽屉。
-- 复审加固：
+- 加固：
   - `to_rule` 对持久化 payload 里的 `taskId` 同样 trim 并把空白归一为 `None`；`make_draft` 仍归一草稿。
   - `run_id_from_output` 从右向左扫描所有 `run=`，只接受位于开头或前一字节不是 ASCII 字母 / 数字 / `_` 的命中，空 token（`run=`、`run=   `、`run=.`）跳过继续左扫；`dry_run=true`、`rerun=`、`overrun=` 不再误命中。
   - `autopilot_dispatch.rs` 的派发失败、派发响应解析失败、派发后非 RUNNING、取消后自动暂停成功/失败等输出，把动态 `error` / 状态 / 暂停原因放在 `run=` 与 `idempotencyKey=` 之前，解析器取到的最后标记来自本程序。
