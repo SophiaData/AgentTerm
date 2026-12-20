@@ -669,6 +669,10 @@ fn normalize_draft(
     })
 }
 
+mod autopilot_dispatch;
+mod schedule;
+mod storage;
+
 pub(crate) use autopilot_dispatch::*;
 pub(crate) use schedule::*;
 pub(crate) use storage::*;
