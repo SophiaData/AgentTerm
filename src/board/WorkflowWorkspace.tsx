@@ -31,8 +31,10 @@ function errorText(error: unknown): string {
 
 export default function WorkflowWorkspace({
   onOpenWorktreeReview,
+  focusRun,
 }: {
   onOpenWorktreeReview: (request: WorktreeReviewRequest) => void;
+  focusRun?: { runId: string; seq: number } | null;
 }) {
   const [snapshot, setSnapshot] = useState<BoardSnapshot | null>(null);
   const [automation, setAutomation] = useState<BotCommsSnapshot | null>(null);
@@ -138,6 +140,14 @@ export default function WorkflowWorkspace({
       if (fullTimerRef.current !== null) clearTimeout(fullTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (!focusRun) return;
+    const run = automation?.runs?.find((item) => item.id === focusRun.runId);
+    if (!run) return;
+    setSelectedTaskId(run.taskId);
+    setSelectedWorktreeId(run.worktreeId ?? null);
+  }, [focusRun, automation]);
 
   const selectedTask = useMemo(
     () => snapshot?.tasks.find((task) => task.id === selectedTaskId) ?? null,

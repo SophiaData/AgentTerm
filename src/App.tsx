@@ -87,6 +87,11 @@ function DesktopApp() {
   const worktreeRequestSequence = useRef(0);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [boardTaskId, setBoardTaskId] = useState<string | null>(null);
+  const [workflowFocus, setWorkflowFocus] = useState<{
+    runId: string;
+    seq: number;
+  } | null>(null);
+  const workflowFocusSeq = useRef(0);
   const [sidebarWidth, setSidebarWidth] = useState(228);
   const [sideWidth, setSideWidth] = useState(420);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -188,6 +193,24 @@ function DesktopApp() {
     setWorktreeTarget(null);
     if (worktreeReturnsToBoard) setActiveSpace("board");
     setWorktreeReturnsToBoard(false);
+  }
+
+  // Auto rules deep-link to the workflow task context and its Handoff panel.
+  function openWorkflowRun(runId: string) {
+    workflowFocusSeq.current += 1;
+    setWorkflowFocus({ runId, seq: workflowFocusSeq.current });
+    setActiveSpace("workflow");
+    setFilesOpen(false);
+    setWorktreeOpen(false);
+    setWorktreeTarget(null);
+    setRemoteOpen(false);
+    setRuntimeInspectorOpen(false);
+    setBotCommsOpen(true);
+  }
+
+  function openBoardTask(taskId: string) {
+    setBoardTaskId(taskId);
+    setActiveSpace("board");
   }
 
   useEffect(() => {
@@ -914,7 +937,7 @@ function DesktopApp() {
           />
         ) : null
       }
-      secondaryPanel={<BotCommsPanel />}
+      secondaryPanel={<BotCommsPanel focusRun={workflowFocus} />}
       rightDrawerOpen={hasSidePanel || botCommsOpen || runtimeInspectorOpen}
       onToggleRightDrawer={toggleRightDrawer}
       onCloseRightDrawer={closeAllRightPanels}
@@ -1660,13 +1683,20 @@ function DesktopApp() {
         </section>
       ) : null}
       {activeSpace === "workflow" ? (
-        <WorkflowWorkspace onOpenWorktreeReview={openWorktreeReview} />
+        <WorkflowWorkspace
+          onOpenWorktreeReview={openWorktreeReview}
+          focusRun={workflowFocus}
+        />
       ) : null}
       {activeSpace === "inbox" ? (
         <InboxWorkspace onOpenWorkflow={() => setActiveSpace("workflow")} />
       ) : null}
       {activeSpace === "auto" ? (
-        <AutoWorkspace projects={projects.projects} />
+        <AutoWorkspace
+          projects={projects.projects}
+          onOpenRun={openWorkflowRun}
+          onOpenTask={openBoardTask}
+        />
       ) : null}
       {taskNotice || updateNotice ? (
         <div className="workspace-notices">

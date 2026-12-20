@@ -113,6 +113,17 @@ struct SchedulerInner {
     /// Shared project registry used to re-check Autopilot rules at execution
     /// time (the rule may have been saved before a project was removed).
     projects: Option<ProjectStore>,
+    /// Frontend refresh callback, set once during app setup. The scheduler
+    /// stays free of Tauri types so its unit tests can run without an AppHandle.
+    notifier: Option<ChangeNotifier>,
+}
+
+type ChangeNotifier = Arc<dyn Fn() + Send + Sync>;
+
+fn notify_changed(notifier: Option<ChangeNotifier>) {
+    if let Some(notify) = notifier {
+        notify();
+    }
 }
 
 impl Scheduler {
@@ -147,6 +158,20 @@ impl Scheduler {
             return Err("项目登记依赖已经配置，不能切换".into());
         }
         inner.projects = Some(projects);
+        Ok(())
+    }
+
+    /// Registers the frontend refresh callback that fires after a journal
+    /// change or a run start/finish. Backend-only, fixed once during setup.
+    pub fn attach_change_notifier(
+        &self,
+        notify: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(), String> {
+        let mut inner = self.lock()?;
+        if inner.notifier.is_some() {
+            return Err("定时任务变更通知已经配置，不能切换".into());
+        }
+        inner.notifier = Some(notify);
         Ok(())
     }
 
@@ -203,6 +228,9 @@ impl Scheduler {
         task.id = unique_id(&inner.tasks);
         inner.tasks.insert(0, task.clone());
         persist(&inner)?;
+        let notify = inner.notifier.clone();
+        drop(inner);
+        notify_changed(notify);
         Ok(task)
     }
 
@@ -223,6 +251,9 @@ impl Scheduler {
             .ok_or_else(|| "定时任务不存在".to_string())?;
         *task = updated.clone();
         persist(&inner)?;
+        let notify = inner.notifier.clone();
+        drop(inner);
+        notify_changed(notify);
         Ok(updated)
     }
 
@@ -258,6 +289,9 @@ impl Scheduler {
         }
         let saved = task.clone();
         persist(&inner)?;
+        let notify = inner.notifier.clone();
+        drop(inner);
+        notify_changed(notify);
         Ok(saved)
     }
 
@@ -282,7 +316,11 @@ impl Scheduler {
         if inner.tasks.len() == before {
             return Err("定时任务不存在".into());
         }
-        persist(&inner)
+        persist(&inner)?;
+        let notify = inner.notifier.clone();
+        drop(inner);
+        notify_changed(notify);
+        Ok(())
     }
 
     /// Generic panel entry point: refuses Autopilot rules.
@@ -291,7 +329,7 @@ impl Scheduler {
     }
 
     fn run_now_scoped(&self, id: &str, allow_autopilot: bool) -> Result<ScheduledTask, String> {
-        let task = {
+        let (task, notify) = {
             let mut inner = self.lock()?;
             load_if_configured(&mut inner)?;
             if inner.running {
@@ -315,8 +353,9 @@ impl Scheduler {
             inner.running = true;
             inner.running_task = task.id.clone();
             inner.cancel = Arc::new(AtomicBool::new(false));
-            task
+            (task, inner.notifier.clone())
         };
+        notify_changed(notify);
         // Execute on a worker thread so the panel stays responsive and the run
         // can be cancelled. A manual run never advances the schedule, so
         // pressing "run now" shortly before the next slot does not swallow it.
@@ -364,7 +403,13 @@ impl Scheduler {
         if changed {
             persist(&inner)?;
         }
+        let notify = if changed {
+            inner.notifier.clone()
+        } else {
+            None
+        };
         drop(inner);
+        notify_changed(notify);
         if changed {
             let scheduler = self.handle();
             std::thread::Builder::new()
@@ -426,9 +471,10 @@ impl Scheduler {
             inner.running = true;
             inner.running_task = task_to_run.id.clone();
             inner.cancel = Arc::new(AtomicBool::new(false));
-            (task_to_run, slot_at_ms)
+            (task_to_run, slot_at_ms, inner.notifier.clone())
         };
-        let (task, slot_at_ms) = due;
+        let (task, slot_at_ms, notify) = due;
+        notify_changed(notify);
         let cancel = self.cancel_flag();
         // A scheduled run has already advanced its slot, so a cancelled or
         // failed run is recorded but not retried in place.
@@ -450,23 +496,23 @@ impl Scheduler {
         let Ok(mut inner) = self.state.lock() else {
             return;
         };
+        let notify = inner.notifier.clone();
         inner.running = false;
         inner.running_task.clear();
         if let Err(error) = load_if_configured(&mut inner) {
             eprintln!("AgentTerm could not reload scheduled tasks after a run: {error}");
-            return;
+        } else if let Some(current) = inner.tasks.iter_mut().find(|item| item.id == task_id) {
+            if normalize_schedule {
+                current.schedule = Some(effective_schedule(current));
+            }
+            current.runs.insert(0, run);
+            current.runs.truncate(RUN_LIMIT);
+            if let Err(error) = persist(&inner) {
+                eprintln!("AgentTerm could not persist a scheduled run result: {error}");
+            }
         }
-        let Some(current) = inner.tasks.iter_mut().find(|item| item.id == task_id) else {
-            return;
-        };
-        if normalize_schedule {
-            current.schedule = Some(effective_schedule(current));
-        }
-        current.runs.insert(0, run);
-        current.runs.truncate(RUN_LIMIT);
-        if let Err(error) = persist(&inner) {
-            eprintln!("AgentTerm could not persist a scheduled run result: {error}");
-        }
+        drop(inner);
+        notify_changed(notify);
     }
 
     /// Id of the task currently executing, or `None` when idle.
@@ -972,6 +1018,10 @@ pub(crate) struct AutopilotPayload {
     pub max_loops: u32,
     pub max_wall_secs: u64,
     pub concurrency_limit: usize,
+    /// Optional explicit Board task binding. Rules saved before this field
+    /// existed deserialize to None and keep the unique-candidate selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
 }
 
 /// The unique key for one Autopilot firing: the rule id plus the slot (scheduled)
@@ -986,11 +1036,14 @@ pub(crate) struct AutopilotTarget {
     pub(crate) worktree_id: String,
 }
 
-/// Picks the one unconsumed Board task to drive and an idle, materialized
-/// Worktree for it. Done tasks and archived/leased/missing worktrees never win.
-pub(crate) fn select_autopilot_target(
+/// Picks the Board task to drive and an idle, materialized Worktree for it.
+/// With `task_id` = Some the binding is checked precisely (same project, not
+/// Done, and an unarchived lease-free Worktree whose directory exists); with
+/// None the legacy behavior requires exactly one dispatchable candidate.
+pub(crate) fn select_autopilot_target_for(
     board: &agentterm_core::repository::BoardSnapshot,
     project_id: &str,
+    task_id: Option<&str>,
 ) -> Result<AutopilotTarget, String> {
     let idle_worktree = |task_id: &str| {
         board.worktrees.iter().find(|worktree| {
@@ -1006,26 +1059,67 @@ pub(crate) fn select_autopilot_target(
                 && Path::new(&worktree.path).is_dir()
         })
     };
-    let mut candidates = board.tasks.iter().filter(|task| {
-        task.project_id == project_id
-            && task.status != agentterm_core::repository::BoardStatus::Done
-            && idle_worktree(&task.id).is_some()
-    });
-    let board_task = candidates.next().ok_or_else(|| {
-        "Autopilot 项目没有未完成且 Worktree 空闲可用的 Board 任务，无法安全派发".to_string()
-    })?;
-    if candidates.next().is_some() {
-        return Err(
-            "Autopilot 项目有多个可派发的未完成 Board 任务，无法唯一确定目标；请先收敛为一个"
-                .into(),
-        );
-    }
+    let bound_task_id = task_id.map(str::trim).filter(|id| !id.is_empty());
+    let board_task = match bound_task_id {
+        Some(bound) => {
+            let task = board
+                .tasks
+                .iter()
+                .find(|task| task.id == bound)
+                .ok_or_else(|| {
+                    format!("Autopilot 绑定的 Board 任务 {bound} 不存在，无法安全派发")
+                })?;
+            if task.project_id != project_id {
+                return Err(format!(
+                    "Autopilot 绑定的 Board 任务 {bound} 不属于该项目，无法安全派发"
+                ));
+            }
+            if task.status == agentterm_core::repository::BoardStatus::Done {
+                return Err(format!(
+                    "Autopilot 绑定的 Board 任务 {bound} 已完成，无法安全派发"
+                ));
+            }
+            if idle_worktree(&task.id).is_none() {
+                return Err(format!(
+                    "Autopilot 绑定的 Board 任务 {bound} 没有未归档、无 lease 且目录存在的可用 Worktree，无法安全派发"
+                ));
+            }
+            task
+        }
+        None => {
+            let mut candidates = board.tasks.iter().filter(|task| {
+                task.project_id == project_id
+                    && task.status != agentterm_core::repository::BoardStatus::Done
+                    && idle_worktree(&task.id).is_some()
+            });
+            let board_task = candidates.next().ok_or_else(|| {
+                "Autopilot 项目没有未完成且 Worktree 空闲可用的 Board 任务，无法安全派发"
+                    .to_string()
+            })?;
+            if candidates.next().is_some() {
+                return Err(
+                    "Autopilot 项目有多个可派发的未完成 Board 任务，无法唯一确定目标；请先收敛为一个"
+                        .into(),
+                );
+            }
+            board_task
+        }
+    };
     let worktree = idle_worktree(&board_task.id)
         .ok_or_else(|| "Autopilot 任务没有可用 Worktree，无法安全派发".to_string())?;
     Ok(AutopilotTarget {
         task_id: board_task.id.clone(),
         worktree_id: worktree.id.clone(),
     })
+}
+
+/// Legacy entry point: no explicit binding, so exactly one dispatchable
+/// candidate must exist in the project.
+pub(crate) fn select_autopilot_target(
+    board: &agentterm_core::repository::BoardSnapshot,
+    project_id: &str,
+) -> Result<AutopilotTarget, String> {
+    select_autopilot_target_for(board, project_id, None)
 }
 
 pub(crate) fn board_snapshot() -> Result<agentterm_core::repository::BoardSnapshot, String> {
@@ -1096,7 +1190,7 @@ pub(crate) fn run_autopilot(
         .with_registered_project(&payload.project_id, |_, text| Ok(text))
         .map_err(|error| format!("Autopilot 项目未登记或已移除：{error}"))?;
     let board = board_snapshot()?;
-    let target = select_autopilot_target(&board, &project_id)?;
+    let target = select_autopilot_target_for(&board, &project_id, payload.task_id.as_deref())?;
     if cancel.load(Ordering::SeqCst) {
         return Err("Autopilot 运行已取消".into());
     }
@@ -1150,7 +1244,10 @@ pub(crate) fn run_autopilot(
     }
     Ok((
         0,
-        format!("Autopilot 已派发 workflow.dispatch，idempotencyKey={idempotency_key}"),
+        format!(
+            "Autopilot 已派发 workflow.dispatch，run={}，idempotencyKey={idempotency_key}",
+            workflow.run.id
+        ),
     ))
 }
 
@@ -1893,6 +1990,64 @@ mod tests {
         let enabled = scheduler.set_enabled(&task.id, true).unwrap();
         assert!(enabled.enabled);
         assert!(!enabled.approval_pending);
+    }
+
+    #[test]
+    fn scheduler_change_notifier_fires_for_journal_mutations_and_ticks() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let path = std::env::temp_dir().join(format!(
+            "agentterm-schedule-notify-{}-{}.json",
+            std::process::id(),
+            super::now_ms()
+        ));
+        let scheduler = Scheduler::default();
+        scheduler.configure(path.clone()).unwrap();
+        let fired = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&fired);
+        scheduler
+            .attach_change_notifier(Arc::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }))
+            .unwrap();
+        assert!(scheduler.attach_change_notifier(Arc::new(|| {})).is_err());
+
+        let saved = scheduler.save(draft("检查通知")).unwrap();
+        assert!(fired.load(Ordering::SeqCst) >= 1, "save must notify");
+        scheduler.update(&saved.id, draft("检查通知更新")).unwrap();
+        scheduler.set_enabled(&saved.id, false).unwrap();
+        {
+            let mut inner = scheduler.lock().unwrap();
+            let task = inner
+                .tasks
+                .iter_mut()
+                .find(|task| task.id == saved.id)
+                .unwrap();
+            task.enabled = true;
+            task.next_run_at_ms = 1;
+            super::persist(&inner).unwrap();
+        }
+        let before_tick = fired.load(Ordering::SeqCst);
+        scheduler
+            .tick_with(|_, _, _| super::ScheduledRun {
+                started_at_ms: 10,
+                finished_at_ms: 11,
+                status: "成功".into(),
+                exit_code: Some(0),
+                output: "ok".into(),
+            })
+            .unwrap();
+        assert!(
+            fired.load(Ordering::SeqCst) >= before_tick + 2,
+            "tick start and completion must both notify the frontend"
+        );
+        let before_remove = fired.load(Ordering::SeqCst);
+        scheduler.remove_scoped(&saved.id, true).unwrap();
+        assert!(
+            fired.load(Ordering::SeqCst) > before_remove,
+            "remove must notify"
+        );
+        let _ = fs::remove_file(path);
     }
 
     #[test]

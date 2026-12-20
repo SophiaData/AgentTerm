@@ -1068,7 +1068,7 @@ mod tests {
         AgentContext, McpState, ScheduleMcp, SessionBridge, create_schedule, list_schedules,
         process_request,
     };
-    use crate::scheduled_tasks::Scheduler;
+    use crate::scheduled_tasks::{ScheduleSpec, ScheduledTaskDraft, Scheduler};
     use serde_json::{Value, json};
     use std::collections::HashMap;
     use std::path::PathBuf;
@@ -1149,6 +1149,72 @@ mod tests {
 
         let (_, listed) = list_schedules(&scheduler, &context).unwrap();
         assert_eq!(listed.as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn mcp_schedule_list_never_exposes_autopilot_rules() {
+        let path = std::env::temp_dir().join(format!(
+            "agentterm-agent-autopilot-list-{}-{}.json",
+            std::process::id(),
+            super::random_token()
+        ));
+        let scheduler = Scheduler::default();
+        scheduler.configure(path.clone()).unwrap();
+        let context = AgentContext {
+            session_id: "session-autopilot-list".into(),
+            project_path: std::env::current_dir().unwrap().display().to_string(),
+            tool_id: "codex".into(),
+            model: None,
+        };
+        let (_, generic) = create_schedule(
+            &scheduler,
+            &context,
+            &json!({
+                "name": "普通定时任务",
+                "prompt": "汇总今天的进展",
+                "schedule": {"kind": "daily", "hour": 9, "minute": 0}
+            }),
+        )
+        .unwrap();
+        let autopilot = scheduler
+            .save(ScheduledTaskDraft {
+                name: "Autopilot 规则".into(),
+                project_path: context.project_path.clone(),
+                tool_id: "autopilot".into(),
+                model: None,
+                prompt: json!({
+                    "projectId": context.project_path.clone(),
+                    "prompt": "无人值守巡检",
+                    "maxLoops": 3,
+                    "maxWallSecs": 1800,
+                    "concurrencyLimit": 1
+                })
+                .to_string(),
+                schedule: ScheduleSpec::Interval { minutes: 30 },
+                timeout_minutes: 30,
+                enabled: true,
+                approval_pending: false,
+                source_session_id: Some(context.session_id.clone()),
+            })
+            .unwrap();
+        assert_eq!(autopilot.tool_id, "autopilot");
+
+        // Both tasks belong to this session, but the MCP list is the generic
+        // scheduled-task surface and must never reveal Autopilot rules.
+        let (text, listed) = list_schedules(&scheduler, &context).unwrap();
+        let tasks = listed.as_array().expect("task list");
+        assert_eq!(
+            tasks.len(),
+            1,
+            "only the generic task may be listed: {listed}"
+        );
+        assert_eq!(tasks[0]["id"], generic["id"]);
+        assert!(tasks.iter().all(|task| task["toolId"] != "autopilot"));
+        assert!(!listed.to_string().contains(&autopilot.id));
+        assert_eq!(text, "当前会话共有 1 个定时任务。");
+        // The scheduler itself still stores both tasks.
+        assert_eq!(scheduler.list().unwrap().len(), 2);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
