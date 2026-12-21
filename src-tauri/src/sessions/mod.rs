@@ -3471,7 +3471,10 @@ mod tests {
         });
         assert_eq!(result.unwrap(), 4);
         assert!(wrote.get());
-        assert!(guard.release(), "the ACP handle stays registered until removed");
+        assert!(
+            guard.release(),
+            "the ACP handle stays registered until removed"
+        );
         assert!(manager.with_live_session("acp-bind", |_| Ok(())).is_err());
     }
 }
