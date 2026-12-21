@@ -301,116 +301,121 @@ describe("useAppUpdatesAndRestore updates", () => {
     });
     expect(result.current.checkingUpdate).toBe(false);
   });
-});
+  it("surfaces a download error without recording a prepared update", async () => {
+    invoke.mockRejectedValueOnce(new Error("download failed"));
+    const { result } = renderHook(() => useAppUpdatesAndRestore(makeDeps()));
+    await act(async () => {
+      await result.current.handleDownloadUpdateOnly(availableStatus());
+    });
+    expect(result.current.updateNotice).toEqual({
+      kind: "status",
+      text: "download failed",
+      isError: true,
+    });
+    expect(result.current.preparedUpdate).toBeNull();
+  });
 
-it("surfaces a download error without recording a prepared update", async () => {
-  invoke.mockRejectedValueOnce(new Error("download failed"));
-  const { result } = renderHook(() => useAppUpdatesAndRestore(makeDeps()));
-  await act(async () => {
-    await result.current.handleDownloadUpdateOnly(availableStatus());
+  it("surfaces an install error as an error notice", async () => {
+    invoke.mockRejectedValueOnce(new Error("install failed"));
+    const { result } = renderHook(() => useAppUpdatesAndRestore(makeDeps()));
+    await act(async () => {
+      await result.current.handleInstallUpdate(availableStatus(), true);
+    });
+    expect(result.current.updateNotice).toEqual({
+      kind: "status",
+      text: "install failed",
+      isError: true,
+    });
+    expect(result.current.preparedUpdate).toBeNull();
   });
-  expect(result.current.updateNotice).toEqual({
-    kind: "status",
-    text: "download failed",
-    isError: true,
-  });
-  expect(result.current.preparedUpdate).toBeNull();
-});
 
-it("surfaces an install error as an error notice", async () => {
-  invoke.mockRejectedValueOnce(new Error("install failed"));
-  const { result } = renderHook(() => useAppUpdatesAndRestore(makeDeps()));
-  await act(async () => {
-    await result.current.handleInstallUpdate(availableStatus(), true);
+  it("surfaces a prepared-install activity error and resets checkingUpdate", async () => {
+    const prepared = {
+      downloadUrl: "https://example.test/app.exe",
+      latestVersion: "0.2.0",
+      ready: true,
+    };
+    invoke.mockResolvedValueOnce(prepared);
+    const { result } = renderHook(() => useAppUpdatesAndRestore(makeDeps()));
+    await act(async () => {
+      await result.current.handleDownloadUpdateOnly(availableStatus());
+    });
+    invoke.mockReset();
+    invoke.mockRejectedValueOnce(new Error("activity failed"));
+    await act(async () => {
+      await result.current.triggerPreparedInstall();
+    });
+    expect(result.current.updateNotice).toEqual({
+      kind: "status",
+      text: "activity failed",
+      isError: true,
+    });
+    expect(result.current.checkingUpdate).toBe(false);
   });
-  expect(result.current.updateNotice).toEqual({
-    kind: "status",
-    text: "install failed",
-    isError: true,
-  });
-  expect(result.current.preparedUpdate).toBeNull();
-});
 
-it("surfaces a prepared-install activity error and resets checkingUpdate", async () => {
-  const prepared = {
-    downloadUrl: "https://example.test/app.exe",
-    latestVersion: "0.2.0",
-    ready: true,
-  };
-  invoke.mockResolvedValueOnce(prepared);
-  const { result } = renderHook(() => useAppUpdatesAndRestore(makeDeps()));
-  await act(async () => {
-    await result.current.handleDownloadUpdateOnly(availableStatus());
+  it("restores every session in order and consumes only successful starts", async () => {
+    const second: RecoverableSession = {
+      ...restorable,
+      id: "recover-2",
+      cliSessionId: "cli-session-2",
+      title: "第二会话",
+    };
+    const startSession = vi.fn();
+    startSession
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce("session-new");
+    const consumeRecoverySession = vi.fn(async () => undefined);
+    const { result } = renderHook(() =>
+      useAppUpdatesAndRestore(
+        makeDeps({
+          recovery: snapshot([restorable, second]),
+          recoveryLoading: true,
+          startSession,
+          consumeRecoverySession,
+        }),
+      ),
+    );
+    await act(async () => {
+      await result.current.restoreAllSessions();
+    });
+    expect(startSession).toHaveBeenCalledTimes(2);
+    expect(startSession).toHaveBeenNthCalledWith(1, project, installedTool, {
+      resume: true,
+      cliSessionId: "cli-session-1",
+      title: "可恢复会话",
+    });
+    expect(startSession).toHaveBeenNthCalledWith(2, project, installedTool, {
+      resume: true,
+      cliSessionId: "cli-session-2",
+      title: "第二会话",
+    });
+    expect(consumeRecoverySession).toHaveBeenCalledTimes(1);
+    expect(consumeRecoverySession).toHaveBeenCalledWith("recover-2");
+    expect(result.current.restoringUpdates).toBe(false);
   });
-  invoke.mockReset();
-  invoke.mockRejectedValueOnce(new Error("activity failed"));
-  await act(async () => {
-    await result.current.triggerPreparedInstall();
-  });
-  expect(result.current.updateNotice).toEqual({
-    kind: "status",
-    text: "activity failed",
-    isError: true,
-  });
-  expect(result.current.checkingUpdate).toBe(false);
-});
 
-it("restores every session in order and consumes only successful starts", async () => {
-  const second: RecoverableSession = {
-    ...restorable,
-    id: "recover-2",
-    cliSessionId: "cli-session-2",
-    title: "第二会话",
-  };
-  const startSession = vi.fn();
-  startSession.mockResolvedValueOnce(null).mockResolvedValueOnce("session-new");
-  const consumeRecoverySession = vi.fn(async () => undefined);
-  const { result } = renderHook(() =>
-    useAppUpdatesAndRestore(
-      makeDeps({
-        recovery: snapshot([restorable, second]),
-        recoveryLoading: true,
-        startSession,
-        consumeRecoverySession,
-      }),
-    ),
-  );
-  await act(async () => {
-    await result.current.restoreAllSessions();
+  it("starts a fresh terminal without a conversation when resume is false", async () => {
+    const startSession = vi.fn(
+      async (): Promise<string | null> => "session-new",
+    );
+    const consumeRecoverySession = vi.fn(async () => undefined);
+    const { result } = renderHook(() =>
+      useAppUpdatesAndRestore(
+        makeDeps({ startSession, consumeRecoverySession }),
+      ),
+    );
+    let outcome = false;
+    await act(async () => {
+      outcome = await result.current.restoreOneSession(restorable, false);
+    });
+    expect(outcome).toBe(true);
+    expect(startSession).toHaveBeenCalledWith(project, installedTool, {
+      resume: false,
+      cliSessionId: undefined,
+      title: undefined,
+    });
+    expect(consumeRecoverySession).toHaveBeenCalledWith("recover-1");
   });
-  expect(startSession).toHaveBeenCalledTimes(2);
-  expect(startSession).toHaveBeenNthCalledWith(1, project, installedTool, {
-    resume: true,
-    cliSessionId: "cli-session-1",
-    title: "可恢复会话",
-  });
-  expect(startSession).toHaveBeenNthCalledWith(2, project, installedTool, {
-    resume: true,
-    cliSessionId: "cli-session-2",
-    title: "第二会话",
-  });
-  expect(consumeRecoverySession).toHaveBeenCalledTimes(1);
-  expect(consumeRecoverySession).toHaveBeenCalledWith("recover-2");
-  expect(result.current.restoringUpdates).toBe(false);
-});
-
-it("starts a fresh terminal without a conversation when resume is false", async () => {
-  const startSession = vi.fn(async (): Promise<string | null> => "session-new");
-  const consumeRecoverySession = vi.fn(async () => undefined);
-  const { result } = renderHook(() =>
-    useAppUpdatesAndRestore(makeDeps({ startSession, consumeRecoverySession })),
-  );
-  let outcome = false;
-  await act(async () => {
-    outcome = await result.current.restoreOneSession(restorable, false);
-  });
-  expect(outcome).toBe(true);
-  expect(startSession).toHaveBeenCalledWith(project, installedTool, {
-    resume: false,
-    cliSessionId: undefined,
-    title: undefined,
-  });
-  expect(consumeRecoverySession).toHaveBeenCalledWith("recover-1");
 });
 
 describe("useAppUpdatesAndRestore recovery", () => {
