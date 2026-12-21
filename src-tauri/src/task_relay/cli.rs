@@ -11,7 +11,7 @@ pub enum Cli {
 }
 
 impl Cli {
-    pub(super) fn binaries(self) -> &'static [&'static str] {
+    fn binaries(self) -> &'static [&'static str] {
         match self {
             Self::Claude => &["claude"],
             Self::Cursor => &["cursor-agent"],
