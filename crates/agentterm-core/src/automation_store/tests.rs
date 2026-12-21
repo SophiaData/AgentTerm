@@ -2230,6 +2230,9 @@ fn stale_git_index_lock_reports_a_real_delete_failure() {
         .unwrap();
     let result = clear_git_index_lock(&worktree);
     drop(held);
-    assert!(result.is_err(), "a held lock should not be reported as removed");
+    assert!(
+        result.is_err(),
+        "a held lock should not be reported as removed"
+    );
     assert!(lock.exists());
 }

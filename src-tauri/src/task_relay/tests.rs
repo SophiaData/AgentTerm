@@ -1654,7 +1654,10 @@ fn team_failure_recovery_keeps_the_original_error_when_the_ledger_snapshot_fails
         &ticket,
         Err(RelayError::Document("storage failure".into())),
     );
-    assert_eq!(returned, Err(RelayError::Document("storage failure".into())));
+    assert_eq!(
+        returned,
+        Err(RelayError::Document("storage failure".into()))
+    );
 }
 
 #[test]

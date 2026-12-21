@@ -797,14 +797,29 @@ fn acp_notification_failure_warnings_are_throttled() {
         throttle.record_failure(start).as_deref(),
         Some("AgentTerm ACP state notification failed")
     );
-    assert!(throttle.record_failure(start + Duration::from_secs(1)).is_none());
-    assert!(throttle.record_failure(start + Duration::from_secs(59)).is_none());
+    assert!(
+        throttle
+            .record_failure(start + Duration::from_secs(1))
+            .is_none()
+    );
+    assert!(
+        throttle
+            .record_failure(start + Duration::from_secs(59))
+            .is_none()
+    );
     let second = throttle
         .record_failure(start + Duration::from_secs(60))
         .expect("one warning per interval");
     assert!(second.contains("2 similar failures suppressed"), "{second}");
-    assert!(!second.contains("acp-state") && !second.contains("sess_"), "{second}");
-    assert!(throttle.record_failure(start + Duration::from_secs(61)).is_none());
+    assert!(
+        !second.contains("acp-state") && !second.contains("sess_"),
+        "{second}"
+    );
+    assert!(
+        throttle
+            .record_failure(start + Duration::from_secs(61))
+            .is_none()
+    );
     let third = throttle
         .record_failure(start + Duration::from_secs(121))
         .expect("next interval warns");

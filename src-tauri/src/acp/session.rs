@@ -238,7 +238,10 @@ impl AcpSessionHandle {
         let Ok(snapshot) = self.snapshot() else {
             return;
         };
-        if app.emit(&format!("acp-state-{}", self.info.id), snapshot).is_err() {
+        if app
+            .emit(&format!("acp-state-{}", self.info.id), snapshot)
+            .is_err()
+        {
             self.warn_emit_failure();
         }
     }

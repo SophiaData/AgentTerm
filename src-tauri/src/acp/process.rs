@@ -8,7 +8,9 @@ pub(super) fn send_replies(
 ) {
     let mut failure = None;
     for reply in &outcome.outgoing {
-        if let Err(error) = writer.send_json(reply) && failure.is_none() {
+        if let Err(error) = writer.send_json(reply)
+            && failure.is_none()
+        {
             failure = Some(error);
         }
     }
