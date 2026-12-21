@@ -352,7 +352,7 @@ describe("DSH composer input and attachments", () => {
   });
 
   it("navigates slash suggestions with arrow keys and runs the highlighted command", async () => {
-    const p = props();
+    const p = { ...props(), modelBusy: true };
     render(<AcpComposer {...p} />);
     type("/");
     await screen.findByRole("listbox", { name: "斜杠命令补全" });
@@ -368,13 +368,16 @@ describe("DSH composer input and attachments", () => {
       "true",
     );
     fireEvent.keyDown(input(), { key: "ArrowDown" });
-    expect(screen.getAllByRole("option")[1].getAttribute("aria-selected")).toBe(
-      "true",
-    );
+    const highlighted = screen.getAllByRole("option")[1];
+    expect(highlighted.getAttribute("aria-selected")).toBe("true");
+    expect(highlighted.textContent).toContain("/stop");
     fireEvent.keyDown(input(), { key: "Enter" });
     expect(input().value).toBe("");
     expect(screen.queryByRole("listbox", { name: "斜杠命令补全" })).toBeNull();
-    expect(p.onCancelTurn).not.toHaveBeenCalled();
+    expect(p.onCancelTurn).toHaveBeenCalledTimes(1);
+    expect(p.onFocusConfig).not.toHaveBeenCalled();
+    expect(p.onActionError).not.toHaveBeenCalled();
+    expect(p.onSendPrompt).not.toHaveBeenCalled();
   });
 
   it("moves through project-file matches with arrow keys and inserts the highlighted path", async () => {
@@ -383,6 +386,10 @@ describe("DSH composer input and attachments", () => {
     render(<AcpComposer {...p} />);
     type("请看 @");
     await screen.findByRole("listbox", { name: "引用项目文件" });
+    expect(invoke).toHaveBeenCalledWith("acp_search_project_files", {
+      sessionId: "one",
+      query: "",
+    });
     expect(screen.getAllByRole("option")[0].getAttribute("aria-selected")).toBe(
       "true",
     );
@@ -417,6 +424,7 @@ describe("DSH composer input and attachments", () => {
     }) as HTMLButtonElement;
     expect(button.disabled).toBe(false);
     fireEvent.click(button);
+    fireEvent.submit(input().closest("form")!);
     await waitFor(() => expect(p.onSendPrompt).toHaveBeenCalledTimes(1));
     const pending = screen.getByRole("button", {
       name: "发送中…",
@@ -432,5 +440,17 @@ describe("DSH composer input and attachments", () => {
       expect(screen.getByRole("button", { name: "发送" })).toBeTruthy(),
     );
     expect(input().value).toBe("");
+    const restored = screen.getByRole("button", {
+      name: "发送",
+    }) as HTMLButtonElement;
+    expect(restored.disabled).toBe(true);
+    type("第二条");
+    const next = screen.getByRole("button", {
+      name: "发送",
+    }) as HTMLButtonElement;
+    expect(next.disabled).toBe(false);
+    fireEvent.click(next);
+    await waitFor(() => expect(p.onSendPrompt).toHaveBeenCalledTimes(2));
+    expect(p.onSendPrompt).toHaveBeenNthCalledWith(2, "第二条", []);
   });
 });
