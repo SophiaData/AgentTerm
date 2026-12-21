@@ -1,6 +1,6 @@
 # v2.5 收尾准备 Part 13：PR #168 合入同步、测试清理守卫与真实桌面 React Profiler 采样 / 桌面验收清单
 
-负责人 `lead`（派发时 `agentterm-dev` 为 QUOTA/HTTP 429、`agentterm-dev-ds` 为 NO_ADAPTER，由 lead 直接实施）。分支 `docs/v2.5-ci-closure-and-profiler-checklist`；基线 `main` `d06b4bb25920ff7dc1e27c2e065930a3d559353a`（PR #168 的 merge；main CI run 50861720376 四项 SUCCESS）。
+负责人 `lead`（派发时 `agentterm-dev` 为 QUOTA/HTTP 429、`agentterm-dev-ds` 为 NO_ADAPTER，由 lead 直接实施）。分支 `docs/v2.5-ci-closure-and-profiler-checklist`；基线 `main` `d06b4bb25920ff7dc1e27c2e065930a3d559353a`（PR #168 的 merge；main CI run 50861720376 四项 SUCCESS）。PR #169 已合入 `main`：merge `6a59c340af233d14cb5146298479a5f8d1660fff`（main CI run 50884255807 四项 SUCCESS）。
 
 ## 本批改动
 
@@ -10,6 +10,8 @@
 - `docs/handoffs/task-38.md`：校正历史 run 50841935766 的表述（rust-windows 编译失败、quality (macos-latest) 为 cancelled）、路径转义示例与两处行号区间。
 - `docs/tasks.md`：第十批标为已合入（PR #168，`d06b4bb`），新增收尾准备行；唯一下一项保持真实桌面 React Profiler 性能基准。
 - 核查 `README.md`、`CLAUDE.md`、`docs/architecture.md`、`docs/workflow.md`、`docs/testing.md`、`docs/tech-debt.md`：无冲突，未改（`docs/tech-debt.md` 的 TD-1 签名公证、TD-2 SIGKILL 守护维持既有台账）。
+
+- 复审后修订（`cd933db`）：`AcpBindingGuard::release()` 改用 `PoisonError::into_inner` 恢复被毒化的 `acp_sessions` 锁，移除句柄后 `drop(sessions)` 再 `terminate()`；第 5 节记录模板补「口径 / 最长帧与操作 / 附件时间戳」列，S2 补固定 20,000 行命令示例。独立复核结论：可合并（0 高 / 0 中 / 2 低）。
 
 ## 人工真实桌面 React Profiler 采样与桌面验收清单（未执行）
 
