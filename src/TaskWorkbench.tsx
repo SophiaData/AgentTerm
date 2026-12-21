@@ -79,6 +79,8 @@ export default function TaskWorkbench({
   const mutation = useRef(false);
   const reading = useRef(false);
   const mounted = useRef(true);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const statusPoll = useRef<ReturnType<typeof setInterval> | null>(null);
   const statusPollInFlight = useRef(false);
   const load = useCallback(async (): Promise<boolean> => {
@@ -270,12 +272,12 @@ export default function TaskWorkbench({
           "prepare_and_promote_next_queued_workbench_task",
           {
             expectedRevision: view?.ledger.revision,
-            input: draft,
+            input: draftRef.current,
           },
           "队首计划已核对并预留，尚未启动 CLI。",
         ),
     };
-  }, [view, draft, act]);
+  }, [view?.ledger.revision, act]);
 
   const cardActions = useMemo(() => {
     return {
@@ -363,7 +365,7 @@ export default function TaskWorkbench({
           "停止请求已记录，系统正在核实受控进程是否已结束。",
         ),
     };
-  }, [view, currentSession, act, showPreview, load]);
+  }, [view, currentSession, act, showPreview, load, ticket]);
 
   const planSubmit = useCallback(
     (input: PlanInput) => {
