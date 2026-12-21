@@ -99,6 +99,15 @@ impl Drop for TempStderrLog {
 }
 
 #[test]
+fn dispatch_failure_reports_closed_board_writer() {
+    let (_root, board) = board_fixture("dispatch-closed");
+    board.shutdown();
+    let error =
+        super::tasks::record_dispatch_failure(&board, "task".into(), "failed".into()).unwrap_err();
+    assert_eq!(error.code, "INTERNAL");
+}
+
+#[test]
 fn todo_creation_allocates_a_worktree_and_dispatches_idempotently() {
     let project = temp_board_project("todo-auto");
     let git = |args: &[&str]| {

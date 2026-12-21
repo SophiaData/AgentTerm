@@ -11,6 +11,17 @@ pub struct ManagedChild {
     job: JobHandle,
 }
 
+fn write_input(mut stdin: impl Write, input: &[u8]) -> io::Result<()> {
+    stdin.write_all(input)
+}
+
+#[cfg(windows)]
+fn stop_suspended_child(child: &mut Child) {
+    if let Err(error) = child.kill().and_then(|()| child.wait()) {
+        eprintln!("AgentTerm suspended worker cleanup failed: {error}");
+    }
+}
+
 impl ManagedChild {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
         Self::spawn_with_input(command, None)
@@ -27,47 +38,44 @@ impl ManagedChild {
             use std::os::windows::process::CommandExt;
             command.creation_flags(windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
         }
-        let mut child = command.spawn()?;
+        let child = command.spawn()?;
+        #[cfg(windows)]
+        let mut child = child;
         let start_ts = process_start_ts(child.id());
         #[cfg(windows)]
         let job = match JobHandle::attach(&child) {
             Ok(job) => job,
             Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop_suspended_child(&mut child);
                 return Err(error);
             }
         };
         #[cfg(windows)]
         if let Err(error) = resume_suspended_primary_thread(child.id()) {
-            let _ = child.kill();
-            let _ = child.wait();
+            stop_suspended_child(&mut child);
             return Err(error);
         }
-        if let Some(input) = input {
-            let stdin = child.stdin.take().ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "子进程未配置标准输入管道")
-            })?;
-            let input = input.to_vec();
-            if let Err(error) = std::thread::Builder::new()
-                .name("agentterm-stdin-writer".into())
-                .spawn(move || {
-                    let mut stdin = stdin;
-                    let _ = stdin.write_all(&input);
-                })
-            {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error);
-            }
-        }
-        Ok(Self {
+        let mut managed = Self {
             child,
             start_ts,
             reaped: false,
             #[cfg(windows)]
             job,
-        })
+        };
+        if let Some(input) = input {
+            let stdin = managed.child.stdin.take().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "子进程未配置标准输入管道")
+            })?;
+            let input = input.to_vec();
+            std::thread::Builder::new()
+                .name("agentterm-stdin-writer".into())
+                .spawn(move || {
+                    if let Err(error) = write_input(stdin, &input) {
+                        eprintln!("AgentTerm worker stdin write failed: {:?}", error.kind());
+                    }
+                })?;
+        }
+        Ok(managed)
     }
 
     pub fn pid(&self) -> u32 {
@@ -130,13 +138,22 @@ impl Drop for ManagedChild {
             return;
         }
         match self.child.try_wait() {
-            Ok(Some(_)) => self.reaped = true,
-            Ok(None) => {
-                let _ = self.terminate();
-                let _ = self.child.wait();
-                self.reaped = true;
+            Ok(Some(_)) => return,
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("AgentTerm worker status unavailable: {error}");
+                return;
             }
-            Err(_) => {}
+        }
+        if let Err(error) = self.terminate() {
+            eprintln!("AgentTerm worker scope termination failed: {error}");
+            if let Err(error) = self.child.kill() {
+                eprintln!("AgentTerm worker kill failed: {error}");
+                return;
+            }
+        }
+        if let Err(error) = self.child.wait() {
+            eprintln!("AgentTerm worker reap failed: {error}");
         }
     }
 }
@@ -546,6 +563,13 @@ pub fn short_path(path: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn incomplete_worker_input_reports_write_failure() {
+        let mut buffer = [0_u8; 2];
+        let error = write_input(&mut buffer[..], b"input").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+    }
 
     #[test]
     fn dropping_a_managed_child_terminates_its_process_scope() {
