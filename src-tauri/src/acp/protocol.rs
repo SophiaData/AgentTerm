@@ -1,5 +1,5 @@
-use super::*;
 use super::state::permission_cancelled;
+use super::*;
 
 pub(crate) struct ApplyOutcome {
     pub emitted_snapshot: Option<AcpSnapshot>,

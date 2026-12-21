@@ -1,5 +1,5 @@
-use super::*;
 use super::protocol::{trim_chars, trim_chars_tail};
+use super::*;
 
 pub(crate) struct AcpState {
     pub(super) tool_id: String,

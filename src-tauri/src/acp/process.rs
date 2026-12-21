@@ -1,5 +1,5 @@
-use super::*;
 use super::protocol::trim_chars_tail;
+use super::*;
 
 struct ApprovalPollerGuard(String);
 
@@ -310,7 +310,9 @@ pub(crate) fn spawn_acp_with_command(
 
 // stdout EOF does not prove process exit. Release the handle lock between
 // checks so terminate() can still kill a process which closed stdout first.
-pub(super) fn wait_for_child_exit(child: &Mutex<Child>) -> Result<std::process::ExitStatus, String> {
+pub(super) fn wait_for_child_exit(
+    child: &Mutex<Child>,
+) -> Result<std::process::ExitStatus, String> {
     loop {
         let status = child
             .lock()
