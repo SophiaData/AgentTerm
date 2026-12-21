@@ -26,6 +26,21 @@ fn acp_process_fixture() {
                 }
             }
         }
+        Ok("hold") => {
+            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let result = match request["method"].as_str() {
+                    Some("initialize") => json!({"protocolVersion": 1}),
+                    Some("session/new") => json!({"sessionId": "sess_fixture"}),
+                    _ => continue,
+                };
+                println!(
+                    "{}",
+                    json!({"jsonrpc":"2.0", "id":request["id"], "result":result})
+                );
+                std::io::stdout().flush().unwrap();
+            }
+        }
         _ => panic!("fixture mode missing"),
     }
 }
@@ -529,6 +544,7 @@ fn parses_config_options_and_handles_updates() {
         state: std::sync::Arc::clone(&handle_state),
         closed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         emit_warning: std::sync::Mutex::new(super::AcpEmitWarningThrottle::default()),
+        stop_reason: std::sync::Arc::new(std::sync::Mutex::new(None)),
     };
     assert!(handle.set_config_option("", "x").is_err());
     handle_state.lock().unwrap().snapshot.busy = true;
@@ -824,4 +840,88 @@ fn acp_notification_failure_warnings_are_throttled() {
         .record_failure(start + Duration::from_secs(121))
         .expect("next interval warns");
     assert!(third.contains("1 similar failures suppressed"), "{third}");
+}
+
+#[test]
+fn explicit_stop_reason_survives_the_acp_exit_watcher() {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+    let (reason_tx, reason_rx) = mpsc::channel();
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "acp::tests::acp_process_fixture",
+            "--ignored",
+            "--nocapture",
+            "--quiet",
+        ])
+        .env("AGENTTERM_ACP_TEST_MODE", "hold")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let handle = super::spawn_acp_with_command(
+        crate::sessions::SessionInfo {
+            id: "acp-stop-reason".into(),
+            tool_id: "dsh".into(),
+            tool_name: "DSH".into(),
+            project_path: std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            title: None,
+            cli_session_id: None,
+        },
+        command,
+        None,
+        None,
+        super::AcpHooks {
+            on_emit: Box::new(|_| {}),
+            on_cli_session: Box::new(|_| {}),
+            on_exit: Box::new(move |reason, _, _| {
+                let _ = reason_tx.send(reason);
+            }),
+        },
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut ready = false;
+    while Instant::now() < deadline {
+        ready = handle
+            .snapshot()
+            .is_ok_and(|snapshot| snapshot.cli_session_id.is_some());
+        if ready {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if !ready {
+        let _ = handle.terminate();
+        let _ = reason_rx.recv_timeout(Duration::from_secs(5));
+        panic!("the hold fixture never completed its handshake");
+    }
+    handle.request_stop("已停止");
+    handle.terminate().unwrap();
+    let reason = reason_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the exit watcher should report an exit reason");
+    assert_eq!(reason, "已停止");
+}
+
+#[test]
+fn emit_warning_recovers_a_poisoned_throttle_lock() {
+    let throttle = std::sync::Mutex::new(super::AcpEmitWarningThrottle::default());
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = throttle.lock().unwrap();
+        panic!("poison the ACP emit warning throttle");
+    }));
+    assert!(throttle.is_poisoned());
+    super::warn_acp_emit_failure(&throttle);
+    let mut state = throttle
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert!(
+        state.record_failure(std::time::Instant::now()).is_none(),
+        "the poisoned throttle should still have recorded the warning"
+    );
 }

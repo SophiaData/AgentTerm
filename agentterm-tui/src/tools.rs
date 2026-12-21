@@ -186,6 +186,19 @@ pub fn detect(dirs: &[PathBuf]) -> Vec<Tool> {
 mod tests {
     use super::{find_binary, parse_version};
 
+    /// Reaps the blocking fixture when an assertion fails before
+    /// `stop_version_probe` gets to terminate it.
+    struct ProbeChildGuard(Option<std::process::Child>);
+
+    impl Drop for ProbeChildGuard {
+        fn drop(&mut self) {
+            if let Some(child) = self.0.as_mut() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
     #[test]
     fn stopping_a_version_probe_reaps_the_child() {
         let fixture = format!(
@@ -196,7 +209,7 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("::")
         );
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", &fixture, "--ignored", "--nocapture", "--quiet"])
             .env("AGENTTERM_VERSION_PROBE_TEST_MODE", "sleep")
             .stdin(std::process::Stdio::null())
@@ -204,12 +217,14 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
+        let mut guard = ProbeChildGuard(Some(child));
+        let child = guard.0.as_mut().expect("fixture child");
         std::thread::sleep(std::time::Duration::from_millis(100));
         assert!(
             child.try_wait().unwrap().is_none(),
             "the blocking fixture should still be running"
         );
-        super::stop_version_probe(&mut child);
+        super::stop_version_probe(child);
         assert!(child.try_wait().unwrap().is_some());
     }
 

@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { ProjectFilesView } from "./ProjectFiles";
+import { ProjectFilesView, filterFileBrowserState } from "./ProjectFiles";
 import { createFileBrowserStore, type FileBrowserState } from "./fileBrowser";
 
 const project = { id: "project", name: "项目", path: String.raw`\\?\E:\项目` };
@@ -74,5 +74,29 @@ describe("project file panel", () => {
     expect(html).toContain('role="alert"');
     expect(html).toContain("重试");
     expect(html).not.toContain("<code>");
+  });
+
+  it("reuses the loaded state when the file search is blank", () => {
+    const state: FileBrowserState = {
+      ...store.getSnapshot(),
+      directories: {
+        "": {
+          entries: [
+            { name: "README.md", path: "README.md", kind: "file", bytes: 20 },
+            { name: "notes.txt", path: "notes.txt", kind: "file", bytes: 5 },
+          ],
+          truncated: false,
+          loading: false,
+          loaded: true,
+          error: null,
+        },
+      },
+    };
+    expect(filterFileBrowserState(state, "")).toBe(state);
+    const matched = filterFileBrowserState(state, "readme");
+    expect(matched).not.toBe(state);
+    expect(matched.directories[""].entries.map((entry) => entry.name)).toEqual([
+      "README.md",
+    ]);
   });
 });

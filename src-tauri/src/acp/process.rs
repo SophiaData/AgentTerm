@@ -205,6 +205,7 @@ pub(crate) fn spawn_acp_with_command(
         bridge,
     )));
     let closed = Arc::new(AtomicBool::new(false));
+    let stop_reason: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let child_arc = Arc::new(Mutex::new(child));
 
     let stderr_tail = Arc::new(Mutex::new(String::new()));
@@ -254,6 +255,7 @@ pub(crate) fn spawn_acp_with_command(
     let reader_writer = writer.clone();
     let reader_child = Arc::clone(&child_arc);
     let reader_closed = Arc::clone(&closed);
+    let reader_stop_reason = Arc::clone(&stop_reason);
     std::thread::spawn(move || {
         let mut lines = BufReader::new(stdout).lines();
         while let Some(Ok(line)) = lines.next() {
@@ -282,10 +284,15 @@ pub(crate) fn spawn_acp_with_command(
             }
         }
 
-        let status_reason = wait_for_child_exit(&reader_child)
+        let natural_reason = wait_for_child_exit(&reader_child)
             .ok()
             .map(|status| format!("{status}"))
             .unwrap_or_else(|| "已退出".to_string());
+        let status_reason = reader_stop_reason
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+            .unwrap_or(natural_reason);
         let stderr_note = stderr_tail
             .lock()
             .ok()
@@ -330,6 +337,7 @@ pub(crate) fn spawn_acp_with_command(
         writer,
         state,
         closed,
+        stop_reason,
         emit_warning: Mutex::new(AcpEmitWarningThrottle::default()),
     })
 }
