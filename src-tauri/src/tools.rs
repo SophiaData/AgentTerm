@@ -369,6 +369,12 @@ fn normalize_version(token: &str) -> Option<String> {
     Some(token.to_string())
 }
 
+fn stop_version_probe(child: &mut std::process::Child) {
+    if let Err(error) = child.kill().and_then(|()| child.wait()) {
+        eprintln!("AgentTerm version probe cleanup failed: {error}");
+    }
+}
+
 fn read_version(tool_id: &str, path: &Path, args: &[&str]) -> Option<String> {
     let mut command = if let Some(spec) = resolve_direct_command(tool_id, path) {
         let mut direct = Command::new(&spec.program);
@@ -404,14 +410,13 @@ fn read_version(tool_id: &str, path: &Path, args: &[&str]) -> Option<String> {
             Ok(Some(_)) => break,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    stop_version_probe(&mut child);
                     return None;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(_) => {
-                let _ = child.kill();
+                stop_version_probe(&mut child);
                 return None;
             }
         }
@@ -530,6 +535,17 @@ mod tests {
             .map(|definition| definition.id)
             .collect();
         assert_eq!(ids, vec!["claude", "codex", "agy", "dsh"]);
+    }
+
+    #[test]
+    fn stopping_a_version_probe_reaps_the_child() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        super::stop_version_probe(&mut child);
+        assert!(child.try_wait().unwrap().is_some());
     }
 
     #[test]
