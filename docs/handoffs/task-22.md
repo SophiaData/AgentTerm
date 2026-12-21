@@ -97,11 +97,11 @@
 |    2 | `task_ledger` 记录/队列 codec 拆出                                 | 中高：编码/解码/校验独立成层                 | 低：纯函数，41 测试覆盖                     | **本轮已实施**                                                                       |
 |    3 | `workflow_runtime/mod.rs` 状态机拆分子阶段（spawn/wait/审批/恢复） | 最高：daemon 驱动核心，1306 行无内联测试     | 高：并发/epoch/租约语义                     | **task-23 已实施**（+4 护栏测试，三向拆分）                                          |
 |    4 | `sessions.rs` 按 PTY 生命周期 / 历史 / 会话命名拆分                | 高：Tauri 最大命令面 2469 行                 | 高：PTY/子进程/跨平台                       | **task-23 已实施**（`cli_history` + `pty_process`）                                  |
-|    5 | `repository.rs` 按任务/尝试/评审/worktree 拆分子模块               | 高：核心存储 2083 行                         | 高：事务边界/ SQL 文本                      | 未实施（照 v2.4 automation_store 做法）                                              |
-|    6 | `task_relay.rs` 的 `run_observed` 状态机与 team 路径拆出           | 中高：进程/恢复状态机                        | 高：真实子进程 + 恢复逻辑                   | 未实施                                                                               |
+|    5 | `repository.rs` 按任务/尝试/评审/worktree 拆分子模块               | 高：核心存储 2083 行                         | 高：事务边界/ SQL 文本                      | **task-25 已实施**（`repository/` 表域子模块）                                       |
+|    6 | `task_relay.rs` 的 `run_observed` 状态机与 team 路径拆出           | 中高：进程/恢复状态机                        | 高：真实子进程 + 恢复逻辑                   | **task-25 已实施**（`task_relay/` 职责子模块）                                       |
 |    7 | `acp.rs` 按协议编解码 / 进程生命周期 / 会话事件拆                  | 中高                                         | 中高：真实 CLI 进程                         | 未实施                                                                               |
 |    8 | `task_commands.rs` 的 `TaskLedgerState` 拆成内部模块 + 命令薄壳    | 中                                           | 中：30+ Tauri 命令                          | 未实施                                                                               |
-|    9 | `TaskWorkbench.tsx` 拆面板子组件并补 `memo`/`useMemo`              | 中高：最大 UI 单体且 0 `useMemo`             | 中：DOM 结构/可访问名须不变（DOM 测试覆盖） | 未实施                                                                               |
+|    9 | `TaskWorkbench.tsx` 拆面板子组件并补 `memo`/`useMemo`              | 中高：最大 UI 单体且 0 `useMemo`             | 中：DOM 结构/可访问名须不变（DOM 测试覆盖） | **task-25 已实施**（模型/子视图/回复 hook）                                          |
 |   10 | `App.tsx` 的全局状态拆 hooks                                       | 中高                                         | 中高：全局事件/刷新链                       | 未实施                                                                               |
 |   11 | `BoardDetailDrawer.tsx` / `AcpComposer.tsx` 子组件拆分             | 中                                           | 中低                                        | task-23 已实施 `BoardDetailDrawer` 派生模型 + memo/useCallback；`AcpComposer` 未实施 |
 |   12 | `workflow_runtime` 其余子模块（`approval_gate` 等）                | 中                                           | 中                                          | 未实施                                                                               |
@@ -148,7 +148,7 @@
 
 ## 4. 未实施 / 后续候选
 
-- 体检表中排序 3–12 的候选本轮**均未实施**：`workflow_runtime/mod.rs`、`sessions.rs`、`repository.rs`、`task_relay.rs`、`acp.rs`、`task_commands.rs`、`TaskWorkbench.tsx`、`App.tsx`、`BoardDetailDrawer.tsx`/`AcpComposer.tsx`。
+- 体检表中排序 3–12 的候选在 task-22 当时均未实施（后续进展见 `task-23.md` / `task-25.md`）：`workflow_runtime/mod.rs`、`sessions.rs`、`repository.rs`、`task_relay.rs`、`acp.rs`、`task_commands.rs`、`TaskWorkbench.tsx`、`App.tsx`、`BoardDetailDrawer.tsx`/`AcpComposer.tsx`。
 - 契约/错误处理：`togglePolicy` 乐观更新不带 revision（§2.4）；Rust 生产段 `let _ =` 共 129 处（26 个文件）未逐条审；`useWorkflowWorkspace` 的 hint refs 在 `togglePolicy` 期间不参与。
 - 性能：未加虚拟化 / `memo`；未做 profiling，故「60fps」无实测数据，体检仅给出结构性风险与文件规模。
 - 未做：全量 `cargo test --workspace`、`pnpm test`、`pnpm build` 本地运行（以 GitHub Actions 为准）。
