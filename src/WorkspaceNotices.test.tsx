@@ -194,7 +194,7 @@ describe("WorkspaceNotices", () => {
       activity: activityIdle,
     };
     const prepared: PreparedUpdateStatus = {
-      downloadUrl: updateStatus.downloadUrl,
+      downloadUrl: "https://example.test/setup.exe",
       latestVersion: "0.2.0",
       ready: true,
     };
@@ -215,7 +215,7 @@ describe("WorkspaceNotices", () => {
       blockedAfterDownload: true,
     };
     const prepared: PreparedUpdateStatus = {
-      downloadUrl: updateStatus.downloadUrl,
+      downloadUrl: "https://example.test/setup.exe",
       latestVersion: "0.2.0",
       ready: true,
     };
