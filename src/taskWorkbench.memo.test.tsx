@@ -87,6 +87,62 @@ afterEach(() => {
 });
 
 describe("TaskWorkbench mounted render boundaries", () => {
+  it("checks the actual TaskCard and QueueList exports for memoization", async () => {
+    const { TaskCard } =
+      await vi.importActual<typeof import("./TaskCard")>("./TaskCard");
+    const { QueueList } =
+      await vi.importActual<typeof import("./QueueList")>("./QueueList");
+    for (const component of [TaskCard, QueueList]) {
+      expect((component as { $$typeof?: symbol }).$$typeof).toBe(
+        Symbol.for("react.memo"),
+      );
+    }
+  });
+
+  it("cancels the confirmed queue item with its identifiers and ledger revision", async () => {
+    invoke.mockResolvedValue(queuedView(11));
+    await act(async () => {
+      render(<Harness />);
+    });
+    invoke.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "取消排队" }));
+    expect(invoke).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "确认取消排队" }));
+    });
+    expect(invoke).toHaveBeenNthCalledWith(1, "cancel_queued_workbench_task", {
+      taskId: "queued-ipc",
+      requestId: "request-ipc",
+      expectedRevision: 11,
+    });
+  });
+
+  it("promotes with the refreshed revision without remounting the workbench", async () => {
+    invoke
+      .mockResolvedValueOnce(queuedView(7))
+      .mockResolvedValue(queuedView(8));
+    await act(async () => {
+      render(<Harness />);
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
+    });
+    expect(invoke).toHaveBeenCalledTimes(2);
+    invoke.mockClear();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "补全计划并预留" }));
+    });
+    expect(invoke).toHaveBeenNthCalledWith(
+      1,
+      "prepare_and_promote_next_queued_workbench_task",
+      {
+        expectedRevision: 8,
+        input: emptyPlan(),
+      },
+    );
+  });
+
   it("keeps TaskCard and QueueList renders out while PlanForm edits the draft", async () => {
     invoke.mockImplementation(async () => queuedView());
     await act(async () => {
@@ -119,9 +175,10 @@ describe("TaskWorkbench mounted render boundaries", () => {
     fireEvent.change(scope, { target: { value: "只读分析" } });
     invoke.mockClear();
     await act(async () => {
-      screen.getByRole("button", { name: "补全计划并预留" }).click();
+      fireEvent.click(screen.getByRole("button", { name: "补全计划并预留" }));
     });
-    expect(invoke).toHaveBeenCalledWith(
+    expect(invoke).toHaveBeenNthCalledWith(
+      1,
       "prepare_and_promote_next_queued_workbench_task",
       {
         expectedRevision: 7,

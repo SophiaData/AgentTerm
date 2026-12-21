@@ -2,11 +2,19 @@ use super::*;
 
 #[derive(Clone)]
 pub(crate) struct AcpWriter {
-    pub(super) tx: mpsc::SyncSender<String>,
-    pub(super) closed: Arc<AtomicBool>,
+    tx: mpsc::SyncSender<String>,
+    closed: Arc<AtomicBool>,
 }
 
 impl AcpWriter {
+    #[cfg(test)]
+    pub(super) fn from_channel(tx: mpsc::SyncSender<String>) -> Self {
+        Self {
+            tx,
+            closed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
     pub(super) fn spawn(mut stdin: ChildStdin) -> Self {
         let (tx, rx) = mpsc::sync_channel::<String>(WRITER_QUEUE_CAP);
         let closed = Arc::new(AtomicBool::new(false));
