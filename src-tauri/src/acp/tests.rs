@@ -2,8 +2,6 @@ use super::process::wait_for_child_exit;
 use super::state::permission_cancelled;
 use super::*;
 
-use serde_json::json;
-
 #[test]
 #[ignore = "local subprocess fixture, invoked by lifecycle regression tests"]
 fn acp_process_fixture() {
@@ -88,10 +86,7 @@ fn cancellation_is_bound_to_the_active_turn_and_survives_snapshot_reload() {
     state.active_prompt_id = Some(10);
     state.snapshot.active_turn_id = Some(10);
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let writer = super::AcpWriter {
-        tx,
-        closed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-    };
+    let writer = AcpWriter::from_channel(tx);
     // A stale request cannot cancel the current turn, even before any cancel.
     assert!(state.cancel_turn(&writer, 9).is_err());
     assert!(rx.try_recv().is_err());
@@ -163,10 +158,7 @@ fn permissions_are_answered_in_order_and_failed_send_is_retryable() {
     apply_server_message(&mut state, &permission_request(json!(42)));
     apply_server_message(&mut state, &permission_request(json!("second")));
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let writer = super::AcpWriter {
-        tx,
-        closed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-    };
+    let writer = AcpWriter::from_channel(tx);
     // A full writer queue must retain the first request and its options.
     writer.send_json(&json!({"occupied":true})).unwrap();
     assert!(
@@ -515,10 +507,7 @@ fn parses_config_options_and_handles_updates() {
         #[cfg(windows)]
         job: None,
         child: std::sync::Arc::new(std::sync::Mutex::new(dummy_child)),
-        writer: super::AcpWriter {
-            tx,
-            closed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        },
+        writer: AcpWriter::from_channel(tx),
         state: std::sync::Arc::clone(&handle_state),
         closed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };

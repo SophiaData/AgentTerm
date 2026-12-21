@@ -14,7 +14,7 @@ pub(crate) struct AcpState {
     pub(super) active_stream: Option<(String, Option<String>)>,
     pub(super) pending_permission_raw_id: Option<(String, Value)>,
     pub(super) queued_permissions: VecDeque<(AcpPermissionRequest, Value)>,
-    pub(super) next_message_seq: u64,
+    next_message_seq: u64,
     pub(super) total_output_bytes: u64,
     pub(super) snapshot: AcpSnapshot,
 }
@@ -81,20 +81,20 @@ impl AcpState {
         self.snapshot.version = self.snapshot.version.saturating_add(1);
     }
 
-    pub(super) fn record_timeline(&mut self, kind: &str, id: &str) {
+    fn record_timeline(&mut self, kind: &str, id: &str) {
         self.snapshot.timeline.push(AcpTimelineEntry {
             kind: kind.to_string(),
             id: id.to_string(),
         });
     }
 
-    pub(super) fn remove_timeline(&mut self, kind: &str, id: &str) {
+    fn remove_timeline(&mut self, kind: &str, id: &str) {
         self.snapshot
             .timeline
             .retain(|entry| !(entry.kind == kind && entry.id == id));
     }
 
-    pub(super) fn evict_oldest_message_if_full(&mut self) {
+    fn evict_oldest_message_if_full(&mut self) {
         if self.snapshot.messages.len() >= MAX_MESSAGES {
             let removed = self.snapshot.messages.remove(0);
             self.remove_timeline("message", &removed.id);

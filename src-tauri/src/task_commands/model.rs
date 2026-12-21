@@ -1,0 +1,68 @@
+use crate::task_document::Document;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveTaskView {
+    pub task_id: String,
+    pub project_id: String,
+    pub phase: String,
+    pub recovery_required: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskLedgerView {
+    pub revision: u64,
+    pub generation: u64,
+    pub active: Option<ActiveTaskView>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueItemView {
+    pub position: usize,
+    pub state: &'static str,
+    pub task_id: String,
+    pub request_id: String,
+    pub request_source_session_id: Option<String>,
+    pub owner: Option<String>,
+    pub summary: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkbenchView {
+    pub ledger: TaskLedgerView,
+    pub document: Option<Document>,
+    pub recovery: Option<RecoveryView>,
+    pub dispatch_active: bool,
+    pub queue: Vec<QueueItemView>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryView {
+    pub attempts: Vec<RecoveryAttemptView>,
+    pub all_exited: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryAttemptView {
+    pub attempt_id: String,
+    pub step_id: String,
+    pub observation: String,
+    pub safe_to_resume: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PlanInput {
+    pub project_id: String,
+    pub goal: String,
+    pub owner: String,
+    pub scope: String,
+    /// Existing directory relative to the registered project, "." allowed.
+    pub output_dir: String,
+}
