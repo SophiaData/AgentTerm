@@ -1,0 +1,276 @@
+import { displayPath } from "./projects/displayPath";
+import type { Project } from "./projects/types";
+import {
+  historyDisplayTitle,
+  historySubtitleText,
+  installedToolForRecord,
+} from "./terminal/sessionHistory";
+import { agentBadgeLabel, type SessionHistoryRecord } from "./terminal/types";
+import { badgeLabel, detailText, type ToolStatus } from "./tools/types";
+
+type WorkspaceStartViewProps = {
+  startError: string | null;
+  toolError: string | null;
+  selectedProject: Project | undefined;
+  selectedTool: ToolStatus | undefined;
+  tools: ToolStatus[];
+  toolsLoading: boolean;
+  launcherBusy: boolean;
+  projectBusy: boolean;
+  historyError: string | null;
+  historyLoading: boolean;
+  recentHistory: SessionHistoryRecord[];
+  closedHistoryCount: number;
+  historyExpanded: boolean;
+  onSelectTool: (toolId: string) => void;
+  onStartSession: (project: Project, tool: ToolStatus) => void;
+  onAddProject: () => void;
+  onToggleHistory: () => void;
+  onReloadHistory: () => void;
+  onOpenHistory: (
+    record: SessionHistoryRecord,
+    reopenTool: ToolStatus,
+    resume: boolean,
+  ) => void;
+};
+
+/** Empty state: project/tool selection, session start and recent history. */
+export default function WorkspaceStartView({
+  startError,
+  toolError,
+  selectedProject,
+  selectedTool,
+  tools,
+  toolsLoading,
+  launcherBusy,
+  projectBusy,
+  historyError,
+  historyLoading,
+  recentHistory,
+  closedHistoryCount,
+  historyExpanded,
+  onSelectTool,
+  onStartSession,
+  onAddProject,
+  onToggleHistory,
+  onReloadHistory,
+  onOpenHistory,
+}: WorkspaceStartViewProps) {
+  return (
+    <div className="workspace-start">
+      <div className="workspace-start-content">
+        {startError ? (
+          <div className="workspace-error-bar" role="alert">
+            <span className="status-icon status-error-icon" aria-hidden="true">
+              !
+            </span>
+            <div>
+              <strong>会话启动失败</strong>
+              <p>{startError}</p>
+              <small>下一步：检查所选工具状态后重试。</small>
+            </div>
+          </div>
+        ) : null}
+        {toolError ? (
+          <div className="workspace-error-bar" role="alert">
+            <span className="status-icon status-error-icon" aria-hidden="true">
+              !
+            </span>
+            <div>
+              <strong>工具检测失败</strong>
+              <p>{toolError}</p>
+              <small>下一步：点击左侧工具状态旁的重新检测。</small>
+            </div>
+          </div>
+        ) : null}
+        <span className="workspace-start-mark" aria-hidden="true">
+          &gt;_
+        </span>
+        <p className="workspace-kicker">AGENT WORKSPACE</p>
+        <h1>
+          {selectedProject
+            ? `在 ${selectedProject.name} 中打开 Agent`
+            : "从一个项目开始"}
+        </h1>
+        <p className="workspace-start-description">
+          {selectedProject
+            ? "打开一个独立的 CLI 会话。已有会话继续保留，随时切换回来。"
+            : "选择已有项目目录，把 Agent 的终端会话放在一起管理。"}
+        </p>
+        {selectedProject ? (
+          <>
+            <div
+              className="workspace-agent-options"
+              role="group"
+              aria-label="选择 CLI"
+            >
+              {tools.map((tool) => (
+                <button
+                  type="button"
+                  key={tool.id}
+                  className="workspace-agent-option"
+                  aria-pressed={selectedTool?.id === tool.id}
+                  disabled={launcherBusy || tool.state.kind !== "installed"}
+                  title={detailText(tool.state)}
+                  onClick={() => onSelectTool(tool.id)}
+                >
+                  <strong>{tool.name}</strong>
+                  <span>
+                    {tool.state.kind === "installed"
+                      ? tool.id === "dsh"
+                        ? "打开 ACP 对话"
+                        : "打开原生 CLI"
+                      : badgeLabel(tool.state)}
+                  </span>
+                </button>
+              ))}
+            </div>
+            {toolsLoading ? (
+              <p className="workspace-start-description">正在检测可用 CLI…</p>
+            ) : null}
+            {!toolsLoading && !selectedTool ? (
+              <p className="workspace-start-description">
+                尚未找到可用 CLI，可在左下角重新检测。
+              </p>
+            ) : null}
+            <button
+              type="button"
+              className="primary-button workspace-start-button"
+              disabled={projectBusy || toolsLoading || !selectedTool}
+              onClick={() => {
+                if (selectedTool) onStartSession(selectedProject, selectedTool);
+              }}
+            >
+              {launcherBusy
+                ? "正在打开…"
+                : `打开 ${selectedTool?.name ?? "Agent"} 会话`}
+            </button>
+            <p
+              className="workspace-start-path"
+              title={displayPath(selectedProject.path)}
+            >
+              {displayPath(selectedProject.path)}
+            </p>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="primary-button workspace-start-button"
+            disabled={projectBusy}
+            onClick={() => void onAddProject()}
+          >
+            添加项目
+          </button>
+        )}
+
+        {historyError || recentHistory.length ? (
+          <section className="workspace-history" aria-label="最近会话">
+            <div className="workspace-history-heading">
+              <h2>最近会话</h2>
+              <div className="workspace-history-heading-actions">
+                <span>按原项目与工具新开</span>
+                {closedHistoryCount > 20 ? (
+                  <button
+                    type="button"
+                    className="ghost-button"
+                    onClick={onToggleHistory}
+                  >
+                    {historyExpanded
+                      ? "收起"
+                      : `展开全部（${closedHistoryCount}）`}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+            {historyError ? (
+              <div className="workspace-history-error">
+                <p className="tools-error" role="alert">
+                  {historyError}
+                </p>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={historyLoading}
+                  onClick={() => void onReloadHistory()}
+                >
+                  重新读取
+                </button>
+              </div>
+            ) : null}
+            {recentHistory.length ? (
+              <>
+                <ul className="workspace-history-list">
+                  {recentHistory.map((record) => {
+                    const reopenTool = installedToolForRecord(record, tools);
+                    const registeredTool = tools.find(
+                      (item) => item.id === record.toolId,
+                    );
+                    const reasonTitle = reopenTool
+                      ? displayPath(record.projectPath)
+                      : registeredTool
+                        ? `${record.toolName}${badgeLabel(registeredTool.state)}`
+                        : `未找到 ${record.toolName}`;
+                    return (
+                      <li key={record.id} className="workspace-history-item">
+                        <div className="workspace-history-meta">
+                          <div className="workspace-history-title-row">
+                            <span
+                              className="session-agent-tag"
+                              data-agent={record.toolId}
+                              title={record.toolName}
+                            >
+                              {agentBadgeLabel(record.toolId, record.toolName)}
+                            </span>
+                            <strong>{historyDisplayTitle(record)}</strong>
+                          </div>
+                          <span title={displayPath(record.projectPath)}>
+                            {historySubtitleText(record)}
+                          </span>
+                        </div>
+                        <div className="workspace-history-actions">
+                          {[
+                            { label: "接续对话", resume: true },
+                            { label: "再次打开", resume: false },
+                          ].map(({ label, resume }) => (
+                            <button
+                              key={label}
+                              type="button"
+                              className="ghost-button"
+                              disabled={
+                                launcherBusy ||
+                                toolsLoading ||
+                                !reopenTool ||
+                                (resume && !record.cliSessionId)
+                              }
+                              title={
+                                resume && !record.cliSessionId
+                                  ? "该会话未记录可恢复标识，可使用右侧「再次打开」"
+                                  : reasonTitle
+                              }
+                              onClick={() => {
+                                if (!reopenTool) return;
+                                onOpenHistory(record, reopenTool, resume);
+                              }}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <p className="workspace-history-note">
+                  历史记录只保存项目位置、时间与结束状态；再次打开会按原项目与工具新开终端。
+                </p>
+              </>
+            ) : null}
+          </section>
+        ) : null}
+        <p className="workspace-entry-boundary">
+          此入口新开 CLI 会话；外部终端中的已有会话尚未接管。
+        </p>
+      </div>
+    </div>
+  );
+}

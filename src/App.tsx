@@ -14,23 +14,19 @@ import { displayPath } from "./projects/displayPath";
 import { useProjects } from "./projects/useProjects";
 import SessionWorkspace from "./terminal/SessionWorkspace";
 import {
-  historyDisplayTitle,
-  historySubtitleText,
-  installedToolForRecord,
   projectFromRecord,
   recentClosedHistory,
 } from "./terminal/sessionHistory";
 import { useLauncher, type ActiveSession } from "./terminal/useLauncher";
-import { agentBadgeLabel } from "./terminal/types";
+import { agentBadgeLabel, type SessionHistoryRecord } from "./terminal/types";
 import {
   activityLabel,
   useSessionActivity,
   type SessionActivity,
 } from "./terminal/useSessionActivity";
 import { useSessionHistory } from "./terminal/useSessionHistory";
-import { badgeLabel, detailText } from "./tools/types";
+import type { ToolStatus } from "./tools/types";
 import { useTools } from "./tools/useTools";
-import { describeUpdateActivity } from "./updates/updateHelpers";
 import { useUpdateRecovery } from "./updates/useUpdateRecovery";
 import MobileApp from "./mobile/MobileApp";
 import RemoteApp from "./remote/RemoteApp";
@@ -47,6 +43,9 @@ import AutoWorkspace from "./AutoWorkspace";
 import { useWorkspaceNavigation } from "./useWorkspaceNavigation";
 import { useWorkspacePanels } from "./useWorkspacePanels";
 import { useAppUpdatesAndRestore } from "./useAppUpdatesAndRestore";
+import WorkspaceStartView from "./WorkspaceStartView";
+import UpdateRecoveryBanner from "./UpdateRecoveryBanner";
+import WorkspaceNotices from "./WorkspaceNotices";
 import { useDaemonCompatibilityIssues } from "./shared/useDaemonCompatibilityIssues";
 
 import { emptyPlan } from "./workbenchState";
@@ -309,6 +308,30 @@ function DesktopApp() {
     }, 6000);
     return () => clearTimeout(timer);
   }, [updateNotice]);
+
+  const openHistoryRecord = (
+    record: SessionHistoryRecord,
+    reopenTool: ToolStatus,
+    resume: boolean,
+  ) => {
+    const existingProject = projects.projects.find(
+      (p) => p.path === record.projectPath,
+    );
+    if (existingProject) {
+      setProjectId(existingProject.id);
+    }
+    void launcher.start(
+      existingProject ?? projectFromRecord(record),
+      reopenTool,
+      resume
+        ? {
+            resume: true,
+            cliSessionId: record.cliSessionId ?? undefined,
+            title: record.title ?? undefined,
+          }
+        : undefined,
+    );
+  };
 
   const selectSession = (session: ActiveSession) => {
     const project = projects.projects.find(
@@ -908,172 +931,28 @@ function DesktopApp() {
             </div>
           ) : null}
           {updateRecovery.error || updateRecovery.recovery ? (
-            <section
-              className="workspace-recovery-banner"
-              aria-label="更新后恢复"
-            >
-              {updateRecovery.error ? (
-                <div className="workspace-recovery-error" role="alert">
-                  <span>{updateRecovery.error}</span>
-                  <button
-                    type="button"
-                    className="ghost-button"
-                    onClick={() => void updateRecovery.reload()}
-                  >
-                    重试
-                  </button>
-                </div>
-              ) : null}
-              {updateRecovery.recovery ? (
-                <>
-                  <div className="workspace-recovery-header">
-                    <div>
-                      <strong>
-                        {updateRecovery.recovery.targetVersion
-                          ? `应用已更新至 ${updateRecovery.recovery.targetVersion}，发现更新前未结束的工作`
-                          : "发现上次退出前未结束的工作"}
-                      </strong>
-                      <span>
-                        可接续已确认的原对话；其余会话可按原项目新开终端
-                      </span>
-                    </div>
-                    <div className="workspace-recovery-header-actions">
-                      {updateRecovery.recovery.sessions.length > 0 ? (
-                        <button
-                          type="button"
-                          className="primary-button"
-                          disabled={
-                            restoringUpdates ||
-                            launcher.busy ||
-                            tools.loading ||
-                            !updateRecovery.recovery.sessions.some(
-                              (item) =>
-                                !!item.cliSessionId?.trim() &&
-                                tools.tools.some(
-                                  (tool) =>
-                                    tool.id === item.toolId &&
-                                    tool.state.kind === "installed",
-                                ),
-                            )
-                          }
-                          onClick={() => void restoreAllSessions()}
-                        >
-                          {restoringUpdates ? "正在恢复…" : "恢复可接续会话"}
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        className="ghost-button"
-                        disabled={restoringUpdates}
-                        onClick={() => void updateRecovery.dismiss()}
-                      >
-                        暂不恢复
-                      </button>
-                    </div>
-                  </div>
-                  {updateRecovery.recovery.sessions.length > 0 ? (
-                    <ul className="workspace-recovery-list">
-                      {updateRecovery.recovery.sessions.map((item) => {
-                        const availableTool = tools.tools.find(
-                          (tool) =>
-                            tool.id === item.toolId &&
-                            tool.state.kind === "installed",
-                        );
-                        const label =
-                          item.title?.trim() ||
-                          `${item.toolName} · ${displayPath(item.projectPath)}`;
-                        const hasConversationId = !!item.cliSessionId?.trim();
-                        return (
-                          <li key={item.id} className="workspace-recovery-item">
-                            <div className="workspace-recovery-meta">
-                              <strong>{label}</strong>
-                              <span title={displayPath(item.projectPath)}>
-                                {item.toolName} ·{" "}
-                                {displayPath(item.projectPath)}
-                              </span>
-                              {!hasConversationId ? (
-                                <span>
-                                  无法确认原对话，请选择「新开终端」。
-                                </span>
-                              ) : null}
-                            </div>
-                            <div className="workspace-recovery-item-actions">
-                              <button
-                                type="button"
-                                className="ghost-button"
-                                disabled={
-                                  restoringUpdates ||
-                                  launcher.busy ||
-                                  tools.loading ||
-                                  !availableTool ||
-                                  !hasConversationId
-                                }
-                                onClick={() =>
-                                  void restoreOneSession(item, true)
-                                }
-                              >
-                                恢复并继续
-                              </button>
-                              <button
-                                type="button"
-                                className="ghost-button"
-                                disabled={
-                                  restoringUpdates ||
-                                  launcher.busy ||
-                                  tools.loading ||
-                                  !availableTool
-                                }
-                                onClick={() =>
-                                  void restoreOneSession(item, false)
-                                }
-                              >
-                                新开终端
-                              </button>
-                            </div>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  ) : null}
-                  {updateRecovery.recovery.hadActiveDispatch ? (
-                    <div className="workspace-recovery-task-note">
-                      <span>
-                        更新前任务工作台有受控任务正在执行，可前往「任务记录」核实进程并接回。
-                      </span>
-                      <button
-                        type="button"
-                        className="ghost-button"
-                        onClick={() => {
-                          closeAllRightPanels();
-                          setActiveSpace("board");
-                        }}
-                      >
-                        打开任务上下文
-                      </button>
-                    </div>
-                  ) : null}
-                  {updateRecovery.recovery.interruptedScheduledTaskId ? (
-                    <div className="workspace-recovery-task-note">
-                      <span>
-                        更新前定时任务（
-                        {updateRecovery.recovery.interruptedScheduledTaskId}
-                        ）被中断，可在「定时任务」中查看或立即重新运行。
-                      </span>
-                      <button
-                        type="button"
-                        className="ghost-button"
-                        onClick={() => {
-                          closeAllRightPanels();
-                          setActiveSpace("auto");
-                        }}
-                      >
-                        查看 Auto 说明
-                      </button>
-                    </div>
-                  ) : null}
-                </>
-              ) : null}
-            </section>
+            <UpdateRecoveryBanner
+              error={updateRecovery.error}
+              recovery={updateRecovery.recovery}
+              restoringUpdates={restoringUpdates}
+              launcherBusy={launcher.busy}
+              toolsLoading={tools.loading}
+              tools={tools.tools}
+              onRetry={() => void updateRecovery.reload()}
+              onDismiss={() => void updateRecovery.dismiss()}
+              onRestoreAll={() => void restoreAllSessions()}
+              onRestoreOne={(item, resume) =>
+                void restoreOneSession(item, resume)
+              }
+              onOpenBoard={() => {
+                closeAllRightPanels();
+                setActiveSpace("board");
+              }}
+              onOpenAuto={() => {
+                closeAllRightPanels();
+                setActiveSpace("auto");
+              }}
+            />
           ) : null}
           {closeConfirmation ? (
             <div
@@ -1137,265 +1016,29 @@ function DesktopApp() {
             onUserInput={activity.reportInput}
           />
           {!currentSession ? (
-            <div className="workspace-start">
-              <div className="workspace-start-content">
-                {launcher.startError ? (
-                  <div className="workspace-error-bar" role="alert">
-                    <span
-                      className="status-icon status-error-icon"
-                      aria-hidden="true"
-                    >
-                      !
-                    </span>
-                    <div>
-                      <strong>会话启动失败</strong>
-                      <p>{launcher.startError}</p>
-                      <small>下一步：检查所选工具状态后重试。</small>
-                    </div>
-                  </div>
-                ) : null}
-                {tools.error ? (
-                  <div className="workspace-error-bar" role="alert">
-                    <span
-                      className="status-icon status-error-icon"
-                      aria-hidden="true"
-                    >
-                      !
-                    </span>
-                    <div>
-                      <strong>工具检测失败</strong>
-                      <p>{tools.error}</p>
-                      <small>下一步：点击左侧工具状态旁的重新检测。</small>
-                    </div>
-                  </div>
-                ) : null}
-                <span className="workspace-start-mark" aria-hidden="true">
-                  &gt;_
-                </span>
-                <p className="workspace-kicker">AGENT WORKSPACE</p>
-                <h1>
-                  {selectedProject
-                    ? `在 ${selectedProject.name} 中打开 Agent`
-                    : "从一个项目开始"}
-                </h1>
-                <p className="workspace-start-description">
-                  {selectedProject
-                    ? "打开一个独立的 CLI 会话。已有会话继续保留，随时切换回来。"
-                    : "选择已有项目目录，把 Agent 的终端会话放在一起管理。"}
-                </p>
-                {selectedProject ? (
-                  <>
-                    <div
-                      className="workspace-agent-options"
-                      role="group"
-                      aria-label="选择 CLI"
-                    >
-                      {tools.tools.map((tool) => (
-                        <button
-                          type="button"
-                          key={tool.id}
-                          className="workspace-agent-option"
-                          aria-pressed={selectedTool?.id === tool.id}
-                          disabled={
-                            launcher.busy || tool.state.kind !== "installed"
-                          }
-                          title={detailText(tool.state)}
-                          onClick={() => setToolId(tool.id)}
-                        >
-                          <strong>{tool.name}</strong>
-                          <span>
-                            {tool.state.kind === "installed"
-                              ? tool.id === "dsh"
-                                ? "打开 ACP 对话"
-                                : "打开原生 CLI"
-                              : badgeLabel(tool.state)}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                    {tools.loading ? (
-                      <p className="workspace-start-description">
-                        正在检测可用 CLI…
-                      </p>
-                    ) : null}
-                    {!tools.loading && !selectedTool ? (
-                      <p className="workspace-start-description">
-                        尚未找到可用 CLI，可在左下角重新检测。
-                      </p>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="primary-button workspace-start-button"
-                      disabled={projectBusy || tools.loading || !selectedTool}
-                      onClick={() => {
-                        if (selectedTool)
-                          void launcher.start(selectedProject, selectedTool);
-                      }}
-                    >
-                      {launcher.busy
-                        ? "正在打开…"
-                        : `打开 ${selectedTool?.name ?? "Agent"} 会话`}
-                    </button>
-                    <p
-                      className="workspace-start-path"
-                      title={displayPath(selectedProject.path)}
-                    >
-                      {displayPath(selectedProject.path)}
-                    </p>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    className="primary-button workspace-start-button"
-                    disabled={projectBusy}
-                    onClick={() => void projects.add()}
-                  >
-                    添加项目
-                  </button>
-                )}
-
-                {history.error || recentHistory.length ? (
-                  <section className="workspace-history" aria-label="最近会话">
-                    <div className="workspace-history-heading">
-                      <h2>最近会话</h2>
-                      <div className="workspace-history-heading-actions">
-                        <span>按原项目与工具新开</span>
-                        {closedHistory.length > 20 ? (
-                          <button
-                            type="button"
-                            className="ghost-button"
-                            onClick={() => setHistoryExpanded((open) => !open)}
-                          >
-                            {historyExpanded
-                              ? "收起"
-                              : `展开全部（${closedHistory.length}）`}
-                          </button>
-                        ) : null}
-                      </div>
-                    </div>
-                    {history.error ? (
-                      <div className="workspace-history-error">
-                        <p className="tools-error" role="alert">
-                          {history.error}
-                        </p>
-                        <button
-                          type="button"
-                          className="ghost-button"
-                          disabled={history.loading}
-                          onClick={() => void history.reload()}
-                        >
-                          重新读取
-                        </button>
-                      </div>
-                    ) : null}
-                    {recentHistory.length ? (
-                      <>
-                        <ul className="workspace-history-list">
-                          {recentHistory.map((record) => {
-                            const reopenTool = installedToolForRecord(
-                              record,
-                              tools.tools,
-                            );
-                            const registeredTool = tools.tools.find(
-                              (item) => item.id === record.toolId,
-                            );
-                            const reasonTitle = reopenTool
-                              ? displayPath(record.projectPath)
-                              : registeredTool
-                                ? `${record.toolName}${badgeLabel(registeredTool.state)}`
-                                : `未找到 ${record.toolName}`;
-                            return (
-                              <li
-                                key={record.id}
-                                className="workspace-history-item"
-                              >
-                                <div className="workspace-history-meta">
-                                  <div className="workspace-history-title-row">
-                                    <span
-                                      className="session-agent-tag"
-                                      data-agent={record.toolId}
-                                      title={record.toolName}
-                                    >
-                                      {agentBadgeLabel(
-                                        record.toolId,
-                                        record.toolName,
-                                      )}
-                                    </span>
-                                    <strong>
-                                      {historyDisplayTitle(record)}
-                                    </strong>
-                                  </div>
-                                  <span title={displayPath(record.projectPath)}>
-                                    {historySubtitleText(record)}
-                                  </span>
-                                </div>
-                                <div className="workspace-history-actions">
-                                  {[
-                                    { label: "接续对话", resume: true },
-                                    { label: "再次打开", resume: false },
-                                  ].map(({ label, resume }) => (
-                                    <button
-                                      key={label}
-                                      type="button"
-                                      className="ghost-button"
-                                      disabled={
-                                        launcher.busy ||
-                                        tools.loading ||
-                                        !reopenTool ||
-                                        (resume && !record.cliSessionId)
-                                      }
-                                      title={
-                                        resume && !record.cliSessionId
-                                          ? "该会话未记录可恢复标识，可使用右侧「再次打开」"
-                                          : reasonTitle
-                                      }
-                                      onClick={() => {
-                                        if (!reopenTool) return;
-                                        const existingProject =
-                                          projects.projects.find(
-                                            (p) =>
-                                              p.path === record.projectPath,
-                                          );
-                                        if (existingProject) {
-                                          setProjectId(existingProject.id);
-                                        }
-                                        void launcher.start(
-                                          existingProject ??
-                                            projectFromRecord(record),
-                                          reopenTool,
-                                          resume
-                                            ? {
-                                                resume: true,
-                                                cliSessionId:
-                                                  record.cliSessionId ??
-                                                  undefined,
-                                                title:
-                                                  record.title ?? undefined,
-                                              }
-                                            : undefined,
-                                        );
-                                      }}
-                                    >
-                                      {label}
-                                    </button>
-                                  ))}
-                                </div>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                        <p className="workspace-history-note">
-                          历史记录只保存项目位置、时间与结束状态；再次打开会按原项目与工具新开终端。
-                        </p>
-                      </>
-                    ) : null}
-                  </section>
-                ) : null}
-                <p className="workspace-entry-boundary">
-                  此入口新开 CLI 会话；外部终端中的已有会话尚未接管。
-                </p>
-              </div>
-            </div>
+            <WorkspaceStartView
+              startError={launcher.startError}
+              toolError={tools.error}
+              selectedProject={selectedProject}
+              selectedTool={selectedTool}
+              tools={tools.tools}
+              toolsLoading={tools.loading}
+              launcherBusy={launcher.busy}
+              projectBusy={projectBusy}
+              historyError={history.error}
+              historyLoading={history.loading}
+              recentHistory={recentHistory}
+              closedHistoryCount={closedHistory.length}
+              historyExpanded={historyExpanded}
+              onSelectTool={setToolId}
+              onStartSession={(project, tool) =>
+                void launcher.start(project, tool)
+              }
+              onAddProject={() => void projects.add()}
+              onToggleHistory={() => setHistoryExpanded((open) => !open)}
+              onReloadHistory={() => void history.reload()}
+              onOpenHistory={openHistoryRecord}
+            />
           ) : null}
         </section>
       ) : null}
@@ -1445,145 +1088,19 @@ function DesktopApp() {
         />
       ) : null}
       {taskNotice || updateNotice ? (
-        <div className="workspace-notices">
-          {updateNotice ? (
-            <section
-              className={`workspace-update-card${
-                updateNotice.kind === "status" && updateNotice.isError
-                  ? " is-error"
-                  : ""
-              }`}
-              role={
-                updateNotice.kind === "status" && updateNotice.isError
-                  ? "alert"
-                  : "status"
-              }
-              aria-label="版本更新"
-            >
-              {updateNotice.kind === "status" ? (
-                <div className="workspace-update-status-row">
-                  <div className="workspace-update-copy">
-                    <strong>
-                      {updateNotice.isError ? "检查更新失败" : "版本状态"}
-                    </strong>
-                    <p>{updateNotice.text}</p>
-                  </div>
-                  <button
-                    type="button"
-                    className="ghost-button"
-                    onClick={() => setUpdateNotice(null)}
-                  >
-                    关闭
-                  </button>
-                </div>
-              ) : updateNotice.kind === "downloading" ? (
-                <div className="workspace-update-status-row">
-                  <div className="workspace-update-copy">
-                    <strong>正在准备更新</strong>
-                    <p>正在下载并校验 {updateNotice.version}…</p>
-                  </div>
-                </div>
-              ) : (
-                <div className="workspace-update-available">
-                  <div className="workspace-update-head">
-                    <strong>
-                      {updateNotice.blockedAfterDownload
-                        ? `更新包 ${updateNotice.status.latestVersion ?? ""} 已就绪，当前仍有任务运行`
-                        : `发现新版本 ${updateNotice.status.latestVersion}`}
-                    </strong>
-                    <span className="workspace-update-channel">
-                      {updateNotice.status.channel === "stable"
-                        ? "正式版"
-                        : "测试版"}
-                    </span>
-                  </div>
-                  {updateNotice.status.currentVersion ? (
-                    <p className="workspace-update-versions">
-                      当前 {updateNotice.status.currentVersion} →{" "}
-                      {updateNotice.status.latestVersion}
-                    </p>
-                  ) : null}
-                  {updateNotice.status.notes ? (
-                    <pre className="workspace-update-notes">
-                      {updateNotice.status.notes}
-                    </pre>
-                  ) : null}
-                  {updateNotice.activity.hasActiveWork ? (
-                    <div className="workspace-update-warning">
-                      <p>
-                        更新需要退出 AgentTerm
-                        并终止运行中的进程；若现在更新，系统会在退出前保存会话，并在更新重启后提示恢复：
-                      </p>
-                      <ul>
-                        {describeUpdateActivity(updateNotice.activity).map(
-                          (line) => (
-                            <li key={line}>{line}</li>
-                          ),
-                        )}
-                      </ul>
-                    </div>
-                  ) : null}
-                  <div className="workspace-update-actions">
-                    <button
-                      type="button"
-                      className="ghost-button"
-                      onClick={() => setUpdateNotice(null)}
-                    >
-                      {updateNotice.blockedAfterDownload
-                        ? "稍后安装"
-                        : "暂不更新"}
-                    </button>
-                    {updateNotice.activity.hasActiveWork &&
-                    preparedUpdate?.downloadUrl !==
-                      updateNotice.status.downloadUrl ? (
-                      <button
-                        type="button"
-                        className="ghost-button"
-                        onClick={() =>
-                          void handleDownloadUpdateOnly(updateNotice.status)
-                        }
-                      >
-                        仅下载安装包（稍后安装）
-                      </button>
-                    ) : null}
-                    {updateNotice.activity.hasActiveWork ? (
-                      <button
-                        type="button"
-                        className="danger-button"
-                        onClick={() =>
-                          void handleInstallUpdate(updateNotice.status, true)
-                        }
-                      >
-                        保存会话并立即更新
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="primary-button"
-                        onClick={() =>
-                          void handleInstallUpdate(updateNotice.status, false)
-                        }
-                      >
-                        {preparedUpdate?.downloadUrl ===
-                        updateNotice.status.downloadUrl
-                          ? "立即重启并安装"
-                          : "立即更新"}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-            </section>
-          ) : null}
-          {taskNotice ? (
-            <div className="workspace-task-notice" role="status">
-              {taskNotice}
-              <button type="button" onClick={() => setTaskNotice(null)}>
-                关闭
-              </button>
-            </div>
-          ) : null}
-        </div>
+        <WorkspaceNotices
+          updateNotice={updateNotice}
+          taskNotice={taskNotice}
+          preparedUpdate={preparedUpdate}
+          onDismissUpdate={() => setUpdateNotice(null)}
+          onDismissTaskNotice={() => setTaskNotice(null)}
+          onDownloadUpdateOnly={(status) =>
+            void handleDownloadUpdateOnly(status)
+          }
+          onInstallUpdate={(status, allowStopActive) =>
+            void handleInstallUpdate(status, allowStopActive)
+          }
+        />
       ) : null}
     </AppShell>
   );
