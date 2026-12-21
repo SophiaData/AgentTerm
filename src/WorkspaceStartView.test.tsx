@@ -119,8 +119,21 @@ describe("WorkspaceStartView", () => {
     expect(options[1].textContent).toContain("Claude Code");
     expect(options[1].textContent).toContain("未安装");
     expect(options[2].textContent).toContain("打开 ACP 对话");
-    fireEvent.click(options[0]);
-    expect(onSelectTool).toHaveBeenCalledWith("codex");
+    fireEvent.click(options[2]);
+    expect(onSelectTool).toHaveBeenCalledWith("dsh");
+    expect(options[2].getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("disables the start button on launcher busy alone", () => {
+    render(
+      <WorkspaceStartView
+        {...makeProps({ launcherBusy: true, projectBusy: false })}
+      />,
+    );
+    const busy = screen.getByRole("button", {
+      name: "正在打开…",
+    }) as HTMLButtonElement;
+    expect(busy.disabled).toBe(true);
   });
 
   it("starts the selected CLI and switches the label while the launcher is busy", () => {
@@ -355,6 +368,33 @@ describe("WorkspaceStartView", () => {
       (screen.getByRole("button", { name: "再次打开" }) as HTMLButtonElement)
         .disabled,
     ).toBe(true);
+  });
+
+  it("treats a whitespace-only cliSessionId as non-resumable", () => {
+    const blankId: SessionHistoryRecord = {
+      ...record,
+      id: "h-3",
+      cliSessionId: "   ",
+    };
+    render(
+      <WorkspaceStartView
+        {...makeProps({
+          recentHistory: [blankId],
+          closedHistoryCount: 1,
+        })}
+      />,
+    );
+    const resume = screen.getByRole("button", {
+      name: "接续对话",
+    }) as HTMLButtonElement;
+    expect(resume.disabled).toBe(true);
+    expect(resume.getAttribute("title")).toBe(
+      "该会话未记录可恢复标识，可使用右侧「再次打开」",
+    );
+    const reopen = screen.getByRole("button", {
+      name: "再次打开",
+    }) as HTMLButtonElement;
+    expect(reopen.disabled).toBe(false);
   });
 
   it("shows the expand toggle only above 20 closed sessions", () => {

@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   PreparedUpdateStatus,
@@ -187,7 +193,8 @@ describe("WorkspaceNotices", () => {
     expect(screen.queryByRole("button", { name: "暂不更新" })).toBeNull();
   });
 
-  it("uses the restart label and hides download-only when the prepared package matches", () => {
+  it("restarts with a matching prepared package without stopping active work", () => {
+    const onInstallUpdate = vi.fn();
     const notice: UpdateNotice = {
       kind: "available",
       status: updateStatus,
@@ -200,11 +207,38 @@ describe("WorkspaceNotices", () => {
     };
     render(
       <WorkspaceNotices
-        {...makeProps({ updateNotice: notice, preparedUpdate: prepared })}
+        {...makeProps({
+          updateNotice: notice,
+          preparedUpdate: prepared,
+          onInstallUpdate,
+        })}
       />,
     );
-    expect(screen.getByRole("button", { name: "立即重启并安装" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "立即更新" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "立即重启并安装" }));
+    expect(onInstallUpdate).toHaveBeenCalledWith(updateStatus, false);
+  });
+
+  it("falls back to the plain install label when the status has no download URL", () => {
+    const onInstallUpdate = vi.fn();
+    const status: UpdateStatus = { ...updateStatus, downloadUrl: null };
+    const notice: UpdateNotice = {
+      kind: "available",
+      status,
+      activity: activityIdle,
+    };
+    render(
+      <WorkspaceNotices
+        {...makeProps({
+          updateNotice: notice,
+          preparedUpdate: null,
+          onInstallUpdate,
+        })}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "立即重启并安装" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "立即更新" }));
+    expect(onInstallUpdate).toHaveBeenCalledWith(status, false);
   });
 
   it("keeps download-only hidden for a matching prepared package while work is active", () => {
@@ -281,12 +315,13 @@ describe("WorkspaceNotices", () => {
         })}
       />,
     );
-    expect(screen.getByRole("status", { name: "版本更新" })).toBeTruthy();
-    expect(document.querySelector(".workspace-task-notice")).toBeTruthy();
-    const closeButtons = screen.getAllByRole("button", { name: "关闭" });
-    expect(closeButtons).toHaveLength(2);
-    fireEvent.click(closeButtons[0]);
-    fireEvent.click(closeButtons[1]);
+    const updateCard = screen.getByRole("status", { name: "版本更新" });
+    const taskNotice = document.querySelector(".workspace-task-notice");
+    expect(taskNotice).toBeTruthy();
+    fireEvent.click(within(updateCard).getByRole("button", { name: "关闭" }));
+    fireEvent.click(
+      within(taskNotice as HTMLElement).getByRole("button", { name: "关闭" }),
+    );
     expect(onDismissUpdate).toHaveBeenCalledTimes(1);
     expect(onDismissTaskNotice).toHaveBeenCalledTimes(1);
   });

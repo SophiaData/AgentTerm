@@ -115,9 +115,7 @@ export default function WorkspaceNotices({
                   <button
                     type="button"
                     className="ghost-button"
-                    onClick={() =>
-                      void onDownloadUpdateOnly(updateNotice.status)
-                    }
+                    onClick={() => onDownloadUpdateOnly(updateNotice.status)}
                   >
                     仅下载安装包（稍后安装）
                   </button>
@@ -126,9 +124,7 @@ export default function WorkspaceNotices({
                   <button
                     type="button"
                     className="danger-button"
-                    onClick={() =>
-                      void onInstallUpdate(updateNotice.status, true)
-                    }
+                    onClick={() => onInstallUpdate(updateNotice.status, true)}
                   >
                     保存会话并立即更新
                   </button>
@@ -136,9 +132,7 @@ export default function WorkspaceNotices({
                   <button
                     type="button"
                     className="primary-button"
-                    onClick={() =>
-                      void onInstallUpdate(updateNotice.status, false)
-                    }
+                    onClick={() => onInstallUpdate(updateNotice.status, false)}
                   >
                     {preparedUpdate?.downloadUrl ===
                     updateNotice.status.downloadUrl

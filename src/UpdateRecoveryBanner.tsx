@@ -40,11 +40,7 @@ export default function UpdateRecoveryBanner({
       {error ? (
         <div className="workspace-recovery-error" role="alert">
           <span>{error}</span>
-          <button
-            type="button"
-            className="ghost-button"
-            onClick={() => void onRetry()}
-          >
+          <button type="button" className="ghost-button" onClick={onRetry}>
             重试
           </button>
         </div>
@@ -79,7 +75,7 @@ export default function UpdateRecoveryBanner({
                         ),
                     )
                   }
-                  onClick={() => void onRestoreAll()}
+                  onClick={onRestoreAll}
                 >
                   {restoringUpdates ? "正在恢复…" : "恢复可接续会话"}
                 </button>
@@ -88,7 +84,7 @@ export default function UpdateRecoveryBanner({
                 type="button"
                 className="ghost-button"
                 disabled={restoringUpdates}
-                onClick={() => void onDismiss()}
+                onClick={onDismiss}
               >
                 暂不恢复
               </button>
@@ -127,7 +123,7 @@ export default function UpdateRecoveryBanner({
                           !availableTool ||
                           !hasConversationId
                         }
-                        onClick={() => void onRestoreOne(item, true)}
+                        onClick={() => onRestoreOne(item, true)}
                       >
                         恢复并继续
                       </button>
@@ -140,7 +136,7 @@ export default function UpdateRecoveryBanner({
                           toolsLoading ||
                           !availableTool
                         }
-                        onClick={() => void onRestoreOne(item, false)}
+                        onClick={() => onRestoreOne(item, false)}
                       >
                         新开终端
                       </button>

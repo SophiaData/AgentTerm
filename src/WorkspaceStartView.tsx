@@ -136,7 +136,9 @@ export default function WorkspaceStartView({
             <button
               type="button"
               className="primary-button workspace-start-button"
-              disabled={projectBusy || toolsLoading || !selectedTool}
+              disabled={
+                projectBusy || launcherBusy || toolsLoading || !selectedTool
+              }
               onClick={() => {
                 if (selectedTool) onStartSession(selectedProject, selectedTool);
               }}
@@ -157,7 +159,7 @@ export default function WorkspaceStartView({
             type="button"
             className="primary-button workspace-start-button"
             disabled={projectBusy}
-            onClick={() => void onAddProject()}
+            onClick={onAddProject}
           >
             添加项目
           </button>
@@ -191,7 +193,7 @@ export default function WorkspaceStartView({
                   type="button"
                   className="ghost-button"
                   disabled={historyLoading}
-                  onClick={() => void onReloadHistory()}
+                  onClick={onReloadHistory}
                 >
                   重新读取
                 </button>
@@ -240,10 +242,10 @@ export default function WorkspaceStartView({
                                 launcherBusy ||
                                 toolsLoading ||
                                 !reopenTool ||
-                                (resume && !record.cliSessionId)
+                                (resume && !record.cliSessionId?.trim())
                               }
                               title={
-                                resume && !record.cliSessionId
+                                resume && !record.cliSessionId?.trim()
                                   ? "该会话未记录可恢复标识，可使用右侧「再次打开」"
                                   : reasonTitle
                               }
