@@ -1303,8 +1303,7 @@ impl SessionManager {
         {
             let acp_sessions = self.lock_acp()?;
             if let Some(acp_session) = acp_sessions.get(session_id) {
-                acp_session.request_stop(reason);
-                acp_session.terminate()?;
+                acp_session.terminate_with_reason(reason)?;
                 drop(acp_sessions);
                 let removed = self.lock_acp()?.remove(session_id);
                 let output_bytes = removed.as_ref().map(|item| item.output_bytes());
@@ -3385,5 +3384,64 @@ mod tests {
             .unwrap_err();
         assert_eq!(error, "会话不存在或已结束");
         assert!(!wrote.get());
+    }
+
+    #[test]
+    fn session_binding_covers_acp_sessions_under_the_registry_lock() {
+        let manager = SessionManager::default();
+        let info = super::SessionInfo {
+            id: "acp-bind".into(),
+            tool_id: "dsh".into(),
+            tool_name: "DSH".into(),
+            project_path: history_project(),
+            title: None,
+            cli_session_id: None,
+        };
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "acp::tests::acp_process_fixture",
+                "--ignored",
+                "--nocapture",
+                "--quiet",
+            ])
+            .env("AGENTTERM_ACP_TEST_MODE", "hold")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let handle = crate::acp::spawn_acp_with_command(
+            info,
+            command,
+            None,
+            None,
+            crate::acp::AcpHooks {
+                on_emit: Box::new(|_| {}),
+                on_cli_session: Box::new(|_| {}),
+                on_exit: Box::new(|_, _, _| {}),
+            },
+        )
+        .unwrap();
+        manager
+            .acp_sessions
+            .lock()
+            .unwrap()
+            .insert("acp-bind".to_string(), handle);
+        let wrote = std::cell::Cell::new(false);
+        let result = manager.with_live_session("acp-bind", |live| {
+            assert_eq!(live.id, "acp-bind");
+            assert!(
+                manager.acp_sessions.try_lock().is_err(),
+                "exit handlers must wait for the binding write to finish"
+            );
+            wrote.set(true);
+            Ok(4u8)
+        });
+        assert_eq!(result.unwrap(), 4);
+        assert!(wrote.get());
+        let removed = manager.acp_sessions.lock().unwrap().remove("acp-bind");
+        let handle = removed.expect("the ACP handle stays registered until removed");
+        let _ = handle.terminate();
+        assert!(manager.with_live_session("acp-bind", |_| Ok(())).is_err());
     }
 }

@@ -43,4 +43,44 @@ describe("project file search", () => {
     expect(screen.queryByText("空目录")).toBeNull();
     expect(screen.getByText(/搜索仅覆盖已加载目录/)).toBeTruthy();
   });
+
+  it("keeps the loaded tree for a whitespace-only query", async () => {
+    const project = { id: "p", name: "项目", path: "E:\\项目" };
+    const store = createFileBrowserStore(
+      project.id,
+      async <T,>() => undefined as T,
+    );
+    render(
+      <ProjectFilesView
+        project={project}
+        state={{
+          ...store.getSnapshot(),
+          directories: {
+            "": {
+              entries: [
+                { name: "src", path: "src", kind: "directory", bytes: null },
+                {
+                  name: "README.md",
+                  path: "README.md",
+                  kind: "file",
+                  bytes: 10,
+                },
+              ],
+              loaded: true,
+              loading: false,
+              error: null,
+              truncated: false,
+            },
+          },
+        }}
+        store={store}
+        onClose={vi.fn()}
+      />,
+    );
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("搜索文件名"), "   ");
+    expect(screen.getByText("README.md")).toBeTruthy();
+    expect(screen.queryByText("已加载范围无匹配")).toBeNull();
+    expect(screen.queryByText(/搜索仅覆盖已加载目录/)).toBeNull();
+  });
 });

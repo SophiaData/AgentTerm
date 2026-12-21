@@ -49,16 +49,40 @@ fn unregistered_project_cannot_claim_a_task() {
         "项目未登记，请先选择已有项目"
     );
 }
-fn configured() -> (TaskLedgerState, ProjectStore, String) {
+static WORKBENCH_FIXTURE_SEQUENCE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Removes a test workbench directory when the test ends, even on panic.
+struct WorkbenchFixture(std::path::PathBuf);
+
+impl Drop for WorkbenchFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn configured() -> (WorkbenchFixture, TaskLedgerState, ProjectStore, String) {
     let state = TaskLedgerState::default();
     let root = std::env::temp_dir().canonicalize().unwrap();
-    let directory = root.join(format!("workbench-command-{}", state.owner_id));
+    // `owner_id` is only pid + nanoseconds: two fixtures created in the same
+    // clock tick would share one ledger path and see a spurious LockUnavailable.
+    // The process-wide sequence keeps every fixture directory unique.
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    let directory = root.join(format!(
+        "workbench-command-{}-{}-{}",
+        std::process::id(),
+        nonce,
+        WORKBENCH_FIXTURE_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     std::fs::create_dir_all(&directory).unwrap();
     state.configure(directory.join("ledger.log")).unwrap();
     state.ledger().unwrap().initialize().unwrap();
     let projects = ProjectStore::default();
     let project = projects.add(&root.to_string_lossy()).unwrap();
-    (state, projects, project.id)
+    (WorkbenchFixture(directory), state, projects, project.id)
 }
 fn input(project: String) -> PlanInput {
     PlanInput {
@@ -71,7 +95,7 @@ fn input(project: String) -> PlanInput {
 }
 #[test]
 fn create_task_saves_plan_and_refuses_another_task() {
-    let (state, projects, project) = configured();
+    let (_workdir, state, projects, project) = configured();
     let view = state
         .create_task(&projects, input(project.clone()))
         .unwrap();
@@ -85,7 +109,7 @@ fn create_task_saves_plan_and_refuses_another_task() {
 }
 #[test]
 fn queued_plan_attach_allows_explicit_promotion_without_starting_cli() {
-    let (state, projects, project) = configured();
+    let (_workdir, state, projects, project) = configured();
     let task_id = "queued-task";
     state
         .enqueue(&projects, task_id, &project, "request-1", "queued")
@@ -101,7 +125,7 @@ fn queued_plan_attach_allows_explicit_promotion_without_starting_cli() {
 
 #[test]
 fn queued_prepare_rejects_stale_revision_without_creating_document() {
-    let (state, projects, project) = configured();
+    let (_workdir, state, projects, project) = configured();
     state
         .enqueue(&projects, "queued-task", &project, "request-1", "queued")
         .unwrap();
@@ -117,7 +141,7 @@ fn queued_prepare_rejects_stale_revision_without_creating_document() {
 
 #[test]
 fn queued_prepare_is_idempotent_for_the_same_plan_after_retry() {
-    let (state, projects, project) = configured();
+    let (_workdir, state, projects, project) = configured();
     state
         .enqueue(&projects, "queued-task", &project, "request-1", "queued")
         .unwrap();
@@ -139,7 +163,7 @@ fn queued_prepare_is_idempotent_for_the_same_plan_after_retry() {
 
 #[test]
 fn queued_promotion_requires_a_matching_task_document() {
-    let (state, projects, project) = configured();
+    let (_workdir, state, projects, project) = configured();
     let task_id = "queued-task";
     state
         .enqueue(&projects, task_id, &project, "request-1", "queued")
@@ -156,7 +180,7 @@ fn queued_promotion_requires_a_matching_task_document() {
 
 #[test]
 fn queued_promotion_accepts_a_matching_document_and_binds_new_generation() {
-    let (state, projects, project) = configured();
+    let (_workdir, state, projects, project) = configured();
     let task_id = "queued-task";
     state
         .enqueue(&projects, task_id, &project, "request-1", "queued")
@@ -180,7 +204,7 @@ fn queued_promotion_accepts_a_matching_document_and_binds_new_generation() {
 #[test]
 fn queued_promotion_rejects_document_identity_generation_and_checksum_damage() {
     for damage in ["task", "generation", "checksum"] {
-        let (state, projects, project) = configured();
+        let (_workdir, state, projects, project) = configured();
         let task_id = "queued-task";
         state
             .enqueue(&projects, task_id, &project, "request-1", "queued")
@@ -216,7 +240,7 @@ fn queued_promotion_rejects_document_identity_generation_and_checksum_damage() {
 
 #[test]
 fn invalid_plan_or_output_directory_does_not_claim_occupancy() {
-    let (state, projects, project) = configured();
+    let (_workdir, state, projects, project) = configured();
     let mut request = input(project.clone());
     request.goal = "".into();
     assert!(state.create_task(&projects, request).is_err());
@@ -227,7 +251,7 @@ fn invalid_plan_or_output_directory_does_not_claim_occupancy() {
 }
 #[test]
 fn restart_can_read_metadata_but_cannot_write_with_old_owner() {
-    let (state, projects, project) = configured();
+    let (_workdir, state, projects, project) = configured();
     let view = state.create_task(&projects, input(project)).unwrap();
     let restarted = TaskLedgerState::default();
     restarted
@@ -282,7 +306,7 @@ fn exited_owner() -> String {
 
 #[test]
 fn restart_recovery_preserves_plan_and_rejects_old_tickets() {
-    let (mut old, projects, project) = configured();
+    let (_workdir, mut old, projects, project) = configured();
     old.owner_id = exited_owner();
     let view = old.create_task(&projects, input(project)).unwrap();
     let task = view.ledger.active.unwrap().task_id;
@@ -308,7 +332,7 @@ fn restart_recovery_preserves_plan_and_rejects_old_tickets() {
 #[test]
 fn live_owner_unknown_identity_and_dispatched_tasks_stay_occupied() {
     for owner in [format!("{}-1", std::process::id()), "legacy-unknown".into()] {
-        let (mut old, projects, project) = configured();
+        let (_workdir, mut old, projects, project) = configured();
         old.owner_id = owner;
         let view = old.create_task(&projects, input(project)).unwrap();
         let task = view.ledger.active.unwrap().task_id;
@@ -328,7 +352,7 @@ fn live_owner_unknown_identity_and_dispatched_tasks_stay_occupied() {
 
 #[test]
 fn recovery_needs_registered_project_but_release_does_not_remove_documents() {
-    let (mut old, projects, project) = configured();
+    let (_workdir, mut old, projects, project) = configured();
     old.owner_id = exited_owner();
     let view = old.create_task(&projects, input(project)).unwrap();
     let task = view.ledger.active.unwrap().task_id;
@@ -351,7 +375,7 @@ fn recovery_needs_registered_project_but_release_does_not_remove_documents() {
 
 #[test]
 fn a_document_execution_event_blocks_reservation_recovery() {
-    let (mut old, projects, project) = configured();
+    let (_workdir, mut old, projects, project) = configured();
     old.owner_id = exited_owner();
     let view = old.create_task(&projects, input(project)).unwrap();
     let task = view.ledger.active.unwrap().task_id;
@@ -382,7 +406,7 @@ fn a_document_execution_event_blocks_reservation_recovery() {
 
 #[test]
 fn dispatched_recovery_exposes_process_evidence_without_releasing_occupancy() {
-    let (state, projects, project) = configured();
+    let (_workdir, state, projects, project) = configured();
     let view = state.create_task(&projects, input(project)).unwrap();
     let task = view.ledger.active.as_ref().unwrap().task_id.clone();
     state
@@ -417,7 +441,7 @@ fn dispatched_recovery_exposes_process_evidence_without_releasing_occupancy() {
 #[test]
 fn idle_dispatch_exposes_and_recovers_same_owner_interruption() {
     for phase in [Phase::Running, Phase::Verifying, Phase::Pausing] {
-        let (state, projects, project) = configured();
+        let (_workdir, state, projects, project) = configured();
         let view = state.create_task(&projects, input(project)).unwrap();
         let task = view.ledger.active.unwrap().task_id;
         let ledger = state.ledger().unwrap();
@@ -474,7 +498,7 @@ fn idle_dispatch_exposes_and_recovers_same_owner_interruption() {
 
 #[test]
 fn idle_dispatch_with_unconfirmed_launch_remains_occupied() {
-    let (state, projects, project) = configured();
+    let (_workdir, state, projects, project) = configured();
     let view = state.create_task(&projects, input(project)).unwrap();
     let task = view.ledger.active.unwrap().task_id;
     let ledger = state.ledger().unwrap();
@@ -504,7 +528,7 @@ fn idle_dispatch_with_unconfirmed_launch_remains_occupied() {
 
 #[test]
 fn restart_during_running_exposes_recovery_without_rewriting_the_ledger() {
-    let (mut old, projects, project) = configured();
+    let (_workdir, mut old, projects, project) = configured();
     old.owner_id = exited_owner();
     let view = old.create_task(&projects, input(project)).unwrap();
     let task = view.ledger.active.unwrap().task_id;
@@ -543,7 +567,7 @@ fn restart_during_running_exposes_recovery_without_rewriting_the_ledger() {
 
 #[test]
 fn dispatched_recovery_can_be_reclaimed_once_all_old_attempts_exited() {
-    let (mut old, projects, project) = configured();
+    let (_workdir, mut old, projects, project) = configured();
     old.owner_id = exited_owner();
     let view = old.create_task(&projects, input(project)).unwrap();
     let task = view.ledger.active.as_ref().unwrap().task_id.clone();
@@ -597,7 +621,7 @@ fn crashed_coordinator_can_be_reclaimed_from_running_verifying_or_pausing() {
         Phase::Pausing,
         Phase::WaitingInput,
     ] {
-        let (mut old, projects, project) = configured();
+        let (_workdir, mut old, projects, project) = configured();
         old.owner_id = exited_owner();
         let view = old.create_task(&projects, input(project)).unwrap();
         let task = view.ledger.active.unwrap().task_id;

@@ -192,14 +192,39 @@ impl AcpSessionHandle {
         Ok(())
     }
 
-    /// Remembers the first explicit stop reason. The reader thread prefers it
-    /// over the status-derived exit reason, so the exit watcher cannot
-    /// overwrite the user's explicit stop reason when both write the end.
-    pub fn request_stop(&self, reason: &str) {
+    /// Remembers the first explicit stop reason and reports whether this call
+    /// wrote it. The reader thread prefers it over the status-derived exit
+    /// reason, so the exit watcher cannot overwrite the explicit stop reason.
+    pub fn request_stop(&self, reason: &str) -> bool {
         let Ok(mut slot) = self.stop_reason.lock() else {
-            return;
+            return false;
         };
-        slot.get_or_insert_with(|| reason.to_string());
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(reason.to_string());
+        true
+    }
+
+    /// Drops a stop reason written by a stop attempt that failed to terminate
+    /// the process, so the later natural exit is not mislabelled.
+    pub fn clear_stop_reason(&self) {
+        if let Ok(mut slot) = self.stop_reason.lock() {
+            *slot = None;
+        }
+    }
+
+    /// Records the explicit reason, then terminates the process. A failed
+    /// terminate rolls the reason back, matching the PTY stop path.
+    pub fn terminate_with_reason(&self, reason: &str) -> Result<(), String> {
+        let marked = self.request_stop(reason);
+        if let Err(error) = self.terminate() {
+            if marked {
+                self.clear_stop_reason();
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn terminate(&self) -> Result<(), String> {
