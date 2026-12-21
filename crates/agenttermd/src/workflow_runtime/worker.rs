@@ -341,17 +341,16 @@ pub(super) fn wait_worker(
                     now: now_millis(),
                 })
                 .is_err()
-            {
-                if let Err(error) = service.pause_running_workflow(
+                && let Err(error) = service.pause_running_workflow(
                     gate.run_id.to_owned(),
                     gate.lease_epoch,
                     "APPROVAL_REQUEST_FAILED".into(),
-                ) {
-                    eprintln!(
-                        "AgentTerm internal pause skipped (APPROVAL_REQUEST_FAILED): {}",
-                        error.code
-                    );
-                }
+                )
+            {
+                eprintln!(
+                    "AgentTerm internal pause skipped (APPROVAL_REQUEST_FAILED): {}",
+                    error.code
+                );
             }
             stop_worker_registration(service, key, child);
             return WorkerWait::ApprovalRequested;
