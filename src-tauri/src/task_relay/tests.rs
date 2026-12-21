@@ -1644,3 +1644,36 @@ fn team_reply_requires_the_latest_attempt_to_be_blocked() {
     );
     assert!(team_next_step_for_command(&document, Some("迟到的补充")).is_err());
 }
+
+#[test]
+fn team_failure_recovery_keeps_the_original_error_when_the_ledger_snapshot_fails() {
+    let (ledger, ticket, plan, _) = fixture();
+    std::fs::remove_file(plan.project_dir.join(format!("{}.log", ticket.task_id))).unwrap();
+    let returned = super::team::finish_failed_team_run(
+        &ledger,
+        &ticket,
+        Err(RelayError::Document("storage failure".into())),
+    );
+    assert_eq!(returned, Err(RelayError::Document("storage failure".into())));
+}
+
+#[test]
+fn team_start_recovery_keeps_the_original_error_when_the_ledger_snapshot_fails() {
+    let (ledger, ticket, plan, _) = fixture();
+    std::fs::remove_file(plan.project_dir.join(format!("{}.log", ticket.task_id))).unwrap();
+    let returned =
+        super::team::recover_failed_team_start(&ledger, &ticket, "storage failure".into());
+    assert_eq!(returned, RelayError::Document("storage failure".into()));
+}
+
+#[test]
+fn team_start_failure_recovery_still_marks_the_run_recovery_required() {
+    let (ledger, ticket, _plan, _) = fixture();
+    let returned =
+        super::team::recover_failed_team_start(&ledger, &ticket, "storage failure".into());
+    assert_eq!(returned, RelayError::Document("storage failure".into()));
+    assert_eq!(
+        ledger.snapshot().unwrap().active.unwrap().phase,
+        Phase::RecoveryRequired
+    );
+}

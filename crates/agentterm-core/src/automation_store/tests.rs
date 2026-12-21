@@ -2168,3 +2168,68 @@ fn concurrent_capped_dispatches_admit_only_one_new_run() {
     );
     assert_eq!(snapshot.leases.len(), 1);
 }
+
+fn git_index_lock_worktree(label: &str) -> (PathBuf, PathBuf) {
+    let worktree = std::env::temp_dir().join(format!(
+        "agentterm-git-lock-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let git_dir = worktree.join(".git");
+    fs::create_dir_all(&git_dir).unwrap();
+    (worktree, git_dir.join("index.lock"))
+}
+
+#[test]
+fn stale_git_index_lock_is_removed_and_a_missing_lock_is_not_an_error() {
+    use super::leases::clear_git_index_lock;
+
+    let (worktree, lock) = git_index_lock_worktree("removed");
+    fs::write(&lock, b"stale").unwrap();
+    assert!(clear_git_index_lock(&worktree).is_ok());
+    assert!(!lock.exists());
+    // A competing cleanup may already have removed the lock.
+    assert!(clear_git_index_lock(&worktree).is_ok());
+    // A worktree without a .git directory has no lock to clear.
+    assert!(clear_git_index_lock(&worktree.join("absent")).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn stale_git_index_lock_reports_a_real_delete_failure() {
+    use super::leases::clear_git_index_lock;
+    use std::os::unix::fs::PermissionsExt;
+
+    let (worktree, lock) = git_index_lock_worktree("unwritable");
+    fs::write(&lock, b"stale").unwrap();
+    let git_dir = worktree.join(".git");
+    fs::set_permissions(&git_dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let result = clear_git_index_lock(&worktree);
+    fs::set_permissions(&git_dir, fs::Permissions::from_mode(0o755)).unwrap();
+    let error = result.expect_err("removal from a read-only directory should fail");
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(lock.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn stale_git_index_lock_reports_a_real_delete_failure() {
+    use super::leases::clear_git_index_lock;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let (worktree, lock) = git_index_lock_worktree("locked");
+    fs::write(&lock, b"stale").unwrap();
+    // Holding the lock without delete sharing makes remove_file fail.
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&lock)
+        .unwrap();
+    let result = clear_git_index_lock(&worktree);
+    drop(held);
+    assert!(result.is_err(), "a held lock should not be reported as removed");
+    assert!(lock.exists());
+}

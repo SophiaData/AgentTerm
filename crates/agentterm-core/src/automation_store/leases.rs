@@ -312,7 +312,12 @@ impl SqliteBoardRepository {
                 )
                 .optional()?;
             if let Some(path) = worktree_path {
-                clear_git_index_lock(Path::new(&path));
+                if let Err(error) = clear_git_index_lock(Path::new(&path)) {
+                    eprintln!(
+                        "AgentTerm stale git index lock cleanup failed: {:?}",
+                        error.kind()
+                    );
+                }
             }
             let _ = interrupt_attempts_for_worktree(&tx, &lease.worktree_id, now)?;
             let run = read_run(&tx, &lease.run_id)?;
@@ -629,7 +634,7 @@ pub(super) fn read_lease_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Worktr
     })
 }
 
-pub(super) fn clear_git_index_lock(worktree: &Path) {
+pub(super) fn clear_git_index_lock(worktree: &Path) -> std::io::Result<()> {
     let dot_git = worktree.join(".git");
     let git_dir = if dot_git.is_dir() {
         Some(dot_git)
@@ -651,7 +656,12 @@ pub(super) fn clear_git_index_lock(worktree: &Path) {
     if let Some(git_dir) = git_dir {
         let lock = git_dir.join("index.lock");
         if fs::symlink_metadata(&lock).is_ok_and(|metadata| metadata.file_type().is_file()) {
-            let _ = fs::remove_file(&lock);
+            match fs::remove_file(&lock) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
         }
     }
+    Ok(())
 }

@@ -528,6 +528,7 @@ fn parses_config_options_and_handles_updates() {
         writer: AcpWriter::from_channel(tx),
         state: std::sync::Arc::clone(&handle_state),
         closed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        emit_warning: std::sync::Mutex::new(super::AcpEmitWarningThrottle::default()),
     };
     assert!(handle.set_config_option("", "x").is_err());
     handle_state.lock().unwrap().snapshot.busy = true;
@@ -784,4 +785,28 @@ fn parses_available_commands_and_searches_project_files_and_images() {
     let found = super::search_project_files_in_dir(&root, "app").unwrap();
     assert_eq!(found, vec!["src/App.tsx"]);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn acp_notification_failure_warnings_are_throttled() {
+    use std::time::{Duration, Instant};
+
+    let start = Instant::now();
+    let mut throttle = AcpEmitWarningThrottle::default();
+    assert_eq!(
+        throttle.record_failure(start).as_deref(),
+        Some("AgentTerm ACP state notification failed")
+    );
+    assert!(throttle.record_failure(start + Duration::from_secs(1)).is_none());
+    assert!(throttle.record_failure(start + Duration::from_secs(59)).is_none());
+    let second = throttle
+        .record_failure(start + Duration::from_secs(60))
+        .expect("one warning per interval");
+    assert!(second.contains("2 similar failures suppressed"), "{second}");
+    assert!(!second.contains("acp-state") && !second.contains("sess_"), "{second}");
+    assert!(throttle.record_failure(start + Duration::from_secs(61)).is_none());
+    let third = throttle
+        .record_failure(start + Duration::from_secs(121))
+        .expect("next interval warns");
+    assert!(third.contains("1 similar failures suppressed"), "{third}");
 }
