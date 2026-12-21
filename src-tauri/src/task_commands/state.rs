@@ -1,0 +1,531 @@
+use super::{
+    ActiveTaskView, PlanInput, QueueItemView, RecoveryAttemptView, RecoveryView, TaskLedgerView,
+    WorkbenchView,
+};
+use crate::projects::ProjectStore;
+use crate::task_dispatch::DispatchRuntime;
+use crate::task_document::{DocumentStore, Step, TaskPlan};
+use crate::task_ledger::{Ledger, LedgerError, Phase, QueueSnapshot, Snapshot};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub struct TaskLedgerState {
+    pub(super) path: Mutex<Option<PathBuf>>,
+    pub(crate) owner_id: String,
+    pub(crate) runtime: DispatchRuntime,
+}
+
+impl Default for TaskLedgerState {
+    fn default() -> Self {
+        Self {
+            path: Mutex::new(None),
+            // Identifies a backend lifetime, not an authorization credential.
+            owner_id: format!(
+                "{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            ),
+            runtime: DispatchRuntime::default(),
+        }
+    }
+}
+
+impl TaskLedgerState {
+    /// Backend-only; the frontend cannot choose another ledger or owner ID.
+    pub fn configure(&self, path: PathBuf) -> Result<(), String> {
+        let mut configured = self
+            .path
+            .lock()
+            .map_err(|_| "任务账本配置不可用".to_string())?;
+        if configured.is_some() {
+            return Err("任务账本路径已经绑定，不能切换".to_string());
+        }
+        Ledger::at(&path).map_err(|error| error.to_string())?;
+        *configured = Some(path);
+        Ok(())
+    }
+
+    pub(crate) fn ledger(&self) -> Result<Ledger, String> {
+        let path = self
+            .path
+            .lock()
+            .map_err(|_| "任务账本配置不可用".to_string())?
+            .clone()
+            .ok_or_else(|| "账本位置不可用，请检查本机数据目录".to_string())?;
+        Ledger::at(&path).map_err(|error| error.to_string())
+    }
+
+    pub(super) fn view(&self, snapshot: Snapshot) -> TaskLedgerView {
+        TaskLedgerView {
+            revision: snapshot.revision,
+            generation: snapshot.generation,
+            active: snapshot.active.map(|task| {
+                let recovery_required =
+                    task.owner_id != self.owner_id || task.phase == Phase::RecoveryRequired;
+                ActiveTaskView {
+                    task_id: task.task_id,
+                    project_id: task.project_id,
+                    phase: task.phase.name().to_string(),
+                    recovery_required,
+                }
+            }),
+        }
+    }
+
+    fn queue_items(snapshot: &QueueSnapshot) -> Vec<QueueItemView> {
+        snapshot
+            .queue
+            .iter()
+            .enumerate()
+            .map(|(index, item)| QueueItemView {
+                position: index + 1,
+                state: "queued",
+                task_id: item.task_id.clone(),
+                request_id: item.request_id.clone(),
+                request_source_session_id: item.request_source_session_id.clone(),
+                // Queue entries are requests, not active ownership claims. The
+                // promoting backend becomes the owner only at Reserved.
+                owner: None,
+                summary: item.summary.clone(),
+            })
+            .collect()
+    }
+
+    pub(super) fn claim(
+        &self,
+        projects: &ProjectStore,
+        task_id: &str,
+        project_id: &str,
+    ) -> Result<TaskLedgerView, String> {
+        if !projects
+            .list()?
+            .iter()
+            .any(|project| project.id == project_id)
+        {
+            return Err("项目未登记，请先选择已有项目".to_string());
+        }
+        self.ledger()?
+            .claim(task_id, project_id, &self.owner_id)
+            .map(|snapshot| self.view(snapshot))
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn document_store(
+        &self,
+        task_id: &str,
+        generation: u64,
+    ) -> Result<DocumentStore, String> {
+        let configured = self
+            .path
+            .lock()
+            .map_err(|_| "任务文档位置不可用".to_string())?;
+        let directory = configured
+            .as_ref()
+            .and_then(|path| path.parent())
+            .ok_or_else(|| "任务文档位置不可用".to_string())?;
+        DocumentStore::at(directory, task_id, generation)
+    }
+
+    pub(crate) fn workbench(&self) -> Result<WorkbenchView, String> {
+        let ledger = self.ledger()?;
+        let queue_snapshot = ledger.queue_snapshot().map_err(|error| error.to_string())?;
+        let snapshot = Snapshot {
+            revision: queue_snapshot.revision,
+            generation: queue_snapshot.generation,
+            active: queue_snapshot.active.clone(),
+        };
+        let document = if let Some(task) = &snapshot.active {
+            let store = self.document_store(&task.task_id, snapshot.generation)?;
+            if store.exists() {
+                let document = store.snapshot()?;
+                if document.plan.task_id != task.task_id
+                    || document.plan.generation != snapshot.generation
+                    || document.plan.project_id != task.project_id
+                {
+                    return Err("任务计划与当前账本不匹配，需核实".into());
+                }
+                Some(document)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        // Never combine an old document with a new task from another window.
+        if ledger.queue_snapshot().map_err(|error| error.to_string())? != queue_snapshot {
+            return Err("任务状态已变化，请刷新".into());
+        }
+        let dispatch_active = self
+            .runtime
+            .active
+            .lock()
+            .map_err(|_| "受控派发状态不可用".to_string())?
+            .as_ref()
+            .is_some_and(|dispatch| {
+                snapshot.active.as_ref().is_some_and(|task| {
+                    dispatch.task_id == task.task_id && dispatch.generation == snapshot.generation
+                })
+            });
+        // A failed relay may be unable to persist its final recovery phase.
+        // Reading this state must expose recovery without rewriting the ledger.
+        let interrupted = !dispatch_active
+            && snapshot.active.as_ref().is_some_and(|active| {
+                matches!(
+                    active.phase,
+                    Phase::Running | Phase::Verifying | Phase::Pausing
+                )
+            });
+        let recovery = match (&snapshot.active, &document) {
+            (Some(active), Some(document))
+                if active.phase == Phase::RecoveryRequired
+                    || interrupted
+                    || (active.owner_id != self.owner_id && !document.events.is_empty()) =>
+            {
+                let attempts = crate::task_relay::assess_recovery(document)
+                    .into_iter()
+                    .map(|attempt| RecoveryAttemptView {
+                        attempt_id: attempt.attempt_id,
+                        step_id: attempt.step_id,
+                        observation: recovery_observation_name(attempt.observation).into(),
+                        safe_to_resume: attempt.observation
+                            == crate::task_relay::RecoveryObservation::Exited,
+                    })
+                    .collect::<Vec<_>>();
+                let all_exited =
+                    !attempts.is_empty() && attempts.iter().all(|attempt| attempt.safe_to_resume);
+                Some(RecoveryView {
+                    attempts,
+                    all_exited,
+                })
+            }
+            _ => None,
+        };
+        let mut ledger_view = self.view(snapshot);
+        if interrupted && let Some(active) = &mut ledger_view.active {
+            active.recovery_required = true;
+        }
+        Ok(WorkbenchView {
+            ledger: ledger_view,
+            document,
+            recovery,
+            dispatch_active,
+            queue: Self::queue_items(&queue_snapshot),
+        })
+    }
+
+    pub(super) fn resume_after_recovery(
+        &self,
+        task_id: &str,
+        generation: u64,
+        revision: u64,
+    ) -> Result<WorkbenchView, String> {
+        let (snapshot, store) = self.current_store(task_id, generation, revision, false)?;
+        let active = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?;
+        // Hold the runtime guard through recovery so a new dispatch cannot
+        // start between the inactivity check and the ledger CAS.
+        let runtime = self
+            .runtime
+            .active
+            .lock()
+            .map_err(|_| "受控派发状态不可用".to_string())?;
+        if runtime.is_some() {
+            return Err("受控执行仍在收尾，请稍后重新核对".into());
+        }
+        let interrupted = active.owner_id == self.owner_id
+            && matches!(
+                active.phase,
+                Phase::Running | Phase::Verifying | Phase::Pausing
+            );
+        if active.phase != Phase::RecoveryRequired
+            && active.owner_id == self.owner_id
+            && !interrupted
+        {
+            return Err("当前任务不在待核实状态，请先刷新".into());
+        }
+        let document = store.snapshot()?;
+        if document.plan.task_id != task_id
+            || document.plan.generation != generation
+            || document.plan.project_id != active.project_id
+        {
+            return Err("任务计划与当前账本不匹配，不能接回".into());
+        }
+        let assessment = crate::task_relay::assess_recovery(&document);
+        if assessment.is_empty()
+            || assessment.iter().any(|attempt| {
+                attempt.observation != crate::task_relay::RecoveryObservation::Exited
+            })
+        {
+            return Err("旧执行尝试尚未全部确认退出，任务继续待核实".into());
+        }
+        let ledger = self.ledger()?;
+        let revision = if interrupted {
+            ledger
+                .set_phase(
+                    &self.owner_id,
+                    task_id,
+                    generation,
+                    revision,
+                    Phase::RecoveryRequired,
+                )
+                .map_err(|error| error.to_string())?
+                .revision
+        } else {
+            revision
+        };
+        ledger
+            .resume_after_recovery(&self.owner_id, task_id, generation, revision)
+            .map_err(|error| error.to_string())?;
+        drop(runtime);
+        self.workbench()
+    }
+
+    pub(super) fn release_completed(
+        &self,
+        task_id: &str,
+        generation: u64,
+        revision: u64,
+    ) -> Result<WorkbenchView, String> {
+        let store = self.document_store(task_id, generation)?;
+        let runtime = self
+            .runtime
+            .active
+            .lock()
+            .map_err(|_| "受控派发状态不可用".to_string())?;
+        if runtime.is_some() {
+            return Err("受控执行仍在运行，不能释放任务占用".into());
+        }
+        const CHECKER_VERSION: &str = "evidence-gate-v1";
+        self.ledger()?
+            .release_completed_or_recovered_checked(
+                &self.owner_id,
+                task_id,
+                generation,
+                revision,
+                |active| {
+                    let document = store.snapshot().map_err(|_| LedgerError::DocumentGate)?;
+                    if document.plan.task_id != task_id
+                        || document.plan.generation != generation
+                        || document.plan.project_id != active.project_id
+                    {
+                        return Err(LedgerError::DocumentGate);
+                    }
+                    if active.phase == Phase::WaitingInput
+                        && !store.evidence_valid_document(&document, CHECKER_VERSION)
+                    {
+                        return Err(LedgerError::DocumentGate);
+                    }
+                    let assessment = crate::task_relay::assess_recovery(&document);
+                    match active.phase {
+                        Phase::WaitingInput => {
+                            if assessment.is_empty()
+                                || assessment.iter().any(|attempt| {
+                                    attempt.observation
+                                        != crate::task_relay::RecoveryObservation::Exited
+                                })
+                            {
+                                return Err(LedgerError::DocumentGate);
+                            }
+                        }
+                        Phase::RecoveryRequired => {
+                            if assessment.iter().any(|attempt| {
+                                matches!(
+                                    attempt.observation,
+                                    crate::task_relay::RecoveryObservation::Alive
+                                        | crate::task_relay::RecoveryObservation::Reused
+                                        | crate::task_relay::RecoveryObservation::Unknown
+                                )
+                            }) {
+                                return Err(LedgerError::DocumentGate);
+                            }
+                        }
+                        _ => return Err(LedgerError::CannotRelease),
+                    }
+                    Ok(())
+                },
+            )
+            .map_err(|error| error.to_string())?;
+        drop(runtime);
+        self.workbench()
+    }
+
+    pub(super) fn plan_input(
+        &self,
+        projects: &ProjectStore,
+        input: PlanInput,
+        task_id: String,
+        generation: u64,
+    ) -> Result<TaskPlan, String> {
+        let project = projects
+            .list()?
+            .into_iter()
+            .find(|item| item.id == input.project_id)
+            .ok_or_else(|| "项目未登记，请先选择已有项目".to_string())?;
+        let relative = std::path::Path::new(&input.output_dir);
+        if relative.is_absolute()
+            || relative.components().any(|part| {
+                !matches!(
+                    part,
+                    std::path::Component::Normal(_) | std::path::Component::CurDir
+                )
+            })
+        {
+            return Err("产物目录须是项目内已有的相对目录".into());
+        }
+        let root = PathBuf::from(&project.path)
+            .canonicalize()
+            .map_err(|_| "项目目录不可用".to_string())?;
+        if root.to_string_lossy() != project.id {
+            return Err("项目真实路径已变化，请重新登记".into());
+        }
+        let output = root
+            .join(relative)
+            .canonicalize()
+            .map_err(|_| "产物目录必须已经存在".to_string())?;
+        if !output.is_dir() || !output.starts_with(&root) {
+            return Err("产物目录不能超出项目".into());
+        }
+        let plan = TaskPlan {
+            task_id,
+            generation,
+            project_id: project.id,
+            goal: input.goal,
+            owner: input.owner,
+            scope: input.scope,
+            output_dir: output.to_string_lossy().into_owned(),
+            steps: vec![
+                Step {
+                    id: "worker".into(),
+                    title: "执行与提交结果".into(),
+                    assignee: "执行 Agent".into(),
+                },
+                Step {
+                    id: "reviewer".into(),
+                    title: "独立验收".into(),
+                    assignee: "验收 Agent".into(),
+                },
+            ],
+        };
+        crate::task_document::validate_new_plan(&plan)?;
+        Ok(plan)
+    }
+
+    pub(super) fn create_task(
+        &self,
+        projects: &ProjectStore,
+        input: PlanInput,
+    ) -> Result<WorkbenchView, String> {
+        let task_id = format!(
+            "task-{}-{}",
+            self.owner_id,
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        // Validate all user input and paths before claiming occupancy.
+        let mut plan = self.plan_input(projects, input, task_id, 1)?;
+        let ledger = self.ledger()?;
+        let snapshot = ledger
+            .claim(&plan.task_id, &plan.project_id, &self.owner_id)
+            .map_err(|error| error.to_string())?;
+        plan.generation = snapshot.generation;
+        // Failure retains the reservation; attach_task_plan repairs only a
+        // missing document, never silently releases or overwrites an existing one.
+        self.document_store(&plan.task_id, plan.generation)?
+            .create(plan)?;
+        self.workbench()
+    }
+
+    pub(crate) fn current_store(
+        &self,
+        task_id: &str,
+        generation: u64,
+        revision: u64,
+        require_owner: bool,
+    ) -> Result<(Snapshot, DocumentStore), String> {
+        let snapshot = self
+            .ledger()?
+            .snapshot()
+            .map_err(|error| error.to_string())?;
+        let active = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?;
+        if active.task_id != task_id
+            || snapshot.generation != generation
+            || snapshot.revision != revision
+        {
+            return Err("任务代次或版本已变化，请刷新".into());
+        }
+        if require_owner
+            && (active.owner_id != self.owner_id || active.phase == Phase::RecoveryRequired)
+        {
+            return Err("任务归属或执行状态待核实，当前仅可查看".into());
+        }
+        let store = self.document_store(task_id, generation)?;
+        Ok((snapshot, store))
+    }
+
+    pub(super) fn recover(
+        &self,
+        projects: &ProjectStore,
+        task_id: &str,
+        generation: u64,
+        revision: u64,
+        release: bool,
+    ) -> Result<WorkbenchView, String> {
+        let (snapshot, store) = self.current_store(task_id, generation, revision, false)?;
+        let active = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?;
+        if !active.phase.is_reserved() {
+            return Err("已有派发意图，不能使用未派发预留恢复；占用继续保留".into());
+        }
+        if store.exists() {
+            let document = store.snapshot()?;
+            if document.plan.task_id != task_id
+                || document.plan.generation != generation
+                || document.plan.project_id != active.project_id
+                || !document.events.is_empty()
+            {
+                return Err("计划不匹配或已有执行记录；占用继续保留，需核实".into());
+            }
+        }
+        if !release {
+            let project = projects
+                .list()?
+                .into_iter()
+                .find(|p| p.id == active.project_id)
+                .ok_or_else(|| "请先重新登记该任务的已有项目，再接管预留".to_string())?;
+            if crate::projects::normalize_project_dir(&project.path)?.to_string_lossy()
+                != project.id
+            {
+                return Err("项目真实路径已变化，不能接管".into());
+            }
+        }
+        // OS absence proof and ticket CAS run together under the ledger locks.
+        // No process starts here; document/plan versions are left unchanged.
+        self.ledger()?
+            .recover_reservation(&self.owner_id, task_id, generation, revision, release)
+            .map_err(|e| e.to_string())?;
+        self.workbench()
+    }
+}
+
+fn recovery_observation_name(observation: crate::task_relay::RecoveryObservation) -> &'static str {
+    match observation {
+        crate::task_relay::RecoveryObservation::LaunchUncertain => "launchUncertain",
+        crate::task_relay::RecoveryObservation::Exited => "exited",
+        crate::task_relay::RecoveryObservation::Alive => "alive",
+        crate::task_relay::RecoveryObservation::Reused => "reused",
+        crate::task_relay::RecoveryObservation::Unknown => "unknown",
+    }
+}

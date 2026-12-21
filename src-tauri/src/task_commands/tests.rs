@@ -1,0 +1,794 @@
+use super::{PlanInput, TaskLedgerState};
+use crate::projects::ProjectStore;
+use crate::sessions::SessionInfo;
+use crate::task_dispatch::{ActiveDispatch, validate_controlled_dispatch};
+use crate::task_document::{Document, SessionLink, TaskPlan};
+use crate::task_ledger::{ActiveTask, Phase, Snapshot};
+use crate::task_relay::Cli;
+use std::io::Write;
+
+#[test]
+fn restarted_backend_marks_existing_owner_as_needing_recovery() {
+    let state = TaskLedgerState::default();
+    let result = state.view(Snapshot {
+        revision: 1,
+        generation: 1,
+        active: Some(ActiveTask {
+            task_id: "task-1".to_string(),
+            project_id: "project-1".to_string(),
+            owner_id: "previous-process".to_string(),
+            phase: Phase::Reserved,
+        }),
+    });
+    assert!(result.active.unwrap().recovery_required);
+}
+
+#[test]
+fn backend_cannot_be_rebound_by_another_window() {
+    let state = TaskLedgerState::default();
+    let path = std::env::temp_dir().join(format!("agentterm-config-test-{}.log", state.owner_id));
+    state.configure(path.clone()).unwrap();
+    assert!(state.configure(path).is_err());
+}
+
+#[test]
+fn missing_directory_is_not_created() {
+    let state = TaskLedgerState::default();
+    let root = std::env::temp_dir().join(format!("agentterm-missing-{}", state.owner_id));
+    assert!(state.configure(root.join("ledger.log")).is_err());
+    assert!(!root.exists());
+}
+
+#[test]
+fn unregistered_project_cannot_claim_a_task() {
+    let state = TaskLedgerState::default();
+    assert_eq!(
+        state
+            .claim(&ProjectStore::default(), "task", "unknown")
+            .unwrap_err(),
+        "项目未登记，请先选择已有项目"
+    );
+}
+fn configured() -> (TaskLedgerState, ProjectStore, String) {
+    let state = TaskLedgerState::default();
+    let root = std::env::temp_dir().canonicalize().unwrap();
+    let directory = root.join(format!("workbench-command-{}", state.owner_id));
+    std::fs::create_dir_all(&directory).unwrap();
+    state.configure(directory.join("ledger.log")).unwrap();
+    state.ledger().unwrap().initialize().unwrap();
+    let projects = ProjectStore::default();
+    let project = projects.add(&root.to_string_lossy()).unwrap();
+    (state, projects, project.id)
+}
+fn input(project: String) -> PlanInput {
+    PlanInput {
+        project_id: project,
+        goal: "检查草稿".into(),
+        owner: "owner".into(),
+        scope: "local".into(),
+        output_dir: ".".into(),
+    }
+}
+#[test]
+fn create_task_saves_plan_and_refuses_another_task() {
+    let (state, projects, project) = configured();
+    let view = state
+        .create_task(&projects, input(project.clone()))
+        .unwrap();
+    assert_eq!(view.document.as_ref().unwrap().plan.goal, "检查草稿");
+    assert_eq!(view.ledger.active.as_ref().unwrap().phase, "reserved");
+    assert!(state.create_task(&projects, input(project)).is_err());
+    assert_eq!(
+        state.workbench().unwrap().document.unwrap(),
+        view.document.unwrap()
+    );
+}
+#[test]
+fn queued_plan_attach_allows_explicit_promotion_without_starting_cli() {
+    let (state, projects, project) = configured();
+    let task_id = "queued-task";
+    state
+        .enqueue(&projects, task_id, &project, "request-1", "queued")
+        .unwrap();
+    let view = state
+        .prepare_and_promote(&projects, 1, input(project.clone()))
+        .unwrap();
+    assert_eq!(view.ledger.active.as_ref().unwrap().task_id, task_id);
+    assert_eq!(view.ledger.active.as_ref().unwrap().phase, "reserved");
+    assert!(!view.dispatch_active);
+    assert!(view.document.is_some());
+}
+
+#[test]
+fn queued_prepare_rejects_stale_revision_without_creating_document() {
+    let (state, projects, project) = configured();
+    state
+        .enqueue(&projects, "queued-task", &project, "request-1", "queued")
+        .unwrap();
+    let before = state.ledger().unwrap().queue_snapshot().unwrap();
+    assert!(
+        state
+            .prepare_and_promote(&projects, before.revision - 1, input(project))
+            .is_err()
+    );
+    assert!(!state.document_store("queued-task", 1).unwrap().exists());
+    assert_eq!(state.ledger().unwrap().queue_snapshot().unwrap(), before);
+}
+
+#[test]
+fn queued_prepare_is_idempotent_for_the_same_plan_after_retry() {
+    let (state, projects, project) = configured();
+    state
+        .enqueue(&projects, "queued-task", &project, "request-1", "queued")
+        .unwrap();
+    let plan = input(project.clone());
+    let first = state
+        .attach_queued_plan(&projects, "queued-task", "request-1", 1, plan)
+        .unwrap();
+    let revision = first.ledger.revision;
+    let second = state.attach_queued_plan(
+        &projects,
+        "queued-task",
+        "request-1",
+        revision,
+        input(project),
+    );
+    assert!(second.is_ok());
+    assert_eq!(second.unwrap().ledger.revision, revision);
+}
+
+#[test]
+fn queued_promotion_requires_a_matching_task_document() {
+    let (state, projects, project) = configured();
+    let task_id = "queued-task";
+    state
+        .enqueue(&projects, task_id, &project, "request-1", "queued")
+        .unwrap();
+    let before = state.ledger().unwrap().queue_snapshot().unwrap();
+    let bytes = std::fs::read(state.path.lock().unwrap().as_ref().unwrap()).unwrap();
+    assert!(state.promote_next(before.revision).is_err());
+    assert_eq!(state.ledger().unwrap().queue_snapshot().unwrap(), before);
+    assert_eq!(
+        std::fs::read(state.path.lock().unwrap().as_ref().unwrap()).unwrap(),
+        bytes
+    );
+}
+
+#[test]
+fn queued_promotion_accepts_a_matching_document_and_binds_new_generation() {
+    let (state, projects, project) = configured();
+    let task_id = "queued-task";
+    state
+        .enqueue(&projects, task_id, &project, "request-1", "queued")
+        .unwrap();
+    let plan = state
+        .plan_input(&projects, input(project.clone()), task_id.into(), 1)
+        .unwrap();
+    state
+        .document_store(task_id, 1)
+        .unwrap()
+        .create(plan)
+        .unwrap();
+
+    let view = state.promote_next(1).unwrap();
+    let active = view.ledger.active.unwrap();
+    assert_eq!(active.task_id, task_id);
+    assert_eq!(view.ledger.generation, 1);
+    assert_eq!(view.document.unwrap().plan.generation, 1);
+}
+
+#[test]
+fn queued_promotion_rejects_document_identity_generation_and_checksum_damage() {
+    for damage in ["task", "generation", "checksum"] {
+        let (state, projects, project) = configured();
+        let task_id = "queued-task";
+        state
+            .enqueue(&projects, task_id, &project, "request-1", "queued")
+            .unwrap();
+        let mut plan = state
+            .plan_input(&projects, input(project.clone()), task_id.into(), 1)
+            .unwrap();
+        if damage == "task" {
+            plan.task_id = "different-task".into();
+        } else if damage == "generation" {
+            plan.generation = 2;
+        }
+        let store = state.document_store(task_id, 1).unwrap();
+        store.create(plan).unwrap();
+        if damage == "checksum" {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(store.path_for_test())
+                .unwrap()
+                .write_all(b"broken")
+                .unwrap();
+        }
+        let before = state.ledger().unwrap().queue_snapshot().unwrap();
+        let bytes = std::fs::read(state.path.lock().unwrap().as_ref().unwrap()).unwrap();
+        assert!(state.promote_next(before.revision).is_err());
+        assert_eq!(state.ledger().unwrap().queue_snapshot().unwrap(), before);
+        assert_eq!(
+            std::fs::read(state.path.lock().unwrap().as_ref().unwrap()).unwrap(),
+            bytes
+        );
+    }
+}
+
+#[test]
+fn invalid_plan_or_output_directory_does_not_claim_occupancy() {
+    let (state, projects, project) = configured();
+    let mut request = input(project.clone());
+    request.goal = "".into();
+    assert!(state.create_task(&projects, request).is_err());
+    let mut request = input(project);
+    request.output_dir = "../outside".into();
+    assert!(state.create_task(&projects, request).is_err());
+    assert!(state.ledger().unwrap().snapshot().unwrap().active.is_none());
+}
+#[test]
+fn restart_can_read_metadata_but_cannot_write_with_old_owner() {
+    let (state, projects, project) = configured();
+    let view = state.create_task(&projects, input(project)).unwrap();
+    let restarted = TaskLedgerState::default();
+    restarted
+        .configure(state.path.lock().unwrap().clone().unwrap())
+        .unwrap();
+    let recovered = restarted.workbench().unwrap();
+    assert!(recovered.ledger.active.as_ref().unwrap().recovery_required);
+    let active = view.ledger.active.unwrap();
+    assert!(
+        restarted
+            .current_store(
+                &active.task_id,
+                view.ledger.generation,
+                view.ledger.revision,
+                true
+            )
+            .is_err()
+    );
+    assert!(
+        restarted
+            .current_store(
+                &active.task_id,
+                view.ledger.generation,
+                view.ledger.revision,
+                false
+            )
+            .is_ok()
+    );
+    assert!(
+        state
+            .current_store(
+                &active.task_id,
+                view.ledger.generation,
+                view.ledger.revision + 1,
+                true
+            )
+            .is_err()
+    );
+}
+
+fn exited_owner() -> String {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--list")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    assert!(child.wait().unwrap().success());
+    format!("{pid}-1")
+}
+
+#[test]
+fn restart_recovery_preserves_plan_and_rejects_old_tickets() {
+    let (mut old, projects, project) = configured();
+    old.owner_id = exited_owner();
+    let view = old.create_task(&projects, input(project)).unwrap();
+    let task = view.ledger.active.unwrap().task_id;
+    let new = TaskLedgerState::default();
+    new.configure(old.path.lock().unwrap().clone().unwrap())
+        .unwrap();
+    let recovered = new.recover(&projects, &task, 1, 1, false).unwrap();
+    assert_eq!(recovered.document, view.document);
+    assert_eq!(recovered.ledger.revision, 2);
+    let active = recovered.ledger.active.unwrap();
+    assert!(!active.recovery_required);
+    assert_eq!(active.phase, "recoveredReserved");
+    assert!(old.current_store(&task, 1, 1, true).is_err());
+    assert!(old.current_store(&task, 1, 2, true).is_err());
+    assert!(new.recover(&projects, &task, 1, 1, true).is_err());
+    new.ledger()
+        .unwrap()
+        .cancel_reservation(&new.owner_id, &task, 1, 2)
+        .unwrap();
+    assert!(new.workbench().unwrap().ledger.active.is_none());
+}
+
+#[test]
+fn live_owner_unknown_identity_and_dispatched_tasks_stay_occupied() {
+    for owner in [format!("{}-1", std::process::id()), "legacy-unknown".into()] {
+        let (mut old, projects, project) = configured();
+        old.owner_id = owner;
+        let view = old.create_task(&projects, input(project)).unwrap();
+        let task = view.ledger.active.unwrap().task_id;
+        let new = TaskLedgerState::default();
+        new.configure(old.path.lock().unwrap().clone().unwrap())
+            .unwrap();
+        assert!(new.recover(&projects, &task, 1, 1, false).is_err());
+        assert!(new.recover(&projects, &task, 1, 1, true).is_err());
+        assert_eq!(old.ledger().unwrap().snapshot().unwrap().revision, 1);
+        old.ledger()
+            .unwrap()
+            .set_phase(&old.owner_id, &task, 1, 1, Phase::Running)
+            .unwrap();
+        assert!(new.recover(&projects, &task, 1, 2, true).is_err());
+    }
+}
+
+#[test]
+fn recovery_needs_registered_project_but_release_does_not_remove_documents() {
+    let (mut old, projects, project) = configured();
+    old.owner_id = exited_owner();
+    let view = old.create_task(&projects, input(project)).unwrap();
+    let task = view.ledger.active.unwrap().task_id;
+    let new = TaskLedgerState::default();
+    new.configure(old.path.lock().unwrap().clone().unwrap())
+        .unwrap();
+    let empty = ProjectStore::default();
+    assert!(
+        new.recover(&empty, &task, 1, 1, false)
+            .unwrap_err()
+            .contains("重新登记")
+    );
+    let released = new.recover(&empty, &task, 1, 1, true).unwrap();
+    assert!(released.ledger.active.is_none());
+    assert_eq!(
+        old.document_store(&task, 1).unwrap().snapshot().unwrap(),
+        view.document.unwrap()
+    );
+}
+
+#[test]
+fn a_document_execution_event_blocks_reservation_recovery() {
+    let (mut old, projects, project) = configured();
+    old.owner_id = exited_owner();
+    let view = old.create_task(&projects, input(project)).unwrap();
+    let task = view.ledger.active.unwrap().task_id;
+    old.document_store(&task, 1)
+        .unwrap()
+        .record(crate::task_document::AttemptEvent {
+            id: "1:2:0:start".into(),
+            sequence: 4,
+            attempt_id: "1:2:0".into(),
+            step_id: "worker".into(),
+            state: crate::task_document::AttemptState::Running,
+            summary: "intent".into(),
+            process_identity: None,
+            stop: None,
+            team: None,
+        })
+        .unwrap();
+    let new = TaskLedgerState::default();
+    new.configure(old.path.lock().unwrap().clone().unwrap())
+        .unwrap();
+    assert!(
+        new.recover(&projects, &task, 1, 1, true)
+            .unwrap_err()
+            .contains("执行记录")
+    );
+    assert_eq!(old.ledger().unwrap().snapshot().unwrap().revision, 1);
+}
+
+#[test]
+fn dispatched_recovery_exposes_process_evidence_without_releasing_occupancy() {
+    let (state, projects, project) = configured();
+    let view = state.create_task(&projects, input(project)).unwrap();
+    let task = view.ledger.active.as_ref().unwrap().task_id.clone();
+    state
+        .ledger()
+        .unwrap()
+        .set_phase(&state.owner_id, &task, 1, 1, Phase::RecoveryRequired)
+        .unwrap();
+    state
+        .document_store(&task, 1)
+        .unwrap()
+        .record(crate::task_document::AttemptEvent {
+            id: "1:2:0:start".into(),
+            sequence: 4,
+            attempt_id: "1:2:0".into(),
+            step_id: "worker".into(),
+            state: crate::task_document::AttemptState::Running,
+            summary: "intent".into(),
+            process_identity: None,
+            stop: None,
+            team: None,
+        })
+        .unwrap();
+
+    let current = state.workbench().unwrap();
+    let recovery = current.recovery.unwrap();
+    assert_eq!(recovery.attempts[0].observation, "launchUncertain");
+    assert!(!recovery.all_exited);
+    assert_eq!(current.ledger.active.unwrap().phase, "recoveryRequired");
+    assert!(state.resume_after_recovery(&task, 1, 2).is_err());
+}
+
+#[test]
+fn idle_dispatch_exposes_and_recovers_same_owner_interruption() {
+    for phase in [Phase::Running, Phase::Verifying, Phase::Pausing] {
+        let (state, projects, project) = configured();
+        let view = state.create_task(&projects, input(project)).unwrap();
+        let task = view.ledger.active.unwrap().task_id;
+        let ledger = state.ledger().unwrap();
+        ledger
+            .set_phase(&state.owner_id, &task, 1, 1, phase)
+            .unwrap();
+        let pid = exited_owner().split('-').next().unwrap().parse().unwrap();
+        state
+            .document_store(&task, 1)
+            .unwrap()
+            .record(crate::task_document::AttemptEvent {
+                id: "1:2:0:start".into(),
+                sequence: 4,
+                attempt_id: "1:2:0".into(),
+                step_id: "worker".into(),
+                state: crate::task_document::AttemptState::Running,
+                summary: "intent".into(),
+                process_identity: Some(crate::task_document::ProcessIdentity {
+                    pid,
+                    executable: "fixture".into(),
+                    start_token: None,
+                }),
+                stop: None,
+                team: None,
+            })
+            .unwrap();
+
+        // An active relay must not be mistaken for an interrupted one.
+        *state.runtime.active.lock().unwrap() = Some(ActiveDispatch {
+            token: 1,
+            task_id: task.clone(),
+            generation: 1,
+            control: crate::task_process::ProcessControl::new(),
+        });
+        let running = state.workbench().unwrap();
+        assert!(running.dispatch_active);
+        assert!(!running.ledger.active.unwrap().recovery_required);
+        assert!(running.recovery.is_none());
+        assert!(state.resume_after_recovery(&task, 1, 2).is_err());
+        *state.runtime.active.lock().unwrap() = None;
+
+        let before = ledger.snapshot().unwrap();
+        let interrupted = state.workbench().unwrap();
+        assert!(!interrupted.dispatch_active);
+        assert!(interrupted.ledger.active.unwrap().recovery_required);
+        assert!(interrupted.recovery.unwrap().all_exited);
+        assert_eq!(ledger.snapshot().unwrap(), before);
+        let resumed = state.resume_after_recovery(&task, 1, 2).unwrap();
+        assert_eq!(resumed.ledger.active.unwrap().phase, "recoveredReserved");
+        assert_eq!(resumed.ledger.revision, 4);
+        assert!(state.resume_after_recovery(&task, 1, 2).is_err());
+    }
+}
+
+#[test]
+fn idle_dispatch_with_unconfirmed_launch_remains_occupied() {
+    let (state, projects, project) = configured();
+    let view = state.create_task(&projects, input(project)).unwrap();
+    let task = view.ledger.active.unwrap().task_id;
+    let ledger = state.ledger().unwrap();
+    ledger
+        .set_phase(&state.owner_id, &task, 1, 1, Phase::Pausing)
+        .unwrap();
+    state
+        .document_store(&task, 1)
+        .unwrap()
+        .record(crate::task_document::AttemptEvent {
+            id: "1:2:0:start".into(),
+            sequence: 4,
+            attempt_id: "1:2:0".into(),
+            step_id: "worker".into(),
+            state: crate::task_document::AttemptState::Running,
+            summary: "intent".into(),
+            process_identity: None,
+            stop: None,
+            team: None,
+        })
+        .unwrap();
+    let before = ledger.snapshot().unwrap();
+    assert!(!state.workbench().unwrap().recovery.unwrap().all_exited);
+    assert!(state.resume_after_recovery(&task, 1, 2).is_err());
+    assert_eq!(ledger.snapshot().unwrap(), before);
+}
+
+#[test]
+fn restart_during_running_exposes_recovery_without_rewriting_the_ledger() {
+    let (mut old, projects, project) = configured();
+    old.owner_id = exited_owner();
+    let view = old.create_task(&projects, input(project)).unwrap();
+    let task = view.ledger.active.unwrap().task_id;
+    old.ledger()
+        .unwrap()
+        .set_phase(&old.owner_id, &task, 1, 1, Phase::Running)
+        .unwrap();
+    old.document_store(&task, 1)
+        .unwrap()
+        .record(crate::task_document::AttemptEvent {
+            id: "1:2:0:start".into(),
+            sequence: 4,
+            attempt_id: "1:2:0".into(),
+            step_id: "worker".into(),
+            state: crate::task_document::AttemptState::Running,
+            summary: "intent".into(),
+            process_identity: None,
+            stop: None,
+            team: None,
+        })
+        .unwrap();
+    let restarted = TaskLedgerState::default();
+    restarted
+        .configure(old.path.lock().unwrap().clone().unwrap())
+        .unwrap();
+    let current = restarted.workbench().unwrap();
+    assert!(current.ledger.active.unwrap().recovery_required);
+    let recovery = current
+        .recovery
+        .expect("crashed running tasks need a recovery assessment");
+    assert_eq!(recovery.attempts[0].observation, "launchUncertain");
+    assert!(!recovery.all_exited);
+    assert!(restarted.resume_after_recovery(&task, 1, 2).is_err());
+    assert_eq!(old.ledger().unwrap().snapshot().unwrap().revision, 2);
+}
+
+#[test]
+fn dispatched_recovery_can_be_reclaimed_once_all_old_attempts_exited() {
+    let (mut old, projects, project) = configured();
+    old.owner_id = exited_owner();
+    let view = old.create_task(&projects, input(project)).unwrap();
+    let task = view.ledger.active.as_ref().unwrap().task_id.clone();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--list")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    old.ledger()
+        .unwrap()
+        .set_phase(&old.owner_id, &task, 1, 1, Phase::RecoveryRequired)
+        .unwrap();
+    old.document_store(&task, 1)
+        .unwrap()
+        .record(crate::task_document::AttemptEvent {
+            id: "1:2:0:start".into(),
+            sequence: 4,
+            attempt_id: "1:2:0".into(),
+            step_id: "worker".into(),
+            state: crate::task_document::AttemptState::Running,
+            summary: "intent".into(),
+            process_identity: Some(crate::task_document::ProcessIdentity {
+                pid,
+                executable: std::env::current_exe().unwrap().to_string_lossy().into(),
+                start_token: None,
+            }),
+            stop: None,
+            team: None,
+        })
+        .unwrap();
+    let recovered = TaskLedgerState::default();
+    recovered
+        .configure(old.path.lock().unwrap().clone().unwrap())
+        .unwrap();
+    let current = recovered.workbench().unwrap();
+    assert!(current.recovery.unwrap().all_exited);
+    let resumed = recovered.resume_after_recovery(&task, 1, 2).unwrap();
+    assert_eq!(resumed.ledger.revision, 3);
+    assert_eq!(resumed.ledger.active.unwrap().phase, "recoveredReserved");
+    assert!(recovered.resume_after_recovery(&task, 1, 2).is_err());
+}
+
+#[test]
+fn crashed_coordinator_can_be_reclaimed_from_running_verifying_or_pausing() {
+    for phase in [
+        Phase::Running,
+        Phase::Verifying,
+        Phase::Pausing,
+        Phase::WaitingInput,
+    ] {
+        let (mut old, projects, project) = configured();
+        old.owner_id = exited_owner();
+        let view = old.create_task(&projects, input(project)).unwrap();
+        let task = view.ledger.active.unwrap().task_id;
+        old.ledger()
+            .unwrap()
+            .set_phase(&old.owner_id, &task, 1, 1, phase)
+            .unwrap();
+        let pid = old.owner_id.split('-').next().unwrap().parse().unwrap();
+        let store = old.document_store(&task, 1).unwrap();
+        store
+            .record(crate::task_document::AttemptEvent {
+                id: "1:2:0:start".into(),
+                sequence: 4,
+                attempt_id: "1:2:0".into(),
+                step_id: "worker".into(),
+                state: crate::task_document::AttemptState::Running,
+                summary: "intent".into(),
+                process_identity: Some(crate::task_document::ProcessIdentity {
+                    pid,
+                    executable: "fixture".into(),
+                    start_token: None,
+                }),
+                stop: None,
+                team: None,
+            })
+            .unwrap();
+        let before = store.snapshot().unwrap();
+        let restarted = TaskLedgerState::default();
+        restarted
+            .configure(old.path.lock().unwrap().clone().unwrap())
+            .unwrap();
+        assert!(restarted.workbench().unwrap().recovery.unwrap().all_exited);
+        let resumed = restarted.resume_after_recovery(&task, 1, 2).unwrap();
+        assert_eq!(resumed.ledger.active.unwrap().phase, "recoveredReserved");
+        assert_eq!(resumed.ledger.revision, 3);
+        assert_eq!(store.snapshot().unwrap(), before);
+        assert!(
+            old.ledger()
+                .unwrap()
+                .set_phase(&old.owner_id, &task, 1, 2, Phase::Running)
+                .is_err()
+        );
+        assert!(restarted.resume_after_recovery(&task, 1, 2).is_err());
+    }
+}
+
+fn controlled_dispatch_fixture(link: Option<SessionLink>) -> (Snapshot, Document, SessionInfo) {
+    let project = std::env::temp_dir().canonicalize().unwrap();
+    let project_path = project.to_string_lossy().into_owned();
+    (
+        Snapshot {
+            revision: 2,
+            generation: 1,
+            active: Some(ActiveTask {
+                task_id: "task-controlled".into(),
+                project_id: project_path.clone(),
+                owner_id: "owner".into(),
+                phase: Phase::Reserved,
+            }),
+        },
+        Document {
+            revision: 1,
+            plan: TaskPlan {
+                task_id: "task-controlled".into(),
+                generation: 1,
+                project_id: project_path.clone(),
+                goal: "核对本地材料".into(),
+                owner: "owner".into(),
+                scope: "只读".into(),
+                output_dir: project_path.clone(),
+                steps: vec![],
+            },
+            events: vec![],
+            artifacts: vec![],
+            evidence: None,
+            session_link: link,
+            session_link_history: Vec::new(),
+        },
+        SessionInfo {
+            id: "session-controlled".into(),
+            tool_id: "claude".into(),
+            tool_name: "Claude Code".into(),
+            project_path,
+            title: None,
+            cli_session_id: None,
+        },
+    )
+}
+
+#[test]
+fn controlled_dispatch_requires_a_matching_live_session_link() {
+    let (snapshot, document, info) = controlled_dispatch_fixture(None);
+    let error = validate_controlled_dispatch(
+        &snapshot,
+        &document,
+        &info,
+        &info.id,
+        "task-controlled",
+        1,
+        2,
+    )
+    .unwrap_err();
+    assert!(error.contains("关联"));
+
+    let link = SessionLink {
+        id: info.id.clone(),
+        tool_id: info.tool_id.clone(),
+        tool_name: info.tool_name.clone(),
+        project_path: info.project_path.clone(),
+    };
+    let (snapshot, document, info) = controlled_dispatch_fixture(Some(link));
+    assert_eq!(
+        validate_controlled_dispatch(
+            &snapshot,
+            &document,
+            &info,
+            &info.id,
+            "task-controlled",
+            1,
+            2,
+        )
+        .unwrap(),
+        Cli::Claude
+    );
+}
+
+#[test]
+fn controlled_dispatch_rejects_stale_revision_cross_project_and_unsupported_tool() {
+    let link = SessionLink {
+        id: "session-controlled".into(),
+        tool_id: "claude".into(),
+        tool_name: "Claude Code".into(),
+        project_path: std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into(),
+    };
+    let (mut snapshot, document, info) = controlled_dispatch_fixture(Some(link));
+    assert!(
+        validate_controlled_dispatch(
+            &snapshot,
+            &document,
+            &info,
+            &info.id,
+            "task-controlled",
+            1,
+            1,
+        )
+        .unwrap_err()
+        .contains("版本")
+    );
+
+    snapshot.revision = 2;
+    let mut other = info.clone();
+    other.project_path = "C:\\other-project".into();
+    assert!(
+        validate_controlled_dispatch(
+            &snapshot,
+            &document,
+            &other,
+            &other.id,
+            "task-controlled",
+            1,
+            2,
+        )
+        .unwrap_err()
+        .contains("所属项目")
+    );
+
+    let mut unsupported = info;
+    unsupported.tool_id = "codex".into();
+    unsupported.tool_name = "Codex".into();
+    let mut unsupported_document = document;
+    unsupported_document.session_link.as_mut().unwrap().tool_id = "codex".into();
+    unsupported_document
+        .session_link
+        .as_mut()
+        .unwrap()
+        .tool_name = "Codex".into();
+    assert!(
+        validate_controlled_dispatch(
+            &snapshot,
+            &unsupported_document,
+            &unsupported,
+            &unsupported.id,
+            "task-controlled",
+            1,
+            2,
+        )
+        .unwrap_err()
+        .contains("暂不支持")
+    );
+}

@@ -1,0 +1,13 @@
+//! Workbench IPC facade. Keep the command macro exports beside the commands.
+
+mod commands;
+mod model;
+mod queue;
+mod state;
+
+#[cfg(test)]
+mod tests;
+
+pub use commands::*;
+pub use model::*;
+pub use state::TaskLedgerState;
