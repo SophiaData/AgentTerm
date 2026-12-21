@@ -30,14 +30,14 @@ const MAX_FILE_SEARCH_DEPTH: usize = 6;
 const MAX_FILE_SEARCH_RESULTS: usize = 25;
 static MOBILE_APPROVAL_POLLERS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
-mod model;
-mod writer;
-mod state;
-mod session;
 mod commands;
+mod model;
 mod process;
 mod protocol;
 mod search;
+mod session;
+mod state;
+mod writer;
 
 #[cfg(test)]
 mod tests;

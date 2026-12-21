@@ -119,7 +119,12 @@ impl AcpState {
         self.bump();
     }
 
-    pub(super) fn append_streaming_message(&mut self, role: &str, message_key: Option<&str>, chunk: &str) {
+    pub(super) fn append_streaming_message(
+        &mut self,
+        role: &str,
+        message_key: Option<&str>,
+        chunk: &str,
+    ) {
         if chunk.is_empty() {
             return;
         }
