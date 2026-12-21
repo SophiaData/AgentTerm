@@ -333,10 +333,11 @@ pub(super) fn run_observed_with_start(
         outcome.snapshot = phase(ledger, ticket, &outcome.snapshot, Phase::WaitingInput)?;
         Ok(())
     })();
-    if result.is_err() {
-        // Preserve the original failure; if persistence remains unavailable,
-        // the workbench also detects an idle runtime in an executing phase.
-        let _ = recover_after_failure(ledger, ticket, &outcome.snapshot);
+    // Preserve the dispatch error even if recording the recovery phase fails.
+    if result.is_err()
+        && let Err(error) = recover_after_failure(ledger, ticket, &outcome.snapshot)
+    {
+        eprintln!("AgentTerm relay recovery failed: {error}");
     }
     result.map(|()| outcome)
 }

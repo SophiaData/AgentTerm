@@ -203,7 +203,9 @@ pub fn run() {
             let app_handle = app.handle().clone();
             app.state::<scheduled_tasks::Scheduler>()
                 .attach_change_notifier(Arc::new(move || {
-                    let _ = app_handle.emit("scheduled-tasks-changed", ());
+                    if app_handle.emit("scheduled-tasks-changed", ()).is_err() {
+                        eprintln!("AgentTerm scheduled task notification failed");
+                    }
                 }))
                 .map_err(std::io::Error::other)?;
             app.state::<updates::UpdateManager>()

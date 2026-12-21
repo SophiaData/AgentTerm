@@ -79,6 +79,24 @@ fn permission_request(id: serde_json::Value) -> serde_json::Value {
 }
 
 #[test]
+fn disconnected_writer_exposes_failed_setup_in_the_emitted_snapshot() {
+    let mut state = AcpState::new("dsh", "/project", None, None);
+    let mut outcome = apply_server_message(&mut state, &json!({"id":1,"result":{}}));
+    assert!(state.setup_request_id.is_some());
+    let state = Mutex::new(state);
+    let (tx, rx) = mpsc::sync_channel(1);
+    drop(rx);
+    super::process::send_replies(&AcpWriter::from_channel(tx), &state, &mut outcome);
+
+    let snapshot = outcome.emitted_snapshot.unwrap();
+    assert_eq!(snapshot.phase, AcpPhase::Error);
+    assert_eq!(snapshot.error.as_deref(), Some("ACP 会话写入通道已关闭"));
+    let guard = state.lock().unwrap();
+    assert!(guard.setup_request_id.is_none());
+    assert_eq!(guard.snapshot.version, snapshot.version);
+}
+
+#[test]
 fn cancellation_is_bound_to_the_active_turn_and_survives_snapshot_reload() {
     let mut state = AcpState::new("dsh", "/project", Some("sess_cancel".into()), None);
     state.snapshot.phase = AcpPhase::Ready;

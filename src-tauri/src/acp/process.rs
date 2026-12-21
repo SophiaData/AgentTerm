@@ -1,6 +1,31 @@
 use super::protocol::trim_chars_tail;
 use super::*;
 
+pub(super) fn send_replies(
+    writer: &AcpWriter,
+    state: &Mutex<AcpState>,
+    outcome: &mut ApplyOutcome,
+) {
+    let mut failure = None;
+    for reply in &outcome.outgoing {
+        if let Err(error) = writer.send_json(reply) {
+            failure = Some(error);
+        }
+    }
+    if let Some(error) = failure {
+        eprintln!("AgentTerm ACP reply enqueue failed: {error}");
+        if let Ok(mut guard) = state.lock() {
+            if guard.snapshot.phase == AcpPhase::Connecting {
+                guard.setup_request_id = None;
+                guard.snapshot.phase = AcpPhase::Error;
+            }
+            guard.snapshot.error = Some(error);
+            guard.bump();
+            outcome.emitted_snapshot = Some(guard.snapshot.clone());
+        }
+    }
+}
+
 struct ApprovalPollerGuard(String);
 
 impl Drop for ApprovalPollerGuard {
@@ -240,15 +265,13 @@ pub(crate) fn spawn_acp_with_command(
             let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
                 continue;
             };
-            let outcome = {
+            let mut outcome = {
                 let Ok(mut guard) = reader_state.lock() else {
                     break;
                 };
                 apply_server_message(&mut guard, &value)
             };
-            for outgoing in outcome.outgoing {
-                let _ = reader_writer.send_json(&outgoing);
-            }
+            send_replies(&reader_writer, &reader_state, &mut outcome);
             if let Some(cli_id) = outcome.bound_cli_session {
                 (hooks.on_cli_session)(cli_id);
             }

@@ -132,9 +132,12 @@ pub(crate) fn replace_and_archive(path: &Path, bytes: &[u8]) -> std::io::Result<
     }
     if let Err(error) = fs::rename(&candidate, path) {
         if had_existing {
-            let _ = fs::rename(&archive, path);
-            let _ = fs::remove_file(&marker);
-            let _ = sync_parent(path);
+            rollback_compaction(path, &archive, &marker).map_err(|rollback| {
+                std::io::Error::new(
+                    rollback.kind(),
+                    format!("journal install failed: {error}; rollback failed: {rollback}"),
+                )
+            })?;
         }
         let _ = fs::remove_file(&candidate);
         return Err(error);
@@ -145,6 +148,14 @@ pub(crate) fn replace_and_archive(path: &Path, bytes: &[u8]) -> std::io::Result<
         sync_parent(path)?;
     }
     Ok(archive)
+}
+
+// Keep the marker and candidate until the restored journal is durable.
+fn rollback_compaction(path: &Path, archive: &Path, marker: &Path) -> std::io::Result<()> {
+    fs::rename(archive, path)?;
+    sync_parent(path)?;
+    fs::remove_file(marker)?;
+    sync_parent(path)
 }
 
 fn write_marker(marker: &Path, candidate: &Path, archive: &Path) -> std::io::Result<()> {
@@ -252,6 +263,24 @@ mod tests {
             std::process::id(),
             unique_nonce()
         ))
+    }
+
+    #[test]
+    fn failed_rollback_keeps_recovery_marker_and_candidate() {
+        let path = test_path("rollback-failed");
+        let candidate = companion(&path, ".compact-test.tmp");
+        let archive = companion(&path, ".archive-test");
+        let marker = companion(&path, ".compacting");
+        fs::write(&candidate, b"new").unwrap();
+        write_marker(&marker, &candidate, &archive).unwrap();
+
+        assert!(rollback_compaction(&path, &archive, &marker).is_err());
+        assert!(marker.exists());
+        assert_eq!(fs::read(&candidate).unwrap(), b"new");
+        recover_interrupted(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert!(!marker.exists());
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
