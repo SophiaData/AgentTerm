@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { Project } from "./projects/types";
 import BoardPanel from "./board/BoardPanel";
 import type { WorktreeReviewRequest } from "./worktree/types";
@@ -80,7 +87,9 @@ export default function TaskWorkbench({
   const reading = useRef(false);
   const mounted = useRef(true);
   const draftRef = useRef(draft);
-  draftRef.current = draft;
+  useLayoutEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
   const statusPoll = useRef<ReturnType<typeof setInterval> | null>(null);
   const statusPollInFlight = useRef(false);
   const load = useCallback(async (): Promise<boolean> => {
@@ -246,6 +255,7 @@ export default function TaskWorkbench({
     [ticket, load],
   );
   const active = view?.ledger.active;
+  const ledgerRevision = view?.ledger.revision;
   const canPlan =
     !!view &&
     (!active ||
@@ -263,7 +273,7 @@ export default function TaskWorkbench({
           {
             taskId: item.taskId,
             requestId: item.requestId,
-            expectedRevision: view?.ledger.revision,
+            expectedRevision: ledgerRevision,
           },
           "已取消排队，任务文档和历史记录仍然保留。",
         ),
@@ -271,13 +281,13 @@ export default function TaskWorkbench({
         act(
           "prepare_and_promote_next_queued_workbench_task",
           {
-            expectedRevision: view?.ledger.revision,
+            expectedRevision: ledgerRevision,
             input: draftRef.current,
           },
           "队首计划已核对并预留，尚未启动 CLI。",
         ),
     };
-  }, [view?.ledger.revision, act]);
+  }, [ledgerRevision, act]);
 
   const cardActions = useMemo(() => {
     return {

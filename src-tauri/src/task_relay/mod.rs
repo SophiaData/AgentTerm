@@ -23,8 +23,7 @@ pub use model::{
     AttemptRecovery, Outcome, Plan, RecoveryObservation, RelayError, Report, ReportStatus, Role,
     Ticket,
 };
-#[allow(unused_imports)]
-pub(crate) use recovery::{assess_recovery, resume_recorded_after_recovery};
+pub(crate) use recovery::assess_recovery;
 pub(crate) use runner::run_recorded_with_control;
 pub use runner::{run, run_recorded};
 pub(crate) use team::{

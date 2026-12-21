@@ -11,7 +11,6 @@ use super::runner::{run_recorded_with_control_with_binaries, validate_plan};
 
 /// Read-only assessment for a restarted coordinator. It does not mutate the
 /// document or ledger and never treats a probe result as permission to retry.
-#[allow(dead_code)]
 pub(crate) fn assess_recovery(document: &Document) -> Vec<AttemptRecovery> {
     document
         .events
