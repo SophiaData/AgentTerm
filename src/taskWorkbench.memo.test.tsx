@@ -131,12 +131,12 @@ describe("TaskWorkbench mounted render boundaries", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "刷新状态" })).toBeTruthy(),
     );
-    expect(invoke).toHaveBeenNthCalledWith(1, "workbench_snapshot");
+    expect(invoke).toHaveBeenNthCalledWith(1, "workbench_snapshot", undefined);
     expect(invoke).toHaveBeenCalledTimes(1);
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
     });
-    expect(invoke).toHaveBeenNthCalledWith(2, "workbench_snapshot");
+    expect(invoke).toHaveBeenNthCalledWith(2, "workbench_snapshot", undefined);
     expect(invoke).toHaveBeenCalledTimes(2);
     invoke.mockClear();
     await act(async () => {
