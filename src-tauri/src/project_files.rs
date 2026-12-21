@@ -290,17 +290,22 @@ pub async fn reveal_project_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_FIXTURE_ID: AtomicUsize = AtomicUsize::new(0);
 
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
+            let sequence = NEXT_FIXTURE_ID.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir().join(format!(
-                "agentterm-files-{}-{}",
+                "agentterm-files-{}-{}-{}",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()
-                    .as_nanos()
+                    .as_nanos(),
+                sequence
             ));
             fs::create_dir(&path).unwrap();
             Self(path.canonicalize().unwrap())
