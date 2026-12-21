@@ -400,7 +400,7 @@ pub fn autopilot_dry_run(
 mod tests {
     use super::*;
     use crate::scheduled_tasks::run_autopilot;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     fn rule_draft() -> AutopilotRuleDraft {
         AutopilotRuleDraft {
@@ -535,19 +535,37 @@ mod tests {
         );
     }
 
-    fn temp_project(label: &str) -> (std::path::PathBuf, ProjectStore, crate::projects::Project) {
-        let path = std::env::temp_dir().join(format!(
-            "agentterm-autopilot-{label}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
+    static TEST_TEMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempDir(std::path::PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&path).unwrap();
+                .as_nanos();
+            let seq = TEST_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "agentterm-autopilot-{label}-{}-{nanos}-{seq}",
+                std::process::id()
+            ));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_project(label: &str) -> (TempDir, ProjectStore, crate::projects::Project) {
+        let dir = TempDir::new(label);
         let projects = ProjectStore::default();
-        let project = projects.add(&path.to_string_lossy()).unwrap();
-        (path, projects, project)
+        let project = projects.add(&dir.0.to_string_lossy()).unwrap();
+        (dir, projects, project)
     }
 
     fn board_with(
@@ -603,14 +621,10 @@ mod tests {
         assert_eq!(rule.max_loops, 3);
 
         // An existing directory that is not registered is refused before saving.
-        let other = std::env::temp_dir().join(format!(
-            "agentterm-autopilot-unregistered-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&other).unwrap();
+        let other = TempDir::new("unregistered");
         let before = scheduler.list().unwrap().len();
         let mut unregistered = rule_draft();
-        unregistered.project_id = other.display().to_string();
+        unregistered.project_id = other.0.display().to_string();
         let error = create_rule(&projects, &scheduler, unregistered).unwrap_err();
         assert!(error.contains("未登记"), "{error}");
         assert_eq!(scheduler.list().unwrap().len(), before);
@@ -744,7 +758,7 @@ mod tests {
         let rule = create_rule(&projects, &scheduler, draft).unwrap();
 
         let accepted = dry_run_with(&projects, &scheduler, &rule.id, || {
-            Ok(board_with(&project.id, "Todo", &root, false))
+            Ok(board_with(&project.id, "Todo", &root.0, false))
         })
         .unwrap();
         assert!(accepted.accepted, "{}", accepted.summary);
@@ -766,14 +780,14 @@ mod tests {
         assert!(accepted.idempotency_key.starts_with("dry-run:"));
 
         let done = dry_run_with(&projects, &scheduler, &rule.id, || {
-            Ok(board_with(&project.id, "Done", &root, false))
+            Ok(board_with(&project.id, "Done", &root.0, false))
         })
         .unwrap();
         assert!(!done.accepted);
         assert!(done.summary.contains("没有未完成"), "{}", done.summary);
 
         let archived = dry_run_with(&projects, &scheduler, &rule.id, || {
-            Ok(board_with(&project.id, "Todo", &root, true))
+            Ok(board_with(&project.id, "Todo", &root.0, true))
         })
         .unwrap();
         assert!(!archived.accepted);
@@ -1025,16 +1039,9 @@ mod tests {
 
     #[test]
     fn explicit_task_id_selects_the_bound_task_among_multiple_candidates() {
-        let root = std::env::temp_dir().join(format!(
-            "agentterm-autopilot-bound-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let first = root.join("first");
-        let second = root.join("second");
+        let root = TempDir::new("bound");
+        let first = root.0.join("first");
+        let second = root.0.join("second");
         std::fs::create_dir_all(&first).unwrap();
         std::fs::create_dir_all(&second).unwrap();
         let board: agentterm_core::repository::BoardSnapshot =
@@ -1117,14 +1124,12 @@ mod tests {
         );
 
         let mut missing_dir = board.clone();
-        missing_dir.worktrees[1].path = root.join("missing").display().to_string();
+        missing_dir.worktrees[1].path = root.0.join("missing").display().to_string();
         assert!(
             select_autopilot_target_for(&missing_dir, "project-1", Some("task-2"))
                 .unwrap_err()
                 .contains("没有未归档")
         );
-
-        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
@@ -1138,7 +1143,7 @@ mod tests {
         assert_eq!(rule.task_id.as_deref(), Some("task-1"));
 
         let accepted = dry_run_with(&projects, &scheduler, &rule.id, || {
-            Ok(board_with(&project.id, "Todo", &root, false))
+            Ok(board_with(&project.id, "Todo", &root.0, false))
         })
         .unwrap();
         assert!(accepted.accepted, "{}", accepted.summary);
