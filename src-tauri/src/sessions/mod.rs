@@ -3372,7 +3372,9 @@ mod tests {
     fn session_binding_refuses_a_session_that_already_exited() {
         let manager = SessionManager::default();
         insert_fake_session(&manager, "s-bind-gone", false);
-        manager.with_live_session("s-bind-gone", |_| Ok(())).unwrap();
+        manager
+            .with_live_session("s-bind-gone", |_| Ok(()))
+            .unwrap();
         manager.sessions.lock().unwrap().remove("s-bind-gone");
         let wrote = std::cell::Cell::new(false);
         let error = manager
