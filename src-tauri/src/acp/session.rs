@@ -43,6 +43,7 @@ pub struct AcpSessionHandle {
     pub(super) state: Arc<Mutex<AcpState>>,
     pub(super) closed: Arc<AtomicBool>,
     pub(super) emit_warning: Mutex<AcpEmitWarningThrottle>,
+    pub(super) stop_reason: Arc<Mutex<Option<String>>>,
 }
 
 impl AcpSessionHandle {
@@ -191,6 +192,16 @@ impl AcpSessionHandle {
         Ok(())
     }
 
+    /// Remembers the first explicit stop reason. The reader thread prefers it
+    /// over the status-derived exit reason, so the exit watcher cannot
+    /// overwrite the user's explicit stop reason when both write the end.
+    pub fn request_stop(&self, reason: &str) {
+        let Ok(mut slot) = self.stop_reason.lock() else {
+            return;
+        };
+        slot.get_or_insert_with(|| reason.to_string());
+    }
+
     pub fn terminate(&self) -> Result<(), String> {
         self.closed.store(true, Ordering::SeqCst);
         let cli_id = self
@@ -253,9 +264,9 @@ impl AcpSessionHandle {
 
 /// Prints at most one throttled warning for repeatedly failing ACP snapshot notifications.
 pub(crate) fn warn_acp_emit_failure(throttle: &Mutex<AcpEmitWarningThrottle>) {
-    let Ok(mut throttle) = throttle.lock() else {
-        return;
-    };
+    let mut throttle = throttle
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(warning) = throttle.record_failure(std::time::Instant::now()) {
         eprintln!("{warning}");
     }

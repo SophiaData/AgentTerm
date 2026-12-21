@@ -195,16 +195,16 @@ pub fn associate_task_session(
     {
         return Err("任务计划与当前账本不匹配，不能关联会话".into());
     }
-    // The session may have exited while the ledger and document were being
-    // validated. Re-check just before persisting so a stale binding is not
-    // written; dispatch still revalidates, but the UI must not show a dead link.
-    let live = sessions
-        .session_info(&session_id)
-        .map_err(|_| "CLI 会话已结束，不能关联".to_string())?;
-    if live.id != session.id || live.tool_id != session.tool_id {
-        return Err("CLI 会话已变化，请重新关联".into());
-    }
-    store.associate_session(session)?;
+    // The registry lock stays held across the write. A session exit removes
+    // the entry under the same lock, so it cannot interleave between the
+    // liveness check and the persisted binding (no stale link is written).
+    sessions.with_live_session(&session_id, |live| {
+        if live.id != session.id || live.tool_id != session.tool_id {
+            return Err("CLI 会话已变化，请重新关联".into());
+        }
+        store.associate_session(session)?;
+        Ok(())
+    })?;
     state.workbench()
 }
 
@@ -235,15 +235,21 @@ pub fn reassociate_task_session_after_recovery(
                 {
                     return Err("原关联会话仍在运行，请继续使用原会话或先结束它".into());
                 }
-                store.reassociate_session(
-                    &previous_session_id,
-                    SessionLink {
-                        id: info.id,
-                        tool_id: info.tool_id,
-                        tool_name: info.tool_name,
-                        project_path: info.project_path,
-                    },
-                )?;
+                sessions.with_live_session(&session_id, |live| {
+                    if live.id != info.id || live.tool_id != info.tool_id {
+                        return Err("当前 CLI 会话已变化，请重新关联".into());
+                    }
+                    store.reassociate_session(
+                        &previous_session_id,
+                        SessionLink {
+                            id: info.id,
+                            tool_id: info.tool_id,
+                            tool_name: info.tool_name,
+                            project_path: info.project_path,
+                        },
+                    )?;
+                    Ok(())
+                })?;
                 Ok(())
             },
         )

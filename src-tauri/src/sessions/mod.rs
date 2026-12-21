@@ -1052,6 +1052,26 @@ impl SessionManager {
         Err("会话不存在或已结束".to_string())
     }
 
+    /// Runs `write` while the registry still proves the session is live. Exit
+    /// handlers remove sessions under the same lock, so a task binding can no
+    /// longer be persisted for a session that already exited.
+    pub fn with_live_session<T>(
+        &self,
+        session_id: &str,
+        write: impl FnOnce(&SessionInfo) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let sessions = self.lock()?;
+        if let Some(session) = sessions.get(session_id) {
+            return write(&session.info);
+        }
+        drop(sessions);
+        let acp = self.lock_acp()?;
+        let Some(session) = acp.get(session_id) else {
+            return Err("会话不存在或已结束".to_string());
+        };
+        write(&session.info)
+    }
+
     /// The renderer uses this snapshot to recover tabs after a WebView reload
     /// or renderer crash. Only live sessions owned by this backend are returned.
     pub fn list_live(&self) -> Result<Vec<SessionInfo>, String> {
@@ -1283,6 +1303,7 @@ impl SessionManager {
         {
             let acp_sessions = self.lock_acp()?;
             if let Some(acp_session) = acp_sessions.get(session_id) {
+                acp_session.request_stop(reason);
                 acp_session.terminate()?;
                 drop(acp_sessions);
                 let removed = self.lock_acp()?.remove(session_id);
@@ -3326,5 +3347,41 @@ mod tests {
         assert!(multiple_candidates[0].cli_session_id.is_none());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn session_binding_holds_the_registry_lock_across_the_write() {
+        let manager = SessionManager::default();
+        insert_fake_session(&manager, "s-bind-locked", false);
+        let wrote = std::cell::Cell::new(false);
+        let result = manager.with_live_session("s-bind-locked", |info| {
+            assert_eq!(info.id, "s-bind-locked");
+            assert!(
+                manager.sessions.try_lock().is_err(),
+                "exit handlers must wait for the binding write to finish"
+            );
+            wrote.set(true);
+            Ok(9u8)
+        });
+        assert_eq!(result.unwrap(), 9);
+        assert!(wrote.get());
+        assert!(manager.sessions.try_lock().is_ok());
+    }
+
+    #[test]
+    fn session_binding_refuses_a_session_that_already_exited() {
+        let manager = SessionManager::default();
+        insert_fake_session(&manager, "s-bind-gone", false);
+        manager.with_live_session("s-bind-gone", |_| Ok(())).unwrap();
+        manager.sessions.lock().unwrap().remove("s-bind-gone");
+        let wrote = std::cell::Cell::new(false);
+        let error = manager
+            .with_live_session("s-bind-gone", |_| {
+                wrote.set(true);
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(error, "会话不存在或已结束");
+        assert!(!wrote.get());
     }
 }
