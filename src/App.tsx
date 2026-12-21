@@ -9,10 +9,7 @@ import {
   type ThemeId,
 } from "./theme";
 import TaskWorkbench from "./TaskWorkbench";
-import type {
-  WorktreeReviewRequest,
-  WorktreeReviewTarget,
-} from "./worktree/types";
+import type { WorktreeReviewRequest } from "./worktree/types";
 import { displayPath } from "./projects/displayPath";
 import { useProjects } from "./projects/useProjects";
 import SessionWorkspace from "./terminal/SessionWorkspace";
@@ -33,18 +30,7 @@ import {
 import { useSessionHistory } from "./terminal/useSessionHistory";
 import { badgeLabel, detailText } from "./tools/types";
 import { useTools } from "./tools/useTools";
-import type {
-  InstallUpdateOutcome,
-  PreparedUpdateStatus,
-  RecoverableSession,
-  UpdateActivity,
-  UpdateStatus,
-} from "./updates/types";
-import {
-  describeUpdateActivity,
-  mergeUpdateActivity,
-  projectForRecovery,
-} from "./updates/updateHelpers";
+import { describeUpdateActivity } from "./updates/updateHelpers";
 import { useUpdateRecovery } from "./updates/useUpdateRecovery";
 import MobileApp from "./mobile/MobileApp";
 import RemoteApp from "./remote/RemoteApp";
@@ -59,6 +45,8 @@ import RuntimeInspector from "./runtime/RuntimeInspector";
 import AskOrchestrator from "./orchestrator/AskOrchestrator";
 import AutoWorkspace from "./AutoWorkspace";
 import { useWorkspaceNavigation } from "./useWorkspaceNavigation";
+import { useWorkspacePanels } from "./useWorkspacePanels";
+import { useAppUpdatesAndRestore } from "./useAppUpdatesAndRestore";
 import { useDaemonCompatibilityIssues } from "./shared/useDaemonCompatibilityIssues";
 
 import { emptyPlan } from "./workbenchState";
@@ -81,43 +69,41 @@ function DesktopApp() {
     openBoardTask,
     openWorkflowSpace,
   } = useWorkspaceNavigation();
-  const [runtimeInspectorOpen, setRuntimeInspectorOpen] = useState(false);
   const [askOrchestratorOpen, setAskOrchestratorOpen] = useState(false);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [toolId, setToolId] = useState<string | null>(null);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [filesOpen, setFilesOpen] = useState(false);
-  const [worktreeOpen, setWorktreeOpen] = useState(false);
-  const [botCommsOpen, setBotCommsOpen] = useState(false);
-  const [worktreeTarget, setWorktreeTarget] =
-    useState<WorktreeReviewTarget | null>(null);
-  const [worktreeReturnsToBoard, setWorktreeReturnsToBoard] = useState(false);
   const worktreeRequestSequence = useRef(0);
-  const [remoteOpen, setRemoteOpen] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(228);
   const [sideWidth, setSideWidth] = useState(420);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [narrowLayout, setNarrowLayout] = useState(false);
   const [themeId, setThemeId] = useState<ThemeId>(() => loadStoredTheme());
   const [closeConfirmation, setCloseConfirmation] =
     useState<ActiveSession | null>(null);
-  type UpdateNotice =
-    | { kind: "status"; text: string; isError?: boolean }
-    | {
-        kind: "available";
-        status: UpdateStatus;
-        activity: UpdateActivity;
-        blockedAfterDownload?: boolean;
-      }
-    | { kind: "downloading"; version: string };
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateNotice, setUpdateNotice] = useState<UpdateNotice | null>(null);
-  const [preparedUpdate, setPreparedUpdate] =
-    useState<PreparedUpdateStatus | null>(null);
-  const [restoringUpdates, setRestoringUpdates] = useState(false);
   const [taskNotice, setTaskNotice] = useState<string | null>(null);
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const activity = useSessionActivity(launcher.sessions);
+  const {
+    updateNotice,
+    setUpdateNotice,
+    preparedUpdate,
+    restoringUpdates,
+    handleCheckUpdate,
+    handleDownloadUpdateOnly,
+    handleInstallUpdate,
+    triggerPreparedInstall,
+    restoreOneSession,
+    restoreAllSessions,
+  } = useAppUpdatesAndRestore({
+    sessions: launcher.sessions,
+    launcherBusy: launcher.busy,
+    startSession: launcher.start,
+    tools: tools.tools,
+    toolsLoading: tools.loading,
+    projects: projects.projects,
+    recovery: updateRecovery.recovery,
+    recoveryLoading: updateRecovery.loading,
+    consumeRecoverySession: updateRecovery.consumeSession,
+    setProjectId,
+  });
   const [draft, setDraft] = useState(emptyPlan);
   const selectedProject =
     projects.projects.find((p) => p.id === projectId) ?? projects.projects[0];
@@ -128,6 +114,36 @@ function DesktopApp() {
   const fileProject = currentSession
     ? projects.projects.find((p) => p.path === currentSession.info.projectPath)
     : selectedProject;
+  const {
+    runtimeInspectorOpen,
+    setRuntimeInspectorOpen,
+    sidebarCollapsed,
+    setSidebarCollapsed,
+    filesOpen,
+    setFilesOpen,
+    worktreeOpen,
+    setWorktreeOpen,
+    botCommsOpen,
+    setBotCommsOpen,
+    worktreeTarget,
+    setWorktreeTarget,
+    worktreeReturnsToBoard,
+    setWorktreeReturnsToBoard,
+    remoteOpen,
+    setRemoteOpen,
+    sidebarOpen,
+    setSidebarOpen,
+    narrowLayout,
+    setNarrowLayout,
+    hasSidePanel,
+    toggleSidebar,
+    closeAllRightPanels,
+    toggleRightDrawer,
+    openRemoteDrawer,
+  } = useWorkspacePanels({
+    activeSpace,
+    hasFileProject: Boolean(fileProject),
+  });
   const worktreeProject = worktreeTarget
     ? projects.projects.find(
         (project) => project.id === worktreeTarget.projectId,
@@ -168,11 +184,7 @@ function DesktopApp() {
     () => launcher.sessions.filter((s) => s.statusUnknown).length,
     [launcher.sessions],
   );
-  const hasFileProject = Boolean(fileProject);
-  const hasSidePanel =
-    worktreeOpen || remoteOpen || (filesOpen && hasFileProject);
   const historyReloaded = useRef(false);
-  const autoRestoreAttempted = useRef(false);
   const closeTriggerFocus = useRef<HTMLElement | null>(null);
   const reloadHistory = history.reload;
 
@@ -298,221 +310,6 @@ function DesktopApp() {
     return () => clearTimeout(timer);
   }, [updateNotice]);
 
-  const handleCheckUpdate = async () => {
-    if (checkingUpdate || updateNotice?.kind === "downloading") return;
-    setCheckingUpdate(true);
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      const status = await invoke<UpdateStatus>("check_for_update");
-      if (!status.updateAvailable || !status.downloadUrl) {
-        setUpdateNotice({ kind: "status", text: status.message });
-        return;
-      }
-      const backendActivity = await invoke<UpdateActivity>(
-        "get_update_activity",
-      );
-      const mergedActivity = mergeUpdateActivity(
-        backendActivity,
-        launcher.sessions,
-      );
-      setUpdateNotice({
-        kind: "available",
-        status,
-        activity: mergedActivity,
-        blockedAfterDownload: false,
-      });
-    } catch (error: unknown) {
-      setUpdateNotice({
-        kind: "status",
-        text: error instanceof Error ? error.message : String(error),
-        isError: true,
-      });
-    } finally {
-      setCheckingUpdate(false);
-    }
-  };
-
-  const handleDownloadUpdateOnly = async (status: UpdateStatus) => {
-    if (!status.downloadUrl || updateNotice?.kind === "downloading") return;
-    const targetVersion = status.latestVersion ?? "新版本";
-    setUpdateNotice({ kind: "downloading", version: targetVersion });
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      const prepared = await invoke<PreparedUpdateStatus>("download_update", {
-        downloadUrl: status.downloadUrl,
-        latestVersion: status.latestVersion,
-      });
-      setPreparedUpdate(prepared);
-      setUpdateNotice({
-        kind: "status",
-        text: `${targetVersion} 更新包已下载就绪，当前会话不受影响`,
-      });
-    } catch (error: unknown) {
-      setUpdateNotice({
-        kind: "status",
-        text: error instanceof Error ? error.message : String(error),
-        isError: true,
-      });
-    }
-  };
-
-  const handleInstallUpdate = async (
-    status: UpdateStatus,
-    allowStopActive = false,
-  ) => {
-    if (!status.downloadUrl || updateNotice?.kind === "downloading") return;
-    const targetVersion = status.latestVersion ?? "新版本";
-    setUpdateNotice({ kind: "downloading", version: targetVersion });
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      const outcome = await invoke<InstallUpdateOutcome>("install_update", {
-        downloadUrl: status.downloadUrl,
-        latestVersion: status.latestVersion,
-        allowStopActive,
-      });
-      if (outcome.status === "blocked") {
-        setPreparedUpdate({
-          downloadUrl: status.downloadUrl,
-          latestVersion: status.latestVersion,
-          ready: outcome.installerReady,
-        });
-        setUpdateNotice({
-          kind: "available",
-          status,
-          activity: mergeUpdateActivity(outcome.activity, launcher.sessions),
-          blockedAfterDownload: true,
-        });
-        return;
-      }
-      setUpdateNotice({
-        kind: "status",
-        text: `更新已下载，正在退出并安装 ${outcome.version ?? targetVersion}`,
-      });
-    } catch (error: unknown) {
-      setUpdateNotice({
-        kind: "status",
-        text: error instanceof Error ? error.message : String(error),
-        isError: true,
-      });
-    }
-  };
-
-  const triggerPreparedInstall = async () => {
-    if (
-      checkingUpdate ||
-      updateNotice?.kind === "downloading" ||
-      !preparedUpdate
-    )
-      return;
-    setCheckingUpdate(true);
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      const backendActivity = await invoke<UpdateActivity>(
-        "get_update_activity",
-      );
-      const mergedActivity = mergeUpdateActivity(
-        backendActivity,
-        launcher.sessions,
-      );
-      const status: UpdateStatus = {
-        currentVersion: "",
-        latestVersion: preparedUpdate.latestVersion,
-        updateAvailable: true,
-        downloadUrl: preparedUpdate.downloadUrl,
-        notes: null,
-        channel: "stable",
-        message: "",
-      };
-      if (mergedActivity.hasActiveWork) {
-        setUpdateNotice({
-          kind: "available",
-          status,
-          activity: mergedActivity,
-          blockedAfterDownload: true,
-        });
-        return;
-      }
-      setCheckingUpdate(false);
-      await handleInstallUpdate(status, false);
-    } catch (error: unknown) {
-      setUpdateNotice({
-        kind: "status",
-        text: error instanceof Error ? error.message : String(error),
-        isError: true,
-      });
-    } finally {
-      setCheckingUpdate(false);
-    }
-  };
-
-  const restoreOneSession = async (
-    item: RecoverableSession,
-    resume: boolean,
-  ): Promise<boolean> => {
-    if (resume && !item.cliSessionId?.trim()) return false;
-    const tool = tools.tools.find(
-      (candidate) =>
-        candidate.id === item.toolId && candidate.state.kind === "installed",
-    );
-    if (!tool) return false;
-    const project = projectForRecovery(item, projects.projects);
-    const existingProject = projects.projects.find(
-      (candidate) => candidate.path === item.projectPath,
-    );
-    if (existingProject) setProjectId(existingProject.id);
-    const startedSessionId = await launcher.start(project, tool, {
-      resume,
-      cliSessionId: resume ? (item.cliSessionId ?? undefined) : undefined,
-      title: resume ? (item.title ?? undefined) : undefined,
-    });
-    if (startedSessionId) {
-      await updateRecovery.consumeSession(item.id);
-    }
-    return startedSessionId !== null;
-  };
-  const restoreAllSessions = async () => {
-    const snapshot = updateRecovery.recovery;
-    if (!snapshot || restoringUpdates) return;
-    setRestoringUpdates(true);
-    try {
-      for (const item of snapshot.sessions) {
-        await restoreOneSession(item, true);
-      }
-    } finally {
-      setRestoringUpdates(false);
-    }
-  };
-  const hasAutoRestorableSession = Boolean(
-    updateRecovery.recovery?.sessions.some(
-      (item) =>
-        !!item.cliSessionId?.trim() &&
-        tools.tools.some(
-          (tool) => tool.id === item.toolId && tool.state.kind === "installed",
-        ),
-    ),
-  );
-  useEffect(() => {
-    if (
-      autoRestoreAttempted.current ||
-      updateRecovery.loading ||
-      tools.loading ||
-      launcher.busy ||
-      restoringUpdates
-    ) {
-      return;
-    }
-    autoRestoreAttempted.current = true;
-    if (hasAutoRestorableSession) {
-      void restoreAllSessions();
-    }
-  }, [
-    updateRecovery.loading,
-    tools.loading,
-    launcher.busy,
-    restoringUpdates,
-    hasAutoRestorableSession,
-  ]);
-
   const selectSession = (session: ActiveSession) => {
     const project = projects.projects.find(
       (p) => p.path === session.info.projectPath,
@@ -581,59 +378,6 @@ function DesktopApp() {
         ]
       : [activeSpaceMeta.label, activeSpaceMeta.description];
   const branchLabel = worktreeTarget?.branch ?? null;
-
-  const toggleSidebar = useCallback(() => {
-    if (narrowLayout) {
-      setSidebarOpen((open) => !open);
-      return;
-    }
-    setSidebarCollapsed((collapsed) => !collapsed);
-  }, [narrowLayout]);
-
-  const closeAllRightPanels = useCallback(() => {
-    setFilesOpen(false);
-    setWorktreeOpen(false);
-    setWorktreeTarget(null);
-    setWorktreeReturnsToBoard(false);
-    setRemoteOpen(false);
-    setBotCommsOpen(false);
-    setRuntimeInspectorOpen(false);
-  }, []);
-
-  const toggleRightDrawer = useCallback(() => {
-    if (runtimeInspectorOpen) {
-      setRuntimeInspectorOpen(false);
-      return;
-    }
-    if (hasSidePanel) {
-      closeAllRightPanels();
-      return;
-    }
-    if (activeSpace === "workflow") {
-      setBotCommsOpen((open) => !open);
-      return;
-    }
-    if (!hasFileProject) return;
-    setWorktreeTarget(null);
-    setWorktreeReturnsToBoard(false);
-    setWorktreeOpen(true);
-    setFilesOpen(false);
-    setRemoteOpen(false);
-  }, [
-    activeSpace,
-    closeAllRightPanels,
-    hasFileProject,
-    hasSidePanel,
-    runtimeInspectorOpen,
-  ]);
-
-  function openRemoteDrawer() {
-    setRemoteOpen(true);
-    setFilesOpen(false);
-    setWorktreeOpen(false);
-    setWorktreeTarget(null);
-    setWorktreeReturnsToBoard(false);
-  }
 
   function reconnectRuntime() {
     setTaskNotice("正在重新连接 Runtime…");
