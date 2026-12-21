@@ -953,7 +953,7 @@ fn failed_acp_terminate_rolls_back_the_stop_reason() {
             id: "acp-stop-rollback".into(),
             tool_id: "dsh".into(),
             tool_name: "DeepSeek Harness".into(),
-            project_path: "E:\AgentTerm".into(),
+            project_path: r"E:\AgentTerm".into(),
             title: None,
             cli_session_id: Some("sess_rollback".into()),
         },
