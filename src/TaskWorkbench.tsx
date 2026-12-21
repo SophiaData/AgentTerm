@@ -273,7 +273,7 @@ export default function TaskWorkbench({
           {
             taskId: item.taskId,
             requestId: item.requestId,
-             expectedRevision: ledgerRevision,
+            expectedRevision: ledgerRevision,
           },
           "已取消排队，任务文档和历史记录仍然保留。",
         ),

@@ -207,5 +207,3 @@ impl AcpSessionHandle {
         }
     }
 }
-
-#[tauri::command(async)]

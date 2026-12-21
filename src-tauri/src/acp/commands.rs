@@ -1,5 +1,6 @@
 use super::*;
 
+#[tauri::command(async)]
 pub fn acp_snapshot(
     state: tauri::State<'_, SessionManager>,
     app: AppHandle,
