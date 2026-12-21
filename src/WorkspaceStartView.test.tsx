@@ -136,13 +136,21 @@ describe("WorkspaceStartView", () => {
     expect(onStartSession).toHaveBeenCalledWith(project, installed);
     view.rerender(
       <WorkspaceStartView
-        {...makeProps({ onStartSession, launcherBusy: true })}
+        {...makeProps({
+          onStartSession,
+          launcherBusy: true,
+          projectBusy: true,
+        })}
       />,
     );
     const busy = screen.getByRole("button", {
       name: "正在打开…",
     }) as HTMLButtonElement;
     expect(busy.disabled).toBe(true);
+    const options = view.container.querySelectorAll<HTMLButtonElement>(
+      ".workspace-agent-option",
+    );
+    expect(options[0].disabled).toBe(true);
   });
 
   it("disables the start button while the project is busy or tools are loading", () => {
