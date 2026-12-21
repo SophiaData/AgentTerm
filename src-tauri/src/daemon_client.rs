@@ -90,13 +90,13 @@ impl DaemonBoardSubscription {
 
     pub fn shutdown(&self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(thread) = self
+        let thread = self
             .thread
             .lock()
             .expect("board subscription thread lock poisoned")
-            .take()
-        {
-            let _ = thread.join();
+            .take();
+        if thread.is_some_and(|thread| thread.join().is_err()) {
+            eprintln!("AgentTerm board subscription thread panicked");
         }
     }
 }
@@ -961,6 +961,9 @@ mod tests {
 mod golden_contract_tests {
     use super::daemon_status_from_health;
     use serde_json::Value;
+    use std::sync::Arc;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     const HEALTHZ: &str = include_str!("../../contracts/golden/healthz.json");
     const HEALTHZ_LEGACY: &str = include_str!("../../contracts/golden/healthz-legacy.json");
@@ -986,5 +989,16 @@ mod golden_contract_tests {
             serde_json::to_value(&status).unwrap(),
             serde_json::from_str::<Value>(DAEMON_STATUS_LEGACY).unwrap()
         );
+    }
+
+    #[test]
+    fn shutdown_reports_a_panicked_subscription_thread() {
+        let subscription = super::DaemonBoardSubscription {
+            stop: Arc::new(AtomicBool::new(false)),
+            thread: Mutex::new(Some(std::thread::spawn(|| panic!("subscription fixture")))),
+        };
+        subscription.shutdown();
+        assert!(subscription.stop.load(Ordering::SeqCst));
+        assert!(subscription.thread.lock().unwrap().is_none());
     }
 }
