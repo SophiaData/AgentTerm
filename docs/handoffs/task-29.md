@@ -5,7 +5,8 @@
 - Base main: `40300b247a316351008c8d76a0ece5beda63decd`（PR #158 合并）
 - Branch: `feat/v2.5-batch4-acp-composer`
 - Draft PR: #159（`refactor(v2.5): split AcpComposer into hooks and views`）
-- 源码/测试 head: `61104de161408d9e07bb30435ff939b6412ac227`；该 head 的线上 CI run `50758732459` 四项 SUCCESS（changes / frontend / rust-windows / quality (macos-latest)）。
+- 源码/测试 head: `afb2318732349bf35475af2081fad9e73ddb6e63`；该 head 的线上 CI run `50761898915` 四项 SUCCESS（changes / frontend / rust-windows / quality (macos-latest)）。frontend 日志：`src/acp/AcpComposer.test.tsx (21 tests)`、`src/taskWorkbench.memo.test.tsx (5 tests)`、Test Files 49 passed、Tests 462 passed。
+- 拆分/初版测试 head `61104de161408d9e07bb30435ff939b6412ac227`（run `50758732459` 四项 SUCCESS）之后，按 Gemini Neon 首轮独立复审（改后合并：0 高危 / 1 中危 / 5 低危）在 afb2318 补实交互测试断言；仅改测试，不改生产代码。
 - 此 handoff 文档单独提交；最终 head 与对应 CI run 以 PR #159 body 为准。
 - 过程：agentterm-dev 因 QUOTA(HTTP 429)、agentterm-dev-ds 因 NO_ADAPTER 未产出任何改动；由 lead 接手实现、提交并仅通过线上 CI 验证。
 
@@ -34,18 +35,19 @@
 
 ## 测试与验证边界
 
-- `src/acp/AcpComposer.test.tsx` 354 → 436 行、新增 3 条：
-  - `navigates slash suggestions with arrow keys and runs the highlighted command`：ArrowUp 环绕到第 4 项、ArrowDown 回到第 1 项、再下到第 2 项回车执行（清空输入并关闭弹窗）；
-  - `moves through project-file matches with arrow keys and inserts the highlighted path`：ArrowDown×2 / ArrowUp 后回车插入选中 `@b.ts ` 路径并关闭弹窗，不误发送；
-  - `blocks a duplicate submit while a send is pending and re-enables after it settles`：发送 Promise pending 时按钮显示“发送中…”且 disabled，点击与 Enter 均不重复调用 onSendPrompt；resolve 后清空草稿并恢复“发送”。
+- `src/acp/AcpComposer.test.tsx` 基线（main 40300b24）wc -l 353 行 → 拆分初版 436 → 复审修复后 456 行；新增 3 条：
+  - `navigates slash suggestions with arrow keys and runs the highlighted command`：ArrowUp 环绕到第 4 项、ArrowDown 回到第 1 项、再下到第 2 项（断言高亮文本含 `/stop`）回车执行：modelBusy:true 下 onCancelTurn 恰调用一次，onFocusConfig/onActionError/onSendPrompt 未调用，输入清空且弹窗关闭；
+  - `moves through project-file matches with arrow keys and inserts the highlighted path`：断言 invoke 以 `{ sessionId: "one", query: "" }` 调用 `acp_search_project_files`；ArrowDown×2 / ArrowUp 后回车插入选中 `@b.ts ` 路径并关闭弹窗，不误发送；
+  - `blocks a duplicate submit while a send is pending and re-enables after it settles`：首次点击后同一 tick 再触发一次 form submit 不重复调用；pending 时按钮显示“发送中…”且 disabled，点击与 Enter 均不重复调用；resolve(true) 后草稿清空、按钮文案恢复“发送”（此时无草稿仍不可发），输入“第二条”后按钮重新可用，点击触发第 2 次 onSendPrompt("第二条", [])。
 - 既有 IME composition / keyCode 229 / Shift+Enter / @ 路径 / 重试等用例保留。线上 frontend 日志：✓ `src/acp/AcpComposer.test.tsx (21 tests)`、✓ `src/taskWorkbench.memo.test.tsx (5 tests)`、Test Files 49 passed、Tests 462 passed。
 - 初次 run `50758168727`（head 2347236）：frontend 仅因新增 snapshot 断言漏了显式 undefined 参数失败（已在 61104de 修正）；rust-windows 的 project_files 既有测试因临时目录名碰撞（`create_dir ... AlreadyExists`，与本次改动无关）偶发失败，61104de 重跑通过；最终 run `50758732459` 四项全 SUCCESS。
 - 本地仅源码阅读/编辑、rustfmt/prettier 源码格式化、git/gh 与只读文本对比；未本地安装依赖、运行构建、类型检查、测试或 clippy；未做真实桌面手测。未生成 target/node_modules/dist 等缓存。
-- 静态等价对照→线上 CI 编译/测试（run 50758732459 全绿）→独立复审待安排。
+- 静态等价对照→线上 CI 编译/测试（run 50761898915 全绿）→Gemini Neon 三路独立复审（首轮结论改后合并：0 高危 / 1 中危 / 5 低危；中危为斜杠测试假绿，已由 afb2318 补实；低危已补 @ 入参断言、发送恢复可发与行数更正，余下两项为既有依赖写法/类型风格未改）→二轮复核待安排。
 
 ## 未完成项（留待后续）
 
 - `src/App.tsx`（1856 行）。
 - `crates/agenttermd/src/workflow_runtime/`（8 文件 4422 行，含 tests.rs 2475 行）。
+- `src-tauri/src/project_files.rs` 既有测试临时目录名 pid+nanos 偶发碰撞（CI 曾出现 AlreadyExists），留待下一 PR 单独修。
 - Rust `let _ =` 审计、React Profiler 真实桌面性能基准。
 - 本批不宣称 v2.5 或整个项目已完成。
