@@ -281,7 +281,7 @@ export default function TaskWorkbench({
         act(
           "prepare_and_promote_next_queued_workbench_task",
           {
-            expectedRevision: view?.ledger.revision,
+            expectedRevision: ledgerRevision,
             input: draftRef.current,
           },
           "队首计划已核对并预留，尚未启动 CLI。",
