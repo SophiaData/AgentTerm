@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新：2026-12-20。Phase 1/2/3、Phase 3b、看板前端对齐 U1–U3、Phase 4a/4b、v2.0 PR #142 设计系统壳层与 PR #143 租约/自动流转已合入 `main`；当前分支推进 v2.0 PR 3 的 Inbox、审批门禁、人工插话与 Threads Diff 行级联动。过程记录写入 [任务日志](task-log/2026-12.md)，代码与验收证据写入 [测试记录](testing.md)。
+> 更新于 2026-12-21。`main` 已合入 [PR #163](https://github.com/SophiaData/AgentTerm/pull/163)，v2.5 第五批完成桌面壳层拆分。第六批开始整理工作流运行时测试和临时目录夹具，范围与验证见 [Part 8 交接](handoffs/task-34.md)。过程记录写入 [任务日志](task-log/2026-12.md)，代码与验收证据写入 [测试记录](testing.md)。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -31,7 +31,9 @@
 | Phase 4b 工作流图界面 | 已合入     | Tauri 工作流桥、单 WS 双通道通知、抽屉内轻量图视图、标准三层模板与受控推进已接线                               |
 | v2.0 设计系统与壳层   | 已合入     | 五区桌面壳层、5 套主题、3 档响应式、Workflow 与 Bot Comms 入口通过 PR #142 合入                                |
 | v2.0 自动流转与租约   | 已合入     | 增量 SQLite Schema、单写者、epoch 租约、有界 `review_loop`、Bot Comms 与前端联动已通过 PR #143 合入            |
-| v2.0 Inbox 与审批门禁 | 开发中     | 真实 Inbox、Approval Drawer、高危动作审批、幂等插话与 Threads 3-Scope Diff 行锚点正在 PR 3 交付                |
+| v2.0 Inbox 与审批门禁 | 已合入     | PR #144 交付 Inbox、Approval Drawer、高危动作审批、幂等插话与 Threads 3-Scope Diff 行锚点                      |
+| v2.5 模块拆分         | 已合入     | PR #153–#163 覆盖工作流运行时、仓储与任务接力、ACP、任务命令和桌面壳层等模块                                   |
+| v2.5 第六批           | 复审前     | Part 8 按场景组织工作流测试并加固 Autopilot 与 Worktree 的临时目录夹具                                         |
 
 产品工作使用 `P-xx`，基础设施切片使用 `I-xx`，避免一个编号对应两项能力。
 
@@ -56,7 +58,7 @@
 - rc.7 及更早（无待确认字段）与 rc.8（带待确认字段）的定时任务记录可直接读取；
   旧版本创建的错误任务不会自动改写，需要在新面板中删除后重建。
 
-## Phase 3 当前切片
+## 已合入的工作流与看板能力
 
 Phase 3 已合入 `main`：任务域使用 SQLite WAL；看板展示 Todo / In Progress / In Review / Blocked / Done、Worktree、写者租约、Attempt、事件和批注。Reviewer 只能写结构化批注和评审结果，Coder 的 Steer 必须持有同一 Worktree 的写者租约；达到 `maxReviewRounds` 自动进入 Blocked，只有人工终审进入 Done。当前迁移输入是显式看板快照，不等同于主线账本、项目和定时任务 JSON 的全量迁移。
 
@@ -70,13 +72,13 @@ Phase 4a 已由 PR #138 合入 `main`：SQLite WAL 持久化 `session` / `bot` �
 
 Phase 4b 已合入 `main`：在既有看板抽屉中增加纯 React/SVG 工作流图，展示 Planner/Coder/Reviewer、绑定 Worktree/session、四类受控边与事件回放；节点可直达既有 Diff/交付审阅。Tauri 工作流 IPC 校验项目登记后转发 daemon，并复用既有单条 WS 订阅向 WebView 转发 `workflow:changed` 与重连 `resync`，token 和长连接仍只由 Rust 持有。此切片不包含拖拽白板、Phase 2b、公网 Relay 或移动端真机联调。
 
-PR #142 与 PR #143 已合入 `main`：前者交付 v2.0 设计系统与五区桌面壳层，后者交付增量租约、自动流转和 Bot Comms 联动。PR 3 正在同一设计基线上增加真实 Inbox、审批门禁、幂等人工插话与 Threads 3-Scope Diff 行级锚点；审批和插话仍经单写者提交，提交后才广播事件，不新增 Tokio/Axum，不自动合并或发布。
+PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已合入 `main`，分别覆盖五区桌面壳层、增量租约与自动流转、Inbox 和审批插话。审批和插话仍经单写者提交，提交后才广播事件。
 
 ## 唯一下一项
 
-**完成 v2.0 PR 3 的 GitHub Actions 质量门与人工并行复审，收口 Inbox、审批门禁、人工插话和 Threads Diff 联动。**
+**分级审计全仓 Rust 生产路径中的 `let _ =`。**
 
-PR 3 的实现范围收敛在审批/插话存储与执行闭环、Tauri 桥接、Inbox/Approval Drawer、Workflow 和 Threads Diff；未通过人工复审前不合并，也不把 Auto 或后续自动化规划能力计作已完成。
+先区分有意忽略的清理和通知结果与必须处理的持久化、协议或状态更新失败。仅对有实际影响的路径补告警或错误传播，并补对应回归测试。清单需排除测试夹具和已审查项。
 
 ## 历史入口
 
