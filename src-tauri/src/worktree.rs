@@ -1394,6 +1394,9 @@ mod tests {
         registered_worktree_path, run_command, validate_relative_path, validate_token,
     };
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static TEST_TEMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
     struct TempDir(PathBuf);
 
@@ -1403,8 +1406,9 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
+            let seq = TEST_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir().join(format!(
-                "agentterm-worktree-{label}-{}-{nonce}",
+                "agentterm-worktree-{label}-{}-{nonce}-{seq}",
                 std::process::id()
             ));
             std::fs::create_dir_all(&path).unwrap();
