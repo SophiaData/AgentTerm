@@ -311,13 +311,13 @@ impl SqliteBoardRepository {
                     |row| row.get::<_, String>(0),
                 )
                 .optional()?;
-            if let Some(path) = worktree_path {
-                if let Err(error) = clear_git_index_lock(Path::new(&path)) {
-                    eprintln!(
-                        "AgentTerm stale git index lock cleanup failed: {:?}",
-                        error.kind()
-                    );
-                }
+            if let Some(path) = worktree_path
+                && let Err(error) = clear_git_index_lock(Path::new(&path))
+            {
+                eprintln!(
+                    "AgentTerm stale git index lock cleanup failed: {:?}",
+                    error.kind()
+                );
             }
             let _ = interrupt_attempts_for_worktree(&tx, &lease.worktree_id, now)?;
             let run = read_run(&tx, &lease.run_id)?;
