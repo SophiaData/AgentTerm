@@ -319,7 +319,10 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<McpState>>) {
         Err((code, message)) => jsonrpc_error(id, code, &message),
     };
     if let Err(error) = write_json_response(&mut stream, 200, &response) {
-        eprintln!("AgentTerm scheduling MCP response failed: {:?}", error.kind());
+        eprintln!(
+            "AgentTerm scheduling MCP response failed: {:?}",
+            error.kind()
+        );
     }
 }
 
