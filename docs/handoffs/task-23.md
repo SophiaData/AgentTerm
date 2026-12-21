@@ -77,20 +77,20 @@
 
 ## 8. 剩余排序（task-22 体检表更新）
 
-| 排序 | 候选                                                   | 状态                                                                                   |
-| ---: | ------------------------------------------------------ | -------------------------------------------------------------------------------------- |
-|    1 | `task_document` 纯校验拆出                             | task-22 已实施                                                                         |
-|    2 | `task_ledger` codec 拆出 + checksum 收私有             | task-22 已实施；task-23 收私有                                                         |
-|    3 | `workflow_runtime` 护栏 + 三向拆分                     | **task-23 已实施**（`approval_gate`/`checkpoint`/`rate_limit` 保留原样）               |
-|    4 | `sessions.rs` 拆分                                     | **task-23 已实施**（`cli_history` + `pty_process`）                                    |
-|    5 | `repository.rs` 按表域/查询写入拆分                    | 未实施（高风险：事务边界/SQLite 锁语义）                                               |
-|    6 | `task_relay.rs` `run_observed` 状态机 / team 路径      | 未实施（真实子进程 + 恢复）                                                            |
-|    7 | `acp.rs` 协议编解码 / 进程生命周期 / 事件              | 未实施                                                                                 |
-|    8 | `task_commands.rs` `TaskLedgerState` 拆内部模块 + 薄壳 | 未实施                                                                                 |
-|    9 | `TaskWorkbench.tsx` 面板子组件 + memo/useMemo          | 未实施                                                                                 |
-|   10 | `App.tsx` 全局状态拆 hooks                             | 未实施                                                                                 |
-|   11 | `BoardDetailDrawer` / `AcpComposer` 子组件拆分         | task-23 已实施 `BoardDetailDrawer` 派生模型 + memo/useCallback（`AcpComposer` 未实施） |
-|   12 | `workflow_runtime` 其余子模块、`Rust let _ =` 审计等   | 未实施（下批）                                                                         |
+| 排序 | 候选                                                   | 状态                                                                                                   |
+| ---: | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+|    1 | `task_document` 纯校验拆出                             | task-22 已实施                                                                                         |
+|    2 | `task_ledger` codec 拆出 + checksum 收私有             | task-22 已实施；task-23 收私有                                                                         |
+|    3 | `workflow_runtime` 护栏 + 三向拆分                     | **task-23 已实施**（`approval_gate`/`checkpoint`/`rate_limit` 保留原样）                               |
+|    4 | `sessions.rs` 拆分                                     | **task-23 已实施**（`cli_history` + `pty_process`）                                                    |
+|    5 | `repository.rs` 按表域/查询写入拆分                    | **task-25 已实施**（`repository/` 表域子模块）                                                         |
+|    6 | `task_relay.rs` `run_observed` 状态机 / team 路径      | **task-25 已实施**（`task_relay/` 职责子模块）                                                         |
+|    7 | `acp.rs` 协议编解码 / 进程生命周期 / 事件              | 未实施                                                                                                 |
+|    8 | `task_commands.rs` `TaskLedgerState` 拆内部模块 + 薄壳 | 未实施                                                                                                 |
+|    9 | `TaskWorkbench.tsx` 面板子组件 + memo/useMemo          | **task-25 已实施**（`TaskCard`/`PlanForm`/`QueueList`/`TeamReplyForm`/`taskCardModel`/`useTeamReply`） |
+|   10 | `App.tsx` 全局状态拆 hooks                             | 未实施                                                                                                 |
+|   11 | `BoardDetailDrawer` / `AcpComposer` 子组件拆分         | task-23 已实施 `BoardDetailDrawer` 派生模型 + memo/useCallback（`AcpComposer` 未实施）                 |
+|   12 | `workflow_runtime` 其余子模块、`Rust let _ =` 审计等   | 未实施（下批）                                                                                         |
 
 ## 9. 已知边界
 
@@ -139,3 +139,7 @@
 - 前端：`pnpm exec vitest run src/board` → 6 files / 60 passed（原 56，+4）；`pnpm lint`、`pnpm typecheck`、`pnpm format:check` 通过。
 - Rust：命令与结果同 §10.3；未在本地跑 `cargo test --workspace`、`pnpm build`（交 CI）。
 - 未处理（上一轮复审列为低危可留）：`retained_lease_pause` 测试的 `sleep(3)` 时序窗口、`restore_env` 无 RAII、临时目录清理方式。
+
+## 11. task-25 续批进度
+
+- task-25（PR #155）已完成排序 #5 `repository.rs`、#6 `task_relay.rs`、#9 `TaskWorkbench.tsx` 的模块化与测试，以及本文件未收尾的两处 togglePolicy 极小留债；交接与验证证据见 [`task-25.md`](task-25.md)。剩余 #7 `acp.rs`、#8 `task_commands.rs`、#10 `App.tsx`、#12 等留给下一批。

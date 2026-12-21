@@ -1,0 +1,138 @@
+//! Read model: `BoardRepository::snapshot`, snapshot assembly across the board
+//! tables and explicit JSON export.
+
+use rusqlite::{Connection, OptionalExtension};
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::Path;
+
+use super::{
+    AttemptRecord, BoardRepository, BoardSnapshot, BoardStatus, BoardTask, RepositoryError,
+    ReviewComment, SCHEMA_VERSION, SqliteBoardRepository, TaskEvent, WorktreeRecord,
+    parse_attempt_status, parse_role,
+};
+
+impl BoardRepository for SqliteBoardRepository {
+    fn snapshot(&self) -> Result<BoardSnapshot, RepositoryError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
+        read_snapshot(&connection)
+    }
+}
+
+fn read_snapshot(connection: &Connection) -> Result<BoardSnapshot, RepositoryError> {
+    let mut tasks_stmt = connection.prepare("SELECT id, project_id, title, status, max_review_rounds, review_round, human_approved, active_attempt_id, writer_lease_id, created_at, updated_at FROM tasks ORDER BY updated_at DESC")?;
+    let tasks = tasks_stmt
+        .query_map([], |row| {
+            Ok(BoardTask {
+                id: row.get(0)?,
+                project_id: row.get(1)?,
+                title: row.get(2)?,
+                status: BoardStatus::parse(&row.get::<_, String>(3)?)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                max_review_rounds: row.get(4)?,
+                review_round: row.get(5)?,
+                human_approved: row.get(6)?,
+                active_attempt_id: row.get(7)?,
+                writer_lease_id: row.get(8)?,
+                created_at: row.get(9)?,
+                updated_at: row.get(10)?,
+            })
+        })
+        .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())?;
+    let mut worktrees_stmt = connection.prepare(
+        "SELECT id, task_id, path, branch, writer_lease_id, archived FROM worktrees ORDER BY id",
+    )?;
+    let worktrees = worktrees_stmt
+        .query_map([], |row| {
+            Ok(WorktreeRecord {
+                id: row.get(0)?,
+                task_id: row.get(1)?,
+                path: row.get(2)?,
+                branch: row.get(3)?,
+                writer_lease_id: row.get(4)?,
+                archived: row.get(5)?,
+            })
+        })
+        .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())?;
+    let mut attempts_stmt = connection.prepare("SELECT id, task_id, worktree_id, role, status, session_id, summary, started_at, ended_at FROM attempts ORDER BY started_at")?;
+    let attempts = attempts_stmt
+        .query_map([], |row| {
+            Ok(AttemptRecord {
+                id: row.get(0)?,
+                task_id: row.get(1)?,
+                worktree_id: row.get(2)?,
+                role: parse_role(&row.get::<_, String>(3)?)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                status: parse_attempt_status(&row.get::<_, String>(4)?)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                session_id: row.get(5)?,
+                summary: row.get(6)?,
+                started_at: row.get(7)?,
+                ended_at: row.get(8)?,
+            })
+        })
+        .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())?;
+    let mut events_stmt = connection.prepare("SELECT id, task_id, worktree_id, attempt_id, kind, payload, created_at FROM task_events ORDER BY id")?;
+    let task_events = events_stmt
+        .query_map([], |row| {
+            Ok(TaskEvent {
+                id: row.get(0)?,
+                task_id: row.get(1)?,
+                worktree_id: row.get(2)?,
+                attempt_id: row.get(3)?,
+                kind: row.get(4)?,
+                payload: row.get(5)?,
+                created_at: row.get(6)?,
+            })
+        })
+        .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())?;
+    let mut comments_stmt = connection.prepare("SELECT id, task_id, worktree_id, attempt_id, file_path, line, side, body, author_role, created_at FROM review_comments ORDER BY id")?;
+    let review_comments = comments_stmt
+        .query_map([], |row| {
+            Ok(ReviewComment {
+                id: row.get(0)?,
+                task_id: row.get(1)?,
+                worktree_id: row.get(2)?,
+                attempt_id: row.get(3)?,
+                file_path: row.get(4)?,
+                line: row.get(5)?,
+                side: row.get(6)?,
+                body: row.get(7)?,
+                author_role: parse_role(&row.get::<_, String>(8)?)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                created_at: row.get(9)?,
+            })
+        })
+        .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())?;
+    Ok(BoardSnapshot {
+        revision: connection
+            .query_row(
+                "SELECT value FROM repository_meta WHERE key = 'board_revision'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .unwrap_or(0)
+            .max(0) as u64,
+        schema_version: SCHEMA_VERSION as u32,
+        tasks,
+        worktrees,
+        attempts,
+        task_events,
+        review_comments,
+    })
+}
+
+impl SqliteBoardRepository {
+    pub fn export_json(&self, path: &Path) -> Result<(), RepositoryError> {
+        let snapshot = self.snapshot()?;
+        let bytes = serde_json::to_vec_pretty(&snapshot)?;
+        let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        Ok(())
+    }
+}

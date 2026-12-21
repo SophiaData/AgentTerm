@@ -1,0 +1,200 @@
+//! Append-only board records and decisions: task events, steering, review
+//! comments and the reviewer/human transitions that move a task's status.
+
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
+
+use super::{
+    AttemptRole, BoardStatus, RepositoryError, ReviewComment, SqliteBoardRepository, TaskEvent,
+    bump_board_revision, insert_event_tx, role_name, validate_id, validate_text,
+};
+
+impl SqliteBoardRepository {
+    pub fn append_event(&self, event: &TaskEvent) -> Result<i64, RepositoryError> {
+        validate_id(&event.task_id)?;
+        validate_text(&event.kind)?;
+        validate_text(&event.payload)?;
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let id = insert_event_tx(&tx, event)?;
+        bump_board_revision(&tx)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn steer(
+        &self,
+        task_id: &str,
+        worktree_id: &str,
+        attempt_id: &str,
+        lease_id: &str,
+        instruction: &str,
+        created_at: u64,
+    ) -> Result<i64, RepositoryError> {
+        validate_text(instruction)?;
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (owner, attempt_worktree, role, status): (Option<String>, String, String, String) = tx
+            .query_row(
+                "SELECT w.writer_lease_id, a.worktree_id, a.role, a.status FROM worktrees w JOIN attempts a ON a.id = ?1 WHERE w.id = ?2 AND w.task_id = ?3",
+                params![attempt_id, worktree_id, task_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?
+            .ok_or_else(|| RepositoryError::NotFound("运行中的 attempt 不存在".into()))?;
+        if owner.as_deref() != Some(lease_id) {
+            return Err(RepositoryError::LeaseConflict);
+        }
+        if attempt_worktree != worktree_id || role != "Coder" || status != "Running" {
+            return Err(RepositoryError::Invalid(
+                "Steer 只能发送给当前 Worktree 上运行中的 Coder attempt".into(),
+            ));
+        }
+        let event = TaskEvent {
+            id: None,
+            task_id: task_id.into(),
+            worktree_id: Some(worktree_id.into()),
+            attempt_id: Some(attempt_id.into()),
+            kind: "Steer".into(),
+            payload: instruction.into(),
+            created_at,
+        };
+        let id = insert_event_tx(&tx, &event)?;
+        bump_board_revision(&tx)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn add_review_comment(&self, comment: &ReviewComment) -> Result<i64, RepositoryError> {
+        if !matches!(
+            comment.author_role,
+            AttemptRole::Planner | AttemptRole::Reviewer
+        ) {
+            return Err(RepositoryError::ReadOnlyRole);
+        }
+        validate_id(&comment.task_id)?;
+        validate_id(&comment.worktree_id)?;
+        validate_text(&comment.file_path)?;
+        validate_text(&comment.body)?;
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("INSERT INTO review_comments (task_id, worktree_id, attempt_id, file_path, line, side, body, author_role, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", params![comment.task_id, comment.worktree_id, comment.attempt_id, comment.file_path, comment.line, comment.side, comment.body, role_name(comment.author_role), comment.created_at])?;
+        let id = tx.last_insert_rowid();
+        bump_board_revision(&tx)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn reviewer_decision(
+        &self,
+        task_id: &str,
+        passed: bool,
+        summary: &str,
+        created_at: u64,
+    ) -> Result<BoardStatus, RepositoryError> {
+        validate_id(task_id)?;
+        validate_text(summary)?;
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (round, max_rounds): (u32, u32) = tx
+            .query_row(
+                "SELECT review_round, max_review_rounds FROM tasks WHERE id = ?1 AND status = 'InReview'",
+                params![task_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| {
+                RepositoryError::Invalid("只有 InReview 任务才能提交 Reviewer 决定".into())
+            })?;
+        let (status, next_round) = if passed {
+            (BoardStatus::InReview, round)
+        } else {
+            let next = round.saturating_add(1);
+            (
+                if next >= max_rounds {
+                    BoardStatus::Blocked
+                } else {
+                    BoardStatus::InProgress
+                },
+                next,
+            )
+        };
+        tx.execute(
+            "UPDATE tasks SET status = ?1, review_round = ?2, updated_at = ?3 WHERE id = ?4",
+            params![status.as_str(), next_round, created_at, task_id],
+        )?;
+        insert_event_tx(
+            &tx,
+            &TaskEvent {
+                id: None,
+                task_id: task_id.to_string(),
+                worktree_id: None,
+                attempt_id: None,
+                kind: "ReviewerDecision".into(),
+                payload: summary.into(),
+                created_at,
+            },
+        )?;
+        bump_board_revision(&tx)?;
+        tx.commit()?;
+        Ok(status)
+    }
+
+    pub fn human_finalize_done(
+        &self,
+        task_id: &str,
+        created_at: u64,
+    ) -> Result<(), RepositoryError> {
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let status: String = tx
+            .query_row(
+                "SELECT status FROM tasks WHERE id = ?1",
+                params![task_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| RepositoryError::NotFound("任务不存在".into()))?;
+        if !matches!(
+            BoardStatus::parse(&status)?,
+            BoardStatus::InReview | BoardStatus::Blocked
+        ) {
+            return Err(RepositoryError::Invalid(
+                "只有 InReview 或 Blocked 任务才能由人工终审进入 Done".into(),
+            ));
+        }
+        tx.execute(
+            "UPDATE tasks SET status = 'Done', human_approved = 1, updated_at = ?1 WHERE id = ?2",
+            params![created_at, task_id],
+        )?;
+        insert_event_tx(
+            &tx,
+            &TaskEvent {
+                id: None,
+                task_id: task_id.to_string(),
+                worktree_id: None,
+                attempt_id: None,
+                kind: "HumanApproval".into(),
+                payload: "approved".into(),
+                created_at,
+            },
+        )?;
+        bump_board_revision(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+}
