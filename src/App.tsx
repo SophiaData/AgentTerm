@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PRODUCT_NAME } from "./meta";
 import { loadStoredLayout, saveStoredLayout } from "./layout";
 import {
   THEMES,
@@ -10,7 +9,7 @@ import {
 } from "./theme";
 import TaskWorkbench from "./TaskWorkbench";
 import type { WorktreeReviewRequest } from "./worktree/types";
-import { displayPath } from "./projects/displayPath";
+import type { Project } from "./projects/types";
 import { useProjects } from "./projects/useProjects";
 import SessionWorkspace from "./terminal/SessionWorkspace";
 import {
@@ -18,9 +17,8 @@ import {
   recentClosedHistory,
 } from "./terminal/sessionHistory";
 import { useLauncher, type ActiveSession } from "./terminal/useLauncher";
-import { agentBadgeLabel, type SessionHistoryRecord } from "./terminal/types";
+import type { SessionHistoryRecord } from "./terminal/types";
 import {
-  activityLabel,
   useSessionActivity,
   type SessionActivity,
 } from "./terminal/useSessionActivity";
@@ -46,6 +44,9 @@ import { useAppUpdatesAndRestore } from "./useAppUpdatesAndRestore";
 import WorkspaceStartView from "./WorkspaceStartView";
 import UpdateRecoveryBanner from "./UpdateRecoveryBanner";
 import WorkspaceNotices from "./WorkspaceNotices";
+import WorkspaceSidebar from "./WorkspaceSidebar";
+import SessionTabStrip from "./SessionTabStrip";
+import CloseSessionDialog from "./CloseSessionDialog";
 import { useDaemonCompatibilityIssues } from "./shared/useDaemonCompatibilityIssues";
 
 import { emptyPlan } from "./workbenchState";
@@ -185,6 +186,7 @@ function DesktopApp() {
   );
   const historyReloaded = useRef(false);
   const closeTriggerFocus = useRef<HTMLElement | null>(null);
+  const projectDetailsRef = useRef<HTMLDetailsElement | null>(null);
   const reloadHistory = history.reload;
 
   const openWorktreeReview = useCallback(
@@ -346,45 +348,18 @@ function DesktopApp() {
     if (session.running) setCloseConfirmation(session);
     else void launcher.close(session.info.id);
   };
+  const selectProject = (project: Project) => {
+    setProjectId(project.id);
+    const recent = launcher.sessions
+      .filter((s) => s.info.projectPath === project.path)
+      .slice(-1)[0];
+    if (recent) selectSession(recent);
+    else launcher.showLauncher();
+  };
   const sessionActivities: Record<string, SessionActivity> = {};
   for (const s of launcher.sessions) {
     sessionActivities[s.info.id] = activity.getActivity(s);
   }
-  const sessionLink = (session: ActiveSession) => {
-    const state = sessionActivities[session.info.id] ?? "idle";
-    const dotClass = session.statusUnknown
-      ? " is-unknown"
-      : !session.running
-        ? ""
-        : state === "working"
-          ? " is-working"
-          : " is-running";
-    return (
-      <button
-        type="button"
-        key={session.info.id}
-        className="workspace-session-link"
-        aria-current={
-          launcher.activeId === session.info.id ? "true" : undefined
-        }
-        onClick={() => selectSession(session)}
-        title={displayPath(session.info.projectPath)}
-      >
-        <span className={`session-dot${dotClass}`} aria-hidden="true" />
-        <span
-          className="session-agent-tag"
-          data-agent={session.info.toolId}
-          title={session.info.toolName}
-        >
-          {agentBadgeLabel(session.info.toolId, session.info.toolName)}
-        </span>
-        <span className="workspace-session-label">{session.label}</span>
-        <small>
-          {activityLabel(state, session.running, session.statusUnknown)}
-        </small>
-      </button>
-    );
-  };
 
   const daemonOnline =
     !projects.error &&
@@ -473,201 +448,37 @@ function DesktopApp() {
         if (narrowLayout) setSidebarOpen(false);
       }}
       sidebar={
-        <div
-          className="workspace-sidebar at-context-sidebar"
-          aria-label="项目与会话"
-        >
-          <div className="workspace-brand at-context-brand">
-            <span className="at-kicker">Context</span>
-            <strong>{PRODUCT_NAME}</strong>
-            <span className="workspace-local">本地</span>
-          </div>
-          <div className="sidebar-heading">
-            <h2>项目</h2>
-            <button
-              type="button"
-              className="sidebar-icon-button"
-              aria-label="添加项目"
-              title="添加已有项目目录"
-              disabled={projectBusy}
-              onClick={() => void projects.add()}
-            >
-              ＋
-            </button>
-          </div>
-          <button
-            type="button"
-            className="workspace-new-session"
-            onClick={launcher.showLauncher}
-            disabled={launcher.starting}
-          >
-            ＋ 新建会话
-          </button>
-          {projects.loading ? (
-            <p className="sidebar-message">正在读取项目…</p>
-          ) : null}
-          {projects.error ? (
-            <p className="sidebar-error" role="alert">
-              {projects.error}
-            </p>
-          ) : null}
-          <ul className="workspace-projects">
-            {projects.projects.map((project) => (
-              <li key={project.id}>
-                <button
-                  type="button"
-                  className="workspace-project"
-                  aria-current={
-                    selectedProject?.id === project.id ? "true" : undefined
-                  }
-                  title={displayPath(project.path)}
-                  onClick={() => {
-                    setProjectId(project.id);
-                    const recent = launcher.sessions
-                      .filter((s) => s.info.projectPath === project.path)
-                      .slice(-1)[0];
-                    if (recent) selectSession(recent);
-                    else launcher.showLauncher();
-                  }}
-                >
-                  <span aria-hidden="true">▱</span>
-                  <span>{project.name}</span>
-                </button>
-                {launcher.sessions
-                  .filter((s) => s.info.projectPath === project.path)
-                  .map(sessionLink)}
-              </li>
-            ))}
-          </ul>
-          {!projects.loading && !projects.projects.length ? (
-            <p className="sidebar-message">
-              添加已有目录，在项目里打开 Agent 会话。
-            </p>
-          ) : null}
-          {launcher.sessions.some(
-            (s) =>
-              !projects.projects.some((p) => p.path === s.info.projectPath),
-          ) ? (
-            <div className="sidebar-current-session">
-              <h2>其他已打开会话</h2>
-              {launcher.sessions
-                .filter(
-                  (s) =>
-                    !projects.projects.some(
-                      (p) => p.path === s.info.projectPath,
-                    ),
-                )
-                .map(sessionLink)}
-            </div>
-          ) : null}
-          <section className="at-runtime-health" aria-label="Runtime 健康">
-            <div className="at-runtime-health-row">
-              <span
-                className="at-runtime-dot"
-                data-online={daemonOnline}
-                aria-hidden="true"
-              />
-              <strong>Runtime</strong>
-              <span>
-                {tools.loading
-                  ? "检测中"
-                  : `${tools.tools.filter((tool) => tool.state.kind === "installed").length}/${tools.tools.length} CLI 就绪`}
-              </span>
-              <button
-                type="button"
-                className="at-icon-button"
-                aria-label="重新检测 Runtime 与 CLI 工具"
-                disabled={tools.loading || launcher.busy}
-                onClick={() => {
-                  void tools.refresh();
-                  void launcher.reconcile();
-                }}
-              >
-                ↻
-              </button>
-            </div>
-            {tools.error ? (
-              <div className="sidebar-inline-error" role="alert">
-                <p>{tools.error}</p>
-              </div>
-            ) : null}
-          </section>
-          <div className="sidebar-bottom">
-            {projects.projects.length ? (
-              <details className="sidebar-details">
-                <summary>项目管理（{projects.projects.length}）</summary>
-                <ul className="sidebar-project-settings-list">
-                  {projects.projects.map((project) => {
-                    const isCurrent = selectedProject?.id === project.id;
-                    const hasSessions = launcher.sessions.some(
-                      (s) => s.info.projectPath === project.path,
-                    );
-                    const removingThis =
-                      projects.pendingRemoval?.id === project.id;
-                    return (
-                      <li
-                        key={project.id}
-                        className={`sidebar-project-setting-item${isCurrent ? " is-current" : ""}`}
-                      >
-                        <div className="sidebar-project-setting-head">
-                          <strong>{project.name}</strong>
-                          {isCurrent ? (
-                            <span className="sidebar-current-badge">当前</span>
-                          ) : null}
-                        </div>
-                        <p title={displayPath(project.path)}>
-                          {displayPath(project.path)}
-                        </p>
-                        {removingThis ? (
-                          <div className="sidebar-removal">
-                            <p>
-                              移除“{project.name}”的列表记录，项目文件保留。
-                            </p>
-                            <button
-                              type="button"
-                              className="ghost-button"
-                              disabled={projectBusy}
-                              onClick={projects.cancelRemove}
-                            >
-                              取消
-                            </button>
-                            <button
-                              type="button"
-                              className="danger-button"
-                              disabled={projectBusy}
-                              onClick={() => void projects.confirmRemove()}
-                            >
-                              确认移除
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            className="ghost-button"
-                            disabled={projectBusy || hasSessions}
-                            title={
-                              hasSessions
-                                ? "请先关闭该项目的已打开会话"
-                                : undefined
-                            }
-                            onClick={() => projects.requestRemove(project.id)}
-                          >
-                            移除项目记录
-                          </button>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </details>
-            ) : null}
-            <p className="workspace-note">
-              {launcher.sessions.length
-                ? `${launcher.sessions.length} 个会话 · ${runningCount} 个进程运行中${unknownCount ? ` · ${unknownCount} 个状态未知` : ""}`
-                : "本机 CLI 会话工作区"}
-            </p>
-          </div>
-        </div>
+        <WorkspaceSidebar
+          projects={projects.projects}
+          projectsLoading={projects.loading}
+          projectsError={projects.error}
+          pendingRemoval={projects.pendingRemoval}
+          selectedProject={selectedProject}
+          projectBusy={projectBusy}
+          sessions={launcher.sessions}
+          activeSessionId={launcher.activeId}
+          sessionActivities={sessionActivities}
+          launcherBusy={launcher.busy}
+          launcherStarting={launcher.starting}
+          daemonOnline={daemonOnline}
+          tools={tools.tools}
+          toolsLoading={tools.loading}
+          toolsError={tools.error}
+          runningCount={runningCount}
+          unknownCount={unknownCount}
+          detailsRef={projectDetailsRef}
+          onAddProject={() => void projects.add()}
+          onShowLauncher={launcher.showLauncher}
+          onSelectProject={selectProject}
+          onSelectSession={selectSession}
+          onRefreshRuntime={() => {
+            void tools.refresh();
+            void launcher.reconcile();
+          }}
+          onRequestRemove={(projectId) => projects.requestRemove(projectId)}
+          onCancelRemove={projects.cancelRemove}
+          onConfirmRemove={() => void projects.confirmRemove()}
+        />
       }
       sidebarCollapsed={sidebarCollapsed}
       sidebarOpen={sidebarOpen}
@@ -763,9 +574,7 @@ function DesktopApp() {
         if (narrowLayout) setSidebarOpen(true);
         setSidebarCollapsed(false);
         window.requestAnimationFrame(() => {
-          document
-            .querySelector<HTMLDetailsElement>(".sidebar-details")
-            ?.setAttribute("open", "");
+          if (projectDetailsRef.current) projectDetailsRef.current.open = true;
         });
       }}
       commands={shellCommands}
@@ -823,112 +632,15 @@ function DesktopApp() {
             </button>
           </div>
           {launcher.sessions.length ? (
-            <div
-              className="workspace-tabs"
-              role="tablist"
-              aria-label="已打开的会话"
-            >
-              {launcher.sessions.map((session) => (
-                <div className="workspace-tab-item" key={session.info.id}>
-                  <button
-                    type="button"
-                    role="tab"
-                    id={`tab-${session.info.id}`}
-                    aria-controls={`pane-${session.info.id}`}
-                    aria-selected={launcher.activeId === session.info.id}
-                    tabIndex={
-                      launcher.activeId === session.info.id ||
-                      (!launcher.activeId && launcher.sessions[0] === session)
-                        ? 0
-                        : -1
-                    }
-                    className={`workspace-tab${
-                      session.running &&
-                      !session.statusUnknown &&
-                      sessionActivities[session.info.id] === "working"
-                        ? " is-working"
-                        : ""
-                    }`}
-                    title={displayPath(session.info.projectPath)}
-                    onClick={() => selectSession(session)}
-                    onKeyDown={(event) => {
-                      if (["Delete", "Backspace"].includes(event.key)) {
-                        event.preventDefault();
-                        requestClose(session);
-                        return;
-                      }
-                      const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
-                      if (!keys.includes(event.key)) return;
-                      event.preventDefault();
-                      const tabs = Array.from(
-                        event.currentTarget.parentElement?.parentElement?.querySelectorAll<HTMLButtonElement>(
-                          '[role="tab"]',
-                        ) ?? [],
-                      );
-                      const index = tabs.indexOf(event.currentTarget);
-                      const next =
-                        event.key === "Home"
-                          ? 0
-                          : event.key === "End"
-                            ? tabs.length - 1
-                            : (index +
-                                (event.key === "ArrowRight" ? 1 : -1) +
-                                tabs.length) %
-                              tabs.length;
-                      tabs[next]?.focus();
-                    }}
-                  >
-                    <span
-                      className={`session-dot${
-                        session.statusUnknown
-                          ? " is-unknown"
-                          : !session.running
-                            ? ""
-                            : sessionActivities[session.info.id] === "working"
-                              ? " is-working"
-                              : " is-running"
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <span
-                      className="session-agent-tag"
-                      data-agent={session.info.toolId}
-                      title={session.info.toolName}
-                    >
-                      {agentBadgeLabel(
-                        session.info.toolId,
-                        session.info.toolName,
-                      )}
-                    </span>
-                    <span className="workspace-tab-label">{session.label}</span>
-                    {session.running &&
-                    !session.statusUnknown &&
-                    sessionActivities[session.info.id] === "working" ? (
-                      <span className="workspace-tab-state is-working">
-                        输出中
-                      </span>
-                    ) : null}
-                  </button>
-                  <button
-                    type="button"
-                    className="workspace-tab-close"
-                    aria-label={`关闭 ${session.label}`}
-                    onClick={() => requestClose(session)}
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
-              <button
-                type="button"
-                className="workspace-tab-add"
-                aria-label="新建会话"
-                onClick={launcher.showLauncher}
-                disabled={launcher.starting}
-              >
-                ＋
-              </button>
-            </div>
+            <SessionTabStrip
+              sessions={launcher.sessions}
+              activeId={launcher.activeId}
+              sessionActivities={sessionActivities}
+              launcherStarting={launcher.starting}
+              onSelectSession={selectSession}
+              onRequestClose={requestClose}
+              onShowLauncher={launcher.showLauncher}
+            />
           ) : null}
           {updateRecovery.error || updateRecovery.recovery ? (
             <UpdateRecoveryBanner
@@ -955,41 +667,16 @@ function DesktopApp() {
             />
           ) : null}
           {closeConfirmation ? (
-            <div
-              className="workspace-close-confirmation"
-              role="alertdialog"
-              aria-modal="true"
-              aria-label="确认结束运行中的会话"
-            >
-              <span>
-                “{closeConfirmation.label}”仍在
-                {closeConfirmation.statusUnknown
-                  ? "后台运行，当前连接状态未知"
-                  : "运行"}
-                。结束会停止这个 CLI，尚未提交的输入可能丢失。
-              </span>
-              <button
-                type="button"
-                className="ghost-button"
-                autoFocus
-                disabled={launcher.busy}
-                onClick={() => setCloseConfirmation(null)}
-              >
-                继续使用
-              </button>
-              <button
-                type="button"
-                className="danger-button"
-                disabled={launcher.busy}
-                onClick={() => {
-                  const target = closeConfirmation;
-                  setCloseConfirmation(null);
-                  void launcher.close(target.info.id);
-                }}
-              >
-                确认结束
-              </button>
-            </div>
+            <CloseSessionDialog
+              session={closeConfirmation}
+              launcherBusy={launcher.busy}
+              onContinue={() => setCloseConfirmation(null)}
+              onConfirm={() => {
+                const target = closeConfirmation;
+                setCloseConfirmation(null);
+                void launcher.close(target.info.id);
+              }}
+            />
           ) : null}
           <SessionWorkspace
             sessions={launcher.sessions}
