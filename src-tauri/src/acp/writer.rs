@@ -2,8 +2,8 @@ use super::*;
 
 #[derive(Clone)]
 pub(crate) struct AcpWriter {
-    tx: mpsc::SyncSender<String>,
-    closed: Arc<AtomicBool>,
+    pub(super) tx: mpsc::SyncSender<String>,
+    pub(super) closed: Arc<AtomicBool>,
 }
 
 impl AcpWriter {

@@ -3,13 +3,13 @@ use super::*;
 pub struct AcpSessionHandle {
     pub info: SessionInfo,
     #[cfg(unix)]
-    pgid: Option<libc::pid_t>,
+    pub(super) pgid: Option<libc::pid_t>,
     #[cfg(windows)]
-    job: Option<WinJob>,
-    child: Arc<Mutex<Child>>,
-    writer: AcpWriter,
-    state: Arc<Mutex<AcpState>>,
-    closed: Arc<AtomicBool>,
+    pub(super) job: Option<WinJob>,
+    pub(super) child: Arc<Mutex<Child>>,
+    pub(super) writer: AcpWriter,
+    pub(super) state: Arc<Mutex<AcpState>>,
+    pub(super) closed: Arc<AtomicBool>,
 }
 
 impl AcpSessionHandle {
