@@ -350,4 +350,87 @@ describe("DSH composer input and attachments", () => {
       ),
     );
   });
+
+  it("navigates slash suggestions with arrow keys and runs the highlighted command", async () => {
+    const p = props();
+    render(<AcpComposer {...p} />);
+    type("/");
+    await screen.findByRole("listbox", { name: "斜杠命令补全" });
+    expect(screen.getAllByRole("option")[0].getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    fireEvent.keyDown(input(), { key: "ArrowUp" });
+    expect(screen.getAllByRole("option")[3].getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    fireEvent.keyDown(input(), { key: "ArrowDown" });
+    expect(screen.getAllByRole("option")[0].getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    fireEvent.keyDown(input(), { key: "ArrowDown" });
+    expect(screen.getAllByRole("option")[1].getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(input().value).toBe("");
+    expect(screen.queryByRole("listbox", { name: "斜杠命令补全" })).toBeNull();
+    expect(p.onCancelTurn).not.toHaveBeenCalled();
+  });
+
+  it("moves through project-file matches with arrow keys and inserts the highlighted path", async () => {
+    const p = props();
+    invoke.mockResolvedValue(["a.ts", "b.ts", "c.ts"]);
+    render(<AcpComposer {...p} />);
+    type("请看 @");
+    await screen.findByRole("listbox", { name: "引用项目文件" });
+    expect(screen.getAllByRole("option")[0].getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    fireEvent.keyDown(input(), { key: "ArrowDown" });
+    fireEvent.keyDown(input(), { key: "ArrowDown" });
+    expect(screen.getAllByRole("option")[2].getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    fireEvent.keyDown(input(), { key: "ArrowUp" });
+    expect(screen.getAllByRole("option")[1].getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(input().value).toBe("请看 @b.ts ");
+    expect(screen.queryByRole("listbox", { name: "引用项目文件" })).toBeNull();
+    expect(p.onSendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("blocks a duplicate submit while a send is pending and re-enables after it settles", async () => {
+    const p = props();
+    let resolveSend!: (ok: boolean) => void;
+    p.onSendPrompt.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveSend = resolve;
+        }),
+    );
+    render(<AcpComposer {...p} />);
+    type("只发一次");
+    const button = screen.getByRole("button", {
+      name: "发送",
+    }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    await waitFor(() => expect(p.onSendPrompt).toHaveBeenCalledTimes(1));
+    const pending = screen.getByRole("button", {
+      name: "发送中…",
+    }) as HTMLButtonElement;
+    expect(pending.disabled).toBe(true);
+    fireEvent.click(pending);
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(p.onSendPrompt).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolveSend(true);
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "发送" })).toBeTruthy(),
+    );
+    expect(input().value).toBe("");
+  });
 });
