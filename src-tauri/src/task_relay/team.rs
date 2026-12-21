@@ -66,7 +66,7 @@ pub(super) fn finish_failed_team_run(
                 }
             }
             Err(error) => eprintln!(
-                "AgentTerm team recovery skipped after ledger snapshot failure: {}",
+                "AgentTerm team recovery skipped after ledger snapshot failure: {:?}",
                 ledger_error(error)
             ),
         }
@@ -88,7 +88,7 @@ pub(super) fn recover_failed_team_start(
             }
         }
         Err(snapshot_error) => eprintln!(
-            "AgentTerm team start recovery skipped after ledger snapshot failure: {}",
+            "AgentTerm team start recovery skipped after ledger snapshot failure: {:?}",
             ledger_error(snapshot_error)
         ),
     }
