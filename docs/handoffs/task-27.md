@@ -33,4 +33,3 @@
 ## 追溯
 
 - PR #156: base `3859f71`, head `3ca479d`, CI run `50716285324`, 四项 SUCCESS。
-
