@@ -48,13 +48,51 @@ pub(crate) fn run_team_recorded_with_control(
         }
     };
     let result = run_team_with_binary(ledger, ticket, plan, store, binary, reply, execute);
+    finish_failed_team_run(ledger, ticket, result)
+}
+
+/// Keeps the original team failure when the ledger snapshot needed for recovery
+/// is unavailable; only a warning is logged in that case.
+pub(super) fn finish_failed_team_run(
+    ledger: &Ledger,
+    ticket: &Ticket,
+    result: Result<(), RelayError>,
+) -> Result<(), RelayError> {
     if result.is_err() {
-        let current = ledger.snapshot().map_err(ledger_error)?;
-        if let Err(error) = recover_after_failure(ledger, ticket, &current) {
-            eprintln!("AgentTerm team recovery failed: {error}");
+        match ledger.snapshot() {
+            Ok(current) => {
+                if let Err(error) = recover_after_failure(ledger, ticket, &current) {
+                    eprintln!("AgentTerm team recovery failed: {error}");
+                }
+            }
+            Err(error) => eprintln!(
+                "AgentTerm team recovery skipped after ledger snapshot failure: {:?}",
+                ledger_error(error)
+            ),
         }
     }
     result
+}
+
+/// Reports a failed team step start; a failed ledger snapshot must not replace
+/// the original document error.
+pub(super) fn recover_failed_team_start(
+    ledger: &Ledger,
+    ticket: &Ticket,
+    error: String,
+) -> RelayError {
+    match ledger.snapshot() {
+        Ok(latest) => {
+            if phase(ledger, ticket, &latest, Phase::RecoveryRequired).is_err() {
+                eprintln!("AgentTerm team start failed to record recovery phase");
+            }
+        }
+        Err(snapshot_error) => eprintln!(
+            "AgentTerm team start recovery skipped after ledger snapshot failure: {:?}",
+            ledger_error(snapshot_error)
+        ),
+    }
+    RelayError::Document(error)
 }
 
 fn team_role_number(step_id: &str) -> Option<&'static str> {
@@ -227,11 +265,7 @@ pub(super) fn run_team_with_binary(
             }),
         };
         if let Err(error) = store.record(start_event) {
-            let latest = ledger.snapshot().map_err(ledger_error)?;
-            if phase(ledger, ticket, &latest, Phase::RecoveryRequired).is_err() {
-                eprintln!("AgentTerm team start failed to record recovery phase");
-            }
-            return Err(RelayError::Document(error));
+            return Err(recover_failed_team_start(ledger, ticket, error));
         }
         let event_id = format!("{dispatch}:start");
         let output = execute(

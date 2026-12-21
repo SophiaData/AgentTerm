@@ -696,6 +696,7 @@ impl SessionManager {
             let app_exit = app.clone();
             let schedule_guard_exit = schedule_guard;
             let reservation_exit = reservation;
+            let emit_warning = Mutex::new(crate::acp::AcpEmitWarningThrottle::default());
 
             self.register_acp_session(SessionRecord {
                 id: session_id.to_string(),
@@ -718,7 +719,9 @@ impl SessionManager {
                 cli_session_id.clone(),
                 crate::acp::AcpHooks {
                     on_emit: Box::new(move |snapshot| {
-                        let _ = app_emit.emit(&format!("acp-state-{emit_id}"), snapshot);
+                        if app_emit.emit(&format!("acp-state-{emit_id}"), snapshot).is_err() {
+                            crate::acp::warn_acp_emit_failure(&emit_warning);
+                        }
                         if snapshot.pending_permission.is_some() {
                             crate::acp::start_mobile_approval_poller(
                                 approval_state.clone(),

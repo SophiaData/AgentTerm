@@ -265,12 +265,28 @@ mod tests {
         ))
     }
 
+    struct Cleanup(Vec<PathBuf>);
+
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            for path in &self.0 {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+
     #[test]
     fn failed_rollback_keeps_recovery_marker_and_candidate() {
         let path = test_path("rollback-failed");
         let candidate = companion(&path, ".compact-test.tmp");
         let archive = companion(&path, ".archive-test");
         let marker = companion(&path, ".compacting");
+        let _cleanup = Cleanup(vec![
+            path.clone(),
+            candidate.clone(),
+            archive.clone(),
+            marker.clone(),
+        ]);
         fs::write(&candidate, b"new").unwrap();
         write_marker(&marker, &candidate, &archive).unwrap();
 
@@ -280,7 +296,6 @@ mod tests {
         recover_interrupted(&path).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new");
         assert!(!marker.exists());
-        fs::remove_file(path).unwrap();
     }
 
     #[test]

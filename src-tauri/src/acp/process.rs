@@ -8,7 +8,9 @@ pub(super) fn send_replies(
 ) {
     let mut failure = None;
     for reply in &outcome.outgoing {
-        if let Err(error) = writer.send_json(reply) {
+        if let Err(error) = writer.send_json(reply)
+            && failure.is_none()
+        {
             failure = Some(error);
         }
     }
@@ -328,6 +330,7 @@ pub(crate) fn spawn_acp_with_command(
         writer,
         state,
         closed,
+        emit_warning: Mutex::new(AcpEmitWarningThrottle::default()),
     })
 }
 

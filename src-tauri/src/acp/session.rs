@@ -1,5 +1,37 @@
 use super::*;
 
+/// Minimum interval between warnings for repeated ACP snapshot notification failures.
+const ACP_EMIT_WARNING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Rate-limits warnings for a high-frequency ACP snapshot notification stream.
+#[derive(Default)]
+pub(crate) struct AcpEmitWarningThrottle {
+    last_warning: Option<std::time::Instant>,
+    suppressed: u64,
+}
+
+impl AcpEmitWarningThrottle {
+    /// Records one failed snapshot notification at `now` and returns the warning
+    /// to print when one is due: the first failure, then at most once per minute.
+    /// The warning never contains session identifiers or snapshot contents.
+    pub(crate) fn record_failure(&mut self, now: std::time::Instant) -> Option<String> {
+        if let Some(last) = self.last_warning
+            && now.saturating_duration_since(last) < ACP_EMIT_WARNING_INTERVAL
+        {
+            self.suppressed = self.suppressed.saturating_add(1);
+            return None;
+        }
+        let suppressed = std::mem::take(&mut self.suppressed);
+        self.last_warning = Some(now);
+        if suppressed == 0 {
+            return Some("AgentTerm ACP state notification failed".to_string());
+        }
+        Some(format!(
+            "AgentTerm ACP state notification failed ({suppressed} similar failures suppressed)"
+        ))
+    }
+}
+
 pub struct AcpSessionHandle {
     pub info: SessionInfo,
     #[cfg(unix)]
@@ -10,6 +42,7 @@ pub struct AcpSessionHandle {
     pub(super) writer: AcpWriter,
     pub(super) state: Arc<Mutex<AcpState>>,
     pub(super) closed: Arc<AtomicBool>,
+    pub(super) emit_warning: Mutex<AcpEmitWarningThrottle>,
 }
 
 impl AcpSessionHandle {
@@ -202,8 +235,28 @@ impl AcpSessionHandle {
     }
 
     pub fn emit_snapshot(&self, app: &AppHandle) {
-        if let Ok(snapshot) = self.snapshot() {
-            let _ = app.emit(&format!("acp-state-{}", self.info.id), snapshot);
+        let Ok(snapshot) = self.snapshot() else {
+            return;
+        };
+        if app
+            .emit(&format!("acp-state-{}", self.info.id), snapshot)
+            .is_err()
+        {
+            self.warn_emit_failure();
         }
+    }
+
+    fn warn_emit_failure(&self) {
+        warn_acp_emit_failure(&self.emit_warning);
+    }
+}
+
+/// Prints at most one throttled warning for repeatedly failing ACP snapshot notifications.
+pub(crate) fn warn_acp_emit_failure(throttle: &Mutex<AcpEmitWarningThrottle>) {
+    let Ok(mut throttle) = throttle.lock() else {
+        return;
+    };
+    if let Some(warning) = throttle.record_failure(std::time::Instant::now()) {
+        eprintln!("{warning}");
     }
 }
