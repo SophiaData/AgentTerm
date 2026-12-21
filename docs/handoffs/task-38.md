@@ -8,7 +8,7 @@
 - Draft PR [#168](https://github.com/SophiaData/AgentTerm/pull/168)。
 - 源码提交：`8ef4d1e` fix(tests): isolate task_commands fixtures and roll back failed ACP stops（5 files，+245/-31）；`5cb9b0a` fix(tests): use a raw path literal in the rollback fixture；`9c07e22` style: apply rustfmt to the rollback fixture。
 - 源码验证：run [50843634450](https://github.com/SophiaData/AgentTerm/actions/runs/50843634450)（head `9c07e22`）attempt 1：changes / frontend / rust-windows SUCCESS，quality (macos-latest) 排队被 cancelled → `gh run rerun --failed` → attempt 2 四项 SUCCESS，0 skipped。
-- CI 历史：50841935766（`8ef4d1e`）changes / frontend SUCCESS，rust-windows 与 quality 编译失败（新测试的路径字面量是无效转义 `E:AgentTerm`）→ `5cb9b0a` 改 raw string；50843157679（`5cb9b0a`）changes / frontend SUCCESS，rust-windows 与 quality 在 `cargo fmt --all -- --check` 失败（`dummy_child` 链式调用应合并起行）→ `9c07e22`。
+- CI 历史：50841935766（`8ef4d1e`）changes / frontend SUCCESS，rust-windows 编译失败（新测试的路径字面量是无效转义 `E:\AgentTerm`）、quality (macos-latest) 为 cancelled（非编译失败）→ `5cb9b0a` 改 raw string `r"E:\AgentTerm"`；50843157679（`5cb9b0a`）changes / frontend SUCCESS，rust-windows 与 quality (macos-latest) 在 `cargo fmt --all -- --check` 失败（`dummy_child` 链式调用应合并起行）→ `9c07e22`。
 - 计数（`9c07e22`）：Windows 548 passed / 6 ignored、macOS 554 passed / 6 ignored（均较 PR #167 基线 +2 passed，ignored 不变）；frontend 57 files / 549 tests（+1）。
 - 文档提交单独一次；最终 head 与最终 run 见 PR #168。
 
@@ -20,7 +20,7 @@
 
 ## ACP stop_reason 失败回滚对称性（PR #167 复审中危）
 
-- `src-tauri/src/acp/session.rs:193-232`：`request_stop(&self, reason) -> bool` 返回本次是否写入；新增 `clear_stop_reason()` 与 `terminate_with_reason(reason)`（先 request_stop → terminate；terminate 失败且本次写入时 clear 后返回 Err），与 PTY 分支的 marked_stop 回滚（sessions/mod.rs:1326-1350）对称。
+- `src-tauri/src/acp/session.rs:195-228`：`request_stop(&self, reason) -> bool` 返回本次是否写入；新增 `clear_stop_reason()` 与 `terminate_with_reason(reason)`（先 request_stop → terminate；terminate 失败且本次写入时 clear 后返回 Err），与 PTY 分支的 marked_stop 回滚（sessions/mod.rs:1325-1349）对称。
 - `src-tauri/src/sessions/mod.rs:1306`：`stop_with_reason` 的 ACP 分支改为 `acp_session.terminate_with_reason(reason)?`。
 
 ## 新增 / 调整测试

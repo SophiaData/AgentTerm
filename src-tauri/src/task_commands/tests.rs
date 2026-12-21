@@ -77,7 +77,7 @@ fn configured() -> (WorkbenchFixture, TaskLedgerState, ProjectStore, String) {
         nonce,
         WORKBENCH_FIXTURE_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::create_dir(&directory).unwrap();
     state.configure(directory.join("ledger.log")).unwrap();
     state.ledger().unwrap().initialize().unwrap();
     let projects = ProjectStore::default();
