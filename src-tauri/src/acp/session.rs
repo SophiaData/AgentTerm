@@ -1,0 +1,211 @@
+use super::*;
+
+pub struct AcpSessionHandle {
+    pub info: SessionInfo,
+    #[cfg(unix)]
+    pgid: Option<libc::pid_t>,
+    #[cfg(windows)]
+    job: Option<WinJob>,
+    child: Arc<Mutex<Child>>,
+    writer: AcpWriter,
+    state: Arc<Mutex<AcpState>>,
+    closed: Arc<AtomicBool>,
+}
+
+impl AcpSessionHandle {
+    pub fn snapshot(&self) -> Result<AcpSnapshot, String> {
+        self.state
+            .lock()
+            .map(|guard| guard.snapshot.clone())
+            .map_err(|_| "无法读取 ACP 会话状态".to_string())
+    }
+
+    pub fn project_path(&self) -> PathBuf {
+        self.state
+            .lock()
+            .map(|guard| PathBuf::from(&guard.project_path))
+            .unwrap_or_else(|_| strip_windows_verbatim(Path::new(&self.info.project_path)))
+    }
+
+    pub fn send_prompt(&self, raw_text: &str, images: &[AcpImageInput]) -> Result<(), String> {
+        let text = raw_text.trim();
+        if text.is_empty() && images.is_empty() {
+            return Err("发送内容不能为空".to_string());
+        }
+        let mut prompt_blocks = validate_acp_images(images)?;
+        if !text.is_empty() {
+            prompt_blocks.push(json!({
+                "type": "text",
+                "text": text,
+            }));
+        }
+        let display_text = format_user_prompt_display(text, images);
+        let (request_id, cli_session_id) = {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|_| "ACP 会话状态不可用".to_string())?;
+            if guard.snapshot.phase != AcpPhase::Ready {
+                return Err("ACP 会话尚未就绪".to_string());
+            }
+            if guard.snapshot.busy {
+                return Err("当前轮次仍在执行，请等待完成或先停止".to_string());
+            }
+            let cli_session_id = guard
+                .snapshot
+                .cli_session_id
+                .clone()
+                .ok_or_else(|| "ACP 会话标识尚未建立".to_string())?;
+            let id = guard.next_request_id;
+            guard.next_request_id = guard.next_request_id.saturating_add(1);
+            guard.active_prompt_id = Some(id);
+            guard.snapshot.active_turn_id = Some(id);
+            guard.snapshot.cancel_requested_at_ms = None;
+            guard.snapshot.busy = true;
+            guard.snapshot.error = None;
+            guard.push_message("user", display_text);
+            (id, cli_session_id)
+        };
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": cli_session_id,
+                "prompt": prompt_blocks,
+            }
+        });
+        if let Err(error) = self.writer.send_json(&payload) {
+            if let Ok(mut guard) = self.state.lock() {
+                guard.snapshot.busy = false;
+                guard.active_prompt_id = None;
+                guard.snapshot.active_turn_id = None;
+                guard.snapshot.cancel_requested_at_ms = None;
+                guard.snapshot.error = Some(error.clone());
+                guard.bump();
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub fn cancel_turn(&self, turn_id: u64) -> Result<AcpSnapshot, String> {
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| "ACP 会话状态不可用".to_string())?;
+        guard.cancel_turn(&self.writer, turn_id)?;
+        Ok(guard.snapshot.clone())
+    }
+
+    pub fn respond_permission(
+        &self,
+        request_id: &str,
+        option_id: Option<&str>,
+    ) -> Result<(), String> {
+        self.state
+            .lock()
+            .map_err(|_| "ACP 会话状态不可用".to_string())?
+            .respond_permission(&self.writer, request_id, option_id)
+    }
+
+    pub fn set_config_option(&self, config_id: &str, value: &str) -> Result<(), String> {
+        let config_id = config_id.trim();
+        if config_id.is_empty() || value.is_empty() {
+            return Err("配置参数不能为空".to_string());
+        }
+        let (request_id, cli_session_id) = {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|_| "ACP 会话状态不可用".to_string())?;
+            if guard.snapshot.phase != AcpPhase::Ready {
+                return Err("ACP 会话尚未就绪".to_string());
+            }
+            if guard.snapshot.busy {
+                return Err("当前轮次仍在执行，请稍后再切换配置".to_string());
+            }
+            let cli_session_id = guard
+                .snapshot
+                .cli_session_id
+                .clone()
+                .ok_or_else(|| "ACP 会话标识尚未建立".to_string())?;
+            let id = guard.next_request_id;
+            guard.next_request_id = guard.next_request_id.saturating_add(1);
+            guard.pending_config_requests.insert(id);
+            guard.snapshot.error = None;
+            guard.bump();
+            (id, cli_session_id)
+        };
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": "session/set_config_option",
+            "params": {
+                "sessionId": cli_session_id,
+                "configId": config_id,
+                "value": value,
+            }
+        });
+        if let Err(error) = self.writer.send_json(&payload) {
+            if let Ok(mut guard) = self.state.lock() {
+                guard.pending_config_requests.remove(&request_id);
+                guard.snapshot.error = Some(error.clone());
+                guard.bump();
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub fn terminate(&self) -> Result<(), String> {
+        self.closed.store(true, Ordering::SeqCst);
+        let cli_id = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|guard| guard.snapshot.cli_session_id.clone());
+        if let Some(cli_id) = cli_id {
+            let _ = self.writer.send_json(&json!({
+                "jsonrpc": "2.0",
+                "id": 999_999,
+                "method": "session/close",
+                "params": { "sessionId": cli_id }
+            }));
+        }
+        self.writer.block();
+        let mut child = self
+            .child
+            .lock()
+            .map_err(|_| "无法访问 ACP 进程句柄".to_string())?;
+        match child.try_wait() {
+            Ok(Some(_)) => {}
+            Ok(None) => child
+                .kill()
+                .map_err(|error| format!("无法结束 ACP 会话：{error}"))?,
+            Err(error) => return Err(format!("无法确认 ACP 会话状态：{error}")),
+        }
+        #[cfg(unix)]
+        crate::sessions::kill_process_group(self.pgid);
+        #[cfg(windows)]
+        if let Some(job) = self.job.as_ref() {
+            job.terminate();
+        }
+        Ok(())
+    }
+
+    pub fn output_bytes(&self) -> u64 {
+        self.state
+            .lock()
+            .map(|guard| guard.total_output_bytes)
+            .unwrap_or(0)
+    }
+
+    pub fn emit_snapshot(&self, app: &AppHandle) {
+        if let Ok(snapshot) = self.snapshot() {
+            let _ = app.emit(&format!("acp-state-{}", self.info.id), snapshot);
+        }
+    }
+}
+
+#[tauri::command(async)]
