@@ -1,4 +1,5 @@
 use super::*;
+use super::state::permission_cancelled;
 
 pub(crate) struct ApplyOutcome {
     pub emitted_snapshot: Option<AcpSnapshot>,
@@ -489,7 +490,7 @@ fn extract_rpc_error(value: &Value) -> Option<String> {
     })
 }
 
-fn trim_chars(text: &str, max_chars: usize) -> String {
+pub(super) fn trim_chars(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
     let head: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
@@ -499,7 +500,7 @@ fn trim_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
-fn trim_chars_tail(text: &str, max_chars: usize) -> String {
+pub(super) fn trim_chars_tail(text: &str, max_chars: usize) -> String {
     let count = text.chars().count();
     if count <= max_chars {
         return text.to_string();

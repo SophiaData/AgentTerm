@@ -48,5 +48,5 @@ pub(crate) use process::*;
 pub(crate) use protocol::*;
 pub(crate) use search::search_project_files_in_dir;
 pub(crate) use session::AcpSessionHandle;
-pub(crate) use state::{AcpState, permission_cancelled};
+pub(crate) use state::AcpState;
 pub(crate) use writer::AcpWriter;

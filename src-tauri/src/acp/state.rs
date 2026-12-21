@@ -1,21 +1,22 @@
 use super::*;
+use super::protocol::{trim_chars, trim_chars_tail};
 
 pub(crate) struct AcpState {
-    tool_id: String,
-    project_path: String,
-    resume_id: Option<String>,
-    mcp_servers: Vec<Value>,
-    retried_without_mcp: bool,
-    next_request_id: u64,
-    active_prompt_id: Option<u64>,
-    setup_request_id: Option<u64>,
-    pending_config_requests: HashSet<u64>,
-    active_stream: Option<(String, Option<String>)>,
-    pending_permission_raw_id: Option<(String, Value)>,
-    queued_permissions: VecDeque<(AcpPermissionRequest, Value)>,
-    next_message_seq: u64,
-    total_output_bytes: u64,
-    snapshot: AcpSnapshot,
+    pub(super) tool_id: String,
+    pub(super) project_path: String,
+    pub(super) resume_id: Option<String>,
+    pub(super) mcp_servers: Vec<Value>,
+    pub(super) retried_without_mcp: bool,
+    pub(super) next_request_id: u64,
+    pub(super) active_prompt_id: Option<u64>,
+    pub(super) setup_request_id: Option<u64>,
+    pub(super) pending_config_requests: HashSet<u64>,
+    pub(super) active_stream: Option<(String, Option<String>)>,
+    pub(super) pending_permission_raw_id: Option<(String, Value)>,
+    pub(super) queued_permissions: VecDeque<(AcpPermissionRequest, Value)>,
+    pub(super) next_message_seq: u64,
+    pub(super) total_output_bytes: u64,
+    pub(super) snapshot: AcpSnapshot,
 }
 
 impl AcpState {

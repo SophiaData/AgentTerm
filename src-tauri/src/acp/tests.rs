@@ -1,4 +1,6 @@
 use super::*;
+use super::process::wait_for_child_exit;
+use super::state::permission_cancelled;
 
 mod tests {
     use super::{AcpPhase, AcpState, MAX_MESSAGES, MAX_TOOL_CALLS, apply_server_message};
