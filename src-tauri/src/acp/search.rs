@@ -94,5 +94,3 @@ pub(crate) fn search_project_files_in_dir(
         .map(|(_, path)| path)
         .collect())
 }
-
-#[cfg(test)]
