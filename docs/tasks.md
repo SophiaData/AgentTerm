@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新于 2026-12-22。`main` 已合入 [PR #167](https://github.com/SophiaData/AgentTerm/pull/167)（`53c82a745a12b5f05d1569d2a25fe1c38c1f346b`），第九批清偿 TD-4 会话停止/退出与绑定竞态、TD-5 面板冗余拷贝，见 [Part 11 交接](handoffs/task-37.md)。第十批根治 `task_commands` 测试夹具的 `LockUnavailable` 碰撞，补齐 ACP `stop_reason` 失败回滚与 ACP 分支回归，见 [Part 12 交接](handoffs/task-38.md)。过程记录写入 [任务日志](task-log/2026-12.md)，代码与验收证据写入 [测试记录](testing.md)。
+> 更新于 2026-12-22。`main` 已合入 [PR #167](https://github.com/SophiaData/AgentTerm/pull/167)（`53c82a745a12b5f05d1569d2a25fe1c38c1f346b`），第九批清偿 TD-4 会话停止/退出与绑定竞态、TD-5 面板冗余拷贝，见 [Part 11 交接](handoffs/task-37.md)。第十批（PR #168，`d06b4bb`）根治 `task_commands` 测试夹具的 `LockUnavailable` 碰撞，补齐 ACP `stop_reason` 失败回滚与 ACP 分支回归，见 [Part 12 交接](handoffs/task-38.md)。Part 13 收尾准备（测试清理守卫、真机采样与桌面验收清单）见 [Part 13 交接](handoffs/task-39.md)。过程记录写入 [任务日志](task-log/2026-12.md)，代码与验收证据写入 [测试记录](testing.md)。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -37,7 +37,8 @@
 | v2.5 第七批           | 已合入     | PR #165（`f938d0e`）审计 105 处生产路径，处理 27 处高危和 13 处中危，余 4 处中危待办、61 处低危保留            |
 | v2.5 第八批           | 已合入     | PR #166（`dfbae35`）收口剩余中危、保留 team 恢复主错误并加固版本探针回归                                       |
 | v2.5 第九批           | 已合入     | PR #167（`53c82a7`）清偿 TD-4 会话停止/退出与绑定竞态、TD-5 面板冗余拷贝并加固测试夹具守卫                     |
-| v2.5 第十批           | 复审前     | Part 12 根治 `task_commands` 测试夹具锁碰撞，补齐 ACP `stop_reason` 失败回滚与 ACP 分支回归                    |
+| v2.5 第十批           | 已合入     | PR #168（`d06b4bb`）根治 `task_commands` 测试夹具锁碰撞，补齐 ACP `stop_reason` 失败回滚与 ACP 分支回归        |
+| v2.5 收尾准备         | 复审前     | Part 13 补强测试清理守卫、`create_dir` 独占夹具与 `!marked` 断言，沉淀真机 Profiler 采样与桌面验收清单         |
 
 产品工作使用 `P-xx`，基础设施切片使用 `I-xx`，避免一个编号对应两项能力。
 
@@ -82,7 +83,7 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 
 **在真实桌面采集 React Profiler 性能基准，作为下一阶段核心目标。**
 
-TD-4 / TD-5 已在 [Part 11 交接](handoffs/task-37.md) 收口，第十批的 CI 稳定性与 ACP 回滚见 [Part 12 交接](handoffs/task-38.md)；性能基准需要真实桌面手工采样，尚未采集，下一步以真实桌面数据确定性能优化目标。
+v2.5 纯 CI 工程收口已完成（Part 12 / PR #168 合入 `d06b4bb`，main CI run 50861720376 四项 SUCCESS）；Part 13 已在 [收尾准备交接](handoffs/task-39.md) 落盘可执行的人工真实桌面 Profiler 采样与桌面验收清单（含最小窗口 720×520、真实输入/审批端到端、P-05 多会话标签实机确认）。性能基准尚未采集，下一步由人在真实桌面按清单采样，以真实数据确定性能优化目标；不宣告项目完成。
 
 ## 历史入口
 

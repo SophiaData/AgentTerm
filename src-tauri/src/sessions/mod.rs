@@ -3386,6 +3386,34 @@ mod tests {
         assert!(!wrote.get());
     }
 
+    /// Removes and stops a registered ACP handle when a test ends, even on panic.
+    struct AcpBindingGuard<'a> {
+        manager: &'a SessionManager,
+        session_id: &'static str,
+    }
+
+    impl AcpBindingGuard<'_> {
+        fn release(&self) -> bool {
+            let removed = self
+                .manager
+                .acp_sessions
+                .lock()
+                .ok()
+                .and_then(|mut sessions| sessions.remove(self.session_id));
+            let Some(handle) = removed else {
+                return false;
+            };
+            let _ = handle.terminate();
+            true
+        }
+    }
+
+    impl Drop for AcpBindingGuard<'_> {
+        fn drop(&mut self) {
+            self.release();
+        }
+    }
+
     #[test]
     fn session_binding_covers_acp_sessions_under_the_registry_lock() {
         let manager = SessionManager::default();
@@ -3427,6 +3455,10 @@ mod tests {
             .lock()
             .unwrap()
             .insert("acp-bind".to_string(), handle);
+        let guard = AcpBindingGuard {
+            manager: &manager,
+            session_id: "acp-bind",
+        };
         let wrote = std::cell::Cell::new(false);
         let result = manager.with_live_session("acp-bind", |live| {
             assert_eq!(live.id, "acp-bind");
@@ -3439,9 +3471,7 @@ mod tests {
         });
         assert_eq!(result.unwrap(), 4);
         assert!(wrote.get());
-        let removed = manager.acp_sessions.lock().unwrap().remove("acp-bind");
-        let handle = removed.expect("the ACP handle stays registered until removed");
-        let _ = handle.terminate();
+        assert!(guard.release(), "the ACP handle stays registered until removed");
         assert!(manager.with_live_session("acp-bind", |_| Ok(())).is_err());
     }
 }

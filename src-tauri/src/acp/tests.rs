@@ -983,6 +983,12 @@ fn failed_acp_terminate_rolls_back_the_stop_reason() {
     assert!(handle.stop_reason.lock().unwrap().is_none());
     assert!(handle.request_stop("已停止"));
     assert!(!handle.request_stop("应用退出"));
+    assert!(handle.terminate_with_reason("应用退出").is_err());
+    assert_eq!(
+        handle.stop_reason.lock().unwrap().as_deref(),
+        Some("已停止"),
+        "a failed stop that did not write the reason must keep the earlier one"
+    );
     handle.clear_stop_reason();
     assert!(handle.request_stop("应用退出"));
     let mut child = handle
