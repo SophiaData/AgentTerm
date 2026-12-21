@@ -96,6 +96,7 @@ describe("TaskWorkbench mounted render boundaries", () => {
       expect((component as { $$typeof?: symbol }).$$typeof).toBe(
         Symbol.for("react.memo"),
       );
+      expect((component as { compare?: unknown }).compare).toBeNull();
     }
   });
 
@@ -104,6 +105,9 @@ describe("TaskWorkbench mounted render boundaries", () => {
     await act(async () => {
       render(<Harness />);
     });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "取消排队" })).toBeTruthy(),
+    );
     invoke.mockClear();
     fireEvent.click(screen.getByRole("button", { name: "取消排队" }));
     expect(invoke).not.toHaveBeenCalled();
@@ -124,10 +128,15 @@ describe("TaskWorkbench mounted render boundaries", () => {
     await act(async () => {
       render(<Harness />);
     });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "刷新状态" })).toBeTruthy(),
+    );
+    expect(invoke).toHaveBeenNthCalledWith(1, "workbench_snapshot", undefined);
     expect(invoke).toHaveBeenCalledTimes(1);
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
     });
+    expect(invoke).toHaveBeenNthCalledWith(2, "workbench_snapshot", undefined);
     expect(invoke).toHaveBeenCalledTimes(2);
     invoke.mockClear();
     await act(async () => {
