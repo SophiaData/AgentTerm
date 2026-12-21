@@ -938,15 +938,14 @@ fn emit_warning_recovers_a_poisoned_throttle_lock() {
 
 #[test]
 fn failed_acp_terminate_rolls_back_the_stop_reason() {
-    let dummy_child =
-        std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
-            .args(if cfg!(windows) {
-                &["/C", "exit 0"][..]
-            } else {
-                &[]
-            })
-            .spawn()
-            .unwrap();
+    let dummy_child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+        .args(if cfg!(windows) {
+            &["/C", "exit 0"][..]
+        } else {
+            &[]
+        })
+        .spawn()
+        .unwrap();
     let (tx, _rx) = std::sync::mpsc::sync_channel(4);
     let handle = super::AcpSessionHandle {
         info: crate::sessions::SessionInfo {
