@@ -114,7 +114,7 @@ impl TaskLedgerState {
             .map_err(|error| error.to_string())
     }
 
-    pub(crate) fn document_store(
+    pub(super) fn document_store(
         &self,
         task_id: &str,
         generation: u64,
