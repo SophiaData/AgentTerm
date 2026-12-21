@@ -95,4 +95,3 @@ pub fn acp_set_config_option(
 ) -> Result<(), String> {
     state.acp_set_config_option(&app, &session_id, &config_id, &value)
 }
-

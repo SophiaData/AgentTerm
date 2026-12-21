@@ -578,4 +578,3 @@ pub(super) fn format_user_prompt_display(text: &str, images: &[AcpImageInput]) -
         format!("{}\n{}", tags.join(" "), text)
     }
 }
-

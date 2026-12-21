@@ -45,4 +45,3 @@ impl AcpWriter {
         self.closed.store(true, Ordering::SeqCst);
     }
 }
-
