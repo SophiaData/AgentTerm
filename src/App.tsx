@@ -184,7 +184,6 @@ function DesktopApp() {
     () => launcher.sessions.filter((s) => s.statusUnknown).length,
     [launcher.sessions],
   );
-  const hasFileProject = Boolean(fileProject);
   const historyReloaded = useRef(false);
   const closeTriggerFocus = useRef<HTMLElement | null>(null);
   const reloadHistory = history.reload;
