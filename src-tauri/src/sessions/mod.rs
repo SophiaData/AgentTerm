@@ -3394,15 +3394,15 @@ mod tests {
 
     impl AcpBindingGuard<'_> {
         fn release(&self) -> bool {
-            let removed = self
+            let mut sessions = self
                 .manager
                 .acp_sessions
                 .lock()
-                .ok()
-                .and_then(|mut sessions| sessions.remove(self.session_id));
-            let Some(handle) = removed else {
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(handle) = sessions.remove(self.session_id) else {
                 return false;
             };
+            drop(sessions);
             let _ = handle.terminate();
             true
         }
