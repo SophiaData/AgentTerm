@@ -137,16 +137,10 @@ pub(super) fn create_task(
             .name(format!("agentterm-dispatch-{}", task_id))
             .spawn(move || auto_dispatch_todo(&dispatch_board, &task, &daemon_id))
         {
-            let event = TaskEvent {
-                id: None,
-                task_id: failure_id,
-                worktree_id: None,
-                attempt_id: None,
-                kind: "WorkflowDispatchFailed".into(),
-                payload: format!("无法启动异步派发线程：{error}"),
-                created_at: now_millis(),
-            };
-            let _ = board.mutate(None, move |repository| repository.append_event(&event));
+            let message = format!("无法启动异步派发线程：{error}");
+            if let Err(error) = record_dispatch_failure(board, failure_id, message) {
+                eprintln!("AgentTerm dispatch failure event lost: {}", error.code);
+            }
         }
     }
     Ok(snapshot)
@@ -184,18 +178,28 @@ pub(super) fn auto_dispatch_todo(board: &BoardService, task: &BoardTask, daemon_
     };
     let result = ensure_dispatch_worktree(dispatch, board)
         .and_then(|dispatch| board.dispatch_workflow(dispatch));
-    if let Err(error) = result {
-        let event = TaskEvent {
-            id: None,
-            task_id: task.id.clone(),
-            worktree_id: None,
-            attempt_id: None,
-            kind: "WorkflowDispatchFailed".into(),
-            payload: error.message,
-            created_at: now_millis(),
-        };
-        let _ = board.mutate(None, move |repository| repository.append_event(&event));
+    if let Err(error) = result
+        && let Err(error) = record_dispatch_failure(board, task.id.clone(), error.message)
+    {
+        eprintln!("AgentTerm dispatch failure event lost: {}", error.code);
     }
+}
+
+pub(super) fn record_dispatch_failure(
+    board: &BoardService,
+    task_id: String,
+    payload: String,
+) -> Result<i64, RpcError> {
+    let event = TaskEvent {
+        id: None,
+        task_id,
+        worktree_id: None,
+        attempt_id: None,
+        kind: "WorkflowDispatchFailed".into(),
+        payload,
+        created_at: now_millis(),
+    };
+    board.mutate(None, move |repository| repository.append_event(&event))
 }
 
 pub(super) fn attach_worktree(

@@ -765,13 +765,18 @@ impl SessionManager {
                                 "AgentTerm could not persist ACP session end for {exit_id}: {error}"
                             );
                         }
-                        let _ = app_exit.emit(
-                            &format!("session-exit-{exit_id}"),
-                            SessionExit {
-                                id: exit_id.clone(),
-                                reason,
-                            },
-                        );
+                        if app_exit
+                            .emit(
+                                &format!("session-exit-{exit_id}"),
+                                SessionExit {
+                                    id: exit_id.clone(),
+                                    reason,
+                                },
+                            )
+                            .is_err()
+                        {
+                            eprintln!("AgentTerm session exit notification failed");
+                        }
                         schedule_guard_exit.revoke_session(&exit_id);
                     }),
                 },
@@ -980,13 +985,18 @@ impl SessionManager {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             };
 
-            let _ = app_exit.emit(
-                &format!("session-exit-{exit_id}"),
-                SessionExit {
-                    id: exit_id.clone(),
-                    reason,
-                },
-            );
+            if app_exit
+                .emit(
+                    &format!("session-exit-{exit_id}"),
+                    SessionExit {
+                        id: exit_id.clone(),
+                        reason,
+                    },
+                )
+                .is_err()
+            {
+                eprintln!("AgentTerm session exit notification failed");
+            }
             schedule_guard_exit.revoke_session(&exit_id);
         });
 

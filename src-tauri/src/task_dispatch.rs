@@ -164,9 +164,13 @@ impl TaskLedgerState {
             .name("agentterm-controlled-relay".into())
             .spawn(move || {
                 let _lease = lease;
-                let _ = crate::task_relay::run_recorded_with_control(
+                if crate::task_relay::run_recorded_with_control(
                     &ledger, &ticket, &plan, &store, control,
-                );
+                )
+                .is_err()
+                {
+                    eprintln!("AgentTerm controlled dispatch failed; check ledger before retry");
+                }
             })
             .map_err(|_| {
                 let mut active = self.runtime.lock_active();
@@ -219,9 +223,13 @@ impl TaskLedgerState {
             .name("agentterm-team-relay".into())
             .spawn(move || {
                 let _lease = lease;
-                let _ = crate::task_relay::run_team_recorded_with_control(
+                if crate::task_relay::run_team_recorded_with_control(
                     &ledger, &ticket, &plan, &store, control, reply,
-                );
+                )
+                .is_err()
+                {
+                    eprintln!("AgentTerm team dispatch failed; check ledger before retry");
+                }
             })
             .map_err(|_| {
                 let mut active = self.runtime.lock_active();

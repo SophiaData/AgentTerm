@@ -402,8 +402,8 @@ pub(super) fn resolve_single_session_on_exit(history: &SessionHistory, exit_id: 
         .collect();
     let stores = CliSessionStores::from_env();
     for (id, cli_id) in resolve_missing_cli_sessions(&mut records, &skip_ids, &stores) {
-        if id == exit_id {
-            let _ = history.record_cli_session(&id, &cli_id);
+        if id == exit_id && history.record_cli_session(&id, &cli_id).is_err() {
+            eprintln!("AgentTerm could not persist CLI session binding on exit");
         }
     }
 }

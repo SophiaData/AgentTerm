@@ -125,6 +125,12 @@ pub fn parse_version(output: &str) -> Option<String> {
     None
 }
 
+fn stop_version_probe(child: &mut std::process::Child) {
+    if let Err(error) = child.kill().and_then(|()| child.wait()) {
+        eprintln!("AgentTerm version probe cleanup failed: {error}");
+    }
+}
+
 fn read_version(path: &std::path::Path, args: &[&str]) -> Option<String> {
     let mut child = Command::new(path)
         .args(args)
@@ -139,13 +145,12 @@ fn read_version(path: &std::path::Path, args: &[&str]) -> Option<String> {
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop_version_probe(&mut child);
                 return None;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
             Err(_) => {
-                let _ = child.kill();
+                stop_version_probe(&mut child);
                 return None;
             }
         }
@@ -180,6 +185,17 @@ pub fn detect(dirs: &[PathBuf]) -> Vec<Tool> {
 #[cfg(test)]
 mod tests {
     use super::{find_binary, parse_version};
+
+    #[test]
+    fn stopping_a_version_probe_reaps_the_child() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        super::stop_version_probe(&mut child);
+        assert!(child.try_wait().unwrap().is_some());
+    }
 
     #[test]
     fn parses_common_version_output() {

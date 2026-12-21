@@ -979,6 +979,19 @@ fn stop_request_evidence_distinguishes_confirmation() {
     assert!(!uncertain.confirmed);
 }
 #[test]
+fn recovery_reports_an_uninitialized_ledger_without_releasing_the_active_one() {
+    let (ledger, ticket, plan, _) = fixture();
+    let last = ledger.snapshot().unwrap();
+    let path = plan
+        .project_dir
+        .join(format!("{}-missing.log", ticket.task_id));
+    let missing = Ledger::at(&path).unwrap();
+    assert!(recover_after_failure(&missing, &ticket, &last).is_err());
+    assert_eq!(ledger.snapshot().unwrap(), last);
+    assert!(!path.exists());
+}
+
+#[test]
 fn progress_write_failure_before_spawn_launches_nothing() {
     let (ledger, ticket, plan, binaries) = fixture();
     let result = run_observed(

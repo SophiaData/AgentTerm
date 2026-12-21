@@ -247,8 +247,11 @@ impl ScheduleMcp {
 
 fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<McpState>>) {
     let remote = stream.peer_addr().ok().map(|address| address.ip());
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+    let timeout = Some(Duration::from_secs(3));
+    if stream.set_read_timeout(timeout).is_err() || stream.set_write_timeout(timeout).is_err() {
+        eprintln!("AgentTerm scheduling MCP connection timeout setup failed");
+        return;
+    }
     let request = match read_request(&mut stream) {
         Ok(request) => request,
         Err(error) => {
@@ -315,7 +318,12 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<McpState>>) {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
         Err((code, message)) => jsonrpc_error(id, code, &message),
     };
-    let _ = write_json_response(&mut stream, 200, &response);
+    if let Err(error) = write_json_response(&mut stream, 200, &response) {
+        eprintln!(
+            "AgentTerm scheduling MCP response failed: {:?}",
+            error.kind()
+        );
+    }
 }
 
 fn authenticated_token(
@@ -498,8 +506,9 @@ fn process_request(
             };
             if name == "schedule_task"
                 && let Some(app) = app
+                && app.emit(CHANGED_EVENT, ()).is_err()
             {
-                let _ = app.emit(CHANGED_EVENT, ());
+                eprintln!("AgentTerm scheduling change notification failed");
             }
             Ok(json!({
                 "content": [{"type": "text", "text": text}],
@@ -935,7 +944,9 @@ fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, &'static str> {
             .checked_duration_since(Instant::now())
             .filter(|remaining| !remaining.is_zero())
             .ok_or("Request deadline exceeded")?;
-        let _ = stream.set_read_timeout(Some(remaining.min(Duration::from_secs(3))));
+        stream
+            .set_read_timeout(Some(remaining.min(Duration::from_secs(3))))
+            .map_err(|_| "Unable to set request deadline")?;
         let read = stream
             .read(&mut chunk)
             .map_err(|_| "Unable to read request")?;
@@ -979,7 +990,9 @@ fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, &'static str> {
             .checked_duration_since(Instant::now())
             .filter(|remaining| !remaining.is_zero())
             .ok_or("Request deadline exceeded")?;
-        let _ = stream.set_read_timeout(Some(remaining.min(Duration::from_secs(3))));
+        stream
+            .set_read_timeout(Some(remaining.min(Duration::from_secs(3))))
+            .map_err(|_| "Unable to set request deadline")?;
         let read = stream
             .read(&mut chunk)
             .map_err(|_| "Unable to read request body")?;

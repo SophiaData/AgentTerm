@@ -663,8 +663,9 @@ fn replace_metadata_file(temporary: &Path, destination: &Path) -> std::io::Resul
     let parent = destination
         .parent()
         .ok_or_else(|| std::io::Error::other("Worktree 元数据目录无效"))?;
-    if let Ok(directory) = fs::File::open(parent) {
-        let _ = directory.sync_all();
+    // The rename is visible already. Report durability loss without retrying the write.
+    if let Err(error) = fs::File::open(parent).and_then(|directory| directory.sync_all()) {
+        eprintln!("AgentTerm Worktree metadata directory sync failed: {error}");
     }
     Ok(())
 }
@@ -1411,7 +1412,7 @@ mod tests {
                 "agentterm-worktree-{label}-{}-{nonce}-{seq}",
                 std::process::id()
             ));
-            std::fs::create_dir_all(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
             Self(path)
         }
     }

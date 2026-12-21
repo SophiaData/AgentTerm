@@ -237,8 +237,10 @@ impl BoardService {
         self.worker_stop.store(true, Ordering::SeqCst);
         if let Ok(workers) = self.workers.lock() {
             for worker in workers.values() {
-                if let Ok(mut worker) = worker.lock() {
-                    let _ = worker.terminate();
+                if let Ok(mut worker) = worker.lock()
+                    && let Err(error) = worker.terminate()
+                {
+                    eprintln!("AgentTerm shutdown worker termination failed: {error}");
                 }
             }
         }
@@ -247,8 +249,9 @@ impl BoardService {
             .lock()
             .ok()
             .and_then(|mut handle| handle.take())
+            && handle.join().is_err()
         {
-            let _ = handle.join();
+            eprintln!("AgentTerm heartbeat thread panicked during shutdown");
         }
         if let Ok(mut writer) = self.writer.lock() {
             writer.take();
@@ -258,8 +261,9 @@ impl BoardService {
             .lock()
             .ok()
             .and_then(|mut handle| handle.take())
+            && handle.join().is_err()
         {
-            let _ = handle.join();
+            eprintln!("AgentTerm board writer thread panicked during shutdown");
         }
     }
 

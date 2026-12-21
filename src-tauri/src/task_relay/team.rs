@@ -50,7 +50,9 @@ pub(crate) fn run_team_recorded_with_control(
     let result = run_team_with_binary(ledger, ticket, plan, store, binary, reply, execute);
     if result.is_err() {
         let current = ledger.snapshot().map_err(ledger_error)?;
-        let _ = recover_after_failure(ledger, ticket, &current);
+        if let Err(error) = recover_after_failure(ledger, ticket, &current) {
+            eprintln!("AgentTerm team recovery failed: {error}");
+        }
     }
     result
 }
@@ -226,7 +228,9 @@ pub(super) fn run_team_with_binary(
         };
         if let Err(error) = store.record(start_event) {
             let latest = ledger.snapshot().map_err(ledger_error)?;
-            let _ = phase(ledger, ticket, &latest, Phase::RecoveryRequired);
+            if phase(ledger, ticket, &latest, Phase::RecoveryRequired).is_err() {
+                eprintln!("AgentTerm team start failed to record recovery phase");
+            }
             return Err(RelayError::Document(error));
         }
         let event_id = format!("{dispatch}:start");
