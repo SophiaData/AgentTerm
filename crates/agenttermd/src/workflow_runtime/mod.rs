@@ -141,11 +141,7 @@ pub(crate) fn start_coder_run(
         pid,
         start_ts,
     ) {
-        let _ = service.pause_running_workflow(
-            context.run_id.clone(),
-            context.lease_epoch,
-            "LEASE_ATTACH_FAILED".into(),
-        );
+        pause(&context, context.lease_epoch, "LEASE_ATTACH_FAILED");
         let _ = fs::remove_file(&spawned.stderr_path);
         return Err(error);
     }
@@ -201,11 +197,16 @@ pub(crate) fn handle_thread_start_failure(
         // Only a confirmed stop makes the log disposable: when the child may
         // still be writing the stderr file stays for diagnosis.
         let _ = fs::remove_file(stderr_path);
-        let _ = service.pause_running_workflow(
+        if let Err(error) = service.pause_running_workflow(
             run_id.to_owned(),
             lease_epoch,
             "CODER_THREAD_START_FAILED".into(),
-        );
+        ) {
+            eprintln!(
+                "AgentTerm internal pause skipped (CODER_THREAD_START_FAILED): {}",
+                error.code
+            );
+        }
         return protocol::error(
             "INTERNAL",
             format!("无法启动 Coder 监控线程：{error}"),
@@ -283,8 +284,14 @@ fn fail_start(
     lease_epoch: u64,
     reason: &str,
 ) -> RpcError {
-    let _ =
-        service.pause_running_workflow(run.id.clone(), lease_epoch, "CODER_START_FAILED".into());
+    if let Err(error) =
+        service.pause_running_workflow(run.id.clone(), lease_epoch, "CODER_START_FAILED".into())
+    {
+        eprintln!(
+            "AgentTerm internal pause skipped (CODER_START_FAILED): {}",
+            error.code
+        );
+    }
     protocol::error(
         "CODER_START_FAILED",
         format!("无法启动 Coder：{reason}"),

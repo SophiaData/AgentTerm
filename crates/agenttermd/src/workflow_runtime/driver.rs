@@ -206,9 +206,12 @@ pub(super) fn drive_run(
         }
         if status.success() && rate_limit_attempts > 0 {
             rate_limit_attempts = 0;
-            let _ = context
+            if let Err(error) = context
                 .service
-                .clear_provider_rate_limit(provider_label("coder"));
+                .clear_provider_rate_limit(provider_label("coder"))
+            {
+                eprintln!("AgentTerm coder rate-limit clear failed: {}", error.code);
+            }
         }
         if let Err(error) = context.service.assert_running_worktree_lease(
             context.worktree_id.clone(),
@@ -394,9 +397,12 @@ fn run_reviewer_loop(
         };
         if status.success() && reviewer_rate_limit_attempts > 0 {
             reviewer_rate_limit_attempts = 0;
-            let _ = context
+            if let Err(error) = context
                 .service
-                .clear_provider_rate_limit(provider_label("reviewer"));
+                .clear_provider_rate_limit(provider_label("reviewer"))
+            {
+                eprintln!("AgentTerm reviewer rate-limit clear failed: {}", error.code);
+            }
         }
         if !status.success()
             && let Some((http_status, quota)) = detect_rate_limit(&stderr)
