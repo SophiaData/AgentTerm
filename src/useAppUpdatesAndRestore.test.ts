@@ -302,10 +302,16 @@ describe("useAppUpdatesAndRestore updates", () => {
     expect(result.current.checkingUpdate).toBe(false);
   });
   it("surfaces a download error without recording a prepared update", async () => {
+    const status = availableStatus();
     invoke.mockRejectedValueOnce(new Error("download failed"));
     const { result } = renderHook(() => useAppUpdatesAndRestore(makeDeps()));
     await act(async () => {
-      await result.current.handleDownloadUpdateOnly(availableStatus());
+      await result.current.handleDownloadUpdateOnly(status);
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith("download_update", {
+      downloadUrl: status.downloadUrl,
+      latestVersion: "0.2.0",
     });
     expect(result.current.updateNotice).toEqual({
       kind: "status",
@@ -316,10 +322,17 @@ describe("useAppUpdatesAndRestore updates", () => {
   });
 
   it("surfaces an install error as an error notice", async () => {
+    const status = availableStatus();
     invoke.mockRejectedValueOnce(new Error("install failed"));
     const { result } = renderHook(() => useAppUpdatesAndRestore(makeDeps()));
     await act(async () => {
-      await result.current.handleInstallUpdate(availableStatus(), true);
+      await result.current.handleInstallUpdate(status, true);
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith("install_update", {
+      downloadUrl: status.downloadUrl,
+      latestVersion: "0.2.0",
+      allowStopActive: true,
     });
     expect(result.current.updateNotice).toEqual({
       kind: "status",
@@ -345,6 +358,13 @@ describe("useAppUpdatesAndRestore updates", () => {
     await act(async () => {
       await result.current.triggerPreparedInstall();
     });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith("get_update_activity");
+    expect(invoke).not.toHaveBeenCalledWith(
+      "install_update",
+      expect.anything(),
+    );
+    expect(result.current.preparedUpdate).toEqual(prepared);
     expect(result.current.updateNotice).toEqual({
       kind: "status",
       text: "activity failed",
@@ -369,6 +389,8 @@ describe("useAppUpdatesAndRestore updates", () => {
       useAppUpdatesAndRestore(
         makeDeps({
           recovery: snapshot([restorable, second]),
+          // Suppress the automatic restore effect so only the explicit call
+          // below drives the two starts.
           recoveryLoading: true,
           startSession,
           consumeRecoverySession,
@@ -391,6 +413,32 @@ describe("useAppUpdatesAndRestore updates", () => {
     });
     expect(consumeRecoverySession).toHaveBeenCalledTimes(1);
     expect(consumeRecoverySession).toHaveBeenCalledWith("recover-2");
+    expect(result.current.restoringUpdates).toBe(false);
+  });
+
+  it("resets restoringUpdates when a restored session start rejects", async () => {
+    const startSession = vi.fn(async (): Promise<string | null> => {
+      throw new Error("restore failed");
+    });
+    const { result } = renderHook(() =>
+      useAppUpdatesAndRestore(
+        makeDeps({
+          recovery: snapshot([restorable]),
+          recoveryLoading: true,
+          startSession,
+        }),
+      ),
+    );
+    let caught: unknown;
+    await act(async () => {
+      try {
+        await result.current.restoreAllSessions();
+      } catch (error: unknown) {
+        caught = error;
+      }
+    });
+    expect((caught as Error).message).toBe("restore failed");
+    expect(startSession).toHaveBeenCalledTimes(1);
     expect(result.current.restoringUpdates).toBe(false);
   });
 
