@@ -842,6 +842,15 @@ fn acp_notification_failure_warnings_are_throttled() {
     assert!(third.contains("1 similar failures suppressed"), "{third}");
 }
 
+/// Terminates an ACP handle when a test ends, including on assertion failure.
+struct AcpStopGuard<'a>(&'a super::AcpSessionHandle);
+
+impl Drop for AcpStopGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.terminate();
+    }
+}
+
 #[test]
 fn explicit_stop_reason_survives_the_acp_exit_watcher() {
     use std::sync::mpsc;
@@ -884,6 +893,7 @@ fn explicit_stop_reason_survives_the_acp_exit_watcher() {
         },
     )
     .unwrap();
+    let _stop_guard = AcpStopGuard(&handle);
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut ready = false;
     while Instant::now() < deadline {
@@ -900,7 +910,7 @@ fn explicit_stop_reason_survives_the_acp_exit_watcher() {
         let _ = reason_rx.recv_timeout(Duration::from_secs(5));
         panic!("the hold fixture never completed its handshake");
     }
-    handle.request_stop("已停止");
+    assert!(handle.request_stop("已停止"));
     handle.terminate().unwrap();
     let reason = reason_rx
         .recv_timeout(Duration::from_secs(10))
@@ -924,4 +934,60 @@ fn emit_warning_recovers_a_poisoned_throttle_lock() {
         state.record_failure(std::time::Instant::now()).is_none(),
         "the poisoned throttle should still have recorded the warning"
     );
+}
+
+#[test]
+fn failed_acp_terminate_rolls_back_the_stop_reason() {
+    let dummy_child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+        .args(if cfg!(windows) {
+            &["/C", "exit 0"][..]
+        } else {
+            &[]
+        })
+        .spawn()
+        .unwrap();
+    let (tx, _rx) = std::sync::mpsc::sync_channel(4);
+    let handle = super::AcpSessionHandle {
+        info: crate::sessions::SessionInfo {
+            id: "acp-stop-rollback".into(),
+            tool_id: "dsh".into(),
+            tool_name: "DeepSeek Harness".into(),
+            project_path: r"E:\AgentTerm".into(),
+            title: None,
+            cli_session_id: Some("sess_rollback".into()),
+        },
+        #[cfg(unix)]
+        pgid: None,
+        #[cfg(windows)]
+        job: None,
+        child: std::sync::Arc::new(std::sync::Mutex::new(dummy_child)),
+        writer: AcpWriter::from_channel(tx),
+        state: std::sync::Arc::new(std::sync::Mutex::new(AcpState::new(
+            "dsh",
+            "E:\\AgentTerm",
+            None,
+            None,
+        ))),
+        closed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        emit_warning: std::sync::Mutex::new(super::AcpEmitWarningThrottle::default()),
+        stop_reason: std::sync::Arc::new(std::sync::Mutex::new(None)),
+    };
+    let child = std::sync::Arc::clone(&handle.child);
+    let _ = std::thread::spawn(move || {
+        let _guard = child.lock().unwrap();
+        panic!("poison the ACP child handle");
+    })
+    .join();
+    assert!(handle.child.is_poisoned());
+    assert!(handle.terminate_with_reason("已停止").is_err());
+    assert!(handle.stop_reason.lock().unwrap().is_none());
+    assert!(handle.request_stop("已停止"));
+    assert!(!handle.request_stop("应用退出"));
+    handle.clear_stop_reason();
+    assert!(handle.request_stop("应用退出"));
+    let mut child = handle
+        .child
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _ = child.wait();
 }

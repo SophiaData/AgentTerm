@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新于 2026-12-21。`main` 已合入 [PR #166](https://github.com/SophiaData/AgentTerm/pull/166)（`dfbae353f6103e7ab1f0edc9a361b647832b0ddf`），第八批收口 Part 9 遗留的 4 处中危与复审发现，见 [Part 10 交接](handoffs/task-36.md)。第九批清偿 TD-4 会话停止/退出与绑定竞态、TD-5 面板冗余拷贝，并收口 [PR #166](https://github.com/SophiaData/AgentTerm/pull/166) 复审遗留，见 [Part 11 交接](handoffs/task-37.md)。过程记录写入 [任务日志](task-log/2026-12.md)，代码与验收证据写入 [测试记录](testing.md)。
+> 更新于 2026-12-22。`main` 已合入 [PR #167](https://github.com/SophiaData/AgentTerm/pull/167)（`53c82a745a12b5f05d1569d2a25fe1c38c1f346b`），第九批清偿 TD-4 会话停止/退出与绑定竞态、TD-5 面板冗余拷贝，见 [Part 11 交接](handoffs/task-37.md)。第十批根治 `task_commands` 测试夹具的 `LockUnavailable` 碰撞，补齐 ACP `stop_reason` 失败回滚与 ACP 分支回归，见 [Part 12 交接](handoffs/task-38.md)。过程记录写入 [任务日志](task-log/2026-12.md)，代码与验收证据写入 [测试记录](testing.md)。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -36,7 +36,8 @@
 | v2.5 第六批           | 已合入     | PR #164（`3e90093`）按场景组织工作流测试并加固 Autopilot 与 Worktree 临时目录夹具                              |
 | v2.5 第七批           | 已合入     | PR #165（`f938d0e`）审计 105 处生产路径，处理 27 处高危和 13 处中危，余 4 处中危待办、61 处低危保留            |
 | v2.5 第八批           | 已合入     | PR #166（`dfbae35`）收口剩余中危、保留 team 恢复主错误并加固版本探针回归                                       |
-| v2.5 第九批           | 复审前     | Part 11 清偿 TD-4 会话停止/退出与绑定竞态、TD-5 面板冗余拷贝并加固测试夹具守卫                                 |
+| v2.5 第九批           | 已合入     | PR #167（`53c82a7`）清偿 TD-4 会话停止/退出与绑定竞态、TD-5 面板冗余拷贝并加固测试夹具守卫                     |
+| v2.5 第十批           | 复审前     | Part 12 根治 `task_commands` 测试夹具锁碰撞，补齐 ACP `stop_reason` 失败回滚与 ACP 分支回归                    |
 
 产品工作使用 `P-xx`，基础设施切片使用 `I-xx`，避免一个编号对应两项能力。
 
@@ -81,7 +82,7 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 
 **在真实桌面采集 React Profiler 性能基准，作为下一阶段核心目标。**
 
-TD-4 / TD-5 已在 [Part 11 交接](handoffs/task-37.md) 收口；性能基准需要真实桌面手工采样，尚未采集，下一步以真实桌面数据确定性能优化目标。
+TD-4 / TD-5 已在 [Part 11 交接](handoffs/task-37.md) 收口，第十批的 CI 稳定性与 ACP 回滚见 [Part 12 交接](handoffs/task-38.md)；性能基准需要真实桌面手工采样，尚未采集，下一步以真实桌面数据确定性能优化目标。
 
 ## 历史入口
 
