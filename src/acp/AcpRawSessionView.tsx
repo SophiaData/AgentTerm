@@ -51,26 +51,61 @@ export default function AcpRawSessionView({
   const [error, setError] = useState<string | null>(null);
   const version = useRef(0);
   const input = useRef<HTMLTextAreaElement | null>(null);
+  const callbacks = useRef({
+    onConnection,
+    onExit,
+    onOutputActivity,
+    onUserInput,
+  });
+  callbacks.current = { onConnection, onExit, onOutputActivity, onUserInput };
 
   useEffect(() => {
     let disposed = false;
     version.current = 0;
     setSnapshot(initialSnapshot());
     setError(null);
-    onConnection(session.id, "connecting", null);
+    callbacks.current.onConnection(session.id, "connecting", null);
     let stopState: (() => void) | undefined;
     let stopExit: (() => void) | undefined;
     let exitNotified = false;
+    let pending: AcpSnapshot | null = null;
+    let flushTimer: number | undefined;
+    const flush = () => {
+      flushTimer = undefined;
+      const next = pending;
+      pending = null;
+      if (!next || disposed) return;
+      setSnapshot(next);
+      callbacks.current.onConnection(
+        session.id,
+        next.phase,
+        next.error ?? null,
+      );
+      if (next.phase === "exited" && !exitNotified) {
+        exitNotified = true;
+        callbacks.current.onExit(session.id, next.exitReason ?? "ACP 已退出");
+      }
+      if (next.version > 1) {
+        callbacks.current.onOutputActivity?.(session.id, "acp-raw-update");
+      }
+    };
+    // Raw snapshots can arrive per streaming chunk; paint at most every 120 ms
+    // and always flush the terminal state immediately.
     const apply = (next: AcpSnapshot) => {
       if (disposed || next.version < version.current) return;
       version.current = next.version;
-      setSnapshot(next);
-      onConnection(session.id, next.phase, next.error ?? null);
-      if (next.phase === "exited" && !exitNotified) {
-        exitNotified = true;
-        onExit(session.id, next.exitReason ?? "ACP 已退出");
+      pending = next;
+      if (next.phase === "exited" || next.phase === "error") {
+        if (flushTimer !== undefined) {
+          window.clearTimeout(flushTimer);
+          flushTimer = undefined;
+        }
+        flush();
+        return;
       }
-      if (next.version > 1) onOutputActivity?.(session.id, "acp-raw-update");
+      if (flushTimer === undefined) {
+        flushTimer = window.setTimeout(flush, 120);
+      }
     };
     void (async () => {
       try {
@@ -79,7 +114,7 @@ export default function AcpRawSessionView({
           (event) => {
             if (!disposed && !exitNotified) {
               exitNotified = true;
-              onExit(session.id, event.payload.reason);
+              callbacks.current.onExit(session.id, event.payload.reason);
             }
           },
         );
@@ -105,22 +140,23 @@ export default function AcpRawSessionView({
         if (disposed) return;
         const message = errorText(reason);
         setError(message);
-        onConnection(session.id, "error", message);
+        callbacks.current.onConnection(session.id, "error", message);
       }
     })();
     return () => {
       disposed = true;
+      if (flushTimer !== undefined) window.clearTimeout(flushTimer);
       stopState?.();
       stopExit?.();
     };
-  }, [onConnection, onExit, onOutputActivity, session.id]);
+  }, [session.id]);
 
   const raw = useMemo(() => JSON.stringify(snapshot, null, 2), [snapshot]);
   const send = async () => {
     const text = draft.trim();
     if (!text || !running || busy || snapshot.busy) return;
     setError(null);
-    onUserInput?.(session.id);
+    callbacks.current.onUserInput?.(session.id);
     try {
       await invoke("acp_send_prompt", { sessionId: session.id, text });
       setDraft("");

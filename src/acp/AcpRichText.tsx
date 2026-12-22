@@ -544,6 +544,59 @@ export function extractToolDiff(
   return null;
 }
 
+const HIGHLIGHT_LANGUAGES = new Set([
+  "ts",
+  "tsx",
+  "typescript",
+  "js",
+  "jsx",
+  "javascript",
+  "json",
+  "rs",
+  "rust",
+  "py",
+  "python",
+  "sh",
+  "bash",
+  "zsh",
+  "shell",
+  "css",
+  "html",
+  "xml",
+  "yaml",
+  "yml",
+  "toml",
+]);
+
+const CODE_TOKEN_PATTERN =
+  /(\/\/[^\n]*|#[^\n]*)|("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`)|(\b\d+(?:\.\d+)?\b)|(\b(?:const|let|var|function|return|if|else|for|while|match|struct|enum|impl|fn|pub|use|mod|import|export|from|async|await|try|catch|throw|new|class|extends|typeof|instanceof|interface|type|def|elif|in|not|and|or|None|True|False|true|false|null|undefined|self|this|package|func|go|defer|select|switch|case|break|continue|default|yield)\b)/g;
+
+/** Lightweight token colouring for fenced code; never evaluates the text. */
+function highlightCode(content: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  let last = 0;
+  let key = 0;
+  for (const match of content.matchAll(CODE_TOKEN_PATTERN)) {
+    const index = match.index ?? 0;
+    if (index > last) nodes.push(content.slice(last, index));
+    const className = match[1]
+      ? "acp-tok-comment"
+      : match[2]
+        ? "acp-tok-string"
+        : match[3]
+          ? "acp-tok-number"
+          : "acp-tok-keyword";
+    nodes.push(
+      <span key={`tok-${key++}`} className={className}>
+        {match[0]}
+      </span>,
+    );
+    last = index + match[0].length;
+  }
+  if (last < content.length) nodes.push(content.slice(last));
+  return nodes;
+}
+
 const AcpRichText = memo(function AcpRichText({ text }: { text: string }) {
   const segments = splitCodeFences(text);
   return (
@@ -560,7 +613,11 @@ const AcpRichText = memo(function AcpRichText({ text }: { text: string }) {
               <AcpDiffBlock lines={segment.content.split("\n")} />
             ) : (
               <pre className="acp-code-pre">
-                <code>{segment.content}</code>
+                <code>
+                  {HIGHLIGHT_LANGUAGES.has(segment.lang.toLowerCase())
+                    ? highlightCode(segment.content)
+                    : segment.content}
+                </code>
               </pre>
             )}
           </div>

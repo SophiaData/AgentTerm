@@ -72,21 +72,12 @@ describe("SessionTabStrip", () => {
     expect(tabs[0].getAttribute("aria-selected")).toBe("false");
   });
 
-  it("closes a tab from its close button or the Delete/Backspace keys", () => {
+  it("closes a tab from its close button or Cmd/Ctrl+W, never from bare Backspace", () => {
     const onRequestClose = vi.fn();
     render(<SessionTabStrip {...makeProps({ onRequestClose })} />);
     const tabs = screen.getAllByRole("tab");
     fireEvent.click(screen.getByRole("button", { name: "关闭 Codex · s-2" }));
     expect(onRequestClose).toHaveBeenCalledWith(makeSession("s-2"));
-    onRequestClose.mockClear();
-    const deleteEvent = new KeyboardEvent("keydown", {
-      key: "Delete",
-      bubbles: true,
-      cancelable: true,
-    });
-    tabs[0].dispatchEvent(deleteEvent);
-    expect(deleteEvent.defaultPrevented).toBe(true);
-    expect(onRequestClose).toHaveBeenCalledWith(makeSession("s-1"));
     onRequestClose.mockClear();
     const backspaceEvent = new KeyboardEvent("keydown", {
       key: "Backspace",
@@ -94,7 +85,25 @@ describe("SessionTabStrip", () => {
       cancelable: true,
     });
     tabs[1].dispatchEvent(backspaceEvent);
-    expect(backspaceEvent.defaultPrevented).toBe(true);
+    expect(backspaceEvent.defaultPrevented).toBe(false);
+    expect(onRequestClose).not.toHaveBeenCalled();
+    const closeEvent = new KeyboardEvent("keydown", {
+      key: "w",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    tabs[0].dispatchEvent(closeEvent);
+    expect(closeEvent.defaultPrevented).toBe(true);
+    expect(onRequestClose).toHaveBeenCalledWith(makeSession("s-1"));
+    onRequestClose.mockClear();
+    const commandEvent = new KeyboardEvent("keydown", {
+      key: "W",
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    tabs[1].dispatchEvent(commandEvent);
     expect(onRequestClose).toHaveBeenCalledWith(makeSession("s-2"));
   });
 

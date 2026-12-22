@@ -279,7 +279,7 @@ describe("App interactions", () => {
     expect(
       screen.queryByRole("complementary", { name: "右侧审阅抽屉" }),
     ).toBeNull();
-    await user.keyboard("d");
+    await user.keyboard("{Control>}{Shift>}d{/Shift}{/Control}");
     expect(
       screen.getByRole("complementary", { name: "右侧审阅抽屉" }),
     ).toBeTruthy();
@@ -302,7 +302,7 @@ describe("App interactions", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByRole("button", { name: "Worktree Diff" }));
+    await user.click(screen.getByRole("button", { name: "差异" }));
     expect(
       screen.getByRole("complementary", { name: "Worktree 审阅" }),
     ).toBeTruthy();

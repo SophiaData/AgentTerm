@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ConnectionPhase } from "../terminal/sessionTransport";
 import type { SessionExit, SessionInfo } from "../terminal/types";
 import AcpComposer from "./AcpComposer";
+import { ElapsedTimer } from "../shared/liveIndicators";
 import AcpRichText, {
   AcpCopyButton,
   AcpDiffBlock,
@@ -36,6 +37,9 @@ type Props = {
 
 type CancelIntent = { sessionId: string; turnId: number; atMs: number };
 const CANCEL_WAIT_MS = 10_000;
+
+const VIRTUAL_FEED_THRESHOLD = 80;
+const VIRTUAL_FEED_OVERSCAN = 6;
 
 function toolStatusLabel(status: string): string {
   switch (status) {
@@ -379,7 +383,11 @@ export default function AcpSessionView({
   const [actionError, setActionError] = useState<string | null>(null);
   const [respondingPerm, setRespondingPerm] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
-  const [elapsedSec, setElapsedSec] = useState(0);
+  const [viewport, setViewport] = useState({
+    scrollTop: 0,
+    height: 0,
+    total: 0,
+  });
   const [cancelIntent, setCancelIntent] = useState<CancelIntent | null>(null);
   const [expiredCancel, setExpiredCancel] = useState<string | null>(null);
   const cancelIntentRef = useRef<CancelIntent | null>(null);
@@ -704,19 +712,6 @@ export default function AcpSessionView({
   );
 
   useEffect(() => {
-    if (!snapshot.busy || !running) {
-      setElapsedSec(0);
-      return;
-    }
-    const startedAt = Date.now();
-    setElapsedSec(0);
-    const timer = window.setInterval(() => {
-      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [snapshot.busy, running]);
-
-  useEffect(() => {
     const perm = snapshot.pendingPermission;
     if (
       !visible ||
@@ -795,6 +790,29 @@ export default function AcpSessionView({
     [session.projectPath],
   );
   const feedEntries = useMemo(() => resolveFeedEntries(snapshot), [snapshot]);
+  // Windowing: long conversations render only the rows near the viewport.
+  // Short feeds (and the zero-height jsdom test surface) render everything.
+  const virtualizeFeed =
+    feedEntries.length > VIRTUAL_FEED_THRESHOLD && viewport.height > 0;
+  const rowHeight = virtualizeFeed
+    ? Math.max(40, viewport.total / feedEntries.length)
+    : 0;
+  const windowStart = virtualizeFeed
+    ? Math.max(
+        0,
+        Math.floor(viewport.scrollTop / rowHeight) - VIRTUAL_FEED_OVERSCAN,
+      )
+    : 0;
+  const windowEnd = virtualizeFeed
+    ? Math.min(
+        feedEntries.length,
+        Math.ceil((viewport.scrollTop + viewport.height) / rowHeight) +
+          VIRTUAL_FEED_OVERSCAN,
+      )
+    : feedEntries.length;
+  const renderedEntries = virtualizeFeed
+    ? feedEntries.slice(windowStart, windowEnd)
+    : feedEntries;
   const lastAssistantText = useMemo(() => {
     for (let i = snapshot.messages.length - 1; i >= 0; i -= 1) {
       if (snapshot.messages[i].role === "assistant") {
@@ -934,11 +952,10 @@ export default function AcpSessionView({
           <span className="acp-status-text" role="status">
             {statusText}
           </span>
-          {snapshot.busy && running && elapsedSec > 0 ? (
-            <span className="acp-turn-timer" aria-label="本轮已耗时">
-              {elapsedSec}s
-            </span>
-          ) : null}
+          <ElapsedTimer
+            active={snapshot.busy && running}
+            className="acp-turn-timer"
+          />
         </div>
         <div className="terminal-actions">
           <span className="acp-workspace-chip" title={session.projectPath}>
@@ -972,6 +989,11 @@ export default function AcpSessionView({
           aria-live="polite"
           onScroll={(event) => {
             const el = event.currentTarget;
+            setViewport({
+              scrollTop: el.scrollTop,
+              height: el.clientHeight,
+              total: el.scrollHeight,
+            });
             const nearBottom =
               el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
             if (nearBottom) {
@@ -1013,9 +1035,6 @@ export default function AcpSessionView({
                   <p className="acp-welcome-copy">
                     直接在下方描述需求，模型可读取、检索与修改当前项目文件。
                   </p>
-                  <div className="acp-welcome-path" title={session.projectPath}>
-                    工作目录：{session.projectPath}
-                  </div>
                   <div className="acp-welcome-hints">
                     <span>
                       <kbd>/</kbd> 斜杠命令
@@ -1035,8 +1054,16 @@ export default function AcpSessionView({
             </div>
           ) : null}
 
-          {feedEntries.map((entry, entryIdx) =>
-            entry.kind === "tool" ? (
+          {virtualizeFeed && windowStart > 0 ? (
+            <div
+              className="acp-feed-spacer"
+              aria-hidden="true"
+              style={{ height: windowStart * rowHeight }}
+            />
+          ) : null}
+          {renderedEntries.map((entry, offset) => {
+            const entryIdx = windowStart + offset;
+            return entry.kind === "tool" ? (
               <AcpToolCard key={`tool-${entry.item.id}`} call={entry.item} />
             ) : (
               <AcpMessageRow
@@ -1049,8 +1076,15 @@ export default function AcpSessionView({
                   entryIdx === feedEntries.length - 1
                 }
               />
-            ),
-          )}
+            );
+          })}
+          {virtualizeFeed && windowEnd < feedEntries.length ? (
+            <div
+              className="acp-feed-spacer"
+              aria-hidden="true"
+              style={{ height: (feedEntries.length - windowEnd) * rowHeight }}
+            />
+          ) : null}
         </div>
 
         {!atBottom ? (

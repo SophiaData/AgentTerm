@@ -65,12 +65,12 @@ describe("AppShell v2", () => {
       screen
         .getByRole("button", { name: "收起上下文侧栏" })
         .getAttribute("title"),
-    ).toBe("C · 切换上下文侧栏");
+    ).toBe("Ctrl+B · 切换上下文侧栏");
     expect(
       screen
         .getByRole("button", { name: "打开右侧抽屉" })
         .getAttribute("title"),
-    ).toBe("D · 切换右侧抽屉");
+    ).toBe("Ctrl+Shift+D · 切换右侧抽屉");
     expect(screen.getByText("2 个活跃会话")).toBeTruthy();
     expect(screen.getByText("Runtime 在线")).toBeTruthy();
   });
@@ -95,7 +95,7 @@ describe("AppShell v2", () => {
     expect(props.commands[0].detail).toBe("切换一级空间");
   });
 
-  it("does not trigger single-key shortcuts during IME composition or text input", () => {
+  it("toggles the sidebar and drawer only with command-modified shortcuts, never bare letters", () => {
     const onToggleSidebar = vi.fn();
     const onToggleRightDrawer = vi.fn();
     renderShell({
@@ -104,21 +104,22 @@ describe("AppShell v2", () => {
       children: <input aria-label="测试输入" />,
     });
 
-    fireEvent.keyDown(window, {
-      key: "c",
-      isComposing: true,
-    });
+    fireEvent.keyDown(window, { key: "b", ctrlKey: true, isComposing: true });
     fireEvent.keyDown(window, {
       key: "d",
+      ctrlKey: true,
+      shiftKey: true,
       keyCode: 229,
     });
     fireEvent.keyDown(screen.getByLabelText("测试输入"), { key: "c" });
     fireEvent.keyDown(screen.getByLabelText("测试输入"), { key: "d" });
+    fireEvent.keyDown(window, { key: "c" });
+    fireEvent.keyDown(window, { key: "d" });
     expect(onToggleSidebar).not.toHaveBeenCalled();
     expect(onToggleRightDrawer).not.toHaveBeenCalled();
 
-    fireEvent.keyDown(window, { key: "c" });
-    fireEvent.keyDown(window, { key: "d" });
+    fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "d", ctrlKey: true, shiftKey: true });
     expect(onToggleSidebar).toHaveBeenCalledTimes(1);
     expect(onToggleRightDrawer).toHaveBeenCalledTimes(1);
   });
@@ -129,7 +130,7 @@ describe("AppShell v2", () => {
     renderShell({ onThemeChange });
     fireEvent.keyDown(window, { key: "j", ctrlKey: true });
     expect(
-      await screen.findByRole("dialog", { name: "Ask Orchestrator" }),
+      await screen.findByRole("dialog", { name: "编排助手" }),
     ).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "关闭命令面板" }));
     await user.click(
@@ -164,7 +165,7 @@ describe("AppShell v2", () => {
 
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     expect(
-      await screen.findByRole("dialog", { name: "Command Palette" }),
+      await screen.findByRole("dialog", { name: "命令面板" }),
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "设置" }));
     expect(screen.getByRole("menu", { name: "设置" })).toBeTruthy();
@@ -235,5 +236,58 @@ describe("AppShell v2", () => {
     expect(
       screen.queryByRole("status", { name: "daemon 协议兼容性" }),
     ).toBeNull();
+  });
+
+  it("moves the palette highlight with the arrow keys and runs the highlighted command", async () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    renderShell({
+      commands: [
+        { id: "first", label: "第一项", detail: "动作一", run: first },
+        { id: "second", label: "第二项", detail: "动作二", run: second },
+      ],
+    });
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const input = await screen.findByLabelText("筛选命令");
+    const options = screen.getAllByRole("option");
+    expect(options[0].getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(screen.getAllByRole("option")[1].getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(first).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog", { name: "命令面板" })).toBeNull();
+  });
+
+  it("closes the theme popover on a pointer down outside of it", async () => {
+    renderShell();
+    fireEvent.click(
+      screen.getByRole("button", { name: /切换皮肤，当前：Obsidian/ }),
+    );
+    expect(screen.getByRole("menu", { name: "选择界面皮肤" })).toBeTruthy();
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole("menu", { name: "选择界面皮肤" })).toBeNull();
+  });
+
+  it("closes the narrow sidebar overlay on Escape", () => {
+    const onCloseSidebar = vi.fn();
+    renderShell({ narrowSidebar: true, sidebarOpen: true, onCloseSidebar });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onCloseSidebar).toHaveBeenCalledTimes(1);
+  });
+
+  it("resizes the sidebar width from the separator keyboard handle", () => {
+    const onSidebarWidthChange = vi.fn();
+    renderShell({ sidebarWidth: 228, onSidebarWidthChange });
+    const handle = screen.getByRole("separator", {
+      name: "调整上下文侧栏宽度",
+    });
+    expect(handle.getAttribute("aria-valuenow")).toBe("228");
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    expect(onSidebarWidthChange).toHaveBeenCalledWith(236);
   });
 });

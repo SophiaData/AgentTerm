@@ -344,4 +344,27 @@ describe("ACP message reading", () => {
       expect(mocks.writeText).toHaveBeenLastCalledWith("第一块\n"),
     );
   });
+
+  it("highlights fenced TypeScript tokens while keeping the code text", () => {
+    const view = render(
+      <AcpRichText
+        text={'```ts\nconst answer = 42; // note\nconst label = "ok";\n```'}
+      />,
+    );
+    expect(view.container.querySelector(".acp-tok-keyword")?.textContent).toBe(
+      "const",
+    );
+    expect(view.container.querySelector(".acp-tok-number")?.textContent).toBe(
+      "42",
+    );
+    expect(view.container.querySelector(".acp-tok-string")?.textContent).toBe(
+      '"ok"',
+    );
+    expect(view.container.querySelector(".acp-tok-comment")?.textContent).toBe(
+      "// note",
+    );
+    expect(
+      view.container.querySelector(".acp-code-pre")?.textContent,
+    ).toContain("answer = 42");
+  });
 });

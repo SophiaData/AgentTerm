@@ -49,7 +49,11 @@ export default function SessionTabStrip({
             title={displayPath(session.info.projectPath)}
             onClick={() => onSelectSession(session)}
             onKeyDown={(event) => {
-              if (["Delete", "Backspace"].includes(event.key)) {
+              if (
+                (event.ctrlKey || event.metaKey) &&
+                !event.altKey &&
+                event.key.toLowerCase() === "w"
+              ) {
                 event.preventDefault();
                 onRequestClose(session);
                 return;

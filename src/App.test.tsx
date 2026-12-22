@@ -51,7 +51,7 @@ describe("AgentTerm application shell", () => {
       expect(html).toContain(`${label}：`);
     }
     expect(html).toContain("Runtime 健康");
-    expect(html).toContain("Ask Orchestrator");
+    expect(html).toContain("编排助手");
     expect(html).toContain("0 个活跃会话");
     expect(html).not.toContain("任务上下文与交付");
     expect(html).not.toContain("启用任务记录");
@@ -60,7 +60,7 @@ describe("AgentTerm application shell", () => {
 
   it("keeps external sessions explicit without squeezing a task workbench into the right rail", () => {
     const html = renderToStaticMarkup(<App />);
-    expect(html).toContain("外部终端中的已有会话尚未接管");
+    expect(html).not.toContain("外部终端中的已有会话尚未接管");
     expect(html).not.toContain('aria-label="任务上下文与交付"');
     expect(html).not.toContain("任务工作台");
     expect(html).toContain('aria-label="仓库、Worktree 与 Runtime"');
