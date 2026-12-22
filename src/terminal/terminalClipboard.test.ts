@@ -198,4 +198,74 @@ describe("terminal clipboard", () => {
     expect(terminal.paste).not.toHaveBeenCalled();
     expect(terminal.focus).toHaveBeenCalledOnce();
   });
+
+  it("pastes a quoted clipboard image path when the clipboard holds no text", async () => {
+    const terminal = {
+      getSelection: vi.fn(() => ""),
+      paste: vi.fn(),
+      focus: vi.fn(),
+    };
+    const readAttachment = vi.fn(async () => ({
+      paths: ["C:\\Users\\me\\My Shots\\shot 1.png"],
+      hint: "已将剪贴板图片保存为临时 PNG 并粘贴其路径，Codex CLI 可据此读取图片。",
+    }));
+    const problem = vi.fn();
+    const clipboard = createTerminalClipboard({
+      terminal,
+      readText: vi.fn(async () => ""),
+      writeText: vi.fn(async () => {}),
+      canPaste: () => true,
+      problem,
+      readAttachment,
+    });
+    await clipboard.paste();
+    expect(readAttachment).toHaveBeenCalledOnce();
+    expect(terminal.paste).toHaveBeenCalledExactlyOnceWith(
+      '"C:\\Users\\me\\My Shots\\shot 1.png"',
+    );
+    expect(problem).toHaveBeenCalledWith(expect.stringContaining("临时 PNG"));
+    expect(terminal.focus).toHaveBeenCalledOnce();
+  });
+
+  it("pastes multiple clipboard files as individually quoted paths", async () => {
+    const terminal = {
+      getSelection: vi.fn(() => ""),
+      paste: vi.fn(),
+      focus: vi.fn(),
+    };
+    const clipboard = createTerminalClipboard({
+      terminal,
+      readText: vi.fn(async () => ""),
+      writeText: vi.fn(async () => {}),
+      canPaste: () => true,
+      problem: vi.fn(),
+      readAttachment: vi.fn(async () => ({
+        paths: ["C:\\a b\\one.png", "/tmp/two file.txt"],
+      })),
+    });
+    await clipboard.paste();
+    expect(terminal.paste).toHaveBeenCalledExactlyOnceWith(
+      '"C:\\a b\\one.png" \'/tmp/two file.txt\'',
+    );
+  });
+
+  it("reports failure when the clipboard has neither text nor an attachment", async () => {
+    const terminal = {
+      getSelection: vi.fn(() => ""),
+      paste: vi.fn(),
+      focus: vi.fn(),
+    };
+    const problem = vi.fn();
+    const clipboard = createTerminalClipboard({
+      terminal,
+      readText: vi.fn(async () => ""),
+      writeText: vi.fn(async () => {}),
+      canPaste: () => true,
+      problem,
+      readAttachment: vi.fn(async () => null),
+    });
+    await clipboard.paste();
+    expect(terminal.paste).not.toHaveBeenCalled();
+    expect(problem).toHaveBeenCalledWith(expect.stringContaining("粘贴失败"));
+  });
 });

@@ -20,19 +20,7 @@ impl AcpWriter {
         let closed = Arc::new(AtomicBool::new(false));
         let closed_worker = Arc::clone(&closed);
         std::thread::spawn(move || {
-            while let Ok(line) = rx.recv() {
-                if closed_worker.load(Ordering::SeqCst) {
-                    break;
-                }
-                if stdin.write_all(line.as_bytes()).is_err()
-                    || stdin.write_all(b"\n").is_err()
-                    || stdin.flush().is_err()
-                {
-                    closed_worker.store(true, Ordering::SeqCst);
-                    break;
-                }
-            }
-            closed_worker.store(true, Ordering::SeqCst);
+            write_queued_lines(&mut stdin, &rx, &closed_worker);
         });
         Self { tx, closed }
     }
@@ -52,4 +40,37 @@ impl AcpWriter {
     pub(super) fn block(&self) {
         self.closed.store(true, Ordering::SeqCst);
     }
+}
+
+/// Write queued JSON-RPC lines in order. `closed` only stops new `send_json`
+/// calls: frames that are already queued (notably `session/close`) are still
+/// written and flushed before the worker exits.
+pub(crate) fn write_queued_lines(
+    stdin: &mut impl Write,
+    rx: &mpsc::Receiver<String>,
+    closed: &AtomicBool,
+) {
+    fn write_line(stdin: &mut impl Write, line: &str) -> bool {
+        stdin.write_all(line.as_bytes()).is_ok()
+            && stdin.write_all(b"\n").is_ok()
+            && stdin.flush().is_ok()
+    }
+    loop {
+        let Ok(line) = rx.recv() else {
+            break;
+        };
+        if !write_line(stdin, &line) {
+            break;
+        }
+        if closed.load(Ordering::SeqCst) {
+            while let Ok(extra) = rx.try_recv() {
+                if !write_line(stdin, &extra) {
+                    closed.store(true, Ordering::SeqCst);
+                    return;
+                }
+            }
+            break;
+        }
+    }
+    closed.store(true, Ordering::SeqCst);
 }

@@ -997,3 +997,33 @@ fn failed_acp_terminate_rolls_back_the_stop_reason() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _ = child.wait();
 }
+
+#[test]
+fn writer_flushes_queued_close_frame_after_closed_is_set() {
+    // A queued session/close frame must still reach stdin even though the
+    // handle has already been marked closed by terminate().
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let closed = std::sync::atomic::AtomicBool::new(true);
+    tx.send("{\"method\":\"session/close\"}".to_string()).unwrap();
+    drop(tx);
+    let mut written: Vec<u8> = Vec::new();
+    super::writer::write_queued_lines(&mut written, &rx, &closed);
+    assert_eq!(
+        String::from_utf8(written).unwrap(),
+        "{\"method\":\"session/close\"}\n"
+    );
+}
+
+#[test]
+fn writer_drains_every_frame_enqueued_before_block() {
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let closed = std::sync::atomic::AtomicBool::new(false);
+    tx.send("first".to_string()).unwrap();
+    tx.send("second".to_string()).unwrap();
+    closed.store(true, std::sync::atomic::Ordering::SeqCst);
+    tx.send("close".to_string()).unwrap();
+    drop(tx);
+    let mut written: Vec<u8> = Vec::new();
+    super::writer::write_queued_lines(&mut written, &rx, &closed);
+    assert_eq!(String::from_utf8(written).unwrap(), "first\nsecond\nclose\n");
+}

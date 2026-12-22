@@ -16,6 +16,7 @@ pub mod task_ledger;
 mod task_process;
 pub mod task_relay;
 mod task_team;
+mod terminal_clipboard;
 mod tools;
 mod tray;
 mod updates;
@@ -78,6 +79,9 @@ pub fn run() {
             sessions::forget_session,
             sessions::rename_session,
             sessions::session_history,
+            terminal_clipboard::save_terminal_dropped_file,
+            terminal_clipboard::save_terminal_clipboard_image,
+            terminal_clipboard::read_terminal_clipboard_files,
             acp::acp_snapshot,
             acp::acp_send_prompt,
             acp::acp_cancel_turn,

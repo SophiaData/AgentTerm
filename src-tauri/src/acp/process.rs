@@ -182,7 +182,13 @@ pub(crate) fn spawn_acp_with_command(
     #[cfg(windows)]
     let job = {
         use std::os::windows::io::AsRawHandle;
-        WinJob::attach(child.as_raw_handle()).ok()
+        match WinJob::attach(child.as_raw_handle()) {
+            Ok(job) => Some(job),
+            Err(error) => {
+                eprintln!("AgentTerm 无法把 ACP 进程加入 Windows Job：{error}");
+                None
+            }
+        }
     };
     #[cfg(unix)]
     let pgid = Some(child.id() as libc::pid_t);

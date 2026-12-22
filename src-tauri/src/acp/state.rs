@@ -15,6 +15,7 @@ pub(crate) struct AcpState {
     pub(super) pending_permission_raw_id: Option<(String, Value)>,
     pub(super) queued_permissions: VecDeque<(AcpPermissionRequest, Value)>,
     next_message_seq: u64,
+    active_stream_chars: usize,
     pub(super) total_output_bytes: u64,
     pub(super) snapshot: AcpSnapshot,
 }
@@ -56,6 +57,7 @@ impl AcpState {
             pending_permission_raw_id: None,
             queued_permissions: VecDeque::new(),
             next_message_seq: 0,
+            active_stream_chars: 0,
             total_output_bytes: 0,
             snapshot: AcpSnapshot {
                 phase: AcpPhase::Connecting,
@@ -145,17 +147,22 @@ impl AcpState {
         }
         if can_append && let Some(last) = self.snapshot.messages.last_mut() {
             last.text.push_str(chunk);
-            if last.text.chars().count() > MAX_MESSAGE_CHARS {
+            let appended = chunk.chars().count();
+            self.active_stream_chars = self.active_stream_chars.saturating_add(appended);
+            if self.active_stream_chars > MAX_MESSAGE_CHARS {
                 last.text = trim_chars_tail(&last.text, MAX_MESSAGE_CHARS);
+                self.active_stream_chars = last.text.chars().count();
             }
         } else {
             self.next_message_seq = self.next_message_seq.saturating_add(1);
             let id = format!("msg-{}", self.next_message_seq);
             self.evict_oldest_message_if_full();
+            let trimmed = trim_chars_tail(chunk, MAX_MESSAGE_CHARS);
+            self.active_stream_chars = trimmed.chars().count();
             self.snapshot.messages.push(AcpMessage {
                 id: id.clone(),
                 role: role.to_string(),
-                text: trim_chars_tail(chunk, MAX_MESSAGE_CHARS),
+                text: trimmed,
             });
             self.record_timeline("message", &id);
             self.active_stream = Some((role.to_string(), key_owned));

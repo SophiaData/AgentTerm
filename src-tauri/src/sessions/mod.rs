@@ -79,6 +79,87 @@ pub struct SessionOutput {
     pub end_offset: u64,
 }
 
+/// Live PTY output is coalesced into at most one frontend event per window.
+const OUTPUT_COALESCE_WINDOW: std::time::Duration = std::time::Duration::from_millis(16);
+
+/// ACP snapshots are delivered at most once per window; only the newest is kept.
+const ACP_SNAPSHOT_COALESCE_WINDOW: std::time::Duration = std::time::Duration::from_millis(60);
+
+fn coalesce_latest<T>(
+    rx: &mpsc::Receiver<T>,
+    window: std::time::Duration,
+    mut sink: impl FnMut(T) -> bool,
+) {
+    loop {
+        let Ok(mut latest) = rx.recv() else {
+            break;
+        };
+        let deadline = std::time::Instant::now() + window;
+        let mut disconnected = false;
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match rx.recv_timeout(remaining) {
+                Ok(snapshot) => latest = snapshot,
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        if !sink(latest) {
+            break;
+        }
+        if disconnected {
+            break;
+        }
+    }
+}
+
+/// Drain output chunks and hand `sink` at most one merged event per 16 ms
+/// window. Each event carries the newest `end_offset`, so the frontend can
+/// still stitch events against snapshots without duplicating bytes.
+fn coalesce_output_events(
+    rx: &mpsc::Receiver<SessionOutput>,
+    mut sink: impl FnMut(SessionOutput) -> bool,
+) {
+    loop {
+        let Ok(first) = rx.recv() else {
+            break;
+        };
+        let mut data = first.data;
+        let mut end_offset = first.end_offset;
+        let deadline = std::time::Instant::now() + OUTPUT_COALESCE_WINDOW;
+        let mut disconnected = false;
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match rx.recv_timeout(remaining) {
+                Ok(more) => {
+                    data.push_str(&more.data);
+                    end_offset = more.end_offset;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        if !sink(SessionOutput { data, end_offset }) {
+            break;
+        }
+        if disconnected {
+            break;
+        }
+    }
+}
+
 /// Snapshot of a session's output plus whether it is still running, and the
 /// running byte offset this snapshot ends at. The offset is the shared ruler
 /// that lets the frontend stitch a snapshot together with live events without
@@ -683,7 +764,6 @@ impl SessionManager {
                 cli_session_id: cli_session_id.clone(),
             };
             let emit_id = session_id.to_string();
-            let app_emit = app.clone();
             let approval_state = self.clone();
             let approval_app = app.clone();
             let bind_id = session_id.to_string();
@@ -696,7 +776,29 @@ impl SessionManager {
             let app_exit = app.clone();
             let schedule_guard_exit = schedule_guard;
             let reservation_exit = reservation;
-            let emit_warning = Mutex::new(crate::acp::AcpEmitWarningThrottle::default());
+            let emit_warning = Arc::new(Mutex::new(crate::acp::AcpEmitWarningThrottle::default()));
+            // ACP snapshots are coalesced off the reader thread: one delivery per
+            // 60 ms window carrying only the newest snapshot, never one per chunk.
+            let (acp_emit_tx, acp_emit_rx) = mpsc::channel::<crate::acp::AcpSnapshot>();
+            let emit_app_worker = app.clone();
+            let emit_id_worker = emit_id.clone();
+            let emit_warning_worker = Arc::clone(&emit_warning);
+            std::thread::spawn(move || {
+                coalesce_latest(
+                    &acp_emit_rx,
+                    ACP_SNAPSHOT_COALESCE_WINDOW,
+                    |snapshot| {
+                        if emit_app_worker
+                            .emit(&format!("acp-state-{emit_id_worker}"), &snapshot)
+                            .is_err()
+                        {
+                            crate::acp::warn_acp_emit_failure(&emit_warning_worker);
+                        }
+                        true
+                    },
+                );
+            });
+            let acp_emit_tx = Mutex::new(acp_emit_tx);
 
             self.register_acp_session(SessionRecord {
                 id: session_id.to_string(),
@@ -719,8 +821,8 @@ impl SessionManager {
                 cli_session_id.clone(),
                 crate::acp::AcpHooks {
                     on_emit: Box::new(move |snapshot| {
-                        if app_emit.emit(&format!("acp-state-{emit_id}"), snapshot).is_err() {
-                            crate::acp::warn_acp_emit_failure(&emit_warning);
+                        if let Ok(tx) = acp_emit_tx.lock() {
+                            let _ = tx.send(snapshot.clone());
                         }
                         if snapshot.pending_permission.is_some() {
                             crate::acp::start_mobile_approval_poller(
@@ -768,6 +870,7 @@ impl SessionManager {
                                 "AgentTerm could not persist ACP session end for {exit_id}: {error}"
                             );
                         }
+                        let _ = crate::daemon_client::unregister_live_session(&exit_id);
                         if app_exit
                             .emit(
                                 &format!("session-exit-{exit_id}"),
@@ -873,14 +976,23 @@ impl SessionManager {
         // `pump_reader` so tests can drive the real path with controlled input.
         std::thread::spawn(move || {
             let mut reader = reader;
-            let mut sink = |event: SessionOutput| {
-                app_output
-                    .emit(&format!("session-output-{output_id}"), event)
-                    .is_ok()
-            };
+            let (output_tx, output_rx) = mpsc::channel::<SessionOutput>();
+            let emitter = std::thread::spawn(move || {
+                coalesce_output_events(&output_rx, |event| {
+                    app_output
+                        .emit(&format!("session-output-{output_id}"), event)
+                        .is_ok()
+                });
+            });
+            let mut sink = |event: SessionOutput| output_tx.send(event).is_ok();
             pump_reader(&mut *reader, &buffer, &archived_reader, &mut sink);
-            // Signal the watcher that we have drained the PTY, so it archives a
-            // snapshot that includes every byte written before exit (#9).
+            drop(sink);
+            drop(output_tx);
+            if emitter.join().is_err() {
+                eprintln!("AgentTerm terminal output emitter panicked");
+            }
+            // Signal the watcher only after the emitter has flushed the last
+            // coalesced chunk, so the archived snapshot covers every byte (#9).
             if let Ok(mut done) = read_done_reader.0.lock() {
                 *done = true;
                 read_done_reader.1.notify_all();
@@ -937,8 +1049,9 @@ impl SessionManager {
                         }
                     }
                     // Lock the output buffer before marking the session archived.
-                    // `pump_reader` holds this lock through live delivery, so the
-                    // snapshot and the last emitted chunk cannot diverge (#19).
+                    // `pump_reader` updates the buffer under this same lock and the
+                    // reader signals read_done only after the emitter has flushed,
+                    // so the snapshot and the last emitted chunk cannot diverge (#19).
                     let mut archived_bytes = None;
                     if let Ok(mut sessions_guard) = sessions.lock()
                         && let Some(session) = sessions_guard.get(&exit_id)
@@ -988,6 +1101,7 @@ impl SessionManager {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             };
 
+            let _ = crate::daemon_client::unregister_live_session(&exit_id);
             if app_exit
                 .emit(
                     &format!("session-exit-{exit_id}"),
@@ -1510,7 +1624,7 @@ pub fn start_session(
                 if let Err(error) = crate::daemon_client::register_live_session(
                     &info.id,
                     &info.tool_id,
-                    worktree_id.as_deref(),
+                    Some(project_path.as_str()),
                     info.title.as_deref(),
                 ) {
                     eprintln!("AgentTerm could not register session with agenttermd: {error}");
@@ -2297,6 +2411,95 @@ mod tests {
         assert_eq!(events, "你好");
         assert!(!events.contains('\u{FFFD}'));
     }
+    #[test]
+    fn output_events_are_coalesced_within_the_same_16ms_window() {
+        let (tx, rx) = std::sync::mpsc::channel::<super::SessionOutput>();
+        let producer = std::thread::spawn(move || {
+            tx.send(super::SessionOutput { data: "abc".to_string(), end_offset: 3 })
+                .unwrap();
+            tx.send(super::SessionOutput { data: "def".to_string(), end_offset: 6 })
+                .unwrap();
+        });
+        let mut events = Vec::new();
+        super::coalesce_output_events(&rx, |event| {
+            events.push(event);
+            true
+        });
+        producer.join().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].data, "abcdef");
+        assert_eq!(events[0].end_offset, 6);
+    }
+
+    #[test]
+    fn output_events_in_separate_windows_are_emitted_separately() {
+        let (tx, rx) = std::sync::mpsc::channel::<super::SessionOutput>();
+        let producer = std::thread::spawn(move || {
+            tx.send(super::SessionOutput { data: "first".to_string(), end_offset: 5 })
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(40));
+            tx.send(super::SessionOutput { data: "second".to_string(), end_offset: 11 })
+                .unwrap();
+        });
+        let mut events = Vec::new();
+        super::coalesce_output_events(&rx, |event| {
+            events.push(event);
+            true
+        });
+        producer.join().unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].data, "first");
+        assert_eq!(events[1].data, "second");
+        assert_eq!(events[1].end_offset, 11);
+    }
+
+    #[test]
+    fn output_emitter_stops_when_the_sink_rejects_an_event() {
+        let (tx, rx) = std::sync::mpsc::channel::<super::SessionOutput>();
+        tx.send(super::SessionOutput { data: "one".to_string(), end_offset: 3 })
+            .unwrap();
+        tx.send(super::SessionOutput { data: "two".to_string(), end_offset: 6 })
+            .unwrap();
+        let mut seen = 0;
+        super::coalesce_output_events(&rx, |_event| {
+            seen += 1;
+            false
+        });
+        assert_eq!(seen, 1);
+    }
+    #[test]
+    fn acp_snapshot_coalescing_keeps_only_the_latest_snapshot() {
+        let (tx, rx) = std::sync::mpsc::channel::<u64>();
+        let producer = std::thread::spawn(move || {
+            for value in 1..=5u64 {
+                tx.send(value).unwrap();
+            }
+        });
+        let mut seen = Vec::new();
+        super::coalesce_latest(&rx, Duration::from_millis(30), |value| {
+            seen.push(value);
+            true
+        });
+        producer.join().unwrap();
+        assert_eq!(seen, vec![5]);
+    }
+
+    #[test]
+    fn acp_snapshot_coalescing_delivers_later_windows_separately() {
+        let (tx, rx) = std::sync::mpsc::channel::<u64>();
+        let producer = std::thread::spawn(move || {
+            tx.send(1).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            tx.send(2).unwrap();
+        });
+        let mut seen = Vec::new();
+        super::coalesce_latest(&rx, Duration::from_millis(15), |value| {
+            seen.push(value);
+            true
+        });
+        producer.join().unwrap();
+        assert_eq!(seen, vec![1, 2]);
+    }
 
     #[test]
     fn writing_to_an_unknown_session_is_rejected() {
@@ -2929,6 +3132,19 @@ mod tests {
             "must not start inside an ANSI sequence, got: {data:?}"
         );
         assert!(data.contains("第二行正常输出"), "got: {data:?}");
+    }
+    #[test]
+    fn trim_buffer_front_keeps_osc_payload_until_the_bel_terminator() {
+        let mut data = format!("\x1b]0;{}title\x07visible", "a".repeat(30));
+        super::trim_buffer_front(&mut data, 12);
+        assert_eq!(data, "visible");
+    }
+
+    #[test]
+    fn trim_buffer_front_keeps_osc_payload_until_the_st_terminator() {
+        let mut data = format!("\x1b]8;;https://example.test/{}\x1b\\visible", "b".repeat(25));
+        super::trim_buffer_front(&mut data, 20);
+        assert_eq!(data, "visible");
     }
 
     #[cfg(windows)]

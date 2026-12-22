@@ -249,6 +249,18 @@ pub(super) fn register_session(
     Ok(RpcResult::Sessions(guard.sessions.clone()))
 }
 
+/// Remove a live session snapshot after the desktop session has exited.
+pub(super) fn unregister_session(
+    params: &serde_json::Value,
+    state: &SharedState,
+) -> Result<RpcResult, RpcError> {
+    let id = required(params, "id")?;
+    let mut guard = state.lock().map_err(lock_error)?;
+    guard.sessions.retain(|session| session.id != id);
+    guard.approvals.retain(|_, approval| approval.session_id != id);
+    Ok(RpcResult::Sessions(guard.sessions.clone()))
+}
+
 fn required(params: &serde_json::Value, name: &str) -> Result<String, RpcError> {
     params
         .get(name)
