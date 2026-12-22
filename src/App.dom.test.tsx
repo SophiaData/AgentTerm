@@ -48,9 +48,14 @@ vi.mock("./terminal/SessionWorkspace", () => ({
     themeId?: string;
     onOutputActivity?: (id: string, text?: string) => void;
     onUserInput?: (id: string) => void;
+    onToggleWorktree?: () => void;
   }) => {
     swProps.latest = props;
-    return null;
+    return (
+      <button type="button" onClick={() => props.onToggleWorktree?.()}>
+        差异
+      </button>
+    );
   },
 }));
 vi.mock("./files/ProjectFiles", () => ({ default: () => null }));

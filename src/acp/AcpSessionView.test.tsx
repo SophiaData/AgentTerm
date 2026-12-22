@@ -496,7 +496,9 @@ describe("AcpSessionView", () => {
       "acp-tool-card",
       "acp-message is-assistant",
     ]);
-    expect(screen.getByText("const ok = true;")).toBeTruthy();
+    expect(document.querySelector(".acp-code-pre")?.textContent).toContain(
+      "const ok = true;",
+    );
     expect(screen.getByText('{"path":"index.ts"}')).toBeTruthy();
     expect(screen.getByText("export const ok = true;")).toBeTruthy();
 

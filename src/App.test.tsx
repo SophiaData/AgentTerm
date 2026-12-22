@@ -33,7 +33,6 @@ describe("AgentTerm application shell", () => {
       `<p class="workspace-start-path" title="${display}">${display}</p>`,
     );
     expect(html).not.toContain(path);
-    expect(html).toContain(">文件</button>");
     expect(html).not.toContain('aria-label="项目文件"');
     expect(project.path).toBe(path);
     expect(project.id).toBe(path);

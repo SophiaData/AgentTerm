@@ -198,10 +198,11 @@ describe("WorkspaceStartView", () => {
     expect(
       screen.getByText("尚未找到可用 CLI，可在左下角重新检测。"),
     ).toBeTruthy();
-    expect(
-      view.container.querySelector<HTMLButtonElement>(".workspace-agent-option")
-        ?.disabled,
-    ).toBe(true);
+    const options = view.container.querySelectorAll<HTMLButtonElement>(
+      ".workspace-agent-option",
+    );
+    expect(options[0].disabled).toBe(false);
+    expect(options[1].disabled).toBe(true);
     expect(
       document.querySelectorAll('.workspace-agent-option[aria-pressed="true"]')
         .length,
