@@ -121,7 +121,7 @@ class ProjectTemplateContract(unittest.TestCase):
     @staticmethod
     def policy(checks):
         return dict(schema_version=2, project_name='sample', project_type='python',
-                    template_version='2.0.0', require_checks_when_code_exists=True,
+                    template_version='2.8.0', require_checks_when_code_exists=True,
                     quality_checks=checks, release_mode='manual')
 
 
