@@ -15,12 +15,24 @@
 - 样式：新增/覆盖的 chrome 规则使用 `--at-*` token；全站 `font-size: 10px` 提升到 11px；新增 `.at-resize-handle`、`.at-session-bar`、`.at-session-actions`、`.session-view-pane` 等规则。
 - 文档：`docs/tasks.md` 更新基线与唯一下一项，本文。
 
+## 复审修复（第二轮）
+
+- macOS 标题栏：`.at-topbar` 内的 `button` / `a` / `input` 与 `.at-topbar-actions` 补 `-webkit-app-region: no-drag`；`.at-context-shell` 加 `padding-top: 30px`，`.at-topbar` 加 `padding-left: 30px`，在侧栏展开、收起及窄屏下都避开约 72×28px 的红绿灯覆盖区（rail 仍 `padding-top: 30px`）。
+- ACP 虚拟滚动：新增 `src/acp/feedWindow.ts` 的 `computeFeedWindow`；行高改由 per-entry 的 `Map<string, number>` 记录，`ResizeObserver` 监听每个已渲染行、`getBoundingClientRect` 首测，未测量行用 56px 估算，不再用 `scrollHeight / 条目数` 反推均高；spacer 高度由前缀和（含 14px flex gap）算出。`onScroll` 的 viewport 更新合并到一次 `requestAnimationFrame` 并在卸载时取消。`useLayoutEffect` 在首帧读 `clientHeight` / `scrollTop` 并订阅容器与行，>80 条首次加载即窗口化；`scrollToBottom` 同步 viewport 状态。
+- `AcpRawSessionView`：`visible === false` 时 `flush` 仍通知连接/退出回调，但跳过 `setSnapshot`（最新快照暂存 `deferred`），`raw` 的 `JSON.stringify` 仅在可见时计算；`useEffect([visible])` 在重新显示时一次性 `setSnapshot` 最新快照。
+- 高亮：`AcpRichText` 按语言选择注释语法（`#`：py/sh/yaml/toml；`//`：ts/js/rust；`/* */`：css；`<!-- -->`：html/xml；json 无注释），修复 CSS `#fff`、JS `#field`、Rust `#[derive]` 被误染注释。
+- 布局与禁用态：`layout.ts` 导出 `DEFAULT_SIDEBAR_WIDTH = 236`、`DEFAULT_SIDE_WIDTH = 420`（及 min/max），`App.tsx` 初始 state、`AppShell.tsx` 默认值与 `ResizeHandle` 双击复位统一引用；`≤1359px` 的固定右抽屉宽度用 `min(var(--at-side-width, 420px), calc(100vw - var(--at-rail-width)))`；Runtime Inspector 抽屉也挂同一 `ResizeHandle`，从文件/差异入口打开时关闭 inspector，`canSplit` 恢复 `currentSession` 判定。`SessionPanel` / `SessionWorkspace` 新增 `filesDisabled` / `worktreeDisabled`，`App.tsx` 以 `!fileProject` 传入，恢复文件/差异按钮禁用态。
+- 样式清理：残余 17 处 `font-size: 8px/9px` 全部提到 11px；删除 `.threads-toolbar`、`.session-context`（含 `.workspace-terminal-stage` 覆盖）与 `.session-view-switcher`；删除重复的 `.workspace-tabs` 块并把 30px 高度、`3px 12px` padding、11px 字号、24px close 合并进基础规则；删除旧 `@media (max-width: 1100px)` 与 `900px`（旧 `.session-workspace` 布局）。`ResizeHandle` hover 阴影改为贴面板边缘（start 用 `inset -2px 0 0`，end 用 `inset 2px 0 0`）。
+- 其它：`Cmd/Ctrl+B` 增加 `!event.shiftKey`；Palette 高亮变化时 `scrollIntoView({ block: "nearest" })`；底栏删除 `工作槽 X/Y`（保留右侧「运行态」按钮计数）；ACP 状态条移入 `.acp-feed-wrap` 并改为 26px 绝对定位悬浮条，`.acp-feed` 顶部 padding 36px 留位，顶部 chrome 回到 106px；`Diff`/`Bot Comms`/`Split` → 差异/协作/分栏，`Needs you` → 待你决策，`Bot Comms`/`Runtime Inspector` kicker 中文化。
+- 新增 / 扩展测试：`src/acp/feedWindow.test.ts`（测量高度、估算回退、overscan、底部夹取、spacer 高度守恒）；`AcpSessionView.reading.test.tsx`（mock `clientHeight` / `getBoundingClientRect` 的 120 条消息首帧窗口化与滚动后窗口移动；CSS/JS/Rust/Python 注释高亮）；`src/acp/AcpRawSessionView.test.tsx`（隐藏态不更新、显示后 flush 最新快照）；`AppShell.test.tsx`（Shift+B 不触发、Palette scrollIntoView、Inspector 抽屉可拖拽、无工作槽）；`SessionPanel.test.tsx`（files/diff disabled）。
+
 ## 验证
 
-- GitHub Actions run [51019080070](https://github.com/SophiaData/AgentTerm/actions/runs/51019080070)（提交 `8dfbb39`）四项全绿：`changes`、`frontend`、`rust-windows`、`quality (macos-latest)` 全部 SUCCESS。
-  - `frontend`：`pnpm check:frontend` 通过（契约测试、prettier `format:check`、eslint、typecheck、vitest 60 个文件 580 个测试通过、build）。
+- GitHub Actions run [51039280889](https://github.com/SophiaData/AgentTerm/actions/runs/51039280889)（提交 `0c9635c`，复审修复后）四项全绿：`changes`、`frontend`、`rust-windows`、`quality (macos-latest)` 全部 SUCCESS。
+  - `frontend`：`pnpm check:frontend` 通过（契约测试、prettier `format:check`、eslint、typecheck、vitest 62 个文件 592 个测试通过、build）。
   - `rust-windows`：cargo fmt / clippy / test 通过，571 passed、6 ignored、0 failed。
   - `quality (macos-latest)`：577 passed、6 ignored、0 failed。
+- 首轮 run [51019080070](https://github.com/SophiaData/AgentTerm/actions/runs/51019080070)（提交 `8dfbb39`）四项全绿（frontend 60 个文件 580 个测试）。
 - 新增测试：`src/shared/liveIndicators.test.tsx`（耗时 1Hz 自增、失活归零、限流倒计时到「可重试」）；`src/terminal/SessionPanel.test.tsx`（对话切协议日志保持挂载；路径进 tooltip 与分屏/文件/差异/关闭动作）。
 - 扩展测试：`AppShell.test.tsx`（Palette 上下键高亮 Enter 执行、主题弹层外点关闭、窄屏 Esc 关侧栏、键盘拖宽 handle；旧 `C`/`D` 标题断言改新快捷键）；`SessionTabStrip.test.tsx`（Backspace 不再关窗，Ctrl+W / Cmd+W 关闭）；`WorkspaceStartView.test.tsx`（1-click 启动、无 `>_` 与免责声明、busy 禁用选项）；`AcpSessionView.reading.test.tsx`（TypeScript 围栏高亮 token 与原文保留）；`AcpSessionView.test.tsx` 代码文本断言改为 `textContent`；`App.dom.test.tsx` 适配中文标签与 SessionWorkspace mock 的「差异」按钮。
 
@@ -28,6 +40,6 @@
 
 - 本地未运行 cargo / pnpm / vitest；以上全部来自 GitHub Actions。
 - 真实桌面窗口的 macOS 融合标题栏、拖拽调宽与 36px 顶栏未在真机做视觉验收；jsdom 只覆盖键盘与状态逻辑。
-- ACP feed 虚拟滚动的窗口切片未加单测（jsdom 无布局高度，分支在 `clientHeight === 0` 时回退全量渲染）；真实长会话的滚动稳定性未验证。
+- ACP feed 虚拟滚动的单测依赖 mock 的 `clientHeight` / `getBoundingClientRect`（jsdom 无真实布局，`clientHeight === 0` 时仍回退全量渲染）；真实浏览器长会话的测量精度与滚动稳定性未验证。
 - 旧 `--color-*` 变量层仍被既有规则引用，未整体迁移到 `--at-*`；本次只保证新增/覆盖的 chrome 规则用 `--at-*`。
 - 文案中文化覆盖 rail 标签与主要标题/按钮，`Worktree` 作为技术名词保留；`docs/tasks.md` 的 `工作流` 等页面内文案与更深的混合文案未逐条清理。
