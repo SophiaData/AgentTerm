@@ -81,8 +81,8 @@ describe("AcpRawSessionView", () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 180));
     });
-    // The hidden pane must keep its last painted JSON and skip setSnapshot.
-    expect(rawText()).toContain("marker-1");
+    // While hidden, the raw pane neither re-renders nor serializes JSON.
+    expect(rawText()).toBe("");
     expect(rawText()).not.toContain("marker-2");
 
     act(() => {
