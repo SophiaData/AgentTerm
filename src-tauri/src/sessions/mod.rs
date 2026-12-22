@@ -1199,9 +1199,7 @@ impl SessionManager {
             let unregister_id = exit_id.clone();
             std::thread::spawn(move || {
                 if let Err(error) = crate::daemon_client::unregister_live_session(&unregister_id) {
-                    eprintln!(
-                        "AgentTerm could not unregister session with agenttermd: {error}"
-                    );
+                    eprintln!("AgentTerm could not unregister session with agenttermd: {error}");
                 }
             });
         });
@@ -2674,10 +2672,10 @@ mod tests {
         let events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let events_worker = Arc::clone(&events);
         let emitter = super::AcpSnapshotEmitter::spawn(move |snapshot| {
-            events_worker
-                .lock()
-                .unwrap()
-                .push(format!("snapshot:{:?}:{}", snapshot.phase, snapshot.version));
+            events_worker.lock().unwrap().push(format!(
+                "snapshot:{:?}:{}",
+                snapshot.phase, snapshot.version
+            ));
         });
         emitter.send(&snapshot(AcpPhase::Ready, false, 1));
         emitter.send(&snapshot(AcpPhase::Exited, false, 2));
@@ -2685,7 +2683,10 @@ mod tests {
         {
             let mut seen = events.lock().unwrap();
             seen.push("session-exit".to_string());
-            let exit_pos = seen.iter().position(|event| event == "session-exit").unwrap();
+            let exit_pos = seen
+                .iter()
+                .position(|event| event == "session-exit")
+                .unwrap();
             assert!(
                 seen[..exit_pos]
                     .iter()
@@ -2697,7 +2698,13 @@ mod tests {
         // Sending after finish is a no-op, never a panic or a late emit.
         emitter.send(&snapshot(AcpPhase::Exited, false, 3));
         emitter.finish();
-        assert!(!events.lock().unwrap().iter().any(|event| event.ends_with(":3")));
+        assert!(
+            !events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|event| event.ends_with(":3"))
+        );
     }
 
     #[test]

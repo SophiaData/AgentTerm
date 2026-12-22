@@ -9,7 +9,9 @@ pub(crate) fn is_safe_external_url(url: &str) -> bool {
         return false;
     }
     if url.chars().any(|character| {
-        character.is_control() || character.is_whitespace() || matches!(character, '"' | '\\' | '<' | '>')
+        character.is_control()
+            || character.is_whitespace()
+            || matches!(character, '"' | '\\' | '<' | '>')
     }) {
         return false;
     }
@@ -30,9 +32,9 @@ pub(crate) fn is_safe_external_url(url: &str) -> bool {
     let host = authority.rsplit('@').next().unwrap_or("");
     let hostname = host.split(':').next().unwrap_or("");
     !hostname.is_empty()
-        && hostname
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_'))
+        && hostname.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_')
+        })
 }
 
 fn browser_command(url: &str) -> Result<std::process::Command, String> {

@@ -1066,7 +1066,11 @@ fn terminate_flushes_session_close_before_killing_the_child() {
     let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let writer = AcpWriter::spawn_writer(TestSink(std::sync::Arc::clone(&buffer)));
     let dummy_child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
-        .args(if cfg!(windows) { &["/C", "exit 0"][..] } else { &[] })
+        .args(if cfg!(windows) {
+            &["/C", "exit 0"][..]
+        } else {
+            &[]
+        })
         .spawn()
         .unwrap();
     let mut state = AcpState::new("dsh", "E:\\AgentTerm", None, None);

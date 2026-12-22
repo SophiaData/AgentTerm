@@ -1,6 +1,7 @@
 mod acp;
 mod autopilot;
 mod daemon_client;
+mod external_links;
 mod journal;
 mod project_files;
 mod projects;
@@ -16,7 +17,6 @@ pub mod task_ledger;
 mod task_process;
 pub mod task_relay;
 mod task_team;
-mod external_links;
 mod terminal_clipboard;
 mod tools;
 mod tray;

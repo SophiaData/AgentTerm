@@ -463,6 +463,7 @@ describe("terminal clipboard wiring", () => {
   });
 
   it("opens hyperlinks only through the validated external-link command", async () => {
+    vi.mocked(invoke).mockResolvedValue(undefined);
     render(<TerminalView {...props} />);
     await waitFor(() => expect(addonMocks.linksHandler).not.toBeNull());
     const event = { preventDefault: vi.fn() } as unknown as MouseEvent;
