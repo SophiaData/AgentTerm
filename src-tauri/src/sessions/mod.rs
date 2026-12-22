@@ -894,7 +894,7 @@ impl SessionManager {
                 cli_session_id.clone(),
                 crate::acp::AcpHooks {
                     on_emit: Box::new(move |snapshot| {
-                        acp_emitter_emit.send(&snapshot);
+                        acp_emitter_emit.send(snapshot);
                         if snapshot.pending_permission.is_some() {
                             crate::acp::start_mobile_approval_poller(
                                 approval_state.clone(),
@@ -1814,6 +1814,7 @@ mod tests {
     #[cfg(windows)]
     use std::path::Path;
     use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use super::SessionManager;
