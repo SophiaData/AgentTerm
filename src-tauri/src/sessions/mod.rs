@@ -982,7 +982,6 @@ impl SessionManager {
             });
             let mut sink = |event: SessionOutput| output_tx.send(event).is_ok();
             pump_reader(&mut *reader, &buffer, &archived_reader, &mut sink);
-            drop(sink);
             drop(output_tx);
             if emitter.join().is_err() {
                 eprintln!("AgentTerm terminal output emitter panicked");
