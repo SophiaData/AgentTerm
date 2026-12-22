@@ -210,12 +210,14 @@ describe("terminal clipboard", () => {
       hint: "已将剪贴板图片保存为临时 PNG 并粘贴其路径，Codex CLI 可据此读取图片。",
     }));
     const problem = vi.fn();
+    const notice = vi.fn();
     const clipboard = createTerminalClipboard({
       terminal,
       readText: vi.fn(async () => ""),
       writeText: vi.fn(async () => {}),
       canPaste: () => true,
       problem,
+      notice,
       readAttachment,
     });
     await clipboard.paste();
@@ -223,7 +225,8 @@ describe("terminal clipboard", () => {
     expect(terminal.paste).toHaveBeenCalledExactlyOnceWith(
       '"C:\\Users\\me\\My Shots\\shot 1.png"',
     );
-    expect(problem).toHaveBeenCalledWith(expect.stringContaining("临时 PNG"));
+    expect(problem).toHaveBeenCalledWith(null);
+    expect(notice).toHaveBeenCalledWith(expect.stringContaining("临时 PNG"));
     expect(terminal.focus).toHaveBeenCalledOnce();
   });
 

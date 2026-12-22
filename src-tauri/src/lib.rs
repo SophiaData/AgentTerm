@@ -16,6 +16,7 @@ pub mod task_ledger;
 mod task_process;
 pub mod task_relay;
 mod task_team;
+mod external_links;
 mod terminal_clipboard;
 mod tools;
 mod tray;
@@ -79,6 +80,7 @@ pub fn run() {
             sessions::forget_session,
             sessions::rename_session,
             sessions::session_history,
+            external_links::open_external_link,
             terminal_clipboard::save_terminal_dropped_file,
             terminal_clipboard::save_terminal_clipboard_image,
             terminal_clipboard::read_terminal_clipboard_files,
@@ -177,6 +179,7 @@ pub fn run() {
         ])
         .setup(|app| {
             tray::install_tray(app)?;
+            std::thread::spawn(terminal_clipboard::cleanup_stale_paste_files);
 
             if let Err(error) = daemon_client::ensure_running() {
                 eprintln!("AgentTerm could not auto-start agenttermd: {error}");

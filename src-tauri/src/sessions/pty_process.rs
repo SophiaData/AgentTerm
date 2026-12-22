@@ -208,6 +208,8 @@ impl Utf8Stream {
     }
 }
 
+const ESCAPE_SCAN_LIMIT: usize = 8 * 1024;
+
 pub(super) fn trim_buffer_front(data: &mut String, max_bytes: usize) {
     if data.len() <= max_bytes {
         return;
@@ -229,7 +231,7 @@ pub(super) fn trim_buffer_front(data: &mut String, max_bytes: usize) {
         boundary = boundary + newline_rel + 1;
     } else if let Some(esc_rel) = data[..boundary].rfind('\x1b') {
         let between = &data.as_bytes()[esc_rel..boundary];
-        if between.len() <= 256 && !escape_sequence_complete(between) {
+        if between.len() <= ESCAPE_SCAN_LIMIT && !escape_sequence_complete(between) {
             // Skip the incomplete escape payload rather than replaying `[38;2;...m`.
             if let Some(tail_end) = find_escape_end(between, &data.as_bytes()[boundary..]) {
                 let candidate = boundary + tail_end;
@@ -261,7 +263,7 @@ fn escape_sequence_complete(slice: &[u8]) -> bool {
 /// contain printable bytes, so they must be terminated by BEL or ST
 /// (ESC backslash), never by the first printable byte.
 fn find_escape_end(prefix: &[u8], rest: &[u8]) -> Option<usize> {
-    let limit = rest.len().min(256);
+    let limit = rest.len().min(ESCAPE_SCAN_LIMIT);
     let rest = &rest[..limit];
     match prefix.get(1) {
         Some(b']') => rest.iter().enumerate().find_map(|(index, byte)| {

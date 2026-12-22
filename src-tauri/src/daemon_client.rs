@@ -513,7 +513,10 @@ fn http_json<T: DeserializeOwned>(
         .parse::<SocketAddr>()
         .map_err(|error| format!("agenttermd 地址无效（{address}）：{error}"))?;
     let mut stream = TcpStream::connect_timeout(&socket, RPC_CONNECT_TIMEOUT).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::TimedOut {
+        if matches!(
+            error.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        ) {
             "连接 agenttermd 超时（2 秒），请确认本地 daemon 正在运行".to_string()
         } else {
             format!("无法连接 agenttermd：{error}")
@@ -775,16 +778,20 @@ pub async fn daemon_rpc(method: String, params: Value) -> Result<Value, String> 
 }
 
 #[tauri::command]
-pub fn daemon_pairing_link() -> Result<String, String> {
-    let endpoint = address()?;
-    let token = token()?;
-    let encoded = token
-        .bytes()
-        .map(|byte| format!("%{byte:02X}"))
-        .collect::<String>();
-    Ok(format!(
-        "?mobile=1#endpoint=http://{endpoint}&token={encoded}"
-    ))
+pub async fn daemon_pairing_link() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| -> Result<String, String> {
+        let endpoint = address()?;
+        let token = token()?;
+        let encoded = token
+            .bytes()
+            .map(|byte| format!("%{byte:02X}"))
+            .collect::<String>();
+        Ok(format!(
+            "?mobile=1#endpoint=http://{endpoint}&token={encoded}"
+        ))
+    })
+    .await
+    .map_err(|error| format!("daemon 配对链接任务中断：{error}"))?
 }
 
 #[cfg(test)]

@@ -13,6 +13,8 @@ type Options = {
   writeText: (text: string) => Promise<void>;
   canPaste: () => boolean;
   problem: (message: string | null) => void;
+  /** Non-error confirmation (for example an attachment path was pasted). */
+  notice?: (message: string | null) => void;
   readAttachment?: () => Promise<TerminalClipboardAttachment | null>;
 };
 
@@ -22,6 +24,7 @@ export function createTerminalClipboard({
   writeText,
   canPaste,
   problem,
+  notice,
   readAttachment,
 }: Options) {
   let active = true;
@@ -77,7 +80,8 @@ export function createTerminalClipboard({
         const paths = quoteTerminalPaths(attachment.paths);
         if (paths) {
           terminal.paste(paths);
-          problem(attachment.hint ?? null);
+          problem(null);
+          notice?.(attachment.hint ?? null);
         }
         terminal.focus();
         return;

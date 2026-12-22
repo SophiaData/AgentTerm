@@ -8,6 +8,9 @@ import { createTerminalClipboard } from "./terminalClipboard";
 import { quoteTerminalPaths } from "./terminalPaths";
 import type { SessionInfo } from "./types";
 
+const MAX_DROPPED_FILE_BYTES = 64 * 1024 * 1024;
+const MAX_PENDING_OUTPUT_CHARS = 2 * 1024 * 1024;
+
 type Props = {
   session: SessionInfo;
   visible: boolean;
@@ -42,6 +45,7 @@ export default function TerminalView({
   onUserInput,
 }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const viewGenerationRef = useRef(0);
   const current = useRef({
     visible,
     focused,
@@ -81,6 +85,7 @@ export default function TerminalView({
   const [phase, setPhase] = useState<ConnectionPhase>("connecting");
   const [problem, setProblem] = useState<string | null>(null);
   const [clipboardProblem, setClipboardProblem] = useState<string | null>(null);
+  const [clipboardNotice, setClipboardNotice] = useState<string | null>(null);
   const [connection, setConnection] = useState(0);
   const [scrolledUp, setScrolledUp] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -89,6 +94,8 @@ export default function TerminalView({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    const viewGeneration = viewGenerationRef.current + 1;
+    viewGenerationRef.current = viewGeneration;
     let disposed = false;
     let localPhase: ConnectionPhase = "connecting";
     const cleanups: (() => void)[] = [];
@@ -97,6 +104,7 @@ export default function TerminalView({
     setPhase("connecting");
     setProblem(null);
     setClipboardProblem(null);
+    setClipboardNotice(null);
     setSearchOpen(false);
     setSearchQuery("");
     setSearchMiss(false);
@@ -151,7 +159,18 @@ export default function TerminalView({
         // Unsupported environments keep the default Unicode table.
       }
       try {
-        terminal.loadAddon(new WebLinksAddon());
+        // Never let the addon call window.open itself: only http/https links
+        // are handed to the system browser through a validated command.
+        terminal.loadAddon(
+          new WebLinksAddon((event, uri) => {
+            event.preventDefault();
+            void tauriInvoke("open_external_link", { url: uri }).catch(() => {
+              if (!disposed) {
+                setClipboardProblem("未能在系统浏览器中打开该链接。");
+              }
+            });
+          }),
+        );
       } catch {
         // Links stay plain text when the addon cannot attach.
       }
@@ -339,14 +358,18 @@ export default function TerminalView({
           return null;
         },
         problem: setClipboardProblem,
+        notice: setClipboardNotice,
       });
       terminal.attachCustomKeyEventHandler((event) => {
         if (
           event.type === "keydown" &&
+          !event.isComposing &&
           (event.ctrlKey || event.metaKey) &&
           !event.altKey &&
           event.key.toLowerCase() === "f"
         ) {
+          // Do not open a search bar the addon cannot drive.
+          if (!searchAddon) return true;
           event.preventDefault();
           setSearchOpen(true);
           return false;
@@ -399,19 +422,38 @@ export default function TerminalView({
           output: (text) => {
             if (disposed || !text) return;
             pendingOutput += text;
-            if (!outputFrame) {
+            if (pendingOutput.length > MAX_PENDING_OUTPUT_CHARS) {
+              // Keep the newest output bounded when frames do not run.
+              pendingOutput = pendingOutput.slice(
+                pendingOutput.length - MAX_PENDING_OUTPUT_CHARS,
+              );
+            }
+            // One xterm write per animation frame instead of one per PTY chunk;
+            // xterm renders and scrolls inside this single write. A hidden page
+            // never runs the frame callback, so flush synchronously instead.
+            const flushPendingOutput = () => {
+              if (disposed || !pendingOutput) return;
+              const chunk = pendingOutput;
+              pendingOutput = "";
+              terminal.write(chunk, () => {
+                if (!disposed && followBottom && current.current.visible) {
+                  terminal.scrollToBottom();
+                }
+              });
+            };
+            if (
+              typeof document !== "undefined" &&
+              document.visibilityState === "hidden"
+            ) {
+              if (outputFrame) {
+                cancelAnimationFrame(outputFrame);
+                outputFrame = 0;
+              }
+              flushPendingOutput();
+            } else if (!outputFrame) {
               outputFrame = requestAnimationFrame(() => {
                 outputFrame = 0;
-                if (disposed || !pendingOutput) return;
-                const chunk = pendingOutput;
-                pendingOutput = "";
-                // One xterm write per animation frame instead of one per PTY
-                // chunk; xterm renders and scrolls inside this single write.
-                terminal.write(chunk, () => {
-                  if (!disposed && followBottom && current.current.visible) {
-                    terminal.scrollToBottom();
-                  }
-                });
+                flushPendingOutput();
               });
             }
             if (localPhase === "ready") {
@@ -423,6 +465,7 @@ export default function TerminalView({
             localPhase = next;
             clipboard.invalidate();
             setClipboardProblem(null);
+            setClipboardNotice(null);
             setPhase(next);
             setProblem(error);
             current.current.onConnection(session.id, next, error);
@@ -483,6 +526,7 @@ export default function TerminalView({
     });
     return () => {
       disposed = true;
+      viewGenerationRef.current += 1;
       controls.current = null;
       clearTimeout(resizeTimer);
       for (const frame of frames) cancelAnimationFrame(frame);
@@ -522,6 +566,14 @@ export default function TerminalView({
   }, [clipboardProblem]);
 
   useEffect(() => {
+    if (!clipboardNotice) return;
+    const timer = setTimeout(() => {
+      setClipboardNotice(null);
+    }, 6000);
+    return () => clearTimeout(timer);
+  }, [clipboardNotice]);
+
+  useEffect(() => {
     if (searchOpen) searchInputRef.current?.focus();
   }, [searchOpen]);
 
@@ -538,9 +590,17 @@ export default function TerminalView({
     if (files.length === 0) return;
     event.preventDefault();
     if (!visible || !running || busy || phase !== "ready") return;
+    const generation = viewGenerationRef.current;
     void (async () => {
       const paths: string[] = [];
+      let failed = 0;
       for (const file of files) {
+        // Reject before reading: an oversized file would be expanded into a
+        // JSON number array and exhaust the WebView bridge.
+        if (file.size === 0 || file.size > MAX_DROPPED_FILE_BYTES) {
+          failed += 1;
+          continue;
+        }
         const direct = (file as File & { path?: unknown }).path;
         if (typeof direct === "string" && direct) {
           paths.push(direct);
@@ -556,19 +616,26 @@ export default function TerminalView({
             },
           );
           if (typeof saved === "string" && saved) paths.push(saved);
+          else failed += 1;
         } catch {
-          // Skip a file that could not be materialised.
+          failed += 1;
         }
       }
+      // The view, session or connection may have changed while files were read.
+      if (viewGenerationRef.current !== generation) return;
       if (paths.length === 0) {
+        setClipboardNotice(null);
         setClipboardProblem(
-          "拖入的文件未能保存为临时附件，请改用「复制为路径」后粘贴。",
+          `拖入的 ${failed} 个文件未能保存为临时附件（空文件或超过 64 MB），请改用「复制为路径」后粘贴。`,
         );
         return;
       }
       controls.current?.pasteText(quoteTerminalPaths(paths));
-      setClipboardProblem(
-        `已把 ${paths.length} 个拖入文件的路径粘贴到终端，Codex CLI 可直接读取。`,
+      setClipboardProblem(null);
+      setClipboardNotice(
+        failed > 0
+          ? `已把 ${paths.length} 个拖入文件的路径粘贴到终端；${failed} 个文件未能处理（空文件或超过 64 MB）。`
+          : `已把 ${paths.length} 个拖入文件的路径粘贴到终端，Codex CLI 可直接读取。`,
       );
     })();
   };
@@ -593,6 +660,18 @@ export default function TerminalView({
             type="button"
             className="ghost-button"
             onClick={() => setClipboardProblem(null)}
+          >
+            关闭
+          </button>
+        </div>
+      ) : null}
+      {clipboardNotice ? (
+        <div className="terminal-problem" role="status">
+          <span>{clipboardNotice}</span>
+          <button
+            type="button"
+            className="ghost-button"
+            onClick={() => setClipboardNotice(null)}
           >
             关闭
           </button>
@@ -642,6 +721,7 @@ export default function TerminalView({
                 setSearchMiss(Boolean(query) && !found);
               }}
               onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return;
                 if (event.key === "Escape") {
                   event.preventDefault();
                   closeSearch();

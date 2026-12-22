@@ -1031,3 +1031,70 @@ fn writer_drains_every_frame_enqueued_before_block() {
         "first\nsecond\nclose\n"
     );
 }
+
+struct TestSink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for TestSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn block_and_flush_waits_until_every_queued_frame_reaches_the_sink() {
+    let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let writer = AcpWriter::spawn_writer(TestSink(std::sync::Arc::clone(&buffer)));
+    writer
+        .send_json(&json!({"jsonrpc":"2.0","method":"session/close"}))
+        .unwrap();
+    assert!(writer.block_and_flush(std::time::Duration::from_millis(250)));
+    let written = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        written,
+        "{\"jsonrpc\":\"2.0\",\"method\":\"session/close\"}\n"
+    );
+    assert!(writer.send_json(&json!({"method":"late"})).is_err());
+}
+
+#[test]
+fn terminate_flushes_session_close_before_killing_the_child() {
+    let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let writer = AcpWriter::spawn_writer(TestSink(std::sync::Arc::clone(&buffer)));
+    let dummy_child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+        .args(if cfg!(windows) { &["/C", "exit 0"][..] } else { &[] })
+        .spawn()
+        .unwrap();
+    let mut state = AcpState::new("dsh", "E:\\AgentTerm", None, None);
+    state.snapshot.cli_session_id = Some("sess_close".into());
+    let handle = AcpSessionHandle {
+        info: crate::sessions::SessionInfo {
+            id: "acp-close-flush".into(),
+            tool_id: "dsh".into(),
+            tool_name: "DeepSeek Harness".into(),
+            project_path: r"E:\AgentTerm".into(),
+            title: None,
+            cli_session_id: Some("sess_close".into()),
+        },
+        #[cfg(unix)]
+        pgid: None,
+        #[cfg(windows)]
+        job: None,
+        child: std::sync::Arc::new(std::sync::Mutex::new(dummy_child)),
+        writer,
+        state: std::sync::Arc::new(std::sync::Mutex::new(state)),
+        closed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        emit_warning: std::sync::Mutex::new(AcpEmitWarningThrottle::default()),
+        stop_reason: std::sync::Arc::new(std::sync::Mutex::new(None)),
+    };
+    handle.terminate().unwrap();
+    let written = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
+    assert!(
+        written.contains("\"session/close\"") && written.contains("sess_close"),
+        "the close frame must reach the child stdin before the kill: {written}"
+    );
+}

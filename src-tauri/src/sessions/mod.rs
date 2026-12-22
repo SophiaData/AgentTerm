@@ -85,36 +85,115 @@ const OUTPUT_COALESCE_WINDOW: std::time::Duration = std::time::Duration::from_mi
 /// ACP snapshots are delivered at most once per window; only the newest is kept.
 const ACP_SNAPSHOT_COALESCE_WINDOW: std::time::Duration = std::time::Duration::from_millis(60);
 
-fn coalesce_latest<T>(
-    rx: &mpsc::Receiver<T>,
+/// True when the snapshot changes a state the UI must see without waiting
+/// for the coalescing window: phase, busy flag or the pending permission.
+fn acp_snapshot_control_changed(
+    previous: &crate::acp::AcpSnapshot,
+    next: &crate::acp::AcpSnapshot,
+) -> bool {
+    previous.phase != next.phase
+        || previous.busy != next.busy
+        || previous
+            .pending_permission
+            .as_ref()
+            .map(|permission| permission.request_id.as_str())
+            != next
+                .pending_permission
+                .as_ref()
+                .map(|permission| permission.request_id.as_str())
+}
+
+/// Coalesce ACP snapshots into at most one delivery per window, but deliver
+/// control-state transitions (phase / busy / pending permission) immediately.
+fn coalesce_acp_snapshots(
+    rx: &mpsc::Receiver<crate::acp::AcpSnapshot>,
     window: std::time::Duration,
-    mut sink: impl FnMut(T) -> bool,
+    mut sink: impl FnMut(crate::acp::AcpSnapshot) -> bool,
 ) {
+    let mut last_emitted: Option<crate::acp::AcpSnapshot> = None;
     loop {
         let Ok(mut latest) = rx.recv() else {
             break;
         };
-        let deadline = std::time::Instant::now() + window;
+        let immediate = last_emitted
+            .as_ref()
+            .is_none_or(|previous| acp_snapshot_control_changed(previous, &latest));
         let mut disconnected = false;
-        loop {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            match rx.recv_timeout(remaining) {
-                Ok(snapshot) => latest = snapshot,
-                Err(mpsc::RecvTimeoutError::Timeout) => break,
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    disconnected = true;
+        if !immediate {
+            let deadline = std::time::Instant::now() + window;
+            loop {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
                     break;
+                }
+                match rx.recv_timeout(remaining) {
+                    Ok(next) => {
+                        let changed = acp_snapshot_control_changed(&latest, &next);
+                        latest = next;
+                        if changed {
+                            break;
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
                 }
             }
         }
-        if !sink(latest) {
+        if !sink(latest.clone()) {
             break;
         }
+        last_emitted = Some(latest);
         if disconnected {
             break;
+        }
+    }
+}
+
+/// Shared handle to the ACP snapshot emitter thread. The exit path closes the
+/// queue and joins the thread through `finish()` before `session-exit-*` is
+/// emitted, so the final terminal snapshot always arrives first.
+#[derive(Clone)]
+struct AcpSnapshotEmitter {
+    sender: Arc<Mutex<Option<mpsc::Sender<crate::acp::AcpSnapshot>>>>,
+    thread: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
+}
+
+impl AcpSnapshotEmitter {
+    fn spawn(emit: impl Fn(&crate::acp::AcpSnapshot) + Send + 'static) -> Self {
+        let (tx, rx) = mpsc::channel::<crate::acp::AcpSnapshot>();
+        let thread = std::thread::spawn(move || {
+            coalesce_acp_snapshots(&rx, ACP_SNAPSHOT_COALESCE_WINDOW, |snapshot| {
+                emit(&snapshot);
+                true
+            });
+        });
+        Self {
+            sender: Arc::new(Mutex::new(Some(tx))),
+            thread: Arc::new(Mutex::new(Some(thread))),
+        }
+    }
+
+    fn send(&self, snapshot: &crate::acp::AcpSnapshot) {
+        if let Ok(slot) = self.sender.lock()
+            && let Some(tx) = slot.as_ref()
+        {
+            let _ = tx.send(snapshot.clone());
+        }
+    }
+
+    /// Close the queue and wait for the coalescer to drain and emit every
+    /// snapshot already queued. Returns after the last emit has run.
+    fn finish(&self) {
+        if let Ok(mut slot) = self.sender.lock() {
+            slot.take();
+        }
+        if let Ok(mut thread) = self.thread.lock()
+            && let Some(handle) = thread.take()
+        {
+            let _ = handle.join();
         }
     }
 }
@@ -779,22 +858,20 @@ impl SessionManager {
             let emit_warning = Arc::new(Mutex::new(crate::acp::AcpEmitWarningThrottle::default()));
             // ACP snapshots are coalesced off the reader thread: one delivery per
             // 60 ms window carrying only the newest snapshot, never one per chunk.
-            let (acp_emit_tx, acp_emit_rx) = mpsc::channel::<crate::acp::AcpSnapshot>();
+            // Control-state changes pass through immediately (see the coalescer).
             let emit_app_worker = app.clone();
             let emit_id_worker = emit_id.clone();
             let emit_warning_worker = Arc::clone(&emit_warning);
-            std::thread::spawn(move || {
-                coalesce_latest(&acp_emit_rx, ACP_SNAPSHOT_COALESCE_WINDOW, |snapshot| {
-                    if emit_app_worker
-                        .emit(&format!("acp-state-{emit_id_worker}"), &snapshot)
-                        .is_err()
-                    {
-                        crate::acp::warn_acp_emit_failure(&emit_warning_worker);
-                    }
-                    true
-                });
+            let acp_emitter = AcpSnapshotEmitter::spawn(move |snapshot| {
+                if emit_app_worker
+                    .emit(&format!("acp-state-{emit_id_worker}"), snapshot)
+                    .is_err()
+                {
+                    crate::acp::warn_acp_emit_failure(&emit_warning_worker);
+                }
             });
-            let acp_emit_tx = Mutex::new(acp_emit_tx);
+            let acp_emitter_emit = acp_emitter.clone();
+            let acp_emitter_exit = acp_emitter.clone();
 
             self.register_acp_session(SessionRecord {
                 id: session_id.to_string(),
@@ -817,9 +894,7 @@ impl SessionManager {
                 cli_session_id.clone(),
                 crate::acp::AcpHooks {
                     on_emit: Box::new(move |snapshot| {
-                        if let Ok(tx) = acp_emit_tx.lock() {
-                            let _ = tx.send(snapshot.clone());
-                        }
+                        acp_emitter_emit.send(&snapshot);
                         if snapshot.pending_permission.is_some() {
                             crate::acp::start_mobile_approval_poller(
                                 approval_state.clone(),
@@ -845,6 +920,9 @@ impl SessionManager {
                     }),
                     on_exit: Box::new(move |reason, final_snapshot, bytes| {
                         let _reservation = &reservation_exit;
+                        // Flush the coalesced snapshot queue before the exit
+                        // event so the final terminal state arrives first.
+                        acp_emitter_exit.finish();
                         if let Ok(mut guard) = acp_sessions_exit.lock() {
                             guard.remove(&exit_id);
                         }
@@ -866,7 +944,6 @@ impl SessionManager {
                                 "AgentTerm could not persist ACP session end for {exit_id}: {error}"
                             );
                         }
-                        let _ = crate::daemon_client::unregister_live_session(&exit_id);
                         if app_exit
                             .emit(
                                 &format!("session-exit-{exit_id}"),
@@ -880,6 +957,16 @@ impl SessionManager {
                             eprintln!("AgentTerm session exit notification failed");
                         }
                         schedule_guard_exit.revoke_session(&exit_id);
+                        let unregister_id = exit_id.clone();
+                        std::thread::spawn(move || {
+                            if let Err(error) =
+                                crate::daemon_client::unregister_live_session(&unregister_id)
+                            {
+                                eprintln!(
+                                    "AgentTerm could not unregister ACP session with agenttermd: {error}"
+                                );
+                            }
+                        });
                     }),
                 },
             )?;
@@ -1096,7 +1183,6 @@ impl SessionManager {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             };
 
-            let _ = crate::daemon_client::unregister_live_session(&exit_id);
             if app_exit
                 .emit(
                     &format!("session-exit-{exit_id}"),
@@ -1110,6 +1196,14 @@ impl SessionManager {
                 eprintln!("AgentTerm session exit notification failed");
             }
             schedule_guard_exit.revoke_session(&exit_id);
+            let unregister_id = exit_id.clone();
+            std::thread::spawn(move || {
+                if let Err(error) = crate::daemon_client::unregister_live_session(&unregister_id) {
+                    eprintln!(
+                        "AgentTerm could not unregister session with agenttermd: {error}"
+                    );
+                }
+            });
         });
 
         Ok(info)
@@ -2480,17 +2574,23 @@ mod tests {
         });
         assert_eq!(seen, 1);
     }
+    use crate::acp::{AcpPhase, AcpSnapshot};
+
+    fn snapshot(phase: AcpPhase, busy: bool, version: u64) -> AcpSnapshot {
+        AcpSnapshot::for_test(phase, busy).with_version(version)
+    }
+
     #[test]
     fn acp_snapshot_coalescing_keeps_only_the_latest_snapshot() {
-        let (tx, rx) = std::sync::mpsc::channel::<u64>();
+        let (tx, rx) = std::sync::mpsc::channel::<AcpSnapshot>();
         let producer = std::thread::spawn(move || {
-            for value in 1..=5u64 {
-                tx.send(value).unwrap();
+            for version in 1..=5u64 {
+                tx.send(snapshot(AcpPhase::Ready, false, version)).unwrap();
             }
         });
         let mut seen = Vec::new();
-        super::coalesce_latest(&rx, Duration::from_millis(30), |value| {
-            seen.push(value);
+        super::coalesce_acp_snapshots(&rx, Duration::from_millis(30), |value| {
+            seen.push(value.version);
             true
         });
         producer.join().unwrap();
@@ -2499,19 +2599,105 @@ mod tests {
 
     #[test]
     fn acp_snapshot_coalescing_delivers_later_windows_separately() {
-        let (tx, rx) = std::sync::mpsc::channel::<u64>();
+        let (tx, rx) = std::sync::mpsc::channel::<AcpSnapshot>();
         let producer = std::thread::spawn(move || {
-            tx.send(1).unwrap();
+            tx.send(snapshot(AcpPhase::Ready, false, 1)).unwrap();
             std::thread::sleep(Duration::from_millis(50));
-            tx.send(2).unwrap();
+            tx.send(snapshot(AcpPhase::Ready, false, 2)).unwrap();
         });
         let mut seen = Vec::new();
-        super::coalesce_latest(&rx, Duration::from_millis(15), |value| {
-            seen.push(value);
+        super::coalesce_acp_snapshots(&rx, Duration::from_millis(15), |value| {
+            seen.push(value.version);
             true
         });
         producer.join().unwrap();
         assert_eq!(seen, vec![1, 2]);
+    }
+
+    #[test]
+    fn acp_control_changes_bypass_the_coalescing_window() {
+        let (tx, rx) = std::sync::mpsc::channel::<AcpSnapshot>();
+        let started = std::time::Instant::now();
+        let producer = std::thread::spawn(move || {
+            tx.send(snapshot(AcpPhase::Ready, false, 1)).unwrap();
+            std::thread::sleep(Duration::from_millis(15));
+            // A busy transition must not wait for a long window to elapse.
+            tx.send(snapshot(AcpPhase::Ready, true, 2)).unwrap();
+            std::thread::sleep(Duration::from_millis(15));
+            tx.send(snapshot(AcpPhase::Exited, false, 3)).unwrap();
+            std::thread::sleep(Duration::from_millis(15));
+            tx.send(snapshot(AcpPhase::Exited, false, 4)).unwrap();
+        });
+        let mut seen = Vec::new();
+        super::coalesce_acp_snapshots(&rx, Duration::from_millis(80), |value| {
+            seen.push((value.phase, value.busy, value.version));
+            true
+        });
+        producer.join().unwrap();
+        assert_eq!(
+            seen,
+            vec![
+                (AcpPhase::Ready, false, 1),
+                (AcpPhase::Ready, true, 2),
+                (AcpPhase::Exited, false, 3),
+            ]
+        );
+        assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn acp_pending_permission_changes_bypass_the_coalescing_window() {
+        let (tx, rx) = std::sync::mpsc::channel::<AcpSnapshot>();
+        let producer = std::thread::spawn(move || {
+            tx.send(snapshot(AcpPhase::Ready, false, 1)).unwrap();
+            std::thread::sleep(Duration::from_millis(15));
+            tx.send(
+                AcpSnapshot::for_test(AcpPhase::Ready, false)
+                    .with_version(2)
+                    .with_permission("req-1"),
+            )
+            .unwrap();
+            std::thread::sleep(Duration::from_millis(15));
+            tx.send(snapshot(AcpPhase::Ready, false, 3)).unwrap();
+        });
+        let mut seen = Vec::new();
+        super::coalesce_acp_snapshots(&rx, Duration::from_millis(80), |value| {
+            seen.push(value.version);
+            true
+        });
+        producer.join().unwrap();
+        assert_eq!(seen, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn acp_emitter_finish_flushes_the_final_snapshot_before_exit_is_reported() {
+        let events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_worker = Arc::clone(&events);
+        let emitter = super::AcpSnapshotEmitter::spawn(move |snapshot| {
+            events_worker
+                .lock()
+                .unwrap()
+                .push(format!("snapshot:{:?}:{}", snapshot.phase, snapshot.version));
+        });
+        emitter.send(&snapshot(AcpPhase::Ready, false, 1));
+        emitter.send(&snapshot(AcpPhase::Exited, false, 2));
+        emitter.finish();
+        {
+            let mut seen = events.lock().unwrap();
+            seen.push("session-exit".to_string());
+            let exit_pos = seen.iter().position(|event| event == "session-exit").unwrap();
+            assert!(
+                seen[..exit_pos]
+                    .iter()
+                    .any(|event| event.contains("Exited") && event.ends_with(":2")),
+                "the final Exited snapshot must be emitted before session-exit: {seen:?}"
+            );
+            assert_eq!(seen.last().map(String::as_str), Some("session-exit"));
+        }
+        // Sending after finish is a no-op, never a panic or a late emit.
+        emitter.send(&snapshot(AcpPhase::Exited, false, 3));
+        emitter.finish();
+        assert!(!events.lock().unwrap().iter().any(|event| event.ends_with(":3")));
     }
 
     #[test]

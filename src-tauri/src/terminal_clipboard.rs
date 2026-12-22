@@ -9,14 +9,60 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static PASTE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 const MAX_PASTED_FILE_BYTES: usize = 64 * 1024 * 1024;
+const PASTE_FILE_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 fn paste_directory() -> Result<PathBuf, String> {
     let dir = std::env::temp_dir().join("agentterm-paste");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|error| format!("无法创建临时粘贴目录：{error}"))?;
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
     std::fs::create_dir_all(&dir).map_err(|error| format!("无法创建临时粘贴目录：{error}"))?;
     Ok(dir)
 }
 
+/// Remove leftover paste attachments older than 24 hours. Called at startup and
+/// before every write so the temp directory cannot grow without bound.
+pub(crate) fn cleanup_stale_paste_files() {
+    let Ok(dir) = paste_directory() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with("agentterm-paste-") {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let stale = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age > PASTE_FILE_MAX_AGE);
+        if stale {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 fn unique_paste_path(extension: &str) -> Result<PathBuf, String> {
+    cleanup_stale_paste_files();
     let dir = paste_directory()?;
     let sequence = PASTE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let stamp = std::time::SystemTime::now()
@@ -191,10 +237,35 @@ on error
 end try
 return out
 "#;
-    let output = std::process::Command::new("osascript")
+    let mut child = std::process::Command::new("osascript")
         .arg("-e")
         .arg(SCRIPT)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("无法读取剪贴板文件列表：{error}"))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("读取剪贴板文件列表超时（3 秒）".to_string());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("无法读取剪贴板文件列表：{error}"));
+            }
+        }
+    }
+    let output = child
+        .wait_with_output()
         .map_err(|error| format!("无法读取剪贴板文件列表：{error}"))?;
     if !output.status.success() {
         return Ok(Vec::new());
@@ -250,5 +321,18 @@ mod tests {
         assert_eq!(u32::from_be_bytes(bytes[16..20].try_into().unwrap()), 2);
         assert_eq!(u32::from_be_bytes(bytes[20..24].try_into().unwrap()), 2);
         assert!(write_png(&path, &[0, 0, 0], 2, 2).is_err());
+    }
+
+    #[test]
+    fn stale_paste_files_older_than_24h_are_cleaned() {
+        let path = unique_paste_path("txt").unwrap();
+        std::fs::write(&path, b"stale").unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(25 * 60 * 60);
+        file.set_times(std::fs::FileTimes::new().set_modified(old))
+            .unwrap();
+        drop(file);
+        cleanup_stale_paste_files();
+        assert!(!path.exists());
     }
 }

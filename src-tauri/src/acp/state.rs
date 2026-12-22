@@ -119,6 +119,7 @@ impl AcpState {
         self.snapshot.messages.push(msg);
         self.record_timeline("message", &id);
         self.active_stream = None;
+        self.active_stream_chars = 0;
         self.bump();
     }
 
@@ -204,6 +205,7 @@ impl AcpState {
             self.snapshot.tool_calls.push(call);
             self.record_timeline("tool", &id);
             self.active_stream = None;
+        self.active_stream_chars = 0;
         }
         self.bump();
     }

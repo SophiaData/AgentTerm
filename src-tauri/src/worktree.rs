@@ -447,9 +447,27 @@ fn output_with_timeout(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Own process group so a timeout can kill the whole tree (git spawns
+        // helpers such as git-remote-https and ssh).
+        command.process_group(0);
+    }
     let mut child = command
         .spawn()
         .map_err(|error| format!("无法启动 {program}：{error}"))?;
+    #[cfg(windows)]
+    let job = {
+        use std::os::windows::io::AsRawHandle;
+        match crate::sessions::WinJob::attach(child.as_raw_handle()) {
+            Ok(job) => Some(job),
+            Err(error) => {
+                eprintln!("AgentTerm 无法把 {program} 加入 Windows Job：{error}");
+                None
+            }
+        }
+    };
     let mut stdout_pipe = child.stdout.take();
     let mut stderr_pipe = child.stderr.take();
     let stdout_reader = std::thread::spawn(move || {
@@ -472,6 +490,12 @@ fn output_with_timeout(
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if started.elapsed() >= timeout {
+                    #[cfg(unix)]
+                    crate::sessions::kill_process_group(Some(child.id() as libc::pid_t));
+                    #[cfg(windows)]
+                    if let Some(job) = job.as_ref() {
+                        job.terminate();
+                    }
                     let _ = child.kill();
                     let _ = child.wait();
                     // Do not join the pipe readers here: a grandchild that
@@ -484,6 +508,12 @@ fn output_with_timeout(
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(error) => {
+                #[cfg(unix)]
+                crate::sessions::kill_process_group(Some(child.id() as libc::pid_t));
+                #[cfg(windows)]
+                if let Some(job) = job.as_ref() {
+                    job.terminate();
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!("等待 {program} 结束失败：{error}"));
