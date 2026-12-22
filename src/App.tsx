@@ -735,7 +735,7 @@ function DesktopApp() {
           <div className="at-space-heading">
             <div>
               <span className="at-kicker">Multi-worktree control</span>
-              <h1 id="board-space-title">Board</h1>
+              <h1 id="board-space-title">看板</h1>
             </div>
           </div>
           <TaskWorkbench

@@ -50,7 +50,7 @@ function renderShell(overrides: Partial<Parameters<typeof AppShell>[0]> = {}) {
 describe("AppShell v2", () => {
   it("exposes five primary spaces and keeps the global topbar to four groups", () => {
     const { view } = renderShell();
-    for (const label of ["Inbox", "Threads", "Board", "Workflow", "Auto"]) {
+    for (const label of ["收件箱", "会话", "看板", "流转", "自动化"]) {
       expect(
         screen.getByRole("button", { name: new RegExp(`^${label}：`) }),
       ).toBeTruthy();

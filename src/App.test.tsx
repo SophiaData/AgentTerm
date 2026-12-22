@@ -46,7 +46,7 @@ describe("AgentTerm application shell", () => {
     expect(html).toContain("Agent 会话工作区");
     expect(html).toContain("从一个项目开始");
     expect(html).toContain('aria-label="一级空间"');
-    for (const label of ["Inbox", "Threads", "Board", "Workflow", "Auto"]) {
+    for (const label of ["收件箱", "会话", "看板", "流转", "自动化"]) {
       expect(html).toContain(`${label}：`);
     }
     expect(html).toContain("Runtime 健康");

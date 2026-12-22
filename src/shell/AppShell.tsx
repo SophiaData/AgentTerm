@@ -22,11 +22,11 @@ export const APP_SPACES: readonly {
   label: string;
   description: string;
 }[] = [
-  { id: "inbox", label: "Inbox", description: "待你决策" },
-  { id: "threads", label: "Threads", description: "会话与 Worktree" },
-  { id: "board", label: "Board", description: "多 Worktree 看板" },
-  { id: "workflow", label: "Workflow", description: "流转拓扑与审计" },
-  { id: "auto", label: "Auto", description: "定时与自动化" },
+  { id: "inbox", label: "收件箱", description: "待你决策" },
+  { id: "threads", label: "会话", description: "会话与 Worktree" },
+  { id: "board", label: "看板", description: "多 Worktree 看板" },
+  { id: "workflow", label: "流转", description: "流转拓扑与审计" },
+  { id: "auto", label: "自动化", description: "定时与自动化" },
 ];
 
 export type ShellCommand = {

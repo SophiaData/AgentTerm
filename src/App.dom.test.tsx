@@ -211,7 +211,7 @@ describe("App interactions", () => {
         : emptyWorkbenchSnapshot;
     });
     render(<App />);
-    await user.click(screen.getByRole("button", { name: /Board：/ }));
+    await user.click(screen.getByRole("button", { name: /看板：/ }));
 
     const alert = await screen.findByRole("alert");
     expect(alert.getAttribute("data-bridge-unavailable")).toBe("true");
@@ -232,7 +232,7 @@ describe("App interactions", () => {
         : emptyWorkbenchSnapshot;
     });
     render(<App />);
-    await user.click(screen.getByRole("button", { name: /Board：/ }));
+    await user.click(screen.getByRole("button", { name: /看板：/ }));
 
     const alert = await screen.findByRole("alert");
     expect(alert.getAttribute("data-bridge-unavailable")).toBeNull();
@@ -262,13 +262,13 @@ describe("App interactions", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByRole("button", { name: /Board：/ }));
-    expect(screen.getByRole("heading", { name: "Board" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /看板：/ }));
+    expect(screen.getByRole("heading", { name: "看板" })).toBeTruthy();
     expect(
       await screen.findByRole("heading", { name: "多 Worktree 看板" }),
     ).toBeTruthy();
 
-    await user.click(screen.getByRole("button", { name: /Workflow：/ }));
+    await user.click(screen.getByRole("button", { name: /流转：/ }));
     expect(
       await screen.findByRole("heading", {
         name: "流转拓扑与 Bot 通信审计",
@@ -289,11 +289,11 @@ describe("App interactions", () => {
       screen.getByRole("complementary", { name: "右侧审阅抽屉" }),
     ).toBeTruthy();
 
-    await user.click(screen.getByRole("button", { name: /Inbox：/ }));
+    await user.click(screen.getByRole("button", { name: /收件箱：/ }));
     expect(await screen.findByText("当前没有需要你决策的事项")).toBeTruthy();
 
-    await user.click(screen.getByRole("button", { name: /Auto：/ }));
-    expect(screen.getByRole("heading", { name: "Auto" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /自动化：/ }));
+    expect(screen.getByRole("heading", { name: "自动化" })).toBeTruthy();
     expect(await screen.findByText("还没有受控规则")).toBeTruthy();
     const createButton = screen.getByRole("button", {
       name: "创建规则",
@@ -312,8 +312,8 @@ describe("App interactions", () => {
       screen.getByRole("complementary", { name: "Worktree 审阅" }),
     ).toBeTruthy();
 
-    await user.click(screen.getByRole("button", { name: /Board：/ }));
-    expect(screen.getByText("Board", { selector: "h1" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /看板：/ }));
+    expect(screen.getByText("看板", { selector: "h1" })).toBeTruthy();
     expect(
       screen.queryByRole("complementary", { name: "任务上下文与交付" }),
     ).toBeNull();

@@ -265,7 +265,7 @@ function AutoWorkspace({
       <div className="at-space-heading">
         <div>
           <span className="at-kicker">Automation · v2.1</span>
-          <h1 id="auto-space-title">Auto</h1>
+          <h1 id="auto-space-title">自动化</h1>
         </div>
         <button
           type="button"
