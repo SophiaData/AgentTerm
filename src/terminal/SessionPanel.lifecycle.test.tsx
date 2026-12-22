@@ -56,7 +56,7 @@ describe("ACP session ownership", () => {
         id: "acp-owner",
         toolId: "dsh",
         toolName: "DeepSeek Harness",
-        projectPath: "E:\synthetic",
+        projectPath: "E:\\synthetic",
       },
       label: "ACP 会话",
       visible: true,

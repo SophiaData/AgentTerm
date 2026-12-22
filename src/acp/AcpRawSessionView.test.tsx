@@ -36,7 +36,7 @@ describe("AcpRawSessionView", () => {
         id: "raw-1",
         toolId: "dsh",
         toolName: "DSH",
-        projectPath: "E:\synthetic",
+        projectPath: "E:\\synthetic",
       },
       snapshotFeed,
       focused: true,
