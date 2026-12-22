@@ -113,9 +113,19 @@ pub fn spawn_pty(
     drop(pair.slave);
 
     #[cfg(windows)]
-    let job = child
-        .as_raw_handle()
-        .and_then(|handle| WinJob::attach(handle).ok());
+    let job = match child.as_raw_handle() {
+        Some(handle) => match WinJob::attach(handle) {
+            Ok(job) => Some(job),
+            Err(error) => {
+                eprintln!("AgentTerm 无法把终端进程加入 Windows Job：{error}");
+                None
+            }
+        },
+        None => {
+            eprintln!("AgentTerm 无法获取终端进程句柄，Windows Job 清理不可用");
+            None
+        }
+    };
 
     let reader = pair
         .master
@@ -198,6 +208,8 @@ impl Utf8Stream {
     }
 }
 
+const ESCAPE_SCAN_LIMIT: usize = 8 * 1024;
+
 pub(super) fn trim_buffer_front(data: &mut String, max_bytes: usize) {
     if data.len() <= max_bytes {
         return;
@@ -219,9 +231,9 @@ pub(super) fn trim_buffer_front(data: &mut String, max_bytes: usize) {
         boundary = boundary + newline_rel + 1;
     } else if let Some(esc_rel) = data[..boundary].rfind('\x1b') {
         let between = &data.as_bytes()[esc_rel..boundary];
-        if between.len() <= 256 && !escape_sequence_complete(between) {
+        if between.len() <= ESCAPE_SCAN_LIMIT && !escape_sequence_complete(between) {
             // Skip the incomplete escape payload rather than replaying `[38;2;...m`.
-            if let Some(tail_end) = find_escape_end(&data.as_bytes()[boundary..]) {
+            if let Some(tail_end) = find_escape_end(between, &data.as_bytes()[boundary..]) {
                 let candidate = boundary + tail_end;
                 if data.is_char_boundary(candidate) {
                     boundary = candidate;
@@ -245,17 +257,30 @@ fn escape_sequence_complete(slice: &[u8]) -> bool {
     }
 }
 
-fn find_escape_end(rest: &[u8]) -> Option<usize> {
-    let limit = rest.len().min(256);
-    for (index, byte) in rest[..limit].iter().enumerate() {
-        if *byte == 0x07 || (0x40..=0x7e).contains(byte) {
-            return Some(index + 1);
-        }
-        if *byte == b'\n' {
-            return Some(index + 1);
-        }
+/// Find the first byte after an escape sequence that started before the
+/// truncation boundary. `prefix` holds the sequence from ESC up to the
+/// boundary; `rest` starts at the boundary. OSC payloads (ESC ] ...) may
+/// contain printable bytes, so they must be terminated by BEL or ST
+/// (ESC backslash), never by the first printable byte.
+fn find_escape_end(prefix: &[u8], rest: &[u8]) -> Option<usize> {
+    let limit = rest.len().min(ESCAPE_SCAN_LIMIT);
+    let rest = &rest[..limit];
+    match prefix.get(1) {
+        Some(b']') => rest.iter().enumerate().find_map(|(index, byte)| {
+            if *byte == 0x07 {
+                return Some(index + 1);
+            }
+            if *byte == 0x1b && rest.get(index + 1) == Some(&b'\\') {
+                return Some(index + 2);
+            }
+            None
+        }),
+        Some(b'[') => rest
+            .iter()
+            .position(|byte| (0x40..=0x7e).contains(byte))
+            .map(|index| index + 1),
+        _ => rest.iter().position(|byte| *byte == 0x07 || *byte == b'\n'),
     }
-    None
 }
 
 /// The PTY read loop, extracted from the spawned thread so the exact product
@@ -284,10 +309,10 @@ pub(super) fn pump_reader(
                 if text.is_empty() {
                     continue; // only a partial character so far
                 }
-                // Keep the archive decision, buffer update, and live delivery in
-                // one critical section. The watcher takes this same lock before
-                // marking the session archived, so it cannot snapshot old output
-                // or emit the exit event ahead of an in-flight chunk (#19).
+                // The archive decision and buffer update still share the lock;
+                // the watcher takes this same lock before marking the session
+                // archived (#19). The live delivery happens after the guard is
+                // dropped so an app event can never block the archive path.
                 let Ok(mut guard) = buffer.lock() else {
                     break;
                 };
@@ -301,6 +326,7 @@ pub(super) fn pump_reader(
                     data: text,
                     end_offset: guard.end_offset,
                 };
+                drop(guard);
                 if !sink(event) {
                     break;
                 }
@@ -318,10 +344,12 @@ pub(super) fn pump_reader(
         if !archived.load(std::sync::atomic::Ordering::Acquire) {
             guard.end_offset += tail.len() as u64;
             guard.data.push_str(&tail);
-            let _ = sink(SessionOutput {
+            let event = SessionOutput {
                 data: tail,
                 end_offset: guard.end_offset,
-            });
+            };
+            drop(guard);
+            let _ = sink(event);
         }
     }
 }

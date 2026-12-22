@@ -234,15 +234,30 @@ impl AcpSessionHandle {
             .lock()
             .ok()
             .and_then(|guard| guard.snapshot.cli_session_id.clone());
+        let mut close_queued = false;
         if let Some(cli_id) = cli_id {
-            let _ = self.writer.send_json(&json!({
-                "jsonrpc": "2.0",
-                "id": 999_999,
-                "method": "session/close",
-                "params": { "sessionId": cli_id }
-            }));
+            close_queued = self
+                .writer
+                .send_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 999_999,
+                    "method": "session/close",
+                    "params": { "sessionId": cli_id }
+                }))
+                .is_ok();
         }
-        self.writer.block();
+        // Wait for the writer thread to flush the queued `session/close`
+        // before the process is killed; otherwise the frame is lost.
+        if close_queued {
+            if !self
+                .writer
+                .block_and_flush(std::time::Duration::from_millis(250))
+            {
+                eprintln!("AgentTerm could not flush ACP session/close within 250 ms");
+            }
+        } else {
+            self.writer.block();
+        }
         let mut child = self
             .child
             .lock()

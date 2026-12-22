@@ -1,6 +1,7 @@
 mod acp;
 mod autopilot;
 mod daemon_client;
+mod external_links;
 mod journal;
 mod project_files;
 mod projects;
@@ -16,6 +17,7 @@ pub mod task_ledger;
 mod task_process;
 pub mod task_relay;
 mod task_team;
+mod terminal_clipboard;
 mod tools;
 mod tray;
 mod updates;
@@ -78,6 +80,10 @@ pub fn run() {
             sessions::forget_session,
             sessions::rename_session,
             sessions::session_history,
+            external_links::open_external_link,
+            terminal_clipboard::save_terminal_dropped_file,
+            terminal_clipboard::save_terminal_clipboard_image,
+            terminal_clipboard::read_terminal_clipboard_files,
             acp::acp_snapshot,
             acp::acp_send_prompt,
             acp::acp_cancel_turn,
@@ -173,6 +179,7 @@ pub fn run() {
         ])
         .setup(|app| {
             tray::install_tray(app)?;
+            std::thread::spawn(terminal_clipboard::cleanup_stale_paste_files);
 
             if let Err(error) = daemon_client::ensure_running() {
                 eprintln!("AgentTerm could not auto-start agenttermd: {error}");

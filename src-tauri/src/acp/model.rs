@@ -136,3 +136,43 @@ pub struct AcpSnapshot {
     pub pending_permission: Option<AcpPermissionRequest>,
     pub version: u64,
 }
+
+#[cfg(test)]
+impl AcpSnapshot {
+    /// Minimal snapshot for state-machine and coalescer unit tests.
+    pub(crate) fn for_test(phase: AcpPhase, busy: bool) -> Self {
+        Self {
+            phase,
+            busy,
+            active_turn_id: None,
+            cancel_requested_at_ms: None,
+            cli_session_id: None,
+            error: None,
+            exit_reason: None,
+            messages: Vec::new(),
+            tool_calls: Vec::new(),
+            timeline: Vec::new(),
+            usage: None,
+            available_commands: Vec::new(),
+            config_options: Vec::new(),
+            pending_permission: None,
+            version: 0,
+        }
+    }
+
+    pub(crate) fn with_permission(mut self, request_id: &str) -> Self {
+        self.pending_permission = Some(AcpPermissionRequest {
+            request_id: request_id.to_string(),
+            title: "permission".to_string(),
+            description: None,
+            tool_call_id: None,
+            options: Vec::new(),
+        });
+        self
+    }
+
+    pub(crate) fn with_version(mut self, version: u64) -> Self {
+        self.version = version;
+        self
+    }
+}

@@ -1635,6 +1635,38 @@ h2 {
   padding: 8px;
 }
 
+.terminal-search {
+  position: absolute;
+  top: 10px;
+  right: 14px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-surface);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+}
+
+.terminal-search-input {
+  min-width: 0;
+  width: 190px;
+  padding: 4px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  background: var(--color-background);
+  color: inherit;
+  font-size: 12px;
+}
+
+.terminal-search-miss {
+  color: var(--color-muted, #d08a8a);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .terminal-host {
   flex: 1;
   width: 100%;

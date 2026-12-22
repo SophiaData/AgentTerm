@@ -3,12 +3,15 @@ use crate::sessions::SessionManager;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+use tauri::Manager;
 
 const MAX_TASK_ID: usize = 80;
 const MAX_MESSAGE: usize = 2_000;
@@ -16,6 +19,8 @@ const MAX_ANNOTATION: usize = 4_000;
 const MAX_OUTPUT: usize = 2 * 1024 * 1024;
 const MAX_FILES: usize = 500;
 const MAX_DIFF_LINES: usize = 50_000;
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+const NETWORK_COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 static METADATA_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -394,21 +399,134 @@ struct WorktreeMetadata {
 }
 
 fn run_command(program: &str, cwd: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new(program)
-        .current_dir(cwd)
-        .args(args)
-        .output()
-        .map_err(|error| format!("无法启动 {program}：{error}"))?;
+    run_command_timeout(program, cwd, args, COMMAND_TIMEOUT)
+}
+
+fn run_command_timeout(
+    program: &str,
+    cwd: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String, String> {
+    let output = output_with_timeout(program, args, cwd, timeout)?;
     bounded_output(&output, program, args)
 }
 
 fn run_command_owned(program: &str, cwd: &Path, args: &[String]) -> Result<String, String> {
-    let output = Command::new(program)
+    run_command_owned_timeout(program, cwd, args, COMMAND_TIMEOUT)
+}
+
+fn run_command_owned_timeout(
+    program: &str,
+    cwd: &Path,
+    args: &[String],
+    timeout: Duration,
+) -> Result<String, String> {
+    let output = output_with_timeout(program, args, cwd, timeout)?;
+    bounded_output(&output, program, &[])
+}
+
+fn timeout_label(timeout: Duration) -> String {
+    if timeout.as_millis() < 1000 {
+        format!("{} 毫秒", timeout.as_millis())
+    } else {
+        format!("{} 秒", timeout.as_secs())
+    }
+}
+
+fn output_with_timeout(
+    program: &str,
+    args: &[impl AsRef<OsStr>],
+    cwd: &Path,
+    timeout: Duration,
+) -> Result<Output, String> {
+    let mut command = Command::new(program);
+    command
         .current_dir(cwd)
         .args(args)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Own process group so a timeout can kill the whole tree (git spawns
+        // helpers such as git-remote-https and ssh).
+        command.process_group(0);
+    }
+    let mut child = command
+        .spawn()
         .map_err(|error| format!("无法启动 {program}：{error}"))?;
-    bounded_output(&output, program, &[])
+    #[cfg(windows)]
+    let job = {
+        use std::os::windows::io::AsRawHandle;
+        match crate::sessions::WinJob::attach(child.as_raw_handle()) {
+            Ok(job) => Some(job),
+            Err(error) => {
+                eprintln!("AgentTerm 无法把 {program} 加入 Windows Job：{error}");
+                None
+            }
+        }
+    };
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let stdout_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        if let Some(pipe) = stdout_pipe.as_mut() {
+            let _ = pipe.read_to_end(&mut buffer);
+        }
+        buffer
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        if let Some(pipe) = stderr_pipe.as_mut() {
+            let _ = pipe.read_to_end(&mut buffer);
+        }
+        buffer
+    });
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    #[cfg(unix)]
+                    crate::sessions::kill_process_group(Some(child.id() as libc::pid_t));
+                    #[cfg(windows)]
+                    if let Some(job) = job.as_ref() {
+                        job.terminate();
+                    }
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    // Do not join the pipe readers here: a grandchild that
+                    // inherited the handles could keep them open forever.
+                    return Err(format!(
+                        "{program} 执行超时（{}），已终止；请检查网络、凭据或仓库状态后重试",
+                        timeout_label(timeout)
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => {
+                #[cfg(unix)]
+                crate::sessions::kill_process_group(Some(child.id() as libc::pid_t));
+                #[cfg(windows)]
+                if let Some(job) = job.as_ref() {
+                    job.terminate();
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("等待 {program} 结束失败：{error}"));
+            }
+        }
+    };
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 fn bounded_output(output: &Output, program: &str, args: &[&str]) -> Result<String, String> {
@@ -937,26 +1055,34 @@ fn review(
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn worktree_open_or_create(
-    manager: tauri::State<'_, WorktreeManager>,
-    projects: tauri::State<'_, ProjectStore>,
-    sessions: tauri::State<'_, SessionManager>,
+pub async fn worktree_open_or_create(
+    app: tauri::AppHandle,
     project_id: String,
     task_id: String,
     session_id: String,
     attached_worktree: Option<AttachedWorktree>,
     scope: Option<String>,
 ) -> Result<WorktreeReview, String> {
-    let info = if let Some(attached) = attached_worktree {
-        open_attached_worktree(&manager, &projects, &project_id, &task_id, &attached)?
-    } else {
-        create_worktree(&manager, &projects, &project_id, &task_id)?
-    };
-    if info.status != "archived" {
-        manager.claim_writer(&info.id, &session_id, &sessions)?;
-    }
-    let entry = manager.entry(&info.id)?;
-    review(&manager, &entry, DiffScope::parse(scope.as_deref())?)
+    tauri::async_runtime::spawn_blocking(move || {
+        let manager = app.state::<WorktreeManager>();
+        let manager = manager.inner();
+        let projects = app.state::<ProjectStore>();
+        let projects = projects.inner();
+        let sessions = app.state::<SessionManager>();
+        let sessions = sessions.inner();
+        let info = if let Some(attached) = attached_worktree {
+            open_attached_worktree(manager, projects, &project_id, &task_id, &attached)?
+        } else {
+            create_worktree(manager, projects, &project_id, &task_id)?
+        };
+        if info.status != "archived" {
+            manager.claim_writer(&info.id, &session_id, sessions)?;
+        }
+        let entry = manager.entry(&info.id)?;
+        review(manager, &entry, DiffScope::parse(scope.as_deref())?)
+    })
+    .await
+    .map_err(|error| format!("Worktree 打开中断：{error}"))?
 }
 
 fn open_attached_worktree(
@@ -1140,66 +1266,87 @@ pub fn build_handoff(review: &WorktreeReview) -> String {
 }
 
 #[tauri::command]
-pub fn worktree_create(
-    manager: tauri::State<'_, WorktreeManager>,
-    projects: tauri::State<'_, ProjectStore>,
-    sessions: tauri::State<'_, SessionManager>,
+pub async fn worktree_create(
+    app: tauri::AppHandle,
     project_id: String,
     task_id: String,
     session_id: String,
 ) -> Result<WorktreeInfo, String> {
-    let info = create_worktree(&manager, &projects, &project_id, &task_id)?;
-    if info.status != "archived" {
-        manager.claim_writer(&info.id, &session_id, &sessions)?;
-    }
-    Ok(info)
+    tauri::async_runtime::spawn_blocking(move || {
+        let manager = app.state::<WorktreeManager>();
+        let manager = manager.inner();
+        let projects = app.state::<ProjectStore>();
+        let projects = projects.inner();
+        let sessions = app.state::<SessionManager>();
+        let sessions = sessions.inner();
+        let info = create_worktree(manager, projects, &project_id, &task_id)?;
+        if info.status != "archived" {
+            manager.claim_writer(&info.id, &session_id, sessions)?;
+        }
+        Ok(info)
+    })
+    .await
+    .map_err(|error| format!("Worktree 创建中断：{error}"))?
 }
 
 #[tauri::command]
-pub fn worktree_archive(
-    manager: tauri::State<'_, WorktreeManager>,
-    projects: tauri::State<'_, ProjectStore>,
-    sessions: tauri::State<'_, SessionManager>,
+pub async fn worktree_archive(
+    app: tauri::AppHandle,
     worktree_id: String,
     session_id: String,
 ) -> Result<WorktreeInfo, String> {
-    let mut entry = manager.entry(&worktree_id)?;
-    manager.require_writer(&worktree_id, &session_id, &sessions)?;
-    let root = project_root(&projects, &entry.info.project_id)?;
-    let path = managed_worktree_path(&manager, &root, &entry.info.path)
-        .map_err(|_| "Worktree 路径校验失败，拒绝归档".to_string())?;
-    status(&path)?;
-    entry.info.status = "archived".to_string();
-    manager
-        .writer_leases
-        .lock()
-        .map_err(|_| "Worktree 写者租约暂时不可用".to_string())?
-        .remove(&worktree_id);
-    persist_metadata(
-        &manager,
-        &entry.info,
-        manager.annotations(&worktree_id)?,
-        &entry.task_key,
-    )?;
-    manager.insert(entry.clone())?;
-    Ok(entry.info)
+    tauri::async_runtime::spawn_blocking(move || {
+        let manager = app.state::<WorktreeManager>();
+        let manager = manager.inner();
+        let projects = app.state::<ProjectStore>();
+        let projects = projects.inner();
+        let sessions = app.state::<SessionManager>();
+        let sessions = sessions.inner();
+        let mut entry = manager.entry(&worktree_id)?;
+        manager.require_writer(&worktree_id, &session_id, sessions)?;
+        let root = project_root(projects, &entry.info.project_id)?;
+        let path = managed_worktree_path(manager, &root, &entry.info.path)
+            .map_err(|_| "Worktree 路径校验失败，拒绝归档".to_string())?;
+        status(&path)?;
+        entry.info.status = "archived".to_string();
+        manager
+            .writer_leases
+            .lock()
+            .map_err(|_| "Worktree 写者租约暂时不可用".to_string())?
+            .remove(&worktree_id);
+        persist_metadata(
+            manager,
+            &entry.info,
+            manager.annotations(&worktree_id)?,
+            &entry.task_key,
+        )?;
+        manager.insert(entry.clone())?;
+        Ok(entry.info)
+    })
+    .await
+    .map_err(|error| format!("Worktree 归档中断：{error}"))?
 }
 
 #[tauri::command]
-pub fn worktree_snapshot(
-    manager: tauri::State<'_, WorktreeManager>,
+pub async fn worktree_snapshot(
+    app: tauri::AppHandle,
     worktree_id: String,
     scope: Option<String>,
 ) -> Result<WorktreeReview, String> {
-    let entry = manager.entry(&worktree_id)?;
-    review(&manager, &entry, DiffScope::parse(scope.as_deref())?)
+    tauri::async_runtime::spawn_blocking(move || {
+        let manager = app.state::<WorktreeManager>();
+        let manager = manager.inner();
+        let entry = manager.entry(&worktree_id)?;
+        review(manager, &entry, DiffScope::parse(scope.as_deref())?)
+    })
+    .await
+    .map_err(|error| format!("Worktree 快照中断：{error}"))?
 }
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn worktree_add_annotation(
-    manager: tauri::State<'_, WorktreeManager>,
-    sessions: tauri::State<'_, SessionManager>,
+pub async fn worktree_add_annotation(
+    app: tauri::AppHandle,
     worktree_id: String,
     session_id: String,
     file_path: String,
@@ -1207,184 +1354,230 @@ pub fn worktree_add_annotation(
     side: String,
     text: String,
 ) -> Result<WorktreeReview, String> {
-    let entry = manager.entry(&worktree_id)?;
-    manager.require_writer(&worktree_id, &session_id, &sessions)?;
-    let file_path = validate_relative_path(&file_path)?;
-    if line == 0 {
-        return Err("批注行号必须大于 0".to_string());
-    }
-    let side = match side.trim() {
-        "old" | "new" => side.trim().to_string(),
-        _ => return Err("批注侧只能是 old 或 new".to_string()),
-    };
-    let text = validate_message(&text, "批注", MAX_ANNOTATION)?;
-    manager.add_annotation(
-        &worktree_id,
-        WorktreeAnnotation {
-            file_path,
-            line,
-            side,
-            text,
-        },
-    )?;
-    let annotations = manager.annotations(&worktree_id)?;
-    persist_metadata(&manager, &entry.info, annotations, &entry.task_key)?;
-    review(&manager, &entry, DiffScope::Unstaged)
-}
-
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-pub fn worktree_remove_annotation(
-    manager: tauri::State<'_, WorktreeManager>,
-    sessions: tauri::State<'_, SessionManager>,
-    worktree_id: String,
-    session_id: String,
-    file_path: String,
-    line: u32,
-    side: String,
-    text: String,
-) -> Result<WorktreeReview, String> {
-    let entry = manager.entry(&worktree_id)?;
-    manager.require_writer(&worktree_id, &session_id, &sessions)?;
-    let annotation = WorktreeAnnotation {
-        file_path: validate_relative_path(&file_path)?,
-        line,
-        side: match side.trim() {
+    tauri::async_runtime::spawn_blocking(move || {
+        let manager = app.state::<WorktreeManager>();
+        let manager = manager.inner();
+        let sessions = app.state::<SessionManager>();
+        let sessions = sessions.inner();
+        let entry = manager.entry(&worktree_id)?;
+        manager.require_writer(&worktree_id, &session_id, sessions)?;
+        let file_path = validate_relative_path(&file_path)?;
+        if line == 0 {
+            return Err("批注行号必须大于 0".to_string());
+        }
+        let side = match side.trim() {
             "old" | "new" => side.trim().to_string(),
             _ => return Err("批注侧只能是 old 或 new".to_string()),
-        },
-        text: validate_message(&text, "批注", MAX_ANNOTATION)?,
-    };
-    if annotation.line == 0 {
-        return Err("批注行号必须大于 0".to_string());
-    }
-    let annotations = manager.remove_annotation(&worktree_id, &annotation)?;
-    persist_metadata(&manager, &entry.info, annotations, &entry.task_key)?;
-    review(&manager, &entry, DiffScope::Unstaged)
+        };
+        let text = validate_message(&text, "批注", MAX_ANNOTATION)?;
+        manager.add_annotation(
+            &worktree_id,
+            WorktreeAnnotation {
+                file_path,
+                line,
+                side,
+                text,
+            },
+        )?;
+        let annotations = manager.annotations(&worktree_id)?;
+        persist_metadata(manager, &entry.info, annotations, &entry.task_key)?;
+        review(manager, &entry, DiffScope::Unstaged)
+    })
+    .await
+    .map_err(|error| format!("Worktree 批注中断：{error}"))?
 }
 
 #[tauri::command]
-pub fn worktree_commit(
-    manager: tauri::State<'_, WorktreeManager>,
-    sessions: tauri::State<'_, SessionManager>,
+#[allow(clippy::too_many_arguments)]
+pub async fn worktree_remove_annotation(
+    app: tauri::AppHandle,
+    worktree_id: String,
+    session_id: String,
+    file_path: String,
+    line: u32,
+    side: String,
+    text: String,
+) -> Result<WorktreeReview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let manager = app.state::<WorktreeManager>();
+        let manager = manager.inner();
+        let sessions = app.state::<SessionManager>();
+        let sessions = sessions.inner();
+        let entry = manager.entry(&worktree_id)?;
+        manager.require_writer(&worktree_id, &session_id, sessions)?;
+        let annotation = WorktreeAnnotation {
+            file_path: validate_relative_path(&file_path)?,
+            line,
+            side: match side.trim() {
+                "old" | "new" => side.trim().to_string(),
+                _ => return Err("批注侧只能是 old 或 new".to_string()),
+            },
+            text: validate_message(&text, "批注", MAX_ANNOTATION)?,
+        };
+        if annotation.line == 0 {
+            return Err("批注行号必须大于 0".to_string());
+        }
+        let annotations = manager.remove_annotation(&worktree_id, &annotation)?;
+        persist_metadata(manager, &entry.info, annotations, &entry.task_key)?;
+        review(manager, &entry, DiffScope::Unstaged)
+    })
+    .await
+    .map_err(|error| format!("Worktree 批注中断：{error}"))?
+}
+
+#[tauri::command]
+pub async fn worktree_commit(
+    app: tauri::AppHandle,
     worktree_id: String,
     session_id: String,
     message: String,
 ) -> Result<WorktreeInfo, String> {
-    let mut entry = manager.entry(&worktree_id)?;
-    manager.require_writer(&worktree_id, &session_id, &sessions)?;
-    let message = validate_message(&message, "提交说明", MAX_MESSAGE)?;
-    run_command("git", Path::new(&entry.info.path), &["add", "--all"])?;
-    run_command_owned(
-        "git",
-        Path::new(&entry.info.path),
-        &["commit".into(), "-m".into(), message],
-    )?;
-    entry.info.status = status_label(Path::new(&entry.info.path))?;
-    persist_metadata(
-        &manager,
-        &entry.info,
-        manager.annotations(&worktree_id)?,
-        &entry.task_key,
-    )?;
-    manager.insert(entry.clone())?;
-    Ok(entry.info)
+    tauri::async_runtime::spawn_blocking(move || {
+        let manager = app.state::<WorktreeManager>();
+        let manager = manager.inner();
+        let sessions = app.state::<SessionManager>();
+        let sessions = sessions.inner();
+        let mut entry = manager.entry(&worktree_id)?;
+        manager.require_writer(&worktree_id, &session_id, sessions)?;
+        let message = validate_message(&message, "提交说明", MAX_MESSAGE)?;
+        run_command("git", Path::new(&entry.info.path), &["add", "--all"])?;
+        run_command_owned(
+            "git",
+            Path::new(&entry.info.path),
+            &["commit".into(), "-m".into(), message],
+        )?;
+        entry.info.status = status_label(Path::new(&entry.info.path))?;
+        persist_metadata(
+            manager,
+            &entry.info,
+            manager.annotations(&worktree_id)?,
+            &entry.task_key,
+        )?;
+        manager.insert(entry.clone())?;
+        Ok(entry.info)
+    })
+    .await
+    .map_err(|error| format!("Worktree 提交中断：{error}"))?
 }
 
 #[tauri::command]
-pub fn worktree_push(
-    manager: tauri::State<'_, WorktreeManager>,
-    sessions: tauri::State<'_, SessionManager>,
+pub async fn worktree_push(
+    app: tauri::AppHandle,
     worktree_id: String,
     session_id: String,
 ) -> Result<WorktreeInfo, String> {
-    let mut entry = manager.entry(&worktree_id)?;
-    manager.require_writer(&worktree_id, &session_id, &sessions)?;
-    run_command_owned(
-        "git",
-        Path::new(&entry.info.path),
-        &[
-            "push".into(),
-            "--set-upstream".into(),
-            "origin".into(),
-            entry.info.branch.clone(),
-        ],
-    )?;
-    entry.info.status = status_label(Path::new(&entry.info.path))?;
-    persist_metadata(
-        &manager,
-        &entry.info,
-        manager.annotations(&worktree_id)?,
-        &entry.task_key,
-    )?;
-    manager.insert(entry.clone())?;
-    Ok(entry.info)
+    tauri::async_runtime::spawn_blocking(move || {
+        let manager = app.state::<WorktreeManager>();
+        let manager = manager.inner();
+        let sessions = app.state::<SessionManager>();
+        let sessions = sessions.inner();
+        let mut entry = manager.entry(&worktree_id)?;
+        manager.require_writer(&worktree_id, &session_id, sessions)?;
+        run_command_owned_timeout(
+            "git",
+            Path::new(&entry.info.path),
+            &[
+                "push".into(),
+                "--set-upstream".into(),
+                "origin".into(),
+                entry.info.branch.clone(),
+            ],
+            NETWORK_COMMAND_TIMEOUT,
+        )?;
+        entry.info.status = status_label(Path::new(&entry.info.path))?;
+        persist_metadata(
+            manager,
+            &entry.info,
+            manager.annotations(&worktree_id)?,
+            &entry.task_key,
+        )?;
+        manager.insert(entry.clone())?;
+        Ok(entry.info)
+    })
+    .await
+    .map_err(|error| format!("Worktree 推送中断：{error}"))?
 }
 
 #[tauri::command]
-pub fn worktree_create_pr(
-    manager: tauri::State<'_, WorktreeManager>,
-    sessions: tauri::State<'_, SessionManager>,
+pub async fn worktree_create_pr(
+    app: tauri::AppHandle,
     worktree_id: String,
     session_id: String,
     title: String,
     body: String,
 ) -> Result<String, String> {
-    let entry = manager.entry(&worktree_id)?;
-    manager.require_writer(&worktree_id, &session_id, &sessions)?;
-    let title = validate_message(&title, "PR 标题", MAX_MESSAGE)?;
-    let body = validate_message(&body, "PR 描述", MAX_OUTPUT.min(60_000))?;
-    run_command_owned(
-        "gh",
-        Path::new(&entry.info.path),
-        &[
-            "pr".into(),
-            "create".into(),
-            "--draft".into(),
-            "--head".into(),
-            entry.info.branch,
-            "--title".into(),
-            title,
-            "--body".into(),
-            body,
-        ],
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        let manager = app.state::<WorktreeManager>();
+        let manager = manager.inner();
+        let sessions = app.state::<SessionManager>();
+        let sessions = sessions.inner();
+        let entry = manager.entry(&worktree_id)?;
+        manager.require_writer(&worktree_id, &session_id, sessions)?;
+        let title = validate_message(&title, "PR 标题", MAX_MESSAGE)?;
+        let body = validate_message(&body, "PR 描述", MAX_OUTPUT.min(60_000))?;
+        run_command_owned_timeout(
+            "gh",
+            Path::new(&entry.info.path),
+            &[
+                "pr".into(),
+                "create".into(),
+                "--draft".into(),
+                "--head".into(),
+                entry.info.branch,
+                "--title".into(),
+                title,
+                "--body".into(),
+                body,
+            ],
+            NETWORK_COMMAND_TIMEOUT,
+        )
+    })
+    .await
+    .map_err(|error| format!("创建 PR 中断：{error}"))?
 }
 
 #[tauri::command]
-pub fn worktree_handoff(
-    manager: tauri::State<'_, WorktreeManager>,
-    sessions: tauri::State<'_, SessionManager>,
+pub async fn worktree_handoff(
     app: tauri::AppHandle,
     worktree_id: String,
     session_id: String,
     target_session_id: Option<String>,
     mode: String,
 ) -> Result<String, String> {
-    let entry = manager.entry(&worktree_id)?;
-    manager.require_writer(&worktree_id, &session_id, &sessions)?;
-    let handoff = build_handoff(&review(&manager, &entry, DiffScope::Unstaged)?);
-    if let Some(target_session_id) = target_session_id
-        && target_session_id != session_id
-    {
-        manager.transfer_writer(&worktree_id, &session_id, &target_session_id, &sessions)?;
-        if let Err(error) = sessions.send_handoff(&app, &target_session_id, &handoff, mode.trim()) {
-            let restore = manager.restore_writer_after_failed_handoff(
-                &worktree_id,
-                &session_id,
-                &target_session_id,
-            );
-            return match restore {
-                Ok(()) => Err(error),
-                Err(restore_error) => Err(format!(
-                    "发送 Small Handoff 失败：{error}；写者租约恢复失败：{restore_error}"
-                )),
-            };
+    tauri::async_runtime::spawn_blocking(move || {
+        let manager = app.state::<WorktreeManager>();
+        let manager = manager.inner();
+        let sessions = app.state::<SessionManager>();
+        let sessions = sessions.inner();
+        let entry = manager.entry(&worktree_id)?;
+        manager.require_writer(&worktree_id, &session_id, sessions)?;
+        let handoff = build_handoff(&review(manager, &entry, DiffScope::Unstaged)?);
+        if let Some(target_session_id) = target_session_id
+            && target_session_id != session_id
+        {
+            manager.transfer_writer(&worktree_id, &session_id, &target_session_id, sessions)?;
+            if let Err(error) =
+                sessions.send_handoff(&app, &target_session_id, &handoff, mode.trim())
+            {
+                let restore = manager.restore_writer_after_failed_handoff(
+                    &worktree_id,
+                    &session_id,
+                    &target_session_id,
+                );
+                return match restore {
+                    Ok(()) => Err(error),
+                    Err(restore_error) => Err(format!(
+                        "发送 Small Handoff 失败：{error}；写者租约恢复失败：{restore_error}"
+                    )),
+                };
+            }
+        } else {
+            sessions.send_handoff(&app, &session_id, &handoff, mode.trim())?;
         }
-    } else {
-        sessions.send_handoff(&app, &session_id, &handoff, mode.trim())?;
-    }
-    Ok(handoff)
+        Ok(handoff)
+    })
+    .await
+    .map_err(|error| format!("Worktree 交接中断：{error}"))?
 }
 
 #[cfg(test)]
@@ -1578,5 +1771,47 @@ mod tests {
         let handoff = build_handoff(&review);
         assert!(handoff.contains("agent/t"));
         assert!(handoff.contains("批注：无"));
+    }
+
+    #[test]
+    fn timed_out_command_is_killed_and_reports_a_readable_error() {
+        let dir = std::env::temp_dir();
+        #[cfg(windows)]
+        let result = super::run_command_timeout(
+            "cmd",
+            &dir,
+            &["/C", "ping -n 30 127.0.0.1 > nul"],
+            std::time::Duration::from_millis(150),
+        );
+        #[cfg(unix)]
+        let result = super::run_command_timeout(
+            "sh",
+            &dir,
+            &["-c", "sleep 30"],
+            std::time::Duration::from_millis(150),
+        );
+        let error = result.expect_err("a command sleeping past its timeout must fail");
+        assert!(error.contains("超时"), "got: {error}");
+        assert!(error.contains("已终止"), "got: {error}");
+    }
+
+    #[test]
+    fn fast_command_still_returns_its_output() {
+        let dir = std::env::temp_dir();
+        #[cfg(windows)]
+        let result = super::run_command_timeout(
+            "cmd",
+            &dir,
+            &["/C", "echo hello"],
+            std::time::Duration::from_secs(5),
+        );
+        #[cfg(unix)]
+        let result = super::run_command_timeout(
+            "sh",
+            &dir,
+            &["-c", "echo hello"],
+            std::time::Duration::from_secs(5),
+        );
+        assert!(result.unwrap().contains("hello"));
     }
 }

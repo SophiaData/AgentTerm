@@ -29,12 +29,16 @@ pub fn acp_snapshot(
     }
     if let Ok(responses) = crate::daemon_client::drain_permission_responses(&session_id) {
         for response in responses {
-            state.acp_respond_permission(
+            if let Err(error) = state.acp_respond_permission(
                 &app,
                 &session_id,
                 &response.request_id,
                 response.option_id.as_deref(),
-            )?;
+            ) {
+                eprintln!(
+                    "AgentTerm ignored one stale or conflicting ACP permission response for {session_id}: {error}"
+                );
+            }
         }
     }
     if snapshot.pending_permission.is_none()

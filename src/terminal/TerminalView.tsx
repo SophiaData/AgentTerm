@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState } from "react";
+import type { DragEvent as ReactDragEvent } from "react";
 import { DEFAULT_THEME_ID, getThemePreset, type ThemeId } from "../theme";
 import { createPromptLineTracker } from "./sessionNaming";
 import { connectSession, type ConnectionPhase } from "./sessionTransport";
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { createTerminalClipboard } from "./terminalClipboard";
+import { quoteTerminalPaths } from "./terminalPaths";
 import type { SessionInfo } from "./types";
+
+const MAX_DROPPED_FILE_BYTES = 64 * 1024 * 1024;
+const MAX_PENDING_OUTPUT_CHARS = 2 * 1024 * 1024;
 
 type Props = {
   session: SessionInfo;
@@ -39,6 +45,7 @@ export default function TerminalView({
   onUserInput,
 }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const viewGenerationRef = useRef(0);
   const current = useRef({
     visible,
     focused,
@@ -71,14 +78,24 @@ export default function TerminalView({
     input: () => void;
     invalidatePaste: () => void;
     setTheme: (themeId: ThemeId) => void;
+    search: (query: string, direction: "next" | "previous") => boolean;
+    clearSearch: () => void;
+    pasteText: (text: string) => void;
   } | null>(null);
   const [phase, setPhase] = useState<ConnectionPhase>("connecting");
   const [problem, setProblem] = useState<string | null>(null);
   const [clipboardProblem, setClipboardProblem] = useState<string | null>(null);
+  const [clipboardNotice, setClipboardNotice] = useState<string | null>(null);
   const [connection, setConnection] = useState(0);
   const [scrolledUp, setScrolledUp] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchMiss, setSearchMiss] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    const viewGeneration = viewGenerationRef.current + 1;
+    viewGenerationRef.current = viewGeneration;
     let disposed = false;
     let localPhase: ConnectionPhase = "connecting";
     const cleanups: (() => void)[] = [];
@@ -87,16 +104,33 @@ export default function TerminalView({
     setPhase("connecting");
     setProblem(null);
     setClipboardProblem(null);
+    setClipboardNotice(null);
+    setSearchOpen(false);
+    setSearchQuery("");
+    setSearchMiss(false);
 
     async function mount() {
-      const [{ Terminal }, { FitAddon }, { listen }, { invoke }, clipboardApi] =
-        await Promise.all([
-          import("@xterm/xterm"),
-          import("@xterm/addon-fit"),
-          import("@tauri-apps/api/event"),
-          import("@tauri-apps/api/core"),
-          import("@tauri-apps/plugin-clipboard-manager"),
-        ]);
+      const [
+        { Terminal },
+        { FitAddon },
+        { WebglAddon },
+        { Unicode11Addon },
+        { WebLinksAddon },
+        { SearchAddon },
+        { listen },
+        { invoke },
+        clipboardApi,
+      ] = await Promise.all([
+        import("@xterm/xterm"),
+        import("@xterm/addon-fit"),
+        import("@xterm/addon-webgl"),
+        import("@xterm/addon-unicode11"),
+        import("@xterm/addon-web-links"),
+        import("@xterm/addon-search"),
+        import("@tauri-apps/api/event"),
+        import("@tauri-apps/api/core"),
+        import("@tauri-apps/plugin-clipboard-manager"),
+      ]);
       if (disposed || !hostRef.current) return;
 
       const terminal = new Terminal({
@@ -117,6 +151,58 @@ export default function TerminalView({
       const fit = new FitAddon();
       terminal.loadAddon(fit);
       terminal.open(hostRef.current);
+      let searchAddon: InstanceType<typeof SearchAddon> | null = null;
+      try {
+        terminal.loadAddon(new Unicode11Addon());
+        terminal.unicode.activeVersion = "11";
+      } catch {
+        // Unsupported environments keep the default Unicode table.
+      }
+      try {
+        // Never let the addon call window.open itself: only http/https links
+        // are handed to the system browser through a validated command.
+        terminal.loadAddon(
+          new WebLinksAddon((event, uri) => {
+            event.preventDefault();
+            void tauriInvoke("open_external_link", { url: uri }).catch(() => {
+              if (!disposed) {
+                setClipboardProblem("未能在系统浏览器中打开该链接。");
+              }
+            });
+          }),
+        );
+      } catch {
+        // Links stay plain text when the addon cannot attach.
+      }
+      try {
+        const loadedSearch = new SearchAddon();
+        terminal.loadAddon(loadedSearch);
+        searchAddon = loadedSearch;
+      } catch {
+        // Search is optional: Ctrl+F simply does nothing when unavailable.
+      }
+      try {
+        const webgl = new WebglAddon();
+        let webglDisposed = false;
+        const disposeWebgl = () => {
+          if (webglDisposed) return;
+          webglDisposed = true;
+          try {
+            webgl.dispose();
+          } catch {
+            // Already disposed by xterm after the canvas was detached.
+          }
+        };
+        const contextLoss = webgl.onContextLoss(() => {
+          // Drop the GL renderer so xterm falls back to its DOM renderer.
+          disposeWebgl();
+        });
+        cleanups.push(() => contextLoss.dispose());
+        terminal.loadAddon(webgl);
+        cleanups.push(disposeWebgl);
+      } catch {
+        // No WebGL context: keep the built-in DOM renderer.
+      }
       const input = () => {
         terminal.options.disableStdin =
           localPhase !== "ready" ||
@@ -132,19 +218,8 @@ export default function TerminalView({
       let isResizing = false;
       let scrollFrame = 0;
       let revealFrame = 0;
-      const syncDomViewportBottom = () => {
-        const host = hostRef.current;
-        if (!host) return;
-        for (const selector of [
-          ".xterm-viewport",
-          ".xterm-scrollable-element",
-        ]) {
-          const el = host.querySelector<HTMLElement>(selector);
-          if (el) {
-            el.scrollTop = el.scrollHeight;
-          }
-        }
-      };
+      let outputFrame = 0;
+      let pendingOutput = "";
       const syncScrollState = () => {
         const activeBuffer = terminal.buffer?.active;
         const atBottom =
@@ -153,29 +228,13 @@ export default function TerminalView({
         setScrolledUp(!atBottom);
       };
       syncScrollState();
-      const scrollToBottomHard = (forceFollow = false, withRefresh = true) => {
+      const scrollToBottomHard = (forceFollow = false) => {
         if (disposed) return;
         if (forceFollow) {
           followBottom = true;
           setScrolledUp(false);
         }
-        const activeBuffer = terminal.buffer?.active;
-        if (
-          activeBuffer &&
-          typeof terminal.scrollLines === "function" &&
-          activeBuffer.viewportY !== activeBuffer.baseY
-        ) {
-          terminal.scrollLines(activeBuffer.baseY - activeBuffer.viewportY);
-        }
         terminal.scrollToBottom();
-        syncDomViewportBottom();
-        if (
-          withRefresh &&
-          typeof terminal.refresh === "function" &&
-          terminal.rows > 0
-        ) {
-          terminal.refresh(0, terminal.rows - 1);
-        }
       };
       const resize = () => {
         const host = hostRef.current;
@@ -194,7 +253,7 @@ export default function TerminalView({
           isResizing = false;
         }
         if (followBottom) {
-          scrollToBottomHard(false, false);
+          scrollToBottomHard();
         }
         const { rows, cols } = terminal;
         if (
@@ -234,13 +293,15 @@ export default function TerminalView({
           if (disposed || !current.current.visible) return;
           resize();
           if (followBottom) {
-            scrollToBottomHard(false, true);
+            scrollToBottomHard();
           }
         });
       };
       cleanups.push(() => {
         cancelAnimationFrame(scrollFrame);
         cancelAnimationFrame(revealFrame);
+        cancelAnimationFrame(outputFrame);
+        pendingOutput = "";
       });
       if (typeof terminal.onScroll === "function") {
         const scrollSub = terminal.onScroll(() => {
@@ -260,19 +321,71 @@ export default function TerminalView({
           current.current.focused &&
           current.current.running &&
           !current.current.busy,
+        readAttachment: async () => {
+          if (disposed) return null;
+          let files: string[] = [];
+          try {
+            const listed = await invoke<string[]>(
+              "read_terminal_clipboard_files",
+            );
+            if (Array.isArray(listed)) {
+              files = listed.filter(
+                (path) => typeof path === "string" && path.length > 0,
+              );
+            }
+          } catch {
+            files = [];
+          }
+          if (files.length > 0) {
+            return {
+              paths: files,
+              hint: `已粘贴 ${files.length} 个剪贴板文件的路径，Codex CLI 可直接读取。`,
+            };
+          }
+          try {
+            const imagePath = await invoke<string | null>(
+              "save_terminal_clipboard_image",
+            );
+            if (typeof imagePath === "string" && imagePath) {
+              return {
+                paths: [imagePath],
+                hint: "已将剪贴板图片保存为临时 PNG 并粘贴其路径，Codex CLI 可据此读取图片。",
+              };
+            }
+          } catch {
+            // Not an image clipboard, or the image could not be saved.
+          }
+          return null;
+        },
         problem: setClipboardProblem,
+        notice: setClipboardNotice,
       });
-      terminal.attachCustomKeyEventHandler(clipboard.key);
+      terminal.attachCustomKeyEventHandler((event) => {
+        if (
+          event.type === "keydown" &&
+          !event.isComposing &&
+          (event.ctrlKey || event.metaKey) &&
+          !event.altKey &&
+          event.key.toLowerCase() === "f"
+        ) {
+          // Do not open a search bar the addon cannot drive.
+          if (!searchAddon) return true;
+          event.preventDefault();
+          setSearchOpen(true);
+          return false;
+        }
+        return clipboard.key(event);
+      });
       cleanups.push(clipboard.dispose);
       controls.current = {
         focus,
         scroll: () => {
-          scrollToBottomHard(true, true);
+          scrollToBottomHard(true);
           cancelAnimationFrame(scrollFrame);
           scrollFrame = requestAnimationFrame(() => {
             scrollFrame = 0;
             if (!disposed && current.current.visible) {
-              scrollToBottomHard(true, false);
+              scrollToBottomHard(true);
             }
           });
         },
@@ -282,6 +395,20 @@ export default function TerminalView({
         invalidatePaste: clipboard.invalidate,
         setTheme: (nextThemeId: ThemeId) => {
           terminal.options.theme = getThemePreset(nextThemeId).terminal;
+        },
+        search: (query: string, direction: "next" | "previous") => {
+          if (!searchAddon || !query) return false;
+          return direction === "next"
+            ? searchAddon.findNext(query)
+            : searchAddon.findPrevious(query);
+        },
+        clearSearch: () => {
+          searchAddon?.clearDecorations();
+        },
+        pasteText: (text: string) => {
+          if (disposed || localPhase !== "ready" || !text) return;
+          terminal.paste(text);
+          terminal.focus();
         },
       };
       const observer = new ResizeObserver(layout);
@@ -293,22 +420,43 @@ export default function TerminalView({
         { listen, invoke },
         {
           output: (text) => {
-            if (disposed) return;
-            terminal.write(text, () => {
-              if (!disposed && followBottom && current.current.visible) {
-                const activeBuffer = terminal.buffer?.active;
-                if (
-                  activeBuffer &&
-                  activeBuffer.viewportY < activeBuffer.baseY
-                ) {
-                  scrollToBottomHard(false, false);
-                } else {
+            if (disposed || !text) return;
+            pendingOutput += text;
+            if (pendingOutput.length > MAX_PENDING_OUTPUT_CHARS) {
+              // Keep the newest output bounded when frames do not run.
+              pendingOutput = pendingOutput.slice(
+                pendingOutput.length - MAX_PENDING_OUTPUT_CHARS,
+              );
+            }
+            // One xterm write per animation frame instead of one per PTY chunk;
+            // xterm renders and scrolls inside this single write. A hidden page
+            // never runs the frame callback, so flush synchronously instead.
+            const flushPendingOutput = () => {
+              if (disposed || !pendingOutput) return;
+              const chunk = pendingOutput;
+              pendingOutput = "";
+              terminal.write(chunk, () => {
+                if (!disposed && followBottom && current.current.visible) {
                   terminal.scrollToBottom();
-                  syncDomViewportBottom();
                 }
+              });
+            };
+            if (
+              typeof document !== "undefined" &&
+              document.visibilityState === "hidden"
+            ) {
+              if (outputFrame) {
+                cancelAnimationFrame(outputFrame);
+                outputFrame = 0;
               }
-            });
-            if (localPhase === "ready" && text) {
+              flushPendingOutput();
+            } else if (!outputFrame) {
+              outputFrame = requestAnimationFrame(() => {
+                outputFrame = 0;
+                flushPendingOutput();
+              });
+            }
+            if (localPhase === "ready") {
               current.current.onOutputActivity?.(session.id, text);
             }
           },
@@ -317,6 +465,7 @@ export default function TerminalView({
             localPhase = next;
             clipboard.invalidate();
             setClipboardProblem(null);
+            setClipboardNotice(null);
             setPhase(next);
             setProblem(error);
             current.current.onConnection(session.id, next, error);
@@ -327,7 +476,7 @@ export default function TerminalView({
                   if (disposed) return;
                   resize();
                   if (followBottom && current.current.visible) {
-                    scrollToBottomHard(false, true);
+                    scrollToBottomHard();
                   }
                   if (current.current.focused) focus();
                 }),
@@ -377,6 +526,7 @@ export default function TerminalView({
     });
     return () => {
       disposed = true;
+      viewGenerationRef.current += 1;
       controls.current = null;
       clearTimeout(resizeTimer);
       for (const frame of frames) cancelAnimationFrame(frame);
@@ -415,6 +565,81 @@ export default function TerminalView({
     return () => clearTimeout(timer);
   }, [clipboardProblem]);
 
+  useEffect(() => {
+    if (!clipboardNotice) return;
+    const timer = setTimeout(() => {
+      setClipboardNotice(null);
+    }, 6000);
+    return () => clearTimeout(timer);
+  }, [clipboardNotice]);
+
+  useEffect(() => {
+    if (searchOpen) searchInputRef.current?.focus();
+  }, [searchOpen]);
+
+  const closeSearch = () => {
+    setSearchOpen(false);
+    setSearchQuery("");
+    setSearchMiss(false);
+    controls.current?.clearSearch();
+    controls.current?.focus();
+  };
+
+  const handleDrop = (event: ReactDragEvent<HTMLDivElement>) => {
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    if (files.length === 0) return;
+    event.preventDefault();
+    if (!visible || !running || busy || phase !== "ready") return;
+    const generation = viewGenerationRef.current;
+    void (async () => {
+      const paths: string[] = [];
+      let failed = 0;
+      for (const file of files) {
+        // Reject before reading: an oversized file would be expanded into a
+        // JSON number array and exhaust the WebView bridge.
+        if (file.size === 0 || file.size > MAX_DROPPED_FILE_BYTES) {
+          failed += 1;
+          continue;
+        }
+        const direct = (file as File & { path?: unknown }).path;
+        if (typeof direct === "string" && direct) {
+          paths.push(direct);
+          continue;
+        }
+        try {
+          const buffer = await file.arrayBuffer();
+          const saved = await tauriInvoke<string>(
+            "save_terminal_dropped_file",
+            {
+              name: file.name,
+              bytes: Array.from(new Uint8Array(buffer)),
+            },
+          );
+          if (typeof saved === "string" && saved) paths.push(saved);
+          else failed += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+      // The view, session or connection may have changed while files were read.
+      if (viewGenerationRef.current !== generation) return;
+      if (paths.length === 0) {
+        setClipboardNotice(null);
+        setClipboardProblem(
+          `拖入的 ${failed} 个文件未能保存为临时附件（空文件或超过 64 MB），请改用「复制为路径」后粘贴。`,
+        );
+        return;
+      }
+      controls.current?.pasteText(quoteTerminalPaths(paths));
+      setClipboardProblem(null);
+      setClipboardNotice(
+        failed > 0
+          ? `已把 ${paths.length} 个拖入文件的路径粘贴到终端；${failed} 个文件未能处理（空文件或超过 64 MB）。`
+          : `已把 ${paths.length} 个拖入文件的路径粘贴到终端，Codex CLI 可直接读取。`,
+      );
+    })();
+  };
+
   return (
     <div className="terminal-view">
       {phase !== "ready" || !running ? (
@@ -440,6 +665,18 @@ export default function TerminalView({
           </button>
         </div>
       ) : null}
+      {clipboardNotice ? (
+        <div className="terminal-problem" role="status">
+          <span>{clipboardNotice}</span>
+          <button
+            type="button"
+            className="ghost-button"
+            onClick={() => setClipboardNotice(null)}
+          >
+            关闭
+          </button>
+        </div>
+      ) : null}
       {problem ? (
         <div className="terminal-problem" role="alert">
           <span>{problem}</span>
@@ -456,6 +693,10 @@ export default function TerminalView({
       <div
         className="terminal-frame"
         title="选中文字后 Ctrl+C 复制 · Ctrl+V 粘贴 · 未选择时 Ctrl+C 中断"
+        onDragOver={(event) => {
+          if (running && phase === "ready" && !busy) event.preventDefault();
+        }}
+        onDrop={handleDrop}
       >
         <div
           className="terminal-host"
@@ -463,6 +704,74 @@ export default function TerminalView({
           aria-label="CLI 输入与输出"
           onBlurCapture={() => controls.current?.invalidatePaste()}
         />
+        {searchOpen ? (
+          <div className="terminal-search" role="search">
+            <input
+              ref={searchInputRef}
+              className="terminal-search-input"
+              aria-label="在终端中搜索"
+              placeholder="搜索终端输出"
+              value={searchQuery}
+              onChange={(event) => {
+                const query = event.target.value;
+                setSearchQuery(query);
+                const found = query
+                  ? controls.current?.search(query, "next")
+                  : false;
+                setSearchMiss(Boolean(query) && !found);
+              }}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  closeSearch();
+                } else if (event.key === "Enter") {
+                  event.preventDefault();
+                  const found = controls.current?.search(
+                    searchQuery,
+                    event.shiftKey ? "previous" : "next",
+                  );
+                  setSearchMiss(Boolean(searchQuery) && !found);
+                }
+              }}
+            />
+            {searchMiss ? (
+              <span className="terminal-search-miss" role="status">
+                无匹配
+              </span>
+            ) : null}
+            <button
+              type="button"
+              className="ghost-button"
+              aria-label="上一个匹配"
+              onClick={() => {
+                const found = controls.current?.search(searchQuery, "previous");
+                setSearchMiss(Boolean(searchQuery) && !found);
+              }}
+            >
+              ↑
+            </button>
+            <button
+              type="button"
+              className="ghost-button"
+              aria-label="下一个匹配"
+              onClick={() => {
+                const found = controls.current?.search(searchQuery, "next");
+                setSearchMiss(Boolean(searchQuery) && !found);
+              }}
+            >
+              ↓
+            </button>
+            <button
+              type="button"
+              className="ghost-button"
+              aria-label="关闭搜索"
+              onClick={closeSearch}
+            >
+              关闭
+            </button>
+          </div>
+        ) : null}
         {scrolledUp ? (
           <button
             type="button"

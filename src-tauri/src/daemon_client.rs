@@ -1,5 +1,5 @@
 use std::io::{Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +17,8 @@ use tungstenite::http::HeaderValue;
 use tungstenite::protocol::{Message, WebSocket, WebSocketConfig};
 
 const START_WAIT_ATTEMPTS: usize = 40;
+const RPC_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+const RPC_IO_TIMEOUT: Duration = Duration::from_secs(3);
 const BOARD_CHANGED_EVENT: &str = "board:changed";
 const WORKFLOW_CHANGED_EVENT: &str = "workflow:changed";
 const INBOX_CHANGED_EVENT: &str = "inbox:changed";
@@ -489,16 +491,43 @@ fn daemon_binary() -> String {
     "agenttermd".to_string()
 }
 
+fn rpc_io_error(error: std::io::Error, action: &str) -> String {
+    match error.kind() {
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => {
+            format!(
+                "{action}超时（{} 秒），agenttermd 可能正忙，请稍后重试",
+                RPC_IO_TIMEOUT.as_secs()
+            )
+        }
+        _ => format!("{action}失败：{error}"),
+    }
+}
+
 fn http_json<T: DeserializeOwned>(
     method: &str,
     path: &str,
     body: Option<&Value>,
 ) -> Result<T, String> {
-    let mut stream =
-        TcpStream::connect(address()?).map_err(|error| format!("无法连接 agenttermd：{error}"))?;
+    let address = address()?;
+    let socket = address
+        .parse::<SocketAddr>()
+        .map_err(|error| format!("agenttermd 地址无效（{address}）：{error}"))?;
+    let mut stream = TcpStream::connect_timeout(&socket, RPC_CONNECT_TIMEOUT).map_err(|error| {
+        if matches!(
+            error.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        ) {
+            "连接 agenttermd 超时（2 秒），请确认本地 daemon 正在运行".to_string()
+        } else {
+            format!("无法连接 agenttermd：{error}")
+        }
+    })?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(3)))
-        .map_err(|error| error.to_string())?;
+        .set_read_timeout(Some(RPC_IO_TIMEOUT))
+        .map_err(|error| format!("无法设置 agenttermd 读取超时：{error}"))?;
+    stream
+        .set_write_timeout(Some(RPC_IO_TIMEOUT))
+        .map_err(|error| format!("无法设置 agenttermd 写入超时：{error}"))?;
     let bytes = body
         .map(|value| serde_json::to_vec(value).map_err(|error| error.to_string()))
         .transpose()?
@@ -506,10 +535,10 @@ fn http_json<T: DeserializeOwned>(
     if bytes.len() > agentterm_core::limits::MAX_RPC_BYTES {
         return Err("daemon RPC 请求超过上限".to_string());
     }
-    write!(stream, "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", token()?, bytes.len()).map_err(|error| error.to_string())?;
+    write!(stream, "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", token()?, bytes.len()).map_err(|error| rpc_io_error(error, "向 agenttermd 发送请求"))?;
     stream
         .write_all(&bytes)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| rpc_io_error(error, "向 agenttermd 发送请求"))?;
     let response_limit = MAX_RPC_BYTES
         .saturating_add(MAX_HTTP_HEADER_BYTES)
         .saturating_add(1);
@@ -517,7 +546,7 @@ fn http_json<T: DeserializeOwned>(
     stream
         .take(response_limit as u64)
         .read_to_end(&mut response)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| rpc_io_error(error, "读取 agenttermd 响应"))?;
     if response.len() >= response_limit {
         return Err("daemon 响应超过上限".to_string());
     }
@@ -651,6 +680,14 @@ pub fn register_live_session(
     Ok(())
 }
 
+pub fn unregister_live_session(id: &str) -> Result<(), String> {
+    let _ = rpc(
+        "session/unregister".to_string(),
+        serde_json::json!({ "id": id }),
+    )?;
+    Ok(())
+}
+
 pub fn sync_permission(
     session_id: &str,
     request_id: &str,
@@ -702,44 +739,59 @@ pub fn drain_permission_responses(
     .map_err(|error| format!("daemon 审批响应解析失败：{error}"))
 }
 
-#[tauri::command]
-pub fn daemon_status() -> DaemonStatus {
-    match health() {
-        Ok(status) => status,
-        Err(error) => DaemonStatus {
-            connected: false,
-            address: "127.0.0.1:0".to_string(),
-            daemon_id: None,
-            error: Some(error),
-            protocol_version: None,
-            features: Vec::new(),
-        },
+fn disconnected_daemon(error: String) -> DaemonStatus {
+    DaemonStatus {
+        connected: false,
+        address: "127.0.0.1:0".to_string(),
+        daemon_id: None,
+        error: Some(error),
+        protocol_version: None,
+        features: Vec::new(),
     }
-}
-#[tauri::command]
-pub fn daemon_start() -> Result<DaemonStatus, String> {
-    ensure_running()
-}
-#[tauri::command]
-pub fn daemon_stop() -> Result<(), String> {
-    stop()
-}
-#[tauri::command]
-pub fn daemon_rpc(method: String, params: Value) -> Result<Value, String> {
-    rpc(method, params)
 }
 
 #[tauri::command]
-pub fn daemon_pairing_link() -> Result<String, String> {
-    let endpoint = address()?;
-    let token = token()?;
-    let encoded = token
-        .bytes()
-        .map(|byte| format!("%{byte:02X}"))
-        .collect::<String>();
-    Ok(format!(
-        "?mobile=1#endpoint=http://{endpoint}&token={encoded}"
-    ))
+pub async fn daemon_status() -> DaemonStatus {
+    match tauri::async_runtime::spawn_blocking(health).await {
+        Ok(Ok(status)) => status,
+        Ok(Err(error)) => disconnected_daemon(error),
+        Err(error) => disconnected_daemon(format!("daemon 状态检查中断：{error}")),
+    }
+}
+#[tauri::command]
+pub async fn daemon_start() -> Result<DaemonStatus, String> {
+    tauri::async_runtime::spawn_blocking(ensure_running)
+        .await
+        .map_err(|error| format!("daemon 启动任务中断：{error}"))?
+}
+#[tauri::command]
+pub async fn daemon_stop() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(stop)
+        .await
+        .map_err(|error| format!("daemon 停止任务中断：{error}"))?
+}
+#[tauri::command]
+pub async fn daemon_rpc(method: String, params: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || rpc(method, params))
+        .await
+        .map_err(|error| format!("daemon RPC 任务中断：{error}"))?
+}
+
+#[tauri::command]
+pub async fn daemon_pairing_link() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| -> Result<String, String> {
+        let endpoint = address()?;
+        let token = token()?;
+        let encoded = token
+            .bytes()
+            .map(|byte| format!("%{byte:02X}"))
+            .collect::<String>();
+        Ok(format!(
+            "?mobile=1#endpoint=http://{endpoint}&token={encoded}"
+        ))
+    })
+    .await
+    .map_err(|error| format!("daemon 配对链接任务中断：{error}"))?
 }
 
 #[cfg(test)]
@@ -1000,5 +1052,20 @@ mod golden_contract_tests {
         subscription.shutdown();
         assert!(subscription.stop.load(Ordering::SeqCst));
         assert!(subscription.thread.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn rpc_io_errors_explain_timeouts_in_chinese() {
+        let timed_out = super::rpc_io_error(
+            std::io::Error::new(std::io::ErrorKind::TimedOut, "os error"),
+            "读取 agenttermd 响应",
+        );
+        assert!(timed_out.contains("超时"), "got: {timed_out}");
+        assert!(timed_out.contains("agenttermd"), "got: {timed_out}");
+        let refused = super::rpc_io_error(
+            std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "refused"),
+            "向 agenttermd 发送请求",
+        );
+        assert!(refused.contains("失败"), "got: {refused}");
     }
 }

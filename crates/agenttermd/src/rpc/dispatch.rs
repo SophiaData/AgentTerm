@@ -5,7 +5,7 @@ use super::*;
 
 use super::control::{
     clear_permission, connect_host, drain_permission_responses, register_host, register_session,
-    respond_permission, sync_permission,
+    respond_permission, sync_permission, unregister_session,
 };
 use super::tasks::{
     acquire_lease, add_comment, append_event, attach_worktree, create_task, human_finalize,
@@ -95,6 +95,7 @@ pub fn handle_with_board(
             .map(|guard| RpcResult::Sessions(guard.sessions.clone()))
             .map_err(lock_error),
         "session/register" => register_session(&request.params, state),
+        "session/unregister" => unregister_session(&request.params, state),
         "host/list" => state
             .lock()
             .map(|guard| RpcResult::Hosts(guard.hosts.clone()))

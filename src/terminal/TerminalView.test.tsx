@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getThemePreset } from "../theme";
+import { invoke } from "@tauri-apps/api/core";
 import TerminalView from "./TerminalView";
 import { connectSession } from "./sessionTransport";
 
@@ -41,6 +42,7 @@ const mocks = vi.hoisted(() => ({
       () => ({ dispose: vi.fn() }),
     ),
     attachCustomKeyEventHandler: vi.fn(),
+    unicode: { activeVersion: "6" },
   },
 }));
 
@@ -55,6 +57,43 @@ vi.mock("@xterm/xterm", () => ({
 vi.mock("@xterm/addon-fit", () => ({
   FitAddon: class {
     fit() {}
+  },
+}));
+const addonMocks = vi.hoisted(() => ({
+  findNext: vi.fn(() => true),
+  findPrevious: vi.fn(() => true),
+  clearDecorations: vi.fn(),
+  webglDisposed: vi.fn(),
+  contextLossDispose: vi.fn(),
+  onContextLoss: vi.fn(),
+  searchAvailable: true,
+  linksHandler: null as ((event: MouseEvent, uri: string) => void) | null,
+}));
+vi.mock("@xterm/addon-search", () => ({
+  SearchAddon: class {
+    constructor() {
+      if (!addonMocks.searchAvailable) throw new Error("search unavailable");
+    }
+    findNext = addonMocks.findNext;
+    findPrevious = addonMocks.findPrevious;
+    clearDecorations = addonMocks.clearDecorations;
+  },
+}));
+vi.mock("@xterm/addon-webgl", () => ({
+  WebglAddon: class {
+    onContextLoss = (listener: () => void) => {
+      addonMocks.onContextLoss(listener);
+      return { dispose: addonMocks.contextLossDispose };
+    };
+    dispose = addonMocks.webglDisposed;
+  },
+}));
+vi.mock("@xterm/addon-unicode11", () => ({ Unicode11Addon: class {} }));
+vi.mock("@xterm/addon-web-links", () => ({
+  WebLinksAddon: class {
+    constructor(handler?: (event: MouseEvent, uri: string) => void) {
+      addonMocks.linksHandler = handler ?? null;
+    }
   },
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
@@ -85,6 +124,11 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.initOptions = null;
   mocks.terminal.options = { disableStdin: true };
+  mocks.terminal.unicode = { activeVersion: "6" };
+  addonMocks.findNext.mockReturnValue(true);
+  addonMocks.findPrevious.mockReturnValue(true);
+  addonMocks.searchAvailable = true;
+  addonMocks.linksHandler = null;
   mocks.terminal.buffer = { active: { viewportY: 20, baseY: 20 } };
   vi.stubGlobal(
     "ResizeObserver",
@@ -290,7 +334,7 @@ describe("terminal clipboard wiring", () => {
     expect(connectSession).toHaveBeenCalledOnce();
   });
 
-  it("forces buffer, DOM viewport, and refresh to bottom on button click and tab reveal", async () => {
+  it("scrolls to bottom with xterm native APIs without DOM hacks or refresh", async () => {
     const rafQueue: FrameRequestCallback[] = [];
     vi.stubGlobal(
       "requestAnimationFrame",
@@ -326,13 +370,12 @@ describe("terminal clipboard wiring", () => {
     host.appendChild(viewport);
 
     fireEvent.click(screen.getByRole("button", { name: "回到底部" }));
-    expect(mocks.terminal.scrollLines).toHaveBeenCalledWith(13);
     expect(mocks.terminal.scrollToBottom).toHaveBeenCalled();
-    expect(viewport.scrollTop).toBe(480);
+    expect(mocks.terminal.scrollLines).not.toHaveBeenCalled();
+    expect(mocks.terminal.refresh).not.toHaveBeenCalled();
+    expect(viewport.scrollTop).toBe(40);
     expect(screen.queryByRole("button", { name: "回到底部" })).toBeNull();
 
-    mocks.terminal.refresh.mockClear();
-    mocks.terminal.scrollLines.mockClear();
     mocks.terminal.scrollToBottom.mockClear();
     mocks.terminal.buffer = { active: { viewportY: 5, baseY: 18 } };
     viewport.scrollTop = 10;
@@ -341,9 +384,225 @@ describe("terminal clipboard wiring", () => {
     await waitFor(() => expect(rafQueue.length).toBeGreaterThan(0));
     flushRaf();
 
-    expect(mocks.terminal.scrollLines).toHaveBeenCalledWith(13);
     expect(mocks.terminal.scrollToBottom).toHaveBeenCalled();
-    expect(mocks.terminal.refresh).toHaveBeenCalled();
-    expect(viewport.scrollTop).toBe(480);
+    expect(mocks.terminal.refresh).not.toHaveBeenCalled();
+    expect(mocks.terminal.scrollLines).not.toHaveBeenCalled();
+    expect(viewport.scrollTop).toBe(10);
+  });
+
+  it("loads the unicode, web-links, search and webgl addons", async () => {
+    render(<TerminalView {...props} />);
+    await waitFor(() => expect(connectSession).toHaveBeenCalledOnce());
+    // fit + unicode11 + web-links + search + webgl
+    expect(mocks.terminal.loadAddon).toHaveBeenCalledTimes(5);
+    expect(mocks.terminal.unicode.activeVersion).toBe("11");
+  });
+
+  it("coalesces terminal output into one xterm write per animation frame", async () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.stubGlobal(
+      "requestAnimationFrame",
+      vi.fn((cb: FrameRequestCallback) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      }),
+    );
+    const flushRaf = () => {
+      let guard = 0;
+      while (rafQueue.length > 0 && guard < 10) {
+        guard += 1;
+        const batch = rafQueue.splice(0, rafQueue.length);
+        for (const cb of batch) cb(0);
+      }
+    };
+    render(<TerminalView {...props} />);
+    await waitFor(() => expect(connectSession).toHaveBeenCalledOnce());
+    const callbacks = vi.mocked(connectSession).mock.calls[0][2] as unknown as {
+      output: (text: string) => void;
+    };
+    act(() => {
+      callbacks.output("hello ");
+      callbacks.output("world");
+    });
+    expect(mocks.terminal.write).not.toHaveBeenCalled();
+    act(() => flushRaf());
+    expect(mocks.terminal.write).toHaveBeenCalledOnce();
+    expect(mocks.terminal.write.mock.calls[0][0]).toBe("hello world");
+    act(() => callbacks.output("!"));
+    act(() => flushRaf());
+    expect(mocks.terminal.write).toHaveBeenCalledTimes(2);
+    expect(mocks.terminal.write.mock.calls[1][0]).toBe("!");
+  });
+
+  it("opens terminal search with Ctrl+F and drives next, previous and Esc", async () => {
+    render(<TerminalView {...props} />);
+    await waitFor(() =>
+      expect(mocks.terminal.attachCustomKeyEventHandler).toHaveBeenCalledOnce(),
+    );
+    const handler = mocks.terminal.attachCustomKeyEventHandler.mock
+      .calls[0][0] as (event: KeyboardEvent) => boolean;
+    expect(sendKey(handler, "f", { ctrlKey: true, cancelable: true })).toBe(
+      false,
+    );
+    const input = await screen.findByRole("textbox", {
+      name: "在终端中搜索",
+    });
+    fireEvent.change(input, { target: { value: "needle" } });
+    expect(addonMocks.findNext).toHaveBeenLastCalledWith("needle");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(addonMocks.findNext).toHaveBeenCalledTimes(2);
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    expect(addonMocks.findPrevious).toHaveBeenLastCalledWith("needle");
+    fireEvent.click(screen.getByRole("button", { name: "下一个匹配" }));
+    expect(addonMocks.findNext).toHaveBeenCalledTimes(3);
+    fireEvent.click(screen.getByRole("button", { name: "上一个匹配" }));
+    expect(addonMocks.findPrevious).toHaveBeenCalledTimes(2);
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "在终端中搜索" })).toBeNull();
+    expect(addonMocks.clearDecorations).toHaveBeenCalled();
+  });
+
+  it("opens hyperlinks only through the validated external-link command", async () => {
+    vi.mocked(invoke).mockResolvedValue(undefined);
+    render(<TerminalView {...props} />);
+    await waitFor(() => expect(addonMocks.linksHandler).not.toBeNull());
+    const event = { preventDefault: vi.fn() } as unknown as MouseEvent;
+    addonMocks.linksHandler?.(event, "https://example.com/docs");
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith("open_external_link", {
+      url: "https://example.com/docs",
+    });
+  });
+
+  it("keeps the search bar closed when the search addon is unavailable", async () => {
+    addonMocks.searchAvailable = false;
+    render(<TerminalView {...props} />);
+    await waitFor(() =>
+      expect(mocks.terminal.attachCustomKeyEventHandler).toHaveBeenCalledOnce(),
+    );
+    const handler = mocks.terminal.attachCustomKeyEventHandler.mock
+      .calls[0][0] as (event: KeyboardEvent) => boolean;
+    expect(sendKey(handler, "f", { ctrlKey: true })).toBe(true);
+    expect(screen.queryByRole("textbox", { name: "在终端中搜索" })).toBeNull();
+  });
+
+  it("ignores Ctrl+F while an IME composition is active", async () => {
+    render(<TerminalView {...props} />);
+    await waitFor(() =>
+      expect(mocks.terminal.attachCustomKeyEventHandler).toHaveBeenCalledOnce(),
+    );
+    const handler = mocks.terminal.attachCustomKeyEventHandler.mock
+      .calls[0][0] as (event: KeyboardEvent) => boolean;
+    expect(sendKey(handler, "f", { ctrlKey: true, isComposing: true })).toBe(
+      true,
+    );
+    expect(screen.queryByRole("textbox", { name: "在终端中搜索" })).toBeNull();
+    expect(sendKey(handler, "f", { ctrlKey: true })).toBe(false);
+    expect(
+      await screen.findByRole("textbox", { name: "在终端中搜索" }),
+    ).toBeTruthy();
+  });
+
+  it("ignores Enter and Escape in the search box while composing", async () => {
+    render(<TerminalView {...props} />);
+    await waitFor(() =>
+      expect(mocks.terminal.attachCustomKeyEventHandler).toHaveBeenCalledOnce(),
+    );
+    const handler = mocks.terminal.attachCustomKeyEventHandler.mock
+      .calls[0][0] as (event: KeyboardEvent) => boolean;
+    sendKey(handler, "f", { ctrlKey: true });
+    const input = await screen.findByRole("textbox", {
+      name: "在终端中搜索",
+    });
+    fireEvent.change(input, { target: { value: "needle" } });
+    expect(addonMocks.findNext).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(addonMocks.findNext).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    expect(
+      screen.queryByRole("textbox", { name: "在终端中搜索" }),
+    ).not.toBeNull();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "在终端中搜索" })).toBeNull();
+  });
+
+  it("rejects empty and oversized dropped files before reading them", async () => {
+    const { container } = render(<TerminalView {...props} />);
+    await waitFor(() =>
+      expect(mocks.terminal.attachCustomKeyEventHandler).toHaveBeenCalledOnce(),
+    );
+    const frame = container.querySelector(".terminal-frame") as HTMLElement;
+    const empty = new File([], "empty.txt");
+    const big = new File(["x"], "big.bin");
+    Object.defineProperty(big, "size", { value: 64 * 1024 * 1024 + 1 });
+    const readBig = vi.fn(async () => new ArrayBuffer(1));
+    Object.defineProperty(big, "arrayBuffer", { value: readBig });
+    fireEvent.drop(frame, { dataTransfer: { files: [empty, big] } });
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("2 个文件未能保存");
+    expect(readBig).not.toHaveBeenCalled();
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith(
+      "save_terminal_dropped_file",
+      expect.anything(),
+    );
+  });
+
+  it("reports how many dropped files could not be processed as a status notice", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce("C:\\tmp\\small.txt");
+    const { container } = render(<TerminalView {...props} />);
+    await waitFor(() =>
+      expect(mocks.terminal.attachCustomKeyEventHandler).toHaveBeenCalledOnce(),
+    );
+    const frame = container.querySelector(".terminal-frame") as HTMLElement;
+    const small = new File(["abc"], "small.txt");
+    Object.defineProperty(small, "arrayBuffer", {
+      value: vi.fn(async () => new ArrayBuffer(3)),
+    });
+    const big = new File(["x"], "big.bin");
+    Object.defineProperty(big, "size", { value: 64 * 1024 * 1024 + 1 });
+    fireEvent.drop(frame, { dataTransfer: { files: [small, big] } });
+    const notice = await screen.findByText(/1 个文件未能处理/);
+    expect(notice.closest('[role="status"]')).not.toBeNull();
+    expect(mocks.terminal.paste).toHaveBeenCalledWith('"C:\\tmp\\small.txt"');
+  });
+
+  it("disposes the webgl addon when its drawing context is lost", async () => {
+    render(<TerminalView {...props} />);
+    await waitFor(() => expect(addonMocks.onContextLoss).toHaveBeenCalled());
+    const listener = addonMocks.onContextLoss.mock.calls[0][0] as () => void;
+    act(() => listener());
+    expect(addonMocks.webglDisposed).toHaveBeenCalledOnce();
+  });
+
+  it("flushes buffered output immediately while the document is hidden", async () => {
+    let output: ((text: string) => void) | null = null;
+    vi.mocked(connectSession).mockImplementation((_id, _bridge, callbacks) => {
+      callbacks.phase("ready", null);
+      output = callbacks.output;
+      return { send: vi.fn(), dispose: vi.fn(), ready: Promise.resolve() };
+    });
+    const original = Object.getOwnPropertyDescriptor(
+      document,
+      "visibilityState",
+    );
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "hidden",
+    });
+    try {
+      render(<TerminalView {...props} />);
+      await waitFor(() => expect(output).not.toBeNull());
+      act(() => output?.("hidden-output"));
+      expect(mocks.terminal.write).toHaveBeenCalledWith(
+        "hidden-output",
+        expect.any(Function),
+      );
+    } finally {
+      if (original)
+        Object.defineProperty(document, "visibilityState", original);
+      else {
+        delete (document as unknown as Record<string, unknown>).visibilityState;
+      }
+    }
   });
 });
