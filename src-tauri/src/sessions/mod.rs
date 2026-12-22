@@ -2580,7 +2580,7 @@ mod tests {
     }
 
     #[test]
-    fn acp_snapshot_coalescing_keeps_only_the_latest_snapshot() {
+    fn acp_snapshot_coalescing_leads_then_keeps_only_the_latest_snapshot() {
         let (tx, rx) = std::sync::mpsc::channel::<AcpSnapshot>();
         let producer = std::thread::spawn(move || {
             for version in 1..=5u64 {
@@ -2593,7 +2593,9 @@ mod tests {
             true
         });
         producer.join().unwrap();
-        assert_eq!(seen, vec![5]);
+        // The leading snapshot is delivered at once; 2..=4 collapse into the
+        // newest one, which is flushed when the queue closes.
+        assert_eq!(seen, vec![1, 5]);
     }
 
     #[test]
@@ -2639,6 +2641,8 @@ mod tests {
                 (AcpPhase::Ready, false, 1),
                 (AcpPhase::Ready, true, 2),
                 (AcpPhase::Exited, false, 3),
+                // The trailing same-state snapshot is flushed on close.
+                (AcpPhase::Exited, false, 4),
             ]
         );
         assert!(started.elapsed() < Duration::from_millis(500));
