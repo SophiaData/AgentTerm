@@ -14,7 +14,13 @@ import {
   type RuntimeStatus,
 } from "../runtime/runtimeTypes";
 import { RateLimitCountdown } from "../shared/liveIndicators";
-import { DEFAULT_SIDE_WIDTH, DEFAULT_SIDEBAR_WIDTH } from "../layout";
+import {
+  DEFAULT_SIDE_WIDTH,
+  DEFAULT_SIDEBAR_WIDTH,
+  MIN_SIDE_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+  resolvePanelLayout,
+} from "../layout";
 
 export type AppSpace = "inbox" | "threads" | "board" | "workflow" | "auto";
 
@@ -251,6 +257,14 @@ export default function AppShell({
   sideWidth = DEFAULT_SIDE_WIDTH,
   onSideWidthChange,
 }: Props) {
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window === "undefined" ? Infinity : window.innerWidth,
+  );
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteTitle, setPaletteTitle] = useState("命令面板");
   const [query, setQuery] = useState("");
@@ -431,6 +445,13 @@ export default function AppShell({
   const hasSecondaryDrawer = Boolean(secondaryPanel);
   const drawerVisible =
     (hasPrimaryDrawer || hasSecondaryDrawer) && rightDrawerOpen;
+  const panelLayout = resolvePanelLayout({
+    viewportWidth,
+    sidebarWidth,
+    sideWidth,
+    sidebarVisible: showSidebar && !narrowSidebar,
+    drawerVisible: drawerVisible || Boolean(runtimeInspectorOpen && inspector),
+  });
   const activeReviewTab = !hasPrimaryDrawer
     ? "comms"
     : hasSecondaryDrawer
@@ -450,8 +471,8 @@ export default function AppShell({
       data-space={activeSpace}
       style={
         {
-          "--at-sidebar-width": `${sidebarWidth}px`,
-          "--at-side-width": `${sideWidth}px`,
+          "--at-sidebar-width": `${panelLayout.sidebar}px`,
+          "--at-side-width": `${panelLayout.drawer}px`,
         } as CSSProperties
       }
     >
@@ -635,9 +656,9 @@ export default function AppShell({
         {showSidebar && !narrowSidebar && onSidebarWidthChange ? (
           <ResizeHandle
             label="调整上下文侧栏宽度"
-            value={sidebarWidth}
-            min={120}
-            max={600}
+            value={panelLayout.sidebar}
+            min={MIN_SIDEBAR_WIDTH}
+            max={panelLayout.sidebarMax}
             side="start"
             onChange={onSidebarWidthChange}
           />
@@ -734,9 +755,9 @@ export default function AppShell({
               {onSideWidthChange ? (
                 <ResizeHandle
                   label="调整右侧抽屉宽度"
-                  value={sideWidth}
-                  min={240}
-                  max={900}
+                  value={panelLayout.drawer}
+                  min={Math.min(MIN_SIDE_WIDTH, panelLayout.drawerMax)}
+                  max={panelLayout.drawerMax}
                   side="end"
                   onChange={onSideWidthChange}
                 />
@@ -748,9 +769,9 @@ export default function AppShell({
               {onSideWidthChange ? (
                 <ResizeHandle
                   label="调整右侧抽屉宽度"
-                  value={sideWidth}
-                  min={240}
-                  max={900}
+                  value={panelLayout.drawer}
+                  min={Math.min(MIN_SIDE_WIDTH, panelLayout.drawerMax)}
+                  max={panelLayout.drawerMax}
                   side="end"
                   onChange={onSideWidthChange}
                 />

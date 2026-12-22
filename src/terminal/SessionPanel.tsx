@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import AcpSessionView from "../acp/AcpSessionView";
 import AcpRawSessionView from "../acp/AcpRawSessionView";
 import { isAcpTool } from "../acp/types";
+import { createAcpSnapshotFeed } from "../acp/snapshotFeed";
 import { displayPath } from "../projects/displayPath";
 import TerminalView from "./TerminalView";
 import { SESSION_TITLE_MAX_CHARS, normalizeManualTitle } from "./sessionNaming";
@@ -82,6 +83,7 @@ export default function SessionPanel({
   const acp = isAcpTool(session.toolId);
   const showingRaw = acp && viewMode === "terminal";
   const [rawMounted, setRawMounted] = useState(showingRaw);
+  const snapshotFeed = useMemo(() => createAcpSnapshotFeed(), [session.id]);
   const [debugOpen, setDebugOpen] = useState(false);
   useEffect(() => {
     if (showingRaw) setRawMounted(true);
@@ -342,6 +344,7 @@ export default function SessionPanel({
               onPromptLine={onPromptLine}
               onOutputActivity={onOutputActivity}
               onUserInput={onUserInput}
+              onSnapshot={snapshotFeed.publish}
             />
           </div>
           {rawMounted ? (
@@ -352,9 +355,7 @@ export default function SessionPanel({
                 focused={focused}
                 running={running}
                 busy={busy}
-                onExit={onExit}
-                onConnection={onConnection}
-                onOutputActivity={onOutputActivity}
+                snapshotFeed={snapshotFeed}
                 onUserInput={onUserInput}
               />
             </div>

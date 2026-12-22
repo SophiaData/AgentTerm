@@ -42,6 +42,7 @@ type Props = {
   onPromptLine?: (id: string, line: string) => void;
   onOutputActivity?: (id: string, text?: string) => void;
   onUserInput?: (id: string) => void;
+  onSnapshot?: (snapshot: AcpSnapshot) => void;
 };
 
 type CancelIntent = { sessionId: string; turnId: number; atMs: number };
@@ -231,11 +232,14 @@ function resolveFeedEntries(snapshot: AcpSnapshot): FeedEntry[] {
 const AcpToolCard = memo(function AcpToolCard({
   call,
   measureRef,
+  expanded,
+  onExpand,
 }: {
   call: AcpToolCall;
   measureRef?: MeasureEntryRef;
+  expanded: boolean;
+  onExpand: (id: string, open: boolean) => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const toolDiff = useMemo(
     () => extractToolDiff(call.title, call.input, call.detail),
     [call.title, call.input, call.detail],
@@ -257,7 +261,7 @@ const AcpToolCard = memo(function AcpToolCard({
       className="acp-tool-card"
       open={expanded}
       ref={measureRef}
-      onToggle={(event) => setExpanded(event.currentTarget.open)}
+      onToggle={(event) => onExpand(call.id, event.currentTarget.open)}
     >
       <summary className="acp-tool-summary">
         <span className="acp-tool-summary-main">
@@ -323,20 +327,23 @@ const AcpMessageRow = memo(function AcpMessageRow({
   toolName,
   isActiveThought,
   measureRef,
+  expanded,
+  onExpand,
 }: {
   message: AcpMessage;
   toolName: string;
   isActiveThought: boolean;
   measureRef?: MeasureEntryRef;
+  expanded: boolean;
+  onExpand: (id: string, open: boolean) => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
   if (message.role === "thought") {
     return (
       <details
         className="acp-thought-card"
         open={expanded}
         ref={measureRef}
-        onToggle={(event) => setExpanded(event.currentTarget.open)}
+        onToggle={(event) => onExpand(message.id, event.currentTarget.open)}
       >
         <summary className="acp-thought-summary">
           <span className="acp-thought-glyph" aria-hidden="true">
@@ -398,8 +405,31 @@ export default function AcpSessionView({
   onPromptLine,
   onOutputActivity,
   onUserInput,
+  onSnapshot,
 }: Props) {
   const [snapshot, setSnapshot] = useState<AcpSnapshot>(initialSnapshot);
+  const [expandedRows, setExpandedRows] = useState(() => new Set<string>());
+  const setRowExpanded = useCallback((key: string, open: boolean) => {
+    setExpandedRows((previous) => {
+      if (previous.has(key) === open) return previous;
+      const next = new Set(previous);
+      if (open) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
+  const expandTool = useCallback(
+    (id: string, open: boolean) => {
+      setRowExpanded(`tool-${id}`, open);
+    },
+    [setRowExpanded],
+  );
+  const expandThought = useCallback(
+    (id: string, open: boolean) => {
+      setRowExpanded(`msg-${id}`, open);
+    },
+    [setRowExpanded],
+  );
   const [pendingConfigValues, setPendingConfigValues] = useState<
     Record<string, string>
   >({});
@@ -433,6 +463,7 @@ export default function AcpSessionView({
     onPromptLine,
     onOutputActivity,
     onUserInput,
+    onSnapshot,
   });
   current.current = {
     onExit,
@@ -440,11 +471,14 @@ export default function AcpSessionView({
     onPromptLine,
     onOutputActivity,
     onUserInput,
+    onSnapshot,
   };
 
   useEffect(() => {
     let disposed = false;
     sessionEpochRef.current += 1;
+    setExpandedRows(new Set());
+    entryHeightsRef.current.clear();
     cancelIntentRef.current = null;
     setCancelIntent(null);
     snapshotRef.current = initialSnapshot();
@@ -471,6 +505,7 @@ export default function AcpSessionView({
         setCancelIntent(null);
       }
       setSnapshot(next);
+      current.current.onSnapshot?.(next);
       if (changed) {
         setPendingConfigValues((prev) => {
           const keys = Object.keys(prev);
@@ -642,7 +677,7 @@ export default function AcpSessionView({
         }
         entryNodesRef.current.set(key, element);
         entryKeyByNodeRef.current.set(element, key);
-        entryObserverRef.current?.observe(element);
+        entryObserverRef.current?.observe(element, { box: "border-box" });
         const rect = element.getBoundingClientRect();
         if (rect.height > 0) recordEntryHeight(key, rect.height);
       };
@@ -664,11 +699,12 @@ export default function AcpSessionView({
       rowObserver = new ResizeObserver((entries) => {
         for (const entry of entries) {
           const key = entryKeyByNodeRef.current.get(entry.target);
-          if (key) recordEntryHeight(key, entry.contentRect.height);
+          if (key)
+            recordEntryHeight(key, entry.target.getBoundingClientRect().height);
         }
       });
       for (const node of entryNodesRef.current.values()) {
-        rowObserver.observe(node);
+        rowObserver.observe(node, { box: "border-box" });
       }
       entryObserverRef.current = rowObserver;
       feedObserver = new ResizeObserver(() => syncViewport());
@@ -1193,12 +1229,16 @@ export default function AcpSessionView({
                 key={`tool-${entry.item.id}`}
                 call={entry.item}
                 measureRef={measureRef}
+                expanded={expandedRows.has(feedKeys[entryIdx])}
+                onExpand={expandTool}
               />
             ) : (
               <AcpMessageRow
                 key={`msg-${entry.item.id}`}
                 message={entry.item}
                 toolName={session.toolName}
+                expanded={expandedRows.has(feedKeys[entryIdx])}
+                onExpand={expandThought}
                 isActiveThought={
                   entry.item.role === "thought" &&
                   snapshot.busy &&

@@ -5,6 +5,48 @@ export const MIN_SIDEBAR_WIDTH = 120;
 export const MAX_SIDEBAR_WIDTH = 600;
 export const MIN_SIDE_WIDTH = 240;
 export const MAX_SIDE_WIDTH = 900;
+const RAIL_WIDTH = 56;
+const MIN_DOCKED_MAIN_WIDTH = 480;
+const OVERLAY_MAX_WIDTH = 1359;
+
+export function resolvePanelLayout({
+  viewportWidth,
+  sidebarWidth,
+  sideWidth,
+  sidebarVisible,
+  drawerVisible,
+}: {
+  viewportWidth: number;
+  sidebarWidth: number;
+  sideWidth: number;
+  sidebarVisible: boolean;
+  drawerVisible: boolean;
+}) {
+  const docked = drawerVisible && viewportWidth > OVERLAY_MAX_WIDTH;
+  const available = viewportWidth - RAIL_WIDTH;
+  const sidebarMax =
+    docked && sidebarVisible
+      ? Math.min(
+          MAX_SIDEBAR_WIDTH,
+          Math.floor(available - MIN_DOCKED_MAIN_WIDTH - MIN_SIDE_WIDTH),
+        )
+      : MAX_SIDEBAR_WIDTH;
+  const sidebar = Math.min(sidebarWidth, sidebarMax);
+  const sidebarSpace = sidebarVisible ? sidebar : 0;
+  const drawerBudget = docked
+    ? available - sidebarSpace - MIN_DOCKED_MAIN_WIDTH
+    : available;
+  const drawerMax = Math.max(
+    0,
+    Math.min(MAX_SIDE_WIDTH, Math.floor(drawerBudget)),
+  );
+  return {
+    sidebar,
+    sidebarMax,
+    drawer: Math.min(sideWidth, drawerMax),
+    drawerMax,
+  };
+}
 
 export type StoredLayout = {
   sidebarWidth: number;
@@ -27,8 +69,16 @@ export function parseStoredLayout(raw: string | null): StoredLayout | null {
   try {
     const value = JSON.parse(raw) as Record<string, unknown>;
     if (!value || value.version !== 2) return null;
-    const sidebarWidth = boundedNumber(value.sidebarWidth, 120, 600);
-    const sideWidth = boundedNumber(value.sideWidth, 240, 900);
+    const sidebarWidth = boundedNumber(
+      value.sidebarWidth,
+      MIN_SIDEBAR_WIDTH,
+      MAX_SIDEBAR_WIDTH,
+    );
+    const sideWidth = boundedNumber(
+      value.sideWidth,
+      MIN_SIDE_WIDTH,
+      MAX_SIDE_WIDTH,
+    );
     if (
       sidebarWidth === null ||
       sideWidth === null ||

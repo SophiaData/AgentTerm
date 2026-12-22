@@ -404,7 +404,21 @@ describe("ACP message reading", () => {
       }));
       mocks.invoke.mockImplementation(async (command: string) =>
         command === "acp_snapshot"
-          ? { ...snapshot(), messages, version: 1 }
+          ? {
+              ...snapshot([
+                { id: "tool-1", title: "检查", status: "completed" },
+              ]),
+              messages: [
+                { id: "thought-1", role: "thought", text: "保留思考" },
+                ...messages,
+              ],
+              timeline: [
+                { kind: "tool", id: "tool-1" },
+                { kind: "message", id: "thought-1" },
+                ...messages.map(({ id }) => ({ kind: "message", id })),
+              ],
+              version: 1,
+            }
           : undefined,
       );
       render(<AcpSessionView {...props} />);
@@ -420,6 +434,11 @@ describe("ACP message reading", () => {
       expect(feed.querySelector(".acp-feed-spacer")).toBeTruthy();
       expect(feed.textContent).toContain("row-0");
       expect(feed.textContent).not.toContain("row-119");
+      for (const card of feed.querySelectorAll<HTMLDetailsElement>("details")) {
+        card.open = true;
+        fireEvent(card, new Event("toggle"));
+      }
+      expect(feed.querySelectorAll("details[open]")).toHaveLength(2);
 
       await act(async () => {
         feed.scrollTop = 2000;
@@ -437,6 +456,12 @@ describe("ACP message reading", () => {
           /^row-(2[0-9]|[3-9][0-9]|1[0-9][0-9])$/.test(text),
         ),
       ).toBe(true);
+      expect(feed.querySelectorAll("details")).toHaveLength(0);
+      feed.scrollTop = 0;
+      fireEvent.scroll(feed);
+      await waitFor(() =>
+        expect(feed.querySelectorAll("details[open]")).toHaveLength(2),
+      );
     } finally {
       if (originalClientHeight) {
         Object.defineProperty(
@@ -448,6 +473,75 @@ describe("ACP message reading", () => {
         Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
       }
       HTMLElement.prototype.getBoundingClientRect = originalRect;
+    }
+  });
+
+  it("keeps the window stable when the observer reports a different content box", async () => {
+    const observed = new Map<Element, ResizeObserverCallback>();
+    class Observer {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(node: Element) {
+        observed.set(node, this.callback);
+      }
+      unobserve(node: Element) {
+        observed.delete(node);
+      }
+      disconnect() {
+        observed.clear();
+      }
+    }
+    const originalClientHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "clientHeight",
+    );
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList.contains("acp-feed") ? 300 : 0;
+      },
+    });
+    const rect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        return { height: 40 } as DOMRect;
+      });
+    vi.stubGlobal("ResizeObserver", Observer);
+    try {
+      const view = await mount({
+        ...snapshot(),
+        messages: Array.from({ length: 120 }, (_, index) => ({
+          id: String(index),
+          role: "user",
+          text: `第 ${index} 条`,
+        })),
+      });
+      const feed = view.container.querySelector(".acp-feed")!;
+      const first = feed.querySelector(".acp-message")!;
+      const before = feed.querySelectorAll(".acp-message").length;
+      const observer = observed.get(first);
+      expect(observer).toBeDefined();
+      act(() => {
+        observer?.(
+          [
+            {
+              target: first,
+              contentRect: { height: 400 },
+            } as ResizeObserverEntry,
+          ],
+          {} as ResizeObserver,
+        );
+      });
+      expect(feed.querySelectorAll(".acp-message")).toHaveLength(before);
+    } finally {
+      vi.unstubAllGlobals();
+      rect.mockRestore();
+      if (originalClientHeight)
+        Object.defineProperty(
+          HTMLElement.prototype,
+          "clientHeight",
+          originalClientHeight,
+        );
+      else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
     }
   });
 

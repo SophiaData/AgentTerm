@@ -1,100 +1,84 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import AcpRawSessionView from "./AcpRawSessionView";
+import { createAcpSnapshotFeed } from "./snapshotFeed";
 import type { AcpSnapshot } from "./types";
 
-const mocks = vi.hoisted(() => ({
-  invoke: vi.fn(),
-  listeners: new Map<string, (event: { payload: AcpSnapshot }) => void>(),
-}));
-vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
-vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(
-    async (
-      channel: string,
-      handler: (event: { payload: AcpSnapshot }) => void,
-    ) => {
-      mocks.listeners.set(channel, handler);
-      return () => {
-        mocks.listeners.delete(channel);
-      };
-    },
-  ),
-}));
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
-function snapshot(version: number): AcpSnapshot {
+function snapshot(
+  version: number,
+  phase: AcpSnapshot["phase"] = "ready",
+): AcpSnapshot {
   return {
-    phase: "ready",
+    phase,
     busy: false,
     version,
-    messages: [
-      { id: `m-${version}`, role: "assistant", text: `marker-${version}` },
-    ],
+    messages: [{ id: "m", role: "assistant", text: `v-${version}` }],
     toolCalls: [],
   };
 }
 
-function props(visible: boolean) {
-  return {
-    session: {
-      id: "raw-1",
-      toolId: "dsh",
-      toolName: "DSH",
-      projectPath: "E:\\synthetic",
-    },
-    visible,
-    focused: true,
-    running: true,
-    busy: false,
-    onConnection: vi.fn(),
-    onExit: vi.fn(),
-    onOutputActivity: vi.fn(),
-    onUserInput: vi.fn(),
-  };
-}
-
-const rawText = () =>
-  document.querySelector(".acp-raw-output")?.textContent ?? "";
-
-beforeEach(() => {
-  vi.clearAllMocks();
-  mocks.listeners.clear();
-  mocks.invoke.mockImplementation(async (command: string) =>
-    command === "acp_snapshot" ? snapshot(1) : undefined,
-  );
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
 });
-afterEach(cleanup);
 
 describe("AcpRawSessionView", () => {
-  it("does not publish snapshot updates while hidden, then flushes the newest one once shown", async () => {
-    const view = render(<AcpRawSessionView {...props(true)} />);
-    await waitFor(() =>
-      expect(mocks.listeners.has("acp-state-raw-1")).toBe(true),
-    );
-    await waitFor(() => expect(rawText()).toContain("marker-1"));
-
-    view.rerender(<AcpRawSessionView {...props(false)} />);
+  it("flushes the latest snapshot when shown and only serializes visible frames", () => {
+    vi.useFakeTimers();
+    const snapshotFeed = createAcpSnapshotFeed();
+    const props = {
+      session: {
+        id: "raw-1",
+        toolId: "dsh",
+        toolName: "DSH",
+        projectPath: "E:\synthetic",
+      },
+      snapshotFeed,
+      focused: true,
+      running: true,
+      busy: false,
+    };
+    const view = render(<AcpRawSessionView {...props} visible={false} />);
+    const output = () =>
+      view.container.querySelector(".acp-raw-output")?.textContent;
+    const stringify = vi.spyOn(JSON, "stringify");
+    const second = snapshot(2);
     act(() => {
-      mocks.listeners.get("acp-state-raw-1")?.({ payload: snapshot(2) });
+      snapshotFeed.publish(snapshot(1));
+      snapshotFeed.publish(second);
+      vi.advanceTimersByTime(120);
     });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 180));
-    });
-    // While hidden, the raw pane neither re-renders nor serializes JSON.
-    expect(rawText()).toBe("");
-    expect(rawText()).not.toContain("marker-2");
+    expect(output()).toBe("");
+    expect(stringify).not.toHaveBeenCalledWith(second, null, 2);
+
+    view.rerender(<AcpRawSessionView {...props} visible />);
+    expect(output()).toContain("v-2");
+    expect(
+      stringify.mock.calls.filter(([value]) => value === second),
+    ).toHaveLength(1);
 
     act(() => {
-      mocks.listeners.get("acp-state-raw-1")?.({ payload: snapshot(3) });
+      snapshotFeed.publish(snapshot(3));
+      snapshotFeed.publish(snapshot(4));
+      vi.advanceTimersByTime(119);
     });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 180));
+    expect(output()).toContain("v-2");
+    act(() => {
+      vi.advanceTimersByTime(1);
     });
-    expect(rawText()).not.toContain("marker-3");
+    expect(output()).toContain("v-4");
+    expect(output()).not.toContain("v-3");
 
-    view.rerender(<AcpRawSessionView {...props(true)} />);
-    await waitFor(() => expect(rawText()).toContain("marker-3"));
-    expect(rawText()).toContain('"version": 3');
+    act(() => {
+      snapshotFeed.publish(snapshot(5));
+      snapshotFeed.publish(snapshot(6, "exited"));
+    });
+    expect(output()).toContain("v-6");
+    expect(output()).toContain("exited");
   });
 });

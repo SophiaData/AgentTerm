@@ -350,4 +350,35 @@ describe("AppShell v2", () => {
     fireEvent.keyDown(handle, { key: "ArrowLeft" });
     expect(onSideWidthChange).toHaveBeenCalledWith(428);
   });
+
+  it("reserves terminal space in docked mode and still resizes an overlay", () => {
+    const original = window.innerWidth;
+    const onSideWidthChange = vi.fn();
+    try {
+      window.innerWidth = 1360;
+      const { view } = renderShell({
+        runtimeInspectorOpen: true,
+        inspector: <div>明细</div>,
+        sidebarWidth: 600,
+        sideWidth: 900,
+        onSideWidthChange,
+      });
+      const shell = view.container.querySelector<HTMLElement>(".at-shell")!;
+      const handle = screen.getByRole("separator", {
+        name: "调整右侧抽屉宽度",
+      });
+      expect(shell.style.getPropertyValue("--at-sidebar-width")).toBe("584px");
+      expect(handle.getAttribute("aria-valuenow")).toBe("240");
+
+      window.innerWidth = 720;
+      fireEvent(window, new Event("resize"));
+      expect(shell.style.getPropertyValue("--at-sidebar-width")).toBe("600px");
+      expect(handle.getAttribute("aria-valuenow")).toBe("664");
+      expect(handle.getAttribute("aria-valuemax")).toBe("664");
+      fireEvent.keyDown(handle, { key: "ArrowRight" });
+      expect(onSideWidthChange).toHaveBeenCalledWith(656);
+    } finally {
+      window.innerWidth = original;
+    }
+  });
 });

@@ -8077,7 +8077,7 @@ kbd {
     max-width: 960px;
   }
 }
-@media (max-width: 1100px) {
+@media (max-width: 960px) {
   .autopilot-rule {
     align-items: flex-start;
     flex-direction: column;

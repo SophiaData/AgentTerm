@@ -19,12 +19,19 @@
 
 - macOS 标题栏：`.at-topbar` 内的 `button` / `a` / `input` 与 `.at-topbar-actions` 补 `-webkit-app-region: no-drag`；`.at-context-shell` 加 `padding-top: 30px`，`.at-topbar` 加 `padding-left: 30px`，在侧栏展开、收起及窄屏下都避开约 72×28px 的红绿灯覆盖区（rail 仍 `padding-top: 30px`）。
 - ACP 虚拟滚动：新增 `src/acp/feedWindow.ts` 的 `computeFeedWindow`；行高改由 per-entry 的 `Map<string, number>` 记录，`ResizeObserver` 监听每个已渲染行、`getBoundingClientRect` 首测，未测量行用 56px 估算，不再用 `scrollHeight / 条目数` 反推均高；spacer 高度由前缀和（含 14px flex gap）算出。`onScroll` 的 viewport 更新合并到一次 `requestAnimationFrame` 并在卸载时取消。`useLayoutEffect` 在首帧读 `clientHeight` / `scrollTop` 并订阅容器与行，>80 条首次加载即窗口化；`scrollToBottom` 同步 viewport 状态。
-- `AcpRawSessionView`：`visible === false` 时 `flush` 仍通知连接/退出回调，但跳过 `setSnapshot`（最新快照暂存 `deferred`），`raw` 的 `JSON.stringify` 仅在可见时计算；`useEffect([visible])` 在重新显示时一次性 `setSnapshot` 最新快照。
+- ACP 对话负责监听原生快照及退出事件，并向协议日志共享最新快照。日志可见时每 120ms 合并绘制，退出和错误快照立即刷新。隐藏时保留草稿，停止订阅共享快照和序列化，重新显示时在首帧绘制前取最新快照。
 - 高亮：`AcpRichText` 按语言选择注释语法（`#`：py/sh/yaml/toml；`//`：ts/js/rust；`/* */`：css；`<!-- -->`：html/xml；json 无注释），修复 CSS `#fff`、JS `#field`、Rust `#[derive]` 被误染注释。
 - 布局与禁用态：`layout.ts` 导出 `DEFAULT_SIDEBAR_WIDTH = 236`、`DEFAULT_SIDE_WIDTH = 420`（及 min/max），`App.tsx` 初始 state、`AppShell.tsx` 默认值与 `ResizeHandle` 双击复位统一引用；`≤1359px` 的固定右抽屉宽度用 `min(var(--at-side-width, 420px), calc(100vw - var(--at-rail-width)))`；Runtime Inspector 抽屉也挂同一 `ResizeHandle`，从文件/差异入口打开时关闭 inspector，`canSplit` 恢复 `currentSession` 判定。`SessionPanel` / `SessionWorkspace` 新增 `filesDisabled` / `worktreeDisabled`，`App.tsx` 以 `!fileProject` 传入，恢复文件/差异按钮禁用态。
-- 样式清理：残余 17 处 `font-size: 8px/9px` 全部提到 11px；删除 `.threads-toolbar`、`.session-context`（含 `.workspace-terminal-stage` 覆盖）与 `.session-view-switcher`；删除重复的 `.workspace-tabs` 块并把 30px 高度、`3px 12px` padding、11px 字号、24px close 合并进基础规则；删除旧 `@media (max-width: 1100px)` 与 `900px`（旧 `.session-workspace` 布局）。`ResizeHandle` hover 阴影改为贴面板边缘（start 用 `inset -2px 0 0`，end 用 `inset 2px 0 0`）。
+- 样式清理：残余 17 处 `font-size: 8px/9px` 全部提到 11px；删除 `.threads-toolbar`、`.session-context`（含 `.workspace-terminal-stage` 覆盖）与 `.session-view-switcher`；删除重复的 `.workspace-tabs` 块并把 30px 高度、`3px 12px` padding、11px 字号、24px close 合并进基础规则；删除旧 `.session-workspace` 布局断点，自动化规则在 960px 使用窄屏布局。`ResizeHandle` hover 阴影改为贴面板边缘（start 用 `inset -2px 0 0`，end 用 `inset 2px 0 0`）。
 - 其它：`Cmd/Ctrl+B` 增加 `!event.shiftKey`；Palette 高亮变化时 `scrollIntoView({ block: "nearest" })`；底栏删除 `工作槽 X/Y`（保留右侧「运行态」按钮计数）；ACP 状态条移入 `.acp-feed-wrap` 并改为 26px 绝对定位悬浮条，`.acp-feed` 顶部 padding 36px 留位，顶部 chrome 回到 106px；`Diff`/`Bot Comms`/`Split` → 差异/协作/分栏，`Needs you` → 待你决策，`Bot Comms`/`Runtime Inspector` kicker 中文化。
 - 新增 / 扩展测试：`src/acp/feedWindow.test.ts`（测量高度、估算回退、overscan、底部夹取、spacer 高度守恒）；`AcpSessionView.reading.test.tsx`（mock `clientHeight` / `getBoundingClientRect` 的 120 条消息首帧窗口化与滚动后窗口移动；CSS/JS/Rust/Python 注释高亮）；`src/acp/AcpRawSessionView.test.tsx`（隐藏态不更新、显示后 flush 最新快照）；`AppShell.test.tsx`（Shift+B 不触发、Palette scrollIntoView、Inspector 抽屉可拖拽、无工作槽）；`SessionPanel.test.tsx`（files/diff disabled）。
+
+## 正确性复核补修
+
+- 停靠右抽屉可见时，侧栏与抽屉共用窗口宽度预算，给会话区预留 480px。固定抽屉可继续拖宽。窗口变化只调整实际宽度，保留用户保存的偏好。
+- 工具与思考卡片的展开状态按会话内条目保存。虚拟列表首测和尺寸变化均以边框盒记账。
+- 新增布局预算、已打开卡片跨滚动窗口、边框盒测量、隐藏日志限频及单订阅生命周期测试。
+- 当前质量门见 [PR #173 的检查](https://github.com/SophiaData/AgentTerm/pull/173/checks)。原生窗口和真实 WebView 滚动仍待验证。
 
 ## 验证
 
