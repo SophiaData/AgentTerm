@@ -245,7 +245,7 @@ describe("terminal clipboard", () => {
     });
     await clipboard.paste();
     expect(terminal.paste).toHaveBeenCalledExactlyOnceWith(
-      '"C:\\a b\\one.png" \'/tmp/two file.txt\'',
+      "\"C:\\a b\\one.png\" '/tmp/two file.txt'",
     );
   });
 

@@ -548,10 +548,13 @@ export default function TerminalView({
         }
         try {
           const buffer = await file.arrayBuffer();
-          const saved = await tauriInvoke<string>("save_terminal_dropped_file", {
-            name: file.name,
-            bytes: Array.from(new Uint8Array(buffer)),
-          });
+          const saved = await tauriInvoke<string>(
+            "save_terminal_dropped_file",
+            {
+              name: file.name,
+              bytes: Array.from(new Uint8Array(buffer)),
+            },
+          );
           if (typeof saved === "string" && saved) paths.push(saved);
         } catch {
           // Skip a file that could not be materialised.

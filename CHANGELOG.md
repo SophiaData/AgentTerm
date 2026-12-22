@@ -2,6 +2,13 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
+## 未发布：PR-1 底线止血（2026-12-22）
+
+- 后端 worktree / daemon 共 14 个命令离开 UI 主线程（`async fn` + `spawn_blocking`）；git、gh 子进程 30/120 秒超时后终止，daemon TCP connect 2 秒、读写 3 秒超时并返回可读中文错误。
+- PTY 每 16 毫秒合帧、ACP 快照每 60 毫秒只送最新且不再持锁 emit；修复 OSC 序列截断、ACP 关闭帧竞态与单条过期权限回包拖垮整次快照；Windows Job 绑定失败记录告警；会话退出向 daemon 注销并用真实项目 id 注册。
+- 终端：写入按动画帧合并，去掉 DOM 滚动 hack 与 `terminal.refresh`，接入 WebGL（上下文丢失自动回退）、Unicode 11、链接与 Ctrl/Cmd+F 搜索栏。
+- Codex CLI 粘贴：剪贴板文件列表、截屏与拖入文件转成临时文件路径，引号转义后写入 PTY（#126）。
+
 ## 未发布：内部智能体能力集合规划（2026-12-16）
 
 - 明确 T3Code、MultiCA、Orca 只提供功能参考；AgentTerm 自己实现会话/权限、任务板、编排、并行隔离、远程/移动审批、Git 审查和自动化能力，不接入三个项目的 CLI、MCP、账号、服务或运行时。

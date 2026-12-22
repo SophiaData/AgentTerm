@@ -21,9 +21,9 @@ describe("terminal path quoting", () => {
   });
 
   it("joins multiple paths with a single space and skips empty entries", () => {
-    expect(
-      quoteTerminalPaths(["C:\\a b\\one.png", "", "C:\\two.png"]),
-    ).toBe('"C:\\a b\\one.png" "C:\\two.png"');
+    expect(quoteTerminalPaths(["C:\\a b\\one.png", "", "C:\\two.png"])).toBe(
+      '"C:\\a b\\one.png" "C:\\two.png"',
+    );
     expect(quoteTerminalPaths([])).toBe("");
   });
 });

@@ -28,6 +28,8 @@ Windows 首次运行时可能出现 SmartScreen 提示。
 
 ![AgentTerm 三栏工作区](docs/images/agentterm-workspace.png)
 
+终端内可用 Ctrl/Cmd+F 搜索输出；截屏或复制文件后在终端粘贴、或把文件拖入终端时，会把转义后的临时文件路径送进 CLI（Codex CLI 可据此读取附件）。
+
 ## 安装
 
 系统要求：

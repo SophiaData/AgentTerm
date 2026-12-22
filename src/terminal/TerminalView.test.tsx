@@ -427,9 +427,9 @@ describe("terminal clipboard wiring", () => {
     );
     const handler = mocks.terminal.attachCustomKeyEventHandler.mock
       .calls[0][0] as (event: KeyboardEvent) => boolean;
-    expect(
-      sendKey(handler, "f", { ctrlKey: true, cancelable: true }),
-    ).toBe(false);
+    expect(sendKey(handler, "f", { ctrlKey: true, cancelable: true })).toBe(
+      false,
+    );
     const input = await screen.findByRole("textbox", {
       name: "在终端中搜索",
     });
@@ -444,9 +444,7 @@ describe("terminal clipboard wiring", () => {
     fireEvent.click(screen.getByRole("button", { name: "上一个匹配" }));
     expect(addonMocks.findPrevious).toHaveBeenCalledTimes(2);
     fireEvent.keyDown(input, { key: "Escape" });
-    expect(
-      screen.queryByRole("textbox", { name: "在终端中搜索" }),
-    ).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "在终端中搜索" })).toBeNull();
     expect(addonMocks.clearDecorations).toHaveBeenCalled();
   });
 });
