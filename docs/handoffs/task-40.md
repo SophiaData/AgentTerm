@@ -14,7 +14,11 @@
 
 ## 验证
 
-（待 CI 结果回填）
+- GitHub Actions run [50964956472](https://github.com/SophiaData/AgentTerm/actions/runs/50964956472)（提交 `2b4ed0e`）四项全绿：`changes`、`frontend`、`rust-windows`、`quality (macos-latest)` 全部 SUCCESS。
+  - `frontend`：`pnpm check:frontend` 通过（contract tests、prettier `format:check`、release config、eslint、typecheck、`vitest run` 58 个测试文件 558 个测试通过、`pnpm build`）。
+  - `rust-windows`：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 通过；563 passed、6 ignored、0 failed。
+  - `quality (macos-latest)`：同一 Rust 质量门通过；569 passed、6 ignored、0 failed。
+- 新增 / 改写的单测：`terminalPaths.test.ts`（Windows / UNC 双引号、POSIX 单引号、多路径拼接）；`terminalClipboard.test.ts`（剪贴板图片路径、多文件路径、无附件失败）；`TerminalView.test.tsx`（四个 addon 加载、rAF 写入合帧、Ctrl+F 搜索 findNext / findPrevious / Esc、只用原生 scrollToBottom 不碰 DOM 与 refresh）；`worktree.rs`（超时 kill 中文错误、正常命令输出）；`daemon_client.rs`（超时错误文案）；`sessions/mod.rs`（输出 16 ms 合帧、ACP 60 ms 最新快照、OSC BEL / ST 裁剪）；`acp/tests.rs`（closed 后仍 flush 队列中的 close 帧）；`terminal_clipboard.rs`（扩展名清洗、拖入文件落盘、PNG 头与像素校验）。
 
 ## 未验证 / 边界
 
