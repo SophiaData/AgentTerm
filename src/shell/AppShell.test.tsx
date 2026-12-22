@@ -212,9 +212,7 @@ describe("AppShell v2", () => {
     ).toBeTruthy();
     expect(screen.getByText("Bot 通信")).toBeTruthy();
     expect(
-      screen
-        .getByRole("tab", { name: "协作" })
-        .getAttribute("aria-selected"),
+      screen.getByRole("tab", { name: "协作" }).getAttribute("aria-selected"),
     ).toBe("true");
     expect(screen.queryByRole("tab", { name: "差异" })).toBeNull();
   });
