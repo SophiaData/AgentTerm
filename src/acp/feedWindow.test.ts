@@ -9,16 +9,16 @@ function windowHeight(
   gap: number,
 ) {
   const rendered = keys.slice(window.start, window.end);
-  let total = 0;
   const parts: number[] = [];
   if (window.start > 0) parts.push(window.lead);
   for (const key of rendered) {
     parts.push(heights.get(key) ?? FEED_ENTRY_ESTIMATE_HEIGHT);
   }
   if (window.end < keys.length) parts.push(window.tail);
-  total = parts.reduce((sum, part) => sum + part, 0);
-  total += Math.max(0, parts.length - 1) * gap;
-  return total;
+  return (
+    parts.reduce((sum, part) => sum + part, 0) +
+    Math.max(0, parts.length - 1) * gap
+  );
 }
 
 function contentHeight(
