@@ -1004,7 +1004,8 @@ fn writer_flushes_queued_close_frame_after_closed_is_set() {
     // handle has already been marked closed by terminate().
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     let closed = std::sync::atomic::AtomicBool::new(true);
-    tx.send("{\"method\":\"session/close\"}".to_string()).unwrap();
+    tx.send("{\"method\":\"session/close\"}".to_string())
+        .unwrap();
     drop(tx);
     let mut written: Vec<u8> = Vec::new();
     super::writer::write_queued_lines(&mut written, &rx, &closed);
@@ -1025,5 +1026,8 @@ fn writer_drains_every_frame_enqueued_before_block() {
     drop(tx);
     let mut written: Vec<u8> = Vec::new();
     super::writer::write_queued_lines(&mut written, &rx, &closed);
-    assert_eq!(String::from_utf8(written).unwrap(), "first\nsecond\nclose\n");
+    assert_eq!(
+        String::from_utf8(written).unwrap(),
+        "first\nsecond\nclose\n"
+    );
 }

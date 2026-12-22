@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新于 2026-12-22。`main` 已合入 [PR #167](https://github.com/SophiaData/AgentTerm/pull/167)（`53c82a745a12b5f05d1569d2a25fe1c38c1f346b`），第九批清偿 TD-4 会话停止/退出与绑定竞态、TD-5 面板冗余拷贝，见 [Part 11 交接](handoffs/task-37.md)。第十批（PR #168，`d06b4bb`）根治 `task_commands` 测试夹具的 `LockUnavailable` 碰撞，补齐 ACP `stop_reason` 失败回滚与 ACP 分支回归，见 [Part 12 交接](handoffs/task-38.md)。Part 13 收尾准备（PR #169，`6a59c34`）补齐测试清理守卫、毒锁恢复与真机采样/桌面验收清单，见 [Part 13 交接](handoffs/task-39.md)。过程记录写入 [任务日志](task-log/2026-12.md)，代码与验收证据写入 [测试记录](testing.md)。
+> 更新于 2026-12-22。`main` 基线 `a5529d1`（[PR #171](https://github.com/SophiaData/AgentTerm/pull/171) 对齐 agent-project-template 2.8.0 文档记录规范；此前 PR #168–#170 完成 v2.5 收尾，见 [Part 13 交接](handoffs/task-39.md)）。进行中：PR-1《底线止血》[Draft PR #172](https://github.com/SophiaData/AgentTerm/pull/172)，改动与证据见 [PR-1 交接](handoffs/task-40.md)。过程记录写入 [任务日志](task-log/2026-12.md)，代码与验收证据写入 [测试记录](testing.md)。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -39,6 +39,7 @@
 | v2.5 第九批           | 已合入     | PR #167（`53c82a7`）清偿 TD-4 会话停止/退出与绑定竞态、TD-5 面板冗余拷贝并加固测试夹具守卫                                       |
 | v2.5 第十批           | 已合入     | PR #168（`d06b4bb`）根治 `task_commands` 测试夹具锁碰撞，补齐 ACP `stop_reason` 失败回滚与 ACP 分支回归                          |
 | v2.5 收尾准备         | 已合入     | PR #169（`6a59c34`）补强测试清理守卫（含毒锁恢复）、`create_dir` 独占夹具与 `!marked` 断言，沉淀真机 Profiler 采样与桌面验收清单 |
+| PR-1 底线止血         | Draft 待复核 | [PR #172](https://github.com/SophiaData/AgentTerm/pull/172)：后端 14 个命令异步化，PTY/ACP 合帧节流，终端 rAF 写入 + 四个 xterm addon，Issue #126 附件路径粘贴；等待线上 CI 与独立复核 |
 
 产品工作使用 `P-xx`，基础设施切片使用 `I-xx`，避免一个编号对应两项能力。
 
@@ -81,9 +82,9 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 
 ## 唯一下一项
 
-**在真实桌面采集 React Profiler 性能基准，作为下一阶段核心目标。**
+**PR-1《底线止血》的独立线上复核与合并（[Draft PR #172](https://github.com/SophiaData/AgentTerm/pull/172)）。**
 
-v2.5 纯 CI 工程收口已完成（Part 12 / PR #168 合入 `d06b4bb`，main CI run 50861720376 四项 SUCCESS；Part 13 / PR #169 合入 `6a59c34`，main CI run 50884255807 四项 SUCCESS）；Part 13 已在 [收尾准备交接](handoffs/task-39.md) 落盘可执行的人工真实桌面 Profiler 采样与桌面验收清单（含最小窗口 720×520、真实输入/审批端到端、P-05 多会话标签实机确认）。性能基准尚未采集，下一步由人在真实桌面按清单采样，以真实数据确定性能优化目标；不宣告项目完成。
+PR-1 已按总指令完成源码与文档改动，改动清单、验证证据与未验证边界见 [PR-1 交接](handoffs/task-40.md)。CI 通过后停在 Draft 等待独立线上复核；复核合并前不开展 PR-2/PR-3。真实桌面 React Profiler 采样本轮按总指令搁置，不宣告项目完成。
 
 ## 历史入口
 

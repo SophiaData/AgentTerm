@@ -494,7 +494,10 @@ fn daemon_binary() -> String {
 fn rpc_io_error(error: std::io::Error, action: &str) -> String {
     match error.kind() {
         std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => {
-            format!("{action}超时（{} 秒），agenttermd 可能正忙，请稍后重试", RPC_IO_TIMEOUT.as_secs())
+            format!(
+                "{action}超时（{} 秒），agenttermd 可能正忙，请稍后重试",
+                RPC_IO_TIMEOUT.as_secs()
+            )
         }
         _ => format!("{action}失败：{error}"),
     }
@@ -509,14 +512,13 @@ fn http_json<T: DeserializeOwned>(
     let socket = address
         .parse::<SocketAddr>()
         .map_err(|error| format!("agenttermd 地址无效（{address}）：{error}"))?;
-    let mut stream =
-        TcpStream::connect_timeout(&socket, RPC_CONNECT_TIMEOUT).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::TimedOut {
-                "连接 agenttermd 超时（2 秒），请确认本地 daemon 正在运行".to_string()
-            } else {
-                format!("无法连接 agenttermd：{error}")
-            }
-        })?;
+    let mut stream = TcpStream::connect_timeout(&socket, RPC_CONNECT_TIMEOUT).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::TimedOut {
+            "连接 agenttermd 超时（2 秒），请确认本地 daemon 正在运行".to_string()
+        } else {
+            format!("无法连接 agenttermd：{error}")
+        }
+    })?;
     stream
         .set_read_timeout(Some(RPC_IO_TIMEOUT))
         .map_err(|error| format!("无法设置 agenttermd 读取超时：{error}"))?;

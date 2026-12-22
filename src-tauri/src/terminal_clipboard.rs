@@ -23,7 +23,11 @@ fn unique_paste_path(extension: &str) -> Result<PathBuf, String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    let extension = if extension.is_empty() { "bin" } else { extension };
+    let extension = if extension.is_empty() {
+        "bin"
+    } else {
+        extension
+    };
     Ok(dir.join(format!("agentterm-paste-{stamp}-{sequence}.{extension}")))
 }
 
@@ -49,7 +53,9 @@ fn store_dropped_file(name: Option<&str>, bytes: &[u8]) -> Result<PathBuf, Strin
     if bytes.len() > MAX_PASTED_FILE_BYTES {
         return Err("拖入的文件超过 64 MB，无法作为临时附件粘贴".to_string());
     }
-    let extension = name.map(safe_extension).unwrap_or_else(|| "bin".to_string());
+    let extension = name
+        .map(safe_extension)
+        .unwrap_or_else(|| "bin".to_string());
     let path = unique_paste_path(&extension)?;
     std::fs::write(&path, bytes).map_err(|error| format!("无法保存拖入的文件：{error}"))?;
     Ok(path)
@@ -234,7 +240,9 @@ mod tests {
             "agentterm-paste-png-test-{}.png",
             PASTE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
-        let rgba = [255u8, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255];
+        let rgba = [
+            255u8, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+        ];
         write_png(&path, &rgba, 2, 2).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");

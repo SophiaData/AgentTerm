@@ -264,18 +264,15 @@ fn find_escape_end(prefix: &[u8], rest: &[u8]) -> Option<usize> {
     let limit = rest.len().min(256);
     let rest = &rest[..limit];
     match prefix.get(1) {
-        Some(b']') => rest
-            .iter()
-            .enumerate()
-            .find_map(|(index, byte)| {
-                if *byte == 0x07 {
-                    return Some(index + 1);
-                }
-                if *byte == 0x1b && rest.get(index + 1) == Some(&b'\\') {
-                    return Some(index + 2);
-                }
-                None
-            }),
+        Some(b']') => rest.iter().enumerate().find_map(|(index, byte)| {
+            if *byte == 0x07 {
+                return Some(index + 1);
+            }
+            if *byte == 0x1b && rest.get(index + 1) == Some(&b'\\') {
+                return Some(index + 2);
+            }
+            None
+        }),
         Some(b'[') => rest
             .iter()
             .position(|byte| (0x40..=0x7e).contains(byte))

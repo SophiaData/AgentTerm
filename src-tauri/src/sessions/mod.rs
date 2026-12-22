@@ -784,19 +784,15 @@ impl SessionManager {
             let emit_id_worker = emit_id.clone();
             let emit_warning_worker = Arc::clone(&emit_warning);
             std::thread::spawn(move || {
-                coalesce_latest(
-                    &acp_emit_rx,
-                    ACP_SNAPSHOT_COALESCE_WINDOW,
-                    |snapshot| {
-                        if emit_app_worker
-                            .emit(&format!("acp-state-{emit_id_worker}"), &snapshot)
-                            .is_err()
-                        {
-                            crate::acp::warn_acp_emit_failure(&emit_warning_worker);
-                        }
-                        true
-                    },
-                );
+                coalesce_latest(&acp_emit_rx, ACP_SNAPSHOT_COALESCE_WINDOW, |snapshot| {
+                    if emit_app_worker
+                        .emit(&format!("acp-state-{emit_id_worker}"), &snapshot)
+                        .is_err()
+                    {
+                        crate::acp::warn_acp_emit_failure(&emit_warning_worker);
+                    }
+                    true
+                });
             });
             let acp_emit_tx = Mutex::new(acp_emit_tx);
 
@@ -2415,10 +2411,16 @@ mod tests {
     fn output_events_are_coalesced_within_the_same_16ms_window() {
         let (tx, rx) = std::sync::mpsc::channel::<super::SessionOutput>();
         let producer = std::thread::spawn(move || {
-            tx.send(super::SessionOutput { data: "abc".to_string(), end_offset: 3 })
-                .unwrap();
-            tx.send(super::SessionOutput { data: "def".to_string(), end_offset: 6 })
-                .unwrap();
+            tx.send(super::SessionOutput {
+                data: "abc".to_string(),
+                end_offset: 3,
+            })
+            .unwrap();
+            tx.send(super::SessionOutput {
+                data: "def".to_string(),
+                end_offset: 6,
+            })
+            .unwrap();
         });
         let mut events = Vec::new();
         super::coalesce_output_events(&rx, |event| {
@@ -2435,11 +2437,17 @@ mod tests {
     fn output_events_in_separate_windows_are_emitted_separately() {
         let (tx, rx) = std::sync::mpsc::channel::<super::SessionOutput>();
         let producer = std::thread::spawn(move || {
-            tx.send(super::SessionOutput { data: "first".to_string(), end_offset: 5 })
-                .unwrap();
+            tx.send(super::SessionOutput {
+                data: "first".to_string(),
+                end_offset: 5,
+            })
+            .unwrap();
             std::thread::sleep(Duration::from_millis(40));
-            tx.send(super::SessionOutput { data: "second".to_string(), end_offset: 11 })
-                .unwrap();
+            tx.send(super::SessionOutput {
+                data: "second".to_string(),
+                end_offset: 11,
+            })
+            .unwrap();
         });
         let mut events = Vec::new();
         super::coalesce_output_events(&rx, |event| {
@@ -2456,10 +2464,16 @@ mod tests {
     #[test]
     fn output_emitter_stops_when_the_sink_rejects_an_event() {
         let (tx, rx) = std::sync::mpsc::channel::<super::SessionOutput>();
-        tx.send(super::SessionOutput { data: "one".to_string(), end_offset: 3 })
-            .unwrap();
-        tx.send(super::SessionOutput { data: "two".to_string(), end_offset: 6 })
-            .unwrap();
+        tx.send(super::SessionOutput {
+            data: "one".to_string(),
+            end_offset: 3,
+        })
+        .unwrap();
+        tx.send(super::SessionOutput {
+            data: "two".to_string(),
+            end_offset: 6,
+        })
+        .unwrap();
         let mut seen = 0;
         super::coalesce_output_events(&rx, |_event| {
             seen += 1;
@@ -3142,7 +3156,10 @@ mod tests {
 
     #[test]
     fn trim_buffer_front_keeps_osc_payload_until_the_st_terminator() {
-        let mut data = format!("\x1b]8;;https://example.test/{}\x1b\\visible", "b".repeat(25));
+        let mut data = format!(
+            "\x1b]8;;https://example.test/{}\x1b\\visible",
+            "b".repeat(25)
+        );
         super::trim_buffer_front(&mut data, 20);
         assert_eq!(data, "visible");
     }

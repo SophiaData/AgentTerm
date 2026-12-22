@@ -257,7 +257,9 @@ pub(super) fn unregister_session(
     let id = required(params, "id")?;
     let mut guard = state.lock().map_err(lock_error)?;
     guard.sessions.retain(|session| session.id != id);
-    guard.approvals.retain(|_, approval| approval.session_id != id);
+    guard
+        .approvals
+        .retain(|_, approval| approval.session_id != id);
     Ok(RpcResult::Sessions(guard.sessions.clone()))
 }
 
