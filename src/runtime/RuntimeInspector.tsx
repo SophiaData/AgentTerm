@@ -61,7 +61,7 @@ export default function RuntimeInspector({
     <section className="at-runtime-inspector" aria-label="运行态明细">
       <header className="at-comms-heading">
         <div>
-          <span className="at-kicker">Runtime Inspector</span>
+          <span className="at-kicker">运行态明细</span>
           <strong>运行态与退避</strong>
         </div>
         <div className="at-runtime-inspector-actions">

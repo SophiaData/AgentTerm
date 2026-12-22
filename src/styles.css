@@ -1229,17 +1229,6 @@ h2 {
   margin-top: 16px;
 }
 
-.session-view-switcher {
-  display: flex;
-  gap: 6px;
-  padding: 0 14px 8px;
-}
-
-.session-view-switcher .ghost-button[aria-pressed="true"] {
-  border-color: var(--accent, #76a8ff);
-  color: var(--text-strong, #fff);
-}
-
 .acp-raw-view {
   display: grid;
   min-height: 0;
@@ -1537,15 +1526,6 @@ h2 {
 
 .session-panel[hidden] {
   display: none;
-}
-
-.session-context {
-  margin: 0;
-  color: var(--color-muted);
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .session-confirm,
@@ -2233,7 +2213,8 @@ h2 {
 .workspace-tabs {
   display: flex;
   flex: none;
-  min-height: 39px;
+  min-height: 30px;
+  height: 30px;
   overflow-x: auto;
   border-bottom: 1px solid var(--color-border);
   background: var(--color-sidebar);
@@ -2249,15 +2230,15 @@ h2 {
   display: inline-flex;
   align-items: center;
   flex: none;
-  gap: 8px;
-  padding: 10px 15px;
+  gap: 6px;
+  padding: 3px 12px;
   border: 0;
   border-right: 0;
   border-bottom: 2px solid transparent;
   color: var(--color-muted);
   background: transparent;
   font: inherit;
-  font-size: 12px;
+  font-size: 11px;
   cursor: pointer;
 }
 .workspace-tab-label {
@@ -2269,7 +2250,7 @@ h2 {
 .workspace-tab-close {
   display: grid;
   place-items: center;
-  width: 30px;
+  width: 24px;
   padding: 0;
   border: 0;
   border-bottom: 2px solid transparent;
@@ -2364,9 +2345,6 @@ h2 {
 .session-rename-input:focus {
   outline: 1px solid var(--color-primary);
   border-color: var(--color-primary);
-}
-.workspace-terminal-stage .session-context {
-  font-size: 11px;
 }
 .workspace-terminal-stage .terminal-toolbar {
   font-size: 11px;
@@ -2632,85 +2610,6 @@ h2 {
 .workspace-records .plan-guide {
   display: none;
 }
-@media (max-width: 1100px) {
-  .session-workspace.has-side-panel {
-    grid-template-columns: var(--sidebar-width, 228px) 6px minmax(0, 1fr) !important;
-  }
-  .workspace-side-panel-splitter {
-    display: none;
-  }
-  .workspace-files,
-  .schedule-panel,
-  .workspace-records {
-    position: fixed;
-    right: 0;
-    top: 0;
-    bottom: 0;
-    width: min(var(--side-panel-width, 420px), 100vw);
-    z-index: 30;
-    box-shadow: -15px 0 35px var(--color-shadow);
-  }
-}
-@media (max-width: 900px) {
-  .session-workspace,
-  .session-workspace.has-side-panel {
-    grid-template-columns: minmax(0, 1fr) !important;
-  }
-  .workspace-sidebar-splitter {
-    display: none;
-  }
-  .workspace-sidebar {
-    position: fixed;
-    left: 0;
-    top: 0;
-    bottom: 0;
-    z-index: 50;
-    width: min(280px, 86vw);
-    transform: translateX(-105%);
-    transition: transform var(--at-motion-fast);
-    box-shadow: 14px 0 32px var(--color-shadow);
-  }
-  .session-workspace:not(.is-sidebar-open) .workspace-sidebar {
-    visibility: hidden;
-    pointer-events: none;
-  }
-  .session-workspace.is-sidebar-open .workspace-sidebar {
-    transform: translateX(0);
-  }
-  .workspace-sidebar-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    display: block;
-    padding: 0;
-    border: 0;
-    background: var(--color-backdrop);
-  }
-  .workspace-mobile-sidebar-toggle {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 30px;
-    height: 30px;
-    padding: 0;
-    border: 1px solid var(--color-border-strong);
-    border-radius: 5px;
-    background: transparent;
-    color: var(--color-text-strong);
-    font: inherit;
-    cursor: pointer;
-  }
-  .workspace-topbar {
-    gap: 6px;
-  }
-  .workspace-context {
-    flex: 1;
-  }
-  .workspace-topbar-actions {
-    max-width: 70%;
-    overflow-x: auto;
-  }
-}
 @media (max-width: 650px) {
   .workspace-sidebar {
     padding: 14px 6px 10px;
@@ -2969,15 +2868,6 @@ h2 {
 .workspace-context strong {
   font-weight: 650;
 }
-.workspace-tabs {
-  min-height: 44px;
-  padding-left: 8px;
-  background: var(--color-panel);
-}
-.workspace-tab,
-.workspace-tab-add {
-  padding: 11px 16px;
-}
 .workspace-terminal-stage {
   background: var(--color-surface-sunken);
 }
@@ -3168,7 +3058,7 @@ h2 {
   height: 14px;
   border: 1px solid currentColor;
   border-radius: 50%;
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 700;
   line-height: 1;
 }
@@ -3779,11 +3669,21 @@ h2 {
   gap: 8px;
 }
 
+/* Floating ACP status ribbon: overlays the top of the feed instead of adding
+   another row to the chrome budget (topbar 40 + tabs 30 + session bar 36). */
 .acp-status-bar {
-  min-height: 30px;
-  padding: 2px 12px;
+  position: absolute;
+  z-index: 4;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 26px;
+  min-height: 26px;
+  padding: 1px 12px;
   border-bottom: 1px solid var(--color-border);
-  background: transparent;
+  background: var(--at-surface, var(--color-surface));
+  box-sizing: border-box;
+  flex-wrap: nowrap;
 }
 
 .acp-status-left {
@@ -3920,7 +3820,7 @@ h2 {
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
-  padding: 20px max(20px, calc((100% - 820px) / 2)) 24px;
+  padding: 36px max(20px, calc((100% - 820px) / 2)) 24px;
   border: 0;
   border-radius: 0;
   background: var(--color-background);
@@ -4854,15 +4754,6 @@ h2 {
 .workspace-context strong {
   font-weight: 650;
 }
-.workspace-tabs {
-  min-height: 44px;
-  padding-left: 8px;
-  background: var(--color-panel);
-}
-.workspace-tab,
-.workspace-tab-add {
-  padding: 11px 16px;
-}
 .workspace-records {
   padding: 0 18px;
   border-left-color: var(--color-accent-border);
@@ -5321,7 +5212,7 @@ h2 {
   border-radius: var(--at-radius-pill);
   background: var(--at-surface-sunken);
   color: var(--at-text-secondary);
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 600;
   line-height: 1.3;
 }
@@ -5383,7 +5274,7 @@ h2 {
   color: var(--at-accent);
   font-family:
     "SFMono-Regular", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 650;
   letter-spacing: 0.1em;
 }
@@ -5589,14 +5480,14 @@ button.workflow-empty-line:disabled {
 
 .workflow-node span {
   color: var(--at-text-secondary);
-  font-size: 8px;
+  font-size: 11px;
 }
 
 .workflow-node small {
   color: var(--at-text-tertiary);
   font-family:
     "SFMono-Regular", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
-  font-size: 8px;
+  font-size: 11px;
   line-height: 1.25;
 }
 
@@ -5659,31 +5550,31 @@ button.workflow-empty-line:disabled {
 
 .workflow-edge-copy strong {
   color: var(--at-text-primary);
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 650;
 }
 
 .workflow-edge-copy span {
   color: var(--at-text-secondary);
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .workflow-edge-copy small {
   color: var(--at-text-tertiary);
-  font-size: 8px;
+  font-size: 11px;
 }
 
 .workflow-edge-item .ghost-button {
   min-height: 26px;
   padding: 3px 6px;
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .workflow-edge-blocker,
 .workflow-edge-wait {
   max-width: 66px;
   color: var(--at-text-tertiary);
-  font-size: 8px;
+  font-size: 11px;
   line-height: 1.35;
   text-align: right;
 }
@@ -5738,20 +5629,20 @@ button.workflow-empty-line:disabled {
 
 .workflow-event-list strong {
   color: var(--at-text-primary);
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .workflow-event-list li > div span {
   overflow: hidden;
   color: var(--at-text-tertiary);
-  font-size: 8px;
+  font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .workflow-event-list time {
   color: var(--at-text-tertiary);
-  font-size: 8px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -5847,7 +5738,7 @@ button.workflow-empty-line:disabled {
 
 .board-worktree-copy small {
   color: var(--at-text-tertiary);
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .board-worktree-copy span {
@@ -5906,7 +5797,7 @@ button.workflow-empty-line:disabled {
   color: var(--at-text-tertiary);
   font-family:
     "SFMono-Regular", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .board-timeline {
@@ -6004,7 +5895,7 @@ button.workflow-empty-line:disabled {
 
 .board-timeline-item time {
   color: var(--at-text-tertiary);
-  font-size: 9px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -6036,7 +5927,7 @@ button.workflow-empty-line:disabled {
 
 .board-form-grid label > span {
   color: var(--at-text-tertiary);
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .board-detail-form input,
@@ -6775,16 +6666,6 @@ kbd {
   width: 100%;
   height: 100%;
   background: var(--at-surface-canvas);
-}
-
-.threads-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 34px;
-  padding: 4px 10px;
-  border-bottom: var(--at-border-width) solid var(--at-border-subtle);
-  background: var(--at-surface);
 }
 
 .at-subtle-button {
@@ -7954,7 +7835,7 @@ kbd {
     top: calc(var(--at-topbar-height) + 2px);
     right: 0;
     bottom: var(--at-statusbar-height);
-    width: min(560px, calc(100vw - var(--at-rail-width)));
+    width: min(var(--at-side-width, 420px), calc(100vw - var(--at-rail-width)));
     max-width: 100%;
     border-left: var(--at-border-width) solid var(--at-border-strong);
     box-shadow: var(--at-shadow-overlay);
@@ -8236,12 +8117,12 @@ kbd {
 
 .at-resize-handle[data-side="start"]:hover,
 .at-resize-handle[data-side="start"]:focus-visible {
-  box-shadow: inset 2px 0 0 var(--at-accent);
+  box-shadow: inset -2px 0 0 var(--at-accent);
 }
 
 .at-resize-handle[data-side="end"]:hover,
 .at-resize-handle[data-side="end"]:focus-visible {
-  box-shadow: inset -2px 0 0 var(--at-accent);
+  box-shadow: inset 2px 0 0 var(--at-accent);
 }
 
 /* PR-2: single 36px session bar, icon-only actions, view panes and code tokens. */
@@ -8318,28 +8199,25 @@ kbd {
   color: var(--at-status-warn);
 }
 
-/* PR-2 chrome budget: topbar 40 + tab strip 30 + session bar 36 = 106px. */
-.workspace-tabs {
-  min-height: 30px;
-  height: 30px;
-}
-
-.workspace-tab,
-.workspace-tab-add {
-  padding: 3px 12px;
-  gap: 6px;
-  font-size: 11px;
-}
-
-.workspace-tab-close {
-  width: 24px;
-}
-
-/* macOS overlay title bar: leave room for the traffic lights in the rail. */
+/* macOS overlay title bar: traffic lights cover roughly 72×28 px at the top-left.
+   The 56px rail is narrower than that, so the rail, the context sidebar and a
+   collapsed topbar all clear the overlay; interactive topbar items stay clickable. */
 html[data-platform="macos"] .at-rail {
   padding-top: 30px;
 }
 
+html[data-platform="macos"] .at-context-shell {
+  padding-top: 30px;
+}
+
 html[data-platform="macos"] .at-topbar {
+  padding-left: 30px;
   -webkit-app-region: drag;
+}
+
+html[data-platform="macos"] .at-topbar button,
+html[data-platform="macos"] .at-topbar a,
+html[data-platform="macos"] .at-topbar input,
+html[data-platform="macos"] .at-topbar .at-topbar-actions {
+  -webkit-app-region: no-drag;
 }

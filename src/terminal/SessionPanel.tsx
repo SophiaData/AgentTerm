@@ -37,8 +37,10 @@ type Props = {
   onViewMode?: (mode: "chat" | "terminal") => void;
   themeId?: ThemeId;
   filesOpen?: boolean;
+  filesDisabled?: boolean;
   onToggleFiles?: () => void;
   worktreeOpen?: boolean;
+  worktreeDisabled?: boolean;
   onToggleWorktree?: () => void;
   splitActive?: boolean;
   canSplit?: boolean;
@@ -68,8 +70,10 @@ export default function SessionPanel({
   viewMode = "terminal",
   onViewMode,
   filesOpen,
+  filesDisabled,
   onToggleFiles,
   worktreeOpen,
+  worktreeDisabled,
   onToggleWorktree,
   splitActive,
   canSplit,
@@ -256,6 +260,7 @@ export default function SessionPanel({
               aria-pressed={filesOpen}
               aria-label="文件"
               title="文件"
+              disabled={filesDisabled}
               onClick={onToggleFiles}
             >
               ▤
@@ -268,6 +273,7 @@ export default function SessionPanel({
               aria-pressed={worktreeOpen}
               aria-label="差异"
               title="Worktree 差异"
+              disabled={worktreeDisabled}
               onClick={onToggleWorktree}
             >
               ±

@@ -148,7 +148,7 @@ function InboxWorkspace({ onOpenWorkflow }: Props) {
     >
       <div className="at-space-heading">
         <div>
-          <span className="at-kicker">Needs you</span>
+          <span className="at-kicker">待你决策</span>
           <h1 id="inbox-space-title">收件箱</h1>
         </div>
         <button

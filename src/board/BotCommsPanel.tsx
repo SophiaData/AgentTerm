@@ -193,7 +193,7 @@ export default function BotCommsPanel({
     <section className="at-bot-comms" aria-label="Bot 通信审计">
       <div className="at-comms-heading">
         <div>
-          <span className="at-kicker">Bot Comms</span>
+          <span className="at-kicker">协作通信</span>
           <strong>最近通信审计</strong>
         </div>
         <button

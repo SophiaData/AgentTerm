@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { loadStoredLayout, saveStoredLayout } from "./layout";
+import {
+  DEFAULT_SIDE_WIDTH,
+  DEFAULT_SIDEBAR_WIDTH,
+  loadStoredLayout,
+  saveStoredLayout,
+} from "./layout";
 import {
   THEMES,
   applyDocumentTheme,
@@ -73,8 +78,8 @@ function DesktopApp() {
   const [projectId, setProjectId] = useState<string | null>(null);
   const [toolId, setToolId] = useState<string | null>(null);
   const worktreeRequestSequence = useRef(0);
-  const [sidebarWidth, setSidebarWidth] = useState(228);
-  const [sideWidth, setSideWidth] = useState(420);
+  const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH);
+  const [sideWidth, setSideWidth] = useState(DEFAULT_SIDE_WIDTH);
   const [themeId, setThemeId] = useState<ThemeId>(() => loadStoredTheme());
   const [closeConfirmation, setCloseConfirmation] =
     useState<ActiveSession | null>(null);
@@ -672,6 +677,7 @@ function DesktopApp() {
             onOutputActivity={activity.reportOutput}
             onUserInput={activity.reportInput}
             filesOpen={filesOpen && !!fileProject}
+            filesDisabled={!fileProject}
             onToggleFiles={() => {
               const opening = !(filesOpen && !!fileProject);
               setFilesOpen(opening);
@@ -679,8 +685,10 @@ function DesktopApp() {
               setWorktreeTarget(null);
               setWorktreeReturnsToBoard(false);
               setRemoteOpen(false);
+              setRuntimeInspectorOpen(false);
             }}
             worktreeOpen={worktreeOpen}
+            worktreeDisabled={!fileProject}
             onToggleWorktree={() => {
               if (worktreeOpen) {
                 closeWorktreeReview();
@@ -691,9 +699,10 @@ function DesktopApp() {
               setWorktreeOpen(true);
               setRemoteOpen(false);
               setFilesOpen(false);
+              setRuntimeInspectorOpen(false);
             }}
             splitActive={launcher.paneIds.length === 2}
-            canSplit={launcher.sessions.length >= 2}
+            canSplit={Boolean(currentSession) && launcher.sessions.length >= 2}
             onToggleSplit={() =>
               launcher.paneIds.length === 2
                 ? launcher.single()

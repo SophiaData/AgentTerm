@@ -147,10 +147,10 @@ describe("AppShell v2", () => {
     });
     expect(screen.getByRole("alert").textContent).toContain("Runtime 连接中断");
     expect(
-      screen.getByRole("tab", { name: "Diff" }).getAttribute("aria-selected"),
+      screen.getByRole("tab", { name: "差异" }).getAttribute("aria-selected"),
     ).toBe("true");
-    expect(screen.getByRole("tab", { name: "Bot Comms" })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "Split" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "协作" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "分栏" })).toBeTruthy();
     expect(
       view.container.querySelectorAll(".at-topbar-actions > *"),
     ).toHaveLength(3);
@@ -216,7 +216,7 @@ describe("AppShell v2", () => {
         .getByRole("tab", { name: "Bot Comms" })
         .getAttribute("aria-selected"),
     ).toBe("true");
-    expect(screen.queryByRole("tab", { name: "Diff" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "差异" })).toBeNull();
   });
 
   it("keeps protocol compatibility issues visible without hiding the offline banner", () => {
@@ -289,5 +289,67 @@ describe("AppShell v2", () => {
     expect(handle.getAttribute("aria-valuenow")).toBe("228");
     fireEvent.keyDown(handle, { key: "ArrowRight" });
     expect(onSidebarWidthChange).toHaveBeenCalledWith(236);
+  });
+
+  it("ignores Ctrl/Cmd+Shift+B and keeps the sidebar toggle for Ctrl/Cmd+B only", () => {
+    const onToggleSidebar = vi.fn();
+    renderShell({ onToggleSidebar });
+    fireEvent.keyDown(window, { key: "B", ctrlKey: true, shiftKey: true });
+    fireEvent.keyDown(window, { key: "b", metaKey: true, shiftKey: true });
+    expect(onToggleSidebar).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "b", metaKey: true });
+    expect(onToggleSidebar).toHaveBeenCalledTimes(1);
+  });
+
+  it("scrolls the palette highlight into view with the arrow keys", async () => {
+    const original = Element.prototype.scrollIntoView;
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      renderShell({
+        commands: [
+          { id: "one", label: "第一项", detail: "动作一", run: vi.fn() },
+          { id: "two", label: "第二项", detail: "动作二", run: vi.fn() },
+        ],
+      });
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      const input = await screen.findByLabelText("筛选命令");
+      scrollIntoView.mockClear();
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
+  it("keeps the runtime inspector drawer resizable and drops the duplicate worker count", () => {
+    const onSideWidthChange = vi.fn();
+    renderShell({
+      runtimeInspectorOpen: true,
+      inspector: <div>运行态明细内容</div>,
+      sideWidth: 420,
+      onSideWidthChange,
+      runtimeStatus: {
+        revision: 1,
+        generatedAt: 1,
+        maxWorkers: 3,
+        activeWorkers: 1,
+        workers: [],
+        rateLimits: [],
+        runningRuns: 0,
+        pausedRuns: 0,
+        waitingApprovalRuns: 0,
+        queuedRuns: 0,
+      },
+    });
+    const inspector = screen.getByRole("complementary", {
+      name: "运行态 Inspector",
+    });
+    expect(inspector.textContent).toContain("运行态明细内容");
+    expect(screen.queryByText(/工作槽/)).toBeNull();
+    const handle = screen.getByRole("separator", { name: "调整右侧抽屉宽度" });
+    expect(handle.getAttribute("aria-valuenow")).toBe("420");
+    fireEvent.keyDown(handle, { key: "ArrowLeft" });
+    expect(onSideWidthChange).toHaveBeenCalledWith(428);
   });
 });

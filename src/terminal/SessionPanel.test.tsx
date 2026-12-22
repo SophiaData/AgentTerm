@@ -106,4 +106,25 @@ describe("SessionPanel compact session bar", () => {
     expect(onToggleWorktree).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("disables the files and diff tools when the project cannot back them", () => {
+    render(
+      <SessionPanel
+        {...makeProps({
+          filesDisabled: true,
+          worktreeDisabled: true,
+          onToggleFiles: vi.fn(),
+          onToggleWorktree: vi.fn(),
+        })}
+      />,
+    );
+    const files = screen.getByRole("button", {
+      name: "文件",
+    }) as HTMLButtonElement;
+    const diff = screen.getByRole("button", {
+      name: "差异",
+    }) as HTMLButtonElement;
+    expect(files.disabled).toBe(true);
+    expect(diff.disabled).toBe(true);
+  });
 });

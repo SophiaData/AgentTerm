@@ -51,6 +51,9 @@ export default function AcpRawSessionView({
   const [error, setError] = useState<string | null>(null);
   const version = useRef(0);
   const input = useRef<HTMLTextAreaElement | null>(null);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const publishDeferredRef = useRef<() => void>(() => {});
   const callbacks = useRef({
     onConnection,
     onExit,
@@ -69,13 +72,13 @@ export default function AcpRawSessionView({
     let stopExit: (() => void) | undefined;
     let exitNotified = false;
     let pending: AcpSnapshot | null = null;
+    let deferred: AcpSnapshot | null = null;
     let flushTimer: number | undefined;
     const flush = () => {
       flushTimer = undefined;
       const next = pending;
       pending = null;
       if (!next || disposed) return;
-      setSnapshot(next);
       callbacks.current.onConnection(
         session.id,
         next.phase,
@@ -88,6 +91,32 @@ export default function AcpRawSessionView({
       if (next.version > 1) {
         callbacks.current.onOutputActivity?.(session.id, "acp-raw-update");
       }
+      if (!visibleRef.current) {
+        // Hidden protocol log keeps only the newest snapshot: no state update
+        // and no JSON.stringify until the pane is shown again.
+        deferred = next;
+        return;
+      }
+      setSnapshot(next);
+    };
+    // Shown again: publish the newest deferred (or queued) snapshot once.
+    publishDeferredRef.current = () => {
+      if (disposed || !visibleRef.current) return;
+      if (flushTimer !== undefined) {
+        window.clearTimeout(flushTimer);
+        flushTimer = undefined;
+      }
+      const next = pending ?? deferred;
+      const fromDeferred = next !== null && next === deferred;
+      pending = null;
+      deferred = null;
+      if (!next) return;
+      if (fromDeferred) {
+        setSnapshot(next);
+        return;
+      }
+      pending = next;
+      flush();
     };
     // Raw snapshots can arrive per streaming chunk; paint at most every 120 ms
     // and always flush the terminal state immediately.
@@ -145,13 +174,22 @@ export default function AcpRawSessionView({
     })();
     return () => {
       disposed = true;
+      publishDeferredRef.current = () => {};
       if (flushTimer !== undefined) window.clearTimeout(flushTimer);
       stopState?.();
       stopExit?.();
     };
   }, [session.id]);
 
-  const raw = useMemo(() => JSON.stringify(snapshot, null, 2), [snapshot]);
+  useEffect(() => {
+    if (!visible) return;
+    publishDeferredRef.current();
+  }, [visible]);
+
+  const raw = useMemo(
+    () => (visible ? JSON.stringify(snapshot, null, 2) : ""),
+    [snapshot, visible],
+  );
   const send = async () => {
     const text = draft.trim();
     if (!text || !running || busy || snapshot.busy) return;

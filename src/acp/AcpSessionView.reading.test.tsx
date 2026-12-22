@@ -367,4 +367,115 @@ describe("ACP message reading", () => {
       view.container.querySelector(".acp-code-pre")?.textContent,
     ).toContain("answer = 42");
   });
+
+  it("windows a long conversation from the first frame and moves the window on scroll", async () => {
+    const originalClientHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "clientHeight",
+    );
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList?.contains("acp-feed") ? 300 : 0;
+      },
+    });
+    HTMLElement.prototype.getBoundingClientRect = function rect(
+      this: HTMLElement,
+    ) {
+      const height = this.classList?.contains("acp-message") ? 40 : 0;
+      return {
+        x: 0,
+        y: 0,
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: height,
+        width: 0,
+        height,
+        toJSON: () => ({}),
+      } as DOMRect;
+    };
+    try {
+      const messages = Array.from({ length: 120 }, (_, index) => ({
+        id: `row-${index}`,
+        role: index % 2 === 0 ? ("user" as const) : ("assistant" as const),
+        text: `row-${index}`,
+      }));
+      mocks.invoke.mockImplementation(async (command: string) =>
+        command === "acp_snapshot"
+          ? { ...snapshot(), messages, version: 1 }
+          : undefined,
+      );
+      render(<AcpSessionView {...props} />);
+      await waitFor(() =>
+        expect(mocks.listeners.has("acp-state-reading-1")).toBe(true),
+      );
+      const feed = document.querySelector(".acp-feed") as HTMLDivElement;
+      await waitFor(() =>
+        expect(feed.querySelectorAll(".acp-message").length).toBeGreaterThan(0),
+      );
+      // The first frame after layout is already windowed: never all 120 rows.
+      expect(feed.querySelectorAll(".acp-message").length).toBeLessThan(40);
+      expect(feed.querySelector(".acp-feed-spacer")).toBeTruthy();
+      expect(feed.textContent).toContain("row-0");
+      expect(feed.textContent).not.toContain("row-119");
+
+      await act(async () => {
+        feed.scrollTop = 2000;
+        fireEvent.scroll(feed);
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      });
+      const texts = Array.from(
+        feed.querySelectorAll(".acp-message-body"),
+        (node) => node.textContent ?? "",
+      );
+      expect(feed.querySelectorAll(".acp-message").length).toBeLessThan(40);
+      expect(texts).not.toContain("row-0");
+      expect(
+        texts.some((text) =>
+          /^row-(2[0-9]|[3-9][0-9]|1[0-9][0-9])$/.test(text),
+        ),
+      ).toBe(true);
+    } finally {
+      if (originalClientHeight) {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          "clientHeight",
+          originalClientHeight,
+        );
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+      }
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+    }
+  });
+
+  it("colours comments only where the fenced language supports them", () => {
+    const view = render(
+      <>
+        <AcpRichText text={"```css\n.button { color: #fff; }\n```"} />
+        <AcpRichText text={"```js\nclass A { #field = 1; } // note\n```"} />
+        <AcpRichText
+          text={"```rust\n#[derive(Debug)]\nstruct A; // note\n```"}
+        />
+        <AcpRichText text={"```python\nx = 1  # note\n```"} />
+      </>,
+    );
+    const blocks = Array.from(view.container.querySelectorAll(".acp-code-pre"));
+    expect(blocks).toHaveLength(4);
+    expect(blocks[0].querySelector(".acp-tok-comment")).toBeNull();
+    expect(blocks[0].textContent).toContain("#fff");
+    expect(blocks[1].querySelector(".acp-tok-comment")?.textContent).toBe(
+      "// note",
+    );
+    expect(blocks[1].textContent).toContain("#field");
+    expect(blocks[2].querySelector(".acp-tok-comment")?.textContent).toBe(
+      "// note",
+    );
+    expect(blocks[2].textContent).toContain("#[derive(Debug)]");
+    expect(blocks[3].querySelector(".acp-tok-comment")?.textContent).toBe(
+      "# note",
+    );
+  });
 });

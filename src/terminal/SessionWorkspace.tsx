@@ -24,8 +24,10 @@ type Props = {
   onOutputActivity?: (id: string, text?: string) => void;
   onUserInput?: (id: string) => void;
   filesOpen?: boolean;
+  filesDisabled?: boolean;
   onToggleFiles?: () => void;
   worktreeOpen?: boolean;
+  worktreeDisabled?: boolean;
   onToggleWorktree?: () => void;
   splitActive?: boolean;
   canSplit?: boolean;
@@ -54,8 +56,10 @@ export default function SessionWorkspace({
   onOutputActivity,
   onUserInput,
   filesOpen,
+  filesDisabled,
   onToggleFiles,
   worktreeOpen,
+  worktreeDisabled,
   onToggleWorktree,
   splitActive,
   canSplit,
@@ -155,8 +159,10 @@ export default function SessionWorkspace({
               onOutputActivity={onOutputActivity}
               onUserInput={onUserInput}
               filesOpen={filesOpen}
+              filesDisabled={filesDisabled}
               onToggleFiles={onToggleFiles}
               worktreeOpen={worktreeOpen}
+              worktreeDisabled={worktreeDisabled}
               onToggleWorktree={onToggleWorktree}
               splitActive={splitActive}
               canSplit={canSplit}

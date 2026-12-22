@@ -14,6 +14,7 @@ import {
   type RuntimeStatus,
 } from "../runtime/runtimeTypes";
 import { RateLimitCountdown } from "../shared/liveIndicators";
+import { DEFAULT_SIDE_WIDTH, DEFAULT_SIDEBAR_WIDTH } from "../layout";
 
 export type AppSpace = "inbox" | "threads" | "board" | "workflow" | "auto";
 
@@ -135,7 +136,11 @@ function ResizeHandle({
       onPointerCancel={() => {
         start.current = null;
       }}
-      onDoubleClick={() => onChange(clamp(side === "start" ? 236 : 420))}
+      onDoubleClick={() =>
+        onChange(
+          clamp(side === "start" ? DEFAULT_SIDEBAR_WIDTH : DEFAULT_SIDE_WIDTH),
+        )
+      }
       onKeyDown={(event) => {
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
         event.preventDefault();
@@ -241,9 +246,9 @@ export default function AppShell({
   onOpenAskOrchestrator,
   onCloseAskOrchestrator,
   askOrchestrator,
-  sidebarWidth = 236,
+  sidebarWidth = DEFAULT_SIDEBAR_WIDTH,
   onSidebarWidthChange,
-  sideWidth = 420,
+  sideWidth = DEFAULT_SIDE_WIDTH,
   onSideWidthChange,
 }: Props) {
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -351,7 +356,7 @@ export default function AppShell({
       // Bare letter shortcuts are gone: they fired while reading or scrolling.
       if (commandKey && !event.altKey) {
         const letter = event.key.toLowerCase();
-        if (letter === "b") {
+        if (letter === "b" && !event.shiftKey) {
           event.preventDefault();
           onToggleSidebar();
           return;
@@ -410,6 +415,15 @@ export default function AppShell({
     activeIndex,
     Math.max(0, filteredCommands.length - 1),
   );
+
+  useEffect(() => {
+    if (!paletteOpen) return;
+    const command = filteredCommands[activeCommandIndex];
+    if (!command) return;
+    document
+      .getElementById(`palette-option-${command.id}`)
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [paletteOpen, activeCommandIndex, filteredCommands]);
 
   const theme = getThemePreset(themeId);
   const showSidebar = narrowSidebar ? sidebarOpen : !sidebarCollapsed;
@@ -717,6 +731,16 @@ export default function AppShell({
               className="at-right-drawer at-runtime-inspector-drawer"
               aria-label="运行态 Inspector"
             >
+              {onSideWidthChange ? (
+                <ResizeHandle
+                  label="调整右侧抽屉宽度"
+                  value={sideWidth}
+                  min={240}
+                  max={900}
+                  side="end"
+                  onChange={onSideWidthChange}
+                />
+              ) : null}
               {inspector}
             </aside>
           ) : drawerVisible ? (
@@ -744,12 +768,12 @@ export default function AppShell({
                   {(hasPrimaryDrawer
                     ? hasSecondaryDrawer
                       ? ([
-                          ["diff", "Diff"],
-                          ["comms", "Bot Comms"],
-                          ["split", "Split"],
+                          ["diff", "差异"],
+                          ["comms", "协作"],
+                          ["split", "分栏"],
                         ] as const)
-                      : ([["diff", "Diff"]] as const)
-                    : ([["comms", "Bot Comms"]] as const)
+                      : ([["diff", "差异"]] as const)
+                    : ([["comms", "协作"]] as const)
                   ).map(([id, label]) => (
                     <button
                       key={id}
@@ -791,10 +815,6 @@ export default function AppShell({
             ) : null}
             {runtimeStatus ? (
               <>
-                <span className="at-runtime-slots" title="活跃工作槽位">
-                  工作槽 {runtimeStatus.activeWorkers}/
-                  {runtimeStatus.maxWorkers}
-                </span>
                 {runtimeStatus.rateLimits.map((limit) => (
                   <button
                     key={limit.provider}

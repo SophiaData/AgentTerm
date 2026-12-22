@@ -1,4 +1,10 @@
 export const LAYOUT_STORAGE_KEY = "agentterm-layout";
+export const DEFAULT_SIDEBAR_WIDTH = 236;
+export const DEFAULT_SIDE_WIDTH = 420;
+export const MIN_SIDEBAR_WIDTH = 120;
+export const MAX_SIDEBAR_WIDTH = 600;
+export const MIN_SIDE_WIDTH = 240;
+export const MAX_SIDE_WIDTH = 900;
 
 export type StoredLayout = {
   sidebarWidth: number;
