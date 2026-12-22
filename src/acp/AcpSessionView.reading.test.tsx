@@ -440,11 +440,11 @@ describe("ACP message reading", () => {
       }
       expect(feed.querySelectorAll("details[open]")).toHaveLength(2);
 
-      await act(async () => {
-        feed.scrollTop = 2000;
-        fireEvent.scroll(feed);
-        await new Promise((resolve) => setTimeout(resolve, 60));
-      });
+      // Give the scroll handler a measurable distance from the bottom in jsdom.
+      Object.defineProperty(feed, "scrollHeight", { value: 8_000 });
+      feed.scrollTop = 2000;
+      fireEvent.scroll(feed);
+      await waitFor(() => expect(feed.textContent).not.toContain("row-0"));
       const texts = Array.from(
         feed.querySelectorAll(".acp-message-body"),
         (node) => node.textContent ?? "",
