@@ -12,6 +12,10 @@ on:
         description: Build the TUI after desktop packages
         type: boolean
         default: true
+      publish_prerelease:
+        description: Publish a new unsigned release candidate from main after verified quality checks
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -123,3 +127,60 @@ jobs:
           name: ${{ matrix.platform == 'macos-latest' && 'agentterm-macos-arm64' || 'agentterm-windows-x64' }}
           path: target/release/${{ matrix.platform == 'macos-latest' && 'agentterm' || 'agentterm.exe' }}
           if-no-files-found: error
+
+  publish-prerelease:
+    if: ${{ inputs.publish_prerelease }}
+    needs: [desktop, tui]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Verify release candidate and quality gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORM: ${{ inputs.platform }}
+          INCLUDE_TUI: ${{ inputs.include_tui }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$PLATFORM" = all
+          test "$INCLUDE_TUI" = true
+          version=$(jq -er .version package.json)
+          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+-rc[.][0-9]+$ ]]
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
+          run_id=$(gh run list --workflow quality.yml --commit "$GITHUB_SHA" --branch main --status success --json databaseId --jq ".[0].databaseId // empty")
+          test -n "$run_id"
+          gh run view "$run_id" --json headSha,conclusion,jobs | jq -e --arg sha "$GITHUB_SHA" '.headSha == $sha and .conclusion == "success" and ([.jobs[] | select(.conclusion == "success") | .name] | contains(["changes", "frontend", "rust-windows", "quality (macos-latest)"]))'
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "Release already exists" >&2; exit 1
+          fi
+          tags=$(git ls-remote --tags origin "refs/tags/v$version")
+          test -z "$tags"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          path: release-inputs
+      - name: Assemble and publish unsigned pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir release-assets
+          one_file() {
+            local dir=$1 pattern=$2 destination=$3
+            local -a files
+            mapfile -d "" files < <(find "$dir" -type f -name "$pattern" -print0)
+            test "${#files[@]}" = 1
+            cp -- "${files[0]}" "$destination"
+          }
+          one_file release-inputs/windows-x64-nsis "*setup.exe" "release-assets/AgentTerm-$VERSION-windows-x64-setup.exe"
+          one_file release-inputs/darwin-aarch64-dmg "*.dmg" "release-assets/AgentTerm-$VERSION-macos-arm64.dmg"
+          one_file release-inputs/agentterm-windows-x64 "agentterm.exe" "release-assets/agentterm-$VERSION-windows-x64-tui.exe"
+          one_file release-inputs/agentterm-macos-arm64 "agentterm" "release-assets/agentterm-$VERSION-macos-arm64-tui"
+          (cd release-assets && sha256sum -- * > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          gh release create "v$VERSION" release-assets/* --target "$GITHUB_SHA" --draft --prerelease --title "AgentTerm v$VERSION" --notes "Unsigned test release (Windows x64 / macOS ARM64). SHA-256 checksums included. Source: $GITHUB_SHA. Desktop acceptance is not yet complete."
+          gh release view "v$VERSION" --json isDraft,isPrerelease,assets | jq -e '.isDraft and .isPrerelease and (.assets | length == 5) and all(.assets[]; .size > 0)'
+          gh release edit "v$VERSION" --draft=false
+          gh release view "v$VERSION" --json isDraft,isPrerelease,url
