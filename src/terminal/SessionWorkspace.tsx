@@ -23,6 +23,15 @@ type Props = {
   onPromptLine: (id: string, line: string) => void;
   onOutputActivity?: (id: string, text?: string) => void;
   onUserInput?: (id: string) => void;
+  filesOpen?: boolean;
+  filesDisabled?: boolean;
+  onToggleFiles?: () => void;
+  worktreeOpen?: boolean;
+  worktreeDisabled?: boolean;
+  onToggleWorktree?: () => void;
+  splitActive?: boolean;
+  canSplit?: boolean;
+  onToggleSplit?: () => void;
 };
 
 export function clampSplitRatio(value: number): number {
@@ -46,6 +55,15 @@ export default function SessionWorkspace({
   onPromptLine,
   onOutputActivity,
   onUserInput,
+  filesOpen,
+  filesDisabled,
+  onToggleFiles,
+  worktreeOpen,
+  worktreeDisabled,
+  onToggleWorktree,
+  splitActive,
+  canSplit,
+  onToggleSplit,
 }: Props) {
   const host = useRef<HTMLDivElement | null>(null);
   const [ratio, setRatio] = useState(50);
@@ -140,6 +158,15 @@ export default function SessionWorkspace({
               onPromptLine={onPromptLine}
               onOutputActivity={onOutputActivity}
               onUserInput={onUserInput}
+              filesOpen={filesOpen}
+              filesDisabled={filesDisabled}
+              onToggleFiles={onToggleFiles}
+              worktreeOpen={worktreeOpen}
+              worktreeDisabled={worktreeDisabled}
+              onToggleWorktree={onToggleWorktree}
+              splitActive={splitActive}
+              canSplit={canSplit}
+              onToggleSplit={onToggleSplit}
               viewMode={
                 viewModes[session.info.id] ??
                 (session.info.toolId === "dsh" ? "chat" : "terminal")

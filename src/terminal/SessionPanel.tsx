@@ -1,7 +1,8 @@
-import { useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import AcpSessionView from "../acp/AcpSessionView";
 import AcpRawSessionView from "../acp/AcpRawSessionView";
 import { isAcpTool } from "../acp/types";
+import { createAcpSnapshotFeed } from "../acp/snapshotFeed";
 import { displayPath } from "../projects/displayPath";
 import TerminalView from "./TerminalView";
 import { SESSION_TITLE_MAX_CHARS, normalizeManualTitle } from "./sessionNaming";
@@ -36,6 +37,15 @@ type Props = {
   viewMode?: "chat" | "terminal";
   onViewMode?: (mode: "chat" | "terminal") => void;
   themeId?: ThemeId;
+  filesOpen?: boolean;
+  filesDisabled?: boolean;
+  onToggleFiles?: () => void;
+  worktreeOpen?: boolean;
+  worktreeDisabled?: boolean;
+  onToggleWorktree?: () => void;
+  splitActive?: boolean;
+  canSplit?: boolean;
+  onToggleSplit?: () => void;
 };
 
 export default function SessionPanel({
@@ -60,7 +70,24 @@ export default function SessionPanel({
   onUserInput,
   viewMode = "terminal",
   onViewMode,
+  filesOpen,
+  filesDisabled,
+  onToggleFiles,
+  worktreeOpen,
+  worktreeDisabled,
+  onToggleWorktree,
+  splitActive,
+  canSplit,
+  onToggleSplit,
 }: Props) {
+  const acp = isAcpTool(session.toolId);
+  const showingRaw = acp && viewMode === "terminal";
+  const [rawMounted, setRawMounted] = useState(showingRaw);
+  const snapshotFeed = useMemo(() => createAcpSnapshotFeed(), [session.id]);
+  const [debugOpen, setDebugOpen] = useState(false);
+  useEffect(() => {
+    if (showingRaw) setRawMounted(true);
+  }, [showingRaw]);
   const [confirmClose, setConfirmClose] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [draftTitle, setDraftTitle] = useState(label);
@@ -106,7 +133,7 @@ export default function SessionPanel({
   const readablePath = displayPath(session.projectPath);
   return (
     <section className="session-panel" aria-label="终端会话" hidden={!visible}>
-      <div className="session-header">
+      <div className="session-header at-session-bar" title={readablePath}>
         <div className="session-title-group">
           {editingTitle ? (
             <form
@@ -147,7 +174,7 @@ export default function SessionPanel({
             <button
               type="button"
               className="session-title"
-              title={`${sessionTitle(session)} · 点击修改名称`}
+              title={`${sessionTitle(session)} · ${readablePath} · 点击修改名称`}
               onClick={beginRename}
             >
               {label}
@@ -178,55 +205,103 @@ export default function SessionPanel({
                 : "已结束"}
           </span>
         </div>
-        <button
-          type="button"
-          className="ghost-button"
-          onClick={() => (running ? setConfirmClose(true) : onClose())}
-          disabled={busy}
-        >
-          {busy
-            ? "正在结束…"
-            : running
-              ? statusUnknown
-                ? "核实并停止"
-                : "结束会话"
-              : "关闭会话"}
-        </button>
+        <div className="at-session-actions" role="group" aria-label="会话工具">
+          {acp ? (
+            <>
+              <button
+                type="button"
+                className="at-icon-button"
+                aria-pressed={viewMode === "chat"}
+                aria-label="对话视图"
+                title="对话视图"
+                onClick={() => onViewMode?.("chat")}
+              >
+                对话
+              </button>
+              <button
+                type="button"
+                className="at-icon-button"
+                aria-expanded={debugOpen}
+                aria-label="调试"
+                title="调试"
+                onClick={() => setDebugOpen((open) => !open)}
+              >
+                ⋯
+              </button>
+              {debugOpen ? (
+                <button
+                  type="button"
+                  className="at-subtle-button"
+                  aria-pressed={showingRaw}
+                  aria-label="协议日志"
+                  title="查看 ACP 原始协议快照"
+                  onClick={() => onViewMode?.(showingRaw ? "chat" : "terminal")}
+                >
+                  协议日志
+                </button>
+              ) : null}
+            </>
+          ) : null}
+          {onToggleSplit ? (
+            <button
+              type="button"
+              className="at-icon-button"
+              aria-pressed={splitActive}
+              aria-label={splitActive ? "返回单屏" : "分屏查看"}
+              title={splitActive ? "返回单屏" : "分屏查看"}
+              disabled={!canSplit}
+              onClick={onToggleSplit}
+            >
+              ◫
+            </button>
+          ) : null}
+          {onToggleFiles ? (
+            <button
+              type="button"
+              className="at-icon-button"
+              aria-pressed={filesOpen}
+              aria-label="文件"
+              title="文件"
+              disabled={filesDisabled}
+              onClick={onToggleFiles}
+            >
+              ▤
+            </button>
+          ) : null}
+          {onToggleWorktree ? (
+            <button
+              type="button"
+              className="at-icon-button"
+              aria-pressed={worktreeOpen}
+              aria-label="差异"
+              title="Worktree 差异"
+              disabled={worktreeDisabled}
+              onClick={onToggleWorktree}
+            >
+              ±
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="ghost-button at-session-close"
+            onClick={() => (running ? setConfirmClose(true) : onClose())}
+            disabled={busy}
+          >
+            {busy
+              ? "正在结束…"
+              : running
+                ? statusUnknown
+                  ? "核实并停止"
+                  : "结束会话"
+                : "关闭会话"}
+          </button>
+        </div>
       </div>
       {renameError ? (
         <p className="session-close-error" role="alert">
           {renameError}
         </p>
       ) : null}
-      <p className="session-context" title={readablePath}>
-        {readablePath}
-      </p>
-      <div className="session-view-switcher" role="group" aria-label="会话视图">
-        <button
-          type="button"
-          className="ghost-button"
-          aria-pressed={viewMode === "terminal"}
-          aria-label="PTY 终端视图"
-          onClick={() => onViewMode?.("terminal")}
-        >
-          PTY
-        </button>
-        <button
-          type="button"
-          className="ghost-button"
-          aria-pressed={viewMode === "chat"}
-          aria-label="Chat 对话视图"
-          disabled={!isAcpTool(session.toolId)}
-          title={
-            !isAcpTool(session.toolId)
-              ? "当前 CLI 没有 ACP Chat 通道"
-              : undefined
-          }
-          onClick={() => onViewMode?.("chat")}
-        >
-          Chat
-        </button>
-      </div>
       {confirmClose && running ? (
         <div className="session-confirm" role="group" aria-label="确认结束会话">
           <span>结束会停止这个 CLI。尚未提交的输入可能丢失。</span>
@@ -254,32 +329,38 @@ export default function SessionPanel({
           {closeError}
         </p>
       ) : null}
-      {isAcpTool(session.toolId) && viewMode === "terminal" ? (
-        <AcpRawSessionView
-          session={session}
-          visible={visible}
-          focused={focused}
-          running={running}
-          busy={busy}
-          onExit={onExit}
-          onConnection={onConnection}
-          onOutputActivity={onOutputActivity}
-          onUserInput={onUserInput}
-        />
-      ) : isAcpTool(session.toolId) && viewMode === "chat" ? (
-        <AcpSessionView
-          session={session}
-          visible={visible}
-          focused={focused}
-          focusRequest={focusRequest}
-          running={running}
-          busy={busy}
-          onExit={onExit}
-          onConnection={onConnection}
-          onPromptLine={onPromptLine}
-          onOutputActivity={onOutputActivity}
-          onUserInput={onUserInput}
-        />
+      {acp ? (
+        <>
+          <div className="session-view-pane" hidden={showingRaw}>
+            <AcpSessionView
+              session={session}
+              visible={visible && !showingRaw}
+              focused={focused}
+              focusRequest={focusRequest}
+              running={running}
+              busy={busy}
+              onExit={onExit}
+              onConnection={onConnection}
+              onPromptLine={onPromptLine}
+              onOutputActivity={onOutputActivity}
+              onUserInput={onUserInput}
+              onSnapshot={snapshotFeed.publish}
+            />
+          </div>
+          {rawMounted ? (
+            <div className="session-view-pane" hidden={!showingRaw}>
+              <AcpRawSessionView
+                session={session}
+                visible={visible && showingRaw}
+                focused={focused}
+                running={running}
+                busy={busy}
+                snapshotFeed={snapshotFeed}
+                onUserInput={onUserInput}
+              />
+            </div>
+          ) : null}
+        </>
       ) : (
         <TerminalView
           session={session}

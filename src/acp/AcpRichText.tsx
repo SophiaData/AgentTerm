@@ -544,6 +544,117 @@ export function extractToolDiff(
   return null;
 }
 
+const HIGHLIGHT_LANGUAGES = new Set([
+  "ts",
+  "tsx",
+  "typescript",
+  "js",
+  "jsx",
+  "javascript",
+  "json",
+  "rs",
+  "rust",
+  "py",
+  "python",
+  "sh",
+  "bash",
+  "zsh",
+  "shell",
+  "css",
+  "html",
+  "xml",
+  "yaml",
+  "yml",
+  "toml",
+]);
+
+const HASH_COMMENT_LANGUAGES = new Set([
+  "py",
+  "python",
+  "sh",
+  "bash",
+  "zsh",
+  "shell",
+  "yaml",
+  "yml",
+  "toml",
+]);
+
+const SLASH_COMMENT_LANGUAGES = new Set([
+  "ts",
+  "tsx",
+  "typescript",
+  "js",
+  "jsx",
+  "javascript",
+  "rs",
+  "rust",
+]);
+
+const CODE_STRING_SOURCE = [
+  /"(?:[^"\\\n]|\\.)*"/.source,
+  /'(?:[^'\\\n]|\\.)*'/.source,
+  /`(?:[^`\\]|\\.)*`/.source,
+].join("|");
+
+const CODE_KEYWORD_SOURCE =
+  "\\b(?:const|let|var|function|return|if|else|for|while|match|struct|enum|impl|fn|pub|use|mod|import|export|from|async|await|try|catch|throw|new|class|extends|typeof|instanceof|interface|type|def|elif|in|not|and|or|None|True|False|true|false|null|undefined|self|this|package|func|go|defer|select|switch|case|break|continue|default|yield)\\b";
+
+/** Only the comment syntax the fenced language actually supports is coloured. */
+function commentSourceFor(language: string): string | null {
+  const lower = language.toLowerCase();
+  if (HASH_COMMENT_LANGUAGES.has(lower)) return "#[^\\n]*";
+  if (SLASH_COMMENT_LANGUAGES.has(lower)) return "\\/\\/[^\\n]*";
+  if (lower === "css") return "\\/\\*[\\s\\S]*?\\*\\/";
+  if (lower === "html" || lower === "xml") return "<!--[\\s\\S]*?-->";
+  return null;
+}
+
+const codeTokenPatterns = new Map<string, RegExp>();
+
+function codeTokenPattern(language: string): RegExp {
+  const cached = codeTokenPatterns.get(language);
+  if (cached) return cached;
+  const comment = commentSourceFor(language);
+  const parts: string[] = [];
+  if (comment) parts.push(`(?<comment>${comment})`);
+  parts.push(
+    `(?<string>${CODE_STRING_SOURCE})`,
+    "(?<number>\\b\\d+(?:\\.\\d+)?\\b)",
+    `(?<keyword>${CODE_KEYWORD_SOURCE})`,
+  );
+  const pattern = new RegExp(parts.join("|"), "g");
+  codeTokenPatterns.set(language, pattern);
+  return pattern;
+}
+
+/** Lightweight token colouring for fenced code; never evaluates the text. */
+function highlightCode(content: string, language: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  let last = 0;
+  let key = 0;
+  for (const match of content.matchAll(codeTokenPattern(language))) {
+    const index = match.index ?? 0;
+    if (index > last) nodes.push(content.slice(last, index));
+    const groups: Record<string, string> = match.groups ?? {};
+    const className = groups.comment
+      ? "acp-tok-comment"
+      : groups.string
+        ? "acp-tok-string"
+        : groups.number
+          ? "acp-tok-number"
+          : "acp-tok-keyword";
+    nodes.push(
+      <span key={`tok-${key++}`} className={className}>
+        {match[0]}
+      </span>,
+    );
+    last = index + match[0].length;
+  }
+  if (last < content.length) nodes.push(content.slice(last));
+  return nodes;
+}
+
 const AcpRichText = memo(function AcpRichText({ text }: { text: string }) {
   const segments = splitCodeFences(text);
   return (
@@ -560,7 +671,11 @@ const AcpRichText = memo(function AcpRichText({ text }: { text: string }) {
               <AcpDiffBlock lines={segment.content.split("\n")} />
             ) : (
               <pre className="acp-code-pre">
-                <code>{segment.content}</code>
+                <code>
+                  {HIGHLIGHT_LANGUAGES.has(segment.lang.toLowerCase())
+                    ? highlightCode(segment.content, segment.lang.toLowerCase())
+                    : segment.content}
+                </code>
               </pre>
             )}
           </div>

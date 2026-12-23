@@ -105,7 +105,11 @@ describe("WorkspaceStartView", () => {
         "打开一个独立的 CLI 会话。已有会话继续保留，随时切换回来。",
       ),
     ).toBeTruthy();
-    expect(screen.getByText("AGENT WORKSPACE")).toBeTruthy();
+    expect(screen.getByText("Agent 工作区")).toBeTruthy();
+    expect(view.container.querySelector(".workspace-start-mark")).toBeNull();
+    expect(
+      view.container.querySelector(".workspace-entry-boundary"),
+    ).toBeNull();
     const options = view.container.querySelectorAll<HTMLButtonElement>(
       ".workspace-agent-option",
     );
@@ -124,29 +128,35 @@ describe("WorkspaceStartView", () => {
     expect(options[2].getAttribute("aria-pressed")).toBe("false");
   });
 
-  it("disables the start button on launcher busy alone", () => {
-    render(
+  it("disables every CLI option while the launcher is busy", () => {
+    const view = render(
       <WorkspaceStartView
         {...makeProps({ launcherBusy: true, projectBusy: false })}
       />,
     );
-    const busy = screen.getByRole("button", {
-      name: "正在打开…",
-    }) as HTMLButtonElement;
-    expect(busy.disabled).toBe(true);
+    expect(screen.getByText("正在打开…")).toBeTruthy();
+    const options = view.container.querySelectorAll<HTMLButtonElement>(
+      ".workspace-agent-option",
+    );
+    expect(options[0].disabled).toBe(true);
   });
 
-  it("starts the selected CLI and switches the label while the launcher is busy", () => {
+  it("starts a CLI in one click from its option and disables options while busy", () => {
     const onStartSession = vi.fn();
+    const onSelectTool = vi.fn();
     const view = render(
-      <WorkspaceStartView {...makeProps({ onStartSession })} />,
+      <WorkspaceStartView {...makeProps({ onStartSession, onSelectTool })} />,
     );
-    const start = screen.getByRole("button", {
-      name: "打开 Codex 会话",
-    }) as HTMLButtonElement;
-    expect(start.disabled).toBe(false);
-    fireEvent.click(start);
+    const options = view.container.querySelectorAll<HTMLButtonElement>(
+      ".workspace-agent-option",
+    );
+    expect(options[0].disabled).toBe(false);
+    fireEvent.click(options[0]);
+    expect(onSelectTool).toHaveBeenCalledWith("codex");
     expect(onStartSession).toHaveBeenCalledWith(project, installed);
+    expect(
+      screen.queryByRole("button", { name: "打开 Codex 会话" }),
+    ).toBeNull();
     view.rerender(
       <WorkspaceStartView
         {...makeProps({
@@ -156,49 +166,43 @@ describe("WorkspaceStartView", () => {
         })}
       />,
     );
-    const busy = screen.getByRole("button", {
-      name: "正在打开…",
-    }) as HTMLButtonElement;
-    expect(busy.disabled).toBe(true);
-    const options = view.container.querySelectorAll<HTMLButtonElement>(
+    expect(screen.getByText("正在打开…")).toBeTruthy();
+    const busyOptions = view.container.querySelectorAll<HTMLButtonElement>(
       ".workspace-agent-option",
     );
-    expect(options[0].disabled).toBe(true);
+    expect(busyOptions[0].disabled).toBe(true);
   });
 
-  it("disables the start button while the project is busy or tools are loading", () => {
+  it("disables the CLI options while the project is busy or tools are loading", () => {
     const view = render(
       <WorkspaceStartView {...makeProps({ projectBusy: true })} />,
     );
     expect(
-      (
-        screen.getByRole("button", {
-          name: "打开 Codex 会话",
-        }) as HTMLButtonElement
-      ).disabled,
+      view.container.querySelector<HTMLButtonElement>(".workspace-agent-option")
+        ?.disabled,
     ).toBe(true);
     view.rerender(
       <WorkspaceStartView {...makeProps({ toolsLoading: true })} />,
     );
     expect(screen.getByText("正在检测可用 CLI…")).toBeTruthy();
     expect(
-      (
-        screen.getByRole("button", {
-          name: "打开 Codex 会话",
-        }) as HTMLButtonElement
-      ).disabled,
+      view.container.querySelector<HTMLButtonElement>(".workspace-agent-option")
+        ?.disabled,
     ).toBe(true);
   });
 
-  it("explains the missing CLI state and disables the start button", () => {
-    render(<WorkspaceStartView {...makeProps({ selectedTool: undefined })} />);
+  it("explains the missing CLI state and leaves every option disabled", () => {
+    const view = render(
+      <WorkspaceStartView {...makeProps({ selectedTool: undefined })} />,
+    );
     expect(
       screen.getByText("尚未找到可用 CLI，可在左下角重新检测。"),
     ).toBeTruthy();
-    const start = screen.getByRole("button", {
-      name: "打开 Agent 会话",
-    }) as HTMLButtonElement;
-    expect(start.disabled).toBe(true);
+    const options = view.container.querySelectorAll<HTMLButtonElement>(
+      ".workspace-agent-option",
+    );
+    expect(options[0].disabled).toBe(false);
+    expect(options[1].disabled).toBe(true);
     expect(
       document.querySelectorAll('.workspace-agent-option[aria-pressed="true"]')
         .length,

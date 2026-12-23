@@ -83,10 +83,7 @@ export default function WorkspaceStartView({
             </div>
           </div>
         ) : null}
-        <span className="workspace-start-mark" aria-hidden="true">
-          &gt;_
-        </span>
-        <p className="workspace-kicker">AGENT WORKSPACE</p>
+        <p className="workspace-kicker">Agent 工作区</p>
         <h1>
           {selectedProject
             ? `在 ${selectedProject.name} 中打开 Agent`
@@ -110,9 +107,17 @@ export default function WorkspaceStartView({
                   key={tool.id}
                   className="workspace-agent-option"
                   aria-pressed={selectedTool?.id === tool.id}
-                  disabled={launcherBusy || tool.state.kind !== "installed"}
+                  disabled={
+                    projectBusy ||
+                    launcherBusy ||
+                    toolsLoading ||
+                    tool.state.kind !== "installed"
+                  }
                   title={detailText(tool.state)}
-                  onClick={() => onSelectTool(tool.id)}
+                  onClick={() => {
+                    onSelectTool(tool.id);
+                    onStartSession(selectedProject, tool);
+                  }}
                 >
                   <strong>{tool.name}</strong>
                   <span>
@@ -133,20 +138,11 @@ export default function WorkspaceStartView({
                 尚未找到可用 CLI，可在左下角重新检测。
               </p>
             ) : null}
-            <button
-              type="button"
-              className="primary-button workspace-start-button"
-              disabled={
-                projectBusy || launcherBusy || toolsLoading || !selectedTool
-              }
-              onClick={() => {
-                if (selectedTool) onStartSession(selectedProject, selectedTool);
-              }}
-            >
-              {launcherBusy
-                ? "正在打开…"
-                : `打开 ${selectedTool?.name ?? "Agent"} 会话`}
-            </button>
+            {launcherBusy ? (
+              <p className="workspace-start-description" role="status">
+                正在打开…
+              </p>
+            ) : null}
             <p
               className="workspace-start-path"
               title={displayPath(selectedProject.path)}
@@ -269,9 +265,6 @@ export default function WorkspaceStartView({
             ) : null}
           </section>
         ) : null}
-        <p className="workspace-entry-boundary">
-          此入口新开 CLI 会话；外部终端中的已有会话尚未接管。
-        </p>
       </div>
     </div>
   );

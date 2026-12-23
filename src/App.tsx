@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { loadStoredLayout, saveStoredLayout } from "./layout";
+import {
+  DEFAULT_SIDE_WIDTH,
+  DEFAULT_SIDEBAR_WIDTH,
+  loadStoredLayout,
+  saveStoredLayout,
+} from "./layout";
 import {
   THEMES,
   applyDocumentTheme,
@@ -73,8 +78,8 @@ function DesktopApp() {
   const [projectId, setProjectId] = useState<string | null>(null);
   const [toolId, setToolId] = useState<string | null>(null);
   const worktreeRequestSequence = useRef(0);
-  const [sidebarWidth, setSidebarWidth] = useState(228);
-  const [sideWidth, setSideWidth] = useState(420);
+  const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH);
+  const [sideWidth, setSideWidth] = useState(DEFAULT_SIDE_WIDTH);
   const [themeId, setThemeId] = useState<ThemeId>(() => loadStoredTheme());
   const [closeConfirmation, setCloseConfirmation] =
     useState<ActiveSession | null>(null);
@@ -248,7 +253,7 @@ function DesktopApp() {
     applyDocumentTheme(nextTheme);
   }
   useEffect(() => {
-    const media = window.matchMedia("(max-width: 900px)");
+    const media = window.matchMedia("(max-width: 960px)");
     const update = () => {
       setNarrowLayout(media.matches);
       if (!media.matches) setSidebarOpen(false);
@@ -356,10 +361,13 @@ function DesktopApp() {
     if (recent) selectSession(recent);
     else launcher.showLauncher();
   };
-  const sessionActivities: Record<string, SessionActivity> = {};
-  for (const s of launcher.sessions) {
-    sessionActivities[s.info.id] = activity.getActivity(s);
-  }
+  const sessionActivities = useMemo(() => {
+    const activities: Record<string, SessionActivity> = {};
+    for (const s of launcher.sessions) {
+      activities[s.info.id] = activity.getActivity(s);
+    }
+    return activities;
+  }, [launcher.sessions, activity.getActivity]);
 
   const daemonOnline =
     !projects.error &&
@@ -389,56 +397,69 @@ function DesktopApp() {
     });
   }
 
-  const shellCommands: ShellCommand[] = [
-    ...APP_SPACES.map((space) => ({
-      id: `space-${space.id}`,
-      label: `${space.label} · ${space.description}`,
-      detail: "切换一级空间",
-      keywords: "空间 导航",
-      run: () => {
-        setActiveSpace(space.id);
-        if (narrowLayout) setSidebarOpen(false);
+  const commandHandlers = useRef({
+    selectTheme,
+    handleCheckUpdate,
+    openRemoteDrawer,
+  });
+  commandHandlers.current = {
+    selectTheme,
+    handleCheckUpdate,
+    openRemoteDrawer,
+  };
+  const shellCommands: ShellCommand[] = useMemo(
+    () => [
+      ...APP_SPACES.map((space) => ({
+        id: `space-${space.id}`,
+        label: `${space.label} · ${space.description}`,
+        detail: "切换一级空间",
+        keywords: "空间 导航",
+        run: () => {
+          setActiveSpace(space.id);
+          if (narrowLayout) setSidebarOpen(false);
+        },
+      })),
+      ...THEMES.map((theme) => ({
+        id: `theme-${theme.id}`,
+        label: `主题 · ${theme.name}`,
+        detail: theme.description,
+        keywords: "皮肤 外观",
+        run: () => commandHandlers.current.selectTheme(theme.id),
+      })),
+      {
+        id: "runtime-inspector",
+        label: "运行态 Inspector · Worker 槽位与 Provider 限流",
+        detail: "查看活跃 Worker、429/配额退避倒计时",
+        keywords: "runtime status worker 429 quota 遥测 运行态",
+        run: () => {
+          closeAllRightPanels();
+          setRuntimeInspectorOpen(true);
+        },
       },
-    })),
-    ...THEMES.map((theme) => ({
-      id: `theme-${theme.id}`,
-      label: `主题 · ${theme.name}`,
-      detail: theme.description,
-      keywords: "皮肤 外观",
-      run: () => selectTheme(theme.id),
-    })),
-    {
-      id: "runtime-inspector",
-      label: "运行态 Inspector · Worker 槽位与 Provider 限流",
-      detail: "查看活跃 Worker、429/配额退避倒计时",
-      keywords: "runtime status worker 429 quota 遥测 运行态",
-      run: () => {
-        closeAllRightPanels();
-        setRuntimeInspectorOpen(true);
+      {
+        id: "ask-orchestrator",
+        label: "编排助手 · 自然语言派发或插话",
+        detail: "解析为结构化任务派发，或对活跃 Run 安全插话",
+        keywords: "orchestrator 编排 插话 派发 ask",
+        run: () => setAskOrchestratorOpen(true),
       },
-    },
-    {
-      id: "ask-orchestrator",
-      label: "Ask Orchestrator · 自然语言派发或插话",
-      detail: "解析为结构化任务派发，或对活跃 Run 安全插话",
-      keywords: "orchestrator 编排 插话 派发 ask",
-      run: () => setAskOrchestratorOpen(true),
-    },
-    {
-      id: "remote-pairing",
-      label: "远程配对",
-      detail: "打开远程 Host 与移动配对",
-      keywords: "host 手机",
-      run: openRemoteDrawer,
-    },
-    {
-      id: "check-update",
-      label: "检查更新",
-      detail: "查询当前版本与可用更新",
-      keywords: "升级 version",
-      run: () => void handleCheckUpdate(),
-    },
-  ];
+      {
+        id: "remote-pairing",
+        label: "远程配对",
+        detail: "打开远程 Host 与移动配对",
+        keywords: "host 手机",
+        run: () => commandHandlers.current.openRemoteDrawer(),
+      },
+      {
+        id: "check-update",
+        label: "检查更新",
+        detail: "查询当前版本与可用更新",
+        keywords: "升级 version",
+        run: () => void commandHandlers.current.handleCheckUpdate(),
+      },
+    ],
+    [narrowLayout, closeAllRightPanels],
+  );
 
   return (
     <AppShell
@@ -578,59 +599,13 @@ function DesktopApp() {
         });
       }}
       commands={shellCommands}
+      sidebarWidth={sidebarWidth}
+      onSidebarWidthChange={setSidebarWidth}
+      sideWidth={sideWidth}
+      onSideWidthChange={setSideWidth}
     >
       {activeSpace === "threads" ? (
         <section className="workspace-main" aria-label="Agent 会话工作区">
-          <div className="threads-toolbar" aria-label="当前会话工具">
-            <button
-              type="button"
-              className="at-subtle-button"
-              disabled={!fileProject}
-              aria-pressed={filesOpen && !!fileProject}
-              onClick={() => {
-                const opening = !(filesOpen && !!fileProject);
-                setFilesOpen(opening);
-                setWorktreeOpen(false);
-                setWorktreeTarget(null);
-                setWorktreeReturnsToBoard(false);
-                setRemoteOpen(false);
-              }}
-            >
-              文件
-            </button>
-            <button
-              type="button"
-              className="at-subtle-button"
-              aria-pressed={launcher.paneIds.length === 2}
-              disabled={!currentSession || launcher.sessions.length < 2}
-              onClick={() =>
-                launcher.paneIds.length === 2
-                  ? launcher.single()
-                  : launcher.split()
-              }
-            >
-              {launcher.paneIds.length === 2 ? "返回单屏" : "分屏查看"}
-            </button>
-            <button
-              type="button"
-              className="at-subtle-button"
-              aria-pressed={worktreeOpen}
-              disabled={!fileProject}
-              onClick={() => {
-                if (worktreeOpen) {
-                  closeWorktreeReview();
-                  return;
-                }
-                setWorktreeTarget(null);
-                setWorktreeReturnsToBoard(false);
-                setWorktreeOpen(true);
-                setRemoteOpen(false);
-                setFilesOpen(false);
-              }}
-            >
-              Worktree Diff
-            </button>
-          </div>
           {launcher.sessions.length ? (
             <SessionTabStrip
               sessions={launcher.sessions}
@@ -701,6 +676,38 @@ function DesktopApp() {
             onPromptLine={(id, line) => void launcher.autoName(id, line)}
             onOutputActivity={activity.reportOutput}
             onUserInput={activity.reportInput}
+            filesOpen={filesOpen && !!fileProject}
+            filesDisabled={!fileProject}
+            onToggleFiles={() => {
+              const opening = !(filesOpen && !!fileProject);
+              setFilesOpen(opening);
+              setWorktreeOpen(false);
+              setWorktreeTarget(null);
+              setWorktreeReturnsToBoard(false);
+              setRemoteOpen(false);
+              setRuntimeInspectorOpen(false);
+            }}
+            worktreeOpen={worktreeOpen}
+            worktreeDisabled={!fileProject}
+            onToggleWorktree={() => {
+              if (worktreeOpen) {
+                closeWorktreeReview();
+                return;
+              }
+              setWorktreeTarget(null);
+              setWorktreeReturnsToBoard(false);
+              setWorktreeOpen(true);
+              setRemoteOpen(false);
+              setFilesOpen(false);
+              setRuntimeInspectorOpen(false);
+            }}
+            splitActive={launcher.paneIds.length === 2}
+            canSplit={Boolean(currentSession) && launcher.sessions.length >= 2}
+            onToggleSplit={() =>
+              launcher.paneIds.length === 2
+                ? launcher.single()
+                : launcher.split()
+            }
           />
           {!currentSession ? (
             <WorkspaceStartView
@@ -737,7 +744,7 @@ function DesktopApp() {
           <div className="at-space-heading">
             <div>
               <span className="at-kicker">Multi-worktree control</span>
-              <h1 id="board-space-title">Board</h1>
+              <h1 id="board-space-title">看板</h1>
             </div>
           </div>
           <TaskWorkbench

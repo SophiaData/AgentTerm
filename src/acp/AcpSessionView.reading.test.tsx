@@ -344,4 +344,232 @@ describe("ACP message reading", () => {
       expect(mocks.writeText).toHaveBeenLastCalledWith("第一块\n"),
     );
   });
+
+  it("highlights fenced TypeScript tokens while keeping the code text", () => {
+    const view = render(
+      <AcpRichText
+        text={'```ts\nconst answer = 42; // note\nconst label = "ok";\n```'}
+      />,
+    );
+    expect(view.container.querySelector(".acp-tok-keyword")?.textContent).toBe(
+      "const",
+    );
+    expect(view.container.querySelector(".acp-tok-number")?.textContent).toBe(
+      "42",
+    );
+    expect(view.container.querySelector(".acp-tok-string")?.textContent).toBe(
+      '"ok"',
+    );
+    expect(view.container.querySelector(".acp-tok-comment")?.textContent).toBe(
+      "// note",
+    );
+    expect(
+      view.container.querySelector(".acp-code-pre")?.textContent,
+    ).toContain("answer = 42");
+  });
+
+  it("windows a long conversation from the first frame and moves the window on scroll", async () => {
+    const originalClientHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "clientHeight",
+    );
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList?.contains("acp-feed") ? 300 : 0;
+      },
+    });
+    HTMLElement.prototype.getBoundingClientRect = function rect(
+      this: HTMLElement,
+    ) {
+      const height = this.classList?.contains("acp-message") ? 40 : 0;
+      return {
+        x: 0,
+        y: 0,
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: height,
+        width: 0,
+        height,
+        toJSON: () => ({}),
+      } as DOMRect;
+    };
+    try {
+      const messages = Array.from({ length: 120 }, (_, index) => ({
+        id: `row-${index}`,
+        role: index % 2 === 0 ? ("user" as const) : ("assistant" as const),
+        text: `row-${index}`,
+      }));
+      mocks.invoke.mockImplementation(async (command: string) =>
+        command === "acp_snapshot"
+          ? {
+              ...snapshot([
+                { id: "tool-1", title: "检查", status: "completed" },
+              ]),
+              messages: [
+                { id: "thought-1", role: "thought", text: "保留思考" },
+                ...messages,
+              ],
+              timeline: [
+                { kind: "tool", id: "tool-1" },
+                { kind: "message", id: "thought-1" },
+                ...messages.map(({ id }) => ({ kind: "message", id })),
+              ],
+              version: 1,
+            }
+          : undefined,
+      );
+      render(<AcpSessionView {...props} />);
+      await waitFor(() =>
+        expect(mocks.listeners.has("acp-state-reading-1")).toBe(true),
+      );
+      const feed = document.querySelector(".acp-feed") as HTMLDivElement;
+      await waitFor(() =>
+        expect(feed.querySelectorAll(".acp-message").length).toBeGreaterThan(0),
+      );
+      // The first frame after layout is already windowed: never all 120 rows.
+      expect(feed.querySelectorAll(".acp-message").length).toBeLessThan(40);
+      expect(feed.querySelector(".acp-feed-spacer")).toBeTruthy();
+      expect(feed.textContent).toContain("row-0");
+      expect(feed.textContent).not.toContain("row-119");
+      for (const card of feed.querySelectorAll<HTMLDetailsElement>("details")) {
+        card.open = true;
+        fireEvent(card, new Event("toggle"));
+      }
+      expect(feed.querySelectorAll("details[open]")).toHaveLength(2);
+
+      // Give the scroll handler a measurable distance from the bottom in jsdom.
+      Object.defineProperty(feed, "scrollHeight", { value: 8_000 });
+      feed.scrollTop = 2000;
+      fireEvent.scroll(feed);
+      await waitFor(() => expect(feed.textContent).not.toContain("row-0"));
+      const texts = Array.from(
+        feed.querySelectorAll(".acp-message-body"),
+        (node) => node.textContent ?? "",
+      );
+      expect(feed.querySelectorAll(".acp-message").length).toBeLessThan(40);
+      expect(texts).not.toContain("row-0");
+      expect(
+        texts.some((text) =>
+          /^row-(2[0-9]|[3-9][0-9]|1[0-9][0-9])$/.test(text),
+        ),
+      ).toBe(true);
+      expect(feed.querySelectorAll("details")).toHaveLength(0);
+      feed.scrollTop = 0;
+      fireEvent.scroll(feed);
+      await waitFor(() =>
+        expect(feed.querySelectorAll("details[open]")).toHaveLength(2),
+      );
+    } finally {
+      if (originalClientHeight) {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          "clientHeight",
+          originalClientHeight,
+        );
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+      }
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+    }
+  });
+
+  it("keeps the window stable when the observer reports a different content box", async () => {
+    const observed = new Map<Element, ResizeObserverCallback>();
+    class Observer {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(node: Element) {
+        observed.set(node, this.callback);
+      }
+      unobserve(node: Element) {
+        observed.delete(node);
+      }
+      disconnect() {
+        observed.clear();
+      }
+    }
+    const originalClientHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "clientHeight",
+    );
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList.contains("acp-feed") ? 300 : 0;
+      },
+    });
+    const rect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        return { height: 40 } as DOMRect;
+      });
+    vi.stubGlobal("ResizeObserver", Observer);
+    try {
+      const view = await mount({
+        ...snapshot(),
+        messages: Array.from({ length: 120 }, (_, index) => ({
+          id: String(index),
+          role: "user",
+          text: `第 ${index} 条`,
+        })),
+      });
+      const feed = view.container.querySelector(".acp-feed")!;
+      const first = feed.querySelector(".acp-message")!;
+      const before = feed.querySelectorAll(".acp-message").length;
+      const observer = observed.get(first);
+      expect(observer).toBeDefined();
+      act(() => {
+        observer?.(
+          [
+            {
+              target: first,
+              contentRect: { height: 400 },
+            } as ResizeObserverEntry,
+          ],
+          {} as ResizeObserver,
+        );
+      });
+      expect(feed.querySelectorAll(".acp-message")).toHaveLength(before);
+    } finally {
+      vi.unstubAllGlobals();
+      rect.mockRestore();
+      if (originalClientHeight)
+        Object.defineProperty(
+          HTMLElement.prototype,
+          "clientHeight",
+          originalClientHeight,
+        );
+      else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+    }
+  });
+
+  it("colours comments only where the fenced language supports them", () => {
+    const view = render(
+      <>
+        <AcpRichText text={"```css\n.button { color: #fff; }\n```"} />
+        <AcpRichText text={"```js\nclass A { #field = 1; } // note\n```"} />
+        <AcpRichText
+          text={"```rust\n#[derive(Debug)]\nstruct A; // note\n```"}
+        />
+        <AcpRichText text={"```python\nx = 1  # note\n```"} />
+      </>,
+    );
+    const blocks = Array.from(view.container.querySelectorAll(".acp-code-pre"));
+    expect(blocks).toHaveLength(4);
+    expect(blocks[0].querySelector(".acp-tok-comment")).toBeNull();
+    expect(blocks[0].textContent).toContain("#fff");
+    expect(blocks[1].querySelector(".acp-tok-comment")?.textContent).toBe(
+      "// note",
+    );
+    expect(blocks[1].textContent).toContain("#field");
+    expect(blocks[2].querySelector(".acp-tok-comment")?.textContent).toBe(
+      "// note",
+    );
+    expect(blocks[2].textContent).toContain("#[derive(Debug)]");
+    expect(blocks[3].querySelector(".acp-tok-comment")?.textContent).toBe(
+      "# note",
+    );
+  });
 });

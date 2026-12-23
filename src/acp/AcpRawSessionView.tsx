@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import type { AcpSnapshot } from "./types";
-import type { SessionExit, SessionInfo } from "../terminal/types";
+import type { AcpSnapshotFeed } from "./snapshotFeed";
+import type { SessionInfo } from "../terminal/types";
 import { isReactImeComposing } from "../keyboard";
 
 type Props = {
@@ -11,25 +10,9 @@ type Props = {
   focused: boolean;
   running: boolean;
   busy: boolean;
-  onConnection: (
-    id: string,
-    phase: "connecting" | "ready" | "exited" | "error",
-    error: string | null,
-  ) => void;
-  onExit: (id: string, reason: string) => void;
-  onOutputActivity?: (id: string, text?: string) => void;
+  snapshotFeed: AcpSnapshotFeed;
   onUserInput?: (id: string) => void;
 };
-
-function initialSnapshot(): AcpSnapshot {
-  return {
-    phase: "connecting",
-    busy: false,
-    messages: [],
-    toolCalls: [],
-    version: 0,
-  };
-}
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -41,84 +24,62 @@ export default function AcpRawSessionView({
   focused,
   running,
   busy,
-  onConnection,
-  onExit,
-  onOutputActivity,
+  snapshotFeed,
   onUserInput,
 }: Props) {
-  const [snapshot, setSnapshot] = useState<AcpSnapshot>(initialSnapshot);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const version = useRef(0);
-  const input = useRef<HTMLTextAreaElement | null>(null);
+  const [frame, setFrame] = useState<{ phase: string; text: string } | null>(
+    null,
+  );
 
-  useEffect(() => {
-    let disposed = false;
-    version.current = 0;
-    setSnapshot(initialSnapshot());
-    setError(null);
-    onConnection(session.id, "connecting", null);
-    let stopState: (() => void) | undefined;
-    let stopExit: (() => void) | undefined;
-    let exitNotified = false;
-    const apply = (next: AcpSnapshot) => {
-      if (disposed || next.version < version.current) return;
-      version.current = next.version;
-      setSnapshot(next);
-      onConnection(session.id, next.phase, next.error ?? null);
-      if (next.phase === "exited" && !exitNotified) {
-        exitNotified = true;
-        onExit(session.id, next.exitReason ?? "ACP 已退出");
-      }
-      if (next.version > 1) onOutputActivity?.(session.id, "acp-raw-update");
+  useLayoutEffect(() => {
+    if (!visible) return;
+    let last = snapshotFeed.read();
+    let timer: number | undefined;
+    const paint = () => {
+      timer = undefined;
+      const next = snapshotFeed.read();
+      if (next === last) return;
+      last = next;
+      setFrame(
+        next
+          ? { phase: next.phase, text: JSON.stringify(next, null, 2) }
+          : null,
+      );
     };
-    void (async () => {
-      try {
-        const unlistenExit = await listen<SessionExit>(
-          `session-exit-${session.id}`,
-          (event) => {
-            if (!disposed && !exitNotified) {
-              exitNotified = true;
-              onExit(session.id, event.payload.reason);
-            }
-          },
-        );
-        if (disposed) {
-          unlistenExit();
-          return;
-        }
-        stopExit = unlistenExit;
-        const unlistenState = await listen<AcpSnapshot>(
-          `acp-state-${session.id}`,
-          (event) => apply(event.payload),
-        );
-        if (disposed) {
-          unlistenState();
-          return;
-        }
-        stopState = unlistenState;
-        const initial = await invoke<AcpSnapshot>("acp_snapshot", {
-          sessionId: session.id,
-        });
-        if (!disposed) apply(initial);
-      } catch (reason: unknown) {
-        if (disposed) return;
-        const message = errorText(reason);
-        setError(message);
-        onConnection(session.id, "error", message);
+    // Refresh before paint when revealing an already mounted log.
+    setFrame(
+      last ? { phase: last.phase, text: JSON.stringify(last, null, 2) } : null,
+    );
+    const unsubscribe = snapshotFeed.subscribe(() => {
+      const next = snapshotFeed.read();
+      if (next?.phase === "exited" || next?.phase === "error") {
+        window.clearTimeout(timer);
+        paint();
+      } else if (timer === undefined) {
+        timer = window.setTimeout(paint, 120);
       }
-    })();
+    });
     return () => {
-      disposed = true;
-      stopState?.();
-      stopExit?.();
+      unsubscribe();
+      window.clearTimeout(timer);
     };
-  }, [onConnection, onExit, onOutputActivity, session.id]);
+  }, [snapshotFeed, visible]);
 
-  const raw = useMemo(() => JSON.stringify(snapshot, null, 2), [snapshot]);
+  const snapshot = visible ? snapshotFeed.read() : null;
+  const canSend = Boolean(
+    visible &&
+    focused &&
+    running &&
+    !busy &&
+    snapshot?.phase === "ready" &&
+    !snapshot.busy,
+  );
   const send = async () => {
     const text = draft.trim();
-    if (!text || !running || busy || snapshot.busy) return;
+    const current = snapshotFeed.read();
+    if (!text || !canSend || current?.phase !== "ready" || current.busy) return;
     setError(null);
     onUserInput?.(session.id);
     try {
@@ -133,15 +94,14 @@ export default function AcpRawSessionView({
     <div className="acp-raw-view" aria-label="ACP 原始协议流">
       <div className="acp-raw-toolbar">
         <span>同一 ACP 进程 · 原始协议快照</span>
-        <span>{snapshot.phase}</span>
+        <span>{visible ? frame?.phase : null}</span>
       </div>
-      <pre className="acp-raw-output">{raw}</pre>
+      <pre className="acp-raw-output">{visible ? frame?.text : null}</pre>
       {error ? <p className="acp-action-error">{error}</p> : null}
       <div className="acp-raw-input">
         <textarea
-          ref={input}
           value={draft}
-          disabled={!visible || !focused || !running || busy || snapshot.busy}
+          disabled={!canSend}
           rows={3}
           placeholder="发送一轮 ACP prompt；Ctrl/Cmd+Enter 发送"
           onChange={(event) => setDraft(event.target.value)}
@@ -156,7 +116,7 @@ export default function AcpRawSessionView({
         <button
           type="button"
           className="primary-button"
-          disabled={!draft.trim() || !running || busy || snapshot.busy}
+          disabled={!draft.trim() || !canSend}
           onClick={() => void send()}
         >
           发送

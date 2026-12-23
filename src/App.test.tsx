@@ -33,7 +33,6 @@ describe("AgentTerm application shell", () => {
       `<p class="workspace-start-path" title="${display}">${display}</p>`,
     );
     expect(html).not.toContain(path);
-    expect(html).toContain(">文件</button>");
     expect(html).not.toContain('aria-label="项目文件"');
     expect(project.path).toBe(path);
     expect(project.id).toBe(path);
@@ -47,11 +46,11 @@ describe("AgentTerm application shell", () => {
     expect(html).toContain("Agent 会话工作区");
     expect(html).toContain("从一个项目开始");
     expect(html).toContain('aria-label="一级空间"');
-    for (const label of ["Inbox", "Threads", "Board", "Workflow", "Auto"]) {
+    for (const label of ["收件箱", "会话", "看板", "流转", "自动化"]) {
       expect(html).toContain(`${label}：`);
     }
     expect(html).toContain("Runtime 健康");
-    expect(html).toContain("Ask Orchestrator");
+    expect(html).toContain("编排助手");
     expect(html).toContain("0 个活跃会话");
     expect(html).not.toContain("任务上下文与交付");
     expect(html).not.toContain("启用任务记录");
@@ -60,7 +59,7 @@ describe("AgentTerm application shell", () => {
 
   it("keeps external sessions explicit without squeezing a task workbench into the right rail", () => {
     const html = renderToStaticMarkup(<App />);
-    expect(html).toContain("外部终端中的已有会话尚未接管");
+    expect(html).not.toContain("外部终端中的已有会话尚未接管");
     expect(html).not.toContain('aria-label="任务上下文与交付"');
     expect(html).not.toContain("任务工作台");
     expect(html).toContain('aria-label="仓库、Worktree 与 Runtime"');

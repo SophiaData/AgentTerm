@@ -1,7 +1,16 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { ConnectionPhase } from "../terminal/sessionTransport";
 import type { SessionExit, SessionInfo } from "../terminal/types";
 import AcpComposer from "./AcpComposer";
+import { ElapsedTimer } from "../shared/liveIndicators";
 import AcpRichText, {
   AcpCopyButton,
   AcpDiffBlock,
@@ -15,6 +24,7 @@ import type {
   AcpUsage,
 } from "./types";
 import { isReactImeComposing } from "../keyboard";
+import { computeFeedWindow } from "./feedWindow";
 
 type Props = {
   session: SessionInfo;
@@ -32,10 +42,18 @@ type Props = {
   onPromptLine?: (id: string, line: string) => void;
   onOutputActivity?: (id: string, text?: string) => void;
   onUserInput?: (id: string) => void;
+  onSnapshot?: (snapshot: AcpSnapshot) => void;
 };
 
 type CancelIntent = { sessionId: string; turnId: number; atMs: number };
 const CANCEL_WAIT_MS = 10_000;
+
+const VIRTUAL_FEED_THRESHOLD = 80;
+const VIRTUAL_FEED_OVERSCAN = 6;
+/** Must match the flex row gap of .acp-feed. */
+const FEED_ROW_GAP = 14;
+
+type MeasureEntryRef = (element: HTMLElement | null) => void;
 
 function toolStatusLabel(status: string): string {
   switch (status) {
@@ -211,8 +229,17 @@ function resolveFeedEntries(snapshot: AcpSnapshot): FeedEntry[] {
   ];
 }
 
-const AcpToolCard = memo(function AcpToolCard({ call }: { call: AcpToolCall }) {
-  const [expanded, setExpanded] = useState(false);
+const AcpToolCard = memo(function AcpToolCard({
+  call,
+  measureRef,
+  expanded,
+  onExpand,
+}: {
+  call: AcpToolCall;
+  measureRef?: MeasureEntryRef;
+  expanded: boolean;
+  onExpand: (id: string, open: boolean) => void;
+}) {
   const toolDiff = useMemo(
     () => extractToolDiff(call.title, call.input, call.detail),
     [call.title, call.input, call.detail],
@@ -233,7 +260,8 @@ const AcpToolCard = memo(function AcpToolCard({ call }: { call: AcpToolCall }) {
     <details
       className="acp-tool-card"
       open={expanded}
-      onToggle={(event) => setExpanded(event.currentTarget.open)}
+      ref={measureRef}
+      onToggle={(event) => onExpand(call.id, event.currentTarget.open)}
     >
       <summary className="acp-tool-summary">
         <span className="acp-tool-summary-main">
@@ -298,18 +326,24 @@ const AcpMessageRow = memo(function AcpMessageRow({
   message,
   toolName,
   isActiveThought,
+  measureRef,
+  expanded,
+  onExpand,
 }: {
   message: AcpMessage;
   toolName: string;
   isActiveThought: boolean;
+  measureRef?: MeasureEntryRef;
+  expanded: boolean;
+  onExpand: (id: string, open: boolean) => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
   if (message.role === "thought") {
     return (
       <details
         className="acp-thought-card"
         open={expanded}
-        onToggle={(event) => setExpanded(event.currentTarget.open)}
+        ref={measureRef}
+        onToggle={(event) => onExpand(message.id, event.currentTarget.open)}
       >
         <summary className="acp-thought-summary">
           <span className="acp-thought-glyph" aria-hidden="true">
@@ -325,7 +359,7 @@ const AcpMessageRow = memo(function AcpMessageRow({
   }
 
   return (
-    <article className={`acp-message is-${message.role}`}>
+    <article className={`acp-message is-${message.role}`} ref={measureRef}>
       <header className="acp-message-header">
         <span className="acp-message-role">
           {message.role === "user"
@@ -371,15 +405,39 @@ export default function AcpSessionView({
   onPromptLine,
   onOutputActivity,
   onUserInput,
+  onSnapshot,
 }: Props) {
   const [snapshot, setSnapshot] = useState<AcpSnapshot>(initialSnapshot);
+  const [expandedRows, setExpandedRows] = useState(() => new Set<string>());
+  const setRowExpanded = useCallback((key: string, open: boolean) => {
+    setExpandedRows((previous) => {
+      if (previous.has(key) === open) return previous;
+      const next = new Set(previous);
+      if (open) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
+  const expandTool = useCallback(
+    (id: string, open: boolean) => {
+      setRowExpanded(`tool-${id}`, open);
+    },
+    [setRowExpanded],
+  );
+  const expandThought = useCallback(
+    (id: string, open: boolean) => {
+      setRowExpanded(`msg-${id}`, open);
+    },
+    [setRowExpanded],
+  );
   const [pendingConfigValues, setPendingConfigValues] = useState<
     Record<string, string>
   >({});
   const [actionError, setActionError] = useState<string | null>(null);
   const [respondingPerm, setRespondingPerm] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
-  const [elapsedSec, setElapsedSec] = useState(0);
+  const [viewport, setViewport] = useState({ scrollTop: 0, height: 0 });
+  const [, setMeasureVersion] = useState(0);
   const [cancelIntent, setCancelIntent] = useState<CancelIntent | null>(null);
   const [expiredCancel, setExpiredCancel] = useState<string | null>(null);
   const cancelIntentRef = useRef<CancelIntent | null>(null);
@@ -392,6 +450,12 @@ export default function AcpSessionView({
   const followBottomRef = useRef(true);
   const lastScrollTopRef = useRef(0);
   const scrollFrameRef = useRef(0);
+  const scrollViewportFrameRef = useRef(0);
+  const entryHeightsRef = useRef(new Map<string, number>());
+  const entryNodesRef = useRef(new Map<string, HTMLElement>());
+  const entryKeyByNodeRef = useRef(new WeakMap<Element, string>());
+  const entryObserverRef = useRef<ResizeObserver | null>(null);
+  const measureCallbacksRef = useRef(new Map<string, MeasureEntryRef>());
   const firstConfigSelectRef = useRef<HTMLSelectElement | null>(null);
   const current = useRef({
     onExit,
@@ -399,6 +463,7 @@ export default function AcpSessionView({
     onPromptLine,
     onOutputActivity,
     onUserInput,
+    onSnapshot,
   });
   current.current = {
     onExit,
@@ -406,11 +471,14 @@ export default function AcpSessionView({
     onPromptLine,
     onOutputActivity,
     onUserInput,
+    onSnapshot,
   };
 
   useEffect(() => {
     let disposed = false;
     sessionEpochRef.current += 1;
+    setExpandedRows(new Set());
+    entryHeightsRef.current.clear();
     cancelIntentRef.current = null;
     setCancelIntent(null);
     snapshotRef.current = initialSnapshot();
@@ -437,6 +505,7 @@ export default function AcpSessionView({
         setCancelIntent(null);
       }
       setSnapshot(next);
+      current.current.onSnapshot?.(next);
       if (changed) {
         setPendingConfigValues((prev) => {
           const keys = Object.keys(prev);
@@ -551,6 +620,12 @@ export default function AcpSessionView({
       if (!feed) return;
       feed.scrollTop = feed.scrollHeight;
       lastScrollTopRef.current = feed.scrollTop;
+      setViewport((previous) =>
+        previous.scrollTop === feed.scrollTop &&
+        previous.height === feed.clientHeight
+          ? previous
+          : { scrollTop: feed.scrollTop, height: feed.clientHeight },
+      );
     };
     snapFeedToBottom();
     cancelAnimationFrame(scrollFrameRef.current);
@@ -563,8 +638,87 @@ export default function AcpSessionView({
   }, []);
 
   useEffect(() => {
-    return () => cancelAnimationFrame(scrollFrameRef.current);
+    return () => {
+      cancelAnimationFrame(scrollFrameRef.current);
+      cancelAnimationFrame(scrollViewportFrameRef.current);
+    };
   }, []);
+
+  const syncViewport = useCallback(() => {
+    const feed = feedRef.current;
+    if (!feed) return;
+    const next = { scrollTop: feed.scrollTop, height: feed.clientHeight };
+    setViewport((previous) =>
+      previous.scrollTop === next.scrollTop && previous.height === next.height
+        ? previous
+        : next,
+    );
+  }, []);
+
+  const recordEntryHeight = useCallback((key: string, height: number) => {
+    if (!(height > 0)) return;
+    const previous = entryHeightsRef.current.get(key);
+    if (previous !== undefined && Math.abs(previous - height) < 0.5) return;
+    entryHeightsRef.current.set(key, height);
+    setMeasureVersion((value) => value + 1);
+  }, []);
+
+  const measureRefFor = useCallback(
+    (key: string): MeasureEntryRef => {
+      const cached = measureCallbacksRef.current.get(key);
+      if (cached) return cached;
+      const callback: MeasureEntryRef = (element) => {
+        const previous = entryNodesRef.current.get(key);
+        if (previous === element) return;
+        if (previous) entryObserverRef.current?.unobserve(previous);
+        if (!element) {
+          entryNodesRef.current.delete(key);
+          return;
+        }
+        entryNodesRef.current.set(key, element);
+        entryKeyByNodeRef.current.set(element, key);
+        entryObserverRef.current?.observe(element, { box: "border-box" });
+        const rect = element.getBoundingClientRect();
+        if (rect.height > 0) recordEntryHeight(key, rect.height);
+      };
+      measureCallbacksRef.current.set(key, callback);
+      return callback;
+    },
+    [recordEntryHeight],
+  );
+
+  // Measure the scroll viewport as soon as the feed is laid out so a long
+  // conversation is windowed from the first frame; ResizeObserver then keeps
+  // the viewport and every rendered row measurement fresh.
+  useLayoutEffect(() => {
+    const feed = feedRef.current;
+    if (!feed) return;
+    let rowObserver: ResizeObserver | null = null;
+    let feedObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      rowObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const key = entryKeyByNodeRef.current.get(entry.target);
+          if (key)
+            recordEntryHeight(key, entry.target.getBoundingClientRect().height);
+        }
+      });
+      for (const node of entryNodesRef.current.values()) {
+        rowObserver.observe(node, { box: "border-box" });
+      }
+      entryObserverRef.current = rowObserver;
+      feedObserver = new ResizeObserver(() => syncViewport());
+      feedObserver.observe(feed);
+    }
+    syncViewport();
+    return () => {
+      rowObserver?.disconnect();
+      feedObserver?.disconnect();
+      if (entryObserverRef.current === rowObserver) {
+        entryObserverRef.current = null;
+      }
+    };
+  }, [recordEntryHeight, syncViewport]);
 
   useEffect(() => {
     const feed = feedRef.current;
@@ -704,19 +858,6 @@ export default function AcpSessionView({
   );
 
   useEffect(() => {
-    if (!snapshot.busy || !running) {
-      setElapsedSec(0);
-      return;
-    }
-    const startedAt = Date.now();
-    setElapsedSec(0);
-    const timer = window.setInterval(() => {
-      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [snapshot.busy, running]);
-
-  useEffect(() => {
     const perm = snapshot.pendingPermission;
     if (
       !visible ||
@@ -795,6 +936,36 @@ export default function AcpSessionView({
     [session.projectPath],
   );
   const feedEntries = useMemo(() => resolveFeedEntries(snapshot), [snapshot]);
+  // Windowing: rows near the viewport render, with spacers standing in for the
+  // rest. Each row uses its own measured height (Map + ResizeObserver); rows
+  // not measured yet fall back to the estimate. Short feeds (and the
+  // zero-height jsdom surface) render everything.
+  const feedKeys = useMemo(
+    () =>
+      feedEntries.map((entry) =>
+        entry.kind === "tool"
+          ? `tool-${entry.item.id}`
+          : `msg-${entry.item.id}`,
+      ),
+    [feedEntries],
+  );
+  const virtualizeFeed =
+    feedEntries.length > VIRTUAL_FEED_THRESHOLD && viewport.height > 0;
+  const feedWindow = virtualizeFeed
+    ? computeFeedWindow(
+        feedKeys,
+        entryHeightsRef.current,
+        viewport.scrollTop,
+        viewport.height,
+        FEED_ROW_GAP,
+        VIRTUAL_FEED_OVERSCAN,
+      )
+    : { start: 0, end: feedEntries.length, lead: 0, tail: 0 };
+  const windowStart = feedWindow.start;
+  const windowEnd = feedWindow.end;
+  const renderedEntries = virtualizeFeed
+    ? feedEntries.slice(windowStart, windowEnd)
+    : feedEntries;
   const lastAssistantText = useMemo(() => {
     for (let i = snapshot.messages.length - 1; i >= 0; i -= 1) {
       if (snapshot.messages[i].role === "assistant") {
@@ -928,30 +1099,6 @@ export default function AcpSessionView({
         }
       }}
     >
-      <div className="terminal-toolbar acp-status-bar">
-        <div className="acp-status-left">
-          <span className={`acp-status-dot ${statusTone}`} aria-hidden="true" />
-          <span className="acp-status-text" role="status">
-            {statusText}
-          </span>
-          {snapshot.busy && running && elapsedSec > 0 ? (
-            <span className="acp-turn-timer" aria-label="本轮已耗时">
-              {elapsedSec}s
-            </span>
-          ) : null}
-        </div>
-        <div className="terminal-actions">
-          <span className="acp-workspace-chip" title={session.projectPath}>
-            {projectName}
-          </span>
-          {usageLabel ? (
-            <span className="acp-usage-badge" aria-label="上下文占用">
-              {usageLabel}
-            </span>
-          ) : null}
-        </div>
-      </div>
-
       {snapshot.error || actionError ? (
         <div className="terminal-problem" role="alert">
           <span>{actionError ?? snapshot.error}</span>
@@ -966,6 +1113,32 @@ export default function AcpSessionView({
       ) : null}
 
       <div className="acp-feed-wrap">
+        <div className="terminal-toolbar acp-status-bar">
+          <div className="acp-status-left">
+            <span
+              className={`acp-status-dot ${statusTone}`}
+              aria-hidden="true"
+            />
+            <span className="acp-status-text" role="status">
+              {statusText}
+            </span>
+            <ElapsedTimer
+              active={snapshot.busy && running}
+              className="acp-turn-timer"
+            />
+          </div>
+          <div className="terminal-actions">
+            <span className="acp-workspace-chip" title={session.projectPath}>
+              {projectName}
+            </span>
+            {usageLabel ? (
+              <span className="acp-usage-badge" aria-label="上下文占用">
+                {usageLabel}
+              </span>
+            ) : null}
+          </div>
+        </div>
+
         <div
           className="acp-feed"
           ref={feedRef}
@@ -985,6 +1158,13 @@ export default function AcpSessionView({
               setAtBottom(false);
             }
             lastScrollTopRef.current = el.scrollTop;
+            // Coalesce viewport updates into one rAF so windowing never
+            // re-renders faster than the next paint.
+            if (scrollViewportFrameRef.current) return;
+            scrollViewportFrameRef.current = requestAnimationFrame(() => {
+              scrollViewportFrameRef.current = 0;
+              syncViewport();
+            });
           }}
         >
           {!feedEntries.length ? (
@@ -1013,9 +1193,6 @@ export default function AcpSessionView({
                   <p className="acp-welcome-copy">
                     直接在下方描述需求，模型可读取、检索与修改当前项目文件。
                   </p>
-                  <div className="acp-welcome-path" title={session.projectPath}>
-                    工作目录：{session.projectPath}
-                  </div>
                   <div className="acp-welcome-hints">
                     <span>
                       <kbd>/</kbd> 斜杠命令
@@ -1035,22 +1212,49 @@ export default function AcpSessionView({
             </div>
           ) : null}
 
-          {feedEntries.map((entry, entryIdx) =>
-            entry.kind === "tool" ? (
-              <AcpToolCard key={`tool-${entry.item.id}`} call={entry.item} />
+          {virtualizeFeed && windowStart > 0 ? (
+            <div
+              className="acp-feed-spacer"
+              aria-hidden="true"
+              style={{ height: feedWindow.lead }}
+            />
+          ) : null}
+          {renderedEntries.map((entry, offset) => {
+            const entryIdx = windowStart + offset;
+            const measureRef = virtualizeFeed
+              ? measureRefFor(feedKeys[entryIdx])
+              : undefined;
+            return entry.kind === "tool" ? (
+              <AcpToolCard
+                key={`tool-${entry.item.id}`}
+                call={entry.item}
+                measureRef={measureRef}
+                expanded={expandedRows.has(feedKeys[entryIdx])}
+                onExpand={expandTool}
+              />
             ) : (
               <AcpMessageRow
                 key={`msg-${entry.item.id}`}
                 message={entry.item}
                 toolName={session.toolName}
+                expanded={expandedRows.has(feedKeys[entryIdx])}
+                onExpand={expandThought}
                 isActiveThought={
                   entry.item.role === "thought" &&
                   snapshot.busy &&
                   entryIdx === feedEntries.length - 1
                 }
+                measureRef={measureRef}
               />
-            ),
-          )}
+            );
+          })}
+          {virtualizeFeed && windowEnd < feedEntries.length ? (
+            <div
+              className="acp-feed-spacer"
+              aria-hidden="true"
+              style={{ height: feedWindow.tail }}
+            />
+          ) : null}
         </div>
 
         {!atBottom ? (
