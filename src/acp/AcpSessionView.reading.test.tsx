@@ -476,6 +476,147 @@ describe("ACP message reading", () => {
     }
   });
 
+  function watchFeedGeometry(initialHeight: number) {
+    const observers = new Map<Element, ResizeObserverCallback>();
+    class Observer {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        observers.set(target, this.callback);
+      }
+      unobserve(target: Element) {
+        observers.delete(target);
+      }
+      disconnect() {
+        for (const [target, callback] of observers) {
+          if (callback === this.callback) observers.delete(target);
+        }
+      }
+    }
+    let height = initialHeight;
+    const heightMock = vi
+      .spyOn(Element.prototype, "clientHeight", "get")
+      .mockImplementation(function (this: Element) {
+        return this.classList.contains("acp-feed") ? height : 0;
+      });
+    vi.stubGlobal("ResizeObserver", Observer);
+    return {
+      setHeight(next: number) {
+        height = next;
+      },
+      resize(target: Element) {
+        act(() =>
+          observers.get(target)?.(
+            [{ target } as ResizeObserverEntry],
+            {} as ResizeObserver,
+          ),
+        );
+      },
+      dispose() {
+        heightMock.mockRestore();
+        vi.unstubAllGlobals();
+      },
+    };
+  }
+
+  function longHistory(count: number, version: number): AcpSnapshot {
+    return {
+      ...snapshot([
+        {
+          id: "details",
+          title: "历史工具",
+          status: "completed",
+          detail: "完整结果",
+        },
+      ]),
+      version,
+      messages: Array.from({ length: count }, (_, index) => ({
+        id: `history-${index}`,
+        role: "user",
+        text: `历史条目 ${index}`,
+      })),
+      timeline: [
+        { kind: "tool", id: "details" },
+        ...Array.from({ length: count }, (_, index) => ({
+          kind: "message" as const,
+          id: `history-${index}`,
+        })),
+      ],
+    };
+  }
+
+  it("keeps the virtual feed bounded and restores reading position after a hidden zero-height layout", async () => {
+    const geometry = watchFeedGeometry(300);
+    try {
+      const view = await mount(longHistory(120, 1));
+      const feed = view.container.querySelector<HTMLDivElement>(".acp-feed")!;
+      Object.defineProperty(feed, "scrollHeight", { value: 8400 });
+      const onSnapshot = vi.fn();
+      const tool = () =>
+        feed.querySelector<HTMLDetailsElement>(".acp-tool-card");
+      await toggle(tool()!, true);
+      feed.scrollTop = 100;
+      fireEvent.scroll(feed);
+      expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
+      view.rerender(
+        <AcpSessionView {...props} visible={false} onSnapshot={onSnapshot} />,
+      );
+      geometry.setHeight(0);
+      feed.scrollTop = 0;
+      geometry.resize(feed);
+      update(longHistory(125, 2));
+      expect(onSnapshot).toHaveBeenCalledWith(
+        expect.objectContaining({ version: 2 }),
+      );
+      expect(feed.querySelectorAll(".acp-message").length).toBeLessThan(40);
+
+      view.rerender(
+        <AcpSessionView {...props} visible onSnapshot={onSnapshot} />,
+      );
+      expect(feed.scrollTop).toBe(0);
+      geometry.setHeight(300);
+      geometry.resize(feed);
+      expect(feed.scrollTop).toBe(100);
+      expect(tool()?.open).toBe(true);
+      expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
+    } finally {
+      cleanup();
+      geometry.dispose();
+    }
+  });
+
+  it("keeps a never-measured background history bounded and follows the latest output on reveal", async () => {
+    const geometry = watchFeedGeometry(0);
+    try {
+      const onSnapshot = vi.fn();
+      mocks.invoke.mockImplementation(async (command: string) =>
+        command === "acp_snapshot" ? longHistory(120, 1) : undefined,
+      );
+      const view = render(
+        <AcpSessionView {...props} visible={false} onSnapshot={onSnapshot} />,
+      );
+      const feed = view.container.querySelector<HTMLDivElement>(".acp-feed")!;
+      const count = () => feed.querySelectorAll(".acp-message").length;
+      await waitFor(() => expect(onSnapshot).toHaveBeenCalledTimes(1));
+      expect(feed.querySelector(".acp-feed-spacer")).toBeTruthy();
+      expect(count()).toBeLessThan(40);
+      update(longHistory(125, 2));
+      expect(onSnapshot).toHaveBeenCalledTimes(2);
+      expect(count()).toBeLessThan(40);
+
+      Object.defineProperty(feed, "scrollHeight", { value: 125 * 70 + 56 });
+      geometry.setHeight(300);
+      view.rerender(
+        <AcpSessionView {...props} visible onSnapshot={onSnapshot} />,
+      );
+      await waitFor(() => expect(feed.textContent).toContain("历史条目 124"));
+      expect(screen.queryByRole("button", { name: "回到底部" })).toBeNull();
+      expect(count()).toBeLessThan(40);
+    } finally {
+      cleanup();
+      geometry.dispose();
+    }
+  });
+
   it("keeps the window stable when the observer reports a different content box", async () => {
     const observed = new Map<Element, ResizeObserverCallback>();
     class Observer {
