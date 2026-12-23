@@ -437,6 +437,10 @@ export default function AcpSessionView({
   const [respondingPerm, setRespondingPerm] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
   const [viewport, setViewport] = useState({ scrollTop: 0, height: 0 });
+  const sessionIdRef = useRef(session.id);
+  const visibleRef = useRef(visible);
+  sessionIdRef.current = session.id;
+  visibleRef.current = visible;
   const [, setMeasureVersion] = useState(0);
   const [cancelIntent, setCancelIntent] = useState<CancelIntent | null>(null);
   const [expiredCancel, setExpiredCancel] = useState<string | null>(null);
@@ -451,6 +455,8 @@ export default function AcpSessionView({
   const lastScrollTopRef = useRef(0);
   const scrollFrameRef = useRef(0);
   const scrollViewportFrameRef = useRef(0);
+  const readingPositionRef = useRef<number | null>(null);
+  const restoreReadingRef = useRef(false);
   const entryHeightsRef = useRef(new Map<string, number>());
   const entryNodesRef = useRef(new Map<string, HTMLElement>());
   const entryKeyByNodeRef = useRef(new WeakMap<Element, string>());
@@ -474,6 +480,23 @@ export default function AcpSessionView({
     onSnapshot,
   };
 
+  useLayoutEffect(() => {
+    followBottomRef.current = true;
+    lastScrollTopRef.current = 0;
+    readingPositionRef.current = null;
+    restoreReadingRef.current = false;
+    cancelAnimationFrame(scrollFrameRef.current);
+    scrollFrameRef.current = 0;
+    cancelAnimationFrame(scrollViewportFrameRef.current);
+    scrollViewportFrameRef.current = 0;
+    setViewport((previous) =>
+      previous.scrollTop === 0 && previous.height === 0
+        ? previous
+        : { scrollTop: 0, height: 0 },
+    );
+    setAtBottom(true);
+  }, [session.id]);
+
   useEffect(() => {
     let disposed = false;
     sessionEpochRef.current += 1;
@@ -483,9 +506,6 @@ export default function AcpSessionView({
     setCancelIntent(null);
     snapshotRef.current = initialSnapshot();
     versionRef.current = 0;
-    followBottomRef.current = true;
-    lastScrollTopRef.current = 0;
-    setAtBottom(true);
     setPendingConfigValues({});
     setSnapshot(initialSnapshot());
     setActionError(null);
@@ -611,15 +631,21 @@ export default function AcpSessionView({
   }, [cancelKey, cancelAt]);
 
   const scrollToBottom = useCallback((forceFollow = false) => {
+    const sessionId = sessionIdRef.current;
     if (forceFollow) {
       followBottomRef.current = true;
+      readingPositionRef.current = null;
+      restoreReadingRef.current = false;
       setAtBottom(true);
     }
     const snapFeedToBottom = () => {
       const feed = feedRef.current;
-      if (!feed) return;
+      if (!feed || !visibleRef.current || sessionIdRef.current !== sessionId) {
+        return;
+      }
       feed.scrollTop = feed.scrollHeight;
       lastScrollTopRef.current = feed.scrollTop;
+      if (!(feed.clientHeight > 0)) return;
       setViewport((previous) =>
         previous.scrollTop === feed.scrollTop &&
         previous.height === feed.clientHeight
@@ -629,9 +655,11 @@ export default function AcpSessionView({
     };
     snapFeedToBottom();
     cancelAnimationFrame(scrollFrameRef.current);
+    scrollFrameRef.current = 0;
+    if (!visibleRef.current) return;
     scrollFrameRef.current = requestAnimationFrame(() => {
       scrollFrameRef.current = 0;
-      if (feedRef.current && followBottomRef.current) {
+      if (sessionIdRef.current === sessionId && followBottomRef.current) {
         snapFeedToBottom();
       }
     });
@@ -646,7 +674,9 @@ export default function AcpSessionView({
 
   const syncViewport = useCallback(() => {
     const feed = feedRef.current;
-    if (!feed) return;
+    if (!feed || !visibleRef.current || !(feed.clientHeight > 0)) {
+      return;
+    }
     const next = { scrollTop: feed.scrollTop, height: feed.clientHeight };
     setViewport((previous) =>
       previous.scrollTop === next.scrollTop && previous.height === next.height
@@ -654,6 +684,31 @@ export default function AcpSessionView({
         : next,
     );
   }, []);
+
+  const alignViewport = useCallback(() => {
+    const feed = feedRef.current;
+    if (!visibleRef.current || !feed) return;
+    if (followBottomRef.current) {
+      scrollToBottom(false);
+      return;
+    }
+    if (feed.clientHeight <= 0) return;
+    if (restoreReadingRef.current && readingPositionRef.current !== null) {
+      // Hidden WebViews may reset scrollTop. Restore it only on reveal, not on resize.
+      feed.scrollTop = Math.min(
+        readingPositionRef.current,
+        Math.max(0, feed.scrollHeight - feed.clientHeight),
+      );
+      lastScrollTopRef.current = readingPositionRef.current = feed.scrollTop;
+    }
+    restoreReadingRef.current = false;
+    syncViewport();
+  }, [scrollToBottom, syncViewport]);
+
+  useLayoutEffect(() => {
+    restoreReadingRef.current = readingPositionRef.current !== null;
+    if (visible) alignViewport();
+  }, [visible, session.id, alignViewport]);
 
   const recordEntryHeight = useCallback((key: string, height: number) => {
     if (!(height > 0)) return;
@@ -707,10 +762,9 @@ export default function AcpSessionView({
         rowObserver.observe(node, { box: "border-box" });
       }
       entryObserverRef.current = rowObserver;
-      feedObserver = new ResizeObserver(() => syncViewport());
+      feedObserver = new ResizeObserver(alignViewport);
       feedObserver.observe(feed);
     }
-    syncViewport();
     return () => {
       rowObserver?.disconnect();
       feedObserver?.disconnect();
@@ -718,19 +772,7 @@ export default function AcpSessionView({
         entryObserverRef.current = null;
       }
     };
-  }, [recordEntryHeight, syncViewport]);
-
-  useEffect(() => {
-    const feed = feedRef.current;
-    if (!feed || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      if (visible && followBottomRef.current) {
-        scrollToBottom(false);
-      }
-    });
-    observer.observe(feed);
-    return () => observer.disconnect();
-  }, [visible, scrollToBottom]);
+  }, [alignViewport, recordEntryHeight, session.id]);
 
   useEffect(() => {
     if (visible && followBottomRef.current) {
@@ -936,10 +978,9 @@ export default function AcpSessionView({
     [session.projectPath],
   );
   const feedEntries = useMemo(() => resolveFeedEntries(snapshot), [snapshot]);
-  // Windowing: rows near the viewport render, with spacers standing in for the
-  // rest. Each row uses its own measured height (Map + ResizeObserver); rows
-  // not measured yet fall back to the estimate. Short feeds (and the
-  // zero-height jsdom surface) render everything.
+  // Windowing: rows near the last visible viewport render, with spacers
+  // standing in for the rest. Unmeasured rows (including before first layout)
+  // fall back to the estimate. Short feeds render everything.
   const feedKeys = useMemo(
     () =>
       feedEntries.map((entry) =>
@@ -949,8 +990,7 @@ export default function AcpSessionView({
       ),
     [feedEntries],
   );
-  const virtualizeFeed =
-    feedEntries.length > VIRTUAL_FEED_THRESHOLD && viewport.height > 0;
+  const virtualizeFeed = feedEntries.length > VIRTUAL_FEED_THRESHOLD;
   const feedWindow = virtualizeFeed
     ? computeFeedWindow(
         feedKeys,
@@ -1145,6 +1185,9 @@ export default function AcpSessionView({
           aria-live="polite"
           onScroll={(event) => {
             const el = event.currentTarget;
+            if (!visibleRef.current || !(el.clientHeight > 0)) {
+              return;
+            }
             const nearBottom =
               el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
             if (nearBottom) {
@@ -1157,13 +1200,18 @@ export default function AcpSessionView({
               followBottomRef.current = false;
               setAtBottom(false);
             }
+            readingPositionRef.current = followBottomRef.current
+              ? null
+              : el.scrollTop;
+            restoreReadingRef.current = false;
             lastScrollTopRef.current = el.scrollTop;
             // Coalesce viewport updates into one rAF so windowing never
             // re-renders faster than the next paint.
             if (scrollViewportFrameRef.current) return;
+            const sessionId = sessionIdRef.current;
             scrollViewportFrameRef.current = requestAnimationFrame(() => {
               scrollViewportFrameRef.current = 0;
-              syncViewport();
+              if (sessionIdRef.current === sessionId) syncViewport();
             });
           }}
         >
