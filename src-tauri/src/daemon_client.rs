@@ -1,5 +1,7 @@
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -617,12 +619,16 @@ pub fn ensure_running() -> Result<DaemonStatus, String> {
     if let Ok(status) = health() {
         return Ok(status);
     }
-    Command::new(daemon_binary())
+    let mut command = Command::new(daemon_binary());
+    command
         .arg("--port")
         .arg("0")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    command
         .spawn()
         .map_err(|error| format!("无法自动拉起 agenttermd：{error}"))?;
     for _ in 0..START_WAIT_ATTEMPTS {
