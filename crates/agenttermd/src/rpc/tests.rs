@@ -2049,6 +2049,45 @@ fn workflow_dispatch_counts_active_runs_beyond_the_bounded_snapshot_window() {
 }
 
 #[test]
+fn daemon_dispatch_rejects_a_reserved_legacy_task() {
+    let (root, board) = board_fixture("legacy-occupied");
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    ledger.initialize().unwrap();
+    ledger.claim("legacy", "project", "owner").unwrap();
+    let task = new_task("project");
+    board.repository.lock().unwrap().create_task(&task).unwrap();
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .attach_worktree(&WorktreeRecord {
+            id: "worktree".into(),
+            task_id: task.id.clone(),
+            path: root.join("worktree").to_string_lossy().into_owned(),
+            branch: "branch".into(),
+            writer_lease_id: None,
+            archived: false,
+        })
+        .unwrap();
+    let rejected = board_request(
+        &board,
+        protocol::WORKFLOW_DISPATCH,
+        json!({"dispatch":{"issueId":task.id,"taskId":task.id,"worktreeId":"worktree"}}),
+    );
+    assert_eq!(rejected.error.unwrap().code, "CONFLICT");
+    assert!(
+        board
+            .list_bot_comms(BotCommsQuery::default())
+            .unwrap()
+            .runs
+            .is_empty()
+    );
+    board.shutdown();
+}
+
+#[test]
 fn workflow_dispatch_limit_rejection_leaves_no_run_lease_or_revision_delta() {
     let (_root, mut board) = board_fixture("dispatch-limit-rpc");
     board.set_max_concurrent_workers(1);

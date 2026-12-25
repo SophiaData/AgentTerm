@@ -2076,7 +2076,7 @@ fn dispatch_with_limit_rejects_at_the_cap_without_writing_and_keeps_idempotent_r
         matches!(rejected, RepositoryError::Limit(_)),
         "{rejected:?}"
     );
-    assert_eq!(rejected.to_string(), "活跃 Coder 已达到全局并发上限");
+    assert_eq!(rejected.to_string(), "受管主任务已达到全局占用上限");
 
     let after = fixture
         .repository
@@ -2125,6 +2125,123 @@ fn dispatch_with_limit_rejects_at_the_cap_without_writing_and_keeps_idempotent_r
     assert!(next.created);
     assert_eq!(next.run.status, WorkflowRunStatus::Running);
     assert_eq!(next.run.issue_id, "issue-2");
+}
+
+#[test]
+fn capped_dispatch_keeps_slot_for_approval_and_unconfirmed_stop() {
+    let fixture = Fixture::new("occupied-approval");
+    let first = fixture
+        .repository
+        .dispatch_workflow_with_limit(&capped_dispatch("first", 1_000), 1)
+        .unwrap();
+    let approval = fixture
+        .repository
+        .request_action_approval(&ApprovalActionRequest {
+            run_id: first.run.id.clone(),
+            action_type: "git_push".into(),
+            command: "git push".into(),
+            lease_epoch: first.lease.lease_epoch,
+            idempotency_key: "wait".into(),
+            now: 1_100,
+        })
+        .unwrap();
+    assert!(matches!(
+        fixture
+            .repository
+            .dispatch_workflow_with_limit(&capped_dispatch("second", 1_200), 1),
+        Err(RepositoryError::Limit(_))
+    ));
+    fixture
+        .repository
+        .pause_workflow_keeping_lease(
+            &first.run.id,
+            approval.lease_epoch,
+            "WORKER_TERMINATION_FAILED",
+            1_300,
+        )
+        .unwrap();
+    assert_eq!(
+        fixture
+            .repository
+            .workflow_dispatch_counts("second")
+            .unwrap(),
+        (1, false)
+    );
+    assert!(matches!(
+        fixture
+            .repository
+            .dispatch_workflow_with_limit(&capped_dispatch("second", 40_000), 1),
+        Err(RepositoryError::Limit(_))
+    ));
+    fixture
+        .repository
+        .pause_workflow(
+            &first.run.id,
+            approval.lease_epoch,
+            "OPERATOR_CONFIRMED_STOP",
+            1_500,
+        )
+        .unwrap();
+    assert!(
+        fixture
+            .repository
+            .dispatch_workflow_with_limit(&capped_dispatch("second", 1_600), 1)
+            .unwrap()
+            .created
+    );
+}
+
+#[test]
+fn active_issue_retry_rejects_changed_worktree_binding() {
+    let fixture = Fixture::new("occupied-binding");
+    let first = capped_dispatch("same", 1_000);
+    fixture
+        .repository
+        .dispatch_workflow_with_limit(&first, 1)
+        .unwrap();
+    let mut wrong = first;
+    wrong.worktree_id = "unrelated-worktree".into();
+    assert!(matches!(
+        fixture.repository.dispatch_workflow_with_limit(&wrong, 1),
+        Err(RepositoryError::Conflict(_))
+    ));
+}
+
+#[test]
+fn legacy_reservation_and_sqlite_dispatch_share_one_admission_lock() {
+    use crate::task_ledger::{Ledger, LedgerError};
+    let fixture = Fixture::new("cross-entry-admission");
+    let path = fixture.repository.path().to_path_buf();
+    let ledger = Ledger::at(&fixture._directory.join("agentterm-main-task-ledger.log")).unwrap();
+    ledger.initialize().unwrap();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let legacy = ledger.clone();
+    let legacy_barrier = barrier.clone();
+    let legacy_path = path.clone();
+    let claim = std::thread::spawn(move || {
+        legacy_barrier.wait();
+        legacy.claim_checked("legacy", "project", "owner", || {
+            if SqliteBoardRepository::has_occupied_workflow_at(&legacy_path).unwrap() {
+                Err(LedgerError::Occupied)
+            } else {
+                Ok(())
+            }
+        })
+    });
+    barrier.wait();
+    let dispatch = ledger.while_unoccupied(|| {
+        fixture
+            .repository
+            .dispatch_workflow_with_limit(&capped_dispatch("daemon", 1_000), 1)
+    });
+    let claimed = claim.join().unwrap().is_ok();
+    let dispatched = dispatch.is_ok_and(|result| result.is_ok());
+    assert_ne!(claimed, dispatched);
+    assert_eq!(ledger.snapshot().unwrap().active.is_some(), claimed);
+    assert_eq!(
+        SqliteBoardRepository::has_occupied_workflow_at(&path).unwrap(),
+        dispatched
+    );
 }
 
 #[test]

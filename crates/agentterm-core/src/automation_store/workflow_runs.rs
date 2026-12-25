@@ -34,7 +34,7 @@ impl SqliteBoardRepository {
         self.dispatch_workflow_with_limit(request, usize::MAX)
     }
 
-    /// Dispatch a workflow run while enforcing the global RUNNING cap in the
+    /// Dispatch a workflow run while enforcing the global occupied-run cap in the
     /// same IMMEDIATE transaction as the insert. The earlier separate
     /// count-then-dispatch pair released the connection between the two reads,
     /// so a second dispatcher could pass the cap in that window.
@@ -72,6 +72,13 @@ impl SqliteBoardRepository {
         let mut connection = self.connection_guard()?;
         let tx = write_transaction(&mut connection)?;
         if let Some(existing) = read_active_run_for_issue(&tx, &request.issue_id)? {
+            if existing.task_id != request.task_id
+                || existing.worktree_id.as_deref() != Some(request.worktree_id.as_str())
+            {
+                return Err(RepositoryError::Conflict(
+                    "活跃事项已绑定不同任务或 Worktree".into(),
+                ));
+            }
             let lease = read_lease_for_run(&tx, &existing.id)?
                 .ok_or_else(|| RepositoryError::Invalid("活跃运行缺少 Worktree 租约".into()))?;
             return Ok(WorkflowDispatchResult {
@@ -81,17 +88,12 @@ impl SqliteBoardRepository {
                 comms: Vec::new(),
             });
         }
-        // Counted inside the same transaction as the insert below. An active
-        // run of this issue was returned above, so the cap never blocks an
-        // idempotent retry; a new run must fit under the global cap.
-        let running: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM workflow_runs WHERE status = 'RUNNING'",
-            [],
-            |row| row.get(0),
-        )?;
-        if usize::try_from(running.max(0)).unwrap_or(usize::MAX) >= max_workers {
+        // Keep the main-task slot through approval and unresolved termination.
+        // Even an expired retained lease can still represent a live process.
+        let occupied = occupied_runs(&tx)?;
+        if occupied >= max_workers {
             return Err(RepositoryError::Limit(
-                "活跃 Coder 已达到全局并发上限".into(),
+                "受管主任务已达到全局占用上限".into(),
             ));
         }
         let worktree_task = tx
@@ -418,24 +420,43 @@ impl SqliteBoardRepository {
         })
     }
 
-    /// Full-store preconditions for `workflow.dispatch`: how many runs are
-    /// currently RUNNING across all rows, and whether `issue_id` already has an
-    /// active run (QUEUED / RUNNING / WAITING_APPROVAL). `list_bot_comms` is
-    /// bounded to the newest rows for display, so dispatch decisions must not
-    /// read its truncated snapshot.
+    /// Read the entire workflow store for the legacy main-task admission check.
+    pub fn has_occupied_workflow_at(path: &std::path::Path) -> Result<bool, RepositoryError> {
+        match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+            Ok(metadata) if !metadata.is_file() || metadata.file_type().is_symlink() => {
+                return Err(RepositoryError::Invalid("受管运行数据库路径无效".into()));
+            }
+            Ok(_) => {}
+        }
+        let connection =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        connection.busy_timeout(std::time::Duration::from_secs(5))?;
+        Ok(occupied_runs(&connection)? > 0)
+    }
+
+    /// Count every active operation, including pending approvals and retained
+    /// leases, using the full repository rather than the bounded UI snapshot.
     pub fn workflow_dispatch_counts(
         &self,
         issue_id: &str,
     ) -> Result<(usize, bool), RepositoryError> {
         validate_nonempty(issue_id, "issue_id")?;
         let connection = self.connection_guard()?;
-        let running: i64 = connection.query_row(
-            "SELECT COUNT(*) FROM workflow_runs WHERE status = 'RUNNING'",
-            [],
-            |row| row.get(0),
-        )?;
-        let running = usize::try_from(running.max(0)).unwrap_or(usize::MAX);
+        let occupied = occupied_runs(&connection)?;
         let already_active = read_active_run_for_issue(&connection, issue_id)?.is_some();
-        Ok((running, already_active))
+        Ok((occupied, already_active))
     }
+}
+
+fn occupied_runs(connection: &Connection) -> Result<usize, RepositoryError> {
+    let count: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM workflow_runs run
+         WHERE run.status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')
+         OR EXISTS (SELECT 1 FROM worktree_leases lease WHERE lease.run_id = run.id)",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(usize::try_from(count).unwrap_or(usize::MAX))
 }

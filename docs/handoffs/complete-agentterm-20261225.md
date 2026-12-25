@@ -18,9 +18,12 @@
 
 ## 当前状态
 
+- 草稿 PR [#177](https://github.com/SophiaData/AgentTerm/pull/177)。
+
 - 实施中：第一批外部任务只读接入。Teambition 官方 CLI 按用户输入项目 ID 获取项目与未完成任务，支持分页和预览，来源身份使用组织/项目/任务 ID；SQLite 迁移至版本 3，重复导入返回已存在任务，拒绝跨本地项目重复绑定。
 - 实施中：人工确认后在工作流中派发，无 Worktree 时走现有自动创建入口；Coder 和 Reviewer 获取来源描述。
 - 真实接口探测：2026-12-25，Windows，官方原生 CLI 查询已确认项目，返回 HTTP 200、5 条任务、项目归属一致；仅记录结构与数量。
 - 验证：任务导入范围为 `5ac25ad` 和 `f448b31`，共 33 个文件。当前 Actions run `52261466756` 的 `changes`、`frontend` 和 `rust-windows` 已通过，`quality (macos-latest)` 仍排队。该结果只覆盖任务导入 PR，不代表完整目标完成。
-- 未完成：#178 的 macOS 质量门、后续独立任务、真实双 CLI 并行端到端验收、签名/公证和设备验收。
-- 唯一下一步：先取得 #178 的独立 macOS 结果，随后建立任务 2 的独立 PR。所有自动化验证继续只走 GitHub Actions。
+- 任务 2 已从 #178 head `f448b31` 抽取为独立分支 `codex/task-admission-20261228`，实现提交 `7fba730`，等待独立 CI 和 PR。
+- 未完成：#178 的 macOS 质量门、任务 2 质量门、后续独立任务、真实双 CLI 并行端到端验收、签名/公证和设备验收。
+- 唯一下一步：完成任务 2 的独立 PR 验收；#178 的 macOS 结果仍单独跟踪，所有自动化验证继续只走 GitHub Actions。

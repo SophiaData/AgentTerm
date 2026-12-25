@@ -9,6 +9,13 @@ impl BoardService {
         Self::open_with_runtime(database_path, legacy_path, daemon_instance_id, true)
     }
 
+    pub(crate) fn with_main_ledger_path(mut self, path: std::path::PathBuf) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("board is uniquely owned during initialization")
+            .main_ledger_path = path;
+        self
+    }
+
     #[cfg(test)]
     pub(crate) fn open_for_test(
         database_path: &Path,
@@ -67,11 +74,7 @@ impl BoardService {
             })
             .map_err(RepositoryError::Io)?;
         let heartbeat_stop = Arc::new(AtomicBool::new(false));
-        let max_concurrent_workers = std::env::var("AGENTTERM_MAX_CONCURRENT_WORKERS")
-            .ok()
-            .and_then(|value| value.parse::<usize>().ok())
-            .unwrap_or(MAX_ACTIVE_WORKERS_DEFAULT)
-            .clamp(1, 8);
+        let max_concurrent_workers = MAX_ACTIVE_WORKERS_DEFAULT;
         let heartbeat_thread = start_lease_heartbeat(
             Arc::clone(&repository),
             writer.clone(),
@@ -83,6 +86,7 @@ impl BoardService {
             inner: Arc::new(BoardState {
                 repository,
                 legacy_path: legacy_path.to_path_buf(),
+                main_ledger_path: database_path.with_file_name("agentterm-main-task-ledger.log"),
                 writer: Mutex::new(Some(writer)),
                 writer_thread: Mutex::new(Some(writer_thread)),
                 revision: Arc::new(AtomicU64::new(revision)),

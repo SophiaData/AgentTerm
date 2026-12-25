@@ -71,13 +71,19 @@ fn acquire_instance_and_board(
             format!("无法获取 daemon 单实例锁：{error}")
         }
     })?;
+    let ledger_directory = if std::env::var_os("AGENTTERM_DAEMON_DATA_DIR").is_some() {
+        board_directory
+    } else {
+        board_directory.parent().ok_or("无法定位主任务账本")?
+    };
     let board = Arc::new(
         BoardService::open(
             &board_directory.join("agentterm-board.sqlite3"),
             &board_directory.join("agentterm-board-snapshot.json"),
             daemon_instance_id,
         )
-        .map_err(|error| format!("无法打开 SQLite 看板：{error}"))?,
+        .map_err(|error| format!("无法打开 SQLite 看板：{error}"))?
+        .with_main_ledger_path(ledger_directory.join("agentterm-main-task-ledger.log")),
     );
     Ok((instance, board))
 }

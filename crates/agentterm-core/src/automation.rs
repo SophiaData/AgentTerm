@@ -10,7 +10,7 @@ pub const MAX_WALL_SECS_HARD_LIMIT: u64 = 43_200;
 pub const MAX_INITIAL_INSTRUCTION_CHARS: usize = 16_000;
 pub const LEASE_HEARTBEAT_SECS: u64 = 10;
 pub const LEASE_TTL_SECS: u64 = 30;
-pub const MAX_ACTIVE_WORKERS_DEFAULT: usize = 2;
+pub const MAX_ACTIVE_WORKERS_DEFAULT: usize = 1;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
