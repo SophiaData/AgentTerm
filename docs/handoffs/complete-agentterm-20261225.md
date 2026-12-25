@@ -39,6 +39,7 @@
 - 未完成：真实双 CLI 接力、恢复、只读数据任务、建模产物、双平台桌面及其余 PRD 验收。阶段 C 的源码核对确认当前仓库只有 Teambition 只读导入、任务文档 artifact 记录和 CLI 验收命令，没有 data-mcp 只读排障或建模草稿专用入口。
 - 已实现：阶段 C 本地交付入口已接线。任务卡可生成只读排障说明、只读 SQL 和证据模板，或生成互相一致的建模设计、字段清单、调度计划、DDL/DML 草稿。字段清单为 source_system、record_id、event_time 三列，DDL 与 DML 同列数和顺序。文件只写入当前任务已验证的产物目录，使用任务 artifact 哈希登记，重复生成幂等，内容不同时拒绝覆盖，不执行生产动作。
 - 已实现：任务卡可填写 hologres/maxcompute、查询范围和 SQL，通过固定本地 `data-mcp` 网关执行只读查询。后端只允许单条 SELECT/WITH...SELECT/SHOW/DESC，轮询同一 job_code，登记 SQL 哈希、job_code、状态、行数、结果哈希、预览和错误证据，不保存认证信息。真实本地探针已返回 Hologres SUCCESS 结果。
+- 已修复：受控 relay 的第二 CLI 适配器已从 Cursor ask 改为真实 Codex `exec --full-auto --json -`，Codex 会话可进入受控派发校验。该命令构造回归仍不替代真实 Codex/Claude 双 CLI 接力。
 - 验证：提交 `dddb899` 的只读入口首轮 CI 暴露 `QueryEvidence.sql_sha256` 可见性错误，已在 `9093ccf` 修复并等待新质量门。
 - 唯一下一步：先收口本批 CI，再验证真实 Codex/Claude 接力与崩溃/重启/迟到结果恢复。
 - CI 记录：提交 `3e798d0` 的 GitHub Actions run `51773445621` 中 macOS quality 已通过，frontend 因既有 `AcpComposer.test.tsx` 的发送按钮异步竞态失败，Windows 尚在运行。已将该测试改为等待“发送”按钮恢复后再点击，待新提交复跑三端质量门。
