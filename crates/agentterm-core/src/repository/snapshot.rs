@@ -23,22 +23,26 @@ impl BoardRepository for SqliteBoardRepository {
 }
 
 fn read_snapshot(connection: &Connection) -> Result<BoardSnapshot, RepositoryError> {
-    let mut tasks_stmt = connection.prepare("SELECT id, project_id, title, status, max_review_rounds, review_round, human_approved, active_attempt_id, writer_lease_id, created_at, updated_at FROM tasks ORDER BY updated_at DESC")?;
+    let mut tasks_stmt = connection.prepare("SELECT id, project_id, title, source_system, source_task_id, source_description, source_url, status, max_review_rounds, review_round, human_approved, active_attempt_id, writer_lease_id, created_at, updated_at FROM tasks ORDER BY updated_at DESC")?;
     let tasks = tasks_stmt
         .query_map([], |row| {
             Ok(BoardTask {
                 id: row.get(0)?,
                 project_id: row.get(1)?,
                 title: row.get(2)?,
-                status: BoardStatus::parse(&row.get::<_, String>(3)?)
+                source_system: row.get(3)?,
+                source_task_id: row.get(4)?,
+                source_description: row.get(5)?,
+                source_url: row.get(6)?,
+                status: BoardStatus::parse(&row.get::<_, String>(7)?)
                     .map_err(|_| rusqlite::Error::InvalidQuery)?,
-                max_review_rounds: row.get(4)?,
-                review_round: row.get(5)?,
-                human_approved: row.get(6)?,
-                active_attempt_id: row.get(7)?,
-                writer_lease_id: row.get(8)?,
-                created_at: row.get(9)?,
-                updated_at: row.get(10)?,
+                max_review_rounds: row.get(8)?,
+                review_round: row.get(9)?,
+                human_approved: row.get(10)?,
+                active_attempt_id: row.get(11)?,
+                writer_lease_id: row.get(12)?,
+                created_at: row.get(13)?,
+                updated_at: row.get(14)?,
             })
         })
         .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())?;

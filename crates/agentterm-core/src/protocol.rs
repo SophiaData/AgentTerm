@@ -17,6 +17,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 
 pub const BOARD_SNAPSHOT: &str = "board/snapshot";
 pub const BOARD_TASK_CREATE: &str = "board/taskCreate";
+pub const BOARD_TASK_IMPORT: &str = "board/taskImport";
 pub const BOARD_WORKTREE_ATTACH: &str = "board/worktreeAttach";
 pub const BOARD_LEASE_ACQUIRE: &str = "board/leaseAcquire";
 pub const BOARD_LEASE_RELEASE: &str = "board/leaseRelease";

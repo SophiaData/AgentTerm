@@ -108,6 +108,52 @@ fn dispatch_failure_reports_closed_board_writer() {
 }
 
 #[test]
+fn task_import_is_idempotent_and_keeps_external_identity() {
+    let (_root, board) = board_fixture("task-import");
+    let task = BoardTask {
+        id: "task-teambition-42".into(),
+        project_id: temp_board_project("task-import-project")
+            .to_string_lossy()
+            .into_owned(),
+        title: "只读异常排查".into(),
+        source_system: Some("teambition".into()),
+        source_task_id: Some("tb-42".into()),
+        source_description: Some("核对订单异常".into()),
+        source_url: Some("https://example.invalid/tb-42".into()),
+        status: BoardStatus::Todo,
+        max_review_rounds: 3,
+        review_round: 0,
+        human_approved: false,
+        active_attempt_id: None,
+        writer_lease_id: None,
+        created_at: 0,
+        updated_at: 0,
+    };
+    let first = board_request(&board, protocol::BOARD_TASK_IMPORT, json!({ "task": task }));
+    assert!(first.error.is_none(), "{:?}", first.error);
+    let first_snapshot = board_snapshot(first);
+    let revision = first_snapshot.revision;
+    assert_eq!(first_snapshot.tasks.len(), 1);
+    assert_eq!(
+        first_snapshot.tasks[0].source_task_id.as_deref(),
+        Some("tb-42")
+    );
+
+    let mut retry = first_snapshot.tasks[0].clone();
+    retry.id = "different-local-id".into();
+    let duplicate = board_request(
+        &board,
+        protocol::BOARD_TASK_IMPORT,
+        json!({ "task": retry }),
+    );
+    assert!(duplicate.error.is_none(), "{:?}", duplicate.error);
+    let duplicate_snapshot = board_snapshot(duplicate);
+    assert_eq!(duplicate_snapshot.tasks.len(), 1);
+    assert_eq!(duplicate_snapshot.revision, revision);
+    board.shutdown();
+}
+
+#[test]
 fn todo_creation_allocates_a_worktree_and_dispatches_idempotently() {
     let project = temp_board_project("todo-auto");
     let git = |args: &[&str]| {
@@ -2880,6 +2926,10 @@ fn new_task(project_id: &str) -> BoardTask {
         id: "task-project-id".into(),
         project_id: project_id.into(),
         title: "项目路径校验".into(),
+        source_system: None,
+        source_task_id: None,
+        source_description: None,
+        source_url: None,
         status: BoardStatus::Todo,
         max_review_rounds: 1,
         review_round: 0,
@@ -2942,6 +2992,10 @@ fn board_rpc_runs_the_complete_state_machine_and_maps_stable_errors() {
         id: "task-1".into(),
         project_id: project_root.to_string_lossy().into_owned(),
         title: "完整评审闭环".into(),
+        source_system: None,
+        source_task_id: None,
+        source_description: None,
+        source_url: None,
         status: BoardStatus::Done,
         max_review_rounds: 2,
         review_round: 2,
@@ -3164,6 +3218,10 @@ fn board_changed_events_are_emitted_after_successful_mutations_only() {
         id: "task-event".into(),
         project_id: "project".into(),
         title: "事件".into(),
+        source_system: None,
+        source_task_id: None,
+        source_description: None,
+        source_url: None,
         status: BoardStatus::Todo,
         max_review_rounds: 1,
         review_round: 0,

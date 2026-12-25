@@ -49,6 +49,7 @@ function BoardDetailDrawer({
   ) => void;
   onClose: () => void;
 }) {
+  const [linkError, setLinkError] = useState<string | null>(null);
   const [form, setForm] = useState<FormKind>(null);
   const [attachPath, setAttachPath] = useState("");
   const [attachBranch, setAttachBranch] = useState("");
@@ -258,6 +259,37 @@ function BoardDetailDrawer({
       </header>
 
       <div className="board-detail-scroll">
+        {task.sourceSystem && task.sourceTaskId ? (
+          <section className="board-detail-section">
+            <div className="board-section-heading">
+              <h4>来源任务</h4>
+              <span>{task.sourceSystem}</span>
+            </div>
+            <p className="board-detail-source">{task.sourceTaskId}</p>
+            {task.sourceDescription ? (
+              <pre className="board-detail-source">
+                {task.sourceDescription}
+              </pre>
+            ) : null}
+            {task.sourceUrl ? (
+              <button
+                type="button"
+                className="ghost-button"
+                onClick={() => {
+                  const url = task.sourceUrl;
+                  if (!url) return;
+                  setLinkError(null);
+                  void import("@tauri-apps/api/core")
+                    .then(({ invoke }) => invoke("open_external_link", { url }))
+                    .catch((error: unknown) => setLinkError(String(error)));
+                }}
+              >
+                打开来源任务
+              </button>
+            ) : null}
+            {linkError ? <p role="alert">{linkError}</p> : null}
+          </section>
+        ) : null}
         <section className="board-detail-section">
           <div className="board-section-heading">
             <h4>Worktree</h4>

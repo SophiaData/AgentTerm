@@ -228,6 +228,63 @@ async function openTask() {
 }
 
 describe("BoardPanel", () => {
+  it("queries Teambition and opens the persisted task on import", async () => {
+    const remoteTask = {
+      sourceTaskId: "organization/project/task",
+      title: "来源任务标题",
+      description: "保留原始描述",
+    };
+    const importedTask = {
+      ...snapshot.tasks[0],
+      id: "persisted-task-id",
+      title: remoteTask.title,
+      sourceSystem: "teambition",
+      sourceTaskId: remoteTask.sourceTaskId,
+      sourceDescription: remoteTask.description,
+      status: "Todo",
+    };
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "query_teambition_tasks") {
+        return Promise.resolve({
+          projectId: "project",
+          projectName: "测试项目",
+          tasks: [remoteTask],
+          nextPageToken: null,
+        });
+      }
+      if (command === "board_import_task") {
+        return Promise.resolve({ ...snapshot, tasks: [importedTask] });
+      }
+      if (command === "workflow_snapshot")
+        return Promise.resolve(emptyWorkflowSnapshot);
+      return Promise.resolve(snapshot);
+    });
+    await openBoard();
+    fireEvent.click(screen.getByRole("button", { name: "导入外部任务" }));
+    fireEvent.change(screen.getByLabelText("Teambition 项目 ID"), {
+      target: { value: "project" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "查询未完成任务" }));
+    const selector = await screen.findByLabelText("测试项目 · 来源任务");
+    fireEvent.change(selector, { target: { value: remoteTask.sourceTaskId } });
+    expect(screen.getByText(remoteTask.description)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "导入所选任务" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("board_import_task", {
+        task: expect.objectContaining({
+          projectId: project.id,
+          sourceSystem: "teambition",
+          sourceTaskId: remoteTask.sourceTaskId,
+          sourceDescription: remoteTask.description,
+        }),
+      }),
+    );
+    const drawer = await screen.findByRole("dialog", {
+      name: "来源任务标题 任务详情",
+    });
+    expect(within(drawer).getByText(remoteTask.description)).toBeTruthy();
+  });
+
   it("renders compact cards and moves operations into the right detail drawer", async () => {
     const drawer = await openTask();
 

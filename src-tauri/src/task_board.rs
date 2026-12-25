@@ -154,6 +154,40 @@ pub fn board_create_task(
     )
 }
 
+#[tauri::command(async)]
+pub fn board_import_task(
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+    task: BoardTask,
+) -> Result<BoardSnapshot, String> {
+    let task = prepare_new_task(&projects, task, now_millis())?;
+    if task
+        .source_system
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .is_empty()
+        || task
+            .source_task_id
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .is_empty()
+    {
+        return Err("外部任务导入必须提供 sourceSystem 和 sourceTaskId".into());
+    }
+    if task
+        .source_url
+        .as_deref()
+        .is_some_and(|url| !crate::external_links::is_safe_external_url(url))
+    {
+        return Err("来源链接必须为有效的 HTTP(S) 链接".into());
+    }
+    board_call(
+        agentterm_core::protocol::BOARD_TASK_IMPORT,
+        serde_json::json!({ "task": task }),
+    )
+}
+
 fn prepare_new_task(
     projects: &crate::projects::ProjectStore,
     mut task: BoardTask,
@@ -606,6 +640,10 @@ mod tests {
             id: "task-1".into(),
             project_id: project_id.into(),
             title: "任务".into(),
+            source_system: None,
+            source_task_id: None,
+            source_description: None,
+            source_url: None,
             status: BoardStatus::Done,
             max_review_rounds: 3,
             review_round: 2,
