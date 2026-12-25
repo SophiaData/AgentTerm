@@ -27,13 +27,14 @@ use crate::rpc::{BoardService, WorkerKey, WorkerRole};
 
 mod approval_gate;
 mod checkpoint;
+pub(crate) use checkpoint::verify_snapshot;
 mod driver;
 mod rate_limit;
 mod review;
 mod worker;
 
 use approval_gate::*;
-use checkpoint::*;
+use checkpoint::{coder_checkpoint, git_text, reviewer_snapshot, short_hash};
 use driver::*;
 use rate_limit::*;
 use review::*;

@@ -266,6 +266,27 @@ impl BoardService {
         )
     }
 
+    pub(crate) fn record_checkpoint_verification(
+        &self,
+        run_id: String,
+        lease_epoch: u64,
+        commit_sha: String,
+    ) -> Result<(), RpcError> {
+        self.execute(
+            None,
+            ChangeKind::Workflow,
+            |_| Vec::new(),
+            move |repository| {
+                repository.record_checkpoint_verification(
+                    &run_id,
+                    lease_epoch,
+                    &commit_sha,
+                    now_millis(),
+                )
+            },
+        )
+    }
+
     pub(crate) fn record_reviewer_decision(
         &self,
         result: ReviewerResult,

@@ -254,7 +254,7 @@ fn interrupt_and_steer_terminates_worker_and_restarts_the_same_run() {
         if root.join("restarted.txt").is_file()
             && snapshot.runs.iter().any(|run| {
                 run.id == run_id
-                    && run.status == agentterm_core::automation::WorkflowRunStatus::Done
+                    && run.status == agentterm_core::automation::WorkflowRunStatus::WaitingApproval
             })
         {
             break;

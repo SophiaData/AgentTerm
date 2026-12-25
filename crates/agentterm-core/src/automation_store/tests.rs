@@ -915,6 +915,82 @@ fn request_changes_loops_then_pauses_at_max_loops() {
 }
 
 #[test]
+fn reviewer_approval_retains_task_until_verified_human_delivery() {
+    let fixture = Fixture::new("human-delivery");
+    let first = fixture.dispatch("daemon-a", 3, 1_000);
+    let coder = fixture.coder(&first.run.id, first.lease.lease_epoch, "verified", 1_100);
+    assert!(
+        fixture
+            .repository
+            .record_reviewer_decision(&ReviewerResult {
+                run_id: first.run.id.clone(),
+                lease_epoch: coder.lease.lease_epoch,
+                decision: crate::automation::ReviewDecision::Approve,
+                summary: "missing verification".into(),
+                now: 1_150,
+            })
+            .is_err()
+    );
+    fixture
+        .repository
+        .record_checkpoint_verification(
+            &first.run.id,
+            coder.lease.lease_epoch,
+            "commit-verified",
+            1_160,
+        )
+        .unwrap();
+    let review = fixture.review(
+        &first.run.id,
+        coder.lease.lease_epoch,
+        crate::automation::ReviewDecision::Approve,
+        1_200,
+    );
+    assert_eq!(review.run.status, WorkflowRunStatus::WaitingApproval);
+    let task_snapshot = fixture.repository.snapshot().unwrap();
+    let task = &task_snapshot.tasks[0];
+    assert_eq!(task.status, BoardStatus::InReview);
+    assert!(!task.human_approved);
+    assert!(
+        fixture
+            .repository
+            .human_finalize_done("task-1", 1_300)
+            .is_err()
+    );
+    assert!(
+        fixture
+            .repository
+            .human_finalize_checked("task-1", 1_300, Some((&first.run.id, "wrong")))
+            .is_err()
+    );
+    fixture
+        .repository
+        .recover_orphan_leases("daemon-restarted", 1_400, |_, _| true)
+        .unwrap();
+    let pending = fixture
+        .repository
+        .pending_managed_delivery("task-1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.2, "commit-verified");
+    assert_eq!(
+        fixture.repository.workflow_dispatch_counts("next").unwrap(),
+        (1, false)
+    );
+    fixture
+        .repository
+        .human_finalize_checked("task-1", 1_500, Some((&pending.0, &pending.2)))
+        .unwrap();
+    let snapshot = fixture.repository.snapshot().unwrap();
+    assert_eq!(snapshot.tasks[0].status, BoardStatus::Done);
+    assert!(snapshot.tasks[0].human_approved);
+    assert_eq!(
+        fixture.repository.workflow_dispatch_counts("next").unwrap(),
+        (0, false)
+    );
+}
+
+#[test]
 fn repeated_diff_sha_pauses_with_noop_circuit_breaker() {
     let fixture = Fixture::new("noop");
     let dispatch = fixture.dispatch("daemon-a", 5, 1_000);

@@ -61,7 +61,7 @@ fn coder_rate_limit_backoff_counts_attempts_and_clears_after_success() {
                exit /b 1\r\n\
              )\r\n\
              echo %AGENTTERM_LOOP_INDEX%>>progress.txt\r\n\
-             git add progress.txt\r\n\
+             git add progress.txt count.txt\r\n\
              git commit -m \"coder after 429\" >NUL\r\n",
         )
         .unwrap();
@@ -104,7 +104,7 @@ fn coder_rate_limit_backoff_counts_attempts_and_clears_after_success() {
                exit 1\n\
              fi\n\
              echo \"$AGENTTERM_LOOP_INDEX\" >> progress.txt\n\
-             git add progress.txt\n\
+             git add progress.txt count.txt\n\
              git commit -m \"coder after 429\" >/dev/null\n",
         )
         .unwrap();
@@ -195,7 +195,7 @@ fn coder_rate_limit_backoff_counts_attempts_and_clears_after_success() {
 
     assert_eq!(
         run.status,
-        agentterm_core::automation::WorkflowRunStatus::Done,
+        agentterm_core::automation::WorkflowRunStatus::WaitingApproval,
         "pause_reason={:?}",
         run.pause_reason
     );
@@ -349,7 +349,7 @@ fn first_coder_turn_rate_limit_retry_keeps_the_initial_instruction() {
                    exit /b 1\r\n\
                  )\r\n\
                  >>progress.txt echo %AGENTTERM_LOOP_INDEX%\r\n\
-                 git add progress.txt\r\n\
+                 git add progress.txt count.txt\r\n\
                  git commit -m \"coder after 429\" >NUL\r\n",
                 prompts = root.display()
             ),
@@ -404,7 +404,7 @@ fn first_coder_turn_rate_limit_retry_keeps_the_initial_instruction() {
                    exit 1\n\
                  fi\n\
                  echo \"$AGENTTERM_LOOP_INDEX\" >> progress.txt\n\
-                 git add progress.txt\n\
+                 git add progress.txt count.txt\n\
                  git commit -m \"coder after 429\" >/dev/null\n",
                 prompts = root.display()
             ),
@@ -549,7 +549,7 @@ fn first_coder_turn_rate_limit_retry_keeps_the_initial_instruction() {
 
     assert_eq!(
         run.status,
-        agentterm_core::automation::WorkflowRunStatus::Done,
+        agentterm_core::automation::WorkflowRunStatus::WaitingApproval,
         "pause_reason={:?}",
         run.pause_reason
     );

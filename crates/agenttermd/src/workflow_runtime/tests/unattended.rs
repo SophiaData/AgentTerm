@@ -237,10 +237,9 @@ fn high_risk_worker_command_waits_for_approval_and_resumes_after_decision() {
             .list_bot_comms(agentterm_core::automation::BotCommsQuery::default())
             .unwrap();
         if root.join("pushed.txt").is_file()
-            && snapshot
-                .runs
-                .iter()
-                .any(|run| run.status == agentterm_core::automation::WorkflowRunStatus::Done)
+            && snapshot.runs.iter().any(|run| {
+                run.status == agentterm_core::automation::WorkflowRunStatus::WaitingApproval
+            })
         {
             break;
         }

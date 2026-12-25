@@ -55,6 +55,11 @@ pub(crate) fn create_automation_schema(connection: &Connection) -> Result<(), Re
             created_at INTEGER NOT NULL,
             UNIQUE(run_id, loop_index, turn_index)
         );
+        CREATE TABLE IF NOT EXISTS checkpoint_verifications (
+            checkpoint_id TEXT PRIMARY KEY REFERENCES thread_checkpoints(checkpoint_id),
+            checker_version TEXT NOT NULL,
+            checked_at INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS bot_comms (
             comm_id TEXT PRIMARY KEY,
             run_id TEXT NOT NULL,

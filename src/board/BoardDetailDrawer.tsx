@@ -72,6 +72,10 @@ function BoardDetailDrawer({
     [task, worktrees, attempts],
   );
 
+  const managedApproval = [...events]
+    .reverse()
+    .find((event) => event.kind === "ManagedReviewerApproved");
+
   const handleKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLElement>) => {
       if (
@@ -555,7 +559,7 @@ function BoardDetailDrawer({
               </p>
             )
           ) : null}
-          {showReviewerActions ? (
+          {showReviewerActions && !managedApproval ? (
             <div className="board-review-actions">
               <button
                 type="button"
@@ -598,6 +602,9 @@ function BoardDetailDrawer({
                 Reviewer 打回
               </button>
             </div>
+          ) : null}
+          {managedApproval && !task.humanApproved ? (
+            <p className="board-detail-source">{managedApproval.payload}</p>
           ) : null}
           {needsHumanAction ? (
             <button

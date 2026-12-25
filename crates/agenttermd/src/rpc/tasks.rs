@@ -379,9 +379,25 @@ pub(super) fn human_finalize(
     board: &BoardService,
 ) -> Result<BoardSnapshot, RpcError> {
     let params: HumanFinalizeParams = parse_params(params)?;
-    board.mutate(params.expected_revision, move |repository| {
-        repository.human_finalize_done(&params.task_id, now_millis())
-    })?;
+    board.execute(
+        params.expected_revision,
+        ChangeKind::Workflow,
+        |_| Vec::new(),
+        move |repository| {
+            let delivery = repository.pending_managed_delivery(&params.task_id)?;
+            if let Some((run_id, path, commit_sha)) = delivery {
+                crate::workflow_runtime::verify_snapshot(Path::new(&path), &commit_sha)
+                    .map_err(RepositoryError::Conflict)?;
+                repository.human_finalize_checked(
+                    &params.task_id,
+                    now_millis(),
+                    Some((&run_id, &commit_sha)),
+                )
+            } else {
+                repository.human_finalize_done(&params.task_id, now_millis())
+            }
+        },
+    )?;
     board.snapshot()
 }
 

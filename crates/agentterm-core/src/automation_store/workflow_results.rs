@@ -11,7 +11,7 @@ use crate::automation::{
     BotComm, BotCommDeliveryStatus, BotCommEdgeType, CoderResult, LeaseOwnerRole, ReviewerResult,
     ThreadCheckpoint, WorkflowRunStatus, WorkflowTransitionResult,
 };
-use crate::repository::{RepositoryError, SqliteBoardRepository};
+use crate::repository::{RepositoryError, SqliteBoardRepository, TaskEvent, insert_event_tx};
 use rusqlite::params;
 
 impl SqliteBoardRepository {
@@ -87,7 +87,11 @@ impl SqliteBoardRepository {
                 checkpoint.created_at,
             ],
         )?;
-        let circuit = circuit_reason(&run, result.now);
+        let circuit = if result.exit_code != 0 {
+            Some("CODER_NONZERO_EXIT".into())
+        } else {
+            circuit_reason(&run, result.now)
+        };
         if let Some(reason) = circuit {
             run.status = WorkflowRunStatus::Paused;
             run.pause_reason = Some(reason.clone());
@@ -141,6 +145,7 @@ impl SqliteBoardRepository {
                 payload_json: serde_json::json!({
                     "kind": "review_request",
                     "checkpoint": checkpoint.git_ref,
+                    "commitSha": result.commit_sha,
                     "diffSha": result.diff_sha,
                     "exitCode": result.exit_code,
                     "stderrTail": result.stderr_tail
@@ -187,6 +192,43 @@ impl SqliteBoardRepository {
         })
     }
 
+    /// Called by the native runtime only after deterministic Git verification.
+    pub fn record_checkpoint_verification(
+        &self,
+        run_id: &str,
+        epoch: u64,
+        commit_sha: &str,
+        now: u64,
+    ) -> Result<(), RepositoryError> {
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let run = read_run(&tx, run_id)?
+            .ok_or_else(|| RepositoryError::NotFound("工作流不存在".into()))?;
+        ensure_run_running(&run, "记录检查证据")?;
+        let worktree_id = run
+            .worktree_id
+            .as_deref()
+            .ok_or_else(|| RepositoryError::Invalid("缺少 Worktree".into()))?;
+        validate_lease(
+            &tx,
+            worktree_id,
+            run_id,
+            epoch,
+            now,
+            Some(LeaseOwnerRole::ReviewerSnapshot),
+        )?;
+        let checkpoint_id: String = tx.query_row(
+            "SELECT checkpoint_id FROM thread_checkpoints WHERE run_id = ?1 AND loop_index = ?2 AND commit_sha = ?3 AND turn_index = ?4",
+            params![run_id, run.current_loop, commit_sha, run.current_turns], |row| row.get(0),
+        )?;
+        let inserted = tx.execute("INSERT OR IGNORE INTO checkpoint_verifications(checkpoint_id, checker_version, checked_at) VALUES (?1, 'git-checkpoint-v1', ?2)", params![checkpoint_id, now])?;
+        if inserted != 0 {
+            bump_revision(&tx)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn record_reviewer_decision(
         &self,
         result: &ReviewerResult,
@@ -214,10 +256,22 @@ impl SqliteBoardRepository {
         let mut circuit_breaker = None;
         match result.decision {
             crate::automation::ReviewDecision::Approve => {
-                run.status = WorkflowRunStatus::Done;
-                run.pause_reason = None;
+                let commit_sha: String = tx.query_row(
+                    "SELECT cp.commit_sha FROM thread_checkpoints cp JOIN checkpoint_verifications v ON cp.checkpoint_id = v.checkpoint_id AND v.checker_version = 'git-checkpoint-v1' WHERE cp.run_id = ?1 AND cp.loop_index = ?2 AND cp.turn_index = ?3",
+                    params![run.id, run.current_loop, run.current_turns], |row| row.get(0),
+                )?;
+                // Reviewer approval is a checkpoint, not final task delivery.
+                run.status = WorkflowRunStatus::WaitingApproval;
+                run.pause_reason = Some("REVIEW_APPROVED_AWAITING_HUMAN".into());
                 run.updated_at = result.now;
                 update_run(&tx, &run)?;
+                tx.execute("UPDATE tasks SET status = 'InReview', human_approved = 0, updated_at = ?2 WHERE id = ?1", params![run.task_id, result.now])?;
+                insert_event_tx(&tx, &TaskEvent {
+                    id: None, task_id: run.task_id.clone(), worktree_id: Some(worktree_id.clone()), attempt_id: None,
+                    kind: "ManagedReviewerApproved".into(),
+                    payload: serde_json::json!({"runId": run.id, "commitSha": commit_sha, "summary": result.summary, "checkerVersion": "git-checkpoint-v1"}).to_string(),
+                    created_at: result.now,
+                })?;
                 let comm = insert_bot_comm(
                     &tx,
                     system_comm(
@@ -226,6 +280,7 @@ impl SqliteBoardRepository {
                         &format!("approved:{}:{}", run.id, run.current_loop),
                         serde_json::json!({
                             "kind": "review_approved",
+                            "commitSha": commit_sha,
                             "summary": result.summary
                         }),
                         result.now,
@@ -233,11 +288,13 @@ impl SqliteBoardRepository {
                 )?
                 .0;
                 comms.push(comm);
-                tx.execute(
-                    "DELETE FROM worktree_leases
-                     WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3",
-                    params![worktree_id, run.id, lease.lease_epoch],
-                )?;
+                lease.lease_epoch = lease.lease_epoch.saturating_add(1);
+                lease.owner_role = LeaseOwnerRole::Human;
+                lease.child_pid = None;
+                lease.child_start_ts = None;
+                lease.heartbeat_at = result.now;
+                lease.expires_at = result.now.saturating_add(30_000);
+                replace_lease(&tx, &lease)?;
             }
             crate::automation::ReviewDecision::BlockedNeedsHuman => {
                 run.status = WorkflowRunStatus::WaitingApproval;
