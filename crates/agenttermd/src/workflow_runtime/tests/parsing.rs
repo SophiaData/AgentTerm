@@ -177,20 +177,23 @@ fn persisted_cli_roles_select_the_real_coder_and_reviewer_commands() {
         false,
     );
     assert!(coder.stdin_prompt.is_some());
-    assert!(coder
-        .command
-        .get_program()
-        .to_string_lossy()
-        .to_ascii_lowercase()
-        .contains("codex"));
+    assert!(
+        coder
+            .command
+            .get_program()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .contains("codex")
+    );
     let coder_args = coder.command.get_args().collect::<Vec<_>>();
     assert!(coder_args.windows(2).any(|pair| {
-        pair[0] == std::ffi::OsStr::new("exec")
-            && pair[1] == std::ffi::OsStr::new("--full-auto")
+        pair[0] == std::ffi::OsStr::new("exec") && pair[1] == std::ffi::OsStr::new("--full-auto")
     }));
-    assert!(coder_args
-        .last()
-        .is_some_and(|arg| *arg == std::ffi::OsStr::new("-")));
+    assert!(
+        coder_args
+            .last()
+            .is_some_and(|arg| *arg == std::ffi::OsStr::new("-"))
+    );
 
     let reviewer = crate::workflow_runtime::worker::role_command(
         "reviewer",
@@ -202,13 +205,14 @@ fn persisted_cli_roles_select_the_real_coder_and_reviewer_commands() {
         true,
     );
     assert!(reviewer.stdin_prompt.is_some());
-    assert!(reviewer
-        .command
-        .get_program()
-        .to_string_lossy()
-        .to_string_lossy()
-        .to_ascii_lowercase()
-        .contains("claude"));
+    assert!(
+        reviewer
+            .command
+            .get_program()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .contains("claude")
+    );
     let reviewer_args = reviewer.command.get_args().collect::<Vec<_>>();
     assert!(reviewer_args.windows(2).any(|pair| {
         pair[0] == std::ffi::OsStr::new("--permission-mode")
