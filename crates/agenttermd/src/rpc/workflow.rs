@@ -266,6 +266,38 @@ impl BoardService {
         )
     }
 
+    pub(crate) fn verification_argv(&self, run_id: String) -> Result<Vec<String>, RpcError> {
+        self.execute(
+            None,
+            ChangeKind::None,
+            |_| Vec::new(),
+            move |repository| repository.workflow_verification_argv(&run_id),
+        )
+    }
+
+    pub(crate) fn record_project_check(
+        &self,
+        run_id: String,
+        epoch: u64,
+        commit_sha: String,
+        exit_code: i32,
+    ) -> Result<(), RpcError> {
+        self.execute(
+            None,
+            ChangeKind::Workflow,
+            |_| Vec::new(),
+            move |repository| {
+                repository.record_project_check(
+                    &run_id,
+                    epoch,
+                    &commit_sha,
+                    exit_code,
+                    now_millis(),
+                )
+            },
+        )
+    }
+
     pub(crate) fn record_checkpoint_verification(
         &self,
         run_id: String,

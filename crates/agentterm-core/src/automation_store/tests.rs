@@ -85,6 +85,7 @@ impl Fixture {
                     ..Default::default()
                 },
                 initial_instruction: None,
+                verification_argv: Vec::new(),
                 child_pid: None,
                 child_start_ts: None,
                 now,
@@ -507,6 +508,7 @@ fn max_loops_is_bounded_for_server_dispatch() {
                     ..Default::default()
                 },
                 initial_instruction: None,
+                verification_argv: Vec::new(),
                 child_pid: None,
                 child_start_ts: None,
                 now: 1_000,
@@ -532,6 +534,7 @@ fn dispatch_hard_limits_bound_turns_and_wall_time() {
                 max_wall_secs,
             },
             initial_instruction: None,
+            verification_argv: Vec::new(),
             child_pid: None,
             child_start_ts: None,
             now: 1_000,
@@ -567,6 +570,7 @@ fn dispatch_carries_a_trimmed_initial_instruction_only_when_present() {
             daemon_instance_id: "daemon-a".into(),
             budgets: crate::automation::WorkflowBudgets::default(),
             initial_instruction: Some("  只修改测试并汇报  ".into()),
+            verification_argv: Vec::new(),
             child_pid: None,
             child_start_ts: None,
             now: 1_000,
@@ -587,6 +591,7 @@ fn dispatch_carries_a_trimmed_initial_instruction_only_when_present() {
             daemon_instance_id: "daemon-a".into(),
             budgets: crate::automation::WorkflowBudgets::default(),
             initial_instruction: Some("   ".into()),
+            verification_argv: Vec::new(),
             child_pid: None,
             child_start_ts: None,
             now: 1_000,
@@ -608,6 +613,7 @@ fn dispatch_carries_a_trimmed_initial_instruction_only_when_present() {
             initial_instruction: Some(
                 "x".repeat(crate::automation::MAX_INITIAL_INSTRUCTION_CHARS + 1),
             ),
+            verification_argv: Vec::new(),
             child_pid: None,
             child_start_ts: None,
             now: 1_000,
@@ -991,6 +997,118 @@ fn reviewer_approval_retains_task_until_verified_human_delivery() {
 }
 
 #[test]
+fn requested_script_result_is_bound_to_exact_checkpoint_and_blocks_approval_on_failure() {
+    let fixture = Fixture::new("project-check");
+    let mut request = capped_dispatch("scripted", 1_000);
+    request.verification_argv = vec!["python".into(), "scripts/check.py".into()];
+    let dispatched = fixture
+        .repository
+        .dispatch_workflow_with_limit(&request, 1)
+        .unwrap();
+    assert_eq!(
+        fixture
+            .repository
+            .workflow_verification_argv(&dispatched.run.id)
+            .unwrap(),
+        request.verification_argv
+    );
+    let mut changed = request.clone();
+    changed.verification_argv.push("--different".into());
+    assert!(matches!(
+        fixture.repository.dispatch_workflow_with_limit(&changed, 1),
+        Err(RepositoryError::Conflict(_))
+    ));
+    let coder = fixture.coder(
+        &dispatched.run.id,
+        dispatched.lease.lease_epoch,
+        "first",
+        1_100,
+    );
+    assert!(
+        fixture
+            .repository
+            .record_checkpoint_verification(
+                &dispatched.run.id,
+                coder.lease.lease_epoch,
+                "commit-first",
+                1_200
+            )
+            .is_err()
+    );
+    fixture
+        .repository
+        .record_project_check(
+            &dispatched.run.id,
+            coder.lease.lease_epoch,
+            "commit-first",
+            1,
+            1_300,
+        )
+        .unwrap();
+    assert!(
+        fixture
+            .repository
+            .record_checkpoint_verification(
+                &dispatched.run.id,
+                coder.lease.lease_epoch,
+                "commit-first",
+                1_400
+            )
+            .is_err()
+    );
+    let reviewed = fixture.review(
+        &dispatched.run.id,
+        coder.lease.lease_epoch,
+        crate::automation::ReviewDecision::RequestChanges,
+        1_500,
+    );
+    let next = fixture.coder(
+        &dispatched.run.id,
+        reviewed.lease.lease_epoch,
+        "second",
+        1_600,
+    );
+    assert!(
+        fixture
+            .repository
+            .record_project_check(
+                &dispatched.run.id,
+                next.lease.lease_epoch,
+                "commit-first",
+                0,
+                1_700
+            )
+            .is_err()
+    );
+    fixture
+        .repository
+        .record_project_check(
+            &dispatched.run.id,
+            next.lease.lease_epoch,
+            "commit-second",
+            0,
+            1_800,
+        )
+        .unwrap();
+    fixture
+        .repository
+        .record_checkpoint_verification(
+            &dispatched.run.id,
+            next.lease.lease_epoch,
+            "commit-second",
+            1_900,
+        )
+        .unwrap();
+    let approved = fixture.review(
+        &dispatched.run.id,
+        next.lease.lease_epoch,
+        crate::automation::ReviewDecision::Approve,
+        2_000,
+    );
+    assert_eq!(approved.run.status, WorkflowRunStatus::WaitingApproval);
+}
+
+#[test]
 fn repeated_diff_sha_pauses_with_noop_circuit_breaker() {
     let fixture = Fixture::new("noop");
     let dispatch = fixture.dispatch("daemon-a", 5, 1_000);
@@ -1204,6 +1322,7 @@ fn wall_budget_is_checked_before_dispatching_the_next_coder_loop() {
                 max_wall_secs: 10,
             },
             initial_instruction: None,
+            verification_argv: Vec::new(),
             child_pid: None,
             child_start_ts: None,
             now: 1_000,
@@ -1515,6 +1634,7 @@ fn thread_handoff_list_applies_project_scope_before_sql_limit() {
             daemon_instance_id: "daemon-a".into(),
             budgets: crate::automation::WorkflowBudgets::default(),
             initial_instruction: None,
+            verification_argv: Vec::new(),
             child_pid: None,
             child_start_ts: None,
             now: 3_000,
@@ -1962,6 +2082,7 @@ fn bot_comms_queries_filter_runs_by_status_worktree_and_window() {
                 daemon_instance_id: "daemon-a".into(),
                 budgets: crate::automation::WorkflowBudgets::default(),
                 initial_instruction: None,
+                verification_argv: Vec::new(),
                 child_pid: None,
                 child_start_ts: None,
                 now,
@@ -2124,6 +2245,7 @@ fn capped_dispatch(issue_id: &str, now: u64) -> WorkflowDispatch {
         daemon_instance_id: "daemon-a".into(),
         budgets: crate::automation::WorkflowBudgets::default(),
         initial_instruction: None,
+        verification_argv: Vec::new(),
         child_pid: None,
         child_start_ts: None,
         now,

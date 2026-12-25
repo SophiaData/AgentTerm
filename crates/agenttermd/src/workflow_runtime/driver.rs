@@ -345,6 +345,7 @@ fn run_reviewer_loop(
         outputs: Vec::new(),
         stderr: Vec::new(),
     };
+    run_project_check(context, &snapshot, loop_index, lease_epoch, commit_sha)?;
     let mut repair_attempts = 0_u32;
     let mut reviewer_rate_limit_attempts = 0_u32;
     loop {

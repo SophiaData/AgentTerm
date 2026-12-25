@@ -188,6 +188,9 @@ pub struct WorkflowDispatch {
     /// uses it instead of impersonating a human interjection after dispatch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_instruction: Option<String>,
+    /// Exact argv authorized by the dispatcher for this run.
+    #[serde(default)]
+    pub verification_argv: Vec<String>,
     #[serde(default)]
     pub child_pid: Option<u32>,
     #[serde(default)]

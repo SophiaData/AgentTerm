@@ -57,6 +57,19 @@ impl SqliteBoardRepository {
                 "max_loops 必须在 1 到 12 之间，max_turns 必须在 1 到 {MAX_TURNS_HARD_LIMIT} 之间，max_wall_secs 必须在 1 到 {MAX_WALL_SECS_HARD_LIMIT} 之间"
             )));
         }
+        if request.verification_argv.len() > 32
+            || request
+                .verification_argv
+                .iter()
+                .any(|arg| arg.len() > 2048 || arg.contains('\0'))
+            || request
+                .verification_argv
+                .first()
+                .is_some_and(|arg| arg.trim().is_empty())
+        {
+            return Err(RepositoryError::Invalid("验收命令参数无效".into()));
+        }
+        let verification_json = serde_json::to_string(&request.verification_argv)?;
         let initial_instruction = request
             .initial_instruction
             .as_deref()
@@ -77,6 +90,18 @@ impl SqliteBoardRepository {
             {
                 return Err(RepositoryError::Conflict(
                     "活跃事项已绑定不同任务或 Worktree".into(),
+                ));
+            }
+            let previous: Option<String> = tx
+                .query_row(
+                    "SELECT argv_json FROM workflow_verification_commands WHERE run_id = ?1",
+                    params![existing.id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if previous.as_deref().unwrap_or("[]") != verification_json {
+                return Err(RepositoryError::Conflict(
+                    "活跃运行的验收命令已经绑定".into(),
                 ));
             }
             if existing.pause_reason.as_deref() == Some("REVIEW_APPROVED_AWAITING_HUMAN") {
@@ -139,6 +164,12 @@ impl SqliteBoardRepository {
                 request.now,
             ],
         )?;
+        if !request.verification_argv.is_empty() {
+            tx.execute(
+                "INSERT INTO workflow_verification_commands(run_id, argv_json) VALUES (?1, ?2)",
+                params![run_id, verification_json],
+            )?;
+        }
         let lease = upsert_lease(
             &tx,
             &WorktreeLeaseRequest {

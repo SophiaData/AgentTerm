@@ -230,6 +230,7 @@ pub(super) fn auto_dispatch_todo(board: &BoardService, task: &BoardTask, daemon_
         daemon_instance_id: daemon_id.to_owned(),
         budgets: Default::default(),
         initial_instruction: None,
+        verification_argv: Vec::new(),
         child_pid: None,
         child_start_ts: None,
         now: now_millis(),

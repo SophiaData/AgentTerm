@@ -514,6 +514,7 @@ fn first_coder_turn_rate_limit_retry_keeps_the_initial_instruction() {
                     "worktreeId": "worktree-instruction-retry",
                     "budgets": { "maxLoops": 3, "maxTurns": 4, "maxWallSecs": 120 },
                     "initialInstruction": instruction,
+                    "verificationArgv": ["git", "log", "-1", "--format=%H"],
                     "now": now
                 }
             }),
@@ -537,6 +538,16 @@ fn first_coder_turn_rate_limit_retry_keeps_the_initial_instruction() {
         assert!(Instant::now() < deadline, "{snapshot:?}");
         thread::sleep(Duration::from_millis(50));
     };
+    let evidence = board.snapshot().unwrap();
+    assert_eq!(
+        evidence
+            .task_events
+            .iter()
+            .filter(|event| event.kind == "ProjectVerification"
+                && event.payload.contains("\"exitCode\":0"))
+            .count(),
+        2
+    );
     board.shutdown();
     let prompts: Vec<String> = (1..=3)
         .map(|index| {

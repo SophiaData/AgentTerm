@@ -17,6 +17,7 @@ export default function WorkflowWorkspaceView({
     selectedTaskId,
     selectedWorktreeId,
     maxLoopsInput,
+    verificationCommand,
     loading,
     busy,
     policyBusy,
@@ -39,6 +40,7 @@ export default function WorkflowWorkspaceView({
     setSelectedTaskId,
     setSelectedWorktreeId,
     setMaxLoopsInput,
+    setVerificationCommand,
   } = model;
 
   return (
@@ -152,6 +154,17 @@ export default function WorkflowWorkspaceView({
                             String(clampMaxLoopsDraft(maxLoopsInput)),
                           )
                         }
+                      />
+                    </label>
+                    <label>
+                      <span>验收命令（可选 JSON 参数数组）</span>
+                      <input
+                        value={verificationCommand}
+                        disabled={busy}
+                        onChange={(event) =>
+                          setVerificationCommand(event.target.value)
+                        }
+                        placeholder='["python","scripts/check.py"]'
                       />
                     </label>
                     <button

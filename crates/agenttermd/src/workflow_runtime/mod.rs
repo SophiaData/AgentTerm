@@ -31,6 +31,7 @@ pub(crate) use checkpoint::verify_snapshot;
 mod driver;
 mod rate_limit;
 mod review;
+mod verification;
 mod worker;
 
 use approval_gate::*;
@@ -38,6 +39,7 @@ use checkpoint::{coder_checkpoint, git_text, reviewer_snapshot, short_hash};
 use driver::*;
 use rate_limit::*;
 use review::*;
+use verification::run_project_check;
 use worker::*;
 
 const REVIEW_OUTPUT_LIMIT: u64 = 64 * 1024;
