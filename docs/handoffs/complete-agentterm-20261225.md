@@ -36,3 +36,4 @@
 - 未完成：第五批 CI、真实双 CLI 接力、恢复、只读数据任务、建模产物、双平台桌面及其余 PRD 验收。
 - 唯一下一步：先收口本批 CI，再验证真实 Codex/Claude 接力与崩溃/重启/迟到结果恢复。
 - CI 记录：提交 `3e798d0` 的 GitHub Actions run `51773445621` 中 macOS quality 已通过，frontend 因既有 `AcpComposer.test.tsx` 的发送按钮异步竞态失败，Windows 尚在运行。已将该测试改为等待“发送”按钮恢复后再点击，待新提交复跑三端质量门。
+- CI 修复：run `51774090435` 的 frontend、Windows Rust 已通过，macOS 因既有 `sessions::tests::output_events_in_separate_windows_are_emitted_separately` 的 40ms 时序余量失败。测试已将间隔扩大到 200ms，只改变测试确定性，不改变产品合并窗口。

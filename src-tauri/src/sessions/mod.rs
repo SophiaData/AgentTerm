@@ -2534,7 +2534,9 @@ mod tests {
                 end_offset: 5,
             })
             .unwrap();
-            std::thread::sleep(Duration::from_millis(40));
+            // Leave enough margin for a busy macOS runner before the
+            // coalescer receives the first item and starts its 16 ms window.
+            std::thread::sleep(Duration::from_millis(200));
             tx.send(super::SessionOutput {
                 data: "second".to_string(),
                 end_offset: 11,
