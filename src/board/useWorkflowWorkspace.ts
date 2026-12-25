@@ -62,6 +62,7 @@ export function useWorkflowWorkspace({
     null,
   );
   const [maxLoopsInput, setMaxLoopsInput] = useState("3");
+  const [verificationCommand, setVerificationCommand] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [policyBusy, setPolicyBusy] = useState<string | null>(null);
@@ -418,6 +419,26 @@ export function useWorkflowWorkspace({
 
   async function dispatchWorkflow() {
     if (!selectedTask || busy) return;
+    let verificationArgv: string[] = [];
+    if (verificationCommand.trim()) {
+      try {
+        const parsed: unknown = JSON.parse(verificationCommand);
+        if (
+          !Array.isArray(parsed) ||
+          !parsed.length ||
+          !parsed.every((arg) => typeof arg === "string") ||
+          !parsed[0].trim()
+        ) {
+          throw new Error("invalid argv");
+        }
+        verificationArgv = parsed;
+      } catch {
+        setError(
+          '验收命令需要 JSON 字符串数组，例如 ["python","scripts/check.py"]',
+        );
+        return;
+      }
+    }
     const maxLoops = clampMaxLoopsDraft(maxLoopsInput);
     setMaxLoopsInput(String(maxLoops));
     setBusy(true);
@@ -430,6 +451,7 @@ export function useWorkflowWorkspace({
           taskId: selectedTask.id,
           worktreeId: selectedWorktreeId ?? "",
           budgets: { maxLoops },
+          ...(verificationArgv.length ? { verificationArgv } : {}),
         },
       });
       if (!guard.active) return;
@@ -545,6 +567,7 @@ export function useWorkflowWorkspace({
     selectedTaskId,
     selectedWorktreeId,
     maxLoopsInput,
+    verificationCommand,
     loading,
     busy,
     policyBusy,
@@ -567,6 +590,7 @@ export function useWorkflowWorkspace({
     setSelectedTaskId,
     setSelectedWorktreeId,
     setMaxLoopsInput,
+    setVerificationCommand,
   };
 }
 

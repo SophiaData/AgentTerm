@@ -12,7 +12,7 @@ use crate::automation::{
     ThreadCheckpoint, WorkflowRunStatus, WorkflowTransitionResult,
 };
 use crate::repository::{RepositoryError, SqliteBoardRepository, TaskEvent, insert_event_tx};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 impl SqliteBoardRepository {
     pub fn record_coder_result(
@@ -192,6 +192,61 @@ impl SqliteBoardRepository {
         })
     }
 
+    pub fn workflow_verification_argv(&self, run_id: &str) -> Result<Vec<String>, RepositoryError> {
+        let connection = self.connection_guard()?;
+        let json: Option<String> = connection
+            .query_row(
+                "SELECT argv_json FROM workflow_verification_commands WHERE run_id = ?1",
+                params![run_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(serde_json::from_str(json.as_deref().unwrap_or("[]"))?)
+    }
+
+    pub fn record_project_check(
+        &self,
+        run_id: &str,
+        epoch: u64,
+        commit_sha: &str,
+        exit_code: i32,
+        now: u64,
+    ) -> Result<(), RepositoryError> {
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let run = read_run(&tx, run_id)?
+            .ok_or_else(|| RepositoryError::NotFound("工作流不存在".into()))?;
+        ensure_run_running(&run, "记录项目验收")?;
+        let worktree_id = run
+            .worktree_id
+            .as_deref()
+            .ok_or_else(|| RepositoryError::Invalid("缺少 Worktree".into()))?;
+        validate_lease(
+            &tx,
+            worktree_id,
+            run_id,
+            epoch,
+            now,
+            Some(LeaseOwnerRole::ReviewerSnapshot),
+        )?;
+        let checkpoint_id: String = tx.query_row("SELECT checkpoint_id FROM thread_checkpoints WHERE run_id = ?1 AND commit_sha = ?2 AND turn_index = ?3", params![run_id, commit_sha, run.current_turns], |row| row.get(0))?;
+        let argv_json: String = tx.query_row(
+            "SELECT argv_json FROM workflow_verification_commands WHERE run_id = ?1",
+            params![run_id],
+            |row| row.get(0),
+        )?;
+        tx.execute("INSERT INTO project_check_results(checkpoint_id, argv_json, exit_code, checked_at) VALUES (?1, ?2, ?3, ?4)", params![checkpoint_id, argv_json, exit_code, now])?;
+        insert_event_tx(&tx, &TaskEvent {
+            id: None, task_id: run.task_id.clone(), worktree_id: run.worktree_id.clone(), attempt_id: None,
+            kind: "ProjectVerification".into(),
+            payload: serde_json::json!({"runId": run_id, "commitSha": commit_sha, "exitCode": exit_code, "passed": exit_code == 0}).to_string(),
+            created_at: now,
+        })?;
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Called by the native runtime only after deterministic Git verification.
     pub fn record_checkpoint_verification(
         &self,
@@ -221,6 +276,10 @@ impl SqliteBoardRepository {
             "SELECT checkpoint_id FROM thread_checkpoints WHERE run_id = ?1 AND loop_index = ?2 AND commit_sha = ?3 AND turn_index = ?4",
             params![run_id, run.current_loop, commit_sha, run.current_turns], |row| row.get(0),
         )?;
+        let missing_requested_check: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM workflow_verification_commands c WHERE c.run_id = ?1 AND NOT EXISTS(SELECT 1 FROM project_check_results r WHERE r.checkpoint_id = ?2 AND r.exit_code = 0 AND r.argv_json = c.argv_json))", params![run_id, checkpoint_id], |row| row.get(0))?;
+        if missing_requested_check {
+            return Err(RepositoryError::HumanApprovalRequired);
+        }
         let inserted = tx.execute("INSERT OR IGNORE INTO checkpoint_verifications(checkpoint_id, checker_version, checked_at) VALUES (?1, 'git-checkpoint-v1', ?2)", params![checkpoint_id, now])?;
         if inserted != 0 {
             bump_revision(&tx)?;

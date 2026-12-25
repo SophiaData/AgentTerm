@@ -1,0 +1,90 @@
+//! Explicitly authorized deterministic project commands, executed in the
+//! detached checkpoint snapshot before the independent Reviewer starts.
+use super::*;
+
+pub(super) fn run_project_check(
+    context: &RunContext,
+    snapshot: &Path,
+    loop_index: u32,
+    epoch: u64,
+    commit_sha: &str,
+) -> Result<(), String> {
+    let argv = context
+        .service
+        .verification_argv(context.run_id.clone())
+        .map_err(|error| error.code)?;
+    let Some((program, args)) = argv.split_first() else {
+        return Ok(());
+    };
+    let requested = Path::new(program);
+    if high_risk_action_type(&argv.join(" ")).is_some() {
+        return Err("VERIFICATION_HIGH_RISK_COMMAND".into());
+    }
+    // The program must be a native executable on Windows. Shell-script
+    // execution is explicit (e.g. python script.py), never inferred from text.
+    let binary = if requested.is_absolute() && requested.is_file() {
+        requested.to_path_buf()
+    } else if requested.components().count() == 1 {
+        resolve_on_path(&OsString::from(program)).ok_or("VERIFICATION_PROGRAM_UNAVAILABLE")?
+    } else {
+        return Err("VERIFICATION_PROGRAM_UNAVAILABLE".into());
+    };
+    #[cfg(windows)]
+    if !binary
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        return Err("VERIFICATION_NATIVE_EXECUTABLE_REQUIRED".into());
+    }
+    context
+        .service
+        .assert_running_worktree_lease(context.worktree_id.clone(), context.run_id.clone(), epoch)
+        .map_err(|error| error.code)?;
+    let binary = binary
+        .canonicalize()
+        .map_err(|_| "VERIFICATION_PROGRAM_UNAVAILABLE")?;
+    let mut command = Command::new(binary);
+    command
+        .args(args)
+        .current_dir(snapshot)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    apply_unattended_env_sanitization(&mut command);
+    let child = ManagedChild::spawn(&mut command).map_err(|_| "VERIFICATION_START_FAILED")?;
+    context
+        .service
+        .attach_lease_child(
+            context.worktree_id.clone(),
+            context.run_id.clone(),
+            epoch,
+            child.pid(),
+            child.start_ts(),
+        )
+        .map_err(|error| error.code)?;
+    let child = Arc::new(Mutex::new(child));
+    let key = worker_key(context, loop_index, epoch, WorkerRole::Verifier);
+    context
+        .service
+        .register_worker(key.clone(), Arc::clone(&child));
+    let deadline = context
+        .started_at
+        .saturating_add(context.max_wall_secs.saturating_mul(1_000));
+    let status = match wait_worker(&context.service, &key, &child, deadline, None) {
+        WorkerWait::Exited(status) => status,
+        WorkerWait::Stopping => return Err("VERIFICATION_INTERRUPTED".into()),
+        WorkerWait::TimedOut => return Err("VERIFICATION_TIMEOUT".into()),
+        WorkerWait::ApprovalRequested => return Err("VERIFICATION_APPROVAL_REQUESTED".into()),
+    };
+    drop(child);
+    let code = status.code().unwrap_or(-1);
+    context
+        .service
+        .record_project_check(context.run_id.clone(), epoch, commit_sha.to_owned(), code)
+        .map_err(|error| error.code)?;
+    if !status.success() {
+        return Err("PROJECT_VERIFICATION_FAILED".into());
+    }
+    verify_snapshot(snapshot, commit_sha)?;
+    Ok(())
+}
