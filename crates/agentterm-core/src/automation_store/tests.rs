@@ -2410,6 +2410,68 @@ fn capped_dispatch_keeps_slot_for_approval_and_unconfirmed_stop() {
 }
 
 #[test]
+fn workflow_queue_persists_and_only_promotes_the_first_bound_request() {
+    let fixture = Fixture::new("workflow-fifo");
+    let mut other = fixture.repository.snapshot().unwrap().tasks[0].clone();
+    other.id = "task-2".into();
+    fixture.repository.create_task(&other).unwrap();
+    fixture
+        .repository
+        .attach_worktree(&WorktreeRecord {
+            id: "worktree-2".into(),
+            task_id: other.id.clone(),
+            path: "/tmp/w2".into(),
+            branch: "second".into(),
+            archived: false,
+            writer_lease_id: None,
+        })
+        .unwrap();
+    let first = capped_dispatch("first", 1_000);
+    let mut second = capped_dispatch("second", 1_100);
+    second.task_id = other.id;
+    second.worktree_id = "worktree-2".into();
+    assert_eq!(
+        fixture.repository.enqueue_workflow(&first).unwrap().len(),
+        1
+    );
+    assert_eq!(
+        fixture.repository.enqueue_workflow(&first).unwrap().len(),
+        1
+    );
+    fixture.repository.enqueue_workflow(&second).unwrap();
+    let mut same_issue = second.clone();
+    same_issue.task_id = "task-1".into();
+    assert!(matches!(
+        fixture.repository.enqueue_workflow(&same_issue),
+        Err(RepositoryError::Conflict(_))
+    ));
+    let reopened = SqliteBoardRepository::open(fixture.repository.path()).unwrap();
+    assert_eq!(reopened.workflow_queue().unwrap()[1].position, 2);
+    assert!(reopened.promote_workflow(&second, 1).is_err());
+    assert!(reopened.dispatch_workflow_with_limit(&first, 1).is_err());
+    let mut tampered = first.clone();
+    tampered.budgets.max_loops = 8;
+    assert!(reopened.promote_workflow(&tampered, 1).is_err());
+    let run = reopened.promote_workflow(&first, 1).unwrap();
+    assert!(run.created);
+    assert_eq!(
+        reopened.workflow_queue().unwrap()[0].dispatch.task_id,
+        "task-2"
+    );
+    assert!(reopened.promote_workflow(&second, 1).is_err());
+    assert!(
+        reopened
+            .cancel_queued_workflow("task-2")
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        reopened.workflow_dispatch_counts("first").unwrap(),
+        (1, true)
+    );
+}
+
+#[test]
 fn selected_cli_roles_are_persistent_and_cannot_change_on_retry() {
     use crate::automation::ManagedCli;
     let fixture = Fixture::new("managed-cli-binding");

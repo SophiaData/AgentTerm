@@ -14,6 +14,7 @@ export default function WorkflowWorkspaceView({
   const {
     snapshot,
     automation,
+    queue,
     selectedTaskId,
     selectedWorktreeId,
     maxLoopsInput,
@@ -37,6 +38,7 @@ export default function WorkflowWorkspaceView({
     load,
     openWorktree,
     dispatchWorkflow,
+    manageQueuedTask,
     togglePolicy,
     retryReleaseRetainedLease,
     setSelectedTaskId,
@@ -203,6 +205,14 @@ export default function WorkflowWorkspaceView({
                     >
                       {busy ? "派发中…" : "派发有界运行"}
                     </button>
+                    <button
+                      type="button"
+                      className="at-subtle-button"
+                      disabled={busy}
+                      onClick={() => void dispatchWorkflow(true)}
+                    >
+                      加入队列
+                    </button>
                   </div>
                 </section>
 
@@ -236,6 +246,46 @@ export default function WorkflowWorkspaceView({
                 </section>
               </div>
 
+              {queue.length > 0 ? (
+                <section className="workflow-runs" aria-label="持久任务队列">
+                  <div className="workflow-section-heading">
+                    <strong>持久任务队列</strong>
+                    <span>{queue.length} 项</span>
+                  </div>
+                  <ol>
+                    {queue.map((entry) => (
+                      <li key={entry.dispatch.taskId}>
+                        <strong>
+                          {entry.position}.{" "}
+                          {snapshot.tasks.find(
+                            (task) => task.id === entry.dispatch.taskId,
+                          )?.title ?? entry.dispatch.taskId}
+                        </strong>
+                        <button
+                          type="button"
+                          disabled={busy || entry.position !== 1}
+                          className="at-subtle-button"
+                          onClick={() =>
+                            void manageQueuedTask(entry.dispatch.taskId, true)
+                          }
+                        >
+                          派发队首
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          className="at-subtle-button"
+                          onClick={() =>
+                            void manageQueuedTask(entry.dispatch.taskId, false)
+                          }
+                        >
+                          取消排队
+                        </button>
+                      </li>
+                    ))}
+                  </ol>
+                </section>
+              ) : null}
               <section
                 className="workflow-runs"
                 aria-labelledby="workflow-runs-title"

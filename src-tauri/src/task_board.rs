@@ -1,9 +1,10 @@
 use agentterm_core::automation::{
     ApprovalActionRequest, ApprovalDecisionRequest, ApprovalDecisionResult, ApprovalRequestResult,
     BotCommPolicy, BotCommPolicyUpdate, BotCommsQuery, BotCommsSnapshot, InboxSnapshot,
-    OrchestratorPlan, OrchestratorPlanRequest, RuntimeStatus, ThreadHandoff, ThreadHandoffList,
-    ThreadHandoffQuery, ThreadHandoffRequest, WorkflowDispatch, WorkflowDispatchResult,
-    WorkflowInterjectRequest, WorkflowInterjectResult, WorkflowTransitionResult,
+    OrchestratorPlan, OrchestratorPlanRequest, QueuedWorkflow, RuntimeStatus, ThreadHandoff,
+    ThreadHandoffList, ThreadHandoffQuery, ThreadHandoffRequest, WorkflowDispatch,
+    WorkflowDispatchResult, WorkflowInterjectRequest, WorkflowInterjectResult,
+    WorkflowTransitionResult,
 };
 use agentterm_core::repository::{
     AttemptRecord, BoardSnapshot, BoardTask, ReviewComment, TaskEvent, WorktreeRecord,
@@ -442,6 +443,62 @@ pub fn workflow_dispatch(
         agentterm_core::protocol::WORKFLOW_DISPATCH,
         serde_json::json!({ "dispatch": dispatch }),
         "WorkflowDispatch",
+    )
+}
+
+#[tauri::command(async)]
+pub fn workflow_queue() -> Result<Vec<QueuedWorkflow>, String> {
+    automation_call(
+        agentterm_core::protocol::WORKFLOW_QUEUE,
+        serde_json::Value::Null,
+        "WorkflowQueue",
+    )
+}
+
+#[tauri::command(async)]
+pub fn workflow_enqueue(
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+    dispatch: WorkflowDispatch,
+) -> Result<Vec<QueuedWorkflow>, String> {
+    let snapshot = board_snapshot()?;
+    let task = snapshot
+        .tasks
+        .iter()
+        .find(|task| task.id == dispatch.task_id)
+        .ok_or("任务不存在")?;
+    ensure_workflow_project(&projects, &task.project_id)?;
+    automation_call(
+        agentterm_core::protocol::WORKFLOW_ENQUEUE,
+        serde_json::json!({"dispatch": dispatch}),
+        "WorkflowQueue",
+    )
+}
+
+#[tauri::command(async)]
+pub fn workflow_promote(
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+    task_id: String,
+) -> Result<WorkflowDispatchResult, String> {
+    let snapshot = board_snapshot()?;
+    let task = snapshot
+        .tasks
+        .iter()
+        .find(|task| task.id == task_id)
+        .ok_or("任务不存在")?;
+    ensure_workflow_project(&projects, &task.project_id)?;
+    automation_call(
+        agentterm_core::protocol::WORKFLOW_PROMOTE,
+        serde_json::json!({"taskId": task_id}),
+        "WorkflowDispatch",
+    )
+}
+
+#[tauri::command(async)]
+pub fn workflow_cancel_queued(task_id: String) -> Result<Vec<QueuedWorkflow>, String> {
+    automation_call(
+        agentterm_core::protocol::WORKFLOW_CANCEL_QUEUED,
+        serde_json::json!({"taskId": task_id}),
+        "WorkflowQueue",
     )
 }
 

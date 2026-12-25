@@ -133,6 +133,21 @@ impl BoardService {
         &self,
         request: WorkflowDispatch,
     ) -> Result<WorkflowDispatchResult, RpcError> {
+        self.dispatch_or_promote_workflow(request, false)
+    }
+
+    pub(super) fn promote_workflow(
+        &self,
+        request: WorkflowDispatch,
+    ) -> Result<WorkflowDispatchResult, RpcError> {
+        self.dispatch_or_promote_workflow(request, true)
+    }
+
+    fn dispatch_or_promote_workflow(
+        &self,
+        request: WorkflowDispatch,
+        promote: bool,
+    ) -> Result<WorkflowDispatchResult, RpcError> {
         let max_workers = self.max_concurrent_workers;
         let ledger_path = self.main_ledger_path.clone();
         let initial_instruction = request
@@ -152,7 +167,11 @@ impl BoardService {
                     .map_err(|error| RepositoryError::Conflict(error.to_string()))?;
                 ledger
                     .while_unoccupied(|| {
-                        repository.dispatch_workflow_with_limit(&request, max_workers)
+                        if promote {
+                            repository.promote_workflow(&request, max_workers)
+                        } else {
+                            repository.dispatch_workflow_with_limit(&request, max_workers)
+                        }
                     })
                     .map_err(|error| RepositoryError::Conflict(error.to_string()))?
             },
@@ -164,6 +183,41 @@ impl BoardService {
             crate::workflow_runtime::start_coder(self, &result, initial_instruction.as_deref())?;
         }
         Ok(result)
+    }
+
+    pub(super) fn workflow_queue(
+        &self,
+    ) -> Result<Vec<agentterm_core::automation::QueuedWorkflow>, RpcError> {
+        self.execute(
+            None,
+            ChangeKind::None,
+            |_| Vec::new(),
+            |repository| repository.workflow_queue(),
+        )
+    }
+
+    pub(super) fn enqueue_workflow(
+        &self,
+        request: WorkflowDispatch,
+    ) -> Result<Vec<agentterm_core::automation::QueuedWorkflow>, RpcError> {
+        self.execute(
+            None,
+            ChangeKind::Workflow,
+            |_| Vec::new(),
+            move |repository| repository.enqueue_workflow(&request),
+        )
+    }
+
+    pub(super) fn cancel_queued_workflow(
+        &self,
+        task_id: String,
+    ) -> Result<Vec<agentterm_core::automation::QueuedWorkflow>, RpcError> {
+        self.execute(
+            None,
+            ChangeKind::Workflow,
+            |_| Vec::new(),
+            move |repository| repository.cancel_queued_workflow(&task_id),
+        )
     }
 
     pub(crate) fn attach_lease_child(

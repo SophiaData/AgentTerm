@@ -221,6 +221,13 @@ pub struct WorkflowDispatch {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct QueuedWorkflow {
+    pub position: u32,
+    pub dispatch: WorkflowDispatch,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkflowDispatchResult {
     pub run: WorkflowRun,
     pub lease: WorktreeLease,

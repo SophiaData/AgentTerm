@@ -49,6 +49,10 @@ pub fn capabilities(daemon_id: String) -> Capabilities {
             protocol::WORKFLOW_ADVANCE.to_string(),
             protocol::WORKFLOW_CHANGED.to_string(),
             protocol::WORKFLOW_DISPATCH.to_string(),
+            protocol::WORKFLOW_QUEUE.to_string(),
+            protocol::WORKFLOW_ENQUEUE.to_string(),
+            protocol::WORKFLOW_PROMOTE.to_string(),
+            protocol::WORKFLOW_CANCEL_QUEUED.to_string(),
             protocol::WORKFLOW_SET_COMM_POLICY.to_string(),
             protocol::WORKFLOW_REQUEST_APPROVAL.to_string(),
             protocol::WORKFLOW_DECIDE_APPROVAL.to_string(),
@@ -201,6 +205,54 @@ pub fn handle_with_board(
             service
                 .dispatch_workflow(dispatch)
                 .map(RpcResult::WorkflowDispatch)
+        }),
+        protocol::WORKFLOW_QUEUE => board_result(board, |service| {
+            service.workflow_queue().map(RpcResult::WorkflowQueue)
+        }),
+        protocol::WORKFLOW_ENQUEUE => board_result(board, |service| {
+            let queue_lock = service.dispatch_lock("workflow-queue");
+            let queue_guard = queue_lock
+                .lock()
+                .map_err(|_| protocol::error("INTERNAL", "工作流队列锁不可用", true))?;
+            let params: WorkflowDispatchParams = parse_params(&request.params)?;
+            let result = service
+                .enqueue_workflow(params.dispatch)
+                .map(RpcResult::WorkflowQueue);
+            drop(queue_guard);
+            result
+        }),
+        protocol::WORKFLOW_CANCEL_QUEUED => board_result(board, |service| {
+            let queue_lock = service.dispatch_lock("workflow-queue");
+            let queue_guard = queue_lock
+                .lock()
+                .map_err(|_| protocol::error("INTERNAL", "工作流队列锁不可用", true))?;
+            let params: QueuedWorkflowParams = parse_params(&request.params)?;
+            let result = service
+                .cancel_queued_workflow(params.task_id)
+                .map(RpcResult::WorkflowQueue);
+            drop(queue_guard);
+            result
+        }),
+        protocol::WORKFLOW_PROMOTE => board_result(board, |service| {
+            let queue_lock = service.dispatch_lock("workflow-queue");
+            let queue_guard = queue_lock
+                .lock()
+                .map_err(|_| protocol::error("INTERNAL", "工作流队列锁不可用", true))?;
+            let params: QueuedWorkflowParams = parse_params(&request.params)?;
+            let mut dispatch = service
+                .workflow_queue()?
+                .into_iter()
+                .next()
+                .filter(|entry| entry.dispatch.task_id == params.task_id)
+                .ok_or_else(|| protocol::error("CONFLICT", "工作流队首已变化", false))?
+                .dispatch;
+            dispatch.daemon_instance_id = daemon_id.to_string();
+            dispatch.now = now_millis();
+            let result = service
+                .promote_workflow(ensure_dispatch_worktree(dispatch, service)?)
+                .map(RpcResult::WorkflowDispatch);
+            drop(queue_guard);
+            result
         }),
         protocol::WORKFLOW_SET_COMM_POLICY => board_result(board, |service| {
             let params: BotCommPolicyParams = parse_params(&request.params)?;
@@ -381,6 +433,12 @@ struct WorkflowAdvanceParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WorkflowDispatchParams {
     dispatch: WorkflowDispatch,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct QueuedWorkflowParams {
+    task_id: String,
 }
 
 #[derive(Deserialize)]

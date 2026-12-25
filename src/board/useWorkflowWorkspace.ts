@@ -6,6 +6,7 @@ import type {
   BotCommPolicy,
   BotCommsSnapshot,
   WorkflowDispatchResult,
+  QueuedWorkflow,
   WorkflowRun,
   WorktreeLease,
 } from "./botCommsTypes";
@@ -57,6 +58,7 @@ export function useWorkflowWorkspace({
   const guard = useLatestRequestGuard();
   const [snapshot, setSnapshot] = useState<BoardSnapshot | null>(null);
   const [automation, setAutomation] = useState<BotCommsSnapshot | null>(null);
+  const [queue, setQueue] = useState<QueuedWorkflow[]>([]);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedWorktreeId, setSelectedWorktreeId] = useState<string | null>(
     null,
@@ -181,13 +183,19 @@ export function useWorkflowWorkspace({
       fullLoadRef.current = true;
       if (!quiet) setLoading(true);
       try {
-        const [nextBoard, nextAutomation] = await Promise.all([
+        const [nextBoard, nextAutomation, nextQueue] = await Promise.all([
           invoke<BoardSnapshot>("board_snapshot"),
           invoke<BotCommsSnapshot>("bot_comms_list", {
             query: { limit: RUN_WINDOW_LIMIT },
           }),
+          // Queue support was added after the board RPC. An older daemon can
+          // still serve the board and automation snapshot, so treat its
+          // missing queue method as an empty queue instead of failing the
+          // whole workspace load.
+          invoke<QueuedWorkflow[]>("workflow_queue").catch(() => []),
         ]);
         if (!guard.isCurrent(seq)) return;
+        setQueue(nextQueue ?? []);
         // `leases` is not truncated with the runs window. A paused run that kept
         // its lease can fall outside the newest runs, so look those runs up by
         // id instead of silently losing its recovery entry. The lease table is
@@ -419,7 +427,7 @@ export function useWorkflowWorkspace({
     });
   }
 
-  async function dispatchWorkflow() {
+  async function dispatchWorkflow(enqueue = false) {
     if (!selectedTask || busy) return;
     let verificationArgv: string[] = [];
     if (verificationCommand.trim()) {
@@ -447,19 +455,54 @@ export function useWorkflowWorkspace({
     setError(null);
     setFeedback(null);
     try {
-      const result = await invoke<WorkflowDispatchResult>("workflow_dispatch", {
-        dispatch: {
-          issueId: selectedTask.id,
-          taskId: selectedTask.id,
-          worktreeId: selectedWorktreeId ?? "",
-          budgets: { maxLoops },
-          ...(verificationArgv.length ? { verificationArgv } : {}),
-          ...(coderCli ? { coderCli } : {}),
-          ...(reviewerCli ? { reviewerCli } : {}),
-        },
-      });
-      if (!guard.active) return;
-      setFeedback(result.created ? "已派发新的有界运行" : "该事项已有活跃运行");
+      const dispatch = {
+        issueId: selectedTask.id,
+        taskId: selectedTask.id,
+        worktreeId: selectedWorktreeId ?? "",
+        budgets: { maxLoops },
+        ...(verificationArgv.length ? { verificationArgv } : {}),
+        ...(coderCli ? { coderCli } : {}),
+        ...(reviewerCli ? { reviewerCli } : {}),
+      };
+      if (enqueue) {
+        const next = await invoke<QueuedWorkflow[]>("workflow_enqueue", {
+          dispatch,
+        });
+        if (!guard.active) return;
+        setQueue(next);
+        setFeedback("任务已加入持久队列");
+      } else {
+        const result = await invoke<WorkflowDispatchResult>(
+          "workflow_dispatch",
+          { dispatch },
+        );
+        if (!guard.active) return;
+        setFeedback(
+          result.created ? "已派发新的有界运行" : "该事项已有活跃运行",
+        );
+      }
+      await load(true);
+    } catch (cause) {
+      if (guard.active) setError(errorText(cause));
+    } finally {
+      if (guard.active) setBusy(false);
+    }
+  }
+
+  async function manageQueuedTask(taskId: string, promote: boolean) {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      if (promote) {
+        await invoke<WorkflowDispatchResult>("workflow_promote", { taskId });
+        setFeedback("队首任务已派发");
+      } else {
+        setQueue(
+          await invoke<QueuedWorkflow[]>("workflow_cancel_queued", { taskId }),
+        );
+        setFeedback("已取消排队任务");
+      }
       await load(true);
     } catch (cause) {
       if (guard.active) setError(errorText(cause));
@@ -568,6 +611,7 @@ export function useWorkflowWorkspace({
   return {
     snapshot,
     automation,
+    queue,
     selectedTaskId,
     selectedWorktreeId,
     maxLoopsInput,
@@ -591,6 +635,7 @@ export function useWorkflowWorkspace({
     load,
     openWorktree,
     dispatchWorkflow,
+    manageQueuedTask,
     togglePolicy,
     retryReleaseRetainedLease,
     setSelectedTaskId,

@@ -43,45 +43,34 @@ impl SqliteBoardRepository {
         request: &WorkflowDispatch,
         max_workers: usize,
     ) -> Result<WorkflowDispatchResult, RepositoryError> {
+        self.dispatch_admitted(request, max_workers, false)
+    }
+
+    pub fn promote_workflow(
+        &self,
+        request: &WorkflowDispatch,
+        max_workers: usize,
+    ) -> Result<WorkflowDispatchResult, RepositoryError> {
+        self.dispatch_admitted(request, max_workers, true)
+    }
+
+    fn dispatch_admitted(
+        &self,
+        request: &WorkflowDispatch,
+        max_workers: usize,
+        promote: bool,
+    ) -> Result<WorkflowDispatchResult, RepositoryError> {
         validate_nonempty(&request.issue_id, "issue_id")?;
         validate_nonempty(&request.task_id, "task_id")?;
         validate_nonempty(&request.worktree_id, "worktree_id")?;
         validate_nonempty(&request.daemon_instance_id, "daemon_instance_id")?;
-        if !(1..=12).contains(&request.budgets.max_loops)
-            || request.budgets.max_turns == 0
-            || request.budgets.max_turns > MAX_TURNS_HARD_LIMIT
-            || request.budgets.max_wall_secs == 0
-            || request.budgets.max_wall_secs > MAX_WALL_SECS_HARD_LIMIT
-        {
-            return Err(RepositoryError::Invalid(format!(
-                "max_loops 必须在 1 到 12 之间，max_turns 必须在 1 到 {MAX_TURNS_HARD_LIMIT} 之间，max_wall_secs 必须在 1 到 {MAX_WALL_SECS_HARD_LIMIT} 之间"
-            )));
-        }
-        if request.verification_argv.len() > 32
-            || request
-                .verification_argv
-                .iter()
-                .any(|arg| arg.len() > 2048 || arg.contains('\0'))
-            || request
-                .verification_argv
-                .first()
-                .is_some_and(|arg| arg.trim().is_empty())
-        {
-            return Err(RepositoryError::Invalid("验收命令参数无效".into()));
-        }
+        validate_dispatch_options(request)?;
         let verification_json = serde_json::to_string(&request.verification_argv)?;
         let initial_instruction = request
             .initial_instruction
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty());
-        if initial_instruction
-            .is_some_and(|text| text.chars().count() > MAX_INITIAL_INSTRUCTION_CHARS)
-        {
-            return Err(RepositoryError::Invalid(format!(
-                "initial_instruction 不能超过 {MAX_INITIAL_INSTRUCTION_CHARS} 个字符"
-            )));
-        }
         let mut connection = self.connection_guard()?;
         let tx = write_transaction(&mut connection)?;
         if let Some(existing) = read_active_run_for_issue(&tx, &request.issue_id)? {
@@ -130,6 +119,30 @@ impl SqliteBoardRepository {
                 created: false,
                 comms: Vec::new(),
             });
+        }
+        let queued: Option<(String, String)> = tx
+            .query_row(
+                "SELECT task_id, dispatch_json FROM workflow_queue ORDER BY sequence LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if promote {
+            let (task_id, json) =
+                queued.ok_or_else(|| RepositoryError::Conflict("工作流队首已变化".into()))?;
+            let mut stored: WorkflowDispatch = serde_json::from_str(&json)?;
+            if stored.worktree_id.is_empty() {
+                stored.worktree_id = request.worktree_id.clone();
+            }
+            if task_id != request.task_id || stored != normalized_queued_dispatch(request) {
+                return Err(RepositoryError::Conflict(
+                    "工作流队首或绑定参数已变化".into(),
+                ));
+            }
+        } else if queued.is_some() {
+            return Err(RepositoryError::Conflict(
+                "已有排队工作流，请先派发队首".into(),
+            ));
         }
         // Keep the main-task slot through approval and unresolved termination.
         // Even an expired retained lease can still represent a live process.
@@ -255,6 +268,12 @@ impl SqliteBoardRepository {
                 request.now
             ],
         )?;
+        if promote {
+            tx.execute(
+                "DELETE FROM workflow_queue WHERE task_id = ?1",
+                params![request.task_id],
+            )?;
+        }
         bump_revision(&tx)?;
         tx.commit()?;
         Ok(WorkflowDispatchResult {
@@ -263,6 +282,86 @@ impl SqliteBoardRepository {
             created: true,
             comms: vec![comm],
         })
+    }
+
+    pub fn enqueue_workflow(
+        &self,
+        request: &WorkflowDispatch,
+    ) -> Result<Vec<crate::automation::QueuedWorkflow>, RepositoryError> {
+        validate_nonempty(&request.task_id, "task_id")?;
+        validate_nonempty(&request.issue_id, "issue_id")?;
+        validate_dispatch_options(request)?;
+        let json = serde_json::to_string(&normalized_queued_dispatch(request))?;
+        if json.len() > 32 * 1024 {
+            return Err(RepositoryError::Limit("排队参数过长".into()));
+        }
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let active: bool = tx.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM workflow_runs
+                WHERE (task_id = ?1 OR issue_id = ?2)
+                  AND status IN ('RUNNING','WAITING_APPROVAL','QUEUED')
+            )",
+            params![request.task_id, request.issue_id],
+            |row| row.get(0),
+        )?;
+        if active {
+            return Err(RepositoryError::Conflict("任务已有活跃运行".into()));
+        }
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT dispatch_json FROM workflow_queue WHERE task_id = ?1 OR issue_id = ?2",
+                params![request.task_id, request.issue_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(existing) = existing {
+            if existing != json {
+                return Err(RepositoryError::Conflict(
+                    "排队任务的派发参数已经绑定".into(),
+                ));
+            }
+        } else {
+            let count: i64 =
+                tx.query_row("SELECT COUNT(*) FROM workflow_queue", [], |row| row.get(0))?;
+            if count >= 64 {
+                return Err(RepositoryError::Limit("工作流队列已满".into()));
+            }
+            tx.execute(
+                "INSERT INTO workflow_queue(task_id, issue_id, dispatch_json) VALUES (?1, ?2, ?3)",
+                params![request.task_id, request.issue_id, json],
+            )?;
+            bump_revision(&tx)?;
+        }
+        let queue = read_workflow_queue(&tx)?;
+        tx.commit()?;
+        Ok(queue)
+    }
+
+    pub fn workflow_queue(
+        &self,
+    ) -> Result<Vec<crate::automation::QueuedWorkflow>, RepositoryError> {
+        let connection = self.connection_guard()?;
+        read_workflow_queue(&connection)
+    }
+
+    pub fn cancel_queued_workflow(
+        &self,
+        task_id: &str,
+    ) -> Result<Vec<crate::automation::QueuedWorkflow>, RepositoryError> {
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        if tx.execute(
+            "DELETE FROM workflow_queue WHERE task_id = ?1",
+            params![task_id],
+        )? != 0
+        {
+            bump_revision(&tx)?;
+        }
+        let queue = read_workflow_queue(&tx)?;
+        tx.commit()?;
+        Ok(queue)
     }
 
     pub fn pause_workflow(
@@ -555,4 +654,67 @@ fn occupied_runs(connection: &Connection) -> Result<usize, RepositoryError> {
         |row| row.get(0),
     )?;
     Ok(usize::try_from(count).unwrap_or(usize::MAX))
+}
+
+fn read_workflow_queue(
+    connection: &Connection,
+) -> Result<Vec<crate::automation::QueuedWorkflow>, RepositoryError> {
+    let mut statement =
+        connection.prepare("SELECT dispatch_json FROM workflow_queue ORDER BY sequence")?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+    let mut queue = Vec::new();
+    for row in rows {
+        queue.push(crate::automation::QueuedWorkflow {
+            position: queue.len() as u32 + 1,
+            dispatch: serde_json::from_str(&row?)?,
+        });
+    }
+    Ok(queue)
+}
+
+fn normalized_queued_dispatch(request: &WorkflowDispatch) -> WorkflowDispatch {
+    let mut stable = request.clone();
+    stable.run_id.clear();
+    stable.daemon_instance_id.clear();
+    stable.now = 0;
+    stable.child_pid = None;
+    stable.child_start_ts = None;
+    stable
+}
+
+fn validate_dispatch_options(request: &WorkflowDispatch) -> Result<(), RepositoryError> {
+    if !(1..=12).contains(&request.budgets.max_loops)
+        || request.budgets.max_turns == 0
+        || request.budgets.max_turns > MAX_TURNS_HARD_LIMIT
+        || request.budgets.max_wall_secs == 0
+        || request.budgets.max_wall_secs > MAX_WALL_SECS_HARD_LIMIT
+    {
+        return Err(RepositoryError::Invalid(format!(
+            "max_loops 必须在 1 到 12 之间，max_turns 必须在 1 到 {MAX_TURNS_HARD_LIMIT} 之间，max_wall_secs 必须在 1 到 {MAX_WALL_SECS_HARD_LIMIT} 之间"
+        )));
+    }
+    if request.verification_argv.len() > 32
+        || request
+            .verification_argv
+            .iter()
+            .any(|arg| arg.len() > 2048 || arg.contains('\0'))
+        || request
+            .verification_argv
+            .first()
+            .is_some_and(|arg| arg.trim().is_empty())
+    {
+        return Err(RepositoryError::Invalid("验收命令参数无效".into()));
+    }
+    let initial_instruction = request
+        .initial_instruction
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if initial_instruction.is_some_and(|text| text.chars().count() > MAX_INITIAL_INSTRUCTION_CHARS)
+    {
+        return Err(RepositoryError::Invalid(format!(
+            "initial_instruction 不能超过 {MAX_INITIAL_INSTRUCTION_CHARS} 个字符"
+        )));
+    }
+    Ok(())
 }

@@ -81,6 +81,11 @@ export type BotCommsSnapshot = {
   leases?: WorktreeLease[];
 };
 
+export type QueuedWorkflow = {
+  position: number;
+  dispatch: { taskId: string; issueId: string };
+};
+
 export type WorkflowDispatchResult = {
   run: WorkflowRun;
   lease: WorktreeLease;
