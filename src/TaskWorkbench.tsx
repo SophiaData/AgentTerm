@@ -305,6 +305,19 @@ export default function TaskWorkbench({
             ? "建模设计、字段、调度和 SQL 草稿已生成并登记为任务产物。"
             : "只读排障说明、SQL 和证据模板已生成并登记为任务产物。",
         ),
+      onRunReadonlyQuery: (query: {
+        engine: string;
+        scope: string;
+        sql: string;
+      }) =>
+        void act(
+          "run_readonly_data_query",
+          {
+            ...ticket(),
+            query,
+          },
+          "只读查询已执行，结果摘要和 job_code 已登记为任务产物。",
+        ),
       onPreview: (id: string) => void showPreview(id),
       onCancel: () =>
         void act(

@@ -1,4 +1,5 @@
 use super::{DataWorkflowPackInput, PlanInput, TaskLedgerState, TaskLedgerView, WorkbenchView};
+use crate::data_mcp::ReadonlyQueryInput;
 use crate::projects::ProjectStore;
 use crate::sessions::SessionManager;
 use crate::task_document::{ArtifactPreview, SessionLink};
@@ -218,6 +219,39 @@ pub fn create_data_workflow_pack(
         }
         _ => return Err("未知数据工作流草稿类型".into()),
     }
+    state.workbench()
+}
+
+#[tauri::command(async)]
+pub fn run_readonly_data_query(
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    query: ReadonlyQueryInput,
+) -> Result<WorkbenchView, String> {
+    let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
+    let evidence = crate::data_mcp::run(&query);
+    let digest = evidence.sql_sha256.clone();
+    let evidence_digest = crate::data_mcp::evidence_artifact_suffix(&evidence)?;
+    let evidence_json = crate::data_mcp::evidence_json(&evidence)?;
+    if crate::data_mcp::validate_readonly_sql(&query.sql).is_ok() {
+        store.write_text_artifact(
+            &format!("agentterm-readonly-query-{digest}.sql"),
+            "只读数据查询 SQL",
+            &query.sql,
+        )?;
+    }
+    store.write_text_artifact(
+        &format!("agentterm-readonly-query-{evidence_digest}.md"),
+        "只读数据查询证据",
+        &crate::data_mcp::evidence_markdown(&evidence),
+    )?;
+    store.write_text_artifact(
+        &format!("agentterm-readonly-query-{evidence_digest}.json"),
+        "只读数据查询证据 JSON",
+        &evidence_json,
+    )?;
     state.workbench()
 }
 

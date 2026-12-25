@@ -1,6 +1,7 @@
 mod acp;
 mod autopilot;
 mod daemon_client;
+mod data_mcp;
 mod external_links;
 use agentterm_core::journal;
 mod project_files;
@@ -113,6 +114,7 @@ pub fn run() {
             task_commands::attach_task_plan,
             task_commands::reference_task_artifact,
             task_commands::create_data_workflow_pack,
+            task_commands::run_readonly_data_query,
             task_commands::associate_task_session,
             task_commands::reassociate_task_session_after_recovery,
             task_commands::dispatch_controlled_task,
