@@ -34,6 +34,7 @@
 - 已补强：排队任务按 task_id 与 issue_id 检查活动运行，避免跨本地任务复用同一来源身份；队列写入、取消和提升在 daemon 内使用共享队列锁，避免并发操作改变 FIFO 语义。
 - 验证边界：本批只完成源码复查、回归用例和 git diff --check，尚未在本地运行测试或构建。提交后必须等待 GitHub Actions 的前端、Windows Rust 和 macOS 质量门，失败继续修复。
 - CI 结果：提交 `9f3f33f` 对应 GitHub Actions run `51778206352` 的 `changes`、`frontend`、`rust-windows` 和 `quality (macos-latest)` 全部通过。该结果只覆盖本批代码质量门，不代表真实 CLI、真实桌面、阶段 C 数据能力或发布验收完成。
+- 实施中：补充受管角色命令回归，直接检查持久化 Coder/Reviewer 选择对应的实际 Command、stdin 提示、Codex exec --full-auto - 以及 Claude Reviewer plan 与 Read,Glob,Grep 参数。该测试仍是进程启动前的确定性命令构造证据，不替代真实 CLI 接力。
 - 未完成：真实双 CLI 接力、恢复、只读数据任务、建模产物、双平台桌面及其余 PRD 验收。阶段 C 的源码核对确认当前仓库只有 Teambition 只读导入、任务文档 artifact 记录和 CLI 验收命令，没有 data-mcp 只读排障或建模草稿专用入口。
 - 唯一下一步：先收口本批 CI，再验证真实 Codex/Claude 接力与崩溃/重启/迟到结果恢复。
 - CI 记录：提交 `3e798d0` 的 GitHub Actions run `51773445621` 中 macOS quality 已通过，frontend 因既有 `AcpComposer.test.tsx` 的发送按钮异步竞态失败，Windows 尚在运行。已将该测试改为等待“发送”按钮恢复后再点击，待新提交复跑三端质量门。

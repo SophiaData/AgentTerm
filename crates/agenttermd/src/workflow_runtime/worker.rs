@@ -14,9 +14,9 @@ pub(super) struct SpawnedWorker {
     pub(super) gate: Option<ApprovalGate>,
 }
 
-struct RoleInvocation {
-    command: Command,
-    stdin_prompt: Option<String>,
+pub(super) struct RoleInvocation {
+    pub(super) command: Command,
+    pub(super) stdin_prompt: Option<String>,
 }
 
 pub(super) struct ResolvedProgram {
@@ -198,7 +198,7 @@ pub(super) fn spawn_reviewer(
         .map_err(|error| error.to_string())
 }
 
-fn role_command(
+pub(super) fn role_command(
     role: &str,
     directory: &Path,
     prompt: &str,

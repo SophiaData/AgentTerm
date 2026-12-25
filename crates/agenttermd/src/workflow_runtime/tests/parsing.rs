@@ -151,3 +151,73 @@ fn managed_cli_arguments_define_distinct_review_permissions() {
             .any(|pair| pair == ["--permission-mode", "acceptEdits"])
     );
 }
+
+#[test]
+fn persisted_cli_roles_select_the_real_coder_and_reviewer_commands() {
+    use agentterm_core::automation::ManagedCli;
+
+    let root = std::env::temp_dir().join(format!(
+        "agentterm-role-command-{}-{}",
+        std::process::id(),
+        now_millis()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let (board, dispatch) = super::common::backoff_fixture(&root, "role-command");
+    let mut context = super::common::backoff_context(&board, &dispatch);
+    context.coder_cli = Some(ManagedCli::Codex);
+    context.reviewer_cli = Some(ManagedCli::Claude);
+
+    let coder = crate::workflow_runtime::worker::role_command(
+        "coder",
+        &context.worktree_path,
+        "coder prompt",
+        &context,
+        1,
+        1,
+        false,
+    );
+    assert!(coder.stdin_prompt.is_some());
+    assert!(coder
+        .command
+        .get_program()
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .contains("codex"));
+    let coder_args = coder.command.get_args().collect::<Vec<_>>();
+    assert!(coder_args.windows(2).any(|pair| {
+        pair[0] == std::ffi::OsStr::new("exec")
+            && pair[1] == std::ffi::OsStr::new("--full-auto")
+    }));
+    assert!(coder_args
+        .last()
+        .is_some_and(|arg| *arg == std::ffi::OsStr::new("-")));
+
+    let reviewer = crate::workflow_runtime::worker::role_command(
+        "reviewer",
+        &context.worktree_path,
+        "reviewer prompt",
+        &context,
+        1,
+        1,
+        true,
+    );
+    assert!(reviewer.stdin_prompt.is_some());
+    assert!(reviewer
+        .command
+        .get_program()
+        .to_string_lossy()
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .contains("claude"));
+    let reviewer_args = reviewer.command.get_args().collect::<Vec<_>>();
+    assert!(reviewer_args.windows(2).any(|pair| {
+        pair[0] == std::ffi::OsStr::new("--permission-mode")
+            && pair[1] == std::ffi::OsStr::new("plan")
+    }));
+    assert!(reviewer_args.windows(2).any(|pair| {
+        pair[0] == std::ffi::OsStr::new("--tools")
+            && pair[1] == std::ffi::OsStr::new("Read,Glob,Grep")
+    }));
+    board.shutdown();
+    let _ = fs::remove_dir_all(root);
+}
