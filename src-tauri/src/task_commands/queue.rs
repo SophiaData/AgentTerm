@@ -143,6 +143,7 @@ impl TaskLedgerState {
                 expected_revision,
                 &expected_item,
                 |queued, generation| {
+                    self.check_workflow_slot()?;
                     let store = DocumentStore::at(&document_directory, &queued.task_id, generation)
                         .map_err(|_| LedgerError::DocumentGate)?;
                     let document = store.snapshot().map_err(|_| LedgerError::DocumentGate)?;

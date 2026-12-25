@@ -270,6 +270,24 @@ impl Ledger {
         }
     }
 
+    /// Atomically check the absence of a legacy reservation while admitting a daemon run.
+    /// The guard also serializes first initialization and later claims.
+    pub fn while_unoccupied<T>(&self, operation: impl FnOnce() -> T) -> Result<T, LedgerError> {
+        let _guard = self.operation_guard(true)?;
+        journal::recover_interrupted(&self.path)?;
+        match fs::symlink_metadata(&self.path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(operation()),
+            Err(error) => Err(error.into()),
+            Ok(_) => self.with_data_locked(|file| {
+                let state = read_state(file)?;
+                if state.active.is_some() {
+                    return Err(LedgerError::Occupied);
+                }
+                Ok(operation())
+            }),
+        }
+    }
+
     pub fn snapshot(&self) -> Result<Snapshot, LedgerError> {
         self.with_locked(|file| Ok(read_state(file)?.snapshot()))
     }
@@ -285,6 +303,16 @@ impl Ledger {
         project_id: &str,
         owner_id: &str,
     ) -> Result<Snapshot, LedgerError> {
+        self.claim_checked(task_id, project_id, owner_id, || Ok(()))
+    }
+
+    pub fn claim_checked(
+        &self,
+        task_id: &str,
+        project_id: &str,
+        owner_id: &str,
+        check_other_occupancy: impl FnOnce() -> Result<(), LedgerError>,
+    ) -> Result<Snapshot, LedgerError> {
         validate_field(task_id)?;
         validate_field(project_id)?;
         validate_field(owner_id)?;
@@ -296,6 +324,7 @@ impl Ledger {
             if !before.queue.is_empty() {
                 return Err(LedgerError::QueuePending);
             }
+            check_other_occupancy()?;
             let after = LedgerState {
                 revision: next(before.revision)?,
                 generation: next(before.generation)?,
@@ -566,7 +595,7 @@ impl Ledger {
 
     /// Holds the ledger lock while a recovered task updates its session link.
     /// A concurrent dispatcher cannot leave the reservation during the write.
-    pub(crate) fn while_recovered<T>(
+    pub fn while_recovered<T>(
         &self,
         owner_id: &str,
         task_id: &str,

@@ -134,6 +134,7 @@ impl BoardService {
         request: WorkflowDispatch,
     ) -> Result<WorkflowDispatchResult, RpcError> {
         let max_workers = self.max_concurrent_workers;
+        let ledger_path = self.main_ledger_path.clone();
         let initial_instruction = request
             .initial_instruction
             .clone()
@@ -147,7 +148,13 @@ impl BoardService {
                 // The concurrency count, the idempotency lookup and the
                 // insert all run in one IMMEDIATE transaction inside the
                 // repository, so two dispatchers cannot both pass the cap.
-                repository.dispatch_workflow_with_limit(&request, max_workers)
+                let ledger = agentterm_core::task_ledger::Ledger::at(&ledger_path)
+                    .map_err(|error| RepositoryError::Conflict(error.to_string()))?;
+                ledger
+                    .while_unoccupied(|| {
+                        repository.dispatch_workflow_with_limit(&request, max_workers)
+                    })
+                    .map_err(|error| RepositoryError::Conflict(error.to_string()))?
             },
         )?;
         if result.created
