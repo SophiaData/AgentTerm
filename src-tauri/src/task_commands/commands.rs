@@ -1,4 +1,4 @@
-use super::{PlanInput, TaskLedgerState, TaskLedgerView, WorkbenchView};
+use super::{DataWorkflowPackInput, PlanInput, TaskLedgerState, TaskLedgerView, WorkbenchView};
 use crate::projects::ProjectStore;
 use crate::sessions::SessionManager;
 use crate::task_document::{ArtifactPreview, SessionLink};
@@ -159,6 +159,65 @@ pub fn reference_task_artifact(
 ) -> Result<WorkbenchView, String> {
     let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
     store.reference(&relative_path, &label)?;
+    state.workbench()
+}
+
+#[tauri::command(async)]
+pub fn create_data_workflow_pack(
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    pack: DataWorkflowPackInput,
+) -> Result<WorkbenchView, String> {
+    let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
+    match pack.kind.as_str() {
+        "readonly_diagnostic" => {
+            store.write_text_artifact(
+                "agentterm-readonly-diagnostic.md",
+                "只读数据排障说明",
+                "# 只读数据排障草稿\n\n先确认源表、字段口径和时间分区。仅执行 SELECT 或元数据读取，禁止 DDL、DML、DROP 和生产节点提交。记录查询时间、分区范围、结果摘要和未决问题。\n",
+            )?;
+            store.write_text_artifact(
+                "agentterm-readonly-diagnostic.sql",
+                "只读数据排障 SQL 草稿",
+                "-- 本地草稿，执行前必须确认表结构、字段和分区。\n-- 禁止 INSERT、UPDATE、DELETE、ALTER、DROP 和节点提交。\nSELECT * FROM <confirmed_source_table> WHERE <partition_column> >= '<start_partition>' AND <partition_column> < '<end_partition>' LIMIT 100;\n",
+            )?;
+            store.write_text_artifact(
+                "agentterm-readonly-evidence.md",
+                "只读数据排障证据模板",
+                "# 只读数据排障证据\n\n- 查询时间：待填写\n- 数据引擎：待填写\n- 源表与分区：待填写\n- SQL 文件：agentterm-readonly-diagnostic.sql\n- 结果摘要：待填写\n- 未决问题：待填写\n",
+            )?;
+        }
+        "modeling" => {
+            store.write_text_artifact(
+                "agentterm-model-design.md",
+                "建模设计草稿",
+                "# 建模设计草稿\n\n明确数据粒度、主键、时间字段和来源系统。先核对现有表结构与词根，再形成 DDL/DML 草稿。本目录文件只作为本地候选，不提交 DataWorks 或生产。\n",
+            )?;
+            store.write_text_artifact(
+                "agentterm-model-fields.csv",
+                "建模字段清单草稿",
+                "column_name,data_type,is_nullable,description,source_column,root_check\n<column_name>,<string|bigint|datetime>,<true|false>,<业务含义>,<source_column>,<pending>\n",
+            )?;
+            store.write_text_artifact(
+                "agentterm-model-schedule.md",
+                "建模调度计划草稿",
+                "# 建模调度计划草稿\n\n- 依赖：待确认上游分区和实例。\n- 调度周期：待确认。\n- 水位窗口：待确认，避免重复灌数。\n- 失败处理：保留实例和错误证据，不自动重跑生产任务。\n- 发布动作：需要具体节点和用户授权。\n",
+            )?;
+            store.write_text_artifact(
+                "agentterm-model-ddl.sql",
+                "建模 DDL 草稿",
+                "-- 本地 DDL 草稿，未经词根校验和用户授权，不执行。\nCREATE TABLE IF NOT EXISTS <target_table> (<column_name> STRING COMMENT '待补充业务含义') PARTITIONED BY (dt STRING) LIFECYCLE 7;\n",
+            )?;
+            store.write_text_artifact(
+                "agentterm-model-dml.sql",
+                "建模 DML 草稿",
+                "-- 本地 DML 草稿，未经字段映射、分区核对和用户授权，不执行。\nINSERT OVERWRITE TABLE <target_table> PARTITION (dt = '<dt>') SELECT <mapped_column> FROM <source_table> WHERE dt = '<dt>';\n",
+            )?;
+        }
+        _ => return Err("未知数据工作流草稿类型".into()),
+    }
     state.workbench()
 }
 

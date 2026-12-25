@@ -37,6 +37,7 @@
 - 实施中：补充受管角色命令回归，直接检查持久化 Coder/Reviewer 选择对应的实际 Command、stdin 提示、Codex exec --full-auto - 以及 Claude Reviewer plan 与 Read,Glob,Grep 参数。该测试仍是进程启动前的确定性命令构造证据，不替代真实 CLI 接力。
 - CI 修复：run 51780760119 的 frontend 已通过，Windows 与 macOS 仅因新增 Rust 测试未按 rustfmt 排版失败。已按 CI 给出的格式差异修正，待新 run 复验。
 - 未完成：真实双 CLI 接力、恢复、只读数据任务、建模产物、双平台桌面及其余 PRD 验收。阶段 C 的源码核对确认当前仓库只有 Teambition 只读导入、任务文档 artifact 记录和 CLI 验收命令，没有 data-mcp 只读排障或建模草稿专用入口。
+- 实施中：阶段 C 最小本地交付入口已接线。任务卡可生成只读排障说明、只读 SQL 和证据模板，或生成建模设计、字段清单、调度计划、DDL/DML 草稿。文件只写入当前任务已验证的产物目录，使用任务 artifact 哈希登记，重复生成幂等，内容不同时拒绝覆盖，不执行任何 SQL 或生产动作。data-mcp 查询接入和真实数据证据仍未完成。
 - 唯一下一步：先收口本批 CI，再验证真实 Codex/Claude 接力与崩溃/重启/迟到结果恢复。
 - CI 记录：提交 `3e798d0` 的 GitHub Actions run `51773445621` 中 macOS quality 已通过，frontend 因既有 `AcpComposer.test.tsx` 的发送按钮异步竞态失败，Windows 尚在运行。已将该测试改为等待“发送”按钮恢复后再点击，待新提交复跑三端质量门。
 - CI 修复：run `51774090435` 的 frontend、Windows Rust 已通过，macOS 因既有 `sessions::tests::output_events_in_separate_windows_are_emitted_separately` 的 40ms 时序余量失败。测试已将间隔扩大到 200ms，只改变测试确定性，不改变产品合并窗口。

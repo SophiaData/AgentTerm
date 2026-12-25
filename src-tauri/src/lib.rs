@@ -112,6 +112,7 @@ pub fn run() {
             task_commands::promote_next_queued_workbench_task,
             task_commands::attach_task_plan,
             task_commands::reference_task_artifact,
+            task_commands::create_data_workflow_pack,
             task_commands::associate_task_session,
             task_commands::reassociate_task_session_after_recovery,
             task_commands::dispatch_controlled_task,

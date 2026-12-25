@@ -297,6 +297,14 @@ export default function TaskWorkbench({
           { ...ticket(), relativePath, label },
           "文件版本已保存，可以查看内容。",
         ),
+      onCreateDataPack: (kind: "readonly_diagnostic" | "modeling") =>
+        void act(
+          "create_data_workflow_pack",
+          { ...ticket(), pack: { kind } },
+          kind === "modeling"
+            ? "建模设计、字段、调度和 SQL 草稿已生成并登记为任务产物。"
+            : "只读排障说明、SQL 和证据模板已生成并登记为任务产物。",
+        ),
       onPreview: (id: string) => void showPreview(id),
       onCancel: () =>
         void act(

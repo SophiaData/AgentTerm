@@ -20,6 +20,7 @@ export function TaskCardView({
   preview,
   projectName,
   onReference,
+  onCreateDataPack,
   onPreview,
   onCancel,
   onRecover,
@@ -39,6 +40,7 @@ export function TaskCardView({
   preview: Preview | null;
   projectName?: string;
   onReference: (relativePath: string, label: string) => void;
+  onCreateDataPack?: (kind: "readonly_diagnostic" | "modeling") => void;
   onPreview: (id: string) => void;
   onCancel: () => void;
   onRecover: (release: boolean) => void;
@@ -642,6 +644,26 @@ export function TaskCardView({
                 ))}
               </ul>
             )}
+            {editable && onCreateDataPack ? (
+              <div className="action-row">
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={busy}
+                  onClick={() => onCreateDataPack("readonly_diagnostic")}
+                >
+                  生成只读排障草稿
+                </button>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={busy}
+                  onClick={() => onCreateDataPack("modeling")}
+                >
+                  生成建模草稿
+                </button>
+              </div>
+            ) : null}
             {editable && (
               <details
                 className="artifact-add"
