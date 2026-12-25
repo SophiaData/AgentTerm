@@ -101,8 +101,8 @@ fn interrupt_and_steer_terminates_worker_and_restarts_the_same_run() {
                  :second\r\n\
                  echo restarted>\"{restarted}\"\r\n\
                  echo redirected>>redirection.txt\r\n\
-                 git add .\r\n\
-                 git -c user.email=agentterm@example.test -c user.name=AgentTerm commit -m restarted\r\n\
+                 call git add . || exit /b 1\r\n\
+                 call git -c user.email=agentterm@example.test -c user.name=AgentTerm commit -m restarted || exit /b 1\r\n\
                  exit /b 0\r\n",
                 marker = root.join("first.marker").display(),
                 restarted = root.join("restarted.txt").display(),
