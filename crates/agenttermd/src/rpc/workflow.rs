@@ -266,6 +266,24 @@ impl BoardService {
         )
     }
 
+    pub(crate) fn cli_binding(
+        &self,
+        run_id: String,
+    ) -> Result<
+        (
+            Option<agentterm_core::automation::ManagedCli>,
+            Option<agentterm_core::automation::ManagedCli>,
+        ),
+        RpcError,
+    > {
+        self.execute(
+            None,
+            ChangeKind::None,
+            |_| Vec::new(),
+            move |repository| repository.workflow_cli_binding(&run_id),
+        )
+    }
+
     pub(crate) fn verification_argv(&self, run_id: String) -> Result<Vec<String>, RpcError> {
         self.execute(
             None,

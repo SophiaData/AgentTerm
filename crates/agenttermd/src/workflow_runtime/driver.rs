@@ -99,7 +99,7 @@ pub(super) fn drive_run(
             let reported = context
                 .service
                 .report_provider_rate_limit(ProviderRateLimitReport {
-                    provider: provider_label("coder"),
+                    provider: provider_label(&context, "coder"),
                     http_status,
                     reason: stderr_tail.chars().take(280).collect(),
                     retry_after_ms: parse_retry_after_ms(&stderr_tail),
@@ -208,7 +208,7 @@ pub(super) fn drive_run(
             rate_limit_attempts = 0;
             if let Err(error) = context
                 .service
-                .clear_provider_rate_limit(provider_label("coder"))
+                .clear_provider_rate_limit(provider_label(&context, "coder"))
             {
                 eprintln!("AgentTerm coder rate-limit clear failed: {}", error.code);
             }
@@ -414,7 +414,7 @@ fn run_reviewer_loop(
             reviewer_rate_limit_attempts = 0;
             if let Err(error) = context
                 .service
-                .clear_provider_rate_limit(provider_label("reviewer"))
+                .clear_provider_rate_limit(provider_label(context, "reviewer"))
             {
                 eprintln!("AgentTerm reviewer rate-limit clear failed: {}", error.code);
             }
@@ -425,7 +425,7 @@ fn run_reviewer_loop(
             let reported = context
                 .service
                 .report_provider_rate_limit(ProviderRateLimitReport {
-                    provider: provider_label("reviewer"),
+                    provider: provider_label(context, "reviewer"),
                     http_status,
                     reason: stderr.chars().take(280).collect(),
                     retry_after_ms: parse_retry_after_ms(&stderr),

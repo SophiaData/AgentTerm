@@ -86,6 +86,8 @@ impl Fixture {
                 },
                 initial_instruction: None,
                 verification_argv: Vec::new(),
+                coder_cli: None,
+                reviewer_cli: None,
                 child_pid: None,
                 child_start_ts: None,
                 now,
@@ -509,6 +511,8 @@ fn max_loops_is_bounded_for_server_dispatch() {
                 },
                 initial_instruction: None,
                 verification_argv: Vec::new(),
+                coder_cli: None,
+                reviewer_cli: None,
                 child_pid: None,
                 child_start_ts: None,
                 now: 1_000,
@@ -535,6 +539,8 @@ fn dispatch_hard_limits_bound_turns_and_wall_time() {
             },
             initial_instruction: None,
             verification_argv: Vec::new(),
+            coder_cli: None,
+            reviewer_cli: None,
             child_pid: None,
             child_start_ts: None,
             now: 1_000,
@@ -571,6 +577,8 @@ fn dispatch_carries_a_trimmed_initial_instruction_only_when_present() {
             budgets: crate::automation::WorkflowBudgets::default(),
             initial_instruction: Some("  只修改测试并汇报  ".into()),
             verification_argv: Vec::new(),
+            coder_cli: None,
+            reviewer_cli: None,
             child_pid: None,
             child_start_ts: None,
             now: 1_000,
@@ -592,6 +600,8 @@ fn dispatch_carries_a_trimmed_initial_instruction_only_when_present() {
             budgets: crate::automation::WorkflowBudgets::default(),
             initial_instruction: Some("   ".into()),
             verification_argv: Vec::new(),
+            coder_cli: None,
+            reviewer_cli: None,
             child_pid: None,
             child_start_ts: None,
             now: 1_000,
@@ -614,6 +624,8 @@ fn dispatch_carries_a_trimmed_initial_instruction_only_when_present() {
                 "x".repeat(crate::automation::MAX_INITIAL_INSTRUCTION_CHARS + 1),
             ),
             verification_argv: Vec::new(),
+            coder_cli: None,
+            reviewer_cli: None,
             child_pid: None,
             child_start_ts: None,
             now: 1_000,
@@ -1323,6 +1335,8 @@ fn wall_budget_is_checked_before_dispatching_the_next_coder_loop() {
             },
             initial_instruction: None,
             verification_argv: Vec::new(),
+            coder_cli: None,
+            reviewer_cli: None,
             child_pid: None,
             child_start_ts: None,
             now: 1_000,
@@ -1635,6 +1649,8 @@ fn thread_handoff_list_applies_project_scope_before_sql_limit() {
             budgets: crate::automation::WorkflowBudgets::default(),
             initial_instruction: None,
             verification_argv: Vec::new(),
+            coder_cli: None,
+            reviewer_cli: None,
             child_pid: None,
             child_start_ts: None,
             now: 3_000,
@@ -2083,6 +2099,8 @@ fn bot_comms_queries_filter_runs_by_status_worktree_and_window() {
                 budgets: crate::automation::WorkflowBudgets::default(),
                 initial_instruction: None,
                 verification_argv: Vec::new(),
+                coder_cli: None,
+                reviewer_cli: None,
                 child_pid: None,
                 child_start_ts: None,
                 now,
@@ -2246,6 +2264,8 @@ fn capped_dispatch(issue_id: &str, now: u64) -> WorkflowDispatch {
         budgets: crate::automation::WorkflowBudgets::default(),
         initial_instruction: None,
         verification_argv: Vec::new(),
+        coder_cli: None,
+        reviewer_cli: None,
         child_pid: None,
         child_start_ts: None,
         now,
@@ -2387,6 +2407,34 @@ fn capped_dispatch_keeps_slot_for_approval_and_unconfirmed_stop() {
             .unwrap()
             .created
     );
+}
+
+#[test]
+fn selected_cli_roles_are_persistent_and_cannot_change_on_retry() {
+    use crate::automation::ManagedCli;
+    let fixture = Fixture::new("managed-cli-binding");
+    let mut request = capped_dispatch("cli-selection", 1_000);
+    request.coder_cli = Some(ManagedCli::Codex);
+    request.reviewer_cli = Some(ManagedCli::Claude);
+    let run = fixture
+        .repository
+        .dispatch_workflow_with_limit(&request, 1)
+        .unwrap()
+        .run;
+    assert_eq!(
+        fixture.repository.workflow_cli_binding(&run.id).unwrap(),
+        (Some(ManagedCli::Codex), Some(ManagedCli::Claude))
+    );
+    let reopened = SqliteBoardRepository::open(fixture.repository.path()).unwrap();
+    assert_eq!(
+        reopened.workflow_cli_binding(&run.id).unwrap(),
+        (Some(ManagedCli::Codex), Some(ManagedCli::Claude))
+    );
+    request.reviewer_cli = Some(ManagedCli::Codex);
+    assert!(matches!(
+        reopened.dispatch_workflow_with_limit(&request, 1),
+        Err(RepositoryError::Conflict(_))
+    ));
 }
 
 #[test]

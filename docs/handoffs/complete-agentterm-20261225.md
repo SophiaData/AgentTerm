@@ -28,5 +28,7 @@
 - 实施中：第三批准交付门禁，Git 清洁状态、SHA、祖先关系、diff check；独立 Reviewer 通过后保存确定性检查证据，工作流等待人工放行；重启保留该等待，人工确认时复核提交。
 - 验证：第三批 Windows 测试暴露 batch shim 控制流和尾部空白；已在 abe1220 保留严格检查并修复 fixture，Windows 与前端已通过，macOS 等待运行。
 - 实施中：用户可在工作流派发时确认项目验收命令参数数组；运行绑定并持久化该命令，在 detached checkpoint 内先执行确定性检查，记录退出码和 SHA，成功才允许独立 Reviewer 与人工交付。
-- 未完成：第四批 CI、统一持久队列与状态、真实双 CLI 接力、恢复、只读数据任务、建模产物、双平台桌面及其余 PRD 验收。
-- 唯一下一步：提交项目验收脚本并等待 GitHub Actions，继续实现持久任务编排和真实双 CLI 适配。
+- 验证：42bd307 的 GitHub Actions #51770572069 前端及 Windows Rust 已通过，macOS 排队。
+- 实施中：第五批真实 CLI 角色选择，Codex 与 Claude Code 可分别绑定为 Coder/Reviewer，选择持久化且重复派发不可静默更换；本机 CLI 版本实查 Codex 0.180.0、Claude Code 2.1.358。双 CLI 实际任务执行仍待验收。
+- 未完成：第五批 CI、统一持久队列与状态、真实双 CLI 接力、恢复、只读数据任务、建模产物、双平台桌面及其余 PRD 验收。
+- 唯一下一步：验证第五批 CLI 角色绑定，继续持久队列、恢复与真实双 CLI 接力。

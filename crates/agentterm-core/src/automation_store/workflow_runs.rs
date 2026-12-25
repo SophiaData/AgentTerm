@@ -104,6 +104,21 @@ impl SqliteBoardRepository {
                     "活跃运行的验收命令已经绑定".into(),
                 ));
             }
+            let previous_cli: Option<(Option<String>, Option<String>)> = tx
+                .query_row(
+                    "SELECT coder_cli, reviewer_cli FROM workflow_cli_bindings WHERE run_id = ?1",
+                    params![existing.id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            if previous_cli.unwrap_or_default()
+                != (
+                    request.coder_cli.map(|cli| cli.as_str().to_string()),
+                    request.reviewer_cli.map(|cli| cli.as_str().to_string()),
+                )
+            {
+                return Err(RepositoryError::Conflict("运行的 CLI 角色已经绑定".into()));
+            }
             if existing.pause_reason.as_deref() == Some("REVIEW_APPROVED_AWAITING_HUMAN") {
                 return Err(RepositoryError::HumanApprovalRequired);
             }
@@ -164,6 +179,9 @@ impl SqliteBoardRepository {
                 request.now,
             ],
         )?;
+        if request.coder_cli.is_some() || request.reviewer_cli.is_some() {
+            tx.execute("INSERT INTO workflow_cli_bindings(run_id, coder_cli, reviewer_cli) VALUES (?1, ?2, ?3)", params![run_id, request.coder_cli.map(|cli| cli.as_str()), request.reviewer_cli.map(|cli| cli.as_str())])?;
+        }
         if !request.verification_argv.is_empty() {
             tx.execute(
                 "INSERT INTO workflow_verification_commands(run_id, argv_json) VALUES (?1, ?2)",
@@ -186,7 +204,9 @@ impl SqliteBoardRepository {
         let mut dispatch_payload = serde_json::json!({
             "kind": "dispatch",
             "taskId": request.task_id,
-            "worktreeId": request.worktree_id
+            "worktreeId": request.worktree_id,
+            "coderCli": request.coder_cli,
+            "reviewerCli": request.reviewer_cli
         });
         if let Some(instruction) = initial_instruction {
             dispatch_payload["initialInstruction"] =
@@ -464,6 +484,36 @@ impl SqliteBoardRepository {
             comms: vec![comm],
             circuit_breaker: Some(reason.to_owned()),
         })
+    }
+
+    pub fn workflow_cli_binding(
+        &self,
+        run_id: &str,
+    ) -> Result<
+        (
+            Option<crate::automation::ManagedCli>,
+            Option<crate::automation::ManagedCli>,
+        ),
+        RepositoryError,
+    > {
+        let connection = self.connection_guard()?;
+        let binding: Option<(Option<String>, Option<String>)> = connection
+            .query_row(
+                "SELECT coder_cli, reviewer_cli FROM workflow_cli_bindings WHERE run_id = ?1",
+                params![run_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let parse = |value: Option<String>| -> Result<Option<crate::automation::ManagedCli>, RepositoryError> {
+            match value.as_deref() {
+                None => Ok(None),
+                Some("codex") => Ok(Some(crate::automation::ManagedCli::Codex)),
+                Some("claude") => Ok(Some(crate::automation::ManagedCli::Claude)),
+                _ => Err(RepositoryError::Invalid("未知受管 CLI".into())),
+            }
+        };
+        let (coder, reviewer) = binding.unwrap_or_default();
+        Ok((parse(coder)?, parse(reviewer)?))
     }
 
     /// Read the entire workflow store for the legacy main-task admission check.

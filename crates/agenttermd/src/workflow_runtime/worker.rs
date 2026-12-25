@@ -207,26 +207,44 @@ fn role_command(
     lease_epoch: u64,
     read_only: bool,
 ) -> RoleInvocation {
+    let selected = if read_only {
+        context.reviewer_cli
+    } else {
+        context.coder_cli
+    };
     let upper = role.to_ascii_uppercase();
-    let binary = std::env::var_os(format!("AGENTTERM_{upper}_BIN"))
-        .or_else(|| std::env::var_os("AGENTTERM_CODER_BIN"))
-        .unwrap_or_else(|| "codex".into());
-    let args = std::env::var(format!("AGENTTERM_{upper}_ARGS_JSON"))
-        .ok()
-        .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
-        .unwrap_or_else(|| {
-            if read_only {
-                vec!["exec".into(), "--sandbox".into(), "read-only".into()]
-            } else {
-                vec!["exec".into(), "--full-auto".into()]
-            }
-        });
+    let (binary, args) = if let Some(cli) = selected {
+        (
+            resolve_on_path(&OsString::from(cli.as_str()))
+                .map(PathBuf::into_os_string)
+                .unwrap_or_else(|| OsString::from(cli.as_str())),
+            managed_cli_args(cli, read_only),
+        )
+    } else {
+        let binary = std::env::var_os(format!("AGENTTERM_{upper}_BIN"))
+            .or_else(|| std::env::var_os("AGENTTERM_CODER_BIN"))
+            .unwrap_or_else(|| "codex".into());
+        let args = std::env::var(format!("AGENTTERM_{upper}_ARGS_JSON"))
+            .ok()
+            .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
+            .unwrap_or_else(|| managed_cli_args(ManagedCli::Codex, read_only));
+        (binary, args)
+    };
     let configured_cmd = is_cmd_program(&binary);
     let resolved = resolve_program(binary);
     let mut command = Command::new(resolved.program);
     command.args(resolved.prefix_args);
-    let stdin_prompt = (resolved.batch_wrapper || configured_cmd).then(|| prompt.to_owned());
+    let stdin_prompt =
+        (selected.is_some() || resolved.batch_wrapper || configured_cmd).then(|| prompt.to_owned());
     command.args(args);
+    // Codex documents '-' as the stdin prompt argument. Claude print mode
+    // consumes stdin when no prompt argument is supplied.
+    if selected == Some(ManagedCli::Codex) {
+        command.arg("-");
+    }
+    if selected.is_some() {
+        command.env_remove("CLAUDECODE");
+    }
     if stdin_prompt.is_none() {
         command.arg(prompt);
     }
@@ -251,6 +269,46 @@ fn role_command(
     RoleInvocation {
         command,
         stdin_prompt,
+    }
+}
+
+pub(super) fn managed_cli_args(cli: ManagedCli, read_only: bool) -> Vec<String> {
+    match cli {
+        ManagedCli::Codex => {
+            if read_only {
+                vec!["exec".into(), "--sandbox".into(), "read-only".into()]
+            } else {
+                vec!["exec".into(), "--full-auto".into()]
+            }
+        }
+        ManagedCli::Claude => {
+            let mut args = vec![
+                "-p".into(),
+                "--output-format".into(),
+                "text".into(),
+                "--no-session-persistence".into(),
+                "--strict-mcp-config".into(),
+                "--mcp-config".into(),
+                r#"{"mcpServers":{}}"#.into(),
+                "--disable-slash-commands".into(),
+            ];
+            if read_only {
+                args.extend([
+                    "--permission-mode".into(),
+                    "plan".into(),
+                    "--tools".into(),
+                    "Read,Glob,Grep".into(),
+                ]);
+            } else {
+                args.extend([
+                    "--permission-mode".into(),
+                    "acceptEdits".into(),
+                    "--tools".into(),
+                    "Read,Glob,Grep,Edit,Write,Bash".into(),
+                ]);
+            }
+            args
+        }
     }
 }
 

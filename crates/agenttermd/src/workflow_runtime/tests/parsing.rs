@@ -122,3 +122,32 @@ fn checkpoint_verification_rejects_dirty_or_replaced_git_tree() {
         "CHECKPOINT_SHA_CHANGED"
     );
 }
+
+#[test]
+fn managed_cli_arguments_define_distinct_review_permissions() {
+    use agentterm_core::automation::ManagedCli;
+    let codex = crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Codex, true);
+    assert!(
+        codex
+            .windows(2)
+            .any(|pair| pair == ["--sandbox", "read-only"])
+    );
+    let claude = crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Claude, true);
+    assert!(
+        claude
+            .windows(2)
+            .any(|pair| pair == ["--tools", "Read,Glob,Grep"])
+    );
+    assert!(
+        claude
+            .windows(2)
+            .any(|pair| pair == ["--permission-mode", "plan"])
+    );
+    assert!(claude.iter().any(|arg| arg == "--strict-mcp-config"));
+    let coder = crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Claude, false);
+    assert!(
+        coder
+            .windows(2)
+            .any(|pair| pair == ["--permission-mode", "acceptEdits"])
+    );
+}

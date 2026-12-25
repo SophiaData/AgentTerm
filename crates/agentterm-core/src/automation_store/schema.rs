@@ -55,6 +55,11 @@ pub(crate) fn create_automation_schema(connection: &Connection) -> Result<(), Re
             created_at INTEGER NOT NULL,
             UNIQUE(run_id, loop_index, turn_index)
         );
+        CREATE TABLE IF NOT EXISTS workflow_cli_bindings (
+            run_id TEXT PRIMARY KEY REFERENCES workflow_runs(id),
+            coder_cli TEXT,
+            reviewer_cli TEXT
+        );
         CREATE TABLE IF NOT EXISTS workflow_verification_commands (
             run_id TEXT PRIMARY KEY REFERENCES workflow_runs(id),
             argv_json TEXT NOT NULL
