@@ -226,6 +226,25 @@ describe("WorkflowWorkspace", () => {
     );
   });
 
+  it("binds selected CLI roles to the dispatched workflow", async () => {
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    fireEvent.change(await screen.findByLabelText("Coder CLI"), {
+      target: { value: "codex" },
+    });
+    fireEvent.change(screen.getByLabelText("Reviewer CLI"), {
+      target: { value: "claude" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "派发有界运行" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("workflow_dispatch", {
+        dispatch: expect.objectContaining({
+          coderCli: "codex",
+          reviewerCli: "claude",
+        }),
+      }),
+    );
+  });
+
   it("debounces board reloads without handling bot comms events", async () => {
     render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
     expect(await screen.findByText(/MAX_LOOPS/)).toBeTruthy();

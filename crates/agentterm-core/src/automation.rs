@@ -172,6 +172,22 @@ fn default_max_wall_secs() -> u64 {
     DEFAULT_MAX_WALL_SECS
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ManagedCli {
+    Codex,
+    Claude,
+}
+
+impl ManagedCli {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowDispatch {
@@ -191,6 +207,10 @@ pub struct WorkflowDispatch {
     /// Exact argv authorized by the dispatcher for this run.
     #[serde(default)]
     pub verification_argv: Vec<String>,
+    #[serde(default)]
+    pub coder_cli: Option<ManagedCli>,
+    #[serde(default)]
+    pub reviewer_cli: Option<ManagedCli>,
     #[serde(default)]
     pub child_pid: Option<u32>,
     #[serde(default)]
