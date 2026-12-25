@@ -56,6 +56,15 @@ impl SqliteBoardRepository {
                 WorkflowRunStatus::WaitingApproval if pending_run_ids.contains(run.id.as_str()) => {
                     continue;
                 }
+                WorkflowRunStatus::WaitingApproval
+                    if reason == Some("REVIEW_APPROVED_AWAITING_HUMAN") =>
+                {
+                    (
+                        InboxItemKind::WaitingApproval,
+                        "评审通过，待人工交付",
+                        format!("Run {} 已完成独立评审，请在任务看板核对并放行", run.id),
+                    )
+                }
                 WorkflowRunStatus::WaitingApproval => (
                     InboxItemKind::WaitingApproval,
                     "工作流等待人工审批",

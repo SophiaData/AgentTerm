@@ -79,6 +79,9 @@ impl SqliteBoardRepository {
                     "活跃事项已绑定不同任务或 Worktree".into(),
                 ));
             }
+            if existing.pause_reason.as_deref() == Some("REVIEW_APPROVED_AWAITING_HUMAN") {
+                return Err(RepositoryError::HumanApprovalRequired);
+            }
             let lease = read_lease_for_run(&tx, &existing.id)?
                 .ok_or_else(|| RepositoryError::Invalid("活跃运行缺少 Worktree 租约".into()))?;
             return Ok(WorkflowDispatchResult {
@@ -189,6 +192,18 @@ impl SqliteBoardRepository {
                 params![request.worktree_id, run.id, lease.lease_epoch],
             )?;
         }
+        tx.execute(
+            "UPDATE tasks SET status = ?2, human_approved = 0, updated_at = ?3 WHERE id = ?1",
+            params![
+                run.task_id,
+                if run.status == WorkflowRunStatus::Running {
+                    "InProgress"
+                } else {
+                    "Blocked"
+                },
+                request.now
+            ],
+        )?;
         bump_revision(&tx)?;
         tx.commit()?;
         Ok(WorkflowDispatchResult {

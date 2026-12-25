@@ -22,7 +22,7 @@
 - 实施中：第一批外部任务只读接入。Teambition 官方 CLI 按用户输入项目 ID 获取项目与未完成任务，支持分页和预览，来源身份使用组织/项目/任务 ID；SQLite 迁移至版本 3，重复导入返回已存在任务，拒绝跨本地项目重复绑定。
 - 实施中：人工确认后在工作流中派发，无 Worktree 时走现有自动创建入口；Coder 和 Reviewer 获取来源描述。
 - 真实接口探测：2026-12-25，Windows，官方原生 CLI 查询已确认项目，返回 HTTP 200、5 条任务、项目归属一致；仅记录结构与数量。
-- 验证：任务导入范围为 `5ac25ad` 和 `f448b31`，共 33 个文件。当前 Actions run `52261466756` 的 `changes`、`frontend` 和 `rust-windows` 已通过，`quality (macos-latest)` 仍排队。该结果只覆盖任务导入 PR，不代表完整目标完成。
-- 任务 2 的 run `52268366520` 中 `changes`、frontend、rust-windows 已通过，macOS quality 仍排队。
-- 未完成：任务 2 macOS quality、后续独立任务、真实双 CLI 并行端到端验收、签名/公证和设备验收。
-- 唯一下一步：等待任务 2 的 macOS quality，全部通过后合并 PR #179。所有自动化验证继续只走 GitHub Actions。
+- 验证：任务 1 的 PR #178 已合入 `main`，合并提交 `d527660`，其四项质量门均通过。任务 2 的 PR #179 已合入 `main`，合并提交 `507576a`，其 `changes`、`frontend`、`rust-windows` 和 `quality (macos-latest)` 均通过。
+- 实施中：第三批准交付门禁，Git 清洁状态、SHA、祖先关系、diff check；独立 Reviewer 通过后保存确定性检查证据，工作流等待人工放行；重启保留该等待，人工确认时复核提交。
+- 未完成：第三批 CI、统一持久队列与状态、项目自定义验收脚本、真实双 CLI 接力、恢复、只读数据任务、建模产物、双平台桌面及其余 PRD 验收。
+- 唯一下一步：为交付门禁建立独立 PR 并走 GitHub Actions，随后继续实现项目验收脚本与持久任务编排。

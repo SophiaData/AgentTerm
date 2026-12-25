@@ -107,6 +107,16 @@ impl SqliteBoardRepository {
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let managed: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workflow_runs WHERE task_id = ?1)",
+            params![task_id],
+            |row| row.get(0),
+        )?;
+        if managed {
+            return Err(RepositoryError::Invalid(
+                "受管任务必须由绑定的 Reviewer 回报决定".into(),
+            ));
+        }
         let (round, max_rounds): (u32, u32) = tx
             .query_row(
                 "SELECT review_round, max_review_rounds FROM tasks WHERE id = ?1 AND status = 'InReview'",
@@ -151,16 +161,84 @@ impl SqliteBoardRepository {
         Ok(status)
     }
 
+    /// The runtime resolves the current checkpoint and verifies the live Git
+    /// tree before submitting the user's final approval.
+    pub fn pending_managed_delivery(
+        &self,
+        task_id: &str,
+    ) -> Result<Option<(String, String, String)>, RepositoryError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
+        Ok(connection
+            .query_row(
+                "SELECT run.id, wt.path, cp.commit_sha
+             FROM workflow_runs run JOIN worktrees wt ON wt.id = run.worktree_id
+             JOIN thread_checkpoints cp ON cp.run_id = run.id AND cp.loop_index = run.current_loop AND cp.turn_index = run.current_turns
+             JOIN checkpoint_verifications v ON cp.checkpoint_id = v.checkpoint_id AND v.checker_version = 'git-checkpoint-v1'
+             WHERE run.task_id = ?1 AND run.status = 'WAITING_APPROVAL'
+               AND run.pause_reason = 'REVIEW_APPROVED_AWAITING_HUMAN'
+             ORDER BY cp.turn_index DESC LIMIT 1",
+                params![task_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?)
+    }
+
     pub fn human_finalize_done(
         &self,
         task_id: &str,
         created_at: u64,
+    ) -> Result<(), RepositoryError> {
+        self.human_finalize_checked(task_id, created_at, None)
+    }
+
+    pub fn human_finalize_checked(
+        &self,
+        task_id: &str,
+        created_at: u64,
+        verified_delivery: Option<(&str, &str)>,
     ) -> Result<(), RepositoryError> {
         let mut connection = self
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let managed: Option<String> = tx.query_row(
+            "SELECT id FROM workflow_runs WHERE task_id = ?1 ORDER BY updated_at DESC, id DESC LIMIT 1",
+            params![task_id], |row| row.get(0),
+        ).optional()?;
+        let mut approval_payload = "approved".to_string();
+        if let Some(run_id) = managed {
+            let (verified_run, verified_sha) =
+                verified_delivery.ok_or(RepositoryError::HumanApprovalRequired)?;
+            if run_id != verified_run {
+                return Err(RepositoryError::StaleRevision);
+            }
+            let ready: Option<String> = tx
+                .query_row(
+                    "SELECT cp.commit_sha FROM workflow_runs run JOIN thread_checkpoints cp
+                   ON cp.run_id = run.id AND cp.loop_index = run.current_loop AND cp.turn_index = run.current_turns
+                 JOIN checkpoint_verifications v ON cp.checkpoint_id = v.checkpoint_id AND v.checker_version = 'git-checkpoint-v1'
+                 WHERE run.id = ?1 AND run.status = 'WAITING_APPROVAL'
+                   AND run.pause_reason = 'REVIEW_APPROVED_AWAITING_HUMAN'
+                 ORDER BY cp.turn_index DESC LIMIT 1",
+                    params![run_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if ready.as_deref() != Some(verified_sha) {
+                return Err(RepositoryError::HumanApprovalRequired);
+            }
+            let unresolved: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM worktree_leases WHERE run_id = ?1 AND (owner_role != 'HUMAN' OR child_pid IS NOT NULL))", params![run_id], |row| row.get(0))?;
+            if unresolved {
+                return Err(RepositoryError::HumanApprovalRequired);
+            }
+            tx.execute("UPDATE workflow_runs SET status = 'DONE', pause_reason = NULL, updated_at = ?2 WHERE id = ?1", params![run_id, created_at])?;
+            tx.execute("DELETE FROM worktree_leases WHERE run_id = ?1 AND owner_role = 'HUMAN' AND child_pid IS NULL", params![run_id])?;
+            approval_payload = serde_json::json!({"runId": run_id, "commitSha": verified_sha, "decision": "approved"}).to_string();
+        }
         let status: String = tx
             .query_row(
                 "SELECT status FROM tasks WHERE id = ?1",
@@ -189,7 +267,7 @@ impl SqliteBoardRepository {
                 worktree_id: None,
                 attempt_id: None,
                 kind: "HumanApproval".into(),
-                payload: "approved".into(),
+                payload: approval_payload,
                 created_at,
             },
         )?;
