@@ -37,3 +37,4 @@
 - 唯一下一步：先收口本批 CI，再验证真实 Codex/Claude 接力与崩溃/重启/迟到结果恢复。
 - CI 记录：提交 `3e798d0` 的 GitHub Actions run `51773445621` 中 macOS quality 已通过，frontend 因既有 `AcpComposer.test.tsx` 的发送按钮异步竞态失败，Windows 尚在运行。已将该测试改为等待“发送”按钮恢复后再点击，待新提交复跑三端质量门。
 - CI 修复：run `51774090435` 的 frontend、Windows Rust 已通过，macOS 因既有 `sessions::tests::output_events_in_separate_windows_are_emitted_separately` 的 40ms 时序余量失败。测试已将间隔扩大到 200ms，只改变测试确定性，不改变产品合并窗口。
+- CI 修复：run `51775283387` 的 Windows Rust 已通过，frontend 暴露 `AcpSessionView.reading.test.tsx` 在恢复零高度布局后立即断言 scrollTop 的竞态。已改为等待恢复到 100 的断言，macOS 质量门仍在执行。
