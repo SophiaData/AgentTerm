@@ -39,6 +39,12 @@ pub struct QueryEvidence {
     error: Option<String>,
 }
 
+impl QueryEvidence {
+    pub fn sql_sha256(&self) -> &str {
+        &self.sql_sha256
+    }
+}
+
 fn request(method: &str, arguments: Value) -> Result<Value, String> {
     let body = serde_json::to_vec(&json!({
         "jsonrpc": "2.0",

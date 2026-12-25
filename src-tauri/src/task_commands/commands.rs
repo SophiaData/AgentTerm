@@ -232,7 +232,7 @@ pub fn run_readonly_data_query(
 ) -> Result<WorkbenchView, String> {
     let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
     let evidence = crate::data_mcp::run(&query);
-    let digest = evidence.sql_sha256.clone();
+    let digest = evidence.sql_sha256().to_string();
     let evidence_digest = crate::data_mcp::evidence_artifact_suffix(&evidence)?;
     let evidence_json = crate::data_mcp::evidence_json(&evidence)?;
     if crate::data_mcp::validate_readonly_sql(&query.sql).is_ok() {
