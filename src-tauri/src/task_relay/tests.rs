@@ -38,13 +38,10 @@ fn fixture() -> (Ledger, Ticket, Plan, [PathBuf; 2]) {
         project_dir: cwd,
         goal: "检查提供的本地材料".into(),
         worker: Cli::Claude,
-        reviewer: Cli::Cursor,
+        reviewer: Cli::Codex,
         timeout: Duration::from_secs(5),
     };
-    let binaries = [
-        PathBuf::from("claude.exe"),
-        PathBuf::from("cursor-agent.exe"),
-    ];
+    let binaries = [PathBuf::from("claude.exe"), PathBuf::from("codex.exe")];
     (ledger, ticket, plan, binaries)
 }
 
@@ -89,17 +86,20 @@ fn native_fixture() -> PathBuf {
 use std::io::{Read, Write};
 fn main() {
 let args:Vec<String> = std::env::args().skip(1).collect();
-assert_eq!(&args[0], "-p");
-assert!(args.windows(2).any(|pair| pair == ["--output-format", "json"]));
 let claude=args.iter().any(|arg| arg=="--no-session-persistence");
+let codex=args.first().is_some_and(|arg| arg=="exec");
+assert!(claude || codex);
+if claude { assert!(args.windows(2).any(|pair| pair == ["--output-format", "json"])); }
+if codex { assert!(args.windows(2).any(|pair| pair == ["--full-auto", "--json"])); assert_eq!(args.last().unwrap(), "-"); }
 let input=if claude {
     assert!(args.windows(2).any(|pair| pair==["--tools",""]));
     let mut input=String::new();
     std::io::stdin().read_to_string(&mut input).unwrap();
     input
 } else {
-    assert!(args.windows(2).any(|pair| pair==["--mode","ask"]));
-    args.last().unwrap().clone()
+    let mut input=String::new();
+    std::io::stdin().read_to_string(&mut input).unwrap();
+    input
 };
 let report=input.rsplit_once("response_contract=").unwrap().1;
 let session=if claude {"worker-session"} else {"reviewer-session"};
@@ -155,7 +155,7 @@ fn two_adapters_receive_input_and_relay_only_after_return() {
             assert!(!spec.input.is_empty());
             assert!(spec.args.contains(&"--no-session-persistence".into()));
         } else {
-            assert!(spec.input.is_empty());
+            assert!(!spec.input.is_empty());
             assert!(request(&spec).contains("worker_report={"));
         }
         Ok(response(&spec, |_| {}))
@@ -196,7 +196,7 @@ fn both_adapter_protocols_relay_through_real_native_processes() {
 }
 #[test]
 fn missing_cli_is_explicit_for_each_adapter() {
-    for cli in [Cli::Claude, Cli::Cursor] {
+    for cli in [Cli::Claude, Cli::Codex] {
         assert_eq!(cli.resolve_in(&[]), Err(RelayError::CliUnavailable));
     }
 }

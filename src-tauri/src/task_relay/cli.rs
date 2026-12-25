@@ -7,14 +7,14 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cli {
     Claude,
-    Cursor,
+    Codex,
 }
 
 impl Cli {
     fn binaries(self) -> &'static [&'static str] {
         match self {
             Self::Claude => &["claude"],
-            Self::Cursor => &["cursor-agent"],
+            Self::Codex => &["codex"],
         }
     }
     pub(super) fn resolve(self) -> Result<PathBuf, RelayError> {
@@ -45,18 +45,14 @@ impl Cli {
                 .collect(),
                 prompt.into_bytes(),
             ),
-            Self::Cursor => (
-                // Ask mode is a requested mode, NOT a proven tool-side boundary.
-                // No --force/--trust/--approve-mcps or session reuse.
+            Self::Codex => (
                 vec![
-                    "-p".into(),
-                    "--mode".into(),
-                    "ask".into(),
-                    "--output-format".into(),
-                    "json".into(),
-                    prompt,
+                    "exec".into(),
+                    "--full-auto".into(),
+                    "--json".into(),
+                    "-".into(),
                 ],
-                Vec::new(),
+                prompt.into_bytes(),
             ),
         };
         ProcessSpec {
