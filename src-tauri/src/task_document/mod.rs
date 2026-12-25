@@ -849,9 +849,11 @@ mod tests {
             .write_text_artifact("draft.sql", "草稿 SQL", "SELECT 1;\n")
             .unwrap();
         assert_eq!(second.artifacts.len(), 1);
-        assert!(store
-            .write_text_artifact("draft.sql", "草稿 SQL", "SELECT 2;\n")
-            .is_err());
+        assert!(
+            store
+                .write_text_artifact("draft.sql", "草稿 SQL", "SELECT 2;\n")
+                .is_err()
+        );
     }
 
     #[test]
