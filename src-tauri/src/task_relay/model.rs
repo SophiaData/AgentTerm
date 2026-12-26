@@ -65,6 +65,70 @@ pub(crate) struct Envelope {
     pub(crate) session_id: String,
 }
 
+impl Envelope {
+    pub(crate) fn decode(cli: Cli, bytes: &[u8]) -> Result<Self, RelayError> {
+        if bytes.len() > crate::task_process::OUTPUT_LIMIT {
+            return Err(RelayError::UnverifiedReport);
+        }
+        let envelope = match cli {
+            Cli::Claude => {
+                serde_json::from_slice(bytes).map_err(|_| RelayError::UnverifiedReport)?
+            }
+            Cli::Codex => Self::decode_codex(bytes)?,
+        };
+        if envelope.kind != "result"
+            || envelope.subtype != "success"
+            || envelope.is_error
+            || envelope.session_id.trim().is_empty()
+            || envelope.session_id.len() > 256
+            || envelope.session_id.chars().any(char::is_control)
+        {
+            return Err(RelayError::UnverifiedReport);
+        }
+        Ok(envelope)
+    }
+
+    fn decode_codex(bytes: &[u8]) -> Result<Self, RelayError> {
+        let invalid = || RelayError::UnverifiedReport;
+        let stream = std::str::from_utf8(bytes).map_err(|_| invalid())?;
+        let mut session_id = None;
+        let mut started = false;
+        let mut completed = false;
+        let mut result = None;
+        for line in stream.lines().filter(|line| !line.trim().is_empty()) {
+            if completed {
+                return Err(invalid());
+            }
+            let event: serde_json::Value = serde_json::from_str(line).map_err(|_| invalid())?;
+            match event["type"].as_str() {
+                Some("thread.started") if session_id.is_none() && !started => {
+                    session_id = Some(event["thread_id"].as_str().ok_or_else(invalid)?.to_owned());
+                }
+                Some("turn.started") if session_id.is_some() && !started => started = true,
+                Some("item.completed") if started => {
+                    let item = &event["item"];
+                    if item["type"].as_str() == Some("agent_message") {
+                        result = Some(item["text"].as_str().ok_or_else(invalid)?.to_owned());
+                    }
+                }
+                Some("item.started" | "item.updated") if started => {}
+                Some("turn.completed") if started && result.is_some() => completed = true,
+                _ => return Err(invalid()),
+            }
+        }
+        if !completed {
+            return Err(invalid());
+        }
+        Ok(Self {
+            kind: "result".into(),
+            subtype: "success".into(),
+            is_error: false,
+            result: result.ok_or_else(invalid)?,
+            session_id: session_id.ok_or_else(invalid)?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RelayError {
     InvalidPlan,
