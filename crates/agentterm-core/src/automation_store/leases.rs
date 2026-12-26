@@ -322,6 +322,7 @@ impl SqliteBoardRepository {
             let _ = interrupt_attempts_for_worktree(&tx, &lease.worktree_id, now)?;
             let run = read_run(&tx, &lease.run_id)?;
             if let Some(mut run) = run
+                && run.pause_reason.as_deref() != Some("REVIEW_APPROVED_AWAITING_HUMAN")
                 && matches!(
                     run.status,
                     WorkflowRunStatus::Queued
@@ -365,6 +366,7 @@ impl SqliteBoardRepository {
                 "SELECT run.id
                  FROM workflow_runs run
                  WHERE run.status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')
+                   AND COALESCE(run.pause_reason, '') != 'REVIEW_APPROVED_AWAITING_HUMAN'
                    AND NOT EXISTS (
                        SELECT 1 FROM worktree_leases lease WHERE lease.run_id = run.id
                    )",

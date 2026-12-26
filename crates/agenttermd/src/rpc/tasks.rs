@@ -12,6 +12,14 @@ struct TaskCreateParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TaskImportParams {
+    task: BoardTask,
+    #[serde(default)]
+    expected_revision: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WorktreeAttachParams {
     worktree: WorktreeRecord,
     #[serde(default)]
@@ -146,6 +154,56 @@ pub(super) fn create_task(
     Ok(snapshot)
 }
 
+pub(super) fn import_task(
+    params: &serde_json::Value,
+    board: &BoardService,
+) -> Result<BoardSnapshot, RpcError> {
+    let params: TaskImportParams = parse_params(params)?;
+    let mut task = params.task;
+    if task.project_id.trim().is_empty()
+        || Path::new(&task.project_id)
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(invalid_params("任务所属项目路径不能为空或包含 .."));
+    }
+    if task
+        .source_system
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .is_empty()
+        || task
+            .source_task_id
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .is_empty()
+    {
+        return Err(invalid_params(
+            "外部任务导入必须提供 sourceSystem 和 sourceTaskId",
+        ));
+    }
+    if task.max_review_rounds == 0 {
+        return Err(invalid_params("maxReviewRounds 必须至少为 1"));
+    }
+    task.status = BoardStatus::Todo;
+    task.human_approved = false;
+    task.review_round = 0;
+    task.active_attempt_id = None;
+    task.writer_lease_id = None;
+    task.created_at = now_millis();
+    task.updated_at = task.created_at;
+    let task_id = board.mutate(params.expected_revision, move |repository| {
+        repository.create_task_if_absent(&task)
+    })?;
+    let snapshot = board.snapshot()?;
+    if !snapshot.tasks.iter().any(|item| item.id == task_id) {
+        return Err(protocol::error("INTERNAL", "导入任务写入后无法回读", true));
+    }
+    Ok(snapshot)
+}
+
 pub(super) fn auto_dispatch_todo(board: &BoardService, task: &BoardTask, daemon_id: &str) {
     let Ok(project_root) = canonical_project_root(&task.project_id) else {
         return;
@@ -172,6 +230,9 @@ pub(super) fn auto_dispatch_todo(board: &BoardService, task: &BoardTask, daemon_
         daemon_instance_id: daemon_id.to_owned(),
         budgets: Default::default(),
         initial_instruction: None,
+        verification_argv: Vec::new(),
+        coder_cli: None,
+        reviewer_cli: None,
         child_pid: None,
         child_start_ts: None,
         now: now_millis(),
@@ -321,9 +382,25 @@ pub(super) fn human_finalize(
     board: &BoardService,
 ) -> Result<BoardSnapshot, RpcError> {
     let params: HumanFinalizeParams = parse_params(params)?;
-    board.mutate(params.expected_revision, move |repository| {
-        repository.human_finalize_done(&params.task_id, now_millis())
-    })?;
+    board.execute(
+        params.expected_revision,
+        ChangeKind::Workflow,
+        |_| Vec::new(),
+        move |repository| {
+            let delivery = repository.pending_managed_delivery(&params.task_id)?;
+            if let Some((run_id, path, commit_sha)) = delivery {
+                crate::workflow_runtime::verify_snapshot(Path::new(&path), &commit_sha)
+                    .map_err(RepositoryError::Conflict)?;
+                repository.human_finalize_checked(
+                    &params.task_id,
+                    now_millis(),
+                    Some((&run_id, &commit_sha)),
+                )
+            } else {
+                repository.human_finalize_done(&params.task_id, now_millis())
+            }
+        },
+    )?;
     board.snapshot()
 }
 

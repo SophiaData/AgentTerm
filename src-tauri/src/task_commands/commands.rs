@@ -1,4 +1,5 @@
-use super::{PlanInput, TaskLedgerState, TaskLedgerView, WorkbenchView};
+use super::{DataWorkflowPackInput, PlanInput, TaskLedgerState, TaskLedgerView, WorkbenchView};
+use crate::data_mcp::ReadonlyQueryInput;
 use crate::projects::ProjectStore;
 use crate::sessions::SessionManager;
 use crate::task_document::{ArtifactPreview, SessionLink};
@@ -159,6 +160,76 @@ pub fn reference_task_artifact(
 ) -> Result<WorkbenchView, String> {
     let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
     store.reference(&relative_path, &label)?;
+    state.workbench()
+}
+
+#[tauri::command(async)]
+pub fn create_data_workflow_pack(
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    pack: DataWorkflowPackInput,
+) -> Result<WorkbenchView, String> {
+    let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
+    match pack.kind.as_str() {
+        "readonly_diagnostic" => {
+            store.write_text_artifact(
+                "agentterm-readonly-diagnostic.md",
+                "只读数据排障说明",
+                "# 只读数据排障草稿\n\n先确认源表、字段口径和时间分区。仅执行 SELECT 或元数据读取，禁止 DDL、DML、DROP 和生产节点提交。记录查询时间、分区范围、结果摘要和未决问题。\n",
+            )?;
+            store.write_text_artifact(
+                "agentterm-readonly-diagnostic.sql",
+                "只读数据排障 SQL 草稿",
+                "-- 本地草稿，执行前必须确认表结构、字段和分区。\n-- 禁止 INSERT、UPDATE、DELETE、ALTER、DROP 和节点提交。\nSELECT * FROM <confirmed_source_table> WHERE <partition_column> >= '<start_partition>' AND <partition_column> < '<end_partition>' LIMIT 100;\n",
+            )?;
+            store.write_text_artifact(
+                "agentterm-readonly-evidence.md",
+                "只读数据排障证据模板",
+                "# 只读数据排障证据\n\n- 查询时间：待填写\n- 数据引擎：待填写\n- 源表与分区：待填写\n- SQL 文件：agentterm-readonly-diagnostic.sql\n- 结果摘要：待填写\n- 未决问题：待填写\n",
+            )?;
+        }
+        "modeling" => {
+            pack.modeling
+                .ok_or("请填写真实的建模字段映射")?
+                .write(&store)?;
+        }
+        _ => return Err("未知数据工作流草稿类型".into()),
+    }
+    state.workbench()
+}
+
+#[tauri::command(async)]
+pub fn run_readonly_data_query(
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    query: ReadonlyQueryInput,
+) -> Result<WorkbenchView, String> {
+    let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
+    let evidence = crate::data_mcp::run(&query);
+    let digest = evidence.sql_sha256().to_string();
+    let evidence_digest = crate::data_mcp::evidence_artifact_suffix(&evidence)?;
+    let evidence_json = crate::data_mcp::evidence_json(&evidence)?;
+    if crate::data_mcp::validate_readonly_sql(&query.sql).is_ok() {
+        store.write_text_artifact(
+            &format!("agentterm-readonly-query-{digest}.sql"),
+            "只读数据查询 SQL",
+            &query.sql,
+        )?;
+    }
+    store.write_text_artifact(
+        &format!("agentterm-readonly-query-{evidence_digest}.md"),
+        "只读数据查询证据",
+        &crate::data_mcp::evidence_markdown(&evidence),
+    )?;
+    store.write_text_artifact(
+        &format!("agentterm-readonly-query-{evidence_digest}.json"),
+        "只读数据查询证据 JSON",
+        &evidence_json,
+    )?;
     state.workbench()
 }
 

@@ -188,6 +188,114 @@ describe("WorkflowWorkspace", () => {
     );
   });
 
+  it("dispatches a task without an existing Worktree", async () => {
+    const original = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "board_snapshot")
+          return Promise.resolve({ ...board, worktrees: [] });
+        return original?.(command, args);
+      },
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    const dispatch = await screen.findByRole("button", {
+      name: "派发有界运行",
+    });
+    fireEvent.click(dispatch);
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("workflow_dispatch", {
+        dispatch: expect.objectContaining({ taskId: "task-1", worktreeId: "" }),
+      }),
+    );
+  });
+
+  it("keeps the workspace usable when an older daemon lacks queue RPC", async () => {
+    const original = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "workflow_queue") {
+          return Promise.reject(new Error("unknown method"));
+        }
+        return original?.(command, args);
+      },
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    expect(await screen.findByText(/MAX_LOOPS/)).toBeTruthy();
+    expect(screen.queryByText("持久任务队列")).toBeNull();
+    expect(screen.queryByText("unknown method")).toBeNull();
+  });
+
+  it("passes the explicitly entered project verification arguments", async () => {
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    const field =
+      await screen.findByLabelText("验收命令（可选 JSON 参数数组）");
+    fireEvent.change(field, {
+      target: { value: '["python","scripts/check.py"]' },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "派发有界运行" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("workflow_dispatch", {
+        dispatch: expect.objectContaining({
+          verificationArgv: ["python", "scripts/check.py"],
+        }),
+      }),
+    );
+  });
+
+  it("binds selected CLI roles to the dispatched workflow", async () => {
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    fireEvent.change(await screen.findByLabelText("Coder CLI"), {
+      target: { value: "codex" },
+    });
+    fireEvent.change(screen.getByLabelText("Reviewer CLI"), {
+      target: { value: "claude" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "派发有界运行" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("workflow_dispatch", {
+        dispatch: expect.objectContaining({
+          coderCli: "codex",
+          reviewerCli: "claude",
+        }),
+      }),
+    );
+  });
+
+  it("enqueues and promotes the persisted queue head", async () => {
+    const original = mocks.invoke.getMockImplementation();
+    let queued = false;
+    const entries = [
+      { position: 1, dispatch: { taskId: "task-1", issueId: "task-1" } },
+    ];
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "workflow_queue")
+          return Promise.resolve(queued ? entries : []);
+        if (command === "workflow_enqueue") {
+          queued = true;
+          return Promise.resolve(entries);
+        }
+        if (command === "workflow_promote") {
+          queued = false;
+          return Promise.resolve({ created: true });
+        }
+        return original?.(command, args);
+      },
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "加入队列" }));
+    const promote = await screen.findByRole("button", { name: "派发队首" });
+    await waitFor(() =>
+      expect((promote as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(promote);
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("workflow_promote", {
+        taskId: "task-1",
+      }),
+    );
+  });
+
   it("debounces board reloads without handling bot comms events", async () => {
     render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
     expect(await screen.findByText(/MAX_LOOPS/)).toBeTruthy();

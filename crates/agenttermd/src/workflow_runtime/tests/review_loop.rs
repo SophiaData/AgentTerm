@@ -57,7 +57,7 @@ fn real_review_loop_pauses_after_three_request_changes_rounds() {
         fs::write(
             &coder_script,
             "@echo off\r\n\
-             echo %AGENTTERM_LOOP_INDEX% >>progress.txt\r\n\
+             >>progress.txt echo %AGENTTERM_LOOP_INDEX%\r\n\
              git add progress.txt\r\n\
              git commit -m loop-%AGENTTERM_LOOP_INDEX%\r\n",
         )

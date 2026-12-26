@@ -1,8 +1,9 @@
 mod acp;
 mod autopilot;
 mod daemon_client;
+mod data_mcp;
 mod external_links;
-mod journal;
+use agentterm_core::journal;
 mod project_files;
 mod projects;
 mod schedule_mcp;
@@ -13,10 +14,11 @@ mod task_board;
 mod task_commands;
 mod task_dispatch;
 pub mod task_document;
-pub mod task_ledger;
+pub use agentterm_core::task_ledger;
 mod task_process;
 pub mod task_relay;
 mod task_team;
+mod teambition;
 mod terminal_clipboard;
 mod tools;
 mod tray;
@@ -111,12 +113,17 @@ pub fn run() {
             task_commands::promote_next_queued_workbench_task,
             task_commands::attach_task_plan,
             task_commands::reference_task_artifact,
+            task_commands::create_data_workflow_pack,
+            task_commands::run_readonly_data_query,
             task_commands::associate_task_session,
             task_commands::reassociate_task_session_after_recovery,
             task_commands::dispatch_controlled_task,
             task_commands::dispatch_team_task,
             task_board::board_snapshot,
             task_board::board_create_task,
+            task_board::board_import_task,
+            task_board::handoff_workbench_task,
+            teambition::query_teambition_tasks,
             task_board::board_attach_worktree,
             task_board::board_acquire_writer_lease,
             task_board::board_release_writer_lease,
@@ -132,6 +139,10 @@ pub fn run() {
             task_board::workflow_upsert,
             task_board::workflow_advance,
             task_board::workflow_dispatch,
+            task_board::workflow_queue,
+            task_board::workflow_enqueue,
+            task_board::workflow_promote,
+            task_board::workflow_cancel_queued,
             task_board::workflow_set_comm_policy,
             task_board::bot_comms_list,
             task_board::inbox_snapshot,
@@ -189,14 +200,34 @@ pub fn run() {
                     .map_err(std::io::Error::other)?;
             app.manage(board_subscription);
 
-            // Fixed existing OS data directory: projects and windows cannot
-            // select separate ledgers. No directory or ledger is auto-created.
-            let directory = app.path().local_data_dir()?;
+            let daemon_directory = daemon_client::runtime_root().map_err(std::io::Error::other)?;
+            let daemon_directory = daemon_directory
+                .parent()
+                .ok_or_else(|| std::io::Error::other("daemon 数据目录无效"))?;
+            let isolated = std::env::var_os("AGENTTERM_DAEMON_DATA_DIR").is_some();
+            // The explicit daemon directory defines the full portable profile.
+            // Normal launches retain the historical OS application data path.
+            let directory = if isolated {
+                daemon_directory.to_path_buf()
+            } else {
+                app.path().local_data_dir()?
+            };
             app.state::<projects::ProjectStore>()
                 .configure(directory.join("agentterm-projects.json"))
                 .map_err(std::io::Error::other)?;
-            app.state::<task_commands::TaskLedgerState>()
-                .configure(directory.join("agentterm-main-task-ledger.log"))
+            let ledger_directory = if isolated {
+                daemon_directory
+            } else {
+                daemon_directory
+                    .parent()
+                    .ok_or_else(|| std::io::Error::other("主任务账本目录无效"))?
+            };
+            let tasks = app.state::<task_commands::TaskLedgerState>();
+            tasks
+                .configure(ledger_directory.join("agentterm-main-task-ledger.log"))
+                .map_err(std::io::Error::other)?;
+            tasks
+                .configure_workflow_database(daemon_directory.join("agentterm-board.sqlite3"))
                 .map_err(std::io::Error::other)?;
             app.state::<sessions::SessionManager>()
                 .configure_history(directory.join("agentterm-session-history.json"))

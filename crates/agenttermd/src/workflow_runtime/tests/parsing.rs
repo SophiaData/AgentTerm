@@ -83,3 +83,146 @@ fn approval_gate_request_is_bounded_and_control_sequences_are_stripped() {
     let _ = fs::remove_file(directory.join(file));
     let _ = fs::remove_dir(directory);
 }
+
+#[test]
+fn checkpoint_verification_rejects_dirty_or_replaced_git_tree() {
+    let root = std::env::temp_dir().join(format!(
+        "agentterm-checkpoint-{}-{}",
+        std::process::id(),
+        now_millis()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let git = |args: &[&str]| {
+        let result = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        String::from_utf8(result.stdout).unwrap().trim().to_string()
+    };
+    git(&["init"]);
+    git(&["config", "user.email", "agentterm@example.test"]);
+    git(&["config", "user.name", "AgentTerm Test"]);
+    fs::write(root.join("output.txt"), "one").unwrap();
+    git(&["add", "output.txt"]);
+    git(&["commit", "-m", "one"]);
+    let sha = git(&["rev-parse", "HEAD"]);
+    assert!(crate::workflow_runtime::verify_snapshot(&root, &sha).is_ok());
+    fs::write(root.join("output.txt"), "two").unwrap();
+    assert_eq!(
+        crate::workflow_runtime::verify_snapshot(&root, &sha).unwrap_err(),
+        "CHECKPOINT_WORKTREE_DIRTY"
+    );
+    git(&["add", "output.txt"]);
+    git(&["commit", "-m", "two"]);
+    assert_eq!(
+        crate::workflow_runtime::verify_snapshot(&root, &sha).unwrap_err(),
+        "CHECKPOINT_SHA_CHANGED"
+    );
+}
+
+#[test]
+fn managed_cli_arguments_define_distinct_review_permissions() {
+    use agentterm_core::automation::ManagedCli;
+    let codex = crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Codex, true);
+    assert!(
+        codex
+            .windows(2)
+            .any(|pair| pair == ["--sandbox", "read-only"])
+    );
+    let claude = crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Claude, true);
+    assert!(
+        claude
+            .windows(2)
+            .any(|pair| pair == ["--tools", "Read,Glob,Grep"])
+    );
+    assert!(
+        claude
+            .windows(2)
+            .any(|pair| pair == ["--permission-mode", "plan"])
+    );
+    assert!(claude.iter().any(|arg| arg == "--strict-mcp-config"));
+    let coder = crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Claude, false);
+    assert!(
+        coder
+            .windows(2)
+            .any(|pair| pair == ["--permission-mode", "acceptEdits"])
+    );
+}
+
+#[test]
+fn persisted_cli_roles_select_the_real_coder_and_reviewer_commands() {
+    use agentterm_core::automation::ManagedCli;
+
+    let root = std::env::temp_dir().join(format!(
+        "agentterm-role-command-{}-{}",
+        std::process::id(),
+        now_millis()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let (board, dispatch) = super::common::backoff_fixture(&root, "role-command");
+    let mut context = super::common::backoff_context(&board, &dispatch);
+    context.coder_cli = Some(ManagedCli::Codex);
+    context.reviewer_cli = Some(ManagedCli::Claude);
+
+    let coder = crate::workflow_runtime::worker::role_command(
+        "coder",
+        &context.worktree_path,
+        "coder prompt",
+        &context,
+        1,
+        1,
+        false,
+    );
+    assert!(coder.stdin_prompt.is_some());
+    assert!(
+        coder
+            .command
+            .get_program()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .contains("codex")
+    );
+    let coder_args = coder.command.get_args().collect::<Vec<_>>();
+    assert!(coder_args.windows(2).any(|pair| {
+        pair[0] == std::ffi::OsStr::new("--sandbox")
+            && pair[1] == std::ffi::OsStr::new("workspace-write")
+    }));
+    assert!(
+        coder_args
+            .last()
+            .is_some_and(|arg| *arg == std::ffi::OsStr::new("-"))
+    );
+
+    let reviewer = crate::workflow_runtime::worker::role_command(
+        "reviewer",
+        &context.worktree_path,
+        "reviewer prompt",
+        &context,
+        1,
+        1,
+        true,
+    );
+    assert!(reviewer.stdin_prompt.is_some());
+    assert!(
+        reviewer
+            .command
+            .get_program()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .contains("claude")
+    );
+    let reviewer_args = reviewer.command.get_args().collect::<Vec<_>>();
+    assert!(reviewer_args.windows(2).any(|pair| {
+        pair[0] == std::ffi::OsStr::new("--permission-mode")
+            && pair[1] == std::ffi::OsStr::new("plan")
+    }));
+    assert!(reviewer_args.windows(2).any(|pair| {
+        pair[0] == std::ffi::OsStr::new("--tools")
+            && pair[1] == std::ffi::OsStr::new("Read,Glob,Grep")
+    }));
+    board.shutdown();
+    let _ = fs::remove_dir_all(root);
+}

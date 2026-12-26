@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct TaskLedgerState {
     pub(super) path: Mutex<Option<PathBuf>>,
+    workflow_database: Mutex<Option<PathBuf>>,
     pub(crate) owner_id: String,
     pub(crate) runtime: DispatchRuntime,
 }
@@ -20,6 +21,7 @@ impl Default for TaskLedgerState {
     fn default() -> Self {
         Self {
             path: Mutex::new(None),
+            workflow_database: Mutex::new(None),
             // Identifies a backend lifetime, not an authorization credential.
             owner_id: format!(
                 "{}-{}",
@@ -46,6 +48,34 @@ impl TaskLedgerState {
         }
         Ledger::at(&path).map_err(|error| error.to_string())?;
         *configured = Some(path);
+        Ok(())
+    }
+
+    pub fn configure_workflow_database(&self, database: PathBuf) -> Result<(), String> {
+        let mut configured = self
+            .workflow_database
+            .lock()
+            .map_err(|_| "工作流数据库配置不可用")?;
+        if configured.is_some() {
+            return Err("工作流数据库路径已绑定".into());
+        }
+        *configured = Some(database);
+        Ok(())
+    }
+
+    pub(super) fn check_workflow_slot(&self) -> Result<(), LedgerError> {
+        let configured = self
+            .workflow_database
+            .lock()
+            .map_err(|_| LedgerError::InvalidData)?;
+        if let Some(path) = configured.as_ref() {
+            let occupied =
+                agentterm_core::repository::SqliteBoardRepository::has_occupied_workflow_at(path)
+                    .map_err(|_| LedgerError::InvalidData)?;
+            if occupied {
+                return Err(LedgerError::Occupied);
+            }
+        }
         Ok(())
     }
 
@@ -109,7 +139,9 @@ impl TaskLedgerState {
             return Err("项目未登记，请先选择已有项目".to_string());
         }
         self.ledger()?
-            .claim(task_id, project_id, &self.owner_id)
+            .claim_checked(task_id, project_id, &self.owner_id, || {
+                self.check_workflow_slot()
+            })
             .map(|snapshot| self.view(snapshot))
             .map_err(|error| error.to_string())
     }
@@ -433,7 +465,9 @@ impl TaskLedgerState {
         let mut plan = self.plan_input(projects, input, task_id, 1)?;
         let ledger = self.ledger()?;
         let snapshot = ledger
-            .claim(&plan.task_id, &plan.project_id, &self.owner_id)
+            .claim_checked(&plan.task_id, &plan.project_id, &self.owner_id, || {
+                self.check_workflow_slot()
+            })
             .map_err(|error| error.to_string())?;
         plan.generation = snapshot.generation;
         // Failure retains the reservation; attach_task_plan repairs only a

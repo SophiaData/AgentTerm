@@ -15,9 +15,9 @@ use std::thread;
 use std::time::Duration;
 
 use agentterm_core::automation::{
-    ApprovalActionRequest, CoderResult, ProviderRateLimitReport, RUNTIME_RATE_LIMIT_RETRY_ATTEMPTS,
-    ReviewDecision, ReviewerResult, WorkflowDispatchResult, WorkflowRun, detect_rate_limit,
-    high_risk_action_type,
+    ApprovalActionRequest, CoderResult, ManagedCli, ProviderRateLimitReport,
+    RUNTIME_RATE_LIMIT_RETRY_ATTEMPTS, ReviewDecision, ReviewerResult, WorkflowDispatchResult,
+    WorkflowRun, detect_rate_limit, high_risk_action_type,
 };
 use agentterm_core::protocol::{self, RpcError};
 use serde::Deserialize;
@@ -27,16 +27,19 @@ use crate::rpc::{BoardService, WorkerKey, WorkerRole};
 
 mod approval_gate;
 mod checkpoint;
+pub(crate) use checkpoint::verify_snapshot;
 mod driver;
 mod rate_limit;
 mod review;
+mod verification;
 mod worker;
 
 use approval_gate::*;
-use checkpoint::*;
+use checkpoint::{coder_checkpoint, git_text, reviewer_snapshot, short_hash};
 use driver::*;
 use rate_limit::*;
 use review::*;
+use verification::run_project_check;
 use worker::*;
 
 const REVIEW_OUTPUT_LIMIT: u64 = 64 * 1024;
@@ -50,6 +53,9 @@ struct RunContext {
     run_id: String,
     task_id: String,
     task_title: String,
+    task_description: Option<String>,
+    coder_cli: Option<ManagedCli>,
+    reviewer_cli: Option<ManagedCli>,
     issue_id: String,
     worktree_id: String,
     worktree_path: PathBuf,
@@ -107,11 +113,15 @@ pub(crate) fn start_coder_run(
     let project_root = PathBuf::from(&task.project_id);
     let base_sha = git_text(&worktree_path, false, &["rev-parse", "HEAD"])
         .map_err(|reason| fail_start(service, run, lease_epoch, &reason))?;
+    let (coder_cli, reviewer_cli) = service.cli_binding(run.id.clone())?;
     let context = RunContext {
         service: service.clone(),
         run_id: run.id.clone(),
         task_id: run.task_id.clone(),
         task_title: task.title.clone(),
+        task_description: task.source_description.clone(),
+        coder_cli,
+        reviewer_cli,
         issue_id: run.issue_id.clone(),
         worktree_id,
         worktree_path,

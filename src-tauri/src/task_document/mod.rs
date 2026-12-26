@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -482,6 +482,46 @@ impl DocumentStore {
             Ok(true)
         })
     }
+
+    pub fn write_text_artifact(
+        &self,
+        relative_path: &str,
+        label: &str,
+        content: &str,
+    ) -> Result<Document, String> {
+        if content.len() as u64 > FILE_LIMIT || !text(content, FILE_LIMIT as usize) {
+            return Err("本地草稿必须是不超过1MiB的UTF-8文本".into());
+        }
+        let document = self.snapshot()?;
+        let root = validate_roots(&document.plan)?;
+        if !safe_relative(relative_path) {
+            return Err("草稿路径必须是产物目录内的相对路径".into());
+        }
+        let requested = root.join(relative_path);
+        let parent = requested
+            .parent()
+            .ok_or_else(|| "草稿父目录无效".to_string())?
+            .canonicalize()
+            .map_err(|_| "草稿父目录必须已经存在".to_string())?;
+        if !parent.starts_with(&root) {
+            return Err("草稿路径超出产物目录".into());
+        }
+        if requested.exists() || fs::symlink_metadata(&requested).is_ok() {
+            regular(&requested)?;
+            if fs::read(&requested).map_err(io_error)? != content.as_bytes() {
+                return Err("草稿文件已经存在且内容不同，拒绝覆盖".into());
+            }
+        } else {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&requested)
+                .map_err(io_error)?;
+            file.write_all(content.as_bytes()).map_err(io_error)?;
+            file.sync_all().map_err(io_error)?;
+        }
+        self.reference(relative_path, label)
+    }
     pub fn record_evidence(
         &self,
         checker_version: &str,
@@ -795,6 +835,25 @@ mod tests {
         changed.goal = "different".into();
         assert!(store.create(changed).is_err());
         assert_eq!(store.snapshot().unwrap(), created);
+    }
+
+    #[test]
+    fn local_text_artifact_is_created_idempotently_and_referenced() {
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        let first = store
+            .write_text_artifact("draft.sql", "草稿 SQL", "SELECT 1;\n")
+            .unwrap();
+        assert_eq!(first.artifacts.len(), 1);
+        let second = store
+            .write_text_artifact("draft.sql", "草稿 SQL", "SELECT 1;\n")
+            .unwrap();
+        assert_eq!(second.artifacts.len(), 1);
+        assert!(
+            store
+                .write_text_artifact("draft.sql", "草稿 SQL", "SELECT 2;\n")
+                .is_err()
+        );
     }
 
     #[test]

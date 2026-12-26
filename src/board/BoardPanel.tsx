@@ -1,7 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { Project } from "../projects/types";
-import type { PlanInput } from "../workbenchState";
+import { selectedProject, type PlanInput } from "../workbenchState";
 import BoardDetailDrawer from "./BoardDetailDrawer";
 import WorktreeOverview from "./WorktreeOverview";
 import type {
@@ -39,6 +46,13 @@ const EMPTY_ATTEMPTS: AttemptRecord[] = [];
 const EMPTY_COMMENTS: ReviewComment[] = [];
 const EMPTY_EVENTS: TaskEvent[] = [];
 
+type TeambitionPage = {
+  projectId: string;
+  projectName: string;
+  tasks: { sourceTaskId: string; title: string; description: string | null }[];
+  nextPageToken: string | null;
+};
+
 type BoardChangedPayload = {
   revision?: number | null;
   seq?: number | null;
@@ -70,6 +84,8 @@ export default function BoardPanel({
   draft,
   initialSelectedTaskId = null,
   defaultExpanded = false,
+  onHandoffPlan,
+  handoffPending = false,
   onSelectedTaskChange,
   onOpenWorktreeReview,
 }: {
@@ -77,10 +93,13 @@ export default function BoardPanel({
   draft: PlanInput;
   initialSelectedTaskId?: string | null;
   defaultExpanded?: boolean;
+  onHandoffPlan?: () => Promise<boolean | undefined>;
+  handoffPending?: boolean;
   onSelectedTaskChange?: (taskId: string | null) => void;
   onOpenWorktreeReview: (request: WorktreeReviewRequest) => void;
 }) {
   const [snapshot, setSnapshot] = useState<BoardSnapshot | null>(null);
+  const draftProjectId = selectedProject(draft, projects);
   const [expanded, setExpanded] = useState(
     defaultExpanded || Boolean(initialSelectedTaskId),
   );
@@ -91,6 +110,14 @@ export default function BoardPanel({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importProjectId, setImportProjectId] = useState("");
+  const [remoteProjectId, setRemoteProjectId] = useState("");
+  const [remotePage, setRemotePage] = useState<TeambitionPage | null>(null);
+  const [remoteTaskId, setRemoteTaskId] = useState("");
+  const selectedRemoteTask = remotePage?.tasks.find(
+    (task) => task.sourceTaskId === remoteTaskId,
+  );
   const requestSequence = useRef(0);
   const readsInFlight = useRef(0);
   const manualReadsInFlight = useRef(0);
@@ -248,19 +275,22 @@ export default function BoardPanel({
 
   // Stable identity: the drawer is memoized on shallow props, so this must not
   // be re-created by unrelated BoardPanel renders (loading/error/feedback).
-  // It changes only when the `busy` guard value or the snapshot applier does.
+  // The in-flight ref guards repeated clicks without replacing this callback.
   const mutate = useCallback(
     async (
       command: string,
       args: Record<string, unknown>,
       success?: string,
+      onSnapshot?: (snapshot: BoardSnapshot) => void,
     ): Promise<boolean> => {
-      if (busy) return false;
+      if (mutationInFlight.current) return false;
       mutationInFlight.current = true;
       requestSequence.current += 1;
       setBusy(true);
       try {
-        applySnapshot(await invoke<BoardSnapshot>(command, args));
+        const next = await invoke<BoardSnapshot>(command, args);
+        applySnapshot(next);
+        onSnapshot?.(next);
         setError(null);
         setFeedback(success ?? null);
         return true;
@@ -274,7 +304,7 @@ export default function BoardPanel({
         drainSilentRef.current();
       }
     },
-    [busy, applySnapshot],
+    [applySnapshot],
   );
 
   async function exportBoard(): Promise<void> {
@@ -293,6 +323,74 @@ export default function BoardPanel({
       mutationInFlight.current = false;
       setBusy(false);
       drainSilentRef.current();
+    }
+  }
+
+  async function queryExternalTasks(pageToken: string | null = null) {
+    const projectId = remoteProjectId.trim();
+    if (!projectId || mutationInFlight.current) return;
+    mutationInFlight.current = true;
+    setBusy(true);
+    setError(null);
+    setRemoteTaskId("");
+    if (!pageToken) setRemotePage(null);
+    try {
+      const page = await invoke<TeambitionPage>("query_teambition_tasks", {
+        projectId,
+        pageToken,
+      });
+      setRemotePage(page);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      mutationInFlight.current = false;
+      setBusy(false);
+      drainSilentRef.current();
+    }
+  }
+
+  async function importExternalTask(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (
+      !selectedRemoteTask ||
+      !projects.some((project) => project.id === importProjectId)
+    )
+      return;
+    const { sourceTaskId, title, description } = selectedRemoteTask;
+    const imported = await mutate(
+      "board_import_task",
+      {
+        task: {
+          id: crypto.randomUUID(),
+          projectId: importProjectId,
+          title,
+          sourceSystem: "teambition",
+          sourceTaskId,
+          sourceDescription: description,
+          sourceUrl: null,
+          status: "Todo",
+          maxReviewRounds: 3,
+          reviewRound: 0,
+          humanApproved: false,
+          activeAttemptId: null,
+          writerLeaseId: null,
+          createdAt: 0,
+          updatedAt: 0,
+        },
+      },
+      "外部任务已导入，可在工作流中确认派发。",
+      (next) => {
+        const task = next.tasks.find(
+          (task) =>
+            task.sourceSystem === "teambition" &&
+            task.sourceTaskId === sourceTaskId,
+        );
+        if (task) selectTask(task.id);
+      },
+    );
+    if (imported) {
+      setImportOpen(false);
+      setRemoteTaskId("");
     }
   }
 
@@ -380,6 +478,24 @@ export default function BoardPanel({
               导出 JSON
             </button>
           ) : null}
+          {expanded ? (
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={busy}
+              onClick={() => {
+                setImportOpen((open) => !open);
+                if (
+                  !importProjectId &&
+                  projects.some((project) => project.id === draft.projectId)
+                ) {
+                  setImportProjectId(draft.projectId);
+                }
+              }}
+            >
+              {importOpen ? "收起导入" : "导入外部任务"}
+            </button>
+          ) : null}
           <button
             type="button"
             className="ghost-button"
@@ -404,6 +520,97 @@ export default function BoardPanel({
             {error}
           </p>
         ) : null}
+        {importOpen ? (
+          <form
+            className="board-import-form"
+            onSubmit={(event) => void importExternalTask(event)}
+          >
+            <label>
+              本地项目
+              <select
+                value={importProjectId}
+                disabled={busy}
+                onChange={(event) => setImportProjectId(event.target.value)}
+                required
+              >
+                <option value="">选择本地项目</option>
+                {projects.map((project) => (
+                  <option key={project.id} value={project.id}>
+                    {project.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Teambition 项目 ID
+              <input
+                value={remoteProjectId}
+                disabled={busy}
+                onChange={(event) => {
+                  setRemoteProjectId(event.target.value);
+                  setRemotePage(null);
+                  setRemoteTaskId("");
+                }}
+                required
+              />
+            </label>
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={busy || !remoteProjectId.trim()}
+              onClick={() => void queryExternalTasks()}
+            >
+              查询未完成任务
+            </button>
+            {remotePage ? (
+              <>
+                <label>
+                  {remotePage.projectName} · 来源任务
+                  <select
+                    value={remoteTaskId}
+                    disabled={busy}
+                    onChange={(event) => setRemoteTaskId(event.target.value)}
+                  >
+                    <option value="">
+                      {remotePage.tasks.length
+                        ? "选择任务"
+                        : "本页没有未完成任务"}
+                    </option>
+                    {remotePage.tasks.map((task) => (
+                      <option key={task.sourceTaskId} value={task.sourceTaskId}>
+                        {task.title}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {selectedRemoteTask ? (
+                  <pre className="board-detail-source">
+                    {selectedRemoteTask.description || "无备注"}
+                  </pre>
+                ) : null}
+                {remotePage.nextPageToken ? (
+                  <button
+                    type="button"
+                    className="ghost-button"
+                    disabled={busy}
+                    onClick={() =>
+                      void queryExternalTasks(remotePage.nextPageToken)
+                    }
+                  >
+                    下一页
+                  </button>
+                ) : null}
+              </>
+            ) : null}
+            <button
+              type="submit"
+              className="primary-button"
+              disabled={busy || !selectedRemoteTask || !importProjectId}
+            >
+              导入所选任务
+            </button>
+          </form>
+        ) : null}
         <div className={`board-layout${selectedTask ? " has-drawer" : ""}`}>
           <WorktreeOverview
             worktrees={snapshot?.worktrees ?? []}
@@ -414,21 +621,37 @@ export default function BoardPanel({
           />
 
           <div className="board-canvas">
-            {snapshot && snapshot.tasks.length === 0 ? (
+            {onHandoffPlan ? (
+              <div className="board-empty">
+                <button
+                  type="button"
+                  className="primary-button"
+                  disabled={busy || handoffPending}
+                  onClick={() => void onHandoffPlan()}
+                >
+                  将已保存计划交接受管工作流
+                </button>
+              </div>
+            ) : null}
+            {snapshot && snapshot.tasks.length === 0 && !onHandoffPlan ? (
               <div className="board-empty">
                 <p>SQLite 看板目前没有任务。</p>
                 <button
                   type="button"
                   className="primary-button"
-                  disabled={busy || !draft.projectId || !draft.goal.trim()}
-                  onClick={() =>
+                  disabled={busy || !draftProjectId || !draft.goal.trim()}
+                  onClick={() => {
+                    const id = crypto.randomUUID();
                     void mutate(
-                      "board_create_task",
+                      "board_import_task",
                       {
                         task: {
-                          id: crypto.randomUUID(),
-                          projectId: draft.projectId,
+                          id,
+                          projectId: draftProjectId,
                           title: draft.goal.trim(),
+                          sourceSystem: "agentterm-local",
+                          sourceTaskId: id,
+                          sourceDescription: draft.scope.trim() || null,
                           status: "Todo",
                           maxReviewRounds: 3,
                           reviewRound: 0,
@@ -439,9 +662,9 @@ export default function BoardPanel({
                           updatedAt: 0,
                         },
                       },
-                      "任务已写入 SQLite 看板。",
-                    )
-                  }
+                      "任务已写入 SQLite 看板，可在流转中确认派发。",
+                    );
+                  }}
                 >
                   将当前计划写入看板
                 </button>

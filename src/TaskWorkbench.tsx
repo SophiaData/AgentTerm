@@ -28,6 +28,7 @@ import {
 import { TaskCard } from "./TaskCard";
 import { QueueList } from "./QueueList";
 import { PlanForm } from "./PlanForm";
+import type { ModelingInput } from "./ModelingDraftForm";
 
 export { TaskCard, QueueList, PlanForm };
 
@@ -297,6 +298,30 @@ export default function TaskWorkbench({
           { ...ticket(), relativePath, label },
           "文件版本已保存，可以查看内容。",
         ),
+      onCreateDataPack: (
+        kind: "readonly_diagnostic" | "modeling",
+        modeling?: ModelingInput,
+      ) =>
+        void act(
+          "create_data_workflow_pack",
+          { ...ticket(), pack: { kind, modeling } },
+          kind === "modeling"
+            ? "建模设计、字段、调度和 SQL 草稿已生成并登记为任务产物。"
+            : "只读排障说明、SQL 和证据模板已生成并登记为任务产物。",
+        ),
+      onRunReadonlyQuery: (query: {
+        engine: string;
+        scope: string;
+        sql: string;
+      }) =>
+        void act(
+          "run_readonly_data_query",
+          {
+            ...ticket(),
+            query,
+          },
+          "只读查询已执行，结果摘要和 job_code 已登记为任务产物。",
+        ),
       onPreview: (id: string) => void showPreview(id),
       onCancel: () =>
         void act(
@@ -435,6 +460,21 @@ export default function TaskWorkbench({
       <BoardPanel
         projects={projects}
         draft={draft}
+        onHandoffPlan={
+          active &&
+          isReservation(active.phase) &&
+          !active.recoveryRequired &&
+          view?.document &&
+          view.document.events.length === 0
+            ? () =>
+                act(
+                  "handoff_workbench_task",
+                  ticket(),
+                  "计划已交接到看板，请在流转中选择角色并派发。",
+                )
+            : undefined
+        }
+        handoffPending={blocked}
         initialSelectedTaskId={initialBoardTaskId}
         defaultExpanded={boardExpanded}
         onSelectedTaskChange={onBoardTaskSelected}

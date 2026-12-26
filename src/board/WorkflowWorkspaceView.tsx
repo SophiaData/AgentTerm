@@ -14,9 +14,13 @@ export default function WorkflowWorkspaceView({
   const {
     snapshot,
     automation,
+    queue,
     selectedTaskId,
     selectedWorktreeId,
     maxLoopsInput,
+    verificationCommand,
+    coderCli,
+    reviewerCli,
     loading,
     busy,
     policyBusy,
@@ -34,11 +38,15 @@ export default function WorkflowWorkspaceView({
     load,
     openWorktree,
     dispatchWorkflow,
+    manageQueuedTask,
     togglePolicy,
     retryReleaseRetainedLease,
     setSelectedTaskId,
     setSelectedWorktreeId,
     setMaxLoopsInput,
+    setVerificationCommand,
+    setCoderCli,
+    setReviewerCli,
   } = model;
 
   return (
@@ -128,7 +136,7 @@ export default function WorkflowWorkspaceView({
                         }
                       >
                         {worktrees.length === 0 ? (
-                          <option value="">尚无 Worktree</option>
+                          <option value="">自动创建独立 Worktree</option>
                         ) : null}
                         {worktrees.map((worktree) => (
                           <option key={worktree.id} value={worktree.id}>
@@ -154,13 +162,56 @@ export default function WorkflowWorkspaceView({
                         }
                       />
                     </label>
+                    <label>
+                      <span>Coder CLI</span>
+                      <select
+                        value={coderCli}
+                        disabled={busy}
+                        onChange={(event) => setCoderCli(event.target.value)}
+                      >
+                        <option value="">默认配置</option>
+                        <option value="codex">Codex</option>
+                        <option value="claude">Claude Code</option>
+                      </select>
+                    </label>
+                    <label>
+                      <span>Reviewer CLI</span>
+                      <select
+                        value={reviewerCli}
+                        disabled={busy}
+                        onChange={(event) => setReviewerCli(event.target.value)}
+                      >
+                        <option value="">默认配置</option>
+                        <option value="codex">Codex</option>
+                        <option value="claude">Claude Code</option>
+                      </select>
+                    </label>
+                    <label>
+                      <span>验收命令（可选 JSON 参数数组）</span>
+                      <input
+                        value={verificationCommand}
+                        disabled={busy}
+                        onChange={(event) =>
+                          setVerificationCommand(event.target.value)
+                        }
+                        placeholder='["python","scripts/check.py"]'
+                      />
+                    </label>
                     <button
                       type="button"
                       className="at-subtle-button"
-                      disabled={!selectedWorktreeId || busy}
+                      disabled={busy}
                       onClick={() => void dispatchWorkflow()}
                     >
                       {busy ? "派发中…" : "派发有界运行"}
+                    </button>
+                    <button
+                      type="button"
+                      className="at-subtle-button"
+                      disabled={busy}
+                      onClick={() => void dispatchWorkflow(true)}
+                    >
+                      加入队列
                     </button>
                   </div>
                 </section>
@@ -195,6 +246,46 @@ export default function WorkflowWorkspaceView({
                 </section>
               </div>
 
+              {queue.length > 0 ? (
+                <section className="workflow-runs" aria-label="持久任务队列">
+                  <div className="workflow-section-heading">
+                    <strong>持久任务队列</strong>
+                    <span>{queue.length} 项</span>
+                  </div>
+                  <ol>
+                    {queue.map((entry) => (
+                      <li key={entry.dispatch.taskId}>
+                        <strong>
+                          {entry.position}.{" "}
+                          {snapshot.tasks.find(
+                            (task) => task.id === entry.dispatch.taskId,
+                          )?.title ?? entry.dispatch.taskId}
+                        </strong>
+                        <button
+                          type="button"
+                          disabled={busy || entry.position !== 1}
+                          className="at-subtle-button"
+                          onClick={() =>
+                            void manageQueuedTask(entry.dispatch.taskId, true)
+                          }
+                        >
+                          派发队首
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          className="at-subtle-button"
+                          onClick={() =>
+                            void manageQueuedTask(entry.dispatch.taskId, false)
+                          }
+                        >
+                          取消排队
+                        </button>
+                      </li>
+                    ))}
+                  </ol>
+                </section>
+              ) : null}
               <section
                 className="workflow-runs"
                 aria-labelledby="workflow-runs-title"

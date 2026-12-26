@@ -86,8 +86,8 @@ fn high_risk_worker_command_waits_for_approval_and_resumes_after_decision() {
                 "@echo off\r\n\
                  if not exist push.marker goto approval\r\n\
                  echo pushed>\"{marker}\"\r\n\
-                 git add .\r\n\
-                 git -c user.email=agentterm@example.test -c user.name=AgentTerm commit -m approved\r\n\
+                 call git add . || exit /b 1\r\n\
+                 call git -c user.email=agentterm@example.test -c user.name=AgentTerm commit -m approved || exit /b 1\r\n\
                  exit /b 0\r\n\
                  :approval\r\n\
                  echo requested>push.marker\r\n\
@@ -237,10 +237,9 @@ fn high_risk_worker_command_waits_for_approval_and_resumes_after_decision() {
             .list_bot_comms(agentterm_core::automation::BotCommsQuery::default())
             .unwrap();
         if root.join("pushed.txt").is_file()
-            && snapshot
-                .runs
-                .iter()
-                .any(|run| run.status == agentterm_core::automation::WorkflowRunStatus::Done)
+            && snapshot.runs.iter().any(|run| {
+                run.status == agentterm_core::automation::WorkflowRunStatus::WaitingApproval
+            })
         {
             break;
         }

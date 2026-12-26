@@ -38,13 +38,10 @@ fn fixture() -> (Ledger, Ticket, Plan, [PathBuf; 2]) {
         project_dir: cwd,
         goal: "检查提供的本地材料".into(),
         worker: Cli::Claude,
-        reviewer: Cli::Cursor,
+        reviewer: Cli::Codex,
         timeout: Duration::from_secs(5),
     };
-    let binaries = [
-        PathBuf::from("claude.exe"),
-        PathBuf::from("cursor-agent.exe"),
-    ];
+    let binaries = [PathBuf::from("claude.exe"), PathBuf::from("codex.exe")];
     (ledger, ticket, plan, binaries)
 }
 
@@ -89,21 +86,31 @@ fn native_fixture() -> PathBuf {
 use std::io::{Read, Write};
 fn main() {
 let args:Vec<String> = std::env::args().skip(1).collect();
-assert_eq!(&args[0], "-p");
-assert!(args.windows(2).any(|pair| pair == ["--output-format", "json"]));
 let claude=args.iter().any(|arg| arg=="--no-session-persistence");
+let codex=args.iter().any(|arg| arg=="exec");
+assert!(claude || codex);
+if claude { assert!(args.windows(2).any(|pair| pair == ["--output-format", "json"])); }
+if codex { assert!(args.windows(2).any(|pair| pair == ["--sandbox", "read-only"])); assert!(args.iter().any(|arg| arg=="--json")); assert_eq!(args.last().unwrap(), "-"); }
 let input=if claude {
     assert!(args.windows(2).any(|pair| pair==["--tools",""]));
     let mut input=String::new();
     std::io::stdin().read_to_string(&mut input).unwrap();
     input
 } else {
-    assert!(args.windows(2).any(|pair| pair==["--mode","ask"]));
-    args.last().unwrap().clone()
+    let mut input=String::new();
+    std::io::stdin().read_to_string(&mut input).unwrap();
+    input
 };
 let report=input.rsplit_once("response_contract=").unwrap().1;
 let session=if claude {"worker-session"} else {"reviewer-session"};
-write!(std::io::stdout(), "{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"{session}\",\"result\":{report:?}}}").unwrap();
+if claude {
+    write!(std::io::stdout(), "{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"{session}\",\"result\":{report:?}}}").unwrap();
+} else {
+    println!("{{\"type\":\"thread.started\",\"thread_id\":\"{session}\"}}");
+    println!("{{\"type\":\"turn.started\"}}");
+    println!("{{\"type\":\"item.completed\",\"item\":{{\"id\":\"item_0\",\"type\":\"agent_message\",\"text\":{report:?}}}}}");
+    println!("{{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":1,\"cached_input_tokens\":0,\"output_tokens\":1}}}}");
+}
 }
 "#;
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&source).unwrap();
@@ -129,11 +136,31 @@ fn response(spec: &ProcessSpec, change: impl FnOnce(&mut serde_json::Value)) -> 
     let mut report: serde_json::Value =
         serde_json::from_str(text.split("response_contract=").nth(1).unwrap()).unwrap();
     change(&mut report);
-    serde_json::to_vec(&serde_json::json!({
-        "type":"result", "subtype":"success", "is_error":false,
-        "result":report.to_string(), "session_id":format!("fresh-{}", report["dispatch_id"])
-    }))
-    .unwrap()
+    let session = format!("fresh-{}", report["dispatch_id"]);
+    response_with_session(spec, &report, &session)
+}
+
+fn response_with_session(spec: &ProcessSpec, report: &serde_json::Value, session: &str) -> Vec<u8> {
+    use serde_json::json;
+    if spec.args.iter().any(|arg| arg == "--json") {
+        [
+            json!({"type":"thread.started","thread_id":session}),
+            json!({"type":"turn.started"}),
+            json!({"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":report.to_string()}}),
+            json!({"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}),
+        ]
+        .iter()
+        .map(serde_json::Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .into_bytes()
+    } else {
+        serde_json::to_vec(&json!({
+            "type":"result", "subtype":"success", "is_error":false,
+            "result":report.to_string(), "session_id":session
+        }))
+        .unwrap()
+    }
 }
 #[test]
 fn two_adapters_receive_input_and_relay_only_after_return() {
@@ -155,7 +182,7 @@ fn two_adapters_receive_input_and_relay_only_after_return() {
             assert!(!spec.input.is_empty());
             assert!(spec.args.contains(&"--no-session-persistence".into()));
         } else {
-            assert!(spec.input.is_empty());
+            assert!(!spec.input.is_empty());
             assert!(request(&spec).contains("worker_report={"));
         }
         Ok(response(&spec, |_| {}))
@@ -177,6 +204,41 @@ fn two_adapters_receive_input_and_relay_only_after_return() {
             .is_err()
     );
 }
+
+#[test]
+fn codex_reviewer_requires_a_complete_bound_turn() {
+    for failure in [
+        "missing-completion",
+        "failed-turn",
+        "late-event",
+        "wrong-thread",
+    ] {
+        let (ledger, ticket, plan, binaries) = fixture();
+        let outcome = run_with(&ledger, &ticket, &plan, &binaries, |spec, _| {
+            let bytes = response(&spec, |_| {});
+            if !spec.args.iter().any(|arg| arg == "--json") {
+                return Ok(bytes);
+            }
+            let stream = String::from_utf8(bytes).unwrap();
+            let (prefix, _) = stream.rsplit_once('\n').unwrap();
+            let invalid = match failure {
+                "missing-completion" => prefix.to_owned(),
+                "failed-turn" => format!("{prefix}\n{{\"type\":\"turn.failed\"}}"),
+                "late-event" => format!("{stream}\n{{\"type\":\"turn.started\"}}"),
+                "wrong-thread" => stream.replace("thread_id", "other_id"),
+                _ => unreachable!(),
+            };
+            Ok(invalid.into_bytes())
+        })
+        .unwrap();
+        assert_eq!(outcome.issue, Some(RelayError::UnverifiedReport));
+        assert!(outcome.reviewer.is_none());
+        assert_eq!(
+            outcome.snapshot.active.unwrap().phase,
+            Phase::RecoveryRequired
+        );
+    }
+}
 #[test]
 fn both_adapter_protocols_relay_through_real_native_processes() {
     let (ledger, ticket, plan, _) = fixture();
@@ -196,7 +258,7 @@ fn both_adapter_protocols_relay_through_real_native_processes() {
 }
 #[test]
 fn missing_cli_is_explicit_for_each_adapter() {
-    for cli in [Cli::Claude, Cli::Cursor] {
+    for cli in [Cli::Claude, Cli::Codex] {
         assert_eq!(cli.resolve_in(&[]), Err(RelayError::CliUnavailable));
     }
 }
@@ -316,10 +378,10 @@ fn wrong_project_or_owner_never_launches() {
 fn reused_session_cannot_be_independent_review() {
     let (ledger, ticket, plan, binaries) = fixture();
     let outcome = run_with(&ledger, &ticket, &plan, &binaries, |spec, _| {
-        let mut value: serde_json::Value =
-            serde_json::from_slice(&response(&spec, |_| {})).unwrap();
-        value["session_id"] = serde_json::json!("same-session");
-        Ok(serde_json::to_vec(&value).unwrap())
+        let text = request(&spec);
+        let report =
+            serde_json::from_str(text.split("response_contract=").nth(1).unwrap()).unwrap();
+        Ok(response_with_session(&spec, &report, "same-session"))
     })
     .unwrap();
     assert_eq!(outcome.issue, Some(RelayError::ReusedSession));
@@ -883,6 +945,7 @@ fn explicit_recovery_resume_requires_exit_and_fences_late_report() {
     });
     assert!(matches!(
         parse(
+            Cli::Claude,
             &serde_json::to_vec(&late_report).unwrap(),
             &ticket,
             Role::Worker,

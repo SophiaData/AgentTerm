@@ -99,7 +99,7 @@ pub(super) fn drive_run(
             let reported = context
                 .service
                 .report_provider_rate_limit(ProviderRateLimitReport {
-                    provider: provider_label("coder"),
+                    provider: provider_label(&context, "coder"),
                     http_status,
                     reason: stderr_tail.chars().take(280).collect(),
                     retry_after_ms: parse_retry_after_ms(&stderr_tail),
@@ -208,7 +208,7 @@ pub(super) fn drive_run(
             rate_limit_attempts = 0;
             if let Err(error) = context
                 .service
-                .clear_provider_rate_limit(provider_label("coder"))
+                .clear_provider_rate_limit(provider_label(&context, "coder"))
             {
                 eprintln!("AgentTerm coder rate-limit clear failed: {}", error.code);
             }
@@ -260,6 +260,20 @@ pub(super) fn drive_run(
                     return;
                 }
             };
+        if let Err(reason) = verify_snapshot(&context.worktree_path, &checkpoint.commit_sha) {
+            pause(&context, lease_epoch, &reason);
+            return;
+        }
+        if review.0 == ReviewDecision::Approve
+            && let Err(error) = context.service.record_checkpoint_verification(
+                context.run_id.clone(),
+                lease_epoch,
+                checkpoint.commit_sha.clone(),
+            )
+        {
+            pause(&context, lease_epoch, &error.code);
+            return;
+        }
         let transition = match context.service.record_reviewer_decision(ReviewerResult {
             run_id: context.run_id.clone(),
             lease_epoch,
@@ -331,6 +345,7 @@ fn run_reviewer_loop(
         outputs: Vec::new(),
         stderr: Vec::new(),
     };
+    run_project_check(context, &snapshot, loop_index, lease_epoch, commit_sha)?;
     let mut repair_attempts = 0_u32;
     let mut reviewer_rate_limit_attempts = 0_u32;
     loop {
@@ -399,7 +414,7 @@ fn run_reviewer_loop(
             reviewer_rate_limit_attempts = 0;
             if let Err(error) = context
                 .service
-                .clear_provider_rate_limit(provider_label("reviewer"))
+                .clear_provider_rate_limit(provider_label(context, "reviewer"))
             {
                 eprintln!("AgentTerm reviewer rate-limit clear failed: {}", error.code);
             }
@@ -410,7 +425,7 @@ fn run_reviewer_loop(
             let reported = context
                 .service
                 .report_provider_rate_limit(ProviderRateLimitReport {
-                    provider: provider_label("reviewer"),
+                    provider: provider_label(context, "reviewer"),
                     http_status,
                     reason: stderr.chars().take(280).collect(),
                     retry_after_ms: parse_retry_after_ms(&stderr),
@@ -461,7 +476,10 @@ fn run_reviewer_loop(
             Err(())
         };
         match parsed {
-            Ok(review) => return Ok(review),
+            Ok(review) => {
+                verify_snapshot(&snapshot, commit_sha)?;
+                return Ok(review);
+            }
             Err(()) => {
                 let transition = context
                     .service

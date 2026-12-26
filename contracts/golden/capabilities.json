@@ -1,7 +1,7 @@
 {
   "protocolVersion": 1,
   "daemonId": "daemon-golden",
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "features": [
     "session/snapshot",
     "acp/permissionRespond",
@@ -11,6 +11,7 @@
     "transport/tailscale",
     "board/snapshot",
     "board/taskCreate",
+    "board/taskImport",
     "board/worktreeAttach",
     "board/leaseAcquire",
     "board/leaseRelease",
@@ -28,6 +29,10 @@
     "workflow/advance",
     "workflow/changed",
     "workflow.dispatch",
+    "workflow.queue",
+    "workflow.enqueue",
+    "workflow.promote",
+    "workflow.cancel_queued",
     "workflow.set_comm_policy",
     "workflow.request_approval",
     "workflow.decide_approval",

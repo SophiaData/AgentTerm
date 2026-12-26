@@ -1,0 +1,59 @@
+# AgentTerm 完整闭环收口
+
+- 负责人：Codex 主会话
+- 任务分支：`codex/complete-agentterm-20261225`
+- 基准：`f25d5fb`（`main`）
+- 目标：把 AgentTerm 做到完整的本地 Agent 编排与交付闭环，在任务接入、受控派发、真实 CLI 会话、Worktree/SHA 绑定、角色接力、脚本验收、独立复核、人工交付和异常恢复全部具备可复核证据前不宣称完成。
+- 允许修改范围：AgentTerm 源码、对应测试、直接相关文档和本交接记录。不得写入凭据、用户日常配置或其他项目。
+- 验证边界：本地只做源码阅读、编辑、diff 复查和文档核对。自动化测试、构建和完整质量检查走 GitHub Actions。真实桌面验收在应用具备可运行候选后单独记录。
+
+## 里程碑
+
+1. 真实 CLI 会话入口和用户可见状态，覆盖输入、审批、切换、结束和恢复边界。
+2. 受控任务接入、单主任务占用、派发身份、项目/Worktree/SHA/session 绑定。
+3. 任务内角色接力、脚本化验收、证据归档、独立复核和人工交付门禁。
+4. 退出、超时、崩溃、重启、未知结果和迟到回写的恢复与防重放。
+5. Teambition 只读导入、只读数据排障和建模本地草稿交付。
+6. Windows/macOS 真实桌面验收、资源基线、签名/公证和发布前收口。
+
+## 当前状态
+
+- 草稿 PR [#177](https://github.com/SophiaData/AgentTerm/pull/177)。
+
+- 实施中：第一批外部任务只读接入。Teambition 官方 CLI 按用户输入项目 ID 获取项目与未完成任务，支持分页和预览，来源身份使用组织/项目/任务 ID；SQLite 迁移至版本 3，重复导入返回已存在任务，拒绝跨本地项目重复绑定。
+- 实施中：人工确认后在工作流中派发，无 Worktree 时走现有自动创建入口；Coder 和 Reviewer 获取来源描述。
+- 真实接口探测：2026-12-25，Windows，官方原生 CLI 查询已确认项目，返回 HTTP 200、5 条任务、项目归属一致；仅记录结构与数量。
+- 验证：首批协议 fixture 遗漏已修复，提交 7fba730 的 GitHub Actions #51765288467 前端、Windows 与 macOS Rust 全绿。第三批须重新验证。尚无独立评审或真实桌面验收结果。
+- 实施中：共享主任务账本准入锁；daemon 派发与桌面旧任务 claim/FIFO promotion 互斥，默认活跃主任务容量为 1，等待审批或保留租约继续占用。新增跨入口竞争和身份回归测试。
+- 实施中：第三批准交付门禁，Git 清洁状态、SHA、祖先关系、diff check；独立 Reviewer 通过后保存确定性检查证据，工作流等待人工放行；重启保留该等待，人工确认时复核提交。
+- 验证：第三批 Windows 测试暴露 batch shim 控制流和尾部空白；已在 abe1220 保留严格检查并修复 fixture，Windows 与前端已通过，macOS 等待运行。
+- 实施中：用户可在工作流派发时确认项目验收命令参数数组；运行绑定并持久化该命令，在 detached checkpoint 内先执行确定性检查，记录退出码和 SHA，成功才允许独立 Reviewer 与人工交付。
+- 验证：42bd307 的 GitHub Actions #51770572069 前端及 Windows Rust 已通过，macOS 排队。
+- 实施中：第五批真实 CLI 角色选择，Codex 与 Claude Code 可分别绑定为 Coder/Reviewer，选择持久化且重复派发不可静默更换；本机 CLI 版本实查 Codex 0.180.0、Claude Code 2.1.358。双 CLI 实际任务执行仍待验收。
+- 已实现：SQLite 持久工作流队列、FIFO 队首提升、取消排队、精确派发参数绑定、重启后队列读取和队列 RPC/Tauri/UI 接线。队列复用工作流的单主任务占用上限，队首提升时才创建缺失 Worktree。旧 daemon 缺少队列 RPC 时前端降级为空队列，避免破坏既有工作区。
+- 已补强：排队任务按 task_id 与 issue_id 检查活动运行，避免跨本地任务复用同一来源身份；队列写入、取消和提升在 daemon 内使用共享队列锁，避免并发操作改变 FIFO 语义。
+- 验证边界：本批只完成源码复查、回归用例和 git diff --check，尚未在本地运行测试或构建。提交后必须等待 GitHub Actions 的前端、Windows Rust 和 macOS 质量门，失败继续修复。
+- CI 结果：提交 `9f3f33f` 对应 GitHub Actions run `51778206352` 的 `changes`、`frontend`、`rust-windows` 和 `quality (macos-latest)` 全部通过。该结果只覆盖本批代码质量门，不代表真实 CLI、真实桌面、阶段 C 数据能力或发布验收完成。
+- 实施中：补充受管角色命令回归，直接检查持久化 Coder/Reviewer 选择对应的实际 Command、stdin 提示、Codex exec --full-auto - 以及 Claude Reviewer plan 与 Read,Glob,Grep 参数。该测试仍是进程启动前的确定性命令构造证据，不替代真实 CLI 接力。
+- CI 修复：run 51780760119 的 frontend 已通过，Windows 与 macOS 仅因新增 Rust 测试未按 rustfmt 排版失败。已按 CI 给出的格式差异修正，待新 run 复验。
+- 未完成：真实双 CLI 接力、恢复、只读数据任务、建模产物、双平台桌面及其余 PRD 验收。阶段 C 的源码核对确认当前仓库只有 Teambition 只读导入、任务文档 artifact 记录和 CLI 验收命令，没有 data-mcp 只读排障或建模草稿专用入口。
+- 已实现：阶段 C 本地交付入口已接线。任务卡可生成只读排障说明、只读 SQL 和证据模板，或生成互相一致的建模设计、字段清单、调度计划、DDL/DML 草稿。字段清单为 source_system、record_id、event_time 三列，DDL 与 DML 同列数和顺序。文件只写入当前任务已验证的产物目录，使用任务 artifact 哈希登记，重复生成幂等，内容不同时拒绝覆盖，不执行生产动作。
+- 已实现：任务卡可填写 hologres/maxcompute、查询范围和 SQL，通过固定本地 `data-mcp` 网关执行只读查询。后端只允许单条 SELECT/WITH...SELECT/SHOW/DESC，轮询同一 job_code，登记 SQL 哈希、job_code、状态、行数、结果哈希、预览和错误证据，不保存认证信息。真实本地探针已返回 Hologres SUCCESS 结果。
+- 已修复：Codex 0.180.0 实际参数探测拒绝 `--full-auto`；受控 relay 改用 `--sandbox read-only`，daemon Coder 改用 `--sandbox workspace-write`。relay 按 CLI 类型解析 Claude envelope 或 Codex JSONL，要求唯一 thread、完整 turn 和业务回报，并拒绝失败、缺失终态及迟到事件；已补协议与原生夹具回归，待新 CI 执行。真实模型接力尚未验收。
+- CLI 探针（Windows，2026-12-26）：Claude Code 2.1.358 与 Codex 0.180.0 顺序执行合成只读材料，均退出码 0，结构化任务/派发/角色/状态匹配。Claude 返回 result/success 及 session ID；Codex 返回 thread.started、turn.started、item.completed、turn.completed 及 thread ID。探针为直接 CLI 协议证据，完整产品接力仍待验证。
+- CI `51976003895`：前端通过，Windows 首轮失败原因为新增测试函数签名格式，已按 CI diff 修复。
+- 验证：提交 `dddb899` 的只读入口首轮 CI 暴露 `QueryEvidence.sql_sha256` 可见性错误，已在 `9093ccf` 修复并等待新质量门。
+- CI 最新证据：`57e0582` 的 run `51788868190` 两次尝试均通过 changes、frontend、rust-windows；macOS 两次未获得 hosted arm64 runner，未执行任何步骤。第二次检查 `160472386853` 的注释明确指出容量限制。
+- macOS 打包修复：构建 ARM64 `agenttermd` 并通过 Tauri sidecar 放入 `AgentTerm.app/Contents/MacOS/agenttermd`，与现有 daemon 定位逻辑一致；打包后检查可执行权限和 arm64 架构。已更新打包契约，待 GitHub Actions 实际构建。
+- 质量门：`10f0c6c` 的 GitHub Actions `51976288290` 四项均通过（changes、frontend、rust-windows、macOS quality）。同提交候选包 `51976830095` 已启动，未启用发布。
+- 阶段 C 真实业务证据（Windows，经本地 data-mcp，2026-12-26）：源表 `cda.ods_hl_gimp__gk_order_info_min` 字段探查 job `holo-328ee476-af66-446b-823d-c8685c3592b9` SUCCESS，78 个字段；有界 100 行统计 job `holo-8d426138-e1e4-472f-b6f6-bb0b7d3ff02e` SUCCESS，order_id/order_create_time 非空 100，order_amt 非空 93，结果 SHA-256 `1f995c55a26d2e7d94626e835cce4f60f5db82933dffd133dfa7efe90f892fbd`。仅保留统计及元数据。
+- 建模：以已确认的 order_id、order_create_time、order_amt 类型生成候选 DDL，实际词根检查 Hologres 3/3，通过；MaxCompute 示例静态 dt 分区的全字段回执 4/4，通过。已替换固定示例生成器，增加来源、目标、粒度、主键、调度、过滤及字段映射输入，逐列词根回执覆盖门禁、版本绑定和一致列序；仅生成本地文件。新的产品入口仍待 CI 与桌面执行验收。
+- 唯一下一步：继续候选打包与当前建模变更 CI，再实际运行产品接力和故障恢复。
+- Windows 候选 `10f0c6c`：GitHub 打包 `51976830095` 的 npm portable 包已下载、解包；包 SHA-256 `a1d98a5030390aaf1d6cac5f7b223ac8ca6063fc6947a2d2a997ca02ffee37e4`。原生桌面窗口和同包 daemon 成功启动，UI Automation 回读可发现 4/4 CLI。发现 `AGENTTERM_DAEMON_DATA_DIR` 原先只隔离账本/daemon，项目等仍读 Tauri OS 数据目录；已退出候选进程并修复显式覆盖下的桌面数据路径，需重新打包验收。首个窗口没有开展任务交互。
+- Windows 候选 `ea08437`：质量门 `51978285230` 四项全部通过，Windows 桌面打包 `51978716912` 成功，便携包 SHA-256 `d8eb6f81cace5336e75ce135c56ad41a60b0a15f17a0d0e63d3a156fe2cb835d`。隔离数据目录启动显示 0 项目、0 会话、4/4 CLI 就绪；通过原生窗口登记合成 Git 项目、启用任务记录、保存计划。
+- 阶段 C 原生验收：同一候选由桌面输入实际三字段映射并生成六份本地产物，版本 `5b938ad6edc7b110`；字段 CSV、DDL、DML 均为 order_id/order_create_time/order_amt，实际回执 3/3 通过；项目下生成的文件已逐项计算 SHA-256。桌面实际执行有界源表统计 job `holo-c2b18b3e-6761-4588-889c-dce9c9dcfdde` SUCCESS，返回一行聚合结果，SQL/Markdown/JSON 均已登记，结果 SHA-256 `3d01819556b2eca4489efff103bef6304ad66e0c092467f0d99c1bfcec5447c4`。独立 100 行抽样结果可能变化。
+- 原生接力阻断修复：任务保存后草稿清空导致看板无法接收，且原创建接口会自动派发默认角色。新增保存计划的幂等本地交接，核对看板身份后释放原预留；单项目草稿可直接登记为待人工派发，保留范围和来源身份。该修复需新 CI 与新包。
+- macOS：上个候选 `51976830095` 两个 macOS 打包作业均因 ARM64 runner 容量未执行；`ea08437` 专项打包 `51979422329` 已排队。
+- CI 记录：提交 `3e798d0` 的 GitHub Actions run `51773445621` 中 macOS quality 已通过，frontend 因既有 `AcpComposer.test.tsx` 的发送按钮异步竞态失败，Windows 尚在运行。已将该测试改为等待“发送”按钮恢复后再点击，待新提交复跑三端质量门。
+- CI 修复：run `51774090435` 的 frontend、Windows Rust 已通过，macOS 因既有 `sessions::tests::output_events_in_separate_windows_are_emitted_separately` 的 40ms 时序余量失败。测试已将间隔扩大到 200ms，只改变测试确定性，不改变产品合并窗口。
+- CI 修复：run `51775283387` 的 Windows Rust 已通过，frontend 暴露 `AcpSessionView.reading.test.tsx` 在恢复零高度布局后立即断言 scrollTop 的竞态。已改为等待恢复到 100 的断言，macOS 质量门仍在执行。

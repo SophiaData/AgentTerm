@@ -41,8 +41,9 @@ fn capabilities_golden_matches_the_protocol_constants_and_round_trips() {
         serde_json::from_str(CAPABILITIES).expect("capabilities golden parses");
     assert_eq!(capabilities.protocol_version, protocol::PROTOCOL_VERSION);
     assert_eq!(capabilities.daemon_id, "daemon-golden");
-    assert_eq!(capabilities.schema_version, 2);
+    assert_eq!(capabilities.schema_version, 3);
     for feature in [
+        protocol::BOARD_TASK_IMPORT,
         protocol::FEATURE_BOT_COMMS_RUN_FILTERS,
         protocol::FEATURE_BOT_COMMS_WORKTREE_SCOPE,
         protocol::FEATURE_WORKFLOW_RETAINED_LEASES,
@@ -64,6 +65,7 @@ fn healthz_golden_matches_the_protocol_constants_and_legacy_shape_is_tolerated()
     assert_eq!(healthz["protocolVersion"], protocol::PROTOCOL_VERSION);
     let features = healthz["features"].as_array().expect("features array");
     for feature in [
+        protocol::BOARD_TASK_IMPORT,
         protocol::FEATURE_BOT_COMMS_RUN_FILTERS,
         protocol::FEATURE_BOT_COMMS_WORKTREE_SCOPE,
         protocol::FEATURE_WORKFLOW_RETAINED_LEASES,

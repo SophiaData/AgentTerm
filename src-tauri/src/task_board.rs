@@ -1,9 +1,10 @@
 use agentterm_core::automation::{
     ApprovalActionRequest, ApprovalDecisionRequest, ApprovalDecisionResult, ApprovalRequestResult,
     BotCommPolicy, BotCommPolicyUpdate, BotCommsQuery, BotCommsSnapshot, InboxSnapshot,
-    OrchestratorPlan, OrchestratorPlanRequest, RuntimeStatus, ThreadHandoff, ThreadHandoffList,
-    ThreadHandoffQuery, ThreadHandoffRequest, WorkflowDispatch, WorkflowDispatchResult,
-    WorkflowInterjectRequest, WorkflowInterjectResult, WorkflowTransitionResult,
+    OrchestratorPlan, OrchestratorPlanRequest, QueuedWorkflow, RuntimeStatus, ThreadHandoff,
+    ThreadHandoffList, ThreadHandoffQuery, ThreadHandoffRequest, WorkflowDispatch,
+    WorkflowDispatchResult, WorkflowInterjectRequest, WorkflowInterjectResult,
+    WorkflowTransitionResult,
 };
 use agentterm_core::repository::{
     AttemptRecord, BoardSnapshot, BoardTask, ReviewComment, TaskEvent, WorktreeRecord,
@@ -152,6 +153,111 @@ pub fn board_create_task(
         agentterm_core::protocol::BOARD_TASK_CREATE,
         serde_json::json!({ "task": task }),
     )
+}
+
+#[tauri::command(async)]
+pub fn board_import_task(
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+    task: BoardTask,
+) -> Result<BoardSnapshot, String> {
+    let task = prepare_new_task(&projects, task, now_millis())?;
+    if task
+        .source_system
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .is_empty()
+        || task
+            .source_task_id
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .is_empty()
+    {
+        return Err("外部任务导入必须提供 sourceSystem 和 sourceTaskId".into());
+    }
+    if task
+        .source_url
+        .as_deref()
+        .is_some_and(|url| !crate::external_links::is_safe_external_url(url))
+    {
+        return Err("来源链接必须为有效的 HTTP(S) 链接".into());
+    }
+    board_call(
+        agentterm_core::protocol::BOARD_TASK_IMPORT,
+        serde_json::json!({ "task": task }),
+    )
+}
+
+#[tauri::command(async)]
+pub fn handoff_workbench_task(
+    state: tauri::State<'_, crate::task_commands::TaskLedgerState>,
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+) -> Result<(), String> {
+    let runtime = state.runtime.lock_active();
+    if runtime.is_some() {
+        return Err("任务正在执行，不能交接受管工作流".into());
+    }
+    let (snapshot, store) = state.current_store(&task_id, generation, expected_revision, true)?;
+    let active = snapshot.active.as_ref().ok_or("没有当前任务")?;
+    let document = store.snapshot()?;
+    if !active.phase.is_reserved()
+        || !document.events.is_empty()
+        || document.plan.task_id != task_id
+        || document.plan.generation != generation
+        || document.plan.project_id != active.project_id
+    {
+        return Err("仅可交接尚未派发且身份一致的任务计划".into());
+    }
+    let source_id = format!("{task_id}:{generation}");
+    let description = format!(
+        "工作范围：{}\n负责人：{}\n交付目录：{}",
+        document.plan.scope, document.plan.owner, document.plan.output_dir
+    );
+    let task = prepare_new_task(
+        &projects,
+        BoardTask {
+            id: task_id.clone(),
+            project_id: document.plan.project_id,
+            title: document.plan.goal,
+            source_system: Some("agentterm-workbench".into()),
+            source_task_id: Some(source_id.clone()),
+            source_description: Some(description.clone()),
+            source_url: None,
+            status: agentterm_core::repository::BoardStatus::Todo,
+            max_review_rounds: 3,
+            review_round: 0,
+            human_approved: false,
+            active_attempt_id: None,
+            writer_lease_id: None,
+            created_at: 0,
+            updated_at: 0,
+        },
+        now_millis(),
+    )?;
+    let board = board_call(
+        agentterm_core::protocol::BOARD_TASK_IMPORT,
+        serde_json::json!({ "task": task }),
+    )?;
+    if !board.tasks.iter().any(|saved| {
+        saved.id == task_id
+            && saved.project_id == active.project_id
+            && saved.source_system.as_deref() == Some("agentterm-workbench")
+            && saved.source_task_id.as_deref() == Some(source_id.as_str())
+            && saved.source_description.as_deref() == Some(description.as_str())
+            && saved.title == task.title
+            && saved.status == agentterm_core::repository::BoardStatus::Todo
+    }) {
+        return Err("看板任务回读不一致，保留原任务占用".into());
+    }
+    state
+        .ledger()?
+        .cancel_reservation(&state.owner_id, &task_id, generation, expected_revision)
+        .map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 fn prepare_new_task(
@@ -412,6 +518,62 @@ pub fn workflow_dispatch(
 }
 
 #[tauri::command(async)]
+pub fn workflow_queue() -> Result<Vec<QueuedWorkflow>, String> {
+    automation_call(
+        agentterm_core::protocol::WORKFLOW_QUEUE,
+        serde_json::Value::Null,
+        "WorkflowQueue",
+    )
+}
+
+#[tauri::command(async)]
+pub fn workflow_enqueue(
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+    dispatch: WorkflowDispatch,
+) -> Result<Vec<QueuedWorkflow>, String> {
+    let snapshot = board_snapshot()?;
+    let task = snapshot
+        .tasks
+        .iter()
+        .find(|task| task.id == dispatch.task_id)
+        .ok_or("任务不存在")?;
+    ensure_workflow_project(&projects, &task.project_id)?;
+    automation_call(
+        agentterm_core::protocol::WORKFLOW_ENQUEUE,
+        serde_json::json!({"dispatch": dispatch}),
+        "WorkflowQueue",
+    )
+}
+
+#[tauri::command(async)]
+pub fn workflow_promote(
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+    task_id: String,
+) -> Result<WorkflowDispatchResult, String> {
+    let snapshot = board_snapshot()?;
+    let task = snapshot
+        .tasks
+        .iter()
+        .find(|task| task.id == task_id)
+        .ok_or("任务不存在")?;
+    ensure_workflow_project(&projects, &task.project_id)?;
+    automation_call(
+        agentterm_core::protocol::WORKFLOW_PROMOTE,
+        serde_json::json!({"taskId": task_id}),
+        "WorkflowDispatch",
+    )
+}
+
+#[tauri::command(async)]
+pub fn workflow_cancel_queued(task_id: String) -> Result<Vec<QueuedWorkflow>, String> {
+    automation_call(
+        agentterm_core::protocol::WORKFLOW_CANCEL_QUEUED,
+        serde_json::json!({"taskId": task_id}),
+        "WorkflowQueue",
+    )
+}
+
+#[tauri::command(async)]
 pub fn workflow_set_comm_policy(update: BotCommPolicyUpdate) -> Result<BotCommPolicy, String> {
     automation_call(
         agentterm_core::protocol::WORKFLOW_SET_COMM_POLICY,
@@ -606,6 +768,10 @@ mod tests {
             id: "task-1".into(),
             project_id: project_id.into(),
             title: "任务".into(),
+            source_system: None,
+            source_task_id: None,
+            source_description: None,
+            source_url: None,
             status: BoardStatus::Done,
             max_review_rounds: 3,
             review_round: 2,

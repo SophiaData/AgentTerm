@@ -793,15 +793,15 @@ fn controlled_dispatch_rejects_stale_revision_cross_project_and_unsupported_tool
     );
 
     let mut unsupported = info;
-    unsupported.tool_id = "codex".into();
-    unsupported.tool_name = "Codex".into();
+    unsupported.tool_id = "agy".into();
+    unsupported.tool_name = "Agy".into();
     let mut unsupported_document = document;
-    unsupported_document.session_link.as_mut().unwrap().tool_id = "codex".into();
+    unsupported_document.session_link.as_mut().unwrap().tool_id = "agy".into();
     unsupported_document
         .session_link
         .as_mut()
         .unwrap()
-        .tool_name = "Codex".into();
+        .tool_name = "Agy".into();
     assert!(
         validate_controlled_dispatch(
             &snapshot,

@@ -13,6 +13,7 @@ import {
 } from "./workbenchState";
 import { taskCardModel } from "./taskCardModel";
 import { TeamReplyForm } from "./TeamReplyForm";
+import { ModelingDraftForm, type ModelingInput } from "./ModelingDraftForm";
 
 export function TaskCardView({
   view,
@@ -20,6 +21,8 @@ export function TaskCardView({
   preview,
   projectName,
   onReference,
+  onCreateDataPack,
+  onRunReadonlyQuery,
   onPreview,
   onCancel,
   onRecover,
@@ -39,6 +42,15 @@ export function TaskCardView({
   preview: Preview | null;
   projectName?: string;
   onReference: (relativePath: string, label: string) => void;
+  onCreateDataPack?: (
+    kind: "readonly_diagnostic" | "modeling",
+    modeling?: ModelingInput,
+  ) => void;
+  onRunReadonlyQuery?: (query: {
+    engine: string;
+    scope: string;
+    sql: string;
+  }) => void;
   onPreview: (id: string) => void;
   onCancel: () => void;
   onRecover: (release: boolean) => void;
@@ -58,6 +70,9 @@ export function TaskCardView({
   const [confirmation, setConfirmation] = useState<
     "cancel" | "release" | "complete" | null
   >(null);
+  const [readonlyEngine, setReadonlyEngine] = useState("hologres");
+  const [readonlyScope, setReadonlyScope] = useState("");
+  const [readonlySql, setReadonlySql] = useState("");
   const confirmationRef = useRef<HTMLElement>(null);
   useEffect(() => {
     if (confirmation) confirmationRef.current?.focus();
@@ -642,6 +657,79 @@ export function TaskCardView({
                 ))}
               </ul>
             )}
+            {editable && onCreateDataPack ? (
+              <div className="action-row">
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={busy}
+                  onClick={() => onCreateDataPack("readonly_diagnostic")}
+                >
+                  生成只读排障草稿
+                </button>
+                <ModelingDraftForm
+                  key={identity}
+                  busy={busy}
+                  onSubmit={(modeling) =>
+                    onCreateDataPack("modeling", modeling)
+                  }
+                />
+                {onRunReadonlyQuery ? (
+                  <div className="artifact-form">
+                    <label>
+                      数据引擎
+                      <select
+                        value={readonlyEngine}
+                        onChange={(event) =>
+                          setReadonlyEngine(event.target.value)
+                        }
+                        disabled={busy}
+                      >
+                        <option value="hologres">hologres</option>
+                        <option value="maxcompute">maxcompute</option>
+                      </select>
+                    </label>
+                    <label>
+                      查询范围
+                      <input
+                        value={readonlyScope}
+                        onChange={(event) =>
+                          setReadonlyScope(event.target.value)
+                        }
+                        placeholder="源表与分区范围"
+                        disabled={busy}
+                      />
+                    </label>
+                    <label>
+                      只读 SQL
+                      <textarea
+                        value={readonlySql}
+                        onChange={(event) => setReadonlySql(event.target.value)}
+                        placeholder="SELECT ..."
+                        rows={4}
+                        disabled={busy}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="ghost-button"
+                      disabled={
+                        busy || !readonlyScope.trim() || !readonlySql.trim()
+                      }
+                      onClick={() =>
+                        onRunReadonlyQuery({
+                          engine: readonlyEngine,
+                          scope: readonlyScope.trim(),
+                          sql: readonlySql,
+                        })
+                      }
+                    >
+                      执行只读查询
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
             {editable && (
               <details
                 className="artifact-add"

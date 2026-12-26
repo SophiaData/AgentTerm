@@ -2,6 +2,7 @@
 
 mod commands;
 mod model;
+mod modeling;
 mod queue;
 mod state;
 

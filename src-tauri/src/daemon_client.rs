@@ -441,7 +441,7 @@ fn run_board_subscription<C, Connect, Sink>(
     }
 }
 
-fn runtime_root() -> Result<PathBuf, String> {
+pub(crate) fn runtime_root() -> Result<PathBuf, String> {
     if let Some(override_dir) = std::env::var_os("AGENTTERM_DAEMON_DATA_DIR") {
         return Ok(PathBuf::from(override_dir).join("daemon"));
     }

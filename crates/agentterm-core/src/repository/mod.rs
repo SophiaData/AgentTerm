@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 const MAX_TEXT_BYTES: usize = 8 * 1024;
 const MAX_ROLE_CONTEXT_BYTES: usize = 64 * 1024;
 const MAX_EVENTS_PER_TASK: i64 = 256;
@@ -132,6 +132,14 @@ pub struct BoardTask {
     pub id: String,
     pub project_id: String,
     pub title: String,
+    #[serde(default)]
+    pub source_system: Option<String>,
+    #[serde(default)]
+    pub source_task_id: Option<String>,
+    #[serde(default)]
+    pub source_description: Option<String>,
+    #[serde(default)]
+    pub source_url: Option<String>,
     pub status: BoardStatus,
     pub max_review_rounds: u32,
     pub review_round: u32,
@@ -270,7 +278,7 @@ fn validate_text(value: &str) -> Result<(), RepositoryError> {
     }
 }
 
-fn insert_event_tx(
+pub(crate) fn insert_event_tx(
     tx: &rusqlite::Transaction<'_>,
     event: &TaskEvent,
 ) -> Result<i64, RepositoryError> {

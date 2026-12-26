@@ -10,7 +10,7 @@ pub const MAX_WALL_SECS_HARD_LIMIT: u64 = 43_200;
 pub const MAX_INITIAL_INSTRUCTION_CHARS: usize = 16_000;
 pub const LEASE_HEARTBEAT_SECS: u64 = 10;
 pub const LEASE_TTL_SECS: u64 = 30;
-pub const MAX_ACTIVE_WORKERS_DEFAULT: usize = 2;
+pub const MAX_ACTIVE_WORKERS_DEFAULT: usize = 1;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -172,6 +172,22 @@ fn default_max_wall_secs() -> u64 {
     DEFAULT_MAX_WALL_SECS
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ManagedCli {
+    Codex,
+    Claude,
+}
+
+impl ManagedCli {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowDispatch {
@@ -188,12 +204,26 @@ pub struct WorkflowDispatch {
     /// uses it instead of impersonating a human interjection after dispatch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_instruction: Option<String>,
+    /// Exact argv authorized by the dispatcher for this run.
+    #[serde(default)]
+    pub verification_argv: Vec<String>,
+    #[serde(default)]
+    pub coder_cli: Option<ManagedCli>,
+    #[serde(default)]
+    pub reviewer_cli: Option<ManagedCli>,
     #[serde(default)]
     pub child_pid: Option<u32>,
     #[serde(default)]
     pub child_start_ts: Option<u64>,
     #[serde(default)]
     pub now: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedWorkflow {
+    pub position: u32,
+    pub dispatch: WorkflowDispatch,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

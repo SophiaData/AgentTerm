@@ -133,7 +133,23 @@ impl BoardService {
         &self,
         request: WorkflowDispatch,
     ) -> Result<WorkflowDispatchResult, RpcError> {
+        self.dispatch_or_promote_workflow(request, false)
+    }
+
+    pub(super) fn promote_workflow(
+        &self,
+        request: WorkflowDispatch,
+    ) -> Result<WorkflowDispatchResult, RpcError> {
+        self.dispatch_or_promote_workflow(request, true)
+    }
+
+    fn dispatch_or_promote_workflow(
+        &self,
+        request: WorkflowDispatch,
+        promote: bool,
+    ) -> Result<WorkflowDispatchResult, RpcError> {
         let max_workers = self.max_concurrent_workers;
+        let ledger_path = self.main_ledger_path.clone();
         let initial_instruction = request
             .initial_instruction
             .clone()
@@ -147,7 +163,17 @@ impl BoardService {
                 // The concurrency count, the idempotency lookup and the
                 // insert all run in one IMMEDIATE transaction inside the
                 // repository, so two dispatchers cannot both pass the cap.
-                repository.dispatch_workflow_with_limit(&request, max_workers)
+                let ledger = agentterm_core::task_ledger::Ledger::at(&ledger_path)
+                    .map_err(|error| RepositoryError::Conflict(error.to_string()))?;
+                ledger
+                    .while_unoccupied(|| {
+                        if promote {
+                            repository.promote_workflow(&request, max_workers)
+                        } else {
+                            repository.dispatch_workflow_with_limit(&request, max_workers)
+                        }
+                    })
+                    .map_err(|error| RepositoryError::Conflict(error.to_string()))?
             },
         )?;
         if result.created
@@ -157,6 +183,41 @@ impl BoardService {
             crate::workflow_runtime::start_coder(self, &result, initial_instruction.as_deref())?;
         }
         Ok(result)
+    }
+
+    pub(super) fn workflow_queue(
+        &self,
+    ) -> Result<Vec<agentterm_core::automation::QueuedWorkflow>, RpcError> {
+        self.execute(
+            None,
+            ChangeKind::None,
+            |_| Vec::new(),
+            |repository| repository.workflow_queue(),
+        )
+    }
+
+    pub(super) fn enqueue_workflow(
+        &self,
+        request: WorkflowDispatch,
+    ) -> Result<Vec<agentterm_core::automation::QueuedWorkflow>, RpcError> {
+        self.execute(
+            None,
+            ChangeKind::Workflow,
+            |_| Vec::new(),
+            move |repository| repository.enqueue_workflow(&request),
+        )
+    }
+
+    pub(super) fn cancel_queued_workflow(
+        &self,
+        task_id: String,
+    ) -> Result<Vec<agentterm_core::automation::QueuedWorkflow>, RpcError> {
+        self.execute(
+            None,
+            ChangeKind::Workflow,
+            |_| Vec::new(),
+            move |repository| repository.cancel_queued_workflow(&task_id),
+        )
     }
 
     pub(crate) fn attach_lease_child(
@@ -256,6 +317,77 @@ impl BoardService {
             ChangeKind::Workflow,
             |result: &WorkflowTransitionResult| result.comms.clone(),
             move |repository| repository.record_coder_result(&result),
+        )
+    }
+
+    pub(crate) fn cli_binding(
+        &self,
+        run_id: String,
+    ) -> Result<
+        (
+            Option<agentterm_core::automation::ManagedCli>,
+            Option<agentterm_core::automation::ManagedCli>,
+        ),
+        RpcError,
+    > {
+        self.execute(
+            None,
+            ChangeKind::None,
+            |_| Vec::new(),
+            move |repository| repository.workflow_cli_binding(&run_id),
+        )
+    }
+
+    pub(crate) fn verification_argv(&self, run_id: String) -> Result<Vec<String>, RpcError> {
+        self.execute(
+            None,
+            ChangeKind::None,
+            |_| Vec::new(),
+            move |repository| repository.workflow_verification_argv(&run_id),
+        )
+    }
+
+    pub(crate) fn record_project_check(
+        &self,
+        run_id: String,
+        epoch: u64,
+        commit_sha: String,
+        exit_code: i32,
+    ) -> Result<(), RpcError> {
+        self.execute(
+            None,
+            ChangeKind::Workflow,
+            |_| Vec::new(),
+            move |repository| {
+                repository.record_project_check(
+                    &run_id,
+                    epoch,
+                    &commit_sha,
+                    exit_code,
+                    now_millis(),
+                )
+            },
+        )
+    }
+
+    pub(crate) fn record_checkpoint_verification(
+        &self,
+        run_id: String,
+        lease_epoch: u64,
+        commit_sha: String,
+    ) -> Result<(), RpcError> {
+        self.execute(
+            None,
+            ChangeKind::Workflow,
+            |_| Vec::new(),
+            move |repository| {
+                repository.record_checkpoint_verification(
+                    &run_id,
+                    lease_epoch,
+                    &commit_sha,
+                    now_millis(),
+                )
+            },
         )
     }
 

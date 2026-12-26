@@ -1,5 +1,5 @@
 {
   "code": "LIMIT_EXCEEDED",
-  "message": "活跃 Coder 已达到全局并发上限",
+  "message": "受管主任务已达到全局占用上限",
   "retryable": false
 }

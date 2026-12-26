@@ -73,7 +73,15 @@ fn truncate_chars(value: &str, limit: usize) -> String {
     value.chars().take(limit).collect()
 }
 
-pub(super) fn provider_label(role: &str) -> String {
+pub(super) fn provider_label(context: &super::RunContext, role: &str) -> String {
+    let selected = if role == "coder" {
+        context.coder_cli
+    } else {
+        context.reviewer_cli
+    };
+    if let Some(cli) = selected {
+        return cli.as_str().into();
+    }
     let upper = role.to_ascii_uppercase();
     let binary = std::env::var_os(format!("AGENTTERM_{upper}_BIN"))
         .or_else(|| std::env::var_os("AGENTTERM_CODER_BIN"))

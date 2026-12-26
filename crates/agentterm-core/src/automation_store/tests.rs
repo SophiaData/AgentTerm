@@ -42,6 +42,10 @@ impl Fixture {
                 id: "task-1".into(),
                 project_id: "project-1".into(),
                 title: "自动流转".into(),
+                source_system: None,
+                source_task_id: None,
+                source_description: None,
+                source_url: None,
                 status: BoardStatus::Todo,
                 max_review_rounds: 3,
                 review_round: 0,
@@ -81,6 +85,9 @@ impl Fixture {
                     ..Default::default()
                 },
                 initial_instruction: None,
+                verification_argv: Vec::new(),
+                coder_cli: None,
+                reviewer_cli: None,
                 child_pid: None,
                 child_start_ts: None,
                 now,
@@ -503,6 +510,9 @@ fn max_loops_is_bounded_for_server_dispatch() {
                     ..Default::default()
                 },
                 initial_instruction: None,
+                verification_argv: Vec::new(),
+                coder_cli: None,
+                reviewer_cli: None,
                 child_pid: None,
                 child_start_ts: None,
                 now: 1_000,
@@ -528,6 +538,9 @@ fn dispatch_hard_limits_bound_turns_and_wall_time() {
                 max_wall_secs,
             },
             initial_instruction: None,
+            verification_argv: Vec::new(),
+            coder_cli: None,
+            reviewer_cli: None,
             child_pid: None,
             child_start_ts: None,
             now: 1_000,
@@ -563,6 +576,9 @@ fn dispatch_carries_a_trimmed_initial_instruction_only_when_present() {
             daemon_instance_id: "daemon-a".into(),
             budgets: crate::automation::WorkflowBudgets::default(),
             initial_instruction: Some("  只修改测试并汇报  ".into()),
+            verification_argv: Vec::new(),
+            coder_cli: None,
+            reviewer_cli: None,
             child_pid: None,
             child_start_ts: None,
             now: 1_000,
@@ -583,6 +599,9 @@ fn dispatch_carries_a_trimmed_initial_instruction_only_when_present() {
             daemon_instance_id: "daemon-a".into(),
             budgets: crate::automation::WorkflowBudgets::default(),
             initial_instruction: Some("   ".into()),
+            verification_argv: Vec::new(),
+            coder_cli: None,
+            reviewer_cli: None,
             child_pid: None,
             child_start_ts: None,
             now: 1_000,
@@ -604,6 +623,9 @@ fn dispatch_carries_a_trimmed_initial_instruction_only_when_present() {
             initial_instruction: Some(
                 "x".repeat(crate::automation::MAX_INITIAL_INSTRUCTION_CHARS + 1),
             ),
+            verification_argv: Vec::new(),
+            coder_cli: None,
+            reviewer_cli: None,
             child_pid: None,
             child_start_ts: None,
             now: 1_000,
@@ -716,6 +738,10 @@ fn recovery_clears_lease_pointers_and_waiting_runs() {
             id: "task-with-attempt".into(),
             project_id: "project-1".into(),
             title: "恢复指针".into(),
+            source_system: None,
+            source_task_id: None,
+            source_description: None,
+            source_url: None,
             status: BoardStatus::Todo,
             max_review_rounds: 3,
             review_round: 0,
@@ -907,6 +933,194 @@ fn request_changes_loops_then_pauses_at_max_loops() {
 }
 
 #[test]
+fn reviewer_approval_retains_task_until_verified_human_delivery() {
+    let fixture = Fixture::new("human-delivery");
+    let first = fixture.dispatch("daemon-a", 3, 1_000);
+    let coder = fixture.coder(&first.run.id, first.lease.lease_epoch, "verified", 1_100);
+    assert!(
+        fixture
+            .repository
+            .record_reviewer_decision(&ReviewerResult {
+                run_id: first.run.id.clone(),
+                lease_epoch: coder.lease.lease_epoch,
+                decision: crate::automation::ReviewDecision::Approve,
+                summary: "missing verification".into(),
+                now: 1_150,
+            })
+            .is_err()
+    );
+    fixture
+        .repository
+        .record_checkpoint_verification(
+            &first.run.id,
+            coder.lease.lease_epoch,
+            "commit-verified",
+            1_160,
+        )
+        .unwrap();
+    let review = fixture.review(
+        &first.run.id,
+        coder.lease.lease_epoch,
+        crate::automation::ReviewDecision::Approve,
+        1_200,
+    );
+    assert_eq!(review.run.status, WorkflowRunStatus::WaitingApproval);
+    let task_snapshot = fixture.repository.snapshot().unwrap();
+    let task = &task_snapshot.tasks[0];
+    assert_eq!(task.status, BoardStatus::InReview);
+    assert!(!task.human_approved);
+    assert!(
+        fixture
+            .repository
+            .human_finalize_done("task-1", 1_300)
+            .is_err()
+    );
+    assert!(
+        fixture
+            .repository
+            .human_finalize_checked("task-1", 1_300, Some((&first.run.id, "wrong")))
+            .is_err()
+    );
+    fixture
+        .repository
+        .recover_orphan_leases("daemon-restarted", 1_400, |_, _| true)
+        .unwrap();
+    let pending = fixture
+        .repository
+        .pending_managed_delivery("task-1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.2, "commit-verified");
+    assert_eq!(
+        fixture.repository.workflow_dispatch_counts("next").unwrap(),
+        (1, false)
+    );
+    fixture
+        .repository
+        .human_finalize_checked("task-1", 1_500, Some((&pending.0, &pending.2)))
+        .unwrap();
+    let snapshot = fixture.repository.snapshot().unwrap();
+    assert_eq!(snapshot.tasks[0].status, BoardStatus::Done);
+    assert!(snapshot.tasks[0].human_approved);
+    assert_eq!(
+        fixture.repository.workflow_dispatch_counts("next").unwrap(),
+        (0, false)
+    );
+}
+
+#[test]
+fn requested_script_result_is_bound_to_exact_checkpoint_and_blocks_approval_on_failure() {
+    let fixture = Fixture::new("project-check");
+    let mut request = capped_dispatch("scripted", 1_000);
+    request.verification_argv = vec!["python".into(), "scripts/check.py".into()];
+    let dispatched = fixture
+        .repository
+        .dispatch_workflow_with_limit(&request, 1)
+        .unwrap();
+    assert_eq!(
+        fixture
+            .repository
+            .workflow_verification_argv(&dispatched.run.id)
+            .unwrap(),
+        request.verification_argv
+    );
+    let mut changed = request.clone();
+    changed.verification_argv.push("--different".into());
+    assert!(matches!(
+        fixture.repository.dispatch_workflow_with_limit(&changed, 1),
+        Err(RepositoryError::Conflict(_))
+    ));
+    let coder = fixture.coder(
+        &dispatched.run.id,
+        dispatched.lease.lease_epoch,
+        "first",
+        1_100,
+    );
+    assert!(
+        fixture
+            .repository
+            .record_checkpoint_verification(
+                &dispatched.run.id,
+                coder.lease.lease_epoch,
+                "commit-first",
+                1_200
+            )
+            .is_err()
+    );
+    fixture
+        .repository
+        .record_project_check(
+            &dispatched.run.id,
+            coder.lease.lease_epoch,
+            "commit-first",
+            1,
+            1_300,
+        )
+        .unwrap();
+    assert!(
+        fixture
+            .repository
+            .record_checkpoint_verification(
+                &dispatched.run.id,
+                coder.lease.lease_epoch,
+                "commit-first",
+                1_400
+            )
+            .is_err()
+    );
+    let reviewed = fixture.review(
+        &dispatched.run.id,
+        coder.lease.lease_epoch,
+        crate::automation::ReviewDecision::RequestChanges,
+        1_500,
+    );
+    let next = fixture.coder(
+        &dispatched.run.id,
+        reviewed.lease.lease_epoch,
+        "second",
+        1_600,
+    );
+    assert!(
+        fixture
+            .repository
+            .record_project_check(
+                &dispatched.run.id,
+                next.lease.lease_epoch,
+                "commit-first",
+                0,
+                1_700
+            )
+            .is_err()
+    );
+    fixture
+        .repository
+        .record_project_check(
+            &dispatched.run.id,
+            next.lease.lease_epoch,
+            "commit-second",
+            0,
+            1_800,
+        )
+        .unwrap();
+    fixture
+        .repository
+        .record_checkpoint_verification(
+            &dispatched.run.id,
+            next.lease.lease_epoch,
+            "commit-second",
+            1_900,
+        )
+        .unwrap();
+    let approved = fixture.review(
+        &dispatched.run.id,
+        next.lease.lease_epoch,
+        crate::automation::ReviewDecision::Approve,
+        2_000,
+    );
+    assert_eq!(approved.run.status, WorkflowRunStatus::WaitingApproval);
+}
+
+#[test]
 fn repeated_diff_sha_pauses_with_noop_circuit_breaker() {
     let fixture = Fixture::new("noop");
     let dispatch = fixture.dispatch("daemon-a", 5, 1_000);
@@ -1020,7 +1234,7 @@ fn automation_schema_upgrades_an_existing_version_one_database_in_place() {
 
     let reopened = SqliteBoardRepository::open(&path).unwrap();
     let snapshot = reopened.snapshot().unwrap();
-    assert_eq!(snapshot.schema_version, 2);
+    assert_eq!(snapshot.schema_version, 3);
     assert_eq!(snapshot.tasks.len(), 1);
     assert_eq!(
         reopened
@@ -1120,6 +1334,9 @@ fn wall_budget_is_checked_before_dispatching_the_next_coder_loop() {
                 max_wall_secs: 10,
             },
             initial_instruction: None,
+            verification_argv: Vec::new(),
+            coder_cli: None,
+            reviewer_cli: None,
             child_pid: None,
             child_start_ts: None,
             now: 1_000,
@@ -1392,6 +1609,10 @@ fn thread_handoff_list_applies_project_scope_before_sql_limit() {
             id: "task-2".into(),
             project_id: "project-2".into(),
             title: "另一个项目".into(),
+            source_system: None,
+            source_task_id: None,
+            source_description: None,
+            source_url: None,
             status: BoardStatus::Todo,
             max_review_rounds: 3,
             review_round: 0,
@@ -1427,6 +1648,9 @@ fn thread_handoff_list_applies_project_scope_before_sql_limit() {
             daemon_instance_id: "daemon-a".into(),
             budgets: crate::automation::WorkflowBudgets::default(),
             initial_instruction: None,
+            verification_argv: Vec::new(),
+            coder_cli: None,
+            reviewer_cli: None,
             child_pid: None,
             child_start_ts: None,
             now: 3_000,
@@ -1874,6 +2098,9 @@ fn bot_comms_queries_filter_runs_by_status_worktree_and_window() {
                 daemon_instance_id: "daemon-a".into(),
                 budgets: crate::automation::WorkflowBudgets::default(),
                 initial_instruction: None,
+                verification_argv: Vec::new(),
+                coder_cli: None,
+                reviewer_cli: None,
                 child_pid: None,
                 child_start_ts: None,
                 now,
@@ -2036,6 +2263,9 @@ fn capped_dispatch(issue_id: &str, now: u64) -> WorkflowDispatch {
         daemon_instance_id: "daemon-a".into(),
         budgets: crate::automation::WorkflowBudgets::default(),
         initial_instruction: None,
+        verification_argv: Vec::new(),
+        coder_cli: None,
+        reviewer_cli: None,
         child_pid: None,
         child_start_ts: None,
         now,
@@ -2064,7 +2294,7 @@ fn dispatch_with_limit_rejects_at_the_cap_without_writing_and_keeps_idempotent_r
         matches!(rejected, RepositoryError::Limit(_)),
         "{rejected:?}"
     );
-    assert_eq!(rejected.to_string(), "活跃 Coder 已达到全局并发上限");
+    assert_eq!(rejected.to_string(), "受管主任务已达到全局占用上限");
 
     let after = fixture
         .repository
@@ -2113,6 +2343,213 @@ fn dispatch_with_limit_rejects_at_the_cap_without_writing_and_keeps_idempotent_r
     assert!(next.created);
     assert_eq!(next.run.status, WorkflowRunStatus::Running);
     assert_eq!(next.run.issue_id, "issue-2");
+}
+
+#[test]
+fn capped_dispatch_keeps_slot_for_approval_and_unconfirmed_stop() {
+    let fixture = Fixture::new("occupied-approval");
+    let first = fixture
+        .repository
+        .dispatch_workflow_with_limit(&capped_dispatch("first", 1_000), 1)
+        .unwrap();
+    let approval = fixture
+        .repository
+        .request_action_approval(&ApprovalActionRequest {
+            run_id: first.run.id.clone(),
+            action_type: "git_push".into(),
+            command: "git push".into(),
+            lease_epoch: first.lease.lease_epoch,
+            idempotency_key: "wait".into(),
+            now: 1_100,
+        })
+        .unwrap();
+    assert!(matches!(
+        fixture
+            .repository
+            .dispatch_workflow_with_limit(&capped_dispatch("second", 1_200), 1),
+        Err(RepositoryError::Limit(_))
+    ));
+    fixture
+        .repository
+        .pause_workflow_keeping_lease(
+            &first.run.id,
+            approval.lease_epoch,
+            "WORKER_TERMINATION_FAILED",
+            1_300,
+        )
+        .unwrap();
+    assert_eq!(
+        fixture
+            .repository
+            .workflow_dispatch_counts("second")
+            .unwrap(),
+        (1, false)
+    );
+    assert!(matches!(
+        fixture
+            .repository
+            .dispatch_workflow_with_limit(&capped_dispatch("second", 40_000), 1),
+        Err(RepositoryError::Limit(_))
+    ));
+    fixture
+        .repository
+        .pause_workflow(
+            &first.run.id,
+            approval.lease_epoch,
+            "OPERATOR_CONFIRMED_STOP",
+            1_500,
+        )
+        .unwrap();
+    assert!(
+        fixture
+            .repository
+            .dispatch_workflow_with_limit(&capped_dispatch("second", 1_600), 1)
+            .unwrap()
+            .created
+    );
+}
+
+#[test]
+fn workflow_queue_persists_and_only_promotes_the_first_bound_request() {
+    let fixture = Fixture::new("workflow-fifo");
+    let mut other = fixture.repository.snapshot().unwrap().tasks[0].clone();
+    other.id = "task-2".into();
+    fixture.repository.create_task(&other).unwrap();
+    fixture
+        .repository
+        .attach_worktree(&WorktreeRecord {
+            id: "worktree-2".into(),
+            task_id: other.id.clone(),
+            path: "/tmp/w2".into(),
+            branch: "second".into(),
+            archived: false,
+            writer_lease_id: None,
+        })
+        .unwrap();
+    let first = capped_dispatch("first", 1_000);
+    let mut second = capped_dispatch("second", 1_100);
+    second.task_id = other.id;
+    second.worktree_id = "worktree-2".into();
+    assert_eq!(
+        fixture.repository.enqueue_workflow(&first).unwrap().len(),
+        1
+    );
+    assert_eq!(
+        fixture.repository.enqueue_workflow(&first).unwrap().len(),
+        1
+    );
+    fixture.repository.enqueue_workflow(&second).unwrap();
+    let mut same_issue = second.clone();
+    same_issue.task_id = "task-1".into();
+    assert!(matches!(
+        fixture.repository.enqueue_workflow(&same_issue),
+        Err(RepositoryError::Conflict(_))
+    ));
+    let reopened = SqliteBoardRepository::open(fixture.repository.path()).unwrap();
+    assert_eq!(reopened.workflow_queue().unwrap()[1].position, 2);
+    assert!(reopened.promote_workflow(&second, 1).is_err());
+    assert!(reopened.dispatch_workflow_with_limit(&first, 1).is_err());
+    let mut tampered = first.clone();
+    tampered.budgets.max_loops = 8;
+    assert!(reopened.promote_workflow(&tampered, 1).is_err());
+    let run = reopened.promote_workflow(&first, 1).unwrap();
+    assert!(run.created);
+    assert_eq!(
+        reopened.workflow_queue().unwrap()[0].dispatch.task_id,
+        "task-2"
+    );
+    assert!(reopened.promote_workflow(&second, 1).is_err());
+    assert!(
+        reopened
+            .cancel_queued_workflow("task-2")
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        reopened.workflow_dispatch_counts("first").unwrap(),
+        (1, true)
+    );
+}
+
+#[test]
+fn selected_cli_roles_are_persistent_and_cannot_change_on_retry() {
+    use crate::automation::ManagedCli;
+    let fixture = Fixture::new("managed-cli-binding");
+    let mut request = capped_dispatch("cli-selection", 1_000);
+    request.coder_cli = Some(ManagedCli::Codex);
+    request.reviewer_cli = Some(ManagedCli::Claude);
+    let run = fixture
+        .repository
+        .dispatch_workflow_with_limit(&request, 1)
+        .unwrap()
+        .run;
+    assert_eq!(
+        fixture.repository.workflow_cli_binding(&run.id).unwrap(),
+        (Some(ManagedCli::Codex), Some(ManagedCli::Claude))
+    );
+    let reopened = SqliteBoardRepository::open(fixture.repository.path()).unwrap();
+    assert_eq!(
+        reopened.workflow_cli_binding(&run.id).unwrap(),
+        (Some(ManagedCli::Codex), Some(ManagedCli::Claude))
+    );
+    request.reviewer_cli = Some(ManagedCli::Codex);
+    assert!(matches!(
+        reopened.dispatch_workflow_with_limit(&request, 1),
+        Err(RepositoryError::Conflict(_))
+    ));
+}
+
+#[test]
+fn active_issue_retry_rejects_changed_worktree_binding() {
+    let fixture = Fixture::new("occupied-binding");
+    let first = capped_dispatch("same", 1_000);
+    fixture
+        .repository
+        .dispatch_workflow_with_limit(&first, 1)
+        .unwrap();
+    let mut wrong = first;
+    wrong.worktree_id = "unrelated-worktree".into();
+    assert!(matches!(
+        fixture.repository.dispatch_workflow_with_limit(&wrong, 1),
+        Err(RepositoryError::Conflict(_))
+    ));
+}
+
+#[test]
+fn legacy_reservation_and_sqlite_dispatch_share_one_admission_lock() {
+    use crate::task_ledger::{Ledger, LedgerError};
+    let fixture = Fixture::new("cross-entry-admission");
+    let path = fixture.repository.path().to_path_buf();
+    let ledger = Ledger::at(&fixture._directory.join("agentterm-main-task-ledger.log")).unwrap();
+    ledger.initialize().unwrap();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let legacy = ledger.clone();
+    let legacy_barrier = barrier.clone();
+    let legacy_path = path.clone();
+    let claim = std::thread::spawn(move || {
+        legacy_barrier.wait();
+        legacy.claim_checked("legacy", "project", "owner", || {
+            if SqliteBoardRepository::has_occupied_workflow_at(&legacy_path).unwrap() {
+                Err(LedgerError::Occupied)
+            } else {
+                Ok(())
+            }
+        })
+    });
+    barrier.wait();
+    let dispatch = ledger.while_unoccupied(|| {
+        fixture
+            .repository
+            .dispatch_workflow_with_limit(&capped_dispatch("daemon", 1_000), 1)
+    });
+    let claimed = claim.join().unwrap().is_ok();
+    let dispatched = dispatch.is_ok_and(|result| result.is_ok());
+    assert_ne!(claimed, dispatched);
+    assert_eq!(ledger.snapshot().unwrap().active.is_some(), claimed);
+    assert_eq!(
+        SqliteBoardRepository::has_occupied_workflow_at(&path).unwrap(),
+        dispatched
+    );
 }
 
 #[test]
