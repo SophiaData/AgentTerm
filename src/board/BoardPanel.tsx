@@ -8,7 +8,7 @@ import {
 } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { Project } from "../projects/types";
-import type { PlanInput } from "../workbenchState";
+import { selectedProject, type PlanInput } from "../workbenchState";
 import BoardDetailDrawer from "./BoardDetailDrawer";
 import WorktreeOverview from "./WorktreeOverview";
 import type {
@@ -84,6 +84,8 @@ export default function BoardPanel({
   draft,
   initialSelectedTaskId = null,
   defaultExpanded = false,
+  onHandoffPlan,
+  handoffPending = false,
   onSelectedTaskChange,
   onOpenWorktreeReview,
 }: {
@@ -91,10 +93,13 @@ export default function BoardPanel({
   draft: PlanInput;
   initialSelectedTaskId?: string | null;
   defaultExpanded?: boolean;
+  onHandoffPlan?: () => Promise<boolean | undefined>;
+  handoffPending?: boolean;
   onSelectedTaskChange?: (taskId: string | null) => void;
   onOpenWorktreeReview: (request: WorktreeReviewRequest) => void;
 }) {
   const [snapshot, setSnapshot] = useState<BoardSnapshot | null>(null);
+  const draftProjectId = selectedProject(draft, projects);
   const [expanded, setExpanded] = useState(
     defaultExpanded || Boolean(initialSelectedTaskId),
   );
@@ -616,21 +621,37 @@ export default function BoardPanel({
           />
 
           <div className="board-canvas">
-            {snapshot && snapshot.tasks.length === 0 ? (
+            {onHandoffPlan ? (
+              <div className="board-empty">
+                <button
+                  type="button"
+                  className="primary-button"
+                  disabled={busy || handoffPending}
+                  onClick={() => void onHandoffPlan()}
+                >
+                  将已保存计划交接受管工作流
+                </button>
+              </div>
+            ) : null}
+            {snapshot && snapshot.tasks.length === 0 && !onHandoffPlan ? (
               <div className="board-empty">
                 <p>SQLite 看板目前没有任务。</p>
                 <button
                   type="button"
                   className="primary-button"
-                  disabled={busy || !draft.projectId || !draft.goal.trim()}
-                  onClick={() =>
+                  disabled={busy || !draftProjectId || !draft.goal.trim()}
+                  onClick={() => {
+                    const id = crypto.randomUUID();
                     void mutate(
-                      "board_create_task",
+                      "board_import_task",
                       {
                         task: {
-                          id: crypto.randomUUID(),
-                          projectId: draft.projectId,
+                          id,
+                          projectId: draftProjectId,
                           title: draft.goal.trim(),
+                          sourceSystem: "agentterm-local",
+                          sourceTaskId: id,
+                          sourceDescription: draft.scope.trim() || null,
                           status: "Todo",
                           maxReviewRounds: 3,
                           reviewRound: 0,
@@ -641,9 +662,9 @@ export default function BoardPanel({
                           updatedAt: 0,
                         },
                       },
-                      "任务已写入 SQLite 看板。",
-                    )
-                  }
+                      "任务已写入 SQLite 看板，可在流转中确认派发。",
+                    );
+                  }}
                 >
                   将当前计划写入看板
                 </button>

@@ -189,6 +189,77 @@ pub fn board_import_task(
     )
 }
 
+#[tauri::command(async)]
+pub fn handoff_workbench_task(
+    state: tauri::State<'_, crate::task_commands::TaskLedgerState>,
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+) -> Result<(), String> {
+    let runtime = state.runtime.lock_active();
+    if runtime.is_some() {
+        return Err("任务正在执行，不能交接受管工作流".into());
+    }
+    let (snapshot, store) = state.current_store(&task_id, generation, expected_revision, true)?;
+    let active = snapshot.active.as_ref().ok_or("没有当前任务")?;
+    let document = store.snapshot()?;
+    if !active.phase.is_reserved()
+        || !document.events.is_empty()
+        || document.plan.task_id != task_id
+        || document.plan.generation != generation
+        || document.plan.project_id != active.project_id
+    {
+        return Err("仅可交接尚未派发且身份一致的任务计划".into());
+    }
+    let source_id = format!("{task_id}:{generation}");
+    let description = format!(
+        "工作范围：{}\n负责人：{}\n交付目录：{}",
+        document.plan.scope, document.plan.owner, document.plan.output_dir
+    );
+    let task = prepare_new_task(
+        &projects,
+        BoardTask {
+            id: task_id.clone(),
+            project_id: document.plan.project_id,
+            title: document.plan.goal,
+            source_system: Some("agentterm-workbench".into()),
+            source_task_id: Some(source_id.clone()),
+            source_description: Some(description.clone()),
+            source_url: None,
+            status: agentterm_core::repository::BoardStatus::Todo,
+            max_review_rounds: 3,
+            review_round: 0,
+            human_approved: false,
+            active_attempt_id: None,
+            writer_lease_id: None,
+            created_at: 0,
+            updated_at: 0,
+        },
+        now_millis(),
+    )?;
+    let board = board_call(
+        agentterm_core::protocol::BOARD_TASK_IMPORT,
+        serde_json::json!({ "task": task }),
+    )?;
+    if !board.tasks.iter().any(|saved| {
+        saved.id == task_id
+            && saved.project_id == active.project_id
+            && saved.source_system.as_deref() == Some("agentterm-workbench")
+            && saved.source_task_id.as_deref() == Some(source_id.as_str())
+            && saved.source_description.as_deref() == Some(description.as_str())
+            && saved.title == task.title
+            && saved.status == agentterm_core::repository::BoardStatus::Todo
+    }) {
+        return Err("看板任务回读不一致，保留原任务占用".into());
+    }
+    state
+        .ledger()?
+        .cancel_reservation(&state.owner_id, &task_id, generation, expected_revision)
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 fn prepare_new_task(
     projects: &crate::projects::ProjectStore,
     mut task: BoardTask,

@@ -122,6 +122,7 @@ pub fn run() {
             task_board::board_snapshot,
             task_board::board_create_task,
             task_board::board_import_task,
+            task_board::handoff_workbench_task,
             teambition::query_teambition_tasks,
             task_board::board_attach_worktree,
             task_board::board_acquire_writer_lease,

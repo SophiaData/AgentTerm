@@ -50,6 +50,10 @@
 - 建模：以已确认的 order_id、order_create_time、order_amt 类型生成候选 DDL，实际词根检查 Hologres 3/3，通过；MaxCompute 示例静态 dt 分区的全字段回执 4/4，通过。已替换固定示例生成器，增加来源、目标、粒度、主键、调度、过滤及字段映射输入，逐列词根回执覆盖门禁、版本绑定和一致列序；仅生成本地文件。新的产品入口仍待 CI 与桌面执行验收。
 - 唯一下一步：继续候选打包与当前建模变更 CI，再实际运行产品接力和故障恢复。
 - Windows 候选 `10f0c6c`：GitHub 打包 `51976830095` 的 npm portable 包已下载、解包；包 SHA-256 `a1d98a5030390aaf1d6cac5f7b223ac8ca6063fc6947a2d2a997ca02ffee37e4`。原生桌面窗口和同包 daemon 成功启动，UI Automation 回读可发现 4/4 CLI。发现 `AGENTTERM_DAEMON_DATA_DIR` 原先只隔离账本/daemon，项目等仍读 Tauri OS 数据目录；已退出候选进程并修复显式覆盖下的桌面数据路径，需重新打包验收。首个窗口没有开展任务交互。
+- Windows 候选 `ea08437`：质量门 `51978285230` 四项全部通过，Windows 桌面打包 `51978716912` 成功，便携包 SHA-256 `d8eb6f81cace5336e75ce135c56ad41a60b0a15f17a0d0e63d3a156fe2cb835d`。隔离数据目录启动显示 0 项目、0 会话、4/4 CLI 就绪；通过原生窗口登记合成 Git 项目、启用任务记录、保存计划。
+- 阶段 C 原生验收：同一候选由桌面输入实际三字段映射并生成六份本地产物，版本 `5b938ad6edc7b110`；字段 CSV、DDL、DML 均为 order_id/order_create_time/order_amt，实际回执 3/3 通过；项目下生成的文件已逐项计算 SHA-256。桌面实际执行有界源表统计 job `holo-c2b18b3e-6761-4588-889c-dce9c9dcfdde` SUCCESS，返回一行聚合结果，SQL/Markdown/JSON 均已登记，结果 SHA-256 `3d01819556b2eca4489efff103bef6304ad66e0c092467f0d99c1bfcec5447c4`。独立 100 行抽样结果可能变化。
+- 原生接力阻断修复：任务保存后草稿清空导致看板无法接收，且原创建接口会自动派发默认角色。新增保存计划的幂等本地交接，核对看板身份后释放原预留；单项目草稿可直接登记为待人工派发，保留范围和来源身份。该修复需新 CI 与新包。
+- macOS：上个候选 `51976830095` 两个 macOS 打包作业均因 ARM64 runner 容量未执行；`ea08437` 专项打包 `51979422329` 已排队。
 - CI 记录：提交 `3e798d0` 的 GitHub Actions run `51773445621` 中 macOS quality 已通过，frontend 因既有 `AcpComposer.test.tsx` 的发送按钮异步竞态失败，Windows 尚在运行。已将该测试改为等待“发送”按钮恢复后再点击，待新提交复跑三端质量门。
 - CI 修复：run `51774090435` 的 frontend、Windows Rust 已通过，macOS 因既有 `sessions::tests::output_events_in_separate_windows_are_emitted_separately` 的 40ms 时序余量失败。测试已将间隔扩大到 200ms，只改变测试确定性，不改变产品合并窗口。
 - CI 修复：run `51775283387` 的 Windows Rust 已通过，frontend 暴露 `AcpSessionView.reading.test.tsx` 在恢复零高度布局后立即断言 scrollTop 的竞态。已改为等待恢复到 100 的断言，macOS 质量门仍在执行。
