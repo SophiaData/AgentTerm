@@ -41,7 +41,9 @@
 - 已实现：任务卡可填写 hologres/maxcompute、查询范围和 SQL，通过固定本地 `data-mcp` 网关执行只读查询。后端只允许单条 SELECT/WITH...SELECT/SHOW/DESC，轮询同一 job_code，登记 SQL 哈希、job_code、状态、行数、结果哈希、预览和错误证据，不保存认证信息。真实本地探针已返回 Hologres SUCCESS 结果。
 - 已修复：受控 relay 的第二 CLI 适配器已从 Cursor ask 改为真实 Codex `exec --full-auto --json -`，Codex 会话可进入受控派发校验。该命令构造回归仍不替代真实 Codex/Claude 双 CLI 接力。
 - 验证：提交 `dddb899` 的只读入口首轮 CI 暴露 `QueryEvidence.sql_sha256` 可见性错误，已在 `9093ccf` 修复并等待新质量门。
-- 唯一下一步：先收口本批 CI，再验证真实 Codex/Claude 接力与崩溃/重启/迟到结果恢复。
+- CI 最新证据：`57e0582` 的 run `51788868190` 两次尝试均通过 changes、frontend、rust-windows；macOS 两次未获得 hosted arm64 runner，未执行任何步骤。第二次检查 `160472386853` 的注释明确指出容量限制。
+- macOS 打包修复：构建 ARM64 `agenttermd` 并通过 Tauri sidecar 放入 `AgentTerm.app/Contents/MacOS/agenttermd`，与现有 daemon 定位逻辑一致；打包后检查可执行权限和 arm64 架构。已更新打包契约，待 GitHub Actions 实际构建。
+- 唯一下一步：验证新候选的质量门及双平台打包，再使用候选验证真实 Codex/Claude 接力与崩溃/重启/迟到结果恢复。
 - CI 记录：提交 `3e798d0` 的 GitHub Actions run `51773445621` 中 macOS quality 已通过，frontend 因既有 `AcpComposer.test.tsx` 的发送按钮异步竞态失败，Windows 尚在运行。已将该测试改为等待“发送”按钮恢复后再点击，待新提交复跑三端质量门。
 - CI 修复：run `51774090435` 的 frontend、Windows Rust 已通过，macOS 因既有 `sessions::tests::output_events_in_separate_windows_are_emitted_separately` 的 40ms 时序余量失败。测试已将间隔扩大到 200ms，只改变测试确定性，不改变产品合并窗口。
 - CI 修复：run `51775283387` 的 Windows Rust 已通过，frontend 暴露 `AcpSessionView.reading.test.tsx` 在恢复零高度布局后立即断言 scrollTop 的竞态。已改为等待恢复到 100 的断言，macOS 质量门仍在执行。
