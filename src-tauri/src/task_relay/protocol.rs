@@ -2,8 +2,9 @@
 //! mapping settlement errors to durable stop evidence.
 
 use crate::task_document::StopEvidence;
-use crate::task_process::{self, ProcessError};
+use crate::task_process::ProcessError;
 
+use super::Cli;
 use super::model::{Envelope, Plan, RelayError, Report, ReportStatus, Role, TEXT_LIMIT, Ticket};
 
 pub(super) fn stop_evidence(error: &RelayError) -> StopEvidence {
@@ -74,24 +75,14 @@ pub(super) fn prompt(
 }
 
 pub(super) fn parse(
+    cli: Cli,
     bytes: &[u8],
     ticket: &Ticket,
     role: Role,
     dispatch: &str,
 ) -> Result<(Report, String), RelayError> {
     let invalid = || RelayError::UnverifiedReport;
-    if bytes.len() > task_process::OUTPUT_LIMIT {
-        return Err(invalid());
-    }
-    let envelope: Envelope = serde_json::from_slice(bytes).map_err(|_| invalid())?;
-    if envelope.kind != "result"
-        || envelope.subtype != "success"
-        || envelope.is_error
-        || envelope.session_id.trim().is_empty()
-        || envelope.session_id.len() > 256
-    {
-        return Err(invalid());
-    }
+    let envelope = Envelope::decode(cli, bytes)?;
     let report: Report = serde_json::from_str(&envelope.result).map_err(|_| invalid())?;
     let status_ok = match role {
         Role::Worker => matches!(report.status, ReportStatus::Ready | ReportStatus::Blocked),

@@ -47,8 +47,16 @@ impl Cli {
             ),
             Self::Codex => (
                 vec![
+                    "-a".into(),
+                    "never".into(),
                     "exec".into(),
-                    "--full-auto".into(),
+                    "--sandbox".into(),
+                    "read-only".into(),
+                    "--web-search".into(),
+                    "disabled".into(),
+                    "--no-subagents".into(),
+                    "-c".into(),
+                    "mcp_servers={}".into(),
                     "--json".into(),
                     "-".into(),
                 ],

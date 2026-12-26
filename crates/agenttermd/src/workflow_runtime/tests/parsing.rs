@@ -187,7 +187,8 @@ fn persisted_cli_roles_select_the_real_coder_and_reviewer_commands() {
     );
     let coder_args = coder.command.get_args().collect::<Vec<_>>();
     assert!(coder_args.windows(2).any(|pair| {
-        pair[0] == std::ffi::OsStr::new("exec") && pair[1] == std::ffi::OsStr::new("--full-auto")
+        pair[0] == std::ffi::OsStr::new("--sandbox")
+            && pair[1] == std::ffi::OsStr::new("workspace-write")
     }));
     assert!(
         coder_args

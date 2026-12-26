@@ -278,7 +278,7 @@ pub(super) fn managed_cli_args(cli: ManagedCli, read_only: bool) -> Vec<String> 
             if read_only {
                 vec!["exec".into(), "--sandbox".into(), "read-only".into()]
             } else {
-                vec!["exec".into(), "--full-auto".into()]
+                vec!["exec".into(), "--sandbox".into(), "workspace-write".into()]
             }
         }
         ManagedCli::Claude => {

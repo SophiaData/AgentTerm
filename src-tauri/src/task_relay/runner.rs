@@ -255,7 +255,7 @@ pub(super) fn run_observed_with_start(
                 plan.timeout,
                 &format!("{dispatch}:start"),
             )
-            .and_then(|bytes| parse(&bytes, ticket, role, &dispatch));
+            .and_then(|bytes| parse(cli, &bytes, ticket, role, &dispatch));
             let (report, session) = match result {
                 Ok(result) => result,
                 Err(error) => {
