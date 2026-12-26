@@ -49,6 +49,7 @@
 - 阶段 C 真实业务证据（Windows，经本地 data-mcp，2026-12-26）：源表 `cda.ods_hl_gimp__gk_order_info_min` 字段探查 job `holo-328ee476-af66-446b-823d-c8685c3592b9` SUCCESS，78 个字段；有界 100 行统计 job `holo-8d426138-e1e4-472f-b6f6-bb0b7d3ff02e` SUCCESS，order_id/order_create_time 非空 100，order_amt 非空 93，结果 SHA-256 `1f995c55a26d2e7d94626e835cce4f60f5db82933dffd133dfa7efe90f892fbd`。仅保留统计及元数据。
 - 建模：以已确认的 order_id、order_create_time、order_amt 类型生成候选 DDL，实际词根检查 Hologres 3/3，通过；MaxCompute 示例静态 dt 分区的全字段回执 4/4，通过。已替换固定示例生成器，增加来源、目标、粒度、主键、调度、过滤及字段映射输入，逐列词根回执覆盖门禁、版本绑定和一致列序；仅生成本地文件。新的产品入口仍待 CI 与桌面执行验收。
 - 唯一下一步：继续候选打包与当前建模变更 CI，再实际运行产品接力和故障恢复。
+- Windows 候选 `10f0c6c`：GitHub 打包 `51976830095` 的 npm portable 包已下载、解包；包 SHA-256 `a1d98a5030390aaf1d6cac5f7b223ac8ca6063fc6947a2d2a997ca02ffee37e4`。原生桌面窗口和同包 daemon 成功启动，UI Automation 回读可发现 4/4 CLI。发现 `AGENTTERM_DAEMON_DATA_DIR` 原先只隔离账本/daemon，项目等仍读 Tauri OS 数据目录；已退出候选进程并修复显式覆盖下的桌面数据路径，需重新打包验收。首个窗口没有开展任务交互。
 - CI 记录：提交 `3e798d0` 的 GitHub Actions run `51773445621` 中 macOS quality 已通过，frontend 因既有 `AcpComposer.test.tsx` 的发送按钮异步竞态失败，Windows 尚在运行。已将该测试改为等待“发送”按钮恢复后再点击，待新提交复跑三端质量门。
 - CI 修复：run `51774090435` 的 frontend、Windows Rust 已通过，macOS 因既有 `sessions::tests::output_events_in_separate_windows_are_emitted_separately` 的 40ms 时序余量失败。测试已将间隔扩大到 200ms，只改变测试确定性，不改变产品合并窗口。
 - CI 修复：run `51775283387` 的 Windows Rust 已通过，frontend 暴露 `AcpSessionView.reading.test.tsx` 在恢复零高度布局后立即断言 scrollTop 的竞态。已改为等待恢复到 100 的断言，macOS 质量门仍在执行。

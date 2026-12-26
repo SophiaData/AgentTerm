@@ -199,17 +199,22 @@ pub fn run() {
                     .map_err(std::io::Error::other)?;
             app.manage(board_subscription);
 
-            // Fixed existing OS data directory: projects and windows cannot
-            // select separate ledgers. No directory or ledger is auto-created.
-            let directory = app.path().local_data_dir()?;
-            app.state::<projects::ProjectStore>()
-                .configure(directory.join("agentterm-projects.json"))
-                .map_err(std::io::Error::other)?;
             let daemon_directory = daemon_client::runtime_root().map_err(std::io::Error::other)?;
             let daemon_directory = daemon_directory
                 .parent()
                 .ok_or_else(|| std::io::Error::other("daemon 数据目录无效"))?;
-            let ledger_directory = if std::env::var_os("AGENTTERM_DAEMON_DATA_DIR").is_some() {
+            let isolated = std::env::var_os("AGENTTERM_DAEMON_DATA_DIR").is_some();
+            // The explicit daemon directory defines the full portable profile.
+            // Normal launches retain the historical OS application data path.
+            let directory = if isolated {
+                daemon_directory.to_path_buf()
+            } else {
+                app.path().local_data_dir()?
+            };
+            app.state::<projects::ProjectStore>()
+                .configure(directory.join("agentterm-projects.json"))
+                .map_err(std::io::Error::other)?;
+            let ledger_directory = if isolated {
                 daemon_directory
             } else {
                 daemon_directory
