@@ -105,6 +105,13 @@ fn request(method: &str, arguments: Value) -> Result<Value, String> {
     serde_json::from_str(text).map_err(|_| "data-mcp 工具结果 JSON 无效".to_string())
 }
 
+pub fn check_model_roots(engine: &str, ddl: &str) -> Result<Value, String> {
+    request(
+        "check_column_roots",
+        json!({"engine": engine, "column_names": ddl}),
+    )
+}
+
 fn strip_comments(sql: &str) -> String {
     sql.lines()
         .map(|line| line.split_once("--").map_or(line, |(prefix, _)| prefix))

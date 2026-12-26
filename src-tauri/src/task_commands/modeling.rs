@@ -1,0 +1,363 @@
+//! Generate a version-bound local modeling pack from one explicit field mapping.
+
+use crate::task_document::DocumentStore;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModelingInput {
+    engine: String,
+    source_table: String,
+    target_table: String,
+    grain: String,
+    key_columns: Vec<String>,
+    schedule: String,
+    source_filter: String,
+    fields: Vec<FieldMapping>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FieldMapping {
+    name: String,
+    source_column: String,
+    data_type: String,
+    nullable: bool,
+    description: String,
+}
+
+fn identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value.as_bytes()[0].is_ascii_alphabetic()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+fn table_name(value: &str) -> bool {
+    let parts = value.split('.').collect::<Vec<_>>();
+    (1..=3).contains(&parts.len()) && parts.iter().all(|part| identifier(part))
+}
+
+fn draft_text(value: &str, limit: usize) -> bool {
+    !value.trim().is_empty() && value.len() <= limit && !value.chars().any(char::is_control)
+}
+
+fn type_name(engine: &str, value: &str) -> bool {
+    let upper = value.to_ascii_uppercase();
+    let supported: &[&str] = if engine == "hologres" {
+        &[
+            "TEXT",
+            "BIGINT",
+            "INTEGER",
+            "NUMERIC",
+            "DATE",
+            "TIMESTAMP",
+            "TIMESTAMPTZ",
+            "BOOLEAN",
+            "DOUBLE PRECISION",
+        ]
+    } else {
+        &[
+            "STRING",
+            "BIGINT",
+            "INT",
+            "DECIMAL",
+            "DATETIME",
+            "DATE",
+            "TIMESTAMP",
+            "BOOLEAN",
+            "DOUBLE",
+        ]
+    };
+    if supported.contains(&upper.as_str()) {
+        return true;
+    }
+    let prefix = if engine == "hologres" {
+        "NUMERIC("
+    } else {
+        "DECIMAL("
+    };
+    let Some(precision_scale) = upper
+        .strip_prefix(prefix)
+        .and_then(|value| value.strip_suffix(')'))
+    else {
+        return false;
+    };
+    let Some((precision, scale)) = precision_scale.split_once(',') else {
+        return false;
+    };
+    matches!((precision.trim().parse::<u8>(), scale.trim().parse::<u8>()), (Ok(p), Ok(s)) if (1..=38).contains(&p) && s <= p)
+}
+
+fn quoted_csv(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
+}
+
+impl ModelingInput {
+    fn validate(&self) -> Result<(), String> {
+        if !matches!(self.engine.as_str(), "hologres" | "maxcompute")
+            || !table_name(&self.source_table)
+            || !table_name(&self.target_table)
+            || self.source_table.eq_ignore_ascii_case(&self.target_table)
+            || !draft_text(&self.grain, 512)
+            || !draft_text(&self.schedule, 512)
+            || !draft_text(&self.source_filter, 2048)
+            || self.source_filter.contains(';')
+            || self.source_filter.contains("--")
+            || self.source_filter.contains("/*")
+            || self.fields.is_empty()
+            || self.fields.len() > 256
+            || self.key_columns.is_empty()
+        {
+            return Err(
+                "请填写有效的建模引擎、来源、目标、粒度、主键、计划、过滤条件及字段映射".into(),
+            );
+        }
+        let mut names = HashSet::new();
+        for field in &self.fields {
+            if !identifier(&field.name)
+                || !identifier(&field.source_column)
+                || !type_name(&self.engine, &field.data_type)
+                || !draft_text(&field.description, 512)
+                || !names.insert(field.name.to_ascii_lowercase())
+                || (self.engine == "maxcompute" && field.name.eq_ignore_ascii_case("dt"))
+            {
+                return Err(format!("字段映射无效或重复：{}", field.name));
+            }
+        }
+        let mut keys = HashSet::new();
+        for key in &self.key_columns {
+            if !keys.insert(key.to_ascii_lowercase())
+                || !self
+                    .fields
+                    .iter()
+                    .any(|field| field.name == *key && !field.nullable)
+            {
+                return Err(format!("主键必须唯一且映射为非空字段：{key}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn ddl(&self) -> String {
+        let columns = self
+            .fields
+            .iter()
+            .map(|field| {
+                let data_type = field.data_type.to_ascii_uppercase();
+                if self.engine == "hologres" {
+                    format!(
+                        "  {} {}{}",
+                        field.name,
+                        data_type,
+                        if field.nullable { "" } else { " NOT NULL" }
+                    )
+                } else {
+                    format!(
+                        "  {} {} COMMENT '{}'",
+                        field.name,
+                        data_type,
+                        field.description.replace('\'', "''")
+                    )
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",\n");
+        let partition = if self.engine == "maxcompute" {
+            " PARTITIONED BY (dt STRING)"
+        } else {
+            ""
+        };
+        format!(
+            "CREATE TABLE {} (\n{columns}\n){partition};\n",
+            self.target_table
+        )
+    }
+
+    fn dml(&self) -> String {
+        let names = self
+            .fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let columns = self
+            .fields
+            .iter()
+            .map(|field| {
+                format!(
+                    "  CAST({} AS {}) AS {}",
+                    field.source_column,
+                    field.data_type.to_ascii_uppercase(),
+                    field.name
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",\n");
+        let insert = if self.engine == "maxcompute" {
+            format!(
+                "INSERT OVERWRITE TABLE {} PARTITION (dt = '<dt>')",
+                self.target_table
+            )
+        } else {
+            format!("INSERT INTO {} ({names})", self.target_table)
+        };
+        format!(
+            "-- 本地候选；执行和重跑策略须经核对及授权。\n{insert}\nSELECT\n{columns}\nFROM {}\nWHERE {};\n",
+            self.source_table, self.source_filter
+        )
+    }
+
+    fn check_roots(&self, result: &Value) -> Result<(), String> {
+        let mut expected: HashSet<&str> = self
+            .fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect();
+        if self.engine == "maxcompute" {
+            expected.insert("dt");
+        }
+        let rows = result["results"].as_array().ok_or("词根检查缺少逐列回执")?;
+        let mut covered = HashSet::new();
+        for row in rows {
+            let name = row["field_name"].as_str().ok_or("词根检查缺少字段名")?;
+            if !expected.contains(name) || !covered.insert(name) || row["is_valid"] != true {
+                return Err(format!("词根检查未通过：{name}"));
+            }
+        }
+        if covered != expected {
+            return Err("词根检查回执未覆盖全部建模字段".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn write(&self, store: &DocumentStore) -> Result<(), String> {
+        self.validate()?;
+        let ddl = self.ddl();
+        let roots = crate::data_mcp::check_model_roots(&self.engine, &ddl)?;
+        self.check_roots(&roots)?;
+        let input_json = serde_json::to_vec(&(self, &roots)).map_err(|error| error.to_string())?;
+        let version = format!("{:x}", Sha256::digest(&input_json));
+        let prefix = format!("agentterm-model-{}", &version[..16]);
+        let design = format!(
+            "# 建模设计草稿\n\n- 引擎：{}\n- 来源：{}\n- 目标：{}\n- 粒度：{}\n- 主键候选：{}\n- 字段清单：{prefix}-fields.csv\n- 调度：{prefix}-schedule.md\n- SQL：{prefix}-ddl.sql、{prefix}-dml.sql\n- 词根回执：{prefix}-roots.json\n\n提交前核实来源字段、主键唯一性、时间窗口、回滚与生产授权。\n",
+            self.engine,
+            self.source_table,
+            self.target_table,
+            self.grain,
+            self.key_columns.join(", ")
+        );
+        let schedule = format!(
+            "# 调度计划草稿\n\n- 上游：{}\n- 计划：{}\n- 过滤窗口：{}\n- 失败处理：保留执行证据，核对目标数据及重跑策略。\n",
+            self.source_table, self.schedule, self.source_filter
+        );
+        let mut fields = String::from(
+            "column_name,data_type,is_nullable,description,source_column,root_check\n",
+        );
+        for field in &self.fields {
+            fields.push_str(&format!(
+                "{},{},{},{},{},pass\n",
+                field.name,
+                quoted_csv(&field.data_type.to_ascii_uppercase()),
+                field.nullable,
+                quoted_csv(&field.description),
+                field.source_column
+            ));
+        }
+        if self.engine == "maxcompute" {
+            fields.push_str("dt,STRING,false,静态日分区,<dt>,pass\n");
+        }
+        let receipt = serde_json::to_string_pretty(&roots).map_err(|error| error.to_string())?;
+        for (suffix, label, content) in [
+            ("design.md", "建模设计草稿", design),
+            ("fields.csv", "建模字段清单", fields),
+            ("schedule.md", "建模调度计划", schedule),
+            ("ddl.sql", "建模 DDL 草稿", ddl),
+            ("dml.sql", "建模 DML 草稿", self.dml()),
+            ("roots.json", "建模词根校验", receipt),
+        ] {
+            store.write_text_artifact(&format!("{prefix}-{suffix}"), label, &content)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn input() -> ModelingInput {
+        serde_json::from_value(json!({
+            "engine": "hologres",
+            "sourceTable": "cda.ods_hl_gimp__gk_order_info_min",
+            "targetTable": "agentterm_order_draft",
+            "grain": "每条源订单记录",
+            "keyColumns": ["order_id"],
+            "schedule": "日调度，重跑窗口待核对",
+            "sourceFilter": "order_create_time >= '<start>' AND order_create_time < '<end>'",
+            "fields": [
+                {"name":"order_id","sourceColumn":"order_id","dataType":"TEXT","nullable":false,"description":"订单标识"},
+                {"name":"order_create_time","sourceColumn":"order_create_time","dataType":"TEXT","nullable":false,"description":"订单创建时间"},
+                {"name":"order_amt","sourceColumn":"order_amt","dataType":"NUMERIC","nullable":true,"description":"订单金额"}
+            ]
+        })).unwrap()
+    }
+
+    #[test]
+    fn real_mapping_generates_matching_ddl_and_dml() {
+        let input = input();
+        assert!(input.validate().is_ok());
+        let ddl = input.ddl();
+        let dml = input.dml();
+        assert!(ddl.contains("order_id TEXT NOT NULL"));
+        assert!(ddl.contains("order_create_time TEXT NOT NULL"));
+        assert!(ddl.contains("order_amt NUMERIC"));
+        assert!(dml.contains("(order_id, order_create_time, order_amt)"));
+        assert!(dml.contains("CAST(order_amt AS NUMERIC) AS order_amt"));
+        assert!(dml.contains("FROM cda.ods_hl_gimp__gk_order_info_min"));
+    }
+
+    #[test]
+    fn rejects_incomplete_or_failed_root_receipts() {
+        let input = input();
+        let mut roots = json!({"results":[
+            {"field_name":"order_id","is_valid":true},
+            {"field_name":"order_create_time","is_valid":true},
+            {"field_name":"order_amt","is_valid":true}
+        ]});
+        assert!(input.check_roots(&roots).is_ok());
+        roots["results"][2]["is_valid"] = json!(false);
+        assert!(input.check_roots(&roots).is_err());
+        roots["results"].as_array_mut().unwrap().pop();
+        assert!(input.check_roots(&roots).is_err());
+    }
+
+    #[test]
+    fn maxcompute_static_partition_requires_its_own_root_receipt() {
+        let mut input = input();
+        input.engine = "maxcompute".into();
+        input.fields[0].data_type = "STRING".into();
+        input.fields[1].data_type = "STRING".into();
+        input.fields[2].data_type = "DECIMAL(18,2)".into();
+        assert!(input.validate().is_ok());
+        assert!(input.ddl().contains("PARTITIONED BY (dt STRING)"));
+        assert!(input.dml().contains("PARTITION (dt = '<dt>')"));
+        let mut roots = json!({"results":[
+            {"field_name":"order_id","is_valid":true},
+            {"field_name":"order_create_time","is_valid":true},
+            {"field_name":"order_amt","is_valid":true}
+        ]});
+        assert!(input.check_roots(&roots).is_err());
+        roots["results"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"field_name":"dt","is_valid":true}));
+        assert!(input.check_roots(&roots).is_ok());
+    }
+}

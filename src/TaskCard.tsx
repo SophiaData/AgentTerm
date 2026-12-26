@@ -13,6 +13,7 @@ import {
 } from "./workbenchState";
 import { taskCardModel } from "./taskCardModel";
 import { TeamReplyForm } from "./TeamReplyForm";
+import { ModelingDraftForm, type ModelingInput } from "./ModelingDraftForm";
 
 export function TaskCardView({
   view,
@@ -41,7 +42,10 @@ export function TaskCardView({
   preview: Preview | null;
   projectName?: string;
   onReference: (relativePath: string, label: string) => void;
-  onCreateDataPack?: (kind: "readonly_diagnostic" | "modeling") => void;
+  onCreateDataPack?: (
+    kind: "readonly_diagnostic" | "modeling",
+    modeling?: ModelingInput,
+  ) => void;
   onRunReadonlyQuery?: (query: {
     engine: string;
     scope: string;
@@ -663,14 +667,13 @@ export function TaskCardView({
                 >
                   生成只读排障草稿
                 </button>
-                <button
-                  type="button"
-                  className="ghost-button"
-                  disabled={busy}
-                  onClick={() => onCreateDataPack("modeling")}
-                >
-                  生成建模草稿
-                </button>
+                <ModelingDraftForm
+                  key={identity}
+                  busy={busy}
+                  onSubmit={(modeling) =>
+                    onCreateDataPack("modeling", modeling)
+                  }
+                />
                 {onRunReadonlyQuery ? (
                   <div className="artifact-form">
                     <label>

@@ -45,7 +45,10 @@
 - 验证：提交 `dddb899` 的只读入口首轮 CI 暴露 `QueryEvidence.sql_sha256` 可见性错误，已在 `9093ccf` 修复并等待新质量门。
 - CI 最新证据：`57e0582` 的 run `51788868190` 两次尝试均通过 changes、frontend、rust-windows；macOS 两次未获得 hosted arm64 runner，未执行任何步骤。第二次检查 `160472386853` 的注释明确指出容量限制。
 - macOS 打包修复：构建 ARM64 `agenttermd` 并通过 Tauri sidecar 放入 `AgentTerm.app/Contents/MacOS/agenttermd`，与现有 daemon 定位逻辑一致；打包后检查可执行权限和 arm64 架构。已更新打包契约，待 GitHub Actions 实际构建。
-- 唯一下一步：验证新候选的质量门及双平台打包，再使用候选验证真实 Codex/Claude 接力与崩溃/重启/迟到结果恢复。
+- 质量门：`10f0c6c` 的 GitHub Actions `51976288290` 四项均通过（changes、frontend、rust-windows、macOS quality）。同提交候选包 `51976830095` 已启动，未启用发布。
+- 阶段 C 真实业务证据（Windows，经本地 data-mcp，2026-12-26）：源表 `cda.ods_hl_gimp__gk_order_info_min` 字段探查 job `holo-328ee476-af66-446b-823d-c8685c3592b9` SUCCESS，78 个字段；有界 100 行统计 job `holo-8d426138-e1e4-472f-b6f6-bb0b7d3ff02e` SUCCESS，order_id/order_create_time 非空 100，order_amt 非空 93，结果 SHA-256 `1f995c55a26d2e7d94626e835cce4f60f5db82933dffd133dfa7efe90f892fbd`。仅保留统计及元数据。
+- 建模：以已确认的 order_id、order_create_time、order_amt 类型生成候选 DDL，实际词根检查 Hologres 3/3，通过；MaxCompute 示例静态 dt 分区的全字段回执 4/4，通过。已替换固定示例生成器，增加来源、目标、粒度、主键、调度、过滤及字段映射输入，逐列词根回执覆盖门禁、版本绑定和一致列序；仅生成本地文件。新的产品入口仍待 CI 与桌面执行验收。
+- 唯一下一步：继续候选打包与当前建模变更 CI，再实际运行产品接力和故障恢复。
 - CI 记录：提交 `3e798d0` 的 GitHub Actions run `51773445621` 中 macOS quality 已通过，frontend 因既有 `AcpComposer.test.tsx` 的发送按钮异步竞态失败，Windows 尚在运行。已将该测试改为等待“发送”按钮恢复后再点击，待新提交复跑三端质量门。
 - CI 修复：run `51774090435` 的 frontend、Windows Rust 已通过，macOS 因既有 `sessions::tests::output_events_in_separate_windows_are_emitted_separately` 的 40ms 时序余量失败。测试已将间隔扩大到 200ms，只改变测试确定性，不改变产品合并窗口。
 - CI 修复：run `51775283387` 的 Windows Rust 已通过，frontend 暴露 `AcpSessionView.reading.test.tsx` 在恢复零高度布局后立即断言 scrollTop 的竞态。已改为等待恢复到 100 的断言，macOS 质量门仍在执行。

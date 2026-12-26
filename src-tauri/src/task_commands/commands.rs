@@ -191,31 +191,9 @@ pub fn create_data_workflow_pack(
             )?;
         }
         "modeling" => {
-            store.write_text_artifact(
-                "agentterm-model-design.md",
-                "建模设计草稿",
-                "# 建模设计草稿\n\n- 目标表：agentterm_model_draft\n- 数据粒度：每个 source_system + record_id + event_time 一行\n- 主键候选：source_system, record_id, event_time\n- 分区：dt 日分区\n- 来源：agentterm_source_draft（本地候选名称，提交前必须替换为已核实源表）\n\n本目录文件只作为本地候选。执行前必须核对线上表结构、词根、字段映射和用户授权。\n",
-            )?;
-            store.write_text_artifact(
-                "agentterm-model-fields.csv",
-                "建模字段清单草稿",
-                "column_name,data_type,is_nullable,description,source_column,root_check\nsource_system,string,false,来源系统,source_system,pending\nrecord_id,bigint,false,来源记录标识,record_id,pending\nevent_time,datetime,false,事件发生时间,event_time,pending\n",
-            )?;
-            store.write_text_artifact(
-                "agentterm-model-schedule.md",
-                "建模调度计划草稿",
-                "# 建模调度计划草稿\n\n- 依赖：agentterm_source_draft 的 dt 分区。\n- 调度周期：日调度，具体 cron 待确认。\n- 水位窗口：dt = '<dt>'，执行前核对最新分区，避免重复灌数。\n- 失败处理：保留实例和错误证据，不自动重跑生产任务。\n- 发布动作：需要具体节点和用户授权。\n",
-            )?;
-            store.write_text_artifact(
-                "agentterm-model-ddl.sql",
-                "建模 DDL 草稿",
-                "-- 本地 DDL 草稿，未经词根校验和用户授权，不执行。\nCREATE TABLE IF NOT EXISTS agentterm_model_draft (\n  source_system STRING COMMENT '来源系统',\n  record_id BIGINT COMMENT '来源记录标识',\n  event_time DATETIME COMMENT '事件发生时间'\n) PARTITIONED BY (dt STRING) LIFECYCLE 7;\n",
-            )?;
-            store.write_text_artifact(
-                "agentterm-model-dml.sql",
-                "建模 DML 草稿",
-                "-- 本地 DML 草稿，未经字段映射、分区核对和用户授权，不执行。\nINSERT OVERWRITE TABLE agentterm_model_draft PARTITION (dt = '<dt>')\nSELECT source_system, record_id, event_time\nFROM agentterm_source_draft\nWHERE dt = '<dt>';\n",
-            )?;
+            pack.modeling
+                .ok_or("请填写真实的建模字段映射")?
+                .write(&store)?;
         }
         _ => return Err("未知数据工作流草稿类型".into()),
     }

@@ -28,6 +28,7 @@ import {
 import { TaskCard } from "./TaskCard";
 import { QueueList } from "./QueueList";
 import { PlanForm } from "./PlanForm";
+import type { ModelingInput } from "./ModelingDraftForm";
 
 export { TaskCard, QueueList, PlanForm };
 
@@ -297,10 +298,13 @@ export default function TaskWorkbench({
           { ...ticket(), relativePath, label },
           "文件版本已保存，可以查看内容。",
         ),
-      onCreateDataPack: (kind: "readonly_diagnostic" | "modeling") =>
+      onCreateDataPack: (
+        kind: "readonly_diagnostic" | "modeling",
+        modeling?: ModelingInput,
+      ) =>
         void act(
           "create_data_workflow_pack",
-          { ...ticket(), pack: { kind } },
+          { ...ticket(), pack: { kind, modeling } },
           kind === "modeling"
             ? "建模设计、字段、调度和 SQL 草稿已生成并登记为任务产物。"
             : "只读排障说明、SQL 和证据模板已生成并登记为任务产物。",

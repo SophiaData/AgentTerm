@@ -71,4 +71,5 @@ pub struct PlanInput {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DataWorkflowPackInput {
     pub kind: String,
+    pub modeling: Option<super::modeling::ModelingInput>,
 }
