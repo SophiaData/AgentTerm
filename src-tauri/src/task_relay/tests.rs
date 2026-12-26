@@ -140,11 +140,7 @@ fn response(spec: &ProcessSpec, change: impl FnOnce(&mut serde_json::Value)) -> 
     response_with_session(spec, &report, &session)
 }
 
-fn response_with_session(
-    spec: &ProcessSpec,
-    report: &serde_json::Value,
-    session: &str,
-) -> Vec<u8> {
+fn response_with_session(spec: &ProcessSpec, report: &serde_json::Value, session: &str) -> Vec<u8> {
     use serde_json::json;
     if spec.args.iter().any(|arg| arg == "--json") {
         [

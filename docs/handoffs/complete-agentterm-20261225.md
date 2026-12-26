@@ -40,6 +40,8 @@
 - 已实现：阶段 C 本地交付入口已接线。任务卡可生成只读排障说明、只读 SQL 和证据模板，或生成互相一致的建模设计、字段清单、调度计划、DDL/DML 草稿。字段清单为 source_system、record_id、event_time 三列，DDL 与 DML 同列数和顺序。文件只写入当前任务已验证的产物目录，使用任务 artifact 哈希登记，重复生成幂等，内容不同时拒绝覆盖，不执行生产动作。
 - 已实现：任务卡可填写 hologres/maxcompute、查询范围和 SQL，通过固定本地 `data-mcp` 网关执行只读查询。后端只允许单条 SELECT/WITH...SELECT/SHOW/DESC，轮询同一 job_code，登记 SQL 哈希、job_code、状态、行数、结果哈希、预览和错误证据，不保存认证信息。真实本地探针已返回 Hologres SUCCESS 结果。
 - 已修复：Codex 0.180.0 实际参数探测拒绝 `--full-auto`；受控 relay 改用 `--sandbox read-only`，daemon Coder 改用 `--sandbox workspace-write`。relay 按 CLI 类型解析 Claude envelope 或 Codex JSONL，要求唯一 thread、完整 turn 和业务回报，并拒绝失败、缺失终态及迟到事件；已补协议与原生夹具回归，待新 CI 执行。真实模型接力尚未验收。
+- CLI 探针（Windows，2026-12-26）：Claude Code 2.1.358 与 Codex 0.180.0 顺序执行合成只读材料，均退出码 0，结构化任务/派发/角色/状态匹配。Claude 返回 result/success 及 session ID；Codex 返回 thread.started、turn.started、item.completed、turn.completed 及 thread ID。探针为直接 CLI 协议证据，完整产品接力仍待验证。
+- CI `51976003895`：前端通过，Windows 首轮失败原因为新增测试函数签名格式，已按 CI diff 修复。
 - 验证：提交 `dddb899` 的只读入口首轮 CI 暴露 `QueryEvidence.sql_sha256` 可见性错误，已在 `9093ccf` 修复并等待新质量门。
 - CI 最新证据：`57e0582` 的 run `51788868190` 两次尝试均通过 changes、frontend、rust-windows；macOS 两次未获得 hosted arm64 runner，未执行任何步骤。第二次检查 `160472386853` 的注释明确指出容量限制。
 - macOS 打包修复：构建 ARM64 `agenttermd` 并通过 Tauri sidecar 放入 `AgentTerm.app/Contents/MacOS/agenttermd`，与现有 daemon 定位逻辑一致；打包后检查可执行权限和 arm64 架构。已更新打包契约，待 GitHub Actions 实际构建。
