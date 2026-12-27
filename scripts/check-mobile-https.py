@@ -91,7 +91,7 @@ def main():
 
             def local(method, params=None):
                 status, result = rpc(local_endpoint, admin, method, params)
-                assert status == 200 and "error" not in result, method
+                assert status == 200 and "error" not in result, (method, result)
                 return result["result"].get("value")
 
             assert local("mobile/endpoint") == secure_endpoint
