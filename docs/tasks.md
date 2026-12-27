@@ -13,7 +13,7 @@
 
 候选 `c25d865` 的质量门 run `52167722580` 四项通过，双平台打包 run `52168454779` 的 Windows NSIS/npm、macOS ARM64 DMG 和两端 TUI 产物通过。同一候选完成真实 Claude Coder → Codex Reviewer 接力、脚本验收、`git-checkpoint-v1` 独立复核和人工终审。运行 `run-37babf2a61473501-1a2b948362f` 最终 `DONE`，任务 `accept-task-c25d865-001` 为 `Done` 且 `humanApproved=true`。
 
-同候选的 Windows 桌面已通过真实 Claude 目录信任拒绝和退出码回读。合成项目使用预置的隔离项目记录。使用独立配置的 Codex 进入登录页，真实对话、运行中追加指令及重启续接仍待验证。知识候选送审入口已实现，验证状态见[本轮交接](handoffs/complete-agentterm-20261225.md)。真实手机跨设备审批和签名/公证仍未完成。
+同候选的 Windows 桌面已通过真实 Claude 目录信任拒绝和退出码回读。后续 Windows 候选使用独立 Codex 配置与本地 Responses 夹具，验证了真实终端输入、输出、关闭应用后原生续接以及换包续接。原生 Codex 同轮追加在 GitHub Actions 上通过 Windows/macOS 协议级验证。桌面面板追加、已登录模型交互、Claude 原生续接、真实手机跨设备审批和签名/公证仍待验收，证据见[本轮交接](handoffs/complete-agentterm-20261225.md)。
 
 `72b3652` 已通过 Windows、前端质量门、Windows 桌面打包及两端 TUI 打包。Windows 原生任务卡通过具体对象授权、候选送审、回执核对和重复提交检查。验收使用现有 agent-memory 审核脚本及临时收件箱。macOS 全量质量门与 DMG 以[本轮交接](handoffs/complete-agentterm-20261225.md)的作业链接为准。
 

@@ -122,10 +122,12 @@
 - `4f73453` 的 [质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52176232388) 通过前端和 Windows Rust，后者覆盖候选送审、重启防重投、Teambition 回执及移动 HTTPS。macOS 全量检查的 GitHub 注释确认 arm64 runner 容量不足。[打包](https://github.com/SophiaData/AgentTerm/actions/runs/52176886312) 已通过 Windows 与 macOS 桌面。Windows npm 包 SHA-256 为 `23D17E66EEFA1055C9E230E7594C21543AD46FCCB6B41A1B402EF91B0FE6F2B2`，本机回读 Runtime 在线、4/4 CLI 就绪，daemon 停止返回 0，验收关闭后无跟踪进程残留。macOS 原生窗出现用时 3703 ms，两次主进程和 daemon 采样约 100 MiB。真实 Claude/Codex PTY 启停耗时分别为 997/323 ms，均完成进程组清理。
 - 真实 `kb.mjs` 的 CLI 入口判断会将 eval 的首参数误识别为直接启动。移开入口路径后，使用真实 `propose` 回读了 `status: new`、合成正文及来源。`72b3652` 的[质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52178220538)通过前端和 Windows，验证包含独立进程移动 HTTPS 及候选防重投。macOS 首次未获 runner，已重试。[同提交打包](https://github.com/SophiaData/AgentTerm/actions/runs/52178835127)通过双平台 TUI 和 Windows 桌面，macOS DMG 等待 runner。
 - Windows `72b3652` 便携包 SHA-256 `613DC421646CC103DDA91C799621D85E475CF4A4CE307392BD57578B5256C140`。实机从任务卡保存合成 Markdown，定向确认原生授权及执行对话框，调用真实审核脚本的隔离副本。桌面与任务账本均回读 `SUCCEEDED`，候选为 `status: new`，正文匹配。重复提交后的回执和候选各一份，账本版本仍为 5。证据条目 `inbox/20261228-061857-agentterm-72b3652-synthetic-review.md`，文件 SHA-256 `B58B2AB622DEB073DBB8B885AD943A8CCDF7C0500EE4EF0959470EBC1F82C4BD`。
-- 下一步完成当前 macOS CI，再验证真实桌面对话、运行中追加和重启续接。空白隔离 Codex 配置需要登录，本地模型代理未监听。移动真机及发布签名条件仍待满足。
+- 后续桌面会话验收见下节。移动真机及发布签名条件仍待满足。
 
 ## 12-28 | 原生 Codex 轮次协议验收
 
-- 在 Windows/macOS 质量门安装固定版本 Codex 并启动隔离 app-server。AgentTerm 走既有原生代理，校验项目路径、线程和正在运行的轮次。模型侧使用本地 Responses 测试服务，核对追加指令确实进入下一次采样，再重启真实 app-server 并按原线程 ID 回读同轮输出。主线程自审，首次 GitHub Actions 结果待回读。
-- 该验收覆盖真实 CLI 协议和持久会话。桌面输入、已登录模型交互、Claude 原生续接和真机审批仍需要各自的验收证据。
+- 在 Windows/macOS 质量门安装固定版本 Codex 并启动隔离 app-server。AgentTerm 走既有原生代理，校验项目路径、线程和正在运行的轮次。模型侧使用本地 Responses 测试服务，核对追加指令进入下一次采样，再重启真实 app-server 并按原线程 ID 回读同轮输出。主线程自审。首轮验收命令多传了 Cargo 的参数分隔符，脚本现要求明确回读一条运行且通过的测试。
 - `d77e504` 的 [Windows 原生测试](https://github.com/SophiaData/AgentTerm/actions/runs/52187203590/job/161378266877)两段均实际执行并通过。进程退出后，Codex 默认启动的插件下载仍占用测试目录，作业在清理阶段失败。隔离探针关闭插件与 Apps，复跑全套质量门。
+- `7bb7aee` 的 [macOS 质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52187999738/job/161380882533)通过同轮追加、拒绝旧轮次与错项目、重启恢复，以及移动 HTTPS。`bd605b3` 增加新进程代理就绪检查和 Windows UTF-8 日志，[Windows 质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52188849374/job/161383523674) 通过同一组验收。最新候选的[质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52188849374)与[跨平台打包](https://github.com/SophiaData/AgentTerm/actions/runs/52189747743)以作业结果为准。
+- Windows `72b3652` 便携包使用真实 Codex `0.180.0` 和本地 Responses 夹具，定向向候选窗口输入第一轮标记并回读 `AT-DESKTOP-FIRST-OK`。结束真实 CLI，关闭桌面与 sidecar，重新启动并从最近会话选择「接续对话」。新进程参数为 `codex resume`，原线程 `01a2b9dd-267b-7531-8f90-82126c5b67f8`。窗口恢复第一轮，第二轮请求带上原输入，回读 `AT-DESKTOP-RESTORED`。换用 `7bb7aee` 便携包重复原线程续接和提交，得到相同回报。所有探针输入及输出均为合成标记。
+- 本机启动独立 Codex app-server 的桌面追加实验及 `bd605b3` 桌面复跑均触发自动审批拦截。已结束本轮处于运行中的隔离进程。`bd605b3` 的 Windows NSIS、便携包和双平台 TUI 已构建，macOS 质量作业首次未获 ARM64 runner。下一步继续跟踪对应 DMG 与 macOS 质量门，补桌面面板追加、使用已登录模型的交互、Claude 原生续接、真实手机跨设备审批和签名。
