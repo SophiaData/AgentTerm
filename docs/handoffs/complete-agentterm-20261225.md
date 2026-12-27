@@ -111,4 +111,5 @@
 - 提交 `c31d45c` 的 Project quality run `52146846483` 四项全部通过，包括 frontend、rust-windows、changes 和 macOS quality。
 - 同一 SHA 的 Build packages run `52148065660` 双平台全部成功。产物为 Windows NSIS `windows-x64-nsis`（2,780,775 bytes）、Windows npm `agentterm-npm-windows-x64`（5,952,834 bytes）和 macOS ARM64 DMG `darwin-aarch64-dmg`（5,899,906 bytes）。Windows npm tgz 下载到 `E:/AgentTerm-packages/20261227-c31d45c-windows/agentterm-0.2.0-rc.22.tgz`，SHA-256 为 `71ECC8097A5BC2BA7779B5312B3AD111CC8A845F7E8020A2650CE59C7C29899B`。包内已核对真实 `agentterm.exe`、`agenttermd.exe` 和 `mobile-assets`。
 - Windows 当前候选隔离启动已回读主窗口和同包 daemon。显式 `AGENTTERM_DAEMON_DATA_DIR` 下生成独立 SQLite/daemon 状态，随后两个进程均退出，未残留。未读取或输出隔离目录中的 session token。
-- 当前仍未完成：真实双 CLI Coder→Reviewer 业务接力、脚本验收与独立复核后人工交付、运行中追加指令和真实 CLI 原生续接、真实手机跨设备审批、签名/公证。旧候选的成功或失败记录不替代当前 SHA 的这些证据。
+- 当前 SHA `c25d865` 已补齐真实双 CLI Coder→Reviewer 业务接力、脚本验收、独立复核和人工交付。隔离运行 `run-37babf2a61473501-1a2b948362f` 中 Claude 生成并提交 `4becac0b600f394047f94d5ede53614ded1d2a8c`，脚本退出码 0，Codex Reviewer 通过，人工终审后任务 Done。证据目录为 `E:/AgentTerm-runtime/acceptance-c25d865/`。
+- 当前仍未完成：运行中追加指令、真实 CLI 原生续接、真实手机跨设备审批、签名/公证，以及完整桌面 UIA 交互。当前包桌面验收已启动并确认 Runtime 4/4 CLI 就绪，但 Windows 文件夹选择器只暴露不可调用的 Pane，隔离项目登记无法在不使用全局键盘注入的条件下完成，因此未把桌面主路径记为通过。旧候选的成功或失败记录不替代当前 SHA 的这些证据。
