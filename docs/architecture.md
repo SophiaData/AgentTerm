@@ -72,10 +72,7 @@ DSH 作为普通工具的 ACP 会话接入，以及既有终端、任务记录�
 | `agentterm-core` / `agenttermd`（workspace crate）        | 共享协议、per-user daemon 与受控 CLI | 将领域模型、限额、RPC/审批契约与同步 loopback 控制面集中管理；daemon 不依赖 Tauri/UI | Phase 2 / 4a    |
 | `rusqlite` 0.32.1 (`bundled`)                             | SQLite WAL repository                | 共享事务存储、一次性迁移、外键和 busy timeout；不引入 Tokio/Axum                     | Phase 3         |
 
-Phase 2 的 `agenttermd` 默认只监听 `127.0.0.1`；绑定 LAN 地址必须显式传入
-`--allow-lan`，Host 登记还要使用用户明确启用的 `lan`/`tailscale` 传输类型和配对
-Token。Host 记录只序列化地址、名称和传输类型，配对 Token 保留在运行时内存，不写入
-JSON 快照；连接探测仅发送受 Bearer 保护的 `/healthz` 请求，不传递 CLI 账号凭据。
+当前控制面仅监听本机回环地址，跨设备加密传输仍待实现。Host 登记凭据仅保留在运行时内存，JSON 快照保存地址、名称和传输类型。连接探测使用受 Bearer 保护的 `/healthz`。移动审批配对由用户显式创建，有效期 15 分钟，仅授权查询和回复审批；回复必须绑定当前版本，撤销和回复在同一状态锁内校验。配对摘要不持久化，重启后需要重新配对。完整跨设备能力以 PRD 验收为准。
 
 ## 终端复制粘贴（2026-11-25）
 

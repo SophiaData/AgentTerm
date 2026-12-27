@@ -797,6 +797,51 @@ mod tests {
         };
         let list_status = rpc_over_http("acp/permissionList", serde_json::Value::Null);
         assert!(list_status.starts_with("HTTP/1.1 200"));
+        let session = call(
+            "session/register",
+            serde_json::json!({"id":"s", "toolId":"codex"}),
+        );
+        assert!(session.error.is_none());
+        let approval = call(
+            "acp/permissionSync",
+            serde_json::json!({
+                "sessionId":"s", "requestId":"a", "prompt":"fixture",
+                "options":[{"id":"allow", "label":"Allow"}], "revision":7
+            }),
+        );
+        assert!(approval.error.is_none());
+        let parse_response = |response: &str| -> serde_json::Value {
+            assert!(response.starts_with("HTTP/1.1 200"));
+            serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap()
+        };
+        let visible = rpc_over_http("acp/permissionList", serde_json::Value::Null);
+        assert_eq!(
+            parse_response(&visible)["result"]["value"][0]["revision"],
+            7
+        );
+        let respond = |option: &str, revision: u64| {
+            rpc_over_http(
+                "acp/permissionRespond",
+                serde_json::json!({"sessionId":"s", "requestId":"a", "optionId":option, "expectedRevision":revision}),
+            )
+        };
+        assert_eq!(
+            parse_response(&respond("allow", 6))["error"]["code"],
+            "STALE_REVISION"
+        );
+        assert_eq!(
+            parse_response(&respond("unknown", 7))["error"]["code"],
+            "INVALID_PARAMS"
+        );
+        assert_eq!(
+            parse_response(&respond("allow", 7))["result"]["kind"],
+            "Approval"
+        );
+        assert_eq!(
+            parse_response(&respond("allow", 7))["error"]["code"],
+            "NOT_FOUND"
+        );
+        assert_eq!(state.lock().unwrap().approval_responses.len(), 1);
         let stop_status = rpc_over_http("daemon/stop", serde_json::Value::Null);
         assert!(stop_status.starts_with("HTTP/1.1 403"));
         let pair_status = rpc_over_http("mobile/pairingCreate", serde_json::Value::Null);
