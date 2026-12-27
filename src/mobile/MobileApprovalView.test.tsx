@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import MobileApprovalView, { type MobileApproval } from "./MobileApprovalView";
 
 const approval: MobileApproval = {
@@ -12,6 +18,7 @@ const approval: MobileApproval = {
 };
 
 describe("MobileApprovalView", () => {
+  afterEach(cleanup);
   it("refreshes daemon approvals and sends the same allow/deny semantics", async () => {
     const listApprovals = vi
       .fn<() => Promise<MobileApproval[]>>()
