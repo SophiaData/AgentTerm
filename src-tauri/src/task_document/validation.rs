@@ -395,6 +395,9 @@ pub(super) fn validate_document(document: &Document) -> Result<(), String> {
         if authorization.object != receipt.external_object
             || authorization.action != receipt.action
             || authorization.artifact_binding_sha256 != receipt.artifact_binding_sha256
+            || authorization
+                .expires_at_ms
+                .is_some_and(|expires| receipt.recorded_at_ms > expires)
         {
             return Err(invalid());
         }

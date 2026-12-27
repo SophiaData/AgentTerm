@@ -351,7 +351,14 @@ impl DocumentStore {
                 .iter()
                 .find(|item| item.idempotency_key == record.idempotency_key)
             {
-                return if existing == &record {
+                let same = existing.authorization_id == record.authorization_id
+                    && existing.user == record.user
+                    && existing.object == record.object
+                    && existing.action == record.action
+                    && existing.scope == record.scope
+                    && existing.artifact_binding_sha256 == record.artifact_binding_sha256
+                    && existing.expires_at_ms == record.expires_at_ms;
+                return if same {
                     Ok(false)
                 } else {
                     Err("授权幂等键已用于不同对象、动作、范围或产物版本".into())
@@ -381,7 +388,16 @@ impl DocumentStore {
                 .iter()
                 .find(|item| item.idempotency_key == receipt.idempotency_key)
             {
-                return if existing == &receipt {
+                let same = existing.receipt_id == receipt.receipt_id
+                    && existing.operation_kind == receipt.operation_kind
+                    && existing.external_system == receipt.external_system
+                    && existing.external_object == receipt.external_object
+                    && existing.action == receipt.action
+                    && existing.authorization_id == receipt.authorization_id
+                    && existing.status == receipt.status
+                    && existing.detail == receipt.detail
+                    && existing.artifact_binding_sha256 == receipt.artifact_binding_sha256;
+                return if same {
                     Ok(false)
                 } else {
                     Err("外部回执幂等键已用于不同内容，拒绝覆盖".into())
@@ -1027,6 +1043,12 @@ mod tests {
         };
         let saved = store.record_authorization(authorization.clone()).unwrap();
         assert_eq!(store.record_authorization(authorization).unwrap(), saved);
+        let mut retried_authorization = saved.authorizations[0].clone();
+        retried_authorization.granted_at_ms = 99;
+        assert_eq!(
+            store.record_authorization(retried_authorization).unwrap(),
+            saved
+        );
         let receipt = ExternalReceipt {
             receipt_id: "receipt-1".into(),
             operation_kind: "cutover".into(),
@@ -1042,6 +1064,12 @@ mod tests {
         };
         let completed = store.record_external_receipt(receipt.clone()).unwrap();
         assert_eq!(store.record_external_receipt(receipt).unwrap(), completed);
+        let mut retried_receipt = completed.external_receipts[0].clone();
+        retried_receipt.recorded_at_ms = 99;
+        assert_eq!(
+            store.record_external_receipt(retried_receipt).unwrap(),
+            completed
+        );
         let mut changed = completed.external_receipts[0].clone();
         changed.status = "FAILED".into();
         assert!(store.record_external_receipt(changed).is_err());
