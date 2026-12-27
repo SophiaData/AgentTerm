@@ -29,6 +29,7 @@ pub fn capabilities(daemon_id: String) -> Capabilities {
             "host/list".to_string(),
             "host/forget".to_string(),
             "mobile/pairing".to_string(),
+            "mobile/status".to_string(),
             "transport/loopback".to_string(),
             protocol::BOARD_SNAPSHOT.to_string(),
             protocol::BOARD_TASK_CREATE.to_string(),
@@ -118,7 +119,9 @@ pub fn handle_with_board(
             .lock()
             .map(|guard| {
                 RpcResult::MobileStatus(agentterm_core::protocol::MobileStatus {
-                    paired: guard.mobile_pairing.is_some(),
+                    paired: guard.mobile_pairing.is_some_and(|(_, expires)| {
+                        std::time::Instant::now() < expires
+                    }),
                     pending_approvals: guard.approvals.len(),
                     revision: guard.revision,
                 })

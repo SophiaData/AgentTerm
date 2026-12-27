@@ -106,6 +106,10 @@ def main():
             })
             status, listed = rpc(secure_endpoint, pair, "acp/permissionList", tls=context)
             assert status == 200 and listed["result"]["value"][0]["revision"] == 3
+            status, connected = rpc(secure_endpoint, pair, "mobile/status", tls=context)
+            assert status == 200 and connected["result"]["kind"] == "MobileStatus"
+            assert connected["result"]["value"]["paired"] is True
+            assert connected["result"]["value"]["pending_approvals"] == 1
             status, received = rpc(secure_endpoint, pair, "acp/permissionRespond", {
                 "sessionId": "fixture", "requestId": "approval", "optionId": "allow",
                 "expectedRevision": 3,
@@ -113,8 +117,10 @@ def main():
             assert status == 200 and received["result"]["kind"] == "Approval"
             receipts = local("acp/drainPermissionResponses", {"sessionId": "fixture"})
             assert len(receipts) == 1 and receipts[0]["optionId"] == "allow"
+            status, connected = rpc(secure_endpoint, pair, "mobile/status", tls=context)
+            assert status == 200 and connected["result"]["value"]["pending_approvals"] == 0
             local("mobile/pairingRevoke")
-            status, _ = rpc(secure_endpoint, pair, "acp/permissionList", tls=context)
+            status, _ = rpc(secure_endpoint, pair, "mobile/status", tls=context)
             assert status == 401
             print("Mobile HTTPS: verified TLS, bundled page, scoped approval, receipt and revocation")
         finally:

@@ -39,7 +39,7 @@ describe("MobileApprovalView", () => {
       />,
     );
     expect(await screen.findByText(approval.prompt)).toBeTruthy();
-    expect(screen.getByLabelText("连接状态")).toHaveTextContent("修订 7");
+    expect(screen.getByLabelText("连接状态").textContent).toContain("修订 7");
     fireEvent.click(screen.getByRole("button", { name: /允许/ }));
     await waitFor(() =>
       expect(respondApproval).toHaveBeenCalledWith(approval, "allow"),
@@ -50,9 +50,11 @@ describe("MobileApprovalView", () => {
 
   it("stops automatic refresh when the connection state is unknown", async () => {
     const listApprovals = vi.fn(async () => [approval]);
-    const readStatus = vi.fn<() => Promise<MobileStatus>>(async () => {
-      throw new Error("connection lost");
-    });
+    const readStatus = vi
+      .fn<() => Promise<MobileStatus>>()
+      .mockResolvedValueOnce({ paired: true, pendingApprovals: 1, revision: 7 })
+      .mockRejectedValueOnce(new Error("connection lost"))
+      .mockResolvedValue({ paired: true, pendingApprovals: 1, revision: 8 });
     const notify = vi.fn<() => void>();
     let onChange = () => {};
     const subscribe = (callback: () => void) => {
@@ -69,11 +71,18 @@ describe("MobileApprovalView", () => {
         }}
       />,
     );
-    expect(await screen.findByRole("alert")).toHaveTextContent("连接状态未知");
+    expect(await screen.findByText(approval.prompt)).toBeTruthy();
     onChange();
-    expect(readStatus).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "连接状态未知",
+    );
+    expect(screen.queryByLabelText("连接状态")).toBeNull();
+    expect(screen.queryByRole("button", { name: "允许" })).toBeNull();
+    onChange();
     expect(readStatus).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    expect(await screen.findByText(approval.prompt)).toBeTruthy();
+    expect(readStatus).toHaveBeenCalledTimes(3);
   });
 
   it("requires explicit refresh after an uncertain response", async () => {

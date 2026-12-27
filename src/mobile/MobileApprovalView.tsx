@@ -49,11 +49,8 @@ export default function MobileApprovalView({ transport }: Props) {
       setApprovals([]);
       setStatus(null);
       uncertain.current = true;
-      const message = "连接状态未知，请核对原会话后手动刷新。";
-      setError(
-        message +
-          (reason instanceof Error ? ` ${reason.message}` : ` ${String(reason)}`),
-      );
+      const detail = reason instanceof Error ? reason.message : String(reason);
+      setError(`连接状态未知，请核对原会话后手动刷新。 ${detail}`);
     } finally {
       operation.current = false;
     }
@@ -102,7 +99,7 @@ export default function MobileApprovalView({ transport }: Props) {
       {error ? <p role="alert">{error}</p> : null}
       {status ? (
         <p aria-label="连接状态">
-          连接已核实 · 待审批 {status.pendingApprovals} · 修订 {status.revision}
+          连接已核实 · 待审批 {approvals.length} · 修订 {status.revision}
         </p>
       ) : null}
       {!approvals.length && !error ? <p>当前没有待处理审批。</p> : null}

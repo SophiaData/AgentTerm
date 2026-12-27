@@ -44,6 +44,8 @@ export function createDaemonTransport(): ControlPlaneTransport {
     }
     const response = await fetch(`${browserEndpoint}/rpc`, {
       method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(8000),
       headers: {
         Authorization: `Bearer ${browserToken}`,
         "Content-Type": "application/json",
