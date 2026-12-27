@@ -775,16 +775,18 @@ export function TaskCardView({
                     });
                   }}
                 >
-                  {([
-                    ["authorizationId", "授权编号"],
-                    ["idempotencyKey", "授权幂等键"],
-                    ["user", "授权人"],
-                    ["object", "具体对象（表/节点）"],
-                    ["action", "动作"],
-                    ["scope", "范围"],
-                    ["artifactIds", "产物版本 ID（逗号分隔）"],
-                    ["expiresAtMs", "过期时间戳（可选）"],
-                  ] as const).map(([key, label]) => (
+                  {(
+                    [
+                      ["authorizationId", "授权编号"],
+                      ["idempotencyKey", "授权幂等键"],
+                      ["user", "授权人"],
+                      ["object", "具体对象（表/节点）"],
+                      ["action", "动作"],
+                      ["scope", "范围"],
+                      ["artifactIds", "产物版本 ID（逗号分隔）"],
+                      ["expiresAtMs", "过期时间戳（可选）"],
+                    ] as const
+                  ).map(([key, label]) => (
                     <label key={key}>
                       {label}
                       <input
@@ -821,17 +823,19 @@ export function TaskCardView({
                     });
                   }}
                 >
-                  {([
-                    ["receiptId", "回执编号"],
-                    ["operationKind", "操作类型"],
-                    ["externalSystem", "外部系统"],
-                    ["externalObject", "外部对象"],
-                    ["action", "动作"],
-                    ["authorizationId", "授权编号"],
-                    ["idempotencyKey", "回执幂等键"],
-                    ["artifactIds", "产物版本 ID（逗号分隔）"],
-                    ["detail", "结果详情"],
-                  ] as const).map(([key, label]) => (
+                  {(
+                    [
+                      ["receiptId", "回执编号"],
+                      ["operationKind", "操作类型"],
+                      ["externalSystem", "外部系统"],
+                      ["externalObject", "外部对象"],
+                      ["action", "动作"],
+                      ["authorizationId", "授权编号"],
+                      ["idempotencyKey", "回执幂等键"],
+                      ["artifactIds", "产物版本 ID（逗号分隔）"],
+                      ["detail", "结果详情"],
+                    ] as const
+                  ).map(([key, label]) => (
                     <label key={key}>
                       {label}
                       <input
@@ -920,12 +924,16 @@ export function TaskCardView({
                 </section>
               )}
           </section>
-          {(document.authorizations?.length || document.externalReceipts?.length) ? (
-            <section className="task-section" aria-labelledby="authorization-title">
+          {document.authorizations?.length ||
+          document.externalReceipts?.length ? (
+            <section
+              className="task-section"
+              aria-labelledby="authorization-title"
+            >
               <div className="section-heading">
                 <h3 id="authorization-title">授权与外部回执</h3>
                 <span className="section-caption">
-                  {document.authorizations?.length ?? 0} 项授权 · {" "}
+                  {document.authorizations?.length ?? 0} 项授权 ·{" "}
                   {document.externalReceipts?.length ?? 0} 条回执
                 </span>
               </div>
@@ -942,9 +950,12 @@ export function TaskCardView({
               ))}
               {document.externalReceipts?.map((item) => (
                 <div className="task-attempt" key={item.receiptId}>
-                  <strong>回执 · {item.receiptId} · {item.status}</strong>
+                  <strong>
+                    回执 · {item.receiptId} · {item.status}
+                  </strong>
                   <p className="task-summary">
-                    {item.externalSystem} · {item.externalObject} · {item.action}
+                    {item.externalSystem} · {item.externalObject} ·{" "}
+                    {item.action}
                   </p>
                   <p className="tool-detail">{item.detail}</p>
                 </div>
