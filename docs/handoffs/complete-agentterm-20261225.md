@@ -93,5 +93,6 @@
 - 同提交 [Windows x64 打包](https://github.com/SophiaData/AgentTerm/actions/runs/52082905117)成功。GitHub ZIP 摘要校验通过，npm 包 SHA-256 为 `a6439355ecc7c6eff25e5f895a6981a06c56d05198de5e5b84014a7c43e2b8f5`。隔离启动主窗口句柄出现约 1107 ms，4/4 CLI 就绪。真实 Claude 进程使用 `--permission-mode manual`，Codex 使用 `--sandbox workspace-write --ask-for-approval on-request`。两次标签切换后终端输入控件均获得焦点；关闭 Codex 后 Claude 恢复焦点，通过仅向候选窗口发送 Enter 拒绝真实目录信任，进程以 1 退出。两条关闭后的未建立对话记录均禁用接续并保留再次打开。
 - 外部 Codex 原生验收：启动隔离 app-server 并建立两个不同项目的非 ephemeral 线程；当前项目面板只显示对应线程。通过原生项目选择器添加第二项目并来回切换，两项目分别正确显示自身线程。原连接断开前再次读取，两个线程仍在；主动停止隔离服务后，面板显示无法连接提示。运行中追加指令和人工确认仍未实测。
 - 同候选 Teambition 只读导入：真实桌面查询已确认项目的未完成任务，选择并导入，账本只记录一条 Todo、有来源 ID 和备注、human_approved=0、运行数 0。重复导入仍为一条任务，分页按钮可获取下一页；没有记录任务标题或备注正文，没有向外部任务系统写入。
-- Windows 本次候选执行上述交互后，无 CLI 运行时 9 个相关进程合计工作集 533.86 MiB，5 秒 CPU 累计时间增量 0.0 秒。本次为单点采样，尚未形成完整资源预算。
+- Windows 本次候选执行上述交互后，无 CLI 运行时 9 个相关进程合计工作集 533.86 MiB，5 秒 CPU 累计时间增量 0.0 秒。通过原生托盘菜单正常退出，9 个跟踪进程全部结束。
+- 新增 macOS 资源探针的 `91623eb` [质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52086565275)四项通过，[ARM64 打包](https://github.com/SophiaData/AgentTerm/actions/runs/52087024254)成功。原生窗口 3354 ms 出现；桌面进程树两次 RSS 95616/95440 KiB、CPU 1.0%/0.6%，数据目录从 0 到 332 KiB；正常退出且 daemon 无残留。隔离真实 Claude/Codex PTY 启动 1200/375 ms，进程组 RSS 117248/16032 KiB、CPU 32.3%/5.3%，均停止。进程树不涵盖由系统服务管理的 WebKit 进程，CLI 测量是启动样本，完整跨平台运行负载与预算仍待补齐。
 - 下一步继续真实账号对话、审批与续接、当前轮次追加指令、双平台资源预算、人工交付、远程/移动及其余 PRD 验收。
