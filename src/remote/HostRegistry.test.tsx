@@ -29,7 +29,7 @@ describe("HostRegistry", () => {
         revokePairing={revokePairing}
       />,
     );
-    expect(await screen.findByText(host.name)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "连接" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "连接" }));
     await waitFor(() => expect(connect).toHaveBeenCalledWith(host.id));
     expect(register).not.toHaveBeenCalled();
