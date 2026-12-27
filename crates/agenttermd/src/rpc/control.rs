@@ -412,6 +412,20 @@ pub(super) fn revoke_mobile_pairing(state: &SharedState) -> Result<RpcResult, Rp
     Ok(RpcResult::Empty)
 }
 
+pub(super) fn create_remote_pairing(state: &SharedState) -> Result<RpcResult, RpcError> {
+    let value = crate::storage::random_token()
+        .map_err(|_| protocol::error("PAIRING_FAILED", "无法建立远程 runtime 配对", false))?;
+    let digest: [u8; 32] = Sha256::digest(value.as_bytes()).into();
+    state.lock().map_err(lock_error)?.remote_pairing =
+        Some((digest, std::time::Instant::now() + Duration::from_secs(900)));
+    Ok(RpcResult::RemotePairing(value))
+}
+
+pub(super) fn revoke_remote_pairing(state: &SharedState) -> Result<RpcResult, RpcError> {
+    state.lock().map_err(lock_error)?.remote_pairing = None;
+    Ok(RpcResult::Empty)
+}
+
 pub(super) fn register_session(
     params: &serde_json::Value,
     state: &SharedState,

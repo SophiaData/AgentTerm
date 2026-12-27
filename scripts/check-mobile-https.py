@@ -70,7 +70,6 @@ def main():
             "AGENTTERM_REMOTE_BIND": f"0.0.0.0:{remote_port}",
             "AGENTTERM_REMOTE_CERT": str(certificate),
             "AGENTTERM_REMOTE_KEY": str(private_key),
-            "AGENTTERM_REMOTE_TOKEN": "remote-fixture-token-1234567890",
             "AGENTTERM_REMOTE_CA": str(ca_certificate),
         })
         if "--bundled" in sys.argv[3:]:
@@ -123,33 +122,37 @@ def main():
 
             assert local("mobile/endpoint") == secure_endpoint
             remote_endpoint = f"https://localhost:{remote_port}"
+            remote_pair = local("remote/pairingCreate")
             local("host/register", {
                 "id": "remote-fixture", "name": "localhost",
                 "address": f"127.0.0.1:{remote_port}",
                 "transport": "lan", "enabled": True,
-                "pairingToken": environment["AGENTTERM_REMOTE_TOKEN"],
+                "pairingToken": remote_pair,
             })
             status, remote_health = request(
                 remote_endpoint, "/healthz",
-                environment["AGENTTERM_REMOTE_TOKEN"], tls=context,
+                remote_pair, tls=context,
             )
             assert status == 200 and json.loads(remote_health)["status"] == "ok"
             local("host/connect", {"id": "remote-fixture"})
             status, denied = rpc(
                 remote_endpoint,
-                "remote-fixture-token-1234567890",
+                remote_pair,
                 "daemon/stop",
                 tls=context,
             )
             assert status == 403 and process.poll() is None and "error" in denied
             status, denied = rpc(
                 remote_endpoint,
-                "remote-fixture-token-1234567890",
+                remote_pair,
                 "board/taskCreate",
                 {"task": {}},
                 tls=context,
             )
             assert status == 403 and "error" in denied
+            local("remote/pairingRevoke")
+            status, _ = request(remote_endpoint, "/healthz", remote_pair, tls=context)
+            assert status == 401
             status, page = request(secure_endpoint, "/?mobile=1", tls=context)
             assert status == 200 and b'id="root"' in page
             assert page == (assets / "index.html").read_bytes()

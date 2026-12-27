@@ -103,7 +103,6 @@ struct MobileListener {
 struct RemoteListener {
     listener: TcpListener,
     config: Arc<rustls::ServerConfig>,
-    token: String,
 }
 
 struct MobileAsset {
@@ -306,11 +305,6 @@ impl RemoteListener {
         if bind.ip().is_loopback() || bind.port() == 0 {
             return Err("远程 HTTPS listener 必须绑定非回环地址和固定端口".into());
         }
-        let token = std::env::var("AGENTTERM_REMOTE_TOKEN")
-            .map_err(|_| "远程 HTTPS listener 需要 AGENTTERM_REMOTE_TOKEN")?;
-        if token.len() < 24 || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
-            return Err("远程配对 Token 无效".into());
-        }
         let certificate_path =
             std::env::var_os("AGENTTERM_REMOTE_CERT").ok_or("远程 HTTPS 需要证书路径")?;
         let private_key_path =
@@ -336,7 +330,6 @@ impl RemoteListener {
         Ok(Some(Self {
             listener,
             config: Arc::new(config),
-            token,
         }))
     }
 
@@ -361,7 +354,6 @@ impl RemoteListener {
         let state = Arc::clone(state);
         let board = Arc::clone(board);
         let config = Arc::clone(&self.config);
-        let token = self.token.clone();
         let daemon_id = daemon_id.to_string();
         let active = Arc::clone(active);
         thread::spawn(move || {
@@ -377,7 +369,7 @@ impl RemoteListener {
                 let mut tls = rustls::StreamOwned::new(connection, stream);
                 handle_http_connection(
                     &mut tls,
-                    Some((&token, &daemon_id, &board)),
+                    Some(("", &daemon_id, &board)),
                     None,
                     &state,
                     true,
@@ -594,8 +586,22 @@ fn handle_http_connection(
         return HttpResponse::json(200, serde_json::json!({ "daemonId": daemon_id }))
             .write_to(stream, request.origin.as_deref());
     }
-    let administrator = local.is_some_and(|(token, _, _)| {
+    let administrator = !remote && local.is_some_and(|(token, _, _)| {
         request.authorization.as_deref() == Some(&format!("Bearer {token}"))
+    });
+    let remote_digest = request.authorization.as_deref().and_then(|header| {
+        if !remote || administrator {
+            return None;
+        }
+        let value = header.strip_prefix("Bearer ")?;
+        use sha2::{Digest, Sha256};
+        let digest: [u8; 32] = Sha256::digest(value.as_bytes()).into();
+        let valid = state.lock().is_ok_and(|guard| {
+            guard.remote_pairing.is_some_and(|(expected, expires)| {
+                digest == expected && std::time::Instant::now() < expires
+            })
+        });
+        valid.then_some(digest)
     });
     let mobile_digest = request.authorization.as_deref().and_then(|header| {
         if administrator {
@@ -612,7 +618,7 @@ fn handle_http_connection(
         valid.then_some(digest)
     });
     let mobile = mobile_digest.is_some();
-    if !administrator && !mobile {
+    if !administrator && !mobile && remote_digest.is_none() {
         write_http_error(stream, 401, "需要有效的 Bearer token")?;
         return Ok(());
     }
@@ -667,6 +673,10 @@ fn handle_http_connection(
             }
             let result = if let Some(digest) = mobile_digest {
                 rpc::handle_mobile_request(parsed, state, digest)
+            } else if remote_digest.is_some() {
+                let (_, daemon_id, board) = local
+                    .ok_or_else(|| "远程控制面未绑定 daemon".to_string())?;
+                rpc::handle_with_board(parsed, state, Some(board), daemon_id)
             } else if let Some((_, daemon_id, board)) = local {
                 rpc::handle_with_board(parsed, state, Some(board), daemon_id)
             } else {

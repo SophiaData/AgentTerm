@@ -4,8 +4,10 @@
 use super::*;
 
 use super::control::{
-    clear_permission, connect_host, create_mobile_pairing, drain_permission_responses, forget_host,
-    register_host, register_session, respond_permission, revoke_mobile_pairing, sync_permission,
+    clear_permission, connect_host, create_mobile_pairing, create_remote_pairing,
+    drain_permission_responses, forget_host,
+    register_host, register_session, respond_permission, revoke_mobile_pairing,
+    revoke_remote_pairing, sync_permission,
     unregister_session,
 };
 use super::tasks::{
@@ -111,6 +113,8 @@ pub fn handle_with_board(
         "host/forget" => forget_host(&request.params, state),
         "mobile/pairingCreate" => create_mobile_pairing(state),
         "mobile/pairingRevoke" => revoke_mobile_pairing(state),
+        "remote/pairingCreate" => create_remote_pairing(state),
+        "remote/pairingRevoke" => revoke_remote_pairing(state),
         "mobile/endpoint" => state
             .lock()
             .map(|guard| RpcResult::MobileEndpoint(guard.mobile_endpoint.clone()))

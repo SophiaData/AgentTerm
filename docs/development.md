@@ -76,9 +76,9 @@ For a new stack, configure real test/typecheck/lint commands in `project-policy.
 
 ## 加密远程 runtime
 
-远程 runtime 默认关闭。显式配置 `AGENTTERM_REMOTE_BIND` 后，daemon 额外监听独立 HTTPS 控制面，并要求同时提供 `AGENTTERM_REMOTE_CERT`、`AGENTTERM_REMOTE_KEY` 和长度至少 24 的 `AGENTTERM_REMOTE_TOKEN`。该 listener 与本机 loopback 控制面、移动审批 listener 使用独立连接额度。
+远程 runtime 默认关闭。显式配置 `AGENTTERM_REMOTE_BIND`、`AGENTTERM_REMOTE_CERT` 和 `AGENTTERM_REMOTE_KEY` 后，daemon 额外监听独立 HTTPS 控制面。桌面通过本机控制面显式创建 15 分钟远程 runtime 配对，服务端只保存配对摘要，撤销或重启后立即失效。该 listener 与本机 loopback 控制面、移动审批 listener 使用独立连接额度。
 
-桌面登记 LAN/Tailscale Host 时，Host 地址必须指向该 HTTPS listener，Host 名称用于 TLS 主机名校验，控制端进程必须配置 `AGENTTERM_REMOTE_CA`。没有受信任 CA、Token 不匹配、证书主机名不匹配或连接中断都会失败关闭，不能降级到明文 TCP。远程控制面复用受 Bearer 保护的 `/healthz`、`/capabilities` 和 `/rpc`，不暴露移动审批的限权接口。
+桌面登记 LAN/Tailscale Host 时，Host 地址必须指向该 HTTPS listener，Host 名称用于 TLS 主机名校验，控制端进程必须配置 `AGENTTERM_REMOTE_CA`。没有受信任 CA、配对无效、证书主机名不匹配或连接中断都会失败关闭，不能降级到明文 TCP。远程控制面复用受 Bearer 保护的 `/healthz`、`/capabilities` 和 `/rpc`，RPC 只开放状态、快照和队列读取，拒绝 `daemon/stop`、任务创建、工作流派发、Host 管理、移动配对和审批回复。
 
 ## Packaging
 

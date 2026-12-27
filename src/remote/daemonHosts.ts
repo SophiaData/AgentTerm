@@ -33,3 +33,18 @@ export async function forgetHost(id: string): Promise<void> {
 export async function revokePairing(): Promise<void> {
   await invoke("daemon_rpc", { method: "mobile/pairingRevoke", params: {} });
 }
+
+export async function createRemotePairing(): Promise<string> {
+  const result = await invoke<RpcResult<string>>("daemon_rpc", {
+    method: "remote/pairingCreate",
+    params: {},
+  });
+  if (result.kind !== "RemotePairing" || typeof result.value !== "string") {
+    throw new Error("远程 runtime 配对响应格式无效");
+  }
+  return result.value;
+}
+
+export async function revokeRemotePairing(): Promise<void> {
+  await invoke("daemon_rpc", { method: "remote/pairingRevoke", params: {} });
+}

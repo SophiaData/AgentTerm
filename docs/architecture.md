@@ -72,7 +72,7 @@ DSH 作为普通工具的 ACP 会话接入，以及既有终端、任务记录�
 | `agentterm-core` / `agenttermd`（workspace crate）        | 共享协议、per-user daemon 与受控 CLI | 将领域模型、限额、RPC/审批契约与同步 loopback 控制面集中管理；daemon 不依赖 Tauri/UI | Phase 2 / 4a    |
 | `rusqlite` 0.32.1 (`bundled`)                             | SQLite WAL repository                | 共享事务存储、一次性迁移、外键和 busy timeout；不引入 Tokio/Axum                     | Phase 3         |
 
-本机管理控制面仅监听回环地址。Host 登记凭据仅保留在运行时内存，JSON 快照保存地址、名称和传输类型，连接探测使用受 Bearer 保护的 `/healthz`。移动审批配对由用户显式创建，有效期 15 分钟，仅授权查询和回复审批；回复必须绑定当前版本，撤销和回复在同一状态锁内校验。配对摘要不持久化，重启后需要重新配对。
+本机管理控制面仅监听回环地址。Host 登记凭据仅保留在运行时内存，JSON 快照保存地址、名称和传输类型，连接探测使用受 Bearer 保护的 `/healthz`。移动审批和远程 runtime 配对均由用户显式创建，有效期 15 分钟，仅保留摘要，撤销和重启后失效。移动审批仅授权查询和回复审批，回复必须绑定当前版本。远程 HTTPS listener 另有独立 RPC allowlist，拒绝管理、派发、Host 管理和审批写入操作。
 
 移动审批可显式启用独立同步 HTTPS listener（`rustls` 0.23.46、`rustls-pemfile` 2.2.0，ring provider，无 Tokio/Axum），与本机管理控制面使用独立连接额度。启动参数由环境变量提供，详见[移动 HTTPS 开发验收](development.md#移动-https-开发验收)。外部 HTTPS 只提供启动时预读的前端资源及受限移动审批 RPC，拒绝管理操作。真实远程 runtime 和完整跨设备功能仍以 PRD 验收为准。
 

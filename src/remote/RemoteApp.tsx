@@ -1,9 +1,11 @@
 import HostRegistry from "./HostRegistry";
 import {
   connectHost,
+  createRemotePairing,
   forgetHost,
   listHosts,
   registerHost,
+  revokeRemotePairing,
   revokePairing,
 } from "./daemonHosts";
 import { invoke } from "@tauri-apps/api/core";
@@ -19,6 +21,8 @@ export function RemoteHostPanel() {
       forget={forgetHost}
       createPairing={() => invoke<string>("daemon_pairing_link")}
       revokePairing={revokePairing}
+      createRemotePairing={createRemotePairing}
+      revokeRemotePairing={revokeRemotePairing}
     />
   );
 }

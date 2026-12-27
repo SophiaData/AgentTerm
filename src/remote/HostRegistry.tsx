@@ -16,6 +16,8 @@ type Props = {
   forget: (id: string) => Promise<void>;
   createPairing: () => Promise<string>;
   revokePairing: () => Promise<void>;
+  createRemotePairing: () => Promise<string>;
+  revokeRemotePairing: () => Promise<void>;
 };
 
 export default function HostRegistry({
@@ -25,6 +27,8 @@ export default function HostRegistry({
   forget,
   createPairing,
   revokePairing,
+  createRemotePairing,
+  revokeRemotePairing,
 }: Props) {
   const [hosts, setHosts] = useState<RemoteHost[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -32,6 +36,7 @@ export default function HostRegistry({
   const [busy, setBusy] = useState(false);
   const [selectedHost, setSelectedHost] = useState("");
   const [pairingLink, setPairingLink] = useState("");
+  const [remotePairingToken, setRemotePairingToken] = useState("");
   const [pairingToken, setPairingToken] = useState("");
   const [draft, setDraft] = useState<RemoteHost>({
     id: "",
@@ -246,6 +251,34 @@ export default function HostRegistry({
       {pairingLink ? (
         <p>
           移动端配对链接：<code>{pairingLink}</code>
+        </p>
+      ) : null}
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() =>
+          void perform(async () => {
+            setRemotePairingToken(await createRemotePairing());
+          }, "远程 runtime 配对已建立，有效期 15 分钟")
+        }
+      >
+        创建远程 runtime 配对
+      </button>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() =>
+          void perform(async () => {
+            await revokeRemotePairing();
+            setRemotePairingToken("");
+          }, "远程 runtime 配对已撤销")
+        }
+      >
+        撤销远程 runtime 配对
+      </button>
+      {remotePairingToken ? (
+        <p>
+          远程 runtime 配对 Token：<code>{remotePairingToken}</code>
         </p>
       ) : null}
     </section>

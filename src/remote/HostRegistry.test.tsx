@@ -19,6 +19,8 @@ describe("HostRegistry", () => {
     const forget = vi.fn(async () => undefined);
     const createPairing = vi.fn(async () => "fixture-link");
     const revokePairing = vi.fn(async () => undefined);
+    const createRemotePairing = vi.fn(async () => "remote-token");
+    const revokeRemotePairing = vi.fn(async () => undefined);
     render(
       <HostRegistry
         list={list}
@@ -27,6 +29,8 @@ describe("HostRegistry", () => {
         forget={forget}
         createPairing={createPairing}
         revokePairing={revokePairing}
+        createRemotePairing={createRemotePairing}
+        revokeRemotePairing={revokeRemotePairing}
       />,
     );
     expect(await screen.findByRole("button", { name: "连接" })).toBeTruthy();
@@ -40,5 +44,10 @@ describe("HostRegistry", () => {
     fireEvent.click(screen.getByRole("button", { name: "撤销移动审批配对" }));
     await waitFor(() => expect(revokePairing).toHaveBeenCalledOnce());
     await waitFor(() => expect(screen.queryByText("fixture-link")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "创建远程 runtime 配对" }));
+    expect(await screen.findByText("remote-token")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "撤销远程 runtime 配对" }));
+    await waitFor(() => expect(revokeRemotePairing).toHaveBeenCalledOnce());
+    await waitFor(() => expect(screen.queryByText("remote-token")).toBeNull());
   });
 });
