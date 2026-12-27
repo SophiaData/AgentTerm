@@ -318,7 +318,11 @@ pub(super) fn managed_cli_args(
                     "Read,Glob,Grep".into(),
                 ]);
             } else {
-                args.extend(["--permission-mode".into(), "dontAsk".into(), "--tools".into()]);
+                args.extend([
+                    "--permission-mode".into(),
+                    "dontAsk".into(),
+                    "--tools".into(),
+                ]);
                 if approval_gate_enabled {
                     args.extend([
                         "Read,Glob,Grep,Edit,Write,Bash".into(),
