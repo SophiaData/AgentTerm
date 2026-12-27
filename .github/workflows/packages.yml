@@ -92,7 +92,9 @@ jobs:
       - name: Verify bundled macOS control-plane daemon
         if: runner.os == 'macOS'
         run: |
-          daemon=target/aarch64-apple-darwin/release/bundle/macos/AgentTerm.app/Contents/MacOS/agenttermd-aarch64-apple-darwin
+          daemon_dir=target/aarch64-apple-darwin/release/bundle/macos/AgentTerm.app/Contents/MacOS
+          daemon=$(find "$daemon_dir" -maxdepth 1 -type f -name 'agenttermd*' -print -quit)
+          test -n "$daemon"
           test -x "$daemon"
           lipo -verify_arch arm64 "$daemon"
 
