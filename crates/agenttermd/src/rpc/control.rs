@@ -86,6 +86,13 @@ pub fn handle_mobile_request(
             ));
         }
         match request.method.as_str() {
+            "mobile/status" => Ok(RpcResult::MobileStatus(
+                agentterm_core::protocol::MobileStatus {
+                    paired: true,
+                    pending_approvals: guard.approvals.len(),
+                    revision: guard.revision,
+                },
+            )),
             "acp/permissionList" => Ok(RpcResult::Approvals(
                 guard.approvals.values().cloned().collect(),
             )),

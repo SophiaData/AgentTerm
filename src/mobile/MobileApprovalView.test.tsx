@@ -7,7 +7,10 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import MobileApprovalView, { type MobileApproval } from "./MobileApprovalView";
+import MobileApprovalView, {
+  type MobileApproval,
+  type MobileStatus,
+} from "./MobileApprovalView";
 
 const approval: MobileApproval = {
   requestId: "approval-1",
@@ -25,15 +28,52 @@ describe("MobileApprovalView", () => {
       .mockResolvedValueOnce([approval])
       .mockResolvedValueOnce([]);
     const respondApproval = vi.fn(async () => undefined);
+    const readStatus = vi.fn<() => Promise<MobileStatus>>().mockResolvedValue({
+      paired: true,
+      pendingApprovals: 1,
+      revision: 7,
+    });
     render(
-      <MobileApprovalView transport={{ listApprovals, respondApproval }} />,
+      <MobileApprovalView
+        transport={{ listApprovals, respondApproval, readStatus }}
+      />,
     );
     expect(await screen.findByText(approval.prompt)).toBeTruthy();
+    expect(screen.getByLabelText("连接状态")).toHaveTextContent("修订 7");
     fireEvent.click(screen.getByRole("button", { name: /允许/ }));
     await waitFor(() =>
       expect(respondApproval).toHaveBeenCalledWith(approval, "allow"),
     );
     await waitFor(() => expect(screen.queryByText(approval.prompt)).toBeNull());
+    expect(readStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops automatic refresh when the connection state is unknown", async () => {
+    const listApprovals = vi.fn(async () => [approval]);
+    const readStatus = vi.fn<() => Promise<MobileStatus>>(async () => {
+      throw new Error("connection lost");
+    });
+    const notify = vi.fn<() => void>();
+    let onChange = () => {};
+    const subscribe = (callback: () => void) => {
+      onChange = callback;
+      return notify;
+    };
+    render(
+      <MobileApprovalView
+        transport={{
+          listApprovals,
+          respondApproval: vi.fn(),
+          readStatus,
+          subscribe,
+        }}
+      />,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("连接状态未知");
+    onChange();
+    expect(readStatus).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    expect(readStatus).toHaveBeenCalledTimes(2);
   });
 
   it("requires explicit refresh after an uncertain response", async () => {

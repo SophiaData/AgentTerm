@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   ControlPlaneTransport,
   MobileApproval,
+  MobileStatus,
 } from "./MobileApprovalView";
 
 type RpcResult<T> = { kind: string; value: T };
@@ -70,6 +71,22 @@ export function createDaemonTransport(): ControlPlaneTransport {
     return () => window.clearInterval(timer);
   };
   return {
+    async readStatus() {
+      const result = await rpc("mobile/status");
+      if (result.kind !== "MobileStatus" || !result.value) {
+        throw new Error("daemon 移动状态响应格式无效");
+      }
+      const value = result.value as {
+        paired: boolean;
+        pending_approvals: number;
+        revision: number;
+      };
+      return {
+        paired: value.paired,
+        pendingApprovals: value.pending_approvals,
+        revision: value.revision,
+      } satisfies MobileStatus;
+    },
     async listApprovals() {
       const result = await rpc("acp/permissionList");
       if (result.kind !== "Approvals" || !Array.isArray(result.value)) {

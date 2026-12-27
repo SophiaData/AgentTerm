@@ -522,7 +522,7 @@ fn handle_http_connection(
             if mobile
                 && !matches!(
                     parsed.method.as_str(),
-                    "acp/permissionList" | "acp/permissionRespond"
+                    "mobile/status" | "acp/permissionList" | "acp/permissionRespond"
                 )
             {
                 return write_http_error(stream, 403, "移动配对仅用于审批");
@@ -1054,6 +1054,9 @@ mod tests {
             assert!(response.starts_with("HTTP/1.1 200"));
             serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap()
         };
+        let status = rpc_over_http("mobile/status", serde_json::Value::Null);
+        assert_eq!(parse_response(&status)["result"]["kind"], "MobileStatus");
+        assert_eq!(parse_response(&status)["result"]["value"]["paired"], true);
         let visible = rpc_over_http("acp/permissionList", serde_json::Value::Null);
         assert_eq!(
             parse_response(&visible)["result"]["value"][0]["revision"],

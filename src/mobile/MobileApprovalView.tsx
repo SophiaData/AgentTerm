@@ -8,7 +8,14 @@ export type MobileApproval = {
   revision: number;
 };
 
+export type MobileStatus = {
+  paired: boolean;
+  pendingApprovals: number;
+  revision: number;
+};
+
 export type ControlPlaneTransport = {
+  readStatus?: () => Promise<MobileStatus>;
   listApprovals: () => Promise<MobileApproval[]>;
   respondApproval: (
     approval: MobileApproval,
@@ -23,18 +30,29 @@ export default function MobileApprovalView({ transport }: Props) {
   const [approvals, setApprovals] = useState<MobileApproval[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<MobileStatus | null>(null);
   const operation = useRef(false);
   const uncertain = useRef(false);
   const refresh = async (manual = false) => {
     if (operation.current || (uncertain.current && !manual)) return;
     operation.current = true;
     try {
+      if (transport.readStatus) {
+        const nextStatus = await transport.readStatus();
+        if (!nextStatus.paired) throw new Error("移动配对已失效");
+        setStatus(nextStatus);
+      }
       setApprovals(await transport.listApprovals());
       uncertain.current = false;
       setError(null);
     } catch (reason) {
       setApprovals([]);
-      setError(reason instanceof Error ? reason.message : String(reason));
+      uncertain.current = true;
+      const message = "连接状态未知，请核对原会话后手动刷新。";
+      setError(
+        message +
+          (reason instanceof Error ? ` ${reason.message}` : ` ${String(reason)}`),
+      );
     } finally {
       operation.current = false;
     }
@@ -49,6 +67,11 @@ export default function MobileApprovalView({ transport }: Props) {
     setBusy(true);
     try {
       await transport.respondApproval(approval, optionId);
+      if (transport.readStatus) {
+        const nextStatus = await transport.readStatus();
+        if (!nextStatus.paired) throw new Error("移动配对已失效");
+        setStatus(nextStatus);
+      }
       setApprovals(await transport.listApprovals());
       setError(null);
     } catch (reason) {
@@ -75,6 +98,11 @@ export default function MobileApprovalView({ transport }: Props) {
         </button>
       </header>
       {error ? <p role="alert">{error}</p> : null}
+      {status ? (
+        <p aria-label="连接状态">
+          连接已核实 · 待审批 {status.pendingApprovals} · 修订 {status.revision}
+        </p>
+      ) : null}
       {!approvals.length && !error ? <p>当前没有待处理审批。</p> : null}
       <ul>
         {approvals.map((approval) => (

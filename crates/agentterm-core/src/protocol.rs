@@ -124,6 +124,7 @@ pub enum RpcResult {
     Hosts(Vec<Host>),
     MobilePairing(String),
     MobileEndpoint(Option<String>),
+    MobileStatus(MobileStatus),
     Approval(ApprovalResponse),
     Approvals(Vec<ApprovalRequest>),
     ApprovalResponses(Vec<ApprovalResponse>),
@@ -148,6 +149,13 @@ pub enum RpcResult {
     ThreadHandoffList(ThreadHandoffList),
     OrchestratorPlan(OrchestratorPlan),
     Empty,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MobileStatus {
+    pub paired: bool,
+    pub pending_approvals: usize,
+    pub revision: u64,
 }
 
 impl RpcResult {
