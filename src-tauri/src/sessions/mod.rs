@@ -578,6 +578,19 @@ fn build_tool_launch_args(
     {
         return Err("无效的 CLI 会话恢复标识".to_string());
     }
+    // Do not inherit unattended permission modes from the user's CLI defaults.
+    let mut options = match tool_id {
+        "claude" => vec!["--permission-mode".to_string(), "manual".to_string()],
+        "codex" => vec![
+            "--sandbox".to_string(),
+            "workspace-write".to_string(),
+            "--ask-for-approval".to_string(),
+            "on-request".to_string(),
+        ],
+        "agy" | "dsh" => Vec::new(),
+        _ => return Err(format!("不支持的工具：{tool_id}")),
+    };
+    options.extend(bridge_args);
     if resume {
         let id = cli_session_id.ok_or("接续对话需要明确的原会话标识")?;
         let mut args = match tool_id {
@@ -586,7 +599,7 @@ fn build_tool_launch_args(
             "dsh" => Vec::new(),
             _ => return Err(format!("不支持的工具：{tool_id}")),
         };
-        args.extend(bridge_args);
+        args.extend(options);
         return Ok((Some(id.to_string()), args));
     }
     if cli_session_id.is_some() {
@@ -596,10 +609,10 @@ fn build_tool_launch_args(
         "claude" => {
             let uuid = new_uuid_v4()?;
             let mut args = vec!["--session-id".to_string(), uuid.clone()];
-            args.extend(bridge_args);
+            args.extend(options);
             Ok((Some(uuid), args))
         }
-        "codex" | "agy" | "dsh" => Ok((None, bridge_args)),
+        "codex" | "agy" | "dsh" => Ok((None, options)),
         _ => Err(format!("不支持的工具：{tool_id}")),
     }
 }
@@ -750,7 +763,9 @@ impl SessionManager {
             return Err("会话已存在，请换一个会话再启动".into());
         }
         if let Some(cli_id) = resume_id {
-            if pending.values().any(|other| other.as_deref() == Some(cli_id))
+            if pending
+                .values()
+                .any(|other| other.as_deref() == Some(cli_id))
                 || self.list_live()?.iter().any(|session| {
                     session.tool_id == tool_id && session.cli_session_id.as_deref() == Some(cli_id)
                 })
@@ -1840,8 +1855,8 @@ mod tests {
                     .reserve_start("reserved", "codex", "", None)
                     .is_err()
             })
-                .join()
-                .unwrap()
+            .join()
+            .unwrap()
         );
         assert!(
             manager
@@ -3484,7 +3499,14 @@ mod tests {
         assert!(crate::session_history::is_valid_uuid(&uuid));
         assert_eq!(
             fresh_claude,
-            vec!["--session-id", &uuid, "--mcp-config", "{}"]
+            vec![
+                "--session-id",
+                &uuid,
+                "--permission-mode",
+                "manual",
+                "--mcp-config",
+                "{}"
+            ]
         );
 
         let (resumed_id, resumed_claude) = super::build_tool_launch_args(
@@ -3497,7 +3519,14 @@ mod tests {
         assert_eq!(resumed_id.as_deref(), Some(uuid.as_str()));
         assert_eq!(
             resumed_claude,
-            vec!["--resume", &uuid, "--mcp-config", "{}"]
+            vec![
+                "--resume",
+                &uuid,
+                "--permission-mode",
+                "manual",
+                "--mcp-config",
+                "{}"
+            ]
         );
 
         for tool in ["claude", "codex", "agy", "dsh"] {
@@ -3505,6 +3534,17 @@ mod tests {
         }
         assert!(super::build_tool_launch_args("claude", vec![], Some(&uuid), false).is_err());
 
+        let (_, fresh_codex) =
+            super::build_tool_launch_args("codex", vec![], None, false).unwrap();
+        assert_eq!(
+            fresh_codex,
+            vec![
+                "--sandbox",
+                "workspace-write",
+                "--ask-for-approval",
+                "on-request"
+            ]
+        );
         let (codex_exact_id, codex_exact_resume) = super::build_tool_launch_args(
             "codex",
             vec!["-c".into(), "foo=bar".into()],
@@ -3521,6 +3561,10 @@ mod tests {
             vec![
                 "resume",
                 "01a21ba5-7c2b-76c3-97c2-df4cdde2362f",
+                "--sandbox",
+                "workspace-write",
+                "--ask-for-approval",
+                "on-request",
                 "-c",
                 "foo=bar"
             ]
