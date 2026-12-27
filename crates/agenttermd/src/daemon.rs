@@ -289,11 +289,11 @@ fn handle_connection(
             }
             if mobile
                 && parsed.method == "acp/permissionRespond"
-                && !parsed
+                && parsed
                     .params
                     .get("expectedRevision")
                     .and_then(serde_json::Value::as_u64)
-                    .is_some_and(|revision| revision > 0)
+                    .is_none_or(|revision| revision == 0)
             {
                 return write_http_error(stream, 403, "审批必须绑定当前版本");
             }

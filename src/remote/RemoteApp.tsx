@@ -4,6 +4,10 @@ import { invoke } from "@tauri-apps/api/core";
 
 type Props = { embedded?: boolean };
 
+async function revokePairing() {
+  await invoke("daemon_rpc", { method: "mobile/pairingRevoke", params: {} });
+}
+
 export function RemoteHostPanel() {
   return (
     <HostRegistry
@@ -12,12 +16,7 @@ export function RemoteHostPanel() {
       connect={connectHost}
       forget={forgetHost}
       createPairing={() => invoke<string>("daemon_pairing_link")}
-      revokePairing={async () => {
-        await invoke("daemon_rpc", {
-          method: "mobile/pairingRevoke",
-          params: {},
-        });
-      }}
+      revokePairing={revokePairing}
     />
   );
 }
