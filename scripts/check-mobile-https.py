@@ -30,7 +30,8 @@ def main():
              "-keyout", str(ca_key), "-out", str(ca_certificate), "-days", "1",
              "-subj", "/CN=AgentTerm test CA",
              "-addext", "basicConstraints=critical,CA:TRUE",
-             "-addext", "keyUsage=critical,keyCertSign,cRLSign"],
+             "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+             "-addext", "subjectKeyIdentifier=hash"],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         subprocess.run(
@@ -42,6 +43,7 @@ def main():
         extensions.write_text(
             "basicConstraints=critical,CA:FALSE\n"
             "keyUsage=critical,digitalSignature,keyEncipherment\n"
+            "authorityKeyIdentifier=keyid,issuer\n"
             "subjectAltName=DNS:localhost\n",
             encoding="ascii",
         )
