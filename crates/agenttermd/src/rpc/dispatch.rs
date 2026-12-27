@@ -114,6 +114,16 @@ pub fn handle_with_board(
             .lock()
             .map(|guard| RpcResult::MobileEndpoint(guard.mobile_endpoint.clone()))
             .map_err(lock_error),
+        "mobile/status" => state
+            .lock()
+            .map(|guard| {
+                RpcResult::MobileStatus(agentterm_core::protocol::MobileStatus {
+                    paired: guard.mobile_pairing.is_some(),
+                    pending_approvals: guard.approvals.len(),
+                    revision: guard.revision,
+                })
+            })
+            .map_err(lock_error),
         "acp/permissionRespond" => respond_permission(&request.params, state),
         "acp/permissionSync" => sync_permission(&request.params, state),
         "acp/permissionClear" => clear_permission(&request.params, state),

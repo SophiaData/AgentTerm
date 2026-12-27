@@ -47,6 +47,7 @@ export default function MobileApprovalView({ transport }: Props) {
       setError(null);
     } catch (reason) {
       setApprovals([]);
+      setStatus(null);
       uncertain.current = true;
       const message = "连接状态未知，请核对原会话后手动刷新。";
       setError(
@@ -76,6 +77,7 @@ export default function MobileApprovalView({ transport }: Props) {
       setError(null);
     } catch (reason) {
       setApprovals([]);
+      setStatus(null);
       uncertain.current = true;
       const message = "审批结果待核实，请核对原会话后手动刷新。";
       setError(message + String(reason));
