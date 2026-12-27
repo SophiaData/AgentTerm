@@ -19,12 +19,37 @@ def main():
     assets = Path(sys.argv[2]).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="agentterm-mobile-") as directory:
         root = Path(directory)
+        ca_certificate = root / "ca-cert.pem"
+        ca_key = root / "ca-key.pem"
         certificate = root / "cert.pem"
         private_key = root / "key.pem"
+        csr = root / "server.csr"
+        extensions = root / "server-ext.cnf"
         subprocess.run(
             ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-             "-keyout", str(private_key), "-out", str(certificate), "-days", "1",
-             "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"],
+             "-keyout", str(ca_key), "-out", str(ca_certificate), "-days", "1",
+             "-subj", "/CN=AgentTerm test CA",
+             "-addext", "basicConstraints=critical,CA:TRUE",
+             "-addext", "keyUsage=critical,keyCertSign,cRLSign"],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        subprocess.run(
+            ["openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes",
+             "-keyout", str(private_key), "-out", str(csr),
+             "-subj", "/CN=localhost"],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        extensions.write_text(
+            "basicConstraints=critical,CA:FALSE\n"
+            "keyUsage=critical,digitalSignature,keyEncipherment\n"
+            "subjectAltName=DNS:localhost\n",
+            encoding="ascii",
+        )
+        subprocess.run(
+            ["openssl", "x509", "-req", "-in", str(csr),
+             "-CA", str(ca_certificate), "-CAkey", str(ca_key),
+             "-CAcreateserial", "-days", "1", "-out", str(certificate),
+             "-extfile", str(extensions)],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         ports = []
@@ -44,7 +69,7 @@ def main():
             "AGENTTERM_REMOTE_CERT": str(certificate),
             "AGENTTERM_REMOTE_KEY": str(private_key),
             "AGENTTERM_REMOTE_TOKEN": "remote-fixture-token-1234567890",
-            "AGENTTERM_REMOTE_CA": str(certificate),
+            "AGENTTERM_REMOTE_CA": str(ca_certificate),
         })
         if "--bundled" in sys.argv[3:]:
             environment.pop("AGENTTERM_MOBILE_ASSETS", None)
@@ -68,7 +93,7 @@ def main():
             local_endpoint = "http://127.0.0.1:" + (runtime / "endpoint").read_text().strip()
             admin = (runtime / "session.token").read_text().strip()
             secure_endpoint = environment["AGENTTERM_MOBILE_ENDPOINT"]
-            context = ssl.create_default_context(cafile=str(certificate))
+            context = ssl.create_default_context(cafile=str(ca_certificate))
 
             def request(endpoint, path, authorization=None, payload=None, tls=None):
                 headers = {"Content-Type": "application/json"}
