@@ -72,6 +72,9 @@ const WorkflowRunRow = memo(function WorkflowRunRow({
   const hint = failureHint(run, comms ?? []);
   const blocked = run.pauseReason === "BLOCKED_NEEDS_HUMAN";
   const action = blocked ? "暂停复核并释放租约" : "重试停止并释放租约";
+  const explanation = blocked
+    ? "暂停保留提交和验收记录，交付仍需人工确认。"
+    : `旧 Worker 未能可靠终止：运行已暂停，但 worktree 租约仍被保留（epoch ${retainedLease?.leaseEpoch}），期间不会放行新的写入者。确认旧进程状态后重试停止并释放租约。`;
   return (
     <li data-status={run.status}>
       <div>
@@ -105,15 +108,7 @@ const WorkflowRunRow = memo(function WorkflowRunRow({
       {retainedLease ? (
         <div className="workflow-lease-warning">
           <strong>{blocked ? "复核需要人工介入" : "保留租约告警"}</strong>
-          {blocked ? (
-            <span>暂停保留提交和验收记录，交付仍需人工确认。</span>
-          ) : (
-            <span>
-              旧 Worker 未能可靠终止：运行已暂停，但 worktree 租约仍被保留（epoch{" "}
-              {retainedLease.leaseEpoch}
-              ），期间不会放行新的写入者。确认旧进程状态后重试停止并释放租约。
-            </span>
-          )}
+          <span>{explanation}</span>
           {leaseRetryError ? (
             <p className="at-inline-error" role="alert">
               重试仍未释放租约：{leaseRetryError}
