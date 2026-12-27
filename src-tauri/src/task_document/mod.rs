@@ -186,6 +186,8 @@ pub struct ExternalReceipt {
     pub detail: String,
     pub artifact_binding_sha256: String,
     pub recorded_at_ms: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting_result: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -430,6 +432,9 @@ impl DocumentStore {
         receipt: ExternalReceipt,
     ) -> Result<(), String> {
         validate_external_receipt(&receipt)?;
+        if !receipt.awaiting_result {
+            return Err("外部执行必须先登记待核实回执".into());
+        }
         self.update(|document| {
             if document.revision != expected_revision
                 || document.external_receipts.iter().any(|item| {
@@ -438,10 +443,12 @@ impl DocumentStore {
                             && item.external_system == receipt.external_system
                             && item.external_object == receipt.external_object
                             && item.action == receipt.action
-                            && item.artifact_binding_sha256 == receipt.artifact_binding_sha256)
+                            && item.artifact_binding_sha256 == receipt.artifact_binding_sha256
+                            && (item.status == "UNKNOWN"
+                                || receipt.operation_kind == "knowledge_candidate"))
                 })
             {
-                return Err("候选已登记或任务文档已变更，请刷新回执后核实".into());
+                return Err("外部操作已登记或任务文档已变更，请刷新回执后核实".into());
             }
             document.external_receipts.push(receipt);
             Ok(true)
@@ -459,10 +466,11 @@ impl DocumentStore {
             let receipt = document
                 .external_receipts
                 .iter_mut()
-                .find(|receipt| *receipt == pending && receipt.status == "UNKNOWN")
+                .find(|receipt| *receipt == pending && receipt.awaiting_result)
                 .ok_or("执行回执已变化，请核实外部结果")?;
             receipt.status = status.into();
             receipt.detail = detail;
+            receipt.awaiting_result = false;
             Ok(true)
         })?;
         Ok(())
@@ -894,9 +902,24 @@ fn authorization_history_preserved(old: &Document, current: &Document) -> bool {
     current.authorizations.starts_with(&old.authorizations)
 }
 fn receipt_history_preserved(old: &Document, current: &Document) -> bool {
-    current
-        .external_receipts
-        .starts_with(&old.external_receipts)
+    current.external_receipts.len() >= old.external_receipts.len()
+        && old
+            .external_receipts
+            .iter()
+            .zip(&current.external_receipts)
+            .all(|(before, after)| {
+                if before == after {
+                    return true;
+                }
+                if !before.awaiting_result || after.awaiting_result {
+                    return false;
+                }
+                let mut completed = before.clone();
+                completed.awaiting_result = false;
+                completed.status.clone_from(&after.status);
+                completed.detail.clone_from(&after.detail);
+                completed == *after
+            })
 }
 fn encoded_record(document: &Document) -> Result<Vec<u8>, String> {
     let encoded = serde_json::to_vec(document).map_err(io_error)?;
@@ -1104,6 +1127,7 @@ mod tests {
             detail: "已回读实例".into(),
             artifact_binding_sha256: binding,
             recorded_at_ms: 20,
+            awaiting_result: false,
         };
         let completed = store.record_external_receipt(receipt.clone()).unwrap();
         assert_eq!(store.record_external_receipt(receipt).unwrap(), completed);
@@ -1158,6 +1182,7 @@ mod tests {
             detail: "等待确认".into(),
             artifact_binding_sha256: binding,
             recorded_at_ms: 20,
+            awaiting_result: true,
         };
         let mut expired = pending.clone();
         expired.recorded_at_ms = 31;

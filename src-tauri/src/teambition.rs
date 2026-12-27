@@ -1,6 +1,5 @@
 //! Teambition CLI integration with fixed read and explicitly authorized write operations.
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -118,14 +117,21 @@ pub(crate) struct ExternalExecution {
     pub(crate) detail: String,
 }
 
-pub(crate) fn run_authorized_operation(
+pub(crate) struct AuthorizedOperation {
+    binary: PathBuf,
+    args: Vec<String>,
+    external_object: String,
+    target_status: Option<String>,
+}
+
+pub(crate) fn prepare_authorized_operation(
     operation_kind: &str,
     external_object: &str,
     content: Option<&str>,
     note: Option<&str>,
     status_name: Option<&str>,
-) -> Result<ExternalExecution, String> {
-    let binary = cli_binary()?;
+) -> Result<AuthorizedOperation, String> {
+    checked_id(external_object)?;
     let args = match operation_kind {
         "teambition_create" => {
             let content = content.ok_or("需求登记必须提供标题")?;
@@ -155,6 +161,7 @@ pub(crate) fn run_authorized_operation(
             let status = status_name.ok_or("状态回写必须提供目标状态")?;
             if status.trim().is_empty()
                 || status.len() > 120
+                || status != status.trim()
                 || status.chars().any(char::is_control)
             {
                 return Err("目标状态无效".into());
@@ -169,6 +176,23 @@ pub(crate) fn run_authorized_operation(
         }
         _ => return Err("不支持的 Teambition 外部操作".into()),
     };
+    Ok(AuthorizedOperation {
+        binary: cli_binary()?,
+        args,
+        external_object: external_object.into(),
+        target_status: status_name
+            .filter(|_| operation_kind == "teambition_status_update")
+            .map(str::to_owned),
+    })
+}
+
+pub(crate) fn run_authorized_operation(operation: AuthorizedOperation) -> ExternalExecution {
+    let AuthorizedOperation {
+        binary,
+        args,
+        external_object,
+        target_status,
+    } = operation;
     let output = match run(
         ProcessSpec {
             binary: binary.clone(),
@@ -180,22 +204,16 @@ pub(crate) fn run_authorized_operation(
     ) {
         Ok(output) => output,
         Err(error) => {
-            return Ok(ExternalExecution {
+            return ExternalExecution {
                 status: "UNKNOWN",
                 detail: format!("Teambition CLI 结果待核实（{:?}），未自动重试", error),
-            });
+            };
         }
     };
-    match serde_json::from_slice::<Value>(&output) {
-        Ok(_) => {}
-        Err(_) => {
-            return Ok(ExternalExecution {
-                status: "UNKNOWN",
-                detail: "Teambition CLI 返回不是有效 JSON，结果待核实，未自动重试".into(),
-            });
+    if let Some(status_name) = target_status {
+        if !acknowledged_status_update(&output, &external_object) {
+            return unknown_receipt("状态更新回执与目标任务不符");
         }
-    };
-    if operation_kind == "teambition_status_update" {
         let verify = run(
             ProcessSpec {
                 binary,
@@ -211,25 +229,99 @@ pub(crate) fn run_authorized_operation(
             },
             Duration::from_secs(30),
         );
-        if verify
+        if !verify
             .as_ref()
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
-            .is_none()
+            .is_ok_and(|bytes| confirmed_status(bytes, &external_object, &status_name))
         {
-            return Ok(ExternalExecution {
-                status: "UNKNOWN",
-                detail: "状态更新命令已返回，但回查任务状态失败，结果待核实，未自动重试".into(),
-            });
+            return unknown_receipt("回查未确认目标任务已进入指定状态");
         }
+        return ExternalExecution {
+            status: "SUCCEEDED",
+            detail: format!(
+                "Teambition 已回查目标任务状态，回执摘要 {}",
+                hex_digest(&output)
+            ),
+        };
     }
-    Ok(ExternalExecution {
-        status: "SUCCEEDED",
-        detail: format!(
-            "Teambition CLI 已返回并完成回查，响应摘要 {}",
-            hex_digest(&output)
-        ),
-    })
+    match created_task(&output, &external_object) {
+        Some(task) => ExternalExecution {
+            status: "SUCCEEDED",
+            detail: format!(
+                "Teambition 已登记任务 {task}，回执摘要 {}",
+                hex_digest(&output)
+            ),
+        },
+        None => unknown_receipt("创建回执未返回目标项目内的任务 ID"),
+    }
+}
+
+fn unknown_receipt(reason: &str) -> ExternalExecution {
+    ExternalExecution {
+        status: "UNKNOWN",
+        detail: format!("{reason}，结果待核实，未自动重试"),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreatedTask {
+    task_id: String,
+    project_id: String,
+}
+
+fn created_task(bytes: &[u8], project: &str) -> Option<String> {
+    let task: CreatedTask = serde_json::from_slice(bytes).ok()?;
+    if task.project_id != project || checked_id(&task.task_id).is_err() {
+        return None;
+    }
+    Some(task.task_id)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StatusUpdate {
+    task_id: String,
+    updated_fields: Vec<String>,
+    acknowledged: Option<bool>,
+    http_status: Option<u16>,
+    provider_result: Option<StatusUpdateResult>,
+}
+
+#[derive(Deserialize)]
+struct StatusUpdateResult {
+    #[serde(rename = "taskflowstatusId")]
+    taskflowstatus_id: String,
+    updated: String,
+}
+
+fn acknowledged_status_update(bytes: &[u8], task: &str) -> bool {
+    let Ok(receipt) = serde_json::from_slice::<StatusUpdate>(bytes) else {
+        return false;
+    };
+    receipt.task_id == task
+        && ((receipt.acknowledged == Some(true)
+            && receipt.http_status == Some(204)
+            && receipt.updated_fields.is_empty())
+            || (receipt.updated_fields == ["status"]
+                && receipt.provider_result.is_some_and(|result| {
+                    checked_id(&result.taskflowstatus_id).is_ok()
+                        && !result.updated.trim().is_empty()
+                })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskStatus {
+    task_id: String,
+    tfs_name: String,
+}
+
+fn confirmed_status(bytes: &[u8], task: &str, expected: &str) -> bool {
+    let Ok(page) = serde_json::from_slice::<RemotePage<TaskStatus>>(bytes) else {
+        return false;
+    };
+    page.code.is_none_or(|code| code == 200)
+        && matches!(page.result.as_slice(), [result] if result.task_id == task && result.tfs_name == expected)
 }
 
 fn hex_digest(bytes: &[u8]) -> String {
@@ -327,5 +419,27 @@ mod tests {
             serde_json::from_str(r#"{"id":"p1","name":"数据","organizationId":"o1"}"#).unwrap();
         let page: RemotePage<RemoteTask> = serde_json::from_str(r#"{"result":[{"id":"t1","projectId":"p2","content":"排查","note":null,"isArchived":false}]}"#).unwrap();
         assert!(map_page(project, page).is_err());
+    }
+
+    #[test]
+    fn requires_created_task_and_matching_project() {
+        let created = br#"{"taskId":"task1","projectId":"project1","content":"sample"}"#;
+        assert_eq!(created_task(created, "project1").as_deref(), Some("task1"));
+        assert!(created_task(created, "project2").is_none());
+        assert!(created_task(br#"{"code":403,"errorCode":"FORBIDDEN"}"#, "project1").is_none());
+    }
+
+    #[test]
+    fn acknowledges_only_the_requested_task_and_requires_readback_of_expected_state() {
+        let ack = br#"{"taskId":"task1","updatedFields":[],"acknowledged":true,"httpStatus":204}"#;
+        assert!(acknowledged_status_update(ack, "task1"));
+        assert!(!acknowledged_status_update(ack, "task2"));
+        assert!(!acknowledged_status_update(br#"{"code":200}"#, "task1"));
+        let applied = br#"{"taskId":"task1","updatedFields":["status"],"providerResult":{"taskflowstatusId":"done1","updated":"2026-12-28T13:00:00Z"}}"#;
+        assert!(acknowledged_status_update(applied, "task1"));
+        let readback = br#"{"result":[{"taskId":"task1","tfsName":"Done"}]}"#;
+        assert!(confirmed_status(readback, "task1", "Done"));
+        assert!(!confirmed_status(readback, "task1", "InProgress"));
+        assert!(!confirmed_status(readback, "task2", "Done"));
     }
 }
