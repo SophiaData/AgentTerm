@@ -1,5 +1,59 @@
-import type { AttemptRecord, BoardTask, WorktreeRecord } from "./types";
+import type {
+  AttemptRecord,
+  BoardTask,
+  TaskEvent,
+  WorktreeRecord,
+} from "./types";
 import { activeAttemptFor, isAwaitingHumanReview } from "./types";
+
+function eventData(event: TaskEvent) {
+  try {
+    const data: unknown = JSON.parse(event.payload);
+    if (data && typeof data === "object") {
+      return data as Record<string, unknown>;
+    }
+  } catch {
+    // Legacy event payloads can be plain text.
+  }
+  return null;
+}
+
+export function deliveryEvidence(approval: TaskEvent, events: TaskEvent[]) {
+  const data = eventData(approval);
+  if (
+    typeof data?.runId !== "string" ||
+    !data.runId.trim() ||
+    typeof data.commitSha !== "string" ||
+    !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(data.commitSha) ||
+    data.checkerVersion !== "git-checkpoint-v1"
+  ) {
+    return null;
+  }
+  const { runId, commitSha } = data;
+  let check: number | null = null;
+  for (const event of events) {
+    if (
+      event.kind !== "ProjectVerification" ||
+      event.taskId !== approval.taskId ||
+      event.worktreeId !== approval.worktreeId ||
+      event.createdAt > approval.createdAt
+    ) {
+      continue;
+    }
+    const result = eventData(event);
+    if (result?.runId === runId && result.commitSha === commitSha) {
+      if (typeof result.exitCode !== "number") return null;
+      if (!Number.isInteger(result.exitCode)) return null;
+      check = result.exitCode;
+    }
+  }
+  return {
+    runId,
+    commitSha,
+    summary: typeof data.summary === "string" ? data.summary : "",
+    check,
+  };
+}
 
 /** Derived, render-only view of the selected task for BoardDetailDrawer. */
 export type BoardDetailView = {

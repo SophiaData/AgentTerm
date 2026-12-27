@@ -413,10 +413,18 @@ pub fn board_reviewer_decision(input: ReviewerDecisionInput) -> Result<BoardSnap
 }
 
 #[tauri::command(async)]
-pub fn board_human_finalize(task_id: String) -> Result<BoardSnapshot, String> {
+pub fn board_human_finalize(
+    task_id: String,
+    reviewed_run_id: Option<String>,
+    reviewed_commit_sha: Option<String>,
+) -> Result<BoardSnapshot, String> {
     board_call(
         agentterm_core::protocol::BOARD_HUMAN_FINALIZE,
-        serde_json::json!({ "taskId": task_id }),
+        serde_json::json!({
+            "taskId": task_id,
+            "reviewedRunId": reviewed_run_id,
+            "reviewedCommitSha": reviewed_commit_sha,
+        }),
     )
 }
 
