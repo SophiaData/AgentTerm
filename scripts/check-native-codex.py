@@ -172,11 +172,18 @@ stream_max_retries = 0
                 env["HOME"] = env["USERPROFILE"] = str(home)
                 check = [str(probe_binary),
                          "codex_sessions::tests::native_turn_steering_and_persisted_resume",
-                         "--", "--exact", "--ignored", "--nocapture"]
+                         "--exact", "--ignored", "--nocapture"]
                 for phase in ("steer", "resume"):
                     env["AGENTTERM_CODEX_PROBE_PHASE"] = phase
                     with app_server(binary, codex_home, project, env):
-                        subprocess.run(check, env=env, check=True, timeout=100)
+                        result = subprocess.run(
+                            check, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, encoding="utf-8", errors="replace", timeout=100,
+                        )
+                        print(result.stdout, end="", flush=True)
+                        result.check_returncode()
+                        if "1 passed; 0 failed; 0 ignored" not in result.stdout:
+                            raise RuntimeError(f"native Codex {phase} test did not run")
                 if not model.sampling_started.exists() or not model.steer_consumed.is_set():
                     raise RuntimeError("the model transport did not receive both active and steered input")
             finally:
