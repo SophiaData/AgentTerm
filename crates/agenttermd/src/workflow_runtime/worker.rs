@@ -83,6 +83,7 @@ pub(super) fn spawn_coder(
         loop_index,
         lease_epoch,
         false,
+        gate.is_some(),
     );
     if let Some(gate) = &gate {
         let original_path = std::env::var_os("PATH").unwrap_or_default();
@@ -185,6 +186,7 @@ pub(super) fn spawn_reviewer(
         loop_index,
         lease_epoch,
         true,
+        false,
     );
     // The Reviewer inherits the Coder's binary fallback and args override, so
     // an unattended Autopilot run must give it the same minimal environment.
@@ -206,6 +208,7 @@ pub(super) fn role_command(
     loop_index: u32,
     lease_epoch: u64,
     read_only: bool,
+    approval_gate_enabled: bool,
 ) -> RoleInvocation {
     let selected = if read_only {
         context.reviewer_cli
@@ -218,7 +221,7 @@ pub(super) fn role_command(
             resolve_on_path(&OsString::from(cli.as_str()))
                 .map(PathBuf::into_os_string)
                 .unwrap_or_else(|| OsString::from(cli.as_str())),
-            managed_cli_args(cli, read_only),
+            managed_cli_args(cli, read_only, approval_gate_enabled),
         )
     } else {
         let binary = std::env::var_os(format!("AGENTTERM_{upper}_BIN"))
@@ -227,7 +230,9 @@ pub(super) fn role_command(
         let args = std::env::var(format!("AGENTTERM_{upper}_ARGS_JSON"))
             .ok()
             .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
-            .unwrap_or_else(|| managed_cli_args(ManagedCli::Codex, read_only));
+            .unwrap_or_else(|| {
+                managed_cli_args(ManagedCli::Codex, read_only, approval_gate_enabled)
+            });
         (binary, args)
     };
     let configured_cmd = is_cmd_program(&binary);
@@ -272,7 +277,11 @@ pub(super) fn role_command(
     }
 }
 
-pub(super) fn managed_cli_args(cli: ManagedCli, read_only: bool) -> Vec<String> {
+pub(super) fn managed_cli_args(
+    cli: ManagedCli,
+    read_only: bool,
+    approval_gate_enabled: bool,
+) -> Vec<String> {
     match cli {
         ManagedCli::Codex => {
             if read_only {
@@ -302,7 +311,21 @@ pub(super) fn managed_cli_args(cli: ManagedCli, read_only: bool) -> Vec<String> 
             } else {
                 args.extend([
                     "--permission-mode".into(),
-                    "acceptEdits".into(),
+                    if approval_gate_enabled {
+                        "bypassPermissions".into()
+                    } else {
+                        "acceptEdits".into()
+                    },
+                    if approval_gate_enabled {
+                        "--allow-dangerously-skip-permissions".into()
+                    } else {
+                        "--permission-prompts".into()
+                    },
+                    if approval_gate_enabled {
+                        "none".into()
+                    } else {
+                        "host".into()
+                    },
                     "--tools".into(),
                     "Read,Glob,Grep,Edit,Write,Bash".into(),
                 ]);
