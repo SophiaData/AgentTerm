@@ -1027,12 +1027,59 @@ fn reviewer_approval_retains_task_until_verified_human_delivery() {
         .repository
         .recover_orphan_leases("daemon-restarted", 1_400, |_, _| true)
         .unwrap();
+    let repo = &fixture.repository;
+    let old_epoch = review.lease.lease_epoch;
+    let recovered = repo
+        .assert_run_worktree_lease(&first.run.id, old_epoch + 1, 1_410)
+        .unwrap();
+    assert_eq!(recovered.owner_role, LeaseOwnerRole::Human);
+    assert!(
+        repo.assert_run_worktree_lease(&first.run.id, old_epoch, 1_410)
+            .is_err()
+    );
+    // Reproduce the legacy state where a restart dropped the human lease.
+    repo.release_worktree_lease_if_present(
+        &recovered.worktree_id,
+        &first.run.id,
+        recovered.lease_epoch,
+    )
+    .unwrap();
+    assert!(
+        repo.human_finalize_checked("task-1", 1_420, Some((&first.run.id, "commit-verified")))
+            .is_err()
+    );
+    for now in [1_430, 1_440] {
+        repo.recover_orphan_leases("daemon-restarted", now, |_, _| panic!("no worker"))
+            .unwrap();
+    }
+    let restored = repo
+        .assert_run_worktree_lease(&first.run.id, old_epoch + 2, 1_450)
+        .unwrap();
+    assert_eq!(restored.owner_role, LeaseOwnerRole::Human);
+    assert_eq!(restored.daemon_instance_id, "daemon-restarted");
     let pending = fixture
         .repository
         .pending_managed_delivery("task-1")
         .unwrap()
         .unwrap();
     assert_eq!(pending.2, "commit-verified");
+    repo.connection_guard()
+        .unwrap()
+        .execute(
+            "UPDATE task_events SET payload = json_remove(payload, '$.scriptRequired')
+             WHERE kind = 'ManagedReviewerApproved'",
+            [],
+        )
+        .unwrap();
+    let approval = repo
+        .snapshot()
+        .unwrap()
+        .task_events
+        .into_iter()
+        .find(|event| event.kind == "ManagedReviewerApproved")
+        .unwrap();
+    let payload: serde_json::Value = serde_json::from_str(&approval.payload).unwrap();
+    assert_eq!(payload["scriptRequired"], false);
     assert_eq!(
         fixture.repository.workflow_dispatch_counts("next").unwrap(),
         (1, false)
@@ -1160,6 +1207,33 @@ fn requested_script_result_is_bound_to_exact_checkpoint_and_blocks_approval_on_f
         2_000,
     );
     assert_eq!(approved.run.status, WorkflowRunStatus::WaitingApproval);
+    let repo = &fixture.repository;
+    let pending = repo.pending_managed_delivery("task-1").unwrap().unwrap();
+    let approval = repo
+        .snapshot()
+        .unwrap()
+        .task_events
+        .into_iter()
+        .find(|event| event.kind == "ManagedReviewerApproved")
+        .unwrap();
+    let payload: serde_json::Value = serde_json::from_str(&approval.payload).unwrap();
+    assert_eq!(payload["scriptRequired"], true);
+
+    // Simulate a failed or mismatched record after the Reviewer has approved.
+    for sql in [
+        "UPDATE project_check_results SET exit_code = 1 WHERE exit_code = 0",
+        "UPDATE project_check_results SET exit_code = 0, argv_json = '[]' WHERE exit_code = 1",
+        "UPDATE project_check_results SET argv_json = (SELECT argv_json FROM workflow_verification_commands) WHERE exit_code = 0",
+        "UPDATE worktree_leases SET owner_role = 'CODER' WHERE owner_role = 'HUMAN'",
+    ] {
+        repo.connection_guard().unwrap().execute(sql, []).unwrap();
+        assert!(matches!(
+            repo.human_finalize_checked("task-1", 2_100, Some((&pending.0, &pending.2))),
+            Err(RepositoryError::HumanApprovalRequired)
+        ));
+        assert!(!repo.snapshot().unwrap().tasks[0].human_approved);
+        assert_eq!(repo.workflow_dispatch_counts("next").unwrap(), (1, false));
+    }
 }
 
 #[test]

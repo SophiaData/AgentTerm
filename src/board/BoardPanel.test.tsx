@@ -386,6 +386,38 @@ describe("BoardPanel", () => {
     );
   });
 
+  it.each([
+    { scriptRequired: true, blocked: true },
+    { scriptRequired: undefined, blocked: true },
+    { scriptRequired: false, blocked: false },
+  ])(
+    "checks missing script evidence when scriptRequired is $scriptRequired",
+    async ({ scriptRequired, blocked }) => {
+      const approval = {
+        ...snapshot.taskEvents[0],
+        kind: "ManagedReviewerApproved",
+        payload: JSON.stringify({
+          runId: "run-reviewed",
+          commitSha: "a".repeat(40),
+          checkerVersion: "git-checkpoint-v1",
+          scriptRequired,
+        }),
+      };
+      mocks.invoke.mockImplementation((command: string) =>
+        Promise.resolve(
+          command === "workflow_snapshot"
+            ? emptyWorkflowSnapshot
+            : { ...snapshot, taskEvents: [approval] },
+        ),
+      );
+      const drawer = await openTask();
+      const submit = within(drawer).getByRole("button", {
+        name: "人工终审放行",
+      });
+      expect(submit.hasAttribute("disabled")).toBe(blocked);
+    },
+  );
+
   it("blocks malformed managed approvals instead of falling back", async () => {
     const bad = {
       ...snapshot.taskEvents[0],

@@ -174,7 +174,7 @@ impl SqliteBoardRepository {
         Ok(connection
             .query_row(
                 "SELECT run.id, wt.path, cp.commit_sha
-             FROM workflow_runs run JOIN worktrees wt ON wt.id = run.worktree_id
+             FROM workflow_runs run JOIN worktrees wt ON wt.id = run.worktree_id AND wt.task_id = run.task_id AND wt.archived = 0
              JOIN thread_checkpoints cp ON cp.run_id = run.id AND cp.loop_index = run.current_loop AND cp.turn_index = run.current_turns
              JOIN checkpoint_verifications v ON cp.checkpoint_id = v.checkpoint_id AND v.checker_version = 'git-checkpoint-v1'
              WHERE run.task_id = ?1 AND run.status = 'WAITING_APPROVAL'
@@ -216,23 +216,35 @@ impl SqliteBoardRepository {
             if run_id != verified_run {
                 return Err(RepositoryError::StaleRevision);
             }
-            let ready: Option<String> = tx
+            let ready: Option<(String, String)> = tx
                 .query_row(
-                    "SELECT cp.commit_sha FROM workflow_runs run JOIN thread_checkpoints cp
+                    "SELECT cp.commit_sha, cp.checkpoint_id FROM workflow_runs run
+                 JOIN worktrees wt ON wt.id = run.worktree_id AND wt.task_id = run.task_id AND wt.archived = 0
+                 JOIN thread_checkpoints cp
                    ON cp.run_id = run.id AND cp.loop_index = run.current_loop AND cp.turn_index = run.current_turns
                  JOIN checkpoint_verifications v ON cp.checkpoint_id = v.checkpoint_id AND v.checker_version = 'git-checkpoint-v1'
                  WHERE run.id = ?1 AND run.status = 'WAITING_APPROVAL'
                    AND run.pause_reason = 'REVIEW_APPROVED_AWAITING_HUMAN'
                  ORDER BY cp.turn_index DESC LIMIT 1",
                     params![run_id],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?;
-            if ready.as_deref() != Some(verified_sha) {
+            let (sha, checkpoint_id) = ready.ok_or(RepositoryError::HumanApprovalRequired)?;
+            if sha != verified_sha {
                 return Err(RepositoryError::HumanApprovalRequired);
             }
-            let unresolved: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM worktree_leases WHERE run_id = ?1 AND (owner_role != 'HUMAN' OR child_pid IS NOT NULL))", params![run_id], |row| row.get(0))?;
-            if unresolved {
+            crate::automation_store::require_project_check(&tx, &run_id, &checkpoint_id)?;
+            let human_lease: bool = tx.query_row(
+                "SELECT COUNT(*) = 1 AND MAX(lease.owner_role = 'HUMAN' AND lease.child_pid IS NULL
+                    AND lease.child_start_ts IS NULL AND lease.worktree_id = run.worktree_id
+                    AND lease.expires_at > ?2 AND lease.issue_id = run.issue_id)
+                 FROM worktree_leases lease JOIN workflow_runs run ON run.id = lease.run_id
+                 WHERE run.id = ?1",
+                params![run_id, created_at],
+                |row| row.get(0),
+            )?;
+            if !human_lease {
                 return Err(RepositoryError::HumanApprovalRequired);
             }
             tx.execute("UPDATE workflow_runs SET status = 'DONE', pause_reason = NULL, updated_at = ?2 WHERE id = ?1", params![run_id, created_at])?;

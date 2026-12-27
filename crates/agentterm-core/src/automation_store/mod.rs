@@ -25,6 +25,29 @@ mod workflow_runs;
 
 pub(crate) use schema::create_automation_schema;
 
+/// The command is optional, but a configured command must have succeeded on
+/// this checkpoint with the same arguments at every handoff.
+pub(crate) fn require_project_check(
+    connection: &Connection,
+    run_id: &str,
+    checkpoint_id: &str,
+) -> Result<bool, RepositoryError> {
+    let passed: Option<bool> = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM project_check_results r
+              WHERE r.checkpoint_id = ?2 AND r.exit_code = 0 AND r.argv_json = c.argv_json)
+             FROM workflow_verification_commands c WHERE c.run_id = ?1",
+            params![run_id, checkpoint_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match passed {
+        None => Ok(false),
+        Some(true) => Ok(true),
+        Some(false) => Err(RepositoryError::HumanApprovalRequired),
+    }
+}
+
 fn write_transaction(connection: &mut Connection) -> Result<Transaction<'_>, RepositoryError> {
     Ok(connection.transaction_with_behavior(TransactionBehavior::Immediate)?)
 }

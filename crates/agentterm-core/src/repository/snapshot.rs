@@ -80,7 +80,7 @@ fn read_snapshot(connection: &Connection) -> Result<BoardSnapshot, RepositoryErr
         })
         .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())?;
     let mut events_stmt = connection.prepare("SELECT id, task_id, worktree_id, attempt_id, kind, payload, created_at FROM task_events ORDER BY id")?;
-    let task_events = events_stmt
+    let mut task_events = events_stmt
         .query_map([], |row| {
             Ok(TaskEvent {
                 id: row.get(0)?,
@@ -93,6 +93,34 @@ fn read_snapshot(connection: &Connection) -> Result<BoardSnapshot, RepositoryErr
             })
         })
         .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())?;
+    // Old approvals lack the optional script flag. Resolve it from the original
+    // run without rewriting the audit log or guessing from missing events.
+    for event in &mut task_events {
+        if event.kind != "ManagedReviewerApproved" {
+            continue;
+        }
+        let Ok(mut data) = serde_json::from_str::<serde_json::Value>(&event.payload) else {
+            continue;
+        };
+        let Some(run_id) = data["runId"].as_str() else {
+            continue;
+        };
+        if data.get("scriptRequired").is_some() {
+            continue;
+        }
+        let required: Option<bool> = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM workflow_verification_commands c WHERE c.run_id = run.id)
+                 FROM workflow_runs run WHERE run.id = ?1 AND run.task_id = ?2 AND run.worktree_id = ?3",
+                rusqlite::params![run_id, event.task_id, event.worktree_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(required) = required {
+            data["scriptRequired"] = required.into();
+            event.payload = data.to_string();
+        }
+    }
     let mut comments_stmt = connection.prepare("SELECT id, task_id, worktree_id, attempt_id, file_path, line, side, body, author_role, created_at FROM review_comments ORDER BY id")?;
     let review_comments = comments_stmt
         .query_map([], |row| {

@@ -306,13 +306,16 @@ impl SqliteBoardRepository {
             }) {
                 continue;
             }
-            // A blocked review with an idle human owner is a durable operator
+            // A review with an idle human owner is a durable operator
             // decision point. Rotate the epoch to fence requests from the old
             // daemon without restarting a worker or touching the Git index.
             let run = read_run(&tx, &lease.run_id)?;
             if let Some(waiting) = &run
                 && waiting.status == WorkflowRunStatus::WaitingApproval
-                && waiting.pause_reason.as_deref() == Some("BLOCKED_NEEDS_HUMAN")
+                && matches!(
+                    waiting.pause_reason.as_deref(),
+                    Some("BLOCKED_NEEDS_HUMAN" | "REVIEW_APPROVED_AWAITING_HUMAN")
+                )
                 && waiting.worktree_id.as_deref() == Some(lease.worktree_id.as_str())
                 && lease.owner_role == LeaseOwnerRole::Human
                 && lease.child_pid.is_none()
@@ -382,6 +385,58 @@ impl SqliteBoardRepository {
             tx.execute(
                 "DELETE FROM worktree_leases WHERE worktree_id = ?1 AND lease_epoch = ?2",
                 params![lease.worktree_id, lease.lease_epoch],
+            )?;
+            changed = true;
+        }
+        // Older daemons retained the pending decision but dropped its idle
+        // human lease. Only restore a verifiable decision with no other writer.
+        let missing_reviews = {
+            let mut statement = tx.prepare(
+                "SELECT run.id, run.issue_id, wt.id, cp.checkpoint_id
+                 FROM workflow_runs run
+                 JOIN tasks t ON t.id = run.task_id AND t.status = 'InReview' AND t.human_approved = 0
+                 JOIN worktrees wt ON wt.id = run.worktree_id AND wt.task_id = t.id AND wt.archived = 0
+                 JOIN worktree_lease_epochs e ON e.worktree_id = wt.id AND e.last_epoch > 0
+                 JOIN thread_checkpoints cp ON cp.run_id = run.id AND cp.loop_index = run.current_loop
+                     AND cp.turn_index = run.current_turns
+                 JOIN checkpoint_verifications v ON v.checkpoint_id = cp.checkpoint_id
+                     AND v.checker_version = 'git-checkpoint-v1'
+                 WHERE run.status = 'WAITING_APPROVAL' AND run.pause_reason = 'REVIEW_APPROVED_AWAITING_HUMAN'
+                   AND wt.writer_lease_id IS NULL AND t.writer_lease_id IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM worktree_leases l WHERE l.run_id = run.id OR l.worktree_id = wt.id)
+                   AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.worktree_id = wt.id AND a.status = 'Running')
+                   AND NOT EXISTS (SELECT 1 FROM workflow_runs other WHERE other.id != run.id
+                       AND other.worktree_id = wt.id AND other.status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL'))",
+            )?;
+            statement
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        for (run_id, issue_id, worktree_id, checkpoint_id) in missing_reviews {
+            match super::require_project_check(&tx, &run_id, &checkpoint_id) {
+                Err(RepositoryError::HumanApprovalRequired) => continue,
+                Err(error) => return Err(error),
+                Ok(_) => {}
+            }
+            upsert_lease(
+                &tx,
+                &WorktreeLeaseRequest {
+                    worktree_id,
+                    issue_id,
+                    run_id,
+                    owner_role: LeaseOwnerRole::Human,
+                    daemon_instance_id: daemon_instance_id.to_owned(),
+                    child_pid: None,
+                    child_start_ts: None,
+                    now,
+                },
             )?;
             changed = true;
         }
