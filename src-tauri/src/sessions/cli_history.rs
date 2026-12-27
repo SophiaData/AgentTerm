@@ -17,19 +17,55 @@ impl CliSessionStores {
         let home = std::env::var_os("USERPROFILE")
             .or_else(|| std::env::var_os("HOME"))
             .map(PathBuf::from);
-        match home {
-            Some(root) => Self {
-                claude_projects_dir: Some(root.join(".claude").join("projects")),
-                codex_sessions_dir: Some(root.join(".codex").join("sessions")),
-                agy_history_jsonl: Some(
-                    root.join(".gemini")
-                        .join("antigravity-cli")
-                        .join("history.jsonl"),
-                ),
-            },
-            None => Self::default(),
+        Self::from_roots(
+            home,
+            std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from),
+            std::env::var_os("CODEX_HOME").map(PathBuf::from),
+        )
+    }
+
+    fn from_roots(home: Option<PathBuf>, claude: Option<PathBuf>, codex: Option<PathBuf>) -> Self {
+        Self {
+            claude_projects_dir: claude
+                .or_else(|| home.as_ref().map(|root| root.join(".claude")))
+                .map(|root| root.join("projects")),
+            codex_sessions_dir: codex
+                .or_else(|| home.as_ref().map(|root| root.join(".codex")))
+                .map(|root| root.join("sessions")),
+            agy_history_jsonl: home.map(|root| {
+                root.join(".gemini")
+                    .join("antigravity-cli")
+                    .join("history.jsonl")
+            }),
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn explicit_cli_roots_override_home_history() {
+    let home = PathBuf::from("home");
+    let claude = PathBuf::from("isolated-claude");
+    let codex = PathBuf::from("isolated-codex");
+    let stores = CliSessionStores::from_roots(
+        Some(home.clone()),
+        Some(claude.clone()),
+        Some(codex.clone()),
+    );
+    assert_eq!(stores.claude_projects_dir, Some(claude.join("projects")));
+    assert_eq!(stores.codex_sessions_dir, Some(codex.join("sessions")));
+    let defaults = CliSessionStores::from_roots(Some(home.clone()), None, None);
+    assert_eq!(
+        defaults.claude_projects_dir,
+        Some(home.join(".claude").join("projects"))
+    );
+    assert_eq!(
+        defaults.codex_sessions_dir,
+        Some(home.join(".codex").join("sessions"))
+    );
+    let no_home = CliSessionStores::from_roots(None, Some(claude.clone()), Some(codex.clone()));
+    assert_eq!(no_home.claude_projects_dir, Some(claude.join("projects")));
+    assert_eq!(no_home.codex_sessions_dir, Some(codex.join("sessions")));
 }
 
 fn normalize_comparable_path(path: &str) -> String {
