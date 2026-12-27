@@ -188,7 +188,7 @@ fn same_windows_path(canonical: &Path, requested: &Path) -> bool {
                 requested
                     .trim_start_matches(r#"\\?\"#)
                     .trim_end_matches(['\\', '/']),
-            );
+            )
     }
     #[cfg(not(windows))]
     {
