@@ -311,6 +311,7 @@ export default function WorkflowWorkspaceView({
                         <WorkflowRunRow
                           key={run.id}
                           run={run}
+                          comms={automation?.comms}
                           retainedLease={retainedLease}
                           leaseRetryDisabled={leaseRetryRunId !== null}
                           leaseRetryBusy={leaseRetryRunId === run.id}

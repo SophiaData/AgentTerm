@@ -1,12 +1,57 @@
 import { memo } from "react";
 import {
   WORKFLOW_RUN_STATUS_LABELS,
+  type BotComm,
   type WorkflowRun,
   type WorktreeLease,
 } from "./botCommsTypes";
 
+const failureHints = new Map([
+  ["CLI_AUTH_REQUIRED", "请先在本机 CLI 完成登录，再核对工作区。"],
+  ["CLI_ARGUMENT_REJECTED", "请核对 CLI 版本是否支持当前派发参数。"],
+  ["CLI_PERMISSION_DENIED", "请核对项目的文件和命令权限。"],
+  ["CLI_SANDBOX_UNAVAILABLE", "请检查 CLI 沙箱服务和子进程启动权限。"],
+  ["CLI_CONNECTION_FAILED", "请检查 CLI 与模型服务的连接。"],
+  ["CLI_PROVIDER_ERROR", "请检查模型服务是否可用。"],
+  ["CLI_INVALID_REVIEW_DECISION", "请核对复核结果的决定和摘要格式。"],
+  ["CLI_NONZERO_EXIT", "请核对 CLI 退出状态和工作区改动，再决定是否重派。"],
+]);
+
+function failureHint(run: WorkflowRun, comms: BotComm[]) {
+  if (run.status !== "PAUSED") return;
+  const coder = run.pauseReason === "CODER_NONZERO_EXIT";
+  if (!coder && run.pauseReason !== "INVALID_REVIEW_DECISION") return;
+  const entry = comms.find(
+    (item) =>
+      item.runId === run.id &&
+      item.loopIndex === run.currentLoop &&
+      item.createdAt === run.updatedAt &&
+      item.toActor === (coder ? "HUMAN" : "REVIEWER_SNAPSHOT"),
+  );
+  if (!entry) return;
+  try {
+    const event = JSON.parse(entry.payloadJson);
+    if (
+      coder &&
+      event?.kind === "circuit_breaker" &&
+      event.reason === run.pauseReason
+    ) {
+      return failureHints.get(event.stderrTail);
+    }
+    if (!coder && event?.kind === "decision_repair") {
+      const diagnostic = event.diagnostic;
+      if (typeof diagnostic !== "string") return;
+      const code = diagnostic.replace(/^exit=-?\d+; /, "");
+      return failureHints.get(code);
+    }
+  } catch {
+    // Older ledgers may have plain-text diagnostics. Never render them verbatim.
+  }
+}
+
 const WorkflowRunRow = memo(function WorkflowRunRow({
   run,
+  comms,
   retainedLease,
   leaseRetryDisabled,
   leaseRetryBusy,
@@ -14,6 +59,7 @@ const WorkflowRunRow = memo(function WorkflowRunRow({
   onRetryReleaseLease,
 }: {
   run: WorkflowRun;
+  comms?: BotComm[];
   retainedLease?: WorktreeLease;
   leaseRetryDisabled?: boolean;
   leaseRetryBusy?: boolean;
@@ -23,6 +69,7 @@ const WorkflowRunRow = memo(function WorkflowRunRow({
     lease: WorktreeLease,
   ) => void | Promise<void>;
 }) {
+  const hint = failureHint(run, comms ?? []);
   return (
     <li data-status={run.status}>
       <div>
@@ -52,6 +99,7 @@ const WorkflowRunRow = memo(function WorkflowRunRow({
         </div>
       </dl>
       {run.pauseReason ? <p>暂停原因：{run.pauseReason}</p> : null}
+      {hint ? <p>{hint}</p> : null}
       {retainedLease ? (
         <div className="workflow-lease-warning">
           <strong>保留租约告警</strong>

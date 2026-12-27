@@ -150,6 +150,50 @@ afterEach(() => {
 });
 
 describe("WorkflowWorkspace", () => {
+  it("only shows the paused turn failure hint", async () => {
+    const run = automation.runs[0];
+    const comm = {
+      commId: "failure",
+      runId: run.id,
+      issueId: run.issueId,
+      fromActor: "SYSTEM",
+      toActor: "HUMAN",
+      edgeType: "system" as const,
+      loopIndex: run.currentLoop,
+      deliveryStatus: "DELIVERED" as const,
+      idempotencyKey: "failure-1",
+      createdAt: run.updatedAt,
+      deliveredAt: run.updatedAt,
+    };
+    const pauseReason = "CODER_NONZERO_EXIT";
+    const message = (stderrTail: string) =>
+      JSON.stringify({
+        kind: "circuit_breaker",
+        reason: pauseReason,
+        stderrTail,
+      });
+    const other = message("CLI_AUTH_REQUIRED");
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "board_snapshot") return board;
+      if (command === "workflow_snapshot") return { revision: 0, graphs: [] };
+      if (command !== "bot_comms_list") return null;
+      return {
+        ...automation,
+        runs: [{ ...run, pauseReason }],
+        comms: [
+          { ...comm, runId: "different", payloadJson: other },
+          { ...comm, loopIndex: 1, payloadJson: other },
+          { ...comm, createdAt: 1, payloadJson: other },
+          { ...comm, payloadJson: message("CLI_SANDBOX_UNAVAILABLE") },
+        ],
+      };
+    });
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    expect(await screen.findByText(/沙箱服务/)).toBeTruthy();
+    expect(screen.queryByText(/本机 CLI 完成登录/)).toBeNull();
+    expect(screen.queryByText(/CLI_SANDBOX_UNAVAILABLE/)).toBeNull();
+  });
+
   it("edits real communication policy and dispatches with max_loops", async () => {
     render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
 

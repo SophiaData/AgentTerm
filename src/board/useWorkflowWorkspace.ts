@@ -237,7 +237,10 @@ export function useWorkflowWorkspace({
           if (current && nextAutomation.revision < current.revision) {
             return current;
           }
-          const accepted = { ...nextAutomation, comms: [] };
+          const comms = (nextAutomation.comms ?? []).filter(
+            (item) => item.fromActor === "SYSTEM" && item.edgeType === "system",
+          );
+          const accepted = { ...nextAutomation, comms };
           const pendingPolicy = pendingPolicyRef.current;
           if (!pendingPolicy) return accepted;
           return {
