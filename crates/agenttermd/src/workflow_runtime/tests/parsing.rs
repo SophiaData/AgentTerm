@@ -103,6 +103,7 @@ fn approval_gate_request_is_bounded_and_control_sequences_are_stripped() {
 
 #[test]
 fn checkpoint_verification_rejects_dirty_or_replaced_git_tree() {
+    use crate::workflow_runtime::checkpoint::{commit_file_edits, verify_coder_start};
     use crate::workflow_runtime::verification::verify_script_binding;
 
     let root = std::env::temp_dir().join(format!(
@@ -111,16 +112,17 @@ fn checkpoint_verification_rejects_dirty_or_replaced_git_tree() {
         now_millis()
     ));
     fs::create_dir_all(&root).unwrap();
-    let git = |args: &[&str]| {
+    let run_git = |path: &std::path::Path, args: &[&str]| {
         let result = std::process::Command::new("git")
             .arg("-C")
-            .arg(&root)
+            .arg(path)
             .args(args)
             .output()
             .unwrap();
         assert!(result.status.success());
         String::from_utf8(result.stdout).unwrap().trim().to_string()
     };
+    let git = |args: &[&str]| run_git(&root, args);
     git(&["init"]);
     git(&["config", "user.email", "agentterm@example.test"]);
     git(&["config", "user.name", "AgentTerm Test"]);
@@ -129,6 +131,16 @@ fn checkpoint_verification_rejects_dirty_or_replaced_git_tree() {
     git(&["commit", "-m", "one"]);
     let sha = git(&["rev-parse", "HEAD"]);
     assert!(crate::workflow_runtime::verify_snapshot(&root, &sha).is_ok());
+    let branch = "agent/checkpoint-fixture";
+    assert!(verify_coder_start(&root, branch, &sha).is_err());
+    let worktree = root.join(".agentterm").join("wt").join("fixture");
+    let dest = worktree.to_str().unwrap();
+    git(&["worktree", "add", "-b", branch, dest, &sha]);
+    let root = worktree;
+    let git = |args: &[&str]| run_git(&root, args);
+    assert!(verify_coder_start(&root, branch, &sha).is_ok());
+    assert!(commit_file_edits(&root, branch, &sha).is_ok());
+    assert_eq!(git(&["rev-parse", "HEAD"]), sha);
     let argv = [String::from("python"), String::from("./output.txt")];
     assert!(verify_script_binding(&root, &sha, &sha, &argv).is_ok());
     for path in ["missing.py", "../outside.py", "-c"] {
@@ -141,9 +153,19 @@ fn checkpoint_verification_rejects_dirty_or_replaced_git_tree() {
         crate::workflow_runtime::verify_snapshot(&root, &sha).unwrap_err(),
         "CHECKPOINT_WORKTREE_DIRTY"
     );
-    git(&["add", "output.txt"]);
-    git(&["commit", "-m", "two"]);
+    assert!(verify_coder_start(&root, branch, &sha).is_err());
+    assert!(commit_file_edits(&root, "agentterm/other", &sha).is_err());
+    fs::write(root.join("new.txt"), "new").unwrap();
+    commit_file_edits(&root, branch, &sha).unwrap();
+    assert_eq!(git(&["show", "HEAD:new.txt"]), "new");
+    assert_eq!(git(&["rev-parse", "HEAD^"]), sha);
+    assert!(commit_file_edits(&root, branch, &sha).is_err());
     let changed = git(&["rev-parse", "HEAD"]);
+    fs::write(root.join("staged.txt"), "unrelated").unwrap();
+    git(&["add", "staged.txt"]);
+    let err = commit_file_edits(&root, branch, &changed).unwrap_err();
+    assert_eq!(err, "CHECKPOINT_UNEXPECTED_INDEX");
+    assert_eq!(git(&["rev-parse", "HEAD"]), changed);
     let error = verify_script_binding(&root, &sha, &changed, &argv).unwrap_err();
     assert_eq!(error, "VERIFICATION_SCRIPT_CHANGED");
     assert_eq!(
@@ -155,13 +177,13 @@ fn checkpoint_verification_rejects_dirty_or_replaced_git_tree() {
 #[test]
 fn managed_cli_arguments_define_distinct_review_permissions() {
     use agentterm_core::automation::ManagedCli;
-    let codex = crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Codex, true, false);
+    let codex = crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Codex, true);
     assert!(
         codex
             .windows(2)
             .any(|pair| pair == ["--sandbox", "read-only"])
     );
-    let claude = crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Claude, true, false);
+    let claude = crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Claude, true);
     assert!(
         claude
             .windows(2)
@@ -173,10 +195,8 @@ fn managed_cli_arguments_define_distinct_review_permissions() {
             .any(|pair| pair == ["--permission-mode", "plan"])
     );
     assert!(claude.iter().any(|arg| arg == "--strict-mcp-config"));
-    let coder = crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Claude, false, false);
-    let gated_coder =
-        crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Claude, false, true);
-    for args in [&claude, &coder, &gated_coder] {
+    let coder = crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Claude, false);
+    for args in [&claude, &coder] {
         assert!(args.iter().any(|arg| arg == "--safe-mode"));
         let sources = ["--setting-sources", "user"];
         assert!(args.windows(2).any(|p| p == sources));
@@ -185,19 +205,11 @@ fn managed_cli_arguments_define_distinct_review_permissions() {
         assert!(!args.iter().any(|arg| arg.contains("bypassPermissions")));
         assert!(!args.iter().any(|arg| arg.contains("skip-permissions")));
     }
-    for args in [&coder, &gated_coder] {
-        let mode = ["--permission-mode", "dontAsk"];
-        assert!(args.windows(2).any(|p| p == mode));
-    }
+    let mode = ["--permission-mode", "dontAsk"];
+    assert!(coder.windows(2).any(|p| p == mode));
     for args in [&claude, &coder] {
         assert!(!args.iter().any(|arg| arg.contains("Bash")));
     }
-    assert!(gated_coder.ends_with(&[
-        String::from("--allowedTools"),
-        String::from("Read,Glob,Grep,Edit,Write"),
-        String::from("Bash(git add -A -- .)"),
-        String::from("Bash(git commit -m AgentTerm-checkpoint)"),
-    ]));
 }
 
 #[test]
@@ -222,7 +234,6 @@ fn persisted_cli_roles_select_the_real_coder_and_reviewer_commands() {
         &context,
         1,
         1,
-        false,
         false,
     );
     assert!(coder.stdin_prompt.is_some());
@@ -253,7 +264,6 @@ fn persisted_cli_roles_select_the_real_coder_and_reviewer_commands() {
         1,
         1,
         true,
-        false,
     );
     assert!(reviewer.stdin_prompt.is_some());
     assert!(

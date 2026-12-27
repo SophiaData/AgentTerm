@@ -59,6 +59,7 @@ struct RunContext {
     issue_id: String,
     worktree_id: String,
     worktree_path: PathBuf,
+    worktree_branch: String,
     project_root: PathBuf,
     thread_id: String,
     loop_index: u32,
@@ -114,6 +115,10 @@ pub(crate) fn start_coder_run(
     let base_sha = git_text(&worktree_path, false, &["rev-parse", "HEAD"])
         .map_err(|reason| fail_start(service, run, lease_epoch, &reason))?;
     let (coder_cli, reviewer_cli) = service.cli_binding(run.id.clone())?;
+    if coder_cli == Some(ManagedCli::Claude) {
+        checkpoint::verify_coder_start(&worktree_path, &worktree.branch, &base_sha)
+            .map_err(|reason| fail_start(service, run, lease_epoch, &reason))?;
+    }
     let context = RunContext {
         service: service.clone(),
         run_id: run.id.clone(),
@@ -125,6 +130,7 @@ pub(crate) fn start_coder_run(
         issue_id: run.issue_id.clone(),
         worktree_id,
         worktree_path,
+        worktree_branch: worktree.branch.clone(),
         project_root,
         thread_id: format!("thread-{}", short_hash(&run.id)),
         loop_index: run.current_loop,
