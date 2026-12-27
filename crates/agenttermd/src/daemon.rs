@@ -451,6 +451,7 @@ impl Options {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn serve(
     listener: TcpListener,
     token: String,
