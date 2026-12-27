@@ -210,8 +210,9 @@ pub(crate) fn verify_snapshot(path: &Path, commit_sha: &str) -> Result<(), Strin
 fn ensure_plain_parent(root: &Path, target: &Path) -> Result<(), String> {
     let root = fs::canonicalize(root).map_err(|error| error.to_string())?;
     let mut current = root.clone();
+    let target = fs::canonicalize(target).map_err(|error| error.to_string())?;
     let relative = target
-        .strip_prefix(root)
+        .strip_prefix(&root)
         .map_err(|_| "Worktree 根目录超出项目目录".to_string())?;
     for component in relative.components() {
         current.push(component.as_os_str());
