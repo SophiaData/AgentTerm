@@ -86,7 +86,7 @@ class ResponsesFixture(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def app_server(binary, directory, project, env):
+def app_server(binary, directory, project, env, check):
     socket = directory / "app-server-control" / "app-server-control.sock"
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
     with subprocess.Popen(
@@ -96,11 +96,16 @@ def app_server(binary, directory, project, env):
     ) as server:
         try:
             deadline = time.monotonic() + 20
+            ready_env = dict(env, AGENTTERM_CODEX_PROBE_PHASE="ready")
             while True:
                 if server.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError("isolated Codex control socket did not become ready")
                 if socket.exists() or socket.is_symlink():
-                    break
+                    ready = subprocess.run(
+                        check, env=ready_env, capture_output=True, timeout=5,
+                    )
+                    if ready.returncode == 0 and b"1 passed; 0 failed; 0 ignored" in ready.stdout:
+                        break
                 time.sleep(0.1)
             yield
         finally:
@@ -117,6 +122,7 @@ def app_server(binary, directory, project, env):
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8")
     binary = Path(sys.argv[1]).resolve(strict=True)
     cargo = subprocess.run(
         ["cargo", "test", "-p", "agentterm", "--lib", "--no-run", "--message-format=json"],
@@ -178,7 +184,7 @@ stream_max_retries = 0
                          "--exact", "--ignored", "--nocapture"]
                 for phase in ("steer", "resume"):
                     env["AGENTTERM_CODEX_PROBE_PHASE"] = phase
-                    with app_server(binary, codex_home, project, env):
+                    with app_server(binary, codex_home, project, env, check):
                         result = subprocess.run(
                             check, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, encoding="utf-8", errors="replace", timeout=100,

@@ -384,11 +384,15 @@ mod tests {
     #[test]
     #[ignore = "requires the isolated Codex app-server started by the CI probe"]
     fn native_turn_steering_and_persisted_resume() {
+        let phase = std::env::var("AGENTTERM_CODEX_PROBE_PHASE").unwrap();
+        if phase == "ready" {
+            Proxy::run_with_timeout(Duration::from_secs(2), |client| client.loaded()).unwrap();
+            return;
+        }
         let project =
             std::path::PathBuf::from(std::env::var_os("AGENTTERM_CODEX_PROBE_PROJECT").unwrap())
                 .canonicalize()
                 .unwrap();
-        let phase = std::env::var("AGENTTERM_CODEX_PROBE_PHASE").unwrap();
         let identity = project.parent().unwrap().join("probe-result.json");
         if phase == "resume" {
             let saved: Value = serde_json::from_slice(&std::fs::read(identity).unwrap()).unwrap();
