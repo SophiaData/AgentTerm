@@ -1,10 +1,21 @@
-use super::{DataWorkflowPackInput, PlanInput, TaskLedgerState, TaskLedgerView, WorkbenchView};
+use super::{
+    AuthorizationInput, DataWorkflowPackInput, ExternalReceiptInput, PlanInput, TaskLedgerState,
+    TaskLedgerView, WorkbenchView,
+};
 use crate::data_mcp::ReadonlyQueryInput;
 use crate::projects::ProjectStore;
 use crate::sessions::SessionManager;
 use crate::task_document::{ArtifactPreview, SessionLink};
 use crate::task_ledger::Phase;
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
 
 #[tauri::command(async)]
 pub fn recover_main_task_reservation(
@@ -160,6 +171,58 @@ pub fn reference_task_artifact(
 ) -> Result<WorkbenchView, String> {
     let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
     store.reference(&relative_path, &label)?;
+    state.workbench()
+}
+
+#[tauri::command(async)]
+pub fn record_task_authorization(
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    input: AuthorizationInput,
+) -> Result<WorkbenchView, String> {
+    let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
+    let document = store.snapshot()?;
+    let binding = document.artifact_binding(&input.artifact_ids)?;
+    store.record_authorization(crate::task_document::AuthorizationRecord {
+        authorization_id: input.authorization_id,
+        idempotency_key: input.idempotency_key,
+        user: input.user,
+        object: input.object,
+        action: input.action,
+        scope: input.scope,
+        artifact_binding_sha256: binding,
+        granted_at_ms: now_millis(),
+        expires_at_ms: input.expires_at_ms,
+    })?;
+    state.workbench()
+}
+
+#[tauri::command(async)]
+pub fn record_external_receipt(
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    input: ExternalReceiptInput,
+) -> Result<WorkbenchView, String> {
+    let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
+    let document = store.snapshot()?;
+    let binding = document.artifact_binding(&input.artifact_ids)?;
+    store.record_external_receipt(crate::task_document::ExternalReceipt {
+        receipt_id: input.receipt_id,
+        operation_kind: input.operation_kind,
+        external_system: input.external_system,
+        external_object: input.external_object,
+        action: input.action,
+        authorization_id: input.authorization_id,
+        idempotency_key: input.idempotency_key,
+        status: input.status,
+        detail: input.detail,
+        artifact_binding_sha256: binding,
+        recorded_at_ms: now_millis(),
+    })?;
     state.workbench()
 }
 

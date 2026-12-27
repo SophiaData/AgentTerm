@@ -721,6 +721,8 @@ fn controlled_dispatch_fixture(link: Option<SessionLink>) -> (Snapshot, Document
             evidence: None,
             session_link: link,
             session_link_history: Vec::new(),
+            authorizations: Vec::new(),
+            external_receipts: Vec::new(),
         },
         SessionInfo {
             id: "session-controlled".into(),

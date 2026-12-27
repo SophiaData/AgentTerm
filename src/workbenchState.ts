@@ -42,6 +42,30 @@ export type EvidenceGate = {
   workerPassed: boolean;
   reviewerPassed: boolean;
 };
+export type AuthorizationRecord = {
+  authorizationId: string;
+  idempotencyKey: string;
+  user: string;
+  object: string;
+  action: string;
+  scope: string;
+  artifactBindingSha256: string;
+  grantedAtMs: number;
+  expiresAtMs?: number | null;
+};
+export type ExternalReceipt = {
+  receiptId: string;
+  operationKind: string;
+  externalSystem: string;
+  externalObject: string;
+  action: string;
+  authorizationId: string;
+  idempotencyKey: string;
+  status: "SUCCEEDED" | "FAILED" | "UNKNOWN";
+  detail: string;
+  artifactBindingSha256: string;
+  recordedAtMs: number;
+};
 export type TaskDocument = {
   revision: number;
   evidence?: EvidenceGate | null;
@@ -59,6 +83,8 @@ export type TaskDocument = {
   artifacts: Artifact[];
   sessionLink?: SessionLink | null;
   sessionLinkHistory?: SessionLink[];
+  authorizations?: AuthorizationRecord[];
+  externalReceipts?: ExternalReceipt[];
 };
 export type SessionLink = {
   id: string;

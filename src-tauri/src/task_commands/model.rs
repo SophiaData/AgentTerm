@@ -73,3 +73,31 @@ pub struct DataWorkflowPackInput {
     pub kind: String,
     pub modeling: Option<super::modeling::ModelingInput>,
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthorizationInput {
+    pub authorization_id: String,
+    pub idempotency_key: String,
+    pub user: String,
+    pub object: String,
+    pub action: String,
+    pub scope: String,
+    pub artifact_ids: Vec<String>,
+    pub expires_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExternalReceiptInput {
+    pub receipt_id: String,
+    pub operation_kind: String,
+    pub external_system: String,
+    pub external_object: String,
+    pub action: String,
+    pub authorization_id: String,
+    pub idempotency_key: String,
+    pub status: String,
+    pub detail: String,
+    pub artifact_ids: Vec<String>,
+}
