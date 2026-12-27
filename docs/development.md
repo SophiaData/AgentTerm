@@ -63,6 +63,17 @@ are not separate development agents or parallel test workers.
 
 For a new stack, configure real test/typecheck/lint commands in `project-policy.json` before shipping source.
 
+## 移动 HTTPS 开发验收
+
+使用已构建的前端目录和已签发、受目标浏览器信任的 TLS 证书。显式启动 daemon 或桌面前，在其进程环境中设置以下变量。
+
+- `AGENTTERM_MOBILE_BIND` 为用户指定的监听 IP 和端口。
+- `AGENTTERM_MOBILE_ENDPOINT` 为与监听端口一致的 HTTPS origin，证书须覆盖其主机名。
+- `AGENTTERM_MOBILE_CERT` 和 `AGENTTERM_MOBILE_KEY` 为 PEM 证书链与对应私钥文件路径。
+- `AGENTTERM_MOBILE_ASSETS` 为对应候选的前端构建目录，例如 GitHub Actions 的 `dist/` 制品。
+
+桌面远程配对面板创建的限权链接指向配置后的 HTTPS 审批页，手机需具备到该地址的网络可达性与有效证书信任。移除监听配置后重新启动仅提供本机控制面。测试及构建均通过 GitHub Actions，`scripts/check-mobile-https.py` 会在临时本机环境生成测试证书、启动真实 daemon、验证 TLS/页面资源/审批回执/撤销与正常退出，无需业务账号。
+
 ## Packaging
 
 以下是构建方法与历史参数示例，不是本轮执行记录；示例版本和输入文件必须按目标候选核对，不可直接作为最新发布指令。

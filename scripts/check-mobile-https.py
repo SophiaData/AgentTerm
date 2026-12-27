@@ -1,0 +1,130 @@
+"""Exercise the actual daemon TLS listener with a temporary local test identity."""
+
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+
+def main():
+    binary = Path(sys.argv[1]).resolve(strict=True)
+    assets = Path(sys.argv[2]).resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="agentterm-mobile-") as directory:
+        root = Path(directory)
+        certificate = root / "cert.pem"
+        private_key = root / "key.pem"
+        subprocess.run(
+            ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+             "-keyout", str(private_key), "-out", str(certificate), "-days", "1",
+             "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            tls_port = sock.getsockname()[1]
+        environment = os.environ.copy()
+        environment.update({
+            "AGENTTERM_DAEMON_DATA_DIR": str(root / "data"),
+            "AGENTTERM_MOBILE_BIND": f"127.0.0.1:{tls_port}",
+            "AGENTTERM_MOBILE_ENDPOINT": f"https://localhost:{tls_port}",
+            "AGENTTERM_MOBILE_CERT": str(certificate),
+            "AGENTTERM_MOBILE_KEY": str(private_key),
+            "AGENTTERM_MOBILE_ASSETS": str(assets),
+        })
+        (root / "data").mkdir()
+        process = subprocess.Popen([str(binary)], env=environment,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        local_endpoint = None
+        admin = None
+        try:
+            runtime = root / "data" / "daemon"
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                assert process.poll() is None, "daemon exited during startup"
+                if (runtime / "endpoint").is_file() and (runtime / "session.token").is_file():
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError("daemon endpoint unavailable")
+            local_endpoint = "http://127.0.0.1:" + (runtime / "endpoint").read_text().strip()
+            admin = (runtime / "session.token").read_text().strip()
+            secure_endpoint = environment["AGENTTERM_MOBILE_ENDPOINT"]
+            context = ssl.create_default_context(cafile=str(certificate))
+
+            def request(endpoint, path, authorization=None, payload=None, tls=None):
+                headers = {"Content-Type": "application/json"}
+                if authorization is not None:
+                    headers["Authorization"] = "Bearer " + authorization
+                data = None if payload is None else json.dumps(payload).encode()
+                req = urllib.request.Request(endpoint + path, data=data, headers=headers)
+                try:
+                    with urllib.request.urlopen(req, context=tls, timeout=5) as response:
+                        return response.status, response.read()
+                except urllib.error.HTTPError as error:
+                    return error.code, error.read()
+
+            def rpc(endpoint, authorization, method, params=None, tls=None):
+                status, body = request(endpoint, "/rpc", authorization, {
+                    "jsonrpc": "2.0", "id": "mobile-check", "method": method,
+                    "params": params,
+                }, tls)
+                return status, json.loads(body)
+
+            def local(method, params=None):
+                status, result = rpc(local_endpoint, admin, method, params)
+                assert status == 200 and "error" not in result, method
+                return result["result"].get("value")
+
+            assert local("mobile/endpoint") == secure_endpoint
+            status, page = request(secure_endpoint, "/?mobile=1", tls=context)
+            assert status == 200 and b'id="root"' in page
+            asset = re.search(rb'src="(/assets/[^" ]+\.js)"', page)
+            assert asset is not None, "built mobile page has no JavaScript entry"
+            status, javascript = request(secure_endpoint, asset.group(1).decode(), tls=context)
+            assert status == 200 and len(javascript) > 0
+            status, _ = request(secure_endpoint, "/identity", tls=context)
+            assert status == 404
+            status, _ = rpc(secure_endpoint, admin, "daemon/stop", tls=context)
+            assert status == 401 and process.poll() is None
+            pair = local("mobile/pairingCreate")
+            local("session/register", {"id": "fixture", "toolId": "codex"})
+            local("acp/permissionSync", {
+                "sessionId": "fixture", "requestId": "approval", "prompt": "fixture",
+                "revision": 3, "options": [{"id": "allow", "label": "Allow"}],
+            })
+            status, listed = rpc(secure_endpoint, pair, "acp/permissionList", tls=context)
+            assert status == 200 and listed["result"]["value"][0]["revision"] == 3
+            status, received = rpc(secure_endpoint, pair, "acp/permissionRespond", {
+                "sessionId": "fixture", "requestId": "approval", "optionId": "allow",
+                "expectedRevision": 3,
+            }, context)
+            assert status == 200 and received["result"]["kind"] == "Approval"
+            receipts = local("acp/drainPermissionResponses", {"sessionId": "fixture"})
+            assert len(receipts) == 1 and receipts[0]["optionId"] == "allow"
+            local("mobile/pairingRevoke")
+            status, _ = rpc(secure_endpoint, pair, "acp/permissionList", tls=context)
+            assert status == 401
+            print("Mobile HTTPS: verified TLS, bundled page, scoped approval, receipt and revocation")
+        finally:
+            if process.poll() is None and local_endpoint and admin:
+                try:
+                    rpc(local_endpoint, admin, "daemon/stop")
+                    process.wait(timeout=10)
+                except Exception:
+                    pass
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=10)
+        assert process.returncode == 0, "daemon failed normal shutdown"
+
+
+if __name__ == "__main__":
+    main()
