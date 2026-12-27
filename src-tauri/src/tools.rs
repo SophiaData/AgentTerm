@@ -384,8 +384,19 @@ fn read_version(tool_id: &str, path: &Path, args: &[&str]) -> Option<String> {
         }
         direct
     } else if is_windows_batch(path) {
+        // cmd /C has its own quote rules. Keep paths (including spaces, &,
+        // percent signs and parentheses) out of the command string entirely.
+        if args != ["--version"] {
+            return None;
+        }
         let mut wrapped = Command::new(windows_cmd_executable());
-        wrapped.arg("/D").arg("/C").arg(path).args(args);
+        wrapped.env("AGENTTERM_VERSION_PROBE_PATH", path);
+        wrapped.args(["/D", "/V:OFF", "/S", "/C"]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            wrapped.raw_arg(r#"""%AGENTTERM_VERSION_PROBE_PATH%" --version""#);
+        }
         wrapped
     } else {
         let mut direct = Command::new(path);
@@ -731,6 +742,24 @@ mod tests {
                 version: Some("1.5.15".into()),
             }
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_batch_probe_keeps_metacharacters_literal_and_passes_the_version_flag() {
+        let dir = TempDir::new("probe-quoted");
+        let nested = dir.path().join("Tools (A & B) !agent! %PATH%");
+        std::fs::create_dir_all(&nested).unwrap();
+        let shim = nested.join("agy.cmd");
+        let body = concat!(
+            "@echo off\r\n",
+            "if not \"%~1\"==\"--version\" exit /b 1\r\n",
+            "echo 1.5.15\r\n",
+        );
+        std::fs::write(&shim, body).unwrap();
+        let value = super::read_version("agy", &shim, &["--version"]);
+        assert_eq!(value.as_deref(), Some("1.5.15"));
+        assert!(super::read_version("agy", &shim, &["--other"]).is_none());
     }
 
     #[cfg(windows)]

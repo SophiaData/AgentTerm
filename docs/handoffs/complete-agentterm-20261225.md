@@ -82,4 +82,5 @@
 - `49271e2` [质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52065542298)、[Windows x64](https://github.com/SophiaData/AgentTerm/actions/runs/52065972113)、[macOS ARM64](https://github.com/SophiaData/AgentTerm/actions/runs/52066996768) 已通过。最终 DMG 挂载后验证主程序与 daemon 可执行权限、ARM64 架构、控制面启动及停止。本地 Windows 包跨候选恢复运行 b6039a11，读到账本原 SHA、验收退出 0 和人审标记 0。界面已展示同一完整 SHA、退出码、检查器、对应分支和可用的人工终审按钮。
 - Windows 本次候选主窗句柄首次出现 304 ms，原生控件可用 5316 ms。空闲工作集主进程 30.1 MiB、daemon 8.1 MiB、WebView2 合计 375.6 MiB。正常退出后跟踪的 9 个进程全部退出。
 - 本轮负责同一提交的原生菜单退出清理、最终 DMG 原生窗口检查及发布配置断言。仍待完整 macOS 桌面交互、资源预算和人工终审。
+- `0fa6884` 前端、macOS 已通过，Windows Rust 工作区 52067871883 有 3 条工具探测回归失败，均为批处理包装器路径解析成功但版本为空。修正 cmd /S /C 的外层引号并覆盖空格、括号、百分号、感叹号及参数传递。
 - 完整 PRD 仍需按里程碑逐项收口。
