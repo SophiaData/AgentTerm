@@ -12,9 +12,10 @@ use crate::tools::{ResolveResult, candidate_search_dirs, resolve_binary};
 const PROPOSE: &str = r#"
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-const { propose } = await import(pathToFileURL(process.argv[1]).href);
+const [, , entrypoint, root] = process.argv;
+const { propose } = await import(pathToFileURL(entrypoint).href);
 const input = JSON.parse(readFileSync(0, 'utf8'));
-console.log(JSON.stringify(propose(process.argv[2], input)));
+console.log(JSON.stringify(propose(root, input)));
 "#;
 
 pub(super) struct KnowledgeCandidate {
@@ -122,6 +123,7 @@ impl KnowledgeCandidate {
                     "--eval".into(),
                     PROPOSE.into(),
                     "--".into(),
+                    "agentterm-knowledge-proposal".into(),
                     node_path(&self.script),
                     node_path(&self.root),
                 ],
@@ -232,7 +234,11 @@ mod tests {
             root.join("scripts/kb.mjs"),
             r#"
 import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = 2;
+}
 export function propose(root, { title, body, source }) {
   if (title !== '合成知识' || body !== '# Markdown 草案\n' || !source.startsWith('AgentTerm/')) {
     throw new Error('unexpected candidate');

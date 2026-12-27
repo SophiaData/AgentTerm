@@ -119,4 +119,6 @@
 - 权威入口为 agent-memory 的 `scripts/kb.mjs` 中 `propose`。在启动 AgentTerm 的环境中设置 `AGENTTERM_KNOWLEDGE_ROOT`，指向已安装的审核库。授权对象填该库 `inbox` 的绝对路径，动作填 `propose`，绑定一份已登记的 Markdown 产物。任务卡的「知识候选送审」从绑定版本取正文，用产物名称作标题，并显示具体收件箱，等待原生确认。提交前持久化待核实回执，提交后只回读收件箱条目。待核实的同一版本禁止重投。
 - 本批范围为任务命令、任务文档回执、任务卡和对应回归。主线程自审。完整测试在 GitHub Actions 执行；回归使用合成审核库，真实送审等待具体对象授权。
 - `951c91a` 的 [首次质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52175480099) 前端和合成知识送审通过。Windows 回归发现任务日志拒绝读取待核实回执的合法结算，已增加仅由执行器登记的单次结算状态并重新提交。Teambition 同步使用这一持久化意图，创建校验目标项目和新任务 ID，改状态校验 CLI 回执及任务 ID、目标状态回查。已用官方契约及只读任务回查核对返回结构。
+- `4f73453` 的 [质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52176232388) 通过前端和 Windows Rust，后者覆盖候选送审、重启防重投、Teambition 回执及移动 HTTPS。macOS 全量检查的 GitHub 注释确认 arm64 runner 容量不足。[打包](https://github.com/SophiaData/AgentTerm/actions/runs/52176886312) 已通过 Windows 与 macOS 桌面。Windows npm 包 SHA-256 为 `23D17E66EEFA1055C9E230E7594C21543AD46FCCB6B41A1B402EF91B0FE6F2B2`，本机回读 Runtime 在线、4/4 CLI 就绪，daemon 停止返回 0，验收关闭后无跟踪进程残留。macOS 原生窗出现用时 3703 ms，两次主进程和 daemon 采样约 100 MiB。真实 Claude/Codex PTY 启停耗时分别为 997/323 ms，均完成进程组清理。
+- 真实 `kb.mjs` 的 CLI 入口判断会将 eval 的首参数误识别为直接启动。移开入口路径后，用同一段适配脚本在临时审核目录调用真实 `propose`，回读了 `status: new`、合成正文及来源。回归夹具增加直接启动判断，新提交的自动验证待完成。
 - 下一步核对本批 GitHub Actions 及同提交打包，再补真实桌面对话、运行中追加和重启续接。移动真机及发布签名条件仍待满足。
