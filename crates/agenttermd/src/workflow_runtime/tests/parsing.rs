@@ -103,6 +103,8 @@ fn approval_gate_request_is_bounded_and_control_sequences_are_stripped() {
 
 #[test]
 fn checkpoint_verification_rejects_dirty_or_replaced_git_tree() {
+    use crate::workflow_runtime::verification::verify_script_binding;
+
     let root = std::env::temp_dir().join(format!(
         "agentterm-checkpoint-{}-{}",
         std::process::id(),
@@ -127,6 +129,13 @@ fn checkpoint_verification_rejects_dirty_or_replaced_git_tree() {
     git(&["commit", "-m", "one"]);
     let sha = git(&["rev-parse", "HEAD"]);
     assert!(crate::workflow_runtime::verify_snapshot(&root, &sha).is_ok());
+    let argv = [String::from("python"), String::from("./output.txt")];
+    assert!(verify_script_binding(&root, &sha, &sha, &argv).is_ok());
+    for path in ["missing.py", "../outside.py", "-c"] {
+        let unbound = [String::from("python"), path.to_owned()];
+        let error = verify_script_binding(&root, &sha, &sha, &unbound).unwrap_err();
+        assert_eq!(error, "VERIFICATION_SCRIPT_UNBOUND");
+    }
     fs::write(root.join("output.txt"), "two").unwrap();
     assert_eq!(
         crate::workflow_runtime::verify_snapshot(&root, &sha).unwrap_err(),
@@ -134,6 +143,9 @@ fn checkpoint_verification_rejects_dirty_or_replaced_git_tree() {
     );
     git(&["add", "output.txt"]);
     git(&["commit", "-m", "two"]);
+    let changed = git(&["rev-parse", "HEAD"]);
+    let error = verify_script_binding(&root, &sha, &changed, &argv).unwrap_err();
+    assert_eq!(error, "VERIFICATION_SCRIPT_CHANGED");
     assert_eq!(
         crate::workflow_runtime::verify_snapshot(&root, &sha).unwrap_err(),
         "CHECKPOINT_SHA_CHANGED"
