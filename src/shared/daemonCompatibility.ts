@@ -68,6 +68,7 @@ export const EXPECTED_DAEMON_PROTOCOL_VERSION = 1;
  * `capabilities` RPC and in `/healthz` (see agentterm_core::protocol).
  */
 export const REQUIRED_DAEMON_FEATURES = [
+  "mobile/status",
   "bot_comms.list.runFilters",
   "bot_comms.list.worktreeScope",
   "workflow.retainedLeases",

@@ -167,6 +167,7 @@ describe("shared golden daemon contract", () => {
       expect(daemonStatus.features).toContain(feature);
     }
     expect(REQUIRED_DAEMON_FEATURES).toEqual([
+      "mobile/status",
       "bot_comms.list.runFilters",
       "bot_comms.list.worktreeScope",
       "workflow.retainedLeases",
