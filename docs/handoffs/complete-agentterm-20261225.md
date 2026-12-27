@@ -64,7 +64,8 @@
 ## 12-27 | 最新提交质量门与接力阻断
 
 - 提交 `a123837` 的 macOS 打包检查曾因 Xcode `lipo -verify_arch` 参数不兼容失败，改为 `lipo -archs` 架构列表检查。
-- 契约脚本同步为新的架构检查，提交 `ea46e8f` 的 GitHub Actions run `52047335499` 已通过 frontend、rust-windows 和 changes。macOS hosted runner仍在排队，未取得终态。
+- `ea46e8f` 和 `b6657ab` 的质量门（`52047335499`、`52049096007`）均已通过 frontend、rust-windows、changes 与 macOS。
 - 同一提交的 Windows 打包 run `52047916986` 已成功生成 npm portable 包，包已下载到 `E:/AgentTerm-packages/20261227-ea46e8f`。
-- 最新候选桌面与 daemon 已在独立数据目录启动，显示 0 项目、0 会话、4/4 CLI 就绪。真实接力尚未完成。文件夹选择器残留旧候选对话框，导致新候选项目目录登记被阻断，尚无新的 Coder commit SHA、Reviewer 回执、验收命令通过、人工放行或 DONE 证据。
+- Windows `ea46e8f` 的隔离实例已完成项目登记、Claude 会话创建、计划保存、会话关联和看板交接。流转页回读 `agentterm/latest-ea46e8f`，基线 `ffa6451`。该候选的 Claude 派发组合包含全局绕过权限和多余位置参数，未用该组合派发。
+- 本轮负责受管 Claude 参数、对应回归测试和最终 DMG 的 daemon 启停验收。真实脚本、独立复核与人工交付继续按运行证据判定。
 - 当前仍不得宣称完整产品目标完成。

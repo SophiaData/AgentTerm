@@ -92,10 +92,37 @@ jobs:
       - name: Verify bundled macOS control-plane daemon
         if: runner.os == 'macOS'
         run: |
-          daemon=target/aarch64-apple-darwin/release/agenttermd-aarch64-apple-darwin
-          test -f "$daemon"
-          test -x "$daemon"
-          lipo -archs "$daemon" | grep -qw arm64
+          set -euo pipefail
+          images=(target/aarch64-apple-darwin/release/bundle/dmg/*.dmg)
+          test "${#images[@]}" -eq 1
+          mount_dir=$(mktemp -d "$RUNNER_TEMP/agentterm-dmg.XXXXXX")
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "${images[0]}"
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          apps=("$mount_dir"/*.app)
+          test "${#apps[@]}" -eq 1
+          app="${apps[0]}"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          daemon="$app/Contents/MacOS/agenttermd"
+          for binary in "$app/Contents/MacOS/$executable" "$daemon"; do
+            test -f "$binary" && test -x "$binary" || exit 1
+            lipo -archs "$binary" | grep -qw arm64
+          done
+          export AGENTTERM_DAEMON_DATA_DIR
+          AGENTTERM_DAEMON_DATA_DIR=$(mktemp -d "$RUNNER_TEMP/agentterm-smoke.XXXXXX")
+          "$daemon" &
+          child=$!
+          trap 'if kill -0 "$child" 2>/dev/null; then kill "$child"; wait "$child" || true; fi; hdiutil detach "$mount_dir"' EXIT
+          for attempt in {1..50}; do
+            kill -0 "$child"
+            if test -s "$AGENTTERM_DAEMON_DATA_DIR/daemon/endpoint" && "$daemon" --stop; then
+              wait "$child"
+              trap 'hdiutil detach "$mount_dir"' EXIT
+              exit 0
+            fi
+            sleep 0.2
+          done
+          echo 'Bundled daemon failed to respond to the stop RPC' >&2
+          exit 1
 
       - name: Package Windows desktop npm artifact
         if: runner.os == 'Windows'
