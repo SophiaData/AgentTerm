@@ -373,10 +373,14 @@ fn probe_remote_host(
         "GET /healthz HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
         address, token
     )
-    .map_err(|_| protocol::error("HOST_UNREACHABLE", "远程 HTTPS 请求失败", true))?;
+    .map_err(|error| {
+        protocol::error("HOST_UNREACHABLE", format!("远程 HTTPS 请求失败：{error}"), true)
+    })?;
     tls.take(agentterm_core::limits::MAX_RPC_BYTES as u64)
         .read_to_string(response)
-        .map_err(|_| protocol::error("HOST_UNREACHABLE", "远程 HTTPS 响应无效", true))?;
+        .map_err(|error| {
+            protocol::error("HOST_UNREACHABLE", format!("远程 HTTPS 响应无效：{error}"), true)
+        })?;
     Ok(())
 }
 
