@@ -399,7 +399,7 @@ fn serve(
 }
 
 fn handle_connection(
-    mut stream: TcpStream,
+    stream: TcpStream,
     token: &str,
     daemon_id: &str,
     state: &SharedState,
