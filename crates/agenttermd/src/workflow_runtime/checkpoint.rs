@@ -210,10 +210,7 @@ pub(crate) fn verify_snapshot(path: &Path, commit_sha: &str) -> Result<(), Strin
 fn ensure_plain_parent(root: &Path, target: &Path) -> Result<(), String> {
     let root = fs::canonicalize(root).map_err(|error| error.to_string())?;
     let mut current = root.clone();
-    let target = fs::canonicalize(target).map_err(|error| error.to_string())?;
-    let relative = target
-        .strip_prefix(&root)
-        .map_err(|_| "Worktree 根目录超出项目目录".to_string())?;
+    let relative = relative_path(&root, target)?;
     for component in relative.components() {
         current.push(component.as_os_str());
         if current.exists() {
@@ -226,6 +223,36 @@ fn ensure_plain_parent(root: &Path, target: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn relative_path(root: &Path, target: &Path) -> Result<PathBuf, String> {
+    let root_text = normalized_path_text(root);
+    let target_text = normalized_path_text(target);
+    let root_lower = root_text.to_ascii_lowercase();
+    let target_lower = target_text.to_ascii_lowercase();
+    if target_lower == root_lower {
+        return Ok(PathBuf::new());
+    }
+    let prefix = format!("{}{}", root_lower, std::path::MAIN_SEPARATOR);
+    if !target_lower.starts_with(&prefix) {
+        return Err("Worktree 根目录超出项目目录".to_string());
+    }
+    Ok(PathBuf::from(&target_text[prefix.len()..]))
+}
+
+fn normalized_path_text(path: &Path) -> String {
+    let separator = std::path::MAIN_SEPARATOR.to_string();
+    let mut text = path.to_string_lossy().replace('/', &separator);
+    let device_prefix: String = [char::from(92), char::from(92), '?', char::from(92)]
+        .into_iter()
+        .collect();
+    if text.starts_with(&device_prefix) {
+        text = text[device_prefix.len()..].to_string();
+    }
+    while text.ends_with(std::path::MAIN_SEPARATOR) {
+        text.pop();
+    }
+    text
 }
 
 #[cfg(windows)]
