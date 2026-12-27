@@ -933,6 +933,48 @@ fn request_changes_loops_then_pauses_at_max_loops() {
 }
 
 #[test]
+fn restart_preserves_a_blocked_review_and_rejects_the_previous_human_epoch() {
+    let fixture = Fixture::new("blocked-restart");
+    let first = fixture.dispatch("before", 3, 1_000);
+    let id = &first.run.id;
+    let coder = fixture.coder(id, first.lease.lease_epoch, "blocked", 1_100);
+    let blocked = fixture.review(
+        id,
+        coder.lease.lease_epoch,
+        crate::automation::ReviewDecision::BlockedNeedsHuman,
+        1_200,
+    );
+    let repo = &fixture.repository;
+    let old = blocked.lease.lease_epoch;
+    for now in [42_000, 42_100] {
+        let events = repo
+            .recover_orphan_leases("after", now, |_, _| panic!("no worker"))
+            .unwrap();
+        assert!(events.is_empty());
+    }
+    let state = repo.list_bot_comms(&BotCommsQuery::default()).unwrap();
+    assert_eq!(state.runs[0].status, WorkflowRunStatus::WaitingApproval);
+    assert_eq!(
+        state.runs[0].pause_reason.as_deref(),
+        Some("BLOCKED_NEEDS_HUMAN")
+    );
+    let lease = repo.assert_run_worktree_lease(id, old + 1, 42_110).unwrap();
+    assert_eq!(lease.owner_role, LeaseOwnerRole::Human);
+    assert_eq!(lease.daemon_instance_id, "after");
+    assert!(lease.child_pid.is_none());
+    assert!(repo.pause_workflow(id, old, "stale", 42_120).is_err());
+    assert!(!fixture.dispatch("after", 3, 42_130).created);
+    let pending = repo.pending_managed_delivery("task-1").unwrap();
+    assert!(pending.is_none());
+    let paused = repo
+        .pause_workflow(id, lease.lease_epoch, "operator", 42_150)
+        .unwrap();
+    assert_eq!(paused.run.status, WorkflowRunStatus::Paused);
+    assert!(!repo.snapshot().unwrap().tasks[0].human_approved);
+    assert_eq!(repo.workflow_dispatch_counts("next").unwrap(), (0, false));
+}
+
+#[test]
 fn reviewer_approval_retains_task_until_verified_human_delivery() {
     let fixture = Fixture::new("human-delivery");
     let first = fixture.dispatch("daemon-a", 3, 1_000);

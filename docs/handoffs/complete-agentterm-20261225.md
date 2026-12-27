@@ -77,4 +77,6 @@
 - `334b265` 已通过 `52056940165` 四项检查。
 - `9d250fe` 质量门 52058759441 四项通过，Windows 构建 52059245887 成功。隔离任务从 ffa6451 在干净分支运行，已核验 Windows 候选，主窗句柄出现约 435 ms。真实 Claude Coder 生成 result.txt，Rust 本地提交 18fb4a42，verify.py 仍为原 blob，项目脚本退出 0。真实 Codex 复核进程在独立快照返回 BLOCKED_NEEDS_HUMAN，原因为只读环境命令不可用，运行转入人工租约，任务 InProgress 且未放行。
 - 本轮负责只读复核的限长 Git 证据、脚本执行标识与 macOS 打包配置回归。52059920982 已挂载 DMG，包内容校验阶段失败，将显式绑定 Tauri 合并配置重试。
+- `02976a6` 质量检查 52062493730 和 Windows 打包 52062911631 成功。Windows 隔离项目基线 ffa64511 → b1050a9cc0dcc04e98bb13e2400d40411bd9b5bb，只新增 result.txt 一行，verify.py blob d8af9034 未变，python verify.py 退出 0，Codex 独立复核通过，git-checkpoint-v1 已登记。运行尾号 b6039a11 于 37 秒进入 REVIEW_APPROVED_AWAITING_HUMAN，任务 InReview、人审标记 0。
+- 重启旧实例实测上一次人工阻塞误变 ORPHAN_RECOVERED。修正租约重启时的处理并回归测试新旧 epoch。PRD 其他场景、人工交付和 macOS 真机仍需验证。
 - 当前仍不得宣称完整产品目标完成。

@@ -299,9 +299,34 @@ impl SqliteBoardRepository {
             if !current.is_some_and(|current| {
                 current.run_id == lease.run_id
                     && current.lease_epoch == lease.lease_epoch
+                    && current.owner_role == lease.owner_role
+                    && current.daemon_instance_id == lease.daemon_instance_id
                     && current.child_pid == lease.child_pid
                     && current.child_start_ts == lease.child_start_ts
             }) {
+                continue;
+            }
+            // A blocked review with an idle human owner is a durable operator
+            // decision point. Rotate the epoch to fence requests from the old
+            // daemon without restarting a worker or touching the Git index.
+            let run = read_run(&tx, &lease.run_id)?;
+            if let Some(waiting) = &run
+                && waiting.status == WorkflowRunStatus::WaitingApproval
+                && waiting.pause_reason.as_deref() == Some("BLOCKED_NEEDS_HUMAN")
+                && waiting.worktree_id.as_deref() == Some(lease.worktree_id.as_str())
+                && lease.owner_role == LeaseOwnerRole::Human
+                && lease.child_pid.is_none()
+                && lease.child_start_ts.is_none()
+            {
+                if lease.daemon_instance_id != daemon_instance_id {
+                    let mut recovered = lease;
+                    recovered.daemon_instance_id = daemon_instance_id.to_owned();
+                    recovered.lease_epoch = recovered.lease_epoch.saturating_add(1);
+                    recovered.heartbeat_at = now;
+                    recovered.expires_at = now.saturating_add(30_000);
+                    replace_lease(&tx, &recovered)?;
+                    changed = true;
+                }
                 continue;
             }
             let worktree_path = tx
@@ -320,7 +345,6 @@ impl SqliteBoardRepository {
                 );
             }
             let _ = interrupt_attempts_for_worktree(&tx, &lease.worktree_id, now)?;
-            let run = read_run(&tx, &lease.run_id)?;
             if let Some(mut run) = run
                 && run.pause_reason.as_deref() != Some("REVIEW_APPROVED_AWAITING_HUMAN")
                 && matches!(
