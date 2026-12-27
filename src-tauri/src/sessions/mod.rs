@@ -3534,8 +3534,7 @@ mod tests {
         }
         assert!(super::build_tool_launch_args("claude", vec![], Some(&uuid), false).is_err());
 
-        let (_, fresh_codex) =
-            super::build_tool_launch_args("codex", vec![], None, false).unwrap();
+        let (_, fresh_codex) = super::build_tool_launch_args("codex", vec![], None, false).unwrap();
         assert_eq!(
             fresh_codex,
             vec![
