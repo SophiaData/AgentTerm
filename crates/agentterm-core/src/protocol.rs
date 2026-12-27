@@ -122,6 +122,7 @@ pub enum RpcResult {
     Capabilities(Capabilities),
     Sessions(Vec<SessionSnapshot>),
     Hosts(Vec<Host>),
+    MobilePairing(String),
     Approval(ApprovalResponse),
     Approvals(Vec<ApprovalRequest>),
     ApprovalResponses(Vec<ApprovalResponse>),

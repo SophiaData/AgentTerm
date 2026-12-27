@@ -21,6 +21,11 @@ pub(super) fn respond_permission(
             false,
         ));
     }
+    if let Some(option) = &response.option_id
+        && !approval.options.iter().any(|candidate| &candidate.id == option)
+    {
+        return Err(protocol::error("INVALID_PARAMS", "审批选项不存在", false));
+    }
     if guard.approval_responses.len() >= MAX_APPROVALS {
         return Err(protocol::error(
             "LIMIT",
@@ -143,10 +148,24 @@ pub(super) fn register_host(
             false,
         ));
     }
+    let socket = address
+        .parse::<std::net::SocketAddr>()
+        .map_err(|_| protocol::error("INVALID_PARAMS", "Host 地址必须是 IP:port", false))?;
+    if !socket.ip().is_loopback() || socket.port() == 0 {
+        return Err(protocol::error(
+            "ENCRYPTED_TRANSPORT_REQUIRED",
+            "直接控制面仅允许本机回环地址；远程连接需要加密传输",
+            false,
+        ));
+    }
     let pairing_token = params
         .get("pairingToken")
         .and_then(serde_json::Value::as_str)
-        .filter(|value| !value.is_empty())
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= 256
+                && value.bytes().all(|byte| byte.is_ascii_graphic())
+        })
         .map(str::to_owned);
     if pairing_token.is_none() {
         return Err(protocol::error(
@@ -195,9 +214,20 @@ pub(super) fn connect_host(
         .address
         .parse::<std::net::SocketAddr>()
         .map_err(|_| protocol::error("INVALID_PARAMS", "Host 地址必须是 host:port", false))?;
+    if !address.ip().is_loopback() || address.port() == 0 {
+        return Err(protocol::error(
+            "ENCRYPTED_TRANSPORT_REQUIRED",
+            "直接控制面仅允许本机回环地址；远程连接需要加密传输",
+            false,
+        ));
+    }
     let mut stream =
         std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_secs(3))
             .map_err(|_| protocol::error("HOST_UNREACHABLE", "无法连接远端 agenttermd", true))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .and_then(|_| stream.set_write_timeout(Some(Duration::from_secs(3))))
+        .map_err(|_| protocol::error("HOST_UNREACHABLE", "无法设置连接时限", true))?;
     use std::io::Write;
     write!(
         stream,
@@ -208,6 +238,7 @@ pub(super) fn connect_host(
     let mut response = String::new();
     use std::io::Read;
     stream
+        .take(agentterm_core::limits::MAX_RPC_BYTES as u64)
         .read_to_string(&mut response)
         .map_err(|_| protocol::error("HOST_UNREACHABLE", "远端控制面响应无效", true))?;
     if !response.starts_with("HTTP/1.1 200") {
@@ -217,6 +248,30 @@ pub(super) fn connect_host(
             false,
         ));
     }
+    Ok(RpcResult::Empty)
+}
+
+pub(super) fn forget_host(
+    params: &serde_json::Value,
+    state: &SharedState,
+) -> Result<RpcResult, RpcError> {
+    let id = required(params, "id")?;
+    let mut guard = state.lock().map_err(lock_error)?;
+    guard.hosts.retain(|host| host.id != id);
+    Ok(RpcResult::Hosts(guard.hosts.clone()))
+}
+
+pub(super) fn create_mobile_pairing(state: &SharedState) -> Result<RpcResult, RpcError> {
+    let value = crate::storage::random_token()
+        .map_err(|_| protocol::error("PAIRING_FAILED", "无法建立移动审批配对", false))?;
+    let digest: [u8; 32] = Sha256::digest(value.as_bytes()).into();
+    state.lock().map_err(lock_error)?.mobile_pairing =
+        Some((digest, std::time::Instant::now() + Duration::from_secs(900)));
+    Ok(RpcResult::MobilePairing(value))
+}
+
+pub(super) fn revoke_mobile_pairing(state: &SharedState) -> Result<RpcResult, RpcError> {
+    state.lock().map_err(lock_error)?.mobile_pairing = None;
     Ok(RpcResult::Empty)
 }
 

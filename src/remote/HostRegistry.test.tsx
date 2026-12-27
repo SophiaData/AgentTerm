@@ -15,9 +15,30 @@ describe("HostRegistry", () => {
   it("lists and explicitly connects a registered host", async () => {
     const list = vi.fn(async () => [host]);
     const register = vi.fn(async () => undefined);
-    render(<HostRegistry list={list} register={register} />);
+    const connect = vi.fn(async () => undefined);
+    const forget = vi.fn(async () => undefined);
+    const createPairing = vi.fn(async () => "fixture-link");
+    const revokePairing = vi.fn(async () => undefined);
+    render(
+      <HostRegistry
+        list={list}
+        register={register}
+        connect={connect}
+        forget={forget}
+        createPairing={createPairing}
+        revokePairing={revokePairing}
+      />,
+    );
     expect(await screen.findByText(host.name)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "连接" }));
-    await waitFor(() => expect(register).toHaveBeenCalledWith(host));
+    await waitFor(() => expect(connect).toHaveBeenCalledWith(host.id));
+    expect(register).not.toHaveBeenCalled();
+    expect(createPairing).not.toHaveBeenCalled();
+    await screen.findByText("Host 连接已核实");
+    fireEvent.click(screen.getByRole("button", { name: "创建移动审批配对" }));
+    expect(await screen.findByText("fixture-link")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "撤销移动审批配对" }));
+    await waitFor(() => expect(revokePairing).toHaveBeenCalledOnce());
+    await waitFor(() => expect(screen.queryByText("fixture-link")).toBeNull());
   });
 });

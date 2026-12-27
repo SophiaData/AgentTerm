@@ -16,8 +16,16 @@ export async function listHosts(): Promise<RemoteHost[]> {
 
 export async function registerHost(host: RemoteHost): Promise<void> {
   await invoke("daemon_rpc", { method: "host/register", params: host });
+  await connectHost(host.id);
+}
+
+export async function connectHost(id: string): Promise<void> {
   await invoke("daemon_rpc", {
     method: "host/connect",
-    params: { id: host.id },
+    params: { id },
   });
+}
+
+export async function forgetHost(id: string): Promise<void> {
+  await invoke("daemon_rpc", { method: "host/forget", params: { id } });
 }

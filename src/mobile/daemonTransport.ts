@@ -17,10 +17,23 @@ export function createDaemonTransport(): ControlPlaneTransport {
   const browserEndpoint = fragment.get("endpoint");
   const browserToken = fragment.get("token");
   if (!inTauri && (!browserEndpoint || !browserToken)) {
-    throw new Error("移动端配对链接缺少控制面地址或一次性 Token");
+    throw new Error("移动端配对链接缺少控制面地址或配对凭据");
   }
   if (!inTauri && !/^https?:\/\/[^/]+$/.test(browserEndpoint ?? "")) {
     throw new Error("移动端配对地址无效");
+  }
+  if (!inTauri) {
+    const endpoint = new URL(browserEndpoint!);
+    const local = ["127.0.0.1", "localhost", "[::1]"].includes(endpoint.hostname);
+    if (
+      endpoint.username ||
+      endpoint.password ||
+      endpoint.search ||
+      endpoint.hash ||
+      (endpoint.protocol !== "https:" && !local)
+    ) {
+      throw new Error("跨设备审批需要 HTTPS 加密连接");
+    }
   }
   const rpc = async (method: string, params: Record<string, unknown> = {}) => {
     if (inTauri) {

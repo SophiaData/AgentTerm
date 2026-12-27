@@ -806,8 +806,13 @@ pub async fn daemon_rpc(method: String, params: Value) -> Result<Value, String> 
 pub async fn daemon_pairing_link() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(|| -> Result<String, String> {
         let endpoint = address()?;
-        let token = token()?;
-        let encoded = token
+        let pairing = rpc("mobile/pairingCreate".to_string(), serde_json::Value::Null)?;
+        let value = pairing
+            .get("value")
+            .and_then(Value::as_str)
+            .filter(|_| pairing.get("kind").and_then(Value::as_str) == Some("MobilePairing"))
+            .ok_or("移动审批配对响应无效")?;
+        let encoded = value
             .bytes()
             .map(|byte| format!("%{byte:02X}"))
             .collect::<String>();

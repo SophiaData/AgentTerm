@@ -94,7 +94,6 @@ struct Options {
     port: u16,
     stop: bool,
     max_connections: usize,
-    allow_lan: bool,
 }
 
 impl Options {
@@ -104,7 +103,6 @@ impl Options {
             port: DEFAULT_PORT,
             stop: false,
             max_connections: MAX_CONNECTIONS,
-            allow_lan: false,
         };
         let mut cursor = args.iter();
         while let Some(arg) = cursor.next() {
@@ -125,7 +123,7 @@ impl Options {
                         .parse()
                         .map_err(|_| "--max-connections 无效")?
                 }
-                "--allow-lan" => options.allow_lan = true,
+                "--allow-lan" => {},
                 "--help" | "-h" => {
                     println!("agenttermd [--bind 127.0.0.1] [--port 0] [--allow-lan] [--stop]");
                     std::process::exit(0);
@@ -139,8 +137,12 @@ impl Options {
         {
             return Err("--bind 必须是 IP 地址".to_string());
         }
-        if options.bind != "127.0.0.1" && !options.allow_lan && !options.stop {
-            return Err("非 loopback 监听必须显式传入 --allow-lan".to_string());
+        let loopback = options
+            .bind
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+        if !loopback && !options.stop {
+            return Err("控制面只允许本机回环监听；远程访问需要加密传输".to_string());
         }
         if options.max_connections == 0 || options.max_connections > MAX_CONNECTIONS {
             return Err("--max-connections 超出上限".to_string());
@@ -233,9 +235,26 @@ fn handle_connection(
         return HttpResponse::json(200, serde_json::json!({ "daemonId": daemon_id }))
             .write_to(stream, request.origin.as_deref());
     }
-    if request.authorization.as_deref() != Some(&format!("Bearer {token}")) {
+    let administrator = request.authorization.as_deref() == Some(&format!("Bearer {token}"));
+    let mobile = !administrator
+        && request.authorization.as_deref().is_some_and(|header| {
+            let Some(value) = header.strip_prefix("Bearer ") else {
+                return false;
+            };
+            use sha2::{Digest, Sha256};
+            let digest: [u8; 32] = Sha256::digest(value.as_bytes()).into();
+            state.lock().is_ok_and(|guard| {
+                guard.mobile_pairing.is_some_and(|(expected, expires)| {
+                    digest == expected && std::time::Instant::now() < expires
+                })
+            })
+        });
+    if !administrator && !mobile {
         write_http_error(stream, 401, "需要有效的 Bearer token")?;
         return Ok(());
+    }
+    if mobile && (request.path != "/rpc" || request.method != "POST") {
+        return write_http_error(stream, 403, "移动配对仅用于审批");
     }
     let response = match request.path.as_str() {
         "/healthz" => {
@@ -260,6 +279,24 @@ fn handle_connection(
             }
             let parsed: RpcRequest = serde_json::from_slice(&request.body)
                 .map_err(|_| "JSON-RPC 请求无效".to_string())?;
+            if mobile
+                && !matches!(
+                    parsed.method.as_str(),
+                    "acp/permissionList" | "acp/permissionRespond"
+                )
+            {
+                return write_http_error(stream, 403, "移动配对仅用于审批");
+            }
+            if mobile
+                && parsed.method == "acp/permissionRespond"
+                && !parsed
+                    .params
+                    .get("expectedRevision")
+                    .and_then(serde_json::Value::as_u64)
+                    .is_some_and(|revision| revision > 0)
+            {
+                return write_http_error(stream, 403, "审批必须绑定当前版本");
+            }
             HttpResponse::json(
                 200,
                 rpc::handle_with_board(parsed, state, Some(board), daemon_id),
@@ -476,6 +513,7 @@ impl HttpResponse {
         let reason = match self.status {
             200 => "OK",
             401 => "Unauthorized",
+            403 => "Forbidden",
             404 => "Not Found",
             413 => "Payload Too Large",
             429 => "Too Many Requests",
@@ -601,7 +639,7 @@ mod tests {
                 "0.0.0.0".to_string(),
                 "--allow-lan".to_string()
             ])
-            .is_ok()
+            .is_err()
         );
     }
 
@@ -703,6 +741,70 @@ mod tests {
                 assert!(response.starts_with("HTTP/1.1 401"), "{response}");
             }
         }
+    }
+
+    #[test]
+    fn mobile_pairing_is_scoped_and_revocable() {
+        let (_root, board) = board_service("mobile-pairing");
+        let state = rpc::new_state();
+        let request = |method: &str, params: serde_json::Value| {
+            agentterm_core::protocol::RpcRequest {
+                jsonrpc: "2.0".into(),
+                id: "mobile-fixture".into(),
+                method: method.into(),
+                params,
+            }
+        };
+        let call = |method: &str, params: serde_json::Value| {
+            rpc::handle_with_board(request(method, params), &state, None, "daemon-test")
+        };
+        let created = call("mobile/pairingCreate", serde_json::Value::Null);
+        let pairing = created.result.unwrap()["value"].as_str().unwrap().to_owned();
+        let rpc_over_http = |method: &str, params: serde_json::Value| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let server_state = Arc::clone(&state);
+            let server_board = Arc::clone(&board);
+            let server = thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                handle_connection(
+                    stream,
+                    "administrator-fixture",
+                    "daemon-test",
+                    &server_state,
+                    &server_board,
+                )
+            });
+            let body = serde_json::to_vec(&request(method, params)).unwrap();
+            let mut client = TcpStream::connect(address).unwrap();
+            write!(
+                client,
+                "POST /rpc HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {pairing}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            client.write_all(&body).unwrap();
+            let mut response = String::new();
+            client.read_to_string(&mut response).unwrap();
+            server.join().unwrap().unwrap();
+            response
+        };
+        let list_status = rpc_over_http("acp/permissionList", serde_json::Value::Null);
+        assert!(list_status.starts_with("HTTP/1.1 200"));
+        let stop_status = rpc_over_http("daemon/stop", serde_json::Value::Null);
+        assert!(stop_status.starts_with("HTTP/1.1 403"));
+        let pair_status = rpc_over_http("mobile/pairingCreate", serde_json::Value::Null);
+        assert!(pair_status.starts_with("HTTP/1.1 403"));
+        let unbound_status = rpc_over_http(
+            "acp/permissionRespond",
+            serde_json::json!({"sessionId":"s", "requestId":"a"}),
+        );
+        assert!(unbound_status.starts_with("HTTP/1.1 403"));
+        assert!(!rpc::stopping(&state));
+        let revoked = call("mobile/pairingRevoke", serde_json::Value::Null);
+        assert!(revoked.error.is_none());
+        let revoked_status = rpc_over_http("acp/permissionList", serde_json::Value::Null);
+        assert!(revoked_status.starts_with("HTTP/1.1 401"));
     }
 
     #[test]

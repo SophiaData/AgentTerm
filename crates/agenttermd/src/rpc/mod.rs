@@ -54,6 +54,8 @@ pub struct ControlState {
     #[serde(default)]
     pub approval_responses: Vec<ApprovalResponse>,
     pub hosts: Vec<Host>,
+    #[serde(skip)]
+    pub mobile_pairing: Option<([u8; 32], std::time::Instant)>,
     pub revision: u64,
     pub stopping: bool,
 }
