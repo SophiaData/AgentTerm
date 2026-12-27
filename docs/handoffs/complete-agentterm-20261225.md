@@ -60,3 +60,11 @@
 - CI 记录：提交 `3e798d0` 的 GitHub Actions run `51773445621` 中 macOS quality 已通过，frontend 因既有 `AcpComposer.test.tsx` 的发送按钮异步竞态失败，Windows 尚在运行。已将该测试改为等待“发送”按钮恢复后再点击，待新提交复跑三端质量门。
 - CI 修复：run `51774090435` 的 frontend、Windows Rust 已通过，macOS 因既有 `sessions::tests::output_events_in_separate_windows_are_emitted_separately` 的 40ms 时序余量失败。测试已将间隔扩大到 200ms，只改变测试确定性，不改变产品合并窗口。
 - CI 修复：run `51775283387` 的 Windows Rust 已通过，frontend 暴露 `AcpSessionView.reading.test.tsx` 在恢复零高度布局后立即断言 scrollTop 的竞态。已改为等待恢复到 100 的断言，macOS 质量门仍在执行。
+
+## 12-27 | 最新提交质量门与接力阻断
+
+- 提交 `a123837` 的 macOS 打包检查曾因 Xcode `lipo -verify_arch` 参数不兼容失败，改为 `lipo -archs` 架构列表检查。
+- 契约脚本同步为新的架构检查，提交 `ea46e8f` 的 GitHub Actions run `52047335499` 已通过 frontend、rust-windows 和 changes。macOS hosted runner仍在排队，未取得终态。
+- 同一提交的 Windows 打包 run `52047916986` 已成功生成 npm portable 包，包已下载到 `E:/AgentTerm-packages/20261227-ea46e8f`。
+- 最新候选桌面与 daemon 已在独立数据目录启动，显示 0 项目、0 会话、4/4 CLI 就绪。真实接力尚未完成。文件夹选择器残留旧候选对话框，导致新候选项目目录登记被阻断，尚无新的 Coder commit SHA、Reviewer 回执、验收命令通过、人工放行或 DONE 证据。
+- 当前仍不得宣称完整产品目标完成。
