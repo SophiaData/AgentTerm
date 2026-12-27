@@ -83,4 +83,15 @@
 - Windows 本次候选主窗句柄首次出现 304 ms，原生控件可用 5316 ms。空闲工作集主进程 30.1 MiB、daemon 8.1 MiB、WebView2 合计 375.6 MiB。正常退出后跟踪的 9 个进程全部退出。
 - 本轮负责同一提交的原生菜单退出清理、最终 DMG 原生窗口检查及发布配置断言。仍待完整 macOS 桌面交互、资源预算和人工终审。
 - `0fa6884` 前端、macOS 已通过，Windows Rust 工作区 52067871883 有 3 条工具探测回归失败，均为批处理包装器路径解析成功但版本为空。修正 cmd /S /C 的外层引号并覆盖空格、括号、百分号、感叹号及参数传递。
-- 完整 PRD 仍需按里程碑逐项收口。
+
+## 12-27 | 双平台退出、人工租约和原生 CLI 交互
+
+- `073a8a4` 的[质量检查](https://github.com/SophiaData/AgentTerm/actions/runs/52072045533)和[macOS 打包](https://github.com/SophiaData/AgentTerm/actions/runs/52072655290)通过。ARM64 DMG 原生窗口 2514 ms 出现，系统退出触发最终清理，daemon 返回确认，桌面退出码 0，进程无残留。
+- `c07371e` 的[质量检查](https://github.com/SophiaData/AgentTerm/actions/runs/52074112380)和[Windows 打包](https://github.com/SophiaData/AgentTerm/actions/runs/52074523044)通过。恢复原运行 b6039a11 的人工租约，代次 3 → 4 → 5，任务 InReview，人工批准标记 0。终审页展示原 SHA、脚本退出 0 和复核分支。两次退出各跟踪 9 个进程，均无残留。
+- 同一 Windows 候选真实 Claude Code 2.1.358 和 Codex 0.180.0 同时打开。方向键切换 Claude 信任选项，Codex 按 Esc 返回，关闭 Codex 后仍可操作 Claude，选择拒绝后退出。原生交互发现终端焦点丢失和启动 UUID 误判为可接续，已补充回归。
+- `f26de28` 的[质量检查](https://github.com/SophiaData/AgentTerm/actions/runs/52081427327)四项通过。[macOS ARM64 打包](https://github.com/SophiaData/AgentTerm/actions/runs/52081923537)成功，原生窗口 3407 ms 出现，正常退出且 daemon 无残留；真实 Claude 和 Codex PTY 分别在 921、269 ms 启动，均验证进程组停止。
+- 同提交 [Windows x64 打包](https://github.com/SophiaData/AgentTerm/actions/runs/52082905117)成功。GitHub ZIP 摘要校验通过，npm 包 SHA-256 为 `a6439355ecc7c6eff25e5f895a6981a06c56d05198de5e5b84014a7c43e2b8f5`。隔离启动主窗口句柄出现约 1107 ms，4/4 CLI 就绪。真实 Claude 进程使用 `--permission-mode manual`，Codex 使用 `--sandbox workspace-write --ask-for-approval on-request`。两次标签切换后终端输入控件均获得焦点；关闭 Codex 后 Claude 恢复焦点，通过仅向候选窗口发送 Enter 拒绝真实目录信任，进程以 1 退出。两条关闭后的未建立对话记录均禁用接续并保留再次打开。
+- 外部 Codex 原生验收：启动隔离 app-server 并建立两个不同项目的非 ephemeral 线程；当前项目面板只显示对应线程。通过原生项目选择器添加第二项目并来回切换，两项目分别正确显示自身线程。原连接断开前再次读取，两个线程仍在；主动停止隔离服务后，面板显示无法连接提示。运行中追加指令和人工确认仍未实测。
+- 同候选 Teambition 只读导入：真实桌面查询已确认项目的未完成任务，选择并导入，账本只记录一条 Todo、有来源 ID 和备注、human_approved=0、运行数 0。重复导入仍为一条任务，分页按钮可获取下一页；没有记录任务标题或备注正文，没有向外部任务系统写入。
+- Windows 本次候选执行上述交互后，无 CLI 运行时 9 个相关进程合计工作集 533.86 MiB，5 秒 CPU 累计时间增量 0.0 秒。本次为单点采样，尚未形成完整资源预算。
+- 下一步继续真实账号对话、审批与续接、当前轮次追加指令、双平台资源预算、人工交付、远程/移动及其余 PRD 验收。
