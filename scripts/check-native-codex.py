@@ -80,7 +80,7 @@ class ResponsesFixture(BaseHTTPRequestHandler):
         try:
             for event in events:
                 self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
-        except (BrokenPipeError, ConnectionResetError):
+        except ConnectionError:
             # Codex may interrupt the previous sample when a steering message arrives.
             pass
 
@@ -146,6 +146,9 @@ approval_policy = "never"
 sandbox_mode = "read-only"
 web_search = "disabled"
 chatgpt_base_url = "http://127.0.0.1:{port}"
+[features]
+plugins = false
+apps = false
 [model_providers.agentterm_fixture]
 name = "AgentTerm loopback fixture"
 base_url = "http://127.0.0.1:{port}/v1"

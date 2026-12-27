@@ -128,3 +128,4 @@
 
 - 在 Windows/macOS 质量门安装固定版本 Codex 并启动隔离 app-server。AgentTerm 走既有原生代理，校验项目路径、线程和正在运行的轮次。模型侧使用本地 Responses 测试服务，核对追加指令确实进入下一次采样，再重启真实 app-server 并按原线程 ID 回读同轮输出。主线程自审，首次 GitHub Actions 结果待回读。
 - 该验收覆盖真实 CLI 协议和持久会话。桌面输入、已登录模型交互、Claude 原生续接和真机审批仍需要各自的验收证据。
+- `d77e504` 的 [Windows 原生测试](https://github.com/SophiaData/AgentTerm/actions/runs/52187203590/job/161378266877)两段均实际执行并通过。进程退出后，Codex 默认启动的插件下载仍占用测试目录，作业在清理阶段失败。隔离探针关闭插件与 Apps，复跑全套质量门。
