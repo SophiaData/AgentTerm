@@ -780,7 +780,7 @@ export function TaskCardView({
                       ["authorizationId", "授权编号"],
                       ["idempotencyKey", "授权幂等键"],
                       ["user", "授权人"],
-                      ["object", "具体对象（表/节点）"],
+                      ["object", "具体对象（表、节点或审核收件箱）"],
                       ["action", "动作"],
                       ["scope", "范围"],
                       ["artifactIds", "产物版本 ID（逗号分隔）"],
@@ -823,6 +823,39 @@ export function TaskCardView({
                     });
                   }}
                 >
+                  <label>
+                    操作类型
+                    <select
+                      value={operation.operationKind}
+                      onChange={(event) => {
+                        const operationKind = event.target.value;
+                        setOperation({
+                          ...operation,
+                          operationKind,
+                          externalSystem:
+                            operationKind === "knowledge_candidate"
+                              ? "agent-memory"
+                              : "teambition",
+                          externalObject: "",
+                          action:
+                            operationKind === "knowledge_candidate"
+                              ? "propose"
+                              : "",
+                          content: "",
+                          note: "",
+                          statusName: "",
+                        });
+                      }}
+                      required
+                    >
+                      <option value="">选择受控动作</option>
+                      <option value="teambition_create">需求登记</option>
+                      <option value="teambition_status_update">
+                        Teambition 状态回写
+                      </option>
+                      <option value="knowledge_candidate">知识候选送审</option>
+                    </select>
+                  </label>
                   {(
                     [
                       ["content", "需求标题（需求登记时填写）"],
@@ -835,44 +868,43 @@ export function TaskCardView({
                       ["note", "需求备注（可选）"],
                       ["statusName", "目标状态（状态回写时填写）"],
                     ] as const
-                  ).map(([key, label]) => (
-                    <label key={key}>
-                      {label}
-                      <input
-                        value={operation[key]}
-                        onChange={(event) =>
-                          setOperation({
-                            ...operation,
-                            [key]: event.target.value,
-                          })
-                        }
-                        required={
-                          key !== "note" &&
-                          key !== "statusName" &&
-                          key !== "content"
-                        }
-                      />
-                    </label>
-                  ))}
-                  <label>
-                    操作类型
-                    <select
-                      value={operation.operationKind}
-                      onChange={(event) =>
-                        setOperation({
-                          ...operation,
-                          operationKind: event.target.value,
-                        })
-                      }
-                      required
-                    >
-                      <option value="">选择受控动作</option>
-                      <option value="teambition_create">需求登记</option>
-                      <option value="teambition_status_update">
-                        Teambition 状态回写
-                      </option>
-                    </select>
-                  </label>
+                  )
+                    .filter(
+                      ([key]) =>
+                        operation.operationKind !== "knowledge_candidate" ||
+                        !["content", "note", "statusName"].includes(key),
+                    )
+                    .map(([key, label]) => (
+                      <label key={key}>
+                        {operation.operationKind === "knowledge_candidate" &&
+                        key === "externalObject"
+                          ? "审核收件箱绝对路径"
+                          : label}
+                        <input
+                          value={operation[key]}
+                          readOnly={
+                            operation.operationKind === "knowledge_candidate" &&
+                            (key === "externalSystem" || key === "action")
+                          }
+                          onChange={(event) =>
+                            setOperation({
+                              ...operation,
+                              [key]: event.target.value,
+                            })
+                          }
+                          required={
+                            key !== "note" &&
+                            key !== "statusName" &&
+                            key !== "content"
+                          }
+                        />
+                      </label>
+                    ))}
+                  {operation.operationKind === "knowledge_candidate" ? (
+                    <small>
+                      绑定一份已登记的 Markdown 草案。标题使用产物显示名称。
+                    </small>
+                  ) : null}
                   <button className="primary-button" disabled={busy}>
                     请求执行并记录结果
                   </button>

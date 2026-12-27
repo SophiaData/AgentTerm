@@ -112,4 +112,10 @@
 - 同一 SHA 的 Build packages run `52148065660` 双平台全部成功。产物为 Windows NSIS `windows-x64-nsis`（2,780,775 bytes）、Windows npm `agentterm-npm-windows-x64`（5,952,834 bytes）和 macOS ARM64 DMG `darwin-aarch64-dmg`（5,899,906 bytes）。Windows npm tgz 下载到 `E:/AgentTerm-packages/20261227-c31d45c-windows/agentterm-0.2.0-rc.22.tgz`，SHA-256 为 `71ECC8097A5BC2BA7779B5312B3AD111CC8A845F7E8020A2650CE59C7C29899B`。包内已核对真实 `agentterm.exe`、`agenttermd.exe` 和 `mobile-assets`。
 - Windows 当前候选隔离启动已回读主窗口和同包 daemon。显式 `AGENTTERM_DAEMON_DATA_DIR` 下生成独立 SQLite/daemon 状态，随后两个进程均退出，未残留。未读取或输出隔离目录中的 session token。
 - 当前 SHA `c25d865` 已补齐真实双 CLI Coder→Reviewer 业务接力、脚本验收、独立复核和人工交付。隔离运行 `run-37babf2a61473501-1a2b948362f` 中 Claude 生成并提交 `4becac0b600f394047f94d5ede53614ded1d2a8c`，脚本退出码 0，Codex Reviewer 通过，人工终审后任务 Done。证据目录为 `E:/AgentTerm-runtime/acceptance-c25d865/`。
-- 当前仍未完成：运行中追加指令、真实 CLI 原生续接、真实手机跨设备审批、签名/公证，以及完整桌面 UIA 交互。当前包桌面验收已启动并确认 Runtime 4/4 CLI 就绪，但 Windows 文件夹选择器只暴露不可调用的 Pane，隔离项目登记无法在不使用全局键盘注入的条件下完成，因此未把桌面主路径记为通过。旧候选的成功或失败记录不替代当前 SHA 的这些证据。
+- Windows `c25d865` 通过预置隔离项目记录加载合成项目。候选窗口捕获确认 Claude 的原生目录信任提示，定向 Enter 使 Claude 拒绝信任并退出，界面回读退出码 1。UI Automation 的 `ValuePattern` 未能提交测试文本。Codex 使用独立 `CODEX_HOME` 时进入登录页。两个验收实例的 CLI 已停止，桌面及 sidecar 随后由验收脚本结束。正常退出资源基线沿用已有记录。
+
+## 12-28 | 知识候选送审与后续验收
+
+- 权威入口为 agent-memory 的 `scripts/kb.mjs` 中 `propose`。在启动 AgentTerm 的环境中设置 `AGENTTERM_KNOWLEDGE_ROOT`，指向已安装的审核库。授权对象填该库 `inbox` 的绝对路径，动作填 `propose`，绑定一份已登记的 Markdown 产物。任务卡的「知识候选送审」从绑定版本取正文，用产物名称作标题，并显示具体收件箱，等待原生确认。提交前持久化待核实回执，提交后只回读收件箱条目。待核实的同一版本禁止重投。
+- 本批范围为任务命令、任务文档回执、任务卡和对应回归。主线程自审。完整测试在 GitHub Actions 执行；回归使用合成审核库，真实送审等待具体对象授权。
+- 下一步核对本批 GitHub Actions 及同提交打包，再补真实桌面对话、运行中追加和重启续接。移动真机及发布签名条件仍待满足。

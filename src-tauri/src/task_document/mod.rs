@@ -423,6 +423,51 @@ impl DocumentStore {
             Ok(true)
         })
     }
+
+    pub(crate) fn reserve_external_receipt(
+        &self,
+        expected_revision: u64,
+        receipt: ExternalReceipt,
+    ) -> Result<(), String> {
+        validate_external_receipt(&receipt)?;
+        self.update(|document| {
+            if document.revision != expected_revision
+                || document.external_receipts.iter().any(|item| {
+                    item.idempotency_key == receipt.idempotency_key
+                        || (item.operation_kind == receipt.operation_kind
+                            && item.external_system == receipt.external_system
+                            && item.external_object == receipt.external_object
+                            && item.action == receipt.action
+                            && item.artifact_binding_sha256 == receipt.artifact_binding_sha256)
+                })
+            {
+                return Err("候选已登记或任务文档已变更，请刷新回执后核实".into());
+            }
+            document.external_receipts.push(receipt);
+            Ok(true)
+        })?;
+        Ok(())
+    }
+
+    pub(crate) fn complete_external_receipt(
+        &self,
+        pending: &ExternalReceipt,
+        status: &str,
+        detail: String,
+    ) -> Result<(), String> {
+        self.update(|document| {
+            let receipt = document
+                .external_receipts
+                .iter_mut()
+                .find(|receipt| *receipt == pending && receipt.status == "UNKNOWN")
+                .ok_or("执行回执已变化，请核实外部结果")?;
+            receipt.status = status.into();
+            receipt.detail = detail;
+            Ok(true)
+        })?;
+        Ok(())
+    }
+
     fn update(
         &self,
         apply: impl FnOnce(&mut Document) -> Result<bool, String>,
@@ -1071,6 +1116,82 @@ mod tests {
         let mut changed = completed.external_receipts[0].clone();
         changed.status = "FAILED".into();
         assert!(store.record_external_receipt(changed).is_err());
+    }
+
+    #[test]
+    fn reserved_knowledge_receipt_survives_restart_and_prevents_replay() {
+        let (store, plan) = fixture();
+        store.create(plan.clone()).unwrap();
+        let draft = store
+            .write_text_artifact(
+                &format!("{}.md", plan.task_id),
+                "合成知识候选",
+                "# 复核材料",
+            )
+            .unwrap();
+        let binding = draft
+            .artifact_binding(&[draft.artifacts[0].id.clone()])
+            .unwrap();
+        let object = "configured/agent-memory/inbox".to_string();
+        let authorized = store
+            .record_authorization(AuthorizationRecord {
+                authorization_id: "knowledge-auth".into(),
+                idempotency_key: "knowledge-auth-key".into(),
+                user: "qa".into(),
+                object: object.clone(),
+                action: "propose".into(),
+                scope: "候选审核收件箱".into(),
+                artifact_binding_sha256: binding.clone(),
+                granted_at_ms: 10,
+                expires_at_ms: Some(30),
+            })
+            .unwrap();
+        let pending = ExternalReceipt {
+            receipt_id: "knowledge-receipt".into(),
+            operation_kind: "knowledge_candidate".into(),
+            external_system: "agent-memory".into(),
+            external_object: object,
+            action: "propose".into(),
+            authorization_id: "knowledge-auth".into(),
+            idempotency_key: "knowledge-key".into(),
+            status: "UNKNOWN".into(),
+            detail: "等待确认".into(),
+            artifact_binding_sha256: binding,
+            recorded_at_ms: 20,
+        };
+        let mut expired = pending.clone();
+        expired.recorded_at_ms = 31;
+        assert!(
+            store
+                .reserve_external_receipt(authorized.revision, expired)
+                .is_err()
+        );
+        store
+            .reserve_external_receipt(authorized.revision, pending.clone())
+            .unwrap();
+        let reopened = DocumentStore::at(Path::new(&plan.output_dir), &plan.task_id, 1).unwrap();
+        let snapshot = reopened.snapshot().unwrap();
+        assert_eq!(snapshot.external_receipts, vec![pending.clone()]);
+        let mut retry = pending.clone();
+        retry.receipt_id = "knowledge-retry".into();
+        retry.idempotency_key = "other-key".into();
+        assert!(
+            reopened
+                .reserve_external_receipt(snapshot.revision, retry)
+                .is_err()
+        );
+        reopened
+            .complete_external_receipt(&pending, "SUCCEEDED", "已回读收件箱".into())
+            .unwrap();
+        assert_eq!(
+            reopened.snapshot().unwrap().external_receipts[0].status,
+            "SUCCEEDED"
+        );
+        assert!(
+            reopened
+                .complete_external_receipt(&pending, "FAILED", "迟到回执".into())
+                .is_err()
+        );
     }
 
     #[test]
