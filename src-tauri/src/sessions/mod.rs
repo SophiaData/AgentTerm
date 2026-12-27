@@ -2439,10 +2439,7 @@ mod tests {
             );
             assert!(output && running, "{tool}: no live interactive CLI output");
             let resources = resources.unwrap();
-            assert!(
-                resources.status.success(),
-                "{tool}: resource sample failed"
-            );
+            assert!(resources.status.success(), "{tool}: resource sample failed");
             let listing = String::from_utf8_lossy(&resources.stdout);
             let mut count = 0;
             let mut rss = 0u64;
