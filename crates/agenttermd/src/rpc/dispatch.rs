@@ -30,8 +30,6 @@ pub fn capabilities(daemon_id: String) -> Capabilities {
             "host/forget".to_string(),
             "mobile/pairing".to_string(),
             "transport/loopback".to_string(),
-            "transport/lan".to_string(),
-            "transport/tailscale".to_string(),
             protocol::BOARD_SNAPSHOT.to_string(),
             protocol::BOARD_TASK_CREATE.to_string(),
             protocol::BOARD_TASK_IMPORT.to_string(),
