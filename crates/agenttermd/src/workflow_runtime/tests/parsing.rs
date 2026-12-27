@@ -126,13 +126,13 @@ fn checkpoint_verification_rejects_dirty_or_replaced_git_tree() {
 #[test]
 fn managed_cli_arguments_define_distinct_review_permissions() {
     use agentterm_core::automation::ManagedCli;
-    let codex = crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Codex, true);
+    let codex = crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Codex, true, false);
     assert!(
         codex
             .windows(2)
             .any(|pair| pair == ["--sandbox", "read-only"])
     );
-    let claude = crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Claude, true);
+    let claude = crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Claude, true, false);
     assert!(
         claude
             .windows(2)
@@ -144,11 +144,23 @@ fn managed_cli_arguments_define_distinct_review_permissions() {
             .any(|pair| pair == ["--permission-mode", "plan"])
     );
     assert!(claude.iter().any(|arg| arg == "--strict-mcp-config"));
-    let coder = crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Claude, false);
+    let coder = crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Claude, false, false);
     assert!(
         coder
             .windows(2)
             .any(|pair| pair == ["--permission-mode", "acceptEdits"])
+    );
+    let gated_coder =
+        crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Claude, false, true);
+    assert!(
+        gated_coder
+            .windows(2)
+            .any(|pair| pair == ["--permission-mode", "bypassPermissions"])
+    );
+    assert!(
+        gated_coder
+            .iter()
+            .any(|arg| arg == "--allow-dangerously-skip-permissions")
     );
 }
 
@@ -174,6 +186,7 @@ fn persisted_cli_roles_select_the_real_coder_and_reviewer_commands() {
         &context,
         1,
         1,
+        false,
         false,
     );
     assert!(coder.stdin_prompt.is_some());
@@ -204,6 +217,7 @@ fn persisted_cli_roles_select_the_real_coder_and_reviewer_commands() {
         1,
         1,
         true,
+        false,
     );
     assert!(reviewer.stdin_prompt.is_some());
     assert!(
