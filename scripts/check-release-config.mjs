@@ -124,7 +124,7 @@ for (const required of [
   'env:\n          TAURI_CONFIG: \'{"bundle":{"externalBin":["../target/aarch64-apple-darwin/release/agenttermd"]}}\'',
   "- name: Verify bundled macOS control-plane daemon",
   "daemon=target/aarch64-apple-darwin/release/agenttermd-aarch64-apple-darwin",
-  'lipo -verify_arch arm64 "$daemon"',
+  'lipo -archs "$daemon" | grep -qw arm64',
   "target/release/agentterm.exe target/release/agenttermd.exe dist-npm",
   "cargo build --release -p agentterm-tui --bin agentterm",
   "path: target/release/",
