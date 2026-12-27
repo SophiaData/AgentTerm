@@ -61,13 +61,13 @@ pub(super) fn run_project_check(
     epoch: u64,
     base_sha: &str,
     commit_sha: &str,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let argv = context
         .service
         .verification_argv(context.run_id.clone())
         .map_err(|error| error.code)?;
     let Some((program, args)) = argv.split_first() else {
-        return Ok(());
+        return Ok(false);
     };
     verify_script_binding(snapshot, base_sha, commit_sha, &argv)?;
     let requested = Path::new(program);
@@ -140,5 +140,5 @@ pub(super) fn run_project_check(
         return Err("PROJECT_VERIFICATION_FAILED".into());
     }
     verify_snapshot(snapshot, commit_sha)?;
-    Ok(())
+    Ok(true)
 }
