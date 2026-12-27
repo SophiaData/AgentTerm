@@ -76,6 +76,46 @@ fn system_time_ms(time: std::time::SystemTime) -> Option<u64> {
         .map(|elapsed| elapsed.as_millis() as u64)
 }
 
+/// A UUID allocated at launch is not proof that Claude saved a conversation.
+/// Check only the exact project transcript and retain no message bodies.
+pub(super) fn confirm_claude_history(record: &mut SessionRecord, stores: &CliSessionStores) {
+    if record.tool_id != "claude" {
+        return;
+    }
+    let Some(id) = record.cli_session_id.as_deref() else {
+        return;
+    };
+    let verified = stores.claude_projects_dir.as_ref().is_some_and(|root| {
+        let folder = root.join(encode_claude_project_dir(&record.project_path));
+        let path = folder.join(format!("{id}.jsonl"));
+        if !is_valid_uuid(id)
+            || !folder.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+            || !path.symlink_metadata().is_ok_and(|meta| meta.is_file())
+        {
+            return false;
+        }
+        let Ok(file) = std::fs::File::open(path) else {
+            return false;
+        };
+        let expected = normalize_comparable_path(&record.project_path);
+        BufReader::new(file.take(256 * 1024))
+            .lines()
+            .take(64)
+            .map_while(Result::ok)
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
+            .any(|value| {
+                matches!(value["type"].as_str(), Some("user" | "assistant"))
+                    && value["sessionId"].as_str() == Some(id)
+                    && value["cwd"]
+                        .as_str()
+                        .is_some_and(|cwd| normalize_comparable_path(cwd) == expected)
+            })
+    });
+    if !verified {
+        record.cli_session_id = None;
+    }
+}
+
 fn read_claude_session_candidates(
     claude_projects_dir: &std::path::Path,
     project_path: &str,

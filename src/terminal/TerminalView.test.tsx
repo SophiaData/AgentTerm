@@ -334,6 +334,37 @@ describe("terminal clipboard wiring", () => {
     expect(connectSession).toHaveBeenCalledOnce();
   });
 
+  it("restores input focus after a tab becomes visible and cancels stale requests", async () => {
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextId = 0;
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      frames.set(++nextId, cb);
+      return nextId;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+    const { rerender } = render(
+      <TerminalView {...props} visible={false} focused={false} />,
+    );
+    await waitFor(() => expect(connectSession).toHaveBeenCalledOnce());
+    frames.clear();
+    rerender(<TerminalView {...props} focusRequest={1} />);
+    expect(mocks.terminal.focus).not.toHaveBeenCalled();
+    for (const cb of [...frames.values()]) cb(0);
+    expect(mocks.terminal.focus).toHaveBeenCalledOnce();
+    frames.clear();
+    rerender(<TerminalView {...props} focusRequest={2} />);
+    rerender(
+      <TerminalView
+        {...props}
+        focused={false}
+        visible={false}
+        focusRequest={3}
+      />,
+    );
+    for (const cb of [...frames.values()]) cb(0);
+    expect(mocks.terminal.focus).toHaveBeenCalledOnce();
+  });
+
   it("scrolls to bottom with xterm native APIs without DOM hacks or refresh", async () => {
     const rafQueue: FrameRequestCallback[] = [];
     vi.stubGlobal(

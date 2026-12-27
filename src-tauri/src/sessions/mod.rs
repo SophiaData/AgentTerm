@@ -578,53 +578,28 @@ fn build_tool_launch_args(
     {
         return Err("无效的 CLI 会话恢复标识".to_string());
     }
+    if resume {
+        let id = cli_session_id.ok_or("接续对话需要明确的原会话标识")?;
+        let mut args = match tool_id {
+            "claude" | "agy" => vec!["--resume".to_string(), id.to_string()],
+            "codex" => vec!["resume".to_string(), id.to_string()],
+            "dsh" => Vec::new(),
+            _ => return Err(format!("不支持的工具：{tool_id}")),
+        };
+        args.extend(bridge_args);
+        return Ok((Some(id.to_string()), args));
+    }
+    if cli_session_id.is_some() {
+        return Err("新会话不能复用已有 CLI 会话标识".to_string());
+    }
     match tool_id {
         "claude" => {
-            if resume {
-                let mut args = if let Some(id) = cli_session_id {
-                    vec!["--resume".to_string(), id.to_string()]
-                } else {
-                    vec!["--continue".to_string()]
-                };
-                args.extend(bridge_args);
-                Ok((cli_session_id.map(str::to_string), args))
-            } else {
-                let uuid = match cli_session_id {
-                    Some(id) => id.to_string(),
-                    None => new_uuid_v4()?,
-                };
-                let mut args = vec!["--session-id".to_string(), uuid.clone()];
-                args.extend(bridge_args);
-                Ok((Some(uuid), args))
-            }
+            let uuid = new_uuid_v4()?;
+            let mut args = vec!["--session-id".to_string(), uuid.clone()];
+            args.extend(bridge_args);
+            Ok((Some(uuid), args))
         }
-        "codex" => {
-            if resume {
-                let mut args = if let Some(id) = cli_session_id {
-                    vec!["resume".to_string(), id.to_string()]
-                } else {
-                    vec!["resume".to_string(), "--last".to_string()]
-                };
-                args.extend(bridge_args);
-                Ok((cli_session_id.map(str::to_string), args))
-            } else {
-                Ok((None, bridge_args))
-            }
-        }
-        "agy" => {
-            if resume {
-                let mut args = if let Some(id) = cli_session_id {
-                    vec!["--resume".to_string(), id.to_string()]
-                } else {
-                    vec!["--continue".to_string()]
-                };
-                args.extend(bridge_args);
-                Ok((cli_session_id.map(str::to_string), args))
-            } else {
-                Ok((None, bridge_args))
-            }
-        }
-        "dsh" => Ok((cli_session_id.map(str::to_string), bridge_args)),
+        "codex" | "agy" | "dsh" => Ok((None, bridge_args)),
         _ => Err(format!("不支持的工具：{tool_id}")),
     }
 }
@@ -633,7 +608,7 @@ fn build_tool_launch_args(
 pub struct SessionManager {
     sessions: Arc<Mutex<HashMap<String, PtySession>>>,
     acp_sessions: Arc<Mutex<HashMap<String, crate::acp::AcpSessionHandle>>>,
-    starting: Arc<Mutex<HashSet<String>>>,
+    starting: Arc<Mutex<HashMap<String, Option<String>>>>,
     /// Last output of sessions that have already exited, keyed by session id.
     /// Kept so a view that mounts *after* the process died can still replay the
     /// final screen and learn the process is gone (instead of seeing "running").
@@ -651,7 +626,7 @@ impl Default for SessionManager {
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             acp_sessions: Arc::new(Mutex::new(HashMap::new())),
-            starting: Arc::new(Mutex::new(HashSet::new())),
+            starting: Arc::new(Mutex::new(HashMap::new())),
             finished: Arc::new(Mutex::new(HashMap::new())),
             finished_acp: Arc::new(Mutex::new(HashMap::new())),
             history: Arc::new(Mutex::new(None)),
@@ -749,21 +724,49 @@ impl SessionManager {
                 }
             }
         }
+        for record in &mut records {
+            if !live_ids.contains(&record.id) {
+                confirm_claude_history(record, &stores);
+            }
+        }
         Ok(records)
     }
 
-    fn reserve_start(&self, id: &str) -> Result<SessionReservation, String> {
+    fn reserve_start(
+        &self,
+        id: &str,
+        tool_id: &str,
+        project_path: &str,
+        resume_id: Option<&str>,
+    ) -> Result<SessionReservation, String> {
         let mut pending = self
             .starting
             .lock()
             .map_err(|_| "会话管理暂时不可用，请重试".to_string())?;
-        if pending.contains(id)
+        if pending.contains_key(id)
             || self.lock()?.contains_key(id)
             || self.lock_acp()?.contains_key(id)
         {
             return Err("会话已存在，请换一个会话再启动".into());
         }
-        pending.insert(id.to_owned());
+        if let Some(cli_id) = resume_id {
+            if pending.values().any(|other| other.as_deref() == Some(cli_id))
+                || self.list_live()?.iter().any(|session| {
+                    session.tool_id == tool_id && session.cli_session_id.as_deref() == Some(cli_id)
+                })
+            {
+                return Err("此对话仍在运行，请切换至原会话".into());
+            }
+            let known = self.list_history()?.iter().any(|record| {
+                record.tool_id == tool_id
+                    && record.project_path == project_path
+                    && record.cli_session_id.as_deref() == Some(cli_id)
+            });
+            if !known {
+                return Err("无法确认此项目的原对话，请核对历史记录或新开终端".into());
+            }
+        }
+        pending.insert(id.to_owned(), resume_id.map(str::to_owned));
         Ok(SessionReservation {
             pending: Arc::clone(&self.starting),
             id: id.to_owned(),
@@ -1673,7 +1676,12 @@ pub fn start_session(
             .unwrap_or(project_dir);
         // Reserve only after project authorization; unregistered paths must not
         // receive an MCP token or mutate the shared Agy configuration.
-        let reservation = Arc::new(state.reserve_start(&session_id)?);
+        let reservation = Arc::new(state.reserve_start(
+            &session_id,
+            &tool_id,
+            &launch_dir.to_string_lossy(),
+            cli_session_id.as_deref(),
+        )?);
         let bridge = schedule_mcp.issue_session(&session_id, &project_path, &tool_id, None)?;
         let tool_env = bridge.environment();
         let (resolved_cli_id, tool_args) = match bridge.command_args(&tool_id).and_then(|args| {
@@ -1822,16 +1830,26 @@ mod tests {
     #[test]
     fn session_id_is_reserved_until_the_owner_releases_it() {
         let manager = SessionManager::default();
-        let reservation = manager.reserve_start("reserved").unwrap();
+        let reservation = manager
+            .reserve_start("reserved", "codex", "", None)
+            .unwrap();
         let contender = manager.clone();
         assert!(
-            std::thread::spawn(move || contender.reserve_start("reserved").is_err())
+            std::thread::spawn(move || {
+                contender
+                    .reserve_start("reserved", "codex", "", None)
+                    .is_err()
+            })
                 .join()
                 .unwrap()
         );
-        assert!(manager.reserve_start("different").is_ok());
+        assert!(
+            manager
+                .reserve_start("different", "codex", "", None)
+                .is_ok()
+        );
         drop(reservation);
-        assert!(manager.reserve_start("reserved").is_ok());
+        assert!(manager.reserve_start("reserved", "codex", "", None).is_ok());
     }
 
     /// A child whose `kill` can be made to fail, for exercising the stop failure
@@ -3482,16 +3500,10 @@ mod tests {
             vec!["--resume", &uuid, "--mcp-config", "{}"]
         );
 
-        let (fallback_id, fallback_claude) =
-            super::build_tool_launch_args("claude", vec![], None, true).unwrap();
-        assert_eq!(fallback_id, None);
-        assert_eq!(fallback_claude, vec!["--continue"]);
-
-        let (codex_id, codex_resume) =
-            super::build_tool_launch_args("codex", vec!["-c".into(), "foo=bar".into()], None, true)
-                .unwrap();
-        assert_eq!(codex_id, None);
-        assert_eq!(codex_resume, vec!["resume", "--last", "-c", "foo=bar"]);
+        for tool in ["claude", "codex", "agy", "dsh"] {
+            assert!(super::build_tool_launch_args(tool, vec![], None, true).is_err());
+        }
+        assert!(super::build_tool_launch_args("claude", vec![], Some(&uuid), false).is_err());
 
         let (codex_exact_id, codex_exact_resume) = super::build_tool_launch_args(
             "codex",
@@ -3514,11 +3526,6 @@ mod tests {
             ]
         );
 
-        let (agy_id, agy_resume) =
-            super::build_tool_launch_args("agy", vec![], None, true).unwrap();
-        assert_eq!(agy_id, None);
-        assert_eq!(agy_resume, vec!["--continue"]);
-
         let (agy_exact_id, agy_exact_resume) = super::build_tool_launch_args(
             "agy",
             vec![],
@@ -3536,6 +3543,34 @@ mod tests {
         );
 
         assert!(super::build_tool_launch_args("claude", vec![], Some("bad-id"), true).is_err());
+    }
+
+    #[test]
+    fn resume_requires_the_original_project_and_exclusive_conversation_use() {
+        let manager = SessionManager::default();
+        manager
+            .configure_history(history_store("resume-identity"))
+            .unwrap();
+        let project = history_project();
+        manager.record_start(super::SessionRecord {
+            id: "source".into(),
+            tool_id: "dsh".into(),
+            tool_name: "DSH".into(),
+            project_path: project.clone(),
+            title: None,
+            cli_session_id: Some("sess_original".into()),
+            started_at_ms: 1,
+            ended_at_ms: Some(2),
+            exit_reason: None,
+            output_bytes: None,
+        });
+        let start =
+            |id: &str, path: &str| manager.reserve_start(id, "dsh", path, Some("sess_original"));
+        assert!(start("other", "other-project").is_err());
+        let first = start("first", &project).unwrap();
+        assert!(start("second", &project).is_err());
+        drop(first);
+        assert!(start("third", &project).is_ok());
     }
 
     #[test]
@@ -3715,6 +3750,26 @@ mod tests {
         };
         let mut skip_ids = std::collections::HashSet::new();
         skip_ids.insert("s-codex-skip".to_string());
+        let mut rejected = records.last().unwrap().clone();
+        rejected.cli_session_id = Some("99999999-9999-4999-8999-999999999999".into());
+        super::confirm_claude_history(&mut rejected, &stores);
+        assert!(rejected.cli_session_id.is_none());
+        let mut confirmed = records.last().unwrap().clone();
+        confirmed.cli_session_id = Some(claude_u1.to_string());
+        super::confirm_claude_history(&mut confirmed, &stores);
+        assert!(confirmed.cli_session_id.is_none());
+        std::fs::write(
+            claude_dir.join(format!("{claude_u1}.jsonl")),
+            serde_json::json!({
+                "type": "user", "sessionId": claude_u1, "cwd": plain_proj,
+                "timestamp": "2026-11-27T01:00:02.000Z"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        confirmed.cli_session_id = Some(claude_u1.to_string());
+        super::confirm_claude_history(&mut confirmed, &stores);
+        assert_eq!(confirmed.cli_session_id.as_deref(), Some(claude_u1));
         let unresolved = records.clone();
         let bound = super::resolve_missing_cli_sessions(&mut records, &skip_ids, &stores);
         assert!(bound.iter().any(|(id, cid)| id == "s-agy" && cid == agy_u1));
