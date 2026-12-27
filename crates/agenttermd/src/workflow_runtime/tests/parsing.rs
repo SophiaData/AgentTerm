@@ -46,6 +46,20 @@ fn reviewer_output_requires_a_strong_decision_and_summary() {
 }
 
 #[test]
+fn coder_diagnostic_drains_large_replies_and_returns_only_a_category() {
+    use crate::workflow_runtime::worker::classify_cli_stream;
+
+    let mut data = vec![b'x'; 8190];
+    data.extend_from_slice(b"Not logged in: test detail");
+    data.resize(128 * 1024, b'y');
+    let mut stream = data.as_slice();
+    assert_eq!(classify_cli_stream(&mut stream), "CLI_AUTH_REQUIRED");
+    assert!(stream.is_empty());
+    assert_eq!(classify_cli_stream(&b"private text"[..]), "CLI_NONZERO_EXIT");
+    assert_eq!(classify_cli_stream(&b""[..]), "CLI_NONZERO_EXIT");
+}
+
+#[test]
 fn bounded_output_keeps_the_tail_json() {
     let path = std::env::temp_dir().join(format!(
         "agentterm-review-tail-{}-{}.log",
@@ -164,16 +178,28 @@ fn managed_cli_arguments_define_distinct_review_permissions() {
     );
     let gated_coder =
         crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Claude, false, true);
-    assert!(
-        gated_coder
-            .windows(2)
-            .any(|pair| pair == ["--permission-mode", "bypassPermissions"])
-    );
-    assert!(
-        gated_coder
-            .iter()
-            .any(|arg| arg == "--allow-dangerously-skip-permissions")
-    );
+    for args in [&claude, &coder, &gated_coder] {
+        assert!(args.iter().any(|arg| arg == "--safe-mode"));
+        let sources = ["--setting-sources", "user"];
+        assert!(args.windows(2).any(|p| p == sources));
+        let prompts = ["--permission-prompts", "none"];
+        assert!(args.windows(2).any(|p| p == prompts));
+        assert!(!args.iter().any(|arg| arg.contains("bypassPermissions")));
+        assert!(!args.iter().any(|arg| arg.contains("skip-permissions")));
+    }
+    for args in [&coder, &gated_coder] {
+        let mode = ["--permission-mode", "dontAsk"];
+        assert!(args.windows(2).any(|p| p == mode));
+    }
+    for args in [&claude, &coder] {
+        assert!(!args.iter().any(|arg| arg.contains("Bash")));
+    }
+    assert!(gated_coder.ends_with(&[
+        String::from("--allowedTools"),
+        String::from("Read,Glob,Grep,Edit,Write"),
+        String::from("Bash(git add -A -- .)"),
+        String::from("Bash(git commit -m AgentTerm-checkpoint)"),
+    ]));
 }
 
 #[test]

@@ -120,12 +120,18 @@ pub(super) fn spawn_coder(
         .open(&stderr_path)
         .map_err(|error| format!("无法创建 Coder 诊断输出：{error}"))?;
     command.stderr(Stdio::from(stderr));
-    match ManagedChild::spawn_with_input(&mut command, stdin_prompt.as_deref().map(str::as_bytes)) {
-        Ok(child) => Ok(SpawnedWorker {
+    let spawn = || {
+        let input = stdin_prompt.as_deref().map(str::as_bytes);
+        let mut child = ManagedChild::spawn_with_input(&mut command, input)?;
+        child.drain_stdout(classify_cli_stream)?;
+        Ok::<_, std::io::Error>(SpawnedWorker {
             child,
-            stderr_path,
+            stderr_path: stderr_path.clone(),
             gate,
-        }),
+        })
+    };
+    match spawn() {
+        Ok(worker) => Ok(worker),
         Err(error) => {
             let _ = fs::remove_file(&stderr_path);
             Err(error.to_string())
@@ -270,12 +276,62 @@ pub(super) fn role_command(
     if read_only {
         command.env("GIT_OPTIONAL_LOCKS", "0");
     } else {
-        command.stdout(Stdio::null());
+        command.stdout(Stdio::piped());
     }
     RoleInvocation {
         command,
         stdin_prompt,
     }
+}
+
+pub(super) fn classify_cli_error(text: &str) -> &'static str {
+    let lower = text.to_ascii_lowercase();
+    let contains = |words: &[&str]| words.iter().any(|word| lower.contains(*word));
+    let auth = [
+        "not logged in",
+        "invalid api key",
+        "authentication_error",
+        "401 unauthorized",
+    ];
+    if contains(&auth) {
+        "CLI_AUTH_REQUIRED"
+    } else if contains(&["unknown option", "invalid choice", "unexpected argument"]) {
+        "CLI_ARGUMENT_REJECTED"
+    } else if contains(&["permission denied", "permission refused", "access denied"]) {
+        "CLI_PERMISSION_DENIED"
+    } else if contains(&["provisioning", "failed to spawn", "sandbox setup failed"]) {
+        "CLI_SANDBOX_UNAVAILABLE"
+    } else if contains(&["unable to connect", "connection refused", "connect error"]) {
+        "CLI_CONNECTION_FAILED"
+    } else if contains(&["api error", "api_error", "provider error"]) {
+        "CLI_PROVIDER_ERROR"
+    } else {
+        "CLI_NONZERO_EXIT"
+    }
+}
+
+/// Drain the entire pipe so large replies cannot stall the worker. Only a fixed
+/// classification crosses the thread boundary, never model text or user data.
+pub(super) fn classify_cli_stream(mut stream: impl Read) -> &'static str {
+    let mut buffer = [0_u8; DIAGNOSTIC_LIMIT as usize];
+    let mut previous = Vec::<u8>::new();
+    let mut category = "CLI_NONZERO_EXIT";
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(size) => {
+                if category == "CLI_NONZERO_EXIT" {
+                    previous.extend_from_slice(&buffer[..size]);
+                    category = classify_cli_error(&String::from_utf8_lossy(&previous));
+                    let consumed = previous.len().saturating_sub(64);
+                    previous.drain(..consumed);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    category
 }
 
 pub(super) fn managed_cli_args(
@@ -300,6 +356,11 @@ pub(super) fn managed_cli_args(
                 "--strict-mcp-config".into(),
                 "--mcp-config".into(),
                 r#"{"mcpServers":{}}"#.into(),
+                "--safe-mode".into(),
+                "--setting-sources".into(),
+                "user".into(),
+                "--permission-prompts".into(),
+                "none".into(),
                 "--disable-slash-commands".into(),
             ];
             if read_only {
@@ -312,24 +373,25 @@ pub(super) fn managed_cli_args(
             } else {
                 args.extend([
                     "--permission-mode".into(),
-                    if approval_gate_enabled {
-                        "bypassPermissions".into()
-                    } else {
-                        "acceptEdits".into()
-                    },
-                    if approval_gate_enabled {
-                        "--allow-dangerously-skip-permissions".into()
-                    } else {
-                        "--permission-prompts".into()
-                    },
-                    if approval_gate_enabled {
-                        "none".into()
-                    } else {
-                        "host".into()
-                    },
-                    "--tools".into(),
-                    "Read,Glob,Grep,Edit,Write,Bash".into(),
+                    "dontAsk".into(),
                 ]);
+                if approval_gate_enabled {
+                    args.extend([
+                        "--tools".into(),
+                        "Read,Glob,Grep,Edit,Write,Bash".into(),
+                        "--allowedTools".into(),
+                        "Read,Glob,Grep,Edit,Write".into(),
+                        "Bash(git add -A -- .)".into(),
+                        "Bash(git commit -m AgentTerm-checkpoint)".into(),
+                    ]);
+                } else {
+                    args.extend([
+                        "--tools".into(),
+                        "Read,Glob,Grep,Edit,Write".into(),
+                        "--allowedTools".into(),
+                        "Read,Glob,Grep,Edit,Write".into(),
+                    ]);
+                }
             }
             args
         }
