@@ -181,7 +181,7 @@ fn same_windows_path(canonical: &Path, requested: &Path) -> bool {
     {
         let canonical = canonical.to_string_lossy();
         let requested = requested.to_string_lossy();
-        return canonical
+        canonical
             .trim_start_matches(r#"\\?\"#)
             .trim_end_matches(['\\', '/'])
             .eq_ignore_ascii_case(
