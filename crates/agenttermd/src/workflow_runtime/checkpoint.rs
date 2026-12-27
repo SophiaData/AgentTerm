@@ -21,8 +21,8 @@ pub(super) fn reviewer_snapshot(
     loop_index: u32,
     commit_sha: &str,
 ) -> Result<PathBuf, String> {
-    let long_review_root = context.project_root.join(".agentterm").join("review");
-    ensure_plain_parent(&context.project_root, &long_review_root)?;
+    let long_review_root =
+        ensure_plain_parent(&context.project_root, Path::new(".agentterm/review"))?;
     let review_root = crate::process::short_path(&long_review_root);
     let path = review_root.join(format!(
         "{}-{}-loop-{}",
@@ -207,52 +207,29 @@ pub(crate) fn verify_snapshot(path: &Path, commit_sha: &str) -> Result<(), Strin
     Ok(())
 }
 
-fn ensure_plain_parent(root: &Path, target: &Path) -> Result<(), String> {
-    let root = fs::canonicalize(root).map_err(|error| error.to_string())?;
-    let mut current = root.clone();
-    let relative = relative_path(&root, target)?;
+fn ensure_plain_parent(root: &Path, relative: &Path) -> Result<PathBuf, String> {
+    if relative
+        .components()
+        .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err("Worktree 根目录超出项目目录".into());
+    }
+    let mut current = fs::canonicalize(root).map_err(|error| error.to_string())?;
     for component in relative.components() {
         current.push(component.as_os_str());
-        if current.exists() {
-            let metadata = fs::symlink_metadata(&current).map_err(|error| error.to_string())?;
-            if metadata.file_type().is_symlink() || is_reparse_point(&metadata) {
-                return Err("Worktree 根目录不能包含符号链接或 reparse point".into());
+        match fs::symlink_metadata(&current) {
+            Ok(metadata)
+                if metadata.is_dir()
+                    && !metadata.file_type().is_symlink()
+                    && !is_reparse_point(&metadata) => {}
+            Ok(_) => return Err("Worktree 根目录必须是无链接的目录".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&current).map_err(|error| error.to_string())?
             }
-        } else {
-            fs::create_dir(&current).map_err(|error| error.to_string())?;
+            Err(error) => return Err(error.to_string()),
         }
     }
-    Ok(())
-}
-
-fn relative_path(root: &Path, target: &Path) -> Result<PathBuf, String> {
-    let root_text = normalized_path_text(root);
-    let target_text = normalized_path_text(target);
-    let root_lower = root_text.to_ascii_lowercase();
-    let target_lower = target_text.to_ascii_lowercase();
-    if target_lower == root_lower {
-        return Ok(PathBuf::new());
-    }
-    let prefix = format!("{}{}", root_lower, std::path::MAIN_SEPARATOR);
-    if !target_lower.starts_with(&prefix) {
-        return Err("Worktree 根目录超出项目目录".to_string());
-    }
-    Ok(PathBuf::from(&target_text[prefix.len()..]))
-}
-
-fn normalized_path_text(path: &Path) -> String {
-    let separator = std::path::MAIN_SEPARATOR.to_string();
-    let mut text = path.to_string_lossy().replace('/', &separator);
-    let device_prefix: String = [char::from(92), char::from(92), '?', char::from(92)]
-        .into_iter()
-        .collect();
-    if text.starts_with(&device_prefix) {
-        text = text[device_prefix.len()..].to_string();
-    }
-    while text.ends_with(std::path::MAIN_SEPARATOR) {
-        text.pop();
-    }
-    text
+    Ok(current)
 }
 
 #[cfg(windows)]
@@ -264,6 +241,31 @@ fn is_reparse_point(metadata: &fs::Metadata) -> bool {
 #[cfg(not(windows))]
 fn is_reparse_point(_: &fs::Metadata) -> bool {
     false
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn review_parent_creates_missing_directories_and_rejects_escape() {
+        let root = std::env::temp_dir().join(format!(
+            "agentterm-review-parent-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        fs::create_dir(&root).unwrap();
+        let result = ensure_plain_parent(&root, Path::new(".agentterm/review")).unwrap();
+        assert_eq!(
+            result,
+            root.canonicalize().unwrap().join(".agentterm/review")
+        );
+        assert!(result.is_dir());
+        assert!(ensure_plain_parent(&root, Path::new("../escape")).is_err());
+        assert!(ensure_plain_parent(&root, &root).is_err());
+        fs::write(result.join("file"), "fixture").unwrap();
+        assert!(ensure_plain_parent(&root, Path::new(".agentterm/review/file/child")).is_err());
+    }
 }
 
 fn git_bytes(

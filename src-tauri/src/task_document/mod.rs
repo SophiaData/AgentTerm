@@ -375,7 +375,6 @@ impl DocumentStore {
                 return Err("授权记录数量达到上限32".into());
             }
             document.authorizations.push(record);
-            document.evidence = None;
             Ok(true)
         })
     }
@@ -421,7 +420,6 @@ impl DocumentStore {
                 return Err("外部回执数量达到上限64".into());
             }
             document.external_receipts.push(receipt);
-            document.evidence = None;
             Ok(true)
         })
     }

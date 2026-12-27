@@ -1,5 +1,7 @@
-//! Read-only Teambition CLI integration. Only fixed queries are exposed to the renderer.
+//! Teambition CLI integration with fixed read and explicitly authorized write operations.
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -109,6 +111,132 @@ fn read_page<T: DeserializeOwned>(
         return Err("Teambition 查询失败，请检查项目访问权限".into());
     }
     Ok(page)
+}
+
+pub(crate) struct ExternalExecution {
+    pub(crate) status: &'static str,
+    pub(crate) detail: String,
+}
+
+pub(crate) fn run_authorized_operation(
+    operation_kind: &str,
+    external_object: &str,
+    content: Option<&str>,
+    note: Option<&str>,
+    status_name: Option<&str>,
+) -> Result<ExternalExecution, String> {
+    let binary = cli_binary()?;
+    let args = match operation_kind {
+        "teambition_create" => {
+            let content = content.ok_or("需求登记必须提供标题")?;
+            if content.trim().is_empty() || content.len() > 240 {
+                return Err("需求标题无效".into());
+            }
+            let mut args = vec![
+                "task".into(),
+                "create".into(),
+                format!("--project-id={external_object}"),
+                format!("--content={content}"),
+                "--json".into(),
+            ];
+            if let Some(note) = note {
+                if note.len() > 4096
+                    || note
+                        .chars()
+                        .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
+                {
+                    return Err("需求备注无效".into());
+                }
+                args.push(format!("--note={note}"));
+            }
+            args
+        }
+        "teambition_status_update" => {
+            let status = status_name.ok_or("状态回写必须提供目标状态")?;
+            if status.trim().is_empty()
+                || status.len() > 120
+                || status.chars().any(char::is_control)
+            {
+                return Err("目标状态无效".into());
+            }
+            vec![
+                "task".into(),
+                "update-status".into(),
+                format!("--task-id={external_object}"),
+                format!("--tfs-name={status}"),
+                "--json".into(),
+            ]
+        }
+        _ => return Err("不支持的 Teambition 外部操作".into()),
+    };
+    let output = match run(
+        ProcessSpec {
+            binary: binary.clone(),
+            args,
+            cwd: std::env::temp_dir(),
+            input: Vec::new(),
+        },
+        Duration::from_secs(30),
+    ) {
+        Ok(output) => output,
+        Err(error) => {
+            return Ok(ExternalExecution {
+                status: "UNKNOWN",
+                detail: format!("Teambition CLI 结果待核实（{:?}），未自动重试", error),
+            });
+        }
+    };
+    match serde_json::from_slice::<Value>(&output) {
+        Ok(_) => {}
+        Err(_) => {
+            return Ok(ExternalExecution {
+                status: "UNKNOWN",
+                detail: "Teambition CLI 返回不是有效 JSON，结果待核实，未自动重试".into(),
+            });
+        }
+    };
+    if operation_kind == "teambition_status_update" {
+        let verify = run(
+            ProcessSpec {
+                binary,
+                args: vec![
+                    "task".into(),
+                    "query".into(),
+                    format!("--task-id={external_object}"),
+                    "--fields=taskId,tfsName".into(),
+                    "--json".into(),
+                ],
+                cwd: std::env::temp_dir(),
+                input: Vec::new(),
+            },
+            Duration::from_secs(30),
+        );
+        if verify
+            .as_ref()
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+            .is_none()
+        {
+            return Ok(ExternalExecution {
+                status: "UNKNOWN",
+                detail: "状态更新命令已返回，但回查任务状态失败，结果待核实，未自动重试".into(),
+            });
+        }
+    }
+    Ok(ExternalExecution {
+        status: "SUCCEEDED",
+        detail: format!(
+            "Teambition CLI 已返回并完成回查，响应摘要 {}",
+            hex_digest(&output)
+        ),
+    })
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn map_page(

@@ -24,7 +24,7 @@ export function TaskCardView({
   onCreateDataPack,
   onRunReadonlyQuery,
   onRecordAuthorization,
-  onRecordExternalReceipt,
+  onExecuteExternalOperation,
   onPreview,
   onCancel,
   onRecover,
@@ -54,7 +54,7 @@ export function TaskCardView({
     sql: string;
   }) => void;
   onRecordAuthorization?: (input: Record<string, unknown>) => void;
-  onRecordExternalReceipt?: (input: Record<string, unknown>) => void;
+  onExecuteExternalOperation?: (input: Record<string, unknown>) => void;
   onPreview: (id: string) => void;
   onCancel: () => void;
   onRecover: (release: boolean) => void;
@@ -87,17 +87,17 @@ export function TaskCardView({
     artifactIds: "",
     expiresAtMs: "",
   });
-  const [receipt, setReceipt] = useState({
-    receiptId: "",
+  const [operation, setOperation] = useState({
     operationKind: "",
     externalSystem: "",
     externalObject: "",
     action: "",
     authorizationId: "",
     idempotencyKey: "",
-    status: "UNKNOWN",
-    detail: "",
     artifactIds: "",
+    content: "",
+    note: "",
+    statusName: "",
   });
   const confirmationRef = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -807,16 +807,16 @@ export function TaskCardView({
                 </form>
               </details>
             ) : null}
-            {editable && onRecordExternalReceipt ? (
+            {editable && onExecuteExternalOperation ? (
               <details className="artifact-add">
-                <summary>登记外部操作回执</summary>
+                <summary>执行受控外部操作</summary>
                 <form
                   className="artifact-form"
                   onSubmit={(event) => {
                     event.preventDefault();
-                    onRecordExternalReceipt({
-                      ...receipt,
-                      artifactIds: receipt.artifactIds
+                    onExecuteExternalOperation({
+                      ...operation,
+                      artifactIds: operation.artifactIds
                         .split(",")
                         .map((value) => value.trim())
                         .filter(Boolean),
@@ -825,34 +825,39 @@ export function TaskCardView({
                 >
                   {(
                     [
-                      ["receiptId", "回执编号"],
+                      ["content", "需求标题（需求登记时填写）"],
                       ["externalSystem", "外部系统"],
                       ["externalObject", "外部对象"],
                       ["action", "动作"],
                       ["authorizationId", "授权编号"],
                       ["idempotencyKey", "回执幂等键"],
                       ["artifactIds", "产物版本 ID（逗号分隔）"],
-                      ["detail", "结果详情"],
+                      ["note", "需求备注（可选）"],
+                      ["statusName", "目标状态（状态回写时填写）"],
                     ] as const
                   ).map(([key, label]) => (
                     <label key={key}>
                       {label}
                       <input
-                        value={receipt[key]}
+                        value={operation[key]}
                         onChange={(event) =>
-                          setReceipt({ ...receipt, [key]: event.target.value })
+                          setOperation({ ...operation, [key]: event.target.value })
                         }
-                        required
+                        required={
+                          key !== "note" &&
+                          key !== "statusName" &&
+                          key !== "content"
+                        }
                       />
                     </label>
                   ))}
                   <label>
                     操作类型
                     <select
-                      value={receipt.operationKind}
+                      value={operation.operationKind}
                       onChange={(event) =>
-                        setReceipt({
-                          ...receipt,
+                        setOperation({
+                          ...operation,
                           operationKind: event.target.value,
                         })
                       }
@@ -863,24 +868,10 @@ export function TaskCardView({
                       <option value="teambition_status_update">
                         Teambition 状态回写
                       </option>
-                      <option value="knowledge_candidate">知识候选归档</option>
-                    </select>
-                  </label>
-                  <label>
-                    状态
-                    <select
-                      value={receipt.status}
-                      onChange={(event) =>
-                        setReceipt({ ...receipt, status: event.target.value })
-                      }
-                    >
-                      <option value="SUCCEEDED">SUCCEEDED</option>
-                      <option value="FAILED">FAILED</option>
-                      <option value="UNKNOWN">UNKNOWN</option>
                     </select>
                   </label>
                   <button className="primary-button" disabled={busy}>
-                    保存回执记录
+                    请求执行并记录结果
                   </button>
                 </form>
               </details>

@@ -1,6 +1,6 @@
 use super::{
-    AuthorizationInput, DataWorkflowPackInput, ExternalReceiptInput, PlanInput, TaskLedgerState,
-    TaskLedgerView, WorkbenchView,
+    AuthorizationInput, DataWorkflowPackInput, ExternalOperationInput, ExternalReceiptInput,
+    PlanInput, TaskLedgerState, TaskLedgerView, WorkbenchView,
 };
 use crate::data_mcp::ReadonlyQueryInput;
 use crate::projects::ProjectStore;
@@ -9,6 +9,7 @@ use crate::task_document::{ArtifactPreview, SessionLink};
 use crate::task_ledger::Phase;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
+use tauri_plugin_dialog::DialogExt;
 
 fn now_millis() -> u64 {
     SystemTime::now()
@@ -176,6 +177,7 @@ pub fn reference_task_artifact(
 
 #[tauri::command(async)]
 pub fn record_task_authorization(
+    app: tauri::AppHandle,
     state: tauri::State<'_, TaskLedgerState>,
     task_id: String,
     generation: u64,
@@ -185,6 +187,25 @@ pub fn record_task_authorization(
     let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
     let document = store.snapshot()?;
     let binding = document.artifact_binding(&input.artifact_ids)?;
+    let expires = input
+        .expires_at_ms
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "无".into());
+    let approved = app
+        .dialog()
+        .message(format!(
+            "授权人：{}\n对象：{}\n动作：{}\n范围：{}\n产物绑定：{}\n过期时间戳：{}\n\n确认登记这条具体对象授权？",
+            input.user, input.object, input.action, input.scope, binding, expires
+        ))
+        .title("确认具体对象授权")
+        .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancelCustom(
+            "确认登记".into(),
+            "取消".into(),
+        ))
+        .blocking_show();
+    if !approved {
+        return Err("已取消登记授权".into());
+    }
     store.record_authorization(crate::task_document::AuthorizationRecord {
         authorization_id: input.authorization_id,
         idempotency_key: input.idempotency_key,
@@ -207,6 +228,9 @@ pub fn record_external_receipt(
     expected_revision: u64,
     input: ExternalReceiptInput,
 ) -> Result<WorkbenchView, String> {
+    if input.status == "SUCCEEDED" {
+        return Err("成功外部回执必须来自受控外部操作，不能由界面手工登记".into());
+    }
     let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
     let document = store.snapshot()?;
     let binding = document.artifact_binding(&input.artifact_ids)?;
@@ -220,6 +244,87 @@ pub fn record_external_receipt(
         idempotency_key: input.idempotency_key,
         status: input.status,
         detail: input.detail,
+        artifact_binding_sha256: binding,
+        recorded_at_ms: now_millis(),
+    })?;
+    state.workbench()
+}
+
+#[tauri::command(async)]
+pub fn execute_authorized_external_operation(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    input: ExternalOperationInput,
+) -> Result<WorkbenchView, String> {
+    let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
+    let document = store.snapshot()?;
+    if document
+        .external_receipts
+        .iter()
+        .any(|receipt| receipt.idempotency_key == input.idempotency_key)
+    {
+        return state.workbench();
+    }
+    let binding = document.artifact_binding(&input.artifact_ids)?;
+    let authorization = document
+        .authorizations
+        .iter()
+        .find(|item| item.authorization_id == input.authorization_id)
+        .ok_or_else(|| "外部操作引用的授权不存在".to_string())?;
+    let now = now_millis();
+    if authorization.object != input.external_object
+        || authorization.action != input.action
+        || authorization.artifact_binding_sha256 != binding
+        || authorization
+            .expires_at_ms
+            .is_some_and(|expires| now > expires)
+    {
+        return Err("外部操作与具体对象、动作、产物版本或授权有效期不一致".into());
+    }
+    if input.operation_kind != "teambition_create"
+        && input.operation_kind != "teambition_status_update"
+    {
+        return Err("当前没有该外部系统的受控执行适配器".into());
+    }
+    let approved = app
+        .dialog()
+        .message(format!(
+            "系统：{}\n对象：{}\n动作：{}\n授权：{}\n产物绑定：{}\n\n确认执行外部操作？",
+            input.external_system,
+            input.external_object,
+            input.action,
+            input.authorization_id,
+            binding
+        ))
+        .title("确认受控外部操作")
+        .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancelCustom(
+            "执行".into(),
+            "取消".into(),
+        ))
+        .blocking_show();
+    if !approved {
+        return Err("已取消外部操作".into());
+    }
+    let execution = crate::teambition::run_authorized_operation(
+        &input.operation_kind,
+        &input.external_object,
+        input.content.as_deref(),
+        input.note.as_deref(),
+        input.status_name.as_deref(),
+    )?;
+    store.record_external_receipt(crate::task_document::ExternalReceipt {
+        receipt_id: format!("receipt-{}", input.idempotency_key),
+        operation_kind: input.operation_kind,
+        external_system: input.external_system,
+        external_object: input.external_object,
+        action: input.action,
+        authorization_id: input.authorization_id,
+        idempotency_key: input.idempotency_key,
+        status: execution.status.into(),
+        detail: execution.detail,
         artifact_binding_sha256: binding,
         recorded_at_ms: now_millis(),
     })?;
