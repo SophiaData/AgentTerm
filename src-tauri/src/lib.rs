@@ -47,6 +47,7 @@ impl SchedulerTickerStop {
 pub const PRODUCT_NAME: &str = "AgentTerm";
 
 pub fn run() {
+    let mut shutdown_complete = false;
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
@@ -299,54 +300,61 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("AgentTerm should build")
-        .run(|app, event| {
-            if let tauri::RunEvent::ExitRequested { api, .. } = event {
-                let update_mgr = app.state::<updates::UpdateManager>();
-                let sessions = app.state::<sessions::SessionManager>();
-                let tasks = app.state::<task_commands::TaskLedgerState>();
-                let scheduler = app.state::<scheduled_tasks::Scheduler>();
-                if let Err(error) =
-                    update_mgr.capture_exit_recovery_if_needed(&sessions, &tasks, &scheduler)
-                {
-                    eprintln!("AgentTerm could not save exit session recovery: {error}");
+        .run(move |app, event| {
+            if shutdown_complete {
+                return;
+            }
+            // macOS applicationWillTerminate can deliver Exit without ExitRequested.
+            let request = match event {
+                tauri::RunEvent::ExitRequested { api, .. } => {
+                    eprintln!("AgentTerm shutdown: requested");
+                    Some(api)
                 }
-                if let Err(error) = sessions.stop_all() {
+                tauri::RunEvent::Exit => {
+                    eprintln!("AgentTerm shutdown: final exit");
+                    None
+                }
+                _ => return,
+            };
+            if let Err(error) = stop_desktop_work(app) {
+                if let Some(api) = request {
                     api.prevent_exit();
                     tray::report_shutdown_error(app, &error);
                     return;
                 }
-                if let Err(error) = update_mgr.enrich_recovery_cli_sessions(&sessions) {
-                    eprintln!("AgentTerm could not enrich session recovery ids: {error}");
-                }
-                if let Err(error) =
-                    tasks.stop_controlled_dispatches(std::time::Duration::from_secs(5))
-                {
-                    api.prevent_exit();
-                    tray::report_shutdown_error(app, &error);
-                    return;
-                }
-                // Cancel a running scheduled task and wait for its result to be
-                // persisted, so exiting never orphans the CLI or silently drops
-                // the run record.
-                if let Err(error) = app
-                    .state::<scheduled_tasks::Scheduler>()
-                    .shutdown(std::time::Duration::from_secs(10))
-                {
-                    api.prevent_exit();
-                    tray::report_shutdown_error(app, &error);
-                    return;
-                }
-                if let Some(ticker_stop) = app.try_state::<SchedulerTickerStop>() {
-                    ticker_stop.stop();
-                }
-                app.state::<daemon_client::DaemonBoardSubscription>()
-                    .shutdown();
-                app.state::<schedule_mcp::ScheduleMcp>().cleanup();
-                if let Err(error) = daemon_client::stop() {
-                    eprintln!("Unable to stop agenttermd on desktop exit: {error}");
-                }
+                // The OS has committed to exiting. Still release the sidecar.
+                eprintln!("AgentTerm shutdown: work cleanup failed");
+            }
+            shutdown_complete = true;
+            app.state::<daemon_client::DaemonBoardSubscription>()
+                .shutdown();
+            app.state::<schedule_mcp::ScheduleMcp>().cleanup();
+            match daemon_client::stop() {
+                Ok(()) => eprintln!("AgentTerm shutdown: daemon acknowledged"),
+                Err(_) => eprintln!("AgentTerm shutdown: daemon stop failed"),
             }
         });
+}
+
+fn stop_desktop_work(app: &tauri::AppHandle) -> Result<(), String> {
+    let update_mgr = app.state::<updates::UpdateManager>();
+    let sessions = app.state::<sessions::SessionManager>();
+    let tasks = app.state::<task_commands::TaskLedgerState>();
+    let scheduler = app.state::<scheduled_tasks::Scheduler>();
+    if let Err(error) = update_mgr.capture_exit_recovery_if_needed(&sessions, &tasks, &scheduler) {
+        eprintln!("AgentTerm could not save exit session recovery: {error}");
+    }
+    sessions.stop_all()?;
+    if let Err(error) = update_mgr.enrich_recovery_cli_sessions(&sessions) {
+        eprintln!("AgentTerm could not enrich session recovery ids: {error}");
+    }
+    tasks.stop_controlled_dispatches(std::time::Duration::from_secs(5))?;
+    // Wait for cancellation and persistence before releasing the sidecar.
+    scheduler.shutdown(std::time::Duration::from_secs(10))?;
+    if let Some(ticker_stop) = app.try_state::<SchedulerTickerStop>() {
+        ticker_stop.stop();
+    }
+    Ok(())
 }
 
 #[cfg(test)]

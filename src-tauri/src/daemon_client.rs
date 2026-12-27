@@ -1,5 +1,5 @@
 use std::io::{Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -648,12 +648,24 @@ pub fn ensure_running() -> Result<DaemonStatus, String> {
 }
 
 pub fn stop() -> Result<(), String> {
-    let mut stream =
-        TcpStream::connect(address()?).map_err(|error| format!("无法连接 agenttermd：{error}"))?;
-    let body = serde_json::to_vec(&serde_json::json!({ "jsonrpc": "2.0", "id": "desktop-stop", "method": "daemon/stop", "params": null })).map_err(|error| error.to_string())?;
-    write!(stream, "POST /rpc HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", token()?, body.len()).map_err(|error| error.to_string())?;
-    stream.write_all(&body).map_err(|error| error.to_string())?;
-    let _ = stream.shutdown(Shutdown::Both);
+    let response: RpcResponse = http_json(
+        "POST",
+        "/rpc",
+        Some(&serde_json::json!({
+            "jsonrpc": "2.0", "id": "desktop-stop", "method": "daemon/stop", "params": null
+        })),
+    )?;
+    confirm_stop(response)
+}
+
+fn confirm_stop(response: RpcResponse) -> Result<(), String> {
+    if response.jsonrpc != "2.0"
+        || response.id != "desktop-stop"
+        || response.error.is_some()
+        || response.result != Some(protocol::RpcResult::Empty.into_value())
+    {
+        return Err("agenttermd 未确认停止请求".to_string());
+    }
     Ok(())
 }
 
@@ -1065,6 +1077,19 @@ mod golden_contract_tests {
         subscription.shutdown();
         assert!(subscription.stop.load(Ordering::SeqCst));
         assert!(subscription.thread.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn stop_requires_a_matching_success_response() {
+        use agentterm_core::protocol::{RpcResult, ok_response};
+
+        let mut response = ok_response("desktop-stop".into(), RpcResult::Empty);
+        assert!(super::confirm_stop(response.clone()).is_ok());
+        response.id = "another-request".into();
+        assert!(super::confirm_stop(response.clone()).is_err());
+        response.id = "desktop-stop".into();
+        response.result = None;
+        assert!(super::confirm_stop(response).is_err());
     }
 
     #[test]

@@ -143,7 +143,7 @@ jobs:
               let desktop = Process()
               desktop.executableURL = URL(fileURLWithPath: CommandLine.arguments[1])
               desktop.standardOutput = FileHandle.nullDevice
-              desktop.standardError = FileHandle.nullDevice
+              desktop.standardError = FileHandle.standardError
               let start = ProcessInfo.processInfo.systemUptime
               try desktop.run()
               defer { if desktop.isRunning { desktop.terminate() } }
@@ -195,7 +195,9 @@ jobs:
           swiftc -parse-as-library "$RUNNER_TEMP/agentterm-window.swift" -o "$RUNNER_TEMP/agentterm-window"
           AGENTTERM_DAEMON_DATA_DIR=$(mktemp -d "$RUNNER_TEMP/agentterm-desktop.XXXXXX")
           trap 'if test -s "$AGENTTERM_DAEMON_DATA_DIR/daemon/endpoint"; then "$daemon" --stop || true; fi; hdiutil detach "$mount_dir"' EXIT
-          "$RUNNER_TEMP/agentterm-window" "$app/Contents/MacOS/$executable" &
+          # Only emit fixed lifecycle markers. Never log raw desktop stderr.
+          "$RUNNER_TEMP/agentterm-window" "$app/Contents/MacOS/$executable" \
+            2> >(awk '/^AgentTerm shutdown: (requested|final exit|work cleanup failed|daemon acknowledged|daemon stop failed)$/ && ++n <= 6 { print; fflush() }') &
           probe=$!
           child_pid=
           for attempt in {1..150}; do
@@ -224,6 +226,7 @@ jobs:
             fi
             sleep 0.2
           done
+          ps -p "$child_pid" -o pid=,ppid=,state=,etime= || true
           echo 'Bundled daemon survived normal desktop quit' >&2
           exit 1
 
