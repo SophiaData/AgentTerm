@@ -342,6 +342,9 @@ pub fn run() {
                 app.state::<daemon_client::DaemonBoardSubscription>()
                     .shutdown();
                 app.state::<schedule_mcp::ScheduleMcp>().cleanup();
+                if let Err(error) = daemon_client::stop() {
+                    eprintln!("Unable to stop agenttermd on desktop exit: {error}");
+                }
             }
         });
 }

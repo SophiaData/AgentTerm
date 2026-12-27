@@ -120,12 +120,111 @@ jobs:
             kill -0 "$child"
             if test -s "$AGENTTERM_DAEMON_DATA_DIR/daemon/endpoint" && "$daemon" --stop; then
               wait "$child"
+              smoke_stopped=yes
+              trap 'hdiutil detach "$mount_dir"' EXIT
+              break
+            fi
+            sleep 0.2
+          done
+          if ! test "${smoke_stopped:-no}" = yes; then
+            echo 'Bundled daemon failed to respond to the stop RPC' >&2
+            exit 1
+          fi
+
+          # The GUI must start its own sidecar and follow the normal native quit path.
+          cat > "$RUNNER_TEMP/agentterm-window.swift" <<'SWIFT'
+          import AppKit
+          import CoreGraphics
+          import Foundation
+
+          @main
+          struct DesktopAcceptance {
+            static func main() throws {
+              let desktop = Process()
+              desktop.executableURL = URL(fileURLWithPath: CommandLine.arguments[1])
+              desktop.standardOutput = FileHandle.nullDevice
+              desktop.standardError = FileHandle.nullDevice
+              let start = ProcessInfo.processInfo.systemUptime
+              try desktop.run()
+              defer { if desktop.isRunning { desktop.terminate() } }
+              let pid = desktop.processIdentifier
+              var ready = false
+              for _ in 0..<150 {
+                guard desktop.isRunning else { throw Failure.earlyExit }
+                let visible = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID)
+                  as? [[String: Any]] ?? []
+                if visible.contains(where: { item in
+                  guard item[kCGWindowOwnerPID as String] as? Int32 == pid,
+                        item[kCGWindowLayer as String] as? Int == 0,
+                        let bounds = item[kCGWindowBounds as String] as? [String: Any],
+                        let width = bounds["Width"] as? Double,
+                        let height = bounds["Height"] as? Double else { return false }
+                  return width >= 640 && height >= 420
+                }) {
+                  ready = true
+                  break
+                }
+                Thread.sleep(forTimeInterval: 0.2)
+              }
+              guard ready else { throw Failure.noWindow }
+              let elapsed = ProcessInfo.processInfo.systemUptime - start
+              print("AgentTerm native window appeared after \(Int(elapsed * 1000)) ms")
+              Thread.sleep(forTimeInterval: 4)
+              guard let instance = NSRunningApplication(processIdentifier: pid) else {
+                throw Failure.earlyExit
+              }
+              let sample = Process()
+              sample.executableURL = URL(fileURLWithPath: "/bin/ps")
+              sample.arguments = ["-p", String(pid), "-o", "pid=,rss=,%cpu="]
+              try sample.run()
+              sample.waitUntilExit()
+              guard sample.terminationStatus == 0 else { throw Failure.earlyExit }
+              guard instance.terminate() else { throw Failure.quitRejected }
+              for _ in 0..<150 {
+                if !desktop.isRunning { break }
+                Thread.sleep(forTimeInterval: 0.2)
+              }
+              guard !desktop.isRunning, desktop.terminationStatus == 0 else {
+                throw Failure.quitFailed
+              }
+              print("AgentTerm desktop exited normally")
+            }
+            enum Failure: Error { case earlyExit, noWindow, quitRejected, quitFailed }
+          }
+          SWIFT
+          swiftc -parse-as-library "$RUNNER_TEMP/agentterm-window.swift" -o "$RUNNER_TEMP/agentterm-window"
+          AGENTTERM_DAEMON_DATA_DIR=$(mktemp -d "$RUNNER_TEMP/agentterm-desktop.XXXXXX")
+          trap 'if test -s "$AGENTTERM_DAEMON_DATA_DIR/daemon/endpoint"; then "$daemon" --stop || true; fi; hdiutil detach "$mount_dir"' EXIT
+          "$RUNNER_TEMP/agentterm-window" "$app/Contents/MacOS/$executable" &
+          probe=$!
+          child_pid=
+          for attempt in {1..150}; do
+            kill -0 "$probe"
+            if test -s "$AGENTTERM_DAEMON_DATA_DIR/daemon/endpoint"; then
+              port=$(cat "$AGENTTERM_DAEMON_DATA_DIR/daemon/endpoint")
+              case "$port" in ''|*[!0-9]*) exit 1;; esac
+              if child_pid=$(lsof -nP -t -iTCP:"$port" -sTCP:LISTEN); then
+                test -n "$child_pid"
+                daemon_name=$(ps -p "$child_pid" -o comm=)
+                test "$(basename "$daemon_name")" = agenttermd
+                echo 'Desktop started its bundled daemon. PID, RSS (KiB), CPU (%):'
+                ps -p "$child_pid" -o pid=,rss=,%cpu=
+                break
+              fi
+            fi
+            sleep 0.2
+          done
+          test -n "$child_pid"
+          wait "$probe"
+          for attempt in {1..50}; do
+            if ! kill -0 "$child_pid" 2>/dev/null; then
+              echo 'No surviving bundled daemon after native desktop exit'
               trap 'hdiutil detach "$mount_dir"' EXIT
               exit 0
             fi
             sleep 0.2
           done
-          echo 'Bundled daemon failed to respond to the stop RPC' >&2
+          echo 'Bundled daemon survived normal desktop quit' >&2
           exit 1
 
       - name: Package Windows desktop npm artifact

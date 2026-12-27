@@ -79,4 +79,7 @@
 - 本轮负责只读复核的限长 Git 证据、脚本执行标识与 macOS 打包配置回归。52059920982 已挂载 DMG，包内容校验阶段失败，将显式绑定 Tauri 合并配置重试。
 - `02976a6` 质量检查 52062493730 和 Windows 打包 52062911631 成功。Windows 隔离项目基线 ffa64511 → b1050a9cc0dcc04e98bb13e2400d40411bd9b5bb，只新增 result.txt 一行，verify.py blob d8af9034 未变，python verify.py 退出 0，Codex 独立复核通过，git-checkpoint-v1 已登记。运行尾号 b6039a11 于 37 秒进入 REVIEW_APPROVED_AWAITING_HUMAN，任务 InReview、人审标记 0。
 - 重启旧实例实测上一次人工阻塞误变 ORPHAN_RECOVERED。修正租约重启时的处理并回归测试新旧 epoch。PRD 其他场景、人工交付和 macOS 真机仍需验证。
-- 当前仍不得宣称完整产品目标完成。
+- `49271e2` [质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52065542298)、[Windows x64](https://github.com/SophiaData/AgentTerm/actions/runs/52065972113)、[macOS ARM64](https://github.com/SophiaData/AgentTerm/actions/runs/52066996768) 已通过。最终 DMG 挂载后验证主程序与 daemon 可执行权限、ARM64 架构、控制面启动及停止。本地 Windows 包跨候选恢复运行 b6039a11，读到账本原 SHA、验收退出 0 和人审标记 0。界面已展示同一完整 SHA、退出码、检查器、对应分支和可用的人工终审按钮。
+- Windows 本次候选主窗句柄首次出现 304 ms，原生控件可用 5316 ms。空闲工作集主进程 30.1 MiB、daemon 8.1 MiB、WebView2 合计 375.6 MiB。正常退出后跟踪的 9 个进程全部退出。
+- 本轮负责同一提交的原生菜单退出清理、最终 DMG 原生窗口检查及发布配置断言。仍待完整 macOS 桌面交互、资源预算和人工终审。
+- 完整 PRD 仍需按里程碑逐项收口。
