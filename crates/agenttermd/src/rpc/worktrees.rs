@@ -124,7 +124,7 @@ pub(super) fn canonical_project_root(raw: &str) -> Result<std::path::PathBuf, Rp
     }
     let canonical =
         fs::canonicalize(path).map_err(|_| invalid_params("任务项目目录不存在或无法访问"))?;
-    if canonical != path || !canonical.is_dir() {
+    if !same_windows_path(&canonical, path) || !canonical.is_dir() {
         return Err(invalid_params(
             "任务项目路径必须是无符号链接或 reparse point 的目录",
         ));
@@ -168,10 +168,55 @@ pub(super) fn canonical_worktree_path(raw: &str) -> Result<std::path::PathBuf, R
     }
     let canonical =
         fs::canonicalize(path).map_err(|_| invalid_params("Worktree 路径不存在或无法访问"))?;
-    if canonical != path || !canonical.is_dir() {
+    if !same_windows_path(&canonical, path) || !canonical.is_dir() {
         return Err(invalid_params(
             "Worktree 路径必须是无符号链接或 reparse point 的目录",
         ));
     }
     Ok(canonical)
+}
+
+fn same_windows_path(canonical: &Path, requested: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let canonical = canonical.to_string_lossy();
+        let requested = requested.to_string_lossy();
+        return canonical
+            .trim_start_matches(r#"\\?\"#)
+            .trim_end_matches(['\\', '/'])
+            .eq_ignore_ascii_case(
+                requested
+                    .trim_start_matches(r#"\\?\"#)
+                    .trim_end_matches(['\\', '/']),
+            );
+    }
+    #[cfg(not(windows))]
+    {
+        canonical == requested
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_windows_path;
+    use std::path::Path;
+
+    #[test]
+    fn accepts_the_same_directory_with_windows_canonical_prefix_and_case() {
+        #[cfg(windows)]
+        {
+            assert!(same_windows_path(
+                Path::new(r#"\\?\C:\AgentTerm\Project\"#),
+                Path::new(r#"c:\agentterm\project"#),
+            ));
+        }
+    }
+
+    #[test]
+    fn rejects_different_directories() {
+        assert!(!same_windows_path(
+            Path::new(r#"C:\AgentTerm\ProjectA"#),
+            Path::new(r#"C:\AgentTerm\ProjectB"#),
+        ));
+    }
 }
