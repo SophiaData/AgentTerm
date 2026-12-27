@@ -123,6 +123,7 @@ pub enum RpcResult {
     Sessions(Vec<SessionSnapshot>),
     Hosts(Vec<Host>),
     MobilePairing(String),
+    MobileEndpoint(Option<String>),
     Approval(ApprovalResponse),
     Approvals(Vec<ApprovalRequest>),
     ApprovalResponses(Vec<ApprovalResponse>),

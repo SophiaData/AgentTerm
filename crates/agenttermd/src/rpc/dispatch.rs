@@ -110,6 +110,10 @@ pub fn handle_with_board(
         "host/forget" => forget_host(&request.params, state),
         "mobile/pairingCreate" => create_mobile_pairing(state),
         "mobile/pairingRevoke" => revoke_mobile_pairing(state),
+        "mobile/endpoint" => state
+            .lock()
+            .map(|guard| RpcResult::MobileEndpoint(guard.mobile_endpoint.clone()))
+            .map_err(lock_error),
         "acp/permissionRespond" => respond_permission(&request.params, state),
         "acp/permissionSync" => sync_permission(&request.params, state),
         "acp/permissionClear" => clear_permission(&request.params, state),

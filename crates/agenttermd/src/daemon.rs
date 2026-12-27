@@ -27,6 +27,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let token = storage::random_token().map_err(|error| error.to_string())?;
     let daemon_id = storage::daemon_id(&token);
     let (_instance, board) = acquire_instance_and_board(&lock_path, &board_directory, &daemon_id)?;
+    let mobile = MobileListener::from_env()?;
     storage::write_token(&token_path, &token).map_err(|error| error.to_string())?;
     let listener = TcpListener::bind((options.bind.as_str(), options.port))
         .map_err(|error| format!("无法监听控制面：{error}"))?;
@@ -45,6 +46,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     // `stopping` is an in-memory lifecycle flag. A clean stop must not make
     // the next explicitly started daemon exit immediately after loading JSON.
     saved.stopping = false;
+    saved.mobile_endpoint = mobile.as_ref().map(|listener| listener.endpoint.clone());
     *state.lock().map_err(|_| "控制面状态不可用".to_string())? = saved;
     eprintln!("agenttermd listening on {address}");
     serve(
@@ -54,6 +56,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         state,
         board,
         options.max_connections,
+        mobile,
     )
 }
 
@@ -86,6 +89,189 @@ fn acquire_instance_and_board(
         .with_main_ledger_path(ledger_directory.join("agentterm-main-task-ledger.log")),
     );
     Ok((instance, board))
+}
+
+struct MobileListener {
+    listener: TcpListener,
+    config: Arc<rustls::ServerConfig>,
+    endpoint: String,
+    assets: Arc<std::collections::HashMap<String, MobileAsset>>,
+}
+
+struct MobileAsset {
+    content_type: &'static str,
+    bytes: Vec<u8>,
+}
+
+fn load_mobile_assets(
+    root: &std::path::Path,
+) -> Result<std::collections::HashMap<String, MobileAsset>, String> {
+    let mut files = std::collections::HashMap::new();
+    let mut remaining = 16 * 1024 * 1024;
+    let index =
+        std::fs::symlink_metadata(root.join("index.html")).map_err(|_| "移动审批页面缺失")?;
+    if !index.is_file() || index.len() > 64 * 1024 {
+        return Err("移动审批首页无效".into());
+    }
+    let bytes = std::fs::read(root.join("index.html")).map_err(|_| "无法读取移动审批首页")?;
+    remaining -= bytes.len();
+    files.insert(
+        "/".into(),
+        MobileAsset {
+            content_type: "text/html; charset=utf-8",
+            bytes,
+        },
+    );
+    let directory = root.join("assets");
+    if !directory.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return Err("移动审批静态资源目录无效".into());
+    }
+    for entry in std::fs::read_dir(directory).map_err(|_| "无法读取移动审批资源目录")? {
+        let entry = entry.map_err(|_| "无法读取移动审批资源")?;
+        let meta = entry
+            .path()
+            .symlink_metadata()
+            .map_err(|_| "无法读取移动审批资源属性")?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| "移动审批资源名称无效")?;
+        let content_type = match entry.path().extension().and_then(|ext| ext.to_str()) {
+            Some("js") => "text/javascript; charset=utf-8",
+            Some("css") => "text/css; charset=utf-8",
+            Some("woff2") => "font/woff2",
+            _ => continue,
+        };
+        if !meta.is_file()
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+            || files.len() >= 64
+            || meta.len() > remaining as u64
+        {
+            return Err("移动审批静态资源超限或无效".into());
+        }
+        let bytes = std::fs::read(entry.path()).map_err(|_| "无法读取移动审批资源")?;
+        remaining = remaining
+            .checked_sub(bytes.len())
+            .ok_or("移动审批静态资源超限")?;
+        files.insert(
+            format!("/assets/{name}"),
+            MobileAsset {
+                content_type,
+                bytes,
+            },
+        );
+    }
+    if files.len() < 2 {
+        return Err("移动审批缺少前端构建资源".into());
+    }
+    Ok(files)
+}
+
+impl MobileListener {
+    fn from_env() -> Result<Option<Self>, String> {
+        let Some(bind) = std::env::var_os("AGENTTERM_MOBILE_BIND") else {
+            return Ok(None);
+        };
+        let bind = bind.into_string().map_err(|_| "移动审批监听地址无效")?;
+        let bind: std::net::SocketAddr = bind.parse().map_err(|_| "移动审批监听地址无效")?;
+        let endpoint = std::env::var("AGENTTERM_MOBILE_ENDPOINT")
+            .map_err(|_| "移动审批需要配置 HTTPS 地址")?;
+        let url = url::Url::parse(&endpoint).map_err(|_| "移动审批 HTTPS 地址无效")?;
+        if url.scheme() != "https"
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.path() != "/"
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || url.port_or_known_default() != Some(bind.port())
+            || bind.port() == 0
+        {
+            return Err("移动审批需要与监听端口一致的 HTTPS origin".into());
+        }
+        let certificate_path =
+            std::env::var_os("AGENTTERM_MOBILE_CERT").ok_or("移动审批需要配置证书路径")?;
+        let private_key_path =
+            std::env::var_os("AGENTTERM_MOBILE_KEY").ok_or("移动审批需要配置私钥路径")?;
+        let certificate =
+            std::fs::File::open(certificate_path).map_err(|_| "无法读取移动审批证书")?;
+        let certificates = rustls_pemfile::certs(&mut io::BufReader::new(certificate))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "移动审批证书格式无效")?;
+        let private_key =
+            std::fs::File::open(private_key_path).map_err(|_| "无法读取移动审批私钥")?;
+        let key = rustls_pemfile::private_key(&mut io::BufReader::new(private_key))
+            .map_err(|_| "移动审批私钥格式无效")?
+            .ok_or("移动审批缺少有效私钥")?;
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(certificates, key)
+            .map_err(|_| "移动审批证书与私钥不匹配")?;
+        let assets_path =
+            std::env::var_os("AGENTTERM_MOBILE_ASSETS").ok_or("移动审批需要配置前端构建目录")?;
+        let assets = load_mobile_assets(std::path::Path::new(&assets_path))?;
+        let listener = TcpListener::bind(bind).map_err(|_| "无法监听移动审批 HTTPS 地址")?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|_| "无法设置移动审批监听模式")?;
+        Ok(Some(Self {
+            listener,
+            config: Arc::new(config),
+            endpoint: url.origin().ascii_serialization(),
+            assets: Arc::new(assets),
+        }))
+    }
+
+    fn accept(
+        &self,
+        state: &SharedState,
+        active: &Arc<std::sync::atomic::AtomicUsize>,
+        max_connections: usize,
+    ) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+        let (stream, _) = match self.listener.accept() {
+            Ok(connection) => connection,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+            Err(_) => return Err("移动审批监听失败".into()),
+        };
+        if active.fetch_add(1, Ordering::AcqRel) >= max_connections {
+            active.fetch_sub(1, Ordering::AcqRel);
+            return Ok(());
+        }
+        let state = Arc::clone(state);
+        let active = Arc::clone(active);
+        let config = Arc::clone(&self.config);
+        let assets = Arc::clone(&self.assets);
+        thread::spawn(move || {
+            let result = (|| -> Result<(), String> {
+                stream
+                    .set_nonblocking(false)
+                    .map_err(|_| "无法设置移动审批连接")?;
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .map_err(|_| "无法设置移动审批读取时限")?;
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(5)))
+                    .map_err(|_| "无法设置移动审批写入时限")?;
+                let connection = rustls::ServerConnection::new(config)
+                    .map_err(|_| "无法建立移动审批 TLS 会话")?;
+                let mut tls = rustls::StreamOwned::new(connection, stream);
+                handle_http_connection(&mut tls, None, Some(&assets), &state)?;
+                tls.conn.send_close_notify();
+                tls.flush().map_err(|_| "移动审批连接已断开".to_string())
+            })();
+            if result.is_err() {
+                eprintln!("移动审批 HTTPS 连接结束或失败");
+            }
+            if let Err(error) = storage::save_state(&state) {
+                eprintln!("agenttermd state persistence failed: {error}");
+            }
+            active.fetch_sub(1, Ordering::AcqRel);
+        });
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -158,12 +344,20 @@ fn serve(
     state: SharedState,
     board: Arc<BoardService>,
     max_connections: usize,
+    mobile: Option<MobileListener>,
 ) -> Result<(), String> {
     let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mobile_active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     loop {
         if rpc::stopping(&state) {
             board.shutdown();
             return Ok(());
+        }
+        if let Some(mobile) = &mobile
+            && let Err(error) = mobile.accept(&state, &mobile_active, max_connections.min(8))
+        {
+            board.shutdown();
+            return Err(error);
         }
         match listener.accept() {
             Ok((stream, _)) => {
@@ -224,18 +418,49 @@ fn handle_connection(
     {
         return handle_websocket(stream, token, daemon_id, state, board);
     }
+    handle_http_connection(stream, Some((token, daemon_id, board)), None, state)
+}
+
+fn handle_http_connection(
+    mut stream: impl Read + Write,
+    local: Option<(&str, &str, &BoardService)>,
+    mobile_assets: Option<&std::collections::HashMap<String, MobileAsset>>,
+    state: &SharedState,
+) -> Result<(), String> {
     let request = read_http_request(&mut stream).map_err(|error| error.to_string())?;
+    if let Some(assets) = mobile_assets
+        && request.method == "GET"
+    {
+        let path = request.path.split('?').next().unwrap_or_default();
+        if let Some(asset) = assets.get(path) {
+            return HttpResponse {
+                status: 200,
+                content_type: asset.content_type,
+                body: asset.bytes.clone(),
+            }
+            .write_to(stream, None);
+        }
+        return write_http_error(stream, 404, "移动审批资源不存在");
+    }
     if request.method == "OPTIONS" && request.path == "/rpc" {
+        if mobile_assets.is_some() {
+            return write_http_error(stream, 403, "移动审批仅支持同源请求");
+        }
         return write_preflight(stream, request.origin.as_deref());
     }
-    if request.method == "GET" && request.path == "/identity" {
+    if let Some((_, daemon_id, _)) = local
+        && request.method == "GET"
+        && request.path == "/identity"
+    {
         // The daemon identifier is a short digest derived from the token. It
         // lets the CLI verify that the listener still belongs to its paired
         // daemon before sending the Bearer credential to that port.
         return HttpResponse::json(200, serde_json::json!({ "daemonId": daemon_id }))
             .write_to(stream, request.origin.as_deref());
     }
-    let administrator = request.authorization.as_deref() == Some(&format!("Bearer {token}"));
+    let administrator = local.is_some_and(|(token, _, _)| {
+        request.authorization.as_deref() == Some(&format!("Bearer {token}"))
+    });
     let mobile_digest = request.authorization.as_deref().and_then(|header| {
         if administrator {
             return None;
@@ -258,8 +483,8 @@ fn handle_connection(
     if mobile && (request.path != "/rpc" || request.method != "POST") {
         return write_http_error(stream, 403, "移动配对仅用于审批");
     }
-    let response = match request.path.as_str() {
-        "/healthz" => {
+    let response = match (request.path.as_str(), local) {
+        ("/healthz", Some((_, daemon_id, _))) => {
             // Self-describing status: the desktop shell reads the protocol
             // version and feature list here to surface an old daemon instead
             // of silently degrading the read filters it does not implement.
@@ -274,8 +499,10 @@ fn handle_connection(
                 }),
             )
         }
-        "/capabilities" => HttpResponse::json(200, rpc::capabilities(daemon_id.to_string())),
-        "/rpc" if request.method == "POST" => {
+        ("/capabilities", Some((_, daemon_id, _))) => {
+            HttpResponse::json(200, rpc::capabilities(daemon_id.to_string()))
+        }
+        ("/rpc", _) if request.method == "POST" => {
             if request.body.len() > MAX_RPC_BYTES {
                 return write_http_error(stream, 413, "请求超过上限");
             }
@@ -301,8 +528,10 @@ fn handle_connection(
             }
             let result = if let Some(digest) = mobile_digest {
                 rpc::handle_mobile_request(parsed, state, digest)
-            } else {
+            } else if let Some((_, daemon_id, board)) = local {
                 rpc::handle_with_board(parsed, state, Some(board), daemon_id)
+            } else {
+                return write_http_error(stream, 403, "移动配对仅用于审批");
             };
             HttpResponse::json(200, result)
         }
@@ -436,7 +665,7 @@ struct HttpRequest {
     origin: Option<String>,
 }
 
-fn read_http_request(stream: &mut TcpStream) -> io::Result<HttpRequest> {
+fn read_http_request(stream: &mut impl Read) -> io::Result<HttpRequest> {
     let mut bytes = Vec::with_capacity(4096);
     let mut chunk = [0_u8; 4096];
     let header_end;
@@ -513,7 +742,7 @@ impl HttpResponse {
             content_type: "application/json",
         }
     }
-    fn write_to(self, mut stream: TcpStream, origin: Option<&str>) -> Result<(), String> {
+    fn write_to(self, mut stream: impl Write, origin: Option<&str>) -> Result<(), String> {
         let reason = match self.status {
             200 => "OK",
             401 => "Unauthorized",
@@ -526,14 +755,14 @@ impl HttpResponse {
         let cors = allowed_origin(origin)
             .map(|value| format!("Access-Control-Allow-Origin: {value}\r\nVary: Origin\r\n"))
             .unwrap_or_default();
-        write!(stream, "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{cors}Connection: close\r\n\r\n", self.status, self.content_type, self.body.len()).map_err(|error| error.to_string())?;
+        write!(stream, "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'\r\n{cors}Connection: close\r\n\r\n", self.status, self.content_type, self.body.len()).map_err(|error| error.to_string())?;
         stream
             .write_all(&self.body)
             .map_err(|error| error.to_string())
     }
 }
 
-fn write_http_error(stream: TcpStream, status: u16, message: &str) -> Result<(), String> {
+fn write_http_error(stream: impl Write, status: u16, message: &str) -> Result<(), String> {
     HttpResponse::json(status, serde_json::json!({ "error": message })).write_to(stream, None)
 }
 
@@ -550,7 +779,7 @@ fn allowed_origin(origin: Option<&str>) -> Option<&str> {
     }
 }
 
-fn write_preflight(mut stream: TcpStream, origin: Option<&str>) -> Result<(), String> {
+fn write_preflight(mut stream: impl Write, origin: Option<&str>) -> Result<(), String> {
     let Some(origin) = allowed_origin(origin) else {
         return write_http_error(stream, 403, "Origin 未获允许");
     };
@@ -596,7 +825,7 @@ mod tests {
     use crate::rpc::{self, BoardService};
     use agentterm_core::repository::BoardTask;
     use std::fs;
-    use std::io::{Read, Write};
+    use std::io::{self, Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::sync::Arc;
     use std::thread;
@@ -864,6 +1093,53 @@ mod tests {
             digest,
         );
         assert_eq!(after_revoke.error.unwrap().code, "PAIRING_REQUIRED");
+    }
+
+    #[test]
+    fn mobile_listener_serves_only_preloaded_assets_and_scoped_rpc() {
+        use super::{MobileAsset, handle_http_connection};
+        let state = rpc::new_state();
+        let assets = std::collections::HashMap::from([(
+            "/".to_string(),
+            MobileAsset {
+                content_type: "text/html",
+                bytes: b"mobile fixture".to_vec(),
+            },
+        )]);
+        let exchange = |request: &[u8]| {
+            struct Exchange<'a> {
+                request: io::Cursor<&'a [u8]>,
+                response: Vec<u8>,
+            }
+            impl Read for Exchange<'_> {
+                fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+                    self.request.read(bytes)
+                }
+            }
+            impl Write for Exchange<'_> {
+                fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                    self.response.write(bytes)
+                }
+                fn flush(&mut self) -> io::Result<()> {
+                    Ok(())
+                }
+            }
+            let mut stream = Exchange {
+                request: io::Cursor::new(request),
+                response: Vec::new(),
+            };
+            handle_http_connection(&mut stream, None, Some(&assets), &state).unwrap();
+            String::from_utf8(stream.response).unwrap()
+        };
+        let index = exchange(b"GET /?mobile=1 HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert!(index.starts_with("HTTP/1.1 200"));
+        assert!(index.ends_with("mobile fixture"));
+        let unknown = exchange(b"GET /identity HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert!(unknown.starts_with("HTTP/1.1 404"));
+        let body = r#"{"jsonrpc":"2.0","id":"fixture","method":"daemon/stop","params":null}"#;
+        let denied = exchange(format!("POST /rpc HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer administrator-fixture\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
+        assert!(denied.starts_with("HTTP/1.1 401"));
+        assert!(!rpc::stopping(&state));
     }
 
     #[test]

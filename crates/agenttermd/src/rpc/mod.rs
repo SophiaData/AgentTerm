@@ -56,6 +56,8 @@ pub struct ControlState {
     pub hosts: Vec<Host>,
     #[serde(skip)]
     pub mobile_pairing: Option<([u8; 32], std::time::Instant)>,
+    #[serde(skip)]
+    pub mobile_endpoint: Option<String>,
     pub revision: u64,
     pub stopping: bool,
 }
