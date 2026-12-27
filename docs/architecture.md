@@ -72,7 +72,9 @@ DSH 作为普通工具的 ACP 会话接入，以及既有终端、任务记录�
 | `agentterm-core` / `agenttermd`（workspace crate）        | 共享协议、per-user daemon 与受控 CLI | 将领域模型、限额、RPC/审批契约与同步 loopback 控制面集中管理；daemon 不依赖 Tauri/UI | Phase 2 / 4a    |
 | `rusqlite` 0.32.1 (`bundled`)                             | SQLite WAL repository                | 共享事务存储、一次性迁移、外键和 busy timeout；不引入 Tokio/Axum                     | Phase 3         |
 
-本机管理控制面仅监听回环地址。Host 登记凭据仅保留在运行时内存，JSON 快照保存地址、名称和传输类型，连接探测使用受 Bearer 保护的 `/healthz`。移动审批和远程 runtime 配对均由用户显式创建，有效期 15 分钟，仅保留摘要，撤销和重启后失效。移动审批仅授权查询和回复审批，回复必须绑定当前版本。远程 HTTPS listener 另有独立 RPC allowlist，拒绝管理、派发、Host 管理和审批写入操作。
+本机管理控制面仅监听回环地址。Host 配对凭据仅在内存保留，JSON 快照记录名称、地址与传输类型。移动审批与远程任务分别配对，授权摘要 15 分钟过期，重新配对、撤销与重启使旧授权失效。移动回复绑定当前审批版本。
+
+远程 HTTPS 仅允许 `remote/status` 与 `remote/start`。运行机在队列锁内校验配对、入队序号、任务、派发参数、独立 Worktree 和 Git 基线。本机预览和确认完成后，控制机只能以该运行 ID 启动一次。运行机先消费授权，再复用工作流准入、单主任务账本、运行记录与人工交付门禁。断线后通过运行 ID 核实 SQLite 状态，结果未知时禁止自动重放。
 
 移动审批可显式启用独立同步 HTTPS listener（`rustls` 0.23.46、`rustls-pemfile` 2.2.0，ring provider，无 Tokio/Axum），与本机管理控制面使用独立连接额度。启动参数由环境变量提供，详见[移动 HTTPS 开发验收](development.md#移动-https-开发验收)。外部 HTTPS 只提供启动时预读的前端资源及受限移动审批 RPC，拒绝管理操作。真实远程 runtime 和完整跨设备功能仍以 PRD 验收为准。
 

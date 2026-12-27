@@ -106,18 +106,34 @@ def main():
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         local_endpoint = None
         admin = None
+        controller = None
+        controller_endpoint = None
+        controller_session = None
         try:
-            runtime = root / "data" / "daemon"
-            deadline = time.monotonic() + 20
-            while time.monotonic() < deadline:
-                assert process.poll() is None, "daemon exited during startup"
-                if (runtime / "endpoint").is_file() and (runtime / "session.token").is_file():
-                    break
-                time.sleep(0.1)
-            else:
+            def await_endpoint(child, data):
+                runtime = data / "daemon"
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline:
+                    assert child.poll() is None, "daemon exited during startup"
+                    if (runtime / "endpoint").is_file() and (runtime / "session.token").is_file():
+                        endpoint = (runtime / "endpoint").read_text().strip()
+                        authorization = (runtime / "session.token").read_text().strip()
+                        if endpoint and authorization:
+                            return "http://127.0.0.1:" + endpoint, authorization
+                    time.sleep(0.1)
                 raise AssertionError("daemon endpoint unavailable")
-            local_endpoint = "http://127.0.0.1:" + (runtime / "endpoint").read_text().strip()
-            admin = (runtime / "session.token").read_text().strip()
+
+            local_endpoint, admin = await_endpoint(process, root / "data")
+            controller_dir = root / "controller"
+            controller_dir.mkdir()
+            client_env = {key: value for key, value in os.environ.items()
+                          if not key.startswith(("AGENTTERM_REMOTE_", "AGENTTERM_MOBILE_"))}
+            client_env["AGENTTERM_DAEMON_DATA_DIR"] = str(controller_dir)
+            client_env["AGENTTERM_REMOTE_CA"] = str(ca_certificate)
+            controller = subprocess.Popen([str(binary)], env=client_env,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            controller_endpoint, controller_session = await_endpoint(controller, controller_dir)
+            assert controller_endpoint != local_endpoint
             secure_endpoint = environment["AGENTTERM_MOBILE_ENDPOINT"]
             context = ssl.create_default_context(cafile=str(ca_certificate))
 
@@ -141,19 +157,27 @@ def main():
                 return status, json.loads(body)
 
             def local(method, params=None):
-                status, result = rpc(local_endpoint, admin, method, params)
-                assert status == 200 and "error" not in result, (method, result.get("error", {}).get("code"))
+                if method.startswith("host/"):
+                    endpoint, access = controller_endpoint, controller_session
+                else:
+                    endpoint, access = local_endpoint, admin
+                status, result = rpc(endpoint, access, method, params)
+                if status != 200 or "error" in result:
+                    code = result.get("error", {}).get("code", "invalid")
+                    raise AssertionError(f"{method}: {status} {code}")
                 return result["result"].get("value")
 
             assert local("mobile/endpoint") == secure_endpoint
             remote_endpoint = f"https://localhost:{remote_port}"
             remote_pair = local("remote/pairingCreate")
-            local("host/register", {
+            registration = {
                 "id": "remote-fixture", "name": "localhost",
                 "address": f"127.0.0.1:{remote_port}",
                 "transport": "lan", "enabled": True,
                 "pairingToken": remote_pair,
-            })
+            }
+            local("host/register", registration)
+            assert local("host/list")[0].get("pairingToken") is None
             status, remote_health = request(
                 remote_endpoint, "/healthz",
                 remote_pair, tls=context,
@@ -221,11 +245,21 @@ def main():
                     break
                 time.sleep(0.05)
             assert receipt.read_text().splitlines() == [current["runId"]]
+            local("host/forget", host)
+            _, disconnected = rpc(controller_endpoint, controller_session, "host/taskStatus", host)
+            assert disconnected["error"]["code"] == "NOT_FOUND"
+            local("host/register", registration)
             observed = local("host/taskStatus", host)
             assert observed["runId"] == current["runId"] and observed["status"] != "QUEUED"
             assert local("workflow.queue") == []
-            print("HTTPS: reviewed queue entry dispatched once, status reconciled, replay denied")
+            _, isolated = rpc(controller_endpoint, controller_session, "board/snapshot")
+            assert isolated["result"]["value"]["tasks"] == []
+            assert local("board/snapshot")["tasks"][0]["humanApproved"] is False
+            assert receipt.read_text().splitlines() == [current["runId"]]
+            print("HTTPS: two isolated daemons, one admitted worker, reconnect verified, replay denied")
             local("remote/pairingRevoke")
+            _, denied = rpc(controller_endpoint, controller_session, "host/taskStatus", host)
+            assert denied["error"]["code"] == "HOST_AUTH_FAILED"
             status, _ = request(remote_endpoint, "/healthz", remote_pair, tls=context)
             assert status == 401
             status, page = request(secure_endpoint, "/?mobile=1", tls=context)
@@ -267,6 +301,17 @@ def main():
             assert status == 401
             print("Mobile HTTPS: verified TLS, bundled page, scoped approval, receipt and revocation")
         finally:
+            if controller is not None and controller.poll() is None:
+                try:
+                    if controller_endpoint and controller_session:
+                        rpc(controller_endpoint, controller_session, "daemon/stop")
+                        controller.wait(timeout=10)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                finally:
+                    if controller.poll() is None:
+                        controller.terminate()
+                        controller.wait(timeout=10)
             if process.poll() is None and local_endpoint and admin:
                 try:
                     rpc(local_endpoint, admin, "daemon/stop")
@@ -277,6 +322,7 @@ def main():
                 process.terminate()
                 process.wait(timeout=10)
         assert process.returncode == 0, "daemon failed normal shutdown"
+        assert controller.returncode == 0, "controller failed normal shutdown"
 
 
 if __name__ == "__main__":

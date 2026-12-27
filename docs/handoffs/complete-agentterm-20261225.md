@@ -103,4 +103,5 @@
 - `29bc507` [质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52096750589)四项通过，[Windows 包](https://github.com/SophiaData/AgentTerm/actions/runs/52097711373)成功，ZIP 摘要已校验，npm 包 SHA-256 为 `89557ae322b9613232490943dd290245efc3f32ba1ffbb9ba9a6cf0a686e14c6`。显式 CLI 配置目录识别已通过回归。Windows 候选完成原生项目登记、CLI 启停、无实际对话时禁用接续、移动审批配对创建及撤销，托盘退出跟踪的 9 个进程全部结束。窗口图像捕获失败，未验证原生终端许可及完整桌面对话续接。
 - 真实 CLI 协议探针使用合成 Git 项目与既有账号：Claude 两轮均退出 0、返回合成文件同一行且 session ID 一致；Codex 两轮退出 0、第二轮恢复上一轮约定文本且 thread ID 一致。独立配置目录无已登录会话，探针未完成。以上为真实 CLI 原生协议证据，桌面完整续接、运行中追加指令与跨设备仍须实测。
 - `58657e1` 的[质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52129101399)、[Windows 包](https://github.com/SophiaData/AgentTerm/actions/runs/52132156201)和[macOS 包](https://github.com/SophiaData/AgentTerm/actions/runs/52132855598)通过。独立 HTTPS listener 验证 15 分钟配对、Host 连接、停止/建任务越权拒绝与撤销，macOS 已核验包内 daemon、原生窗口、CLI 与 PTY 清理。
-- 本轮接入绑定单条队列与 Git 基线的远程授权、查询、启动、断线核实及双平台 HTTPS 运行夹具。主线程自审，待候选 CI 和打包。受控子进程只用于核实准入与防重放。双设备、真实 CLI 桌面续接、人工终审与其余 PRD 场景仍待实测。
+- `2ba42a1` 的[质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52137912185)四项通过，双平台真实 daemon 通过单进程 HTTPS、队列取消重入、SHA 与附加参数拒绝、受控子进程仅启动一次、状态回查、撤销和审批隔离。桌面断线后核实状态的组件回归通过。
+- 继续用运行端和控制端两个独立数据目录与进程验证重新登记、撤销和任务隔离。主线程自审。独立进程仍共享一台 runner；双物理设备、真实账号桌面交互、人工交付及 PRD 其余场景待实测。
