@@ -135,6 +135,10 @@ def main():
             )
             assert status == 200 and json.loads(remote_health)["status"] == "ok"
             local("host/connect", {"id": "remote-fixture"})
+            status, denied = rpc(remote_endpoint, "remote-fixture-token-1234567890", "daemon/stop")
+            assert status == 403 and process.poll() is None and "error" in denied
+            status, denied = rpc(remote_endpoint, "remote-fixture-token-1234567890", "board/taskCreate", {"task": {}})
+            assert status == 403 and "error" in denied
             status, page = request(secure_endpoint, "/?mobile=1", tls=context)
             assert status == 200 and b'id="root"' in page
             assert page == (assets / "index.html").read_bytes()

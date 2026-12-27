@@ -277,7 +277,7 @@ impl MobileListener {
                 let connection = rustls::ServerConnection::new(config)
                     .map_err(|_| "无法建立移动审批 TLS 会话")?;
                 let mut tls = rustls::StreamOwned::new(connection, stream);
-                handle_http_connection(&mut tls, None, Some(&assets), &state)?;
+                handle_http_connection(&mut tls, None, Some(&assets), &state, false)?;
                 tls.conn.send_close_notify();
                 tls.flush().map_err(|_| "移动审批连接已断开".to_string())
             })();
@@ -375,7 +375,13 @@ impl RemoteListener {
                 let connection = rustls::ServerConnection::new(config)
                     .map_err(|_| "无法建立远程 HTTPS TLS 会话")?;
                 let mut tls = rustls::StreamOwned::new(connection, stream);
-                handle_http_connection(&mut tls, Some((&token, &daemon_id, &board)), None, &state)?;
+                handle_http_connection(
+                    &mut tls,
+                    Some((&token, &daemon_id, &board)),
+                    None,
+                    &state,
+                    true,
+                )?;
                 tls.conn.send_close_notify();
                 tls.flush().map_err(|_| "远程 HTTPS 连接已断开".to_string())
             })();
@@ -547,7 +553,7 @@ fn handle_connection(
     {
         return handle_websocket(stream, token, daemon_id, state, board);
     }
-    handle_http_connection(stream, Some((token, daemon_id, board)), None, state)
+    handle_http_connection(stream, Some((token, daemon_id, board)), None, state, false)
 }
 
 fn handle_http_connection(
@@ -555,6 +561,7 @@ fn handle_http_connection(
     local: Option<(&str, &str, &BoardService)>,
     mobile_assets: Option<&std::collections::HashMap<String, MobileAsset>>,
     state: &SharedState,
+    remote: bool,
 ) -> Result<(), String> {
     let request = read_http_request(&mut stream).map_err(|error| error.to_string())?;
     if let Some(assets) = mobile_assets
@@ -655,6 +662,9 @@ fn handle_http_connection(
             {
                 return write_http_error(stream, 403, "审批必须绑定当前版本");
             }
+            if remote && !remote_method_allowed(&parsed.method) {
+                return write_http_error(stream, 403, "远程配对不允许该控制面操作");
+            }
             let result = if let Some(digest) = mobile_digest {
                 rpc::handle_mobile_request(parsed, state, digest)
             } else if let Some((_, daemon_id, board)) = local {
@@ -667,6 +677,24 @@ fn handle_http_connection(
         _ => HttpResponse::json(404, serde_json::json!({ "error": "not found" })),
     };
     response.write_to(stream, request.origin.as_deref())
+}
+
+fn remote_method_allowed(method: &str) -> bool {
+    matches!(
+        method,
+        "ping"
+            | "hello"
+            | "capabilities"
+            | "session/list"
+            | "session/snapshot"
+            | "board/snapshot"
+            | "board/exportJson"
+            | "workflow/queue"
+            | "workflow/snapshot"
+            | "inbox.snapshot"
+            | "bot_comms.list"
+            | "runtime.status"
+    )
 }
 
 fn handle_websocket(
@@ -965,6 +993,31 @@ mod tests {
     use tungstenite::http::HeaderValue;
     use tungstenite::http::StatusCode;
 
+    #[test]
+    fn remote_allowlist_excludes_mutating_and_shutdown_methods() {
+        for method in [
+            "daemon/stop",
+            "board/taskCreate",
+            "workflow.dispatch",
+            "workflow.enqueue",
+            "host/register",
+            "mobile/pairingCreate",
+            "acp/permissionRespond",
+        ] {
+            assert!(!super::remote_method_allowed(method), "{method} must stay local");
+        }
+        for method in [
+            "ping",
+            "capabilities",
+            "board/snapshot",
+            "board/exportJson",
+            "workflow/queue",
+            "workflow/snapshot",
+        ] {
+            assert!(super::remote_method_allowed(method), "{method} is read-only or controlled");
+        }
+    }
+
     fn temp_root(label: &str) -> std::path::PathBuf {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1260,7 +1313,7 @@ mod tests {
                 request: io::Cursor::new(request),
                 response: Vec::new(),
             };
-            handle_http_connection(&mut stream, None, Some(&assets), &state).unwrap();
+            handle_http_connection(&mut stream, None, Some(&assets), &state, false).unwrap();
             String::from_utf8(stream.response).unwrap()
         };
         let index = exchange(b"GET /?mobile=1 HTTP/1.1\r\nHost: localhost\r\n\r\n");
