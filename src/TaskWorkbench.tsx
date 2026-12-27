@@ -305,9 +305,11 @@ export default function TaskWorkbench({
         void act(
           "create_data_workflow_pack",
           { ...ticket(), pack: { kind, modeling } },
-          kind === "modeling"
-            ? "建模设计、字段、调度和 SQL 草稿已生成并登记为任务产物。"
-            : "只读排障说明、SQL 和证据模板已生成并登记为任务产物。",
+          kind === "readonly_diagnostic"
+            ? "只读排障说明、SQL 和证据模板已生成并登记为任务产物。"
+            : modeling?.migration
+              ? "建模草稿与迁移、切换、回滚方案已登记，等待复核。"
+              : "建模设计、字段、调度和 SQL 草稿已生成并登记为任务产物。",
         ),
       onRunReadonlyQuery: (query: {
         engine: string;

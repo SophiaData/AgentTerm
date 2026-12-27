@@ -17,7 +17,22 @@ export type ModelingInput = {
   schedule: string;
   sourceFilter: string;
   fields: FieldMapping[];
+  migration?: MigrationPlan;
 };
+
+const migrationFields = [
+  ["currentNode", "现有节点（含环境和项目）"],
+  ["candidateNode", "候选节点（含环境和项目）"],
+  ["windowStart", "回填起始日（含）"],
+  ["windowEnd", "回填结束日（不含）"],
+  ["batch", "分批策略及上次成功水位"],
+  ["reconciliation", "核对指标与允许偏差"],
+  ["cutover", "切换窗口、上下游和通过条件"],
+  ["rollback", "回滚触发条件与旧版本恢复点"],
+  ["owner", "回滚负责人"],
+] as const;
+
+type MigrationPlan = Record<(typeof migrationFields)[number][0], string>;
 
 function emptyField(): FieldMapping {
   return {
@@ -55,6 +70,22 @@ export function ModelingDraftForm({
     fields: [emptyField()],
   });
   const [keyText, setKeyText] = useState("");
+  const [migrating, setMigrating] = useState(false);
+  const [plan, setPlan] = useState<MigrationPlan>({
+    currentNode: "",
+    candidateNode: "",
+    windowStart: "",
+    windowEnd: "",
+    batch: "",
+    reconciliation: "",
+    cutover: "",
+    rollback: "",
+    owner: "",
+  });
+  const sameNode =
+    plan.currentNode.trim().toLowerCase() ===
+    plan.candidateNode.trim().toLowerCase();
+  const invalidWindow = plan.windowStart >= plan.windowEnd;
 
   function updateField(index: number, changes: Partial<FieldMapping>) {
     setInput((previous) => ({
@@ -66,6 +97,10 @@ export function ModelingDraftForm({
   }
 
   const ready =
+    (!migrating ||
+      (!sameNode &&
+        !invalidWindow &&
+        migrationFields.every(([key]) => plan[key].trim()))) &&
     textInputs.every(([key]) => input[key].trim()) &&
     keyText.trim() &&
     input.fields.every((field) =>
@@ -187,6 +222,39 @@ export function ModelingDraftForm({
         >
           添加字段
         </button>
+        <label>
+          <input
+            type="checkbox"
+            disabled={busy}
+            checked={migrating}
+            onChange={(event) => setMigrating(event.target.checked)}
+          />
+          附上存量迁移、切换与回滚方案
+        </label>
+        {migrating ? (
+          <fieldset disabled={busy}>
+            <legend>存量迁移 · 仅生成本地方案</legend>
+            {migrationFields.map(([key, label]) => (
+              <label key={key}>
+                {label}
+                <input
+                  type={key.startsWith("window") ? "date" : "text"}
+                  value={plan[key]}
+                  maxLength={512}
+                  onChange={(event) =>
+                    setPlan({ ...plan, [key]: event.target.value })
+                  }
+                />
+              </label>
+            ))}
+            {plan.candidateNode && sameNode ? (
+              <p role="alert">候选节点与现有节点必须不同。</p>
+            ) : null}
+            {plan.windowStart && plan.windowEnd && invalidWindow ? (
+              <p role="alert">回填结束日必须晚于起始日。</p>
+            ) : null}
+          </fieldset>
+        ) : null}
         <button
           type="button"
           className="primary-button"
@@ -194,6 +262,7 @@ export function ModelingDraftForm({
           onClick={() =>
             onSubmit({
               ...input,
+              ...(migrating ? { migration: plan } : {}),
               keyColumns: keyText.split(",").map((value) => value.trim()),
             })
           }
