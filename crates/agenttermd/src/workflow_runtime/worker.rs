@@ -200,6 +200,7 @@ pub(super) fn spawn_reviewer(
         .map_err(|error| error.to_string())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn role_command(
     role: &str,
     directory: &Path,
