@@ -2368,6 +2368,74 @@ mod tests {
         assert_eq!(child.kill_calls, 1);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires the isolated macOS package job with both real CLIs installed"]
+    fn macos_real_cli_pty_start_and_stop() {
+        use std::sync::mpsc;
+        use std::time::Instant;
+
+        let project = PathBuf::from(std::env::var_os("AGENTTERM_CLI_PROBE_PROJECT").unwrap());
+        let probe_home = std::env::var("AGENTTERM_CLI_PROBE_HOME").unwrap();
+        let env = [
+            ("HOME".to_string(), probe_home.clone()),
+            (
+                "CLAUDE_CONFIG_DIR".to_string(),
+                format!("{probe_home}/.claude"),
+            ),
+            ("CODEX_HOME".to_string(), format!("{probe_home}/.codex")),
+        ];
+        let dirs = super::candidate_search_dirs();
+        for tool in ["claude", "codex"] {
+            let super::ResolveResult::Found(binary) = super::resolve_binary(&[tool], &dirs) else {
+                panic!("{tool}: missing CLI");
+            };
+            let (_, args) = super::build_tool_launch_args(tool, vec![], None, false).unwrap();
+            let mut pty = super::spawn_pty(&binary, &project, 30, 100, &args, &env).unwrap();
+            let pgid = pty.master.process_group_leader().expect("PTY process group");
+            assert_eq!(pty.child.process_id(), Some(pgid as u32));
+            let (send, receive) = mpsc::sync_channel(1);
+            let mut reader = pty.reader;
+            let drain = std::thread::spawn(move || {
+                let mut data = [0; 4096];
+                let mut total = 0;
+                while let Ok(n) = reader.read(&mut data) {
+                    if n == 0 {
+                        break;
+                    }
+                    total += n;
+                    if total >= 128 {
+                        let _ = send.try_send(());
+                    }
+                }
+            });
+            let start = Instant::now();
+            let output = receive.recv_timeout(Duration::from_secs(20)).is_ok();
+            let running = pty.child.try_wait().unwrap().is_none();
+            let elapsed = start.elapsed().as_millis();
+            super::terminate_child(pty.child.as_mut()).unwrap();
+            super::kill_process_group(Some(pgid));
+            pty.child.wait().unwrap();
+            drop(pty.writer);
+            drop(pty.master);
+            for _ in 0..100 {
+                if drain.is_finished() && unsafe { libc::kill(-pgid, 0) } != 0 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(drain.is_finished(), "{tool}: PTY output still open");
+            drain.join().unwrap();
+            assert_eq!(
+                unsafe { libc::kill(-pgid, 0) },
+                -1,
+                "{tool}: group survived"
+            );
+            assert!(output && running, "{tool}: no live interactive CLI output");
+            println!("{tool}: real PTY startup in {elapsed} ms, process group stopped");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn kill_process_group_terminates_the_whole_tree() {

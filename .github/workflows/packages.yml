@@ -230,6 +230,27 @@ jobs:
           echo 'Bundled daemon survived normal desktop quit' >&2
           exit 1
 
+      - name: Verify real macOS CLI startup and PTY cleanup
+        if: runner.os == 'macOS'
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          probe=$(mktemp -d "$RUNNER_TEMP/agentterm-cli.XXXXXX")
+          mkdir "$probe/project" "$probe/home"
+          git init --quiet "$probe/project"
+          npm install --prefix "$probe" --no-audit --no-fund --save-exact \
+            @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0
+          export PATH="$probe/node_modules/.bin:$PATH"
+          export AGENTTERM_CLI_PROBE_PROJECT="$probe/project"
+          claude --version | grep -F '2.1.358'
+          codex --version | grep -F '0.180.0'
+          # The test only launches interactive CLIs. No account or prompt is used.
+          export AGENTTERM_CLI_PROBE_HOME="$probe/home"
+          cargo test -p agentterm --lib sessions::tests::macos_real_cli_pty_start_and_stop \
+            -- --exact --ignored --nocapture | tee "$probe/pty-result.log"
+          grep -Fq 'claude: real PTY startup' "$probe/pty-result.log"
+          grep -Fq 'codex: real PTY startup' "$probe/pty-result.log"
+
       - name: Package Windows desktop npm artifact
         if: runner.os == 'Windows'
         run: node scripts/package-npm.mjs target/release/agentterm.exe target/release/agenttermd.exe dist-npm
