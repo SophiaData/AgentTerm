@@ -236,19 +236,21 @@ fn handle_connection(
             .write_to(stream, request.origin.as_deref());
     }
     let administrator = request.authorization.as_deref() == Some(&format!("Bearer {token}"));
-    let mobile = !administrator
-        && request.authorization.as_deref().is_some_and(|header| {
-            let Some(value) = header.strip_prefix("Bearer ") else {
-                return false;
-            };
-            use sha2::{Digest, Sha256};
-            let digest: [u8; 32] = Sha256::digest(value.as_bytes()).into();
-            state.lock().is_ok_and(|guard| {
-                guard.mobile_pairing.is_some_and(|(expected, expires)| {
-                    digest == expected && std::time::Instant::now() < expires
-                })
+    let mobile_digest = request.authorization.as_deref().and_then(|header| {
+        if administrator {
+            return None;
+        }
+        let value = header.strip_prefix("Bearer ")?;
+        use sha2::{Digest, Sha256};
+        let digest: [u8; 32] = Sha256::digest(value.as_bytes()).into();
+        let valid = state.lock().is_ok_and(|guard| {
+            guard.mobile_pairing.is_some_and(|(expected, expires)| {
+                digest == expected && std::time::Instant::now() < expires
             })
         });
+        valid.then_some(digest)
+    });
+    let mobile = mobile_digest.is_some();
     if !administrator && !mobile {
         write_http_error(stream, 401, "需要有效的 Bearer token")?;
         return Ok(());
@@ -297,10 +299,12 @@ fn handle_connection(
             {
                 return write_http_error(stream, 403, "审批必须绑定当前版本");
             }
-            HttpResponse::json(
-                200,
-                rpc::handle_with_board(parsed, state, Some(board), daemon_id),
-            )
+            let result = if let Some(digest) = mobile_digest {
+                rpc::handle_mobile_request(parsed, state, digest)
+            } else {
+                rpc::handle_with_board(parsed, state, Some(board), daemon_id)
+            };
+            HttpResponse::json(200, result)
         }
         _ => HttpResponse::json(404, serde_json::json!({ "error": "not found" })),
     };
@@ -807,6 +811,14 @@ mod tests {
         assert!(revoked.error.is_none());
         let revoked_status = rpc_over_http("acp/permissionList", serde_json::Value::Null);
         assert!(revoked_status.starts_with("HTTP/1.1 401"));
+        use sha2::{Digest, Sha256};
+        let digest: [u8; 32] = Sha256::digest(pairing.as_bytes()).into();
+        let after_revoke = rpc::handle_mobile_request(
+            request("acp/permissionList", serde_json::Value::Null),
+            &state,
+            digest,
+        );
+        assert_eq!(after_revoke.error.unwrap().code, "PAIRING_REQUIRED");
     }
 
     #[test]

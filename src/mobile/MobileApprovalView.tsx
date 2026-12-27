@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export type MobileApproval = {
   requestId: string;
@@ -22,12 +22,21 @@ type Props = { transport: ControlPlaneTransport };
 export default function MobileApprovalView({ transport }: Props) {
   const [approvals, setApprovals] = useState<MobileApproval[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const refresh = async () => {
+  const [busy, setBusy] = useState(false);
+  const operation = useRef(false);
+  const uncertain = useRef(false);
+  const refresh = async (manual = false) => {
+    if (operation.current || (uncertain.current && !manual)) return;
+    operation.current = true;
     try {
       setApprovals(await transport.listApprovals());
+      uncertain.current = false;
       setError(null);
     } catch (reason) {
+      setApprovals([]);
       setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      operation.current = false;
     }
   };
   useEffect(() => {
@@ -35,11 +44,20 @@ export default function MobileApprovalView({ transport }: Props) {
     return transport.subscribe?.(() => void refresh());
   }, [transport]);
   const respond = async (approval: MobileApproval, optionId: string | null) => {
+    if (operation.current || error) return;
+    operation.current = true;
+    setBusy(true);
     try {
       await transport.respondApproval(approval, optionId);
-      await refresh();
+      setApprovals(await transport.listApprovals());
+      setError(null);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setApprovals([]);
+      uncertain.current = true;
+      setError("审批结果待核实，请核对原会话后手动刷新。" + String(reason));
+    } finally {
+      operation.current = false;
+      setBusy(false);
     }
   };
   return (
@@ -47,7 +65,7 @@ export default function MobileApprovalView({ transport }: Props) {
       <header>
         <span className="workspace-panel-kicker">AgentTerm Mobile</span>
         <h1>待处理审批</h1>
-        <button type="button" onClick={() => void refresh()}>
+        <button type="button" disabled={busy} onClick={() => void refresh(true)}>
           刷新
         </button>
       </header>
@@ -59,20 +77,22 @@ export default function MobileApprovalView({ transport }: Props) {
             <p>{approval.prompt}</p>
             <small>会话 {approval.sessionId}</small>
             <div>
-              {approval.options.map((option, index) => (
+              {approval.options.map((option) => (
                 <button
                   key={option.id}
                   type="button"
+                  disabled={busy || !!error}
                   onClick={() => void respond(approval, option.id)}
                 >
-                  {index === 0 ? `${option.label} (Alt+Y)` : option.label}
+                  {option.label}
                 </button>
               ))}
               <button
                 type="button"
+                disabled={busy || !!error}
                 onClick={() => void respond(approval, null)}
               >
-                拒绝 (Alt+N)
+                拒绝
               </button>
             </div>
           </li>

@@ -28,4 +28,30 @@ describe("MobileApprovalView", () => {
     );
     await waitFor(() => expect(screen.queryByText(approval.prompt)).toBeNull());
   });
+
+  it("requires explicit refresh after an uncertain response", async () => {
+    const listApprovals = vi.fn(async () => [approval]);
+    const respondApproval = vi.fn(async () => {
+      throw new Error("connection lost");
+    });
+    const listener = vi.fn<() => void>();
+    let notify = () => {};
+    const subscribe = (onChange: () => void) => {
+      notify = onChange;
+      return listener;
+    };
+    render(
+      <MobileApprovalView
+        transport={{ listApprovals, respondApproval, subscribe }}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "允许" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "允许" })).toBeNull();
+    notify();
+    expect(listApprovals).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    expect(await screen.findByRole("button", { name: "允许" })).toBeTruthy();
+    expect(respondApproval).toHaveBeenCalledTimes(1);
+  });
 });

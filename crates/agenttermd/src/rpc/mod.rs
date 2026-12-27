@@ -153,6 +153,6 @@ mod dispatch;
 mod tasks;
 mod worktrees;
 use board::broadcast;
-pub use control::{add_approval, stopping, sync_approval};
+pub use control::{add_approval, handle_mobile_request, stopping, sync_approval};
 pub use dispatch::*;
 use worktrees::*;

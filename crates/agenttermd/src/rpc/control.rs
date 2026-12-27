@@ -6,8 +6,15 @@ pub(super) fn respond_permission(
     params: &serde_json::Value,
     state: &SharedState,
 ) -> Result<RpcResult, RpcError> {
-    let (session_id, request_id, response) = protocol::parse_approval(params)?;
     let mut guard = state.lock().map_err(lock_error)?;
+    respond_permission_locked(params, &mut guard)
+}
+
+fn respond_permission_locked(
+    params: &serde_json::Value,
+    guard: &mut ControlState,
+) -> Result<RpcResult, RpcError> {
+    let (session_id, request_id, response) = protocol::parse_approval(params)?;
     let approval = guard
         .approvals
         .get(&request_id)
@@ -53,6 +60,55 @@ pub(super) fn respond_permission(
         session.revision = response.revision;
     }
     Ok(RpcResult::Approval(response))
+}
+
+pub fn handle_mobile_request(
+    request: RpcRequest,
+    state: &SharedState,
+    digest: [u8; 32],
+) -> RpcResponse {
+    let result = (|| {
+        let mut guard = state.lock().map_err(lock_error)?;
+        if guard.mobile_pairing.is_none_or(|(expected, expires)| {
+            digest != expected || std::time::Instant::now() >= expires
+        }) {
+            return Err(protocol::error(
+                "PAIRING_REQUIRED",
+                "移动审批配对已失效",
+                false,
+            ));
+        }
+        if request.jsonrpc != "2.0" || request.id.is_empty() {
+            return Err(protocol::error(
+                "INVALID_REQUEST",
+                "JSON-RPC 请求格式无效",
+                false,
+            ));
+        }
+        match request.method.as_str() {
+            "acp/permissionList" => Ok(RpcResult::Approvals(
+                guard.approvals.values().cloned().collect(),
+            )),
+            "acp/permissionRespond"
+                if request
+                    .params
+                    .get("expectedRevision")
+                    .and_then(serde_json::Value::as_u64)
+                    .is_some_and(|revision| revision > 0) =>
+            {
+                respond_permission_locked(&request.params, &mut guard)
+            }
+            _ => Err(protocol::error(
+                "FORBIDDEN",
+                "移动审批请求超出授权范围",
+                false,
+            )),
+        }
+    })();
+    match result {
+        Ok(result) => protocol::ok_response(request.id, result),
+        Err(error) => protocol::error_response(request.id, error),
+    }
 }
 
 pub(super) fn sync_permission(
