@@ -27,9 +27,12 @@ def main():
              "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            tls_port = sock.getsockname()[1]
+        ports = []
+        for _ in range(2):
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                ports.append(sock.getsockname()[1])
+        tls_port, remote_port = ports
         environment = os.environ.copy()
         environment.update({
             "AGENTTERM_DAEMON_DATA_DIR": str(root / "data"),
@@ -37,6 +40,11 @@ def main():
             "AGENTTERM_MOBILE_ENDPOINT": f"https://localhost:{tls_port}",
             "AGENTTERM_MOBILE_CERT": str(certificate),
             "AGENTTERM_MOBILE_KEY": str(private_key),
+            "AGENTTERM_REMOTE_BIND": f"0.0.0.0:{remote_port}",
+            "AGENTTERM_REMOTE_CERT": str(certificate),
+            "AGENTTERM_REMOTE_KEY": str(private_key),
+            "AGENTTERM_REMOTE_TOKEN": "remote-fixture-token-1234567890",
+            "AGENTTERM_REMOTE_CA": str(certificate),
         })
         if "--bundled" in sys.argv[3:]:
             environment.pop("AGENTTERM_MOBILE_ASSETS", None)
@@ -87,6 +95,19 @@ def main():
                 return result["result"].get("value")
 
             assert local("mobile/endpoint") == secure_endpoint
+            remote_endpoint = f"https://localhost:{remote_port}"
+            local("host/register", {
+                "id": "remote-fixture", "name": "localhost",
+                "address": f"127.0.0.1:{remote_port}",
+                "transport": "lan", "enabled": True,
+                "pairingToken": environment["AGENTTERM_REMOTE_TOKEN"],
+            })
+            status, remote_health = request(
+                remote_endpoint, "/healthz",
+                environment["AGENTTERM_REMOTE_TOKEN"], tls=context,
+            )
+            assert status == 200 and json.loads(remote_health)["status"] == "ok"
+            local("host/connect", {"id": "remote-fixture"})
             status, page = request(secure_endpoint, "/?mobile=1", tls=context)
             assert status == 200 and b'id="root"' in page
             assert page == (assets / "index.html").read_bytes()

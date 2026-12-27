@@ -292,7 +292,14 @@ pub(super) fn connect_host(
         .and_then(|_| stream.set_write_timeout(Some(Duration::from_secs(3))))
         .map_err(|_| protocol::error("HOST_UNREACHABLE", "无法设置连接时限", true))?;
     let mut response = String::new();
-    if address.ip().is_loopback() {
+    if matches!(host.transport, TransportKind::Loopback) {
+        if !address.ip().is_loopback() {
+            return Err(protocol::error(
+                "ENCRYPTED_TRANSPORT_REQUIRED",
+                "loopback Host 必须使用本机回环地址",
+                false,
+            ));
+        }
         probe_loopback_host(stream, &address, &token, &mut response)?;
     } else {
         probe_remote_host(stream, &address, &host.name, &token, &mut response)?;
