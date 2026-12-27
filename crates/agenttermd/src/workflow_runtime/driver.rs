@@ -235,6 +235,17 @@ pub(super) fn drive_run(
             return;
         }
         let exit_code = status.code().unwrap_or(1);
+        if status.success() && context.coder_cli == Some(ManagedCli::Claude) {
+            let result = checkpoint::commit_file_edits(
+                &context.worktree_path,
+                &context.worktree_branch,
+                &base_sha,
+            );
+            if let Err(reason) = result {
+                pause(&context, lease_epoch, &reason);
+                return;
+            }
+        }
         let checkpoint = match coder_checkpoint(&context, loop_index, &base_sha) {
             Ok(checkpoint) => checkpoint,
             Err(reason) => {

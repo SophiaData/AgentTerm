@@ -109,6 +109,7 @@ pub(super) fn backoff_context(
         issue_id: dispatched.run.issue_id.clone(),
         worktree_id: dispatched.run.worktree_id.clone().unwrap(),
         worktree_path: std::path::PathBuf::from("."),
+        worktree_branch: String::from("test"),
         project_root: std::path::PathBuf::from("."),
         thread_id: "thread-backoff".into(),
         loop_index: dispatched.run.current_loop,
