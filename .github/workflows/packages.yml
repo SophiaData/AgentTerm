@@ -95,7 +95,7 @@ jobs:
           daemon=target/aarch64-apple-darwin/release/agenttermd-aarch64-apple-darwin
           test -f "$daemon"
           test -x "$daemon"
-          lipo -verify_arch arm64 "$daemon"
+          lipo -archs "$daemon" | grep -qw arm64
 
       - name: Package Windows desktop npm artifact
         if: runner.os == 'Windows'
