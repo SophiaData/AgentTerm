@@ -123,7 +123,7 @@ for (const required of [
   "args: --target aarch64-apple-darwin --bundles dmg",
   'env:\n          TAURI_CONFIG: \'{"bundle":{"externalBin":["../target/aarch64-apple-darwin/release/agenttermd"]}}\'',
   "- name: Verify bundled macOS control-plane daemon",
-  "bundle/macos/AgentTerm.app/Contents/MacOS/agenttermd",
+  "bundle/macos/AgentTerm.app/Contents/MacOS/agenttermd-aarch64-apple-darwin",
   'lipo -verify_arch arm64 "$daemon"',
   "target/release/agentterm.exe target/release/agenttermd.exe dist-npm",
   "cargo build --release -p agentterm-tui --bin agentterm",
