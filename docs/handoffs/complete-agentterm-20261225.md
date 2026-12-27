@@ -75,4 +75,6 @@
 - `cb23d1c` 的 Windows 包 52056436532 成功。隔离重派运行 8 秒后，Claude 产生内容正确的 result.txt，未暂存，AgentTerm 以 CHECKPOINT_WORKTREE_DIRTY 暂停，未进入验收或复核。原工作树留存。
 - 当前负责受管 Claude 文件工具与 Rust 本地提交、检查点、租约校验及测试。限定干净的独立任务分支，仓库提交钩子与签名策略照常执行。
 - `334b265` 已通过 `52056940165` 四项检查。
+- `9d250fe` 质量门 52058759441 四项通过，Windows 构建 52059245887 成功。隔离任务从 ffa6451 在干净分支运行，已核验 Windows 候选，主窗句柄出现约 435 ms。真实 Claude Coder 生成 result.txt，Rust 本地提交 18fb4a42，verify.py 仍为原 blob，项目脚本退出 0。真实 Codex 复核进程在独立快照返回 BLOCKED_NEEDS_HUMAN，原因为只读环境命令不可用，运行转入人工租约，任务 InProgress 且未放行。
+- 本轮负责只读复核的限长 Git 证据、脚本执行标识与 macOS 打包配置回归。52059920982 已挂载 DMG，包内容校验阶段失败，将显式绑定 Tauri 合并配置重试。
 - 当前仍不得宣称完整产品目标完成。

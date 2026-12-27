@@ -68,6 +68,7 @@ jobs:
         run: |
           cargo build --release -p agenttermd --bin agenttermd --target aarch64-apple-darwin
           cp target/aarch64-apple-darwin/release/agenttermd target/aarch64-apple-darwin/release/agenttermd-aarch64-apple-darwin
+          printf '%s\n' '{"bundle":{"externalBin":["../target/aarch64-apple-darwin/release/agenttermd"]}}' > "$RUNNER_TEMP/agentterm-macos.json"
 
       - name: Build Windows desktop package
         if: runner.os == 'Windows'
@@ -84,10 +85,8 @@ jobs:
         # tauri-apps/tauri-action v1
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f
         with:
-          args: --target aarch64-apple-darwin --bundles dmg
+          args: --target aarch64-apple-darwin --bundles dmg --config ${{ runner.temp }}/agentterm-macos.json
           uploadWorkflowArtifacts: true
-        env:
-          TAURI_CONFIG: '{"bundle":{"externalBin":["../target/aarch64-apple-darwin/release/agenttermd"]}}'
 
       - name: Verify bundled macOS control-plane daemon
         if: runner.os == 'macOS'
@@ -104,7 +103,12 @@ jobs:
           executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
           daemon="$app/Contents/MacOS/agenttermd"
           for binary in "$app/Contents/MacOS/$executable" "$daemon"; do
-            test -f "$binary" && test -x "$binary" || exit 1
+            if ! test -f "$binary" || ! test -x "$binary"; then
+              echo "Missing or non-executable bundled binary: $(basename "$binary")" >&2
+              ls -l "$app/Contents/MacOS" >&2
+              exit 1
+            fi
+            echo "Checking bundled binary: $(basename "$binary")"
             lipo -archs "$binary" | grep -qw arm64
           done
           export AGENTTERM_DAEMON_DATA_DIR

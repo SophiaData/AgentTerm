@@ -130,7 +130,7 @@ pub(super) fn commit_file_edits(path: &Path, branch: &str, base: &str) -> Result
     Ok(())
 }
 
-fn forbidden_checkpoint_component(component: &str) -> bool {
+pub(super) fn forbidden_checkpoint_component(component: &str) -> bool {
     let lower = component.to_ascii_lowercase();
     let private = [
         ".git",

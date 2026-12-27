@@ -103,7 +103,9 @@ fn approval_gate_request_is_bounded_and_control_sequences_are_stripped() {
 
 #[test]
 fn checkpoint_verification_rejects_dirty_or_replaced_git_tree() {
-    use crate::workflow_runtime::checkpoint::{commit_file_edits, verify_coder_start};
+    use crate::workflow_runtime::checkpoint::{
+        commit_file_edits, forbidden_checkpoint_component, verify_coder_start,
+    };
     use crate::workflow_runtime::verification::verify_script_binding;
 
     let root = std::env::temp_dir().join(format!(
@@ -161,10 +163,17 @@ fn checkpoint_verification_rejects_dirty_or_replaced_git_tree() {
     assert_eq!(git(&["rev-parse", "HEAD^"]), sha);
     assert!(commit_file_edits(&root, branch, &sha).is_err());
     let changed = git(&["rev-parse", "HEAD"]);
+    let evidence = crate::workflow_runtime::review_evidence(&root, &sha, &changed, true);
+    assert!(evidence.contains(&format!("snapshot={changed} project_check=exit=0")));
+    assert!(evidence.contains("+new"));
+    let absent = crate::workflow_runtime::review_evidence(&root, &sha, &sha, false);
+    assert!(absent.contains("not configured"));
+    assert!(!absent.contains("exit=0"));
     fs::write(root.join("staged.txt"), "unrelated").unwrap();
     git(&["add", "staged.txt"]);
     let err = commit_file_edits(&root, branch, &changed).unwrap_err();
     assert_eq!(err, "CHECKPOINT_UNEXPECTED_INDEX");
+    assert!(forbidden_checkpoint_component(".env.local"));
     assert_eq!(git(&["rev-parse", "HEAD"]), changed);
     let error = verify_script_binding(&root, &sha, &changed, &argv).unwrap_err();
     assert_eq!(error, "VERIFICATION_SCRIPT_CHANGED");

@@ -384,7 +384,7 @@ fn run_reviewer_loop(
         outputs: Vec::new(),
         stderr: Vec::new(),
     };
-    run_project_check(
+    let checked = run_project_check(
         context,
         &snapshot,
         loop_index,
@@ -392,6 +392,9 @@ fn run_reviewer_loop(
         base_sha,
         commit_sha,
     )?;
+    let evidence = context
+        .reviewer_cli
+        .map(|_| review_evidence(&snapshot, base_sha, commit_sha, checked));
     let mut repair_attempts = 0_u32;
     let mut reviewer_rate_limit_attempts = 0_u32;
     loop {
@@ -419,7 +422,7 @@ fn run_reviewer_loop(
             &stderr_path,
             loop_index,
             lease_epoch,
-            repair_attempts,
+            (repair_attempts, evidence.as_deref()),
         )?;
         if let Err(error) = context.service.attach_lease_child(
             context.worktree_id.clone(),

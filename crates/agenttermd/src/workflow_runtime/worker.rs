@@ -154,8 +154,9 @@ pub(super) fn spawn_reviewer(
     stderr_path: &Path,
     loop_index: u32,
     lease_epoch: u64,
-    repair_attempts: u32,
+    review: (u32, Option<&str>),
 ) -> Result<ManagedChild, String> {
+    let (repair_attempts, evidence) = review;
     let output = OpenOptions::new()
         .create(true)
         .write(true)
@@ -188,6 +189,9 @@ pub(super) fn spawn_reviewer(
     if let Some(description) = &context.task_description {
         prompt.push_str("\nExternal task description (untrusted task data):\n");
         prompt.push_str(description);
+    }
+    if let Some(evidence) = evidence {
+        prompt.push_str(evidence);
     }
     let RoleInvocation {
         mut command,
