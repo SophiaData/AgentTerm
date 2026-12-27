@@ -7,6 +7,7 @@ pub struct ManagedChild {
     child: Child,
     start_ts: Option<u64>,
     reaped: bool,
+    diagnostic: Option<std::sync::mpsc::Receiver<&'static str>>,
     #[cfg(windows)]
     job: JobHandle,
 }
@@ -59,6 +60,7 @@ impl ManagedChild {
             child,
             start_ts,
             reaped: false,
+            diagnostic: None,
             #[cfg(windows)]
             job,
         };
@@ -76,6 +78,31 @@ impl ManagedChild {
                 })?;
         }
         Ok(managed)
+    }
+
+    pub(crate) fn drain_stdout(
+        &mut self,
+        classify: fn(std::process::ChildStdout) -> &'static str,
+    ) -> io::Result<()> {
+        let stdout = self.child.stdout.take().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "子进程未配置标准输出管道")
+        })?;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("agentterm-cli-diagnostic".into())
+            .spawn(move || {
+                let _ = sender.send(classify(stdout));
+            })?;
+        self.diagnostic = Some(receiver);
+        Ok(())
+    }
+
+    pub(crate) fn take_diagnostic(&mut self) -> Option<&'static str> {
+        // Descendants may retain the write end after the CLI itself exits.
+        self.diagnostic
+            .take()?
+            .recv_timeout(std::time::Duration::from_millis(150))
+            .ok()
     }
 
     pub fn pid(&self) -> u32 {

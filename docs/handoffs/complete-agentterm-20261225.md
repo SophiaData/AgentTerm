@@ -68,4 +68,7 @@
 - 同一提交的 Windows 打包 run `52047916986` 已成功生成 npm portable 包，包已下载到 `E:/AgentTerm-packages/20261227-ea46e8f`。
 - Windows `ea46e8f` 的隔离实例已完成项目登记、Claude 会话创建、计划保存、会话关联和看板交接。流转页回读 `agentterm/latest-ea46e8f`，基线 `ffa6451`。该候选的 Claude 派发组合包含全局绕过权限和多余位置参数，未用该组合派发。
 - 本轮负责受管 Claude 参数、对应回归测试和最终 DMG 的 daemon 启停验收。真实脚本、独立复核与人工交付继续按运行证据判定。
+- `8f6566e` 的 Actions `52052649392` 第 2 次运行已全绿。Windows `52053137529` 产物已在原隔离目录恢复任务与 Worktree，Claude Coder / Codex Reviewer 及 `python verify.py` 绑定正确。首次运行约 5.8 秒后退出码 1、`CODER_NONZERO_EXIT`，未生成新 SHA，未进入脚本和复核。已释放租约，人工交付仍未放行。
+- `ea46e8f` Windows 空闲 Claude 会话采样，主进程、daemon、WebView2 合计、Claude 工作集分别约 70、8.7、410、95 MiB。托盘退出命令触发并关闭弹出菜单后，已跟踪的 11 个进程均退出。`8f6566e` 的无会话空闲采样分别为 30.2、8.3、396.7 MiB。两种负载独立记录，尚未形成跨平台预算。
+- 本轮扩展到 Coder 标准输出定长诊断、失败账本脱敏、CLI 用户级配置与回归测试。`52053634467` 的 macOS 打包因无可用 runner 被取消，将在新候选上复跑。
 - 当前仍不得宣称完整产品目标完成。

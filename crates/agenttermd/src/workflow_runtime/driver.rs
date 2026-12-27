@@ -6,6 +6,14 @@
 
 use super::*;
 
+fn provider_limit_reason(status: Option<u16>, quota: bool) -> &'static str {
+    match (status, quota) {
+        (_, true) => "PROVIDER_QUOTA_EXHAUSTED",
+        (Some(529), false) => "PROVIDER_OVERLOADED",
+        _ => "PROVIDER_RATE_LIMITED",
+    }
+}
+
 struct ReviewArtifacts {
     repository_worktree: PathBuf,
     snapshot: PathBuf,
@@ -74,6 +82,11 @@ pub(super) fn drive_run(
             }
         };
         drop(gate.take());
+        let output_category = if status.success() {
+            None
+        } else {
+            child.lock().ok().and_then(|mut c| c.take_diagnostic())
+        };
         drop(child);
         // The run may have been paused while keeping this lease epoch alive
         // (WORKER_TERMINATION_FAILED). Stop driving before any rate-limit
@@ -87,22 +100,22 @@ pub(super) fn drive_run(
             eprintln!("AgentTerm coder turn no longer advances: {}", error.code);
             return;
         }
-        let stderr_tail = if status.success() {
+        let stderr = if status.success() {
             String::new()
         } else {
             read_bounded_tail(&stderr_path, DIAGNOSTIC_LIMIT).unwrap_or_default()
         };
         let _ = fs::remove_file(&stderr_path);
         if !status.success()
-            && let Some((http_status, quota)) = detect_rate_limit(&stderr_tail)
+            && let Some((http_status, quota)) = detect_rate_limit(&stderr)
         {
             let reported = context
                 .service
                 .report_provider_rate_limit(ProviderRateLimitReport {
                     provider: provider_label(&context, "coder"),
                     http_status,
-                    reason: stderr_tail.chars().take(280).collect(),
-                    retry_after_ms: parse_retry_after_ms(&stderr_tail),
+                    reason: provider_limit_reason(http_status, quota).into(),
+                    retry_after_ms: parse_retry_after_ms(&stderr),
                     now: 0,
                 });
             if quota {
@@ -237,7 +250,16 @@ pub(super) fn drive_run(
             base_sha: base_sha.clone(),
             diff_sha: checkpoint.diff_sha,
             exit_code,
-            stderr_tail,
+            stderr_tail: if status.success() {
+                String::new()
+            } else {
+                let category = classify_cli_error(&stderr);
+                if category == "CLI_NONZERO_EXIT" {
+                    output_category.unwrap_or(category).into()
+                } else {
+                    category.into()
+                }
+            },
             now: now_millis(),
         }) {
             Ok(transition) => transition,
@@ -405,10 +427,15 @@ fn run_reviewer_loop(
         };
         drop(child);
         let stderr = read_bounded_tail(&stderr_path, DIAGNOSTIC_LIMIT).unwrap_or_default();
+        let output = read_bounded_tail(&output_path, REVIEW_OUTPUT_LIMIT);
         let diagnostic = if status.success() {
-            stderr.clone()
+            "CLI_INVALID_REVIEW_DECISION".to_owned()
         } else {
-            format!("exit={}; {}", status.code().unwrap_or(-1), stderr.trim())
+            let mut category = classify_cli_error(&stderr);
+            if category == "CLI_NONZERO_EXIT" {
+                category = classify_cli_error(output.as_deref().unwrap_or_default());
+            }
+            format!("exit={}; {category}", status.code().unwrap_or(-1))
         };
         if status.success() && reviewer_rate_limit_attempts > 0 {
             reviewer_rate_limit_attempts = 0;
@@ -427,7 +454,7 @@ fn run_reviewer_loop(
                 .report_provider_rate_limit(ProviderRateLimitReport {
                     provider: provider_label(context, "reviewer"),
                     http_status,
-                    reason: stderr.chars().take(280).collect(),
+                    reason: provider_limit_reason(http_status, quota).into(),
                     retry_after_ms: parse_retry_after_ms(&stderr),
                     now: 0,
                 });
@@ -469,9 +496,8 @@ fn run_reviewer_loop(
                 continue;
             }
         }
-        let output = read_bounded_tail(&output_path, REVIEW_OUTPUT_LIMIT)?;
         let parsed = if status.success() {
-            parse_review_envelope(&output)
+            parse_review_envelope(&output?)
         } else {
             Err(())
         };
