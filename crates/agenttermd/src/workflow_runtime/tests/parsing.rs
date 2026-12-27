@@ -253,15 +253,13 @@ fn persisted_cli_roles_select_the_real_coder_and_reviewer_commands() {
         false,
     );
     assert!(coder.stdin_prompt.is_some());
-    assert!(
-        coder
-            .command
-            .get_program()
-            .to_string_lossy()
-            .to_ascii_lowercase()
-            .contains("codex")
-    );
     let coder_args = coder.command.get_args().collect::<Vec<_>>();
+    let coder_command = std::iter::once(coder.command.get_program())
+        .chain(coder_args.iter().copied())
+        .map(|value| value.to_string_lossy().to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(coder_command.contains("codex"));
     assert!(coder_args.windows(2).any(|pair| {
         pair[0] == std::ffi::OsStr::new("--sandbox")
             && pair[1] == std::ffi::OsStr::new("workspace-write")

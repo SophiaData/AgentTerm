@@ -145,10 +145,7 @@ pub(crate) fn write_queued_lines(
             && stdin.write_all(b"\n").is_ok()
             && stdin.flush().is_ok()
     }
-    loop {
-        let Ok(line) = rx.recv() else {
-            break;
-        };
+    while let Ok(line) = rx.recv() {
         if !write_line(stdin, &line) {
             break;
         }

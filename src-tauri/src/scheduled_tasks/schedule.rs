@@ -54,8 +54,8 @@ pub(crate) fn next_cron(now: u64, expression: &str) -> Result<u64, String> {
                 if !schedule.hour.values[hour] {
                     continue;
                 }
-                for minute in 0..60 {
-                    if !schedule.minute.values[minute] {
+                for (minute, enabled) in schedule.minute.values.iter().enumerate().take(60) {
+                    if !enabled {
                         continue;
                     }
                     let time = NaiveTime::from_hms_opt(hour as u32, minute as u32, 0)

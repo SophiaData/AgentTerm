@@ -243,31 +243,6 @@ fn is_reparse_point(_: &fs::Metadata) -> bool {
     false
 }
 
-#[cfg(test)]
-mod path_tests {
-    use super::*;
-
-    #[test]
-    fn review_parent_creates_missing_directories_and_rejects_escape() {
-        let root = std::env::temp_dir().join(format!(
-            "agentterm-review-parent-{}-{}",
-            std::process::id(),
-            now_millis()
-        ));
-        fs::create_dir(&root).unwrap();
-        let result = ensure_plain_parent(&root, Path::new(".agentterm/review")).unwrap();
-        assert_eq!(
-            result,
-            root.canonicalize().unwrap().join(".agentterm/review")
-        );
-        assert!(result.is_dir());
-        assert!(ensure_plain_parent(&root, Path::new("../escape")).is_err());
-        assert!(ensure_plain_parent(&root, &root).is_err());
-        fs::write(result.join("file"), "fixture").unwrap();
-        assert!(ensure_plain_parent(&root, Path::new(".agentterm/review/file/child")).is_err());
-    }
-}
-
 fn git_bytes(
     directory: &Path,
     disable_optional_locks: bool,
@@ -316,4 +291,29 @@ fn hex_digest(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn review_parent_creates_missing_directories_and_rejects_escape() {
+        let root = std::env::temp_dir().join(format!(
+            "agentterm-review-parent-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        fs::create_dir(&root).unwrap();
+        let result = ensure_plain_parent(&root, Path::new(".agentterm/review")).unwrap();
+        assert_eq!(
+            result,
+            root.canonicalize().unwrap().join(".agentterm/review")
+        );
+        assert!(result.is_dir());
+        assert!(ensure_plain_parent(&root, Path::new("../escape")).is_err());
+        assert!(ensure_plain_parent(&root, &root).is_err());
+        fs::write(result.join("file"), "fixture").unwrap();
+        assert!(ensure_plain_parent(&root, Path::new(".agentterm/review/file/child")).is_err());
+    }
 }

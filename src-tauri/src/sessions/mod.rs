@@ -111,10 +111,7 @@ fn coalesce_acp_snapshots(
     mut sink: impl FnMut(crate::acp::AcpSnapshot) -> bool,
 ) {
     let mut last_emitted: Option<crate::acp::AcpSnapshot> = None;
-    loop {
-        let Ok(mut latest) = rx.recv() else {
-            break;
-        };
+    while let Ok(mut latest) = rx.recv() {
         let immediate = last_emitted
             .as_ref()
             .is_none_or(|previous| acp_snapshot_control_changed(previous, &latest));
@@ -205,10 +202,7 @@ fn coalesce_output_events(
     rx: &mpsc::Receiver<SessionOutput>,
     mut sink: impl FnMut(SessionOutput) -> bool,
 ) {
-    loop {
-        let Ok(first) = rx.recv() else {
-            break;
-        };
+    while let Ok(first) = rx.recv() {
         let mut data = first.data;
         let mut end_offset = first.end_offset;
         let deadline = std::time::Instant::now() + OUTPUT_COALESCE_WINDOW;

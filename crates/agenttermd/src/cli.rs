@@ -216,7 +216,9 @@ fn parse_options(args: &[String]) -> Result<HashMap<String, String>, String> {
         return Err("参数必须使用 --名称 值 成对提供".into());
     }
     let mut values = HashMap::new();
-    for pair in args.chunks_exact(2) {
+    let (pairs, remainder) = args.as_chunks::<2>();
+    debug_assert!(remainder.is_empty());
+    for pair in pairs {
         let key = pair[0]
             .strip_prefix("--")
             .filter(|value| !value.is_empty())
