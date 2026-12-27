@@ -841,7 +841,10 @@ export function TaskCardView({
                       <input
                         value={operation[key]}
                         onChange={(event) =>
-                          setOperation({ ...operation, [key]: event.target.value })
+                          setOperation({
+                            ...operation,
+                            [key]: event.target.value,
+                          })
                         }
                         required={
                           key !== "note" &&
