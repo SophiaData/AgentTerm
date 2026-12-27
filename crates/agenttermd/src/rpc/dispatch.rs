@@ -5,10 +5,8 @@ use super::*;
 
 use super::control::{
     clear_permission, connect_host, create_mobile_pairing, create_remote_pairing,
-    drain_permission_responses, forget_host,
-    register_host, register_session, respond_permission, revoke_mobile_pairing,
-    revoke_remote_pairing, sync_permission,
-    unregister_session,
+    drain_permission_responses, forget_host, register_host, register_session, respond_permission,
+    revoke_mobile_pairing, revoke_remote_pairing, sync_permission, unregister_session,
 };
 use super::tasks::{
     acquire_lease, add_comment, append_event, attach_worktree, create_task, human_finalize,

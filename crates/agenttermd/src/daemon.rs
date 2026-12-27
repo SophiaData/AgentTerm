@@ -586,9 +586,10 @@ fn handle_http_connection(
         return HttpResponse::json(200, serde_json::json!({ "daemonId": daemon_id }))
             .write_to(stream, request.origin.as_deref());
     }
-    let administrator = !remote && local.is_some_and(|(token, _, _)| {
-        request.authorization.as_deref() == Some(&format!("Bearer {token}"))
-    });
+    let administrator = !remote
+        && local.is_some_and(|(token, _, _)| {
+            request.authorization.as_deref() == Some(&format!("Bearer {token}"))
+        });
     let remote_digest = request.authorization.as_deref().and_then(|header| {
         if !remote || administrator {
             return None;
@@ -674,8 +675,8 @@ fn handle_http_connection(
             let result = if let Some(digest) = mobile_digest {
                 rpc::handle_mobile_request(parsed, state, digest)
             } else if remote_digest.is_some() {
-                let (_, daemon_id, board) = local
-                    .ok_or_else(|| "远程控制面未绑定 daemon".to_string())?;
+                let (_, daemon_id, board) =
+                    local.ok_or_else(|| "远程控制面未绑定 daemon".to_string())?;
                 rpc::handle_with_board(parsed, state, Some(board), daemon_id)
             } else if let Some((_, daemon_id, board)) = local {
                 rpc::handle_with_board(parsed, state, Some(board), daemon_id)

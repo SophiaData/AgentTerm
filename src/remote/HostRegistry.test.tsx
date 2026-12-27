@@ -44,9 +44,13 @@ describe("HostRegistry", () => {
     fireEvent.click(screen.getByRole("button", { name: "撤销移动审批配对" }));
     await waitFor(() => expect(revokePairing).toHaveBeenCalledOnce());
     await waitFor(() => expect(screen.queryByText("fixture-link")).toBeNull());
-    fireEvent.click(screen.getByRole("button", { name: "创建远程 runtime 配对" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "创建远程 runtime 配对" }),
+    );
     expect(await screen.findByText("remote-token")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "撤销远程 runtime 配对" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "撤销远程 runtime 配对" }),
+    );
     await waitFor(() => expect(revokeRemotePairing).toHaveBeenCalledOnce());
     await waitFor(() => expect(screen.queryByText("remote-token")).toBeNull());
   });
