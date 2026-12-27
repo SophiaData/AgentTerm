@@ -302,11 +302,17 @@ export default function WorkflowWorkspaceView({
                       const lease = automation?.leases?.find(
                         (candidate) => candidate.runId === run.id,
                       );
-                      const retainedLease =
+                      const failedStop =
                         run.status === "PAUSED" &&
-                        run.pauseReason === "WORKER_TERMINATION_FAILED"
-                          ? lease
-                          : undefined;
+                        run.pauseReason === "WORKER_TERMINATION_FAILED";
+                      const blockedReview =
+                        run.status === "WAITING_APPROVAL" &&
+                        run.pauseReason === "BLOCKED_NEEDS_HUMAN" &&
+                        lease?.ownerRole === "HUMAN" &&
+                        lease.childPid === null &&
+                        lease.worktreeId === run.worktreeId;
+                      const retainedLease =
+                        failedStop || blockedReview ? lease : undefined;
                       return (
                         <WorkflowRunRow
                           key={run.id}

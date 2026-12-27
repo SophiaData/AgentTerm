@@ -585,6 +585,7 @@ export function useWorkflowWorkspace({
   const retryReleaseRetainedLease = useCallback(
     async (run: WorkflowRun, lease: WorktreeLease) => {
       if (leaseRetryRef.current) return;
+      const blocked = run.pauseReason === "BLOCKED_NEEDS_HUMAN";
       leaseRetryRef.current = true;
       setLeaseRetryRunId(run.id);
       setLeaseRetryError(null);
@@ -594,10 +595,16 @@ export function useWorkflowWorkspace({
         await invoke("workflow_pause", {
           runId: run.id,
           leaseEpoch: lease.leaseEpoch,
-          reason: "OPERATOR_RETRY_RELEASE_LEASE",
+          reason: blocked
+            ? "OPERATOR_PAUSED_BLOCKED_REVIEW"
+            : "OPERATOR_RETRY_RELEASE_LEASE",
         });
         if (!guard.active) return;
-        setFeedback(`已停止 Worker 并释放运行 ${run.id} 的租约`);
+        setFeedback(
+          blocked
+            ? "已暂停本次复核并释放租约。产物和记录已保留，核实后可重新派发。"
+            : `已停止 Worker 并释放运行 ${run.id} 的租约`,
+        );
         await load(true);
       } catch (cause) {
         if (guard.active) {

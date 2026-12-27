@@ -701,6 +701,57 @@ describe("WorkflowWorkspace", () => {
     expect(result.current.policies[1].allowed).toBe(false);
   });
 
+  it("only releases an idle human lease for an inconclusive review", async () => {
+    const original = mocks.invoke.getMockImplementation();
+    const run = automation.runs[0];
+    const lease = {
+      ...windowLease(run.id),
+      ownerRole: "HUMAN" as const,
+      childPid: null,
+      childStartTs: null,
+    };
+    const blocked = {
+      ...run,
+      status: "WAITING_APPROVAL" as const,
+      pauseReason: "BLOCKED_NEEDS_HUMAN",
+    };
+    const approved = {
+      ...blocked,
+      id: "approved",
+      pauseReason: "REVIEW_APPROVED_AWAITING_HUMAN",
+    };
+    const busy = { ...blocked, id: "busy" };
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "bot_comms_list") {
+          return Promise.resolve({
+            ...automation,
+            runs: [blocked, approved, busy],
+            leases: [
+              lease,
+              { ...lease, runId: approved.id },
+              { ...lease, runId: busy.id, childPid: 4321 },
+            ],
+          });
+        }
+        return original?.(command, args) ?? Promise.resolve(null);
+      },
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    const button = await screen.findByRole("button", {
+      name: "暂停复核并释放租约",
+    });
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("workflow_pause", {
+        runId: run.id,
+        leaseEpoch: 3,
+        reason: "OPERATOR_PAUSED_BLOCKED_REVIEW",
+      }),
+    );
+    expect(await screen.findByText(/已暂停本次复核/)).toBeTruthy();
+  });
+
   it("shows the retained-lease warning and retries workflow.pause with the current epoch", async () => {
     let released = false;
     const pauseCalls: unknown[] = [];

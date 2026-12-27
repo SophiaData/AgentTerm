@@ -70,6 +70,8 @@ const WorkflowRunRow = memo(function WorkflowRunRow({
   ) => void | Promise<void>;
 }) {
   const hint = failureHint(run, comms ?? []);
+  const blocked = run.pauseReason === "BLOCKED_NEEDS_HUMAN";
+  const action = blocked ? "暂停复核并释放租约" : "重试停止并释放租约";
   return (
     <li data-status={run.status}>
       <div>
@@ -102,12 +104,23 @@ const WorkflowRunRow = memo(function WorkflowRunRow({
       {hint ? <p>{hint}</p> : null}
       {retainedLease ? (
         <div className="workflow-lease-warning">
-          <strong>保留租约告警</strong>
-          <span>
-            旧 Worker 未能可靠终止：运行已暂停，但 worktree 租约仍被保留（epoch{" "}
-            {retainedLease.leaseEpoch}
-            ），期间不会放行新的写入者。确认旧进程状态后重试停止并释放租约。
-          </span>
+          {blocked ? (
+            <>
+              <strong>复核需要人工介入</strong>
+              <span>
+                暂停后保留提交和验收记录，释放工作树供重新派发。交付仍需人工确认。
+              </span>
+            </>
+          ) : (
+            <>
+              <strong>保留租约告警</strong>
+              <span>
+                旧 Worker 未能可靠终止：运行已暂停，但 worktree 租约仍被保留（epoch{" "}
+                {retainedLease.leaseEpoch}
+                ），期间不会放行新的写入者。确认旧进程状态后重试停止并释放租约。
+              </span>
+            </>
+          )}
           {leaseRetryError ? (
             <p className="at-inline-error" role="alert">
               重试仍未释放租约：{leaseRetryError}
@@ -116,11 +129,11 @@ const WorkflowRunRow = memo(function WorkflowRunRow({
           <button
             type="button"
             className="at-subtle-button"
-            aria-label="重试停止并释放租约"
+            aria-label={action}
             disabled={leaseRetryDisabled}
             onClick={() => onRetryReleaseLease?.(run, retainedLease)}
           >
-            {leaseRetryBusy ? "重试中…" : "重试停止并释放租约"}
+            {leaseRetryBusy ? "重试中…" : action}
           </button>
         </div>
       ) : null}
