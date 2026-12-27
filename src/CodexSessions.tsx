@@ -80,7 +80,9 @@ export default function CodexSessions({
       </div>
       {message ? <p role="status">{message}</p> : null}
       {threads?.length === 0 ? (
-        <p className="workspace-history-note">此项目没有已加载的 Codex 会话。</p>
+        <p className="workspace-history-note">
+          此项目没有已加载的 Codex 会话。
+        </p>
       ) : null}
       {threads?.length ? (
         <ul className="workspace-history-list">
