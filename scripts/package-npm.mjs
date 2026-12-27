@@ -69,7 +69,10 @@ copyFileSync(
 const assetsSource = join(mobileAssets, "assets");
 for (const entry of readdirSync(assetsSource, { withFileTypes: true })) {
   if (entry.isFile()) {
-    copyFileSync(join(assetsSource, entry.name), join(assetsTarget, entry.name));
+    copyFileSync(
+      join(assetsSource, entry.name),
+      join(assetsTarget, entry.name),
+    );
   }
 }
 
