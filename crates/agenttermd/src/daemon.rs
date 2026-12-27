@@ -1004,7 +1004,10 @@ mod tests {
             "mobile/pairingCreate",
             "acp/permissionRespond",
         ] {
-            assert!(!super::remote_method_allowed(method), "{method} must stay local");
+            assert!(
+                !super::remote_method_allowed(method),
+                "{method} must stay local"
+            );
         }
         for method in [
             "ping",
@@ -1014,7 +1017,10 @@ mod tests {
             "workflow/queue",
             "workflow/snapshot",
         ] {
-            assert!(super::remote_method_allowed(method), "{method} is read-only or controlled");
+            assert!(
+                super::remote_method_allowed(method),
+                "{method} is read-only or controlled"
+            );
         }
     }
 
