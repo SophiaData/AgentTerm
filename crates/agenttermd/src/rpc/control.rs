@@ -298,7 +298,11 @@ pub(super) fn connect_host(
         probe_remote_host(stream, &address, &host.name, &token, &mut response)?;
     }
     if !response.starts_with("HTTP/1.1 200") {
-        return Err(protocol::error("HOST_AUTH_FAILED", "远端配对 Token 无效", false));
+        return Err(protocol::error(
+            "HOST_AUTH_FAILED",
+            "远端配对 Token 无效",
+            false,
+        ));
     }
     Ok(RpcResult::Empty)
 }
@@ -338,17 +342,16 @@ fn probe_remote_host(
             false,
         )
     })?;
-    let ca_file = std::fs::File::open(ca_path).map_err(|_| {
-        protocol::error("ENCRYPTED_TRANSPORT_REQUIRED", "无法读取远程 CA", false)
-    })?;
+    let ca_file = std::fs::File::open(ca_path)
+        .map_err(|_| protocol::error("ENCRYPTED_TRANSPORT_REQUIRED", "无法读取远程 CA", false))?;
     let certificates = rustls_pemfile::certs(&mut std::io::BufReader::new(ca_file))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| protocol::error("ENCRYPTED_TRANSPORT_REQUIRED", "远程 CA 格式无效", false))?;
     let mut roots = rustls::RootCertStore::empty();
     for certificate in certificates {
-        roots.add(certificate).map_err(|_| {
-            protocol::error("ENCRYPTED_TRANSPORT_REQUIRED", "远程 CA 无效", false)
-        })?;
+        roots
+            .add(certificate)
+            .map_err(|_| protocol::error("ENCRYPTED_TRANSPORT_REQUIRED", "远程 CA 无效", false))?;
     }
     let config = rustls::ClientConfig::builder()
         .with_root_certificates(roots)
