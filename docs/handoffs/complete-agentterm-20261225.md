@@ -123,3 +123,8 @@
 - 真实 `kb.mjs` 的 CLI 入口判断会将 eval 的首参数误识别为直接启动。移开入口路径后，使用真实 `propose` 回读了 `status: new`、合成正文及来源。`72b3652` 的[质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52178220538)通过前端和 Windows，验证包含独立进程移动 HTTPS 及候选防重投。macOS 首次未获 runner，已重试。[同提交打包](https://github.com/SophiaData/AgentTerm/actions/runs/52178835127)通过双平台 TUI 和 Windows 桌面，macOS DMG 等待 runner。
 - Windows `72b3652` 便携包 SHA-256 `613DC421646CC103DDA91C799621D85E475CF4A4CE307392BD57578B5256C140`。实机从任务卡保存合成 Markdown，定向确认原生授权及执行对话框，调用真实审核脚本的隔离副本。桌面与任务账本均回读 `SUCCEEDED`，候选为 `status: new`，正文匹配。重复提交后的回执和候选各一份，账本版本仍为 5。证据条目 `inbox/20261228-061857-agentterm-72b3652-synthetic-review.md`，文件 SHA-256 `B58B2AB622DEB073DBB8B885AD943A8CCDF7C0500EE4EF0959470EBC1F82C4BD`。
 - 下一步完成当前 macOS CI，再验证真实桌面对话、运行中追加和重启续接。空白隔离 Codex 配置需要登录，本地模型代理未监听。移动真机及发布签名条件仍待满足。
+
+## 12-28 | 原生 Codex 轮次协议验收
+
+- 在 Windows/macOS 质量门安装固定版本 Codex 并启动隔离 app-server。AgentTerm 走既有原生代理，校验项目路径、线程和正在运行的轮次。模型侧使用本地 Responses 测试服务，核对追加指令确实进入下一次采样，再重启真实 app-server 并按原线程 ID 回读同轮输出。主线程自审，首次 GitHub Actions 结果待回读。
+- 该验收覆盖真实 CLI 协议和持久会话。桌面输入、已登录模型交互、Claude 原生续接和真机审批仍需要各自的验收证据。

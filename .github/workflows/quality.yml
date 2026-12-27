@@ -117,6 +117,17 @@ jobs:
       - name: Run Rust workspace checks
         run: pnpm check:rust
 
+      - name: Verify real Codex steering and thread resume on Windows
+        shell: bash
+        timeout-minutes: 9
+        run: |
+          set -euo pipefail
+          probe=$(mktemp -d "$RUNNER_TEMP/at-codex-bin.XXXXXX")
+          npm install --prefix "$probe" --no-audit --no-fund --save-exact @openai/codex@0.180.0
+          binary="$probe/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe"
+          "$binary" --version | grep -F '0.180.0'
+          python scripts/check-native-codex.py "$binary"
+
       - name: Build frontend for interaction acceptance
         run: pnpm build
 
@@ -177,6 +188,17 @@ jobs:
 
       - name: Run Rust workspace checks
         run: pnpm check:rust
+
+      - name: Verify real Codex steering and thread resume on macOS
+        timeout-minutes: 9
+        run: |
+          set -euo pipefail
+          probe=$(mktemp -d "$RUNNER_TEMP/at-codex-bin.XXXXXX")
+          npm install --prefix "$probe" --no-audit --no-fund --save-exact @openai/codex@0.180.0
+          binary="$probe/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex"
+          "$binary" --version | grep -F '0.180.0'
+          python scripts/check-native-codex.py "$binary"
+
       - name: Build mobile page for HTTPS acceptance
         run: pnpm install --frozen-lockfile && pnpm build
 

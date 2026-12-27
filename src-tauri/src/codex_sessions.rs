@@ -104,6 +104,13 @@ impl Proxy {
     fn run<T: Send + 'static>(
         action: impl FnOnce(&mut Client) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
+        Self::run_with_timeout(Duration::from_secs(8), action)
+    }
+
+    fn run_with_timeout<T: Send + 'static>(
+        timeout: Duration,
+        action: impl FnOnce(&mut Client) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
         let mut proxy = Self::start()?;
         let pipe = Pipe {
             input: proxy.child.stdin.take().ok_or(DISCONNECTED)?,
@@ -114,7 +121,7 @@ impl Proxy {
             let result = Client::connect(pipe).and_then(|mut client| action(&mut client));
             let _ = send.send(result);
         });
-        let result = receive.recv_timeout(Duration::from_secs(8));
+        let result = receive.recv_timeout(timeout);
         drop(proxy);
         result.map_err(|_| DISCONNECTED.to_string())?
     }
@@ -149,16 +156,23 @@ impl Client {
             .map_err(|_| DISCONNECTED.to_string())
     }
 
+    fn receive(&mut self) -> Result<Option<Value>, String> {
+        match self.socket.read().map_err(|_| DISCONNECTED)? {
+            Message::Text(text) => serde_json::from_str(&text)
+                .map(Some)
+                .map_err(|_| DISCONNECTED.into()),
+            _ => Ok(None),
+        }
+    }
+
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
         self.next_id += 1;
         let id = self.next_id;
         self.send(json!({"id": id, "method": method, "params": params}))?;
         for _ in 0..128 {
-            let message = self.socket.read().map_err(|_| DISCONNECTED)?;
-            let Message::Text(text) = message else {
+            let Some(mut reply) = self.receive()? else {
                 continue;
             };
-            let mut reply: Value = serde_json::from_str(&text).map_err(|_| DISCONNECTED)?;
             if reply.get("method").is_some() || reply["id"].as_u64() != Some(id.into()) {
                 continue;
             }
@@ -211,6 +225,33 @@ impl Client {
             .filter(|id| is_valid_uuid(id))
             .map(str::to_owned)
             .ok_or_else(|| STALE.into())
+    }
+
+    fn require_active_turn(
+        &mut self,
+        project: &Path,
+        thread: &str,
+        turn: &str,
+    ) -> Result<(), String> {
+        if !self.loaded()?.iter().any(|id| id == thread)
+            || thread_status(&self.read_thread(thread)?, thread, project) != Some("active")
+            || self.active_turn(thread)? != turn
+        {
+            return Err(STALE.into());
+        }
+        Ok(())
+    }
+
+    fn steer(&mut self, thread: &str, turn: &str, text: &str) -> Result<(), String> {
+        let reply = self.call(
+            "turn/steer",
+            json!({"threadId": thread, "expectedTurnId": turn,
+                   "input": [{"type": "text", "text": text, "text_elements": []}]}),
+        )?;
+        if reply["turnId"] != turn {
+            return Err("指令结果待核实，请在原会话中确认。".into());
+        }
+        Ok(())
     }
 }
 
@@ -308,25 +349,9 @@ pub fn codex_steer_thread(
         return Err(STALE.into());
     }
     Proxy::run(move |client| {
-        if !client.loaded()?.contains(&thread_id)
-            || thread_status(&client.read_thread(&thread_id)?, &thread_id, &project)
-                != Some("active")
-            || client.active_turn(&thread_id)? != turn_id
-        {
-            return Err(STALE.into());
-        }
+        client.require_active_turn(&project, &thread_id, &turn_id)?;
         let tasks = app.state::<crate::task_commands::TaskLedgerState>();
-        let reply = tasks.with_free_dispatch_slot(|| {
-            client.call(
-                "turn/steer",
-                json!({"threadId": thread_id, "expectedTurnId": turn_id,
-                       "input": [{"type": "text", "text": text, "text_elements": []}]}),
-            )
-        })?;
-        if reply["turnId"] != turn_id {
-            return Err("指令结果待核实，请在原会话中确认。".into());
-        }
-        Ok(())
+        tasks.with_free_dispatch_slot(|| client.steer(&thread_id, &turn_id, &text))
     })
     .map_err(|error| {
         if error == DISCONNECTED {
@@ -354,5 +379,118 @@ mod tests {
         assert_eq!(thread_status(&thread, id, dir.parent().unwrap()), None);
         thread["ephemeral"] = json!(true);
         assert_eq!(thread_status(&thread, id, &dir), None);
+    }
+
+    #[test]
+    #[ignore = "requires the isolated Codex app-server started by the CI probe"]
+    fn native_turn_steering_and_persisted_resume() {
+        let project =
+            std::path::PathBuf::from(std::env::var_os("AGENTTERM_CODEX_PROBE_PROJECT").unwrap())
+                .canonicalize()
+                .unwrap();
+        let phase = std::env::var("AGENTTERM_CODEX_PROBE_PHASE").unwrap();
+        let identity = project.parent().unwrap().join("probe-result.json");
+        if phase == "resume" {
+            let saved: Value = serde_json::from_slice(&std::fs::read(identity).unwrap()).unwrap();
+            Proxy::run_with_timeout(Duration::from_secs(35), move |client| {
+                let thread_id = saved["threadId"].as_str().unwrap();
+                assert!(!client.loaded()?.iter().any(|id| id == thread_id));
+                let reply = client.call("thread/resume", json!({"threadId": thread_id}))?;
+                let thread = &reply["thread"];
+                assert_eq!(thread["id"], thread_id);
+                assert_eq!(thread_status(thread, thread_id, &project), Some("idle"));
+                let history = thread["turns"].as_array().expect("restored turns");
+                assert!(history.iter().any(|turn| {
+                    turn["id"] == saved["turnId"]
+                        && turn["status"] == "completed"
+                        && turn["items"].as_array().is_some_and(|items| {
+                            items.iter().any(|item| {
+                                item["type"] == "agentMessage"
+                                    && item["text"] == "agentterm-test-steer-consumed"
+                            })
+                        })
+                }));
+                Ok(())
+            })
+            .unwrap();
+            println!("Codex original thread and steered output restored");
+            return;
+        }
+        assert_eq!(phase, "steer");
+        let saved = Proxy::run_with_timeout(Duration::from_secs(35), move |client| {
+            let cwd = project.to_string_lossy();
+            let started = client.call("thread/start", json!({"cwd": cwd, "ephemeral": false}))?;
+            let thread = started["thread"]["id"]
+                .as_str()
+                .filter(|id| is_valid_uuid(id))
+                .ok_or(STALE)?;
+            let previous = start_probe_turn(client, thread, "agentterm-test-first")?;
+            wait_for_probe_turn(client, thread, &previous)?;
+            let turn = start_probe_turn(client, thread, "agentterm-test-active")?;
+            assert_ne!(turn, previous);
+            let sampling = project.parent().unwrap().join("sampling-started");
+            let deadline = std::time::Instant::now() + Duration::from_secs(12);
+            while !sampling.exists() {
+                if std::time::Instant::now() >= deadline {
+                    return Err("Codex 未开始模型请求".into());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(
+                client.require_active_turn(project.parent().unwrap(), thread, &turn),
+                Err(STALE.into())
+            );
+            assert_eq!(
+                client.require_active_turn(&project, thread, &previous),
+                Err(STALE.into())
+            );
+            client.require_active_turn(&project, thread, &turn)?;
+            client.steer(thread, &turn, "agentterm-test-steer")?;
+            wait_for_probe_turn(client, thread, &turn)?;
+            let history = client.call(
+                "thread/read",
+                json!({"threadId": thread, "includeTurns": true}),
+            )?;
+            let turns = history["thread"]["turns"].as_array().expect("thread turns");
+            let current = turns
+                .iter()
+                .find(|entry| entry["id"] == turn)
+                .expect("steered turn");
+            let items = current["items"].as_array().expect("turn items");
+            assert!(items.iter().any(|item| item["type"] == "agentMessage"
+                && item["text"] == "agentterm-test-steer-consumed"));
+            Ok(json!({"threadId": thread, "turnId": turn}))
+        })
+        .unwrap();
+        std::fs::write(identity, serde_json::to_vec(&saved).unwrap()).unwrap();
+        println!(
+            "Codex accepted the current turn and rejected the stale turn and different project"
+        );
+    }
+
+    fn start_probe_turn(client: &mut Client, thread: &str, text: &str) -> Result<String, String> {
+        let reply = client.call("turn/start", json!({"threadId": thread, "input": [{"type": "text", "text": text, "text_elements": []}]}))?;
+        reply["turn"]["id"]
+            .as_str()
+            .filter(|id| is_valid_uuid(id))
+            .map(str::to_owned)
+            .ok_or_else(|| STALE.into())
+    }
+
+    fn wait_for_probe_turn(client: &mut Client, thread: &str, turn: &str) -> Result<(), String> {
+        for _ in 0..128 {
+            let Some(event) = client.receive()? else {
+                continue;
+            };
+            let params = &event["params"];
+            if event["method"] == "turn/completed"
+                && params["threadId"] == thread
+                && params["turn"]["id"] == turn
+            {
+                assert_eq!(params["turn"]["status"], "completed");
+                return Ok(());
+            }
+        }
+        Err("缺少同一轮次的完成事件".into())
     }
 }
