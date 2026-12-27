@@ -47,6 +47,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     // `stopping` is an in-memory lifecycle flag. A clean stop must not make
     // the next explicitly started daemon exit immediately after loading JSON.
     saved.stopping = false;
+    saved.remote_enabled = remote.is_some();
     saved.mobile_endpoint = mobile.as_ref().map(|listener| listener.endpoint.clone());
     *state.lock().map_err(|_| "控制面状态不可用".to_string())? = saved;
     eprintln!("agenttermd listening on {address}");
@@ -576,7 +577,8 @@ fn handle_http_connection(
         }
         return write_preflight(stream, request.origin.as_deref());
     }
-    if let Some((_, daemon_id, _)) = local
+    if !remote
+        && let Some((_, daemon_id, _)) = local
         && request.method == "GET"
         && request.path == "/identity"
     {
@@ -598,14 +600,15 @@ fn handle_http_connection(
         use sha2::{Digest, Sha256};
         let digest: [u8; 32] = Sha256::digest(value.as_bytes()).into();
         let valid = state.lock().is_ok_and(|guard| {
-            guard.remote_pairing.is_some_and(|(expected, expires)| {
-                digest == expected && std::time::Instant::now() < expires
-            })
+            guard
+                .remote_pairing
+                .as_ref()
+                .is_some_and(|grant| grant.valid(digest))
         });
         valid.then_some(digest)
     });
     let mobile_digest = request.authorization.as_deref().and_then(|header| {
-        if administrator {
+        if administrator || remote {
             return None;
         }
         let value = header.strip_prefix("Bearer ")?;
@@ -674,10 +677,9 @@ fn handle_http_connection(
             }
             let result = if let Some(digest) = mobile_digest {
                 rpc::handle_mobile_request(parsed, state, digest)
-            } else if remote_digest.is_some() {
-                let (_, daemon_id, board) =
-                    local.ok_or_else(|| "远程控制面未绑定 daemon".to_string())?;
-                rpc::handle_with_board(parsed, state, Some(board), daemon_id)
+            } else if let Some(digest) = remote_digest {
+                let (_, daemon_id, board) = local.ok_or_else(|| "远程服务不可用".to_string())?;
+                rpc::remote::handle(parsed, state, board, daemon_id, digest)
             } else if let Some((_, daemon_id, board)) = local {
                 rpc::handle_with_board(parsed, state, Some(board), daemon_id)
             } else {
@@ -691,21 +693,7 @@ fn handle_http_connection(
 }
 
 fn remote_method_allowed(method: &str) -> bool {
-    matches!(
-        method,
-        "ping"
-            | "hello"
-            | "capabilities"
-            | "session/list"
-            | "session/snapshot"
-            | "board/snapshot"
-            | "board/exportJson"
-            | "workflow/queue"
-            | "workflow/snapshot"
-            | "inbox.snapshot"
-            | "bot_comms.list"
-            | "runtime.status"
-    )
+    matches!(method, "remote/status" | "remote/start")
 }
 
 fn handle_websocket(
@@ -1014,20 +1002,18 @@ mod tests {
             "host/register",
             "mobile/pairingCreate",
             "acp/permissionRespond",
+            "board/snapshot",
+            "board/exportJson",
+            "session/list",
+            "remote/authorize",
+            "workflow.promote",
         ] {
             assert!(
                 !super::remote_method_allowed(method),
                 "{method} must stay local"
             );
         }
-        for method in [
-            "ping",
-            "capabilities",
-            "board/snapshot",
-            "board/exportJson",
-            "workflow/queue",
-            "workflow/snapshot",
-        ] {
+        for method in ["remote/status", "remote/start"] {
             assert!(
                 super::remote_method_allowed(method),
                 "{method} is read-only or controlled"

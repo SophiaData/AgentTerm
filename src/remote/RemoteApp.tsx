@@ -4,9 +4,11 @@ import {
   createRemotePairing,
   forgetHost,
   listHosts,
+  previewTask,
   registerHost,
-  revokeRemotePairing,
+  remoteTask,
   revokePairing,
+  revokeRemotePairing,
 } from "./daemonHosts";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -23,6 +25,8 @@ export function RemoteHostPanel() {
       revokePairing={revokePairing}
       createRemotePairing={createRemotePairing}
       revokeRemotePairing={revokeRemotePairing}
+      taskRequest={remoteTask}
+      previewTask={previewTask}
     />
   );
 }

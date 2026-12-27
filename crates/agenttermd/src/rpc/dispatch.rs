@@ -108,11 +108,17 @@ pub fn handle_with_board(
             .map(|guard| RpcResult::Hosts(guard.hosts.clone()))
             .map_err(lock_error),
         "host/connect" => connect_host(&request.params, state),
+        "host/taskStatus" => control::host_request(&request.params, state, Some("remote/status")),
+        "host/taskStart" => control::host_request(&request.params, state, Some("remote/start")),
         "host/forget" => forget_host(&request.params, state),
         "mobile/pairingCreate" => create_mobile_pairing(state),
         "mobile/pairingRevoke" => revoke_mobile_pairing(state),
         "remote/pairingCreate" => create_remote_pairing(state),
         "remote/pairingRevoke" => revoke_remote_pairing(state),
+        "remote/preview" => board_result(board, |service| remote::preview(state, service)),
+        "remote/authorize" => board_result(board, |service| {
+            remote::authorize(&request.params, state, service)
+        }),
         "mobile/endpoint" => state
             .lock()
             .map(|guard| RpcResult::MobileEndpoint(guard.mobile_endpoint.clone()))

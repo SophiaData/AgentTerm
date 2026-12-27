@@ -31,6 +31,8 @@ describe("HostRegistry", () => {
         revokePairing={revokePairing}
         createRemotePairing={createRemotePairing}
         revokeRemotePairing={revokeRemotePairing}
+        taskRequest={vi.fn()}
+        previewTask={vi.fn()}
       />,
     );
     expect(await screen.findByRole("button", { name: "连接" })).toBeTruthy();
@@ -53,5 +55,51 @@ describe("HostRegistry", () => {
     );
     await waitFor(() => expect(revokeRemotePairing).toHaveBeenCalledOnce());
     await waitFor(() => expect(screen.queryByText("remote-token")).toBeNull());
+  });
+
+  it("reconciles an interrupted start without replaying the request", async () => {
+    const task = {
+      taskId: "one",
+      worktreeId: "wt",
+      baseSha: "ad12",
+      runId: "run-1",
+      status: "QUEUED",
+    };
+    const taskRequest = vi
+      .fn()
+      .mockResolvedValueOnce(task)
+      .mockRejectedValueOnce(new Error("timeout"))
+      .mockResolvedValueOnce({ ...task, status: "RUNNING" });
+    render(
+      <HostRegistry
+        list={async () => [{ ...host, transport: "lan" as const }]}
+        register={vi.fn()}
+        connect={vi.fn()}
+        forget={vi.fn()}
+        createPairing={vi.fn()}
+        revokePairing={vi.fn()}
+        createRemotePairing={vi.fn()}
+        revokeRemotePairing={vi.fn()}
+        taskRequest={taskRequest}
+        previewTask={vi.fn()}
+      />,
+    );
+    await screen.findByRole("button", { name: "连接" });
+    fireEvent.change(screen.getByLabelText("任务运行机"), {
+      target: { value: host.id },
+    });
+    const verify = screen.getByRole("button", { name: "核实远程任务" });
+    fireEvent.click(verify);
+    const start = await screen.findByText("启动已授权任务");
+    fireEvent.click(start);
+    await screen.findByText(/启动结果未知/);
+    expect(screen.queryByText("启动已授权任务")).toBeNull();
+    fireEvent.click(verify);
+    await screen.findByText(/RUNNING/);
+    expect(taskRequest.mock.calls).toEqual([
+      ["host/taskStatus", { id: host.id }],
+      ["host/taskStart", { id: host.id, runId: task.runId }],
+      ["host/taskStatus", { id: host.id }],
+    ]);
   });
 });

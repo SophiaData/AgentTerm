@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { RemotePreview, RemoteTask, remoteTask } from "./daemonHosts";
 
 export type RemoteHost = {
   id: string;
@@ -18,6 +19,8 @@ type Props = {
   revokePairing: () => Promise<void>;
   createRemotePairing: () => Promise<string>;
   revokeRemotePairing: () => Promise<void>;
+  taskRequest: typeof remoteTask;
+  previewTask: () => Promise<RemotePreview>;
 };
 
 export default function HostRegistry({
@@ -29,7 +32,12 @@ export default function HostRegistry({
   revokePairing,
   createRemotePairing,
   revokeRemotePairing,
+  taskRequest,
+  previewTask,
 }: Props) {
+  const [preview, setPreview] = useState<RemotePreview | null>(null);
+  const [remote, setRemote] = useState<RemoteTask | null>(null);
+  const [device, setDevice] = useState("");
   const [hosts, setHosts] = useState<RemoteHost[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState("");
@@ -94,6 +102,10 @@ export default function HostRegistry({
               onClick={() =>
                 void perform(async () => {
                   await forget(host.id);
+                  if (device === host.id) {
+                    setDevice("");
+                    setRemote(null);
+                  }
                   await refresh();
                 }, "Host 已移除")
               }
@@ -194,12 +206,8 @@ export default function HostRegistry({
           }
         >
           <option value="loopback">loopback</option>
-          <option value="lan" disabled>
-            lan（待加密传输）
-          </option>
-          <option value="tailscale" disabled>
-            tailscale（待加密传输）
-          </option>
+          <option value="lan">LAN · HTTPS</option>
+          <option value="tailscale">Tailscale · HTTPS</option>
         </select>
         <label>
           <input
@@ -258,6 +266,7 @@ export default function HostRegistry({
         disabled={busy}
         onClick={() =>
           void perform(async () => {
+            setPreview(null);
             setRemotePairingToken(await createRemotePairing());
           }, "远程 runtime 配对已建立，有效期 15 分钟")
         }
@@ -270,6 +279,7 @@ export default function HostRegistry({
         onClick={() =>
           void perform(async () => {
             await revokeRemotePairing();
+            setPreview(null);
             setRemotePairingToken("");
           }, "远程 runtime 配对已撤销")
         }
@@ -279,7 +289,105 @@ export default function HostRegistry({
       {remotePairingToken ? (
         <p>
           远程 runtime 配对 Token：<code>{remotePairingToken}</code>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void perform(async () => {
+                setPreview(null);
+                setPreview(await previewTask());
+              }, "请核对队首任务、工作区和提交版本")
+            }
+          >
+            核对本机队首
+          </button>
         </p>
+      ) : null}
+      {preview ? (
+        <div>
+          <p>
+            任务 {preview.task.taskId} · Worktree {preview.task.worktreeId}
+          </p>
+          <code>{preview.task.baseSha}</code>
+          <p>{preview.dispatch.initialInstruction || "按任务说明执行"}</p>
+          <p>
+            执行 {preview.dispatch.coderCli ?? "默认 CLI"} · 复核{" "}
+            {preview.dispatch.reviewerCli ?? "默认 CLI"}
+          </p>
+          <p>验收命令 {JSON.stringify(preview.dispatch.verificationArgv)}</p>
+          <p>运行预算 {JSON.stringify(preview.dispatch.budgets)}</p>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void perform(async () => {
+                setPreview(null);
+                await taskRequest("remote/authorize", { ...preview.task });
+              }, "已允许配对设备启动一次此任务")
+            }
+          >
+            允许配对设备启动一次
+          </button>
+        </div>
+      ) : null}
+      <h3>远程执行</h3>
+      <select
+        aria-label="任务运行机"
+        disabled={busy}
+        value={device}
+        onChange={(event) => {
+          setDevice(event.target.value);
+          setRemote(null);
+        }}
+      >
+        <option value="">选择已配对的 HTTPS Host</option>
+        {hosts
+          .filter((host) => host.enabled && host.transport !== "loopback")
+          .map((host) => (
+            <option key={host.id} value={host.id}>
+              {host.name} · {host.address}
+            </option>
+          ))}
+      </select>
+      <button
+        type="button"
+        disabled={busy || !device}
+        onClick={() =>
+          void perform(async () => {
+            setRemote(null);
+            setRemote(await taskRequest("host/taskStatus", { id: device }));
+          }, "已核实运行机状态")
+        }
+      >
+        核实远程任务
+      </button>
+      {remote ? (
+        <div>
+          <p>
+            {remote.taskId} · {remote.worktreeId} · {remote.status}
+          </p>
+          <code>{remote.baseSha}</code>
+          <p>运行 ID {remote.runId}</p>
+          <button
+            type="button"
+            disabled={busy || remote.status !== "QUEUED"}
+            onClick={() =>
+              void perform(async () => {
+                setRemote(null);
+                try {
+                  const runId = remote.runId;
+                  const params = { id: device, runId };
+                  const result = await taskRequest("host/taskStart", params);
+                  setRemote(result);
+                } catch {
+                  throw new Error("启动结果未知，请核实远程任务，避免重复启动");
+                }
+              }, "运行机已接收任务")
+            }
+          >
+            启动已授权任务
+          </button>
+        </div>
       ) : null}
     </section>
   );

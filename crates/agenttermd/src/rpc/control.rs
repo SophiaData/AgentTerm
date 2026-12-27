@@ -263,6 +263,14 @@ pub(super) fn connect_host(
     params: &serde_json::Value,
     state: &SharedState,
 ) -> Result<RpcResult, RpcError> {
+    host_request(params, state, None)
+}
+
+pub(super) fn host_request(
+    params: &serde_json::Value,
+    state: &SharedState,
+    operation: Option<&str>,
+) -> Result<RpcResult, RpcError> {
     let id = required(params, "id")?;
     let host = state
         .lock()
@@ -293,6 +301,9 @@ pub(super) fn connect_host(
         .map_err(|_| protocol::error("HOST_UNREACHABLE", "无法设置连接时限", true))?;
     let mut response = String::new();
     if matches!(host.transport, TransportKind::Loopback) {
+        if operation.is_some() {
+            return Err(invalid_params("跨设备任务只允许使用已验证的 HTTPS Host"));
+        }
         if !address.ip().is_loopback() {
             return Err(protocol::error(
                 "ENCRYPTED_TRANSPORT_REQUIRED",
@@ -302,7 +313,19 @@ pub(super) fn connect_host(
         }
         probe_loopback_host(stream, &address, &token, &mut response)?;
     } else {
-        probe_remote_host(stream, &address, &host.name, &token, &mut response)?;
+        let payload = match operation {
+            Some("remote/status") => Some(remote_payload("remote/status", serde_json::json!({}))),
+            Some("remote/start") => {
+                let run_id = required(params, "runId")?;
+                Some(remote_payload(
+                    "remote/start",
+                    serde_json::json!({ "runId": run_id }),
+                ))
+            }
+            Some(_) => return Err(invalid_params("未知的远程任务操作")),
+            None => None,
+        };
+        remote_https(stream, &address, &host.name, &token, payload, &mut response)?;
     }
     if !response.starts_with("HTTP/1.1 200") {
         return Err(protocol::error(
@@ -311,7 +334,41 @@ pub(super) fn connect_host(
             false,
         ));
     }
+    if operation.is_some() {
+        let (_, body) = response.split_once("\r\n\r\n").ok_or_else(remote_unknown)?;
+        let reply: RpcResponse = serde_json::from_str(body).map_err(|_| remote_unknown())?;
+        if reply.id != "host-task" || reply.jsonrpc != "2.0" {
+            return Err(remote_unknown());
+        }
+        if reply.error.is_some() {
+            return Err(protocol::error(
+                "HOST_DENIED",
+                "请在运行机核实授权与任务状态",
+                false,
+            ));
+        }
+        let value = reply.result.ok_or_else(remote_unknown)?;
+        let result: RpcResult = serde_json::from_value(value).map_err(|_| remote_unknown())?;
+        let RpcResult::RemoteTask(Some(task)) = result else {
+            return Err(remote_unknown());
+        };
+        if operation == Some("remote/start") && task.run_id != required(params, "runId")? {
+            return Err(remote_unknown());
+        }
+        return Ok(RpcResult::RemoteTask(Some(task)));
+    }
     Ok(RpcResult::Empty)
+}
+
+fn remote_payload(method: &str, params: serde_json::Value) -> String {
+    serde_json::json!({
+        "jsonrpc": "2.0", "id": "host-task", "method": method, "params": params
+    })
+    .to_string()
+}
+
+fn remote_unknown() -> RpcError {
+    protocol::error("RECONCILE", "远程响应中断，请查询任务状态", false)
 }
 
 fn probe_loopback_host(
@@ -334,11 +391,12 @@ fn probe_loopback_host(
     Ok(())
 }
 
-fn probe_remote_host(
+fn remote_https(
     stream: std::net::TcpStream,
     address: &std::net::SocketAddr,
     server_name: &str,
     token: &str,
+    payload: Option<String>,
     response: &mut String,
 ) -> Result<(), RpcError> {
     use std::io::{Read, Write};
@@ -368,23 +426,19 @@ fn probe_remote_host(
     let connection = rustls::ClientConnection::new(std::sync::Arc::new(config), name)
         .map_err(|_| protocol::error("HOST_AUTH_FAILED", "TLS 主机名校验失败", false))?;
     let mut tls = rustls::StreamOwned::new(connection, stream);
+    let (route, body) = match payload {
+        Some(body) => ("POST /rpc", body),
+        None => ("GET /healthz", String::new()),
+    };
     write!(
         tls,
-        "GET /healthz HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
-        address, token
+        "{route} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
     )
-    .map_err(|error| {
-        protocol::error("HOST_UNREACHABLE", format!("远程 HTTPS 请求失败：{error}"), true)
-    })?;
+    .map_err(|_| remote_unknown())?;
     tls.take(agentterm_core::limits::MAX_RPC_BYTES as u64)
         .read_to_string(response)
-        .map_err(|error| {
-            protocol::error(
-                "HOST_UNREACHABLE",
-                format!("远程 HTTPS 响应无效：{error}"),
-                true,
-            )
-        })?;
+        .map_err(|_| remote_unknown())?;
     Ok(())
 }
 
@@ -416,8 +470,15 @@ pub(super) fn create_remote_pairing(state: &SharedState) -> Result<RpcResult, Rp
     let value = crate::storage::random_token()
         .map_err(|_| protocol::error("PAIRING_FAILED", "无法建立远程 runtime 配对", false))?;
     let digest: [u8; 32] = Sha256::digest(value.as_bytes()).into();
-    state.lock().map_err(lock_error)?.remote_pairing =
-        Some((digest, std::time::Instant::now() + Duration::from_secs(900)));
+    let mut guard = state.lock().map_err(lock_error)?;
+    if !guard.remote_enabled {
+        return Err(protocol::error(
+            "HOST_DISABLED",
+            "请先配置远程 HTTPS 监听",
+            false,
+        ));
+    }
+    guard.remote_pairing = Some(remote::Grant::new(digest));
     Ok(RpcResult::RemotePairing(value))
 }
 

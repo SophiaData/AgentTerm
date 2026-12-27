@@ -346,6 +346,23 @@ impl SqliteBoardRepository {
         read_workflow_queue(&connection)
     }
 
+    /// Bind consent to a queue insertion, even after cancellation and re-enqueue.
+    pub fn remote_workflow_state(
+        &self,
+        run_id: &str,
+    ) -> Result<(Option<i64>, Option<WorkflowRunStatus>), RepositoryError> {
+        let connection = self.connection_guard()?;
+        let sequence = connection
+            .query_row(
+                "SELECT sequence FROM workflow_queue ORDER BY sequence LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let status = read_run(&connection, run_id)?.map(|run| run.status);
+        Ok((sequence, status))
+    }
+
     pub fn cancel_queued_workflow(
         &self,
         task_id: &str,

@@ -57,7 +57,9 @@ pub struct ControlState {
     #[serde(skip)]
     pub mobile_pairing: Option<([u8; 32], std::time::Instant)>,
     #[serde(skip)]
-    pub remote_pairing: Option<([u8; 32], std::time::Instant)>,
+    pub remote_pairing: Option<remote::Grant>,
+    #[serde(skip)]
+    pub remote_enabled: bool,
     #[serde(skip)]
     pub mobile_endpoint: Option<String>,
     pub revision: u64,
@@ -154,6 +156,7 @@ impl Deref for BoardService {
 mod board;
 mod control;
 mod dispatch;
+pub(crate) mod remote;
 mod tasks;
 mod worktrees;
 use board::broadcast;

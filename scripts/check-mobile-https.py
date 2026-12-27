@@ -61,7 +61,29 @@ def main():
                 ports.append(sock.getsockname()[1])
         tls_port, remote_port = ports
         environment = os.environ.copy()
+        project = (root / "remote-project").resolve()
+        project.mkdir()
+        for arguments in [
+            ["init", "-q"],
+            ["-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+             "commit", "--allow-empty", "-qm", "base"],
+        ]:
+            subprocess.run(["git", "-C", str(project), *arguments], check=True)
+        # Exercise the real scheduler and subprocess lifecycle without using a
+        # runner's provider credentials. A fixture is not a native CLI verdict.
+        worker = root / "remote-worker.py"
+        receipt = root / "started.txt"
+        worker.write_text(
+            "import os, pathlib, sys, time\n"
+            "with pathlib.Path(sys.argv[1]).open('a', encoding='ascii') as out:\n"
+            "    out.write(os.environ['AGENTTERM_RUN_ID'] + '\\n')\n"
+            "time.sleep(12)\n", encoding="ascii",
+        )
         environment.update({
+            "AGENTTERM_CODER_BIN": sys.executable,
+            "AGENTTERM_CODER_ARGS_JSON": json.dumps([str(worker), str(receipt)]),
+            "AGENTTERM_REVIEWER_BIN": sys.executable,
+            "AGENTTERM_REVIEWER_ARGS_JSON": json.dumps(["-c", "raise SystemExit(1)"]),
             "AGENTTERM_DAEMON_DATA_DIR": str(root / "data"),
             "AGENTTERM_MOBILE_BIND": f"127.0.0.1:{tls_port}",
             "AGENTTERM_MOBILE_ENDPOINT": f"https://localhost:{tls_port}",
@@ -117,7 +139,7 @@ def main():
 
             def local(method, params=None):
                 status, result = rpc(local_endpoint, admin, method, params)
-                assert status == 200 and "error" not in result, (method, result)
+                assert status == 200 and "error" not in result, (method, result.get("error", {}).get("code"))
                 return result["result"].get("value")
 
             assert local("mobile/endpoint") == secure_endpoint
@@ -150,6 +172,56 @@ def main():
                 tls=context,
             )
             assert status == 403 and "error" in denied
+            host = {"id": "remote-fixture"}
+            for forbidden in ["board/snapshot", "remote/authorize", "workflow.promote",
+                              "remote/pairingCreate", "host/taskStart", "board/humanFinalize"]:
+                status, _ = rpc(remote_endpoint, remote_pair, forbidden, {}, context)
+                assert status == 403, forbidden
+            status, _ = request(remote_endpoint, "/identity", tls=context)
+            assert status == 401
+            status, _ = request(remote_endpoint, "/healthz", admin, tls=context)
+            assert status == 401
+            _, unbound = rpc(remote_endpoint, remote_pair, "remote/status", {}, context)
+            assert "error" in unbound
+            local("board/taskImport", {"task": {
+                "id": "fixture-task", "projectId": str(project), "title": "fixture",
+                "sourceSystem": "fixture", "sourceTaskId": "fixture-task",
+                "status": "Todo", "maxReviewRounds": 1, "reviewRound": 0,
+                "humanApproved": False, "createdAt": 0, "updatedAt": 0,
+            }})
+            entry = {"dispatch": {
+                "issueId": "fixture-issue", "taskId": "fixture-task", "worktreeId": "",
+            }}
+            local("workflow.enqueue", entry)
+            previous = local("remote/preview")["task"]
+            local("workflow.cancel_queued", {"taskId": "fixture-task"})
+            local("workflow.enqueue", entry)
+            _, stale = rpc(local_endpoint, admin, "remote/authorize", previous)
+            assert "error" in stale
+            current = local("remote/preview")["task"]
+            assert previous["runId"] != current["runId"]
+            _, revoked = rpc(local_endpoint, admin, "remote/authorize", {**current, "baseSha": "wrong"})
+            assert "error" in revoked
+            local("remote/authorize", current)
+            assert local("host/taskStatus", host) == current
+            start = {"runId": current["runId"]}
+            for params in [{"runId": previous["runId"]}, {**start, "argv": ["invalid"]}]:
+                _, rejected = rpc(remote_endpoint, remote_pair, "remote/start", params, context)
+                assert "error" in rejected
+            launched = local("host/taskStart", {**host, **start})
+            assert launched["status"] == "RUNNING" and launched["runId"] == current["runId"]
+            _, repeated = rpc(remote_endpoint, remote_pair, "remote/start", start, context)
+            assert "error" in repeated
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if receipt.exists() and receipt.stat().st_size:
+                    break
+                time.sleep(0.05)
+            assert receipt.read_text().splitlines() == [current["runId"]]
+            observed = local("host/taskStatus", host)
+            assert observed["runId"] == current["runId"] and observed["status"] != "QUEUED"
+            assert local("workflow.queue") == []
+            print("HTTPS: reviewed queue entry dispatched once, status reconciled, replay denied")
             local("remote/pairingRevoke")
             status, _ = request(remote_endpoint, "/healthz", remote_pair, tls=context)
             assert status == 401
@@ -165,6 +237,8 @@ def main():
             status, _ = rpc(secure_endpoint, admin, "daemon/stop", tls=context)
             assert status == 401 and process.poll() is None
             pair = local("mobile/pairingCreate")
+            status, _ = request(remote_endpoint, "/healthz", pair, tls=context)
+            assert status == 401
             local("session/register", {"id": "fixture", "toolId": "codex"})
             local("acp/permissionSync", {
                 "sessionId": "fixture", "requestId": "approval", "prompt": "fixture",

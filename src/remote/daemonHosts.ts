@@ -3,6 +3,59 @@ import type { RemoteHost } from "./HostRegistry";
 
 type RpcResult<T> = { kind: string; value: T };
 
+export type RemoteTask = {
+  taskId: string;
+  worktreeId: string;
+  baseSha: string;
+  runId: string;
+  status: string;
+};
+
+export type RemotePreview = {
+  task: RemoteTask;
+  dispatch: {
+    initialInstruction?: string;
+    verificationArgv: string[];
+    coderCli: string | null;
+    reviewerCli: string | null;
+    budgets: Record<string, number>;
+  };
+};
+
+export async function previewTask(): Promise<RemotePreview> {
+  const reply = await invoke<RpcResult<RemotePreview>>("daemon_rpc", {
+    method: "remote/preview",
+    params: {},
+  });
+  if (reply.kind !== "RemotePreview" || !reply.value?.task?.runId) {
+    throw new Error("无法核实队首任务");
+  }
+  return reply.value;
+}
+
+export async function remoteTask(
+  method: "remote/authorize" | "host/taskStatus" | "host/taskStart",
+  params: Record<string, string>,
+): Promise<RemoteTask> {
+  const reply = await invoke<RpcResult<RemoteTask>>("daemon_rpc", {
+    method,
+    params,
+  });
+  const task = reply.value;
+  if (
+    reply.kind !== "RemoteTask" ||
+    !task ||
+    !task.taskId ||
+    !task.worktreeId ||
+    !task.baseSha ||
+    !task.runId ||
+    !task.status
+  ) {
+    throw new Error("无法确认远程任务状态");
+  }
+  return task;
+}
+
 export async function listHosts(): Promise<RemoteHost[]> {
   const result = await invoke<RpcResult<RemoteHost[]>>("daemon_rpc", {
     method: "host/list",
