@@ -173,12 +173,11 @@ jobs:
               guard let instance = NSRunningApplication(processIdentifier: pid) else {
                 throw Failure.earlyExit
               }
-              let sample = Process()
-              sample.executableURL = URL(fileURLWithPath: "/bin/ps")
-              sample.arguments = ["-p", String(pid), "-o", "pid=,rss=,%cpu="]
-              try sample.run()
-              sample.waitUntilExit()
-              guard sample.terminationStatus == 0 else { throw Failure.earlyExit }
+              let first = try resourceSample(root: pid)
+              Thread.sleep(forTimeInterval: 5)
+              let second = try resourceSample(root: pid)
+              print("Desktop process tree sample 1: count=\(first.count), RSS KiB=\(first.rss), CPU %=\(first.cpu)")
+              print("Desktop process tree sample 2: count=\(second.count), RSS KiB=\(second.rss), CPU %=\(second.cpu)")
               guard instance.terminate() else { throw Failure.quitRejected }
               for _ in 0..<150 {
                 if !desktop.isRunning { break }
@@ -189,11 +188,41 @@ jobs:
               }
               print("AgentTerm desktop exited normally")
             }
-            enum Failure: Error { case earlyExit, noWindow, quitRejected, quitFailed }
+            // Only report measurements for processes owned by this candidate.
+            static func resourceSample(root: Int32) throws -> (count: Int, rss: Int, cpu: Double) {
+              let sample = Process()
+              let pipe = Pipe()
+              sample.executableURL = URL(fileURLWithPath: "/bin/ps")
+              sample.arguments = ["-axo", "pid=,ppid=,rss=,%cpu="]
+              sample.standardOutput = pipe
+              try sample.run()
+              let data = pipe.fileHandleForReading.readDataToEndOfFile()
+              sample.waitUntilExit()
+              guard sample.terminationStatus == 0 else { throw Failure.resourceSampleFailed }
+              let rows = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
+              let processes = rows.compactMap { row -> (pid: Int32, parent: Int32, rss: Int, cpu: Double)? in
+                let cells = row.split(whereSeparator: \.isWhitespace)
+                guard cells.count == 4, let pid = Int32(cells[0]), let parent = Int32(cells[1]),
+                      let rss = Int(cells[2]), let cpu = Double(cells[3]) else { return nil }
+                return (pid, parent, rss, cpu)
+              }
+              var owned: Set<Int32> = [root]
+              while true {
+                let previousCount = owned.count
+                for process in processes where owned.contains(process.parent) { owned.insert(process.pid) }
+                if previousCount == owned.count { break }
+              }
+              let selected = processes.filter { owned.contains($0.pid) }
+              guard selected.contains(where: { $0.pid == root }) else { throw Failure.resourceSampleFailed }
+              return (selected.count, selected.reduce(0) { $0 + $1.rss }, selected.reduce(0.0) { $0 + $1.cpu })
+            }
+            enum Failure: Error { case earlyExit, noWindow, quitRejected, quitFailed, resourceSampleFailed }
           }
           SWIFT
           swiftc -parse-as-library "$RUNNER_TEMP/agentterm-window.swift" -o "$RUNNER_TEMP/agentterm-window"
           AGENTTERM_DAEMON_DATA_DIR=$(mktemp -d "$RUNNER_TEMP/agentterm-desktop.XXXXXX")
+          echo 'Desktop data directory before launch (KiB):'
+          du -sk "$AGENTTERM_DAEMON_DATA_DIR" | awk '{ print $1 }'
           trap 'if test -s "$AGENTTERM_DAEMON_DATA_DIR/daemon/endpoint"; then "$daemon" --stop || true; fi; hdiutil detach "$mount_dir"' EXIT
           # Only emit fixed lifecycle markers. Never log raw desktop stderr.
           "$RUNNER_TEMP/agentterm-window" "$app/Contents/MacOS/$executable" \
@@ -218,6 +247,8 @@ jobs:
           done
           test -n "$child_pid"
           wait "$probe"
+          echo 'Desktop data directory after normal exit (KiB):'
+          du -sk "$AGENTTERM_DAEMON_DATA_DIR" | awk '{ print $1 }'
           for attempt in {1..50}; do
             if ! kill -0 "$child_pid" 2>/dev/null; then
               echo 'No surviving bundled daemon after native desktop exit'

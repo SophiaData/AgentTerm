@@ -2416,6 +2416,9 @@ mod tests {
             let output = receive.recv_timeout(Duration::from_secs(20)).is_ok();
             let running = pty.child.try_wait().unwrap().is_none();
             let elapsed = start.elapsed().as_millis();
+            let resources = std::process::Command::new("/bin/ps")
+                .args(["-axo", "pgid=,rss=,%cpu="])
+                .output();
             super::terminate_child(pty.child.as_mut()).unwrap();
             super::kill_process_group(Some(pgid));
             pty.child.wait().unwrap();
@@ -2435,6 +2438,29 @@ mod tests {
                 "{tool}: group survived"
             );
             assert!(output && running, "{tool}: no live interactive CLI output");
+            let resources = resources.unwrap();
+            assert!(
+                resources.status.success(),
+                "{tool}: resource sample failed"
+            );
+            let listing = String::from_utf8_lossy(&resources.stdout);
+            let mut count = 0;
+            let mut rss = 0u64;
+            let mut cpu = 0f64;
+            for line in listing.lines() {
+                let mut fields = line.split_whitespace();
+                if fields.next().and_then(|value| value.parse::<i32>().ok()) != Some(pgid) {
+                    continue;
+                }
+                count += 1;
+                rss += fields.next().unwrap().parse::<u64>().unwrap();
+                cpu += fields.next().unwrap().parse::<f64>().unwrap();
+            }
+            assert!(
+                count > 0,
+                "{tool}: process group missing from resource sample"
+            );
+            println!("{tool}: process group count={count}, RSS KiB={rss}, CPU %={cpu}");
             println!("{tool}: real PTY startup in {elapsed} ms, process group stopped");
         }
     }
