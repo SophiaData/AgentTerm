@@ -1223,10 +1223,10 @@ fn requested_script_result_is_bound_to_exact_checkpoint_and_blocks_approval_on_f
     for sql in [
         "UPDATE project_check_results SET exit_code = 1 WHERE exit_code = 0",
         "UPDATE project_check_results SET exit_code = 0, argv_json = '[]' WHERE exit_code = 1",
-        "UPDATE project_check_results SET argv_json = (SELECT argv_json FROM workflow_verification_commands) WHERE exit_code = 0",
-        "UPDATE worktree_leases SET owner_role = 'CODER' WHERE owner_role = 'HUMAN'",
+        "UPDATE worktree_leases SET owner_role = 'CODER' WHERE owner_role = 'HUMAN';
+         UPDATE project_check_results SET argv_json = (SELECT argv_json FROM workflow_verification_commands) WHERE exit_code = 0",
     ] {
-        repo.connection_guard().unwrap().execute(sql, []).unwrap();
+        repo.connection_guard().unwrap().execute_batch(sql).unwrap();
         assert!(matches!(
             repo.human_finalize_checked("task-1", 2_100, Some((&pending.0, &pending.2))),
             Err(RepositoryError::HumanApprovalRequired)
