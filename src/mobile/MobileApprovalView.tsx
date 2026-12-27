@@ -54,7 +54,8 @@ export default function MobileApprovalView({ transport }: Props) {
     } catch (reason) {
       setApprovals([]);
       uncertain.current = true;
-      setError("审批结果待核实，请核对原会话后手动刷新。" + String(reason));
+      const message = "审批结果待核实，请核对原会话后手动刷新。";
+      setError(message + String(reason));
     } finally {
       operation.current = false;
       setBusy(false);
@@ -65,7 +66,11 @@ export default function MobileApprovalView({ transport }: Props) {
       <header>
         <span className="workspace-panel-kicker">AgentTerm Mobile</span>
         <h1>待处理审批</h1>
-        <button type="button" disabled={busy} onClick={() => void refresh(true)}>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void refresh(true)}
+        >
           刷新
         </button>
       </header>
