@@ -63,6 +63,9 @@ def main():
         environment = os.environ.copy()
         project = (root / "remote-project").resolve()
         project.mkdir()
+        project_id = str(project)
+        if os.name == "nt" and not project_id.startswith("\\\\?\\"):
+            project_id = "\\\\?\\" + project_id
         for arguments in [
             ["init", "-q"],
             ["-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
@@ -184,7 +187,7 @@ def main():
             _, unbound = rpc(remote_endpoint, remote_pair, "remote/status", {}, context)
             assert "error" in unbound
             local("board/taskImport", {"task": {
-                "id": "fixture-task", "projectId": str(project), "title": "fixture",
+                "id": "fixture-task", "projectId": project_id, "title": "fixture",
                 "sourceSystem": "fixture", "sourceTaskId": "fixture-task",
                 "status": "Todo", "maxReviewRounds": 1, "reviewRound": 0,
                 "humanApproved": False, "createdAt": 0, "updatedAt": 0,

@@ -57,7 +57,7 @@ pub struct ControlState {
     #[serde(skip)]
     pub mobile_pairing: Option<([u8; 32], std::time::Instant)>,
     #[serde(skip)]
-    pub remote_pairing: Option<remote::Grant>,
+    pub(crate) remote_pairing: Option<remote::Grant>,
     #[serde(skip)]
     pub remote_enabled: bool,
     #[serde(skip)]

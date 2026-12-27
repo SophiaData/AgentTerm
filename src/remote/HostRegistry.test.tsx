@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import HostRegistry, { type RemoteHost } from "./HostRegistry";
 
 const host: RemoteHost = {
@@ -12,6 +18,8 @@ const host: RemoteHost = {
 };
 
 describe("HostRegistry", () => {
+  afterEach(cleanup);
+
   it("lists and explicitly connects a registered host", async () => {
     const list = vi.fn(async () => [host]);
     const register = vi.fn(async () => undefined);
