@@ -60,12 +60,18 @@ fn review_patch(snapshot: &Path, base: &str, commit: &str) -> Option<String> {
         "--",
     ];
     let patch = git_text(snapshot, true, &args).ok()?;
+    // The core redactor normalizes spaces and truncates long input. Compare
+    // bounded normalized text and preserve the original patch only on equality.
     if patch.is_empty()
         || patch.len() > 12 * 1024
         || patch.contains("Binary files ")
         || patch.contains("GIT binary patch")
-        || redact_sensitive_text(&patch) != patch
     {
+        return None;
+    }
+    let normalized = patch.split_whitespace().collect::<Vec<_>>().join(" ");
+    let over_limit = normalized.chars().count() > 2_000;
+    if over_limit || redact_sensitive_text(&normalized) != normalized {
         return None;
     }
     let encoded = serde_json::to_string(&patch).ok()?;

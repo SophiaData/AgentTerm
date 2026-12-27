@@ -120,7 +120,7 @@ for (const required of [
   "cp target/aarch64-apple-darwin/release/agenttermd target/aarch64-apple-darwin/release/agenttermd-aarch64-apple-darwin",
   "- name: Build macOS desktop package",
   "if: runner.os == 'macOS'",
-  'args: --target aarch64-apple-darwin --bundles dmg --config ${{ runner.temp }}/agentterm-macos.json',
+  "args: --target aarch64-apple-darwin --bundles dmg --config ${{ runner.temp }}/agentterm-macos.json",
   '{"bundle":{"externalBin":["../target/aarch64-apple-darwin/release/agenttermd"]}}',
   '> "$RUNNER_TEMP/agentterm-macos.json"',
   "- name: Verify bundled macOS control-plane daemon",

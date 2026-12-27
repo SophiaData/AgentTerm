@@ -169,6 +169,13 @@ fn checkpoint_verification_rejects_dirty_or_replaced_git_tree() {
     let absent = crate::workflow_runtime::review_evidence(&root, &sha, &sha, false);
     assert!(absent.contains("not configured"));
     assert!(!absent.contains("exit=0"));
+    fs::write(root.join("large.txt"), "sample".repeat(3000)).unwrap();
+    git(&["add", "large.txt"]);
+    git(&["commit", "-m", "oversize"]);
+    let changed = git(&["rev-parse", "HEAD"]);
+    let withheld = crate::workflow_runtime::review_evidence(&root, &sha, &changed, true);
+    assert!(withheld.contains("Patch withheld"));
+    assert!(!withheld.contains("sample"));
     fs::write(root.join("staged.txt"), "unrelated").unwrap();
     git(&["add", "staged.txt"]);
     let err = commit_file_edits(&root, branch, &changed).unwrap_err();
