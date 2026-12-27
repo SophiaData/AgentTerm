@@ -1,12 +1,14 @@
 import HostRegistry from "./HostRegistry";
-import { connectHost, forgetHost, listHosts, registerHost } from "./daemonHosts";
+import {
+  connectHost,
+  forgetHost,
+  listHosts,
+  registerHost,
+  revokePairing,
+} from "./daemonHosts";
 import { invoke } from "@tauri-apps/api/core";
 
 type Props = { embedded?: boolean };
-
-async function revokePairing() {
-  await invoke("daemon_rpc", { method: "mobile/pairingRevoke", params: {} });
-}
 
 export function RemoteHostPanel() {
   return (

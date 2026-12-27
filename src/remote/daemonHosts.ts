@@ -29,3 +29,7 @@ export async function connectHost(id: string): Promise<void> {
 export async function forgetHost(id: string): Promise<void> {
   await invoke("daemon_rpc", { method: "host/forget", params: { id } });
 }
+
+export async function revokePairing(): Promise<void> {
+  await invoke("daemon_rpc", { method: "mobile/pairingRevoke", params: {} });
+}
