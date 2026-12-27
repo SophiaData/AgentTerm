@@ -105,3 +105,10 @@
 - `58657e1` 的[质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52129101399)、[Windows 包](https://github.com/SophiaData/AgentTerm/actions/runs/52132156201)和[macOS 包](https://github.com/SophiaData/AgentTerm/actions/runs/52132855598)通过。独立 HTTPS listener 验证 15 分钟配对、Host 连接、停止/建任务越权拒绝与撤销，macOS 已核验包内 daemon、原生窗口、CLI 与 PTY 清理。
 - `2ba42a1` 的[质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52137912185)四项通过，双平台真实 daemon 通过单进程 HTTPS、队列取消重入、SHA 与附加参数拒绝、受控子进程仅启动一次、状态回查、撤销和审批隔离。桌面断线后核实状态的组件回归通过。
 - 继续用运行端和控制端两个独立数据目录与进程验证重新登记、撤销和任务隔离。主线程自审。独立进程仍共享一台 runner；双物理设备、真实账号桌面交互、人工交付及 PRD 其余场景待实测。
+
+## 12-27 | 当前候选质量、双平台包和隔离启动
+
+- 提交 `c31d45c` 的 Project quality run `52146846483` 四项全部通过，包括 frontend、rust-windows、changes 和 macOS quality。
+- 同一 SHA 的 Build packages run `52148065660` 双平台全部成功。产物为 Windows NSIS `windows-x64-nsis`（2,780,775 bytes）、Windows npm `agentterm-npm-windows-x64`（5,952,834 bytes）和 macOS ARM64 DMG `darwin-aarch64-dmg`（5,899,906 bytes）。Windows npm tgz 下载到 `E:/AgentTerm-packages/20261227-c31d45c-windows/agentterm-0.2.0-rc.22.tgz`，SHA-256 为 `71ECC8097A5BC2BA7779B5312B3AD111CC8A845F7E8020A2650CE59C7C29899B`。包内已核对真实 `agentterm.exe`、`agenttermd.exe` 和 `mobile-assets`。
+- Windows 当前候选隔离启动已回读主窗口和同包 daemon。显式 `AGENTTERM_DAEMON_DATA_DIR` 下生成独立 SQLite/daemon 状态，随后两个进程均退出，未残留。未读取或输出隔离目录中的 session token。
+- 当前仍未完成：真实双 CLI Coder→Reviewer 业务接力、脚本验收与独立复核后人工交付、运行中追加指令和真实 CLI 原生续接、真实手机跨设备审批、签名/公证。旧候选的成功或失败记录不替代当前 SHA 的这些证据。
