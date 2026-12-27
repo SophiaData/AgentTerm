@@ -217,10 +217,12 @@ pub(super) fn register_host(
     let socket = address
         .parse::<std::net::SocketAddr>()
         .map_err(|_| protocol::error("INVALID_PARAMS", "Host 地址必须是 IP:port", false))?;
-    if !socket.ip().is_loopback() || socket.port() == 0 {
+    if socket.port() == 0
+        || (matches!(transport, TransportKind::Loopback) && !socket.ip().is_loopback())
+    {
         return Err(protocol::error(
             "ENCRYPTED_TRANSPORT_REQUIRED",
-            "直接控制面仅允许本机回环地址；远程连接需要加密传输",
+            "loopback Host 必须使用本机回环地址",
             false,
         ));
     }
@@ -280,41 +282,92 @@ pub(super) fn connect_host(
         .address
         .parse::<std::net::SocketAddr>()
         .map_err(|_| protocol::error("INVALID_PARAMS", "Host 地址必须是 host:port", false))?;
-    if !address.ip().is_loopback() || address.port() == 0 {
-        return Err(protocol::error(
-            "ENCRYPTED_TRANSPORT_REQUIRED",
-            "直接控制面仅允许本机回环地址；远程连接需要加密传输",
-            false,
-        ));
+    if address.port() == 0 {
+        return Err(protocol::error("INVALID_PARAMS", "Host 端口无效", false));
     }
-    let mut stream =
-        std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_secs(3))
-            .map_err(|_| protocol::error("HOST_UNREACHABLE", "无法连接远端 agenttermd", true))?;
+    let stream = std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_secs(3))
+        .map_err(|_| protocol::error("HOST_UNREACHABLE", "无法连接远端 agenttermd", true))?;
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .and_then(|_| stream.set_write_timeout(Some(Duration::from_secs(3))))
         .map_err(|_| protocol::error("HOST_UNREACHABLE", "无法设置连接时限", true))?;
-    use std::io::Write;
+    let mut response = String::new();
+    if address.ip().is_loopback() {
+        probe_loopback_host(stream, &address, &token, &mut response)?;
+    } else {
+        probe_remote_host(stream, &address, &host.name, &token, &mut response)?;
+    }
+    if !response.starts_with("HTTP/1.1 200") {
+        return Err(protocol::error("HOST_AUTH_FAILED", "远端配对 Token 无效", false));
+    }
+    Ok(RpcResult::Empty)
+}
+
+fn probe_loopback_host(
+    mut stream: std::net::TcpStream,
+    address: &std::net::SocketAddr,
+    token: &str,
+    response: &mut String,
+) -> Result<(), RpcError> {
+    use std::io::{Read, Write};
     write!(
         stream,
         "GET /healthz HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
         address, token
     )
     .map_err(|_| protocol::error("HOST_UNREACHABLE", "远端控制面连接失败", true))?;
-    let mut response = String::new();
-    use std::io::Read;
     stream
         .take(agentterm_core::limits::MAX_RPC_BYTES as u64)
-        .read_to_string(&mut response)
+        .read_to_string(response)
         .map_err(|_| protocol::error("HOST_UNREACHABLE", "远端控制面响应无效", true))?;
-    if !response.starts_with("HTTP/1.1 200") {
-        return Err(protocol::error(
-            "HOST_AUTH_FAILED",
-            "远端配对 Token 无效",
+    Ok(())
+}
+
+fn probe_remote_host(
+    stream: std::net::TcpStream,
+    address: &std::net::SocketAddr,
+    server_name: &str,
+    token: &str,
+    response: &mut String,
+) -> Result<(), RpcError> {
+    use std::io::{Read, Write};
+    let ca_path = std::env::var_os("AGENTTERM_REMOTE_CA").ok_or_else(|| {
+        protocol::error(
+            "ENCRYPTED_TRANSPORT_REQUIRED",
+            "LAN/Tailscale Host 需要配置 AGENTTERM_REMOTE_CA",
             false,
-        ));
+        )
+    })?;
+    let ca_file = std::fs::File::open(ca_path).map_err(|_| {
+        protocol::error("ENCRYPTED_TRANSPORT_REQUIRED", "无法读取远程 CA", false)
+    })?;
+    let certificates = rustls_pemfile::certs(&mut std::io::BufReader::new(ca_file))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| protocol::error("ENCRYPTED_TRANSPORT_REQUIRED", "远程 CA 格式无效", false))?;
+    let mut roots = rustls::RootCertStore::empty();
+    for certificate in certificates {
+        roots.add(certificate).map_err(|_| {
+            protocol::error("ENCRYPTED_TRANSPORT_REQUIRED", "远程 CA 无效", false)
+        })?;
     }
-    Ok(RpcResult::Empty)
+    let config = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let name = rustls::pki_types::ServerName::try_from(server_name.to_owned())
+        .map_err(|_| protocol::error("INVALID_PARAMS", "Host 名称不是有效 TLS 主机名", false))?;
+    let connection = rustls::ClientConnection::new(std::sync::Arc::new(config), name)
+        .map_err(|_| protocol::error("HOST_AUTH_FAILED", "TLS 主机名校验失败", false))?;
+    let mut tls = rustls::StreamOwned::new(connection, stream);
+    write!(
+        tls,
+        "GET /healthz HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+        address, token
+    )
+    .map_err(|_| protocol::error("HOST_UNREACHABLE", "远程 HTTPS 请求失败", true))?;
+    tls.take(agentterm_core::limits::MAX_RPC_BYTES as u64)
+        .read_to_string(response)
+        .map_err(|_| protocol::error("HOST_UNREACHABLE", "远程 HTTPS 响应无效", true))?;
+    Ok(())
 }
 
 pub(super) fn forget_host(

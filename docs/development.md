@@ -74,6 +74,12 @@ For a new stack, configure real test/typecheck/lint commands in `project-policy.
 
 桌面远程配对面板创建的限权链接指向配置后的 HTTPS 审批页，手机需具备到该地址的网络可达性与有效证书信任。移除监听配置后重新启动仅提供本机控制面。测试及构建均通过 GitHub Actions，`scripts/check-mobile-https.py` 会在临时本机环境生成测试证书、启动真实 daemon、验证 TLS/页面资源/审批回执/撤销与正常退出，无需业务账号。
 
+## 加密远程 runtime
+
+远程 runtime 默认关闭。显式配置 `AGENTTERM_REMOTE_BIND` 后，daemon 额外监听独立 HTTPS 控制面，并要求同时提供 `AGENTTERM_REMOTE_CERT`、`AGENTTERM_REMOTE_KEY` 和长度至少 24 的 `AGENTTERM_REMOTE_TOKEN`。该 listener 与本机 loopback 控制面、移动审批 listener 使用独立连接额度。
+
+桌面登记 LAN/Tailscale Host 时，Host 地址必须指向该 HTTPS listener，Host 名称用于 TLS 主机名校验，控制端进程必须配置 `AGENTTERM_REMOTE_CA`。没有受信任 CA、Token 不匹配、证书主机名不匹配或连接中断都会失败关闭，不能降级到明文 TCP。远程控制面复用受 Bearer 保护的 `/healthz`、`/capabilities` 和 `/rpc`，不暴露移动审批的限权接口。
+
 ## Packaging
 
 以下是构建方法与历史参数示例，不是本轮执行记录；示例版本和输入文件必须按目标候选核对，不可直接作为最新发布指令。

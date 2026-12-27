@@ -28,6 +28,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let daemon_id = storage::daemon_id(&token);
     let (_instance, board) = acquire_instance_and_board(&lock_path, &board_directory, &daemon_id)?;
     let mobile = MobileListener::from_env()?;
+    let remote = RemoteListener::from_env()?;
     storage::write_token(&token_path, &token).map_err(|error| error.to_string())?;
     let listener = TcpListener::bind((options.bind.as_str(), options.port))
         .map_err(|error| format!("无法监听控制面：{error}"))?;
@@ -57,6 +58,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         board,
         options.max_connections,
         mobile,
+        remote,
     )
 }
 
@@ -96,6 +98,12 @@ struct MobileListener {
     config: Arc<rustls::ServerConfig>,
     endpoint: String,
     assets: Arc<std::collections::HashMap<String, MobileAsset>>,
+}
+
+struct RemoteListener {
+    listener: TcpListener,
+    config: Arc<rustls::ServerConfig>,
+    token: String,
 }
 
 struct MobileAsset {
@@ -285,6 +293,101 @@ impl MobileListener {
     }
 }
 
+impl RemoteListener {
+    fn from_env() -> Result<Option<Self>, String> {
+        let Some(bind) = std::env::var_os("AGENTTERM_REMOTE_BIND") else {
+            return Ok(None);
+        };
+        let bind: std::net::SocketAddr = bind
+            .into_string()
+            .map_err(|_| "远程监听地址无效")?
+            .parse()
+            .map_err(|_| "远程监听地址无效")?;
+        if bind.ip().is_loopback() || bind.port() == 0 {
+            return Err("远程 HTTPS listener 必须绑定非回环地址和固定端口".into());
+        }
+        let token = std::env::var("AGENTTERM_REMOTE_TOKEN")
+            .map_err(|_| "远程 HTTPS listener 需要 AGENTTERM_REMOTE_TOKEN")?;
+        if token.len() < 24 || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err("远程配对 Token 无效".into());
+        }
+        let certificate_path =
+            std::env::var_os("AGENTTERM_REMOTE_CERT").ok_or("远程 HTTPS 需要证书路径")?;
+        let private_key_path =
+            std::env::var_os("AGENTTERM_REMOTE_KEY").ok_or("远程 HTTPS 需要私钥路径")?;
+        let certificate =
+            std::fs::File::open(certificate_path).map_err(|_| "无法读取远程 HTTPS 证书")?;
+        let certificates = rustls_pemfile::certs(&mut io::BufReader::new(certificate))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "远程 HTTPS 证书格式无效")?;
+        let private_key =
+            std::fs::File::open(private_key_path).map_err(|_| "无法读取远程 HTTPS 私钥")?;
+        let key = rustls_pemfile::private_key(&mut io::BufReader::new(private_key))
+            .map_err(|_| "远程 HTTPS 私钥格式无效")?
+            .ok_or("远程 HTTPS 缺少有效私钥")?;
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(certificates, key)
+            .map_err(|_| "远程 HTTPS 证书与私钥不匹配")?;
+        let listener = TcpListener::bind(bind).map_err(|_| "无法监听远程 HTTPS 地址")?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|_| "无法设置远程 HTTPS 监听模式")?;
+        Ok(Some(Self {
+            listener,
+            config: Arc::new(config),
+            token,
+        }))
+    }
+
+    fn accept(
+        &self,
+        state: &SharedState,
+        board: &Arc<BoardService>,
+        active: &Arc<std::sync::atomic::AtomicUsize>,
+        max_connections: usize,
+        daemon_id: &str,
+    ) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+        let (stream, _) = match self.listener.accept() {
+            Ok(connection) => connection,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+            Err(_) => return Err("远程 HTTPS 监听失败".into()),
+        };
+        if active.fetch_add(1, Ordering::AcqRel) >= max_connections {
+            active.fetch_sub(1, Ordering::AcqRel);
+            return Ok(());
+        }
+        let state = Arc::clone(state);
+        let board = Arc::clone(board);
+        let config = Arc::clone(&self.config);
+        let token = self.token.clone();
+        let daemon_id = daemon_id.to_string();
+        let active = Arc::clone(active);
+        thread::spawn(move || {
+            let result = (|| -> Result<(), String> {
+                stream
+                    .set_nonblocking(false)
+                    .map_err(|_| "无法设置远程 HTTPS 连接")?;
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .map_err(|_| "无法设置远程 HTTPS 读取时限")?;
+                let connection = rustls::ServerConnection::new(config)
+                    .map_err(|_| "无法建立远程 HTTPS TLS 会话")?;
+                let mut tls = rustls::StreamOwned::new(connection, stream);
+                handle_http_connection(&mut tls, Some((&token, &daemon_id, &board)), None, &state)?;
+                tls.conn.send_close_notify();
+                tls.flush().map_err(|_| "远程 HTTPS 连接已断开".to_string())
+            })();
+            if result.is_err() {
+                eprintln!("agenttermd remote connection failed");
+            }
+            active.fetch_sub(1, Ordering::AcqRel);
+        });
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 struct Options {
     bind: String,
@@ -356,9 +459,11 @@ fn serve(
     board: Arc<BoardService>,
     max_connections: usize,
     mobile: Option<MobileListener>,
+    remote: Option<RemoteListener>,
 ) -> Result<(), String> {
     let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mobile_active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let remote_active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     loop {
         if rpc::stopping(&state) {
             board.shutdown();
@@ -366,6 +471,18 @@ fn serve(
         }
         if let Some(mobile) = &mobile
             && let Err(error) = mobile.accept(&state, &mobile_active, max_connections.min(8))
+        {
+            board.shutdown();
+            return Err(error);
+        }
+        if let Some(remote) = &remote
+            && let Err(error) = remote.accept(
+                &state,
+                &board,
+                &remote_active,
+                max_connections.min(8),
+                &daemon_id,
+            )
         {
             board.shutdown();
             return Err(error);
