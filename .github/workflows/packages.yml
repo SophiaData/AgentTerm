@@ -68,7 +68,7 @@ jobs:
         run: |
           cargo build --release -p agenttermd --bin agenttermd --target aarch64-apple-darwin
           cp target/aarch64-apple-darwin/release/agenttermd target/aarch64-apple-darwin/release/agenttermd-aarch64-apple-darwin
-          printf '%s\n' '{"bundle":{"externalBin":["../target/aarch64-apple-darwin/release/agenttermd"]}}' > "$RUNNER_TEMP/agentterm-macos.json"
+          printf '%s\n' '{"bundle":{"externalBin":["../target/aarch64-apple-darwin/release/agenttermd"],"resources":{"../dist/":"mobile-assets/"}}}' > "$RUNNER_TEMP/agentterm-macos.json"
 
       - name: Build Windows desktop package
         if: runner.os == 'Windows'
@@ -78,7 +78,7 @@ jobs:
           args: --bundles nsis
           uploadWorkflowArtifacts: true
         env:
-          TAURI_CONFIG: '{"bundle":{"resources":{"../target/release/agenttermd.exe":"agenttermd.exe"}}}'
+          TAURI_CONFIG: '{"bundle":{"resources":{"../target/release/agenttermd.exe":"agenttermd.exe","../dist/":"mobile-assets/"}}}'
 
       - name: Build macOS desktop package
         if: runner.os == 'macOS'
@@ -102,6 +102,8 @@ jobs:
           app="${apps[0]}"
           executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
           daemon="$app/Contents/MacOS/agenttermd"
+          test -f "$app/Contents/Resources/mobile-assets/index.html"
+          test -d "$app/Contents/Resources/mobile-assets/assets"
           for binary in "$app/Contents/MacOS/$executable" "$daemon"; do
             if ! test -f "$binary" || ! test -x "$binary"; then
               echo "Missing or non-executable bundled binary: $(basename "$binary")" >&2
@@ -112,6 +114,7 @@ jobs:
             lipo -archs "$binary" | grep -qw arm64
           done
           export AGENTTERM_DAEMON_DATA_DIR
+          python3 scripts/check-mobile-https.py "$daemon" "$app/Contents/Resources/mobile-assets" --bundled
           AGENTTERM_DAEMON_DATA_DIR=$(mktemp -d "$RUNNER_TEMP/agentterm-smoke.XXXXXX")
           "$daemon" &
           child=$!
@@ -285,6 +288,11 @@ jobs:
       - name: Package Windows desktop npm artifact
         if: runner.os == 'Windows'
         run: node scripts/package-npm.mjs target/release/agentterm.exe target/release/agenttermd.exe dist-npm
+
+      - name: Verify mobile HTTPS in Windows npm package
+        if: runner.os == 'Windows'
+        shell: bash
+        run: python scripts/check-mobile-https.py dist-npm/agentterm/vendor/agenttermd.exe dist-npm/agentterm/vendor/mobile-assets --bundled
 
       - name: Upload npm desktop package
         if: runner.os == 'Windows'

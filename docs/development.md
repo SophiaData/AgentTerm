@@ -70,7 +70,7 @@ For a new stack, configure real test/typecheck/lint commands in `project-policy.
 - `AGENTTERM_MOBILE_BIND` 为用户指定的监听 IP 和端口。
 - `AGENTTERM_MOBILE_ENDPOINT` 为与监听端口一致的 HTTPS origin，证书须覆盖其主机名。
 - `AGENTTERM_MOBILE_CERT` 和 `AGENTTERM_MOBILE_KEY` 为 PEM 证书链与对应私钥文件路径。
-- `AGENTTERM_MOBILE_ASSETS` 为对应候选的前端构建目录，例如 GitHub Actions 的 `dist/` 制品。
+- `AGENTTERM_MOBILE_ASSETS` 可指定对应候选的前端构建目录。完整安装包自带同版本资源，默认直接使用包内目录。
 
 桌面远程配对面板创建的限权链接指向配置后的 HTTPS 审批页，手机需具备到该地址的网络可达性与有效证书信任。移除监听配置后重新启动仅提供本机控制面。测试及构建均通过 GitHub Actions，`scripts/check-mobile-https.py` 会在临时本机环境生成测试证书、启动真实 daemon、验证 TLS/页面资源/审批回执/撤销与正常退出，无需业务账号。
 

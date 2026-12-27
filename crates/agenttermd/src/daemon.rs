@@ -209,9 +209,20 @@ impl MobileListener {
             .with_no_client_auth()
             .with_single_cert(certificates, key)
             .map_err(|_| "移动审批证书与私钥不匹配")?;
-        let assets_path =
-            std::env::var_os("AGENTTERM_MOBILE_ASSETS").ok_or("移动审批需要配置前端构建目录")?;
-        let assets = load_mobile_assets(std::path::Path::new(&assets_path))?;
+        let assets_path = std::env::var_os("AGENTTERM_MOBILE_ASSETS")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                let executable = std::env::current_exe().ok()?;
+                let directory = executable.parent()?;
+                let adjacent = directory.join("mobile-assets");
+                if adjacent.is_dir() {
+                    return Some(adjacent);
+                }
+                let resources = directory.parent()?.join("Resources").join("mobile-assets");
+                resources.is_dir().then_some(resources)
+            })
+            .ok_or("移动审批前端资源缺失，请使用完整安装包或配置构建目录")?;
+        let assets = load_mobile_assets(&assets_path)?;
         let listener = TcpListener::bind(bind).map_err(|_| "无法监听移动审批 HTTPS 地址")?;
         listener
             .set_nonblocking(true)

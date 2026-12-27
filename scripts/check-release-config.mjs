@@ -107,6 +107,10 @@ if (
   console.error("npm packager must stage vendor/agenttermd.exe");
   process.exit(1);
 }
+if (!packager.includes('join(packageDir, "vendor", "mobile-assets")')) {
+  console.error("npm packager must stage the matching mobile page assets");
+  process.exit(1);
+}
 const packages = read(".github/workflows/packages.yml");
 for (const required of [
   "workspaces: . -> target",
@@ -114,19 +118,20 @@ for (const required of [
   "- name: Build Windows desktop package",
   "if: runner.os == 'Windows'",
   "args: --bundles nsis",
-  'env:\n          TAURI_CONFIG: \'{"bundle":{"resources":{"../target/release/agenttermd.exe":"agenttermd.exe"}}}\'',
+  'env:\n          TAURI_CONFIG: \'{"bundle":{"resources":{"../target/release/agenttermd.exe":"agenttermd.exe","../dist/":"mobile-assets/"}}}\'',
   "- name: Build macOS control-plane daemon",
   "cargo build --release -p agenttermd --bin agenttermd --target aarch64-apple-darwin",
   "cp target/aarch64-apple-darwin/release/agenttermd target/aarch64-apple-darwin/release/agenttermd-aarch64-apple-darwin",
   "- name: Build macOS desktop package",
   "if: runner.os == 'macOS'",
   "args: --target aarch64-apple-darwin --bundles dmg --config ${{ runner.temp }}/agentterm-macos.json",
-  '{"bundle":{"externalBin":["../target/aarch64-apple-darwin/release/agenttermd"]}}',
+  '{"bundle":{"externalBin":["../target/aarch64-apple-darwin/release/agenttermd"],"resources":{"../dist/":"mobile-assets/"}}}',
   '> "$RUNNER_TEMP/agentterm-macos.json"',
   "- name: Verify bundled macOS control-plane daemon",
   "images=(target/aarch64-apple-darwin/release/bundle/dmg/*.dmg)",
   'hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir"',
   'daemon="$app/Contents/MacOS/agenttermd"',
+  'test -f "$app/Contents/Resources/mobile-assets/index.html"',
   'lipo -archs "$binary" | grep -qw arm64',
   '"$daemon" --stop',
   "CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID)",

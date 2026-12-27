@@ -37,8 +37,11 @@ def main():
             "AGENTTERM_MOBILE_ENDPOINT": f"https://localhost:{tls_port}",
             "AGENTTERM_MOBILE_CERT": str(certificate),
             "AGENTTERM_MOBILE_KEY": str(private_key),
-            "AGENTTERM_MOBILE_ASSETS": str(assets),
         })
+        if "--bundled" in sys.argv[3:]:
+            environment.pop("AGENTTERM_MOBILE_ASSETS", None)
+        else:
+            environment["AGENTTERM_MOBILE_ASSETS"] = str(assets)
         (root / "data").mkdir()
         process = subprocess.Popen([str(binary)], env=environment,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -86,6 +89,7 @@ def main():
             assert local("mobile/endpoint") == secure_endpoint
             status, page = request(secure_endpoint, "/?mobile=1", tls=context)
             assert status == 200 and b'id="root"' in page
+            assert page == (assets / "index.html").read_bytes()
             asset = re.search(rb'src="(/assets/[^" ]+\.js)"', page)
             assert asset is not None, "built mobile page has no JavaScript entry"
             status, javascript = request(secure_endpoint, asset.group(1).decode(), tls=context)

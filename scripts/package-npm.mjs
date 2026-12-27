@@ -1,6 +1,7 @@
 import {
   copyFileSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   statSync,
   writeFileSync,
@@ -44,6 +45,7 @@ if (daemonSize < 512 * 1024) {
 
 const sourceDir = resolve("npm/agentterm");
 const packageDir = join(outputDir, "agentterm");
+const mobileAssets = resolve("dist");
 mkdirSync(join(packageDir, "vendor"), { recursive: true });
 mkdirSync(join(packageDir, "bin"), { recursive: true });
 copyFileSync(join(sourceDir, "README.md"), join(packageDir, "README.md"));
@@ -56,6 +58,20 @@ copyFileSync(resolve("LICENSE"), join(packageDir, "LICENSE"));
 // name regardless of which input path CI passes in.
 copyFileSync(executable, join(packageDir, "vendor", "agentterm.exe"));
 copyFileSync(daemon, join(packageDir, "vendor", "agenttermd.exe"));
+// The daemon serves these resources when the HTTPS mobile listener is enabled.
+const mobileTarget = join(packageDir, "vendor", "mobile-assets");
+const assetsTarget = join(mobileTarget, "assets");
+mkdirSync(assetsTarget, { recursive: true });
+copyFileSync(
+  join(mobileAssets, "index.html"),
+  join(mobileTarget, "index.html"),
+);
+const assetsSource = join(mobileAssets, "assets");
+for (const entry of readdirSync(assetsSource, { withFileTypes: true })) {
+  if (entry.isFile()) {
+    copyFileSync(join(assetsSource, entry.name), join(assetsTarget, entry.name));
+  }
+}
 
 const manifest = JSON.parse(
   readFileSync(join(sourceDir, "package.json"), "utf8"),
