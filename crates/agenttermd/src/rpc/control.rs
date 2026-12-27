@@ -379,7 +379,11 @@ fn probe_remote_host(
     tls.take(agentterm_core::limits::MAX_RPC_BYTES as u64)
         .read_to_string(response)
         .map_err(|error| {
-            protocol::error("HOST_UNREACHABLE", format!("远程 HTTPS 响应无效：{error}"), true)
+            protocol::error(
+                "HOST_UNREACHABLE",
+                format!("远程 HTTPS 响应无效：{error}"),
+                true,
+            )
         })?;
     Ok(())
 }
