@@ -1051,7 +1051,7 @@ mod tests {
         );
         let receipt = ExternalReceipt {
             receipt_id: "receipt-1".into(),
-            operation_kind: "cutover".into(),
+            operation_kind: "teambition_status_update".into(),
             external_system: "dataworks".into(),
             external_object: "giikin.target_node".into(),
             action: "cutover".into(),

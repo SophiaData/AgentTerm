@@ -826,7 +826,6 @@ export function TaskCardView({
                   {(
                     [
                       ["receiptId", "回执编号"],
-                      ["operationKind", "操作类型"],
                       ["externalSystem", "外部系统"],
                       ["externalObject", "外部对象"],
                       ["action", "动作"],
@@ -847,6 +846,26 @@ export function TaskCardView({
                       />
                     </label>
                   ))}
+                  <label>
+                    操作类型
+                    <select
+                      value={receipt.operationKind}
+                      onChange={(event) =>
+                        setReceipt({
+                          ...receipt,
+                          operationKind: event.target.value,
+                        })
+                      }
+                      required
+                    >
+                      <option value="">选择受控动作</option>
+                      <option value="teambition_create">需求登记</option>
+                      <option value="teambition_status_update">
+                        Teambition 状态回写
+                      </option>
+                      <option value="knowledge_candidate">知识候选归档</option>
+                    </select>
+                  </label>
                   <label>
                     状态
                     <select
