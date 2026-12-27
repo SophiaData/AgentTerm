@@ -190,7 +190,10 @@ impl Client {
     }
 
     fn read_thread(&mut self, id: &str) -> Result<Value, String> {
-        let mut reply = self.call("thread/read", json!({"threadId": id, "includeTurns": false}))?;
+        let mut reply = self.call(
+            "thread/read",
+            json!({"threadId": id, "includeTurns": false}),
+        )?;
         Ok(reply["thread"].take())
     }
 
@@ -293,7 +296,10 @@ pub fn codex_steer_thread(
             project.display()
         ))
         .title("向正在运行的 Codex 会话追加指令")
-        .buttons(MessageDialogButtons::OkCancelCustom("发送".into(), "取消".into()))
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "发送".into(),
+            "取消".into(),
+        ))
         .blocking_show();
     if !approved {
         return Err("已取消发送".into());

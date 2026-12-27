@@ -15,7 +15,11 @@ type Thread = {
   turnId: string | null;
 };
 
-export default function CodexSessions({ projectPath }: { projectPath: string }) {
+export default function CodexSessions({
+  projectPath,
+}: {
+  projectPath: string;
+}) {
   const [threads, setThreads] = useState<Thread[] | null>(null);
   const [selected, setSelected] = useState<Thread | null>(null);
   const [text, setText] = useState("");
