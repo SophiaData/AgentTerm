@@ -54,6 +54,9 @@
 - 阶段 C 原生验收：同一候选由桌面输入实际三字段映射并生成六份本地产物，版本 `5b938ad6edc7b110`；字段 CSV、DDL、DML 均为 order_id/order_create_time/order_amt，实际回执 3/3 通过；项目下生成的文件已逐项计算 SHA-256。桌面实际执行有界源表统计 job `holo-c2b18b3e-6761-4588-889c-dce9c9dcfdde` SUCCESS，返回一行聚合结果，SQL/Markdown/JSON 均已登记，结果 SHA-256 `3d01819556b2eca4489efff103bef6304ad66e0c092467f0d99c1bfcec5447c4`。独立 100 行抽样结果可能变化。
 - 原生接力阻断修复：任务保存后草稿清空导致看板无法接收，且原创建接口会自动派发默认角色。新增保存计划的幂等本地交接，核对看板身份后释放原预留；单项目草稿可直接登记为待人工派发，保留范围和来源身份。该修复需新 CI 与新包。
 - macOS：上个候选 `51976830095` 两个 macOS 打包作业均因 ARM64 runner 容量未执行；`ea08437` 专项打包 `51979422329` 已排队。
+- 真实受控接力（Windows 隔离候选 5946337）：Codex Coder 被真实拉起，但 provisioning 服务拒绝创建子进程，运行按真实 CLI provisioning 服务不可用暂停，租约释放且没有重放。
+- 同一任务第二次绑定 Claude Coder / Codex Reviewer。Claude 创建了正确 result.txt，但未完成 git add，AgentTerm checkpoint 以 CHECKPOINT_WORKTREE_DIRTY 暂停。权限系统拦截 git add，没有 commit SHA，未手工补提交。
+- bot_comms.list 回读显示两次 dispatch 和两次 workflow_paused 事件，Reviewer 尚未启动，不能宣称双 CLI 接力、脚本验收或交付完成。
 - CI 记录：提交 `3e798d0` 的 GitHub Actions run `51773445621` 中 macOS quality 已通过，frontend 因既有 `AcpComposer.test.tsx` 的发送按钮异步竞态失败，Windows 尚在运行。已将该测试改为等待“发送”按钮恢复后再点击，待新提交复跑三端质量门。
 - CI 修复：run `51774090435` 的 frontend、Windows Rust 已通过，macOS 因既有 `sessions::tests::output_events_in_separate_windows_are_emitted_separately` 的 40ms 时序余量失败。测试已将间隔扩大到 200ms，只改变测试确定性，不改变产品合并窗口。
 - CI 修复：run `51775283387` 的 Windows Rust 已通过，frontend 暴露 `AcpSessionView.reading.test.tsx` 在恢复零高度布局后立即断言 scrollTop 的竞态。已改为等待恢复到 100 的断言，macOS 质量门仍在执行。
