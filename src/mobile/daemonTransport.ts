@@ -24,7 +24,9 @@ export function createDaemonTransport(): ControlPlaneTransport {
   }
   if (!inTauri) {
     const endpoint = new URL(browserEndpoint!);
-    const local = ["127.0.0.1", "localhost", "[::1]"].includes(endpoint.hostname);
+    const local = ["127.0.0.1", "localhost", "[::1]"].includes(
+      endpoint.hostname,
+    );
     if (
       endpoint.username ||
       endpoint.password ||

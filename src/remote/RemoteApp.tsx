@@ -13,7 +13,10 @@ export function RemoteHostPanel() {
       forget={forgetHost}
       createPairing={() => invoke<string>("daemon_pairing_link")}
       revokePairing={async () => {
-        await invoke("daemon_rpc", { method: "mobile/pairingRevoke", params: {} });
+        await invoke("daemon_rpc", {
+          method: "mobile/pairingRevoke",
+          params: {},
+        });
       }}
     />
   );

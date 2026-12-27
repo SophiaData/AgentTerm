@@ -77,17 +77,21 @@ export default function HostRegistry({
             <button
               type="button"
               disabled={busy}
-              onClick={() => void perform(() => connect(host.id), "Host 连接已核实")}
+              onClick={() =>
+                void perform(() => connect(host.id), "Host 连接已核实")
+              }
             >
               连接
             </button>
             <button
               type="button"
               disabled={busy}
-              onClick={() => void perform(async () => {
-                await forget(host.id);
-                await refresh();
-              }, "Host 已移除")}
+              onClick={() =>
+                void perform(async () => {
+                  await forget(host.id);
+                  await refresh();
+                }, "Host 已移除")
+              }
             >
               移除登记
             </button>
@@ -103,7 +107,9 @@ export default function HostRegistry({
         >
           <option value="">选择 Host</option>
           {hosts.map((host) => (
-            <option key={host.id} value={host.id}>{host.name}</option>
+            <option key={host.id} value={host.id}>
+              {host.name}
+            </option>
           ))}
         </select>
       </label>
@@ -129,8 +135,12 @@ export default function HostRegistry({
             );
           }
         }}
-        disabled={busy || !pairingToken || !selectedHost ||
-          !hosts.some((host) => host.id === selectedHost)}
+        disabled={
+          busy ||
+          !pairingToken ||
+          !selectedHost ||
+          !hosts.some((host) => host.id === selectedHost)
+        }
       >
         重新配对并连接
       </button>
@@ -179,8 +189,12 @@ export default function HostRegistry({
           }
         >
           <option value="loopback">loopback</option>
-          <option value="lan" disabled>lan（待加密传输）</option>
-          <option value="tailscale" disabled>tailscale（待加密传输）</option>
+          <option value="lan" disabled>
+            lan（待加密传输）
+          </option>
+          <option value="tailscale" disabled>
+            tailscale（待加密传输）
+          </option>
         </select>
         <label>
           <input
@@ -202,24 +216,30 @@ export default function HostRegistry({
           autoComplete="off"
           placeholder="配对 Token"
         />
-        <button type="submit" disabled={busy}>登记并连接</button>
+        <button type="submit" disabled={busy}>
+          登记并连接
+        </button>
       </form>
       <button
         type="button"
         disabled={busy}
-        onClick={() => void perform(async () => {
-          setPairingLink(await createPairing());
-        }, "移动审批配对已建立，有效期 15 分钟")}
+        onClick={() =>
+          void perform(async () => {
+            setPairingLink(await createPairing());
+          }, "移动审批配对已建立，有效期 15 分钟")
+        }
       >
         创建移动审批配对
       </button>
       <button
         type="button"
         disabled={busy}
-        onClick={() => void perform(async () => {
-          await revokePairing();
-          setPairingLink("");
-        }, "移动审批配对已撤销")}
+        onClick={() =>
+          void perform(async () => {
+            await revokePairing();
+            setPairingLink("");
+          }, "移动审批配对已撤销")
+        }
       >
         撤销移动审批配对
       </button>

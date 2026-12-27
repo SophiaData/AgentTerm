@@ -22,7 +22,10 @@ pub(super) fn respond_permission(
         ));
     }
     if let Some(option) = &response.option_id
-        && !approval.options.iter().any(|candidate| &candidate.id == option)
+        && !approval
+            .options
+            .iter()
+            .any(|candidate| &candidate.id == option)
     {
         return Err(protocol::error("INVALID_PARAMS", "审批选项不存在", false));
     }

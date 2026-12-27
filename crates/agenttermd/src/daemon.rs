@@ -123,7 +123,7 @@ impl Options {
                         .parse()
                         .map_err(|_| "--max-connections 无效")?
                 }
-                "--allow-lan" => {},
+                "--allow-lan" => {}
                 "--help" | "-h" => {
                     println!("agenttermd [--bind 127.0.0.1] [--port 0] [--allow-lan] [--stop]");
                     std::process::exit(0);
@@ -747,19 +747,21 @@ mod tests {
     fn mobile_pairing_is_scoped_and_revocable() {
         let (_root, board) = board_service("mobile-pairing");
         let state = rpc::new_state();
-        let request = |method: &str, params: serde_json::Value| {
-            agentterm_core::protocol::RpcRequest {
+        let request =
+            |method: &str, params: serde_json::Value| agentterm_core::protocol::RpcRequest {
                 jsonrpc: "2.0".into(),
                 id: "mobile-fixture".into(),
                 method: method.into(),
                 params,
-            }
-        };
+            };
         let call = |method: &str, params: serde_json::Value| {
             rpc::handle_with_board(request(method, params), &state, None, "daemon-test")
         };
         let created = call("mobile/pairingCreate", serde_json::Value::Null);
-        let pairing = created.result.unwrap()["value"].as_str().unwrap().to_owned();
+        let pairing = created.result.unwrap()["value"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         let rpc_over_http = |method: &str, params: serde_json::Value| {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap();
