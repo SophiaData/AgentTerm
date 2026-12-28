@@ -17,19 +17,55 @@ impl CliSessionStores {
         let home = std::env::var_os("USERPROFILE")
             .or_else(|| std::env::var_os("HOME"))
             .map(PathBuf::from);
-        match home {
-            Some(root) => Self {
-                claude_projects_dir: Some(root.join(".claude").join("projects")),
-                codex_sessions_dir: Some(root.join(".codex").join("sessions")),
-                agy_history_jsonl: Some(
-                    root.join(".gemini")
-                        .join("antigravity-cli")
-                        .join("history.jsonl"),
-                ),
-            },
-            None => Self::default(),
+        Self::from_roots(
+            home,
+            std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from),
+            std::env::var_os("CODEX_HOME").map(PathBuf::from),
+        )
+    }
+
+    fn from_roots(home: Option<PathBuf>, claude: Option<PathBuf>, codex: Option<PathBuf>) -> Self {
+        Self {
+            claude_projects_dir: claude
+                .or_else(|| home.as_ref().map(|root| root.join(".claude")))
+                .map(|root| root.join("projects")),
+            codex_sessions_dir: codex
+                .or_else(|| home.as_ref().map(|root| root.join(".codex")))
+                .map(|root| root.join("sessions")),
+            agy_history_jsonl: home.map(|root| {
+                root.join(".gemini")
+                    .join("antigravity-cli")
+                    .join("history.jsonl")
+            }),
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn explicit_cli_roots_override_home_history() {
+    let home = PathBuf::from("home");
+    let claude = PathBuf::from("isolated-claude");
+    let codex = PathBuf::from("isolated-codex");
+    let stores = CliSessionStores::from_roots(
+        Some(home.clone()),
+        Some(claude.clone()),
+        Some(codex.clone()),
+    );
+    assert_eq!(stores.claude_projects_dir, Some(claude.join("projects")));
+    assert_eq!(stores.codex_sessions_dir, Some(codex.join("sessions")));
+    let defaults = CliSessionStores::from_roots(Some(home.clone()), None, None);
+    assert_eq!(
+        defaults.claude_projects_dir,
+        Some(home.join(".claude").join("projects"))
+    );
+    assert_eq!(
+        defaults.codex_sessions_dir,
+        Some(home.join(".codex").join("sessions"))
+    );
+    let no_home = CliSessionStores::from_roots(None, Some(claude.clone()), Some(codex.clone()));
+    assert_eq!(no_home.claude_projects_dir, Some(claude.join("projects")));
+    assert_eq!(no_home.codex_sessions_dir, Some(codex.join("sessions")));
 }
 
 fn normalize_comparable_path(path: &str) -> String {
@@ -74,6 +110,46 @@ fn system_time_ms(time: std::time::SystemTime) -> Option<u64> {
     time.duration_since(std::time::UNIX_EPOCH)
         .ok()
         .map(|elapsed| elapsed.as_millis() as u64)
+}
+
+/// A UUID allocated at launch is not proof that Claude saved a conversation.
+/// Check only the exact project transcript and retain no message bodies.
+pub(super) fn confirm_claude_history(record: &mut SessionRecord, stores: &CliSessionStores) {
+    if record.tool_id != "claude" {
+        return;
+    }
+    let Some(id) = record.cli_session_id.as_deref() else {
+        return;
+    };
+    let verified = stores.claude_projects_dir.as_ref().is_some_and(|root| {
+        let folder = root.join(encode_claude_project_dir(&record.project_path));
+        let path = folder.join(format!("{id}.jsonl"));
+        if !is_valid_uuid(id)
+            || !folder.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+            || !path.symlink_metadata().is_ok_and(|meta| meta.is_file())
+        {
+            return false;
+        }
+        let Ok(file) = std::fs::File::open(path) else {
+            return false;
+        };
+        let expected = normalize_comparable_path(&record.project_path);
+        BufReader::new(file.take(256 * 1024))
+            .lines()
+            .take(64)
+            .map_while(Result::ok)
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
+            .any(|value| {
+                matches!(value["type"].as_str(), Some("user" | "assistant"))
+                    && value["sessionId"].as_str() == Some(id)
+                    && value["cwd"]
+                        .as_str()
+                        .is_some_and(|cwd| normalize_comparable_path(cwd) == expected)
+            })
+    });
+    if !verified {
+        record.cli_session_id = None;
+    }
 }
 
 fn read_claude_session_candidates(

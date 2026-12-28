@@ -79,6 +79,19 @@ impl TaskLedgerState {
         Ok(())
     }
 
+    pub(crate) fn with_free_dispatch_slot<T>(
+        &self,
+        operation: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.ledger()?
+            .while_unoccupied(|| {
+                self.check_workflow_slot()
+                    .map_err(|error| error.to_string())?;
+                operation()
+            })
+            .map_err(|error| error.to_string())?
+    }
+
     pub(crate) fn ledger(&self) -> Result<Ledger, String> {
         let path = self
             .path

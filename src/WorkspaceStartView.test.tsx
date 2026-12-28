@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
+import { invoke } from "@tauri-apps/api/core";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "./projects/types";
 import type { SessionHistoryRecord } from "./terminal/types";
 import type { ToolStatus } from "./tools/types";
 import WorkspaceStartView from "./WorkspaceStartView";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 afterEach(cleanup);
 
@@ -126,6 +129,39 @@ describe("WorkspaceStartView", () => {
     fireEvent.click(options[2]);
     expect(onSelectTool).toHaveBeenCalledWith("dsh");
     expect(options[2].getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("only steers a confirmed active turn and clears it on project change", async () => {
+    const active = { id: "thread-a", status: "active", turnId: "turn-a" };
+    vi.mocked(invoke).mockResolvedValueOnce([
+      active,
+      { id: "thread-b", status: "approval", turnId: null },
+    ]);
+    const view = render(<WorkspaceStartView {...makeProps()} />);
+    fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
+    expect(invoke).toHaveBeenCalledWith("codex_connected_threads", {
+      projectPath: project.path,
+    });
+    expect(await screen.findByText("等待原会话审批")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "只读核对当前结果" },
+    });
+    vi.mocked(invoke).mockResolvedValueOnce(undefined);
+    fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
+    expect(invoke).toHaveBeenCalledWith("codex_steer_thread", {
+      projectPath: project.path,
+      threadId: active.id,
+      turnId: active.turnId,
+      text: "只读核对当前结果",
+    });
+    expect(await screen.findByText(/Codex 已接收指令/)).toBeTruthy();
+    view.rerender(
+      <WorkspaceStartView
+        {...makeProps({ selectedProject: { ...project, path: "other" } })}
+      />,
+    );
+    expect(screen.queryByText(/Codex 已接收指令/)).toBeNull();
   });
 
   it("disables every CLI option while the launcher is busy", () => {

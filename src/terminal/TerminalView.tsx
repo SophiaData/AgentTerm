@@ -553,8 +553,20 @@ export default function TerminalView({
   }, [themeId]);
 
   useEffect(() => {
-    if (current.current.visible && current.current.focused)
-      controls.current?.focus();
+    if (!focusRequest || !current.current.visible || !current.current.focused)
+      return;
+    // Tab activation and the close dialog can still move focus in the same
+    // commit. Wait until the newly visible xterm has been laid out.
+    const previous = document.activeElement;
+    const frame = requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (active !== previous && active !== document.body) return;
+      const { visible, focused, running, busy } = current.current;
+      if (visible && focused && running && !busy) {
+        controls.current?.focus();
+      }
+    });
+    return () => cancelAnimationFrame(frame);
   }, [focusRequest]);
 
   useEffect(() => {

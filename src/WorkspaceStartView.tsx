@@ -1,3 +1,4 @@
+import CodexSessions from "./CodexSessions";
 import { displayPath } from "./projects/displayPath";
 import type { Project } from "./projects/types";
 import {
@@ -149,6 +150,14 @@ export default function WorkspaceStartView({
             >
               {displayPath(selectedProject.path)}
             </p>
+            {tools.some(
+              (tool) => tool.id === "codex" && tool.state.kind === "installed",
+            ) ? (
+              <CodexSessions
+                key={selectedProject.path}
+                projectPath={selectedProject.path}
+              />
+            ) : null}
           </>
         ) : (
           <button

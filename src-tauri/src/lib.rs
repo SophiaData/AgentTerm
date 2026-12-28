@@ -1,5 +1,6 @@
 mod acp;
 mod autopilot;
+mod codex_sessions;
 mod daemon_client;
 mod data_mcp;
 mod external_links;
@@ -82,6 +83,8 @@ pub fn run() {
             sessions::forget_session,
             sessions::rename_session,
             sessions::session_history,
+            codex_sessions::codex_connected_threads,
+            codex_sessions::codex_steer_thread,
             external_links::open_external_link,
             terminal_clipboard::save_terminal_dropped_file,
             terminal_clipboard::save_terminal_clipboard_image,

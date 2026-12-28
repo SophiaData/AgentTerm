@@ -523,7 +523,7 @@ pub(super) fn wait_for_drain(
 }
 
 pub(super) struct SessionReservation {
-    pub(super) pending: Arc<Mutex<HashSet<String>>>,
+    pub(super) pending: Arc<Mutex<HashMap<String, Option<String>>>>,
     pub(super) id: String,
 }
 

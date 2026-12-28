@@ -117,9 +117,9 @@ jobs:
       - name: Run Rust workspace checks
         run: pnpm check:rust
 
-      - name: Verify managed delivery with real Claude and Codex CLIs
+      - name: Verify real CLI steering, session resume, and managed delivery
         shell: bash
-        timeout-minutes: 9
+        timeout-minutes: 12
         run: |
           set -euo pipefail
           probe=$(mktemp -d "$RUNNER_TEMP/at-managed-cli.XXXXXX")
@@ -128,7 +128,7 @@ jobs:
           claude="$probe/node_modules/@anthropic-ai/claude-code-win32-x64/claude.exe"
           "$codex" --version | grep -F '0.180.0'
           "$claude" --version | grep -F '2.1.358'
-          python scripts/check-native-codex.py --managed-delivery-only "$codex" "$claude"
+          python scripts/check-native-codex.py "$codex" "$claude"
 
       - name: Build frontend for interaction acceptance
         run: pnpm build

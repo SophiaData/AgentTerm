@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新于 2026-12-28。候选 PR #177 已冻结，后续能力按独立分支、PR 和 GitHub Actions 验收推进。当前任务为[只读数据任务与建模草稿](handoffs/task-readonly-data-20261228.md)。
+> 更新于 2026-12-28。候选 PR #177 已冻结，后续能力按独立分支、PR 和 GitHub Actions 验收推进。当前任务为[CLI 接管和恢复](handoffs/task-cli-resume-20261228.md)。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -83,7 +83,7 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 
 ## 唯一下一项
 
-验证 MaxCompute 只读取证和建模草稿入口，通过后合入 main。macOS 测试暂停，双平台验收仍待补齐。
+验证 Codex 外部会话追加指令、持久会话续接与 Claude PTY 恢复，通过后合入 main。macOS 测试暂停，双平台验收仍待补齐。
 
 ## 历史入口
 
@@ -99,8 +99,8 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 4. **项目脚本验收**。命令数组持久化，退出码和 SHA 作为交付证据。对应 [PR #181](https://github.com/SophiaData/AgentTerm/pull/181)，Windows 和前端通过，已合入 main（65b3e35）。macOS 测试暂停，待补验。
 5. **受管 Codex/Claude 角色绑定与接力**。对应 [PR #182](https://github.com/SophiaData/AgentTerm/pull/182)，已合入 main（938117b）。[Windows Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52312804059) 验证真实 CLI 连接隔离回环模型、Claude 文件写入、脚本/SHA 证据、Codex 复核与人工交付。真实模型会话和 macOS 待验。
 6. **持久任务队列**。对应 [PR #183](https://github.com/SophiaData/AgentTerm/pull/183)，已合入 main（970c61a）。[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52314940876) 验证 FIFO、取消、重开数据库、拒绝过期操作和单主任务容量。
-7. **只读数据任务与建模本地草稿**。基线为 main（970c61a）。MaxCompute 使用本机 data-mcp 只读查询入口，建模以字段映射生成设计、字段清单、调度、DDL/DML 和词根回执。待 GitHub Actions。Hologres 查询须确认后端只读约束，线上业务证据待实际验收。
-8. **CLI 接管、真实交互与恢复**。基线为任务 7 head。完成条件是已登录 CLI 的输入、审批、续接、崩溃/重启和未知结果不重放有双平台证据。状态为待开始。
+7. **只读数据任务与建模本地草稿**。对应 [PR #184](https://github.com/SophiaData/AgentTerm/pull/184)，已合入 main（61f6f91）。[Windows Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52317335560) 验证只读校验、响应解析、字段映射和词根回执门禁。Hologres 查询须确认后端只读约束，线上业务证据待实际验收。
+8. **CLI 接管、真实交互与恢复**。基线为 main（61f6f91）。已接入原项目和会话身份校验、Codex 原生追加指令以及 Claude PTY 续接探针。待 Windows Actions；已登录 CLI 的输入、审批、崩溃恢复及 macOS 验收待补。
 9. **文件与图片/PDF/Markdown 产物预览**。基线为任务 8 head。完成条件是只读预览、分页、引用和关闭清理在双平台通过。状态为待开始。
 10. **看板优先级、负责人和任务依赖**。基线为任务 9 head。完成条件是迁移、编辑、循环/跨项目拒绝和前置完成门禁通过。状态为待开始。
 11. **移动审批、远程运行和外部授权回执**。基线为任务 10 head。完成条件是可信 TLS、配对撤销、授权回执幂等和运行状态核实有证据。状态为待开始。
