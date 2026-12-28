@@ -85,8 +85,9 @@ function DesktopApp() {
   const [closeConfirmation, setCloseConfirmation] =
     useState<ActiveSession | null>(null);
   const [taskNotice, setTaskNotice] = useState<string | null>(null);
-  const [fileReference, setFileReference] =
-    useState<FileReferenceRequest | undefined>();
+  const [fileReference, setFileReference] = useState<
+    FileReferenceRequest | undefined
+  >();
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const activity = useSessionActivity(launcher.sessions);
   const {

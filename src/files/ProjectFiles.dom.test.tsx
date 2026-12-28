@@ -129,9 +129,9 @@ describe("project file search", () => {
         onReferenceFile={onReferenceFile}
       />,
     );
-    await userEvent.setup().click(
-      screen.getByRole("button", { name: "引用到当前 Agent" }),
-    );
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "引用到当前 Agent" }));
     expect(onReferenceFile).toHaveBeenCalledExactlyOnceWith("README.md");
   });
 });
