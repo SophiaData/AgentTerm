@@ -15,9 +15,9 @@ use std::thread;
 use std::time::Duration;
 
 use agentterm_core::automation::{
-    ApprovalActionRequest, CoderResult, ProviderRateLimitReport, RUNTIME_RATE_LIMIT_RETRY_ATTEMPTS,
-    ReviewDecision, ReviewerResult, WorkflowDispatchResult, WorkflowRun, detect_rate_limit,
-    high_risk_action_type,
+    ApprovalActionRequest, CoderResult, ManagedCli, ProviderRateLimitReport,
+    RUNTIME_RATE_LIMIT_RETRY_ATTEMPTS, ReviewDecision, ReviewerResult, WorkflowDispatchResult,
+    WorkflowRun, detect_rate_limit, high_risk_action_type,
 };
 use agentterm_core::protocol::{self, RpcError};
 use serde::Deserialize;
@@ -54,9 +54,12 @@ struct RunContext {
     task_id: String,
     task_title: String,
     task_description: Option<String>,
+    coder_cli: Option<ManagedCli>,
+    reviewer_cli: Option<ManagedCli>,
     issue_id: String,
     worktree_id: String,
     worktree_path: PathBuf,
+    worktree_branch: String,
     project_root: PathBuf,
     thread_id: String,
     loop_index: u32,
@@ -111,15 +114,23 @@ pub(crate) fn start_coder_run(
     let project_root = PathBuf::from(&task.project_id);
     let base_sha = git_text(&worktree_path, false, &["rev-parse", "HEAD"])
         .map_err(|reason| fail_start(service, run, lease_epoch, &reason))?;
+    let (coder_cli, reviewer_cli) = service.cli_binding(run.id.clone())?;
+    if coder_cli == Some(ManagedCli::Claude) {
+        checkpoint::verify_coder_start(&worktree_path, &worktree.branch, &base_sha)
+            .map_err(|reason| fail_start(service, run, lease_epoch, &reason))?;
+    }
     let context = RunContext {
         service: service.clone(),
         run_id: run.id.clone(),
         task_id: run.task_id.clone(),
         task_title: task.title.clone(),
         task_description: task.source_description.clone(),
+        coder_cli,
+        reviewer_cli,
         issue_id: run.issue_id.clone(),
         worktree_id,
         worktree_path,
+        worktree_branch: worktree.branch.clone(),
         project_root,
         thread_id: format!("thread-{}", short_hash(&run.id)),
         loop_index: run.current_loop,

@@ -63,6 +63,8 @@ export function useWorkflowWorkspace({
   );
   const [maxLoopsInput, setMaxLoopsInput] = useState("3");
   const [verificationCommand, setVerificationCommand] = useState("");
+  const [coderCli, setCoderCli] = useState("");
+  const [reviewerCli, setReviewerCli] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [policyBusy, setPolicyBusy] = useState<string | null>(null);
@@ -452,6 +454,8 @@ export function useWorkflowWorkspace({
           worktreeId: selectedWorktreeId ?? "",
           budgets: { maxLoops },
           ...(verificationArgv.length ? { verificationArgv } : {}),
+          ...(coderCli ? { coderCli } : {}),
+          ...(reviewerCli ? { reviewerCli } : {}),
         },
       });
       if (!guard.active) return;
@@ -568,6 +572,8 @@ export function useWorkflowWorkspace({
     selectedWorktreeId,
     maxLoopsInput,
     verificationCommand,
+    coderCli,
+    reviewerCli,
     loading,
     busy,
     policyBusy,
@@ -591,6 +597,8 @@ export function useWorkflowWorkspace({
     setSelectedWorktreeId,
     setMaxLoopsInput,
     setVerificationCommand,
+    setCoderCli,
+    setReviewerCli,
   };
 }
 

@@ -456,7 +456,7 @@ fn unattended_reviewer_spawn_strips_publish_credentials_and_keeps_other_variable
         &stderr_path,
         1,
         context.lease_epoch,
-        0,
+        (0, None),
     )
     .expect("the unattended reviewer must spawn");
     let status = child.wait().unwrap();

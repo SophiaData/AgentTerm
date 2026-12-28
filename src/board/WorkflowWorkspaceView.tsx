@@ -18,6 +18,8 @@ export default function WorkflowWorkspaceView({
     selectedWorktreeId,
     maxLoopsInput,
     verificationCommand,
+    coderCli,
+    reviewerCli,
     loading,
     busy,
     policyBusy,
@@ -41,6 +43,8 @@ export default function WorkflowWorkspaceView({
     setSelectedWorktreeId,
     setMaxLoopsInput,
     setVerificationCommand,
+    setCoderCli,
+    setReviewerCli,
   } = model;
 
   return (
@@ -155,6 +159,30 @@ export default function WorkflowWorkspaceView({
                           )
                         }
                       />
+                    </label>
+                    <label>
+                      <span>Coder CLI</span>
+                      <select
+                        value={coderCli}
+                        disabled={busy}
+                        onChange={(event) => setCoderCli(event.target.value)}
+                      >
+                        <option value="">默认配置</option>
+                        <option value="codex">Codex</option>
+                        <option value="claude">Claude Code</option>
+                      </select>
+                    </label>
+                    <label>
+                      <span>Reviewer CLI</span>
+                      <select
+                        value={reviewerCli}
+                        disabled={busy}
+                        onChange={(event) => setReviewerCli(event.target.value)}
+                      >
+                        <option value="">默认配置</option>
+                        <option value="codex">Codex</option>
+                        <option value="claude">Claude Code</option>
+                      </select>
                     </label>
                     <label>
                       <span>验收命令（可选 JSON 参数数组）</span>

@@ -321,8 +321,8 @@ impl TaskLedgerState {
 fn controlled_cli(tool_id: &str) -> Result<Cli, String> {
     match tool_id {
         "claude" => Ok(Cli::Claude),
-        "cursor" | "cursor-agent" => Ok(Cli::Cursor),
-        _ => Err("当前 CLI 暂不支持受控派发；请先使用 Claude Code 会话".into()),
+        "codex" | "codex-cli" => Ok(Cli::Codex),
+        _ => Err("当前 CLI 暂不支持受控派发；请先使用 Claude Code 或 Codex 会话".into()),
     }
 }
 
