@@ -324,6 +324,12 @@ export default function TaskWorkbench({
           },
           "查询记录已保存。请打开任务产物查看状态和作业号。",
         ),
+      onRefreshReadonlyQuery: (artifactId: string) =>
+        void act(
+          "refresh_readonly_query_evidence",
+          { ...ticket(), artifactId },
+          "已按原作业号核对结果，请查看任务产物。",
+        ),
       onRecordAuthorization: (input: Record<string, unknown>) =>
         void act(
           "record_task_authorization",
