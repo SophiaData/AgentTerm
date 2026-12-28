@@ -348,7 +348,9 @@ pub fn handle_with_board(
         }),
         protocol::WORKFLOW_RESUME => board_result(board, |service| {
             let params: WorkflowResumeParams = parse_params(&request.params)?;
-            service.resume_workflow(params.run_id).map(RpcResult::WorkflowDispatch)
+            service
+                .resume_workflow(params.run_id)
+                .map(RpcResult::WorkflowDispatch)
         }),
         protocol::INBOX_SNAPSHOT => board_result(board, |service| {
             service.inbox_snapshot().map(RpcResult::Inbox)

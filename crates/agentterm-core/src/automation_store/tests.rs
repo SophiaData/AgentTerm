@@ -337,7 +337,10 @@ fn paused_workflow_resumes_with_a_fresh_epoch_and_audit_comm() {
     assert!(resumed.run.pause_reason.is_none());
     assert!(resumed.lease.lease_epoch > old_epoch);
     assert_eq!(resumed.lease.daemon_instance_id, "daemon-after");
-    let snapshot = fixture.repository.list_bot_comms(&BotCommsQuery::default()).unwrap();
+    let snapshot = fixture
+        .repository
+        .list_bot_comms(&BotCommsQuery::default())
+        .unwrap();
     assert!(snapshot.comms.iter().any(|comm| {
         comm.run_id == dispatched.run.id && comm.idempotency_key.starts_with("resume:")
     }));
@@ -355,7 +358,12 @@ fn workflow_resume_rejects_running_and_retained_lease_states() {
     ));
     fixture
         .repository
-        .pause_workflow_keeping_lease(&dispatched.run.id, dispatched.lease.lease_epoch, "WORKER_TERMINATION_FAILED", 1_020)
+        .pause_workflow_keeping_lease(
+            &dispatched.run.id,
+            dispatched.lease.lease_epoch,
+            "WORKER_TERMINATION_FAILED",
+            1_020,
+        )
         .unwrap();
     assert!(matches!(
         fixture

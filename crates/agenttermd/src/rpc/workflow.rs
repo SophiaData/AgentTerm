@@ -136,10 +136,7 @@ impl BoardService {
         self.dispatch_or_promote_workflow(request, None)
     }
 
-    pub fn resume_workflow(
-        &self,
-        run_id: String,
-    ) -> Result<WorkflowDispatchResult, RpcError> {
+    pub fn resume_workflow(&self, run_id: String) -> Result<WorkflowDispatchResult, RpcError> {
         let snapshot = self.snapshot()?;
         let run = snapshot
             .runs
@@ -166,7 +163,12 @@ impl BoardService {
             ChangeKind::Workflow,
             |result: &WorkflowDispatchResult| result.comms.clone(),
             move |repository| {
-                repository.resume_workflow(&run_id, &daemon_instance_id, now_millis(), max_workers)
+                repository.resume_workflow(
+                    &run_id,
+                    &daemon_instance_id,
+                    now_millis(),
+                    max_workers,
+                )
             },
         )?;
         if let Err(error) = crate::workflow_runtime::start_coder(self, &result, None) {

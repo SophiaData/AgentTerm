@@ -607,7 +607,10 @@ impl SqliteBoardRepository {
         let tx = write_transaction(&mut connection)?;
         let mut run = read_run(&tx, run_id)?
             .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
-        if !matches!(run.status, WorkflowRunStatus::Paused | WorkflowRunStatus::Interrupted) {
+        if !matches!(
+            run.status,
+            WorkflowRunStatus::Paused | WorkflowRunStatus::Interrupted
+        ) {
             return Err(RepositoryError::Conflict(format!(
                 "工作流运行当前状态为 {}，只能恢复已暂停或已中断运行",
                 run.status.as_str()
