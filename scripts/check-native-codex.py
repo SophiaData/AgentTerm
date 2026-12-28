@@ -239,20 +239,19 @@ class ClaudeMessagesFixture(BaseHTTPRequestHandler):
             if block.get("type") == "text"
         }
 
-    def write_text_response(self, request, answer):
-        print(f"Claude fixture response: {answer}", flush=True)
+    def write_message_response(self, request, block, delta, stop_reason):
         usage = {"input_tokens": 1, "output_tokens": 1}
         message = {
-            "id": "msg_" + answer, "type": "message", "role": "assistant",
+            "id": "msg_fixture_" + stop_reason, "type": "message", "role": "assistant",
             "model": request["model"], "content": [], "stop_reason": None,
             "stop_sequence": None, "usage": usage,
         }
         events = [
             {"type": "message_start", "message": message},
-            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
-            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": answer}},
+            {"type": "content_block_start", "index": 0, "content_block": block},
+            {"type": "content_block_delta", "index": 0, "delta": delta},
             {"type": "content_block_stop", "index": 0},
-            {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None}, "usage": usage},
+            {"type": "message_delta", "delta": {"stop_reason": stop_reason, "stop_sequence": None}, "usage": usage},
             {"type": "message_stop"},
         ]
         self.send_response(200)
@@ -260,6 +259,11 @@ class ClaudeMessagesFixture(BaseHTTPRequestHandler):
         self.end_headers()
         for event in events:
             self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+
+    def write_text_response(self, request, answer):
+        print(f"Claude fixture response: {answer}", flush=True)
+        self.write_message_response(request, {"type": "text", "text": ""},
+                                    {"type": "text_delta", "text": answer}, "end_turn")
 
     @staticmethod
     def text_blocks(content):
@@ -482,7 +486,28 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
             (self.server.root / "early").touch()
             self.send_error(400)
             return
-        self.write_text_response(request, "AT-NATIVE-FILE-REFERENCE-FIXTURE")
+        tool_id = "toolu_desktop_approval"
+        results = [block for message in request["messages"]
+                   for block in self.text_blocks(message["content"])
+                   if block.get("tool_use_id") == tool_id]
+        if results:
+            if (not (self.server.root / "approve").is_file()
+                    or any(block.get("is_error") for block in results)):
+                (self.server.root / "approval-error").touch()
+                self.send_error(400)
+                return
+            self.write_text_response(request, "AT-NATIVE-APPROVAL-FIXTURE")
+            (self.server.root / "accepted").touch()
+            return
+        if not any(tool.get("name") == "Write" for tool in request.get("tools", [])):
+            self.send_error(400)
+            return
+        self.write_message_response(
+            request, {"type": "tool_use", "id": tool_id, "name": "Write", "input": {}},
+            {"type": "input_json_delta", "partial_json": json.dumps({
+                "file_path": str(self.server.output), "content": "approved desktop fixture",
+            })}, "tool_use",
+        )
         (self.server.root / "received").touch()
 
 
@@ -517,6 +542,7 @@ def check_desktop_reference():
         script.write_text(source.read_text(encoding="utf-8"), encoding="utf-8-sig")
         with ThreadingHTTPServer(("127.0.0.1", 0), DesktopReferenceFixture) as model:
             model.root, model.reference = root, str(sample).removeprefix("\\\\?\\")
+            model.output = project / "approved.txt"
             model_thread = Thread(target=model.serve_forever)
             model_thread.start()
             try:
@@ -534,6 +560,10 @@ def check_desktop_reference():
                                 "-File", str(script)], env=env, check=True, timeout=350)
                 if (root / "early").exists() or not (root / "received").is_file():
                     raise RuntimeError("Claude did not receive the project file reference after Enter")
+                if (not (root / "accepted").is_file() or (root / "approval-error").exists()
+                        or not model.output.is_file()
+                        or model.output.read_text(encoding="utf-8") != "approved desktop fixture"):
+                    raise RuntimeError("Native approval did not produce the expected Claude tool result")
             finally:
                 model.shutdown()
                 model_thread.join()
