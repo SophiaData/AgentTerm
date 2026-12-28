@@ -480,18 +480,18 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
         request = json.loads(self.rfile.read(length))
         prompts = self.user_prompts(request)
         has_reference = any(self.server.reference in prompt.replace("/", "\\") for prompt in prompts)
-        session_probes = {
-            "agentterm-session-b": ("session-b", False),
-            "agentterm-session-a-switch": ("session-a-switch", True),
-            "agentterm-session-a-after-close": ("session-a-after-close", True),
-        }
         latest_message = request["messages"][-1]
-        latest = self.text_blocks(latest_message["content"])
-        if latest_message["role"] == "user" and len(latest) == 1 and latest[0].get("type") == "text":
-            probe = session_probes.get(latest[0].get("text", "").strip())
-            if probe:
-                marker, expects_reference = probe
-                if has_reference != expects_reference or (expects_reference and "agentterm-session-b" in prompts):
+        if latest_message["role"] == "user":
+            latest = [block["text"].replace("/", "\\") for block in self.text_blocks(latest_message["content"])
+                      if block.get("type") == "text"]
+            for marker, path in self.server.session_references.items():
+                if not any(path in text for text in latest):
+                    continue
+                expects_reference = marker != "session-b"
+                other_reference = self.server.session_references["session-b"]
+                has_other_context = any(other_reference in prompt.replace("/", "\\") for prompt in prompts)
+                if (not (self.server.root / f"{marker}-submit").is_file()
+                        or has_reference != expects_reference or (expects_reference and has_other_context)):
                     (self.server.root / "session-isolation-error").touch()
                     self.send_error(400)
                     return
@@ -540,6 +540,11 @@ def check_desktop_reference():
             path.mkdir()
         sample = project / "reference-sample.md"
         sample.write_text("# native reference\n", encoding="utf-8")
+        session_references = {}
+        for marker in ("session-b", "session-a-switch", "session-a-after-close"):
+            path = project / f"{marker}.md"
+            path.write_text("# isolated session\n", encoding="utf-8")
+            session_references[marker] = str(path)
         canonical = str(project)
         if not canonical.startswith("\\\\?\\"):
             canonical = "\\\\?\\" + canonical
@@ -562,6 +567,7 @@ def check_desktop_reference():
         with ThreadingHTTPServer(("127.0.0.1", 0), DesktopReferenceFixture) as model:
             model.root, model.reference = root, str(sample).removeprefix("\\\\?\\")
             model.output = project / "approved.txt"
+            model.session_references = session_references
             model_thread = Thread(target=model.serve_forever)
             model_thread.start()
             try:

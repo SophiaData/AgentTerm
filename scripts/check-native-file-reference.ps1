@@ -97,15 +97,16 @@ function Select-SessionTab($tab) {
   }
 }
 
-function Send-SessionProbe($desktop, [string] $prompt, [string] $marker) {
-  $deadline = (Get-Date).AddSeconds(15)
-  while ($true) {
-    try { Assert-TerminalFocus $desktop; break } catch {
-      if ((Get-Date) -ge $deadline) { throw }
-      Start-Sleep -Milliseconds 250
-    }
+function Send-SessionProbe($desktop, $window, [string] $marker) {
+  $filename = "$marker.md"
+  if (-not (Find-Button $window $filename $false)) {
+    Invoke-Button (Wait-Button $window '文件' 30)
   }
-  [System.Windows.Forms.SendKeys]::SendWait($prompt)
+  Invoke-Button (Wait-Button $window $filename 30)
+  Invoke-Button (Wait-Button $window '引用到当前 Agent' 30)
+  Wait-Text $window '已放入当前 Agent 输入区' 30
+  Assert-TerminalFocus $desktop
+  New-Item -ItemType File -Path (Join-Path $data "$marker-submit") | Out-Null
   [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
   $deadline = (Get-Date).AddSeconds(45)
   while (-not (Test-Path -LiteralPath (Join-Path $data $marker))) {
@@ -184,15 +185,15 @@ try {
   Invoke-Button (Wait-Button $window '新建会话' 30)
   Invoke-Button (Wait-Button $window 'Claude Code' 30 $true)
   $tabs = @(Wait-SessionTabs $window 2)
-  Send-SessionProbe $desktop 'agentterm-session-b' 'session-b'
+  Send-SessionProbe $desktop $window 'session-b'
   Select-SessionTab $tabs[0]
-  Send-SessionProbe $desktop 'agentterm-session-a-switch' 'session-a-switch'
+  Send-SessionProbe $desktop $window 'session-a-switch'
   $tabs = @(Wait-SessionTabs $window 2)
   Select-SessionTab $tabs[1]
   Invoke-Button (Wait-Button $window '结束会话' 30)
   Invoke-Button (Wait-Button $window '确认结束' 30)
   [void] (Wait-SessionTabs $window 1)
-  Send-SessionProbe $desktop 'agentterm-session-a-after-close' 'session-a-after-close'
+  Send-SessionProbe $desktop $window 'session-a-after-close'
   Write-Output 'Windows native Claude sessions stayed isolated across switch and close'
   if (-not $desktop.CloseMainWindow()) { throw 'AgentTerm rejected normal close' }
   if (-not $desktop.WaitForExit(30000)) { throw 'AgentTerm did not exit normally' }
