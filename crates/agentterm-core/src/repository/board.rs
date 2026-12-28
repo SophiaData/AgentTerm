@@ -6,9 +6,30 @@ use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use super::{
     AttemptRecord, AttemptRole, AttemptStatus, BoardStatus, BoardTask, RepositoryError,
-    SqliteBoardRepository, WorktreeRecord, attempt_status_name, bump_board_revision, now_millis,
-    role_name, validate_id, validate_text,
+    SqliteBoardRepository, TaskAssignee, TaskEvent, TaskPriority, WorktreeRecord,
+    attempt_status_name, bump_board_revision, insert_event_tx, now_millis, role_name, validate_id,
+    validate_text,
 };
+
+pub(super) fn encode_assignee(
+    assignee: Option<&TaskAssignee>,
+) -> Result<Option<String>, RepositoryError> {
+    assignee
+        .map(|assignee| {
+            let name = assignee.name.as_str();
+            if name.is_empty()
+                || name.len() > 120
+                || name.trim() != name
+                || name.chars().any(char::is_control)
+            {
+                return Err(RepositoryError::Invalid(
+                    "负责人须为不超过 120 字节的名称".into(),
+                ));
+            }
+            Ok(serde_json::to_string(assignee)?)
+        })
+        .transpose()
+}
 
 impl SqliteBoardRepository {
     pub fn create_task(&self, task: &BoardTask) -> Result<(), RepositoryError> {
@@ -60,6 +81,7 @@ impl SqliteBoardRepository {
         }) {
             return Err(RepositoryError::Invalid("来源链接无效".into()));
         }
+        let assignee = encode_assignee(task.assignee.as_ref())?;
         let mut connection = self
             .connection
             .lock()
@@ -81,10 +103,93 @@ impl SqliteBoardRepository {
                 return Ok(id);
             }
         }
-        tx.execute("INSERT INTO tasks (id, project_id, title, source_system, source_task_id, source_description, source_url, status, max_review_rounds, review_round, human_approved, active_attempt_id, writer_lease_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)", params![task.id, task.project_id, task.title, task.source_system, task.source_task_id, task.source_description, task.source_url, task.status.as_str(), task.max_review_rounds, task.review_round, task.human_approved, task.active_attempt_id, task.writer_lease_id, task.created_at, task.updated_at])?;
+        tx.execute(
+            "INSERT INTO tasks (id, project_id, title, source_system, source_task_id,
+             source_description, source_url, status, max_review_rounds, review_round,
+             human_approved, active_attempt_id, writer_lease_id, created_at, updated_at,
+             priority, assignee) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+             ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            params![
+                task.id,
+                task.project_id,
+                task.title,
+                task.source_system,
+                task.source_task_id,
+                task.source_description,
+                task.source_url,
+                task.status.as_str(),
+                task.max_review_rounds,
+                task.review_round,
+                task.human_approved,
+                task.active_attempt_id,
+                task.writer_lease_id,
+                task.created_at,
+                task.updated_at,
+                task.priority.as_str(),
+                assignee
+            ],
+        )?;
         bump_board_revision(&tx)?;
         tx.commit()?;
         Ok(task.id.clone())
+    }
+
+    pub fn update_task_assignment(
+        &self,
+        task_id: &str,
+        project_id: &str,
+        priority: TaskPriority,
+        assignee: Option<&TaskAssignee>,
+        prerequisites: Option<&[String]>,
+    ) -> Result<(), RepositoryError> {
+        validate_id(task_id)?;
+        validate_id(project_id)?;
+        let stored_assignee = encode_assignee(assignee)?;
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (old_priority, old_assignee): (String, Option<String>) = tx
+            .query_row(
+                "SELECT priority, assignee FROM tasks WHERE id = ?1 AND project_id = ?2",
+                params![task_id, project_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| RepositoryError::NotFound("当前项目中没有该任务".into()))?;
+        let dependencies_changed = match prerequisites {
+            Some(ids) => super::dependencies::replace_dependencies(&tx, task_id, project_id, ids)?,
+            None => false,
+        };
+        if !dependencies_changed
+            && old_priority == priority.as_str()
+            && old_assignee == stored_assignee
+        {
+            return Ok(());
+        }
+        let now = now_millis();
+        tx.execute(
+            "UPDATE tasks SET priority = ?1, assignee = ?2, updated_at = ?3
+             WHERE id = ?4 AND project_id = ?5",
+            params![priority.as_str(), stored_assignee, now, task_id, project_id],
+        )?;
+        insert_event_tx(
+            &tx,
+            &TaskEvent {
+                id: None,
+                task_id: task_id.into(),
+                worktree_id: None,
+                attempt_id: None,
+                kind: "TaskAssignmentUpdated".into(),
+                payload: serde_json::json!({ "priority": priority, "assignee": assignee, "prerequisiteIds": prerequisites })
+                    .to_string(),
+                created_at: now,
+            },
+        )?;
+        bump_board_revision(&tx)?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn attach_worktree(&self, worktree: &WorktreeRecord) -> Result<(), RepositoryError> {
@@ -203,6 +308,10 @@ impl SqliteBoardRepository {
             |row| row.get(0),
         )?;
         let current_status = BoardStatus::parse(&current_status)?;
+        if matches!(attempt.role, AttemptRole::Coder) {
+            super::ensure_dependencies_done(&tx, &attempt.task_id)?;
+            super::ensure_not_required_by_active_tasks(&tx, &attempt.task_id)?;
+        }
         let transition_allowed = match attempt.role {
             AttemptRole::Planner => current_status == BoardStatus::Todo,
             AttemptRole::Coder => {

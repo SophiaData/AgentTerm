@@ -7,7 +7,8 @@ use agentterm_core::automation::{
     WorkflowTransitionResult,
 };
 use agentterm_core::repository::{
-    AttemptRecord, BoardSnapshot, BoardTask, ReviewComment, TaskEvent, WorktreeRecord,
+    AttemptRecord, BoardSnapshot, BoardTask, ReviewComment, TaskAssignee, TaskEvent, TaskPriority,
+    WorktreeRecord,
 };
 use agentterm_core::workflow::{
     WorkflowBinding, WorkflowGraph, WorkflowReadBinding, WorkflowSnapshot,
@@ -211,6 +212,26 @@ fn prepare_new_task(
 }
 
 #[tauri::command(async)]
+pub fn board_update_task_assignment(
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+    task_id: String,
+    project_id: String,
+    priority: TaskPriority,
+    assignee: Option<TaskAssignee>,
+    prerequisite_ids: Option<Vec<String>>,
+    expected_revision: u64,
+) -> Result<BoardSnapshot, String> {
+    ensure_workflow_project(&projects, &project_id)?;
+    board_call(
+        agentterm_core::protocol::BOARD_TASK_ASSIGNMENT,
+        serde_json::json!({
+            "taskId": task_id, "projectId": project_id, "priority": priority,
+            "assignee": assignee, "prerequisiteIds": prerequisite_ids, "expectedRevision": expected_revision,
+        }),
+    )
+}
+
+#[tauri::command(async)]
 pub fn board_attach_worktree(
     projects: tauri::State<'_, crate::projects::ProjectStore>,
     worktree: WorktreeRecord,
@@ -221,6 +242,8 @@ pub fn board_attach_worktree(
         agentterm_core::protocol::BOARD_WORKTREE_ATTACH,
         serde_json::json!({ "worktree": worktree }),
     )
+            priority: Default::default(),
+            assignee: None,
 }
 
 fn prepare_worktree_attachment(
@@ -713,6 +736,8 @@ mod tests {
             source_task_id: None,
             source_description: None,
             source_url: None,
+            priority: Default::default(),
+            assignee: None,
             status: BoardStatus::Done,
             max_review_rounds: 3,
             review_round: 2,

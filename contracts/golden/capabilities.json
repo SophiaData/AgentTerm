@@ -1,7 +1,7 @@
 {
   "protocolVersion": 1,
   "daemonId": "daemon-golden",
-  "schemaVersion": 3,
+  "schemaVersion": 5,
   "features": [
     "session/snapshot",
     "acp/permissionRespond",
@@ -12,6 +12,7 @@
     "board/snapshot",
     "board/taskCreate",
     "board/taskImport",
+    "board/taskAssignment",
     "board/worktreeAttach",
     "board/leaseAcquire",
     "board/leaseRelease",

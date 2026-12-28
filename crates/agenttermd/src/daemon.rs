@@ -796,6 +796,8 @@ mod tests {
             source_task_id: None,
             source_description: None,
             source_url: None,
+            priority: Default::default(),
+            assignee: None,
             status: agentterm_core::repository::BoardStatus::Todo,
             max_review_rounds: 1,
             review_round: 0,
