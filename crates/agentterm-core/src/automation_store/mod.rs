@@ -83,7 +83,10 @@ fn ensure_run_running(run: &WorkflowRun, action: &str) -> Result<(), RepositoryE
     }
 }
 
-fn read_run(connection: &Connection, run_id: &str) -> Result<Option<WorkflowRun>, RepositoryError> {
+pub(crate) fn read_run(
+    connection: &Connection,
+    run_id: &str,
+) -> Result<Option<WorkflowRun>, RepositoryError> {
     Ok(connection
         .query_row(
             "SELECT id, issue_id, task_id, worktree_id, status, current_loop, max_loops,

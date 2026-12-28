@@ -7,9 +7,9 @@ use std::io::Write;
 use std::path::Path;
 
 use super::{
-    AttemptRecord, BoardRepository, BoardSnapshot, BoardStatus, BoardTask, RepositoryError,
-    ReviewComment, SCHEMA_VERSION, SqliteBoardRepository, TaskEvent, TaskPriority, WorktreeRecord,
-    parse_attempt_status, parse_role,
+    AttemptRecord, BoardRepository, BoardSnapshot, BoardStatus, BoardTask, ParallelWorkflowGroupView,
+    RepositoryError, ReviewComment, SCHEMA_VERSION, SqliteBoardRepository, TaskEvent, TaskPriority,
+    WorktreeRecord, parse_attempt_status, parse_role,
 };
 
 impl BoardRepository for SqliteBoardRepository {
@@ -164,6 +164,33 @@ fn read_snapshot(connection: &Connection) -> Result<BoardSnapshot, RepositoryErr
             .or_default()
             .push(prerequisite_id);
     }
+    let mut parallel_groups = Vec::new();
+    let mut groups = connection.prepare(
+        "SELECT id, task_id, released_at, first_run_id, second_run_id
+         FROM workflow_parallel_groups ORDER BY id",
+    )?;
+    let rows = groups.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<u64>>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+        ))
+    })?;
+    for group in rows {
+        let (group_id, task_id, released_at, first_id, second_id) = group?;
+        let read_run = |id: &str| {
+            crate::automation_store::read_run(connection, id)?
+                .ok_or_else(|| RepositoryError::NotFound("并行分工运行不存在".into()))
+        };
+        parallel_groups.push(ParallelWorkflowGroupView {
+            group_id,
+            task_id,
+            released: released_at.is_some(),
+            runs: [read_run(&first_id)?, read_run(&second_id)?],
+        });
+    }
     Ok(BoardSnapshot {
         revision: connection
             .query_row(
@@ -181,6 +208,7 @@ fn read_snapshot(connection: &Connection) -> Result<BoardSnapshot, RepositoryErr
         task_events,
         review_comments,
         task_dependencies,
+        parallel_groups,
     })
 }
 

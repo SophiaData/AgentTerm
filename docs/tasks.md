@@ -95,7 +95,7 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 
 双平台资源与退出证据已经取得。Windows 桌面进程树两次采样为 83.4 MiB/0.281 CPU 秒和 338.9 MiB/1.078 CPU 秒，正常退出后无残留。macOS 桌面进程树两次采样为 97,344 KiB/1.2% CPU 和 97,168 KiB/1.3% CPU，正常退出后 bundled daemon 无残留。真实 macOS Claude/Codex PTY 分别在 1010/448 ms 启动并停止。
 
-完整目标仍未完成。Windows 原生项目文件引用和真实 Claude 收件已取得 CI 证据，macOS 原生面板、真实已登录模型交互、跨设备审批、并行子执行汇总和签名/公证仍待验收。当前签名检查仍为 `NotSigned`，仓库没有配置发布签名项或环境。证据见[完整目标交接](handoffs/complete-agentterm-20261225.md)、[签名条件](release-signing.md)。
+并行分工桌面入口和双项放行已接入，待云端回归。Windows 原生项目文件引用和真实 Claude 收件已取得 CI 证据，macOS 原生面板、真实已登录模型交互、跨设备审批、并行子执行汇总和签名/公证仍待验收。当前签名检查仍为 `NotSigned`，仓库没有配置发布签名项或环境。证据见[完整目标交接](handoffs/complete-agentterm-20261225.md)、[签名条件](release-signing.md)。
 
 ## 历史入口
 

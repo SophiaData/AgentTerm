@@ -210,6 +210,11 @@ fn parallel_retry_after_reopen_cannot_replace_or_restart_a_partition() {
     assert!(first.created);
     assert_ne!(first.runs[0].id, first.runs[1].id);
     let repo = SqliteBoardRepository::open(fixture.repository.path()).unwrap();
+    let groups = repo.snapshot().unwrap().parallel_groups;
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].group_id, "group-1");
+    assert_eq!(groups[0].runs, first.runs);
+    assert!(!groups[0].released);
     let retry = repo
         .dispatch_parallel_workflow(&request, 1, "new", 1_020)
         .unwrap();
@@ -243,6 +248,7 @@ fn parallel_retry_after_reopen_cannot_replace_or_restart_a_partition() {
     assert!(repo.dispatch_workflow(&normal).is_err());
     repo.abandon_parallel_workflow("group-1", "task-1", 1_050)
         .unwrap();
+    assert!(repo.snapshot().unwrap().parallel_groups[0].released);
     assert_eq!(repo.workflow_dispatch_counts("other").unwrap(), (0, false));
     assert_eq!(
         repo.snapshot().unwrap().tasks[0].status,
@@ -316,6 +322,11 @@ fn parallel_delivery_requires_both_verified_heads_and_releases_both_leases_atomi
     )
     .unwrap();
     assert_eq!(repo.snapshot().unwrap().tasks[0].status, BoardStatus::Done);
+    let groups = repo.snapshot().unwrap().parallel_groups;
+    assert!(groups[0].released);
+    for run in &groups[0].runs {
+        assert_eq!(run.status, WorkflowRunStatus::Done);
+    }
     assert_eq!(repo.workflow_dispatch_counts("other").unwrap(), (0, false));
     assert!(!SqliteBoardRepository::has_occupied_workflow_at(repo.path()).unwrap());
     assert!(

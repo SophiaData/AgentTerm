@@ -292,6 +292,17 @@ pub struct BoardSnapshot {
     pub review_comments: Vec<ReviewComment>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub task_dependencies: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parallel_groups: Vec<ParallelWorkflowGroupView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ParallelWorkflowGroupView {
+    pub group_id: String,
+    pub task_id: String,
+    pub released: bool,
+    pub runs: [crate::automation::WorkflowRun; 2],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

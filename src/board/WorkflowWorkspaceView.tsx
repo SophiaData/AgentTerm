@@ -1,5 +1,6 @@
 import WorkflowGraphView from "./WorkflowGraphView";
 import WorkflowRunRow from "./WorkflowRunRow";
+import ParallelWorkflow from "./ParallelWorkflow";
 import { BOT_COMM_EDGE_LABELS } from "./botCommsTypes";
 import {
   clampMaxLoopsDraft,
@@ -48,6 +49,9 @@ export default function WorkflowWorkspaceView({
     setCoderCli,
     setReviewerCli,
   } = model;
+  const parallelActive = snapshot?.parallelGroups?.some(
+    (group) => group.taskId === selectedTaskId && !group.released,
+  );
 
   return (
     <section
@@ -200,7 +204,7 @@ export default function WorkflowWorkspaceView({
                     <button
                       type="button"
                       className="at-subtle-button"
-                      disabled={busy}
+                      disabled={busy || parallelActive}
                       onClick={() => void dispatchWorkflow()}
                     >
                       {busy ? "派发中…" : "派发有界运行"}
@@ -208,7 +212,7 @@ export default function WorkflowWorkspaceView({
                     <button
                       type="button"
                       className="at-subtle-button"
-                      disabled={busy}
+                      disabled={busy || parallelActive}
                       onClick={() => void dispatchWorkflow(true)}
                     >
                       加入队列
@@ -245,6 +249,8 @@ export default function WorkflowWorkspaceView({
                   </div>
                 </section>
               </div>
+
+              <ParallelWorkflow key={selectedTask.id} model={model} />
 
               {queue.length > 0 ? (
                 <section className="workflow-runs" aria-label="持久任务队列">

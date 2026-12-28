@@ -141,6 +141,8 @@ pub fn run() {
             task_board::board_add_review_comment,
             task_board::board_reviewer_decision,
             task_board::board_human_finalize,
+            task_board::workflow_parallel_dispatch,
+            task_board::workflow_parallel_abandon,
             task_board::board_append_event,
             task_board::board_export_json,
             task_board::board_migrate_legacy,

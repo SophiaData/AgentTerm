@@ -428,7 +428,10 @@ pub(super) fn human_finalize(
         |_| Vec::new(),
         move |repository| {
             if let Some(deliveries) = repository.pending_parallel_delivery(&params.task_id)? {
-                if params.reviewed_deliveries.len() != 2 {
+                if params.reviewed_deliveries.len() != 2
+                    || params.reviewed_run_id.is_some()
+                    || params.reviewed_commit_sha.is_some()
+                {
                     return Err(RepositoryError::StaleRevision);
                 }
                 let mut checked = Vec::with_capacity(2);
@@ -450,6 +453,9 @@ pub(super) fn human_finalize(
                     now_millis(),
                     [checked[0], checked[1]],
                 );
+            }
+            if !params.reviewed_deliveries.is_empty() {
+                return Err(RepositoryError::StaleRevision);
             }
             let delivery = repository.pending_managed_delivery(&params.task_id)?;
             if let Some((run_id, path, commit_sha)) = delivery {

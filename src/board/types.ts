@@ -1,3 +1,5 @@
+import type { WorkflowRun } from "./botCommsTypes";
+
 export type BoardStatus =
   "Todo" | "InProgress" | "InReview" | "Blocked" | "Done";
 
@@ -91,6 +93,14 @@ export type BoardSnapshot = {
   taskEvents: TaskEvent[];
   reviewComments: ReviewComment[];
   taskDependencies?: Record<string, string[]>;
+  parallelGroups?: ParallelWorkflowGroup[];
+};
+
+export type ParallelWorkflowGroup = {
+  groupId: string;
+  taskId: string;
+  released: boolean;
+  runs: [WorkflowRun, WorkflowRun];
 };
 
 export const BOARD_STATUS_LABELS: Record<BoardStatus, string> = {
