@@ -5,6 +5,16 @@ use std::time::Duration;
 #[test]
 #[ignore = "requires real Claude Code and an isolated Messages fixture"]
 fn native_claude_resume() {
+    verify_claude_resume(false);
+}
+
+#[test]
+#[ignore = "requires real Claude Code and an isolated interactive Messages fixture"]
+fn native_claude_interactive_resume() {
+    verify_claude_resume(true);
+}
+
+fn verify_claude_resume(interactive: bool) {
     let project = PathBuf::from(std::env::var_os("AGENTTERM_CLAUDE_PROBE_PROJECT").unwrap())
         .canonicalize()
         .unwrap();
@@ -29,7 +39,18 @@ fn native_claude_resume() {
             output_bytes: None,
         })
         .unwrap();
-    let output = run_claude(&binary, &project, args, "agentterm-claude-first", &session).unwrap();
+    let output = if interactive {
+        run_interactive_claude(
+            &binary,
+            &project,
+            args,
+            "agentterm-claude-first",
+            "AT-CLAUDE-FIRST-OK",
+        )
+    } else {
+        run_claude(&binary, &project, args, "agentterm-claude-first", &session)
+    }
+    .unwrap();
     assert!(
         output.contains("AT-CLAUDE-FIRST-OK"),
         "initial response missing"
@@ -57,12 +78,152 @@ fn native_claude_resume() {
         .unwrap();
     let (resumed, args) = build_tool_launch_args("claude", vec![], Some(&session), true).unwrap();
     assert_eq!(resumed.as_deref(), Some(session.as_str()));
-    let output = run_claude(&binary, &project, args, "agentterm-claude-resume", &session).unwrap();
+    let output = if interactive {
+        run_interactive_claude(
+            &binary,
+            &project,
+            args,
+            "agentterm-claude-resume",
+            "AT-CLAUDE-CONTEXT-RESTORED",
+        )
+    } else {
+        run_claude(&binary, &project, args, "agentterm-claude-resume", &session)
+    }
+    .unwrap();
     assert!(
         output.contains("AT-CLAUDE-CONTEXT-RESTORED"),
         "resumed response missing"
     );
     println!("Claude verified the original project transcript and resumed the same conversation");
+}
+
+fn run_interactive_claude(
+    binary: &Path,
+    project: &Path,
+    mut args: Vec<String>,
+    prompt: &str,
+    answer: &str,
+) -> Result<String, String> {
+    use std::time::Instant;
+    args.extend(
+        [
+            "--model",
+            "claude-sonnet-4-6",
+            "--strict-mcp-config",
+            "--mcp-config",
+            r#"{"mcpServers":{}}"#,
+            "--tools",
+            "",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
+    let mut pty = spawn_pty(binary, project, 42, 130, &args, &[])?;
+    #[cfg(unix)]
+    let pgid = pty.master.process_group_leader();
+    let (send, receive) = mpsc::sync_channel(64);
+    let mut reader = pty.reader;
+    let drain = std::thread::spawn(move || {
+        let mut data = [0; 8192];
+        let mut decoder = Utf8Stream::default();
+        while let Ok(n) = reader.read(&mut data) {
+            if n == 0 || send.send(decoder.push(&data[..n])).is_err() {
+                break;
+            }
+        }
+    });
+    let result = (|| {
+        let mut output = String::new();
+        let mut wait_for = |markers: &[&str]| -> Result<String, String> {
+            let deadline = Instant::now() + Duration::from_secs(35);
+            while Instant::now() < deadline {
+                match receive.recv_timeout(Duration::from_millis(100)) {
+                    Ok(text) => output.push_str(&text),
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+                if output.len() > 512 * 1024 {
+                    return Err("Claude PTY output limit reached".into());
+                }
+                for marker in markers {
+                    if output.contains(marker) {
+                        output.clear();
+                        return Ok((*marker).into());
+                    }
+                }
+            }
+            Err(format!(
+                "Claude PTY did not reach expected screen {markers:?}"
+            ))
+        };
+        let ready = wait_for(&[
+            "Yes, I trust",
+            "bypass permissions",
+            "for shortcuts",
+            "for help",
+        ])?;
+        if ready == "Yes, I trust" {
+            // This directory is a synthetic test fixture with no user files.
+            pty.writer
+                .write_all(b"\r")
+                .map_err(|error| error.to_string())?;
+            wait_for(&["for shortcuts", "for help"])?;
+        } else if ready == "bypass permissions" {
+            return Err("Unexpected Claude permission policy".into());
+        }
+        pty.writer
+            .write_all(prompt.as_bytes())
+            .map_err(|error| error.to_string())?;
+        std::thread::sleep(Duration::from_millis(160));
+        pty.writer
+            .write_all(b"\r")
+            .map_err(|error| error.to_string())?;
+        pty.writer.flush().map_err(|error| error.to_string())?;
+        wait_for(&[answer])?;
+        std::thread::sleep(Duration::from_millis(700));
+        // Let Claude flush its native transcript through the normal exit path.
+        pty.writer
+            .write_all(b"\x04")
+            .map_err(|error| error.to_string())?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            let _ = receive.recv_timeout(Duration::from_millis(100));
+            if let Some(status) = pty.child.try_wait().map_err(|error| error.to_string())? {
+                return if status.success() {
+                    Ok(answer.to_owned())
+                } else {
+                    Err("Claude exited unsuccessfully".into())
+                };
+            }
+        }
+        Err("Claude interactive exit was not confirmed".into())
+    })();
+    let stopped = terminate_child(pty.child.as_mut());
+    #[cfg(unix)]
+    kill_process_group(pgid);
+    #[cfg(windows)]
+    drop(pty.job.take());
+    drop(pty.writer);
+    drop(pty.master);
+    drop(receive);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !drain.is_finished() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if !drain.is_finished() {
+        return Err("Claude PTY output did not close".into());
+    }
+    drain.join().map_err(|_| "Claude reader failed")?;
+    stopped?;
+    if pty
+        .child
+        .try_wait()
+        .map_err(|error| error.to_string())?
+        .is_none()
+    {
+        return Err("Claude PTY process did not stop".into());
+    }
+    result
 }
 
 fn run_claude(

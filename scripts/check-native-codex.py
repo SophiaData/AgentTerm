@@ -137,10 +137,10 @@ def rust_probe_binary():
     return Path(probe_binary).resolve(strict=True)
 
 
-def run_probe(check, env, label):
+def run_probe(check, env, label, timeout=100):
     result = subprocess.run(
         check, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, encoding="utf-8", errors="replace", timeout=100,
+        text=True, encoding="utf-8", errors="replace", timeout=timeout,
     )
     print(result.stdout, end="", flush=True)
     result.check_returncode()
@@ -259,12 +259,21 @@ class ClaudeMessagesFixture(BaseHTTPRequestHandler):
         return [{"type": "text", "text": content}] if isinstance(content, str) else content
 
 
-def check_claude(binary, probe_binary):
+def check_claude(binary, probe_binary, interactive=False):
     with tempfile.TemporaryDirectory(prefix="at-claude-", dir=os.getenv("RUNNER_TEMP")) as temporary:
         root = Path(temporary).resolve()
         home, config, project = (root / name for name in ("home", "claude", "project"))
         for path in (home, config, project):
             path.mkdir(mode=0o700)
+        fixture_key = "agentterm-loopback-fixture"
+        if interactive:
+            onboarding = json.dumps({
+                "hasCompletedOnboarding": True,
+                "theme": "dark",
+                "customApiKeyResponses": {"approved": [fixture_key[-20:]], "rejected": []},
+            })
+            for directory in (home, config):
+                (directory / ".claude.json").write_text(onboarding, encoding="utf-8")
         with ThreadingHTTPServer(("127.0.0.1", 0), ClaudeMessagesFixture) as model:
             model.started, model.resumed = Event(), Event()
             model_thread = Thread(target=model.serve_forever)
@@ -277,15 +286,19 @@ def check_claude(binary, probe_binary):
                 env.update(
                     HOME=str(home), USERPROFILE=str(home), CLAUDE_CONFIG_DIR=str(config),
                     ANTHROPIC_BASE_URL=f"http://127.0.0.1:{model.server_port}",
-                    ANTHROPIC_API_KEY="agentterm-loopback-fixture",
+                    ANTHROPIC_API_KEY=fixture_key,
                     DISABLE_AUTOUPDATER="1", DISABLE_TELEMETRY="1", DISABLE_ERROR_REPORTING="1",
                     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
                     NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost",
                     AGENTTERM_CLAUDE_PROBE_PROJECT=str(project), AGENTTERM_CLAUDE_PROBE_BINARY=str(binary),
                 )
+                probe_name = "native_claude_resume"
+                if interactive:
+                    env.pop("CI", None)
+                    probe_name = "native_claude_interactive_resume"
                 run_probe(
-                    [str(probe_binary), "sessions::native_claude_tests::native_claude_resume",
-                     "--exact", "--ignored", "--nocapture"], env, "native Claude resume",
+                    [str(probe_binary), f"sessions::native_claude_tests::{probe_name}",
+                     "--exact", "--ignored", "--nocapture"], env, probe_name, timeout=190,
                 )
                 if not model.started.is_set() or not model.resumed.is_set():
                     raise RuntimeError("Claude did not send the original context with the resumed request")
@@ -299,6 +312,7 @@ def main():
     probe = rust_probe_binary()
     check_codex(Path(sys.argv[1]).resolve(strict=True), probe)
     check_claude(Path(sys.argv[2]).resolve(strict=True), probe)
+    check_claude(Path(sys.argv[2]).resolve(strict=True), probe, interactive=True)
 
 
 if __name__ == "__main__":

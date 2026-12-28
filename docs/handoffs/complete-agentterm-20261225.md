@@ -146,3 +146,7 @@
 - 主线程自审已核对 IPC 字段、锁文件、文件路径校验和版本绑定。回归包含图片类型、伪装文件、Markdown HTML 转义和 PDF 篡改。
 - `0dcdf2f` 的[前端作业](https://github.com/SophiaData/AgentTerm/actions/runs/52202048117/job/161425900954)在 Chromium 中加载构建产物的 PDF worker，逐像素核对两页颜色、来回翻页和关闭后终止。文件 IPC 使用合成夹具。Windows/macOS 桌面打包见[同提交作业](https://github.com/SophiaData/AgentTerm/actions/runs/52202261496)。
 - 启动页选中项目即可打开项目文件面板，继续共用会话内入口和同一套只读绑定。浏览器回归现在从启动页复跑，原生桌面验收仍待取证。
+
+## 12-28 | Claude 交互式终端续接
+
+- 追加真实 Claude 的 PTY 回归，使用独立目录和本地 Messages 夹具。首轮从 PTY 输入，正常退出后由 AgentTerm 的历史读取校验项目与 UUID，第二次以该 UUID 启动并从 PTY 送入续接文本。夹具核对第二次采样包含首轮输入。主线程自审已核对受控参数和测试进程退出路径，等待 Windows/macOS GitHub Actions 取证。
