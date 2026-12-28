@@ -478,8 +478,27 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
             self.send_error(400)
             return
         request = json.loads(self.rfile.read(length))
-        if not any(self.server.reference in prompt.replace("/", "\\")
-                   for prompt in self.user_prompts(request)):
+        prompts = self.user_prompts(request)
+        has_reference = any(self.server.reference in prompt.replace("/", "\\") for prompt in prompts)
+        session_probes = {
+            "agentterm-session-b": ("session-b", False),
+            "agentterm-session-a-switch": ("session-a-switch", True),
+            "agentterm-session-a-after-close": ("session-a-after-close", True),
+        }
+        latest_message = request["messages"][-1]
+        latest = self.text_blocks(latest_message["content"])
+        if latest_message["role"] == "user" and len(latest) == 1 and latest[0].get("type") == "text":
+            probe = session_probes.get(latest[0].get("text", "").strip())
+            if probe:
+                marker, expects_reference = probe
+                if has_reference != expects_reference or (expects_reference and "agentterm-session-b" in prompts):
+                    (self.server.root / "session-isolation-error").touch()
+                    self.send_error(400)
+                    return
+                self.write_text_response(request, "Confirmed " + marker)
+                (self.server.root / marker).touch()
+                return
+        if not has_reference:
             self.send_error(400)
             return
         if not (self.server.root / "submit").is_file():
@@ -564,6 +583,9 @@ def check_desktop_reference():
                         or not model.output.is_file()
                         or model.output.read_text(encoding="utf-8") != "approved desktop fixture"):
                     raise RuntimeError("Native approval did not produce the expected Claude tool result")
+                markers = ("session-b", "session-a-switch", "session-a-after-close")
+                if (root / "session-isolation-error").exists() or not all((root / marker).is_file() for marker in markers):
+                    raise RuntimeError("Claude session inputs did not stay isolated across tab switches and close")
             finally:
                 model.shutdown()
                 model_thread.join()

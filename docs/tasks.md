@@ -116,4 +116,5 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 21. **暂停运行安全恢复**。`workflow.resume` 核对 Worktree 分支、HEAD 和干净状态，原子换发租约并记录回执。[PR #198](https://github.com/SophiaData/AgentTerm/pull/198) 已合入 main（640e6e3），[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52369726550) 通过。
 22. **真实只读网关回执与词根验收**。[PR #199](https://github.com/SophiaData/AgentTerm/pull/199) 已合入 main（8c0071e），[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52372478531) 通过。本机网关返回了无表 MaxCompute 查询的完整结果摘要和两个引擎的逐列词根回执，详见[数据任务交接](handoffs/task-readonly-data-20261228.md)。任务卡原生交互与真实业务数据场景仍待验。
 23. **Windows NSIS 安装态验收**。[PR #200](https://github.com/SophiaData/AgentTerm/pull/200) 已合入 main（b428af9）。[Windows 打包验收](https://github.com/SophiaData/AgentTerm/actions/runs/52376359673) 通过，覆盖已安装程序、资源、窗口、文件引用与退出清理。
-24. **Windows 安装态 Claude 审批**。在已安装工作区提交文件引用，凭真实 CLI 回环工具回执核对同窗口审批前后。详见[交接记录](handoffs/task-windows-native-approval-20261228.md)。
+24. **Windows 安装态 Claude 审批**。[PR #201](https://github.com/SophiaData/AgentTerm/pull/201) 已合入 main（d6254de）。[Windows 安装态验收](https://github.com/SophiaData/AgentTerm/actions/runs/52379143274) 核对同窗口审批前后的项目文件和真实 CLI 回环工具回执。
+25. **Windows 安装态双会话隔离**。核对切换后的输入只进入目标会话、关闭其中一个会话后另一个仍能继续。详见[交接记录](handoffs/task-windows-session-isolation-20261228.md)。

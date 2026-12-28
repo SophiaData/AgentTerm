@@ -71,6 +71,44 @@ function Assert-TerminalFocus($desktop) {
   if (-not $ancestor) { throw 'CLI input is outside the probe window' }
 }
 
+function Wait-SessionTabs($window, [int] $count) {
+  $type = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
+  $deadline = (Get-Date).AddSeconds(30)
+  do {
+    $tabs = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
+    if ($tabs.Count -eq $count) { return $tabs }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  throw "Expected $count session tabs, found $($tabs.Count)"
+}
+
+function Select-SessionTab($tab) {
+  $selection = $null
+  if ($tab.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
+    $selection.Select()
+  } else {
+    Invoke-Button $tab
+  }
+}
+
+function Send-SessionProbe($desktop, [string] $prompt, [string] $marker) {
+  $deadline = (Get-Date).AddSeconds(15)
+  while ($true) {
+    try { Assert-TerminalFocus $desktop; break } catch {
+      if ((Get-Date) -ge $deadline) { throw }
+      Start-Sleep -Milliseconds 250
+    }
+  }
+  [System.Windows.Forms.SendKeys]::SendWait($prompt)
+  [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+  $deadline = (Get-Date).AddSeconds(45)
+  while (-not (Test-Path -LiteralPath (Join-Path $data $marker))) {
+    if (Test-Path -LiteralPath (Join-Path $data 'session-isolation-error')) { throw 'Session context crossed tab boundaries' }
+    if ((Get-Date) -ge $deadline) { throw "Missing model receipt for $marker" }
+    Start-Sleep -Milliseconds 250
+  }
+}
+
 $exe = $env:AGENTTERM_NATIVE_ACCEPTANCE_EXE
 $data = $env:AGENTTERM_DAEMON_DATA_DIR
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'This probe requires an isolated GitHub-hosted runner' }
@@ -136,6 +174,20 @@ try {
   }
   if ((Get-Content -Raw -LiteralPath $output) -ne 'approved desktop fixture') { throw 'Approved file content did not match the fixture' }
   Write-Output 'Windows native Claude approval released the exact project write'
+
+  Invoke-Button (Wait-Button $window '新建会话' 30)
+  Invoke-Button (Wait-Button $window 'Claude Code' 30 $true)
+  $tabs = @(Wait-SessionTabs $window 2)
+  Send-SessionProbe $desktop 'agentterm-session-b' 'session-b'
+  Select-SessionTab $tabs[0]
+  Send-SessionProbe $desktop 'agentterm-session-a-switch' 'session-a-switch'
+  $tabs = @(Wait-SessionTabs $window 2)
+  Select-SessionTab $tabs[1]
+  Invoke-Button (Wait-Button $window '结束会话' 30)
+  Invoke-Button (Wait-Button $window '确认结束' 30)
+  [void] (Wait-SessionTabs $window 1)
+  Send-SessionProbe $desktop 'agentterm-session-a-after-close' 'session-a-after-close'
+  Write-Output 'Windows native Claude sessions stayed isolated across switch and close'
   if (-not $desktop.CloseMainWindow()) { throw 'AgentTerm rejected normal close' }
   if (-not $desktop.WaitForExit(30000)) { throw 'AgentTerm did not exit normally' }
   if ($desktop.ExitCode -ne 0) { throw "AgentTerm exited with code $($desktop.ExitCode)" }
