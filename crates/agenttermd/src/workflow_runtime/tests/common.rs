@@ -100,6 +100,7 @@ pub(super) fn backoff_context(
         run_id: dispatched.run.id.clone(),
         task_id: dispatched.run.task_id.clone(),
         task_title: "退避租约测试".into(),
+        task_description: None,
         issue_id: dispatched.run.issue_id.clone(),
         worktree_id: dispatched.run.worktree_id.clone().unwrap(),
         worktree_path: std::path::PathBuf::from("."),

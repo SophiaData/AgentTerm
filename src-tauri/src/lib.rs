@@ -17,6 +17,7 @@ pub mod task_ledger;
 mod task_process;
 pub mod task_relay;
 mod task_team;
+mod teambition;
 mod terminal_clipboard;
 mod tools;
 mod tray;
@@ -117,6 +118,8 @@ pub fn run() {
             task_commands::dispatch_team_task,
             task_board::board_snapshot,
             task_board::board_create_task,
+            task_board::board_import_task,
+            teambition::query_teambition_tasks,
             task_board::board_attach_worktree,
             task_board::board_acquire_writer_lease,
             task_board::board_release_writer_lease,

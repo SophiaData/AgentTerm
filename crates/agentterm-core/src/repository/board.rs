@@ -12,18 +12,79 @@ use super::{
 
 impl SqliteBoardRepository {
     pub fn create_task(&self, task: &BoardTask) -> Result<(), RepositoryError> {
+        self.insert_task(task, false).map(|_| ())
+    }
+
+    /// Returns the persisted task ID, including on a repeated import.
+    pub fn create_task_if_absent(&self, task: &BoardTask) -> Result<String, RepositoryError> {
+        if task.source_system.is_none() || task.source_task_id.is_none() {
+            return Err(RepositoryError::Invalid("导入任务缺少来源身份".into()));
+        }
+        self.insert_task(task, true)
+    }
+
+    fn insert_task(&self, task: &BoardTask, idempotent: bool) -> Result<String, RepositoryError> {
         validate_id(&task.id)?;
         validate_id(&task.project_id)?;
         validate_text(&task.title)?;
+        match (&task.source_system, &task.source_task_id) {
+            (Some(system), Some(source_id)) => {
+                validate_id(system)?;
+                validate_id(source_id)?;
+                if system.trim() != system.as_str()
+                    || source_id.trim() != source_id.as_str()
+                    || system.chars().any(char::is_control)
+                    || source_id.chars().any(char::is_control)
+                {
+                    return Err(RepositoryError::Invalid("来源身份格式无效".into()));
+                }
+            }
+            (None, None) if task.source_description.is_none() && task.source_url.is_none() => {}
+            _ => {
+                return Err(RepositoryError::Invalid(
+                    "来源系统和来源任务 ID 必须同时提供".into(),
+                ));
+            }
+        }
+        if task
+            .source_description
+            .as_ref()
+            .is_some_and(|description| description.len() > 64 * 1024 || description.contains('\0'))
+        {
+            return Err(RepositoryError::Invalid("来源描述过长或包含 NUL".into()));
+        }
+        if task.source_url.as_ref().is_some_and(|url| {
+            url.len() > 2048
+                || !(url.starts_with("https://") || url.starts_with("http://"))
+                || url.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+        }) {
+            return Err(RepositoryError::Invalid("来源链接无效".into()));
+        }
         let mut connection = self
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute("INSERT INTO tasks (id, project_id, title, status, max_review_rounds, review_round, human_approved, active_attempt_id, writer_lease_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", params![task.id, task.project_id, task.title, task.status.as_str(), task.max_review_rounds, task.review_round, task.human_approved, task.active_attempt_id, task.writer_lease_id, task.created_at, task.updated_at])?;
+        if idempotent {
+            let existing: Option<(String, String)> = tx.query_row(
+                "SELECT id, project_id FROM tasks WHERE source_system = ?1 AND source_task_id = ?2",
+                params![task.source_system, task.source_task_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).optional()?;
+            if let Some((id, project_id)) = existing {
+                if project_id != task.project_id {
+                    return Err(RepositoryError::Conflict(
+                        "来源任务已绑定其他本地项目".into(),
+                    ));
+                }
+                tx.commit()?;
+                return Ok(id);
+            }
+        }
+        tx.execute("INSERT INTO tasks (id, project_id, title, source_system, source_task_id, source_description, source_url, status, max_review_rounds, review_round, human_approved, active_attempt_id, writer_lease_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)", params![task.id, task.project_id, task.title, task.source_system, task.source_task_id, task.source_description, task.source_url, task.status.as_str(), task.max_review_rounds, task.review_round, task.human_approved, task.active_attempt_id, task.writer_lease_id, task.created_at, task.updated_at])?;
         bump_board_revision(&tx)?;
         tx.commit()?;
-        Ok(())
+        Ok(task.id.clone())
     }
 
     pub fn attach_worktree(&self, worktree: &WorktreeRecord) -> Result<(), RepositoryError> {

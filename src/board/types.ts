@@ -10,6 +10,10 @@ export type BoardTask = {
   id: string;
   projectId: string;
   title: string;
+  sourceSystem?: string | null;
+  sourceTaskId?: string | null;
+  sourceDescription?: string | null;
+  sourceUrl?: string | null;
   status: BoardStatus;
   maxReviewRounds: number;
   reviewRound: number;

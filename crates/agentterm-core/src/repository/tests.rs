@@ -19,6 +19,10 @@ fn task(id: &str) -> BoardTask {
         id: id.into(),
         project_id: "project".into(),
         title: id.into(),
+        source_system: None,
+        source_task_id: None,
+        source_description: None,
+        source_url: None,
         status: BoardStatus::Todo,
         max_review_rounds: 2,
         review_round: 0,
@@ -266,7 +270,7 @@ fn workflow_rejects_more_than_the_global_graph_limit() {
 fn sqlite_uses_wal_and_schema_tables() {
     let (_dir, repo) = repo("wal");
     let snapshot = repo.snapshot().unwrap();
-    assert_eq!(snapshot.schema_version, 2);
+    assert_eq!(snapshot.schema_version, 3);
     let connection = repo.connection.lock().unwrap();
     assert_eq!(
         connection
@@ -825,4 +829,70 @@ fn role_context_read_is_limited_before_allocating_unbounded_content() {
         SqliteBoardRepository::read_role_context(&dir),
         Err(RepositoryError::Limit(_))
     ));
+}
+
+#[test]
+fn imported_task_preserves_source_identity_and_is_idempotent() {
+    let (_dir, repo) = repo("source-import");
+    let mut imported = task("task-source");
+    imported.source_system = Some("teambition".into());
+    imported.source_task_id = Some("tb-42".into());
+    imported.source_description = Some("只读异常排查".into());
+    imported.source_url = Some("https://example.invalid/task/tb-42".into());
+    assert_eq!(
+        repo.create_task_if_absent(&imported).unwrap(),
+        "task-source"
+    );
+    let revision = repo.board_revision().unwrap();
+    imported.id = "different-local-id".into();
+    assert_eq!(
+        repo.create_task_if_absent(&imported).unwrap(),
+        "task-source"
+    );
+    imported.project_id = "other-project".into();
+    assert!(matches!(
+        repo.create_task_if_absent(&imported),
+        Err(RepositoryError::Conflict(_))
+    ));
+    assert_eq!(repo.board_revision().unwrap(), revision);
+    let stored = repo.snapshot().unwrap().tasks.into_iter().next().unwrap();
+    assert_eq!(stored.source_system.as_deref(), Some("teambition"));
+    assert_eq!(stored.source_task_id.as_deref(), Some("tb-42"));
+    assert_eq!(stored.source_description.as_deref(), Some("只读异常排查"));
+    assert_eq!(
+        stored.source_url.as_deref(),
+        Some("https://example.invalid/task/tb-42")
+    );
+}
+
+#[test]
+fn source_columns_upgrade_version_two_without_losing_tasks() {
+    let (_dir, repo) = repo("source-migration");
+    repo.create_task(&task("existing")).unwrap();
+    let path = repo.path().to_path_buf();
+    drop(repo);
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "DROP INDEX tasks_source_identity_idx;
+             ALTER TABLE tasks DROP COLUMN source_system;
+             ALTER TABLE tasks DROP COLUMN source_task_id;
+             ALTER TABLE tasks DROP COLUMN source_description;
+             ALTER TABLE tasks DROP COLUMN source_url;
+             UPDATE repository_meta SET value = 2 WHERE key = 'schema_version';",
+            )
+            .unwrap();
+    }
+    let reopened = SqliteBoardRepository::open(&path).unwrap();
+    let snapshot = reopened.snapshot().unwrap();
+    assert_eq!(snapshot.schema_version, 3);
+    assert_eq!(snapshot.tasks, vec![task("existing")]);
+    let mut imported = task("imported");
+    imported.source_system = Some("teambition".into());
+    imported.source_task_id = Some("org/project/task".into());
+    assert_eq!(
+        reopened.create_task_if_absent(&imported).unwrap(),
+        "imported"
+    );
 }

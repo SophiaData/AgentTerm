@@ -128,7 +128,7 @@ export default function WorkflowWorkspaceView({
                         }
                       >
                         {worktrees.length === 0 ? (
-                          <option value="">尚无 Worktree</option>
+                          <option value="">自动创建独立 Worktree</option>
                         ) : null}
                         {worktrees.map((worktree) => (
                           <option key={worktree.id} value={worktree.id}>
@@ -157,7 +157,7 @@ export default function WorkflowWorkspaceView({
                     <button
                       type="button"
                       className="at-subtle-button"
-                      disabled={!selectedWorktreeId || busy}
+                      disabled={busy}
                       onClick={() => void dispatchWorkflow()}
                     >
                       {busy ? "派发中…" : "派发有界运行"}

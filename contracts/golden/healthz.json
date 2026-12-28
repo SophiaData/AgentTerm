@@ -11,6 +11,7 @@
     "transport/tailscale",
     "board/snapshot",
     "board/taskCreate",
+    "board/taskImport",
     "board/worktreeAttach",
     "board/leaseAcquire",
     "board/leaseRelease",

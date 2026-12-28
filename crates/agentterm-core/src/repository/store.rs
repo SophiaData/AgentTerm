@@ -21,12 +21,14 @@ impl SqliteBoardRepository {
         if !parent.is_dir() {
             return Err(RepositoryError::Invalid("SQLite 父目录必须已经存在".into()));
         }
-        let connection = Connection::open(&path)?;
+        let mut connection = Connection::open(&path)?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
-        create_schema(&connection)?;
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        create_schema(&tx)?;
+        tx.commit()?;
         Ok(Self {
             connection: Mutex::new(connection),
             path,
@@ -68,12 +70,33 @@ impl SqliteBoardRepository {
 }
 
 fn create_schema(connection: &Connection) -> Result<(), RepositoryError> {
-    connection.execute_batch("CREATE TABLE IF NOT EXISTS repository_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL); INSERT OR IGNORE INTO repository_meta (key, value) VALUES ('schema_version', 1); CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, max_review_rounds INTEGER NOT NULL, review_round INTEGER NOT NULL, human_approved INTEGER NOT NULL, active_attempt_id TEXT, writer_lease_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS worktrees (id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), path TEXT NOT NULL, branch TEXT NOT NULL, writer_lease_id TEXT, archived INTEGER NOT NULL, UNIQUE(task_id, path)); CREATE TABLE IF NOT EXISTS attempts (id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), worktree_id TEXT NOT NULL REFERENCES worktrees(id), role TEXT NOT NULL, status TEXT NOT NULL, session_id TEXT, summary TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER); CREATE TABLE IF NOT EXISTS task_events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL REFERENCES tasks(id), worktree_id TEXT REFERENCES worktrees(id), attempt_id TEXT REFERENCES attempts(id), kind TEXT NOT NULL, payload TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS review_comments (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL REFERENCES tasks(id), worktree_id TEXT NOT NULL REFERENCES worktrees(id), attempt_id TEXT REFERENCES attempts(id), file_path TEXT NOT NULL, line INTEGER NOT NULL, side TEXT NOT NULL, body TEXT NOT NULL, author_role TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS workflow_graphs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL REFERENCES tasks(id), worktree_id TEXT NOT NULL REFERENCES worktrees(id), owner_session_id TEXT NOT NULL, current_node_id TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS workflow_nodes (graph_id TEXT NOT NULL REFERENCES workflow_graphs(id) ON DELETE CASCADE, id TEXT NOT NULL, kind TEXT NOT NULL, role TEXT NOT NULL, project_id TEXT NOT NULL, task_id TEXT NOT NULL, worktree_id TEXT NOT NULL REFERENCES worktrees(id), session_id TEXT NOT NULL, PRIMARY KEY (graph_id, id), UNIQUE (graph_id, session_id, worktree_id)); CREATE TABLE IF NOT EXISTS workflow_edges (graph_id TEXT NOT NULL REFERENCES workflow_graphs(id) ON DELETE CASCADE, id TEXT NOT NULL, from_node_id TEXT NOT NULL, to_node_id TEXT NOT NULL, edge_type TEXT NOT NULL, direction_permission TEXT NOT NULL, requires_human_approval INTEGER NOT NULL, authorized INTEGER NOT NULL, PRIMARY KEY (graph_id, id), FOREIGN KEY (graph_id, from_node_id) REFERENCES workflow_nodes(graph_id, id), FOREIGN KEY (graph_id, to_node_id) REFERENCES workflow_nodes(graph_id, id)); CREATE TABLE IF NOT EXISTS workflow_events (id INTEGER PRIMARY KEY AUTOINCREMENT, graph_id TEXT NOT NULL REFERENCES workflow_graphs(id) ON DELETE CASCADE, kind TEXT NOT NULL, edge_id TEXT, from_node_id TEXT, to_node_id TEXT, session_id TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS task_events_task_idx ON task_events(task_id, id); CREATE INDEX IF NOT EXISTS review_comments_task_idx ON review_comments(task_id, id); CREATE INDEX IF NOT EXISTS workflow_graphs_binding_idx ON workflow_graphs(project_id, task_id, worktree_id, owner_session_id, updated_at DESC); CREATE INDEX IF NOT EXISTS workflow_events_graph_idx ON workflow_events(graph_id, id);")?;
+    connection.execute_batch("CREATE TABLE IF NOT EXISTS repository_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL); INSERT OR IGNORE INTO repository_meta (key, value) VALUES ('schema_version', 1); CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL, source_system TEXT, source_task_id TEXT, source_description TEXT, source_url TEXT, status TEXT NOT NULL, max_review_rounds INTEGER NOT NULL, review_round INTEGER NOT NULL, human_approved INTEGER NOT NULL, active_attempt_id TEXT, writer_lease_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS worktrees (id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), path TEXT NOT NULL, branch TEXT NOT NULL, writer_lease_id TEXT, archived INTEGER NOT NULL, UNIQUE(task_id, path)); CREATE TABLE IF NOT EXISTS attempts (id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), worktree_id TEXT NOT NULL REFERENCES worktrees(id), role TEXT NOT NULL, status TEXT NOT NULL, session_id TEXT, summary TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER); CREATE TABLE IF NOT EXISTS task_events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL REFERENCES tasks(id), worktree_id TEXT REFERENCES worktrees(id), attempt_id TEXT REFERENCES attempts(id), kind TEXT NOT NULL, payload TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS review_comments (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL REFERENCES tasks(id), worktree_id TEXT NOT NULL REFERENCES worktrees(id), attempt_id TEXT REFERENCES attempts(id), file_path TEXT NOT NULL, line INTEGER NOT NULL, side TEXT NOT NULL, body TEXT NOT NULL, author_role TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS workflow_graphs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL REFERENCES tasks(id), worktree_id TEXT NOT NULL REFERENCES worktrees(id), owner_session_id TEXT NOT NULL, current_node_id TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS workflow_nodes (graph_id TEXT NOT NULL REFERENCES workflow_graphs(id) ON DELETE CASCADE, id TEXT NOT NULL, kind TEXT NOT NULL, role TEXT NOT NULL, project_id TEXT NOT NULL, task_id TEXT NOT NULL, worktree_id TEXT NOT NULL REFERENCES worktrees(id), session_id TEXT NOT NULL, PRIMARY KEY (graph_id, id), UNIQUE (graph_id, session_id, worktree_id)); CREATE TABLE IF NOT EXISTS workflow_edges (graph_id TEXT NOT NULL REFERENCES workflow_graphs(id) ON DELETE CASCADE, id TEXT NOT NULL, from_node_id TEXT NOT NULL, to_node_id TEXT NOT NULL, edge_type TEXT NOT NULL, direction_permission TEXT NOT NULL, requires_human_approval INTEGER NOT NULL, authorized INTEGER NOT NULL, PRIMARY KEY (graph_id, id), FOREIGN KEY (graph_id, from_node_id) REFERENCES workflow_nodes(graph_id, id), FOREIGN KEY (graph_id, to_node_id) REFERENCES workflow_nodes(graph_id, id)); CREATE TABLE IF NOT EXISTS workflow_events (id INTEGER PRIMARY KEY AUTOINCREMENT, graph_id TEXT NOT NULL REFERENCES workflow_graphs(id) ON DELETE CASCADE, kind TEXT NOT NULL, edge_id TEXT, from_node_id TEXT, to_node_id TEXT, session_id TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS task_events_task_idx ON task_events(task_id, id); CREATE INDEX IF NOT EXISTS review_comments_task_idx ON review_comments(task_id, id); CREATE INDEX IF NOT EXISTS workflow_graphs_binding_idx ON workflow_graphs(project_id, task_id, worktree_id, owner_session_id, updated_at DESC); CREATE INDEX IF NOT EXISTS workflow_events_graph_idx ON workflow_events(graph_id, id);")?;
+    ensure_task_source_columns(connection)?;
     crate::automation_store::create_automation_schema(connection)?;
     connection.execute(
         "UPDATE repository_meta SET value = ?1 WHERE key = 'schema_version'",
         params![SCHEMA_VERSION],
     )?;
+    Ok(())
+}
+
+fn ensure_task_source_columns(connection: &Connection) -> Result<(), RepositoryError> {
+    let mut statement = connection.prepare("PRAGMA table_info(tasks)")?;
+    let columns = statement
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (name, definition) in [
+        ("source_system", "TEXT"),
+        ("source_task_id", "TEXT"),
+        ("source_description", "TEXT"),
+        ("source_url", "TEXT"),
+    ] {
+        if !columns.iter().any(|column| column == name) {
+            connection
+                .execute_batch(&format!("ALTER TABLE tasks ADD COLUMN {name} {definition}"))?;
+        }
+    }
+    connection.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS tasks_source_identity_idx ON tasks(source_system, source_task_id) WHERE source_system IS NOT NULL AND source_task_id IS NOT NULL")?;
     Ok(())
 }
 

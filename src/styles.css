@@ -4976,6 +4976,37 @@ h2 {
   margin-top: 12px;
 }
 
+.board-import-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--at-border-subtle);
+  border-radius: var(--at-radius-lg);
+  background: var(--at-surface-raised);
+}
+
+.board-detail-source {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  margin: 4px 0;
+}
+
+.board-import-form label {
+  display: grid;
+  gap: 4px;
+  color: var(--at-text-secondary);
+  font-size: 11px;
+}
+
+.board-import-form label:nth-of-type(3),
+.board-import-form .board-detail-source,
+.board-import-form button {
+  grid-column: 1 / -1;
+}
+
 .board-layout.has-drawer {
   grid-template-columns:
     minmax(112px, 136px) minmax(0, 1fr)

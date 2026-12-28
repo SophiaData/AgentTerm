@@ -188,6 +188,27 @@ describe("WorkflowWorkspace", () => {
     );
   });
 
+  it("dispatches a task without an existing Worktree", async () => {
+    const original = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "board_snapshot")
+          return Promise.resolve({ ...board, worktrees: [] });
+        return original?.(command, args);
+      },
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    const dispatch = await screen.findByRole("button", {
+      name: "派发有界运行",
+    });
+    fireEvent.click(dispatch);
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("workflow_dispatch", {
+        dispatch: expect.objectContaining({ taskId: "task-1", worktreeId: "" }),
+      }),
+    );
+  });
+
   it("debounces board reloads without handling bot comms events", async () => {
     render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
     expect(await screen.findByText(/MAX_LOOPS/)).toBeTruthy();

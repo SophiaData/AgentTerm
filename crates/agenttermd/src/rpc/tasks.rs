@@ -12,6 +12,14 @@ struct TaskCreateParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TaskImportParams {
+    task: BoardTask,
+    #[serde(default)]
+    expected_revision: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WorktreeAttachParams {
     worktree: WorktreeRecord,
     #[serde(default)]
@@ -142,6 +150,56 @@ pub(super) fn create_task(
                 eprintln!("AgentTerm dispatch failure event lost: {}", error.code);
             }
         }
+    }
+    Ok(snapshot)
+}
+
+pub(super) fn import_task(
+    params: &serde_json::Value,
+    board: &BoardService,
+) -> Result<BoardSnapshot, RpcError> {
+    let params: TaskImportParams = parse_params(params)?;
+    let mut task = params.task;
+    if task.project_id.trim().is_empty()
+        || Path::new(&task.project_id)
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(invalid_params("任务所属项目路径不能为空或包含 .."));
+    }
+    if task
+        .source_system
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .is_empty()
+        || task
+            .source_task_id
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .is_empty()
+    {
+        return Err(invalid_params(
+            "外部任务导入必须提供 sourceSystem 和 sourceTaskId",
+        ));
+    }
+    if task.max_review_rounds == 0 {
+        return Err(invalid_params("maxReviewRounds 必须至少为 1"));
+    }
+    task.status = BoardStatus::Todo;
+    task.human_approved = false;
+    task.review_round = 0;
+    task.active_attempt_id = None;
+    task.writer_lease_id = None;
+    task.created_at = now_millis();
+    task.updated_at = task.created_at;
+    let task_id = board.mutate(params.expected_revision, move |repository| {
+        repository.create_task_if_absent(&task)
+    })?;
+    let snapshot = board.snapshot()?;
+    if !snapshot.tasks.iter().any(|item| item.id == task_id) {
+        return Err(protocol::error("INTERNAL", "导入任务写入后无法回读", true));
     }
     Ok(snapshot)
 }

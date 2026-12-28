@@ -417,7 +417,7 @@ export function useWorkflowWorkspace({
   }
 
   async function dispatchWorkflow() {
-    if (!selectedTask || !selectedWorktreeId || busy) return;
+    if (!selectedTask || busy) return;
     const maxLoops = clampMaxLoopsDraft(maxLoopsInput);
     setMaxLoopsInput(String(maxLoops));
     setBusy(true);
@@ -428,7 +428,7 @@ export function useWorkflowWorkspace({
         dispatch: {
           issueId: selectedTask.id,
           taskId: selectedTask.id,
-          worktreeId: selectedWorktreeId,
+          worktreeId: selectedWorktreeId ?? "",
           budgets: { maxLoops },
         },
       });
