@@ -212,19 +212,7 @@ try {
 
   $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
   $window = Wait-DesktopWindow $desktop
-  Wait-Text $window '最近会话' 45
-  # History is newest first. A was started before B and is the second record.
-  $resumeName = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '接续对话')
-  $deadline = (Get-Date).AddSeconds(30)
-  do {
-    $resumeActions = @($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $resumeName) | Where-Object {
-      $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button
-    })
-    if ($resumeActions.Count -eq 2 -and $resumeActions[1].Current.IsEnabled) { break }
-    Start-Sleep -Milliseconds 250
-  } while ((Get-Date) -lt $deadline)
-  if ($resumeActions.Count -ne 2 -or -not $resumeActions[1].Current.IsEnabled) { throw 'Original Claude history row cannot resume' }
-  Invoke-Button $resumeActions[1]
+  # The normal exit writes an automatic recovery snapshot for the one live tab.
   [void] (Wait-SessionTabs $window 1)
   Send-SessionProbe $desktop $window 'session-a-resumed'
   Write-Output 'Windows installed desktop resumed the original Claude conversation after app exit'
