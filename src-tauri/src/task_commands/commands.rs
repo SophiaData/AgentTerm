@@ -1,3 +1,4 @@
+use super::knowledge_candidate::KnowledgeCandidate;
 use super::{
     AuthorizationInput, DataWorkflowPackInput, ExternalOperationInput, ExternalReceiptInput,
     PlanInput, TaskLedgerState, TaskLedgerView, WorkbenchView,
@@ -17,6 +18,11 @@ fn now_millis() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+enum PreparedExternalOperation {
+    Teambition(crate::teambition::AuthorizedOperation),
+    Knowledge(KnowledgeCandidate),
 }
 
 #[tauri::command(async)]
@@ -292,36 +298,50 @@ pub fn execute_authorized_external_operation(
     {
         return Err("外部操作与对象、动作、产物版本或授权有效期不一致".into());
     }
-    if input.external_system != "teambition" {
-        return Err("当前受控执行适配器为 Teambition".into());
-    }
-    if input.action != input.operation_kind {
-        return Err("授权动作须与 Teambition 操作类型一致".into());
-    }
-    let operation = crate::teambition::prepare_authorized_operation(
-        &input.operation_kind,
-        &input.external_object,
-        input.content.as_deref(),
-        input.note.as_deref(),
-        input.status_name.as_deref(),
-    )?;
-    let description = if input.operation_kind == "teambition_create" {
-        format!(
-            "需求标题 {}\n备注 {}",
-            input.content.as_deref().unwrap_or_default(),
-            input.note.as_deref().unwrap_or_default()
-        )
-    } else {
-        format!(
+    let operation = match input.operation_kind.as_str() {
+        "knowledge_candidate" => PreparedExternalOperation::Knowledge(KnowledgeCandidate::prepare(
+            &store, &document, &input,
+        )?),
+        "teambition_create" | "teambition_status_update"
+            if input.external_system == "teambition" && input.action == input.operation_kind =>
+        {
+            PreparedExternalOperation::Teambition(crate::teambition::prepare_authorized_operation(
+                &input.operation_kind,
+                &input.external_object,
+                input.content.as_deref(),
+                input.note.as_deref(),
+                input.status_name.as_deref(),
+            )?)
+        }
+        _ => return Err("外部系统、操作类型与授权动作不匹配".into()),
+    };
+    let description = match &operation {
+        PreparedExternalOperation::Knowledge(candidate) => format!(
+            "候选标题 {}\n审核收件箱 {}",
+            candidate.title,
+            candidate.inbox().display()
+        ),
+        PreparedExternalOperation::Teambition(_) if input.operation_kind == "teambition_create" => {
+            format!(
+                "需求标题 {}\n备注 {}",
+                input.content.as_deref().unwrap_or_default(),
+                input.note.as_deref().unwrap_or_default()
+            )
+        }
+        PreparedExternalOperation::Teambition(_) => format!(
             "目标状态 {}",
             input.status_name.as_deref().unwrap_or_default()
-        )
+        ),
     };
     let confirmed = app
         .dialog()
         .message(format!(
-            "系统 Teambition\n对象 {}\n动作 {}\n授权 {}\n范围 {}\n产物 SHA-256 {binding}\n\n{description}",
-            input.external_object, input.action, input.authorization_id, authorization.scope
+            "系统 {}\n对象 {}\n动作 {}\n授权 {}\n范围 {}\n产物 SHA-256 {binding}\n\n{description}",
+            input.external_system,
+            input.external_object,
+            input.action,
+            input.authorization_id,
+            authorization.scope
         ))
         .title("确认执行外部操作")
         .buttons(MessageDialogButtons::OkCancelCustom(
@@ -355,7 +375,12 @@ pub fn execute_authorized_external_operation(
         verified_execution: false,
     };
     store.reserve_external_receipt(document.revision, pending.clone())?;
-    let execution = crate::teambition::run_authorized_operation(operation);
+    let execution = match operation {
+        PreparedExternalOperation::Teambition(operation) => {
+            crate::teambition::run_authorized_operation(operation)
+        }
+        PreparedExternalOperation::Knowledge(candidate) => candidate.submit(),
+    };
     store.complete_external_receipt(&pending, execution.status, execution.detail)?;
     state.workbench()
 }
