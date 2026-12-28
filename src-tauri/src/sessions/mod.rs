@@ -2388,7 +2388,10 @@ mod tests {
             };
             let (_, args) = super::build_tool_launch_args(tool, vec![], None, false).unwrap();
             let mut pty = super::spawn_pty(&binary, &project, 30, 100, &args, &env).unwrap();
-            let pgid = pty.master.process_group_leader().expect("PTY process group");
+            let pgid = pty
+                .master
+                .process_group_leader()
+                .expect("PTY process group");
             assert_eq!(pty.child.process_id(), Some(pgid as u32));
             let (send, receive) = mpsc::sync_channel(1);
             let mut reader = pty.reader;
