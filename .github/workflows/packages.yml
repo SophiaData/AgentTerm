@@ -181,6 +181,19 @@ jobs:
             }
           }
 
+      - name: Verify Windows native project-file reference
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP 'agentterm-native-file-reference'
+          New-Item -ItemType Directory -Force -Path $probe | Out-Null
+          npm install --prefix $probe --no-audit --no-fund --save-exact @anthropic-ai/claude-code@2.1.358
+          $claude = Join-Path $probe 'node_modules/@anthropic-ai/claude-code-win32-x64/claude.exe'
+          if (-not (Test-Path -LiteralPath $claude -PathType Leaf)) { throw 'Claude Code binary missing' }
+          $env:PATH = (Split-Path $claude) + [IO.Path]::PathSeparator + $env:PATH
+          & powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-native-file-reference.ps1
+
       - name: Build macOS desktop package
         if: runner.os == 'macOS'
         # tauri-apps/tauri-action v1
