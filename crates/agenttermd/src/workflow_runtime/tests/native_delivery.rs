@@ -26,7 +26,8 @@ fn native_managed_delivery() {
     );
     git(&project, &["config", "user.name", "AgentTerm CI"]);
     git(&project, &["config", "commit.gpgsign", "false"]);
-    fs::write(project.join("verify.py"), "from pathlib import Path\nassert Path('result.txt').read_bytes() == b'agentterm-managed-delivery\\n'\n").unwrap();
+    git(&project, &["config", "core.autocrlf", "false"]);
+    fs::write(project.join("verify.py"), "from pathlib import Path\npath = Path('result.txt')\nif not path.is_file():\n    raise SystemExit(21)\nif path.read_text(encoding='utf-8') != 'agentterm-managed-delivery\\n':\n    raise SystemExit(22)\n").unwrap();
     git(&project, &["add", "verify.py"]);
     git(&project, &["commit", "--quiet", "-m", "fixture base"]);
     let base = git(&project, &["rev-parse", "HEAD"]);
@@ -87,6 +88,20 @@ fn native_managed_delivery() {
             if run.pause_reason.as_deref() == Some("REVIEW_APPROVED_AWAITING_HUMAN") {
                 break;
             }
+            if !matches!(
+                run.status,
+                WorkflowRunStatus::Running | WorkflowRunStatus::WaitingApproval
+            ) {
+                let latest = board.snapshot().unwrap();
+                for event in latest
+                    .task_events
+                    .iter()
+                    .filter(|event| event.kind == "ProjectVerification" && event.task_id == TASK)
+                {
+                    let payload: Value = serde_json::from_str(&event.payload).unwrap();
+                    println!("Fixture project check exit code: {}", payload["exitCode"]);
+                }
+            }
             assert!(
                 matches!(
                     run.status,
@@ -113,8 +128,10 @@ fn native_managed_delivery() {
         assert_eq!(git(worktree, &["rev-parse", "HEAD^"]), base);
         assert!(git(worktree, &["status", "--porcelain"]).is_empty());
         assert_eq!(
-            fs::read(worktree.join("result.txt")).unwrap(),
-            b"agentterm-managed-delivery\n"
+            fs::read_to_string(worktree.join("result.txt"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "agentterm-managed-delivery\n"
         );
         let evidence = |kind| -> Value {
             let event = snapshot

@@ -271,7 +271,12 @@ class ManagedCoderFixture(ClaudeMessagesFixture):
             self.send_error(400)
             return
         if any(block.get("tool_use_id") == "toolu_fixture_write" for block in history):
+            if any(block.get("tool_use_id") == "toolu_fixture_write" and block.get("is_error") for block in history):
+                print("Managed Claude fixture received a Write tool error", flush=True)
+                self.send_error(400)
+                return
             self.server.tool_completed.set()
+            print("Managed Claude fixture observed a successful Write tool result", flush=True)
             block = {"type": "text", "text": ""}
             delta = {"type": "text_delta", "text": "Wrote result.txt."}
             stop = "end_turn"
@@ -318,6 +323,7 @@ class ManagedReviewerFixture(ResponsesFixture):
         )
         if passed:
             self.server.evidence_seen.set()
+            print("Managed Codex fixture observed the authorized patch and project-check exit 0", flush=True)
         reply = json.dumps({"decision": "APPROVE" if passed else "BLOCKED_NEEDS_HUMAN",
                             "summary": "Verified fixture line and bound script evidence" if passed else "Missing evidence"})
         self.send_response(200)

@@ -168,7 +168,9 @@
 
 - 看板可为未入队、未执行任务选取同项目的前置任务。拒绝重复、自引用、跨项目及循环。工作流入队、派发和原有 Coder 启动前检查前置任务的人工终审状态，远程启动经同一派发事务。依赖中的任务入队后，前置任务暂不能重跑。SQLite schema 5 在原库增加依赖表，旧任务默认无依赖。
 - 主线程自审核对入队、队首、直接派发与远程准入路径，回归覆盖依赖保存、拒绝循环与错项目、重启持久化、前置未完拦截及完成后放行。`8b26117` 的[四项质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52214659297)全部通过，同提交[跨平台打包](https://github.com/SophiaData/AgentTerm/actions/runs/52214925466)继续执行。
+- `8b26117` Windows 便携包原生任务详情保存一项前置任务。SHA-256 为 F217A42B72D57D05ED2B8933628B7260BF41C156E1A0B420F1CECED879394557。退出后只读回查 SQLite schema 5，确认恰好一条依赖和一条审计事件，任务仍为 Todo。[Windows 包](https://github.com/SophiaData/AgentTerm/actions/runs/52214925466/job/161467193917)
 
 ## 12-28 | 双平台受管任务交付复跑
 
 - GitHub Actions 新增隔离 Git 任务。真实 Claude Coder 调用 Write，真实 Codex Reviewer 接收同一 SHA 的完整 diff 与项目验收退出码。探针核对原始脚本、提交父 SHA、拒绝旧 SHA、人工终审入口和租约释放。模型 API 使用本地合成夹具，人工终审由测试调用真实 RPC，原生桌面与已登录模型验收仍需独立证据。主线程自审，等待 CI。
+- [首轮 Windows](https://github.com/SophiaData/AgentTerm/actions/runs/52216297967/job/161471651642)的真实双 CLI 会话协议、交互续接均通过。新增交付回归在项目脚本非零退出时正确暂停。复跑明确关闭合成仓库的 Git 换行转换，按文本行核对内容，并输出缺文件、文本错误的独立退出码。
