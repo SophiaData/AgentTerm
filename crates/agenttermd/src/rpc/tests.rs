@@ -3225,6 +3225,16 @@ fn board_rpc_runs_the_complete_state_machine_and_maps_stable_errors() {
     assert_eq!(blocked.tasks[0].status, BoardStatus::Blocked);
     assert_eq!(blocked.tasks[0].review_round, 2);
 
+    let stale = board_request(
+        &board,
+        protocol::BOARD_HUMAN_FINALIZE,
+        json!({
+            "taskId": "task-1",
+            "reviewedRunId": "stale-run",
+            "reviewedCommitSha": "obsolete-commit"
+        }),
+    );
+    assert!(stale.error.is_some());
     let done = board_snapshot(board_request(
         &board,
         protocol::BOARD_HUMAN_FINALIZE,

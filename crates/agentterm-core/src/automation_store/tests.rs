@@ -967,6 +967,40 @@ fn reviewer_approval_retains_task_until_verified_human_delivery() {
         .repository
         .recover_orphan_leases("daemon-restarted", 1_400, |_, _| true)
         .unwrap();
+    let repository = &fixture.repository;
+    let old_epoch = review.lease.lease_epoch;
+    let recovered = repository
+        .assert_worktree_lease("worktree-1", &first.run.id, old_epoch + 1, 1_410)
+        .unwrap();
+    assert_eq!(recovered.owner_role, LeaseOwnerRole::Human);
+    assert_eq!(recovered.daemon_instance_id, "daemon-restarted");
+    assert!(
+        repository
+            .assert_worktree_lease("worktree-1", &first.run.id, old_epoch, 1_410)
+            .is_err()
+    );
+    assert!(
+        repository
+            .human_finalize_checked("task-1", 31_401, Some((&first.run.id, "commit-verified")))
+            .is_err()
+    );
+    repository
+        .release_worktree_lease_if_present("worktree-1", &first.run.id, recovered.lease_epoch)
+        .unwrap();
+    assert!(
+        repository
+            .human_finalize_checked("task-1", 1_420, Some((&first.run.id, "commit-verified")))
+            .is_err()
+    );
+    for now in [1_430, 1_440] {
+        repository
+            .recover_orphan_leases("daemon-restarted", now, |_, _| panic!("no worker"))
+            .unwrap();
+    }
+    let restored = repository
+        .assert_worktree_lease("worktree-1", &first.run.id, old_epoch + 2, 1_450)
+        .unwrap();
+    assert_eq!(restored.owner_role, LeaseOwnerRole::Human);
     let pending = fixture
         .repository
         .pending_managed_delivery("task-1")

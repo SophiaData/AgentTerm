@@ -90,6 +90,8 @@ struct ReviewerDecisionInput {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct HumanFinalizeParams {
     task_id: String,
+    reviewed_run_id: Option<String>,
+    reviewed_commit_sha: Option<String>,
     #[serde(default)]
     expected_revision: Option<u64>,
 }
@@ -386,6 +388,11 @@ pub(super) fn human_finalize(
         move |repository| {
             let delivery = repository.pending_managed_delivery(&params.task_id)?;
             if let Some((run_id, path, commit_sha)) = delivery {
+                if params.reviewed_run_id.as_deref() != Some(run_id.as_str())
+                    || params.reviewed_commit_sha.as_deref() != Some(commit_sha.as_str())
+                {
+                    return Err(RepositoryError::StaleRevision);
+                }
                 crate::workflow_runtime::verify_snapshot(Path::new(&path), &commit_sha)
                     .map_err(RepositoryError::Conflict)?;
                 repository.human_finalize_checked(
@@ -393,6 +400,8 @@ pub(super) fn human_finalize(
                     now_millis(),
                     Some((&run_id, &commit_sha)),
                 )
+            } else if params.reviewed_run_id.is_some() || params.reviewed_commit_sha.is_some() {
+                Err(RepositoryError::StaleRevision)
             } else {
                 repository.human_finalize_done(&params.task_id, now_millis())
             }
