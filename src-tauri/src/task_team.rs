@@ -607,6 +607,8 @@ mod tests {
             evidence: None,
             session_link: None,
             session_link_history: Vec::new(),
+            authorizations: Vec::new(),
+            external_receipts: Vec::new(),
         }
     }
 

@@ -24,6 +24,8 @@ export function TaskCardView({
   onReference,
   onCreateDataPack,
   onRunReadonlyQuery,
+  onRecordAuthorization,
+  onRecordExternalReceipt,
   onPreview,
   onClosePreview,
   onCancel,
@@ -53,6 +55,8 @@ export function TaskCardView({
     scope: string;
     sql: string;
   }) => void;
+  onRecordAuthorization?: (input: Record<string, unknown>) => void;
+  onRecordExternalReceipt?: (input: Record<string, unknown>) => void;
   onPreview: (id: string) => void;
   onClosePreview?: () => void;
   onCancel: () => void;
@@ -75,6 +79,28 @@ export function TaskCardView({
   >(null);
   const [readonlyScope, setReadonlyScope] = useState("");
   const [readonlySql, setReadonlySql] = useState("");
+  const [authorization, setAuthorization] = useState({
+    authorizationId: "",
+    idempotencyKey: "",
+    user: "",
+    object: "",
+    action: "",
+    scope: "",
+    artifactIds: "",
+    expiresAtMs: "",
+  });
+  const [receipt, setReceipt] = useState({
+    receiptId: "",
+    operationKind: "",
+    externalSystem: "",
+    externalObject: "",
+    action: "",
+    authorizationId: "",
+    idempotencyKey: "",
+    status: "UNKNOWN",
+    detail: "",
+    artifactIds: "",
+  });
   const confirmationRef = useRef<HTMLElement>(null);
   useEffect(() => {
     if (confirmation) confirmationRef.current?.focus();
@@ -720,6 +746,135 @@ export function TaskCardView({
                 ) : null}
               </div>
             ) : null}
+            {editable && onRecordAuthorization ? (
+              <details className="artifact-add">
+                <summary>登记具体对象授权</summary>
+                <form
+                  className="artifact-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    onRecordAuthorization({
+                      ...authorization,
+                      artifactIds: authorization.artifactIds
+                        .split(",")
+                        .map((value) => value.trim())
+                        .filter(Boolean),
+                      expiresAtMs: authorization.expiresAtMs
+                        ? Number(authorization.expiresAtMs)
+                        : null,
+                    });
+                  }}
+                >
+                  {(
+                    [
+                      ["authorizationId", "授权编号"],
+                      ["idempotencyKey", "授权幂等键"],
+                      ["user", "授权人"],
+                      ["object", "具体对象（表/节点）"],
+                      ["action", "动作"],
+                      ["scope", "范围"],
+                      ["artifactIds", "产物版本 ID（逗号分隔）"],
+                      ["expiresAtMs", "过期时间戳（可选）"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label key={key}>
+                      {label}
+                      <input
+                        value={authorization[key]}
+                        onChange={(event) =>
+                          setAuthorization({
+                            ...authorization,
+                            [key]: event.target.value,
+                          })
+                        }
+                        required={key !== "expiresAtMs"}
+                      />
+                    </label>
+                  ))}
+                  <button className="primary-button" disabled={busy}>
+                    保存授权记录
+                  </button>
+                </form>
+              </details>
+            ) : null}
+            {editable && onRecordExternalReceipt ? (
+              <details className="artifact-add">
+                <summary>人工登记外部操作回执</summary>
+                <form
+                  className="artifact-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    onRecordExternalReceipt({
+                      ...receipt,
+                      artifactIds: receipt.artifactIds
+                        .split(",")
+                        .map((value) => value.trim())
+                        .filter(Boolean),
+                    });
+                  }}
+                >
+                  {(
+                    [
+                      ["receiptId", "回执编号"],
+                      ["externalSystem", "外部系统"],
+                      ["externalObject", "外部对象"],
+                      ["action", "动作"],
+                      ["authorizationId", "授权编号"],
+                      ["idempotencyKey", "回执幂等键"],
+                      ["artifactIds", "产物版本 ID（逗号分隔）"],
+                      ["detail", "结果详情"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label key={key}>
+                      {label}
+                      <input
+                        value={receipt[key]}
+                        onChange={(event) =>
+                          setReceipt({ ...receipt, [key]: event.target.value })
+                        }
+                        required
+                      />
+                    </label>
+                  ))}
+                  <label>
+                    操作类型
+                    <select
+                      value={receipt.operationKind}
+                      onChange={(event) =>
+                        setReceipt({
+                          ...receipt,
+                          operationKind: event.target.value,
+                        })
+                      }
+                      required
+                    >
+                      <option value="">选择受控动作</option>
+                      <option value="teambition_create">需求登记</option>
+                      <option value="teambition_status_update">
+                        Teambition 状态回写
+                      </option>
+                      <option value="knowledge_candidate">知识候选归档</option>
+                    </select>
+                  </label>
+                  <label>
+                    状态
+                    <select
+                      value={receipt.status}
+                      onChange={(event) =>
+                        setReceipt({ ...receipt, status: event.target.value })
+                      }
+                    >
+                      <option value="SUCCEEDED">SUCCEEDED</option>
+                      <option value="FAILED">FAILED</option>
+                      <option value="UNKNOWN">UNKNOWN</option>
+                    </select>
+                  </label>
+                  <button className="primary-button" disabled={busy}>
+                    保存回执记录
+                  </button>
+                </form>
+              </details>
+            ) : null}
             {editable && (
               <details
                 className="artifact-add"
@@ -793,6 +948,44 @@ export function TaskCardView({
                 </section>
               )}
           </section>
+          {document.authorizations?.length ||
+          document.externalReceipts?.length ? (
+            <section
+              className="task-section"
+              aria-labelledby="authorization-title"
+            >
+              <div className="section-heading">
+                <h3 id="authorization-title">授权与外部回执</h3>
+                <span className="section-caption">
+                  {document.authorizations?.length ?? 0} 项授权 ·{" "}
+                  {document.externalReceipts?.length ?? 0} 条回执
+                </span>
+              </div>
+              {document.authorizations?.map((item) => (
+                <div className="task-attempt" key={item.authorizationId}>
+                  <strong>授权 · {item.authorizationId}</strong>
+                  <p className="task-summary">
+                    {item.user} · {item.object} · {item.action}
+                  </p>
+                  <p className="tool-detail">
+                    范围：{item.scope} · 产物绑定：{item.artifactBindingSha256}
+                  </p>
+                </div>
+              ))}
+              {document.externalReceipts?.map((item) => (
+                <div className="task-attempt" key={item.receiptId}>
+                  <strong>
+                    人工回执 · {item.receiptId} · {item.status}
+                  </strong>
+                  <p className="task-summary">
+                    {item.externalSystem} · {item.externalObject} ·{" "}
+                    {item.action}
+                  </p>
+                  <p className="tool-detail">{item.detail}</p>
+                </div>
+              ))}
+            </section>
+          ) : null}
         </>
       ) : (
         <p className="tool-detail">

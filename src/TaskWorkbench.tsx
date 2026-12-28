@@ -324,6 +324,18 @@ export default function TaskWorkbench({
           },
           "查询记录已保存。请打开任务产物查看状态和作业号。",
         ),
+      onRecordAuthorization: (input: Record<string, unknown>) =>
+        void act(
+          "record_task_authorization",
+          { ...ticket(), input },
+          "具体对象授权已登记，并绑定当前产物版本。",
+        ),
+      onRecordExternalReceipt: (input: Record<string, unknown>) =>
+        void act(
+          "record_external_receipt",
+          { ...ticket(), input },
+          "外部操作回执已登记，状态保留为可核实审计记录。",
+        ),
       onPreview: (id: string) => void showPreview(id),
       onClosePreview: () => setPreview(null),
       onCancel: () =>
