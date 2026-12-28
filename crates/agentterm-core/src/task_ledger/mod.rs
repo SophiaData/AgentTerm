@@ -283,6 +283,9 @@ impl Ledger {
                 if state.active.is_some() {
                     return Err(LedgerError::Occupied);
                 }
+                if !state.queue.is_empty() {
+                    return Err(LedgerError::QueuePending);
+                }
                 Ok(operation())
             }),
         }

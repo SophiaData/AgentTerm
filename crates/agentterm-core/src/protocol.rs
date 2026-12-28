@@ -2,9 +2,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::automation::{
     ApprovalAction, ApprovalDecisionResult, ApprovalRequestResult, BotComm, BotCommPolicy,
-    BotCommsSnapshot, InboxSnapshot, OrchestratorPlan, ProviderRateLimit, RuntimeStatus,
-    ThreadHandoff, ThreadHandoffList, WorkflowDispatchResult, WorkflowInterjectResult,
-    WorkflowTransitionResult,
+    BotCommsSnapshot, InboxSnapshot, OrchestratorPlan, ProviderRateLimit, QueuedWorkflow,
+    RuntimeStatus, ThreadHandoff, ThreadHandoffList, WorkflowDispatchResult,
+    WorkflowInterjectResult, WorkflowTransitionResult,
 };
 use crate::model::{ApprovalRequest, ApprovalResponse, Capabilities, Host, SessionSnapshot};
 use crate::repository::BoardSnapshot;
@@ -35,6 +35,10 @@ pub const WORKFLOW_UPSERT: &str = "workflow/upsert";
 pub const WORKFLOW_ADVANCE: &str = "workflow/advance";
 pub const WORKFLOW_CHANGED: &str = "workflow/changed";
 pub const WORKFLOW_DISPATCH: &str = "workflow.dispatch";
+pub const WORKFLOW_QUEUE: &str = "workflow.queue";
+pub const WORKFLOW_ENQUEUE: &str = "workflow.enqueue";
+pub const WORKFLOW_PROMOTE: &str = "workflow.promote";
+pub const WORKFLOW_CANCEL_QUEUED: &str = "workflow.cancel_queued";
 pub const WORKFLOW_SET_COMM_POLICY: &str = "workflow.set_comm_policy";
 pub const WORKFLOW_REQUEST_APPROVAL: &str = "workflow.request_approval";
 pub const WORKFLOW_DECIDE_APPROVAL: &str = "workflow.decide_approval";
@@ -125,6 +129,7 @@ pub enum RpcResult {
     BoardExport(String),
     Workflow(WorkflowSnapshot),
     WorkflowDispatch(WorkflowDispatchResult),
+    WorkflowQueue(Vec<QueuedWorkflow>),
     WorkflowInterject(WorkflowInterjectResult),
     WorkflowPaused(WorkflowTransitionResult),
     ApprovalAction(ApprovalAction),
