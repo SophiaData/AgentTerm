@@ -35,6 +35,8 @@ type FormKind =
 function BoardDetailDrawer({
   task,
   revision,
+  tasks,
+  taskDependencies,
   worktrees,
   attempts,
   comments,
@@ -46,6 +48,8 @@ function BoardDetailDrawer({
 }: {
   task: BoardTask;
   revision: number;
+  tasks: BoardTask[];
+  taskDependencies: Record<string, string[]>;
   worktrees: WorktreeRecord[];
   attempts: AttemptRecord[];
   comments: ReviewComment[];
@@ -68,7 +72,15 @@ function BoardDetailDrawer({
   const [priority, setPriority] = useState<TaskPriority>("normal");
   const [assigneeKind, setAssigneeKind] = useState<"" | "person" | "agent">("");
   const [assigneeName, setAssigneeName] = useState("");
+  const [prerequisiteIds, setPrerequisiteIds] = useState<string[]>([]);
   const assignmentStale = assignmentRevision !== revision;
+  const prerequisites = tasks.filter((item) =>
+    taskDependencies[task.id]?.includes(item.id),
+  );
+  const dependencyCandidates = tasks.filter(
+    (item) => item.projectId === task.projectId && item.id !== task.id,
+  );
+  const canEditDependencies = task.status === "Todo" && !task.activeAttemptId;
   const [attachPath, setAttachPath] = useState("");
   const [attachBranch, setAttachBranch] = useState("");
   const [commentWorktree, setCommentWorktree] = useState("");
@@ -304,6 +316,7 @@ function BoardDetailDrawer({
                 setPriority(task.priority ?? "normal");
                 setAssigneeKind(task.assignee?.kind ?? "");
                 setAssigneeName(task.assignee?.name ?? "");
+                setPrerequisiteIds(taskDependencies[task.id] ?? []);
                 setAssignmentRevision(revision);
                 setForm("assignment");
               }}
@@ -319,6 +332,18 @@ function BoardDetailDrawer({
                 task.assignee.name
               : "未分配"}
           </p>
+          {prerequisites.length ? (
+            <ul aria-label="前置任务">
+              {prerequisites.map((item) => (
+                <li key={item.id}>
+                  {item.title} ·{" "}
+                  {item.status === "Done" && item.humanApproved
+                    ? "已验收"
+                    : "待验收"}
+                </li>
+              ))}
+            </ul>
+          ) : null}
           {form === "assignment" ? (
             <form
               className="board-detail-form"
@@ -336,6 +361,7 @@ function BoardDetailDrawer({
                       ? { kind: assigneeKind, name: assigneeName.trim() }
                       : null,
                     expectedRevision: assignmentRevision,
+                    ...(canEditDependencies ? { prerequisiteIds } : {}),
                   },
                   "已保存任务分配。",
                 );
@@ -382,6 +408,33 @@ function BoardDetailDrawer({
                     required
                   />
                 </label>
+              ) : null}
+              {canEditDependencies && dependencyCandidates.length ? (
+                <fieldset>
+                  <legend>前置任务</legend>
+                  {dependencyCandidates.map((item) => (
+                    <label key={item.id}>
+                      <input
+                        type="checkbox"
+                        checked={prerequisiteIds.includes(item.id)}
+                        disabled={
+                          busy ||
+                          (!prerequisiteIds.includes(item.id) &&
+                            prerequisiteIds.length >= 16)
+                        }
+                        onChange={(event) => {
+                          const checked = event.target.checked;
+                          setPrerequisiteIds((ids) =>
+                            checked
+                              ? [...ids, item.id]
+                              : ids.filter((id) => id !== item.id),
+                          );
+                        }}
+                      />
+                      {item.title}
+                    </label>
+                  ))}
+                </fieldset>
               ) : null}
               <div className="board-form-actions">
                 {assignmentStale ? (

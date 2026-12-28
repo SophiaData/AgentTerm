@@ -90,6 +90,7 @@ export type BoardSnapshot = {
   attempts: AttemptRecord[];
   taskEvents: TaskEvent[];
   reviewComments: ReviewComment[];
+  taskDependencies?: Record<string, string[]>;
 };
 
 export const BOARD_STATUS_LABELS: Record<BoardStatus, string> = {

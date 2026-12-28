@@ -228,6 +228,43 @@ async function openTask() {
 }
 
 describe("BoardPanel", () => {
+  it("edits prerequisites for a pending task and sends the same project and revision", async () => {
+    const task = {
+      ...snapshot.tasks[0],
+      status: "Todo",
+      activeAttemptId: null,
+    };
+    const prerequisite = { ...task, id: "prior", title: "前置测试" };
+    const otherProject = {
+      ...task,
+      id: "other",
+      projectId: "outside",
+      title: "外项目",
+    };
+    const next = { ...snapshot, tasks: [task, prerequisite, otherProject] };
+    mocks.invoke.mockImplementation(async (command: string) =>
+      command === "workflow_snapshot" ? emptyWorkflowSnapshot : next,
+    );
+    const drawer = within(await openTask());
+    fireEvent.click(drawer.getByRole("button", { name: "编辑分配" }));
+    expect(drawer.queryByRole("checkbox", { name: "外项目" })).toBeNull();
+    fireEvent.click(drawer.getByRole("checkbox", { name: "前置测试" }));
+    fireEvent.click(drawer.getByRole("button", { name: "保存分配" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        "board_update_task_assignment",
+        {
+          taskId: "task-1",
+          projectId: project.id,
+          expectedRevision: 1,
+          priority: "normal",
+          assignee: null,
+          prerequisiteIds: ["prior"],
+        },
+      ),
+    );
+  });
+
   it("saves task priority and agent ownership against the displayed revision", async () => {
     const updated = {
       ...snapshot,

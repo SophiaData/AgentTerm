@@ -12,7 +12,10 @@ use crate::automation::{
     MAX_TURNS_HARD_LIMIT, MAX_WALL_SECS_HARD_LIMIT, WorkflowDispatch, WorkflowDispatchResult,
     WorkflowRunStatus, WorkflowTransitionResult, WorktreeLeaseRequest,
 };
-use crate::repository::{RepositoryError, SqliteBoardRepository};
+use crate::repository::{
+    RepositoryError, SqliteBoardRepository, ensure_dependencies_done,
+    ensure_not_required_by_active_tasks,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 
 impl SqliteBoardRepository {
@@ -163,6 +166,8 @@ impl SqliteBoardRepository {
         if worktree_task != request.task_id {
             return Err(RepositoryError::Invalid("Worktree 与任务绑定不一致".into()));
         }
+        ensure_dependencies_done(&tx, &request.task_id)?;
+        ensure_not_required_by_active_tasks(&tx, &request.task_id)?;
         let run_id = if request.run_id.trim().is_empty() {
             format!(
                 "run-{:016x}-{:x}",
@@ -323,6 +328,8 @@ impl SqliteBoardRepository {
                 ));
             }
         } else {
+            ensure_dependencies_done(&tx, &request.task_id)?;
+            ensure_not_required_by_active_tasks(&tx, &request.task_id)?;
             let count: i64 =
                 tx.query_row("SELECT COUNT(*) FROM workflow_queue", [], |row| row.get(0))?;
             if count >= 64 {

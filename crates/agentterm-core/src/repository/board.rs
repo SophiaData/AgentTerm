@@ -140,6 +140,7 @@ impl SqliteBoardRepository {
         project_id: &str,
         priority: TaskPriority,
         assignee: Option<&TaskAssignee>,
+        prerequisites: Option<&[String]>,
     ) -> Result<(), RepositoryError> {
         validate_id(task_id)?;
         validate_id(project_id)?;
@@ -157,7 +158,14 @@ impl SqliteBoardRepository {
             )
             .optional()?
             .ok_or_else(|| RepositoryError::NotFound("当前项目中没有该任务".into()))?;
-        if old_priority == priority.as_str() && old_assignee == stored_assignee {
+        let dependencies_changed = match prerequisites {
+            Some(ids) => super::dependencies::replace_dependencies(&tx, task_id, project_id, ids)?,
+            None => false,
+        };
+        if !dependencies_changed
+            && old_priority == priority.as_str()
+            && old_assignee == stored_assignee
+        {
             return Ok(());
         }
         let now = now_millis();
@@ -174,7 +182,7 @@ impl SqliteBoardRepository {
                 worktree_id: None,
                 attempt_id: None,
                 kind: "TaskAssignmentUpdated".into(),
-                payload: serde_json::json!({ "priority": priority, "assignee": assignee })
+                payload: serde_json::json!({ "priority": priority, "assignee": assignee, "prerequisiteIds": prerequisites })
                     .to_string(),
                 created_at: now,
             },
@@ -300,6 +308,10 @@ impl SqliteBoardRepository {
             |row| row.get(0),
         )?;
         let current_status = BoardStatus::parse(&current_status)?;
+        if matches!(attempt.role, AttemptRole::Coder) {
+            super::ensure_dependencies_done(&tx, &attempt.task_id)?;
+            super::ensure_not_required_by_active_tasks(&tx, &attempt.task_id)?;
+        }
         let transition_allowed = match attempt.role {
             AttemptRole::Planner => current_status == BoardStatus::Todo,
             AttemptRole::Coder => {

@@ -153,6 +153,17 @@ fn read_snapshot(connection: &Connection) -> Result<BoardSnapshot, RepositoryErr
             })
         })
         .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())?;
+    let mut task_dependencies = std::collections::BTreeMap::<String, Vec<String>>::new();
+    let mut statement = connection.prepare(
+        "SELECT task_id, prerequisite_id FROM task_dependencies ORDER BY task_id, prerequisite_id",
+    )?;
+    for dependency in statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))? {
+        let (task_id, prerequisite_id) = dependency?;
+        task_dependencies
+            .entry(task_id)
+            .or_default()
+            .push(prerequisite_id);
+    }
     Ok(BoardSnapshot {
         revision: connection
             .query_row(
@@ -169,6 +180,7 @@ fn read_snapshot(connection: &Connection) -> Result<BoardSnapshot, RepositoryErr
         attempts,
         task_events,
         review_comments,
+        task_dependencies,
     })
 }
 

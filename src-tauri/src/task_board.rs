@@ -197,6 +197,7 @@ pub fn board_update_task_assignment(
     project_id: String,
     priority: TaskPriority,
     assignee: Option<TaskAssignee>,
+    prerequisite_ids: Option<Vec<String>>,
     expected_revision: u64,
 ) -> Result<BoardSnapshot, String> {
     ensure_workflow_project(&projects, &project_id)?;
@@ -204,7 +205,7 @@ pub fn board_update_task_assignment(
         agentterm_core::protocol::BOARD_TASK_ASSIGNMENT,
         serde_json::json!({
             "taskId": task_id, "projectId": project_id, "priority": priority,
-            "assignee": assignee, "expectedRevision": expected_revision,
+            "assignee": assignee, "prerequisiteIds": prerequisite_ids, "expectedRevision": expected_revision,
         }),
     )
 }

@@ -48,6 +48,7 @@ const EMPTY_WORKTREES: WorktreeRecord[] = [];
 const EMPTY_ATTEMPTS: AttemptRecord[] = [];
 const EMPTY_COMMENTS: ReviewComment[] = [];
 const EMPTY_EVENTS: TaskEvent[] = [];
+const EMPTY_DEPENDENCIES: Record<string, string[]> = {};
 
 type TeambitionPage = {
   projectId: string;
@@ -770,6 +771,10 @@ export default function BoardPanel({
               key={selectedTask.id}
               task={selectedTask}
               revision={snapshot?.revision ?? 0}
+              tasks={snapshot?.tasks ?? []}
+              taskDependencies={
+                snapshot?.taskDependencies ?? EMPTY_DEPENDENCIES
+              }
               worktrees={selectedWorktrees}
               attempts={selectedAttempts}
               comments={selectedComments}

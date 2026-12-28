@@ -26,6 +26,7 @@ struct TaskAssignmentParams {
     project_id: String,
     priority: TaskPriority,
     assignee: Option<TaskAssignee>,
+    prerequisite_ids: Option<Vec<String>>,
     expected_revision: u64,
 }
 
@@ -228,6 +229,7 @@ pub(super) fn update_task_assignment(
             &params.project_id,
             params.priority,
             params.assignee.as_ref(),
+            params.prerequisite_ids.as_deref(),
         )
     })?;
     board.snapshot()

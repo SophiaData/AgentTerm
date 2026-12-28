@@ -172,7 +172,7 @@ describe("shared golden daemon contract", () => {
       "bot_comms.list.worktreeScope",
       "workflow.retainedLeases",
     ]);
-    expect(capabilities.schemaVersion).toBe(4);
+    expect(capabilities.schemaVersion).toBe(5);
     expect(capabilities.features).toContain("board/taskImport");
     expect(capabilities.features).toContain("board/taskAssignment");
     expect(capabilities.maxRpcBytes).toBe(256 * 1024);

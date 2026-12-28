@@ -8,6 +8,7 @@
 //! JSON import).
 
 mod board;
+mod dependencies;
 mod migration;
 mod review;
 mod snapshot;
@@ -24,7 +25,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
+pub(crate) use dependencies::{ensure_dependencies_done, ensure_not_required_by_active_tasks};
 const MAX_TEXT_BYTES: usize = 8 * 1024;
 const MAX_ROLE_CONTEXT_BYTES: usize = 64 * 1024;
 const MAX_EVENTS_PER_TASK: i64 = 256;
@@ -281,6 +283,8 @@ pub struct BoardSnapshot {
     pub attempts: Vec<AttemptRecord>,
     pub task_events: Vec<TaskEvent>,
     pub review_comments: Vec<ReviewComment>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub task_dependencies: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

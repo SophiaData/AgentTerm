@@ -1,7 +1,7 @@
 {
   "protocolVersion": 1,
   "daemonId": "daemon-golden",
-  "schemaVersion": 4,
+  "schemaVersion": 5,
   "features": [
     "session/snapshot",
     "acp/permissionRespond",

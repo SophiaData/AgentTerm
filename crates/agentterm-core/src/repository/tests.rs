@@ -852,6 +852,7 @@ fn assignment_survives_restart_without_changing_approval_or_lease() {
                 kind: AssigneeKind::Agent,
                 name: name.into(),
             }),
+            None,
         )
     };
     assert!(update("unrelated", "Codex").is_err());
@@ -875,11 +876,54 @@ fn assignment_survives_restart_without_changing_approval_or_lease() {
     assert_eq!(snapshot.task_events.len(), 1);
     assert_eq!(snapshot.task_events[0].kind, "TaskAssignmentUpdated");
     reopened
-        .update_task_assignment("assigned", "project", TaskPriority::Normal, None)
+        .update_task_assignment("assigned", "project", TaskPriority::Normal, None, None)
         .unwrap();
     let saved = reopened.snapshot().unwrap();
     assert_eq!(saved.tasks[0].assignee, None);
     assert_eq!(saved.tasks[0].priority, TaskPriority::Normal);
+}
+
+#[test]
+fn task_dependencies_reject_cycles_and_other_projects_and_survive_restart() {
+    let (_directory, repo) = repo("dependencies");
+    for id in ["a", "b", "c"] {
+        repo.create_task(&task(id)).unwrap();
+    }
+    let mut outside = task("outside");
+    outside.project_id = "other".into();
+    repo.create_task(&outside).unwrap();
+    let set = |id: &str, ids: &[&str]| {
+        let values: Vec<_> = ids.iter().map(|id| (*id).to_owned()).collect();
+        repo.update_task_assignment(id, "project", TaskPriority::Normal, None, Some(&values))
+    };
+    set("b", &["a"]).unwrap();
+    set("c", &["b"]).unwrap();
+    let revision = repo.board_revision().unwrap();
+    assert!(set("a", &["c"]).is_err());
+    assert!(set("c", &["outside"]).is_err());
+    assert!(set("c", &["c"]).is_err());
+    assert!(set("c", &["b", "b"]).is_err());
+    assert_eq!(repo.board_revision().unwrap(), revision);
+    assert!(repo.check_task_dependencies("a").is_ok());
+    assert!(repo.check_task_dependencies("b").is_err());
+    let path = repo.path().to_owned();
+    drop(repo);
+    let reopened = SqliteBoardRepository::open(path).unwrap();
+    assert_eq!(
+        reopened.snapshot().unwrap().task_dependencies["c"],
+        vec!["b".to_owned()]
+    );
+    reopened
+        .update_task_assignment("c", "project", TaskPriority::Normal, None, Some(&[]))
+        .unwrap();
+    assert!(reopened.check_task_dependencies("c").is_ok());
+    assert!(
+        !reopened
+            .snapshot()
+            .unwrap()
+            .task_dependencies
+            .contains_key("c")
+    );
 }
 
 #[test]

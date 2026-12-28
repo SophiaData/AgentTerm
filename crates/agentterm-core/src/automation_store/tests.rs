@@ -2535,6 +2535,68 @@ fn capped_dispatch_keeps_slot_for_approval_and_unconfirmed_stop() {
 }
 
 #[test]
+fn dependency_gate_checks_queue_and_dispatch_and_preserves_active_dependency() {
+    use crate::repository::TaskPriority;
+    let fixture = Fixture::new("dependency-gate");
+    let repo = &fixture.repository;
+    let mut prerequisite = repo.snapshot().unwrap().tasks[0].clone();
+    prerequisite.id = "prerequisite".into();
+    prerequisite.title = "前置任务".into();
+    repo.create_task(&prerequisite).unwrap();
+    repo.update_task_assignment(
+        "task-1",
+        "project-1",
+        TaskPriority::Normal,
+        None,
+        Some(&["prerequisite".into()]),
+    )
+    .unwrap();
+    let dispatch = WorkflowDispatch {
+        run_id: "dependent-run".into(),
+        issue_id: "issue-1".into(),
+        task_id: "task-1".into(),
+        worktree_id: "worktree-1".into(),
+        daemon_instance_id: "daemon".into(),
+        budgets: Default::default(),
+        initial_instruction: None,
+        verification_argv: vec![],
+        coder_cli: None,
+        reviewer_cli: None,
+        child_pid: None,
+        child_start_ts: None,
+        now: 100,
+    };
+    let revision = repo.board_revision().unwrap();
+    assert!(repo.enqueue_workflow(&dispatch).is_err());
+    assert!(repo.dispatch_workflow(&dispatch).is_err());
+    assert!(repo.workflow_queue().unwrap().is_empty());
+    assert_eq!(repo.board_revision().unwrap(), revision);
+    {
+        let connection = repo.connection_guard().unwrap();
+        connection
+            .execute(
+                "UPDATE tasks SET status = 'Done', human_approved = 1 WHERE id = 'prerequisite'",
+                [],
+            )
+            .unwrap();
+    }
+    assert_eq!(repo.enqueue_workflow(&dispatch).unwrap().len(), 1);
+    assert!(
+        repo.update_task_assignment("task-1", "project-1", TaskPriority::Normal, None, Some(&[]))
+            .is_err()
+    );
+    {
+        let connection = repo.connection_guard().unwrap();
+        assert!(
+            crate::repository::ensure_not_required_by_active_tasks(&connection, "prerequisite")
+                .is_err()
+        );
+    }
+    assert!(repo.promote_workflow(&dispatch, 1).unwrap().created);
+    assert!(repo.workflow_queue().unwrap().is_empty());
+}
+
+#[test]
 fn workflow_queue_persists_and_only_promotes_the_first_bound_request() {
     let fixture = Fixture::new("workflow-fifo");
     let mut other = fixture.repository.snapshot().unwrap().tasks[0].clone();
