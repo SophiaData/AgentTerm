@@ -114,7 +114,7 @@ for (const required of [
   "- name: Build Windows desktop package",
   "if: runner.os == 'Windows'",
   "args: --bundles nsis",
-  'env:\n          TAURI_CONFIG: \'{"bundle":{"resources":{"../target/release/agenttermd.exe":"agenttermd.exe"}}}\'',
+  'env:\n          TAURI_CONFIG: \'{"bundle":{"resources":{"../target/release/agenttermd.exe":"agenttermd.exe","../dist/":"mobile-assets/"}}}\'',
   "- name: Build macOS desktop package",
   "if: runner.os == 'macOS'",
   "args: --target aarch64-apple-darwin --bundles dmg",

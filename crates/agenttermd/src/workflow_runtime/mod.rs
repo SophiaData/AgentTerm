@@ -72,6 +72,12 @@ struct RunContext {
     initial_instruction: Option<String>,
 }
 
+pub(crate) fn remote_base(path: &std::path::Path, branch: &str) -> Result<String, String> {
+    let sha = git_text(path, true, &["rev-parse", "HEAD"])?;
+    checkpoint::verify_coder_start(path, branch, &sha)?;
+    Ok(sha)
+}
+
 pub(crate) fn start_coder(
     service: &BoardService,
     dispatch: &WorkflowDispatchResult,

@@ -786,14 +786,26 @@ pub async fn daemon_rpc(method: String, params: Value) -> Result<Value, String> 
 #[tauri::command]
 pub async fn daemon_pairing_link() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(|| -> Result<String, String> {
-        let endpoint = address()?;
-        let token = token()?;
-        let encoded = token
+        let local_endpoint = format!("http://{}", address()?);
+        let endpoint = rpc("mobile/endpoint".to_string(), serde_json::Value::Null)?;
+        if endpoint.get("kind").and_then(Value::as_str) != Some("MobileEndpoint") {
+            return Err("无法确认移动审批连接地址".into());
+        }
+        let remote_endpoint = endpoint.get("value").and_then(Value::as_str);
+        let endpoint = remote_endpoint.unwrap_or(&local_endpoint);
+        let pairing = rpc("mobile/pairingCreate".to_string(), serde_json::Value::Null)?;
+        let value = pairing
+            .get("value")
+            .and_then(Value::as_str)
+            .filter(|_| pairing.get("kind").and_then(Value::as_str) == Some("MobilePairing"))
+            .ok_or("移动审批配对响应无效")?;
+        let encoded = value
             .bytes()
             .map(|byte| format!("%{byte:02X}"))
             .collect::<String>();
+        let page = remote_endpoint.unwrap_or("");
         Ok(format!(
-            "?mobile=1#endpoint=http://{endpoint}&token={encoded}"
+            "{page}/?mobile=1#endpoint={endpoint}&token={encoded}"
         ))
     })
     .await

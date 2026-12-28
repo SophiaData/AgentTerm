@@ -143,6 +143,13 @@ jobs:
       - name: Build frontend for interaction acceptance
         run: pnpm build
 
+      - name: Verify HTTPS pairing, approval and remote workflow
+        shell: bash
+        timeout-minutes: 6
+        run: |
+          cargo build --locked -p agenttermd --bin agenttermd
+          python scripts/check-mobile-https.py target/debug/agenttermd.exe dist
+
       - name: Upload frontend for interaction acceptance
         # actions/upload-artifact v4
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
