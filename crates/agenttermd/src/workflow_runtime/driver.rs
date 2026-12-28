@@ -260,6 +260,20 @@ pub(super) fn drive_run(
                     return;
                 }
             };
+        if let Err(reason) = verify_snapshot(&context.worktree_path, &checkpoint.commit_sha) {
+            pause(&context, lease_epoch, &reason);
+            return;
+        }
+        if review.0 == ReviewDecision::Approve
+            && let Err(error) = context.service.record_checkpoint_verification(
+                context.run_id.clone(),
+                lease_epoch,
+                checkpoint.commit_sha.clone(),
+            )
+        {
+            pause(&context, lease_epoch, &error.code);
+            return;
+        }
         let transition = match context.service.record_reviewer_decision(ReviewerResult {
             run_id: context.run_id.clone(),
             lease_epoch,
@@ -461,7 +475,10 @@ fn run_reviewer_loop(
             Err(())
         };
         match parsed {
-            Ok(review) => return Ok(review),
+            Ok(review) => {
+                verify_snapshot(&snapshot, commit_sha)?;
+                return Ok(review);
+            }
             Err(()) => {
                 let transition = context
                     .service

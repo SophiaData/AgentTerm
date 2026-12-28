@@ -83,3 +83,42 @@ fn approval_gate_request_is_bounded_and_control_sequences_are_stripped() {
     let _ = fs::remove_file(directory.join(file));
     let _ = fs::remove_dir(directory);
 }
+
+#[test]
+fn checkpoint_verification_rejects_dirty_or_replaced_git_tree() {
+    let root = std::env::temp_dir().join(format!(
+        "agentterm-checkpoint-{}-{}",
+        std::process::id(),
+        now_millis()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let git = |args: &[&str]| {
+        let result = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        String::from_utf8(result.stdout).unwrap().trim().to_string()
+    };
+    git(&["init"]);
+    git(&["config", "user.email", "agentterm@example.test"]);
+    git(&["config", "user.name", "AgentTerm Test"]);
+    fs::write(root.join("output.txt"), "one").unwrap();
+    git(&["add", "output.txt"]);
+    git(&["commit", "-m", "one"]);
+    let sha = git(&["rev-parse", "HEAD"]);
+    assert!(crate::workflow_runtime::verify_snapshot(&root, &sha).is_ok());
+    fs::write(root.join("output.txt"), "two").unwrap();
+    assert_eq!(
+        crate::workflow_runtime::verify_snapshot(&root, &sha).unwrap_err(),
+        "CHECKPOINT_WORKTREE_DIRTY"
+    );
+    git(&["add", "output.txt"]);
+    git(&["commit", "-m", "two"]);
+    assert_eq!(
+        crate::workflow_runtime::verify_snapshot(&root, &sha).unwrap_err(),
+        "CHECKPOINT_SHA_CHANGED"
+    );
+}

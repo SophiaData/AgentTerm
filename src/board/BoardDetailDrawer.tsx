@@ -17,7 +17,11 @@ import type {
 } from "./types";
 import type { WorktreeReviewLocation } from "../worktree/types";
 import { isReactImeComposing } from "../keyboard";
-import { deriveBoardDetailView, pickCommentWorktree } from "./boardDetailModel";
+import {
+  deliveryEvidence,
+  deriveBoardDetailView,
+  pickCommentWorktree,
+} from "./boardDetailModel";
 
 type FormKind = "worktree" | "comment" | "event" | "steer" | null;
 
@@ -71,6 +75,18 @@ function BoardDetailDrawer({
     () => deriveBoardDetailView(task, worktrees, attempts),
     [task, worktrees, attempts],
   );
+
+  const managedApproval = [...events]
+    .reverse()
+    .find((event) => event.kind === "ManagedReviewerApproved");
+  const delivery = managedApproval
+    ? deliveryEvidence(managedApproval, events)
+    : null;
+  const reviewedTree = worktrees.find(
+    (tree) => tree.id === managedApproval?.worktreeId && !tree.archived,
+  );
+  const blockedDelivery =
+    !!managedApproval && (!delivery || !reviewedTree || !!delivery.check);
 
   const handleKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLElement>) => {
@@ -555,7 +571,7 @@ function BoardDetailDrawer({
               </p>
             )
           ) : null}
-          {showReviewerActions ? (
+          {showReviewerActions && !managedApproval ? (
             <div className="board-review-actions">
               <button
                 type="button"
@@ -599,15 +615,53 @@ function BoardDetailDrawer({
               </button>
             </div>
           ) : null}
+          {managedApproval && !task.humanApproved ? (
+            <div className="board-detail-source">
+              <strong>人工终审依据</strong>
+              {delivery ? (
+                <>
+                  <p>运行 {delivery.runId}</p>
+                  <p>
+                    提交 <code>{delivery.commitSha}</code>
+                  </p>
+                  <p>检查点 git-checkpoint-v1</p>
+                  <p>
+                    {delivery.check === null
+                      ? "账本中没有匹配的项目脚本记录"
+                      : `项目脚本退出码 ${delivery.check}`}
+                  </p>
+                  {delivery.summary ? <p>{delivery.summary}</p> : null}
+                  {reviewedTree ? (
+                    <button
+                      type="button"
+                      className="subtle-button"
+                      onClick={() => onOpenWorktree(reviewedTree)}
+                    >
+                      查看复核分支 {reviewedTree.branch}
+                    </button>
+                  ) : null}
+                </>
+              ) : null}
+              {blockedDelivery ? (
+                <p role="alert">交付证据不完整或不一致，请刷新后重新核对。</p>
+              ) : null}
+            </div>
+          ) : null}
           {needsHumanAction ? (
             <button
               type="button"
               className="primary-button board-drawer-wide"
-              disabled={busy}
+              disabled={busy || blockedDelivery}
               onClick={() =>
                 void mutate(
                   "board_human_finalize",
-                  { taskId: task.id },
+                  delivery
+                    ? {
+                        taskId: task.id,
+                        reviewedRunId: delivery.runId,
+                        reviewedCommitSha: delivery.commitSha,
+                      }
+                    : { taskId: task.id },
                   "人工终审已放行，任务进入 Done。",
                 )
               }

@@ -38,6 +38,7 @@ pub(super) fn reviewer_snapshot(
             &["worktree", "add", "--detach", &path_text, commit_sha],
         )?;
     }
+    verify_snapshot(&path, commit_sha)?;
     Ok(path)
 }
 
@@ -47,6 +48,21 @@ pub(super) fn coder_checkpoint(
     base_sha: &str,
 ) -> Result<CoderCheckpoint, String> {
     let commit_sha = git_text(&context.worktree_path, false, &["rev-parse", "HEAD"])?;
+    verify_snapshot(&context.worktree_path, &commit_sha)?;
+    if base_sha != commit_sha {
+        git_text(
+            &context.worktree_path,
+            true,
+            &["merge-base", "--is-ancestor", base_sha, &commit_sha],
+        )
+        .map_err(|_| "CHECKPOINT_NOT_DESCENDANT".to_string())?;
+    }
+    git_text(
+        &context.worktree_path,
+        true,
+        &["diff", "--check", base_sha, &commit_sha],
+    )
+    .map_err(|_| "CHECKPOINT_DIFF_CHECK_FAILED".to_string())?;
     let checkpoint_ref = format!(
         "refs/agentterm/checkpoints/{}/loop-{loop_index}",
         context.thread_id
@@ -65,6 +81,24 @@ pub(super) fn coder_checkpoint(
         commit_sha,
         diff_sha: hex_digest(&diff),
     })
+}
+
+/// Deterministic Git validation for the exact reviewed tree. A clean worktree
+/// is essential because the detached Reviewer cannot see uncommitted edits.
+pub(crate) fn verify_snapshot(path: &Path, commit_sha: &str) -> Result<(), String> {
+    if git_text(path, true, &["rev-parse", "HEAD"])? != commit_sha {
+        return Err("CHECKPOINT_SHA_CHANGED".into());
+    }
+    if !git_bytes(
+        path,
+        true,
+        &["status", "--porcelain=v1", "--untracked-files=all"],
+    )?
+    .is_empty()
+    {
+        return Err("CHECKPOINT_WORKTREE_DIRTY".into());
+    }
+    Ok(())
 }
 
 fn ensure_plain_parent(root: &Path, target: &Path) -> Result<(), String> {

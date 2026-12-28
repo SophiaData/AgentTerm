@@ -18,11 +18,6 @@
 
 ## 当前状态
 
-- 完整候选草稿 [#177](https://github.com/SophiaData/AgentTerm/pull/177) 已冻结为历史依据。任务 1 PR #178 已合并到 `main`，合并提交 `d527660`。当前任务 2 为 PR #179，分支 `codex/task-admission-20261228`。
-- 实施中：第一批外部任务只读接入。Teambition 官方 CLI 按用户输入项目 ID 获取项目与未完成任务，支持分页和预览，来源身份使用组织/项目/任务 ID；SQLite 迁移至版本 3，重复导入返回已存在任务，拒绝跨本地项目重复绑定。
-- 实施中：人工确认后在工作流中派发，无 Worktree 时走现有自动创建入口；Coder 和 Reviewer 获取来源描述。
-- 真实接口探测：2026-12-25，Windows，官方原生 CLI 查询已确认项目，返回 HTTP 200、5 条任务、项目归属一致；仅记录结构与数量。
-- 验证：任务导入范围为 `5ac25ad` 和 `f448b31`，共 33 个文件。当前 Actions run `52261466756` 的 `changes`、`frontend` 和 `rust-windows` 已通过，`quality (macos-latest)` 仍排队。该结果只覆盖任务导入 PR，不代表完整目标完成。
-- 任务 2 的 run `52268366520` 中 `changes`、frontend、rust-windows 已通过，macOS quality 仍排队。
-- 未完成：任务 2 macOS quality、后续独立任务、真实双 CLI 并行端到端验收、签名/公证和设备验收。
-- 唯一下一步：等待任务 2 的 macOS quality，全部通过后合并 PR #179。所有自动化验证继续只走 GitHub Actions。
+- 候选 #177 已冻结。任务 1 至 2 已合入 main，当前为[SHA 绑定、独立复核与人工交付](task-sha-review-20261228.md)。[任务台账](../tasks.md)记录逐项验收结果。
+- 2026-12-25 Windows 通过官方 CLI 只读查询已确认的 Teambition 项目，返回 HTTP 200、5 条任务，项目归属一致。
+- 真实 CLI、双端交付与后续 PRD 条件仍需逐项验收。下一步核对当前 PR 的云端质量门。

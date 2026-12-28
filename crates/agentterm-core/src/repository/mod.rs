@@ -278,7 +278,7 @@ fn validate_text(value: &str) -> Result<(), RepositoryError> {
     }
 }
 
-fn insert_event_tx(
+pub(crate) fn insert_event_tx(
     tx: &rusqlite::Transaction<'_>,
     event: &TaskEvent,
 ) -> Result<i64, RepositoryError> {

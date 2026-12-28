@@ -285,6 +285,78 @@ describe("BoardPanel", () => {
     expect(within(drawer).getByText(remoteTask.description)).toBeTruthy();
   });
 
+  it("binds managed delivery to the reviewed run and commit", async () => {
+    const commitSha = "a".repeat(40);
+    const runId = "run-reviewed";
+    const event = snapshot.taskEvents[0];
+    const approval = {
+      ...event,
+      id: 3,
+      kind: "ManagedReviewerApproved",
+      createdAt: 5,
+      payload: JSON.stringify({
+        runId,
+        commitSha,
+        checkerVersion: "git-checkpoint-v1",
+        summary: "复核结果与任务一致",
+      }),
+    };
+    const check = {
+      ...event,
+      id: 2,
+      kind: "ProjectVerification",
+      createdAt: 4,
+      payload: JSON.stringify({ runId, commitSha, exitCode: 0, passed: true }),
+    };
+    mocks.invoke.mockImplementation((command: string) =>
+      Promise.resolve(
+        command === "workflow_snapshot"
+          ? emptyWorkflowSnapshot
+          : { ...snapshot, taskEvents: [check, approval] },
+      ),
+    );
+    const drawer = await openTask();
+    expect(within(drawer).getByText(commitSha)).toBeTruthy();
+    expect(within(drawer).getByText("项目脚本退出码 0")).toBeTruthy();
+    expect(within(drawer).getByText("复核结果与任务一致")).toBeTruthy();
+    const submit = within(drawer).getByRole("button", {
+      name: "人工终审放行",
+    });
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      "board_human_finalize",
+      expect.anything(),
+    );
+    fireEvent.click(submit);
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("board_human_finalize", {
+        taskId: "task-1",
+        reviewedRunId: runId,
+        reviewedCommitSha: commitSha,
+      }),
+    );
+  });
+
+  it("blocks malformed managed approvals instead of falling back", async () => {
+    const bad = {
+      ...snapshot.taskEvents[0],
+      kind: "ManagedReviewerApproved",
+      payload: "invalid",
+    };
+    mocks.invoke.mockImplementation((command: string) =>
+      Promise.resolve(
+        command === "workflow_snapshot"
+          ? emptyWorkflowSnapshot
+          : { ...snapshot, taskEvents: [bad] },
+      ),
+    );
+    const drawer = await openTask();
+    const submit = within(drawer).getByRole("button", {
+      name: "人工终审放行",
+    });
+    expect(submit.hasAttribute("disabled")).toBe(true);
+    expect(within(drawer).getByRole("alert").textContent).toMatch(/证据不完整/);
+  });
+
   it("renders compact cards and moves operations into the right detail drawer", async () => {
     const drawer = await openTask();
 

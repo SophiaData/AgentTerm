@@ -299,9 +299,37 @@ impl SqliteBoardRepository {
             if !current.is_some_and(|current| {
                 current.run_id == lease.run_id
                     && current.lease_epoch == lease.lease_epoch
+                    && current.owner_role == lease.owner_role
+                    && current.daemon_instance_id == lease.daemon_instance_id
                     && current.child_pid == lease.child_pid
                     && current.child_start_ts == lease.child_start_ts
             }) {
+                continue;
+            }
+            // A blocked review with an idle human owner is a durable operator
+            // decision point. Rotate the epoch to fence requests from the old
+            // daemon without restarting a worker or touching the Git index.
+            let run = read_run(&tx, &lease.run_id)?;
+            if let Some(waiting) = &run
+                && waiting.status == WorkflowRunStatus::WaitingApproval
+                && matches!(
+                    waiting.pause_reason.as_deref(),
+                    Some("BLOCKED_NEEDS_HUMAN" | "REVIEW_APPROVED_AWAITING_HUMAN")
+                )
+                && waiting.worktree_id.as_deref() == Some(lease.worktree_id.as_str())
+                && lease.owner_role == LeaseOwnerRole::Human
+                && lease.child_pid.is_none()
+                && lease.child_start_ts.is_none()
+            {
+                if lease.daemon_instance_id != daemon_instance_id {
+                    let mut recovered = lease;
+                    recovered.daemon_instance_id = daemon_instance_id.to_owned();
+                    recovered.lease_epoch = recovered.lease_epoch.saturating_add(1);
+                    recovered.heartbeat_at = now;
+                    recovered.expires_at = now.saturating_add(30_000);
+                    replace_lease(&tx, &recovered)?;
+                    changed = true;
+                }
                 continue;
             }
             let worktree_path = tx
@@ -320,8 +348,8 @@ impl SqliteBoardRepository {
                 );
             }
             let _ = interrupt_attempts_for_worktree(&tx, &lease.worktree_id, now)?;
-            let run = read_run(&tx, &lease.run_id)?;
             if let Some(mut run) = run
+                && run.pause_reason.as_deref() != Some("REVIEW_APPROVED_AWAITING_HUMAN")
                 && matches!(
                     run.status,
                     WorkflowRunStatus::Queued
@@ -360,11 +388,58 @@ impl SqliteBoardRepository {
             )?;
             changed = true;
         }
+        // Older daemons retained the pending decision but dropped its idle
+        // human lease. Only restore a verifiable decision with no other writer.
+        let missing_reviews = {
+            let mut statement = tx.prepare(
+                "SELECT run.id, run.issue_id, wt.id
+                 FROM workflow_runs run
+                 JOIN tasks t ON t.id = run.task_id AND t.status = 'InReview' AND t.human_approved = 0
+                 JOIN worktrees wt ON wt.id = run.worktree_id AND wt.task_id = t.id AND wt.archived = 0
+                 JOIN worktree_lease_epochs e ON e.worktree_id = wt.id AND e.last_epoch > 0
+                 JOIN thread_checkpoints cp ON cp.run_id = run.id AND cp.loop_index = run.current_loop
+                     AND cp.turn_index = run.current_turns
+                 JOIN checkpoint_verifications v ON v.checkpoint_id = cp.checkpoint_id
+                     AND v.checker_version = 'git-checkpoint-v1'
+                 WHERE run.status = 'WAITING_APPROVAL' AND run.pause_reason = 'REVIEW_APPROVED_AWAITING_HUMAN'
+                   AND wt.writer_lease_id IS NULL AND t.writer_lease_id IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM worktree_leases l WHERE l.run_id = run.id OR l.worktree_id = wt.id)
+                   AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.worktree_id = wt.id AND a.status = 'Running')
+                   AND NOT EXISTS (SELECT 1 FROM workflow_runs other WHERE other.id != run.id
+                       AND other.worktree_id = wt.id AND other.status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL'))",
+            )?;
+            statement
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        for (run_id, issue_id, worktree_id) in missing_reviews {
+            upsert_lease(
+                &tx,
+                &WorktreeLeaseRequest {
+                    worktree_id,
+                    issue_id,
+                    run_id,
+                    owner_role: LeaseOwnerRole::Human,
+                    daemon_instance_id: daemon_instance_id.to_owned(),
+                    child_pid: None,
+                    child_start_ts: None,
+                    now,
+                },
+            )?;
+            changed = true;
+        }
         let orphan_run_ids = {
             let mut statement = tx.prepare(
                 "SELECT run.id
                  FROM workflow_runs run
                  WHERE run.status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')
+                   AND COALESCE(run.pause_reason, '') != 'REVIEW_APPROVED_AWAITING_HUMAN'
                    AND NOT EXISTS (
                        SELECT 1 FROM worktree_leases lease WHERE lease.run_id = run.id
                    )",
