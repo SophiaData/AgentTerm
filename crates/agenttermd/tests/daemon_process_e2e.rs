@@ -1028,7 +1028,10 @@ fn process_e2e_restart_recovers_a_retained_lease_into_an_interrupted_run() {
             .iter()
             .find(|run| run["id"] == run_id.as_str())
             .expect("the run is persisted across the stop");
-        assert_eq!(persisted_run["status"], "RUNNING");
+        assert_eq!(
+            persisted_run["status"], "RUNNING",
+            "shutdown must retain the run for recovery: {persisted_run}"
+        );
         let persisted_lease = persisted["leases"]
             .as_array()
             .expect("persisted leases")

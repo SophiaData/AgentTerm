@@ -16,8 +16,6 @@
 - daemon RPC、队列提升和旧入口共用占用约束，并保留恢复及未知结果边界。
 - 增加跨入口竞争、同来源身份和占用上限回归。
 
-## 待验收
+## 已合入
 
-- 创建独立草稿 PR，等待 frontend、Windows Rust、macOS quality 四项作业。
-- CI 失败时只修复本任务范围，并以新提交重新核对。
-- 任务 1 的 #178 macOS 质量门仍单独跟踪，不把其结果转移给本 PR。
+[PR #179](https://github.com/SophiaData/AgentTerm/pull/179) 四项质量门通过，合并提交为 507576a。后续见[台账](../tasks.md)。

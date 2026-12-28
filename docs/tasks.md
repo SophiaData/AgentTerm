@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新于 2026-12-28。#178 和 #179 已合入 main。完整集成候选见 [PR #177](https://github.com/SophiaData/AgentTerm/pull/177)。下文按独立任务核对主线和候选验收证据。
+> 更新于 2026-12-28。#178、#179 和 #180 已合入 main。完整集成候选见 [PR #177](https://github.com/SophiaData/AgentTerm/pull/177)。下文按独立任务核对主线和候选验收证据。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -106,8 +106,8 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 完整目标以 [PRD](PRD.md) 为准。每项能力单独建立任务分支、PR 和 GitHub Actions 验收，按依赖顺序串行推进。[PR #177](https://github.com/SophiaData/AgentTerm/pull/177) 负责候选集成。各项合入后复核剩余差异和双平台证据。
 
 1. **Teambition 只读任务导入、来源身份与幂等绑定**。基线为 `main`，分支为 `codex/task-intake-20261228`，对应 [PR #178](https://github.com/SophiaData/AgentTerm/pull/178)。完成条件是来源身份、描述和项目绑定可回读，重复导入保持同一任务，旧数据兼容，四项质量门通过。已通过 GitHub Actions 并合入 main。
-2. **跨窗口及 daemon 的单主任务全局准入**。基线为 #178 head，分支为 `codex/task-admission-20261228`，对应 [PR #179](https://github.com/SophiaData/AgentTerm/pull/179)。完成条件是桌面 claim、daemon 派发和队列提升共享同一容量锁，竞争回归通过。已通过 GitHub Actions 并合入 main。
-3. **SHA 绑定、独立复核与人工交付**。对应 [PR #180](https://github.com/SophiaData/AgentTerm/pull/180)。完成条件是交付只接受已复核的确定 SHA，人工放行后释放租约，旧 SHA 和脏树被拒绝。状态以 PR 检查为准。
+2. **跨窗口及 daemon 的单主任务全局准入**。基线为 d527660，分支为 `codex/task-admission-20261228`，对应 [PR #179](https://github.com/SophiaData/AgentTerm/pull/179)。完成条件是桌面 claim、daemon 派发和队列提升共享同一容量锁，竞争回归通过。已通过 GitHub Actions 并合入 main。
+3. **SHA 绑定、独立复核与人工交付**。对应 [PR #180](https://github.com/SophiaData/AgentTerm/pull/180)。完成条件是交付只接受已复核的确定 SHA，人工放行后释放租约，旧 SHA 和脏树被拒绝。[四项验收通过](https://github.com/SophiaData/AgentTerm/actions/runs/52287632634)，已合入 main（87176b6）。
 4. **项目脚本验收**。基线为任务 3 head。完成条件是用户确认的命令数组持久化，退出码和 SHA 证据进入交付门禁。状态为待开始。
 5. **受管 Codex/Claude 角色绑定与接力**。基线为任务 4 head。完成条件是角色选择持久化，真实双 CLI 顺序接力和失败恢复有 CI 证据。状态为待开始。
 6. **持久任务队列**。基线为任务 5 head。完成条件是 FIFO、取消、重启恢复和单主任务容量有回归证据。状态为待开始。

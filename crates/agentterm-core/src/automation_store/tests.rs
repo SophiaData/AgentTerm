@@ -1315,6 +1315,10 @@ fn reviewer_approval_retains_task_until_verified_human_delivery() {
         repo.assert_run_worktree_lease(&first.run.id, old_epoch, 1_410)
             .is_err()
     );
+    assert!(
+        repo.human_finalize_checked("task-1", 31_401, Some((&first.run.id, "commit-verified")))
+            .is_err()
+    );
     // Reproduce the legacy state where a restart dropped the human lease.
     repo.release_worktree_lease_if_present(
         &recovered.worktree_id,

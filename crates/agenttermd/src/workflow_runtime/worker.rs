@@ -501,6 +501,12 @@ pub(super) fn wait_worker(
             .lock()
             .ok()
             .and_then(|mut child| child.try_wait().ok().flatten());
+        // Shutdown may have terminated the child while this loop was waiting
+        // for its mutex. Preserve the retained lease for startup recovery.
+        if service.workers_stopping() {
+            stop_worker_registration(service, key, child);
+            return WorkerWait::Stopping;
+        }
         if let Some(status) = status {
             service.unregister_worker_if_same(key, child);
             return WorkerWait::Exited(status);
