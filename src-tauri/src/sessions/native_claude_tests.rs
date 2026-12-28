@@ -170,12 +170,6 @@ fn run_interactive_claude(
                 }
                 for marker in markers {
                     if screen.contains(marker) {
-                        if *marker == "enter to confirm"
-                            && !(screen.contains("Trust this folder?")
-                                && screen.contains("No, exit"))
-                        {
-                            continue;
-                        }
                         output.clear();
                         screen.clear();
                         return Ok((*marker).into());
@@ -213,7 +207,8 @@ fn run_interactive_claude(
         let ready = wait_for(
             pty.writer.as_mut(),
             &[
-                "enter to confirm",
+                "Trust this folder",
+                "No, exit",
                 "bypass permissions",
                 "for shortcuts",
                 "for help",
@@ -221,21 +216,10 @@ fn run_interactive_claude(
                 "Try \"",
             ],
         )?;
-        if ready == "enter to confirm" {
-            // This directory is a synthetic test fixture with no user files.
-            // The pinned CLI opens directory trust on No, followed by Yes.
-            pty.writer
-                .write_all(b"\x1b[B")
-                .map_err(|error| error.to_string())?;
-            std::thread::sleep(Duration::from_millis(120));
-            pty.writer
-                .write_all(b"\r")
-                .map_err(|error| error.to_string())?;
-            wait_for(
-                pty.writer.as_mut(),
-                &["for shortcuts", "for help", "? for", "Try \""],
-            )?;
-        } else if ready == "bypass permissions" {
+        if let "Trust this folder" | "No, exit" = ready.as_str() {
+            return Err("Claude did not recognize the synthetic fixture's directory trust".into());
+        }
+        if ready == "bypass permissions" {
             return Err("Unexpected Claude permission policy".into());
         }
         pty.writer

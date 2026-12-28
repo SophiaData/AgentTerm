@@ -153,3 +153,4 @@
 
 - 追加真实 Claude 的 PTY 回归，使用独立目录和本地 Messages 夹具。首轮从 PTY 输入，正常退出后由 AgentTerm 的历史读取校验项目与 UUID，第二次以该 UUID 启动并从 PTY 送入续接文本。夹具核对第二次采样包含首轮输入。主线程自审已核对受控参数和测试进程退出路径，等待 Windows/macOS GitHub Actions 取证。
 - [首次 Windows 作业](https://github.com/SophiaData/AgentTerm/actions/runs/52203796326/job/161431498883)的常规 Rust 检查、Codex 同轮追加和 Claude print 续接已经通过。交互式探针停在首轮就绪检测，尚未请求模型。新一轮为隔离 PTY 补充终端能力及光标位置应答，失败时只记录预定义界面标记和输出字节数。
+- [双平台复跑](https://github.com/SophiaData/AgentTerm/actions/runs/52206769550)确认停在信任相关界面。后续探针在每次新建的隔离配置中为唯一空项目预置目录信任，用于单测两轮交互和原会话恢复。CLI 正常权限参数不变。目录拒绝另有 Windows 原生证据，目录允许的桌面实测仍待补齐。

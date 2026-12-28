@@ -267,10 +267,12 @@ def check_claude(binary, probe_binary, interactive=False):
             path.mkdir(mode=0o700)
         fixture_key = "agentterm-loopback-fixture"
         if interactive:
+            project_path = project.resolve().as_posix().removeprefix("//?/")
             onboarding = json.dumps({
                 "hasCompletedOnboarding": True,
                 "theme": "dark",
                 "customApiKeyResponses": {"approved": [fixture_key[-20:]], "rejected": []},
+                "projects": {project_path: {"hasTrustDialogAccepted": True}},
             })
             for directory in (home, config):
                 (directory / ".claude.json").write_text(onboarding, encoding="utf-8")
