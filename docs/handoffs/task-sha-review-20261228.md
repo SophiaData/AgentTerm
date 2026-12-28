@@ -6,6 +6,6 @@
 
 ## 待验收
 
-GitHub run 52275728271 的前端、Windows 通过，macOS 两次因 runner 容量取消，第三次实际执行时重启进程回归失败。已修正 worker 在关停时读取子进程退出状态的竞态，并补充失败诊断。以修复后的 head 重新验收。
+GitHub run 52275728271 的前端、Windows 通过，macOS 两次因 runner 容量取消，第三次实际执行时重启进程回归失败。已修正 worker 在关停时读取子进程退出状态的竞态，并补充失败诊断。修复后 run 52282380001 的前端和 Windows 通过。macOS 26 连续两次无人接单，改用同架构的 macOS 15 GitHub 执行机，沿用全部验收步骤。
 
 仅由 GitHub Actions 执行 Project quality。下一步核对该分支最终 SHA 的四项结果和合并条件。
