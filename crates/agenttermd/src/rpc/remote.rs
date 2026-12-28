@@ -31,10 +31,7 @@ fn stale() -> RpcError {
     protocol::error("STALE_TASK", "本机队首、工作区或授权已变化", false)
 }
 
-fn run_state(
-    board: &BoardService,
-    run_id: String,
-) -> Result<Option<WorkflowRunStatus>, RpcError> {
+fn run_state(board: &BoardService, run_id: String) -> Result<Option<WorkflowRunStatus>, RpcError> {
     board.execute(
         None,
         ChangeKind::None,
@@ -178,7 +175,8 @@ fn operate(
             if request.params != serde_json::json!({ "runId": task.run_id }) {
                 return Err(invalid_params("启动必须绑定当前运行 ID"));
             }
-            let (current, mut dispatch, sequence) = candidate(board, digest).map_err(|_| stale())?;
+            let (current, mut dispatch, sequence) =
+                candidate(board, digest).map_err(|_| stale())?;
             if current != task {
                 return Err(stale());
             }
