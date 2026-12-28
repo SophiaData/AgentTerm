@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新于 2026-12-28。当前完整闭环候选分支为 `codex/complete-agentterm-20261225`。已验收的代码提交及范围见下文。
+> 更新于 2026-12-28。#178 和 #179 已合入 main。完整集成候选见 [PR #177](https://github.com/SophiaData/AgentTerm/pull/177)。下文按独立任务核对主线和候选验收证据。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -89,7 +89,7 @@ Phase 4b 已合入 `main`：在既有看板抽屉中增加纯 React/SVG 工作�
 
 PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已合入 `main`，分别覆盖五区桌面壳层、增量租约与自动流转、Inbox 和审批插话。审批和插话仍经单写者提交，提交后才广播事件。
 
-## 唯一下一项
+## 集成与验收进度
 
 项目文件面板已接入当前聚焦 Agent 的输入区。ACP 填入 `@相对路径`，普通终端填入经路径转义的绝对路径，均需用户手动发送，且请求绑定会话 ID。提交 `e3a354c` 的四项质量门 [52238494570](https://github.com/SophiaData/AgentTerm/actions/runs/52238494570) 已通过。Windows 打包 [52240745347](https://github.com/SophiaData/AgentTerm/actions/runs/52240745347) 通过项目文件引用、真实 Claude 收件和退出清理。
 
@@ -100,3 +100,20 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 ## 历史入口
 
 旧的验收、安装和版本过程已移至 [历史段归档](context/history/task-status-before-context-20261204.md)。需要追溯时先用 [历史索引](context/history/README.md) 限定主题；这些记录不作为当前状态。
+
+## 总目标拆分（2026-12-28）
+
+完整目标以 [PRD](PRD.md) 为准。每项能力单独建立任务分支、PR 和 GitHub Actions 验收，按依赖顺序串行推进。[PR #177](https://github.com/SophiaData/AgentTerm/pull/177) 负责候选集成。各项合入后复核剩余差异和双平台证据。
+
+1. **Teambition 只读任务导入、来源身份与幂等绑定**。基线为 `main`，分支为 `codex/task-intake-20261228`，对应 [PR #178](https://github.com/SophiaData/AgentTerm/pull/178)。完成条件是来源身份、描述和项目绑定可回读，重复导入保持同一任务，旧数据兼容，四项质量门通过。已通过 GitHub Actions 并合入 main。
+2. **跨窗口及 daemon 的单主任务全局准入**。基线为 #178 head，分支为 `codex/task-admission-20261228`，对应 [PR #179](https://github.com/SophiaData/AgentTerm/pull/179)。完成条件是桌面 claim、daemon 派发和队列提升共享同一容量锁，竞争回归通过。已通过 GitHub Actions 并合入 main。
+3. **SHA 绑定、独立复核与人工交付**。对应 [PR #180](https://github.com/SophiaData/AgentTerm/pull/180)。完成条件是交付只接受已复核的确定 SHA，人工放行后释放租约，旧 SHA 和脏树被拒绝。状态以 PR 检查为准。
+4. **项目脚本验收**。基线为任务 3 head。完成条件是用户确认的命令数组持久化，退出码和 SHA 证据进入交付门禁。状态为待开始。
+5. **受管 Codex/Claude 角色绑定与接力**。基线为任务 4 head。完成条件是角色选择持久化，真实双 CLI 顺序接力和失败恢复有 CI 证据。状态为待开始。
+6. **持久任务队列**。基线为任务 5 head。完成条件是 FIFO、取消、重启恢复和单主任务容量有回归证据。状态为待开始。
+7. **只读数据任务与建模本地草稿**。基线为任务 6 head。完成条件是只读 data-mcp 证据、字段映射、设计/DDL/DML 草稿和一致性门禁可复核。状态为待开始。
+8. **CLI 接管、真实交互与恢复**。基线为任务 7 head。完成条件是已登录 CLI 的输入、审批、续接、崩溃/重启和未知结果不重放有双平台证据。状态为待开始。
+9. **文件与图片/PDF/Markdown 产物预览**。基线为任务 8 head。完成条件是只读预览、分页、引用和关闭清理在双平台通过。状态为待开始。
+10. **看板优先级、负责人和任务依赖**。基线为任务 9 head。完成条件是迁移、编辑、循环/跨项目拒绝和前置完成门禁通过。状态为待开始。
+11. **移动审批、远程运行和外部授权回执**。基线为任务 10 head。完成条件是可信 TLS、配对撤销、授权回执幂等和运行状态核实有证据。状态为待开始。
+12. **Windows/macOS 原生验收、签名/公证和并行组交付**。基线为任务 11 head。完成条件是双端资源/退出、真实双 CLI 并行汇总、签名和公证达到 PRD 发布条件。状态为待开始。
