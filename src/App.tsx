@@ -17,6 +17,7 @@ import type { WorktreeReviewRequest } from "./worktree/types";
 import type { Project } from "./projects/types";
 import { useProjects } from "./projects/useProjects";
 import SessionWorkspace from "./terminal/SessionWorkspace";
+import type { FileReferenceRequest } from "./files/ProjectFiles";
 import {
   projectFromRecord,
   recentClosedHistory,
@@ -84,6 +85,9 @@ function DesktopApp() {
   const [closeConfirmation, setCloseConfirmation] =
     useState<ActiveSession | null>(null);
   const [taskNotice, setTaskNotice] = useState<string | null>(null);
+  const [fileReference, setFileReference] = useState<
+    FileReferenceRequest | undefined
+  >();
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const activity = useSessionActivity(launcher.sessions);
   const {
@@ -194,6 +198,27 @@ function DesktopApp() {
   const projectDetailsRef = useRef<HTMLDetailsElement | null>(null);
   const reloadHistory = history.reload;
 
+  useEffect(() => {
+    if (
+      fileReference &&
+      (activeSpace !== "threads" ||
+        !currentSession?.running ||
+        currentSession.statusUnknown ||
+        currentSession.info.id !== fileReference.sessionId ||
+        currentSession.info.projectPath !== fileReference.projectPath ||
+        launcher.closingId === fileReference.sessionId ||
+        closeConfirmation?.info.id === fileReference.sessionId)
+    ) {
+      fileReference.complete(false);
+    }
+  }, [
+    fileReference,
+    activeSpace,
+    currentSession,
+    launcher.closingId,
+    closeConfirmation,
+  ]);
+
   const openWorktreeReview = useCallback(
     (request: WorktreeReviewRequest) => {
       worktreeRequestSequence.current += 1;
@@ -216,6 +241,16 @@ function DesktopApp() {
     setWorktreeTarget(null);
     if (worktreeReturnsToBoard) setActiveSpace("board");
     setWorktreeReturnsToBoard(false);
+  }
+
+  function toggleProjectFiles() {
+    if (!fileProject) return;
+    setFilesOpen(!filesOpen);
+    setWorktreeOpen(false);
+    setWorktreeTarget(null);
+    setWorktreeReturnsToBoard(false);
+    setRemoteOpen(false);
+    setRuntimeInspectorOpen(false);
   }
 
   // Auto rules deep-link to the workflow task context and its Handoff panel.
@@ -534,6 +569,37 @@ function DesktopApp() {
             onCloseFiles={() => setFilesOpen(false)}
             onCloseRemote={() => setRemoteOpen(false)}
             onCloseWorktree={closeWorktreeReview}
+            onReferenceFile={
+              activeSpace === "threads" &&
+              currentSession?.running &&
+              !currentSession.statusUnknown &&
+              !launcher.closingId &&
+              !closeConfirmation &&
+              !fileReference &&
+              fileProject?.path === currentSession.info.projectPath
+                ? (relativePath) => {
+                    let completed = false;
+                    const request: FileReferenceRequest = {
+                      sessionId: currentSession.info.id,
+                      projectPath: currentSession.info.projectPath,
+                      relativePath,
+                      complete: (inserted) => {
+                        if (completed) return;
+                        completed = true;
+                        setFileReference((pending) =>
+                          pending === request ? undefined : pending,
+                        );
+                        setTaskNotice(
+                          inserted
+                            ? "已放入当前 Agent 输入区"
+                            : "当前 Agent 暂不可接收文件引用，请在输入就绪后重试",
+                        );
+                      },
+                    };
+                    setFileReference(request);
+                  }
+                : undefined
+            }
           />
         ) : null
       }
@@ -676,17 +742,10 @@ function DesktopApp() {
             onPromptLine={(id, line) => void launcher.autoName(id, line)}
             onOutputActivity={activity.reportOutput}
             onUserInput={activity.reportInput}
+            fileReference={closeConfirmation ? undefined : fileReference}
             filesOpen={filesOpen && !!fileProject}
             filesDisabled={!fileProject}
-            onToggleFiles={() => {
-              const opening = !(filesOpen && !!fileProject);
-              setFilesOpen(opening);
-              setWorktreeOpen(false);
-              setWorktreeTarget(null);
-              setWorktreeReturnsToBoard(false);
-              setRemoteOpen(false);
-              setRuntimeInspectorOpen(false);
-            }}
+            onToggleFiles={toggleProjectFiles}
             worktreeOpen={worktreeOpen}
             worktreeDisabled={!fileProject}
             onToggleWorktree={() => {
@@ -724,6 +783,8 @@ function DesktopApp() {
               recentHistory={recentHistory}
               closedHistoryCount={closedHistory.length}
               historyExpanded={historyExpanded}
+              filesOpen={filesOpen}
+              onToggleFiles={toggleProjectFiles}
               onSelectTool={setToolId}
               onStartSession={(project, tool) =>
                 void launcher.start(project, tool)

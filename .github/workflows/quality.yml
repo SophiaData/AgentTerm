@@ -74,6 +74,16 @@ jobs:
       - name: Run frontend and contract checks
         run: pnpm check:frontend
 
+      - name: Verify packaged PDF worker, page rendering and cleanup
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          probe=$(mktemp -d "$RUNNER_TEMP/agentterm-pdf.XXXXXX")
+          npm install --prefix "$probe" --no-audit --no-fund --save-exact playwright@1.66.1
+          "$probe/node_modules/.bin/playwright" install chromium
+          pnpm build
+          node scripts/check-file-preview.mjs dist "$probe"
+
   rust-windows:
     runs-on: windows-latest
     timeout-minutes: 35

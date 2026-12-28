@@ -2796,6 +2796,39 @@ h2 {
   font-size: 12px;
 }
 
+.preview-image,
+.preview-markdown,
+.preview-pdf {
+  max-height: 420px;
+  min-height: 0;
+}
+
+.preview-image {
+  display: block;
+  max-width: 100%;
+  object-fit: contain;
+}
+
+.preview-markdown,
+.preview-pdf {
+  overflow: auto;
+  padding: 12px 14px;
+}
+
+.preview-pdf-pages {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.preview-pdf canvas {
+  max-width: 100%;
+  height: auto;
+  margin-inline: auto;
+}
+
 /* First-release workbench pass: make the host feel like an agent workspace,
    not an administration console. Keep the existing tokens and behavior, but
    sharpen hierarchy around the current session and task context. */

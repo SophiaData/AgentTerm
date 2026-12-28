@@ -3,6 +3,7 @@ import SessionPanel from "./SessionPanel";
 import type { ThemeId } from "../theme";
 import type { ActiveSession, RenameResult } from "./useLauncher";
 import type { SessionActivity } from "./useSessionActivity";
+import type { FileReferenceRequest } from "../files/ProjectFiles";
 
 type Props = {
   sessions: ActiveSession[];
@@ -32,6 +33,7 @@ type Props = {
   splitActive?: boolean;
   canSplit?: boolean;
   onToggleSplit?: () => void;
+  fileReference?: FileReferenceRequest;
 };
 
 export function clampSplitRatio(value: number): number {
@@ -64,6 +66,7 @@ export default function SessionWorkspace({
   splitActive,
   canSplit,
   onToggleSplit,
+  fileReference,
 }: Props) {
   const host = useRef<HTMLDivElement | null>(null);
   const [ratio, setRatio] = useState(50);
@@ -167,6 +170,12 @@ export default function SessionWorkspace({
               splitActive={splitActive}
               canSplit={canSplit}
               onToggleSplit={onToggleSplit}
+              fileReference={
+                fileReference?.sessionId === session.info.id &&
+                fileReference.projectPath === session.info.projectPath
+                  ? fileReference
+                  : undefined
+              }
               viewMode={
                 viewModes[session.info.id] ??
                 (session.info.toolId === "dsh" ? "chat" : "terminal")

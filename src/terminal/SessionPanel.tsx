@@ -11,6 +11,7 @@ import type { ThemeId } from "../theme";
 import type { RenameResult } from "./useLauncher";
 import { activityLabel, type SessionActivity } from "./useSessionActivity";
 import { isReactImeComposing } from "../keyboard";
+import type { FileReferenceRequest } from "../files/ProjectFiles";
 
 type Props = {
   session: SessionInfo;
@@ -46,6 +47,7 @@ type Props = {
   splitActive?: boolean;
   canSplit?: boolean;
   onToggleSplit?: () => void;
+  fileReference?: FileReferenceRequest;
 };
 
 export default function SessionPanel({
@@ -79,6 +81,7 @@ export default function SessionPanel({
   splitActive,
   canSplit,
   onToggleSplit,
+  fileReference,
 }: Props) {
   const acp = isAcpTool(session.toolId);
   const showingRaw = acp && viewMode === "terminal";
@@ -344,6 +347,7 @@ export default function SessionPanel({
               onPromptLine={onPromptLine}
               onOutputActivity={onOutputActivity}
               onUserInput={onUserInput}
+              fileReference={fileReference}
               onSnapshot={snapshotFeed.publish}
             />
           </div>
@@ -375,6 +379,7 @@ export default function SessionPanel({
           onPromptLine={onPromptLine}
           onOutputActivity={onOutputActivity}
           onUserInput={onUserInput}
+          fileReference={fileReference}
         />
       )}
     </section>

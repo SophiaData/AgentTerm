@@ -323,6 +323,7 @@ export default function TaskWorkbench({
           "查询记录已保存。请打开任务产物查看状态和作业号。",
         ),
       onPreview: (id: string) => void showPreview(id),
+      onClosePreview: () => setPreview(null),
       onCancel: () =>
         void act(
           "cancel_main_task_reservation",

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { AcpCommandSpec, AcpImageAttachment, AcpPhase } from "../types";
+import type { FileReferenceRequest } from "../../files/ProjectFiles";
 
 export const ALLOWED_IMAGE_MIMES = new Set([
   "image/png",
@@ -117,4 +118,5 @@ export type AcpComposerProps = {
   onCancelTurn: () => Promise<void>;
   onFocusConfig: () => void;
   onActionError: (message: string | null) => void;
+  fileReference?: FileReferenceRequest;
 };

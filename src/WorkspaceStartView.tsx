@@ -23,6 +23,8 @@ type WorkspaceStartViewProps = {
   recentHistory: SessionHistoryRecord[];
   closedHistoryCount: number;
   historyExpanded: boolean;
+  filesOpen: boolean;
+  onToggleFiles: () => void;
   onSelectTool: (toolId: string) => void;
   onStartSession: (project: Project, tool: ToolStatus) => void;
   onAddProject: () => void;
@@ -50,6 +52,8 @@ export default function WorkspaceStartView({
   recentHistory,
   closedHistoryCount,
   historyExpanded,
+  filesOpen,
+  onToggleFiles,
   onSelectTool,
   onStartSession,
   onAddProject,
@@ -150,6 +154,14 @@ export default function WorkspaceStartView({
             >
               {displayPath(selectedProject.path)}
             </p>
+            <button
+              type="button"
+              className="ghost-button"
+              aria-pressed={filesOpen}
+              onClick={onToggleFiles}
+            >
+              项目文件
+            </button>
             {tools.some(
               (tool) => tool.id === "codex" && tool.state.kind === "installed",
             ) ? (

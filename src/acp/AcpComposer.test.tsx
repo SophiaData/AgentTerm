@@ -351,6 +351,50 @@ describe("DSH composer input and attachments", () => {
     );
   });
 
+  it("adds a file-panel reference to the current draft without sending", () => {
+    const p = props();
+    const complete = vi.fn();
+    render(
+      <AcpComposer
+        {...p}
+        fileReference={{
+          sessionId: "one",
+          projectPath: "E:\\项目",
+          relativePath: "docs/报告.md",
+          complete,
+        }}
+      />,
+    );
+    expect(input().value).toBe("@docs/报告.md ");
+    expect(complete).toHaveBeenCalledExactlyOnceWith(true);
+    expect(p.onSendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("keeps a file-panel reference while ACP is connecting", () => {
+    const p = props();
+    const complete = vi.fn();
+    const fileReference = {
+      sessionId: p.sessionId,
+      projectPath: "E:/项目",
+      relativePath: "docs/报告.md",
+      complete,
+    };
+    const view = render(
+      <AcpComposer {...p} phase="connecting" fileReference={fileReference} />,
+    );
+    expect(input().value).toBe("");
+    expect(complete).not.toHaveBeenCalled();
+    view.rerender(<AcpComposer {...p} fileReference={fileReference} />);
+    expect(input().value).toBe("@docs/报告.md ");
+    expect(complete).toHaveBeenCalledExactlyOnceWith(true);
+    view.rerender(
+      <AcpComposer {...p} focused={false} fileReference={fileReference} />,
+    );
+    view.rerender(<AcpComposer {...p} fileReference={fileReference} />);
+    expect(input().value).toBe("@docs/报告.md ");
+    expect(complete).toHaveBeenCalledTimes(1);
+  });
+
   it("navigates slash suggestions with arrow keys and runs the highlighted command", async () => {
     const p = { ...props(), modelBusy: true };
     render(<AcpComposer {...p} />);
