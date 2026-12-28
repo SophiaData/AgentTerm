@@ -81,6 +81,8 @@ function makeProps(overrides: Partial<Props> = {}): Props {
     recentHistory: [],
     closedHistoryCount: 0,
     historyExpanded: false,
+    filesOpen: false,
+    onToggleFiles: vi.fn(),
     onSelectTool: vi.fn(),
     onStartSession: vi.fn(),
     onAddProject: vi.fn(),
@@ -92,6 +94,18 @@ function makeProps(overrides: Partial<Props> = {}): Props {
 }
 
 describe("WorkspaceStartView", () => {
+  it("opens project files from the launch view without starting a CLI", () => {
+    const props = makeProps();
+    const view = render(<WorkspaceStartView {...props} />);
+    const button = screen.getByRole("button", { name: "项目文件" });
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(button);
+    expect(props.onToggleFiles).toHaveBeenCalledOnce();
+    expect(props.onStartSession).not.toHaveBeenCalled();
+    view.rerender(<WorkspaceStartView {...props} filesOpen />);
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("renders the project start view and selects a CLI", () => {
     const onSelectTool = vi.fn();
     const view = render(

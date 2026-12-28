@@ -1,11 +1,19 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { displayPath } from "../projects/displayPath";
 import type { Project } from "../projects/types";
+import { DocumentPreview } from "./DocumentPreview";
 import {
   createFileBrowserStore,
   type FileBrowserState,
   type FileBrowserStore,
 } from "./fileBrowser";
+
+export type FileReferenceRequest = {
+  sessionId: string;
+  projectPath: string;
+  relativePath: string;
+  complete: (inserted: boolean) => void;
+};
 
 function Directory({
   path,
@@ -148,11 +156,13 @@ export function ProjectFilesView({
   state,
   store,
   onClose,
+  onReferenceFile,
 }: {
   project: Project;
   state: FileBrowserState;
   store: FileBrowserStore;
   onClose: () => void;
+  onReferenceFile?: (relativePath: string) => void;
 }) {
   const [query, setQuery] = useState("");
   const normalizedQuery = query.trim().toLocaleLowerCase();
@@ -249,6 +259,19 @@ export function ProjectFilesView({
               >
                 打开所在目录
               </button>
+              {onReferenceFile ? (
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={
+                    state.preview?.path !== state.selectedPath ||
+                    state.previewLoading
+                  }
+                  onClick={() => onReferenceFile(state.selectedPath!)}
+                >
+                  引用到当前 Agent
+                </button>
+              ) : null}
             </div>
             {state.previewLoading ? (
               <p className="file-message" role="status">
@@ -266,9 +289,11 @@ export function ProjectFilesView({
                 </button>
               </div>
             ) : state.preview ? (
-              <pre tabIndex={0} aria-label={state.selectedPath}>
-                <code>{state.preview.content || "（空文件）"}</code>
-              </pre>
+              <DocumentPreview
+                name={state.selectedPath}
+                content={state.preview.content}
+                binary={state.preview.binary}
+              />
             ) : null}
           </>
         )}
@@ -280,9 +305,11 @@ export function ProjectFilesView({
 export default function ProjectFiles({
   project,
   onClose,
+  onReferenceFile,
 }: {
   project: Project;
   onClose: () => void;
+  onReferenceFile?: (relativePath: string) => void;
 }) {
   const store = useMemo(
     () =>
@@ -309,6 +336,7 @@ export default function ProjectFiles({
       state={state}
       store={store}
       onClose={onClose}
+      onReferenceFile={onReferenceFile}
     />
   );
 }

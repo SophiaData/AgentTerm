@@ -154,6 +154,34 @@ afterEach(() => {
 });
 
 describe("terminal clipboard wiring", () => {
+  it("pastes a quoted file into the matching ready terminal only", async () => {
+    const session = { ...props.session, projectPath: "E:\\项目" };
+    const complete = vi.fn();
+    const reference = {
+      sessionId: session.id,
+      projectPath: session.projectPath,
+      relativePath: "docs/验收 报告.md",
+      complete,
+    };
+    const view = render(
+      <TerminalView {...props} session={session} fileReference={reference} />,
+    );
+    await waitFor(() => expect(complete).toHaveBeenCalledExactlyOnceWith(true));
+    expect(mocks.terminal.paste).toHaveBeenCalledExactlyOnceWith(
+      ' "E:\\项目\\docs\\验收 报告.md" ',
+    );
+    const rejected = vi.fn();
+    view.rerender(
+      <TerminalView
+        {...props}
+        session={session}
+        fileReference={{ ...reference, sessionId: "other", complete: rejected }}
+      />,
+    );
+    expect(rejected).toHaveBeenCalledExactlyOnceWith(false);
+    expect(mocks.terminal.paste).toHaveBeenCalledTimes(1);
+  });
+
   const sendKey = (
     handler: (event: KeyboardEvent) => boolean,
     key: string,

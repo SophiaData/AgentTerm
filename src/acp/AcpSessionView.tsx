@@ -9,6 +9,7 @@ import {
 } from "react";
 import type { ConnectionPhase } from "../terminal/sessionTransport";
 import type { SessionExit, SessionInfo } from "../terminal/types";
+import type { FileReferenceRequest } from "../files/ProjectFiles";
 import AcpComposer from "./AcpComposer";
 import { ElapsedTimer } from "../shared/liveIndicators";
 import AcpRichText, {
@@ -43,6 +44,7 @@ type Props = {
   onOutputActivity?: (id: string, text?: string) => void;
   onUserInput?: (id: string) => void;
   onSnapshot?: (snapshot: AcpSnapshot) => void;
+  fileReference?: FileReferenceRequest;
 };
 
 type CancelIntent = { sessionId: string; turnId: number; atMs: number };
@@ -406,6 +408,7 @@ export default function AcpSessionView({
   onOutputActivity,
   onUserInput,
   onSnapshot,
+  fileReference,
 }: Props) {
   const [snapshot, setSnapshot] = useState<AcpSnapshot>(initialSnapshot);
   const [expandedRows, setExpandedRows] = useState(() => new Set<string>());
@@ -1378,6 +1381,7 @@ export default function AcpSessionView({
         onCancelTurn={handleCancelTurn}
         onFocusConfig={handleFocusConfig}
         onActionError={setActionError}
+        fileReference={fileReference}
       />
     </div>
   );

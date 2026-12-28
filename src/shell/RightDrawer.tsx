@@ -25,6 +25,7 @@ type Props = {
   onCloseFiles: () => void;
   onCloseRemote: () => void;
   onCloseWorktree: () => void;
+  onReferenceFile?: (relativePath: string) => void;
 };
 
 export default function RightDrawer({
@@ -41,6 +42,7 @@ export default function RightDrawer({
   onCloseFiles,
   onCloseRemote,
   onCloseWorktree,
+  onReferenceFile,
 }: Props) {
   if (filesOpen && filesProject) {
     return (
@@ -48,6 +50,7 @@ export default function RightDrawer({
         key={filesProject.id}
         project={filesProject}
         onClose={onCloseFiles}
+        onReferenceFile={onReferenceFile}
       />
     );
   }

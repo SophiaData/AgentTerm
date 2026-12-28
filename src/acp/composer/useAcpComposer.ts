@@ -32,6 +32,7 @@ export function useAcpComposer({
   onCancelTurn,
   onFocusConfig,
   onActionError,
+  fileReference,
 }: AcpComposerProps) {
   const [draft, setDraft] = useState("");
   const [caretPos, setCaretPos] = useState(0);
@@ -52,6 +53,7 @@ export function useAcpComposer({
   const sessionEpochRef = useRef(0);
   const sendingRef = useRef(false);
   const composingRef = useRef(false);
+  const lastReference = useRef<AcpComposerProps["fileReference"]>(undefined);
   const {
     pendingImages,
     pendingImagesRef,
@@ -94,6 +96,35 @@ export function useAcpComposer({
       abortImageReads();
     };
   }, [sessionId]);
+
+  useEffect(() => {
+    if (!fileReference || lastReference.current === fileReference) return;
+    if (fileReference.sessionId !== sessionId) {
+      fileReference.complete(false);
+      return;
+    }
+    if (phase === "connecting") return;
+    lastReference.current = fileReference;
+    if (
+      !visible ||
+      !focused ||
+      !running ||
+      phase !== "ready" ||
+      busy ||
+      composingRef.current
+    ) {
+      fileReference.complete(false);
+      return;
+    }
+    const inserted = "@" + fileReference.relativePath + " ";
+    const nextDraft = draft
+      ? draft + (draft.endsWith(" ") ? "" : " ") + inserted
+      : inserted;
+    updateDraft(nextDraft);
+    setCaretPos(nextDraft.length);
+    inputRef.current?.focus();
+    fileReference.complete(true);
+  }, [fileReference, sessionId, visible, focused, running, phase, busy, draft]);
 
   useEffect(() => {
     if (visible && focused && phase === "ready") {

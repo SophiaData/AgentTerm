@@ -1,6 +1,7 @@
+use crate::document_preview::{BinaryPreview, binary_preview, is_link};
 use crate::projects::{ProjectStore, registered_project_dir};
 use serde::Serialize;
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -37,6 +38,8 @@ pub struct FilePreview {
     path: String,
     content: String,
     bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    binary: Option<BinaryPreview>,
 }
 
 fn registered_root(projects: &ProjectStore, project_id: &str) -> Result<PathBuf, String> {
@@ -54,19 +57,7 @@ fn ordinary_component(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
-fn is_link(metadata: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_type().is_symlink() || metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
-}
-
-fn resolve(root: &Path, relative: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve(root: &Path, relative: &str) -> Result<PathBuf, String> {
     if relative.len() > 4096 {
         return Err("文件路径过长".into());
     }
@@ -155,14 +146,14 @@ fn preview_file(root: &Path, relative: &str) -> Result<FilePreview, String> {
     let metadata =
         fs::symlink_metadata(&path).map_err(|_| "文件不存在或无法访问，请刷新目录".to_string())?;
     if !metadata.is_file() || is_link(&metadata) {
-        return Err("请选择普通文本文件".into());
+        return Err("请选择普通文件".into());
     }
     if metadata.len() > PREVIEW_LIMIT {
         return Err("文件超过 1 MiB，请在系统资源管理器中查看".into());
     }
     let file = File::open(&path).map_err(|_| "无法读取文件，请检查访问权限".to_string())?;
     if !file.metadata().map_err(|_| "无法读取文件信息")?.is_file() {
-        return Err("请选择普通文本文件".into());
+        return Err("请选择普通文件".into());
     }
     let mut bytes = Vec::new();
     file.take(PREVIEW_LIMIT + 1)
@@ -175,6 +166,14 @@ fn preview_file(root: &Path, relative: &str) -> Result<FilePreview, String> {
         return Err("文件位置已变化，请重新选择".into());
     }
     let size = bytes.len() as u64;
+    if let Some(binary) = binary_preview(&path, &bytes)? {
+        return Ok(FilePreview {
+            path: relative.to_owned(),
+            content: String::new(),
+            bytes: size,
+            binary: Some(binary),
+        });
+    }
     let content = String::from_utf8(bytes)
         .map_err(|_| "此文件不是 UTF-8 文本，请在系统资源管理器中查看".to_string())?;
     if content
@@ -190,6 +189,7 @@ fn preview_file(root: &Path, relative: &str) -> Result<FilePreview, String> {
             .unwrap_or(&content)
             .to_owned(),
         bytes: size,
+        binary: None,
     })
 }
 
@@ -369,6 +369,22 @@ mod tests {
         ] {
             assert!(resolve(&fixture.0, path).is_err(), "{path}");
         }
+    }
+
+    #[test]
+    fn recognizes_raster_images_and_rejects_disguised_markup() {
+        let fixture = Fixture::new();
+        fs::write(fixture.0.join("evidence.PNG"), b"\x89PNG\r\n\x1a\n").unwrap();
+        fs::write(fixture.0.join("disguised.png"), "<svg/>").unwrap();
+        let preview = preview_file(&fixture.0, "evidence.PNG").unwrap();
+        assert!(matches!(
+            preview.binary,
+            Some(BinaryPreview::Image {
+                mime: "image/png",
+                ..
+            })
+        ));
+        assert!(preview_file(&fixture.0, "disguised.png").is_err());
     }
 
     #[test]
