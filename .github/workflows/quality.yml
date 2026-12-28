@@ -117,16 +117,18 @@ jobs:
       - name: Run Rust workspace checks
         run: pnpm check:rust
 
-      - name: Verify real Codex steering and thread resume on Windows
+      - name: Verify real CLI steering and session resume on Windows
         shell: bash
         timeout-minutes: 9
         run: |
           set -euo pipefail
           probe=$(mktemp -d "$RUNNER_TEMP/at-codex-bin.XXXXXX")
-          npm install --prefix "$probe" --no-audit --no-fund --save-exact @openai/codex@0.180.0
+          npm install --prefix "$probe" --no-audit --no-fund --save-exact @openai/codex@0.180.0 @anthropic-ai/claude-code@2.1.358
           binary="$probe/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe"
+          claude="$probe/node_modules/@anthropic-ai/claude-code-win32-x64/claude.exe"
           "$binary" --version | grep -F '0.180.0'
-          python scripts/check-native-codex.py "$binary"
+          "$claude" --version | grep -F '2.1.358'
+          python scripts/check-native-codex.py "$binary" "$claude"
 
       - name: Build frontend for interaction acceptance
         run: pnpm build
@@ -189,15 +191,17 @@ jobs:
       - name: Run Rust workspace checks
         run: pnpm check:rust
 
-      - name: Verify real Codex steering and thread resume on macOS
+      - name: Verify real CLI steering and session resume on macOS
         timeout-minutes: 9
         run: |
           set -euo pipefail
           probe=$(mktemp -d "$RUNNER_TEMP/at-codex-bin.XXXXXX")
-          npm install --prefix "$probe" --no-audit --no-fund --save-exact @openai/codex@0.180.0
+          npm install --prefix "$probe" --no-audit --no-fund --save-exact @openai/codex@0.180.0 @anthropic-ai/claude-code@2.1.358
           binary="$probe/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex"
+          claude="$probe/node_modules/@anthropic-ai/claude-code-darwin-arm64/claude"
           "$binary" --version | grep -F '0.180.0'
-          python scripts/check-native-codex.py "$binary"
+          "$claude" --version | grep -F '2.1.358'
+          python scripts/check-native-codex.py "$binary" "$claude"
 
       - name: Build mobile page for HTTPS acceptance
         run: pnpm install --frozen-lockfile && pnpm build

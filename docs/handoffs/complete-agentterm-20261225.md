@@ -131,3 +131,8 @@
 - `7bb7aee` 的 [macOS 质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52187999738/job/161380882533)通过同轮追加、拒绝旧轮次与错项目、重启恢复，以及移动 HTTPS。`bd605b3` 增加新进程代理就绪检查和 Windows UTF-8 日志，[Windows 质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52188849374/job/161383523674) 通过同一组验收。最新候选的[质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52188849374)与[跨平台打包](https://github.com/SophiaData/AgentTerm/actions/runs/52189747743)以作业结果为准。
 - Windows `72b3652` 便携包使用真实 Codex `0.180.0` 和本地 Responses 夹具，定向向候选窗口输入第一轮标记并回读 `AT-DESKTOP-FIRST-OK`。结束真实 CLI，关闭桌面与 sidecar，重新启动并从最近会话选择「接续对话」。新进程参数为 `codex resume`，原线程 `01a2b9dd-267b-7531-8f90-82126c5b67f8`。窗口恢复第一轮，第二轮请求带上原输入，回读 `AT-DESKTOP-RESTORED`。换用 `7bb7aee` 便携包重复原线程续接和提交，得到相同回报。所有探针输入及输出均为合成标记。
 - 本机启动独立 Codex app-server 的桌面追加实验及 `bd605b3` 桌面复跑均触发自动审批拦截。已结束本轮处于运行中的隔离进程。`bd605b3` 的 Windows NSIS、便携包和双平台 TUI 已构建，macOS 质量作业首次未获 ARM64 runner。下一步继续跟踪对应 DMG 与 macOS 质量门，补桌面面板追加、使用已登录模型的交互、Claude 原生续接、真实手机跨设备审批和签名。
+
+## 12-28 | Claude 原生会话与 PTY 恢复
+
+- 在 Windows/macOS 质量门安装固定版本 Claude Code。探针使用 AgentTerm 的 PTY 启动、会话历史和续接参数，在临时会话目录执行首轮，退出后重新读取记录，核对原项目和原 UUID，并以原 UUID 启动第二轮。模型侧为本地 Messages 夹具，只在第二轮请求包含第一轮输入时认定恢复成功。
+- 本轮范围为 CLI 验收代码及质量门，主线程自审。完整测试由 GitHub Actions 执行。该探针使用 Claude 的 print 模式，原生桌面交互和已登录模型实测继续单独验收。

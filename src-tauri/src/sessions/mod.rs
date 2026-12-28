@@ -21,6 +21,8 @@ use crate::tools::{
 };
 
 mod cli_history;
+#[cfg(test)]
+mod native_claude_tests;
 mod pty_process;
 
 use cli_history::*;

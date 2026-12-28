@@ -121,9 +121,7 @@ def app_server(binary, directory, project, env, check):
                     server.wait(timeout=5)
 
 
-def main():
-    sys.stdout.reconfigure(encoding="utf-8")
-    binary = Path(sys.argv[1]).resolve(strict=True)
+def rust_probe_binary():
     cargo = subprocess.run(
         ["cargo", "test", "-p", "agentterm", "--lib", "--no-run", "--message-format=json"],
         check=True, stdout=subprocess.PIPE, text=True, encoding="utf-8", timeout=240,
@@ -136,7 +134,21 @@ def main():
         and artifact["profile"]["test"]
         and artifact.get("executable")
     )
-    probe_binary = Path(probe_binary).resolve(strict=True)
+    return Path(probe_binary).resolve(strict=True)
+
+
+def run_probe(check, env, label):
+    result = subprocess.run(
+        check, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace", timeout=100,
+    )
+    print(result.stdout, end="", flush=True)
+    result.check_returncode()
+    if "1 passed; 0 failed; 0 ignored" not in result.stdout:
+        raise RuntimeError(f"{label} test did not run")
+
+
+def check_codex(binary, probe_binary):
     with tempfile.TemporaryDirectory(prefix="at-codex-", dir=os.getenv("RUNNER_TEMP")) as temporary:
         root = Path(temporary).resolve()
         home, codex_home, project = (root / name for name in ("home", "codex", "project"))
@@ -185,19 +197,105 @@ stream_max_retries = 0
                 for phase in ("steer", "resume"):
                     env["AGENTTERM_CODEX_PROBE_PHASE"] = phase
                     with app_server(binary, codex_home, project, env, check):
-                        result = subprocess.run(
-                            check, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, encoding="utf-8", errors="replace", timeout=100,
-                        )
-                        print(result.stdout, end="", flush=True)
-                        result.check_returncode()
-                        if "1 passed; 0 failed; 0 ignored" not in result.stdout:
-                            raise RuntimeError(f"native Codex {phase} test did not run")
+                        run_probe(check, env, f"native Codex {phase}")
                 if not model.sampling_started.exists() or not model.steer_consumed.is_set():
                     raise RuntimeError("the model transport did not receive both active and steered input")
             finally:
                 model.shutdown()
                 model_thread.join()
+
+
+class ClaudeMessagesFixture(BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if self.path.split("?", 1)[0] != "/v1/messages" or not 0 < length <= 2_000_000:
+            self.send_error(400)
+            return
+        request = json.loads(self.rfile.read(length))
+        prompts = {
+            block["text"]
+            for message in request["messages"]
+            if message["role"] == "user"
+            for block in self.text_blocks(message["content"])
+            if block.get("type") == "text"
+        }
+        if "agentterm-claude-resume" in prompts and "agentterm-claude-first" in prompts:
+            answer = "AT-CLAUDE-CONTEXT-RESTORED"
+            self.server.resumed.set()
+        elif "agentterm-claude-first" in prompts and "agentterm-claude-resume" not in prompts:
+            answer = "AT-CLAUDE-FIRST-OK"
+            self.server.started.set()
+        else:
+            self.send_error(400)
+            return
+        usage = {"input_tokens": 1, "output_tokens": 1}
+        message = {
+            "id": "msg_" + answer, "type": "message", "role": "assistant",
+            "model": request["model"], "content": [], "stop_reason": None,
+            "stop_sequence": None, "usage": usage,
+        }
+        events = [
+            {"type": "message_start", "message": message},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": answer}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None}, "usage": usage},
+            {"type": "message_stop"},
+        ]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for event in events:
+            self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+
+    @staticmethod
+    def text_blocks(content):
+        return [{"type": "text", "text": content}] if isinstance(content, str) else content
+
+
+def check_claude(binary, probe_binary):
+    with tempfile.TemporaryDirectory(prefix="at-claude-", dir=os.getenv("RUNNER_TEMP")) as temporary:
+        root = Path(temporary).resolve()
+        home, config, project = (root / name for name in ("home", "claude", "project"))
+        for path in (home, config, project):
+            path.mkdir(mode=0o700)
+        with ThreadingHTTPServer(("127.0.0.1", 0), ClaudeMessagesFixture) as model:
+            model.started, model.resumed = Event(), Event()
+            model_thread = Thread(target=model.serve_forever)
+            model_thread.start()
+            try:
+                env = {
+                    key: value for key, value in os.environ.items()
+                    if not key.startswith(("ANTHROPIC_", "CLAUDE_CODE_")) and key != "CLAUDECODE"
+                }
+                env.update(
+                    HOME=str(home), USERPROFILE=str(home), CLAUDE_CONFIG_DIR=str(config),
+                    ANTHROPIC_BASE_URL=f"http://127.0.0.1:{model.server_port}",
+                    ANTHROPIC_API_KEY="agentterm-loopback-fixture",
+                    DISABLE_AUTOUPDATER="1", DISABLE_TELEMETRY="1", DISABLE_ERROR_REPORTING="1",
+                    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+                    NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost",
+                    AGENTTERM_CLAUDE_PROBE_PROJECT=str(project), AGENTTERM_CLAUDE_PROBE_BINARY=str(binary),
+                )
+                run_probe(
+                    [str(probe_binary), "sessions::native_claude_tests::native_claude_pty_resume",
+                     "--exact", "--ignored", "--nocapture"], env, "native Claude resume",
+                )
+                if not model.started.is_set() or not model.resumed.is_set():
+                    raise RuntimeError("Claude did not send the original context with the resumed request")
+            finally:
+                model.shutdown()
+                model_thread.join()
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8")
+    probe = rust_probe_binary()
+    check_codex(Path(sys.argv[1]).resolve(strict=True), probe)
+    check_claude(Path(sys.argv[2]).resolve(strict=True), probe)
 
 
 if __name__ == "__main__":
