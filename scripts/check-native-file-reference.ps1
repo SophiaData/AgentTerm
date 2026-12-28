@@ -49,8 +49,14 @@ function Wait-Text($window, [string] $text, [int] $seconds = 30) {
 $exe = Join-Path $PWD 'target/release/agentterm.exe'
 $data = Join-Path $env:RUNNER_TEMP 'agentterm-native-file-reference'
 $project = Join-Path $data 'project'
+function Write-Utf8Json([string] $path, [string] $content) {
+  # Windows PowerShell 5.1 writes a UTF-8 BOM for -Encoding utf8. Rust
+  # serde_json reads these probe files as strict UTF-8, so keep them BOM-free.
+  $encoding = New-Object System.Text.UTF8Encoding($false)
+  [System.IO.File]::WriteAllText($path, $content, $encoding)
+}
 New-Item -ItemType Directory -Force -Path $project | Out-Null
-Set-Content -LiteralPath (Join-Path $project 'reference-sample.md') -Value '# native reference' -Encoding utf8
+[System.IO.File]::WriteAllText((Join-Path $project 'reference-sample.md'), '# native reference', (New-Object System.Text.UTF8Encoding($false)))
 $canonical = (Resolve-Path $project).Path
 $env:AGENTTERM_DAEMON_DATA_DIR = $data
 $env:AGENTTERM_NATIVE_ACCEPTANCE_EXIT = '1'
@@ -59,8 +65,9 @@ $env:ANTHROPIC_API_KEY = 'agentterm-native-file-reference'
 $env:ANTHROPIC_BASE_URL = 'http://127.0.0.1:18765'
 New-Item -ItemType Directory -Force -Path $env:CLAUDE_CONFIG_DIR | Out-Null
 $onboarding = @{ hasCompletedOnboarding = $true; theme = 'dark'; customApiKeyResponses = @{ approved = @('file-reference'); rejected = @() }; projects = @{ $canonical = @{ hasTrustDialogAccepted = $true } } } | ConvertTo-Json -Depth 8
-Set-Content -LiteralPath (Join-Path $env:CLAUDE_CONFIG_DIR '.claude.json') -Value $onboarding -Encoding utf8
-@{ schema = 1; projects = @(@{ id = $canonical; name = (Split-Path $canonical -Leaf); path = $canonical }) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $data 'agentterm-projects.json') -Encoding utf8
+Write-Utf8Json (Join-Path $env:CLAUDE_CONFIG_DIR '.claude.json') $onboarding
+$projectsJson = @{ schema = 1; projects = @(@{ id = $canonical; name = (Split-Path $canonical -Leaf); path = $canonical }) } | ConvertTo-Json -Depth 5
+Write-Utf8Json (Join-Path $data 'agentterm-projects.json') $projectsJson
 New-Item -ItemType File -Force -Path (Join-Path $data 'agentterm-projects.json.lock') | Out-Null
 
 $fixture = Start-Process -FilePath 'node' -ArgumentList 'scripts/native-file-reference-fixture.mjs','18765' -WorkingDirectory $PWD -PassThru -WindowStyle Hidden
