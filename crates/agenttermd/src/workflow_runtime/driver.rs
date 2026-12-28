@@ -252,14 +252,19 @@ pub(super) fn drive_run(
         }
 
         lease_epoch = transition.lease.lease_epoch;
-        let review =
-            match run_reviewer_loop(&context, loop_index, lease_epoch, &checkpoint.commit_sha) {
-                Ok(review) => review,
-                Err(reason) => {
-                    pause(&context, lease_epoch, &reason);
-                    return;
-                }
-            };
+        let review = match run_reviewer_loop(
+            &context,
+            loop_index,
+            lease_epoch,
+            &base_sha,
+            &checkpoint.commit_sha,
+        ) {
+            Ok(review) => review,
+            Err(reason) => {
+                pause(&context, lease_epoch, &reason);
+                return;
+            }
+        };
         if let Err(reason) = verify_snapshot(&context.worktree_path, &checkpoint.commit_sha) {
             pause(&context, lease_epoch, &reason);
             return;
@@ -328,6 +333,7 @@ fn run_reviewer_loop(
     context: &RunContext,
     loop_index: u32,
     lease_epoch: u64,
+    base_sha: &str,
     commit_sha: &str,
 ) -> Result<(ReviewDecision, String), String> {
     context
@@ -345,6 +351,14 @@ fn run_reviewer_loop(
         outputs: Vec::new(),
         stderr: Vec::new(),
     };
+    run_project_check(
+        context,
+        &snapshot,
+        loop_index,
+        lease_epoch,
+        base_sha,
+        commit_sha,
+    )?;
     let mut repair_attempts = 0_u32;
     let mut reviewer_rate_limit_attempts = 0_u32;
     loop {

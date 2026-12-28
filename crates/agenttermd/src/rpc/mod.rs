@@ -73,6 +73,7 @@ enum ChangeKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum WorkerRole {
     Coder,
+    Verifier,
     Reviewer,
 }
 
@@ -80,6 +81,7 @@ impl WorkerRole {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Coder => "coder",
+            Self::Verifier => "verifier",
             Self::Reviewer => "reviewer",
         }
     }

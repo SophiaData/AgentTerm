@@ -209,6 +209,23 @@ describe("WorkflowWorkspace", () => {
     );
   });
 
+  it("passes the explicitly entered project verification arguments", async () => {
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    const field =
+      await screen.findByLabelText("验收命令（可选 JSON 参数数组）");
+    fireEvent.change(field, {
+      target: { value: '["python","scripts/check.py"]' },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "派发有界运行" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("workflow_dispatch", {
+        dispatch: expect.objectContaining({
+          verificationArgv: ["python", "scripts/check.py"],
+        }),
+      }),
+    );
+  });
+
   it("debounces board reloads without handling bot comms events", async () => {
     render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
     expect(await screen.findByText(/MAX_LOOPS/)).toBeTruthy();

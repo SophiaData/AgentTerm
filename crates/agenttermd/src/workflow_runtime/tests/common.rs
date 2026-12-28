@@ -82,6 +82,7 @@ pub(super) fn backoff_fixture(
             daemon_instance_id: "daemon-runtime-test".into(),
             budgets: agentterm_core::automation::WorkflowBudgets::default(),
             initial_instruction: None,
+            verification_argv: Vec::new(),
             child_pid: None,
             child_start_ts: None,
             now: now_millis(),
