@@ -360,6 +360,14 @@ impl SqliteBoardRepository {
         read_workflow_queue(&connection)
     }
 
+    pub fn remote_workflow_state(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<WorkflowRunStatus>, RepositoryError> {
+        let connection = self.connection_guard()?;
+        Ok(read_run(&connection, run_id)?.map(|run| run.status))
+    }
+
     pub fn cancel_queued_workflow(
         &self,
         task_id: &str,

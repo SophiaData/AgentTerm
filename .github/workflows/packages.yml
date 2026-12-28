@@ -71,7 +71,7 @@ jobs:
           args: --bundles nsis
           uploadWorkflowArtifacts: true
         env:
-          TAURI_CONFIG: '{"bundle":{"resources":{"../target/release/agenttermd.exe":"agenttermd.exe"}}}'
+          TAURI_CONFIG: '{"bundle":{"resources":{"../target/release/agenttermd.exe":"agenttermd.exe","../dist/":"mobile-assets/"}}}'
 
       - name: Build macOS desktop package
         if: runner.os == 'macOS'

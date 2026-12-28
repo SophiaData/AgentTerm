@@ -1,20 +1,32 @@
 import HostRegistry from "./HostRegistry";
-import { listHosts, registerHost } from "./daemonHosts";
+import {
+  connectHost,
+  createRemotePairing,
+  forgetHost,
+  listHosts,
+  previewTask,
+  registerHost,
+  remoteTask,
+  revokePairing,
+  revokeRemotePairing,
+} from "./daemonHosts";
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
 
 type Props = { embedded?: boolean };
 
 export function RemoteHostPanel() {
-  const [pairingLink, setPairingLink] = useState<string>();
-  useEffect(() => {
-    void invoke<string>("daemon_pairing_link").then(setPairingLink);
-  }, []);
   return (
     <HostRegistry
       list={listHosts}
       register={registerHost}
-      pairingLink={pairingLink}
+      connect={connectHost}
+      forget={forgetHost}
+      createPairing={() => invoke<string>("daemon_pairing_link")}
+      revokePairing={revokePairing}
+      createRemotePairing={createRemotePairing}
+      revokeRemotePairing={revokeRemotePairing}
+      taskRequest={remoteTask}
+      previewTask={previewTask}
     />
   );
 }

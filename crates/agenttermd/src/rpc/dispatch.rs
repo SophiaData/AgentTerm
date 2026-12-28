@@ -4,8 +4,9 @@
 use super::*;
 
 use super::control::{
-    clear_permission, connect_host, drain_permission_responses, register_host, register_session,
-    respond_permission, sync_permission, unregister_session,
+    clear_permission, connect_host, create_mobile_pairing, create_remote_pairing,
+    drain_permission_responses, forget_host, register_host, register_session, respond_permission,
+    revoke_mobile_pairing, revoke_remote_pairing, sync_permission, unregister_session,
 };
 use super::tasks::{
     acquire_lease, add_comment, append_event, attach_worktree, create_task, human_finalize,
@@ -26,9 +27,10 @@ pub fn capabilities(daemon_id: String) -> Capabilities {
             "session/snapshot".to_string(),
             "acp/permissionRespond".to_string(),
             "host/list".to_string(),
+            "host/forget".to_string(),
+            "mobile/pairing".to_string(),
+            "mobile/status".to_string(),
             "transport/loopback".to_string(),
-            "transport/lan".to_string(),
-            "transport/tailscale".to_string(),
             protocol::BOARD_SNAPSHOT.to_string(),
             protocol::BOARD_TASK_CREATE.to_string(),
             protocol::BOARD_TASK_IMPORT.to_string(),
@@ -107,6 +109,33 @@ pub fn handle_with_board(
             .map(|guard| RpcResult::Hosts(guard.hosts.clone()))
             .map_err(lock_error),
         "host/connect" => connect_host(&request.params, state),
+        "host/taskStatus" => control::host_request(&request.params, state, Some("remote/status")),
+        "host/taskStart" => control::host_request(&request.params, state, Some("remote/start")),
+        "host/forget" => forget_host(&request.params, state),
+        "mobile/pairingCreate" => create_mobile_pairing(state),
+        "mobile/pairingRevoke" => revoke_mobile_pairing(state),
+        "remote/pairingCreate" => create_remote_pairing(state),
+        "remote/pairingRevoke" => revoke_remote_pairing(state),
+        "remote/preview" => board_result(board, |service| remote::preview(state, service)),
+        "remote/authorize" => board_result(board, |service| {
+            remote::authorize(&request.params, state, service)
+        }),
+        "mobile/endpoint" => state
+            .lock()
+            .map(|guard| RpcResult::MobileEndpoint(guard.mobile_endpoint.clone()))
+            .map_err(lock_error),
+        "mobile/status" => state
+            .lock()
+            .map(|guard| {
+                RpcResult::MobileStatus(agentterm_core::protocol::MobileStatus {
+                    paired: guard
+                        .mobile_pairing
+                        .is_some_and(|(_, expires)| std::time::Instant::now() < expires),
+                    pending_approvals: guard.approvals.len(),
+                    revision: guard.revision,
+                })
+            })
+            .map_err(lock_error),
         "acp/permissionRespond" => respond_permission(&request.params, state),
         "acp/permissionSync" => sync_permission(&request.params, state),
         "acp/permissionClear" => clear_permission(&request.params, state),

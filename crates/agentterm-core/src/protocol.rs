@@ -123,6 +123,15 @@ pub enum RpcResult {
     Capabilities(Capabilities),
     Sessions(Vec<SessionSnapshot>),
     Hosts(Vec<Host>),
+    MobilePairing(String),
+    RemotePairing(String),
+    RemotePreview {
+        task: RemoteTask,
+        dispatch: Box<crate::automation::WorkflowDispatch>,
+    },
+    RemoteTask(Option<RemoteTask>),
+    MobileEndpoint(Option<String>),
+    MobileStatus(MobileStatus),
     Approval(ApprovalResponse),
     Approvals(Vec<ApprovalRequest>),
     ApprovalResponses(Vec<ApprovalResponse>),
@@ -147,6 +156,23 @@ pub enum RpcResult {
     ThreadHandoffList(ThreadHandoffList),
     OrchestratorPlan(OrchestratorPlan),
     Empty,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteTask {
+    pub task_id: String,
+    pub worktree_id: String,
+    pub base_sha: String,
+    pub run_id: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MobileStatus {
+    pub paired: bool,
+    pub pending_approvals: usize,
+    pub revision: u64,
 }
 
 impl RpcResult {

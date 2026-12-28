@@ -54,6 +54,14 @@ pub struct ControlState {
     #[serde(default)]
     pub approval_responses: Vec<ApprovalResponse>,
     pub hosts: Vec<Host>,
+    #[serde(skip)]
+    pub mobile_pairing: Option<([u8; 32], std::time::Instant)>,
+    #[serde(skip)]
+    pub(crate) remote_pairing: Option<remote::Grant>,
+    #[serde(skip)]
+    pub remote_enabled: bool,
+    #[serde(skip)]
+    pub mobile_endpoint: Option<String>,
     pub revision: u64,
     pub stopping: bool,
 }
@@ -148,9 +156,10 @@ impl Deref for BoardService {
 mod board;
 mod control;
 mod dispatch;
+pub(crate) mod remote;
 mod tasks;
 mod worktrees;
 use board::broadcast;
-pub use control::{add_approval, stopping, sync_approval};
+pub use control::{add_approval, handle_mobile_request, stopping, sync_approval};
 pub use dispatch::*;
 use worktrees::*;

@@ -92,6 +92,14 @@ node scripts/package-release.mjs \
 The script writes `SHA256SUMS.txt` and `release-manifest.json`; creating the
 GitHub pre-release remains an explicit authorized action.
 
+## 移动审批和远程运行
+
+启用移动审批前，设置监听地址 `AGENTTERM_MOBILE_BIND`、与证书名称一致的 HTTPS 地址 `AGENTTERM_MOBILE_ENDPOINT`，以及证书链和私钥路径 `AGENTTERM_MOBILE_CERT`、`AGENTTERM_MOBILE_KEY`。开发构建可通过 `AGENTTERM_MOBILE_ASSETS` 指定同版本前端资源。桌面生成短时审批链接，移动设备需信任证书且可达监听地址。
+
+远程运行使用独立的 `AGENTTERM_REMOTE_BIND`、`AGENTTERM_REMOTE_CERT` 和 `AGENTTERM_REMOTE_KEY`。控制端通过 `AGENTTERM_REMOTE_CA` 配置受信任的根证书，登记 Host 时使用证书主机名。
+
+在运行机将任务排入队列，创建配对，核对队首的 Worktree、SHA、CLI 与预算，再授权一次启动。控制端读取运行 ID 后启动。连接中断时查询同一运行 ID。撤销和 daemon 重启使配对失效，已准入的运行继续在运行机核实和审批。
+
 ## Project initialization and template upgrades
 
 The template is versioned in `TEMPLATE_VERSION`. Run
