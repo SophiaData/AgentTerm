@@ -24,6 +24,7 @@ export function TaskCardView({
   onReference,
   onCreateDataPack,
   onRunReadonlyQuery,
+  onRefreshReadonlyQuery,
   onRecordAuthorization,
   onExecuteExternalOperation,
   onPreview,
@@ -55,6 +56,7 @@ export function TaskCardView({
     scope: string;
     sql: string;
   }) => void;
+  onRefreshReadonlyQuery?: (artifactId: string) => void;
   onRecordAuthorization?: (input: Record<string, unknown>) => void;
   onExecuteExternalOperation?: (input: Record<string, unknown>) => void;
   onPreview: (id: string) => void;
@@ -927,6 +929,18 @@ export function TaskCardView({
               ) && (
                 <section className="artifact-preview" aria-label="文件内容">
                   <h3>已核对版本的内容</h3>
+                  {editable &&
+                  preview.canRefreshQuery &&
+                  onRefreshReadonlyQuery ? (
+                    <button
+                      type="button"
+                      className="ghost-button"
+                      disabled={busy}
+                      onClick={() => onRefreshReadonlyQuery(preview.id)}
+                    >
+                      刷新查询结果
+                    </button>
+                  ) : null}
                   {onClosePreview ? (
                     <button
                       type="button"

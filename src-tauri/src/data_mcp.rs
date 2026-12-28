@@ -15,6 +15,7 @@ const PATH: &str = "/mcp";
 const MAX_SQL_BYTES: usize = 64 * 1024;
 const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_POLL_ATTEMPTS: usize = 12;
+pub const EVIDENCE_PREFIX: &str = "agentterm-readonly-query-";
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -24,8 +25,8 @@ pub struct ReadonlyQueryInput {
     pub scope: String,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QueryEvidence {
     queried_at: String,
     engine: String,
@@ -41,6 +42,10 @@ pub struct QueryEvidence {
 
 impl QueryEvidence {
     fn record_poll_result(&mut self, result: &Value) {
+        self.error = None;
+        self.total_rows = None;
+        self.total_chars = None;
+        self.result_sha256 = None;
         self.status = match result["status"].as_str() {
             Some("RUNNING") => "RUNNING",
             Some("SUCCESS") => "SUCCESS",
@@ -69,6 +74,19 @@ impl QueryEvidence {
             }
         } else if self.status != "RUNNING" {
             self.error = Some("查询未成功结束，请按作业号核实".into());
+        }
+    }
+
+    fn poll_once(&mut self, job_code: &str) {
+        match request(
+            "get_query_result",
+            json!({"job_code": job_code, "preview_chars": 0, "wait_seconds": 5}),
+        ) {
+            Ok(result) => self.record_poll_result(&result),
+            Err(error) => {
+                self.status = "ERROR".into();
+                self.error = Some(error);
+            }
         }
     }
 }
@@ -282,13 +300,9 @@ pub fn run(input: &ReadonlyQueryInput) -> QueryEvidence {
         Ok(value) => value,
         Err(error) => return base("ERROR", Some(error)),
     };
-    let job_code = submitted["job_code"].as_str().filter(|code| {
-        !code.is_empty()
-            && code.len() <= 128
-            && code
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    });
+    let job_code = submitted["job_code"]
+        .as_str()
+        .filter(|code| valid_job_code(code));
     let Some(job_code) = job_code else {
         let reason = match submitted["error"].as_str() {
             Some("auth_error") => "本地 data-mcp 登录状态不可用",
@@ -300,24 +314,50 @@ pub fn run(input: &ReadonlyQueryInput) -> QueryEvidence {
     let mut last = base("RUNNING", None);
     last.job_code = Some(job_code.to_string());
     for _ in 0..MAX_POLL_ATTEMPTS {
-        let result = match request(
-            "get_query_result",
-            json!({"job_code": job_code, "preview_chars": 0, "wait_seconds": 5}),
-        ) {
-            Ok(value) => value,
-            Err(error) => {
-                last.status = "ERROR".into();
-                last.error = Some(error);
-                return last;
-            }
-        };
-        last.record_poll_result(&result);
+        last.poll_once(job_code);
         if last.status != "RUNNING" {
             return last;
         }
     }
     last.error = Some("等待查询终态超时，保留 job_code 供后续核实，未自动重提".into());
     last
+}
+
+fn valid_job_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 128
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+pub fn refresh_evidence(relative_path: &str, content: &str) -> Result<QueryEvidence, String> {
+    let mut evidence = decode_refreshable_evidence(relative_path, content)?;
+    let job_code = evidence.job_code.clone().ok_or("查询证据缺少作业号")?;
+    evidence.poll_once(&job_code);
+    if evidence.status == "RUNNING" {
+        evidence.error = Some("作业仍在运行，可以继续刷新查询结果".into());
+    }
+    Ok(evidence)
+}
+
+pub fn can_refresh_evidence(relative_path: &str, content: &str) -> bool {
+    relative_path.starts_with(EVIDENCE_PREFIX)
+        && relative_path.ends_with(".json")
+        && decode_refreshable_evidence(relative_path, content).is_ok()
+}
+
+fn decode_refreshable_evidence(relative_path: &str, content: &str) -> Result<QueryEvidence, String> {
+    let evidence: QueryEvidence = serde_json::from_str(content).map_err(|_| "查询证据 JSON 无效")?;
+    let content_digest = hash(content.as_bytes());
+    if relative_path != format!("{EVIDENCE_PREFIX}{content_digest}.json")
+        || evidence.engine != "maxcompute"
+        || !matches!(evidence.status.as_str(), "RUNNING" | "ERROR")
+        || !evidence.job_code.as_deref().is_some_and(valid_job_code)
+    {
+        return Err("请选择包含有效作业号的运行中或异常查询证据".into());
+    }
+    Ok(evidence)
 }
 
 pub fn evidence_markdown(evidence: &QueryEvidence) -> String {
@@ -400,6 +440,29 @@ mod tests {
             assert_eq!(evidence.job_code.as_deref(), Some("unified-receipt"));
             assert!(evidence.error.as_deref().unwrap().contains("证据缺少"));
         }
+    }
+
+    #[test]
+    fn only_matching_pending_receipts_can_be_refreshed() {
+        use super::{EVIDENCE_PREFIX, decode_refreshable_evidence, evidence_json, hash};
+
+        let mut evidence = running_evidence();
+        evidence.error = Some("previous wait timed out".into());
+        let content = evidence_json(&evidence).unwrap();
+        let path = format!("{EVIDENCE_PREFIX}{}.json", hash(content.as_bytes()));
+        let mut pending = decode_refreshable_evidence(&path, &content).unwrap();
+        assert!(decode_refreshable_evidence("other.json", &content).is_err());
+        assert!(decode_refreshable_evidence(&path, &content.replace("RUNNING", "ERROR")).is_err());
+
+        pending.record_poll_result(&json!({
+            "status": "SUCCESS", "total_rows": 1, "total_chars": 5, "sha256": hash(b"1")
+        }));
+        assert!(pending.error.is_none());
+        assert_eq!(pending.job_code, evidence.job_code);
+        assert_eq!(pending.sql_sha256, evidence.sql_sha256);
+        let completed = evidence_json(&pending).unwrap();
+        let completed_path = format!("{EVIDENCE_PREFIX}{}.json", hash(completed.as_bytes()));
+        assert!(decode_refreshable_evidence(&completed_path, &completed).is_err());
     }
 
     #[test]

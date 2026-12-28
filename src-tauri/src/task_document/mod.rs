@@ -231,6 +231,8 @@ pub struct ArtifactPreview {
     pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub binary: Option<BinaryPreview>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_refresh_query: bool,
 }
 
 #[derive(Clone)]
@@ -770,14 +772,19 @@ impl DocumentStore {
             return Err("文件内容已变化，当前内容不再属于此版本；请登记新版本".into());
         }
         let binary = binary_preview(&path, &bytes)?;
+        let content = if binary.is_some() {
+            String::new()
+        } else {
+            String::from_utf8(bytes).map_err(io_error)?
+        };
         Ok(ArtifactPreview {
             id: id.into(),
             sha256: artifact.sha256.clone(),
-            content: if binary.is_some() {
-                String::new()
-            } else {
-                String::from_utf8(bytes).map_err(io_error)?
-            },
+            can_refresh_query: crate::data_mcp::can_refresh_evidence(
+                &artifact.relative_path,
+                &content,
+            ),
+            content,
             binary,
         })
     }

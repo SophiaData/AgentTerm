@@ -3,10 +3,10 @@ use super::{
     AuthorizationInput, DataWorkflowPackInput, ExternalOperationInput, ExternalReceiptInput,
     PlanInput, TaskLedgerState, TaskLedgerView, WorkbenchView,
 };
-use crate::data_mcp::ReadonlyQueryInput;
+use crate::data_mcp::{EVIDENCE_PREFIX, QueryEvidence, ReadonlyQueryInput};
 use crate::projects::ProjectStore;
 use crate::sessions::SessionManager;
-use crate::task_document::{ArtifactPreview, SessionLink};
+use crate::task_document::{ArtifactPreview, DocumentStore, SessionLink};
 use crate::task_ledger::Phase;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -433,21 +433,49 @@ pub fn run_readonly_data_query(
     expected_revision: u64,
     query: ReadonlyQueryInput,
 ) -> Result<WorkbenchView, String> {
-    let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
+    state.current_store(&task_id, generation, expected_revision, true)?;
     let evidence = crate::data_mcp::run(&query);
-    let evidence_digest = crate::data_mcp::evidence_artifact_suffix(&evidence)?;
-    let evidence_json = crate::data_mcp::evidence_json(&evidence)?;
+    let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
+    store_query_evidence(&store, &evidence)?;
+    state.workbench()
+}
+
+#[tauri::command(async)]
+pub fn refresh_readonly_query_evidence(
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    artifact_id: String,
+) -> Result<WorkbenchView, String> {
+    let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
+    let document = store.snapshot()?;
+    let source = document
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.id == artifact_id)
+        .ok_or("查询证据不属于当前任务")?;
+    let preview = store.preview(&artifact_id)?;
+    let evidence = crate::data_mcp::refresh_evidence(&source.relative_path, &preview.content)?;
+    let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
+    store_query_evidence(&store, &evidence)?;
+    state.workbench()
+}
+
+fn store_query_evidence(store: &DocumentStore, evidence: &QueryEvidence) -> Result<(), String> {
+    let evidence_digest = crate::data_mcp::evidence_artifact_suffix(evidence)?;
+    let evidence_json = crate::data_mcp::evidence_json(evidence)?;
     store.write_text_artifact(
-        &format!("agentterm-readonly-query-{evidence_digest}.md"),
+        &format!("{EVIDENCE_PREFIX}{evidence_digest}.md"),
         "只读数据查询证据",
-        &crate::data_mcp::evidence_markdown(&evidence),
+        &crate::data_mcp::evidence_markdown(evidence),
     )?;
     store.write_text_artifact(
-        &format!("agentterm-readonly-query-{evidence_digest}.json"),
+        &format!("{EVIDENCE_PREFIX}{evidence_digest}.json"),
         "只读数据查询证据 JSON",
         &evidence_json,
     )?;
-    state.workbench()
+    Ok(())
 }
 
 #[tauri::command(async)]

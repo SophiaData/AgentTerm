@@ -197,6 +197,41 @@ function teamBlockedFollowUp(
 }
 
 describe("task workbench", () => {
+  it("refreshes the job from the verified query evidence preview", () => {
+    const onRefreshReadonlyQuery = vi.fn();
+    const { rerender } = render(
+      <TaskCard
+        {...callbacks}
+        busy={false}
+        view={view()}
+        onRefreshReadonlyQuery={onRefreshReadonlyQuery}
+        preview={{
+          id: "artifact-1",
+          sha256: "stale",
+          content: "{}",
+          canRefreshQuery: true,
+        }}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "刷新查询结果" })).toBeNull();
+    rerender(
+      <TaskCard
+        {...callbacks}
+        busy={false}
+        view={view()}
+        onRefreshReadonlyQuery={onRefreshReadonlyQuery}
+        preview={{
+          id: "artifact-1",
+          sha256: "abc123",
+          content: "{}",
+          canRefreshQuery: true,
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "刷新查询结果" }));
+    expect(onRefreshReadonlyQuery).toHaveBeenCalledExactlyOnceWith("artifact-1");
+  });
+
   it("renders a separate FIFO queue slice without bypass actions", () => {
     const html = renderToStaticMarkup(
       <QueueList

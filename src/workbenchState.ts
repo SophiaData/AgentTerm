@@ -134,6 +134,7 @@ export type Preview = {
   sha256: string;
   content: string;
   binary?: BinaryPreview;
+  canRefreshQuery?: boolean;
 };
 
 export function emptyPlan(): PlanInput {
