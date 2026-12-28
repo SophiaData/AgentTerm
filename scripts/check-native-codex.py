@@ -212,6 +212,7 @@ class ClaudeMessagesFixture(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
         if self.path.split("?", 1)[0] != "/v1/messages" or not 0 < length <= 2_000_000:
+            print("Claude fixture rejected an unexpected request", flush=True)
             self.send_error(400)
             return
         request = json.loads(self.rfile.read(length))
@@ -229,8 +230,10 @@ class ClaudeMessagesFixture(BaseHTTPRequestHandler):
             answer = "AT-CLAUDE-FIRST-OK"
             self.server.started.set()
         else:
+            print("Claude fixture did not find the expected user markers", flush=True)
             self.send_error(400)
             return
+        print(f"Claude fixture response: {answer}", flush=True)
         usage = {"input_tokens": 1, "output_tokens": 1}
         message = {
             "id": "msg_" + answer, "type": "message", "role": "assistant",

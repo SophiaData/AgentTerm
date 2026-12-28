@@ -82,8 +82,7 @@ fn run_claude(
             "--model",
             "claude-sonnet-4-6",
             "--strict-mcp-config",
-            "--tools",
-            "",
+            "--disallowed-tools=Bash,Read,Write,Edit,Glob,Grep,WebFetch,WebSearch",
             "--",
             prompt,
         ]
@@ -98,6 +97,7 @@ fn run_claude(
         #[cfg(windows)]
         job,
     } = spawn_pty(binary, project, 30, 100, &args, &[])?;
+    drop(writer);
     #[cfg(unix)]
     let pgid = master.process_group_leader();
     let (send, receive) = mpsc::sync_channel(1);
@@ -131,14 +131,29 @@ fn run_claude(
     kill_process_group(pgid);
     #[cfg(windows)]
     drop(job);
-    drop(writer);
     drop(master);
     let output = receive
         .recv_timeout(Duration::from_secs(5))
         .map_err(|_| "Claude PTY did not close")?;
     drain.join().map_err(|_| "Claude PTY reader failed")?;
+    let rendered = String::from_utf8_lossy(&output);
+    if let Err(error) = &status {
+        return Err(format!("{error} ({})", classify_output(&rendered)));
+    }
     if !status?.success() {
         return Err("Claude print turn returned a nonzero exit status".into());
     }
-    Ok(String::from_utf8_lossy(&output).into_owned())
+    Ok(rendered.into_owned())
+}
+
+fn classify_output(rendered: &str) -> &'static str {
+    if rendered.contains("AT-CLAUDE-") {
+        "model output present"
+    } else if rendered.is_empty() {
+        "no PTY output"
+    } else if rendered.contains("Error") || rendered.contains("error") {
+        "CLI error present"
+    } else {
+        "PTY output without model result"
+    }
 }
