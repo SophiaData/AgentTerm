@@ -114,7 +114,11 @@ function BoardDetailDrawer({
     (tree) => tree.id === managedApproval?.worktreeId && !tree.archived,
   );
   const blockedDelivery =
-    !!managedApproval && (!delivery || !reviewedTree || !!delivery.check);
+    !!managedApproval &&
+    (!delivery ||
+      !reviewedTree ||
+      (delivery.check !== 0 &&
+        !(delivery.check === null && delivery.scriptRequired === false)));
 
   const handleKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLElement>) => {
@@ -811,7 +815,9 @@ function BoardDetailDrawer({
                   <p>检查点 git-checkpoint-v1</p>
                   <p>
                     {delivery.check === null
-                      ? "账本中没有匹配的项目脚本记录"
+                      ? delivery.scriptRequired === false
+                        ? "此任务未配置项目验收脚本"
+                        : "账本中没有匹配的项目脚本记录"
                       : `项目脚本退出码 ${delivery.check}`}
                   </p>
                   {delivery.summary ? <p>{delivery.summary}</p> : null}

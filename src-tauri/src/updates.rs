@@ -257,15 +257,12 @@ impl UpdateManager {
         let Some(snapshot) = self.load_recovery()? else {
             return Ok(None);
         };
-        if snapshot
-            .sessions
-            .iter()
-            .all(|item| item.cli_session_id.is_some())
-        {
-            return Ok(Some(snapshot));
-        }
         let Ok(records) = sessions.list_history() else {
-            return Ok(Some(snapshot));
+            let mut unavailable = snapshot;
+            for item in &mut unavailable.sessions {
+                item.cli_session_id = None;
+            }
+            return Ok(Some(unavailable));
         };
         self.enrich_recovery_from_records(snapshot, &records)
     }
@@ -275,22 +272,19 @@ impl UpdateManager {
         mut snapshot: UpdateRecoverySnapshot,
         records: &[SessionRecord],
     ) -> Result<Option<UpdateRecoverySnapshot>, String> {
-        let by_id: std::collections::HashMap<&str, &str> = records
-            .iter()
-            .filter_map(|record| {
-                record
-                    .cli_session_id
-                    .as_deref()
-                    .filter(|value| !value.trim().is_empty())
-                    .map(|cli_id| (record.id.as_str(), cli_id))
-            })
-            .collect();
         let mut changed = false;
         for item in &mut snapshot.sessions {
-            if item.cli_session_id.is_none()
-                && let Some(&cli_id) = by_id.get(item.id.as_str())
-            {
-                item.cli_session_id = Some(cli_id.to_string());
+            let confirmed = records
+                .iter()
+                .find(|record| {
+                    record.id == item.id
+                        && record.tool_id == item.tool_id
+                        && record.project_path == item.project_path
+                })
+                .and_then(|record| record.cli_session_id.as_ref())
+                .filter(|id| !id.trim().is_empty());
+            if item.cli_session_id.as_ref() != confirmed {
+                item.cli_session_id = confirmed.cloned();
                 changed = true;
             }
         }
@@ -1135,5 +1129,10 @@ mod tests {
             reloaded.sessions[0].cli_session_id.as_deref(),
             Some("conv-agy-42")
         );
+        let missing = manager
+            .enrich_recovery_from_records(reloaded, &[])
+            .unwrap()
+            .unwrap();
+        assert!(missing.sessions[0].cli_session_id.is_none());
     }
 }

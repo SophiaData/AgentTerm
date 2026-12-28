@@ -392,7 +392,7 @@ impl SqliteBoardRepository {
         // human lease. Only restore a verifiable decision with no other writer.
         let missing_reviews = {
             let mut statement = tx.prepare(
-                "SELECT run.id, run.issue_id, wt.id
+                "SELECT run.id, run.issue_id, wt.id, cp.checkpoint_id
                  FROM workflow_runs run
                  JOIN tasks t ON t.id = run.task_id AND t.human_approved = 0
                  JOIN worktrees wt ON wt.id = run.worktree_id AND wt.task_id = t.id AND wt.archived = 0
@@ -418,11 +418,17 @@ impl SqliteBoardRepository {
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?
         };
-        for (run_id, issue_id, worktree_id) in missing_reviews {
+        for (run_id, issue_id, worktree_id, checkpoint_id) in missing_reviews {
+            match super::require_project_check(&tx, &run_id, &checkpoint_id) {
+                Err(RepositoryError::HumanApprovalRequired) => continue,
+                Err(error) => return Err(error),
+                Ok(_) => {}
+            }
             upsert_lease(
                 &tx,
                 &WorktreeLeaseRequest {

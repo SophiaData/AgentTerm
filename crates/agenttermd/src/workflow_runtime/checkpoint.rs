@@ -21,8 +21,8 @@ pub(super) fn reviewer_snapshot(
     loop_index: u32,
     commit_sha: &str,
 ) -> Result<PathBuf, String> {
-    let long_review_root = context.project_root.join(".agentterm").join("review");
-    ensure_plain_parent(&context.project_root, &long_review_root)?;
+    let long_review_root =
+        ensure_plain_parent(&context.project_root, Path::new(".agentterm/review"))?;
     let review_root = crate::process::short_path(&long_review_root);
     let path = review_root.join(format!(
         "{}-{}-loop-{}",
@@ -207,24 +207,29 @@ pub(crate) fn verify_snapshot(path: &Path, commit_sha: &str) -> Result<(), Strin
     Ok(())
 }
 
-fn ensure_plain_parent(root: &Path, target: &Path) -> Result<(), String> {
-    let root = fs::canonicalize(root).map_err(|error| error.to_string())?;
-    let mut current = root.clone();
-    let relative = target
-        .strip_prefix(root)
-        .map_err(|_| "Worktree 根目录超出项目目录".to_string())?;
+fn ensure_plain_parent(root: &Path, relative: &Path) -> Result<PathBuf, String> {
+    if relative
+        .components()
+        .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err("Worktree 根目录超出项目目录".into());
+    }
+    let mut current = fs::canonicalize(root).map_err(|error| error.to_string())?;
     for component in relative.components() {
         current.push(component.as_os_str());
-        if current.exists() {
-            let metadata = fs::symlink_metadata(&current).map_err(|error| error.to_string())?;
-            if metadata.file_type().is_symlink() || is_reparse_point(&metadata) {
-                return Err("Worktree 根目录不能包含符号链接或 reparse point".into());
+        match fs::symlink_metadata(&current) {
+            Ok(metadata)
+                if metadata.is_dir()
+                    && !metadata.file_type().is_symlink()
+                    && !is_reparse_point(&metadata) => {}
+            Ok(_) => return Err("Worktree 根目录必须是无链接的目录".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&current).map_err(|error| error.to_string())?
             }
-        } else {
-            fs::create_dir(&current).map_err(|error| error.to_string())?;
+            Err(error) => return Err(error.to_string()),
         }
     }
-    Ok(())
+    Ok(current)
 }
 
 #[cfg(windows)]
@@ -286,4 +291,29 @@ fn hex_digest(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn review_parent_creates_missing_directories_and_rejects_escape() {
+        let root = std::env::temp_dir().join(format!(
+            "agentterm-review-parent-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        fs::create_dir(&root).unwrap();
+        let result = ensure_plain_parent(&root, Path::new(".agentterm/review")).unwrap();
+        assert_eq!(
+            result,
+            root.canonicalize().unwrap().join(".agentterm/review")
+        );
+        assert!(result.is_dir());
+        assert!(ensure_plain_parent(&root, Path::new("../escape")).is_err());
+        assert!(ensure_plain_parent(&root, &root).is_err());
+        fs::write(result.join("file"), "fixture").unwrap();
+        assert!(ensure_plain_parent(&root, Path::new(".agentterm/review/file/child")).is_err());
+    }
 }

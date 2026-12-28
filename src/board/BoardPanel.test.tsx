@@ -304,6 +304,56 @@ describe("BoardPanel", () => {
     });
   });
 
+  it("offers the saved-plan handoff even when the draft is empty", async () => {
+    const handoff = vi.fn().mockResolvedValue(true);
+    mocks.invoke.mockResolvedValue({ ...emptySnapshot, tasks: [] });
+    render(
+      <BoardPanel
+        projects={[project]}
+        draft={{ ...draft, goal: "", projectId: "" }}
+        defaultExpanded
+        onHandoffPlan={handoff}
+        onOpenWorktreeReview={mocks.openWorktreeReview}
+      />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "将已保存计划交接受管工作流",
+      }),
+    );
+    expect(handoff).toHaveBeenCalledTimes(1);
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      "board_create_task",
+      expect.anything(),
+    );
+  });
+
+  it("uses the sole registered project for an unreserved draft", async () => {
+    mocks.invoke.mockResolvedValue({ ...emptySnapshot, tasks: [] });
+    render(
+      <BoardPanel
+        projects={[project]}
+        draft={{ ...draft, projectId: "" }}
+        defaultExpanded
+        onOpenWorktreeReview={mocks.openWorktreeReview}
+      />,
+    );
+    const create = await screen.findByRole("button", {
+      name: "将当前计划写入看板",
+    });
+    expect((create as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(create);
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("board_import_task", {
+        task: expect.objectContaining({
+          projectId: project.id,
+          title: draft.goal,
+          sourceSystem: "agentterm-local",
+        }),
+      }),
+    );
+  });
+
   it("queries Teambition and opens the persisted task on import", async () => {
     const remoteTask = {
       sourceTaskId: "organization/project/task",
@@ -411,6 +461,38 @@ describe("BoardPanel", () => {
       }),
     );
   });
+
+  it.each([
+    { scriptRequired: true, blocked: true },
+    { scriptRequired: undefined, blocked: true },
+    { scriptRequired: false, blocked: false },
+  ])(
+    "checks missing script evidence when scriptRequired is $scriptRequired",
+    async ({ scriptRequired, blocked }) => {
+      const approval = {
+        ...snapshot.taskEvents[0],
+        kind: "ManagedReviewerApproved",
+        payload: JSON.stringify({
+          runId: "run-reviewed",
+          commitSha: "a".repeat(40),
+          checkerVersion: "git-checkpoint-v1",
+          scriptRequired,
+        }),
+      };
+      mocks.invoke.mockImplementation((command: string) =>
+        Promise.resolve(
+          command === "workflow_snapshot"
+            ? emptyWorkflowSnapshot
+            : { ...snapshot, taskEvents: [approval] },
+        ),
+      );
+      const drawer = await openTask();
+      const submit = within(drawer).getByRole("button", {
+        name: "人工终审放行",
+      });
+      expect(submit.hasAttribute("disabled")).toBe(blocked);
+    },
+  );
 
   it("blocks malformed managed approvals instead of falling back", async () => {
     const bad = {
