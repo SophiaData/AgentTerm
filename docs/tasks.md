@@ -15,14 +15,14 @@
 
 候选 `c25d865` 的质量门 run `52167722580` 四项通过，双平台打包 run `52168454779` 的 Windows NSIS/npm、macOS ARM64 DMG 和两端 TUI 产物通过。同一候选完成真实 Claude Coder → Codex Reviewer 接力、脚本验收、`git-checkpoint-v1` 独立复核和人工终审。运行 `run-37babf2a61473501-1a2b948362f` 最终 `DONE`，任务 `accept-task-c25d865-001` 为 `Done` 且 `humanApproved=true`。
 
-同候选的 Windows 桌面已通过真实 Claude 目录信任拒绝和退出码回读。后续 Windows 候选使用独立 Codex 配置与本地 Responses 夹具，验证了真实终端输入、输出、关闭应用后原生续接以及换包续接。`dcd82b8` 的 Windows/macOS GitHub Actions 已通过真实 Codex 同轮追加和重启恢复，以及真实 Claude 受管进程原会话续接。桌面面板追加、Claude 交互式续接、已登录模型交互、真实手机跨设备审批和签名/公证仍待验收，证据见[本轮交接](handoffs/complete-agentterm-20261225.md)。
+同候选的 Windows 桌面已通过真实 Claude 目录信任拒绝和退出码回读。后续 Windows 候选使用独立 Codex 配置与本地 Responses 夹具，验证了真实终端输入、输出、关闭应用后原生续接以及换包续接。`dcd82b8` 的 Windows/macOS GitHub Actions 已通过真实 Codex 同轮追加和重启恢复，以及真实 Claude 受管进程原会话续接。`a6601da` 的双平台打包进一步取得 Windows/macOS 进程树资源、正常退出、sidecar 清理和真实 Claude/Codex PTY 启停证据。桌面面板追加、已登录模型交互、真实手机跨设备审批和签名/公证仍待验收，证据见[本轮交接](handoffs/complete-agentterm-20261225.md)。
 
 `72b3652` 已通过 Windows、前端质量门、Windows 桌面打包及两端 TUI 打包。Windows 原生任务卡通过具体对象授权、候选送审、回执核对和重复提交检查。验收使用现有 agent-memory 审核脚本及临时收件箱。macOS 全量质量门与 DMG 以[本轮交接](handoffs/complete-agentterm-20261225.md)的作业链接为准。
 
 | 领域                  | 状态       | 可观察结果                                                                                                                                                                                                                               |
 | --------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Windows x64 桌面版    | 可用测试版 | 覆盖安装、多 CLI 会话、文件浏览、更新检查、定时任务管理                                                                                                                                                                                  |
-| macOS arm64           | 构建预览   | CI 可构建；签名、公证和真机交互未完成                                                                                                                                                                                                    |
+| macOS arm64           | 可用测试版 | DMG、包内 daemon、WKWebView PDF、进程树资源、正常退出和真实 Claude/Codex PTY 已通过 CI；签名、公证和真机交互未完成                                                                                                                       |
 | CLI 会话              | 已支持     | Claude Code、Codex、Agy 独立 PTY；WebView 重载后恢复标签并管理存活进程                                                                                                                                                                   |
 | 项目文件              | 已支持     | 按需目录树、只读文本预览、刷新、系统资源管理器                                                                                                                                                                                           |
 | 定时任务              | 已支持     | Agent 会话内创建；查看/暂停/立即运行/停止/删除；兼容 rc.7/rc.8 记录                                                                                                                                                                      |
@@ -91,9 +91,11 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 
 ## 唯一下一项
 
-项目文件面板已接入当前聚焦 Agent 的输入区。ACP 填入 `@相对路径`，普通终端填入经路径转义的绝对路径，均需用户手动发送，且请求绑定会话 ID。候选 `f7b504e` 的四项质量门和 Windows/macOS 桌面、双端 TUI 打包已通过 [Actions 52218608284](https://github.com/SophiaData/AgentTerm/actions/runs/52218608284)。
+项目文件面板已接入当前聚焦 Agent 的输入区。ACP 填入 `@相对路径`，普通终端填入经路径转义的绝对路径，均需用户手动发送，且请求绑定会话 ID。候选 `a6601da` 的四项质量门均通过 [Actions 52224386621](https://github.com/SophiaData/AgentTerm/actions/runs/52224386621)，Windows 打包 [52227303433](https://github.com/SophiaData/AgentTerm/actions/runs/52227303433) 和 macOS 打包 [52228011845](https://github.com/SophiaData/AgentTerm/actions/runs/52228011845) 均通过。
 
-完整目标仍未完成。下一项是同一候选的真实桌面面板交互和双平台运行资源预算，随后核对真实跨设备审批、Windows Authenticode、macOS Developer ID/公证。当前签名检查仍为 `NotSigned`，仓库没有配置发布签名项或环境。证据见[完整目标交接](handoffs/complete-agentterm-20261225.md)、[签名条件](release-signing.md)。
+双平台资源与退出证据已经取得。Windows 桌面进程树两次采样为 83.4 MiB/0.281 CPU 秒和 338.9 MiB/1.078 CPU 秒，正常退出后无残留。macOS 桌面进程树两次采样为 97,344 KiB/1.2% CPU 和 97,168 KiB/1.3% CPU，正常退出后 bundled daemon 无残留。真实 macOS Claude/Codex PTY 分别在 1010/448 ms 启动并停止。
+
+完整目标仍未完成。下一项是 Windows/macOS 原生桌面面板点击与真实输入/审批端到端验收，随后核对真实跨设备审批、Windows Authenticode、macOS Developer ID/公证。当前签名检查仍为 `NotSigned`，仓库没有配置发布签名项或环境。证据见[完整目标交接](handoffs/complete-agentterm-20261225.md)、[签名条件](release-signing.md)。
 
 ## 历史入口
 

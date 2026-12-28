@@ -180,3 +180,10 @@
 - `f7b504e` 的 GitHub Actions [质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52217121718)和[双平台打包](https://github.com/SophiaData/AgentTerm/actions/runs/52218608284)均通过，未触发正式发布。
 - 项目文件面板新增“引用到当前 Agent”。请求绑定当前会话 ID和项目路径，ACP 草稿插入 `@相对路径`，普通终端使用现有路径转义后插入绝对路径。连接中等待就绪，退出/错误/路径不匹配不注入，用户仍需手动发送。新增文件面板、ACP 和终端回归，主线程自审已核对调用链、控制字符、重复消费和会话切换边界。
 - 尚未取得真实桌面面板点击、双平台运行资源预算、跨设备审批或签名/公证证据，完整目标保持 active。
+
+## 12-28 | 双平台资源与退出验收
+
+- 候选 `a6601da` 的质量门 [52224386621](https://github.com/SophiaData/AgentTerm/actions/runs/52224386621) 中 changes、frontend、rust-windows 全部通过。macOS hosted runner 曾排队取消一次，未执行步骤，不能作为通过或失败的代码证据。
+- Windows 打包 [52227303433](https://github.com/SophiaData/AgentTerm/actions/runs/52227303433) 通过新增原生探针。窗口实际出现，进程树样本 1 为 3 个进程、83.4 MiB、0.281 CPU 秒，样本 2 为 9 个进程、338.9 MiB、1.078 CPU 秒。设置仅用于 CI 的 `AGENTTERM_NATIVE_ACCEPTANCE_EXIT` 后，正常窗口关闭退出码为 0，2 秒后无残留桌面进程树。bundled mobile HTTPS 验收也通过。
+- macOS 打包 [52228011845](https://github.com/SophiaData/AgentTerm/actions/runs/52228011845) 通过。DMG 内 agentterm/agenttermd 为 arm64，bundled daemon、mobile HTTPS、WKWebView PDF 两页实绘均通过。原生窗口 1631 ms 出现，进程树样本为 97,344/97,168 KiB 和 1.2%/1.3% CPU，正常退出后无 bundled daemon 残留。真实 Claude/Codex PTY 分别在 1010/448 ms 启动并停止。
+- 代码签名、公证、真实桌面面板点击、已登录模型交互和手机跨设备审批仍未取得证据，完整目标保持 active。沉淀：无。
