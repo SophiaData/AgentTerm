@@ -137,3 +137,5 @@
 - 在 Windows/macOS 质量门安装固定版本 Claude Code。探针使用 AgentTerm 的会话历史和续接参数，在临时会话目录执行首轮，退出后重新读取记录，核对原项目和原 UUID，并以原 UUID 启动第二轮。模型侧为本地 Messages 夹具，只在第二轮请求包含第一轮输入时认定恢复成功。
 - Windows 的 ConPTY 在 print 模式首次未退出，关闭输入后以非零状态结束，未到达模型端。探针改用现有受管子进程和 stdin 管道，核对 Claude 的结构化结果及会话 ID。
 - 本轮范围为 CLI 验收代码及质量门，主线程自审。完整测试由 GitHub Actions 执行。该探针使用 Claude 的 print 模式，原生桌面交互和已登录模型实测继续单独验收。
+- `dcd82b8` 的[质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52197598392)四项全部通过。Windows/macOS 日志均按顺序回读 `AT-CLAUDE-FIRST-OK`、`AT-CLAUDE-CONTEXT-RESTORED` 和 AgentTerm 原项目、原 UUID 校验。同轮 Codex 追加、重启恢复及移动 HTTPS 自动检查也通过。
+- [同提交打包](https://github.com/SophiaData/AgentTerm/actions/runs/52198404353)通过 Windows NSIS、Windows npm、macOS ARM64 DMG 和两端 TUI。macOS 打包 runner 观察到原生窗口在 2666 ms 出现，正常退出后 daemon 无残留。真实 Claude 和 Codex PTY 分别在 1039 ms、313 ms 启动，进程组均已停止。
