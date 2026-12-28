@@ -347,8 +347,12 @@ pub fn can_refresh_evidence(relative_path: &str, content: &str) -> bool {
         && decode_refreshable_evidence(relative_path, content).is_ok()
 }
 
-fn decode_refreshable_evidence(relative_path: &str, content: &str) -> Result<QueryEvidence, String> {
-    let evidence: QueryEvidence = serde_json::from_str(content).map_err(|_| "查询证据 JSON 无效")?;
+fn decode_refreshable_evidence(
+    relative_path: &str,
+    content: &str,
+) -> Result<QueryEvidence, String> {
+    let evidence: QueryEvidence =
+        serde_json::from_str(content).map_err(|_| "查询证据 JSON 无效")?;
     let content_digest = hash(content.as_bytes());
     if relative_path != format!("{EVIDENCE_PREFIX}{content_digest}.json")
         || evidence.engine != "maxcompute"
