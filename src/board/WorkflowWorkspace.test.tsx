@@ -397,8 +397,7 @@ describe("WorkflowWorkspace", () => {
     async () => {
       mocks.invoke.mockImplementation(async (command: string) => {
         if (command === "board_snapshot") return board;
-        if (command === "workflow_snapshot")
-          return { revision: 0, graphs: [] };
+        if (command === "workflow_snapshot") return { revision: 0, graphs: [] };
         if (command === "bot_comms_list") return automation;
         if (command === "workflow_resume") {
           return {
@@ -426,8 +425,7 @@ describe("WorkflowWorkspace", () => {
     async () => {
       mocks.invoke.mockImplementation(async (command: string) => {
         if (command === "board_snapshot") return board;
-        if (command === "workflow_snapshot")
-          return { revision: 0, graphs: [] };
+        if (command === "workflow_snapshot") return { revision: 0, graphs: [] };
         if (command === "bot_comms_list") {
           return { ...automation, leases: [windowLease("run-1")] };
         }
