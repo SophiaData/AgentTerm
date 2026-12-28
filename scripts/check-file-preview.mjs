@@ -1,15 +1,8 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { extname, resolve, sep } from "node:path";
-
-const [assets, playwrightDirectory] = process.argv
-  .slice(2)
-  .map((path) => resolve(path));
-const require = createRequire(resolve(playwrightDirectory, "package.json"));
-const { chromium } = require("playwright");
-const tauri = JSON.parse(await readFile("src-tauri/tauri.conf.json", "utf8"));
 
 function makePdf() {
   const page = (contents) =>
@@ -43,6 +36,17 @@ function makePdf() {
     "\n%%EOF\n";
   return Buffer.from(pdf, "ascii");
 }
+
+const [input, output] = process.argv.slice(2);
+if (input === "--fixture") {
+  await writeFile(output, makePdf(), { flag: "wx" });
+  process.exit(0);
+}
+
+const assets = resolve(input);
+const require = createRequire(resolve(output, "package.json"));
+const { chromium } = require("playwright");
+const tauri = JSON.parse(await readFile("src-tauri/tauri.conf.json", "utf8"));
 
 const types = {
   ".css": "text/css",

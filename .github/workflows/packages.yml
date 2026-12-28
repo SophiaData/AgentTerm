@@ -115,6 +115,10 @@ jobs:
           done
           export AGENTTERM_DAEMON_DATA_DIR
           python3 scripts/check-mobile-https.py "$daemon" "$app/Contents/Resources/mobile-assets" --bundled
+          preview=$(mktemp -d "$RUNNER_TEMP/agentterm-preview.XXXXXX")
+          node scripts/check-file-preview.mjs --fixture "$preview/two-pages.pdf"
+          swiftc -parse-as-library scripts/check-file-preview-macos.swift -o "$preview/check-preview"
+          "$preview/check-preview" "$app/Contents/Resources/mobile-assets" "$preview/two-pages.pdf" src-tauri/tauri.conf.json
           AGENTTERM_DAEMON_DATA_DIR=$(mktemp -d "$RUNNER_TEMP/agentterm-smoke.XXXXXX")
           "$daemon" &
           child=$!

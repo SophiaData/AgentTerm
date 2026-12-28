@@ -147,6 +147,7 @@
 - `0dcdf2f` 的[前端作业](https://github.com/SophiaData/AgentTerm/actions/runs/52202048117/job/161425900954)在 Chromium 中加载构建产物的 PDF worker，逐像素核对两页颜色、来回翻页和关闭后终止。文件 IPC 使用合成夹具。Windows/macOS 桌面打包见[同提交作业](https://github.com/SophiaData/AgentTerm/actions/runs/52202261496)。
 - 启动页选中项目即可打开项目文件面板，继续共用会话内入口和同一套只读绑定。浏览器回归现在从启动页复跑，原生桌面验收仍待取证。
 - Windows 便携包的[打包作业](https://github.com/SophiaData/AgentTerm/actions/runs/52203036251/job/161429032191)对应提交 286551e。包 SHA-256 为 F246341FF5B03FDBB69996A5EDE16002437759A6DE4FD3980E9FBFD94BDE5058。原生窗口通过项目入口、Markdown 正文、PDF 第 1→2→1 页和关闭回读，候选和同包 daemon 均无进程残留。Chromium 的像素与 worker 清理证据见[前端作业](https://github.com/SophiaData/AgentTerm/actions/runs/52202853157)。
+- 同版 macOS DMG 已验证包内 ARM64 主程序和 daemon。原生窗口 2989 ms 出现，退出后同包 daemon 无残留，真实 Claude/Codex PTY 启停分别为 1029/378 ms。TUI 首次因 ARM64 runner 容量取消并已重试。新增 WKWebView 探针从挂载的 DMG 读取前端资源，使用合成文件 IPC，核对两页画面像素和 worker 清理，等待新打包作业执行。[macOS 桌面作业](https://github.com/SophiaData/AgentTerm/actions/runs/52203036251/job/161429031110)
 
 ## 12-28 | Claude 交互式终端续接
 
