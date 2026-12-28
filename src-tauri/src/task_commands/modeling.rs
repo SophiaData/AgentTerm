@@ -17,6 +17,94 @@ pub struct ModelingInput {
     schedule: String,
     source_filter: String,
     fields: Vec<FieldMapping>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    migration: Option<MigrationPlan>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MigrationPlan {
+    current_node: String,
+    candidate_node: String,
+    window_start: String,
+    window_end: String,
+    batch: String,
+    reconciliation: String,
+    cutover: String,
+    rollback: String,
+    owner: String,
+}
+
+impl MigrationPlan {
+    fn validate(&self) -> Result<(), String> {
+        let fields = [
+            &self.current_node,
+            &self.candidate_node,
+            &self.batch,
+            &self.reconciliation,
+            &self.cutover,
+            &self.rollback,
+            &self.owner,
+        ];
+        if fields.iter().any(|value| !draft_text(value, 512))
+            || self
+                .current_node
+                .trim()
+                .eq_ignore_ascii_case(self.candidate_node.trim())
+        {
+            return Err("请区分新旧节点，并填写批次、对账、切换、回滚与负责人".into());
+        }
+        let date = |value: &str| {
+            let parsed = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+                .map_err(|_| "回填日期无效".to_string())?;
+            if parsed.to_string() != value || value.len() != 10 {
+                return Err("回填日期须为 YYYY-MM-DD".to_string());
+            }
+            Ok(parsed)
+        };
+        if date(&self.window_start)? >= date(&self.window_end)? {
+            return Err("回填起始日必须早于结束日".into());
+        }
+        Ok(())
+    }
+
+    fn render(&self, model: &ModelingInput, manifest: &str) -> String {
+        let replay = if model.engine == "maxcompute" {
+            "逐日确认静态分区与回填日相符，只核对本批分区，禁止扩大覆盖范围。"
+        } else {
+            "草稿使用追加写入。先按主键核实已有记录和冲突策略，结果未知时禁止重跑。"
+        };
+        format!(
+            "# 存量迁移方案 · 本地草稿\n\n待独立复核及对象授权，尚未执行。\n\n\
+             - 引擎：{} · 来源：{} · 目标：{}\n\
+             - 旧节点：{} · 候选节点：{} · 回滚负责人：{}\n\
+             - 数据粒度：{} · 主键：{}\n\n\
+             ## 回填与对账\n\n\
+             1. 保存旧脚本版本、依赖、消费者、调度和上次成功水位。原节点继续供数。\n\
+             2. 按 [{}, {}) 分批回填候选。分批策略：{}。{replay}\n\
+             3. 固定同一水位，核对双向缺失、主键重复、空值、行数与业务指标。通过条件：{}。逐批留存实例、范围、差异与复核结论。\n\n\
+             ## 切换\n\n\
+             仅在取得精确对象、范围、动作和当前版本授权后操作。切换条件与窗口：{}。\n\
+             冻结旧写入、追平尾差并复核后切换消费者；回读节点版本，核对首周期实例与业务指标。\n\n\
+             ## 回滚\n\n\
+             触发条件与恢复点：{}。停止后续批次，查清在途实例，取得回滚授权后恢复原消费者、版本、调度与水位。核对缺口、补数结果与对账记录。\n\n\
+             ## 任务与产物绑定\n\n{manifest}\n",
+            model.engine,
+            model.source_table,
+            model.target_table,
+            self.current_node,
+            self.candidate_node,
+            self.owner,
+            model.grain,
+            model.key_columns.join(", "),
+            self.window_start,
+            self.window_end,
+            self.batch,
+            self.reconciliation,
+            self.cutover,
+            self.rollback,
+        )
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -100,6 +188,9 @@ fn quoted_csv(value: &str) -> String {
 
 impl ModelingInput {
     fn validate(&self) -> Result<(), String> {
+        if let Some(migration) = &self.migration {
+            migration.validate()?;
+        }
         if !matches!(self.engine.as_str(), "hologres" | "maxcompute")
             || !table_name(&self.source_table)
             || !table_name(&self.target_table)
@@ -284,15 +375,37 @@ impl ModelingInput {
         }
         let receipt =
             serde_json::to_string_pretty(&root_receipt).map_err(|error| error.to_string())?;
-        for (suffix, label, content) in [
+        let parts = [
             ("fields.csv", "建模字段清单", fields),
             ("schedule.md", "建模调度计划", schedule),
             ("ddl.sql", "建模 DDL 草稿", ddl),
             ("dml.sql", "建模 DML 草稿", self.dml()),
             ("roots.json", "建模词根校验", receipt),
             ("design.md", "建模设计草稿", design),
-        ] {
-            store.write_text_artifact(&format!("{prefix}-{suffix}"), label, &content)?;
+        ];
+        let plan = store.snapshot()?.plan;
+        let mut manifest = format!(
+            "- 任务 {} · 代次 {} · 建模版本 {version}\n",
+            plan.task_id, plan.generation
+        );
+        for (suffix, label, content) in parts {
+            let path = format!("{prefix}-{suffix}");
+            let digest = format!("{:x}", Sha256::digest(content.as_bytes()));
+            let document = store.write_text_artifact(&path, label, &content)?;
+            let artifact = document
+                .artifacts
+                .iter()
+                .find(|item| item.relative_path == path && item.sha256 == digest)
+                .ok_or("文件内容发生变化，无法登记方案")?;
+            manifest.push_str(&format!("- {path} · v{} · {digest}\n", artifact.version));
+        }
+        if let Some(migration) = &self.migration {
+            let content = migration.render(self, &manifest);
+            store.write_text_artifact(
+                &format!("{prefix}-migration.md"),
+                "迁移、切换与回滚方案",
+                &content,
+            )?;
         }
         Ok(())
     }
@@ -318,6 +431,34 @@ mod tests {
                 {"name":"order_amt","sourceColumn":"order_amt","dataType":"NUMERIC","nullable":true,"description":"订单金额"}
             ]
         })).unwrap()
+    }
+
+    #[test]
+    fn migration_checks_window_and_separates_draft_from_execution() {
+        let mut model = input();
+        let mut migration: MigrationPlan = serde_json::from_value(json!({
+            "currentNode":"daily_old", "candidateNode":"daily_new",
+            "windowStart":"2026-03-01", "windowEnd":"2026-04-01",
+            "batch":"按日", "reconciliation":"差异为零", "cutover":"次日零时",
+            "rollback":"任一主键缺失时恢复旧节点", "owner":"值班人"
+        }))
+        .unwrap();
+        assert!(migration.validate().is_ok());
+        let plan = migration.render(&model, "binding");
+        assert!(plan.contains("[2026-03-01, 2026-04-01)"));
+        assert!(plan.contains("尚未执行") && plan.contains("binding"));
+        assert!(plan.contains("追加写入"));
+        model.engine = "maxcompute".into();
+        assert!(migration.render(&model, "binding").contains("静态分区"));
+        migration.window_end = migration.window_start.clone();
+        assert!(migration.validate().is_err());
+        migration.window_end = "2026-02-30".into();
+        assert!(migration.validate().is_err());
+        migration.window_end = "2026-03-31".into();
+        migration.candidate_node = "DAILY_OLD".into();
+        assert!(migration.validate().is_err());
+        model.migration = Some(migration);
+        assert!(model.validate().is_err());
     }
 
     #[test]

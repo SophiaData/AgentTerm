@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新于 2026-12-28。候选 PR #177 已冻结，后续能力按独立分支、PR 和 GitHub Actions 验收推进。当前任务为[并行组和原生桌面验收](handoffs/task-parallel-worktrees-20261228.md)。
+> 更新于 2026-12-28。候选 PR #177 已冻结，后续能力按独立分支、PR 和 GitHub Actions 验收推进。当前任务为[存量迁移规划](handoffs/task-migration-plan-20261228.md)。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -83,7 +83,7 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 
 ## 唯一下一项
 
-验证并行组的两项分工、恢复、双 SHA 放行和 Windows 原生桌面。macOS 测试暂停，签名与公证仍待验。
+验证存量迁移、切换与回滚方案和草稿版本绑定，通过后合入 main。macOS 测试暂停，签名与公证仍待验。
 
 ## 历史入口
 
@@ -104,4 +104,5 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 9. **文件与图片/PDF/Markdown 产物预览**。对应 [PR #186](https://github.com/SophiaData/AgentTerm/pull/186)，已合入 main（06c1a3a）。[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52319974141) 验证 Windows 回归、打包前端 PDF 分页和 worker 清理。macOS 及原生安装验证待补。
 10. **看板优先级、负责人和任务依赖**。对应 [PR #187](https://github.com/SophiaData/AgentTerm/pull/187)，已合入 main（78a7c84）。[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52323872377) 验证迁移、编辑、循环及跨项目拒绝，以及入队和派发的前置门禁。
 11. **移动审批、远程运行和外部授权回执**。对应 [PR #188](https://github.com/SophiaData/AgentTerm/pull/188)，已合入 main（3fc59cf）。[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52326183948) 验证双进程 HTTPS、移动审批回执、一次性启动、撤销及断连核实。实际移动设备、外部业务回执及 macOS 待验。
-12. **Windows/macOS 原生验收、签名/公证和并行组交付**。对应 [PR #189](https://github.com/SophiaData/AgentTerm/pull/189)，已合入 main（2427bbf）。[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52329192383) 验证双 Worktree 原子准入、重启恢复、双 SHA 放行与租约释放。真实并行 CLI 和 Windows 文件引用探针正在补验。macOS 暂缓，签名与公证缺少配置。
+12. **Windows/macOS 原生验收、签名/公证和并行组交付**。对应 [PR #189](https://github.com/SophiaData/AgentTerm/pull/189) 和 [PR #190](https://github.com/SophiaData/AgentTerm/pull/190)，均已合入。Windows 通过真实 CLI 回环并行、双 SHA 放行、NSIS 原生启动与清理、Claude 文件引用及随包移动 HTTPS 验收。macOS 暂缓，已登录模型和签名公证待验。[CLI 检查](https://github.com/SophiaData/AgentTerm/actions/runs/52331933745) · [Windows 打包](https://github.com/SophiaData/AgentTerm/actions/runs/52331950512)
+13. **存量迁移、切换与回滚方案**。基线为 main（c261521）。生成包含回填窗口、对账门槛、切换条件、回滚责任人和草稿摘要的本地方案，待 Actions 验收。
