@@ -70,12 +70,27 @@ export type WorktreeLease = {
   expiresAt: number;
 };
 
+export type RunUsageSummary = {
+  runId: string;
+  attempts: number;
+  reportedAttempts: number;
+  missingAttempts: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number | null;
+  coderInputTokens: number;
+  coderOutputTokens: number;
+  reviewerInputTokens: number;
+  reviewerOutputTokens: number;
+};
+
 export type BotCommsSnapshot = {
   revision: number;
   seq: number;
   comms: BotComm[];
   policies: BotCommPolicy[];
   runs: WorkflowRun[];
+  runUsage?: RunUsageSummary[];
   runsTruncated?: boolean;
   /** Worktree leases currently held; older daemons omit this array. */
   leases?: WorktreeLease[];

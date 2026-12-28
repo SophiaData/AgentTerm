@@ -77,6 +77,22 @@ pub(crate) fn create_automation_schema(connection: &Connection) -> Result<(), Re
             coder_cli TEXT,
             reviewer_cli TEXT
         );
+        CREATE TABLE IF NOT EXISTS workflow_usage_attempts (
+            attempt_id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL REFERENCES workflow_runs(id),
+            loop_index INTEGER NOT NULL,
+            lease_epoch INTEGER NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('CODER', 'REVIEWER_SNAPSHOT')),
+            cli TEXT,
+            pid INTEGER NOT NULL,
+            process_started_at INTEGER,
+            recorded_at INTEGER NOT NULL,
+            finished INTEGER NOT NULL DEFAULT 0 CHECK(finished IN (0, 1)),
+            input_tokens INTEGER,
+            output_tokens INTEGER,
+            cached_input_tokens INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS workflow_usage_run_idx ON workflow_usage_attempts(run_id);
         CREATE TABLE IF NOT EXISTS workflow_verification_commands (
             run_id TEXT PRIMARY KEY REFERENCES workflow_runs(id),
             argv_json TEXT NOT NULL

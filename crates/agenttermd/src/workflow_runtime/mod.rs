@@ -31,6 +31,7 @@ pub(crate) use checkpoint::verify_snapshot;
 mod driver;
 mod rate_limit;
 mod review;
+mod usage;
 mod verification;
 mod worker;
 
@@ -39,6 +40,8 @@ use checkpoint::{coder_checkpoint, git_text, reviewer_snapshot, short_hash};
 use driver::*;
 use rate_limit::*;
 use review::*;
+pub(crate) use usage::CliOutput;
+use usage::{collect_output, finish_usage, register_usage};
 use verification::run_project_check;
 use worker::*;
 
@@ -154,7 +157,7 @@ pub(crate) fn start_coder_run(
         max_wall_secs: run.max_wall_secs,
         initial_instruction: initial_instruction.map(str::to_owned),
     };
-    let spawned = spawn_coder(
+    let mut spawned = spawn_coder(
         &context,
         context.loop_index,
         context.lease_epoch,
@@ -176,6 +179,13 @@ pub(crate) fn start_coder_run(
         let _ = fs::remove_file(&spawned.stderr_path);
         return Err(error);
     }
+    register_usage(
+        &context,
+        &mut spawned.child,
+        context.loop_index,
+        context.lease_epoch,
+        false,
+    );
     let key = worker_key(
         &context,
         context.loop_index,

@@ -362,12 +362,14 @@ impl SqliteBoardRepository {
             .optional()?
             .unwrap_or(0)
             .max(0) as u64;
+        let run_usage = super::usage::summaries(&connection, &runs)?;
         Ok(BotCommsSnapshot {
             revision,
             seq: 0,
             comms,
             policies,
             runs,
+            run_usage,
             runs_truncated,
             leases,
         })

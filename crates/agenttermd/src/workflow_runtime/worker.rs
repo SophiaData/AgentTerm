@@ -131,7 +131,8 @@ pub(super) fn spawn_coder(
     let spawn = || {
         let input = stdin_prompt.as_deref().map(str::as_bytes);
         let mut child = ManagedChild::spawn_with_input(&mut command, input)?;
-        child.drain_stdout(classify_cli_stream)?;
+        let cli = context.coder_cli;
+        child.drain_stdout(move |stream| collect_output(stream, cli, false))?;
         Ok::<_, std::io::Error>(SpawnedWorker {
             child,
             stderr_path: stderr_path.clone(),
@@ -210,11 +211,21 @@ pub(super) fn spawn_reviewer(
     if is_unattended_issue(&context.issue_id) {
         apply_unattended_env_sanitization(&mut command);
     }
-    command
-        .stdout(Stdio::from(output))
-        .stderr(Stdio::from(stderr));
-    ManagedChild::spawn_with_input(&mut command, stdin_prompt.as_deref().map(str::as_bytes))
-        .map_err(|error| error.to_string())
+    if context.reviewer_cli.is_some() {
+        command.stdout(Stdio::piped());
+    } else {
+        command.stdout(Stdio::from(output));
+    }
+    command.stderr(Stdio::from(stderr));
+    let mut child =
+        ManagedChild::spawn_with_input(&mut command, stdin_prompt.as_deref().map(str::as_bytes))
+            .map_err(|error| error.to_string())?;
+    if let Some(cli) = context.reviewer_cli {
+        child
+            .drain_stdout(move |stream| collect_output(stream, Some(cli), true))
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(child)
 }
 
 pub(super) fn role_command(
@@ -256,6 +267,15 @@ pub(super) fn role_command(
     let stdin_prompt =
         (selected.is_some() || resolved.batch_wrapper || configured_cmd).then(|| prompt.to_owned());
     command.args(args);
+    match selected {
+        Some(ManagedCli::Codex) => {
+            command.arg("--json");
+        }
+        Some(ManagedCli::Claude) => {
+            command.arg("--output-format").arg("json");
+        }
+        None => {}
+    }
     // Codex documents '-' as the stdin prompt argument. Claude print mode
     // consumes stdin when no prompt argument is supplied.
     if selected == Some(ManagedCli::Codex) {
@@ -353,8 +373,6 @@ pub(super) fn managed_cli_args(cli: ManagedCli, read_only: bool) -> Vec<String> 
         ManagedCli::Claude => {
             let mut args = vec![
                 "-p".into(),
-                "--output-format".into(),
-                "text".into(),
                 "--no-session-persistence".into(),
                 "--strict-mcp-config".into(),
                 "--mcp-config".into(),

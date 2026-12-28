@@ -82,11 +82,11 @@ pub(super) fn drive_run(
             }
         };
         drop(gate.take());
-        let output_category = if status.success() {
-            None
-        } else {
-            child.lock().ok().and_then(|mut c| c.take_diagnostic())
-        };
+        let output_category = child
+            .lock()
+            .ok()
+            .map(|mut c| finish_usage(&context.service, &mut c))
+            .and_then(|output| output.category);
         drop(child);
         // The run may have been paused while keeping this lease epoch alive
         // (WORKER_TERMINATION_FAILED). Stop driving before any rate-limit
@@ -186,7 +186,7 @@ pub(super) fn drive_run(
                     None,
                     retry_instruction,
                 ) {
-                    Ok(spawned) => {
+                    Ok(mut spawned) => {
                         if let Err(error) = context.service.attach_lease_child(
                             context.worktree_id.clone(),
                             context.run_id.clone(),
@@ -201,6 +201,13 @@ pub(super) fn drive_run(
                             pause(&context, lease_epoch, "LEASE_ATTACH_FAILED");
                             return;
                         }
+                        register_usage(
+                            &context,
+                            &mut spawned.child,
+                            loop_index,
+                            lease_epoch,
+                            false,
+                        );
                         stderr_path = spawned.stderr_path;
                         gate = spawned.gate;
                         child = Arc::new(Mutex::new(spawned.child));
@@ -339,7 +346,7 @@ pub(super) fn drive_run(
                 return;
             }
         };
-        let next_child = next.child;
+        let mut next_child = next.child;
         stderr_path = next.stderr_path;
         gate = next.gate;
         if let Err(error) = context.service.attach_lease_child(
@@ -354,6 +361,7 @@ pub(super) fn drive_run(
             eprintln!("AgentTerm workflow lease attachment failed: {}", error.code);
             return;
         }
+        register_usage(&context, &mut next_child, loop_index, lease_epoch, false);
         child = Arc::new(Mutex::new(next_child));
         context.service.register_worker(
             worker_key(&context, loop_index, lease_epoch, WorkerRole::Coder),
@@ -415,7 +423,7 @@ fn run_reviewer_loop(
             reviewer_stderr_path(&context.run_id, loop_index, lease_epoch, repair_attempts)?;
         artifacts.outputs.push(output_path.clone());
         artifacts.stderr.push(stderr_path.clone());
-        let child = spawn_reviewer(
+        let mut child = spawn_reviewer(
             context,
             &snapshot,
             &output_path,
@@ -433,6 +441,7 @@ fn run_reviewer_loop(
         ) {
             return Err(error.code);
         }
+        register_usage(context, &mut child, loop_index, lease_epoch, true);
         let key = worker_key(context, loop_index, lease_epoch, WorkerRole::Reviewer);
         let child = Arc::new(Mutex::new(child));
         context
@@ -452,6 +461,11 @@ fn run_reviewer_loop(
             WorkerWait::TimedOut => return Err("MAX_WALL_SECS".into()),
             WorkerWait::ApprovalRequested => return Err("APPROVAL_REQUESTED".into()),
         };
+        let cli_output = child
+            .lock()
+            .ok()
+            .map(|mut c| finish_usage(&context.service, &mut c))
+            .unwrap_or_default();
         drop(child);
         let stderr = read_bounded_tail(&stderr_path, DIAGNOSTIC_LIMIT).unwrap_or_default();
         let output = read_bounded_tail(&output_path, REVIEW_OUTPUT_LIMIT);
@@ -460,7 +474,9 @@ fn run_reviewer_loop(
         } else {
             let mut category = classify_cli_error(&stderr);
             if category == "CLI_NONZERO_EXIT" {
-                category = classify_cli_error(output.as_deref().unwrap_or_default());
+                category = cli_output
+                    .category
+                    .unwrap_or_else(|| classify_cli_error(output.as_deref().unwrap_or_default()));
             }
             format!("exit={}; {category}", status.code().unwrap_or(-1))
         };
@@ -524,7 +540,11 @@ fn run_reviewer_loop(
             }
         }
         let parsed = if status.success() {
-            parse_review_envelope(&output?)
+            if context.reviewer_cli.is_some() {
+                cli_output.review.ok_or(())
+            } else {
+                parse_review_envelope(&output?)
+            }
         } else {
             Err(())
         };

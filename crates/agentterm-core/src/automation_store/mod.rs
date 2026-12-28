@@ -20,6 +20,7 @@ mod runtime;
 mod schema;
 #[cfg(test)]
 mod tests;
+mod usage;
 mod workflow_results;
 mod workflow_runs;
 

@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新于 2026-12-28。PR #177 已合入，能力按独立分支、PR 和 GitHub Actions 验收推进。当前任务为[运行态资源采样](handoffs/task-runtime-resource-20261228.md)。
+> 更新于 2026-12-28。PR #177 已合入，能力按独立分支、PR 和 GitHub Actions 验收推进。当前任务为[受管 CLI 用量统计](handoffs/task-run-token-usage-20261228.md)。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -83,7 +83,7 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 
 ## 唯一下一项
 
-验收运行态面板的工作台、CLI 会话和受管 Worker CPU/驻留内存采样。macOS 测试暂停，签名与公证仍待验。
+验收受管 CLI 的结构化 Token 回执、按运行归集及未知用量显示。macOS 测试暂停，签名与公证仍待验。
 
 ## 历史入口
 
@@ -111,4 +111,5 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 16. **知识候选送审**。对应 [PR #194](https://github.com/SophiaData/AgentTerm/pull/194)，已合入 main（0a77878）。[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52341110645) 验证版本绑定、收件箱回执和重放保护。真实库送审与 macOS 待验。
 17. **历史候选收口**。对应 [PR #177](https://github.com/SophiaData/AgentTerm/pull/177)，已合入 main（3ba4922）。[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52346712837) 的前端与 Windows 检查通过，补回独立审查路径、计划交接、旧审批证据及恢复处理。
 18. **Git 事件自动化**。绑定具体看板任务，启用时记录仓库 HEAD，后续观察变化持久化一次调度身份，并按原 issue 核实未知派发。已合入 [PR #195](https://github.com/SophiaData/AgentTerm/pull/195)（5f3f66d），[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52351532186) 前端与 Windows 通过。
-19. **运行态资源采样**。按已登记进程身份核对桌面、daemon、会话和 Worker 的驻留内存与 CPU 时间差值，面板关闭后停止采样。待 Actions 验收。
+19. **运行态资源采样**。按已登记进程身份核对桌面、daemon、会话和 Worker 的驻留内存与 CPU 时间差值，面板关闭后停止采样。已合入 [PR #196](https://github.com/SophiaData/AgentTerm/pull/196)（e6e4e4d），[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52356356349) 的 Windows 真实进程与前端回归通过。
+20. **受管 CLI 用量统计**。读取 Codex 与 Claude 结构化结束回执，按运行和角色汇总已报告 Token、缓存读取及缺失回执。待 Actions 验收。

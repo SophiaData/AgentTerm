@@ -348,6 +348,31 @@ impl BoardService {
         )
     }
 
+    pub(crate) fn begin_run_usage(
+        &self,
+        attempt: agentterm_core::automation::RunUsageAttempt,
+    ) -> Result<(), RpcError> {
+        self.execute(
+            None,
+            ChangeKind::Workflow,
+            |_| Vec::new(),
+            move |repository| repository.begin_run_usage(&attempt),
+        )
+    }
+
+    pub(crate) fn finish_run_usage(
+        &self,
+        attempt_id: String,
+        usage: Option<agentterm_core::automation::CliTokenUsage>,
+    ) -> Result<(), RpcError> {
+        self.execute(
+            None,
+            ChangeKind::Workflow,
+            |_| Vec::new(),
+            move |repository| repository.finish_run_usage(&attempt_id, usage),
+        )
+    }
+
     pub(crate) fn detach_lease_child(
         &self,
         worktree_id: String,
