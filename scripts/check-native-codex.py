@@ -259,6 +259,128 @@ class ClaudeMessagesFixture(BaseHTTPRequestHandler):
         return [{"type": "text", "text": content}] if isinstance(content, str) else content
 
 
+class ManagedCoderFixture(ClaudeMessagesFixture):
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if self.path.split("?", 1)[0] != "/v1/messages" or not 0 < length <= 2_000_000:
+            self.send_error(400)
+            return
+        request = json.loads(self.rfile.read(length))
+        history = [block for message in request["messages"] for block in self.text_blocks(message["content"])]
+        if not any("agentterm-managed-delivery" in block.get("text", "") for block in history):
+            self.send_error(400)
+            return
+        if any(block.get("tool_use_id") == "toolu_fixture_write" for block in history):
+            self.server.tool_completed.set()
+            block = {"type": "text", "text": ""}
+            delta = {"type": "text_delta", "text": "Wrote result.txt."}
+            stop = "end_turn"
+        else:
+            if not any(tool.get("name") == "Write" for tool in request.get("tools", [])):
+                self.send_error(400)
+                return
+            block = {"type": "tool_use", "id": "toolu_fixture_write", "name": "Write", "input": {}}
+            delta = {"type": "input_json_delta", "partial_json": json.dumps({
+                "file_path": "result.txt", "content": "agentterm-managed-delivery\n",
+            })}
+            stop = "tool_use"
+        usage = {"input_tokens": 1, "output_tokens": 1}
+        message = {
+            "id": "msg_fixture_" + stop, "type": "message", "role": "assistant", "model": request["model"],
+            "content": [], "stop_reason": None, "stop_sequence": None, "usage": usage,
+        }
+        events = [
+            {"type": "message_start", "message": message},
+            {"type": "content_block_start", "index": 0, "content_block": block},
+            {"type": "content_block_delta", "index": 0, "delta": delta},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None}, "usage": usage},
+            {"type": "message_stop"},
+        ]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for event in events:
+            self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+
+
+class ManagedReviewerFixture(ResponsesFixture):
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if self.path != "/v1/responses" or not 0 < length <= 2_000_000:
+            self.send_error(400)
+            return
+        messages = input_text(json.loads(self.rfile.read(length)))
+        passed = any(
+            "read-only Reviewer" in text and "project_check=exit=0" in text
+            and "Complete tracked diff" in text and "+agentterm-managed-delivery" in text
+            for text in messages
+        )
+        if passed:
+            self.server.evidence_seen.set()
+        reply = json.dumps({"decision": "APPROVE" if passed else "BLOCKED_NEEDS_HUMAN",
+                            "summary": "Verified fixture line and bound script evidence" if passed else "Missing evidence"})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        self.write_response(reply)
+
+
+def check_managed_delivery(codex, claude):
+    with tempfile.TemporaryDirectory(prefix="at-delivery-", dir=os.getenv("RUNNER_TEMP")) as temporary:
+        root = Path(temporary).resolve()
+        home, codex_home, claude_home = (root / name for name in ("home", "codex", "claude"))
+        for path in (home, codex_home, claude_home):
+            path.mkdir(mode=0o700)
+        with ThreadingHTTPServer(("127.0.0.1", 0), ManagedCoderFixture) as coder, \
+                ThreadingHTTPServer(("127.0.0.1", 0), ManagedReviewerFixture) as reviewer:
+            coder.tool_completed, reviewer.evidence_seen = Event(), Event()
+            (codex_home / "config.toml").write_text(f'''model = "agentterm-probe"
+model_provider = "agentterm_fixture"
+approval_policy = "never"
+sandbox_mode = "read-only"
+web_search = "disabled"
+[features]
+plugins = false
+apps = false
+[model_providers.agentterm_fixture]
+name = "AgentTerm loopback fixture"
+base_url = "http://127.0.0.1:{reviewer.server_port}/v1"
+wire_api = "responses"
+request_max_retries = 0
+stream_max_retries = 0
+''', encoding="utf-8")
+            threads = [Thread(target=server.serve_forever) for server in (coder, reviewer)]
+            for thread in threads:
+                thread.start()
+            try:
+                env = {key: value for key, value in os.environ.items()
+                       if not key.startswith(("ANTHROPIC_", "CLAUDE_CODE_", "OPENAI_", "CODEX_")) and key != "CLAUDECODE"}
+                env.update(HOME=str(home), USERPROFILE=str(home), CODEX_HOME=str(codex_home),
+                           CLAUDE_CONFIG_DIR=str(claude_home), ANTHROPIC_BASE_URL=f"http://127.0.0.1:{coder.server_port}",
+                           ANTHROPIC_API_KEY="agentterm-loopback-fixture", DISABLE_AUTOUPDATER="1",
+                           DISABLE_TELEMETRY="1", DISABLE_ERROR_REPORTING="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+                           NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost",
+                           PATH=os.pathsep.join((str(codex.parent), str(claude.parent), os.environ["PATH"])),
+                           AGENTTERM_DAEMON_DATA_DIR=str(root / "data"), AGENTTERM_DELIVERY_PROBE_ROOT=str(root))
+                compiled = subprocess.run(
+                    ["cargo", "test", "-p", "agenttermd", "--lib", "--no-run", "--message-format=json"],
+                    check=True, stdout=subprocess.PIPE, text=True, encoding="utf-8", timeout=210,
+                )
+                artifacts = [json.loads(line) for line in compiled.stdout.splitlines()]
+                (binary,) = (item["executable"] for item in artifacts if item.get("reason") == "compiler-artifact"
+                             and item["target"]["name"] == "agenttermd" and item["profile"]["test"] and item.get("executable"))
+                run_probe([binary, "workflow_runtime::tests::native_delivery::native_managed_delivery",
+                           "--exact", "--ignored", "--nocapture"], env, "native managed delivery", timeout=100)
+                if not coder.tool_completed.is_set() or not reviewer.evidence_seen.is_set():
+                    raise RuntimeError("Managed roles did not produce the expected file and review evidence")
+            finally:
+                for server in (coder, reviewer):
+                    server.shutdown()
+                for thread in threads:
+                    thread.join()
+
+
 def check_claude(binary, probe_binary, interactive=False):
     with tempfile.TemporaryDirectory(prefix="at-claude-", dir=os.getenv("RUNNER_TEMP")) as temporary:
         root = Path(temporary).resolve()
@@ -315,6 +437,7 @@ def main():
     check_codex(Path(sys.argv[1]).resolve(strict=True), probe)
     check_claude(Path(sys.argv[2]).resolve(strict=True), probe)
     check_claude(Path(sys.argv[2]).resolve(strict=True), probe, interactive=True)
+    check_managed_delivery(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve(strict=True))
 
 
 if __name__ == "__main__":
