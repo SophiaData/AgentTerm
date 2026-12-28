@@ -137,9 +137,13 @@ impl BoardService {
     }
 
     pub fn resume_workflow(&self, run_id: String) -> Result<WorkflowDispatchResult, RpcError> {
-        let snapshot = self.snapshot()?;
-        let run = snapshot
-            .runs
+        let runs = self
+            .list_bot_comms(BotCommsQuery {
+                run_id: Some(run_id.clone()),
+                ..BotCommsQuery::default()
+            })?
+            .runs;
+        let run = runs
             .iter()
             .find(|run| run.id == run_id)
             .cloned()
@@ -148,6 +152,7 @@ impl BoardService {
             .worktree_id
             .clone()
             .ok_or_else(|| protocol::error("INVALID_STATE", "运行缺少 Worktree", false))?;
+        let snapshot = self.snapshot()?;
         let worktree = snapshot
             .worktrees
             .iter()
