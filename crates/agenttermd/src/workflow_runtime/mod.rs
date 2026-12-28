@@ -27,7 +27,7 @@ use crate::rpc::{BoardService, WorkerKey, WorkerRole};
 
 mod approval_gate;
 mod checkpoint;
-pub(crate) use checkpoint::verify_snapshot;
+pub(crate) use checkpoint::{verify_resume_worktree, verify_snapshot};
 mod driver;
 mod rate_limit;
 mod review;

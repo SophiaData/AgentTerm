@@ -743,6 +743,19 @@ pub fn workflow_pause(
 }
 
 #[tauri::command(async)]
+pub fn workflow_resume(
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+    run_id: String,
+) -> Result<WorkflowDispatchResult, String> {
+    ensure_run_project(&projects, &run_id)?;
+    automation_call(
+        agentterm_core::protocol::WORKFLOW_RESUME,
+        serde_json::json!({ "runId": run_id }),
+        "WorkflowDispatch",
+    )
+}
+
+#[tauri::command(async)]
 pub fn runtime_status() -> Result<RuntimeStatus, String> {
     automation_call(
         agentterm_core::protocol::RUNTIME_STATUS,

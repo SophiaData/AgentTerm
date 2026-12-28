@@ -59,6 +59,10 @@ const WorkflowRunRow = memo(function WorkflowRunRow({
   leaseRetryBusy,
   leaseRetryError,
   onRetryReleaseLease,
+  resumeDisabled,
+  resumeBusy,
+  resumeError,
+  onResume,
 }: {
   run: WorkflowRun;
   usage?: RunUsageSummary;
@@ -71,6 +75,10 @@ const WorkflowRunRow = memo(function WorkflowRunRow({
     run: WorkflowRun,
     lease: WorktreeLease,
   ) => void | Promise<void>;
+  resumeDisabled?: boolean;
+  resumeBusy?: boolean;
+  resumeError?: string | null;
+  onResume?: (run: WorkflowRun) => void | Promise<void>;
 }) {
   const hint = failureHint(run, comms ?? []);
   const blocked = run.pauseReason === "BLOCKED_NEEDS_HUMAN";
@@ -137,6 +145,24 @@ const WorkflowRunRow = memo(function WorkflowRunRow({
       </div>
       {run.pauseReason ? <p>暂停原因：{run.pauseReason}</p> : null}
       {hint ? <p>{hint}</p> : null}
+      {run.status === "PAUSED" || run.status === "INTERRUPTED" ? (
+        <div className="workflow-resume-actions">
+          {resumeError ? (
+            <p className="at-inline-error" role="alert">
+              恢复失败：{resumeError}
+            </p>
+          ) : null}
+          <button
+            type="button"
+            className="at-subtle-button"
+            aria-label="核对版本并恢复运行"
+            disabled={resumeDisabled || retainedLease !== undefined}
+            onClick={() => onResume?.(run)}
+          >
+            {resumeBusy ? "核对并恢复中…" : "核对版本并恢复"}
+          </button>
+        </div>
+      ) : null}
       {retainedLease ? (
         <div className="workflow-lease-warning">
           <strong>{blocked ? "复核需要人工介入" : "保留租约告警"}</strong>

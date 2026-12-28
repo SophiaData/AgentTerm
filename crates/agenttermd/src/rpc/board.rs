@@ -85,6 +85,7 @@ impl BoardService {
         Ok(Self {
             inner: Arc::new(BoardState {
                 repository,
+                daemon_instance_id: daemon_instance_id.to_owned(),
                 legacy_path: legacy_path.to_path_buf(),
                 main_ledger_path: database_path.with_file_name("agentterm-main-task-ledger.log"),
                 writer: Mutex::new(Some(writer)),

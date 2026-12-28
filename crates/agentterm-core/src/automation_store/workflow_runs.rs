@@ -590,6 +590,106 @@ impl SqliteBoardRepository {
         self.pause_workflow_transition(run_id, lease_epoch, reason, now, false)
     }
 
+    /// Resume a paused or interrupted run after the caller has verified its
+    /// worktree. A fresh lease epoch is mandatory so an old worker can never
+    /// re-enter the run. The transaction keeps the state change, lease and
+    /// audit event atomic.
+    pub fn resume_workflow(
+        &self,
+        run_id: &str,
+        daemon_instance_id: &str,
+        now: u64,
+        max_workers: usize,
+    ) -> Result<WorkflowDispatchResult, RepositoryError> {
+        validate_nonempty(run_id, "run_id")?;
+        validate_nonempty(daemon_instance_id, "daemon_instance_id")?;
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let mut run = read_run(&tx, run_id)?
+            .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
+        if !matches!(
+            run.status,
+            WorkflowRunStatus::Paused | WorkflowRunStatus::Interrupted
+        ) {
+            return Err(RepositoryError::Conflict(format!(
+                "工作流运行当前状态为 {}，只能恢复已暂停或已中断运行",
+                run.status.as_str()
+            )));
+        }
+        let worktree_id = run
+            .worktree_id
+            .clone()
+            .ok_or_else(|| RepositoryError::Invalid("工作流运行缺少 Worktree".into()))?;
+        let task_id: String = tx.query_row(
+            "SELECT task_id FROM worktrees WHERE id = ?1 AND archived = 0",
+            params![worktree_id],
+            |row| row.get(0),
+        )?;
+        if task_id != run.task_id {
+            return Err(RepositoryError::Invalid("Worktree 与任务绑定不一致".into()));
+        }
+        let lease_exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM worktree_leases WHERE worktree_id = ?1)",
+            params![worktree_id],
+            |row| row.get(0),
+        )?;
+        if lease_exists {
+            return Err(RepositoryError::LeaseConflict);
+        }
+        let writer_busy: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM worktrees WHERE id = ?1 AND writer_lease_id IS NOT NULL)
+             OR EXISTS(SELECT 1 FROM attempts WHERE worktree_id = ?1 AND status = 'Running')",
+            params![worktree_id],
+            |row| row.get(0),
+        )?;
+        if writer_busy {
+            return Err(RepositoryError::LeaseConflict);
+        }
+        ensure_capacity(&tx, max_workers)?;
+        let lease = upsert_lease(
+            &tx,
+            &WorktreeLeaseRequest {
+                worktree_id: worktree_id.clone(),
+                issue_id: run.issue_id.clone(),
+                run_id: run.id.clone(),
+                owner_role: LeaseOwnerRole::Coder,
+                daemon_instance_id: daemon_instance_id.to_owned(),
+                child_pid: None,
+                child_start_ts: None,
+                now,
+            },
+        )?;
+        let previous_status = run.status.as_str();
+        run.status = WorkflowRunStatus::Running;
+        run.pause_reason = None;
+        run.updated_at = now;
+        update_run(&tx, &run)?;
+        update_dispatched_task(&tx, &run.task_id, WorkflowRunStatus::Running, now)?;
+        let comm = insert_bot_comm(
+            &tx,
+            system_comm(
+                &run,
+                "CODER",
+                &format!("resume:{}:{}", run.id, lease.lease_epoch),
+                serde_json::json!({
+                    "kind": "workflow_resumed",
+                    "previousStatus": previous_status,
+                    "leaseEpoch": lease.lease_epoch
+                }),
+                now,
+            ),
+        )?
+        .0;
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(WorkflowDispatchResult {
+            run,
+            lease,
+            created: true,
+            comms: vec![comm],
+        })
+    }
+
     /// Pause a still-Running run on behalf of the drive loop. The operator
     /// `pause_workflow` is also the retry path that releases a lease retained
     /// after a Worker termination failure; the drive loop must never take that
