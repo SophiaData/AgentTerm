@@ -119,13 +119,18 @@ function Set-FormText($window, [string] $name, [string] $value) {
     if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
       [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
     }
-    $field.SetFocus()
+    $point = New-Object System.Windows.Point
+    if ($field.TryGetClickablePoint([ref]$point)) {
+      [void] [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)
+    }
     Start-Sleep -Milliseconds 250
     $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
     if ([ProbeWindow]::GetForegroundWindow() -eq $desktop.MainWindowHandle -and
         $focused.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -and
         $focused.Current.Name.Trim() -eq $name) { break }
-    if ((Get-Date) -ge $deadline) { throw "Form field did not retain focus: $name" }
+    if ((Get-Date) -ge $deadline) {
+      throw "Form field did not retain focus: $name. Focused: $($focused.Current.ControlType.ProgrammaticName) $($focused.Current.Name)"
+    }
   } while ($true)
   [System.Windows.Forms.Clipboard]::SetText($value)
   [System.Windows.Forms.SendKeys]::SendWait('^a')
@@ -255,8 +260,20 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class ProbeWindow {
+  [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+  [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
+  [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+  [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+  public static bool ClickWithinWindow(IntPtr window, int x, int y) {
+    var hit = WindowFromPoint(new Point { X = x, Y = y });
+    if (GetForegroundWindow() != window || GetAncestor(hit, 2) != window || !SetCursorPos(x, y)) return false;
+    mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+    mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    return true;
+  }
 }
 '@
 $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
