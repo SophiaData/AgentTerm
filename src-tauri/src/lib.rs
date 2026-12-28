@@ -3,6 +3,7 @@ mod autopilot;
 mod codex_sessions;
 mod daemon_client;
 mod data_mcp;
+mod document_preview;
 mod external_links;
 use agentterm_core::journal;
 mod project_files;

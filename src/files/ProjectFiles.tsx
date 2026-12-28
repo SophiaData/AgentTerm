@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { displayPath } from "../projects/displayPath";
 import type { Project } from "../projects/types";
+import { DocumentPreview } from "./DocumentPreview";
 import {
   createFileBrowserStore,
   type FileBrowserState,
@@ -266,9 +267,11 @@ export function ProjectFilesView({
                 </button>
               </div>
             ) : state.preview ? (
-              <pre tabIndex={0} aria-label={state.selectedPath}>
-                <code>{state.preview.content || "（空文件）"}</code>
-              </pre>
+              <DocumentPreview
+                name={state.selectedPath}
+                content={state.preview.content}
+                binary={state.preview.binary}
+              />
             ) : null}
           </>
         )}

@@ -1,3 +1,5 @@
+import type { BinaryPreview } from "./files/DocumentPreview";
+
 export type MainTask = {
   taskId: string;
   projectId: string;
@@ -126,7 +128,12 @@ export type PlanInput = {
   scope: string;
   outputDir: string;
 };
-export type Preview = { id: string; sha256: string; content: string };
+export type Preview = {
+  id: string;
+  sha256: string;
+  content: string;
+  binary?: BinaryPreview;
+};
 
 export function emptyPlan(): PlanInput {
   return {

@@ -139,3 +139,8 @@
 - 本轮范围为 CLI 验收代码及质量门，主线程自审。完整测试由 GitHub Actions 执行。该探针使用 Claude 的 print 模式，原生桌面交互和已登录模型实测继续单独验收。
 - `dcd82b8` 的[质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52197598392)四项全部通过。Windows/macOS 日志均按顺序回读 `AT-CLAUDE-FIRST-OK`、`AT-CLAUDE-CONTEXT-RESTORED` 和 AgentTerm 原项目、原 UUID 校验。同轮 Codex 追加、重启恢复及移动 HTTPS 自动检查也通过。
 - [同提交打包](https://github.com/SophiaData/AgentTerm/actions/runs/52198404353)通过 Windows NSIS、Windows npm、macOS ARM64 DMG 和两端 TUI。macOS 打包 runner 观察到原生窗口在 2666 ms 出现，正常退出后 daemon 无残留。真实 Claude 和 Codex PTY 分别在 1039 ms、313 ms 启动，进程组均已停止。
+
+## 12-28 | 代码与产物预览
+
+- 项目文件面板与任务卡共用 Markdown、PNG、JPEG、GIF、WebP 和逐页 PDF 预览，延用 1 MiB 文件上限。任务卡读取前核对登记版本的 SHA-256。图片与 PDF 先核对文件头，Markdown 沿用现有纯文本解析和 HTML 转义。PDF 使用包内 worker，关闭时取消绘制并释放文档与 worker。
+- 主线程自审已核对 IPC 字段、锁文件、文件路径校验和版本绑定。回归包含图片类型、伪装文件、Markdown HTML 转义和 PDF 篡改。GitHub Actions 与两端实际分页仍待取证。

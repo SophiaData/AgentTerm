@@ -1,3 +1,5 @@
+import type { BinaryPreview } from "./DocumentPreview";
+
 export type FileEntry = {
   name: string;
   path: string;
@@ -6,7 +8,12 @@ export type FileEntry = {
 };
 
 export type DirectoryListing = { entries: FileEntry[]; truncated: boolean };
-export type FilePreview = { path: string; content: string; bytes: number };
+export type FilePreview = {
+  path: string;
+  content: string;
+  bytes: number;
+  binary?: BinaryPreview;
+};
 type DirectoryState = DirectoryListing & {
   loading: boolean;
   loaded: boolean;

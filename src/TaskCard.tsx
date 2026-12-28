@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { displayPath } from "./projects/displayPath";
+import { DocumentPreview } from "./files/DocumentPreview";
 import type { SessionInfo } from "./terminal/types";
 import {
   attemptLabels,
@@ -949,8 +950,7 @@ export function TaskCardView({
                     />
                   </label>
                   <small id="artifact-path-hint">
-                    相对于交付目录；支持已有 SQL、Markdown、TXT、JSON，最大 1
-                    MiB。
+                    交付目录内的文本、图片或 PDF，最大 1 MiB。
                   </small>
                   <button className="primary-button" disabled={busy}>
                     保存文件版本
@@ -965,7 +965,14 @@ export function TaskCardView({
               ) && (
                 <section className="artifact-preview" aria-label="文件内容">
                   <h3>已核对版本的内容</h3>
-                  <pre>{preview.content}</pre>
+                  <DocumentPreview
+                    name={
+                      document.artifacts.find((item) => item.id === preview.id)
+                        ?.relativePath ?? "交付文件"
+                    }
+                    content={preview.content}
+                    binary={preview.binary}
+                  />
                 </section>
               )}
           </section>

@@ -6,6 +6,9 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::document_preview::{
+    BinaryPreview, binary_preview, extension, is_binary_extension, validate_media,
+};
 use crate::journal;
 
 mod validation;
@@ -224,6 +227,8 @@ pub struct ArtifactPreview {
     pub id: String,
     pub sha256: String,
     pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binary: Option<BinaryPreview>,
 }
 
 #[derive(Clone)]
@@ -752,14 +757,20 @@ impl DocumentStore {
             .iter()
             .find(|item| item.id == id)
             .ok_or_else(|| "产物引用不存在".to_string())?;
-        let (_, bytes) = artifact_bytes(&document.plan, &artifact.relative_path)?;
+        let (path, bytes) = artifact_bytes(&document.plan, &artifact.relative_path)?;
         if hash(&bytes) != artifact.sha256 {
             return Err("文件内容已变化，当前内容不再属于此版本；请登记新版本".into());
         }
+        let binary = binary_preview(&path, &bytes)?;
         Ok(ArtifactPreview {
             id: id.into(),
             sha256: artifact.sha256.clone(),
-            content: String::from_utf8(bytes).map_err(io_error)?,
+            content: if binary.is_some() {
+                String::new()
+            } else {
+                String::from_utf8(bytes).map_err(io_error)?
+            },
+            binary,
         })
     }
 }
@@ -961,36 +972,37 @@ fn artifact_bytes(plan: &TaskPlan, relative: &str) -> Result<(PathBuf, Vec<u8>),
     if !safe_relative(relative) {
         return Err("只接受产物目录内的相对文件路径".into());
     }
-    let requested = root.join(relative);
-    regular(&requested)?;
-    let path = requested.canonicalize().map_err(io_error)?;
-    if !path.starts_with(&root) {
-        return Err("文件真实路径超出产物目录".into());
-    }
-    let extension = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    if !TEXT_ARTIFACT_EXTENSIONS.contains(&extension.as_str())
+    let path = crate::project_files::resolve(&root, relative)?;
+    regular(&path)?;
+    let extension = extension(&path);
+    let binary = is_binary_extension(&extension);
+    if (!binary && !TEXT_ARTIFACT_EXTENSIONS.contains(&extension.as_str()))
         || path
             .file_name()
             .is_some_and(|s| s.to_string_lossy().starts_with('.'))
     {
-        return Err("仅支持普通文本产物（SQL、Markdown、CSV、JSON、日志与常见源码）".into());
+        return Err("仅支持文本、PNG、JPEG、GIF、WebP 和 PDF 产物".into());
     }
     let file = File::open(&path).map_err(io_error)?;
     if !file.metadata().map_err(io_error)?.is_file()
         || file.metadata().map_err(io_error)?.len() > FILE_LIMIT
     {
-        return Err("产物须为不超过1MiB的普通文本文件".into());
+        return Err("产物须为不超过 1 MiB 的普通文件".into());
     }
     let mut bytes = Vec::new();
     file.take(FILE_LIMIT + 1)
         .read_to_end(&mut bytes)
         .map_err(io_error)?;
-    if bytes.len() as u64 > FILE_LIMIT || std::str::from_utf8(&bytes).is_err() {
-        return Err("产物须为不超过1MiB的UTF-8文本".into());
+    if bytes.len() as u64 > FILE_LIMIT {
+        return Err("产物须为不超过 1 MiB 的普通文件".into());
+    }
+    if binary {
+        validate_media(&extension, &bytes)?;
+    } else if std::str::from_utf8(&bytes).is_err() {
+        return Err("文本产物必须使用 UTF-8 编码".into());
+    }
+    if crate::project_files::resolve(&root, relative)? != path {
+        return Err("产物位置已变化，请重新选择".into());
     }
     Ok((path, bytes))
 }
@@ -1414,6 +1426,23 @@ mod tests {
         assert_eq!(second.artifacts[1].version, 2);
         assert_eq!(second.artifacts[0], *artifact);
     }
+    #[test]
+    fn pdf_preview_reads_only_the_registered_version() {
+        let (store, plan) = fixture();
+        let name = format!("{}.pdf", plan.task_id);
+        let path = Path::new(&plan.output_dir).join(&name);
+        let original = b"%PDF-1.7\n% synthetic version\n";
+        fs::write(&path, original).unwrap();
+        store.create(plan).unwrap();
+        let document = store.reference(&name, "交付报告").unwrap();
+        let artifact = &document.artifacts[0];
+        let preview = store.preview(&artifact.id).unwrap();
+        assert_eq!(preview.sha256, hash(original));
+        assert!(matches!(preview.binary, Some(BinaryPreview::Pdf { .. })));
+        fs::write(&path, b"%PDF-1.7\n% changed version\n").unwrap();
+        assert!(store.preview(&artifact.id).is_err());
+    }
+
     #[test]
     fn outside_missing_binary_or_oversized_artifacts_are_rejected() {
         let (store, plan) = fixture();

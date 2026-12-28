@@ -4,9 +4,34 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProjectFilesView } from "./ProjectFiles";
+import { DocumentPreview } from "./DocumentPreview";
 import { createFileBrowserStore, type FileBrowserState } from "./fileBrowser";
 
 afterEach(cleanup);
+
+describe("document previews", () => {
+  it("renders a raster data URL and escapes HTML in Markdown", () => {
+    const preview = render(
+      <DocumentPreview
+        name="证据.png"
+        content=""
+        binary={{ media: "image", mime: "image/png", base64: "iVBORw0KGgo=" }}
+      />,
+    );
+    expect(
+      screen.getByRole("img", { name: "证据.png" }).getAttribute("src"),
+    ).toBe("data:image/png;base64,iVBORw0KGgo=");
+    preview.rerender(
+      <DocumentPreview
+        name="报告.md"
+        content={"# 交付报告\n\n<script>unexpected()</script>"}
+      />,
+    );
+    expect(screen.getByText("交付报告")).toBeTruthy();
+    expect(screen.getByText("<script>unexpected()</script>")).toBeTruthy();
+    expect(preview.container.querySelector("script")).toBeNull();
+  });
+});
 
 describe("project file search", () => {
   it("distinguishes no match from a genuinely empty loaded scope", async () => {
