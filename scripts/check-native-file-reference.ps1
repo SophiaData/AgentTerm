@@ -75,6 +75,26 @@ function Wait-Text($window, [string] $text, [int] $seconds = 30) {
   throw "UIA text not found: $text"
 }
 
+function Set-FormText($window, [string] $name, [string] $value) {
+  $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
+  $field = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+  if (-not $field -or $field.Current.ControlType -ne [System.Windows.Automation.ControlType]::Edit) { throw "Form field not found: $name" }
+  $pattern = $null
+  if (-not $field.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) { throw "Form field cannot accept text: $name" }
+  $pattern.SetValue($value)
+}
+
+function Open-QueryEvidence($window) {
+  $name = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '只读数据查询证据 JSON')
+  $label = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $name)
+  $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+  while ($label -and $label.Current.ControlType -ne [System.Windows.Automation.ControlType]::ListItem) {
+    $label = $walker.GetParent($label)
+  }
+  if (-not $label) { throw 'Query JSON evidence row not found' }
+  Invoke-Button (Wait-Button $label '查看内容' 30)
+}
+
 function Assert-TerminalFocus($desktop) {
   if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) { throw 'AgentTerm is not the foreground window' }
   $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
@@ -216,6 +236,28 @@ try {
   [void] (Wait-SessionTabs $window 1)
   Send-SessionProbe $desktop $window 'session-a-resumed'
   Write-Output 'Windows installed desktop resumed the original Claude conversation after app exit'
+
+  Invoke-Button (Wait-Button $window '看板：多 Worktree 看板' 30)
+  Wait-Text $window '任务工作台' 30
+  $deadline = (Get-Date).AddSeconds(30)
+  do {
+    $initialize = Find-Button $window '启用任务记录' $false
+    if ($initialize) { Invoke-Button $initialize; break }
+    if (Find-Button $window '保存任务计划' $false) { break }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  [void] (Wait-Button $window '保存任务计划' 30)
+  Set-FormText $window '任务目标' 'Verify read-only query evidence'
+  Set-FormText $window '工作范围' 'Constant expression through isolated local gateway'
+  Invoke-Button (Wait-Button $window '保存任务计划' 30)
+  [void] (Wait-Button $window '生成只读排障草稿' 30)
+  Set-FormText $window '查询范围' 'Constant expression'
+  Set-FormText $window '只读 SQL' 'SELECT 1'
+  Invoke-Button (Wait-Button $window '执行只读查询' 30)
+  Wait-Text $window '查询记录已保存。请打开任务产物查看状态和作业号。' 45
+  Open-QueryEvidence $window
+  Invoke-Button (Wait-Button $window '刷新查询结果' 30)
+  Wait-Text $window '已按原作业号核对结果，请查看任务产物。' 45
   Close-Desktop $desktop
 } finally {
   if (-not $desktop.HasExited) {

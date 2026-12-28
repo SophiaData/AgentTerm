@@ -533,6 +533,45 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
         (self.server.root / "received").touch()
 
 
+class DesktopDataGatewayFixture(BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        return
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if self.path != "/mcp" or not 0 < length <= 65536:
+            self.send_error(400)
+            return
+        request = json.loads(self.rfile.read(length))
+        params = request["params"]
+        if request.get("method") != "tools/call":
+            self.server.rejected += 1
+            self.send_error(400)
+            return
+        tool, arguments = params["name"], params["arguments"]
+        if tool == "submit_query" and arguments == {"engine": "maxcompute", "sql": "SELECT 1"}:
+            self.server.submissions += 1
+            payload = {"job_code": "unified-desktop-fixture"}
+        elif (tool == "get_query_result" and arguments.get("job_code") == "unified-desktop-fixture"
+                and arguments.get("preview_chars") == 0):
+            self.server.polls += 1
+            payload = {"status": "RUNNING"}
+            if self.server.polls > 12:
+                payload = {"status": "SUCCESS", "total_rows": 1, "total_chars": 5,
+                           "sha256": "03d5c78064dda861841d5d1aa73ecd49d9ef22c4a7081cce6e5e2cfba469096a"}
+        else:
+            self.server.rejected += 1
+            self.send_error(400)
+            return
+        body = json.dumps({"jsonrpc": "2.0", "id": request["id"],
+                           "result": {"structuredContent": payload}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
 def check_desktop_reference():
     if os.name != "nt" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         raise RuntimeError("Native reference probe requires an isolated GitHub-hosted Windows runner")
@@ -574,7 +613,12 @@ def check_desktop_reference():
             model.session_references = session_references
             model_thread = Thread(target=model.serve_forever)
             model_thread.start()
+            gateway = None
             try:
+                gateway = ThreadingHTTPServer(("127.0.0.1", 8001), DesktopDataGatewayFixture)
+                gateway.submissions, gateway.polls, gateway.rejected = 0, 0, 0
+                gateway_thread = Thread(target=gateway.serve_forever)
+                gateway_thread.start()
                 env = {key: value for key, value in os.environ.items()
                        if not key.startswith(("ANTHROPIC_", "CLAUDE_CODE_"))
                        and key not in ("CLAUDECODE", "CI", "WEBVIEW2_USER_DATA_FOLDER")}
@@ -595,7 +639,23 @@ def check_desktop_reference():
                     raise RuntimeError("Native approval did not produce the expected Claude tool result")
                 if (root / "session-isolation-error").exists() or not all((root / marker).is_file() for marker in markers):
                     raise RuntimeError("Claude session receipts did not confirm isolation and resume")
+                if (gateway.submissions, gateway.polls, gateway.rejected) != (1, 13, 0):
+                    raise RuntimeError("Data workbench did not submit once and refresh the same gateway job")
+                receipts = [json.loads(path.read_text(encoding="utf-8"))
+                            for path in project.glob("agentterm-readonly-query-*.json")]
+                by_status = {receipt["status"]: receipt for receipt in receipts}
+                if len(receipts) != 2 or set(by_status) != {"RUNNING", "SUCCESS"}:
+                    raise RuntimeError("Data workbench did not retain both query evidence versions")
+                initial, completed = by_status["RUNNING"], by_status["SUCCESS"]
+                keys = ("jobCode", "scope", "sqlSha256", "queriedAt")
+                if any(initial[key] != completed[key] for key in keys) or completed["totalRows"] != 1:
+                    raise RuntimeError("Refreshed query evidence lost the original job identity")
+                print("Windows data workbench stored pending and complete evidence for one job", flush=True)
             finally:
+                if gateway:
+                    gateway.shutdown()
+                    gateway_thread.join()
+                    gateway.server_close()
                 model.shutdown()
                 model_thread.join()
 
