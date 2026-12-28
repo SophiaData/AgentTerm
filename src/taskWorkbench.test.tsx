@@ -229,7 +229,8 @@ describe("task workbench", () => {
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "刷新查询结果" }));
-    expect(onRefreshReadonlyQuery).toHaveBeenCalledExactlyOnceWith("artifact-1");
+    expect(onRefreshReadonlyQuery).toHaveBeenCalledTimes(1);
+    expect(onRefreshReadonlyQuery).toHaveBeenCalledWith("artifact-1");
   });
 
   it("renders a separate FIFO queue slice without bypass actions", () => {
