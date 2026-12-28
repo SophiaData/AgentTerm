@@ -2495,7 +2495,9 @@ fn workflow_queue_persists_and_only_promotes_the_first_bound_request() {
             .promote_workflow(&tampered, 1, first_sequence)
             .is_err()
     );
-    let run = reopened.promote_workflow(&first, 1, first_sequence).unwrap();
+    let run = reopened
+        .promote_workflow(&first, 1, first_sequence)
+        .unwrap();
     assert!(run.created);
     assert_eq!(
         reopened.workflow_queue().unwrap()[0].dispatch.task_id,

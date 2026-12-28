@@ -503,7 +503,10 @@ pub fn workflow_promote(
 }
 
 #[tauri::command(async)]
-pub fn workflow_cancel_queued(task_id: String, sequence: i64) -> Result<Vec<QueuedWorkflow>, String> {
+pub fn workflow_cancel_queued(
+    task_id: String,
+    sequence: i64,
+) -> Result<Vec<QueuedWorkflow>, String> {
     automation_call(
         agentterm_core::protocol::WORKFLOW_CANCEL_QUEUED,
         serde_json::json!({"taskId": task_id, "sequence": sequence}),

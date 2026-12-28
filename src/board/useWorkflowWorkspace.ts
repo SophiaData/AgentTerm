@@ -472,9 +472,10 @@ export function useWorkflowWorkspace({
         setQueue(next);
         setFeedback("任务已加入持久队列");
       } else {
-        const result = await invoke<WorkflowDispatchResult>("workflow_dispatch", {
-          dispatch,
-        });
+        const result = await invoke<WorkflowDispatchResult>(
+          "workflow_dispatch",
+          { dispatch },
+        );
         if (!guard.active) return;
         setFeedback(
           result.created ? "已派发新的有界运行" : "该事项已有活跃运行",

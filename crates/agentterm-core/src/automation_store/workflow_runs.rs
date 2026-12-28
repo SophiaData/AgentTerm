@@ -346,7 +346,9 @@ impl SqliteBoardRepository {
         Ok(queue)
     }
 
-    pub fn workflow_queue(&self) -> Result<Vec<crate::automation::QueuedWorkflow>, RepositoryError> {
+    pub fn workflow_queue(
+        &self,
+    ) -> Result<Vec<crate::automation::QueuedWorkflow>, RepositoryError> {
         let connection = self.connection_guard()?;
         read_workflow_queue(&connection)
     }
