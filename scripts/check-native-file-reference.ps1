@@ -10,6 +10,22 @@ function Find-Window($desktop) {
   return [System.Windows.Automation.AutomationElement]::FromHandle($desktop.MainWindowHandle)
 }
 
+function Wait-DesktopWindow($desktop) {
+  $deadline = (Get-Date).AddSeconds(45)
+  do {
+    $window = Find-Window $desktop
+    if ($window) { return $window }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  throw 'AgentTerm window not found'
+}
+
+function Close-Desktop($desktop) {
+  if (-not $desktop.CloseMainWindow()) { throw 'AgentTerm rejected normal close' }
+  if (-not $desktop.WaitForExit(30000)) { throw 'AgentTerm did not exit normally' }
+  if ($desktop.ExitCode -ne 0) { throw "AgentTerm exited with code $($desktop.ExitCode)" }
+}
+
 function Find-Button($window, [string] $name, [bool] $prefix) {
   $type = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
   $buttons = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
@@ -131,10 +147,7 @@ public static class ProbeWindow {
 '@
 $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
 try {
-  $window = $null
-  $deadline = (Get-Date).AddSeconds(45)
-  do { $window = Find-Window $desktop; if (-not $window) { Start-Sleep -Milliseconds 250 } } while (-not $window -and (Get-Date) -lt $deadline)
-  if (-not $window) { throw 'AgentTerm window not found' }
+  $window = Wait-DesktopWindow $desktop
   Invoke-Button (Wait-Button $window 'Claude Code' 45 $true)
   Write-Host 'AgentTerm CLI launcher invoked'
   Invoke-Button (Wait-Button $window '文件' 45)
@@ -195,9 +208,15 @@ try {
   [void] (Wait-SessionTabs $window 1)
   Send-SessionProbe $desktop $window 'session-a-after-close'
   Write-Output 'Windows native Claude sessions stayed isolated across switch and close'
-  if (-not $desktop.CloseMainWindow()) { throw 'AgentTerm rejected normal close' }
-  if (-not $desktop.WaitForExit(30000)) { throw 'AgentTerm did not exit normally' }
-  if ($desktop.ExitCode -ne 0) { throw "AgentTerm exited with code $($desktop.ExitCode)" }
+  Close-Desktop $desktop
+
+  $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
+  $window = Wait-DesktopWindow $desktop
+  # The normal exit writes an automatic recovery snapshot for the one live tab.
+  [void] (Wait-SessionTabs $window 1)
+  Send-SessionProbe $desktop $window 'session-a-resumed'
+  Write-Output 'Windows installed desktop resumed the original Claude conversation after app exit'
+  Close-Desktop $desktop
 } finally {
   if (-not $desktop.HasExited) {
     [void] $desktop.CloseMainWindow()
