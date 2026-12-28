@@ -64,8 +64,13 @@ fn review_patch(snapshot: &Path, base: &str, commit: &str) -> Option<String> {
         || patch.len() > 12 * 1024
         || patch.contains("Binary files ")
         || patch.contains("GIT binary patch")
-        || redact_sensitive_text(&patch) != patch
     {
+        return None;
+    }
+    // The redactor normalizes whitespace and limits its output to 2,000 characters.
+    // Check the same representation before returning the original patch.
+    let normalized = patch.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.chars().count() > 2_000 || redact_sensitive_text(&normalized) != normalized {
         return None;
     }
     let encoded = serde_json::to_string(&patch).ok()?;

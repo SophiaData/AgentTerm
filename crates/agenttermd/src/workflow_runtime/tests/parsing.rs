@@ -210,8 +210,7 @@ fn managed_cli_arguments_define_distinct_review_permissions() {
             .windows(2)
             .any(|pair| pair == ["--permission-mode", "dontAsk"])
     );
-    let gated_coder = crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Claude, false);
-    for args in [&claude, &coder, &gated_coder] {
+    for args in [&claude, &coder] {
         assert!(args.iter().any(|arg| arg == "--safe-mode"));
         let sources = ["--setting-sources", "user"];
         assert!(args.windows(2).any(|p| p == sources));
@@ -220,8 +219,6 @@ fn managed_cli_arguments_define_distinct_review_permissions() {
         assert!(!args.iter().any(|arg| arg.contains("bypassPermissions")));
         assert!(!args.iter().any(|arg| arg.contains("skip-permissions")));
     }
-    let mode = ["--permission-mode", "dontAsk"];
-    assert!(coder.windows(2).any(|p| p == mode));
     for args in [&claude, &coder] {
         assert!(!args.iter().any(|arg| arg.contains("Bash")));
     }

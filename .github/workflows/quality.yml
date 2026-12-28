@@ -117,6 +117,19 @@ jobs:
       - name: Run Rust workspace checks
         run: pnpm check:rust
 
+      - name: Verify managed delivery with real Claude and Codex CLIs
+        shell: bash
+        timeout-minutes: 9
+        run: |
+          set -euo pipefail
+          probe=$(mktemp -d "$RUNNER_TEMP/at-managed-cli.XXXXXX")
+          npm install --prefix "$probe" --no-audit --no-fund --save-exact @openai/codex@0.180.0 @anthropic-ai/claude-code@2.1.358
+          codex="$probe/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe"
+          claude="$probe/node_modules/@anthropic-ai/claude-code-win32-x64/claude.exe"
+          "$codex" --version | grep -F '0.180.0'
+          "$claude" --version | grep -F '2.1.358'
+          python scripts/check-native-codex.py --managed-delivery-only "$codex" "$claude"
+
       - name: Build frontend for interaction acceptance
         run: pnpm build
 
@@ -134,7 +147,8 @@ jobs:
     needs: changes
     # Pull requests that touch Rust must also exercise Unix-only process-group
     # cleanup (ESRCH in process.rs), so run the macOS quality gate for any Rust change.
-    if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
+    # PAUSE_MACOS_QUALITY is temporary. Release verification still requires a successful macOS job.
+    if: vars.PAUSE_MACOS_QUALITY != 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true')
     # Keep the ARM64 gate on a stable image while the macOS 26 pool is constrained.
     runs-on: macos-15
     timeout-minutes: 35

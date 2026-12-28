@@ -1,5 +1,6 @@
-"""Exercise AgentTerm's proxy against a real Codex and a loopback Responses fixture."""
+"""Exercise real Codex and Claude CLIs with isolated loopback model fixtures."""
 
+import argparse
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -439,11 +440,19 @@ def check_claude(binary, probe_binary, interactive=False):
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
-    probe = rust_probe_binary()
-    check_codex(Path(sys.argv[1]).resolve(strict=True), probe)
-    check_claude(Path(sys.argv[2]).resolve(strict=True), probe)
-    check_claude(Path(sys.argv[2]).resolve(strict=True), probe, interactive=True)
-    check_managed_delivery(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve(strict=True))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("codex", type=Path)
+    parser.add_argument("claude", type=Path)
+    parser.add_argument("--managed-delivery-only", action="store_true")
+    args = parser.parse_args()
+    codex = args.codex.resolve(strict=True)
+    claude = args.claude.resolve(strict=True)
+    if not args.managed_delivery_only:
+        probe = rust_probe_binary()
+        check_codex(codex, probe)
+        check_claude(claude, probe)
+        check_claude(claude, probe, interactive=True)
+    check_managed_delivery(codex, claude)
 
 
 if __name__ == "__main__":
