@@ -88,6 +88,7 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 ## 历史入口
 
 旧的验收、安装和版本过程已移至 [历史段归档](context/history/task-status-before-context-20261204.md)。需要追溯时先用 [历史索引](context/history/README.md) 限定主题；这些记录不作为当前状态。
+
 ## 总目标拆分（2026-12-28）
 
 完整目标以 [PRD](PRD.md) 为准。每项能力单独建立任务分支、PR 和 GitHub Actions 验收，按依赖顺序串行推进。PR #177 不再追加新功能，只保留为完整候选的历史基线。
