@@ -322,7 +322,18 @@ impl SqliteBoardRepository {
                 run.pause_reason = Some("REVIEW_APPROVED_AWAITING_HUMAN".into());
                 run.updated_at = result.now;
                 update_run(&tx, &run)?;
-                tx.execute("UPDATE tasks SET status = 'InReview', human_approved = 0, updated_at = ?2 WHERE id = ?1", params![run.task_id, result.now])?;
+                tx.execute(
+                    "UPDATE tasks SET status = 'InReview', human_approved = 0, updated_at = ?2
+                     WHERE id = ?1 AND NOT EXISTS (
+                         SELECT 1 FROM workflow_parallel_groups g JOIN workflow_runs sibling
+                           ON sibling.id IN (g.first_run_id, g.second_run_id)
+                         WHERE g.task_id = ?1 AND g.released_at IS NULL AND (
+                             sibling.status <> 'WAITING_APPROVAL' OR
+                             COALESCE(sibling.pause_reason, '') <> 'REVIEW_APPROVED_AWAITING_HUMAN'
+                         )
+                     )",
+                    params![run.task_id, result.now],
+                )?;
                 insert_event_tx(&tx, &TaskEvent {
                     id: None, task_id: run.task_id.clone(), worktree_id: Some(worktree_id.clone()), attempt_id: None,
                     kind: "ManagedReviewerApproved".into(),

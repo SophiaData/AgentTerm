@@ -33,6 +33,7 @@
     "workflow/advance",
     "workflow/changed",
     "workflow.dispatch",
+    "workflow.parallel_dispatch",
     "workflow.queue",
     "workflow.enqueue",
     "workflow.promote",

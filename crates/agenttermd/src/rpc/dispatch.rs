@@ -52,6 +52,7 @@ pub fn capabilities(daemon_id: String) -> Capabilities {
             protocol::WORKFLOW_ADVANCE.to_string(),
             protocol::WORKFLOW_CHANGED.to_string(),
             protocol::WORKFLOW_DISPATCH.to_string(),
+            protocol::WORKFLOW_PARALLEL_DISPATCH.to_string(),
             protocol::WORKFLOW_QUEUE.to_string(),
             protocol::WORKFLOW_ENQUEUE.to_string(),
             protocol::WORKFLOW_PROMOTE.to_string(),
@@ -238,6 +239,12 @@ pub fn handle_with_board(
             service
                 .dispatch_workflow(dispatch)
                 .map(RpcResult::WorkflowDispatch)
+        }),
+        protocol::WORKFLOW_PARALLEL_DISPATCH => board_result(board, |service| {
+            let params: ParallelWorkflowDispatchParams = parse_params(&request.params)?;
+            service
+                .dispatch_parallel_workflow(params.dispatch, daemon_id.to_string(), now_millis())
+                .map(RpcResult::WorkflowParallelDispatch)
         }),
         protocol::WORKFLOW_QUEUE => board_result(board, |service| {
             service.workflow_queue().map(RpcResult::WorkflowQueue)
@@ -466,6 +473,12 @@ struct WorkflowAdvanceParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WorkflowDispatchParams {
     dispatch: WorkflowDispatch,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ParallelWorkflowDispatchParams {
+    dispatch: agentterm_core::automation::ParallelWorkflowDispatch,
 }
 
 #[derive(Deserialize)]

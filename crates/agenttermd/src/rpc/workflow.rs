@@ -136,6 +136,105 @@ impl BoardService {
         self.dispatch_or_promote_workflow(request, false)
     }
 
+    pub fn dispatch_parallel_workflow(
+        &self,
+        request: agentterm_core::automation::ParallelWorkflowDispatch,
+        daemon_instance_id: String,
+        now: u64,
+    ) -> Result<agentterm_core::automation::ParallelWorkflowResult, RpcError> {
+        let max_workers = self.max_concurrent_workers;
+        let ledger_path = self.main_ledger_path.clone();
+        let assignments = request.assignments.clone();
+        let snapshot = self.snapshot()?;
+        let task = snapshot
+            .tasks
+            .iter()
+            .find(|task| task.id == request.task_id)
+            .ok_or_else(|| protocol::error("NOT_FOUND", "任务不存在", false))?;
+        let root = worktrees::canonical_project_root(&task.project_id)?;
+        let common = crate::workflow_runtime::shared_git_directory(&root)
+            .map_err(|reason| invalid_params(&reason))?;
+        let mut paths = Vec::new();
+        let mut branches = Vec::new();
+        for assignment in &assignments {
+            let tree = snapshot
+                .worktrees
+                .iter()
+                .find(|tree| {
+                    tree.id == assignment.worktree_id && tree.task_id == task.id && !tree.archived
+                })
+                .ok_or_else(|| invalid_params("并行分工需要属于当前任务的 Worktree"))?;
+            let path = worktrees::canonical_worktree_path(&tree.path)?;
+            let relative = path
+                .strip_prefix(&root)
+                .map_err(|_| invalid_params("Worktree 路径超出项目目录"))?;
+            if relative.as_os_str().is_empty()
+                || !worktrees::path_has_no_links(&root, relative)?
+                || paths.iter().any(|other: &std::path::PathBuf| {
+                    path.starts_with(other) || other.starts_with(&path)
+                })
+                || branches.contains(&tree.branch)
+                || crate::workflow_runtime::shared_git_directory(&path)
+                    .map_err(|reason| invalid_params(&reason))?
+                    != common
+            {
+                return Err(invalid_params("两项分工需要同仓库的独立目录和分支"));
+            }
+            crate::workflow_runtime::remote_base(&path, &tree.branch)
+                .map_err(|reason| invalid_params(&reason))?;
+            paths.push(path);
+            branches.push(tree.branch.clone());
+        }
+        let result = self.execute(
+            Some(snapshot.revision),
+            ChangeKind::Workflow,
+            |_| Vec::new(),
+            move |repository| {
+                let ledger = agentterm_core::task_ledger::Ledger::at(&ledger_path)
+                    .map_err(|error| RepositoryError::Conflict(error.to_string()))?;
+                ledger
+                    .while_unoccupied(|| {
+                        repository.dispatch_parallel_workflow(
+                            &request,
+                            max_workers,
+                            &daemon_instance_id,
+                            now,
+                        )
+                    })
+                    .map_err(|error| RepositoryError::Conflict(error.to_string()))?
+            },
+        )?;
+        if result.created && self.workflow_runtime_enabled {
+            let mut start_error = None;
+            for ((run, lease), assignment) in
+                result.runs.iter().zip(&result.leases).zip(&assignments)
+            {
+                let lease = lease.as_ref().ok_or_else(|| {
+                    protocol::error("INVALID_STATE", "并行运行缺少租约", false)
+                })?;
+                if let Err(error) = crate::workflow_runtime::start_coder_run(
+                    self,
+                    run,
+                    lease.lease_epoch,
+                    None,
+                    None,
+                    Some(assignment.instruction.trim()),
+                ) {
+                    let _ = self.pause_running_workflow(
+                        run.id.clone(),
+                        lease.lease_epoch,
+                        "PARALLEL_START_FAILED".into(),
+                    );
+                    start_error.get_or_insert(error);
+                }
+            }
+            if let Some(error) = start_error {
+                return Err(error);
+            }
+        }
+        Ok(result)
+    }
+
     pub(super) fn promote_workflow(
         &self,
         request: WorkflowDispatch,

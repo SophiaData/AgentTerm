@@ -93,6 +93,13 @@ export type WorkflowDispatchResult = {
   comms: BotComm[];
 };
 
+export type ParallelWorkflowResult = {
+  groupId: string;
+  runs: [WorkflowRun, WorkflowRun];
+  leases: [WorktreeLease | null, WorktreeLease | null];
+  created: boolean;
+};
+
 export type BotCommsQuery = {
   runId?: string;
   issueId?: string;

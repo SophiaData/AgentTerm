@@ -9,14 +9,15 @@ use super::{
 };
 use crate::automation::{
     BotComm, BotCommDeliveryStatus, BotCommEdgeType, LeaseOwnerRole, MAX_INITIAL_INSTRUCTION_CHARS,
-    MAX_TURNS_HARD_LIMIT, MAX_WALL_SECS_HARD_LIMIT, WorkflowDispatch, WorkflowDispatchResult,
+    MAX_TURNS_HARD_LIMIT, MAX_WALL_SECS_HARD_LIMIT, ParallelWorkflowAssignment,
+    ParallelWorkflowDispatch, ParallelWorkflowResult, WorkflowDispatch, WorkflowDispatchResult,
     WorkflowRunStatus, WorkflowTransitionResult, WorktreeLeaseRequest,
 };
 use crate::repository::{
     RepositoryError, SqliteBoardRepository, ensure_dependencies_done,
     ensure_not_required_by_active_tasks,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 impl SqliteBoardRepository {
     pub(super) fn connection_guard(
@@ -57,6 +58,155 @@ impl SqliteBoardRepository {
         self.dispatch_admitted(request, max_workers, true)
     }
 
+    /// Admit exactly two independent runs as one occupied main-task slot.
+    /// Both run rows, leases and the group idempotency record are committed
+    /// together, so a partial group can never become executable.
+    pub fn dispatch_parallel_workflow(
+        &self,
+        request: &ParallelWorkflowDispatch,
+        max_workers: usize,
+        daemon_instance_id: &str,
+        now: u64,
+    ) -> Result<ParallelWorkflowResult, RepositoryError> {
+        validate_nonempty(&request.group_id, "group_id")?;
+        validate_nonempty(&request.task_id, "task_id")?;
+        validate_nonempty(daemon_instance_id, "daemon_instance_id")?;
+        let [first_assignment, second_assignment] = &request.assignments;
+        if first_assignment.worktree_id == second_assignment.worktree_id {
+            return Err(RepositoryError::Invalid(
+                "并行分工必须使用独立 Worktree".into(),
+            ));
+        }
+        let dispatch_json = serde_json::to_string(request)?;
+        if dispatch_json.len() > 64 * 1024 {
+            return Err(RepositoryError::Limit("并行派发参数过长".into()));
+        }
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let existing: Option<(String, String, String)> = tx
+            .query_row(
+                "SELECT dispatch_json, first_run_id, second_run_id
+                 FROM workflow_parallel_groups WHERE id = ?1",
+                params![request.group_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        if let Some((stored_json, first_id, second_id)) = existing {
+            if stored_json != dispatch_json {
+                return Err(RepositoryError::Conflict("并行组参数已经绑定".into()));
+            }
+            let first = read_run(&tx, &first_id)?
+                .ok_or_else(|| RepositoryError::Invalid("并行组缺少第一项运行".into()))?;
+            let second = read_run(&tx, &second_id)?
+                .ok_or_else(|| RepositoryError::Invalid("并行组缺少第二项运行".into()))?;
+            let leases = [
+                read_lease_for_run(&tx, &first_id)?,
+                read_lease_for_run(&tx, &second_id)?,
+            ];
+            tx.commit()?;
+            return Ok(ParallelWorkflowResult {
+                group_id: request.group_id.clone(),
+                runs: [first, second],
+                leases,
+                created: false,
+            });
+        }
+        ensure_no_open_parallel_group(&tx, &request.task_id)?;
+        let task_busy: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workflow_runs run WHERE run.task_id = ?1 AND (
+                run.status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')
+                OR EXISTS(SELECT 1 FROM worktree_leases lease WHERE lease.run_id = run.id)
+             )) OR EXISTS(SELECT 1 FROM tasks WHERE id = ?1 AND
+                    (active_attempt_id IS NOT NULL OR writer_lease_id IS NOT NULL))",
+            params![request.task_id],
+            |row| row.get(0),
+        )?;
+        if task_busy {
+            return Err(RepositoryError::Conflict(
+                "任务已有活跃运行或未释放租约".into(),
+            ));
+        }
+        let queue_waiting: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workflow_queue)",
+            [],
+            |row| row.get(0),
+        )?;
+        if queue_waiting {
+            return Err(RepositoryError::Conflict(
+                "已有排队工作流，请先派发队首".into(),
+            ));
+        }
+        ensure_capacity(&tx, max_workers)?;
+        ensure_dependencies_done(&tx, &request.task_id)?;
+        ensure_not_required_by_active_tasks(&tx, &request.task_id)?;
+        let create_assignment = |index, assignment: &ParallelWorkflowAssignment| {
+            let issue_id = format!("parallel:{}:{index}", request.group_id);
+            let dispatch = WorkflowDispatch {
+                run_id: String::new(),
+                issue_id,
+                task_id: request.task_id.clone(),
+                worktree_id: assignment.worktree_id.clone(),
+                daemon_instance_id: daemon_instance_id.to_owned(),
+                budgets: assignment.budgets.clone(),
+                initial_instruction: Some(assignment.instruction.clone()),
+                verification_argv: assignment.verification_argv.clone(),
+                coder_cli: Some(assignment.coder_cli),
+                reviewer_cli: Some(assignment.reviewer_cli),
+                child_pid: None,
+                child_start_ts: None,
+                now,
+            };
+            validate_nonempty(&dispatch.issue_id, "issue_id")?;
+            validate_nonempty(&dispatch.worktree_id, "worktree_id")?;
+            validate_dispatch_options(&dispatch)?;
+            if assignment.instruction.trim().is_empty() || assignment.verification_argv.is_empty() {
+                return Err(RepositoryError::Invalid(
+                    "每项分工都需要指令和验收命令".into(),
+                ));
+            }
+            let writer_exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM worktree_leases WHERE worktree_id = ?1)
+                 OR EXISTS(SELECT 1 FROM worktrees WHERE id = ?1 AND writer_lease_id IS NOT NULL)
+                 OR EXISTS(SELECT 1 FROM attempts WHERE worktree_id = ?1 AND status = 'Running')",
+                params![assignment.worktree_id],
+                |row| row.get(0),
+            )?;
+            if writer_exists {
+                return Err(RepositoryError::LeaseConflict);
+            }
+            let result = Self::create_workflow_run(&tx, &dispatch)?;
+            if result.run.status != WorkflowRunStatus::Running {
+                return Err(RepositoryError::Conflict(
+                    "派发规则拒绝了并行分工".into(),
+                ));
+            }
+            Ok((result.run, result.lease))
+        };
+        let (first, first_lease) = create_assignment(0, first_assignment)?;
+        let (second, second_lease) = create_assignment(1, second_assignment)?;
+        tx.execute(
+            "INSERT INTO workflow_parallel_groups
+             (id, task_id, first_run_id, second_run_id, dispatch_json)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                request.group_id,
+                request.task_id,
+                first.id,
+                second.id,
+                dispatch_json,
+            ],
+        )?;
+        update_dispatched_task(&tx, &request.task_id, WorkflowRunStatus::Running, now)?;
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(ParallelWorkflowResult {
+            group_id: request.group_id.clone(),
+            runs: [first, second],
+            leases: [Some(first_lease), Some(second_lease)],
+            created: true,
+        })
+    }
+
     fn dispatch_admitted(
         &self,
         request: &WorkflowDispatch,
@@ -68,14 +218,10 @@ impl SqliteBoardRepository {
         validate_nonempty(&request.worktree_id, "worktree_id")?;
         validate_nonempty(&request.daemon_instance_id, "daemon_instance_id")?;
         validate_dispatch_options(request)?;
-        let verification_json = serde_json::to_string(&request.verification_argv)?;
-        let initial_instruction = request
-            .initial_instruction
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
         let mut connection = self.connection_guard()?;
         let tx = write_transaction(&mut connection)?;
+        ensure_no_open_parallel_group(&tx, &request.task_id)?;
+        let verification_json = serde_json::to_string(&request.verification_argv)?;
         if let Some(existing) = read_active_run_for_issue(&tx, &request.issue_id)? {
             if existing.task_id != request.task_id
                 || existing.worktree_id.as_deref() != Some(request.worktree_id.as_str())
@@ -147,14 +293,31 @@ impl SqliteBoardRepository {
                 "已有排队工作流，请先派发队首".into(),
             ));
         }
-        // Keep the main-task slot through approval and unresolved termination.
-        // Even an expired retained lease can still represent a live process.
-        let occupied = occupied_runs(&tx)?;
-        if occupied >= max_workers {
-            return Err(RepositoryError::Limit(
-                "受管主任务已达到全局占用上限".into(),
-            ));
+        ensure_capacity(&tx, max_workers)?;
+        ensure_dependencies_done(&tx, &request.task_id)?;
+        ensure_not_required_by_active_tasks(&tx, &request.task_id)?;
+        let result = Self::create_workflow_run(&tx, request)?;
+        update_dispatched_task(&tx, &request.task_id, result.run.status, request.now)?;
+        if promote {
+            tx.execute(
+                "DELETE FROM workflow_queue WHERE task_id = ?1",
+                params![request.task_id],
+            )?;
         }
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    fn create_workflow_run(
+        tx: &Transaction<'_>,
+        request: &WorkflowDispatch,
+    ) -> Result<WorkflowDispatchResult, RepositoryError> {
+        let initial_instruction = request
+            .initial_instruction
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
         let worktree_task = tx
             .query_row(
                 "SELECT task_id FROM worktrees WHERE id = ?1 AND archived = 0",
@@ -166,8 +329,6 @@ impl SqliteBoardRepository {
         if worktree_task != request.task_id {
             return Err(RepositoryError::Invalid("Worktree 与任务绑定不一致".into()));
         }
-        ensure_dependencies_done(&tx, &request.task_id)?;
-        ensure_not_required_by_active_tasks(&tx, &request.task_id)?;
         let run_id = if request.run_id.trim().is_empty() {
             format!(
                 "run-{:016x}-{:x}",
@@ -203,11 +364,11 @@ impl SqliteBoardRepository {
         if !request.verification_argv.is_empty() {
             tx.execute(
                 "INSERT INTO workflow_verification_commands(run_id, argv_json) VALUES (?1, ?2)",
-                params![run_id, verification_json],
+                params![run_id, serde_json::to_string(&request.verification_argv)?],
             )?;
         }
         let lease = upsert_lease(
-            &tx,
+            tx,
             &WorktreeLeaseRequest {
                 worktree_id: request.worktree_id.clone(),
                 issue_id: request.issue_id.clone(),
@@ -231,7 +392,7 @@ impl SqliteBoardRepository {
                 serde_json::Value::String(instruction.to_owned());
         }
         let comm = insert_bot_comm(
-            &tx,
+            tx,
             BotComm {
                 comm_id: format!("comm-{:016x}", stable_hash(&format!("dispatch:{run_id}"))),
                 run_id: run_id.clone(),
@@ -248,39 +409,19 @@ impl SqliteBoardRepository {
             },
         )?
         .0;
-        let mut run = read_run(&tx, &run_id)?
+        let mut run = read_run(tx, &run_id)?
             .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))?;
         if comm.delivery_status == BotCommDeliveryStatus::BlockedPolicy {
             run.status = WorkflowRunStatus::Paused;
             run.pause_reason = Some("POLICY_BLOCKED".into());
             run.updated_at = request.now;
-            update_run(&tx, &run)?;
+            update_run(tx, &run)?;
             tx.execute(
                 "DELETE FROM worktree_leases
                  WHERE worktree_id = ?1 AND run_id = ?2 AND lease_epoch = ?3",
                 params![request.worktree_id, run.id, lease.lease_epoch],
             )?;
         }
-        tx.execute(
-            "UPDATE tasks SET status = ?2, human_approved = 0, updated_at = ?3 WHERE id = ?1",
-            params![
-                run.task_id,
-                if run.status == WorkflowRunStatus::Running {
-                    "InProgress"
-                } else {
-                    "Blocked"
-                },
-                request.now
-            ],
-        )?;
-        if promote {
-            tx.execute(
-                "DELETE FROM workflow_queue WHERE task_id = ?1",
-                params![request.task_id],
-            )?;
-        }
-        bump_revision(&tx)?;
-        tx.commit()?;
         Ok(WorkflowDispatchResult {
             run,
             lease,
@@ -302,6 +443,7 @@ impl SqliteBoardRepository {
         }
         let mut connection = self.connection_guard()?;
         let tx = write_transaction(&mut connection)?;
+        ensure_no_open_parallel_group(&tx, &request.task_id)?;
         let active: bool = tx.query_row(
             "SELECT EXISTS(
                 SELECT 1 FROM workflow_runs
@@ -669,14 +811,71 @@ impl SqliteBoardRepository {
     }
 }
 
+fn update_dispatched_task(
+    tx: &Transaction<'_>,
+    task_id: &str,
+    status: WorkflowRunStatus,
+    now: u64,
+) -> Result<(), RepositoryError> {
+    let status = if status == WorkflowRunStatus::Running {
+        "InProgress"
+    } else {
+        "Blocked"
+    };
+    tx.execute(
+        "UPDATE tasks SET status = ?2, human_approved = 0, updated_at = ?3 WHERE id = ?1",
+        params![task_id, status, now],
+    )?;
+    Ok(())
+}
+
+fn ensure_no_open_parallel_group(
+    connection: &Connection,
+    task_id: &str,
+) -> Result<(), RepositoryError> {
+    let busy: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workflow_parallel_groups WHERE task_id = ?1 AND released_at IS NULL)",
+        [task_id],
+        |row| row.get(0),
+    )?;
+    if busy {
+        return Err(RepositoryError::Conflict("任务已有未释放的并行组".into()));
+    }
+    Ok(())
+}
+
+fn ensure_capacity(connection: &Connection, max_workers: usize) -> Result<(), RepositoryError> {
+    if occupied_runs(connection)? >= max_workers {
+        return Err(RepositoryError::Limit(
+            "受管主任务已达到全局占用上限".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn occupied_runs(connection: &Connection) -> Result<usize, RepositoryError> {
-    let count: i64 = connection.query_row(
-        "SELECT COUNT(*) FROM workflow_runs run
-         WHERE run.status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')
-         OR EXISTS (SELECT 1 FROM worktree_leases lease WHERE lease.run_id = run.id)",
+    // Legacy admission opens the database read-only, sometimes before migration.
+    let has_groups: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workflow_parallel_groups')",
         [],
         |row| row.get(0),
     )?;
+    let sql = if has_groups {
+        "SELECT COUNT(*) FROM (
+            SELECT run.id FROM workflow_runs run
+            WHERE (run.status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')
+                OR EXISTS (SELECT 1 FROM worktree_leases lease WHERE lease.run_id = run.id))
+            AND NOT EXISTS (SELECT 1 FROM workflow_parallel_groups group_row
+                WHERE group_row.released_at IS NULL
+                    AND run.id IN (group_row.first_run_id, group_row.second_run_id))
+            UNION ALL SELECT id FROM workflow_parallel_groups WHERE released_at IS NULL
+        )"
+    } else {
+        "SELECT COUNT(*) FROM workflow_runs run
+         WHERE run.status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')
+         OR EXISTS (SELECT 1 FROM worktree_leases lease WHERE lease.run_id = run.id)"
+    };
+    let count: i64 = connection.query_row(sql, [], |row| row.get(0))?;
     Ok(usize::try_from(count).unwrap_or(usize::MAX))
 }
 

@@ -7,6 +7,8 @@
 - 允许修改范围：AgentTerm 源码、对应测试、直接相关文档和本交接记录。不得写入凭据、用户日常配置或其他项目。
 - 验证边界：本地只做源码阅读、编辑、diff 复查和文档核对。自动化测试、构建和完整质量检查走 GitHub Actions。真实桌面验收在应用具备可运行候选后单独记录。
 
+- 本机磁盘受限。包括语法检查、最小复现、桌面验收和打包在内的全部执行验证只走 GitHub Actions，禁止在开发机下载构建产物。
+
 ## 里程碑
 
 1. 真实 CLI 会话入口和用户可见状态，覆盖输入、审批、切换、结束和恢复边界。
@@ -187,6 +189,11 @@
 - Windows 打包 [52227303433](https://github.com/SophiaData/AgentTerm/actions/runs/52227303433) 通过新增原生探针。窗口实际出现，进程树样本 1 为 3 个进程、83.4 MiB、0.281 CPU 秒，样本 2 为 9 个进程、338.9 MiB、1.078 CPU 秒。设置仅用于 CI 的 `AGENTTERM_NATIVE_ACCEPTANCE_EXIT` 后，正常窗口关闭退出码为 0，2 秒后无残留桌面进程树。bundled mobile HTTPS 验收也通过。
 - macOS 打包 [52228011845](https://github.com/SophiaData/AgentTerm/actions/runs/52228011845) 通过。DMG 内 agentterm/agenttermd 为 arm64，bundled daemon、mobile HTTPS、WKWebView PDF 两页实绘均通过。原生窗口 1631 ms 出现，进程树样本为 97,344/97,168 KiB 和 1.2%/1.3% CPU，正常退出后无 bundled daemon 残留。真实 Claude/Codex PTY 分别在 1010/448 ms 启动并停止。
 - 代码签名、公证、真实桌面面板点击、已登录模型交互和手机跨设备审批仍未取得证据，完整目标保持 active。沉淀：无。
+
+## 12-28 | 并行分工与双项终审（实施中）
+
+- 主线程负责 core 准入、组交付、daemon 调度、桌面入口和回归。分支及范围见页首，沿用草稿 PR #177。新增双 Worktree 原子派发、组绑定、审批证据和租约统一释放。主线程静态自审，回归用例交 GitHub Actions，等待执行证据。
+- 下一步接入失败组显式处置、桌面分工和双 SHA 确认。继续核对两端实际 CLI、重启不重放和跨任务竞争。签名和设备验收仍待完成。
 
 ## 12-28 | Windows 原生项目文件引用通过
 

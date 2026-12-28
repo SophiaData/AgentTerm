@@ -105,7 +105,16 @@ struct HumanFinalizeParams {
     reviewed_run_id: Option<String>,
     reviewed_commit_sha: Option<String>,
     #[serde(default)]
+    reviewed_deliveries: Vec<ReviewedDeliveryParams>,
+    #[serde(default)]
     expected_revision: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReviewedDeliveryParams {
+    run_id: String,
+    commit_sha: String,
 }
 
 #[derive(Deserialize)]
@@ -418,6 +427,25 @@ pub(super) fn human_finalize(
         ChangeKind::Workflow,
         |_| Vec::new(),
         move |repository| {
+            if let Some(deliveries) = repository.pending_parallel_delivery(&params.task_id)? {
+                if params.reviewed_deliveries.len() != 2 {
+                    return Err(RepositoryError::StaleRevision);
+                }
+                let mut checked = Vec::with_capacity(2);
+                for ((run_id, path, commit_sha), reviewed) in deliveries.iter().zip(&params.reviewed_deliveries) {
+                    if reviewed.run_id != *run_id || reviewed.commit_sha != *commit_sha {
+                        return Err(RepositoryError::StaleRevision);
+                    }
+                    crate::workflow_runtime::verify_snapshot(Path::new(path), commit_sha)
+                        .map_err(RepositoryError::Conflict)?;
+                    checked.push((reviewed.run_id.as_str(), reviewed.commit_sha.as_str()));
+                }
+                return repository.human_finalize_parallel_checked(
+                    &params.task_id,
+                    now_millis(),
+                    [checked[0], checked[1]],
+                );
+            }
             let delivery = repository.pending_managed_delivery(&params.task_id)?;
             if let Some((run_id, path, commit_sha)) = delivery {
                 if params.reviewed_run_id.as_deref() != Some(run_id.as_str())
