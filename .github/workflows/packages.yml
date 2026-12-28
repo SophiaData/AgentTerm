@@ -117,8 +117,8 @@ jobs:
 
           function Get-Sample([int] $rootPid) {
             $pids = @(Get-Tree $rootPid)
-            $processes = foreach ($pid in $pids) {
-              Get-Process -Id $pid -ErrorAction SilentlyContinue
+            $processes = foreach ($processId in $pids) {
+              Get-Process -Id $processId -ErrorAction SilentlyContinue
             }
             if (-not $processes) {
               throw "Windows desktop process tree disappeared while sampling"
