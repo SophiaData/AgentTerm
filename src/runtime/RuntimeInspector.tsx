@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import ResourceUsage from "./ResourceUsage";
 import {
   RATE_LIMIT_STATE_LABELS,
   formatCountdown,
@@ -21,11 +22,13 @@ export default function RuntimeInspector({
   error,
   refresh,
   onClose,
+  showResources = false,
 }: {
   status: RuntimeStatus | null;
   error: string | null;
   refresh: () => void | Promise<void>;
   onClose: () => void;
+  showResources?: boolean;
 }) {
   const [now, setNow] = useState(() => Date.now());
   const [clearing, setClearing] = useState<string | null>(null);
@@ -88,6 +91,7 @@ export default function RuntimeInspector({
           {error}
         </div>
       ) : null}
+      {showResources ? <ResourceUsage /> : null}
       {!status ? (
         <div className="at-compact-empty">
           <strong>暂无运行态快照</strong>

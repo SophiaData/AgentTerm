@@ -498,6 +498,7 @@ struct PtySession {
     #[cfg(windows)]
     job: Option<WinJob>,
     child: Box<dyn portable_pty::Child + Send + Sync>,
+    resource_started_at: Option<u64>,
     writer: SessionWriter,
     /// Everything the PTY has emitted so far (with its monotonic offset). The
     /// frontend replays this when a terminal view mounts, so output produced
@@ -1020,6 +1021,9 @@ impl SessionManager {
             pgid,
             #[cfg(windows)]
             job,
+            resource_started_at: child
+                .process_id()
+                .and_then(crate::resource_usage::process_birth),
             child,
             writer: SessionWriter::spawn(writer),
             buffer: Arc::new(Mutex::new(OutputBuffer::default())),
@@ -1302,6 +1306,23 @@ impl SessionManager {
         );
         result.sort_by(|left, right| left.id.cmp(&right.id));
         Ok(result)
+    }
+
+    pub(crate) fn resource_roots(
+        &self,
+    ) -> Result<Vec<crate::resource_usage::ResourceRoot>, String> {
+        let mut roots = Vec::new();
+        for session in self.lock()?.values() {
+            roots.push(crate::resource_usage::ResourceRoot::session(
+                &session.info,
+                session.child.process_id(),
+                session.resource_started_at,
+            ));
+        }
+        for session in self.lock_acp()?.values() {
+            roots.push(session.resource_root());
+        }
+        Ok(roots)
     }
 
     pub fn acp_snapshot(&self, session_id: &str) -> Result<crate::acp::AcpSnapshot, String> {
@@ -2018,6 +2039,7 @@ mod tests {
                     kill_fails,
                     kill_calls: 0,
                 }),
+                resource_started_at: None,
                 writer: super::SessionWriter::spawn(writer),
                 buffer: std::sync::Arc::new(super::Mutex::new(super::OutputBuffer::default())),
                 stop_reason: None,

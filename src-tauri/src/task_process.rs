@@ -160,6 +160,7 @@ pub(crate) fn run_scheduler_process_with_cancel(
         });
     }
 
+    let _resource = crate::resource_usage::TransientProcess::register(child.id(), "定时任务 CLI");
     let stdout = child.stdout.take().ok_or(ProcessError::OutputRead)?;
     let stderr = child.stderr.take().ok_or(ProcessError::OutputRead)?;
     let per_stream_limit = (output_limit / 2).max(1);
@@ -334,6 +335,7 @@ pub(crate) fn run_with_start_control(
             ProcessError::StopUnconfirmed
         });
     }
+    let _resource = crate::resource_usage::TransientProcess::register(child.id(), "受控任务进程");
     let identity = ProcessIdentity {
         pid: child.id(),
         executable: spec.binary.to_string_lossy().into_owned(),

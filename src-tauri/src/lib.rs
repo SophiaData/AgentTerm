@@ -8,6 +8,7 @@ mod external_links;
 use agentterm_core::journal;
 mod project_files;
 mod projects;
+mod resource_usage;
 mod schedule_mcp;
 mod scheduled_tasks;
 mod session_history;
@@ -62,6 +63,7 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(projects::ProjectStore::default())
         .manage(sessions::SessionManager::default())
+        .manage(resource_usage::ResourceSampler::default())
         .manage(task_commands::TaskLedgerState::default())
         .manage(scheduled_tasks::Scheduler::default())
         .manage(schedule_mcp::ScheduleMcp::default())
@@ -162,6 +164,7 @@ pub fn run() {
             task_board::workflow_interject,
             task_board::workflow_pause,
             task_board::runtime_status,
+            resource_usage::runtime_resource_status,
             task_board::runtime_clear_rate_limit,
             task_board::thread_handoff_create,
             task_board::thread_handoff_list,
