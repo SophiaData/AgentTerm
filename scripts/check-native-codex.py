@@ -284,7 +284,7 @@ def check_claude(binary, probe_binary):
                     AGENTTERM_CLAUDE_PROBE_PROJECT=str(project), AGENTTERM_CLAUDE_PROBE_BINARY=str(binary),
                 )
                 run_probe(
-                    [str(probe_binary), "sessions::native_claude_tests::native_claude_pty_resume",
+                    [str(probe_binary), "sessions::native_claude_tests::native_claude_resume",
                      "--exact", "--ignored", "--nocapture"], env, "native Claude resume",
                 )
                 if not model.started.is_set() or not model.resumed.is_set():
