@@ -43,7 +43,7 @@ fn fixture() -> (Ledger, Ticket, Plan, [PathBuf; 2]) {
     };
     let binaries = [
         PathBuf::from("claude.exe"),
-        PathBuf::from("cursor-agent.exe"),
+        PathBuf::from("codex.exe"),
     ];
     (ledger, ticket, plan, binaries)
 }

@@ -97,7 +97,7 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 2. **跨窗口及 daemon 的单主任务全局准入**。桌面 claim、daemon 派发和队列提升共享同一容量锁，竞争回归通过。对应 [PR #179](https://github.com/SophiaData/AgentTerm/pull/179)，[四项质量门通过](https://github.com/SophiaData/AgentTerm/actions/runs/52270666725)，已合入 main（507576a）。
 3. **SHA 绑定、独立复核与人工交付**。基线为 main（507576a）。完成条件是交付只接受已复核的确定 SHA，人工放行后释放租约，旧 SHA 和脏树被拒绝。已实施，待独立 CI 验收。
 4. **项目脚本验收**。基线为任务 3 head。完成条件是用户确认的命令数组持久化，退出码和 SHA 证据进入交付门禁。代码已独立移植到 codex/task-script-20261228，待 GitHub Actions 四项质量门验收。
-5. **受管 Codex/Claude 角色绑定与接力**。基线为任务 4 head。完成条件是角色选择持久化，真实双 CLI 顺序接力和失败恢复有 CI 证据。状态为待开始。
+5. **受管 Codex/Claude 角色绑定与接力**。基线为任务 4 head。完成条件是角色选择持久化，真实双 CLI 顺序接力和失败恢复有 CI 证据。代码已独立移植到 codex/task-cli-relay-20261228，包含真实 Claude Coder、Codex Reviewer、脚本/SHA/人工交付探针和失败恢复回归，待 GitHub Actions 四项质量门验收。
 6. **持久任务队列**。基线为任务 5 head。完成条件是 FIFO、取消、重启恢复和单主任务容量有回归证据。状态为待开始。
 7. **只读数据任务与建模本地草稿**。基线为任务 6 head。完成条件是只读 data-mcp 证据、字段映射、设计/DDL/DML 草稿和一致性门禁可复核。状态为待开始。
 8. **CLI 接管、真实交互与恢复**。基线为任务 7 head。完成条件是已登录 CLI 的输入、审批、续接、崩溃/重启和未知结果不重放有双平台证据。状态为待开始。

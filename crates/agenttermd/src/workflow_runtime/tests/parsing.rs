@@ -201,14 +201,13 @@ fn managed_cli_arguments_define_distinct_review_permissions() {
             .any(|pair| pair == ["--permission-mode", "plan"])
     );
     assert!(claude.iter().any(|arg| arg == "--strict-mcp-config"));
-    let coder = crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Claude, false, false);
+    let coder = crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Claude, false);
     assert!(
         coder
             .windows(2)
-            .any(|pair| pair == ["--permission-mode", "acceptEdits"])
+            .any(|pair| pair == ["--permission-mode", "dontAsk"])
     );
-    let gated_coder =
-        crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Claude, false, true);
+    let gated_coder = crate::workflow_runtime::worker::managed_cli_args(ManagedCli::Claude, false);
     for args in [&claude, &coder, &gated_coder] {
         assert!(args.iter().any(|arg| arg == "--safe-mode"));
         let sources = ["--setting-sources", "user"];
