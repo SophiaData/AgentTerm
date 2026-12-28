@@ -10,7 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from threading import Event, Thread
+from threading import Barrier, BrokenBarrierError, Event, Thread
 import time
 
 
@@ -277,6 +277,12 @@ class ManagedCoderFixture(ClaudeMessagesFixture):
         if not any("agentterm-managed-delivery" in block.get("text", "") for block in history):
             self.send_error(400)
             return
+        prompts = "\n".join(block.get("text", "") for block in history)
+        marker = "agentterm-managed-delivery"
+        for suffix in ("-left", "-right"):
+            if marker + suffix in prompts:
+                marker += suffix
+                break
         if any(block.get("tool_use_id") == "toolu_fixture_write" for block in history):
             if any(block.get("tool_use_id") == "toolu_fixture_write" and block.get("is_error") for block in history):
                 print("Managed Claude fixture received a Write tool error", flush=True)
@@ -291,9 +297,17 @@ class ManagedCoderFixture(ClaudeMessagesFixture):
             if not any(tool.get("name") == "Write" for tool in request.get("tools", [])):
                 self.send_error(400)
                 return
+            if marker != "agentterm-managed-delivery":
+                try:
+                    position = self.server.parallel_coders.wait(30)
+                except BrokenBarrierError:
+                    self.send_error(503)
+                    return
+                if position == 0:
+                    self.server.parallel_started.set()
             block = {"type": "tool_use", "id": "toolu_fixture_write", "name": "Write", "input": {}}
             delta = {"type": "input_json_delta", "partial_json": json.dumps({
-                "file_path": "result.txt", "content": "agentterm-managed-delivery\n",
+                "file_path": "result.txt", "content": marker + "\n",
             })}
             stop = "tool_use"
         usage = {"input_tokens": 1, "output_tokens": 1}
@@ -348,6 +362,7 @@ def check_managed_delivery(codex, claude):
         with ThreadingHTTPServer(("127.0.0.1", 0), ManagedCoderFixture) as coder, \
                 ThreadingHTTPServer(("127.0.0.1", 0), ManagedReviewerFixture) as reviewer:
             coder.tool_completed, reviewer.evidence_seen = Event(), Event()
+            coder.parallel_coders, coder.parallel_started = Barrier(2), Event()
             (codex_home / "config.toml").write_text(f'''model = "agentterm-probe"
 model_provider = "agentterm_fixture"
 approval_policy = "never"
@@ -387,6 +402,14 @@ stream_max_retries = 0
                            "--exact", "--ignored", "--nocapture"], env, "native managed delivery", timeout=100)
                 if not coder.tool_completed.is_set() or not reviewer.evidence_seen.is_set():
                     raise RuntimeError("Managed roles did not produce the expected file and review evidence")
+                parallel_root = root / "parallel"
+                parallel_root.mkdir()
+                parallel_env = dict(env, AGENTTERM_DAEMON_DATA_DIR=str(parallel_root / "data"),
+                                    AGENTTERM_DELIVERY_PROBE_ROOT=str(parallel_root))
+                run_probe([binary, "workflow_runtime::tests::native_delivery::native_parallel_delivery",
+                           "--exact", "--ignored", "--nocapture"], parallel_env, "native parallel delivery")
+                if not coder.parallel_started.is_set():
+                    raise RuntimeError("Parallel Coder requests did not overlap")
             finally:
                 for server in (coder, reviewer):
                     server.shutdown()
