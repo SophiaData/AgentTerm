@@ -358,6 +358,40 @@ describe("WorkflowWorkspace", () => {
     expect(screen.queryByText(/CLI_SANDBOX_UNAVAILABLE/)).toBeNull();
   });
 
+  it("shows CLI-reported token counts and unreported execution attempts", async () => {
+    const original = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation((command, args) =>
+      command === "bot_comms_list"
+        ? Promise.resolve({
+            ...automation,
+            runUsage: [
+              {
+                runId: "run-1",
+                attempts: 3,
+                reportedAttempts: 2,
+                missingAttempts: 1,
+                inputTokens: 90,
+                outputTokens: 15,
+                cachedInputTokens: 20,
+                coderInputTokens: 50,
+                coderOutputTokens: 10,
+                reviewerInputTokens: 40,
+                reviewerOutputTokens: 5,
+              },
+            ],
+          })
+        : original?.(command, args),
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    expect(
+      await screen.findByText("已报告 Token · 输入 90 · 输出 15"),
+    ).toBeTruthy();
+    expect(screen.getByText("Coder 50 / 10 · Reviewer 40 / 5")).toBeTruthy();
+    expect(
+      screen.getByText("已取得 2/3 次 CLI 回执 · 用量不完整"),
+    ).toBeTruthy();
+  });
+
   it("edits real communication policy and dispatches with max_loops", async () => {
     render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
 

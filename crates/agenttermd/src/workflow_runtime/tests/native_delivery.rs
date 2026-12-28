@@ -174,6 +174,20 @@ fn native_managed_delivery() {
             .unwrap();
         assert_eq!(snapshot.runs[0].status, WorkflowRunStatus::Done);
         assert!(snapshot.leases.is_empty());
+        let usage = snapshot
+            .run_usage
+            .iter()
+            .find(|usage| usage.run_id == RUN)
+            .expect("native CLI usage summary");
+        assert_eq!(usage.attempts, 2);
+        assert_eq!(usage.reported_attempts, 2);
+        assert_eq!(usage.missing_attempts, 0);
+        assert!(usage.coder_input_tokens > 0 && usage.coder_output_tokens > 0);
+        assert!(usage.reviewer_input_tokens > 0 && usage.reviewer_output_tokens > 0);
+        println!(
+            "Native CLI usage: input={}, output={}, reported={}/{}",
+            usage.input_tokens, usage.output_tokens, usage.reported_attempts, usage.attempts
+        );
         println!(
             "Managed delivery: Claude Coder, distinct Codex Reviewer, SHA-bound exit 0, human approval and released lease"
         );

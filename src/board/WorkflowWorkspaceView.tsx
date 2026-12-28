@@ -319,6 +319,9 @@ export default function WorkflowWorkspaceView({
                         <WorkflowRunRow
                           key={run.id}
                           run={run}
+                          usage={automation?.runUsage?.find(
+                            (usage) => usage.runId === run.id,
+                          )}
                           comms={automation?.comms}
                           retainedLease={retainedLease}
                           leaseRetryDisabled={leaseRetryRunId !== null}

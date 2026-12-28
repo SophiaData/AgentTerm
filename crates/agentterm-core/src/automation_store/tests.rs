@@ -3189,3 +3189,117 @@ fn stale_git_index_lock_reports_a_real_delete_failure() {
     );
     assert!(fixture.lock.exists());
 }
+
+#[test]
+fn cli_usage_receipts_are_bound_to_attempts_and_survive_reopen() {
+    use crate::automation::{CliTokenUsage, ManagedCli, RunUsageAttempt};
+    let fixture = Fixture::new("cli-usage");
+    let repo = &fixture.repository;
+    let dispatch = fixture.dispatch("daemon-a", 3, 1000);
+    let id = &dispatch.run.id;
+    repo.connection_guard().unwrap().execute(
+        "INSERT INTO workflow_cli_bindings(run_id,coder_cli,reviewer_cli) VALUES (?1,'codex','claude')", [id],
+    ).unwrap();
+    let epoch = dispatch.lease.lease_epoch;
+    assert!(
+        repo.list_bot_comms(&BotCommsQuery::default())
+            .unwrap()
+            .run_usage
+            .is_empty()
+    );
+    repo.attach_lease_child("worktree-1", id, epoch, 42, Some(10), 1100)
+        .unwrap();
+    let mut attempt = RunUsageAttempt {
+        attempt_id: "attempt-one".into(),
+        run_id: id.clone(),
+        loop_index: dispatch.run.current_loop,
+        lease_epoch: epoch,
+        role: LeaseOwnerRole::Coder,
+        cli: Some(ManagedCli::Codex),
+        pid: 42,
+        process_started_at: Some(10),
+        recorded_at: 1101,
+        usage: None,
+        finished: false,
+    };
+    let mut wrong = attempt.clone();
+    wrong.pid = 43;
+    assert!(repo.begin_run_usage(&wrong).is_err());
+    wrong = attempt.clone();
+    wrong.cli = Some(ManagedCli::Claude);
+    assert!(repo.begin_run_usage(&wrong).is_err());
+    repo.begin_run_usage(&attempt).unwrap();
+    let usage = CliTokenUsage {
+        input_tokens: 100,
+        output_tokens: 30,
+        cached_input_tokens: Some(20),
+    };
+    repo.finish_run_usage(&attempt.attempt_id, Some(usage))
+        .unwrap();
+    repo.finish_run_usage(&attempt.attempt_id, Some(usage))
+        .unwrap();
+    assert!(repo.finish_run_usage(&attempt.attempt_id, None).is_err());
+    // Another execution can share the same loop/epoch after a provider retry.
+    repo.attach_lease_child("worktree-1", id, epoch, 43, Some(20), 1150)
+        .unwrap();
+    attempt.attempt_id = "attempt-two".into();
+    attempt.pid = 43;
+    attempt.process_started_at = Some(20);
+    attempt.recorded_at = 1151;
+    repo.begin_run_usage(&attempt).unwrap();
+    let reopened = SqliteBoardRepository::open(repo.path()).unwrap();
+    let first = reopened
+        .list_bot_comms(&BotCommsQuery::default())
+        .unwrap()
+        .run_usage
+        .remove(0);
+    assert_eq!(
+        (
+            first.attempts,
+            first.reported_attempts,
+            first.missing_attempts
+        ),
+        (2, 1, 1)
+    );
+    assert_eq!(
+        (
+            first.input_tokens,
+            first.output_tokens,
+            first.cached_input_tokens
+        ),
+        (100, 30, Some(20))
+    );
+    // After pause, an accounting receipt can finish only the registered attempt;
+    // it cannot change the run status or grant another worker a lease.
+    repo.pause_workflow(id, epoch, "operator", 1200).unwrap();
+    reopened
+        .finish_run_usage(
+            &attempt.attempt_id,
+            Some(CliTokenUsage {
+                input_tokens: 40,
+                output_tokens: 10,
+                cached_input_tokens: None,
+            }),
+        )
+        .unwrap();
+    let snapshot = reopened.list_bot_comms(&BotCommsQuery::default()).unwrap();
+    assert_eq!(snapshot.runs[0].status, WorkflowRunStatus::Paused);
+    let total = &snapshot.run_usage[0];
+    assert_eq!(
+        (
+            total.attempts,
+            total.reported_attempts,
+            total.missing_attempts
+        ),
+        (2, 2, 0)
+    );
+    assert_eq!(
+        (
+            total.input_tokens,
+            total.output_tokens,
+            total.cached_input_tokens
+        ),
+        (140, 40, None)
+    );
+    assert_eq!(total.coder_input_tokens, 140);
+}

@@ -479,6 +479,50 @@ pub struct BotCommsQuery {
     pub worktree_id: Option<String>,
 }
 
+/// Numeric counters directly reported by a selected CLI, normalized so input
+/// includes cache reads and writes. Cached input is a subset of total input.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CliTokenUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_input_tokens: Option<u64>,
+}
+
+/// An execution identity is allocated for the bound managed process.
+/// The row only contains numeric counts and workflow identity, no CLI text.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunUsageAttempt {
+    pub attempt_id: String,
+    pub run_id: String,
+    pub loop_index: u32,
+    pub lease_epoch: u64,
+    pub role: LeaseOwnerRole,
+    pub cli: Option<ManagedCli>,
+    pub pid: u32,
+    pub process_started_at: Option<u64>,
+    pub recorded_at: u64,
+    pub usage: Option<CliTokenUsage>,
+    pub finished: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunUsageSummary {
+    pub run_id: String,
+    pub attempts: u64,
+    pub reported_attempts: u64,
+    pub missing_attempts: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_input_tokens: Option<u64>,
+    pub coder_input_tokens: u64,
+    pub coder_output_tokens: u64,
+    pub reviewer_input_tokens: u64,
+    pub reviewer_output_tokens: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct BotCommsSnapshot {
@@ -488,6 +532,8 @@ pub struct BotCommsSnapshot {
     pub comms: Vec<BotComm>,
     pub policies: Vec<BotCommPolicy>,
     pub runs: Vec<WorkflowRun>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run_usage: Vec<RunUsageSummary>,
     #[serde(default)]
     pub runs_truncated: bool,
     /// Worktree leases currently held. A run paused with

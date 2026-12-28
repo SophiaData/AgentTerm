@@ -2,6 +2,7 @@ import { memo } from "react";
 import {
   WORKFLOW_RUN_STATUS_LABELS,
   type BotComm,
+  type RunUsageSummary,
   type WorkflowRun,
   type WorktreeLease,
 } from "./botCommsTypes";
@@ -51,6 +52,7 @@ function failureHint(run: WorkflowRun, comms: BotComm[]) {
 
 const WorkflowRunRow = memo(function WorkflowRunRow({
   run,
+  usage,
   comms,
   retainedLease,
   leaseRetryDisabled,
@@ -59,6 +61,7 @@ const WorkflowRunRow = memo(function WorkflowRunRow({
   onRetryReleaseLease,
 }: {
   run: WorkflowRun;
+  usage?: RunUsageSummary;
   comms?: BotComm[];
   retainedLease?: WorktreeLease;
   leaseRetryDisabled?: boolean;
@@ -103,6 +106,35 @@ const WorkflowRunRow = memo(function WorkflowRunRow({
           <dd>{run.maxWallSecs}s</dd>
         </div>
       </dl>
+      <div className="workflow-run-usage">
+        {usage && usage.reportedAttempts > 0 ? (
+          <>
+            <p>
+              已报告 Token · 输入 {usage.inputTokens.toLocaleString("zh-CN")} ·
+              输出 {usage.outputTokens.toLocaleString("zh-CN")}
+            </p>
+            <p>
+              Coder {usage.coderInputTokens.toLocaleString("zh-CN")} /{" "}
+              {usage.coderOutputTokens.toLocaleString("zh-CN")} · Reviewer{" "}
+              {usage.reviewerInputTokens.toLocaleString("zh-CN")} /{" "}
+              {usage.reviewerOutputTokens.toLocaleString("zh-CN")}
+            </p>
+            {usage.cachedInputTokens !== null ? (
+              <p>
+                其中缓存读取 {usage.cachedInputTokens.toLocaleString("zh-CN")}
+              </p>
+            ) : null}
+          </>
+        ) : (
+          <p>Token 用量未取得</p>
+        )}
+        {usage ? (
+          <p>
+            已取得 {usage.reportedAttempts}/{usage.attempts} 次 CLI 回执
+            {usage.missingAttempts > 0 ? " · 用量不完整" : ""}
+          </p>
+        ) : null}
+      </div>
       {run.pauseReason ? <p>暂停原因：{run.pauseReason}</p> : null}
       {hint ? <p>{hint}</p> : null}
       {retainedLease ? (

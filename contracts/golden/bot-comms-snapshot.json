@@ -62,5 +62,20 @@
       "heartbeatAt": 1700000005000,
       "expiresAt": 1700000030000
     }
+  ],
+  "runUsage": [
+    {
+      "runId": "run-golden",
+      "attempts": 2,
+      "reportedAttempts": 1,
+      "missingAttempts": 1,
+      "inputTokens": 100,
+      "outputTokens": 20,
+      "cachedInputTokens": 10,
+      "coderInputTokens": 100,
+      "coderOutputTokens": 20,
+      "reviewerInputTokens": 0,
+      "reviewerOutputTokens": 0
+    }
   ]
 }

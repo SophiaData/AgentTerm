@@ -7,7 +7,8 @@ pub struct ManagedChild {
     child: Child,
     start_ts: Option<u64>,
     reaped: bool,
-    diagnostic: Option<std::sync::mpsc::Receiver<&'static str>>,
+    diagnostic: Option<std::sync::mpsc::Receiver<crate::workflow_runtime::CliOutput>>,
+    pub(crate) usage_attempt_id: Option<String>,
     #[cfg(windows)]
     job: JobHandle,
 }
@@ -61,6 +62,7 @@ impl ManagedChild {
             start_ts,
             reaped: false,
             diagnostic: None,
+            usage_attempt_id: None,
             #[cfg(windows)]
             job,
         };
@@ -82,7 +84,9 @@ impl ManagedChild {
 
     pub(crate) fn drain_stdout(
         &mut self,
-        classify: fn(std::process::ChildStdout) -> &'static str,
+        classify: impl FnOnce(std::process::ChildStdout) -> crate::workflow_runtime::CliOutput
+        + Send
+        + 'static,
     ) -> io::Result<()> {
         let stdout = self.child.stdout.take().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "子进程未配置标准输出管道")
@@ -97,11 +101,11 @@ impl ManagedChild {
         Ok(())
     }
 
-    pub(crate) fn take_diagnostic(&mut self) -> Option<&'static str> {
+    pub(crate) fn take_cli_output(&mut self) -> Option<crate::workflow_runtime::CliOutput> {
         // Descendants may retain the write end after the CLI itself exits.
         self.diagnostic
             .take()?
-            .recv_timeout(std::time::Duration::from_millis(150))
+            .recv_timeout(std::time::Duration::from_millis(500))
             .ok()
     }
 
