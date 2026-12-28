@@ -242,8 +242,6 @@ pub fn board_attach_worktree(
         agentterm_core::protocol::BOARD_WORKTREE_ATTACH,
         serde_json::json!({ "worktree": worktree }),
     )
-            priority: Default::default(),
-            assignee: None,
 }
 
 fn prepare_worktree_attachment(
