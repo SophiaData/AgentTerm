@@ -1,30 +1,34 @@
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Windows.Forms
 
-function Find-Window([string] $title) {
-  $root = [System.Windows.Automation.AutomationElement]::RootElement
-  $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $title)
-  return $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $condition)
+function Find-Window($desktop) {
+  $desktop.Refresh()
+  if ($desktop.HasExited) { throw 'AgentTerm exited before showing its window' }
+  if ($desktop.MainWindowHandle -eq 0) { return $null }
+  return [System.Windows.Automation.AutomationElement]::FromHandle($desktop.MainWindowHandle)
 }
 
-function Find-Button($window, [string] $name) {
+function Find-Button($window, [string] $name, [bool] $prefix) {
   $type = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
   $buttons = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
   foreach ($button in $buttons) {
-    if ($button.Current.Name -eq $name -or $button.Current.Name -like "*$name*") { return $button }
+    if ($button.Current.IsEnabled -and ($button.Current.Name -eq $name -or ($prefix -and $button.Current.Name.StartsWith($name)))) { return $button }
   }
   return $null
 }
 
 function Invoke-Button($button) {
   if (-not $button) { throw 'UIA button not found' }
+  $pattern = $null
   if ($button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
     $pattern.Invoke()
     return
   }
   # Chromium exposes aria-pressed buttons through TogglePattern instead of
   # InvokePattern. Toggling once is the equivalent click for this probe.
+  $toggle = $null
   if ($button.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
     $toggle.Toggle()
     return
@@ -32,16 +36,16 @@ function Invoke-Button($button) {
   throw "UIA button has no supported action pattern: $($button.Current.Name)"
 }
 
-function Wait-Button($window, [string] $name, [int] $seconds = 30) {
+function Wait-Button($window, [string] $name, [int] $seconds = 30, [bool] $prefix = $false) {
   $deadline = (Get-Date).AddSeconds($seconds)
   do {
-    $button = Find-Button $window $name
+    $button = Find-Button $window $name $prefix
     if ($button) { return $button }
     Start-Sleep -Milliseconds 250
   } while ((Get-Date) -lt $deadline)
   $type = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
   $buttons = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
-  Write-Output ("UIA button names while looking for '{0}': {1}" -f $name, (($buttons | ForEach-Object { $_.Current.Name }) -join ' | '))
+  Write-Host ("UIA button names while looking for '{0}': {1}" -f $name, (($buttons | ForEach-Object { $_.Current.Name }) -join ' | '))
   throw "UIA button not found: $name"
 }
 
@@ -56,56 +60,60 @@ function Wait-Text($window, [string] $text, [int] $seconds = 30) {
 }
 
 $exe = Join-Path $PWD 'target/release/agentterm.exe'
-$data = Join-Path $env:RUNNER_TEMP 'agentterm-native-file-reference'
-$project = Join-Path $data 'project'
-function Write-Utf8Json([string] $path, [string] $content) {
-  # Windows PowerShell 5.1 writes a UTF-8 BOM for -Encoding utf8. Rust
-  # serde_json reads these probe files as strict UTF-8, so keep them BOM-free.
-  $encoding = New-Object System.Text.UTF8Encoding($false)
-  [System.IO.File]::WriteAllText($path, $content, $encoding)
+$data = $env:AGENTTERM_DAEMON_DATA_DIR
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'This probe requires an isolated GitHub-hosted runner' }
+if (-not $data -or -not (Test-Path -LiteralPath (Join-Path $data 'project/reference-sample.md'))) { throw 'Run through the isolated Python fixture' }
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ProbeWindow {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
 }
-New-Item -ItemType Directory -Force -Path $project | Out-Null
-[System.IO.File]::WriteAllText((Join-Path $project 'reference-sample.md'), '# native reference', (New-Object System.Text.UTF8Encoding($false)))
-$canonical = (Resolve-Path $project).Path
-$env:AGENTTERM_DAEMON_DATA_DIR = $data
-$env:AGENTTERM_NATIVE_ACCEPTANCE_EXIT = '1'
-$env:CLAUDE_CONFIG_DIR = Join-Path $data 'claude'
-$env:ANTHROPIC_API_KEY = 'agentterm-native-file-reference'
-$env:ANTHROPIC_BASE_URL = 'http://127.0.0.1:18765'
-New-Item -ItemType Directory -Force -Path $env:CLAUDE_CONFIG_DIR | Out-Null
-$onboarding = @{ hasCompletedOnboarding = $true; theme = 'dark'; customApiKeyResponses = @{ approved = @('file-reference'); rejected = @() }; projects = @{ $canonical = @{ hasTrustDialogAccepted = $true } } } | ConvertTo-Json -Depth 8
-Write-Utf8Json (Join-Path $env:CLAUDE_CONFIG_DIR '.claude.json') $onboarding
-$projectsJson = @{ schema = 1; projects = @(@{ id = $canonical; name = (Split-Path $canonical -Leaf); path = $canonical }) } | ConvertTo-Json -Depth 5
-Write-Utf8Json (Join-Path $data 'agentterm-projects.json') $projectsJson
-New-Item -ItemType File -Force -Path (Join-Path $data 'agentterm-projects.json.lock') | Out-Null
-
-$fixture = Start-Process -FilePath 'node' -ArgumentList 'scripts/native-file-reference-fixture.mjs','18765' -WorkingDirectory $PWD -PassThru -WindowStyle Hidden
-for ($attempt = 0; $attempt -lt 60; $attempt++) {
-  try {
-    $tcp = [Net.Sockets.TcpClient]::new('127.0.0.1', 18765)
-    $tcp.Dispose()
-    break
-  } catch {
-    if ($attempt -eq 59) { throw 'Claude fixture did not start listening' }
-    Start-Sleep -Milliseconds 250
-  }
-}
+'@
 $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru
 try {
   $window = $null
   $deadline = (Get-Date).AddSeconds(45)
-  do { $window = Find-Window 'AgentTerm'; if (-not $window) { Start-Sleep -Milliseconds 250 } } while (-not $window -and (Get-Date) -lt $deadline)
+  do { $window = Find-Window $desktop; if (-not $window) { Start-Sleep -Milliseconds 250 } } while (-not $window -and (Get-Date) -lt $deadline)
   if (-not $window) { throw 'AgentTerm window not found' }
-  Invoke-Button (Wait-Button $window 'Claude Code' 45)
+  Invoke-Button (Wait-Button $window 'Claude Code' 45 $true)
+  Write-Host 'AgentTerm CLI launcher invoked'
   Invoke-Button (Wait-Button $window '文件' 45)
+  Write-Host 'AgentTerm session file panel invoked'
   Invoke-Button (Wait-Button $window 'reference-sample.md' 45)
   Invoke-Button (Wait-Button $window '引用到当前 Agent' 45)
   Wait-Text $window '已放入当前 Agent 输入区' 30
-  Write-Output 'Windows native project-file reference accepted'
+  Start-Sleep -Seconds 2
+  if (Test-Path -LiteralPath (Join-Path $data 'early')) { throw 'Project reference was sent before Enter' }
+  # Only send Enter in the dedicated GitHub-hosted test window.
+  if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
+    [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+    Start-Sleep -Milliseconds 200
+  }
+  if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) { throw 'AgentTerm is not the foreground window' }
+  # The reference insertion focuses xterm's textarea. Confirm that focus
+  # belongs to an edit control under this window before sending a key.
+  $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+  if ($focused.Current.ControlType -ne [System.Windows.Automation.ControlType]::Edit) { throw 'CLI input did not receive focus' }
+  $ancestor = $focused
+  $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+  while ($ancestor -and $ancestor.Current.NativeWindowHandle -ne $desktop.MainWindowHandle.ToInt64()) {
+    $ancestor = $walker.GetParent($ancestor)
+  }
+  if (-not $ancestor) { throw 'CLI input is outside the probe window' }
+  New-Item -ItemType File -Path (Join-Path $data 'submit') | Out-Null
+  [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+  $deadline = (Get-Date).AddSeconds(45)
+  while (-not (Test-Path -LiteralPath (Join-Path $data 'received'))) {
+    if ((Get-Date) -ge $deadline) { throw 'Claude did not receive the exact referenced file path' }
+    Start-Sleep -Milliseconds 250
+  }
+  if (Test-Path -LiteralPath (Join-Path $data 'early')) { throw 'Project reference was sent before Enter' }
+  Write-Output 'Windows native project-file reference received by Claude after Enter'
   if (-not $desktop.CloseMainWindow()) { throw 'AgentTerm rejected normal close' }
   if (-not $desktop.WaitForExit(30000)) { throw 'AgentTerm did not exit normally' }
   if ($desktop.ExitCode -ne 0) { throw "AgentTerm exited with code $($desktop.ExitCode)" }
 } finally {
   if (-not $desktop.HasExited) { Stop-Process -Id $desktop.Id -Force -ErrorAction SilentlyContinue }
-  if (-not $fixture.HasExited) { Stop-Process -Id $fixture.Id -Force -ErrorAction SilentlyContinue }
 }

@@ -192,7 +192,7 @@ jobs:
           $claude = Join-Path $probe 'node_modules/@anthropic-ai/claude-code-win32-x64/claude.exe'
           if (-not (Test-Path -LiteralPath $claude -PathType Leaf)) { throw 'Claude Code binary missing' }
           $env:PATH = (Split-Path $claude) + [IO.Path]::PathSeparator + $env:PATH
-          & powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-native-file-reference.ps1
+          python scripts/check-native-codex.py --desktop-reference
 
       - name: Build macOS desktop package
         if: runner.os == 'macOS'
