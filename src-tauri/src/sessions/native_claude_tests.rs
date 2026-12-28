@@ -189,7 +189,6 @@ fn run_interactive_claude(
                 "error",
                 "shortcuts",
                 "help",
-                "\u{276f}",
             ]
             .into_iter()
             .filter(|marker| output.contains(marker))
@@ -203,21 +202,23 @@ fn run_interactive_claude(
             pty.writer.as_mut(),
             &[
                 "Yes, I trust",
+                "Yes, I trust this folder",
                 "bypass permissions",
                 "for shortcuts",
                 "for help",
-                "\u{276f}",
             ],
         )?;
-        if ready == "Yes, I trust" {
+        if ready.starts_with("Yes, I trust") {
             // This directory is a synthetic test fixture with no user files.
+            // Select the first explicit trust choice even if the menu opened on No.
+            pty.writer
+                .write_all(b"\x1b[A")
+                .map_err(|error| error.to_string())?;
+            std::thread::sleep(Duration::from_millis(120));
             pty.writer
                 .write_all(b"\r")
                 .map_err(|error| error.to_string())?;
-            wait_for(
-                pty.writer.as_mut(),
-                &["for shortcuts", "for help", "\u{276f}"],
-            )?;
+            wait_for(pty.writer.as_mut(), &["for shortcuts", "for help"])?;
         } else if ready == "bypass permissions" {
             return Err("Unexpected Claude permission policy".into());
         }
