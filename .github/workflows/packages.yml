@@ -81,13 +81,34 @@ jobs:
         env:
           TAURI_CONFIG: '{"bundle":{"resources":{"../target/release/agenttermd.exe":"agenttermd.exe","../dist/":"mobile-assets/"}}}'
 
-      - name: Verify Windows desktop startup, resource budget and cleanup
+      - name: Install Windows NSIS package into isolated runner directory
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installers = @(Get-ChildItem -LiteralPath 'target/release/bundle/nsis' -Filter '*-setup.exe' -File)
+          if ($installers.Count -ne 1) { throw 'Expected exactly one generated NSIS installer' }
+          $install = Join-Path $env:RUNNER_TEMP 'agentterm-nsis-install'
+          if (Test-Path -LiteralPath $install) { throw 'NSIS acceptance directory already exists' }
+          # NSIS requires /D to be last and the directory value to be unquoted.
+          $setup = Start-Process -FilePath $installers[0].FullName -ArgumentList "/S /D=$install" -WindowStyle Hidden -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "NSIS failed with exit code $($setup.ExitCode)" }
+          foreach ($file in @('agentterm.exe', 'agenttermd.exe', 'mobile-assets/index.html')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $install $file) -PathType Leaf)) {
+              throw "NSIS installation omitted $file"
+            }
+          }
+          "AGENTTERM_NATIVE_ACCEPTANCE_EXE=$(Join-Path $install 'agentterm.exe')" >> $env:GITHUB_ENV
+          Write-Output 'Windows NSIS installed the desktop, daemon and mobile assets'
+
+      - name: Verify installed Windows desktop startup, resources and cleanup
         if: runner.os == 'Windows'
         shell: pwsh
         timeout-minutes: 8
         run: |
           $ErrorActionPreference = 'Stop'
-          $exe = Join-Path $PWD 'target/release/agentterm.exe'
+          $exe = $env:AGENTTERM_NATIVE_ACCEPTANCE_EXE
           if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
             throw "Windows desktop executable missing: $exe"
           }
@@ -135,7 +156,8 @@ jobs:
             }
           }
 
-          $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru
+          $startup = [System.Diagnostics.Stopwatch]::StartNew()
+          $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
           try {
             $ready = $false
             for ($attempt = 0; $attempt -lt 150; $attempt++) {
@@ -148,7 +170,7 @@ jobs:
               Start-Sleep -Milliseconds 200
             }
             if (-not $ready) { throw "Windows desktop window did not appear" }
-            Write-Output "AgentTerm Windows native window appeared"
+            Write-Output "Installed AgentTerm Windows native window appeared after $($startup.ElapsedMilliseconds) ms"
             Start-Sleep -Seconds 4
             $first = Get-Sample $desktop.Id
             Start-Sleep -Seconds 5
@@ -156,6 +178,11 @@ jobs:
             Write-Output ("Desktop process tree sample 1: count={0}, workingSetMiB={1}, cpuSeconds={2}" -f $first.Count, $first.WorkingSetMiB, $first.CpuSeconds)
             Write-Output ("Desktop process tree sample 2: count={0}, workingSetMiB={1}, cpuSeconds={2}" -f $second.Count, $second.WorkingSetMiB, $second.CpuSeconds)
 
+            $owned = @(Get-Tree $desktop.Id | ForEach-Object {
+              Get-Process -Id $_ -ErrorAction SilentlyContinue
+            } | ForEach-Object {
+              [pscustomobject]@{ Id = $_.Id; StartTime = $_.StartTime }
+            })
             if (-not $desktop.CloseMainWindow()) {
               throw "Windows desktop rejected normal window close"
             }
@@ -167,8 +194,9 @@ jobs:
             }
             Write-Output 'AgentTerm Windows desktop exited normally'
             Start-Sleep -Seconds 2
-            $remaining = @(Get-Tree $desktop.Id | ForEach-Object {
-              Get-Process -Id $_ -ErrorAction SilentlyContinue
+            $remaining = @($owned | ForEach-Object {
+              $candidate = Get-Process -Id $_.Id -ErrorAction SilentlyContinue
+              if ($candidate -and $candidate.StartTime -eq $_.StartTime) { $candidate }
             })
             if ($remaining.Count -ne 0) {
               throw "Windows desktop process tree survived normal exit"
@@ -182,7 +210,7 @@ jobs:
             }
           }
 
-      - name: Verify Windows native project-file reference
+      - name: Verify installed Windows native project-file reference
         if: runner.os == 'Windows'
         shell: pwsh
         timeout-minutes: 8

@@ -59,9 +59,10 @@ function Wait-Text($window, [string] $text, [int] $seconds = 30) {
   throw "UIA text not found: $text"
 }
 
-$exe = Join-Path $PWD 'target/release/agentterm.exe'
+$exe = $env:AGENTTERM_NATIVE_ACCEPTANCE_EXE
 $data = $env:AGENTTERM_DAEMON_DATA_DIR
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'This probe requires an isolated GitHub-hosted runner' }
+if (-not $exe -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Run with the installed AgentTerm executable' }
 if (-not $data -or -not (Test-Path -LiteralPath (Join-Path $data 'project/reference-sample.md'))) { throw 'Run through the isolated Python fixture' }
 Add-Type -TypeDefinition @'
 using System;

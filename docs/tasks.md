@@ -114,4 +114,5 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 19. **运行态资源采样**。按已登记进程身份核对桌面、daemon、会话和 Worker 的驻留内存与 CPU 时间差值，面板关闭后停止采样。已合入 [PR #196](https://github.com/SophiaData/AgentTerm/pull/196)（e6e4e4d），[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52356356349) 的 Windows 真实进程与前端回归通过。
 20. **受管 CLI 用量统计**。从 Codex 与 Claude 的结构化结束回执汇总已报告 Token、缓存读取及缺失回执。[PR #197](https://github.com/SophiaData/AgentTerm/pull/197) 已合入 main（34dc005），[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52361745352) 通过。
 21. **暂停运行安全恢复**。`workflow.resume` 核对 Worktree 分支、HEAD 和干净状态，原子换发租约并记录回执。[PR #198](https://github.com/SophiaData/AgentTerm/pull/198) 已合入 main（640e6e3），[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52369726550) 通过。
-22. **真实只读网关回执与词根验收**。本机网关返回了无表 MaxCompute 查询的完整结果摘要和两个引擎的逐列词根回执，详见[数据任务交接](handoffs/task-readonly-data-20261228.md)。任务卡原生交互与真实业务数据场景仍待验。
+22. **真实只读网关回执与词根验收**。[PR #199](https://github.com/SophiaData/AgentTerm/pull/199) 已合入 main（8c0071e），[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52372478531) 通过。本机网关返回了无表 MaxCompute 查询的完整结果摘要和两个引擎的逐列词根回执，详见[数据任务交接](handoffs/task-readonly-data-20261228.md)。任务卡原生交互与真实业务数据场景仍待验。
+23. **Windows NSIS 安装态验收**。在 GitHub Windows runner 安装生成的 NSIS 包，核对资源、窗口、文件引用与退出清理。验收范围和证据见[交接记录](handoffs/task-windows-install-acceptance-20261228.md)。
