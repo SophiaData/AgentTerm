@@ -41,10 +41,7 @@ fn fixture() -> (Ledger, Ticket, Plan, [PathBuf; 2]) {
         reviewer: Cli::Codex,
         timeout: Duration::from_secs(5),
     };
-    let binaries = [
-        PathBuf::from("claude.exe"),
-        PathBuf::from("codex.exe"),
-    ];
+    let binaries = [PathBuf::from("claude.exe"), PathBuf::from("codex.exe")];
     (ledger, ticket, plan, binaries)
 }
 
@@ -144,11 +141,7 @@ fn response(spec: &ProcessSpec, change: impl FnOnce(&mut serde_json::Value)) -> 
     response_with_session(spec, &report, &session)
 }
 
-fn response_with_session(
-    spec: &ProcessSpec,
-    report: &serde_json::Value,
-    session: &str,
-) -> Vec<u8> {
+fn response_with_session(spec: &ProcessSpec, report: &serde_json::Value, session: &str) -> Vec<u8> {
     use serde_json::json;
     if spec.args.iter().any(|arg| arg == "--json") {
         [

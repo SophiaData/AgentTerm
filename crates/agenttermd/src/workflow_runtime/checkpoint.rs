@@ -108,7 +108,10 @@ pub(super) fn commit_file_edits(path: &Path, branch: &str, base: &str) -> Result
         return Err("CHECKPOINT_STAGE_FAILED".into());
     }
     check_coder_head(path, branch, base)?;
-    if !git(&["diff", "--cached", "--check", base])?.status.success() {
+    if !git(&["diff", "--cached", "--check", base])?
+        .status
+        .success()
+    {
         return Err("CHECKPOINT_DIFF_CHECK_FAILED".into());
     }
     let tree = git_text(path, true, &["write-tree"])?;

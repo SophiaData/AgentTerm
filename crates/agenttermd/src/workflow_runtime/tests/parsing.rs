@@ -55,7 +55,10 @@ fn coder_diagnostic_drains_large_replies_and_returns_only_a_category() {
     let mut stream = data.as_slice();
     assert_eq!(classify_cli_stream(&mut stream), "CLI_AUTH_REQUIRED");
     assert!(stream.is_empty());
-    assert_eq!(classify_cli_stream(&b"private text"[..]), "CLI_NONZERO_EXIT");
+    assert_eq!(
+        classify_cli_stream(&b"private text"[..]),
+        "CLI_NONZERO_EXIT"
+    );
     assert_eq!(classify_cli_stream(&b""[..]), "CLI_NONZERO_EXIT");
 }
 
