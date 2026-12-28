@@ -321,11 +321,11 @@ impl SqliteBoardRepository {
                 return Err(RepositoryError::HumanApprovalRequired);
             }
             let human_lease: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM worktree_leases lease
-                 JOIN workflow_runs run ON run.id = lease.run_id
-                 WHERE run.id = ?1 AND lease.owner_role = 'HUMAN' AND lease.child_pid IS NULL
-                   AND lease.child_start_ts IS NULL AND lease.worktree_id = run.worktree_id
-                   AND lease.expires_at > ?2 AND lease.issue_id = run.issue_id)",
+                "SELECT COUNT(*) = 1 AND MAX(lease.owner_role = 'HUMAN' AND lease.child_pid IS NULL
+                    AND lease.child_start_ts IS NULL AND lease.worktree_id = run.worktree_id
+                    AND lease.expires_at > ?2 AND lease.issue_id = run.issue_id)
+                 FROM worktree_leases lease JOIN workflow_runs run ON run.id = lease.run_id
+                 WHERE run.id = ?1",
                 params![run_id, created_at],
                 |row| row.get(0),
             )?;

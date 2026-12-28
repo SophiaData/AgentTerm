@@ -83,7 +83,7 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 
 ## 唯一下一项
 
-验证知识候选送审、收件箱回执和路径边界，通过后合入 main。macOS 测试暂停，签名与公证仍待验。
+收口历史候选 #177 遗留的路径检查、计划交接、会话恢复和人工审批证据。macOS 测试暂停，签名与公证仍待验。
 
 ## 历史入口
 
@@ -91,7 +91,7 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 
 ## 总目标拆分（2026-12-28）
 
-完整目标以 [PRD](PRD.md) 为准。每项能力单独建立任务分支、PR 和 GitHub Actions 验收，按依赖顺序串行推进。PR #177 不再追加新功能，只保留为完整候选的历史基线。
+完整目标以 [PRD](PRD.md) 为准。每项能力单独建立任务分支、PR 和 GitHub Actions 验收，按依赖顺序串行推进。PR #177 作为历史候选收口，保留已合入 main 的拆分成果，并补齐遗漏的既有改动。
 
 1. **Teambition 只读任务导入、来源身份与幂等绑定**。基线为 `main`，分支为 `codex/task-intake-20261228`，对应 [PR #178](https://github.com/SophiaData/AgentTerm/pull/178)。完成条件是来源身份、描述和项目绑定可回读，重复导入保持同一任务，旧数据兼容。四项质量门通过，已合入 main（d527660）。
 2. **跨窗口及 daemon 的单主任务全局准入**。桌面 claim、daemon 派发和队列提升共享同一容量锁，竞争回归通过。对应 [PR #179](https://github.com/SophiaData/AgentTerm/pull/179)，[四项质量门通过](https://github.com/SophiaData/AgentTerm/actions/runs/52270666725)，已合入 main（507576a）。
@@ -108,4 +108,5 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 13. **存量迁移、切换与回滚方案**。对应 [PR #191](https://github.com/SophiaData/AgentTerm/pull/191)，已合入 main（fa82869）。[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52334444582) 验证回填日期、前端表单和产物关联。
 14. **具体对象授权与回执**。对应 [PR #192](https://github.com/SophiaData/AgentTerm/pull/192)，已合入 main（be010c3）。[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52336225152) 验证对象、产物和人工回执幂等。
 15. **受控 Teambition 需求登记与状态回写**。对应 [PR #193](https://github.com/SophiaData/AgentTerm/pull/193)，已合入 main（5fa35c8）。[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52338838071) 验证回执、状态回查及拒绝重放。真实外部写入按具体任务授权验收。
-16. **知识候选送审**。基线为 main（5fa35c8）。通过配置的 agent-memory 审核入口提交已登记的 Markdown，在审核收件箱核实回执。待 Actions 验收。
+16. **知识候选送审**。对应 [PR #194](https://github.com/SophiaData/AgentTerm/pull/194)，已合入 main（0a77878）。[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52341110645) 验证版本绑定、收件箱回执和重放保护。真实库送审与 macOS 待验。
+17. **历史候选收口**。对应 [PR #177](https://github.com/SophiaData/AgentTerm/pull/177)，保留新主线能力，补回独立审查路径、计划交接、旧审批证据及恢复处理。待 Actions 验收。

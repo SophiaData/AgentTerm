@@ -194,10 +194,13 @@ pub fn record_task_authorization(
     let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
     let document = store.snapshot()?;
     let binding = document.artifact_binding(&input.artifact_ids)?;
+    let expires = input
+        .expires_at_ms
+        .map_or_else(|| "无".into(), |value| value.to_string());
     let confirmed = app
         .dialog()
         .message(format!(
-            "任务 {task_id}\n授权人 {}\n对象 {}\n动作 {}\n范围 {}\n产物 SHA-256 {binding}",
+            "任务 {task_id}\n授权人 {}\n对象 {}\n动作 {}\n范围 {}\n产物 SHA-256 {binding}\n过期时间戳 {expires}",
             input.user, input.object, input.action, input.scope
         ))
         .title("确认任务授权")

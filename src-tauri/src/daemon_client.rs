@@ -481,13 +481,20 @@ fn daemon_binary() -> String {
         return path.to_string_lossy().into_owned();
     }
     if let Ok(current) = std::env::current_exe() {
-        let candidate = current.with_file_name(if cfg!(windows) {
-            "agenttermd.exe"
+        let candidates = if cfg!(windows) {
+            vec![current.with_file_name("agenttermd.exe")]
+        } else if cfg!(target_os = "macos") {
+            vec![
+                current.with_file_name("agenttermd"),
+                current.with_file_name("agenttermd-aarch64-apple-darwin"),
+            ]
         } else {
-            "agenttermd"
-        });
-        if candidate.is_file() {
-            return candidate.to_string_lossy().into_owned();
+            vec![current.with_file_name("agenttermd")]
+        };
+        for candidate in candidates {
+            if candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
+            }
         }
     }
     "agenttermd".to_string()

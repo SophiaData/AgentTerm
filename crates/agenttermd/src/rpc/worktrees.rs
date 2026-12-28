@@ -131,7 +131,7 @@ pub(super) fn canonical_project_root(raw: &str) -> Result<std::path::PathBuf, Rp
     }
     let canonical =
         fs::canonicalize(path).map_err(|_| invalid_params("任务项目目录不存在或无法访问"))?;
-    if canonical != path || !canonical.is_dir() {
+    if !same_windows_path(&canonical, path) || !plain_absolute_directory(path) {
         return Err(invalid_params(
             "任务项目路径必须是无符号链接或 reparse point 的目录",
         ));
@@ -175,10 +175,71 @@ pub(super) fn canonical_worktree_path(raw: &str) -> Result<std::path::PathBuf, R
     }
     let canonical =
         fs::canonicalize(path).map_err(|_| invalid_params("Worktree 路径不存在或无法访问"))?;
-    if canonical != path || !canonical.is_dir() {
+    if !same_windows_path(&canonical, path) || !plain_absolute_directory(path) {
         return Err(invalid_params(
             "Worktree 路径必须是无符号链接或 reparse point 的目录",
         ));
     }
     Ok(canonical)
+}
+
+fn plain_absolute_directory(path: &Path) -> bool {
+    path.ancestors()
+        .filter(|part| part.is_absolute())
+        .all(|part| {
+            fs::symlink_metadata(part).is_ok_and(|metadata| {
+                metadata.is_dir()
+                    && !metadata.file_type().is_symlink()
+                    && !is_reparse_point(&metadata)
+            })
+        })
+}
+
+fn same_windows_path(canonical: &Path, requested: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let (Some(canonical), Some(requested)) = (canonical.to_str(), requested.to_str()) else {
+            return false;
+        };
+        let canonical = canonical.replace('/', "\\");
+        let requested = requested.replace('/', "\\");
+        let normalize = |value: &str| {
+            let value = if let Some(rest) = value.strip_prefix(r#"\\?\UNC\"#) {
+                format!(r#"\\{rest}"#)
+            } else {
+                value.strip_prefix(r#"\\?\"#).unwrap_or(value).to_owned()
+            };
+            value.trim_end_matches('\\').to_ascii_lowercase()
+        };
+        normalize(&canonical) == normalize(&requested)
+    }
+    #[cfg(not(windows))]
+    {
+        canonical == requested
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_windows_path;
+    use std::path::Path;
+
+    #[test]
+    fn accepts_the_same_directory_with_windows_canonical_prefix_and_case() {
+        #[cfg(windows)]
+        {
+            assert!(same_windows_path(
+                Path::new(r#"\\?\C:\AgentTerm\Project\"#),
+                Path::new(r#"c:\agentterm\project"#),
+            ));
+        }
+    }
+
+    #[test]
+    fn rejects_different_directories() {
+        assert!(!same_windows_path(
+            Path::new(r#"C:\AgentTerm\ProjectA"#),
+            Path::new(r#"C:\AgentTerm\ProjectB"#),
+        ));
+    }
 }

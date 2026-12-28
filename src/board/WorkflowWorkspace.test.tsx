@@ -314,6 +314,50 @@ describe("WorkflowWorkspace", () => {
     );
   });
 
+  it("only shows the paused turn failure hint", async () => {
+    const run = automation.runs[0];
+    const comm = {
+      commId: "failure",
+      runId: run.id,
+      issueId: run.issueId,
+      fromActor: "SYSTEM",
+      toActor: "HUMAN",
+      edgeType: "system" as const,
+      loopIndex: run.currentLoop,
+      deliveryStatus: "DELIVERED" as const,
+      idempotencyKey: "failure-1",
+      createdAt: run.updatedAt,
+      deliveredAt: run.updatedAt,
+    };
+    const pauseReason = "CODER_NONZERO_EXIT";
+    const message = (stderrTail: string) =>
+      JSON.stringify({
+        kind: "circuit_breaker",
+        reason: pauseReason,
+        stderrTail,
+      });
+    const other = message("CLI_AUTH_REQUIRED");
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "board_snapshot") return board;
+      if (command === "workflow_snapshot") return { revision: 0, graphs: [] };
+      if (command !== "bot_comms_list") return null;
+      return {
+        ...automation,
+        runs: [{ ...run, pauseReason }],
+        comms: [
+          { ...comm, runId: "different", payloadJson: other },
+          { ...comm, loopIndex: 1, payloadJson: other },
+          { ...comm, createdAt: 1, payloadJson: other },
+          { ...comm, payloadJson: message("CLI_SANDBOX_UNAVAILABLE") },
+        ],
+      };
+    });
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    expect(await screen.findByText(/沙箱服务/)).toBeTruthy();
+    expect(screen.queryByText(/本机 CLI 完成登录/)).toBeNull();
+    expect(screen.queryByText(/CLI_SANDBOX_UNAVAILABLE/)).toBeNull();
+  });
+
   it("edits real communication policy and dispatches with max_loops", async () => {
     render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
 
@@ -824,6 +868,57 @@ describe("WorkflowWorkspace", () => {
     await waitFor(() => expect(result.current.policyBusy).toBeNull());
     expect(result.current.policies[0].allowed).toBe(false);
     expect(result.current.policies[1].allowed).toBe(false);
+  });
+
+  it("only releases an idle human lease for an inconclusive review", async () => {
+    const original = mocks.invoke.getMockImplementation();
+    const run = automation.runs[0];
+    const lease = {
+      ...windowLease(run.id),
+      ownerRole: "HUMAN" as const,
+      childPid: null,
+      childStartTs: null,
+    };
+    const blocked = {
+      ...run,
+      status: "WAITING_APPROVAL" as const,
+      pauseReason: "BLOCKED_NEEDS_HUMAN",
+    };
+    const approved = {
+      ...blocked,
+      id: "approved",
+      pauseReason: "REVIEW_APPROVED_AWAITING_HUMAN",
+    };
+    const busy = { ...blocked, id: "busy" };
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "bot_comms_list") {
+          return Promise.resolve({
+            ...automation,
+            runs: [blocked, approved, busy],
+            leases: [
+              lease,
+              { ...lease, runId: approved.id },
+              { ...lease, runId: busy.id, childPid: 4321 },
+            ],
+          });
+        }
+        return original?.(command, args) ?? Promise.resolve(null);
+      },
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    const button = await screen.findByRole("button", {
+      name: "暂停复核并释放租约",
+    });
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("workflow_pause", {
+        runId: run.id,
+        leaseEpoch: 3,
+        reason: "OPERATOR_PAUSED_BLOCKED_REVIEW",
+      }),
+    );
+    expect(await screen.findByText(/已暂停本次复核/)).toBeTruthy();
   });
 
   it("shows the retained-lease warning and retries workflow.pause with the current epoch", async () => {

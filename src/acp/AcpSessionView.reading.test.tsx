@@ -575,7 +575,7 @@ describe("ACP message reading", () => {
       expect(feed.scrollTop).toBe(0);
       geometry.setHeight(300);
       geometry.resize(feed);
-      expect(feed.scrollTop).toBe(100);
+      await waitFor(() => expect(feed.scrollTop).toBe(100));
       expect(tool()?.open).toBe(true);
       expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
     } finally {

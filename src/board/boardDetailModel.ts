@@ -29,7 +29,10 @@ export function deliveryEvidence(approval: TaskEvent, events: TaskEvent[]) {
   ) {
     return null;
   }
-  const { runId, commitSha } = data;
+  const { runId, commitSha, scriptRequired } = data;
+  if (scriptRequired !== undefined && typeof scriptRequired !== "boolean") {
+    return null;
+  }
   let check: number | null = null;
   for (const event of events) {
     if (
@@ -44,12 +47,16 @@ export function deliveryEvidence(approval: TaskEvent, events: TaskEvent[]) {
     if (result?.runId === runId && result.commitSha === commitSha) {
       if (typeof result.exitCode !== "number") return null;
       if (!Number.isInteger(result.exitCode)) return null;
+      if (result.passed !== (result.exitCode === 0) || check !== null) {
+        return null;
+      }
       check = result.exitCode;
     }
   }
   return {
     runId,
     commitSha,
+    scriptRequired,
     summary: typeof data.summary === "string" ? data.summary : "",
     check,
   };
