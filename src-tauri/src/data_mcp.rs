@@ -39,6 +39,40 @@ pub struct QueryEvidence {
     error: Option<String>,
 }
 
+impl QueryEvidence {
+    fn record_poll_result(&mut self, result: &Value) {
+        self.status = match result["status"].as_str() {
+            Some("RUNNING") => "RUNNING",
+            Some("SUCCESS") => "SUCCESS",
+            Some("FAILED") => "FAILED",
+            Some("CANCELLED") => "CANCELLED",
+            Some("NOT_FOUND") => "NOT_FOUND",
+            _ => "ERROR",
+        }
+        .into();
+        if self.status == "SUCCESS" {
+            self.total_rows = result["total_rows"].as_u64();
+            self.total_chars = result["total_chars"].as_u64();
+            self.result_sha256 = result["sha256"]
+                .as_str()
+                .filter(|digest| {
+                    digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+                .map(str::to_owned);
+            if self.total_rows.is_none()
+                || self.total_chars.is_none()
+                || self.result_sha256.is_none()
+            {
+                self.status = "ERROR".into();
+                self.error =
+                    Some("查询已结束，证据缺少行数、字符数或有效哈希，请按作业号核实".into());
+            }
+        } else if self.status != "RUNNING" {
+            self.error = Some("查询未成功结束，请按作业号核实".into());
+        }
+    }
+}
+
 fn request(method: &str, arguments: Value) -> Result<Value, String> {
     let body = serde_json::to_vec(&json!({
         "jsonrpc": "2.0",
@@ -277,28 +311,8 @@ pub fn run(input: &ReadonlyQueryInput) -> QueryEvidence {
                 return last;
             }
         };
-        last.status = match result["status"].as_str() {
-            Some("RUNNING") => "RUNNING",
-            Some("SUCCESS") => "SUCCESS",
-            Some("FAILED") => "FAILED",
-            Some("CANCELLED") => "CANCELLED",
-            Some("NOT_FOUND") => "NOT_FOUND",
-            _ => "ERROR",
-        }
-        .into();
-        last.total_rows = result.get("total_rows").and_then(Value::as_u64);
-        last.total_chars = result.get("total_chars").and_then(Value::as_u64);
-        last.result_sha256 = result
-            .get("sha256")
-            .and_then(Value::as_str)
-            .filter(|digest| {
-                digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-            })
-            .map(str::to_owned);
+        last.record_poll_result(&result);
         if last.status != "RUNNING" {
-            if last.status != "SUCCESS" {
-                last.error = Some("查询未成功结束，请按作业号核实".into());
-            }
             return last;
         }
     }
@@ -336,7 +350,57 @@ pub fn evidence_artifact_suffix(evidence: &QueryEvidence) -> Result<String, Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_response, validate_readonly_sql};
+    use super::{QueryEvidence, parse_response, validate_readonly_sql};
+    use serde_json::json;
+
+    fn running_evidence() -> QueryEvidence {
+        QueryEvidence {
+            queried_at: "2026-12-28T19:44:27Z".into(),
+            engine: "maxcompute".into(),
+            scope: "constant SQL".into(),
+            sql_sha256: super::hash(b"SELECT 1"),
+            job_code: Some("unified-receipt".into()),
+            status: "RUNNING".into(),
+            total_rows: None,
+            total_chars: None,
+            result_sha256: None,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn records_complete_query_evidence_including_empty_results() {
+        let mut evidence = running_evidence();
+        evidence.record_poll_result(&json!({"status": "RUNNING", "total_rows": 0}));
+        assert!(evidence.total_rows.is_none());
+
+        let digest = super::hash(b"");
+        evidence.record_poll_result(&json!({
+            "status": "SUCCESS", "total_rows": 0, "total_chars": 0, "sha256": digest
+        }));
+        assert_eq!(evidence.status, "SUCCESS");
+        assert_eq!(evidence.total_rows, Some(0));
+        assert_eq!(evidence.total_chars, Some(0));
+        assert_eq!(evidence.result_sha256.as_deref(), Some(digest.as_str()));
+        assert!(evidence.error.is_none());
+    }
+
+    #[test]
+    fn keeps_job_code_when_success_lacks_complete_evidence() {
+        let digest = super::hash(b"1");
+        let complete = json!({
+            "status": "SUCCESS", "total_rows": 1, "total_chars": 5, "sha256": digest
+        });
+        for field in ["total_rows", "total_chars", "sha256"] {
+            let mut result = complete.clone();
+            result[field] = json!("invalid");
+            let mut evidence = running_evidence();
+            evidence.record_poll_result(&result);
+            assert_eq!(evidence.status, "ERROR", "{field}");
+            assert_eq!(evidence.job_code.as_deref(), Some("unified-receipt"));
+            assert!(evidence.error.as_deref().unwrap().contains("证据缺少"));
+        }
+    }
 
     #[test]
     fn decodes_chunked_mcp_sse_and_json_responses() {
