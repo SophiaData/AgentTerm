@@ -67,6 +67,7 @@ export type ExternalReceipt = {
   detail: string;
   artifactBindingSha256: string;
   recordedAtMs: number;
+  verifiedExecution?: boolean;
 };
 export type TaskDocument = {
   revision: number;

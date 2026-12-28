@@ -189,6 +189,10 @@ pub struct ExternalReceipt {
     pub detail: String,
     pub artifact_binding_sha256: String,
     pub recorded_at_ms: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting_result: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub verified_execution: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -401,6 +405,8 @@ impl DocumentStore {
                     && existing.authorization_id == receipt.authorization_id
                     && existing.status == receipt.status
                     && existing.detail == receipt.detail
+                    && existing.awaiting_result == receipt.awaiting_result
+                    && existing.verified_execution == receipt.verified_execution
                     && existing.artifact_binding_sha256 == receipt.artifact_binding_sha256;
                 return if same {
                     Ok(false)
@@ -431,6 +437,58 @@ impl DocumentStore {
             Ok(true)
         })
     }
+    pub(crate) fn reserve_external_receipt(
+        &self,
+        expected_revision: u64,
+        receipt: ExternalReceipt,
+    ) -> Result<(), String> {
+        validate_external_receipt(&receipt)?;
+        if !receipt.awaiting_result {
+            return Err("外部执行必须先登记待核实回执".into());
+        }
+        self.update(|document| {
+            if document.revision != expected_revision
+                || document.external_receipts.iter().any(|item| {
+                    item.idempotency_key == receipt.idempotency_key
+                        || (item.operation_kind == receipt.operation_kind
+                            && item.external_system == receipt.external_system
+                            && item.external_object == receipt.external_object
+                            && item.action == receipt.action
+                            && item.artifact_binding_sha256 == receipt.artifact_binding_sha256
+                            && (item.status == "UNKNOWN"
+                                || receipt.operation_kind == "knowledge_candidate"))
+                })
+            {
+                return Err("外部操作已登记或任务文档已变更，请刷新回执后核实".into());
+            }
+            document.external_receipts.push(receipt);
+            document.evidence = None;
+            Ok(true)
+        })?;
+        Ok(())
+    }
+
+    pub(crate) fn complete_external_receipt(
+        &self,
+        pending: &ExternalReceipt,
+        status: &str,
+        detail: String,
+    ) -> Result<(), String> {
+        self.update(|document| {
+            let receipt = document
+                .external_receipts
+                .iter_mut()
+                .find(|receipt| *receipt == pending && receipt.awaiting_result)
+                .ok_or("执行回执已变化，请核实外部结果")?;
+            receipt.status = status.into();
+            receipt.detail = detail;
+            receipt.awaiting_result = false;
+            receipt.verified_execution = status == "SUCCEEDED";
+            Ok(true)
+        })?;
+        Ok(())
+    }
+
     fn update(
         &self,
         apply: impl FnOnce(&mut Document) -> Result<bool, String>,
@@ -863,9 +921,25 @@ fn authorization_history_preserved(old: &Document, current: &Document) -> bool {
     current.authorizations.starts_with(&old.authorizations)
 }
 fn receipt_history_preserved(old: &Document, current: &Document) -> bool {
-    current
-        .external_receipts
-        .starts_with(&old.external_receipts)
+    current.external_receipts.len() >= old.external_receipts.len()
+        && old
+            .external_receipts
+            .iter()
+            .zip(&current.external_receipts)
+            .all(|(before, after)| {
+                if before == after {
+                    return true;
+                }
+                if !before.awaiting_result || after.awaiting_result {
+                    return false;
+                }
+                let mut completed = before.clone();
+                completed.awaiting_result = false;
+                completed.verified_execution = after.verified_execution;
+                completed.status.clone_from(&after.status);
+                completed.detail.clone_from(&after.detail);
+                completed == *after
+            })
 }
 fn encoded_record(document: &Document) -> Result<Vec<u8>, String> {
     let encoded = serde_json::to_vec(document).map_err(io_error)?;
@@ -1074,6 +1148,8 @@ mod tests {
             detail: "已回读实例".into(),
             artifact_binding_sha256: binding,
             recorded_at_ms: 20,
+            awaiting_result: false,
+            verified_execution: false,
         };
         let completed = store.record_external_receipt(receipt.clone()).unwrap();
         assert_eq!(store.record_external_receipt(receipt).unwrap(), completed);
@@ -1086,6 +1162,72 @@ mod tests {
         let mut changed = completed.external_receipts[0].clone();
         changed.status = "FAILED".into();
         assert!(store.record_external_receipt(changed).is_err());
+    }
+
+    #[test]
+    fn reserved_external_operation_survives_reopen_and_cannot_be_replayed() {
+        let (store, plan) = fixture();
+        let binding = "b".repeat(64);
+        store.create(plan).unwrap();
+        let document = store
+            .record_authorization(AuthorizationRecord {
+                authorization_id: "auth-1".into(),
+                idempotency_key: "authorization-1".into(),
+                user: "operator".into(),
+                object: "project1".into(),
+                action: "teambition_create".into(),
+                scope: "one task".into(),
+                artifact_binding_sha256: binding.clone(),
+                granted_at_ms: 10,
+                expires_at_ms: Some(30),
+            })
+            .unwrap();
+        let pending = ExternalReceipt {
+            receipt_id: "receipt-1".into(),
+            operation_kind: "teambition_create".into(),
+            external_system: "teambition".into(),
+            external_object: "project1".into(),
+            action: "teambition_create".into(),
+            authorization_id: "auth-1".into(),
+            idempotency_key: "request-1".into(),
+            status: "UNKNOWN".into(),
+            detail: "waiting".into(),
+            artifact_binding_sha256: binding,
+            recorded_at_ms: 20,
+            awaiting_result: true,
+            verified_execution: false,
+        };
+        let mut expired = pending.clone();
+        expired.recorded_at_ms = 31;
+        assert!(
+            store
+                .reserve_external_receipt(document.revision, expired)
+                .is_err()
+        );
+        store
+            .reserve_external_receipt(document.revision, pending.clone())
+            .unwrap();
+        let saved = store.snapshot().unwrap();
+        assert_eq!(saved.external_receipts, std::slice::from_ref(&pending));
+        let mut duplicate = pending.clone();
+        duplicate.receipt_id = "receipt-2".into();
+        duplicate.idempotency_key = "request-2".into();
+        assert!(
+            store
+                .reserve_external_receipt(saved.revision, duplicate)
+                .is_err()
+        );
+        store
+            .complete_external_receipt(&pending, "SUCCEEDED", "provider receipt".into())
+            .unwrap();
+        let complete = store.snapshot().unwrap();
+        assert!(complete.external_receipts[0].verified_execution);
+        assert!(!complete.external_receipts[0].awaiting_result);
+        assert!(
+            store
+                .complete_external_receipt(&pending, "SUCCEEDED", "retry".into())
+                .is_err()
+        );
     }
 
     #[test]
