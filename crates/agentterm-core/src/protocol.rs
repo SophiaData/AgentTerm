@@ -37,6 +37,7 @@ pub const WORKFLOW_ADVANCE: &str = "workflow/advance";
 pub const WORKFLOW_CHANGED: &str = "workflow/changed";
 pub const WORKFLOW_DISPATCH: &str = "workflow.dispatch";
 pub const WORKFLOW_PARALLEL_DISPATCH: &str = "workflow.parallel_dispatch";
+pub const WORKFLOW_PARALLEL_ABANDON: &str = "workflow.parallel_abandon";
 pub const WORKFLOW_QUEUE: &str = "workflow.queue";
 pub const WORKFLOW_ENQUEUE: &str = "workflow.enqueue";
 pub const WORKFLOW_PROMOTE: &str = "workflow.promote";

@@ -527,6 +527,59 @@ impl SqliteBoardRepository {
         Ok(queue)
     }
 
+    /// Explicit abandonment requires both workers to have stopped. A retained
+    /// lease, including one past its TTL, always blocks this operation.
+    pub fn abandon_parallel_workflow(
+        &self,
+        group_id: &str,
+        task_id: &str,
+        now: u64,
+    ) -> Result<(), RepositoryError> {
+        validate_nonempty(group_id, "group_id")?;
+        validate_nonempty(task_id, "task_id")?;
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let changed = tx.execute(
+            "UPDATE workflow_parallel_groups AS g SET released_at = ?3
+             WHERE g.id = ?1 AND g.task_id = ?2 AND g.released_at IS NULL
+               AND 2 = (SELECT COUNT(*) FROM workflow_runs r
+                 WHERE r.id IN (g.first_run_id, g.second_run_id) AND r.task_id = g.task_id
+                   AND r.status IN ('PAUSED', 'INTERRUPTED', 'FAILED')
+                   AND NOT EXISTS (SELECT 1 FROM worktree_leases l
+                     WHERE l.run_id = r.id OR l.worktree_id = r.worktree_id)
+                   AND NOT EXISTS (SELECT 1 FROM worktrees w
+                     WHERE w.id = r.worktree_id AND w.writer_lease_id IS NOT NULL)
+                   AND NOT EXISTS (SELECT 1 FROM attempts a
+                     WHERE a.worktree_id = r.worktree_id AND a.status = 'Running'))",
+            params![group_id, task_id, now],
+        )?;
+        if changed != 1 {
+            return Err(RepositoryError::Conflict(
+                "请核对并行组并先停止两项运行，确认所有写入租约均已释放".into(),
+            ));
+        }
+        tx.execute(
+            "UPDATE tasks SET status = 'Blocked', human_approved = 0, updated_at = ?2
+             WHERE id = ?1",
+            params![task_id, now],
+        )?;
+        crate::repository::insert_event_tx(
+            &tx,
+            &crate::repository::TaskEvent {
+                id: None,
+                task_id: task_id.to_owned(),
+                worktree_id: None,
+                attempt_id: None,
+                kind: "ParallelGroupAbandoned".into(),
+                payload: serde_json::json!({"groupId": group_id}).to_string(),
+                created_at: now,
+            },
+        )?;
+        bump_revision(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn pause_workflow(
         &self,
         run_id: &str,

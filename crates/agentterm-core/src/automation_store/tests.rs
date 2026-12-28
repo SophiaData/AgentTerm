@@ -232,11 +232,20 @@ fn parallel_retry_after_reopen_cannot_replace_or_restart_a_partition() {
     assert_eq!(state.leases.len(), 2);
     assert_eq!(state.comms.len(), 2);
     for lease in state.leases {
+        assert!(
+            repo.abandon_parallel_workflow("group-1", "task-1", 1_035)
+                .is_err()
+        );
         repo.pause_workflow(&lease.run_id, lease.lease_epoch, "manual", 1_040)
             .unwrap();
     }
     assert_eq!(repo.workflow_dispatch_counts("other").unwrap(), (1, false));
     assert!(repo.dispatch_workflow(&normal).is_err());
+    repo.abandon_parallel_workflow("group-1", "task-1", 1_050)
+        .unwrap();
+    assert_eq!(repo.workflow_dispatch_counts("other").unwrap(), (0, false));
+    assert_eq!(repo.snapshot().unwrap().tasks[0].status, BoardStatus::Blocked);
+    assert!(repo.dispatch_workflow(&normal).unwrap().created);
 }
 
 #[test]
