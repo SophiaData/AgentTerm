@@ -183,7 +183,7 @@ fn two_adapters_receive_input_and_relay_only_after_return() {
             assert!(!spec.input.is_empty());
             assert!(spec.args.contains(&"--no-session-persistence".into()));
         } else {
-            assert!(spec.input.is_empty());
+            assert!(!spec.input.is_empty());
             assert!(request(&spec).contains("worker_report={"));
         }
         Ok(response(&spec, |_| {}))
