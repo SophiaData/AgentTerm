@@ -28,12 +28,15 @@ export default function PreviewPdf({
     const releaseWorker = () => {
       worker?.destroy();
       port?.terminate();
+      worker = undefined;
+      port = undefined;
     };
     void (async () => {
-      port = new Worker(workerUrl, { type: "module" });
-      worker = new PDFWorker({ port });
+      const browserWorker = new Worker(workerUrl, { type: "module" });
+      port = browserWorker;
+      worker = PDFWorker.create({ port: browserWorker });
       const workerFailed = new Promise<never>((_, reject) => {
-        port?.addEventListener(
+        browserWorker.addEventListener(
           "error",
           () => reject(new Error("PDF worker failed")),
           { once: true },
@@ -59,7 +62,7 @@ export default function PreviewPdf({
     });
     return () => {
       disposed = true;
-      if (task) void task.destroy().then(releaseWorker, releaseWorker);
+      if (task && port) void task.destroy().then(releaseWorker, releaseWorker);
       else releaseWorker();
     };
   }, [base64]);
