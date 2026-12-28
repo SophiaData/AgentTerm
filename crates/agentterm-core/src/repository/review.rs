@@ -305,7 +305,8 @@ impl SqliteBoardRepository {
             if sha != verified_sha {
                 return Err(RepositoryError::HumanApprovalRequired);
             }
-            let checked = crate::automation_store::require_project_check(&tx, run_id, &checkpoint_id)?;
+            let checked =
+                crate::automation_store::require_project_check(&tx, run_id, &checkpoint_id)?;
             if group.is_some() && !checked {
                 return Err(RepositoryError::HumanApprovalRequired);
             }
@@ -330,7 +331,8 @@ impl SqliteBoardRepository {
                 "UPDATE workflow_parallel_groups SET released_at = ?2 WHERE id = ?1",
                 params![group_id, created_at],
             )?;
-            serde_json::json!({"groupId": group_id, "deliveries": evidence, "decision": "approved"}).to_string()
+            serde_json::json!({"groupId": group_id, "deliveries": evidence, "decision": "approved"})
+                .to_string()
         } else if let Some(delivery) = evidence.first() {
             delivery.to_string()
         } else {

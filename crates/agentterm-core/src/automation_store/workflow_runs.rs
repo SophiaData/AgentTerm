@@ -126,11 +126,10 @@ impl SqliteBoardRepository {
                 "任务已有活跃运行或未释放租约".into(),
             ));
         }
-        let queue_waiting: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM workflow_queue)",
-            [],
-            |row| row.get(0),
-        )?;
+        let queue_waiting: bool =
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM workflow_queue)", [], |row| {
+                row.get(0)
+            })?;
         if queue_waiting {
             return Err(RepositoryError::Conflict(
                 "已有排队工作流，请先派发队首".into(),
@@ -176,9 +175,7 @@ impl SqliteBoardRepository {
             }
             let result = Self::create_workflow_run(&tx, &dispatch)?;
             if result.run.status != WorkflowRunStatus::Running {
-                return Err(RepositoryError::Conflict(
-                    "派发规则拒绝了并行分工".into(),
-                ));
+                return Err(RepositoryError::Conflict("派发规则拒绝了并行分工".into()));
             }
             Ok((result.run, result.lease))
         };

@@ -209,9 +209,9 @@ impl BoardService {
             for ((run, lease), assignment) in
                 result.runs.iter().zip(&result.leases).zip(&assignments)
             {
-                let lease = lease.as_ref().ok_or_else(|| {
-                    protocol::error("INVALID_STATE", "并行运行缺少租约", false)
-                })?;
+                let lease = lease
+                    .as_ref()
+                    .ok_or_else(|| protocol::error("INVALID_STATE", "并行运行缺少租约", false))?;
                 if let Err(error) = crate::workflow_runtime::start_coder_run(
                     self,
                     run,

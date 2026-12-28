@@ -432,7 +432,9 @@ pub(super) fn human_finalize(
                     return Err(RepositoryError::StaleRevision);
                 }
                 let mut checked = Vec::with_capacity(2);
-                for ((run_id, path, commit_sha), reviewed) in deliveries.iter().zip(&params.reviewed_deliveries) {
+                for ((run_id, path, commit_sha), reviewed) in
+                    deliveries.iter().zip(&params.reviewed_deliveries)
+                {
                     if reviewed.run_id != *run_id || reviewed.commit_sha != *commit_sha {
                         return Err(RepositoryError::StaleRevision);
                     }

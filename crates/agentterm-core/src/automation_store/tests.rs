@@ -156,7 +156,11 @@ fn attach_second_worktree(fixture: &Fixture) {
         .attach_worktree(&WorktreeRecord {
             id: "worktree-2".into(),
             task_id: "task-1".into(),
-            path: fixture._directory.join("second").to_string_lossy().into_owned(),
+            path: fixture
+                ._directory
+                .join("second")
+                .to_string_lossy()
+                .into_owned(),
             branch: "agentterm/task-1-second".into(),
             writer_lease_id: None,
             archived: false,
@@ -181,8 +185,12 @@ fn parallel_admission_rolls_back_on_second_failure_and_respects_fifo() {
     attach_second_worktree(&fixture);
     let mut duplicate = request.clone();
     duplicate.assignments[1].worktree_id = "worktree-1".into();
-    assert!(repo.dispatch_parallel_workflow(&duplicate, 1, "daemon", 1_010).is_err());
-    repo.enqueue_workflow(&capped_dispatch("queued", 1_020)).unwrap();
+    assert!(
+        repo.dispatch_parallel_workflow(&duplicate, 1, "daemon", 1_010)
+            .is_err()
+    );
+    repo.enqueue_workflow(&capped_dispatch("queued", 1_020))
+        .unwrap();
     assert!(matches!(
         repo.dispatch_parallel_workflow(&request, 1, "daemon", 1_030),
         Err(RepositoryError::Conflict(_))
@@ -202,7 +210,9 @@ fn parallel_retry_after_reopen_cannot_replace_or_restart_a_partition() {
     assert!(first.created);
     assert_ne!(first.runs[0].id, first.runs[1].id);
     let repo = SqliteBoardRepository::open(fixture.repository.path()).unwrap();
-    let retry = repo.dispatch_parallel_workflow(&request, 1, "new", 1_020).unwrap();
+    let retry = repo
+        .dispatch_parallel_workflow(&request, 1, "new", 1_020)
+        .unwrap();
     assert!(!retry.created);
     assert_eq!(retry.runs, first.runs);
     assert_eq!(retry.leases, first.leases);
@@ -222,7 +232,8 @@ fn parallel_retry_after_reopen_cannot_replace_or_restart_a_partition() {
     assert_eq!(state.leases.len(), 2);
     assert_eq!(state.comms.len(), 2);
     for lease in state.leases {
-        repo.pause_workflow(&lease.run_id, lease.lease_epoch, "manual", 1_040).unwrap();
+        repo.pause_workflow(&lease.run_id, lease.lease_epoch, "manual", 1_040)
+            .unwrap();
     }
     assert_eq!(repo.workflow_dispatch_counts("other").unwrap(), (1, false));
     assert!(repo.dispatch_workflow(&normal).is_err());
@@ -235,40 +246,72 @@ fn parallel_delivery_requires_both_verified_heads_and_releases_both_leases_atomi
     let fixture = Fixture::new("parallel-delivery");
     attach_second_worktree(&fixture);
     let repo = &fixture.repository;
-    let group = repo.dispatch_parallel_workflow(&parallel_request(), 1, "daemon", 1_000).unwrap();
+    let group = repo
+        .dispatch_parallel_workflow(&parallel_request(), 1, "daemon", 1_000)
+        .unwrap();
     let state = repo.list_bot_comms(&BotCommsQuery::default()).unwrap();
     let [first, second] = &group.runs;
     let approve = |run_id: &str, diff: &str| {
-        let lease = state.leases.iter().find(|lease| lease.run_id == run_id).unwrap();
+        let lease = state
+            .leases
+            .iter()
+            .find(|lease| lease.run_id == run_id)
+            .unwrap();
         let coder = fixture.coder(run_id, lease.lease_epoch, diff, 1_100);
         let epoch = coder.lease.lease_epoch;
         let sha = format!("commit-{diff}");
-        repo.record_project_check(run_id, epoch, &sha, 0, 1_120).unwrap();
-        repo.record_checkpoint_verification(run_id, epoch, &sha, 1_140).unwrap();
+        repo.record_project_check(run_id, epoch, &sha, 0, 1_120)
+            .unwrap();
+        repo.record_checkpoint_verification(run_id, epoch, &sha, 1_140)
+            .unwrap();
         fixture.review(run_id, epoch, ReviewDecision::Approve, 1_200);
     };
     approve(&first.id, "a");
-    assert_eq!(repo.snapshot().unwrap().tasks[0].status, BoardStatus::InProgress);
+    assert_eq!(
+        repo.snapshot().unwrap().tasks[0].status,
+        BoardStatus::InProgress
+    );
     assert!(repo.pending_parallel_delivery("task-1").unwrap().is_none());
     assert!(repo.pending_managed_delivery("task-1").unwrap().is_none());
-    assert!(repo.human_finalize_checked("task-1", 1_220, Some((&first.id, "commit-a"))).is_err());
+    assert!(
+        repo.human_finalize_checked("task-1", 1_220, Some((&first.id, "commit-a")))
+            .is_err()
+    );
     approve(&second.id, "b");
     let pair = repo.pending_parallel_delivery("task-1").unwrap().unwrap();
     assert_eq!(pair[0].0, first.id);
     assert_eq!(pair[1].0, second.id);
-    assert!(repo.human_finalize_parallel_checked(
-        "task-1", 1_300, [(&first.id, "commit-a"), (&second.id, "stale")],
-    ).is_err());
+    assert!(
+        repo.human_finalize_parallel_checked(
+            "task-1",
+            1_300,
+            [(&first.id, "commit-a"), (&second.id, "stale")],
+        )
+        .is_err()
+    );
     let retained = repo.list_bot_comms(&BotCommsQuery::default()).unwrap();
     assert_eq!(retained.leases.len(), 2);
-    assert!(retained.runs.iter().all(|run| run.status == WorkflowRunStatus::WaitingApproval));
+    assert!(
+        retained
+            .runs
+            .iter()
+            .all(|run| run.status == WorkflowRunStatus::WaitingApproval)
+    );
     repo.human_finalize_parallel_checked(
-        "task-1", 1_310, [(&first.id, "commit-a"), (&second.id, "commit-b")],
-    ).unwrap();
+        "task-1",
+        1_310,
+        [(&first.id, "commit-a"), (&second.id, "commit-b")],
+    )
+    .unwrap();
     assert_eq!(repo.snapshot().unwrap().tasks[0].status, BoardStatus::Done);
     assert_eq!(repo.workflow_dispatch_counts("other").unwrap(), (0, false));
     assert!(!SqliteBoardRepository::has_occupied_workflow_at(repo.path()).unwrap());
-    assert!(repo.list_bot_comms(&BotCommsQuery::default()).unwrap().leases.is_empty());
+    assert!(
+        repo.list_bot_comms(&BotCommsQuery::default())
+            .unwrap()
+            .leases
+            .is_empty()
+    );
 }
 
 #[test]
