@@ -168,6 +168,11 @@ pub(crate) fn digest_matches(record: &StoreRecord) -> Result<bool, String> {
     if record.sha256 == hash(record.revision, &record.tasks)? {
         return Ok(true);
     }
+    if record.tasks.iter().any(|task| {
+        task.git_head.is_some() || task.last_event_at_ms.is_some() || task.git_event_error.is_some()
+    }) {
+        return Ok(false);
+    }
     Ok(record.sha256 == hash_with_approval_field(record.revision, &record.tasks)?)
 }
 
@@ -230,6 +235,13 @@ pub(crate) fn validate_tasks(tasks: &[ScheduledTask]) -> Result<(), String> {
             validate_schedule(schedule)?;
         }
         if !seen.insert(&task.id)
+            || task
+                .git_head
+                .as_deref()
+                .is_some_and(|head| !valid_head(head))
+            || (is_head_rule(task)
+                && task.next_run_at_ms != u64::MAX
+                && (task.git_head.is_none() || task.last_event_at_ms.is_none()))
             || task.runs.len() > RUN_LIMIT
             || (task.schedule.is_none()
                 && !(MIN_INTERVAL_MINUTES..=MAX_INTERVAL_MINUTES).contains(&task.interval_minutes))

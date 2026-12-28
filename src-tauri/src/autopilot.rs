@@ -44,6 +44,8 @@ pub struct AutopilotRule {
     pub enabled: bool,
     pub next_run_at_ms: u64,
     pub last_run: Option<ScheduledRun>,
+    pub git_head: Option<String>,
+    pub git_event_error: Option<String>,
     pub last_idempotency_key: Option<String>,
     /// The Board task this rule is bound to, when the stored payload has one.
     pub task_id: Option<String>,
@@ -158,6 +160,8 @@ fn to_rule(task: ScheduledTask) -> Result<AutopilotRule, String> {
         concurrency_limit: data.concurrency_limit,
         enabled: task.enabled,
         next_run_at_ms: task.next_run_at_ms,
+        git_head: task.git_head,
+        git_event_error: task.git_event_error,
         last_run,
         last_idempotency_key,
         task_id: data
@@ -192,6 +196,8 @@ fn corrupt_rule(task: ScheduledTask, error: String) -> AutopilotRule {
         concurrency_limit: 1,
         enabled: task.enabled,
         next_run_at_ms: task.next_run_at_ms,
+        git_head: task.git_head,
+        git_event_error: task.git_event_error,
         last_run,
         last_idempotency_key,
         task_id: None,
@@ -210,6 +216,9 @@ fn make_draft(draft: AutopilotRuleDraft) -> Result<ScheduledTaskDraft, String> {
         .task_id
         .map(|id| id.trim().to_owned())
         .filter(|id| !id.is_empty());
+    if matches!(&draft.schedule, ScheduleSpec::GitEvent { .. }) && task_id.is_none() {
+        return Err("Git 事件规则必须绑定具体看板任务".into());
+    }
     let payload = AutopilotPayload {
         project_id: draft.project_id.clone(),
         prompt: draft.prompt,
@@ -266,6 +275,9 @@ fn create_rule(
     mut draft: AutopilotRuleDraft,
 ) -> Result<AutopilotRule, String> {
     draft.project_id = registered_project_id(projects, &draft.project_id)?;
+    if matches!(&draft.schedule, ScheduleSpec::GitEvent { .. }) {
+        draft.enabled = false;
+    }
     to_rule(state.save(make_draft(draft)?)?)
 }
 
@@ -322,6 +334,15 @@ fn dry_run_with(
         Ok(project_id) => project_id,
         Err(error) => return Ok(rejected_dry_run(&key, format!("项目未登记：{error}"))),
     };
+    if crate::scheduled_tasks::is_head_rule(&task)
+        && (data.task_id.as_deref().is_none_or(str::is_empty)
+            || crate::scheduled_tasks::registered_head(&task, Some(projects)).is_err())
+    {
+        return Ok(rejected_dry_run(
+            &key,
+            "Git 事件要求具体任务和有效的仓库 HEAD".into(),
+        ));
+    }
     let board = match load_board() {
         Ok(board) => board,
         Err(error) => {
@@ -432,6 +453,9 @@ mod tests {
             next_run_at_ms: 1_700_000_000_000,
             runs: vec![],
             source_session_id: None,
+            git_head: None,
+            last_event_at_ms: None,
+            git_event_error: None,
         }
     }
 

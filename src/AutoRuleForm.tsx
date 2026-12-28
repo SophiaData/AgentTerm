@@ -1,11 +1,15 @@
 import type { Project } from "./projects/types";
 import type { BoardTaskOption } from "./useAutopilotRules";
+import type { ScheduleSpec } from "./schedule/types";
 
 export type RuleFormValues = {
   name: string;
   projectId: string;
   taskId: string;
+  scheduleKind: ScheduleSpec["kind"];
   minutesInput: string;
+  dailyTime: string;
+  cronExpression: string;
   prompt: string;
   maxLoopsInput: string;
   maxWallSecsInput: string;
@@ -15,7 +19,10 @@ export const EMPTY_RULE_FORM: RuleFormValues = {
   name: "",
   projectId: "",
   taskId: "",
+  scheduleKind: "interval",
   minutesInput: "30",
+  dailyTime: "09:00",
+  cronExpression: "0 9 * * *",
   prompt: "",
   maxLoopsInput: "3",
   maxWallSecsInput: "1800",
@@ -86,7 +93,11 @@ export default function AutoRuleForm({
           value={value.taskId}
           onChange={(event) => onChange({ taskId: event.target.value })}
         >
-          <option value="">自动选择唯一候选</option>
+          <option value="">
+            {value.scheduleKind === "gitEvent"
+              ? "请选择任务"
+              : "自动选择唯一候选"}
+          </option>
           {selectedTaskMissing ? (
             <option value={value.taskId}>{value.taskId}（当前绑定）</option>
           ) : null}
@@ -98,17 +109,63 @@ export default function AutoRuleForm({
         </select>
       </label>
       <label className="autopilot-field">
-        <span>间隔（分钟）</span>
-        <input
-          type="number"
-          min={1}
-          max={10080}
-          step={1}
-          inputMode="numeric"
-          value={value.minutesInput}
-          onChange={(event) => onChange({ minutesInput: event.target.value })}
-        />
+        <span>触发方式</span>
+        <select
+          value={value.scheduleKind}
+          onChange={(event) =>
+            onChange({
+              scheduleKind: event.target
+                .value as RuleFormValues["scheduleKind"],
+            })
+          }
+        >
+          <option value="interval">固定间隔</option>
+          <option value="daily">每日定时</option>
+          <option value="cron">Cron</option>
+          <option value="gitEvent">Git HEAD 变化</option>
+        </select>
       </label>
+      {value.scheduleKind === "interval" ? (
+        <label className="autopilot-field">
+          <span>间隔（分钟）</span>
+          <input
+            type="number"
+            min={1}
+            max={10080}
+            step={1}
+            inputMode="numeric"
+            value={value.minutesInput}
+            onChange={(event) => onChange({ minutesInput: event.target.value })}
+          />
+        </label>
+      ) : null}
+      {value.scheduleKind === "daily" ? (
+        <label className="autopilot-field">
+          <span>每日时间</span>
+          <input
+            type="time"
+            value={value.dailyTime}
+            onChange={(event) => onChange({ dailyTime: event.target.value })}
+          />
+        </label>
+      ) : null}
+      {value.scheduleKind === "cron" ? (
+        <label className="autopilot-field">
+          <span>Cron 表达式</span>
+          <input
+            value={value.cronExpression}
+            onChange={(event) =>
+              onChange({ cronExpression: event.target.value })
+            }
+          />
+        </label>
+      ) : null}
+      {value.scheduleKind === "gitEvent" ? (
+        <p className="autopilot-safety-note">
+          启用时记录仓库当前 HEAD。后续观察到 HEAD
+          变化才触发任务。保存修改后须重新启用。
+        </p>
+      ) : null}
       <label className="autopilot-field">
         <span>目标提示词</span>
         <textarea

@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Project } from "./projects/types";
+import type { ScheduleSpec } from "./schedule/types";
 import AutoRuleForm, {
   EMPTY_RULE_FORM,
   type RuleFormValues,
@@ -92,10 +93,25 @@ function AutoWorkspace({
     setFeedback(null);
     setEditingId(rule.id);
     setForm({
+      ...EMPTY_RULE_FORM,
       name: rule.name,
       projectId: rule.projectId,
       taskId: rule.taskId ?? "",
-      minutesInput: String(rule.schedule.minutes),
+      scheduleKind: rule.schedule.kind,
+      ...(rule.schedule.kind === "interval"
+        ? { minutesInput: String(rule.schedule.minutes) }
+        : null),
+      ...(rule.schedule.kind === "daily"
+        ? {
+            dailyTime:
+              String(rule.schedule.hour).padStart(2, "0") +
+              ":" +
+              String(rule.schedule.minute).padStart(2, "0"),
+          }
+        : null),
+      ...(rule.schedule.kind === "cron"
+        ? { cronExpression: rule.schedule.expression }
+        : null),
       prompt: rule.prompt,
       maxLoopsInput: String(rule.maxLoops),
       maxWallSecsInput: String(rule.maxWallSecs),
@@ -110,7 +126,10 @@ function AutoWorkspace({
       name,
       projectId,
       taskId,
+      scheduleKind,
       minutesInput,
+      dailyTime,
+      cronExpression,
       prompt,
       maxLoopsInput,
       maxWallSecsInput,
@@ -127,10 +146,33 @@ function AutoWorkspace({
       setActionError("请选择已登记的项目");
       return;
     }
-    const minutes = parseBound(minutesInput, "间隔（分钟）", 1, 10080);
-    if (!minutes.ok) {
-      setActionError(minutes.error);
-      return;
+    let schedule: ScheduleSpec;
+    if (scheduleKind === "interval") {
+      const minutes = parseBound(minutesInput, "间隔（分钟）", 1, 10080);
+      if (!minutes.ok) {
+        setActionError(minutes.error);
+        return;
+      }
+      schedule = { kind: "interval", minutes: minutes.value };
+    } else if (scheduleKind === "daily") {
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(dailyTime)) {
+        setActionError("请选择每日执行时间");
+        return;
+      }
+      const [hour, minute] = dailyTime.split(":").map(Number);
+      schedule = { kind: "daily", hour, minute };
+    } else if (scheduleKind === "cron") {
+      if (!cronExpression.trim()) {
+        setActionError("请填写 Cron 表达式");
+        return;
+      }
+      schedule = { kind: "cron", expression: cronExpression.trim() };
+    } else {
+      if (!taskId) {
+        setActionError("Git 事件规则必须绑定具体看板任务");
+        return;
+      }
+      schedule = { kind: "gitEvent", event: "head-changed" };
     }
     const maxLoops = parseBound(maxLoopsInput, "最大循环轮数", 1, 8);
     if (!maxLoops.ok) {
@@ -150,10 +192,12 @@ function AutoWorkspace({
     const wasEditing = editingId !== null;
     const existing = rules.find((rule) => rule.id === editingId);
     const repairingCorruptRule = Boolean(existing?.error);
+    const requiresEnable =
+      schedule.kind === "gitEvent" || existing?.schedule.kind === "gitEvent";
     const draft = {
       name: name.trim(),
       projectId,
-      schedule: { kind: "interval" as const, minutes: minutes.value },
+      schedule,
       prompt: prompt.trim(),
       maxLoops: maxLoops.value,
       maxWallSecs: maxWallSecs.value,
@@ -161,7 +205,10 @@ function AutoWorkspace({
       // Editing a readable rule keeps its enabled state. A new rule and a
       // repaired corrupt rule both start disabled until an operator verifies
       // the saved content and enables it explicitly.
-      enabled: existing && !existing.error ? existing.enabled : false,
+      enabled:
+        existing && !existing.error && !requiresEnable
+          ? existing.enabled
+          : false,
       // An empty selection omits the field entirely: the backend then uses
       // the legacy "unique dispatchable candidate" selection.
       ...(taskId ? { taskId } : {}),
@@ -179,7 +226,9 @@ function AutoWorkspace({
         wasEditing
           ? repairingCorruptRule
             ? "损坏规则已修复保存，默认停用，请核验后手动启用"
-            : "规则已保存，启用状态保持不变"
+            : requiresEnable
+              ? "规则已保存，请核验后重新启用"
+              : "规则已保存，启用状态保持不变"
           : "规则已创建，默认停用",
       );
     } catch (cause) {

@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新于 2026-12-28。候选 PR #177 已冻结，后续能力按独立分支、PR 和 GitHub Actions 验收推进。当前任务为[知识候选送审](handoffs/task-knowledge-candidate-20261228.md)。
+> 更新于 2026-12-28。PR #177 已合入，能力按独立分支、PR 和 GitHub Actions 验收推进。当前任务为[Git 事件自动化](handoffs/task-event-automation-20261228.md)。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -83,7 +83,7 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 
 ## 唯一下一项
 
-收口历史候选 #177 遗留的路径检查、计划交接、会话恢复和人工审批证据。macOS 测试暂停，签名与公证仍待验。
+验收 Git HEAD 变化驱动的受管 Autopilot、去重和异常恢复。macOS 测试暂停，签名与公证仍待验。
 
 ## 历史入口
 
@@ -109,4 +109,5 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 14. **具体对象授权与回执**。对应 [PR #192](https://github.com/SophiaData/AgentTerm/pull/192)，已合入 main（be010c3）。[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52336225152) 验证对象、产物和人工回执幂等。
 15. **受控 Teambition 需求登记与状态回写**。对应 [PR #193](https://github.com/SophiaData/AgentTerm/pull/193)，已合入 main（5fa35c8）。[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52338838071) 验证回执、状态回查及拒绝重放。真实外部写入按具体任务授权验收。
 16. **知识候选送审**。对应 [PR #194](https://github.com/SophiaData/AgentTerm/pull/194)，已合入 main（0a77878）。[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52341110645) 验证版本绑定、收件箱回执和重放保护。真实库送审与 macOS 待验。
-17. **历史候选收口**。对应 [PR #177](https://github.com/SophiaData/AgentTerm/pull/177)，保留新主线能力，补回独立审查路径、计划交接、旧审批证据及恢复处理。待 Actions 验收。
+17. **历史候选收口**。对应 [PR #177](https://github.com/SophiaData/AgentTerm/pull/177)，已合入 main（3ba4922）。[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52346712837) 的前端与 Windows 检查通过，补回独立审查路径、计划交接、旧审批证据及恢复处理。
+18. **Git 事件自动化**。绑定具体看板任务，启用时记录仓库 HEAD，后续观察变化持久化一次调度身份，并按原 issue 核实未知派发。待 Actions 验收。
