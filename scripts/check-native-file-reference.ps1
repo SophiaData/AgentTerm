@@ -96,12 +96,22 @@ function Invoke-DataButton($window, [string] $name) {
 }
 
 function Set-FormText($window, [string] $name, [string] $value) {
-  $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
-  $field = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
-  if (-not $field -or $field.Current.ControlType -ne [System.Windows.Automation.ControlType]::Edit) { throw "Form field not found: $name" }
+  $type = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+  $deadline = (Get-Date).AddSeconds(20)
+  do {
+    $edits = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
+    $field = $edits | Where-Object { $_.Current.IsEnabled -and $_.Current.Name.Trim() -eq $name } | Select-Object -First 1
+    if ($field) { break }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  if (-not $field) {
+    Write-Output ('UIA edit names: ' + (($edits | ForEach-Object { $_.Current.Name }) -join ' | '))
+    throw "Form field not found: $name"
+  }
   $pattern = $null
   if (-not $field.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) { throw "Form field cannot accept text: $name" }
   $pattern.SetValue($value)
+  Write-Output "Windows data workbench filled: $name"
 }
 
 function Open-QueryEvidence($window) {
