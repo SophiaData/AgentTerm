@@ -91,7 +91,7 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 
 ## 唯一下一项
 
-收口 Claude 交互式 PTY 接续和 macOS 包内 PDF 实绘，随后以同一候选复跑真实任务闭环。完整验收还需要双平台的运行资源预算、跨设备审批及发布者签名。Windows 候选签名检查返回 `NotSigned`，GitHub 仓库暂未配置发布签名项或环境。当前证据见[完整目标交接](handoffs/complete-agentterm-20261225.md)、[签名条件](release-signing.md)。
+收口 macOS 包内 PDF 实绘和桌面面板交互，随后以同一候选复跑真实任务闭环。`dc10bad` 已通过双平台 Claude 交互式 PTY 接续与 Codex 同轮追加验证。完整验收还需要双平台的运行资源预算、跨设备审批及发布者签名。Windows 候选签名检查返回 `NotSigned`，GitHub 仓库暂未配置发布签名项或环境。当前证据见[完整目标交接](handoffs/complete-agentterm-20261225.md)、[签名条件](release-signing.md)。
 
 ## 历史入口
 
