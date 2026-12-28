@@ -12,8 +12,14 @@ import type {
   AttemptRecord,
   BoardTask,
   ReviewComment,
+  TaskPriority,
   TaskEvent,
   WorktreeRecord,
+} from "./types";
+import {
+  TASK_ASSIGNEE_LABELS,
+  TASK_PRIORITIES,
+  TASK_PRIORITY_LABELS,
 } from "./types";
 import type { WorktreeReviewLocation } from "../worktree/types";
 import { isReactImeComposing } from "../keyboard";
@@ -23,10 +29,14 @@ import {
   pickCommentWorktree,
 } from "./boardDetailModel";
 
-type FormKind = "worktree" | "comment" | "event" | "steer" | null;
+type FormKind =
+  "worktree" | "comment" | "event" | "steer" | "assignment" | null;
 
 function BoardDetailDrawer({
   task,
+  revision,
+  tasks,
+  taskDependencies,
   worktrees,
   attempts,
   comments,
@@ -37,6 +47,9 @@ function BoardDetailDrawer({
   onClose,
 }: {
   task: BoardTask;
+  revision: number;
+  tasks: BoardTask[];
+  taskDependencies: Record<string, string[]>;
   worktrees: WorktreeRecord[];
   attempts: AttemptRecord[];
   comments: ReviewComment[];
@@ -55,6 +68,19 @@ function BoardDetailDrawer({
 }) {
   const [linkError, setLinkError] = useState<string | null>(null);
   const [form, setForm] = useState<FormKind>(null);
+  const [assignmentRevision, setAssignmentRevision] = useState(revision);
+  const [priority, setPriority] = useState<TaskPriority>("normal");
+  const [assigneeKind, setAssigneeKind] = useState<"" | "person" | "agent">("");
+  const [assigneeName, setAssigneeName] = useState("");
+  const [prerequisiteIds, setPrerequisiteIds] = useState<string[]>([]);
+  const assignmentStale = assignmentRevision !== revision;
+  const prerequisites = tasks.filter((item) =>
+    taskDependencies[task.id]?.includes(item.id),
+  );
+  const dependencyCandidates = tasks.filter(
+    (item) => item.projectId === task.projectId && item.id !== task.id,
+  );
+  const canEditDependencies = task.status === "Todo" && !task.activeAttemptId;
   const [attachPath, setAttachPath] = useState("");
   const [attachBranch, setAttachBranch] = useState("");
   const [commentWorktree, setCommentWorktree] = useState("");
@@ -275,6 +301,159 @@ function BoardDetailDrawer({
       </header>
 
       <div className="board-detail-scroll">
+        <section className="board-detail-section" aria-label="优先级与负责人">
+          <div className="board-section-heading">
+            <h4>优先级与负责人</h4>
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={busy}
+              onClick={() => {
+                setPriority(task.priority ?? "normal");
+                setAssigneeKind(task.assignee?.kind ?? "");
+                setAssigneeName(task.assignee?.name ?? "");
+                setPrerequisiteIds(taskDependencies[task.id] ?? []);
+                setAssignmentRevision(revision);
+                setForm("assignment");
+              }}
+            >
+              编辑分配
+            </button>
+          </div>
+          <p>
+            {TASK_PRIORITY_LABELS[task.priority ?? "normal"]} ·{" "}
+            {task.assignee
+              ? TASK_ASSIGNEE_LABELS[task.assignee.kind] +
+                " " +
+                task.assignee.name
+              : "未分配"}
+          </p>
+          {prerequisites.length ? (
+            <ul aria-label="前置任务">
+              {prerequisites.map((item) => (
+                <li key={item.id}>
+                  {item.title} ·{" "}
+                  {item.status === "Done" && item.humanApproved
+                    ? "已验收"
+                    : "待验收"}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {form === "assignment" ? (
+            <form
+              className="board-detail-form"
+              onSubmit={async (event) => {
+                event.preventDefault();
+                if (assignmentStale || (assigneeKind && !assigneeName.trim()))
+                  return;
+                const saved = await mutate(
+                  "board_update_task_assignment",
+                  {
+                    taskId: task.id,
+                    projectId: task.projectId,
+                    priority,
+                    assignee: assigneeKind
+                      ? { kind: assigneeKind, name: assigneeName.trim() }
+                      : null,
+                    expectedRevision: assignmentRevision,
+                    ...(canEditDependencies ? { prerequisiteIds } : {}),
+                  },
+                  "已保存任务分配。",
+                );
+                if (saved) setForm(null);
+              }}
+            >
+              <label>
+                优先级
+                <select
+                  value={priority}
+                  onChange={(event) =>
+                    setPriority(event.target.value as TaskPriority)
+                  }
+                >
+                  {TASK_PRIORITIES.map((option) => (
+                    <option key={option} value={option}>
+                      {TASK_PRIORITY_LABELS[option]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                负责人类型
+                <select
+                  value={assigneeKind}
+                  onChange={(event) =>
+                    setAssigneeKind(
+                      event.target.value as "" | "person" | "agent",
+                    )
+                  }
+                >
+                  <option value="">未分配</option>
+                  <option value="person">人员</option>
+                  <option value="agent">Agent</option>
+                </select>
+              </label>
+              {assigneeKind ? (
+                <label>
+                  负责人名称
+                  <input
+                    value={assigneeName}
+                    onChange={(event) => setAssigneeName(event.target.value)}
+                    maxLength={120}
+                    required
+                  />
+                </label>
+              ) : null}
+              {canEditDependencies && dependencyCandidates.length ? (
+                <fieldset>
+                  <legend>前置任务</legend>
+                  {dependencyCandidates.map((item) => (
+                    <label key={item.id}>
+                      <input
+                        type="checkbox"
+                        checked={prerequisiteIds.includes(item.id)}
+                        disabled={
+                          busy ||
+                          (!prerequisiteIds.includes(item.id) &&
+                            prerequisiteIds.length >= 16)
+                        }
+                        onChange={(event) => {
+                          const checked = event.target.checked;
+                          setPrerequisiteIds((ids) =>
+                            checked
+                              ? [...ids, item.id]
+                              : ids.filter((id) => id !== item.id),
+                          );
+                        }}
+                      />
+                      {item.title}
+                    </label>
+                  ))}
+                </fieldset>
+              ) : null}
+              <div className="board-form-actions">
+                {assignmentStale ? (
+                  <p role="status">看板记录已更新，请重新打开分配编辑。</p>
+                ) : null}
+                <button
+                  type="submit"
+                  className="primary-button"
+                  disabled={busy || assignmentStale}
+                >
+                  保存分配
+                </button>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  onClick={() => setForm(null)}
+                >
+                  取消分配编辑
+                </button>
+              </div>
+            </form>
+          ) : null}
+        </section>
         {task.sourceSystem && task.sourceTaskId ? (
           <section className="board-detail-section">
             <div className="board-section-heading">

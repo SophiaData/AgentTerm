@@ -46,6 +46,8 @@ impl Fixture {
                 source_task_id: None,
                 source_description: None,
                 source_url: None,
+                priority: Default::default(),
+                assignee: None,
                 status: BoardStatus::Todo,
                 max_review_rounds: 3,
                 review_round: 0,
@@ -742,6 +744,8 @@ fn recovery_clears_lease_pointers_and_waiting_runs() {
             source_task_id: None,
             source_description: None,
             source_url: None,
+            priority: Default::default(),
+            assignee: None,
             status: BoardStatus::Todo,
             max_review_rounds: 3,
             review_round: 0,
@@ -1268,7 +1272,10 @@ fn automation_schema_upgrades_an_existing_version_one_database_in_place() {
 
     let reopened = SqliteBoardRepository::open(&path).unwrap();
     let snapshot = reopened.snapshot().unwrap();
-    assert_eq!(snapshot.schema_version, 3);
+    assert_eq!(
+        snapshot.schema_version,
+        crate::repository::SCHEMA_VERSION as u32
+    );
     assert_eq!(snapshot.tasks.len(), 1);
     assert_eq!(
         reopened
@@ -1647,6 +1654,8 @@ fn thread_handoff_list_applies_project_scope_before_sql_limit() {
             source_task_id: None,
             source_description: None,
             source_url: None,
+            priority: Default::default(),
+            assignee: None,
             status: BoardStatus::Todo,
             max_review_rounds: 3,
             review_round: 0,
@@ -2441,6 +2450,73 @@ fn capped_dispatch_keeps_slot_for_approval_and_unconfirmed_stop() {
             .unwrap()
             .created
     );
+}
+
+#[test]
+fn dependency_gate_checks_queue_and_dispatch_and_preserves_active_dependency() {
+    use crate::repository::TaskPriority;
+    let fixture = Fixture::new("dependency-gate");
+    let repo = &fixture.repository;
+    let mut prerequisite = repo.snapshot().unwrap().tasks[0].clone();
+    prerequisite.id = "prerequisite".into();
+    prerequisite.title = "前置任务".into();
+    repo.create_task(&prerequisite).unwrap();
+    repo.update_task_assignment(
+        "task-1",
+        "project-1",
+        TaskPriority::Normal,
+        None,
+        Some(&["prerequisite".into()]),
+    )
+    .unwrap();
+    let dispatch = WorkflowDispatch {
+        run_id: "dependent-run".into(),
+        issue_id: "issue-1".into(),
+        task_id: "task-1".into(),
+        worktree_id: "worktree-1".into(),
+        daemon_instance_id: "daemon".into(),
+        budgets: Default::default(),
+        initial_instruction: None,
+        verification_argv: vec![],
+        coder_cli: None,
+        reviewer_cli: None,
+        child_pid: None,
+        child_start_ts: None,
+        now: 100,
+    };
+    let revision = repo.board_revision().unwrap();
+    assert!(repo.enqueue_workflow(&dispatch).is_err());
+    assert!(repo.dispatch_workflow(&dispatch).is_err());
+    assert!(repo.workflow_queue().unwrap().is_empty());
+    assert_eq!(repo.board_revision().unwrap(), revision);
+    {
+        let connection = repo.connection_guard().unwrap();
+        connection
+            .execute(
+                "UPDATE tasks SET status = 'Done', human_approved = 1 WHERE id = 'prerequisite'",
+                [],
+            )
+            .unwrap();
+    }
+    let queue = repo.enqueue_workflow(&dispatch).unwrap();
+    assert_eq!(queue.len(), 1);
+    assert!(
+        repo.update_task_assignment("task-1", "project-1", TaskPriority::Normal, None, Some(&[]))
+            .is_err()
+    );
+    {
+        let connection = repo.connection_guard().unwrap();
+        assert!(
+            crate::repository::ensure_not_required_by_active_tasks(&connection, "prerequisite")
+                .is_err()
+        );
+    }
+    assert!(
+        repo.promote_workflow(&dispatch, 1, queue[0].sequence)
+            .unwrap()
+            .created
+    );
+    assert!(repo.workflow_queue().unwrap().is_empty());
 }
 
 #[test]

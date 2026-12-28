@@ -12,6 +12,7 @@
     "board/snapshot",
     "board/taskCreate",
     "board/taskImport",
+    "board/taskAssignment",
     "board/worktreeAttach",
     "board/leaseAcquire",
     "board/leaseRelease",

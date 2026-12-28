@@ -7,6 +7,13 @@ pub(super) fn ensure_dispatch_worktree(
     mut dispatch: WorkflowDispatch,
     board: &BoardService,
 ) -> Result<WorkflowDispatch, RpcError> {
+    let task_id = dispatch.task_id.clone();
+    board.execute(
+        None,
+        ChangeKind::None,
+        |_| Vec::new(),
+        move |repository| repository.check_task_dependencies(&task_id),
+    )?;
     if !dispatch.worktree_id.trim().is_empty() {
         return Ok(dispatch);
     }

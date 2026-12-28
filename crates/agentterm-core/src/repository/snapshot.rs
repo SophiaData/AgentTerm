@@ -8,7 +8,7 @@ use std::path::Path;
 
 use super::{
     AttemptRecord, BoardRepository, BoardSnapshot, BoardStatus, BoardTask, RepositoryError,
-    ReviewComment, SCHEMA_VERSION, SqliteBoardRepository, TaskEvent, WorktreeRecord,
+    ReviewComment, SCHEMA_VERSION, SqliteBoardRepository, TaskEvent, TaskPriority, WorktreeRecord,
     parse_attempt_status, parse_role,
 };
 
@@ -23,7 +23,7 @@ impl BoardRepository for SqliteBoardRepository {
 }
 
 fn read_snapshot(connection: &Connection) -> Result<BoardSnapshot, RepositoryError> {
-    let mut tasks_stmt = connection.prepare("SELECT id, project_id, title, source_system, source_task_id, source_description, source_url, status, max_review_rounds, review_round, human_approved, active_attempt_id, writer_lease_id, created_at, updated_at FROM tasks ORDER BY updated_at DESC")?;
+    let mut tasks_stmt = connection.prepare("SELECT id, project_id, title, source_system, source_task_id, source_description, source_url, status, max_review_rounds, review_round, human_approved, active_attempt_id, writer_lease_id, created_at, updated_at, priority, assignee FROM tasks ORDER BY updated_at DESC")?;
     let tasks = tasks_stmt
         .query_map([], |row| {
             Ok(BoardTask {
@@ -43,6 +43,20 @@ fn read_snapshot(connection: &Connection) -> Result<BoardSnapshot, RepositoryErr
                 writer_lease_id: row.get(12)?,
                 created_at: row.get(13)?,
                 updated_at: row.get(14)?,
+                priority: TaskPriority::parse(&row.get::<_, String>(15)?)
+                    .ok_or(rusqlite::Error::InvalidQuery)?,
+                assignee: row
+                    .get::<_, Option<String>>(16)?
+                    .map(|value| {
+                        serde_json::from_str(&value).map_err(|error| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                16,
+                                rusqlite::types::Type::Text,
+                                Box::new(error),
+                            )
+                        })
+                    })
+                    .transpose()?,
             })
         })
         .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())?;
@@ -111,6 +125,17 @@ fn read_snapshot(connection: &Connection) -> Result<BoardSnapshot, RepositoryErr
             })
         })
         .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())?;
+    let mut task_dependencies = std::collections::BTreeMap::<String, Vec<String>>::new();
+    let mut statement = connection.prepare(
+        "SELECT task_id, prerequisite_id FROM task_dependencies ORDER BY task_id, prerequisite_id",
+    )?;
+    for dependency in statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))? {
+        let (task_id, prerequisite_id) = dependency?;
+        task_dependencies
+            .entry(task_id)
+            .or_default()
+            .push(prerequisite_id);
+    }
     Ok(BoardSnapshot {
         revision: connection
             .query_row(
@@ -127,6 +152,7 @@ fn read_snapshot(connection: &Connection) -> Result<BoardSnapshot, RepositoryErr
         attempts,
         task_events,
         review_comments,
+        task_dependencies,
     })
 }
 

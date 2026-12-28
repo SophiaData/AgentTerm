@@ -9,7 +9,7 @@ use super::control::{
 };
 use super::tasks::{
     acquire_lease, add_comment, append_event, attach_worktree, create_task, human_finalize,
-    import_task, release_lease, reviewer_decision, start_attempt, steer,
+    import_task, release_lease, reviewer_decision, start_attempt, steer, update_task_assignment,
 };
 use super::worktrees::ensure_dispatch_worktree;
 
@@ -32,6 +32,7 @@ pub fn capabilities(daemon_id: String) -> Capabilities {
             protocol::BOARD_SNAPSHOT.to_string(),
             protocol::BOARD_TASK_CREATE.to_string(),
             protocol::BOARD_TASK_IMPORT.to_string(),
+            protocol::BOARD_TASK_ASSIGNMENT.to_string(),
             protocol::BOARD_WORKTREE_ATTACH.to_string(),
             protocol::BOARD_LEASE_ACQUIRE.to_string(),
             protocol::BOARD_LEASE_RELEASE.to_string(),
@@ -130,6 +131,9 @@ pub fn handle_with_board(
         }),
         protocol::BOARD_TASK_IMPORT => board_result(board, |service| {
             import_task(&request.params, service).map(RpcResult::Board)
+        }),
+        protocol::BOARD_TASK_ASSIGNMENT => board_result(board, |service| {
+            update_task_assignment(&request.params, service).map(RpcResult::Board)
         }),
         protocol::BOARD_WORKTREE_ATTACH => board_result(board, |service| {
             attach_worktree(&request.params, service).map(RpcResult::Board)

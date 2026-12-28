@@ -23,6 +23,8 @@ fn task(id: &str) -> BoardTask {
         source_task_id: None,
         source_description: None,
         source_url: None,
+        priority: Default::default(),
+        assignee: None,
         status: BoardStatus::Todo,
         max_review_rounds: 2,
         review_round: 0,
@@ -270,7 +272,7 @@ fn workflow_rejects_more_than_the_global_graph_limit() {
 fn sqlite_uses_wal_and_schema_tables() {
     let (_dir, repo) = repo("wal");
     let snapshot = repo.snapshot().unwrap();
-    assert_eq!(snapshot.schema_version, 3);
+    assert_eq!(snapshot.schema_version, SCHEMA_VERSION as u32);
     let connection = repo.connection.lock().unwrap();
     assert_eq!(
         connection
@@ -832,6 +834,99 @@ fn role_context_read_is_limited_before_allocating_unbounded_content() {
 }
 
 #[test]
+fn assignment_survives_restart_without_changing_approval_or_lease() {
+    let (_dir, repo) = repo("assignment");
+    let original = task("assigned");
+    repo.create_task(&original).unwrap();
+    let initial = repo.board_revision().unwrap();
+    let agent = TaskAssignee {
+        kind: AssigneeKind::Agent,
+        name: "Codex".into(),
+    };
+    let update = |project: &str, name: &str| {
+        repo.update_task_assignment(
+            "assigned",
+            project,
+            TaskPriority::Urgent,
+            Some(&TaskAssignee {
+                kind: AssigneeKind::Agent,
+                name: name.into(),
+            }),
+            None,
+        )
+    };
+    assert!(update("unrelated", "Codex").is_err());
+    assert!(update("project", "  ").is_err());
+    assert!(update("project", "two\nlines").is_err());
+    assert!(update("project", &"a".repeat(121)).is_err());
+    assert_eq!(repo.board_revision().unwrap(), initial);
+    update("project", "Codex").unwrap();
+    update("project", "Codex").unwrap();
+    assert_eq!(repo.board_revision().unwrap(), initial + 1);
+    let db = repo.path().to_owned();
+    drop(repo);
+    let reopened = SqliteBoardRepository::open(db).unwrap();
+    let snapshot = reopened.snapshot().unwrap();
+    let saved = &snapshot.tasks[0];
+    assert_eq!(saved.assignee.as_ref(), Some(&agent));
+    assert_eq!(saved.priority, TaskPriority::Urgent);
+    assert_eq!(saved.status, original.status);
+    assert_eq!(saved.human_approved, original.human_approved);
+    assert_eq!(saved.writer_lease_id, original.writer_lease_id);
+    assert_eq!(snapshot.task_events.len(), 1);
+    assert_eq!(snapshot.task_events[0].kind, "TaskAssignmentUpdated");
+    reopened
+        .update_task_assignment("assigned", "project", TaskPriority::Normal, None, None)
+        .unwrap();
+    let saved = reopened.snapshot().unwrap();
+    assert_eq!(saved.tasks[0].assignee, None);
+    assert_eq!(saved.tasks[0].priority, TaskPriority::Normal);
+}
+
+#[test]
+fn task_dependencies_reject_cycles_and_other_projects_and_survive_restart() {
+    let (_directory, repo) = repo("dependencies");
+    for id in ["a", "b", "c"] {
+        repo.create_task(&task(id)).unwrap();
+    }
+    let mut outside = task("outside");
+    outside.project_id = "other".into();
+    repo.create_task(&outside).unwrap();
+    let set = |id: &str, ids: &[&str]| {
+        let values: Vec<_> = ids.iter().map(|id| (*id).to_owned()).collect();
+        repo.update_task_assignment(id, "project", TaskPriority::Normal, None, Some(&values))
+    };
+    set("b", &["a"]).unwrap();
+    set("c", &["b"]).unwrap();
+    let revision = repo.board_revision().unwrap();
+    assert!(set("a", &["c"]).is_err());
+    assert!(set("c", &["outside"]).is_err());
+    assert!(set("c", &["c"]).is_err());
+    assert!(set("c", &["b", "b"]).is_err());
+    assert_eq!(repo.board_revision().unwrap(), revision);
+    assert!(repo.check_task_dependencies("a").is_ok());
+    assert!(repo.check_task_dependencies("b").is_err());
+    let path = repo.path().to_owned();
+    drop(repo);
+    let reopened = SqliteBoardRepository::open(path).unwrap();
+    assert_eq!(
+        reopened.snapshot().unwrap().task_dependencies["c"],
+        vec!["b".to_owned()]
+    );
+    reopened
+        .update_task_assignment("c", "project", TaskPriority::Normal, None, Some(&[]))
+        .unwrap();
+    assert!(reopened.check_task_dependencies("c").is_ok());
+    assert!(
+        !reopened
+            .snapshot()
+            .unwrap()
+            .task_dependencies
+            .contains_key("c")
+    );
+}
+
+#[test]
 fn imported_task_preserves_source_identity_and_is_idempotent() {
     let (_dir, repo) = repo("source-import");
     let mut imported = task("task-source");
@@ -880,13 +975,15 @@ fn source_columns_upgrade_version_two_without_losing_tasks() {
              ALTER TABLE tasks DROP COLUMN source_task_id;
              ALTER TABLE tasks DROP COLUMN source_description;
              ALTER TABLE tasks DROP COLUMN source_url;
+             ALTER TABLE tasks DROP COLUMN priority;
+             ALTER TABLE tasks DROP COLUMN assignee;
              UPDATE repository_meta SET value = 2 WHERE key = 'schema_version';",
             )
             .unwrap();
     }
     let reopened = SqliteBoardRepository::open(&path).unwrap();
     let snapshot = reopened.snapshot().unwrap();
-    assert_eq!(snapshot.schema_version, 3);
+    assert_eq!(snapshot.schema_version, SCHEMA_VERSION as u32);
     assert_eq!(snapshot.tasks, vec![task("existing")]);
     let mut imported = task("imported");
     imported.source_system = Some("teambition".into());
