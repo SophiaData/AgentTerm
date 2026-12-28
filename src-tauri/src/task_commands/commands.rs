@@ -337,7 +337,11 @@ pub fn execute_authorized_external_operation(
         .dialog()
         .message(format!(
             "系统 {}\n对象 {}\n动作 {}\n授权 {}\n范围 {}\n产物 SHA-256 {binding}\n\n{description}",
-            input.external_system, input.external_object, input.action, input.authorization_id, authorization.scope
+            input.external_system,
+            input.external_object,
+            input.action,
+            input.authorization_id,
+            authorization.scope
         ))
         .title("确认执行外部操作")
         .buttons(MessageDialogButtons::OkCancelCustom(
