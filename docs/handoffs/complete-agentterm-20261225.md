@@ -146,7 +146,9 @@
 - 主线程自审已核对 IPC 字段、锁文件、文件路径校验和版本绑定。回归包含图片类型、伪装文件、Markdown HTML 转义和 PDF 篡改。
 - `0dcdf2f` 的[前端作业](https://github.com/SophiaData/AgentTerm/actions/runs/52202048117/job/161425900954)在 Chromium 中加载构建产物的 PDF worker，逐像素核对两页颜色、来回翻页和关闭后终止。文件 IPC 使用合成夹具。Windows/macOS 桌面打包见[同提交作业](https://github.com/SophiaData/AgentTerm/actions/runs/52202261496)。
 - 启动页选中项目即可打开项目文件面板，继续共用会话内入口和同一套只读绑定。浏览器回归现在从启动页复跑，原生桌面验收仍待取证。
+- Windows 便携包的[打包作业](https://github.com/SophiaData/AgentTerm/actions/runs/52203036251/job/161429032191)对应提交 286551e。包 SHA-256 为 F246341FF5B03FDBB69996A5EDE16002437759A6DE4FD3980E9FBFD94BDE5058。原生窗口通过项目入口、Markdown 正文、PDF 第 1→2→1 页和关闭回读，候选和同包 daemon 均无进程残留。Chromium 的像素与 worker 清理证据见[前端作业](https://github.com/SophiaData/AgentTerm/actions/runs/52202853157)。
 
 ## 12-28 | Claude 交互式终端续接
 
 - 追加真实 Claude 的 PTY 回归，使用独立目录和本地 Messages 夹具。首轮从 PTY 输入，正常退出后由 AgentTerm 的历史读取校验项目与 UUID，第二次以该 UUID 启动并从 PTY 送入续接文本。夹具核对第二次采样包含首轮输入。主线程自审已核对受控参数和测试进程退出路径，等待 Windows/macOS GitHub Actions 取证。
+- [首次 Windows 作业](https://github.com/SophiaData/AgentTerm/actions/runs/52203796326/job/161431498883)的常规 Rust 检查、Codex 同轮追加和 Claude print 续接已经通过。交互式探针停在首轮就绪检测，尚未请求模型。新一轮为隔离 PTY 补充终端能力及光标位置应答，失败时只记录预定义界面标记和输出字节数。

@@ -134,7 +134,10 @@ fn run_interactive_claude(
     });
     let result = (|| {
         let mut output = String::new();
-        let mut wait_for = |markers: &[&str]| -> Result<String, String> {
+        let mut answers_sent = 0;
+        let mut wait_for = |writer: &mut dyn std::io::Write,
+                            markers: &[&str]|
+         -> Result<String, String> {
             let deadline = Instant::now() + Duration::from_secs(35);
             while Instant::now() < deadline {
                 match receive.recv_timeout(Duration::from_millis(100)) {
@@ -145,6 +148,21 @@ fn run_interactive_claude(
                 if output.len() > 512 * 1024 {
                     return Err("Claude PTY output limit reached".into());
                 }
+                // The desktop xterm answers terminal capability and cursor queries.
+                // Provide the same minimum responses when the probe owns the PTY.
+                for (query, response) in [
+                    ("\x1b[6n", "\x1b[1;1R"),
+                    ("\x1b[c", "\x1b[?1;2c"),
+                    ("\x1b[>c", "\x1b[>0;0;0c"),
+                ] {
+                    while let Some(index) = output.find(query) {
+                        output.replace_range(index..index + query.len(), "");
+                        writer
+                            .write_all(response.as_bytes())
+                            .map_err(|error| error.to_string())?;
+                        answers_sent += 1;
+                    }
+                }
                 for marker in markers {
                     if output.contains(marker) {
                         output.clear();
@@ -152,22 +170,54 @@ fn run_interactive_claude(
                     }
                 }
             }
+            let markers_seen: Vec<_> = [
+                "Welcome",
+                "Claude Code",
+                "onboarding",
+                "Choose",
+                "theme",
+                "Login",
+                "Sign in",
+                "API key",
+                "API Key",
+                "trust",
+                "Safety",
+                "Continue",
+                "Press Enter",
+                "permission",
+                "unknown option",
+                "error",
+                "shortcuts",
+                "help",
+                "\u{276f}",
+            ]
+            .into_iter()
+            .filter(|marker| output.contains(marker))
+            .collect();
             Err(format!(
-                "Claude PTY did not reach expected screen {markers:?}"
+                "Claude PTY did not reach {markers:?}. Output bytes: {}, terminal replies: {answers_sent}, screen markers: {markers_seen:?}",
+                output.len(),
             ))
         };
-        let ready = wait_for(&[
-            "Yes, I trust",
-            "bypass permissions",
-            "for shortcuts",
-            "for help",
-        ])?;
+        let ready = wait_for(
+            pty.writer.as_mut(),
+            &[
+                "Yes, I trust",
+                "bypass permissions",
+                "for shortcuts",
+                "for help",
+                "\u{276f}",
+            ],
+        )?;
         if ready == "Yes, I trust" {
             // This directory is a synthetic test fixture with no user files.
             pty.writer
                 .write_all(b"\r")
                 .map_err(|error| error.to_string())?;
-            wait_for(&["for shortcuts", "for help"])?;
+            wait_for(
+                pty.writer.as_mut(),
+                &["for shortcuts", "for help", "\u{276f}"],
+            )?;
         } else if ready == "bypass permissions" {
             return Err("Unexpected Claude permission policy".into());
         }
@@ -179,7 +229,7 @@ fn run_interactive_claude(
             .write_all(b"\r")
             .map_err(|error| error.to_string())?;
         pty.writer.flush().map_err(|error| error.to_string())?;
-        wait_for(&[answer])?;
+        wait_for(pty.writer.as_mut(), &[answer])?;
         std::thread::sleep(Duration::from_millis(700));
         // Let Claude flush its native transcript through the normal exit path.
         pty.writer
