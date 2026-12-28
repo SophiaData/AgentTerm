@@ -63,6 +63,12 @@ pub(super) fn verify_coder_start(path: &Path, branch: &str, base: &str) -> Resul
     verify_snapshot(path, base)
 }
 
+pub(crate) fn verify_resume_worktree(path: &Path, branch: &str) -> Result<String, String> {
+    let head = git_text(path, true, &["rev-parse", "HEAD"])?;
+    verify_coder_start(path, branch, &head)?;
+    Ok(head)
+}
+
 /// The file-only Coder cannot run Git. The daemon owns the local commit on
 /// the leased task branch. The ordinary checkpoint and review gates still apply.
 pub(super) fn commit_file_edits(path: &Path, branch: &str, base: &str) -> Result<(), String> {

@@ -319,6 +319,53 @@ fn parallel_recovery_preserves_one_delivery_and_never_replays_its_sibling() {
 }
 
 #[test]
+fn paused_workflow_resumes_with_a_fresh_epoch_and_audit_comm() {
+    let fixture = Fixture::new("resume");
+    let dispatched = fixture.dispatch("daemon-before", 3, 1_000);
+    let old_epoch = dispatched.lease.lease_epoch;
+    fixture
+        .repository
+        .pause_workflow(&dispatched.run.id, old_epoch, "operator", 1_010)
+        .unwrap();
+
+    let resumed = fixture
+        .repository
+        .resume_workflow(&dispatched.run.id, "daemon-after", 1_020)
+        .unwrap();
+    assert!(resumed.created);
+    assert_eq!(resumed.run.status, WorkflowRunStatus::Running);
+    assert!(resumed.run.pause_reason.is_none());
+    assert!(resumed.lease.lease_epoch > old_epoch);
+    assert_eq!(resumed.lease.daemon_instance_id, "daemon-after");
+    let snapshot = fixture.repository.list_bot_comms(&BotCommsQuery::default()).unwrap();
+    assert!(snapshot.comms.iter().any(|comm| {
+        comm.run_id == dispatched.run.id && comm.idempotency_key.starts_with("resume:")
+    }));
+}
+
+#[test]
+fn workflow_resume_rejects_running_and_retained_lease_states() {
+    let fixture = Fixture::new("resume-reject");
+    let dispatched = fixture.dispatch("daemon", 3, 1_000);
+    assert!(matches!(
+        fixture
+            .repository
+            .resume_workflow(&dispatched.run.id, "daemon-2", 1_010),
+        Err(RepositoryError::Conflict(_))
+    ));
+    fixture
+        .repository
+        .pause_workflow_keeping_lease(&dispatched.run.id, dispatched.lease.lease_epoch, "WORKER_TERMINATION_FAILED", 1_020)
+        .unwrap();
+    assert!(matches!(
+        fixture
+            .repository
+            .resume_workflow(&dispatched.run.id, "daemon-2", 1_030),
+        Err(RepositoryError::LeaseConflict)
+    ));
+}
+
+#[test]
 fn parallel_delivery_requires_both_verified_heads_and_releases_both_leases_atomically() {
     use crate::automation::ReviewDecision;
 

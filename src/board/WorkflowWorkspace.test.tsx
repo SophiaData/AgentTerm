@@ -392,6 +392,44 @@ describe("WorkflowWorkspace", () => {
     ).toBeTruthy();
   });
 
+  it("offers version-checked resume for paused runs and sends only the run id", async () => {
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "board_snapshot") return board;
+      if (command === "workflow_snapshot") return { revision: 0, graphs: [] };
+      if (command === "bot_comms_list") return automation;
+      if (command === "workflow_resume") {
+        return { created: true, run: { ...automation.runs[0], status: "RUNNING" } };
+      }
+      return null;
+    });
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    const button = await screen.findByRole("button", {
+      name: "核对版本并恢复运行",
+    });
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("workflow_resume", {
+        runId: "run-1",
+      }),
+    );
+  });
+
+  it("disables resume while a retained worker lease is still visible", async () => {
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "board_snapshot") return board;
+      if (command === "workflow_snapshot") return { revision: 0, graphs: [] };
+      if (command === "bot_comms_list") {
+        return { ...automation, leases: [windowLease("run-1")] };
+      }
+      return null;
+    });
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    const button = await screen.findByRole("button", {
+      name: "核对版本并恢复运行",
+    });
+    expect(button).toBeDisabled();
+  });
+
   it("edits real communication policy and dispatches with max_loops", async () => {
     render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
 

@@ -31,6 +31,8 @@ export default function WorkflowWorkspaceView({
     windowLeaseHint,
     leaseRetryRunId,
     leaseRetryError,
+    resumeRunId,
+    resumeError,
     selectedTask,
     worktrees,
     attempts,
@@ -42,6 +44,7 @@ export default function WorkflowWorkspaceView({
     manageQueuedTask,
     togglePolicy,
     retryReleaseRetainedLease,
+    resumeWorkflow,
     setSelectedTaskId,
     setSelectedWorktreeId,
     setMaxLoopsInput,
@@ -332,6 +335,14 @@ export default function WorkflowWorkspaceView({
                               : null
                           }
                           onRetryReleaseLease={retryReleaseRetainedLease}
+                          resumeDisabled={resumeRunId !== null}
+                          resumeBusy={resumeRunId === run.id}
+                          resumeError={
+                            resumeError?.runId === run.id
+                              ? resumeError.message
+                              : null
+                          }
+                          onResume={resumeWorkflow}
                         />
                       );
                     })}

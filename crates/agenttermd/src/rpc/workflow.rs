@@ -136,6 +136,50 @@ impl BoardService {
         self.dispatch_or_promote_workflow(request, None)
     }
 
+    pub fn resume_workflow(
+        &self,
+        run_id: String,
+    ) -> Result<WorkflowDispatchResult, RpcError> {
+        let snapshot = self.snapshot()?;
+        let run = snapshot
+            .runs
+            .iter()
+            .find(|run| run.id == run_id)
+            .cloned()
+            .ok_or_else(|| protocol::error("NOT_FOUND", "工作流运行不存在", false))?;
+        let worktree_id = run
+            .worktree_id
+            .clone()
+            .ok_or_else(|| protocol::error("INVALID_STATE", "运行缺少 Worktree", false))?;
+        let worktree = snapshot
+            .worktrees
+            .iter()
+            .find(|worktree| worktree.id == worktree_id && !worktree.archived)
+            .ok_or_else(|| protocol::error("NOT_FOUND", "Worktree 不存在或已归档", false))?;
+        let path = std::path::PathBuf::from(&worktree.path);
+        crate::workflow_runtime::verify_resume_worktree(&path, &worktree.branch)
+            .map_err(|reason| protocol::error("RESUME_WORKTREE_INVALID", reason, false))?;
+        let daemon_instance_id = self.daemon_instance_id.clone();
+        let max_workers = self.max_concurrent_workers;
+        let result = self.execute(
+            None,
+            ChangeKind::Workflow,
+            |result: &WorkflowDispatchResult| result.comms.clone(),
+            move |repository| {
+                repository.resume_workflow(&run_id, &daemon_instance_id, now_millis(), max_workers)
+            },
+        )?;
+        if let Err(error) = crate::workflow_runtime::start_coder(self, &result, None) {
+            let _ = self.pause_running_workflow(
+                result.run.id.clone(),
+                result.lease.lease_epoch,
+                "RESUME_START_FAILED".into(),
+            );
+            return Err(error);
+        }
+        Ok(result)
+    }
+
     pub fn dispatch_parallel_workflow(
         &self,
         request: agentterm_core::automation::ParallelWorkflowDispatch,

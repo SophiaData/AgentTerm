@@ -100,6 +100,11 @@ export function useWorkflowWorkspace({
     runId: string;
     message: string;
   } | null>(null);
+  const [resumeRunId, setResumeRunId] = useState<string | null>(null);
+  const [resumeError, setResumeError] = useState<{
+    runId: string;
+    message: string;
+  } | null>(null);
   const fullLoadRef = useRef(false);
   const fullQueuedRef = useRef(false);
   // Highest board/automation revisions that `load` has accepted. The state
@@ -697,6 +702,31 @@ export function useWorkflowWorkspace({
     [guard, load],
   );
 
+  const resumeWorkflow = useCallback(
+    async (run: WorkflowRun) => {
+      if (resumeRunId) return;
+      setResumeRunId(run.id);
+      setResumeError(null);
+      setError(null);
+      setFeedback(null);
+      try {
+        await invoke<WorkflowDispatchResult>("workflow_resume", {
+          runId: run.id,
+        });
+        if (!guard.active) return;
+        setFeedback(`已核对版本并恢复运行 ${run.id}`);
+        await load(true);
+      } catch (cause) {
+        if (guard.active) {
+          setResumeError({ runId: run.id, message: errorText(cause) });
+        }
+      } finally {
+        if (guard.active) setResumeRunId(null);
+      }
+    },
+    [guard, load, resumeRunId],
+  );
+
   return {
     snapshot,
     automation,
@@ -716,6 +746,8 @@ export function useWorkflowWorkspace({
     windowLeaseHint,
     leaseRetryRunId,
     leaseRetryError,
+    resumeRunId,
+    resumeError,
     selectedTask,
     worktrees,
     attempts,
@@ -731,6 +763,7 @@ export function useWorkflowWorkspace({
     manageQueuedTask,
     togglePolicy,
     retryReleaseRetainedLease,
+    resumeWorkflow,
     setSelectedTaskId,
     setSelectedWorktreeId,
     setMaxLoopsInput,

@@ -163,6 +163,7 @@ pub fn run() {
             task_board::workflow_decide_approval,
             task_board::workflow_interject,
             task_board::workflow_pause,
+            task_board::workflow_resume,
             task_board::runtime_status,
             resource_usage::runtime_resource_status,
             task_board::runtime_clear_rate_limit,

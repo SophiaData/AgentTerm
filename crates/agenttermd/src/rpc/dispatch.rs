@@ -346,6 +346,10 @@ pub fn handle_with_board(
                 .pause_workflow_rpc(params.run_id, params.lease_epoch, params.reason)
                 .map(RpcResult::WorkflowPaused)
         }),
+        protocol::WORKFLOW_RESUME => board_result(board, |service| {
+            let params: WorkflowResumeParams = parse_params(&request.params)?;
+            service.resume_workflow(params.run_id).map(RpcResult::WorkflowDispatch)
+        }),
         protocol::INBOX_SNAPSHOT => board_result(board, |service| {
             service.inbox_snapshot().map(RpcResult::Inbox)
         }),
@@ -522,6 +526,12 @@ struct WorkflowPauseParams {
     run_id: String,
     lease_epoch: u64,
     reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkflowResumeParams {
+    run_id: String,
 }
 
 #[derive(Deserialize)]

@@ -49,6 +49,7 @@ pub const WORKFLOW_INTERJECT: &str = "workflow.interject";
 /// Pauses a running workflow with the caller's current lease epoch. Used by the
 /// scheduler to stop a run it dispatched when the local run was cancelled.
 pub const WORKFLOW_PAUSE: &str = "workflow.pause";
+pub const WORKFLOW_RESUME: &str = "workflow.resume";
 pub const INBOX_SNAPSHOT: &str = "inbox.snapshot";
 pub const INBOX_CHANGED: &str = "inbox/changed";
 pub const BOT_COMMS_LIST: &str = "bot_comms.list";
