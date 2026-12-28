@@ -95,7 +95,7 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 | 顺序 | 独立任务 | 基线/分支 | PR | 完成条件 | 状态 |
 | --- | --- | --- | --- | --- | --- |
 | 1 | Teambition 只读任务导入、来源身份与幂等绑定 | main / codex/task-intake-20261228 | [#178](https://github.com/SophiaData/AgentTerm/pull/178) | 来源身份、描述和项目绑定可回读，重复导入保持同一任务，旧数据兼容，四项质量门通过 | CI 进行中 |
-| 2 | 跨窗口及 daemon 的单主任务全局准入 | #178 head / codex/task-admission-20261228 | 待建 | 桌面 claim、daemon 派发和队列提升共享同一容量锁，竞争回归通过 | 待开始 |
+| 2 | 跨窗口及 daemon 的单主任务全局准入 | #178 head / codex/task-admission-20261228 | 待建 | 桌面 claim、daemon 派发和队列提升共享同一容量锁，竞争回归通过 | 实施完成，待 CI |
 | 3 | SHA 绑定、独立复核与人工交付 | 任务 2 head | 待建 | 交付只接受已复核的确定 SHA，人工放行后释放租约，旧 SHA 和脏树被拒绝 | 待开始 |
 | 4 | 项目脚本验收 | 任务 3 head | 待建 | 用户确认的命令数组持久化，退出码和 SHA 证据进入交付门禁 | 待开始 |
 | 5 | 受管 Codex/Claude 角色绑定与接力 | 任务 4 head | 待建 | 角色选择持久化，真实双 CLI 顺序接力和失败恢复有 CI 证据 | 待开始 |
