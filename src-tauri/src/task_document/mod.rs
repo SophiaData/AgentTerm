@@ -1208,7 +1208,7 @@ mod tests {
             .reserve_external_receipt(document.revision, pending.clone())
             .unwrap();
         let saved = store.snapshot().unwrap();
-        assert_eq!(saved.external_receipts, [pending.clone()]);
+        assert_eq!(saved.external_receipts, std::slice::from_ref(&pending));
         let mut duplicate = pending.clone();
         duplicate.receipt_id = "receipt-2".into();
         duplicate.idempotency_key = "request-2".into();
