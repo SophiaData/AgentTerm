@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -594,19 +595,69 @@ def desktop_probe_script(root):
 def check_desktop_data():
     if os.name != "nt" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         raise RuntimeError("Native data probe requires an isolated GitHub-hosted Windows runner")
+    from playwright.sync_api import Error as BrowserConnectionError, sync_playwright
+
     with tempfile.TemporaryDirectory(prefix="at-data-", dir=os.environ["RUNNER_TEMP"]) as temporary:
         root = Path(temporary).resolve()
         project = root / "project"
         project.mkdir()
         register_desktop_fixture_project(root, project)
+        with socket.socket() as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            debug_port = reservation.getsockname()[1]
         env = dict(os.environ, AGENTTERM_DAEMON_DATA_DIR=str(root), AGENTTERM_NATIVE_ACCEPTANCE_EXIT="1",
+                   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={debug_port}",
                    WEBVIEW2_USER_DATA_FOLDER=str(root / "webview"))
         with ThreadingHTTPServer(("127.0.0.1", 8001), DesktopDataGatewayFixture) as gateway:
             gateway.submissions, gateway.polls, gateway.rejected = 0, 0, 0
             gateway_thread = Thread(target=gateway.serve_forever)
             gateway_thread.start()
             try:
-                subprocess.run([*desktop_probe_script(root), "-DataOnly"], env=env, check=True, timeout=300)
+                with subprocess.Popen([*desktop_probe_script(root), "-DataOnly"], env=env) as desktop:
+                    try:
+                        with sync_playwright() as playwright:
+                            deadline = time.monotonic() + 45
+                            while True:
+                                try:
+                                    browser = playwright.chromium.connect_over_cdp(
+                                        f"http://127.0.0.1:{debug_port}", timeout=2000,
+                                    )
+                                    break
+                                except BrowserConnectionError:
+                                    if desktop.poll() is not None or time.monotonic() >= deadline:
+                                        raise RuntimeError("Installed AgentTerm WebView did not start")
+                                    time.sleep(0.25)
+                            page = browser.contexts[0].pages[0]
+                            page.wait_for_function("Boolean(window.__TAURI_INTERNALS__)", timeout=30000)
+                            page.get_by_role("button", name="看板：多 Worktree 看板", exact=True).click()
+                            initialize = page.get_by_role("button", name="启用任务记录", exact=True)
+                            create_plan = page.get_by_role("button", name="保存任务计划", exact=True)
+                            initialize.or_(create_plan).wait_for()
+                            if initialize.is_visible():
+                                initialize.click()
+                            page.get_by_label("任务目标", exact=True).fill("Verify read-only query evidence")
+                            page.get_by_label("工作范围", exact=True).fill("Constant expression through local gateway")
+                            create_plan.click()
+                            page.get_by_label("查询范围", exact=True).fill("Constant expression")
+                            page.get_by_label("只读 SQL", exact=True).fill("SELECT 1")
+                            page.get_by_role("button", name="执行只读查询", exact=True).click()
+                            evidence = page.get_by_role("listitem").filter(
+                                has=page.get_by_text("只读数据查询证据 JSON", exact=True),
+                            )
+                            evidence.get_by_role("button", name="查看内容", exact=True).click()
+                            page.get_by_role("button", name="刷新查询结果", exact=True).click()
+                            page.get_by_text("已按原作业号核对结果，请查看任务产物。", exact=True).wait_for()
+                        (root / "data-complete").touch()
+                        if desktop.wait(timeout=45) != 0:
+                            raise RuntimeError("Installed data workbench did not exit normally")
+                    finally:
+                        if desktop.poll() is None:
+                            (root / "data-complete").touch()
+                            try:
+                                desktop.wait(timeout=40)
+                            except subprocess.TimeoutExpired:
+                                desktop.terminate()
+                                desktop.wait(timeout=10)
                 if (gateway.submissions, gateway.polls, gateway.rejected) != (1, 13, 0):
                     raise RuntimeError("Data workbench did not submit once and refresh the same gateway job")
                 receipts = [json.loads(path.read_text(encoding="utf-8"))

@@ -77,101 +77,6 @@ function Wait-Text($window, [string] $text, [int] $seconds = 30) {
   throw "UIA text not found: $text"
 }
 
-function Invoke-DataButton($window, [string] $name) {
-  $deadline = (Get-Date).AddSeconds(30)
-  do {
-    $button = Find-Button $window $name $false
-    if ($button) {
-      try {
-        Invoke-Button $button
-        Write-Output "Windows data workbench invoked: $name"
-        return
-      } catch {
-        if ($_.FullyQualifiedErrorId -ne 'ElementNotEnabledException') { throw }
-      }
-    }
-    Start-Sleep -Milliseconds 250
-  } while ((Get-Date) -lt $deadline)
-  throw "Data workbench button did not become invokable: $name"
-}
-
-function Set-FormText($window, [string] $name, [string] $value) {
-  $type = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
-  $deadline = (Get-Date).AddSeconds(20)
-  do {
-    $edits = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
-    $field = $edits | Where-Object { $_.Current.IsEnabled -and $_.Current.Name.Trim() -eq $name } | Select-Object -First 1
-    if ($field) { break }
-    Start-Sleep -Milliseconds 250
-  } while ((Get-Date) -lt $deadline)
-  if (-not $field) {
-    Write-Output ('UIA edit names: ' + (($edits | ForEach-Object { $_.Current.Name }) -join ' | '))
-    throw "Form field not found: $name"
-  }
-  $pattern = $null
-  if (-not $field.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) { throw "Form field cannot accept text: $name" }
-  $field.SetFocus()
-  $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
-  if (-not [System.Windows.Automation.Automation]::Compare($field, $focused)) { throw "Form field did not retain focus: $name" }
-  if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) { throw 'Data workbench is not the foreground window' }
-  [System.Windows.Forms.Clipboard]::SetText($value)
-  [System.Windows.Forms.SendKeys]::SendWait('^a')
-  [System.Windows.Forms.SendKeys]::SendWait('^v')
-  $deadline = (Get-Date).AddSeconds(5)
-  while ($pattern.Current.Value -ne $value) {
-    if ((Get-Date) -ge $deadline) { throw "Form field did not accept the pasted value: $name" }
-    Start-Sleep -Milliseconds 100
-  }
-  Write-Output "Windows data workbench filled: $name"
-}
-
-function Open-QueryEvidence($window) {
-  $name = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '只读数据查询证据 JSON')
-  $label = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $name)
-  $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-  while ($label -and $label.Current.ControlType -ne [System.Windows.Automation.ControlType]::ListItem) {
-    $label = $walker.GetParent($label)
-  }
-  if (-not $label) { throw 'Query JSON evidence row not found' }
-  Invoke-DataButton $label '查看内容'
-}
-
-function Test-DataWorkbench($window) {
-  Invoke-DataButton $window '看板：多 Worktree 看板'
-  Wait-Text $window '任务工作台' 30
-  $deadline = (Get-Date).AddSeconds(30)
-  do {
-    if (Find-Button $window '保存任务计划' $false) { break }
-    $initialize = Find-Button $window '启用任务记录' $false
-    if ($initialize -and -not (Test-Path -LiteralPath (Join-Path $data 'agentterm-main-task-ledger.log'))) {
-      Invoke-DataButton $window '启用任务记录'
-    }
-    Start-Sleep -Milliseconds 500
-  } while ((Get-Date) -lt $deadline)
-  if (-not (Test-Path -LiteralPath (Join-Path $data 'agentterm-main-task-ledger.log'))) { throw 'Task ledger initialization did not produce the ledger file' }
-  [void] (Wait-Button $window '保存任务计划' 30)
-  Write-Output 'Windows data task plan form is ready'
-  Set-FormText $window '任务目标' 'Verify read-only query evidence'
-  Set-FormText $window '工作范围' 'Constant expression through isolated local gateway'
-  Invoke-DataButton $window '保存任务计划'
-  try {
-    [void] (Wait-Button $window '生成只读排障草稿' 30)
-  } catch {
-    $alerts = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AriaRoleProperty, 'alert')
-    $messages = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $alerts)
-    Write-Output ('Data task form feedback: ' + (($messages | ForEach-Object { $_.Current.Name }) -join ' | '))
-    throw
-  }
-  Write-Output 'Windows read-only task card is ready'
-  Set-FormText $window '查询范围' 'Constant expression'
-  Set-FormText $window '只读 SQL' 'SELECT 1'
-  Invoke-DataButton $window '执行只读查询'
-  Wait-Text $window '查询记录已保存。请打开任务产物查看状态和作业号。' 45
-  Open-QueryEvidence $window
-  Invoke-DataButton $window '刷新查询结果'
-  Wait-Text $window '已按原作业号核对结果，请查看任务产物。' 45
-}
-
 function Assert-TerminalFocus($desktop) {
   if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) { throw 'AgentTerm is not the foreground window' }
   $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
@@ -246,7 +151,11 @@ $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -Win
 try {
   $window = Wait-DesktopWindow $desktop
   if ($DataOnly) {
-    Test-DataWorkbench $window
+    $deadline = (Get-Date).AddMinutes(4)
+    while (-not (Test-Path -LiteralPath (Join-Path $data 'data-complete'))) {
+      if ($desktop.HasExited -or (Get-Date) -ge $deadline) { throw 'Data workbench did not finish' }
+      Start-Sleep -Milliseconds 250
+    }
     Close-Desktop $desktop
     return
   }
