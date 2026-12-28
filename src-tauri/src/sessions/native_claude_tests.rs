@@ -234,8 +234,13 @@ fn run_interactive_claude(
         std::thread::sleep(Duration::from_millis(700));
         // Let Claude flush its native transcript through the normal exit path.
         pty.writer
-            .write_all(b"\x04")
+            .write_all(b"/exit")
             .map_err(|error| error.to_string())?;
+        std::thread::sleep(Duration::from_millis(160));
+        pty.writer
+            .write_all(b"\r")
+            .map_err(|error| error.to_string())?;
+        pty.writer.flush().map_err(|error| error.to_string())?;
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             let _ = receive.recv_timeout(Duration::from_millis(100));

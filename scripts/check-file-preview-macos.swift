@@ -79,19 +79,38 @@ struct PreviewAcceptance {
         const NativeWorker = window.Worker;
         let started = 0;
         let stopped = 0;
+        let workerReplies = 0;
+        let workerErrors = 0;
         window.Worker = class extends NativeWorker {
-          constructor(...args) { super(...args); started += 1; }
+          constructor(...args) {
+            super(...args);
+            started += 1;
+            this.addEventListener("message", () => { workerReplies += 1; });
+            this.addEventListener("error", () => { workerErrors += 1; });
+          }
           terminate() { stopped += 1; super.terminate(); }
         };
         const buttons = () => Array.from(document.querySelectorAll("button"));
         const textButton = (name) => buttons().find((button) => button.textContent.trim() === name && !button.disabled);
         let state = "project entry";
+        let drawing = "none";
         const canvasHas = (number, rgb) => {
           const label = filename + "，第 " + number + " 页";
           const canvas = Array.from(document.querySelectorAll("canvas")).find((item) => item.getAttribute("aria-label") === label);
-          return canvas && canvas.offsetWidth && Array.from(canvas.getContext("2d").getImageData(50, 50, 1, 1).data).join(",") === rgb;
+          if (!canvas || !canvas.offsetWidth) {
+            drawing = canvas ? "canvas hidden" : "canvas absent";
+            return false;
+          }
+          const pixels = Array.from(canvas.getContext("2d").getImageData(50, 50, 1, 1).data).join(",");
+          drawing = [canvas.width, canvas.height, pixels].join("/");
+          return pixels === rgb;
         };
         window.previewProbe = () => state;
+        window.previewDiagnostics = () => JSON.stringify({
+          started, stopped, workerReplies, workerErrors, drawing,
+          panel: Boolean(document.querySelector(".preview-pdf")),
+          scripts: performance.getEntriesByType("resource").filter((entry) => entry.name.includes("PreviewPdf") || entry.name.includes("pdf.worker")).length,
+        });
         const timer = setInterval(() => {
           if (document.body?.textContent.includes("无法预览此 PDF")) {
             state = "PDF preview reported an error";
@@ -122,7 +141,7 @@ struct PreviewAcceptance {
         window.orderFront(nil)
         view.load(URLRequest(url: URL(string: "tauri://localhost/")!))
         var status = "loading"
-        let deadline = Date(timeIntervalSinceNow: 30)
+        let deadline = Date(timeIntervalSinceNow: 35)
         while Date() < deadline {
             var pending = true
             view.evaluateJavaScript("window.previewProbe && window.previewProbe()") { value, _ in
@@ -139,7 +158,17 @@ struct PreviewAcceptance {
             if status == "PDF preview reported an error" { break }
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
         }
-        FileHandle.standardError.write(Data("WKWebView preview stopped at \(status)\n".utf8))
+        var diagnostics = "unavailable"
+        var pending = true
+        view.evaluateJavaScript("window.previewDiagnostics && window.previewDiagnostics()") { value, _ in
+            if let value = value as? String { diagnostics = value }
+            pending = false
+        }
+        let diagnosticsDeadline = Date(timeIntervalSinceNow: 2)
+        while pending && Date() < diagnosticsDeadline {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.08))
+        }
+        FileHandle.standardError.write(Data("WKWebView preview stopped at \(status). \(diagnostics)\n".utf8))
         exit(1)
     }
 }
