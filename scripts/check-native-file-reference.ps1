@@ -110,10 +110,23 @@ function Set-FormText($window, [string] $name, [string] $value) {
   }
   $pattern = $null
   if (-not $field.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) { throw "Form field cannot accept text: $name" }
-  $field.SetFocus()
-  $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
-  if (-not [System.Windows.Automation.Automation]::Compare($field, $focused)) { throw "Form field did not retain focus: $name" }
-  if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) { throw 'Data workbench is not the foreground window' }
+  $scroll = $null
+  if ($field.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
+    $scroll.ScrollIntoView()
+  }
+  $deadline = (Get-Date).AddSeconds(8)
+  do {
+    if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
+      [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+    }
+    $field.SetFocus()
+    Start-Sleep -Milliseconds 250
+    $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+    if ([ProbeWindow]::GetForegroundWindow() -eq $desktop.MainWindowHandle -and
+        $focused.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -and
+        $focused.Current.Name.Trim() -eq $name) { break }
+    if ((Get-Date) -ge $deadline) { throw "Form field did not retain focus: $name" }
+  } while ($true)
   [System.Windows.Forms.Clipboard]::SetText($value)
   [System.Windows.Forms.SendKeys]::SendWait('^a')
   [System.Windows.Forms.SendKeys]::SendWait('^v')
@@ -137,6 +150,10 @@ function Open-QueryEvidence($window) {
 }
 
 function Test-DataWorkbench($window) {
+  if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
+    [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+    Start-Sleep -Milliseconds 250
+  }
   Invoke-DataButton $window '看板：多 Worktree 看板'
   Wait-Text $window '任务工作台' 30
   $deadline = (Get-Date).AddSeconds(30)
