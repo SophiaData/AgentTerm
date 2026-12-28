@@ -294,8 +294,17 @@ fn parallel_recovery_preserves_one_delivery_and_never_replays_its_sibling() {
     assert_eq!(recovered.owner_role, LeaseOwnerRole::Human);
     assert!(recovered.lease_epoch > human.lease_epoch);
     assert!(retry.leases[1].is_none());
-    assert!(reopened.dispatch_workflow(&capped_dispatch("other", 1_270)).is_err());
-    assert!(reopened.pending_parallel_delivery("task-1").unwrap().is_none());
+    assert!(
+        reopened
+            .dispatch_workflow(&capped_dispatch("other", 1_270))
+            .is_err()
+    );
+    assert!(
+        reopened
+            .pending_parallel_delivery("task-1")
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(retry.runs[1].id, second.id);
     reopened
         .pause_workflow(&first.id, recovered.lease_epoch, "operator", 1_280)
@@ -303,7 +312,10 @@ fn parallel_recovery_preserves_one_delivery_and_never_replays_its_sibling() {
     reopened
         .abandon_parallel_workflow("group-1", "task-1", 1_290)
         .unwrap();
-    assert_eq!(reopened.workflow_dispatch_counts("other").unwrap(), (0, false));
+    assert_eq!(
+        reopened.workflow_dispatch_counts("other").unwrap(),
+        (0, false)
+    );
 }
 
 #[test]
