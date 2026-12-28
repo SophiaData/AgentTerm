@@ -80,6 +80,107 @@ jobs:
         env:
           TAURI_CONFIG: '{"bundle":{"resources":{"../target/release/agenttermd.exe":"agenttermd.exe","../dist/":"mobile-assets/"}}}'
 
+      - name: Verify Windows desktop startup, resource budget and cleanup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $PWD 'target/release/agentterm.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            throw "Windows desktop executable missing: $exe"
+          }
+          $data = Join-Path $env:RUNNER_TEMP 'agentterm-desktop-acceptance'
+          New-Item -ItemType Directory -Force -Path $data | Out-Null
+          $env:AGENTTERM_DAEMON_DATA_DIR = $data
+          $env:AGENTTERM_NATIVE_ACCEPTANCE_EXIT = '1'
+
+          function Get-Tree([int] $rootPid) {
+            $rows = @(Get-CimInstance Win32_Process | ForEach-Object {
+              [pscustomobject]@{
+                Pid = [int] $_.ProcessId
+                ParentPid = [int] $_.ParentProcessId
+              }
+            })
+            $owned = [System.Collections.Generic.HashSet[int]]::new()
+            [void] $owned.Add($rootPid)
+            do {
+              $changed = $false
+              foreach ($row in $rows) {
+                if ($owned.Contains($row.ParentPid) -and $owned.Add($row.Pid)) {
+                  $changed = $true
+                }
+              }
+            } while ($changed)
+            return @($owned)
+          }
+
+          function Get-Sample([int] $rootPid) {
+            $pids = @(Get-Tree $rootPid)
+            $processes = foreach ($pid in $pids) {
+              Get-Process -Id $pid -ErrorAction SilentlyContinue
+            }
+            if (-not $processes) {
+              throw "Windows desktop process tree disappeared while sampling"
+            }
+            $workingSet = ($processes | Measure-Object -Property WorkingSet64 -Sum).Sum
+            $cpu = ($processes | ForEach-Object {
+              $_.CPU
+            } | Measure-Object -Sum).Sum
+            [pscustomobject]@{
+              Count = @($processes).Count
+              WorkingSetMiB = [math]::Round($workingSet / 1MB, 1)
+              CpuSeconds = [math]::Round($cpu, 3)
+            }
+          }
+
+          $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru
+          try {
+            $ready = $false
+            for ($attempt = 0; $attempt -lt 150; $attempt++) {
+              $desktop.Refresh()
+              if ($desktop.HasExited) { throw "Windows desktop exited before showing a window" }
+              if ($desktop.MainWindowHandle -ne 0) {
+                $ready = $true
+                break
+              }
+              Start-Sleep -Milliseconds 200
+            }
+            if (-not $ready) { throw "Windows desktop window did not appear" }
+            Write-Output "AgentTerm Windows native window appeared"
+            Start-Sleep -Seconds 4
+            $first = Get-Sample $desktop.Id
+            Start-Sleep -Seconds 5
+            $second = Get-Sample $desktop.Id
+            Write-Output ("Desktop process tree sample 1: count={0}, workingSetMiB={1}, cpuSeconds={2}" -f $first.Count, $first.WorkingSetMiB, $first.CpuSeconds)
+            Write-Output ("Desktop process tree sample 2: count={0}, workingSetMiB={1}, cpuSeconds={2}" -f $second.Count, $second.WorkingSetMiB, $second.CpuSeconds)
+
+            if (-not $desktop.CloseMainWindow()) {
+              throw "Windows desktop rejected normal window close"
+            }
+            if (-not $desktop.WaitForExit(30000)) {
+              throw "Windows desktop did not exit after normal window close"
+            }
+            if ($desktop.ExitCode -ne 0) {
+              throw "Windows desktop exited with code $($desktop.ExitCode)"
+            }
+            Write-Output 'AgentTerm Windows desktop exited normally'
+            Start-Sleep -Seconds 2
+            $remaining = @(Get-Tree $desktop.Id | ForEach-Object {
+              Get-Process -Id $_ -ErrorAction SilentlyContinue
+            })
+            if ($remaining.Count -ne 0) {
+              throw "Windows desktop process tree survived normal exit"
+            }
+            Write-Output 'No surviving Windows desktop process tree'
+          }
+          finally {
+            if (-not $desktop.HasExited) {
+              Stop-Process -Id $desktop.Id -Force -ErrorAction SilentlyContinue
+              Wait-Process -Id $desktop.Id -Timeout 10 -ErrorAction SilentlyContinue
+            }
+          }
+
       - name: Build macOS desktop package
         if: runner.os == 'macOS'
         # tauri-apps/tauri-action v1

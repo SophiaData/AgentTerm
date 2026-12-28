@@ -297,6 +297,9 @@ pub fn run() {
             let close_window = window.clone();
             window.on_window_event(move |event| {
                 if let WindowEvent::CloseRequested { api, .. } = event {
+                    if std::env::var_os("AGENTTERM_NATIVE_ACCEPTANCE_EXIT").is_some() {
+                        return;
+                    }
                     api.prevent_close();
                     if let Err(error) = close_window.hide() {
                         eprintln!("Unable to hide AgentTerm after close: {error}");
