@@ -30,6 +30,9 @@ function Wait-Button($window, [string] $name, [int] $seconds = 30) {
     if ($button) { return $button }
     Start-Sleep -Milliseconds 250
   } while ((Get-Date) -lt $deadline)
+  $type = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+  $buttons = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
+  Write-Output ("UIA button names while looking for '{0}': {1}" -f $name, (($buttons | ForEach-Object { $_.Current.Name }) -join ' | '))
   throw "UIA button not found: $name"
 }
 
@@ -58,6 +61,7 @@ New-Item -ItemType Directory -Force -Path $env:CLAUDE_CONFIG_DIR | Out-Null
 $onboarding = @{ hasCompletedOnboarding = $true; theme = 'dark'; customApiKeyResponses = @{ approved = @('file-reference'); rejected = @() }; projects = @{ $canonical = @{ hasTrustDialogAccepted = $true } } } | ConvertTo-Json -Depth 8
 Set-Content -LiteralPath (Join-Path $env:CLAUDE_CONFIG_DIR '.claude.json') -Value $onboarding -Encoding utf8
 @{ schema = 1; projects = @(@{ id = $canonical; name = (Split-Path $canonical -Leaf); path = $canonical }) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $data 'agentterm-projects.json') -Encoding utf8
+New-Item -ItemType File -Force -Path (Join-Path $data 'agentterm-projects.json.lock') | Out-Null
 
 $fixture = Start-Process -FilePath 'node' -ArgumentList 'scripts/native-file-reference-fixture.mjs','18765' -WorkingDirectory $PWD -PassThru -WindowStyle Hidden
 for ($attempt = 0; $attempt -lt 60; $attempt++) {
