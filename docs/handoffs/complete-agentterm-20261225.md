@@ -148,6 +148,7 @@
 - 启动页选中项目即可打开项目文件面板，继续共用会话内入口和同一套只读绑定。浏览器回归现在从启动页复跑，原生桌面验收仍待取证。
 - Windows 便携包的[打包作业](https://github.com/SophiaData/AgentTerm/actions/runs/52203036251/job/161429032191)对应提交 286551e。包 SHA-256 为 F246341FF5B03FDBB69996A5EDE16002437759A6DE4FD3980E9FBFD94BDE5058。原生窗口通过项目入口、Markdown 正文、PDF 第 1→2→1 页和关闭回读，候选和同包 daemon 均无进程残留。Chromium 的像素与 worker 清理证据见[前端作业](https://github.com/SophiaData/AgentTerm/actions/runs/52202853157)。
 - 同版 macOS DMG 已验证包内 ARM64 主程序和 daemon。原生窗口 2989 ms 出现，退出后同包 daemon 无残留，真实 Claude/Codex PTY 启停分别为 1029/378 ms。TUI 首次因 ARM64 runner 容量取消并已重试。新增 WKWebView 探针从挂载的 DMG 读取前端资源，使用合成文件 IPC，核对两页画面像素和 worker 清理，等待新打包作业执行。[macOS 桌面作业](https://github.com/SophiaData/AgentTerm/actions/runs/52203036251/job/161429031110)
+- `841aa64` 通过 [Windows/macOS 桌面及双端 TUI 打包](https://github.com/SophiaData/AgentTerm/actions/runs/52213528597)。WKWebView 在 runner 窗口隐藏时不发动画帧，预览改用 PDF.js 的非动画帧调度后，挂载的 DMG 资源在 WKWebView 中通过两页像素与 worker 清理。文件 IPC 使用合成夹具。实际应用窗口 1840 ms 出现，正常退出后 daemon 无残留。真实 Claude 与 Codex PTY 分别在 984/568 ms 启动且完成清理。[macOS 作业](https://github.com/SophiaData/AgentTerm/actions/runs/52213528597/job/161462764533)
 
 ## 12-28 | Claude 交互式终端续接
 
@@ -161,3 +162,9 @@
 
 - 看板任务可标记紧急、高、普通、低优先级，记录人员或 Agent 负责人。同一状态列按优先级排序。SQLite 由 schema 3 增量迁移至 4，旧任务默认普通和未分配。编辑使用项目与看板修订校验，变更与事件同事务提交。任务来源、租约和人工终审状态继续由原有流程管理。
 - 主线程自审覆盖旧库迁移、任务创建、导入去重、编辑和跨项目拒绝的路径。新增回归覆盖重启持久化、过期修订拒绝和桌面前端保存，待 GitHub Actions 验证。
+- `c7e6aca` [四项质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52212776239)全部通过。
+
+## 12-28 | 任务依赖与派发准入
+
+- 看板可为未入队、未执行任务选取同项目的前置任务。拒绝重复、自引用、跨项目及循环。工作流入队、派发和原有 Coder 启动前检查前置任务的人工终审状态，远程启动经同一派发事务。依赖中的任务入队后，前置任务暂不能重跑。SQLite schema 5 在原库增加依赖表，旧任务默认无依赖。
+- 主线程自审核对入队、队首、直接派发与远程准入路径，回归覆盖依赖保存、拒绝循环与错项目、重启持久化、前置未完拦截及完成后放行。`8b26117` [质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52214659297)执行中。
