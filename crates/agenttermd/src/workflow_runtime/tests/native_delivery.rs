@@ -299,9 +299,10 @@ fn native_parallel_delivery() {
         let snapshot = loop {
             let snapshot = board.snapshot().unwrap();
             let runs = &snapshot.parallel_groups[0].runs;
-            if runs.iter().all(|run| {
-                run.pause_reason.as_deref() == Some("REVIEW_APPROVED_AWAITING_HUMAN")
-            }) {
+            if runs
+                .iter()
+                .all(|run| run.pause_reason.as_deref() == Some("REVIEW_APPROVED_AWAITING_HUMAN"))
+            {
                 break snapshot;
             }
             assert!(
