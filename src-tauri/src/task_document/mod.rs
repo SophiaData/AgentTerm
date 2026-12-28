@@ -16,8 +16,9 @@ mod validation;
 pub(crate) use validation::validate_assignments;
 pub use validation::validate_new_plan;
 use validation::{
-    evidence_valid_document, validate_document, validate_event, validate_plan,
-    validate_process_identity, validate_roots, validate_session_link,
+    evidence_valid_document, validate_authorization, validate_document, validate_event,
+    validate_external_receipt, validate_plan, validate_process_identity, validate_roots,
+    validate_session_link,
 };
 
 const HEADER: &str = "AGENTTERM_TASK_DOCUMENT\t1\n";
@@ -162,6 +163,36 @@ pub struct EvidenceGate {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthorizationRecord {
+    pub authorization_id: String,
+    pub idempotency_key: String,
+    pub user: String,
+    pub object: String,
+    pub action: String,
+    pub scope: String,
+    pub artifact_binding_sha256: String,
+    pub granted_at_ms: u64,
+    pub expires_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExternalReceipt {
+    pub receipt_id: String,
+    pub operation_kind: String,
+    pub external_system: String,
+    pub external_object: String,
+    pub action: String,
+    pub authorization_id: String,
+    pub idempotency_key: String,
+    pub status: String,
+    pub detail: String,
+    pub artifact_binding_sha256: String,
+    pub recorded_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Document {
     pub revision: u64,
     pub plan: TaskPlan,
@@ -175,6 +206,10 @@ pub struct Document {
     /// empty field so hashes of documents written by older versions still match.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub session_link_history: Vec<SessionLink>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authorizations: Vec<AuthorizationRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_receipts: Vec<ExternalReceipt>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -283,6 +318,8 @@ impl DocumentStore {
             evidence: None,
             session_link: None,
             session_link_history: Vec::new(),
+            authorizations: Vec::new(),
+            external_receipts: Vec::new(),
         };
         let line = encoded_record(&document)?;
         let mut bytes = Vec::with_capacity(HEADER.len() + line.len());
@@ -308,6 +345,90 @@ impl DocumentStore {
                 document.evidence = None;
                 Ok(true)
             }
+        })
+    }
+
+    pub fn record_authorization(&self, record: AuthorizationRecord) -> Result<Document, String> {
+        validate_authorization(&record)?;
+        self.update(|document| {
+            if let Some(existing) = document
+                .authorizations
+                .iter()
+                .find(|item| item.idempotency_key == record.idempotency_key)
+            {
+                let same = existing.authorization_id == record.authorization_id
+                    && existing.user == record.user
+                    && existing.object == record.object
+                    && existing.action == record.action
+                    && existing.scope == record.scope
+                    && existing.artifact_binding_sha256 == record.artifact_binding_sha256
+                    && existing.expires_at_ms == record.expires_at_ms;
+                return if same {
+                    Ok(false)
+                } else {
+                    Err("授权幂等键已用于不同对象、动作、范围或产物版本".into())
+                };
+            }
+            if document
+                .authorizations
+                .iter()
+                .any(|item| item.authorization_id == record.authorization_id)
+            {
+                return Err("授权编号已存在但内容不同".into());
+            }
+            if document.authorizations.len() >= 32 {
+                return Err("授权记录数量达到上限32".into());
+            }
+            document.authorizations.push(record);
+            document.evidence = None;
+            Ok(true)
+        })
+    }
+
+    pub fn record_external_receipt(&self, receipt: ExternalReceipt) -> Result<Document, String> {
+        validate_external_receipt(&receipt)?;
+        self.update(|document| {
+            if let Some(existing) = document
+                .external_receipts
+                .iter()
+                .find(|item| item.idempotency_key == receipt.idempotency_key)
+            {
+                let same = existing.receipt_id == receipt.receipt_id
+                    && existing.operation_kind == receipt.operation_kind
+                    && existing.external_system == receipt.external_system
+                    && existing.external_object == receipt.external_object
+                    && existing.action == receipt.action
+                    && existing.authorization_id == receipt.authorization_id
+                    && existing.status == receipt.status
+                    && existing.detail == receipt.detail
+                    && existing.artifact_binding_sha256 == receipt.artifact_binding_sha256;
+                return if same {
+                    Ok(false)
+                } else {
+                    Err("外部回执幂等键已用于不同内容，拒绝覆盖".into())
+                };
+            }
+            let authorization = document
+                .authorizations
+                .iter()
+                .find(|item| item.authorization_id == receipt.authorization_id)
+                .ok_or_else(|| "外部回执引用的授权不存在".to_string())?;
+            if authorization.object != receipt.external_object
+                || authorization.action != receipt.action
+                || authorization.artifact_binding_sha256 != receipt.artifact_binding_sha256
+                || receipt.recorded_at_ms < authorization.granted_at_ms
+                || authorization
+                    .expires_at_ms
+                    .is_some_and(|expires| receipt.recorded_at_ms > expires)
+            {
+                return Err("外部回执与具体对象、动作、产物版本或授权有效期不一致".into());
+            }
+            if document.external_receipts.len() >= 64 {
+                return Err("外部回执数量达到上限64".into());
+            }
+            document.external_receipts.push(receipt);
+            document.evidence = None;
+            Ok(true)
         })
     }
     fn update(
@@ -605,6 +726,37 @@ impl DocumentStore {
 }
 
 impl Document {
+    pub fn artifact_binding(&self, artifact_ids: &[String]) -> Result<String, String> {
+        if artifact_ids.is_empty() || artifact_ids.len() > 32 {
+            return Err("授权必须绑定至少一个、最多32个当前产物版本".into());
+        }
+        let mut bindings = artifact_ids
+            .iter()
+            .map(|id| {
+                let artifact = self
+                    .artifacts
+                    .iter()
+                    .find(|item| item.id == *id)
+                    .ok_or_else(|| "授权绑定的产物版本不存在".to_string())?;
+                let (_, bytes) = artifact_bytes(&self.plan, &artifact.relative_path)?;
+                if hash(&bytes) != artifact.sha256 {
+                    return Err("授权绑定的产物内容已变化，请先登记新版本".into());
+                }
+                Ok(format!("{}:{}", artifact.id, artifact.sha256))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        bindings.sort();
+        bindings.dedup();
+        if bindings.len() != artifact_ids.len() {
+            return Err("授权绑定的产物版本不能重复".into());
+        }
+        Ok(hash(
+            serde_json::to_string(&bindings)
+                .map_err(io_error)?
+                .as_bytes(),
+        ))
+    }
+
     pub fn evidence_valid(&self, checker_version: &str) -> bool {
         evidence_valid_document(self, checker_version)
     }
@@ -638,6 +790,8 @@ fn read(file: &mut File) -> Result<Document, String> {
             if record.document.revision != before.revision + 1
                 || record.document.plan != before.plan
                 || !session_link_history_preserved(before, &record.document)
+                || !authorization_history_preserved(before, &record.document)
+                || !receipt_history_preserved(before, &record.document)
                 || !before.events.iter().all(|old| {
                     record
                         .document
@@ -704,6 +858,14 @@ fn event_history_preserved(old: &AttemptEvent, current: &AttemptEvent) -> bool {
             .is_some_and(|stop| stop.requested && !stop.confirmed);
     let stop_preserved = old.stop == current.stop || stop_added;
     identity_preserved && stop_preserved && (identity_added || stop_added)
+}
+fn authorization_history_preserved(old: &Document, current: &Document) -> bool {
+    current.authorizations.starts_with(&old.authorizations)
+}
+fn receipt_history_preserved(old: &Document, current: &Document) -> bool {
+    current
+        .external_receipts
+        .starts_with(&old.external_receipts)
 }
 fn encoded_record(document: &Document) -> Result<Vec<u8>, String> {
     let encoded = serde_json::to_vec(document).map_err(io_error)?;
@@ -866,6 +1028,64 @@ mod tests {
                 .write_text_artifact("draft.sql", "草稿 SQL", "SELECT 2;\n")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn authorization_and_external_receipt_are_bound_and_idempotent() {
+        let (store, plan) = fixture();
+        store.create(plan.clone()).unwrap();
+        let path = Path::new(&plan.output_dir).join("authorization.md");
+        fs::write(&path, "审计材料").unwrap();
+        let document = store.reference("authorization.md", "审计材料").unwrap();
+        let artifact = &document.artifacts[0];
+        let binding = hash(
+            serde_json::to_string(&vec![format!("{}:{}", artifact.id, artifact.sha256)])
+                .unwrap()
+                .as_bytes(),
+        );
+        let authorization = AuthorizationRecord {
+            authorization_id: "auth-1".into(),
+            idempotency_key: "auth-key-1".into(),
+            user: "user@example".into(),
+            object: "giikin.target_node".into(),
+            action: "cutover".into(),
+            scope: "2026-01-01/2026-01-02".into(),
+            artifact_binding_sha256: binding.clone(),
+            granted_at_ms: 10,
+            expires_at_ms: Some(100),
+        };
+        let saved = store.record_authorization(authorization.clone()).unwrap();
+        assert_eq!(store.record_authorization(authorization).unwrap(), saved);
+        let mut retried_authorization = saved.authorizations[0].clone();
+        retried_authorization.granted_at_ms = 99;
+        assert_eq!(
+            store.record_authorization(retried_authorization).unwrap(),
+            saved
+        );
+        let receipt = ExternalReceipt {
+            receipt_id: "receipt-1".into(),
+            operation_kind: "teambition_status_update".into(),
+            external_system: "dataworks".into(),
+            external_object: "giikin.target_node".into(),
+            action: "cutover".into(),
+            authorization_id: "auth-1".into(),
+            idempotency_key: "receipt-key-1".into(),
+            status: "SUCCEEDED".into(),
+            detail: "已回读实例".into(),
+            artifact_binding_sha256: binding,
+            recorded_at_ms: 20,
+        };
+        let completed = store.record_external_receipt(receipt.clone()).unwrap();
+        assert_eq!(store.record_external_receipt(receipt).unwrap(), completed);
+        let mut retried_receipt = completed.external_receipts[0].clone();
+        retried_receipt.recorded_at_ms = 99;
+        assert_eq!(
+            store.record_external_receipt(retried_receipt).unwrap(),
+            completed
+        );
+        let mut changed = completed.external_receipts[0].clone();
+        changed.status = "FAILED".into();
+        assert!(store.record_external_receipt(changed).is_err());
     }
 
     #[test]

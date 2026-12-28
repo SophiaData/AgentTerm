@@ -7,9 +7,57 @@
 use std::path::{Path, PathBuf};
 
 use super::{
-    Assignment, AttemptEvent, AttemptState, Document, FILE_LIMIT, ProcessIdentity, SessionLink,
-    TaskPlan, hash, invalid, io_error, safe_relative, text,
+    Assignment, AttemptEvent, AttemptState, AuthorizationRecord, Document, ExternalReceipt,
+    FILE_LIMIT, ProcessIdentity, SessionLink, TaskPlan, hash, invalid, io_error, safe_relative,
+    text,
 };
+
+fn valid_sha(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+pub(super) fn validate_authorization(record: &AuthorizationRecord) -> Result<(), String> {
+    if !text(&record.authorization_id, 160)
+        || !text(&record.idempotency_key, 240)
+        || !text(&record.user, 240)
+        || !text(&record.object, 4096)
+        || !text(&record.action, 240)
+        || !text(&record.scope, 4096)
+        || !valid_sha(&record.artifact_binding_sha256)
+        || record.granted_at_ms == 0
+        || record
+            .expires_at_ms
+            .is_some_and(|value| value <= record.granted_at_ms)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub(super) fn validate_external_receipt(receipt: &ExternalReceipt) -> Result<(), String> {
+    if !text(&receipt.receipt_id, 160)
+        || !text(&receipt.operation_kind, 120)
+        || !text(&receipt.external_system, 240)
+        || !text(&receipt.external_object, 4096)
+        || !text(&receipt.action, 240)
+        || !text(&receipt.authorization_id, 160)
+        || !text(&receipt.idempotency_key, 240)
+        || !matches!(
+            receipt.operation_kind.as_str(),
+            "teambition_create" | "teambition_status_update" | "knowledge_candidate"
+        )
+        || !matches!(receipt.status.as_str(), "SUCCEEDED" | "FAILED" | "UNKNOWN")
+        || !text(&receipt.detail, 4096)
+        || !valid_sha(&receipt.artifact_binding_sha256)
+        || receipt.recorded_at_ms == 0
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
 
 pub(super) fn evidence_valid_document(document: &Document, checker_version: &str) -> bool {
     let Some(evidence) = &document.evidence else {
@@ -244,6 +292,8 @@ pub(super) fn validate_document(document: &Document) -> Result<(), String> {
     if document.revision == 0
         || document.events.len() > 128
         || document.artifacts.len() > 32
+        || document.authorizations.len() > 32
+        || document.external_receipts.len() > 64
         || document.session_link_history.len() > 32
     {
         return Err(invalid());
@@ -318,6 +368,41 @@ pub(super) fn validate_document(document: &Document) -> Result<(), String> {
             || artifact.version != *next
             || artifact.bytes > FILE_LIMIT
             || !ids.insert(&artifact.id)
+        {
+            return Err(invalid());
+        }
+    }
+    let mut authorization_ids = std::collections::HashSet::new();
+    let mut authorization_keys = std::collections::HashSet::new();
+    for authorization in &document.authorizations {
+        validate_authorization(authorization)?;
+        if !authorization_ids.insert(&authorization.authorization_id)
+            || !authorization_keys.insert(&authorization.idempotency_key)
+        {
+            return Err(invalid());
+        }
+    }
+    let mut receipt_ids = std::collections::HashSet::new();
+    let mut receipt_keys = std::collections::HashSet::new();
+    for receipt in &document.external_receipts {
+        validate_external_receipt(receipt)?;
+        if !receipt_ids.insert(&receipt.receipt_id)
+            || !receipt_keys.insert(&receipt.idempotency_key)
+        {
+            return Err(invalid());
+        }
+        let authorization = document
+            .authorizations
+            .iter()
+            .find(|item| item.authorization_id == receipt.authorization_id)
+            .ok_or_else(invalid)?;
+        if authorization.object != receipt.external_object
+            || authorization.action != receipt.action
+            || authorization.artifact_binding_sha256 != receipt.artifact_binding_sha256
+            || receipt.recorded_at_ms < authorization.granted_at_ms
+            || authorization
+                .expires_at_ms
+                .is_some_and(|expires| receipt.recorded_at_ms > expires)
         {
             return Err(invalid());
         }
