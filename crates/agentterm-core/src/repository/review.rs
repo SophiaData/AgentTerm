@@ -165,7 +165,7 @@ impl SqliteBoardRepository {
     pub fn pending_parallel_delivery(
         &self,
         task_id: &str,
-    ) -> Result<Option<[(String, String, String); 2]>, RepositoryError> {
+    ) -> Result<Option<[super::PendingDelivery; 2]>, RepositoryError> {
         let connection = self
             .connection
             .lock()
@@ -189,8 +189,16 @@ impl SqliteBoardRepository {
                 [task_id],
                 |row| {
                     Ok([
-                        (row.get(0)?, row.get(1)?, row.get(2)?),
-                        (row.get(3)?, row.get(4)?, row.get(5)?),
+                        super::PendingDelivery {
+                            run_id: row.get(0)?,
+                            path: row.get(1)?,
+                            commit_sha: row.get(2)?,
+                        },
+                        super::PendingDelivery {
+                            run_id: row.get(3)?,
+                            path: row.get(4)?,
+                            commit_sha: row.get(5)?,
+                        },
                     ])
                 },
             )

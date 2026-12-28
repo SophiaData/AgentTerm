@@ -26,6 +26,13 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SCHEMA_VERSION: i64 = 6;
+
+pub struct PendingDelivery {
+    pub run_id: String,
+    pub path: String,
+    pub commit_sha: String,
+}
+
 pub(crate) use dependencies::{ensure_dependencies_done, ensure_not_required_by_active_tasks};
 const MAX_TEXT_BYTES: usize = 8 * 1024;
 const MAX_ROLE_CONTEXT_BYTES: usize = 64 * 1024;

@@ -279,8 +279,8 @@ fn parallel_delivery_requires_both_verified_heads_and_releases_both_leases_atomi
     );
     approve(&second.id, "b");
     let pair = repo.pending_parallel_delivery("task-1").unwrap().unwrap();
-    assert_eq!(pair[0].0, first.id);
-    assert_eq!(pair[1].0, second.id);
+    assert_eq!(pair[0].run_id, first.id);
+    assert_eq!(pair[1].run_id, second.id);
     assert!(
         repo.human_finalize_parallel_checked(
             "task-1",

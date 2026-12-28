@@ -432,14 +432,17 @@ pub(super) fn human_finalize(
                     return Err(RepositoryError::StaleRevision);
                 }
                 let mut checked = Vec::with_capacity(2);
-                for ((run_id, path, commit_sha), reviewed) in
-                    deliveries.iter().zip(&params.reviewed_deliveries)
-                {
-                    if reviewed.run_id != *run_id || reviewed.commit_sha != *commit_sha {
+                for (delivery, reviewed) in deliveries.iter().zip(&params.reviewed_deliveries) {
+                    if reviewed.run_id != delivery.run_id
+                        || reviewed.commit_sha != delivery.commit_sha
+                    {
                         return Err(RepositoryError::StaleRevision);
                     }
-                    crate::workflow_runtime::verify_snapshot(Path::new(path), commit_sha)
-                        .map_err(RepositoryError::Conflict)?;
+                    crate::workflow_runtime::verify_snapshot(
+                        Path::new(&delivery.path),
+                        &delivery.commit_sha,
+                    )
+                    .map_err(RepositoryError::Conflict)?;
                     checked.push((reviewed.run_id.as_str(), reviewed.commit_sha.as_str()));
                 }
                 return repository.human_finalize_parallel_checked(
