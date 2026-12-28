@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新于 2026-12-28。PR #177 与 #197 已合入，能力按独立分支、PR 和 GitHub Actions 验收推进。当前任务为[暂停运行安全恢复](handoffs/task-workflow-resume-20261228.md)。
+> 更新于 2026-12-28。PR #177、#197 和 #198 已合入。每项能力在独立 PR 的 GitHub Actions 通过后合入，再启动下一项。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -83,7 +83,7 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 
 ## 唯一下一项
 
-验收暂停或中断运行的版本核对恢复、租约换代和失败保持原状态。macOS 测试暂停，签名与公证仍待验。
+在真实 Windows 桌面工作区验收已登录 Codex/Claude 的输入、审批、会话切换与恢复。macOS 测试暂停，签名与公证仍待验。
 
 ## 历史入口
 
@@ -112,5 +112,6 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 17. **历史候选收口**。对应 [PR #177](https://github.com/SophiaData/AgentTerm/pull/177)，已合入 main（3ba4922）。[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52346712837) 的前端与 Windows 检查通过，补回独立审查路径、计划交接、旧审批证据及恢复处理。
 18. **Git 事件自动化**。绑定具体看板任务，启用时记录仓库 HEAD，后续观察变化持久化一次调度身份，并按原 issue 核实未知派发。已合入 [PR #195](https://github.com/SophiaData/AgentTerm/pull/195)（5f3f66d），[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52351532186) 前端与 Windows 通过。
 19. **运行态资源采样**。按已登记进程身份核对桌面、daemon、会话和 Worker 的驻留内存与 CPU 时间差值，面板关闭后停止采样。已合入 [PR #196](https://github.com/SophiaData/AgentTerm/pull/196)（e6e4e4d），[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52356356349) 的 Windows 真实进程与前端回归通过。
-20. **受管 CLI 用量统计**。读取 Codex 与 Claude 结构化结束回执，按运行和角色汇总已报告 Token、缓存读取及缺失回执。待 Actions 验收。
-21. **暂停运行安全恢复**。增加 `workflow.resume`，只接受 `PAUSED`/`INTERRUPTED` 且无残留租约的运行，恢复前核对 Worktree 分支、HEAD 和干净工作树，原子换发新 lease epoch 并记录恢复回执。当前分支 `codex/task-workflow-resume-20261228`，待 GitHub Actions 验收。
+20. **受管 CLI 用量统计**。从 Codex 与 Claude 的结构化结束回执汇总已报告 Token、缓存读取及缺失回执。[PR #197](https://github.com/SophiaData/AgentTerm/pull/197) 已合入 main（34dc005），[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52361745352) 通过。
+21. **暂停运行安全恢复**。`workflow.resume` 核对 Worktree 分支、HEAD 和干净状态，原子换发租约并记录回执。[PR #198](https://github.com/SophiaData/AgentTerm/pull/198) 已合入 main（640e6e3），[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52369726550) 通过。
+22. **真实只读网关回执与词根验收**。本机网关返回了无表 MaxCompute 查询的完整结果摘要和两个引擎的逐列词根回执，详见[数据任务交接](handoffs/task-readonly-data-20261228.md)。任务卡原生交互与真实业务数据场景仍待验。
