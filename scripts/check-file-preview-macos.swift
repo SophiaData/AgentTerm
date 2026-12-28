@@ -50,9 +50,12 @@ struct PreviewAcceptance {
               let csp = security["csp"] as? String else { throw URLError(.cannotDecodeContentData) }
 
         let application = NSApplication.shared
-        application.setActivationPolicy(.accessory)
+        application.setActivationPolicy(.regular)
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
+        if #available(macOS 14.0, *) {
+            configuration.preferences.inactiveSchedulingPolicy = .none
+        }
         configuration.setURLSchemeHandler(BundleAssets(root: root, csp: csp), forURLScheme: "tauri")
         let fixture = """
         const pdf = { media: "pdf", base64: "\(pdf.base64EncodedString())" };
@@ -81,6 +84,9 @@ struct PreviewAcceptance {
         let stopped = 0;
         let workerReplies = 0;
         let workerErrors = 0;
+        let frames = 0;
+        const frame = () => { frames += 1; requestAnimationFrame(frame); };
+        requestAnimationFrame(frame);
         window.Worker = class extends NativeWorker {
           constructor(...args) {
             super(...args);
@@ -107,7 +113,8 @@ struct PreviewAcceptance {
         };
         window.previewProbe = () => state;
         window.previewDiagnostics = () => JSON.stringify({
-          started, stopped, workerReplies, workerErrors, drawing,
+          started, stopped, workerReplies, workerErrors, frames, drawing,
+          visibility: document.visibilityState,
           panel: Boolean(document.querySelector(".preview-pdf")),
           scripts: performance.getEntriesByType("resource").filter((entry) => entry.name.includes("PreviewPdf") || entry.name.includes("pdf.worker")).length,
         });
@@ -138,7 +145,8 @@ struct PreviewAcceptance {
         let view = WKWebView(frame: frame, configuration: configuration)
         let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = view
-        window.orderFront(nil)
+        window.makeKeyAndOrderFront(nil)
+        application.activate(ignoringOtherApps: true)
         view.load(URLRequest(url: URL(string: "tauri://localhost/")!))
         var status = "loading"
         let deadline = Date(timeIntervalSinceNow: 35)
