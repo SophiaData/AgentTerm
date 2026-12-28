@@ -91,11 +91,11 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 
 ## 唯一下一项
 
-项目文件面板已接入当前聚焦 Agent 的输入区。ACP 填入 `@相对路径`，普通终端填入经路径转义的绝对路径，均需用户手动发送，且请求绑定会话 ID。候选 `a6601da` 的四项质量门均通过 [Actions 52224386621](https://github.com/SophiaData/AgentTerm/actions/runs/52224386621)，Windows 打包 [52227303433](https://github.com/SophiaData/AgentTerm/actions/runs/52227303433) 和 macOS 打包 [52228011845](https://github.com/SophiaData/AgentTerm/actions/runs/52228011845) 均通过。
+项目文件面板已接入当前聚焦 Agent 的输入区。ACP 填入 `@相对路径`，普通终端填入经路径转义的绝对路径，均需用户手动发送，且请求绑定会话 ID。提交 `e3a354c` 的四项质量门 [52238494570](https://github.com/SophiaData/AgentTerm/actions/runs/52238494570) 已通过。Windows 打包 [52240745347](https://github.com/SophiaData/AgentTerm/actions/runs/52240745347) 通过项目文件引用、真实 Claude 收件和退出清理。
 
 双平台资源与退出证据已经取得。Windows 桌面进程树两次采样为 83.4 MiB/0.281 CPU 秒和 338.9 MiB/1.078 CPU 秒，正常退出后无残留。macOS 桌面进程树两次采样为 97,344 KiB/1.2% CPU 和 97,168 KiB/1.3% CPU，正常退出后 bundled daemon 无残留。真实 macOS Claude/Codex PTY 分别在 1010/448 ms 启动并停止。
 
-完整目标仍未完成。下一项是 Windows/macOS 原生桌面面板点击与真实输入/审批端到端验收，随后核对真实跨设备审批、Windows Authenticode、macOS Developer ID/公证。当前签名检查仍为 `NotSigned`，仓库没有配置发布签名项或环境。证据见[完整目标交接](handoffs/complete-agentterm-20261225.md)、[签名条件](release-signing.md)。
+完整目标仍未完成。Windows 原生项目文件引用和真实 Claude 收件已取得 CI 证据，macOS 原生面板、真实已登录模型交互、跨设备审批、并行子执行汇总和签名/公证仍待验收。当前签名检查仍为 `NotSigned`，仓库没有配置发布签名项或环境。证据见[完整目标交接](handoffs/complete-agentterm-20261225.md)、[签名条件](release-signing.md)。
 
 ## 历史入口
 

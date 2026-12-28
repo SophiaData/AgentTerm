@@ -183,7 +183,13 @@
 
 ## 12-28 | 双平台资源与退出验收
 
-- 候选 `a6601da` 的质量门 [52224386621](https://github.com/SophiaData/AgentTerm/actions/runs/52224386621) 中 changes、frontend、rust-windows 全部通过。macOS hosted runner 曾排队取消一次，未执行步骤，不能作为通过或失败的代码证据。
+- 候选 `a6601da` 的质量门 [52227292862](https://github.com/SophiaData/AgentTerm/actions/runs/52227292862) 四项通过。
 - Windows 打包 [52227303433](https://github.com/SophiaData/AgentTerm/actions/runs/52227303433) 通过新增原生探针。窗口实际出现，进程树样本 1 为 3 个进程、83.4 MiB、0.281 CPU 秒，样本 2 为 9 个进程、338.9 MiB、1.078 CPU 秒。设置仅用于 CI 的 `AGENTTERM_NATIVE_ACCEPTANCE_EXIT` 后，正常窗口关闭退出码为 0，2 秒后无残留桌面进程树。bundled mobile HTTPS 验收也通过。
 - macOS 打包 [52228011845](https://github.com/SophiaData/AgentTerm/actions/runs/52228011845) 通过。DMG 内 agentterm/agenttermd 为 arm64，bundled daemon、mobile HTTPS、WKWebView PDF 两页实绘均通过。原生窗口 1631 ms 出现，进程树样本为 97,344/97,168 KiB 和 1.2%/1.3% CPU，正常退出后无 bundled daemon 残留。真实 Claude/Codex PTY 分别在 1010/448 ms 启动并停止。
 - 代码签名、公证、真实桌面面板点击、已登录模型交互和手机跨设备审批仍未取得证据，完整目标保持 active。沉淀：无。
+
+## 12-28 | Windows 原生项目文件引用通过
+
+- 提交 `e3a354c` 的质量门 [52238494570](https://github.com/SophiaData/AgentTerm/actions/runs/52238494570) 四项通过。
+- Windows 打包 [52240745347](https://github.com/SophiaData/AgentTerm/actions/runs/52240745347) 的资源/退出清理和原生项目文件引用步骤均通过。UIA 点击 CLI、文件面板和引用按钮后，探针在 Enter 前等待，夹具在 Enter 后收到经 Windows 路径规范化的引用并返回 `AT-NATIVE-FILE-REFERENCE-FIXTURE`，最终日志为 `Windows native project-file reference received by Claude after Enter`。
+- 该证据覆盖 Windows 项目文件引用链路和手动发送边界。macOS 原生面板、已登录模型交互、跨设备审批、并行子执行汇总和签名/公证仍未完成。主线程自审，未读取或落盘凭据。
