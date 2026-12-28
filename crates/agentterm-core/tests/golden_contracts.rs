@@ -147,6 +147,9 @@ fn bot_comms_snapshot_golden_round_trips_runs_leases_and_truncation_flag() {
     assert!(snapshot.policies[0].allowed);
     assert_eq!(snapshot.runs.len(), 1);
     assert_eq!(snapshot.runs[0].id, "run-golden");
+    assert_eq!(snapshot.run_usage[0].run_id, "run-golden");
+    assert_eq!(snapshot.run_usage[0].input_tokens, 100);
+    assert_eq!(snapshot.run_usage[0].missing_attempts, 1);
     assert_eq!(snapshot.leases.len(), 1);
     assert_eq!(snapshot.leases[0].lease_epoch, 3);
     assert_eq!(serde_json::to_value(&snapshot).unwrap(), golden);

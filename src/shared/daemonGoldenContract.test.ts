@@ -109,6 +109,7 @@ const BOT_COMMS_SNAPSHOT_KEYS: Record<keyof BotCommsSnapshot, true> = {
   comms: true,
   policies: true,
   runs: true,
+  runUsage: true,
   runsTruncated: true,
   leases: true,
 };
@@ -258,6 +259,12 @@ describe("shared golden daemon contract", () => {
     expect(snapshot.leases).toHaveLength(1);
     expect(snapshot.leases?.[0]).toEqual(lease);
     expect(snapshot.runsTruncated).toBe(false);
+    expect(snapshot.runUsage?.[0]).toMatchObject({
+      runId: run.id,
+      inputTokens: 100,
+      reportedAttempts: 1,
+      missingAttempts: 1,
+    });
     expect(snapshot.comms).toHaveLength(1);
     expectGoldenKeys(snapshot.comms[0], BOT_COMM_KEYS);
     expect(snapshot.comms[0].runId).toBe(run.id);
