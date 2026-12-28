@@ -71,7 +71,7 @@ public static class ProbeWindow {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
 }
 '@
-$desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru
+$desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
 try {
   $window = $null
   $deadline = (Get-Date).AddSeconds(45)
@@ -115,5 +115,18 @@ try {
   if (-not $desktop.WaitForExit(30000)) { throw 'AgentTerm did not exit normally' }
   if ($desktop.ExitCode -ne 0) { throw "AgentTerm exited with code $($desktop.ExitCode)" }
 } finally {
-  if (-not $desktop.HasExited) { Stop-Process -Id $desktop.Id -Force -ErrorAction SilentlyContinue }
+  if (-not $desktop.HasExited) {
+    [void] $desktop.CloseMainWindow()
+    if (-not $desktop.WaitForExit(30000)) {
+      Stop-Process -Id $desktop.Id -Force -ErrorAction SilentlyContinue
+      Wait-Process -Id $desktop.Id -Timeout 10 -ErrorAction SilentlyContinue
+    }
+  }
+  $daemon = Join-Path (Split-Path $exe) 'agenttermd.exe'
+  if (Test-Path -LiteralPath $daemon -PathType Leaf) {
+    $stop = Start-Process -FilePath $daemon -ArgumentList '--stop' -WindowStyle Hidden -PassThru
+    if (-not $stop.WaitForExit(10000)) {
+      Stop-Process -Id $stop.Id -Force -ErrorAction SilentlyContinue
+    }
+  }
 }
