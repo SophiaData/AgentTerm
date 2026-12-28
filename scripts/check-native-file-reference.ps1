@@ -77,6 +77,24 @@ function Wait-Text($window, [string] $text, [int] $seconds = 30) {
   throw "UIA text not found: $text"
 }
 
+function Invoke-DataButton($window, [string] $name) {
+  $deadline = (Get-Date).AddSeconds(30)
+  do {
+    $button = Find-Button $window $name $false
+    if ($button) {
+      try {
+        Invoke-Button $button
+        Write-Output "Windows data workbench invoked: $name"
+        return
+      } catch {
+        if ($_.FullyQualifiedErrorId -ne 'ElementNotEnabledException') { throw }
+      }
+    }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  throw "Data workbench button did not become invokable: $name"
+}
+
 function Set-FormText($window, [string] $name, [string] $value) {
   $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
   $field = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
@@ -94,18 +112,18 @@ function Open-QueryEvidence($window) {
     $label = $walker.GetParent($label)
   }
   if (-not $label) { throw 'Query JSON evidence row not found' }
-  Invoke-Button (Wait-Button $label '查看内容' 30)
+  Invoke-DataButton $label '查看内容'
 }
 
 function Test-DataWorkbench($window) {
-  Invoke-Button (Wait-Button $window '看板：多 Worktree 看板' 30)
+  Invoke-DataButton $window '看板：多 Worktree 看板'
   Wait-Text $window '任务工作台' 30
   $deadline = (Get-Date).AddSeconds(30)
   do {
     if (Find-Button $window '保存任务计划' $false) { break }
     $initialize = Find-Button $window '启用任务记录' $false
     if ($initialize -and -not (Test-Path -LiteralPath (Join-Path $data 'agentterm-main-task-ledger.log'))) {
-      Invoke-Button $initialize
+      Invoke-DataButton $window '启用任务记录'
     }
     Start-Sleep -Milliseconds 500
   } while ((Get-Date) -lt $deadline)
@@ -114,15 +132,15 @@ function Test-DataWorkbench($window) {
   Write-Output 'Windows data task plan form is ready'
   Set-FormText $window '任务目标' 'Verify read-only query evidence'
   Set-FormText $window '工作范围' 'Constant expression through isolated local gateway'
-  Invoke-Button (Wait-Button $window '保存任务计划' 30)
+  Invoke-DataButton $window '保存任务计划'
   [void] (Wait-Button $window '生成只读排障草稿' 30)
   Write-Output 'Windows read-only task card is ready'
   Set-FormText $window '查询范围' 'Constant expression'
   Set-FormText $window '只读 SQL' 'SELECT 1'
-  Invoke-Button (Wait-Button $window '执行只读查询' 30)
+  Invoke-DataButton $window '执行只读查询'
   Wait-Text $window '查询记录已保存。请打开任务产物查看状态和作业号。' 45
   Open-QueryEvidence $window
-  Invoke-Button (Wait-Button $window '刷新查询结果' 30)
+  Invoke-DataButton $window '刷新查询结果'
   Wait-Text $window '已按原作业号核对结果，请查看任务产物。' 45
 }
 
