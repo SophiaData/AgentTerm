@@ -7,7 +7,8 @@ use agentterm_core::automation::{
     WorkflowTransitionResult,
 };
 use agentterm_core::repository::{
-    AttemptRecord, BoardSnapshot, BoardTask, ReviewComment, TaskEvent, WorktreeRecord,
+    AttemptRecord, BoardSnapshot, BoardTask, ReviewComment, TaskAssignee, TaskEvent, TaskPriority,
+    WorktreeRecord,
 };
 use agentterm_core::workflow::{
     WorkflowBinding, WorkflowGraph, WorkflowReadBinding, WorkflowSnapshot,
@@ -190,6 +191,25 @@ pub fn board_import_task(
 }
 
 #[tauri::command(async)]
+pub fn board_update_task_assignment(
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+    task_id: String,
+    project_id: String,
+    priority: TaskPriority,
+    assignee: Option<TaskAssignee>,
+    expected_revision: u64,
+) -> Result<BoardSnapshot, String> {
+    ensure_workflow_project(&projects, &project_id)?;
+    board_call(
+        agentterm_core::protocol::BOARD_TASK_ASSIGNMENT,
+        serde_json::json!({
+            "taskId": task_id, "projectId": project_id, "priority": priority,
+            "assignee": assignee, "expectedRevision": expected_revision,
+        }),
+    )
+}
+
+#[tauri::command(async)]
 pub fn handoff_workbench_task(
     state: tauri::State<'_, crate::task_commands::TaskLedgerState>,
     projects: tauri::State<'_, crate::projects::ProjectStore>,
@@ -227,6 +247,8 @@ pub fn handoff_workbench_task(
             source_task_id: Some(source_id.clone()),
             source_description: Some(description.clone()),
             source_url: None,
+            priority: Default::default(),
+            assignee: None,
             status: agentterm_core::repository::BoardStatus::Todo,
             max_review_rounds: 3,
             review_round: 0,
@@ -780,6 +802,8 @@ mod tests {
             source_task_id: None,
             source_description: None,
             source_url: None,
+            priority: Default::default(),
+            assignee: None,
             status: BoardStatus::Done,
             max_review_rounds: 3,
             review_round: 2,

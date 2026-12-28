@@ -1,6 +1,7 @@
 //! Board task, worktree attachment, lease, attempt and review RPC handlers.
 
 use super::*;
+use agentterm_core::repository::{TaskAssignee, TaskPriority};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -16,6 +17,16 @@ struct TaskImportParams {
     task: BoardTask,
     #[serde(default)]
     expected_revision: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TaskAssignmentParams {
+    task_id: String,
+    project_id: String,
+    priority: TaskPriority,
+    assignee: Option<TaskAssignee>,
+    expected_revision: u64,
 }
 
 #[derive(Deserialize)]
@@ -204,6 +215,22 @@ pub(super) fn import_task(
         return Err(protocol::error("INTERNAL", "导入任务写入后无法回读", true));
     }
     Ok(snapshot)
+}
+
+pub(super) fn update_task_assignment(
+    params: &serde_json::Value,
+    board: &BoardService,
+) -> Result<BoardSnapshot, RpcError> {
+    let params: TaskAssignmentParams = parse_params(params)?;
+    board.mutate(Some(params.expected_revision), move |repository| {
+        repository.update_task_assignment(
+            &params.task_id,
+            &params.project_id,
+            params.priority,
+            params.assignee.as_ref(),
+        )
+    })?;
+    board.snapshot()
 }
 
 pub(super) fn auto_dispatch_todo(board: &BoardService, task: &BoardTask, daemon_id: &str) {

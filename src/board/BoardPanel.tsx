@@ -22,6 +22,9 @@ import type {
 } from "./types";
 import {
   BOARD_STATUS_LABELS,
+  TASK_ASSIGNEE_LABELS,
+  TASK_PRIORITIES,
+  TASK_PRIORITY_LABELS,
   activeAttemptFor,
   isAwaitingHumanReview,
 } from "./types";
@@ -414,6 +417,13 @@ export default function BoardPanel({
     const map = new Map<BoardStatus, BoardTask[]>();
     for (const status of BOARD_STATUSES) map.set(status, []);
     for (const task of snapshot?.tasks ?? []) map.get(task.status)?.push(task);
+    for (const tasks of map.values()) {
+      tasks.sort(
+        (left, right) =>
+          TASK_PRIORITIES.indexOf(left.priority ?? "normal") -
+          TASK_PRIORITIES.indexOf(right.priority ?? "normal"),
+      );
+    }
     return map;
   }, [snapshot]);
 
@@ -718,7 +728,18 @@ export default function BoardPanel({
                         <span className="board-card-context">
                           {projectName} · {activeWorktreeCount} 个 Worktree
                         </span>
+                        {task.assignee ? (
+                          <span className="board-card-context">
+                            {TASK_ASSIGNEE_LABELS[task.assignee.kind]} ·{" "}
+                            {task.assignee.name}
+                          </span>
+                        ) : null}
                         <span className="board-card-badges">
+                          {task.priority && task.priority !== "normal" ? (
+                            <span className="board-badge">
+                              {TASK_PRIORITY_LABELS[task.priority]}
+                            </span>
+                          ) : null}
                           <span className="board-badge is-role">
                             {activeAttempt?.role ?? "未启动"}
                           </span>
@@ -748,6 +769,7 @@ export default function BoardPanel({
             <BoardDetailDrawer
               key={selectedTask.id}
               task={selectedTask}
+              revision={snapshot?.revision ?? 0}
               worktrees={selectedWorktrees}
               attempts={selectedAttempts}
               comments={selectedComments}

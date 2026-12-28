@@ -41,9 +41,13 @@ fn capabilities_golden_matches_the_protocol_constants_and_round_trips() {
         serde_json::from_str(CAPABILITIES).expect("capabilities golden parses");
     assert_eq!(capabilities.protocol_version, protocol::PROTOCOL_VERSION);
     assert_eq!(capabilities.daemon_id, "daemon-golden");
-    assert_eq!(capabilities.schema_version, 3);
+    assert_eq!(
+        capabilities.schema_version,
+        agentterm_core::repository::SCHEMA_VERSION as u32
+    );
     for feature in [
         protocol::BOARD_TASK_IMPORT,
+        protocol::BOARD_TASK_ASSIGNMENT,
         protocol::FEATURE_BOT_COMMS_RUN_FILTERS,
         protocol::FEATURE_BOT_COMMS_WORKTREE_SCOPE,
         protocol::FEATURE_WORKFLOW_RETAINED_LEASES,

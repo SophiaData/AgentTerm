@@ -3,6 +3,18 @@ export type BoardStatus =
 
 export type AttemptRole = "Planner" | "Coder" | "Reviewer";
 
+export const TASK_PRIORITIES = ["urgent", "high", "normal", "low"] as const;
+export type TaskPriority = (typeof TASK_PRIORITIES)[number];
+export const TASK_PRIORITY_LABELS: Record<TaskPriority, string> = {
+  urgent: "紧急",
+  high: "高",
+  normal: "普通",
+  low: "低",
+};
+
+export type TaskAssignee = { kind: "person" | "agent"; name: string };
+export const TASK_ASSIGNEE_LABELS = { person: "人员", agent: "Agent" };
+
 export type AttemptStatus =
   "Running" | "Reported" | "Failed" | "Blocked" | "Exited" | "Interrupted";
 
@@ -14,6 +26,8 @@ export type BoardTask = {
   sourceTaskId?: string | null;
   sourceDescription?: string | null;
   sourceUrl?: string | null;
+  priority?: TaskPriority;
+  assignee?: TaskAssignee | null;
   status: BoardStatus;
   maxReviewRounds: number;
   reviewRound: number;

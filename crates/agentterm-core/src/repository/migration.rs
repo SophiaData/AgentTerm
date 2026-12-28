@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 use super::{
     AttemptRole, AttemptStatus, BoardStatus, MigrationReport, RepositoryError,
-    SqliteBoardRepository, TaskEvent, attempt_status_name, bump_board_revision, insert_event_tx,
-    now_millis, role_name,
+    SqliteBoardRepository, TaskAssignee, TaskEvent, TaskPriority, attempt_status_name,
+    board::encode_assignee, bump_board_revision, insert_event_tx, now_millis, role_name,
 };
 
 const MIGRATION_KEY: &str = "legacy_json_migration_v1";
@@ -96,7 +96,32 @@ impl SqliteBoardRepository {
             let created_at =
                 u64_field(&record, &["createdAt", "created_at"]).unwrap_or_else(now_millis);
             let updated_at = u64_field(&record, &["updatedAt", "updated_at"]).unwrap_or(created_at);
-            let changed = tx.execute("INSERT OR IGNORE INTO tasks (id, project_id, title, source_system, source_task_id, source_description, source_url, status, max_review_rounds, review_round, human_approved, active_attempt_id, writer_lease_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)", params![task_id, project_id, title, string_field(&record, &["sourceSystem", "source_system"]), string_field(&record, &["sourceTaskId", "source_task_id"]), string_field(&record, &["sourceDescription", "source_description"]), string_field(&record, &["sourceUrl", "source_url"]), status.as_str(), max_rounds, review_round, human_approved, string_field(&record, &["activeAttemptId", "active_attempt_id"]), string_field(&record, &["writerLeaseId", "writer_lease_id"]), created_at, updated_at])?;
+            let priority: TaskPriority = record
+                .get("priority")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()?
+                .unwrap_or_default();
+            let assignee: Option<TaskAssignee> = record
+                .get("assignee")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()?
+                .flatten();
+            let assignee = encode_assignee(assignee.as_ref())?;
+            let changed = tx.execute(
+                "INSERT OR IGNORE INTO tasks (id, project_id, title, source_system, source_task_id,
+                 source_description, source_url, status, max_review_rounds, review_round, human_approved,
+                 active_attempt_id, writer_lease_id, created_at, updated_at, priority, assignee)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                params![task_id, project_id, title, string_field(&record, &["sourceSystem", "source_system"]),
+                    string_field(&record, &["sourceTaskId", "source_task_id"]),
+                    string_field(&record, &["sourceDescription", "source_description"]),
+                    string_field(&record, &["sourceUrl", "source_url"]), status.as_str(), max_rounds,
+                    review_round, human_approved, string_field(&record, &["activeAttemptId", "active_attempt_id"]),
+                    string_field(&record, &["writerLeaseId", "writer_lease_id"]), created_at, updated_at,
+                    priority.as_str(), assignee],
+            )?;
             if changed == 1 {
                 report.tasks += 1;
             }

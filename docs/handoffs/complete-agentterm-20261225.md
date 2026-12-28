@@ -156,3 +156,8 @@
 - [双平台复跑](https://github.com/SophiaData/AgentTerm/actions/runs/52206769550)确认停在信任相关界面。后续探针在每次新建的隔离配置中为唯一空项目预置目录信任，用于单测两轮交互和原会话恢复。CLI 正常权限参数不变。目录拒绝另有 Windows 原生证据，目录允许的桌面实测仍待补齐。
 - `dc10bad` 用 Claude 的 `/exit` 退出，[同提交质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52208481098)四项全部通过。Windows/macOS 交互式 PTY 两次请求均回读 `AT-CLAUDE-FIRST-OK` 和 `AT-CLAUDE-CONTEXT-RESTORED`，AgentTerm 重新读取原项目同一 UUID。该证据使用本地 Messages 夹具及隔离配置。完整 GUI 中的 Claude 接续仍待验收。
 - Windows 便携版 286551e 的项目文件与 PDF 负载采样，主窗口句柄 213 ms，启动页可用 2901 ms，打开预览至第二页可见 1042 ms。空闲时主进程／daemon／WebView2 工作集约 30.0／7.8／380.7 MiB，PDF 第二页打开时约 30.6／8.0／417.0 MiB。空闲五秒 CPU 累计增量分别为 0／0／0.312 秒。样本复用隔离 WebView 缓存，缓存目录当次从 12.4 MB 降到 8.9 MB。该轮负载为 PDF 预览，仍需 CLI 连续运行、日志增长和跨平台预算证据。
+
+## 12-28 | 看板优先级与负责人
+
+- 看板任务可标记紧急、高、普通、低优先级，记录人员或 Agent 负责人。同一状态列按优先级排序。SQLite 由 schema 3 增量迁移至 4，旧任务默认普通和未分配。编辑使用项目与看板修订校验，变更与事件同事务提交。任务来源、租约和人工终审状态继续由原有流程管理。
+- 主线程自审覆盖旧库迁移、任务创建、导入去重、编辑和跨项目拒绝的路径。新增回归覆盖重启持久化、过期修订拒绝和桌面前端保存，待 GitHub Actions 验证。

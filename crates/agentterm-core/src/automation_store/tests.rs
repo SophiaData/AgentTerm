@@ -46,6 +46,8 @@ impl Fixture {
                 source_task_id: None,
                 source_description: None,
                 source_url: None,
+                priority: Default::default(),
+                assignee: None,
                 status: BoardStatus::Todo,
                 max_review_rounds: 3,
                 review_round: 0,
@@ -742,6 +744,8 @@ fn recovery_clears_lease_pointers_and_waiting_runs() {
             source_task_id: None,
             source_description: None,
             source_url: None,
+            priority: Default::default(),
+            assignee: None,
             status: BoardStatus::Todo,
             max_review_rounds: 3,
             review_round: 0,
@@ -1350,7 +1354,10 @@ fn automation_schema_upgrades_an_existing_version_one_database_in_place() {
 
     let reopened = SqliteBoardRepository::open(&path).unwrap();
     let snapshot = reopened.snapshot().unwrap();
-    assert_eq!(snapshot.schema_version, 3);
+    assert_eq!(
+        snapshot.schema_version,
+        crate::repository::SCHEMA_VERSION as u32
+    );
     assert_eq!(snapshot.tasks.len(), 1);
     assert_eq!(
         reopened
@@ -1729,6 +1736,8 @@ fn thread_handoff_list_applies_project_scope_before_sql_limit() {
             source_task_id: None,
             source_description: None,
             source_url: None,
+            priority: Default::default(),
+            assignee: None,
             status: BoardStatus::Todo,
             max_review_rounds: 3,
             review_round: 0,

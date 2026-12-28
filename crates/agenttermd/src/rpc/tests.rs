@@ -108,6 +108,40 @@ fn dispatch_failure_reports_closed_board_writer() {
 }
 
 #[test]
+fn task_assignment_rejects_a_stale_revision_and_another_project() {
+    let (_root, board) = board_fixture("task-assignment");
+    let mut task = new_task("task-assignment-project");
+    task.source_system = Some("fixture".into());
+    task.source_task_id = Some("task-assignment-source".into());
+    let first = board_snapshot(board_request(
+        &board,
+        protocol::BOARD_TASK_IMPORT,
+        json!({ "task": task }),
+    ));
+    let update = |project: &str, revision| {
+        board_request(
+            &board,
+            protocol::BOARD_TASK_ASSIGNMENT,
+            json!({
+                "taskId": task.id, "projectId": project, "expectedRevision": revision,
+                "priority": "high", "assignee": { "kind": "person", "name": "Operator" },
+            }),
+        )
+    };
+    assert!(update("another-project", first.revision).error.is_some());
+    let stale = update(&task.project_id, first.revision - 1);
+    assert_eq!(stale.error.unwrap().code, "STALE_REVISION");
+    let saved = board_snapshot(update(&task.project_id, first.revision));
+    assert_eq!(saved.revision, first.revision + 1);
+    assert_eq!(saved.tasks[0].assignee.as_ref().unwrap().name, "Operator");
+    assert_eq!(
+        saved.tasks[0].priority,
+        agentterm_core::repository::TaskPriority::High
+    );
+    assert!(!saved.tasks[0].human_approved);
+}
+
+#[test]
 fn task_import_is_idempotent_and_keeps_external_identity() {
     let (_root, board) = board_fixture("task-import");
     let task = BoardTask {
@@ -120,6 +154,8 @@ fn task_import_is_idempotent_and_keeps_external_identity() {
         source_task_id: Some("tb-42".into()),
         source_description: Some("核对订单异常".into()),
         source_url: Some("https://example.invalid/tb-42".into()),
+        priority: Default::default(),
+        assignee: None,
         status: BoardStatus::Todo,
         max_review_rounds: 3,
         review_round: 0,
@@ -2996,6 +3032,8 @@ fn new_task(project_id: &str) -> BoardTask {
         source_task_id: None,
         source_description: None,
         source_url: None,
+        priority: Default::default(),
+        assignee: None,
         status: BoardStatus::Todo,
         max_review_rounds: 1,
         review_round: 0,
@@ -3062,6 +3100,8 @@ fn board_rpc_runs_the_complete_state_machine_and_maps_stable_errors() {
         source_task_id: None,
         source_description: None,
         source_url: None,
+        priority: Default::default(),
+        assignee: None,
         status: BoardStatus::Done,
         max_review_rounds: 2,
         review_round: 2,
@@ -3298,6 +3338,8 @@ fn board_changed_events_are_emitted_after_successful_mutations_only() {
         source_task_id: None,
         source_description: None,
         source_url: None,
+        priority: Default::default(),
+        assignee: None,
         status: BoardStatus::Todo,
         max_review_rounds: 1,
         review_round: 0,

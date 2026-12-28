@@ -228,6 +228,45 @@ async function openTask() {
 }
 
 describe("BoardPanel", () => {
+  it("saves task priority and agent ownership against the displayed revision", async () => {
+    const updated = {
+      ...snapshot,
+      revision: 2,
+      tasks: [
+        {
+          ...snapshot.tasks[0],
+          priority: "high",
+          assignee: { kind: "agent", name: "Codex" },
+        },
+      ],
+    };
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "workflow_snapshot") return emptyWorkflowSnapshot;
+      return command === "board_update_task_assignment" ? updated : snapshot;
+    });
+    const task = within(await openTask());
+    expect(task.getByText("普通 · 未分配")).toBeTruthy();
+    fireEvent.click(task.getByRole("button", { name: "编辑分配" }));
+    fireEvent.change(task.getByLabelText("优先级"), {
+      target: { value: "high" },
+    });
+    fireEvent.change(task.getByLabelText("负责人类型"), {
+      target: { value: "agent" },
+    });
+    fireEvent.change(task.getByLabelText("负责人名称"), {
+      target: { value: "Codex" },
+    });
+    fireEvent.click(task.getByRole("button", { name: "保存分配" }));
+    await task.findByText("高 · Agent Codex");
+    expect(mocks.invoke).toHaveBeenCalledWith("board_update_task_assignment", {
+      taskId: "task-1",
+      projectId: project.id,
+      expectedRevision: 1,
+      priority: "high",
+      assignee: { kind: "agent", name: "Codex" },
+    });
+  });
+
   it("offers the saved-plan handoff even when the draft is empty", async () => {
     const handoff = vi.fn().mockResolvedValue(true);
     mocks.invoke.mockResolvedValue({ ...emptySnapshot, tasks: [] });
