@@ -330,11 +330,11 @@ export default function TaskWorkbench({
           { ...ticket(), input },
           "具体对象授权已登记，并绑定当前产物版本。",
         ),
-      onRecordExternalReceipt: (input: Record<string, unknown>) =>
+      onExecuteExternalOperation: (input: Record<string, unknown>) =>
         void act(
-          "record_external_receipt",
+          "execute_authorized_external_operation",
           { ...ticket(), input },
-          "外部操作回执已登记，状态保留为可核实审计记录。",
+          "外部操作记录已保存。请在回执中查看结果。",
         ),
       onPreview: (id: string) => void showPreview(id),
       onClosePreview: () => setPreview(null),

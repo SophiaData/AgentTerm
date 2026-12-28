@@ -101,3 +101,18 @@ pub struct ExternalReceiptInput {
     pub detail: String,
     pub artifact_ids: Vec<String>,
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExternalOperationInput {
+    pub operation_kind: String,
+    pub external_system: String,
+    pub external_object: String,
+    pub action: String,
+    pub authorization_id: String,
+    pub idempotency_key: String,
+    pub artifact_ids: Vec<String>,
+    pub content: Option<String>,
+    pub note: Option<String>,
+    pub status_name: Option<String>,
+}

@@ -50,6 +50,8 @@ pub(super) fn validate_external_receipt(receipt: &ExternalReceipt) -> Result<(),
             "teambition_create" | "teambition_status_update" | "knowledge_candidate"
         )
         || !matches!(receipt.status.as_str(), "SUCCEEDED" | "FAILED" | "UNKNOWN")
+        || (receipt.awaiting_result && receipt.status != "UNKNOWN")
+        || (receipt.verified_execution && receipt.status != "SUCCEEDED")
         || !text(&receipt.detail, 4096)
         || !valid_sha(&receipt.artifact_binding_sha256)
         || receipt.recorded_at_ms == 0

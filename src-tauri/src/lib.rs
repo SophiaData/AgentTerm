@@ -120,6 +120,7 @@ pub fn run() {
             task_commands::reference_task_artifact,
             task_commands::record_task_authorization,
             task_commands::record_external_receipt,
+            task_commands::execute_authorized_external_operation,
             task_commands::create_data_workflow_pack,
             task_commands::run_readonly_data_query,
             task_commands::associate_task_session,

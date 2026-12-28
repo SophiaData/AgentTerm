@@ -1,12 +1,13 @@
 use super::{
-    AuthorizationInput, DataWorkflowPackInput, ExternalReceiptInput, PlanInput, TaskLedgerState,
-    TaskLedgerView, WorkbenchView,
+    AuthorizationInput, DataWorkflowPackInput, ExternalOperationInput, ExternalReceiptInput,
+    PlanInput, TaskLedgerState, TaskLedgerView, WorkbenchView,
 };
 use crate::data_mcp::ReadonlyQueryInput;
 use crate::projects::ProjectStore;
 use crate::sessions::SessionManager;
 use crate::task_document::{ArtifactPreview, SessionLink};
 use crate::task_ledger::Phase;
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
@@ -243,7 +244,119 @@ pub fn record_external_receipt(
         detail: input.detail,
         artifact_binding_sha256: binding,
         recorded_at_ms: now_millis(),
+        awaiting_result: false,
+        verified_execution: false,
     })?;
+    state.workbench()
+}
+
+#[tauri::command(async)]
+pub fn execute_authorized_external_operation(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    input: ExternalOperationInput,
+) -> Result<WorkbenchView, String> {
+    let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
+    let document = store.snapshot()?;
+    let binding = document.artifact_binding(&input.artifact_ids)?;
+    if let Some(receipt) = document
+        .external_receipts
+        .iter()
+        .find(|receipt| receipt.idempotency_key == input.idempotency_key)
+    {
+        if receipt.operation_kind != input.operation_kind
+            || receipt.external_system != input.external_system
+            || receipt.external_object != input.external_object
+            || receipt.action != input.action
+            || receipt.authorization_id != input.authorization_id
+            || receipt.artifact_binding_sha256 != binding
+        {
+            return Err("幂等键已用于不同请求，请核实原回执".into());
+        }
+        return state.workbench();
+    }
+    let authorization = document
+        .authorizations
+        .iter()
+        .find(|item| item.authorization_id == input.authorization_id)
+        .ok_or("外部操作引用的授权不存在")?;
+    if authorization.object != input.external_object
+        || authorization.action != input.action
+        || authorization.artifact_binding_sha256 != binding
+        || authorization
+            .expires_at_ms
+            .is_some_and(|expires| now_millis() > expires)
+    {
+        return Err("外部操作与对象、动作、产物版本或授权有效期不一致".into());
+    }
+    if input.external_system != "teambition" {
+        return Err("当前受控执行适配器为 Teambition".into());
+    }
+    if input.action != input.operation_kind {
+        return Err("授权动作须与 Teambition 操作类型一致".into());
+    }
+    let operation = crate::teambition::prepare_authorized_operation(
+        &input.operation_kind,
+        &input.external_object,
+        input.content.as_deref(),
+        input.note.as_deref(),
+        input.status_name.as_deref(),
+    )?;
+    let description = if input.operation_kind == "teambition_create" {
+        format!(
+            "需求标题 {}\n备注 {}",
+            input.content.as_deref().unwrap_or_default(),
+            input.note.as_deref().unwrap_or_default()
+        )
+    } else {
+        format!(
+            "目标状态 {}",
+            input.status_name.as_deref().unwrap_or_default()
+        )
+    };
+    let confirmed = app
+        .dialog()
+        .message(format!(
+            "系统 Teambition\n对象 {}\n动作 {}\n授权 {}\n范围 {}\n产物 SHA-256 {binding}\n\n{description}",
+            input.external_object, input.action, input.authorization_id, authorization.scope
+        ))
+        .title("确认执行外部操作")
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "执行".into(),
+            "取消".into(),
+        ))
+        .blocking_show();
+    if !confirmed {
+        return Err("已取消外部操作".into());
+    }
+    let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
+    if store.snapshot()?.artifact_binding(&input.artifact_ids)? != binding {
+        return Err("产物版本已变化，请重新核实".into());
+    }
+    let pending = crate::task_document::ExternalReceipt {
+        receipt_id: format!(
+            "receipt-{:x}",
+            Sha256::digest(input.idempotency_key.as_bytes())
+        ),
+        operation_kind: input.operation_kind,
+        external_system: input.external_system,
+        external_object: input.external_object,
+        action: input.action,
+        authorization_id: input.authorization_id,
+        idempotency_key: input.idempotency_key,
+        status: "UNKNOWN".into(),
+        detail: "已登记执行意图，外部结果待核实".into(),
+        artifact_binding_sha256: binding,
+        recorded_at_ms: now_millis(),
+        awaiting_result: true,
+        verified_execution: false,
+    };
+    store.reserve_external_receipt(document.revision, pending.clone())?;
+    let execution = crate::teambition::run_authorized_operation(operation);
+    store.complete_external_receipt(&pending, execution.status, execution.detail)?;
     state.workbench()
 }
 
