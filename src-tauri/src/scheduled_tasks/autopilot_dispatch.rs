@@ -27,6 +27,13 @@ pub(crate) fn execute_task_with_cancel(
             exit_code: Some(code),
             output,
         },
+        Err(error) if is_head_rule(task) && error.contains("idempotencyKey=") => ScheduledRun {
+            started_at_ms: trigger_ms,
+            finished_at_ms: finished,
+            status: "待核实".into(),
+            exit_code: None,
+            output: error,
+        },
         Err(error) => ScheduledRun {
             started_at_ms: started,
             finished_at_ms: finished,
@@ -269,6 +276,17 @@ pub(crate) fn run_autopilot(
     let project_id = projects
         .with_registered_project(&payload.project_id, |_, text| Ok(text))
         .map_err(|error| format!("Autopilot 项目未登记或已移除：{error}"))?;
+    if is_head_rule(task) {
+        if payload.task_id.as_deref().is_none_or(str::is_empty) {
+            return Err("Git 事件规则必须绑定具体看板任务".into());
+        }
+        let current_head = registered_head(task, Some(projects))?;
+        if task.project_path != project_id
+            || task.git_head.as_deref() != Some(current_head.as_str())
+        {
+            return Err("Git 事件项目或 HEAD 已变化，请等待新的观察".into());
+        }
+    }
     let board = board_snapshot()?;
     let target = select_autopilot_target_for(&board, &project_id, payload.task_id.as_deref())?;
     if cancel.load(Ordering::SeqCst) {

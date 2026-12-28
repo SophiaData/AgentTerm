@@ -6,8 +6,8 @@ import {
 } from "./board/botCommsTypes";
 import { useDebouncedEventRefresh } from "./shared/async/useDebouncedEventRefresh";
 import { useLatestRequestGuard } from "./shared/async/useLatestRequestGuard";
+import type { ScheduleSpec } from "./schedule/types";
 
-export type ScheduleSpec = { kind: "interval"; minutes: number };
 export type ScheduledRun = {
   startedAtMs: number;
   finishedAtMs: number;
@@ -25,6 +25,8 @@ export type Rule = {
   concurrencyLimit: number;
   enabled: boolean;
   nextRunAtMs: number;
+  gitHead?: string | null;
+  gitEventError?: string | null;
   lastRun?: ScheduledRun;
   lastIdempotencyKey?: string;
   lastRunId?: string | null;

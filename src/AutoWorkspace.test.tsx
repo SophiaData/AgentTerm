@@ -204,6 +204,65 @@ describe("AutoWorkspace", () => {
     );
   });
 
+  it("keeps the task binding and disables a Git event rule on edit", async () => {
+    const existing = makeRule({
+      schedule: { kind: "gitEvent", event: "head-changed" },
+      enabled: true,
+      taskId: "task-1",
+      gitHead: "a".repeat(40),
+      nextRunAtMs: Number.MAX_VALUE,
+    });
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "autopilot_list") return Promise.resolve([existing]);
+      if (command === "board_snapshot")
+        return Promise.resolve({
+          tasks: [
+            {
+              id: "task-1",
+              projectId: "/project",
+              title: "巡检",
+              status: "Todo",
+            },
+          ],
+          worktrees: [
+            { taskId: "task-1", archived: false, writerLeaseId: null },
+          ],
+        });
+      return Promise.resolve([]);
+    });
+    render(<AutoWorkspace projects={projects} />);
+    await screen.findByText(/等待 HEAD 变化/);
+    expect(screen.getByText("已观察 HEAD aaaaaaaaaaaa")).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "编辑规则：每日检查" }),
+    );
+    expect((screen.getByLabelText("触发方式") as HTMLSelectElement).value).toBe(
+      "gitEvent",
+    );
+    await user.selectOptions(screen.getByLabelText("目标任务"), "");
+    await user.click(screen.getByRole("button", { name: "保存规则" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "绑定具体看板任务",
+    );
+    expect(countCalls("autopilot_update")).toBe(0);
+    await user.selectOptions(screen.getByLabelText("目标任务"), "task-1");
+    await user.click(screen.getByRole("button", { name: "保存规则" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("autopilot_update", {
+        id: "rule-1",
+        draft: expect.objectContaining({
+          schedule: { kind: "gitEvent", event: "head-changed" },
+          taskId: "task-1",
+          enabled: false,
+        }),
+      }),
+    );
+    expect(
+      await screen.findByText("规则已保存，请核验后重新启用"),
+    ).toBeTruthy();
+  });
+
   it("disables the row while enabling and sends only one request", async () => {
     let current = makeRule();
     let release: ((value: unknown) => void) | undefined;

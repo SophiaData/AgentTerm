@@ -39,8 +39,8 @@ pub enum ScheduleSpec {
     Cron {
         expression: String,
     },
-    /// Reserved for a future Git hook/poller adapter. The generic event IPC
-    /// can route an event now, but no Git listener is installed yet.
+    /// Autopilot supports the project HEAD-change event. Legacy generic
+    /// tasks retain their named event IPC.
     GitEvent {
         event: String,
     },
@@ -66,6 +66,12 @@ pub struct ScheduledTask {
     pub runs: Vec<ScheduledRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_event_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_event_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +229,9 @@ impl Scheduler {
         if inner.tasks.len() >= TASK_LIMIT {
             return Err(format!("定时任务最多 {TASK_LIMIT} 个"));
         }
+        if is_head_rule(&task) {
+            task.enabled = false;
+        }
         task.id = unique_id(&inner.tasks);
         inner.tasks.insert(0, task.clone());
         persist(&inner)?;
@@ -241,7 +250,16 @@ impl Scheduler {
             .find(|task| task.id == id)
             .cloned()
             .ok_or_else(|| "定时任务不存在".to_string())?;
-        let updated = normalize_draft(draft, Some(&existing))?;
+        if is_head_rule(&existing) && existing.runs.iter().any(|run| run.status == "待核实") {
+            return Err("Git 事件存在待核实的派发，请先核对原运行".into());
+        }
+        let mut updated = normalize_draft(draft, Some(&existing))?;
+        if is_head_rule(&updated) || is_head_rule(&existing) {
+            // Any edit of an event rule requires explicit re-enablement.
+            updated.enabled = false;
+            updated.git_head = None;
+            updated.next_run_at_ms = next_run(&effective_schedule(&updated), now_ms())?;
+        }
         let task = inner
             .tasks
             .iter_mut()
@@ -272,6 +290,7 @@ impl Scheduler {
     ) -> Result<ScheduledTask, String> {
         let mut inner = self.lock()?;
         load_if_configured(&mut inner)?;
+        let projects = inner.projects.clone();
         let task = inner
             .tasks
             .iter_mut()
@@ -279,6 +298,21 @@ impl Scheduler {
             .ok_or_else(|| "定时任务不存在".to_string())?;
         if !allow_autopilot && is_autopilot_task(task) {
             return Err(AUTOPILOT_GENERIC_REJECTION.into());
+        }
+        if is_head_rule(task) {
+            if enabled && task.runs.iter().any(|run| run.status == "待核实") {
+                return Err("Git 事件存在待核实的派发，请先核对原运行".into());
+            }
+            if task.enabled == enabled && (!enabled || task.git_head.is_some()) {
+                return Ok(task.clone());
+            }
+            task.git_head = if enabled {
+                Some(registered_head(task, projects.as_ref())?)
+            } else {
+                None
+            };
+            task.next_run_at_ms = u64::MAX;
+            task.git_event_error = None;
         }
         task.enabled = enabled;
         if enabled {
@@ -367,13 +401,14 @@ impl Scheduler {
                 let projects = scheduler.projects_handle().ok().flatten();
                 let run =
                     execute_task_with_cancel(&scheduled, &cancel, trigger_ms, projects.as_ref());
-                scheduler.complete_run(&scheduled.id, run, false);
+                scheduler.complete_run(&scheduled.id, run, false, None);
             });
         if let Err(error) = spawn {
             self.complete_run(
                 &task.id,
                 failed_run(&format!("无法启动定时任务：{error}")),
                 false,
+                None,
             );
             return Err(format!("无法启动定时任务：{error}"));
         }
@@ -424,6 +459,10 @@ impl Scheduler {
 
     pub fn tick(&self) -> Result<(), String> {
         let projects = self.projects_handle()?;
+        if let Some(projects) = projects.as_ref() {
+            self.reconcile_event_intents(lookup_event_run)?;
+            self.poll_git_events(|task| registered_head(task, Some(projects)))?;
+        }
         self.tick_with(move |task, cancel, slot_at_ms| {
             execute_task_with_cancel(task, cancel, slot_at_ms, projects.as_ref())
         })
@@ -443,7 +482,13 @@ impl Scheduler {
             let task_id = inner
                 .tasks
                 .iter()
-                .filter(|task| task.enabled && !task.approval_pending && task.next_run_at_ms <= now)
+                .filter(|task| {
+                    task.enabled
+                        && !task.approval_pending
+                        && task.next_run_at_ms <= now
+                        && !(is_head_rule(task)
+                            && task.runs.iter().any(|run| run.status == "待核实"))
+                })
                 .min_by_key(|task| task.next_run_at_ms)
                 .map(|task| task.id.clone());
             let Some(task_id) = task_id else {
@@ -461,10 +506,19 @@ impl Scheduler {
             // execute the same occurrence every 30 seconds.
             // The idempotency anchor is the slot that actually fired, captured
             // before the schedule advances to the next occurrence.
-            let slot_at_ms = task.next_run_at_ms;
+            let slot_at_ms = if is_head_rule(task) {
+                task.last_event_at_ms.ok_or("Git 事件缺少持久触发身份")?
+            } else {
+                task.next_run_at_ms
+            };
             task.schedule = Some(schedule.clone());
             task.next_run_at_ms = next_run(&schedule, now)?;
             let task_to_run = task.clone();
+            if is_head_rule(task) {
+                let intent = event_intent(task, slot_at_ms);
+                task.runs.insert(0, intent);
+                task.runs.truncate(RUN_LIMIT);
+            }
             persist(&inner)?;
             inner.running = true;
             inner.running_task = task_to_run.id.clone();
@@ -476,8 +530,12 @@ impl Scheduler {
         let cancel = self.cancel_flag();
         // A scheduled run has already advanced its slot, so a cancelled or
         // failed run is recorded but not retried in place.
-        let run = execute(&task, &cancel, slot_at_ms);
-        self.complete_run(&task.id, run, true);
+        let mut run = execute(&task, &cancel, slot_at_ms);
+        let event_slot = is_head_rule(&task).then_some(slot_at_ms);
+        if let Some(head) = task.git_head.as_ref().filter(|_| event_slot.is_some()) {
+            run.output = trim_output(&format!("Git HEAD {head} · {}", run.output));
+        }
+        self.complete_run(&task.id, run, true, event_slot);
         Ok(())
     }
 
@@ -490,7 +548,13 @@ impl Scheduler {
 
     /// Persist the finished run and clear the running marker, even when the
     /// underlying call failed. Never leaves the scheduler stuck as "running".
-    fn complete_run(&self, task_id: &str, run: ScheduledRun, normalize_schedule: bool) {
+    fn complete_run(
+        &self,
+        task_id: &str,
+        run: ScheduledRun,
+        normalize_schedule: bool,
+        event_slot: Option<u64>,
+    ) {
         let Ok(mut inner) = self.state.lock() else {
             return;
         };
@@ -502,6 +566,11 @@ impl Scheduler {
         } else if let Some(current) = inner.tasks.iter_mut().find(|item| item.id == task_id) {
             if normalize_schedule {
                 current.schedule = Some(effective_schedule(current));
+            }
+            if let Some(slot) = event_slot {
+                current
+                    .runs
+                    .retain(|entry| entry.started_at_ms != slot || entry.status != "待核实");
             }
             current.runs.insert(0, run);
             current.runs.truncate(RUN_LIMIT);
@@ -629,9 +698,9 @@ fn normalize_draft(
     }
     validate_schedule(&draft.schedule)?;
     if draft.tool_id == AUTOPILOT_TOOL_ID
-        && matches!(&draft.schedule, ScheduleSpec::GitEvent { .. })
+        && matches!(&draft.schedule, ScheduleSpec::GitEvent { event } if event != GIT_HEAD_EVENT)
     {
-        return Err("Autopilot 规则只支持 Interval、Daily 或 Cron 调度".into());
+        return Err("Autopilot 只支持 HEAD 变化 Git 事件".into());
     }
     if !(MIN_TIMEOUT_MINUTES..=MAX_TIMEOUT_MINUTES).contains(&draft.timeout_minutes) {
         return Err("单次超时需在 1 到 180 分钟之间".into());
@@ -666,14 +735,20 @@ fn normalize_draft(
         next_run_at_ms: next,
         runs: existing.map(|task| task.runs.clone()).unwrap_or_default(),
         source_session_id,
+        git_head: None,
+        last_event_at_ms: existing.and_then(|task| task.last_event_at_ms),
+        git_event_error: None,
     })
 }
 
 mod autopilot_dispatch;
+mod git_events;
 mod schedule;
 mod storage;
 
 pub(crate) use autopilot_dispatch::*;
+use git_events::{GIT_HEAD_EVENT, event_intent, lookup_event_run, valid_head};
+pub(crate) use git_events::{is_head_rule, registered_head};
 pub(crate) use schedule::*;
 pub(crate) use storage::*;
 

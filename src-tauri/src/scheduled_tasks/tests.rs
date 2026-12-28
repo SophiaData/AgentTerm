@@ -646,6 +646,7 @@ fn cancelling_reports_and_clears_the_running_task() {
             output: String::new(),
         },
         false,
+        None,
     );
     assert!(scheduler.running_task().unwrap().is_none());
     assert!(!scheduler.cancel_run("task-running").unwrap());
@@ -862,12 +863,163 @@ fn autopilot_schedule_and_tool_listing_are_guarded() {
         event: "push".into(),
     };
     let error = super::normalize_draft(event_rule, None).unwrap_err();
-    assert!(error.contains("只支持 Interval、Daily 或 Cron"), "{error}");
+    assert!(error.contains("只支持 HEAD 变化 Git 事件"), "{error}");
 
     let mut unknown = draft("规则");
     unknown.tool_id = "shell".into();
     let error = super::normalize_draft(unknown, None).unwrap_err();
     assert!(error.contains("Autopilot"), "{error}");
+}
+
+#[test]
+fn git_head_events_bind_the_project_and_survive_scheduler_restart() {
+    use crate::projects::ProjectStore;
+    use std::process::Command;
+
+    let root = std::env::temp_dir().join(format!(
+        "agentterm-event-{}-{}",
+        std::process::id(),
+        super::now_ms()
+    ));
+    fs::create_dir(&root).unwrap();
+    let repo = root.join("repo");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "Git fixture command failed: {args:?}"
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "fixture@example.invalid"]);
+    git(&["config", "user.name", "AgentTerm fixture"]);
+    git(&["commit", "--allow-empty", "-qm", "initial"]);
+    let initial = git(&["rev-parse", "HEAD"]);
+    let projects = ProjectStore::default();
+    let project = projects.add(&repo.to_string_lossy()).unwrap();
+    let path = root.join("scheduler.json");
+    let scheduler = Scheduler::default();
+    scheduler.configure(path.clone()).unwrap();
+    scheduler.attach_projects(projects.handle()).unwrap();
+    let rule = || ScheduledTaskDraft {
+        project_path: project.path.clone(),
+        tool_id: "autopilot".into(),
+        schedule: ScheduleSpec::GitEvent {
+            event: "head-changed".into(),
+        },
+        ..draft("fixture")
+    };
+    let saved = scheduler.save(rule()).unwrap();
+    assert!(!saved.enabled);
+    let enabled = scheduler.set_enabled(&saved.id, true).unwrap();
+    assert_eq!(enabled.git_head.as_deref(), Some(initial.as_str()));
+    let observe = |task: &super::ScheduledTask| super::registered_head(task, Some(&projects));
+    scheduler.poll_git_events(observe).unwrap();
+    scheduler
+        .tick_with(|_, _, _| panic!("initial HEAD is not an event"))
+        .unwrap();
+    git(&["commit", "--allow-empty", "-qm", "next"]);
+    let changed = git(&["rev-parse", "HEAD"]);
+    scheduler.poll_git_events(observe).unwrap();
+    let pending = scheduler.list().unwrap().remove(0);
+    assert_eq!(pending.git_head.as_deref(), Some(changed.as_str()));
+    let slot = pending.last_event_at_ms.unwrap();
+    assert!(pending.next_run_at_ms <= super::now_ms());
+    scheduler.poll_git_events(observe).unwrap();
+    assert_eq!(scheduler.list().unwrap()[0], pending);
+
+    // Reopening before execution preserves the event. A second reopen inside
+    // execution sees the durable intent and cannot replay the consumed slot.
+    let restarted = Scheduler::default();
+    restarted.configure(path.clone()).unwrap();
+    restarted.attach_projects(projects.handle()).unwrap();
+    restarted
+        .tick_with(|task, _, fired| {
+            assert_eq!(fired, slot);
+            assert_eq!(task.git_head.as_deref(), Some(changed.as_str()));
+            let recovered = Scheduler::default();
+            recovered.configure(path.clone()).unwrap();
+            let persisted = recovered.list().unwrap().remove(0);
+            assert_eq!(persisted.next_run_at_ms, u64::MAX);
+            assert_eq!(persisted.runs[0].status, "待核实");
+            assert!(
+                persisted.runs[0]
+                    .output
+                    .contains(&super::autopilot_idempotency_key(&task.id, slot))
+            );
+            recovered.poll_git_events(observe).unwrap();
+            recovered
+                .tick_with(|_, _, _| panic!("event already consumed"))
+                .unwrap();
+            super::ScheduledRun {
+                started_at_ms: slot,
+                finished_at_ms: slot,
+                status: "失败".into(),
+                exit_code: None,
+                output: "fixture failed".into(),
+            }
+        })
+        .unwrap();
+    restarted.poll_git_events(observe).unwrap();
+    restarted
+        .tick_with(|_, _, _| panic!("failed event cannot replay"))
+        .unwrap();
+    let completed = restarted.list().unwrap().remove(0);
+    assert_eq!(completed.runs.len(), 1);
+    assert!(completed.runs[0].output.contains(&changed));
+
+    // A lost RPC response is reconciled by the original issue, never replayed.
+    git(&["commit", "--allow-empty", "-qm", "unknown-result"]);
+    restarted.poll_git_events(observe).unwrap();
+    {
+        let mut inner = restarted.lock().unwrap();
+        let task = &mut inner.tasks[0];
+        let intent = super::event_intent(task, task.last_event_at_ms.unwrap());
+        task.next_run_at_ms = u64::MAX;
+        task.runs.insert(0, intent);
+        super::persist(&inner).unwrap();
+    }
+    assert!(restarted.update(&saved.id, rule()).is_err());
+    restarted
+        .reconcile_event_intents(|_| Err("offline".into()))
+        .unwrap();
+    assert_eq!(restarted.list().unwrap()[0].runs[0].status, "待核实");
+    restarted
+        .reconcile_event_intents(|key| {
+            assert!(key.starts_with("autopilot:"));
+            Ok(Some("recovered-run".into()))
+        })
+        .unwrap();
+    assert_eq!(restarted.list().unwrap()[0].runs[0].status, "已核实派发");
+    assert!(
+        restarted.list().unwrap()[0].runs[0]
+            .output
+            .contains("run=recovered-run")
+    );
+    let edited = restarted.update(&saved.id, rule()).unwrap();
+    assert!(!edited.enabled);
+    assert!(edited.git_head.is_none());
+    git(&["commit", "--allow-empty", "-qm", "disabled"]);
+    restarted.poll_git_events(observe).unwrap();
+    restarted
+        .tick_with(|_, _, _| panic!("disabled rule"))
+        .unwrap();
+    restarted.set_enabled(&saved.id, true).unwrap();
+    restarted.poll_git_events(observe).unwrap();
+    restarted
+        .tick_with(|_, _, _| panic!("re-enable establishes a fresh baseline"))
+        .unwrap();
+    projects.remove(&project.id).unwrap();
+    restarted.poll_git_events(observe).unwrap();
+    let missing = restarted.list().unwrap().remove(0);
+    assert!(missing.git_event_error.is_some());
+    assert_eq!(missing.next_run_at_ms, u64::MAX);
 }
 
 #[test]

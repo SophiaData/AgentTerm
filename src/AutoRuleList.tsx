@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Project } from "./projects/types";
+import { scheduleLabel } from "./schedule/parseSchedule";
 import type { WorkflowRun } from "./board/botCommsTypes";
 import {
   AUTOPILOT_RUN_LOOKUP_LIMIT,
@@ -9,11 +10,7 @@ import {
 } from "./useAutopilotRules";
 
 function timeLabel(value: number): string {
-  if (
-    !Number.isFinite(value) ||
-    value <= 0 ||
-    value === Number.MAX_SAFE_INTEGER
-  )
+  if (!Number.isFinite(value) || value <= 0 || value >= Number.MAX_SAFE_INTEGER)
     return "未安排";
   return new Date(value).toLocaleString("zh-CN", { hour12: false });
 }
@@ -126,9 +123,20 @@ export default function AutoRuleList({
                 <div>
                   <strong>{rule.name}</strong>
                   <span>
-                    {rule.enabled ? "已启用" : "已停用"} · 下次{" "}
-                    {timeLabel(rule.nextRunAtMs)}
+                    {rule.enabled ? "已启用" : "已停用"} ·{" "}
+                    {scheduleLabel(rule.schedule)}
+                    {rule.schedule.kind === "gitEvent"
+                      ? rule.nextRunAtMs > Number.MAX_SAFE_INTEGER
+                        ? " · 等待 HEAD 变化"
+                        : " · 事件待派发"
+                      : " · 下次 " + timeLabel(rule.nextRunAtMs)}
                   </span>
+                  {rule.gitHead ? (
+                    <span>已观察 HEAD {rule.gitHead.slice(0, 12)}</span>
+                  ) : null}
+                  {rule.gitEventError ? (
+                    <span role="alert">{rule.gitEventError}</span>
+                  ) : null}
                   <span
                     className="autopilot-rule-last-run"
                     data-run-source={summary?.source ?? "none"}
