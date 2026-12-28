@@ -330,7 +330,7 @@ fn paused_workflow_resumes_with_a_fresh_epoch_and_audit_comm() {
 
     let resumed = fixture
         .repository
-        .resume_workflow(&dispatched.run.id, "daemon-after", 1_020)
+        .resume_workflow(&dispatched.run.id, "daemon-after", 1_020, 1)
         .unwrap();
     assert!(resumed.created);
     assert_eq!(resumed.run.status, WorkflowRunStatus::Running);
@@ -353,7 +353,7 @@ fn workflow_resume_rejects_running_and_retained_lease_states() {
     assert!(matches!(
         fixture
             .repository
-            .resume_workflow(&dispatched.run.id, "daemon-2", 1_010),
+            .resume_workflow(&dispatched.run.id, "daemon-2", 1_010, 1),
         Err(RepositoryError::Conflict(_))
     ));
     fixture
@@ -368,7 +368,7 @@ fn workflow_resume_rejects_running_and_retained_lease_states() {
     assert!(matches!(
         fixture
             .repository
-            .resume_workflow(&dispatched.run.id, "daemon-2", 1_030),
+            .resume_workflow(&dispatched.run.id, "daemon-2", 1_030, 1),
         Err(RepositoryError::LeaseConflict)
     ));
 }
