@@ -156,11 +156,22 @@ try {
   }
 
   await checkPage(1, [255, 0, 0]);
-  await page.getByRole("button", { name: "下一页" }).click();
+  // Mirror the OS-hidden WebKit case without changing the page's PDF data.
+  // The render must finish even if the browser never schedules another frame.
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", {
+      value: "hidden",
+      configurable: true,
+    });
+    window.requestAnimationFrame = () => 0;
+  });
+  await page.getByRole("button", { name: "下一页" }).dispatchEvent("click");
   await checkPage(2, [0, 0, 255]);
-  await page.getByRole("button", { name: "上一页" }).click();
+  await page.getByRole("button", { name: "上一页" }).dispatchEvent("click");
   await checkPage(1, [255, 0, 0]);
-  await page.getByRole("button", { name: "关闭文件预览" }).click();
+  await page
+    .getByRole("button", { name: "关闭文件预览" })
+    .dispatchEvent("click");
   await page
     .getByRole("img", { name: /two-pages.pdf/ })
     .waitFor({ state: "detached" });

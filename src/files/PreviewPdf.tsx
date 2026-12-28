@@ -72,6 +72,10 @@ export default function PreviewPdf({
     if (!document || !target) return;
     let disposed = false;
     let cancel: (() => void) | undefined;
+    // A hidden desktop WebView can suspend animation frames indefinitely.
+    // PDF.js uses its non-animation scheduler for print intent, so a bounded
+    // single-page preview can finish even before the window is shown again.
+    const documentWasHidden = window.document.visibilityState === "hidden";
     void (async () => {
       const source = await document.getPage(page);
       if (disposed) return;
@@ -85,6 +89,7 @@ export default function PreviewPdf({
         canvas: target,
         viewport,
         annotationMode: AnnotationMode.DISABLE,
+        intent: documentWasHidden ? "print" : "display",
       });
       cancel = () => drawing.cancel();
       await drawing.promise;
