@@ -110,7 +110,18 @@ function Set-FormText($window, [string] $name, [string] $value) {
   }
   $pattern = $null
   if (-not $field.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) { throw "Form field cannot accept text: $name" }
-  $pattern.SetValue($value)
+  $field.SetFocus()
+  $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+  if (-not [System.Windows.Automation.Automation]::Compare($field, $focused)) { throw "Form field did not retain focus: $name" }
+  if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) { throw 'Data workbench is not the foreground window' }
+  [System.Windows.Forms.Clipboard]::SetText($value)
+  [System.Windows.Forms.SendKeys]::SendWait('^a')
+  [System.Windows.Forms.SendKeys]::SendWait('^v')
+  $deadline = (Get-Date).AddSeconds(5)
+  while ($pattern.Current.Value -ne $value) {
+    if ((Get-Date) -ge $deadline) { throw "Form field did not accept the pasted value: $name" }
+    Start-Sleep -Milliseconds 100
+  }
   Write-Output "Windows data workbench filled: $name"
 }
 
@@ -143,7 +154,14 @@ function Test-DataWorkbench($window) {
   Set-FormText $window '任务目标' 'Verify read-only query evidence'
   Set-FormText $window '工作范围' 'Constant expression through isolated local gateway'
   Invoke-DataButton $window '保存任务计划'
-  [void] (Wait-Button $window '生成只读排障草稿' 30)
+  try {
+    [void] (Wait-Button $window '生成只读排障草稿' 30)
+  } catch {
+    $alerts = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AriaRoleProperty, 'alert')
+    $messages = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $alerts)
+    Write-Output ('Data task form feedback: ' + (($messages | ForEach-Object { $_.Current.Name }) -join ' | '))
+    throw
+  }
   Write-Output 'Windows read-only task card is ready'
   Set-FormText $window '查询范围' 'Constant expression'
   Set-FormText $window '只读 SQL' 'SELECT 1'
