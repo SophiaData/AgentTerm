@@ -39,6 +39,7 @@ pub struct AcpSessionHandle {
     #[cfg(windows)]
     pub(super) job: Option<WinJob>,
     pub(super) child: Arc<Mutex<Child>>,
+    pub(super) resource_started_at: Option<u64>,
     pub(super) writer: AcpWriter,
     pub(super) state: Arc<Mutex<AcpState>>,
     pub(super) closed: Arc<AtomicBool>,
@@ -47,6 +48,14 @@ pub struct AcpSessionHandle {
 }
 
 impl AcpSessionHandle {
+    pub(crate) fn resource_root(&self) -> crate::resource_usage::ResourceRoot {
+        crate::resource_usage::ResourceRoot::session(
+            &self.info,
+            self.child.lock().ok().map(|child| child.id()),
+            self.resource_started_at,
+        )
+    }
+
     pub fn snapshot(&self) -> Result<AcpSnapshot, String> {
         self.state
             .lock()

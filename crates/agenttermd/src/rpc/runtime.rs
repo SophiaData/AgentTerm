@@ -20,13 +20,17 @@ impl BoardService {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut slots = Vec::with_capacity(registry.len());
         for (key, child) in registry.iter() {
-            let pid = child.lock().map(|worker| worker.pid()).unwrap_or(0);
+            let (pid, process_started_at) = child
+                .lock()
+                .map(|worker| (worker.pid(), worker.start_ts()))
+                .unwrap_or((0, None));
             slots.push(RuntimeWorkerSlot {
                 run_id: key.run_id.clone(),
                 role: key.role.as_str().to_owned(),
                 loop_index: key.loop_index,
                 lease_epoch: key.lease_epoch,
                 pid,
+                process_started_at,
             });
         }
         slots.sort_by(|left, right| {
@@ -44,12 +48,16 @@ impl BoardService {
         let slots = self.active_worker_slots();
         let max_workers = u32::try_from(self.max_concurrent_workers).unwrap_or(u32::MAX);
         let now = now_millis();
-        self.execute(
+        let mut status = self.execute(
             None,
             ChangeKind::None,
             |_| Vec::new(),
             move |repository| repository.runtime_status_with_workers(max_workers, slots, now),
-        )
+        )?;
+        let pid = std::process::id();
+        status.daemon_pid = Some(pid);
+        status.daemon_started_at = crate::process::process_start_ts(pid);
+        Ok(status)
     }
 
     pub fn report_provider_rate_limit(

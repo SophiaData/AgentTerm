@@ -530,6 +530,9 @@ fn runtime_status_routes_round_trip_and_orchestrator_plans() {
     let initial = initial.result.unwrap();
     assert_eq!(initial["kind"], "RuntimeStatus");
     assert_eq!(initial["value"]["activeWorkers"], 0);
+    assert_eq!(initial["value"]["daemonPid"], std::process::id());
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    assert!(initial["value"]["daemonStartedAt"].as_u64().unwrap() > 0);
     let reported = board_request(
         &board,
         protocol::RUNTIME_REPORT_RATE_LIMIT,

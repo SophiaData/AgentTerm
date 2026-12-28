@@ -620,6 +620,7 @@ function DesktopApp() {
       }}
       inspector={
         <RuntimeInspector
+          showResources={runtimeInspectorOpen}
           status={runtimeStatus.status}
           error={runtimeStatus.error}
           refresh={runtimeStatus.refresh}

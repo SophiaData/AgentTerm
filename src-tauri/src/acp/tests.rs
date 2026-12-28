@@ -540,6 +540,7 @@ fn parses_config_options_and_handles_updates() {
         #[cfg(windows)]
         job: None,
         child: std::sync::Arc::new(std::sync::Mutex::new(dummy_child)),
+        resource_started_at: None,
         writer: AcpWriter::from_channel(tx),
         state: std::sync::Arc::clone(&handle_state),
         closed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -961,6 +962,7 @@ fn failed_acp_terminate_rolls_back_the_stop_reason() {
         #[cfg(windows)]
         job: None,
         child: std::sync::Arc::new(std::sync::Mutex::new(dummy_child)),
+        resource_started_at: None,
         writer: AcpWriter::from_channel(tx),
         state: std::sync::Arc::new(std::sync::Mutex::new(AcpState::new(
             "dsh",
@@ -1089,6 +1091,7 @@ fn terminate_flushes_session_close_before_killing_the_child() {
         #[cfg(windows)]
         job: None,
         child: std::sync::Arc::new(std::sync::Mutex::new(dummy_child)),
+        resource_started_at: None,
         writer,
         state: std::sync::Arc::new(std::sync::Mutex::new(state)),
         closed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),

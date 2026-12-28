@@ -141,6 +141,8 @@ impl SqliteBoardRepository {
         let mut status = RuntimeStatus {
             revision,
             generated_at: now,
+            daemon_pid: None,
+            daemon_started_at: None,
             max_workers,
             active_workers: 0,
             workers: Vec::new(),

@@ -755,6 +755,8 @@ pub struct RuntimeWorkerSlot {
     pub loop_index: u32,
     pub lease_epoch: u64,
     pub pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_started_at: Option<u64>,
 }
 
 /// Persisted provider rate-limit / quota state. `retry_at` is an absolute
@@ -777,6 +779,10 @@ pub struct ProviderRateLimit {
 pub struct RuntimeStatus {
     pub revision: u64,
     pub generated_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_started_at: Option<u64>,
     pub max_workers: u32,
     pub active_workers: u32,
     pub workers: Vec<RuntimeWorkerSlot>,

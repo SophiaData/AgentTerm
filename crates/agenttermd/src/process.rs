@@ -412,7 +412,7 @@ pub(crate) fn process_alive(pid: u32) -> bool {
 }
 
 #[cfg(windows)]
-fn process_start_ts(pid: u32) -> Option<u64> {
+pub(crate) fn process_start_ts(pid: u32) -> Option<u64> {
     use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
     use windows_sys::Win32::System::Threading::{
         GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -506,7 +506,7 @@ fn valid_process_group_id(pid: u32) -> bool {
 }
 
 #[cfg(all(unix, target_os = "linux"))]
-fn process_start_ts(pid: u32) -> Option<u64> {
+pub(crate) fn process_start_ts(pid: u32) -> Option<u64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let fields = stat
         .rsplit_once(')')?
@@ -533,7 +533,7 @@ fn process_start_ts(pid: u32) -> Option<u64> {
 }
 
 #[cfg(target_os = "macos")]
-fn process_start_ts(pid: u32) -> Option<u64> {
+pub(crate) fn process_start_ts(pid: u32) -> Option<u64> {
     let info = macos_process_info(pid)?;
     // Same epoch-millisecond unit as the Linux btime+tick and Windows FILETIME
     // paths, so the shared 20ms PID-reuse tolerance means the same thing here.
@@ -545,7 +545,7 @@ fn process_start_ts(pid: u32) -> Option<u64> {
 }
 
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
-fn process_start_ts(_: u32) -> Option<u64> {
+pub(crate) fn process_start_ts(_: u32) -> Option<u64> {
     None
 }
 

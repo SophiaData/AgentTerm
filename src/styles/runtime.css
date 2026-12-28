@@ -112,3 +112,12 @@
   justify-self: start;
   margin-top: 2px;
 }
+
+.at-resource-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.at-resource-heading h3 {
+  margin: 0;
+}

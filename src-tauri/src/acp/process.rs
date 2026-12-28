@@ -212,6 +212,7 @@ pub(crate) fn spawn_acp_with_command(
     )));
     let closed = Arc::new(AtomicBool::new(false));
     let stop_reason: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let resource_started_at = crate::resource_usage::process_birth(child.id());
     let child_arc = Arc::new(Mutex::new(child));
 
     let stderr_tail = Arc::new(Mutex::new(String::new()));
@@ -340,6 +341,7 @@ pub(crate) fn spawn_acp_with_command(
         #[cfg(windows)]
         job,
         child: child_arc,
+        resource_started_at,
         writer,
         state,
         closed,
