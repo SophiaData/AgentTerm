@@ -94,6 +94,24 @@ export type WorkflowDispatchResult = {
   comms: BotComm[];
 };
 
+export type ParallelWorkflowResult = {
+  groupId: string;
+  runs: [WorkflowRun, WorkflowRun];
+  leases: [WorktreeLease | null, WorktreeLease | null];
+  created: boolean;
+};
+
+export type ParallelWorkflowAssignment = {
+  worktreeId: string;
+  instruction: string;
+  verificationArgv: string[];
+  coderCli: "codex" | "claude";
+  reviewerCli: "codex" | "claude";
+  budgets: { maxLoops: number };
+};
+
+export type ReviewedDelivery = { runId: string; commitSha: string };
+
 export type BotCommsQuery = {
   runId?: string;
   issueId?: string;

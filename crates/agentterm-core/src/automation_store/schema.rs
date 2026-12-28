@@ -61,6 +61,17 @@ pub(crate) fn create_automation_schema(connection: &Connection) -> Result<(), Re
             issue_id TEXT NOT NULL UNIQUE,
             dispatch_json TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS workflow_parallel_groups (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL REFERENCES tasks(id),
+            first_run_id TEXT NOT NULL UNIQUE REFERENCES workflow_runs(id),
+            second_run_id TEXT NOT NULL UNIQUE REFERENCES workflow_runs(id),
+            dispatch_json TEXT NOT NULL,
+            released_at INTEGER,
+            CHECK (first_run_id <> second_run_id)
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS workflow_parallel_one_open_group
+            ON workflow_parallel_groups(task_id) WHERE released_at IS NULL;
         CREATE TABLE IF NOT EXISTS workflow_cli_bindings (
             run_id TEXT PRIMARY KEY REFERENCES workflow_runs(id),
             coder_cli TEXT,

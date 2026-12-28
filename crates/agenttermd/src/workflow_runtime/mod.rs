@@ -72,6 +72,15 @@ struct RunContext {
     initial_instruction: Option<String>,
 }
 
+pub(crate) fn shared_git_directory(path: &std::path::Path) -> Result<PathBuf, String> {
+    let directory = git_text(
+        path,
+        true,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    fs::canonicalize(directory).map_err(|_| "Git 共享目录不可访问".into())
+}
+
 pub(crate) fn remote_base(path: &std::path::Path, branch: &str) -> Result<String, String> {
     let sha = git_text(path, true, &["rev-parse", "HEAD"])?;
     checkpoint::verify_coder_start(path, branch, &sha)?;

@@ -217,13 +217,7 @@ class ClaudeMessagesFixture(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         request = json.loads(self.rfile.read(length))
-        prompts = {
-            block["text"]
-            for message in request["messages"]
-            if message["role"] == "user"
-            for block in self.text_blocks(message["content"])
-            if block.get("type") == "text"
-        }
+        prompts = self.user_prompts(request)
         if "agentterm-claude-resume" in prompts and "agentterm-claude-first" in prompts:
             answer = "AT-CLAUDE-CONTEXT-RESTORED"
             self.server.resumed.set()
@@ -234,6 +228,18 @@ class ClaudeMessagesFixture(BaseHTTPRequestHandler):
             print("Claude fixture did not find the expected user markers", flush=True)
             self.send_error(400)
             return
+        self.write_text_response(request, answer)
+
+    def user_prompts(self, request):
+        return {
+            block["text"]
+            for message in request["messages"]
+            if message["role"] == "user"
+            for block in self.text_blocks(message["content"])
+            if block.get("type") == "text"
+        }
+
+    def write_text_response(self, request, answer):
         print(f"Claude fixture response: {answer}", flush=True)
         usage = {"input_tokens": 1, "output_tokens": 1}
         message = {
@@ -438,8 +444,83 @@ def check_claude(binary, probe_binary, interactive=False):
                 model_thread.join()
 
 
+class DesktopReferenceFixture(ClaudeMessagesFixture):
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if self.path.split("?", 1)[0] != "/v1/messages" or not 0 < length <= 2_000_000:
+            self.send_error(400)
+            return
+        request = json.loads(self.rfile.read(length))
+        if not any(self.server.reference in prompt.replace("/", "\\")
+                   for prompt in self.user_prompts(request)):
+            self.send_error(400)
+            return
+        if not (self.server.root / "submit").is_file():
+            (self.server.root / "early").touch()
+            self.send_error(400)
+            return
+        self.write_text_response(request, "AT-NATIVE-FILE-REFERENCE-FIXTURE")
+        (self.server.root / "received").touch()
+
+
+def check_desktop_reference():
+    if os.name != "nt" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise RuntimeError("Native reference probe requires an isolated GitHub-hosted Windows runner")
+    with tempfile.TemporaryDirectory(prefix="at-ref-", dir=os.environ["RUNNER_TEMP"]) as temporary:
+        root = Path(temporary).resolve()
+        home, config, project = (root / name for name in ("home", "claude", "project"))
+        for path in (home, config, project):
+            path.mkdir()
+        sample = project / "reference-sample.md"
+        sample.write_text("# native reference\n", encoding="utf-8")
+        canonical = str(project)
+        if not canonical.startswith("\\\\?\\"):
+            canonical = "\\\\?\\" + canonical
+        (root / "agentterm-projects.json").write_text(json.dumps({
+            "schema": 1, "projects": [{"id": canonical, "path": canonical, "name": project.name}],
+        }), encoding="utf-8")
+        (root / "agentterm-projects.json.lock").touch()
+        fixture_key = "agentterm-loopback-fixture"
+        onboarding = json.dumps({
+            "hasCompletedOnboarding": True, "theme": "dark",
+            "customApiKeyResponses": {"approved": [fixture_key[-20:]], "rejected": []},
+            "projects": {project.as_posix().removeprefix("//?/"): {"hasTrustDialogAccepted": True}},
+        })
+        for directory in (home, config):
+            (directory / ".claude.json").write_text(onboarding, encoding="utf-8")
+        # Windows PowerShell 5.1 uses the active code page for scripts without a BOM.
+        script = root / "check-reference.ps1"
+        source = Path(__file__).with_name("check-native-file-reference.ps1")
+        script.write_text(source.read_text(encoding="utf-8"), encoding="utf-8-sig")
+        with ThreadingHTTPServer(("127.0.0.1", 0), DesktopReferenceFixture) as model:
+            model.root, model.reference = root, str(sample).removeprefix("\\\\?\\")
+            model_thread = Thread(target=model.serve_forever)
+            model_thread.start()
+            try:
+                env = {key: value for key, value in os.environ.items()
+                       if not key.startswith(("ANTHROPIC_", "CLAUDE_CODE_"))
+                       and key not in ("CLAUDECODE", "CI", "WEBVIEW2_USER_DATA_FOLDER")}
+                env.update(HOME=str(home), USERPROFILE=str(home), CLAUDE_CONFIG_DIR=str(config),
+                           ANTHROPIC_BASE_URL=f"http://127.0.0.1:{model.server_port}",
+                           ANTHROPIC_MODEL="claude-sonnet-4-6", ANTHROPIC_API_KEY=fixture_key,
+                           DISABLE_AUTOUPDATER="1", DISABLE_TELEMETRY="1", DISABLE_ERROR_REPORTING="1",
+                           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", NO_PROXY="127.0.0.1,localhost",
+                           AGENTTERM_DAEMON_DATA_DIR=str(root), AGENTTERM_NATIVE_ACCEPTANCE_EXIT="1",
+                           WEBVIEW2_USER_DATA_FOLDER=str(root / "webview"))
+                subprocess.run(["powershell.exe", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass",
+                                "-File", str(script)], env=env, check=True, timeout=350)
+                if (root / "early").exists() or not (root / "received").is_file():
+                    raise RuntimeError("Claude did not receive the project file reference after Enter")
+            finally:
+                model.shutdown()
+                model_thread.join()
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
+    if sys.argv[1:] == ["--desktop-reference"]:
+        check_desktop_reference()
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("codex", type=Path)
     parser.add_argument("claude", type=Path)

@@ -1,7 +1,7 @@
 {
   "protocolVersion": 1,
   "daemonId": "daemon-golden",
-  "schemaVersion": 5,
+  "schemaVersion": 6,
   "features": [
     "session/snapshot",
     "acp/permissionRespond",
@@ -31,6 +31,8 @@
     "workflow/advance",
     "workflow/changed",
     "workflow.dispatch",
+    "workflow.parallel_dispatch",
+    "workflow.parallel_abandon",
     "workflow.queue",
     "workflow.enqueue",
     "workflow.promote",

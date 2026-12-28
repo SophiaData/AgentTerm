@@ -276,10 +276,7 @@ impl SqliteBoardRepository {
             "SELECT checkpoint_id FROM thread_checkpoints WHERE run_id = ?1 AND loop_index = ?2 AND commit_sha = ?3 AND turn_index = ?4",
             params![run_id, run.current_loop, commit_sha, run.current_turns], |row| row.get(0),
         )?;
-        let missing_requested_check: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM workflow_verification_commands c WHERE c.run_id = ?1 AND NOT EXISTS(SELECT 1 FROM project_check_results r WHERE r.checkpoint_id = ?2 AND r.exit_code = 0 AND r.argv_json = c.argv_json))", params![run_id, checkpoint_id], |row| row.get(0))?;
-        if missing_requested_check {
-            return Err(RepositoryError::HumanApprovalRequired);
-        }
+        super::require_project_check(&tx, run_id, &checkpoint_id)?;
         let inserted = tx.execute("INSERT OR IGNORE INTO checkpoint_verifications(checkpoint_id, checker_version, checked_at) VALUES (?1, 'git-checkpoint-v1', ?2)", params![checkpoint_id, now])?;
         if inserted != 0 {
             bump_revision(&tx)?;
@@ -315,20 +312,32 @@ impl SqliteBoardRepository {
         let mut circuit_breaker = None;
         match result.decision {
             crate::automation::ReviewDecision::Approve => {
-                let commit_sha: String = tx.query_row(
-                    "SELECT cp.commit_sha FROM thread_checkpoints cp JOIN checkpoint_verifications v ON cp.checkpoint_id = v.checkpoint_id AND v.checker_version = 'git-checkpoint-v1' WHERE cp.run_id = ?1 AND cp.loop_index = ?2 AND cp.turn_index = ?3",
-                    params![run.id, run.current_loop, run.current_turns], |row| row.get(0),
+                let (commit_sha, checkpoint_id): (String, String) = tx.query_row(
+                    "SELECT cp.commit_sha, cp.checkpoint_id FROM thread_checkpoints cp JOIN checkpoint_verifications v ON cp.checkpoint_id = v.checkpoint_id AND v.checker_version = 'git-checkpoint-v1' WHERE cp.run_id = ?1 AND cp.loop_index = ?2 AND cp.turn_index = ?3",
+                    params![run.id, run.current_loop, run.current_turns], |row| Ok((row.get(0)?, row.get(1)?)),
                 )?;
+                let script_required = super::require_project_check(&tx, &run.id, &checkpoint_id)?;
                 // Reviewer approval is a checkpoint, not final task delivery.
                 run.status = WorkflowRunStatus::WaitingApproval;
                 run.pause_reason = Some("REVIEW_APPROVED_AWAITING_HUMAN".into());
                 run.updated_at = result.now;
                 update_run(&tx, &run)?;
-                tx.execute("UPDATE tasks SET status = 'InReview', human_approved = 0, updated_at = ?2 WHERE id = ?1", params![run.task_id, result.now])?;
+                tx.execute(
+                    "UPDATE tasks SET status = 'InReview', human_approved = 0, updated_at = ?2
+                     WHERE id = ?1 AND NOT EXISTS (
+                         SELECT 1 FROM workflow_parallel_groups g JOIN workflow_runs sibling
+                           ON sibling.id IN (g.first_run_id, g.second_run_id)
+                         WHERE g.task_id = ?1 AND g.released_at IS NULL AND (
+                             sibling.status <> 'WAITING_APPROVAL' OR
+                             COALESCE(sibling.pause_reason, '') <> 'REVIEW_APPROVED_AWAITING_HUMAN'
+                         )
+                     )",
+                    params![run.task_id, result.now],
+                )?;
                 insert_event_tx(&tx, &TaskEvent {
                     id: None, task_id: run.task_id.clone(), worktree_id: Some(worktree_id.clone()), attempt_id: None,
                     kind: "ManagedReviewerApproved".into(),
-                    payload: serde_json::json!({"runId": run.id, "commitSha": commit_sha, "summary": result.summary, "checkerVersion": "git-checkpoint-v1"}).to_string(),
+                    payload: serde_json::json!({"runId": run.id, "commitSha": commit_sha, "summary": result.summary, "checkerVersion": "git-checkpoint-v1", "scriptRequired": script_required}).to_string(),
                     created_at: result.now,
                 })?;
                 let comm = insert_bot_comm(

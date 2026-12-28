@@ -81,17 +81,7 @@ pub fn install_tray(app: &App) -> Result<(), Box<dyn std::error::Error>> {
                     eprintln!("Unable to hide AgentTerm: {error}");
                 }
             }
-            Some(TrayCommand::Quit) => {
-                match app.state::<crate::sessions::SessionManager>().stop_all() {
-                    Ok(()) => {
-                        if let Err(error) = crate::daemon_client::stop() {
-                            eprintln!("Unable to stop agenttermd from tray: {error}");
-                        }
-                        app.exit(0)
-                    }
-                    Err(error) => report_shutdown_error(app, &error),
-                }
-            }
+            Some(TrayCommand::Quit) => app.exit(0),
             None => {}
         })
         .on_tray_icon_event(|tray, event| {

@@ -41,6 +41,7 @@ function BoardDetailDrawer({
   attempts,
   comments,
   events,
+  parallelActive = false,
   busy,
   mutate,
   onOpenWorktree,
@@ -54,6 +55,7 @@ function BoardDetailDrawer({
   attempts: AttemptRecord[];
   comments: ReviewComment[];
   events: TaskEvent[];
+  parallelActive?: boolean;
   busy: boolean;
   mutate: (
     command: string,
@@ -750,7 +752,7 @@ function BoardDetailDrawer({
               </p>
             )
           ) : null}
-          {showReviewerActions && !managedApproval ? (
+          {showReviewerActions && !managedApproval && !parallelActive ? (
             <div className="board-review-actions">
               <button
                 type="button"
@@ -794,7 +796,10 @@ function BoardDetailDrawer({
               </button>
             </div>
           ) : null}
-          {managedApproval && !task.humanApproved ? (
+          {parallelActive ? (
+            <p>该任务包含并行分工，请在工作流页面核对两项证据并统一终审。</p>
+          ) : null}
+          {managedApproval && !task.humanApproved && !parallelActive ? (
             <div className="board-detail-source">
               <strong>人工终审依据</strong>
               {delivery ? (
@@ -826,7 +831,7 @@ function BoardDetailDrawer({
               ) : null}
             </div>
           ) : null}
-          {needsHumanAction ? (
+          {needsHumanAction && !parallelActive ? (
             <button
               type="button"
               className="primary-button board-drawer-wide"

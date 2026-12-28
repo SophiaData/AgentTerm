@@ -22,10 +22,11 @@ permissions:
 
 jobs:
   desktop:
+    if: vars.PAUSE_MACOS_QUALITY != 'true' || inputs.platform != 'macos'
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(inputs.platform == 'windows' && '["windows-latest"]' || inputs.platform == 'macos' && '["macos-latest"]' || '["macos-latest","windows-latest"]') }}
+        platform: ${{ fromJSON((vars.PAUSE_MACOS_QUALITY == 'true' || inputs.platform == 'windows') && '["windows-latest"]' || inputs.platform == 'macos' && '["macos-latest"]' || '["macos-latest","windows-latest"]') }}
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 45
     steps:
@@ -63,6 +64,13 @@ jobs:
         if: runner.os == 'Windows'
         run: cargo build --release -p agenttermd --bin agenttermd
 
+      - name: Build macOS control-plane daemon
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --release -p agenttermd --bin agenttermd --target aarch64-apple-darwin
+          cp target/aarch64-apple-darwin/release/agenttermd target/aarch64-apple-darwin/release/agenttermd-aarch64-apple-darwin
+          printf '%s\n' '{"bundle":{"externalBin":["../target/aarch64-apple-darwin/release/agenttermd"],"resources":{"../dist/":"mobile-assets/"}}}' > "$RUNNER_TEMP/agentterm-macos.json"
+
       - name: Build Windows desktop package
         if: runner.os == 'Windows'
         # tauri-apps/tauri-action v1
@@ -73,17 +81,337 @@ jobs:
         env:
           TAURI_CONFIG: '{"bundle":{"resources":{"../target/release/agenttermd.exe":"agenttermd.exe","../dist/":"mobile-assets/"}}}'
 
+      - name: Verify Windows desktop startup, resource budget and cleanup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $PWD 'target/release/agentterm.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            throw "Windows desktop executable missing: $exe"
+          }
+          $data = Join-Path $env:RUNNER_TEMP 'agentterm-desktop-acceptance'
+          New-Item -ItemType Directory -Force -Path $data | Out-Null
+          $env:AGENTTERM_DAEMON_DATA_DIR = $data
+          $env:AGENTTERM_NATIVE_ACCEPTANCE_EXIT = '1'
+
+          function Get-Tree([int] $rootPid) {
+            $rows = @(Get-CimInstance Win32_Process | ForEach-Object {
+              [pscustomobject]@{
+                Pid = [int] $_.ProcessId
+                ParentPid = [int] $_.ParentProcessId
+              }
+            })
+            $owned = [System.Collections.Generic.HashSet[int]]::new()
+            [void] $owned.Add($rootPid)
+            do {
+              $changed = $false
+              foreach ($row in $rows) {
+                if ($owned.Contains($row.ParentPid) -and $owned.Add($row.Pid)) {
+                  $changed = $true
+                }
+              }
+            } while ($changed)
+            return @($owned)
+          }
+
+          function Get-Sample([int] $rootPid) {
+            $pids = @(Get-Tree $rootPid)
+            $processes = foreach ($processId in $pids) {
+              Get-Process -Id $processId -ErrorAction SilentlyContinue
+            }
+            if (-not $processes) {
+              throw "Windows desktop process tree disappeared while sampling"
+            }
+            $workingSet = ($processes | Measure-Object -Property WorkingSet64 -Sum).Sum
+            $cpu = ($processes | ForEach-Object {
+              $_.CPU
+            } | Measure-Object -Sum).Sum
+            [pscustomobject]@{
+              Count = @($processes).Count
+              WorkingSetMiB = [math]::Round($workingSet / 1MB, 1)
+              CpuSeconds = [math]::Round($cpu, 3)
+            }
+          }
+
+          $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru
+          try {
+            $ready = $false
+            for ($attempt = 0; $attempt -lt 150; $attempt++) {
+              $desktop.Refresh()
+              if ($desktop.HasExited) { throw "Windows desktop exited before showing a window" }
+              if ($desktop.MainWindowHandle -ne 0) {
+                $ready = $true
+                break
+              }
+              Start-Sleep -Milliseconds 200
+            }
+            if (-not $ready) { throw "Windows desktop window did not appear" }
+            Write-Output "AgentTerm Windows native window appeared"
+            Start-Sleep -Seconds 4
+            $first = Get-Sample $desktop.Id
+            Start-Sleep -Seconds 5
+            $second = Get-Sample $desktop.Id
+            Write-Output ("Desktop process tree sample 1: count={0}, workingSetMiB={1}, cpuSeconds={2}" -f $first.Count, $first.WorkingSetMiB, $first.CpuSeconds)
+            Write-Output ("Desktop process tree sample 2: count={0}, workingSetMiB={1}, cpuSeconds={2}" -f $second.Count, $second.WorkingSetMiB, $second.CpuSeconds)
+
+            if (-not $desktop.CloseMainWindow()) {
+              throw "Windows desktop rejected normal window close"
+            }
+            if (-not $desktop.WaitForExit(30000)) {
+              throw "Windows desktop did not exit after normal window close"
+            }
+            if ($desktop.ExitCode -ne 0) {
+              throw "Windows desktop exited with code $($desktop.ExitCode)"
+            }
+            Write-Output 'AgentTerm Windows desktop exited normally'
+            Start-Sleep -Seconds 2
+            $remaining = @(Get-Tree $desktop.Id | ForEach-Object {
+              Get-Process -Id $_ -ErrorAction SilentlyContinue
+            })
+            if ($remaining.Count -ne 0) {
+              throw "Windows desktop process tree survived normal exit"
+            }
+            Write-Output 'No surviving Windows desktop process tree'
+          }
+          finally {
+            if (-not $desktop.HasExited) {
+              Stop-Process -Id $desktop.Id -Force -ErrorAction SilentlyContinue
+              Wait-Process -Id $desktop.Id -Timeout 10 -ErrorAction SilentlyContinue
+            }
+          }
+
+      - name: Verify Windows native project-file reference
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP 'agentterm-native-file-reference'
+          New-Item -ItemType Directory -Force -Path $probe | Out-Null
+          npm install --prefix $probe --no-audit --no-fund --save-exact @anthropic-ai/claude-code@2.1.358
+          $claude = Join-Path $probe 'node_modules/@anthropic-ai/claude-code-win32-x64/claude.exe'
+          if (-not (Test-Path -LiteralPath $claude -PathType Leaf)) { throw 'Claude Code binary missing' }
+          $env:PATH = (Split-Path $claude) + [IO.Path]::PathSeparator + $env:PATH
+          python scripts/check-native-codex.py --desktop-reference
+
       - name: Build macOS desktop package
         if: runner.os == 'macOS'
         # tauri-apps/tauri-action v1
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f
         with:
-          args: --target aarch64-apple-darwin --bundles dmg
+          args: --target aarch64-apple-darwin --bundles dmg --config ${{ runner.temp }}/agentterm-macos.json
           uploadWorkflowArtifacts: true
+
+      - name: Verify bundled macOS control-plane daemon
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          images=(target/aarch64-apple-darwin/release/bundle/dmg/*.dmg)
+          test "${#images[@]}" -eq 1
+          mount_dir=$(mktemp -d "$RUNNER_TEMP/agentterm-dmg.XXXXXX")
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "${images[0]}"
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          apps=("$mount_dir"/*.app)
+          test "${#apps[@]}" -eq 1
+          app="${apps[0]}"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          daemon="$app/Contents/MacOS/agenttermd"
+          test -f "$app/Contents/Resources/mobile-assets/index.html"
+          test -d "$app/Contents/Resources/mobile-assets/assets"
+          for binary in "$app/Contents/MacOS/$executable" "$daemon"; do
+            if ! test -f "$binary" || ! test -x "$binary"; then
+              echo "Missing or non-executable bundled binary: $(basename "$binary")" >&2
+              ls -l "$app/Contents/MacOS" >&2
+              exit 1
+            fi
+            echo "Checking bundled binary: $(basename "$binary")"
+            lipo -archs "$binary" | grep -qw arm64
+          done
+          export AGENTTERM_DAEMON_DATA_DIR
+          python3 scripts/check-mobile-https.py "$daemon" "$app/Contents/Resources/mobile-assets" --bundled
+          preview=$(mktemp -d "$RUNNER_TEMP/agentterm-preview.XXXXXX")
+          node scripts/check-file-preview.mjs --fixture "$preview/two-pages.pdf"
+          swiftc -parse-as-library scripts/check-file-preview-macos.swift -o "$preview/check-preview"
+          "$preview/check-preview" "$app/Contents/Resources/mobile-assets" "$preview/two-pages.pdf" src-tauri/tauri.conf.json
+          AGENTTERM_DAEMON_DATA_DIR=$(mktemp -d "$RUNNER_TEMP/agentterm-smoke.XXXXXX")
+          "$daemon" &
+          child=$!
+          trap 'if kill -0 "$child" 2>/dev/null; then kill "$child"; wait "$child" || true; fi; hdiutil detach "$mount_dir"' EXIT
+          for attempt in {1..50}; do
+            kill -0 "$child"
+            if test -s "$AGENTTERM_DAEMON_DATA_DIR/daemon/endpoint" && "$daemon" --stop; then
+              wait "$child"
+              smoke_stopped=yes
+              trap 'hdiutil detach "$mount_dir"' EXIT
+              break
+            fi
+            sleep 0.2
+          done
+          if ! test "${smoke_stopped:-no}" = yes; then
+            echo 'Bundled daemon failed to respond to the stop RPC' >&2
+            exit 1
+          fi
+
+          # The GUI must start its own sidecar and follow the normal native quit path.
+          cat > "$RUNNER_TEMP/agentterm-window.swift" <<'SWIFT'
+          import AppKit
+          import CoreGraphics
+          import Foundation
+
+          @main
+          struct DesktopAcceptance {
+            static func main() throws {
+              let desktop = Process()
+              desktop.executableURL = URL(fileURLWithPath: CommandLine.arguments[1])
+              desktop.standardOutput = FileHandle.nullDevice
+              desktop.standardError = FileHandle.standardError
+              let start = ProcessInfo.processInfo.systemUptime
+              try desktop.run()
+              defer { if desktop.isRunning { desktop.terminate() } }
+              let pid = desktop.processIdentifier
+              var ready = false
+              for _ in 0..<150 {
+                guard desktop.isRunning else { throw Failure.earlyExit }
+                let visible = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID)
+                  as? [[String: Any]] ?? []
+                if visible.contains(where: { item in
+                  guard item[kCGWindowOwnerPID as String] as? Int32 == pid,
+                        item[kCGWindowLayer as String] as? Int == 0,
+                        let bounds = item[kCGWindowBounds as String] as? [String: Any],
+                        let width = bounds["Width"] as? Double,
+                        let height = bounds["Height"] as? Double else { return false }
+                  return width >= 640 && height >= 420
+                }) {
+                  ready = true
+                  break
+                }
+                Thread.sleep(forTimeInterval: 0.2)
+              }
+              guard ready else { throw Failure.noWindow }
+              let elapsed = ProcessInfo.processInfo.systemUptime - start
+              print("AgentTerm native window appeared after \(Int(elapsed * 1000)) ms")
+              Thread.sleep(forTimeInterval: 4)
+              guard let instance = NSRunningApplication(processIdentifier: pid) else {
+                throw Failure.earlyExit
+              }
+              let first = try resourceSample(root: pid)
+              Thread.sleep(forTimeInterval: 5)
+              let second = try resourceSample(root: pid)
+              print("Desktop process tree sample 1: count=\(first.count), RSS KiB=\(first.rss), CPU %=\(first.cpu)")
+              print("Desktop process tree sample 2: count=\(second.count), RSS KiB=\(second.rss), CPU %=\(second.cpu)")
+              guard instance.terminate() else { throw Failure.quitRejected }
+              for _ in 0..<150 {
+                if !desktop.isRunning { break }
+                Thread.sleep(forTimeInterval: 0.2)
+              }
+              guard !desktop.isRunning, desktop.terminationStatus == 0 else {
+                throw Failure.quitFailed
+              }
+              print("AgentTerm desktop exited normally")
+            }
+            // Only report measurements for processes owned by this candidate.
+            static func resourceSample(root: Int32) throws -> (count: Int, rss: Int, cpu: Double) {
+              let sample = Process()
+              let pipe = Pipe()
+              sample.executableURL = URL(fileURLWithPath: "/bin/ps")
+              sample.arguments = ["-axo", "pid=,ppid=,rss=,%cpu="]
+              sample.standardOutput = pipe
+              try sample.run()
+              let data = pipe.fileHandleForReading.readDataToEndOfFile()
+              sample.waitUntilExit()
+              guard sample.terminationStatus == 0 else { throw Failure.resourceSampleFailed }
+              let rows = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
+              let processes = rows.compactMap { row -> (pid: Int32, parent: Int32, rss: Int, cpu: Double)? in
+                let cells = row.split(whereSeparator: \.isWhitespace)
+                guard cells.count == 4, let pid = Int32(cells[0]), let parent = Int32(cells[1]),
+                      let rss = Int(cells[2]), let cpu = Double(cells[3]) else { return nil }
+                return (pid, parent, rss, cpu)
+              }
+              var owned: Set<Int32> = [root]
+              while true {
+                let previousCount = owned.count
+                for process in processes where owned.contains(process.parent) { owned.insert(process.pid) }
+                if previousCount == owned.count { break }
+              }
+              let selected = processes.filter { owned.contains($0.pid) }
+              guard selected.contains(where: { $0.pid == root }) else { throw Failure.resourceSampleFailed }
+              return (selected.count, selected.reduce(0) { $0 + $1.rss }, selected.reduce(0.0) { $0 + $1.cpu })
+            }
+            enum Failure: Error { case earlyExit, noWindow, quitRejected, quitFailed, resourceSampleFailed }
+          }
+          SWIFT
+          swiftc -parse-as-library "$RUNNER_TEMP/agentterm-window.swift" -o "$RUNNER_TEMP/agentterm-window"
+          AGENTTERM_DAEMON_DATA_DIR=$(mktemp -d "$RUNNER_TEMP/agentterm-desktop.XXXXXX")
+          echo 'Desktop data directory before launch (KiB):'
+          du -sk "$AGENTTERM_DAEMON_DATA_DIR" | awk '{ print $1 }'
+          trap 'if test -s "$AGENTTERM_DAEMON_DATA_DIR/daemon/endpoint"; then "$daemon" --stop || true; fi; hdiutil detach "$mount_dir"' EXIT
+          # Only emit fixed lifecycle markers. Never log raw desktop stderr.
+          "$RUNNER_TEMP/agentterm-window" "$app/Contents/MacOS/$executable" \
+            2> >(awk '/^AgentTerm shutdown: (requested|final exit|work cleanup failed|daemon acknowledged|daemon stop failed)$/ && ++n <= 6 { print; fflush() }') &
+          probe=$!
+          child_pid=
+          for attempt in {1..150}; do
+            kill -0 "$probe"
+            if test -s "$AGENTTERM_DAEMON_DATA_DIR/daemon/endpoint"; then
+              port=$(cat "$AGENTTERM_DAEMON_DATA_DIR/daemon/endpoint")
+              case "$port" in ''|*[!0-9]*) exit 1;; esac
+              if child_pid=$(lsof -nP -t -iTCP:"$port" -sTCP:LISTEN); then
+                test -n "$child_pid"
+                daemon_name=$(ps -p "$child_pid" -o comm=)
+                test "$(basename "$daemon_name")" = agenttermd
+                echo 'Desktop started its bundled daemon. PID, RSS (KiB), CPU (%):'
+                ps -p "$child_pid" -o pid=,rss=,%cpu=
+                break
+              fi
+            fi
+            sleep 0.2
+          done
+          test -n "$child_pid"
+          wait "$probe"
+          echo 'Desktop data directory after normal exit (KiB):'
+          du -sk "$AGENTTERM_DAEMON_DATA_DIR" | awk '{ print $1 }'
+          for attempt in {1..50}; do
+            if ! kill -0 "$child_pid" 2>/dev/null; then
+              echo 'No surviving bundled daemon after native desktop exit'
+              trap 'hdiutil detach "$mount_dir"' EXIT
+              exit 0
+            fi
+            sleep 0.2
+          done
+          ps -p "$child_pid" -o pid=,ppid=,state=,etime= || true
+          echo 'Bundled daemon survived normal desktop quit' >&2
+          exit 1
+
+      - name: Verify real macOS CLI startup and PTY cleanup
+        if: runner.os == 'macOS'
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          probe=$(mktemp -d "$RUNNER_TEMP/agentterm-cli.XXXXXX")
+          mkdir "$probe/project" "$probe/home"
+          git init --quiet "$probe/project"
+          npm install --prefix "$probe" --no-audit --no-fund --save-exact \
+            @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0
+          export PATH="$probe/node_modules/.bin:$PATH"
+          export AGENTTERM_CLI_PROBE_PROJECT="$probe/project"
+          claude --version | grep -F '2.1.358'
+          codex --version | grep -F '0.180.0'
+          # The test only launches interactive CLIs. No account or prompt is used.
+          export AGENTTERM_CLI_PROBE_HOME="$probe/home"
+          cargo test -p agentterm --lib sessions::tests::macos_real_cli_pty_start_and_stop \
+            -- --exact --ignored --nocapture | tee "$probe/pty-result.log"
+          grep -Fq 'claude: real PTY startup' "$probe/pty-result.log"
+          grep -Fq 'codex: real PTY startup' "$probe/pty-result.log"
 
       - name: Package Windows desktop npm artifact
         if: runner.os == 'Windows'
         run: node scripts/package-npm.mjs target/release/agentterm.exe target/release/agenttermd.exe dist-npm
+
+      - name: Verify mobile HTTPS in Windows npm package
+        if: runner.os == 'Windows'
+        shell: bash
+        run: python scripts/check-mobile-https.py dist-npm/agentterm/vendor/agenttermd.exe dist-npm/agentterm/vendor/mobile-assets --bundled
 
       - name: Upload npm desktop package
         if: runner.os == 'Windows'
@@ -96,11 +424,11 @@ jobs:
           retention-days: 7
 
   tui:
-    if: ${{ inputs.include_tui }}
+    if: ${{ inputs.include_tui && (vars.PAUSE_MACOS_QUALITY != 'true' || inputs.platform != 'macos') }}
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(inputs.platform == 'windows' && '["windows-latest"]' || inputs.platform == 'macos' && '["macos-latest"]' || '["macos-latest","windows-latest"]') }}
+        platform: ${{ fromJSON((vars.PAUSE_MACOS_QUALITY == 'true' || inputs.platform == 'windows') && '["windows-latest"]' || inputs.platform == 'macos' && '["macos-latest"]' || '["macos-latest","windows-latest"]') }}
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 20
     steps:
