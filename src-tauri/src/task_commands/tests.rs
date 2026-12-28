@@ -108,6 +108,28 @@ fn create_task_saves_plan_and_refuses_another_task() {
     );
 }
 #[test]
+fn external_turn_send_requires_a_free_dispatch_slot() {
+    let (_workdir, state, projects, project) = configured();
+    assert_eq!(state.with_free_dispatch_slot(|| Ok(1)).unwrap(), 1);
+    state.claim(&projects, "active", &project).unwrap();
+    assert!(
+        state
+            .with_free_dispatch_slot::<()>(|| panic!("occupied"))
+            .is_err()
+    );
+
+    let (_workdir, state, projects, project) = configured();
+    state
+        .enqueue(&projects, "queued", &project, "request-1", "queued")
+        .unwrap();
+    assert!(
+        state
+            .with_free_dispatch_slot::<()>(|| panic!("queued"))
+            .is_err()
+    );
+}
+
+#[test]
 fn queued_plan_attach_allows_explicit_promotion_without_starting_cli() {
     let (_workdir, state, projects, project) = configured();
     let task_id = "queued-task";
