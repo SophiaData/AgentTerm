@@ -1,3 +1,5 @@
+param([switch] $DataOnly)
+
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
@@ -95,6 +97,35 @@ function Open-QueryEvidence($window) {
   Invoke-Button (Wait-Button $label '查看内容' 30)
 }
 
+function Test-DataWorkbench($window) {
+  Invoke-Button (Wait-Button $window '看板：多 Worktree 看板' 30)
+  Wait-Text $window '任务工作台' 30
+  $deadline = (Get-Date).AddSeconds(30)
+  do {
+    if (Find-Button $window '保存任务计划' $false) { break }
+    $initialize = Find-Button $window '启用任务记录' $false
+    if ($initialize -and -not (Test-Path -LiteralPath (Join-Path $data 'agentterm-main-task-ledger.log'))) {
+      Invoke-Button $initialize
+    }
+    Start-Sleep -Milliseconds 500
+  } while ((Get-Date) -lt $deadline)
+  if (-not (Test-Path -LiteralPath (Join-Path $data 'agentterm-main-task-ledger.log'))) { throw 'Task ledger initialization did not produce the ledger file' }
+  [void] (Wait-Button $window '保存任务计划' 30)
+  Write-Output 'Windows data task plan form is ready'
+  Set-FormText $window '任务目标' 'Verify read-only query evidence'
+  Set-FormText $window '工作范围' 'Constant expression through isolated local gateway'
+  Invoke-Button (Wait-Button $window '保存任务计划' 30)
+  [void] (Wait-Button $window '生成只读排障草稿' 30)
+  Write-Output 'Windows read-only task card is ready'
+  Set-FormText $window '查询范围' 'Constant expression'
+  Set-FormText $window '只读 SQL' 'SELECT 1'
+  Invoke-Button (Wait-Button $window '执行只读查询' 30)
+  Wait-Text $window '查询记录已保存。请打开任务产物查看状态和作业号。' 45
+  Open-QueryEvidence $window
+  Invoke-Button (Wait-Button $window '刷新查询结果' 30)
+  Wait-Text $window '已按原作业号核对结果，请查看任务产物。' 45
+}
+
 function Assert-TerminalFocus($desktop) {
   if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) { throw 'AgentTerm is not the foreground window' }
   $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
@@ -156,7 +187,7 @@ $exe = $env:AGENTTERM_NATIVE_ACCEPTANCE_EXE
 $data = $env:AGENTTERM_DAEMON_DATA_DIR
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'This probe requires an isolated GitHub-hosted runner' }
 if (-not $exe -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Run with the installed AgentTerm executable' }
-if (-not $data -or -not (Test-Path -LiteralPath (Join-Path $data 'project/reference-sample.md'))) { throw 'Run through the isolated Python fixture' }
+if (-not $data -or -not (Test-Path -LiteralPath (Join-Path $data 'agentterm-projects.json'))) { throw 'Run through the isolated Python fixture' }
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -168,6 +199,11 @@ public static class ProbeWindow {
 $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
 try {
   $window = Wait-DesktopWindow $desktop
+  if ($DataOnly) {
+    Test-DataWorkbench $window
+    Close-Desktop $desktop
+    return
+  }
   Invoke-Button (Wait-Button $window 'Claude Code' 45 $true)
   Write-Host 'AgentTerm CLI launcher invoked'
   Invoke-Button (Wait-Button $window '文件' 45)
@@ -236,41 +272,6 @@ try {
   [void] (Wait-SessionTabs $window 1)
   Send-SessionProbe $desktop $window 'session-a-resumed'
   Write-Output 'Windows installed desktop resumed the original Claude conversation after app exit'
-
-  $files = Find-Button $window '收起文件面板' $false
-  if ($files) { Invoke-Button $files }
-  Invoke-Button (Wait-Button $window '看板：多 Worktree 看板' 30)
-  Wait-Text $window '任务工作台' 30
-  $deadline = (Get-Date).AddSeconds(30)
-  do {
-    $initialize = Find-Button $window '启用任务记录' $false
-    if ($initialize) {
-      Invoke-Button $initialize
-      Write-Output 'Windows data task ledger initialization invoked'
-      $ledgerDeadline = (Get-Date).AddSeconds(15)
-      while (-not (Test-Path -LiteralPath (Join-Path $data 'agentterm-main-task-ledger.log'))) {
-        if ((Get-Date) -ge $ledgerDeadline) { throw 'Task ledger initialization did not produce the ledger file' }
-        Start-Sleep -Milliseconds 250
-      }
-      break
-    }
-    if (Find-Button $window '保存任务计划' $false) { break }
-    Start-Sleep -Milliseconds 250
-  } while ((Get-Date) -lt $deadline)
-  [void] (Wait-Button $window '保存任务计划' 30)
-  Write-Output 'Windows data task plan form is ready'
-  Set-FormText $window '任务目标' 'Verify read-only query evidence'
-  Set-FormText $window '工作范围' 'Constant expression through isolated local gateway'
-  Invoke-Button (Wait-Button $window '保存任务计划' 30)
-  [void] (Wait-Button $window '生成只读排障草稿' 30)
-  Write-Output 'Windows read-only task card is ready'
-  Set-FormText $window '查询范围' 'Constant expression'
-  Set-FormText $window '只读 SQL' 'SELECT 1'
-  Invoke-Button (Wait-Button $window '执行只读查询' 30)
-  Wait-Text $window '查询记录已保存。请打开任务产物查看状态和作业号。' 45
-  Open-QueryEvidence $window
-  Invoke-Button (Wait-Button $window '刷新查询结果' 30)
-  Wait-Text $window '已按原作业号核对结果，请查看任务产物。' 45
   Close-Desktop $desktop
 } finally {
   if (-not $desktop.HasExited) {

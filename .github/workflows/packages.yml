@@ -214,6 +214,12 @@ jobs:
             }
           }
 
+      - name: Verify installed Windows data workbench
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 7
+        run: python scripts/check-native-codex.py --desktop-data
+
       - name: Verify installed Windows native project-file reference
         if: runner.os == 'Windows'
         shell: pwsh
