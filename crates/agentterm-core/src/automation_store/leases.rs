@@ -394,7 +394,7 @@ impl SqliteBoardRepository {
             let mut statement = tx.prepare(
                 "SELECT run.id, run.issue_id, wt.id, cp.checkpoint_id
                  FROM workflow_runs run
-                 JOIN tasks t ON t.id = run.task_id AND t.status = 'InReview' AND t.human_approved = 0
+                 JOIN tasks t ON t.id = run.task_id AND t.human_approved = 0
                  JOIN worktrees wt ON wt.id = run.worktree_id AND wt.task_id = t.id AND wt.archived = 0
                  JOIN worktree_lease_epochs e ON e.worktree_id = wt.id AND e.last_epoch > 0
                  JOIN thread_checkpoints cp ON cp.run_id = run.id AND cp.loop_index = run.current_loop
@@ -402,6 +402,10 @@ impl SqliteBoardRepository {
                  JOIN checkpoint_verifications v ON v.checkpoint_id = cp.checkpoint_id
                      AND v.checker_version = 'git-checkpoint-v1'
                  WHERE run.status = 'WAITING_APPROVAL' AND run.pause_reason = 'REVIEW_APPROVED_AWAITING_HUMAN'
+                   AND (t.status = 'InReview' OR (t.status IN ('InProgress', 'Blocked') AND EXISTS (
+                       SELECT 1 FROM workflow_parallel_groups g
+                       WHERE g.task_id = t.id AND g.released_at IS NULL
+                         AND run.id IN (g.first_run_id, g.second_run_id))))
                    AND wt.writer_lease_id IS NULL AND t.writer_lease_id IS NULL
                    AND NOT EXISTS (SELECT 1 FROM worktree_leases l WHERE l.run_id = run.id OR l.worktree_id = wt.id)
                    AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.worktree_id = wt.id AND a.status = 'Running')

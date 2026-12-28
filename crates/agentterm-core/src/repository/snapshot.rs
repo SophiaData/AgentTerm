@@ -7,9 +7,10 @@ use std::io::Write;
 use std::path::Path;
 
 use super::{
-    AttemptRecord, BoardRepository, BoardSnapshot, BoardStatus, BoardTask, ParallelWorkflowGroupView,
-    RepositoryError, ReviewComment, SCHEMA_VERSION, SqliteBoardRepository, TaskEvent, TaskPriority,
-    WorktreeRecord, parse_attempt_status, parse_role,
+    AttemptRecord, BoardRepository, BoardSnapshot, BoardStatus, BoardTask,
+    ParallelWorkflowGroupView, RepositoryError, ReviewComment, SCHEMA_VERSION,
+    SqliteBoardRepository, TaskEvent, TaskPriority, WorktreeRecord, parse_attempt_status,
+    parse_role,
 };
 
 impl BoardRepository for SqliteBoardRepository {

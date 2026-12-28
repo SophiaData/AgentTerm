@@ -258,6 +258,55 @@ fn parallel_retry_after_reopen_cannot_replace_or_restart_a_partition() {
 }
 
 #[test]
+fn parallel_recovery_preserves_one_delivery_and_never_replays_its_sibling() {
+    use crate::automation::ReviewDecision;
+
+    let fixture = Fixture::new("parallel-recovery");
+    attach_second_worktree(&fixture);
+    let repo = &fixture.repository;
+    let request = parallel_request();
+    let group = repo
+        .dispatch_parallel_workflow(&request, 1, "daemon", 1_000)
+        .unwrap();
+    let [first, second] = &group.runs;
+    let lease = group.leases[0].as_ref().unwrap();
+    let coder = fixture.coder(&first.id, lease.lease_epoch, "a", 1_100);
+    let epoch = coder.lease.lease_epoch;
+    repo.record_project_check(&first.id, epoch, "commit-a", 0, 1_120)
+        .unwrap();
+    repo.record_checkpoint_verification(&first.id, epoch, "commit-a", 1_140)
+        .unwrap();
+    let review = fixture.review(&first.id, epoch, ReviewDecision::Approve, 1_200);
+    let human = review.lease;
+    repo.release_worktree_lease_if_present(&human.worktree_id, &first.id, human.lease_epoch)
+        .unwrap();
+    let reopened = SqliteBoardRepository::open(repo.path()).unwrap();
+    reopened
+        .recover_orphan_leases("new", 1_250, |_, _| panic!("no child"))
+        .unwrap();
+    let retry = reopened
+        .dispatch_parallel_workflow(&request, 1, "new", 1_260)
+        .unwrap();
+    assert!(!retry.created);
+    assert_eq!(retry.runs[0].status, WorkflowRunStatus::WaitingApproval);
+    assert_eq!(retry.runs[1].status, WorkflowRunStatus::Interrupted);
+    let recovered = retry.leases[0].as_ref().unwrap();
+    assert_eq!(recovered.owner_role, LeaseOwnerRole::Human);
+    assert!(recovered.lease_epoch > human.lease_epoch);
+    assert!(retry.leases[1].is_none());
+    assert!(reopened.dispatch_workflow(&capped_dispatch("other", 1_270)).is_err());
+    assert!(reopened.pending_parallel_delivery("task-1").unwrap().is_none());
+    assert_eq!(retry.runs[1].id, second.id);
+    reopened
+        .pause_workflow(&first.id, recovered.lease_epoch, "operator", 1_280)
+        .unwrap();
+    reopened
+        .abandon_parallel_workflow("group-1", "task-1", 1_290)
+        .unwrap();
+    assert_eq!(reopened.workflow_dispatch_counts("other").unwrap(), (0, false));
+}
+
+#[test]
 fn parallel_delivery_requires_both_verified_heads_and_releases_both_leases_atomically() {
     use crate::automation::ReviewDecision;
 
@@ -296,6 +345,14 @@ fn parallel_delivery_requires_both_verified_heads_and_releases_both_leases_atomi
             .is_err()
     );
     approve(&second.id, "b");
+    repo.recover_orphan_leases("restarted", 1_250, |_, _| panic!("no child"))
+        .unwrap();
+    let recovered = repo.list_bot_comms(&BotCommsQuery::default()).unwrap();
+    assert_eq!(recovered.leases.len(), 2);
+    for lease in recovered.leases {
+        assert_eq!(lease.owner_role, LeaseOwnerRole::Human);
+        assert_eq!(lease.daemon_instance_id, "restarted");
+    }
     let pair = repo.pending_parallel_delivery("task-1").unwrap().unwrap();
     assert_eq!(pair[0].run_id, first.id);
     assert_eq!(pair[1].run_id, second.id);
