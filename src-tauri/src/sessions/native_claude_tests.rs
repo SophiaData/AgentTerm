@@ -134,6 +134,8 @@ fn run_interactive_claude(
     });
     let result = (|| {
         let mut output = String::new();
+        let mut screen = String::new();
+        let mut ansi = 0;
         let mut answers_sent = 0;
         let mut wait_for = |writer: &mut dyn std::io::Write,
                             markers: &[&str]|
@@ -141,7 +143,10 @@ fn run_interactive_claude(
             let deadline = Instant::now() + Duration::from_secs(35);
             while Instant::now() < deadline {
                 match receive.recv_timeout(Duration::from_millis(100)) {
-                    Ok(text) => output.push_str(&text),
+                    Ok(text) => {
+                        output.push_str(&text);
+                        append_terminal_text(&mut screen, &mut ansi, &text);
+                    }
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
@@ -164,8 +169,15 @@ fn run_interactive_claude(
                     }
                 }
                 for marker in markers {
-                    if output.contains(marker) {
+                    if screen.contains(marker) {
+                        if *marker == "enter to confirm"
+                            && !(screen.contains("Trust this folder?")
+                                && screen.contains("No, exit"))
+                        {
+                            continue;
+                        }
                         output.clear();
+                        screen.clear();
                         return Ok((*marker).into());
                     }
                 }
@@ -191,7 +203,7 @@ fn run_interactive_claude(
                 "help",
             ]
             .into_iter()
-            .filter(|marker| output.contains(marker))
+            .filter(|marker| screen.contains(marker))
             .collect();
             Err(format!(
                 "Claude PTY did not reach {markers:?}. Output bytes: {}, terminal replies: {answers_sent}, screen markers: {markers_seen:?}",
@@ -201,24 +213,28 @@ fn run_interactive_claude(
         let ready = wait_for(
             pty.writer.as_mut(),
             &[
-                "Yes, I trust",
-                "Yes, I trust this folder",
+                "enter to confirm",
                 "bypass permissions",
                 "for shortcuts",
                 "for help",
+                "? for",
+                "Try \"",
             ],
         )?;
-        if ready.starts_with("Yes, I trust") {
+        if ready == "enter to confirm" {
             // This directory is a synthetic test fixture with no user files.
-            // Select the first explicit trust choice even if the menu opened on No.
+            // The pinned CLI opens directory trust on No, followed by Yes.
             pty.writer
-                .write_all(b"\x1b[A")
+                .write_all(b"\x1b[B")
                 .map_err(|error| error.to_string())?;
             std::thread::sleep(Duration::from_millis(120));
             pty.writer
                 .write_all(b"\r")
                 .map_err(|error| error.to_string())?;
-            wait_for(pty.writer.as_mut(), &["for shortcuts", "for help"])?;
+            wait_for(
+                pty.writer.as_mut(),
+                &["for shortcuts", "for help", "? for", "Try \""],
+            )?;
         } else if ready == "bypass permissions" {
             return Err("Unexpected Claude permission policy".into());
         }
@@ -275,6 +291,25 @@ fn run_interactive_claude(
         return Err("Claude PTY process did not stop".into());
     }
     result
+}
+
+fn append_terminal_text(screen: &mut String, escape: &mut u8, chunk: &str) {
+    for character in chunk.chars() {
+        *escape = match (*escape, character) {
+            (0, '\x1b') => 1,
+            (1, '[') => 2,
+            (1, ']') => 3,
+            (2, '\x40'..='\x7e') | (3, '\x07') | (4, '\\') | (1, _) => 0,
+            (3, '\x1b') => 4,
+            (0, printable) => {
+                if !printable.is_control() {
+                    screen.push(printable);
+                }
+                0
+            }
+            (state, _) => state,
+        };
+    }
 }
 
 fn run_claude(

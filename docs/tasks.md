@@ -11,7 +11,7 @@
 
 ## 当前状态
 
-项目文件和任务卡已加入图片、Markdown 和 PDF 预览。提交 `0dcdf2f` 的 Chromium 回归已验证构建产物中的 PDF worker、真实页渲染、翻页和关闭清理。原生 Windows/macOS 预览及启动页入口以[本轮交接](handoffs/complete-agentterm-20261225.md#12-28--代码与产物预览)为准。
+项目文件和任务卡已加入图片、Markdown 和 PDF 预览。Windows 便携版 `286551e` 从启动页打开项目文件面板，回读 Markdown 正文、PDF 第 1→2→1 页和关闭后的文件列表。构建产物的 Chromium 回归核对页面像素与 worker 退出。macOS 同版通过原生窗口与双 CLI 启停，包内 WKWebView 分页的作业证据见[本轮交接](handoffs/complete-agentterm-20261225.md#12-28--代码与产物预览)。
 
 候选 `c25d865` 的质量门 run `52167722580` 四项通过，双平台打包 run `52168454779` 的 Windows NSIS/npm、macOS ARM64 DMG 和两端 TUI 产物通过。同一候选完成真实 Claude Coder → Codex Reviewer 接力、脚本验收、`git-checkpoint-v1` 独立复核和人工终审。运行 `run-37babf2a61473501-1a2b948362f` 最终 `DONE`，任务 `accept-task-c25d865-001` 为 `Done` 且 `humanApproved=true`。
 
@@ -91,7 +91,7 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 
 ## 唯一下一项
 
-修复 ACP 长会话后台接收流式输出时的虚拟窗口，并验证恢复到对话时的视口与输入状态。代码范围和验收证据见 [任务交接](handoffs/task-42.md)。真实桌面渲染采样和原生窗口交互仍待验证。
+收口 Claude 交互式 PTY 接续和 macOS 包内 PDF 实绘，随后以同一候选复跑真实任务闭环。完整验收还需要双平台的运行资源预算、跨设备审批及发布者签名。Windows 候选签名检查返回 `NotSigned`，GitHub 仓库暂未配置发布签名项或环境。当前证据见[完整目标交接](handoffs/complete-agentterm-20261225.md)、[签名条件](release-signing.md)。
 
 ## 历史入口
 
