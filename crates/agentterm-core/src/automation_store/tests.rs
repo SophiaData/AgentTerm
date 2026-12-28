@@ -2498,7 +2498,8 @@ fn dependency_gate_checks_queue_and_dispatch_and_preserves_active_dependency() {
             )
             .unwrap();
     }
-    assert_eq!(repo.enqueue_workflow(&dispatch).unwrap().len(), 1);
+    let queue = repo.enqueue_workflow(&dispatch).unwrap();
+    assert_eq!(queue.len(), 1);
     assert!(
         repo.update_task_assignment("task-1", "project-1", TaskPriority::Normal, None, Some(&[]))
             .is_err()
@@ -2510,7 +2511,11 @@ fn dependency_gate_checks_queue_and_dispatch_and_preserves_active_dependency() {
                 .is_err()
         );
     }
-    assert!(repo.promote_workflow(&dispatch, 1).unwrap().created);
+    assert!(
+        repo.promote_workflow(&dispatch, 1, queue[0].sequence)
+            .unwrap()
+            .created
+    );
     assert!(repo.workflow_queue().unwrap().is_empty());
 }
 
