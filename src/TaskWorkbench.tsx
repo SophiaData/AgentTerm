@@ -28,6 +28,7 @@ import {
 import { TaskCard } from "./TaskCard";
 import { QueueList } from "./QueueList";
 import { PlanForm } from "./PlanForm";
+import type { ModelingInput } from "./ModelingDraftForm";
 
 export { TaskCard, QueueList, PlanForm };
 
@@ -296,6 +297,30 @@ export default function TaskWorkbench({
           "reference_task_artifact",
           { ...ticket(), relativePath, label },
           "文件版本已保存，可以查看内容。",
+        ),
+      onCreateDataPack: (
+        kind: "readonly_diagnostic" | "modeling",
+        modeling?: ModelingInput,
+      ) =>
+        void act(
+          "create_data_workflow_pack",
+          { ...ticket(), pack: { kind, modeling } },
+          kind === "modeling"
+            ? "建模设计、字段、调度和 SQL 草稿已生成并登记为任务产物。"
+            : "只读排障说明、SQL 和证据模板已生成并登记为任务产物。",
+        ),
+      onRunReadonlyQuery: (query: {
+        engine: string;
+        scope: string;
+        sql: string;
+      }) =>
+        void act(
+          "run_readonly_data_query",
+          {
+            ...ticket(),
+            query,
+          },
+          "查询记录已保存。请打开任务产物查看状态和作业号。",
         ),
       onPreview: (id: string) => void showPreview(id),
       onCancel: () =>

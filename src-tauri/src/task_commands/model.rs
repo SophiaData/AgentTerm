@@ -66,3 +66,10 @@ pub struct PlanInput {
     /// Existing directory relative to the registered project, "." allowed.
     pub output_dir: String,
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DataWorkflowPackInput {
+    pub kind: String,
+    pub modeling: Option<super::modeling::ModelingInput>,
+}
