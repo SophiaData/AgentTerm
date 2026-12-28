@@ -5,6 +5,8 @@ import type { WorktreeReviewRequest } from "../worktree/types";
 import type {
   BotCommPolicy,
   BotCommsSnapshot,
+  ParallelWorkflowAssignment,
+  ReviewedDelivery,
   WorkflowDispatchResult,
   QueuedWorkflow,
   WorkflowRun,
@@ -405,7 +407,7 @@ export function useWorkflowWorkspace({
     );
   }, [selectedWorktreeId, worktrees]);
 
-  function openWorktree(worktree: WorktreeRecord) {
+  function openWorktree(worktree: WorktreeRecord, runId?: string) {
     if (!selectedTask) return;
     const run =
       automation?.runs.find(
@@ -423,12 +425,83 @@ export function useWorkflowWorkspace({
       worktreeId: worktree.id,
       path: worktree.path,
       branch: worktree.branch,
-      runId: run?.id,
+      runId: runId ?? run?.id,
     });
   }
 
+  const parallelBusyRef = useRef(false);
+  async function mutateParallel(
+    command: string,
+    args: Record<string, unknown>,
+    success: string,
+  ) {
+    if (busy || parallelBusyRef.current) return;
+    parallelBusyRef.current = true;
+    setBusy(true);
+    setError(null);
+    setFeedback(null);
+    let failure: string | null = null;
+    try {
+      await invoke(command, args);
+      if (guard.active) setFeedback(success);
+    } catch (cause) {
+      failure = errorText(cause);
+    } finally {
+      // Admission and worker startup are separate; refresh even if startup
+      // failed, so the occupied group remains visible and recoverable.
+      if (guard.active) {
+        await load(true);
+        if (failure) setError(failure);
+        setBusy(false);
+      }
+      parallelBusyRef.current = false;
+    }
+  }
+
+  async function dispatchParallelWorkflow(
+    groupId: string,
+    assignments: [ParallelWorkflowAssignment, ParallelWorkflowAssignment],
+  ) {
+    if (!selectedTask) return;
+    await mutateParallel(
+      "workflow_parallel_dispatch",
+      { dispatch: { groupId, taskId: selectedTask.id, assignments } },
+      "已请求并行派发，请核对两项运行状态。",
+    );
+  }
+
+  async function finalizeParallelWorkflow(deliveries: ReviewedDelivery[]) {
+    if (!selectedTask) return;
+    await mutateParallel(
+      "board_human_finalize",
+      { taskId: selectedTask.id, reviewedDeliveries: deliveries },
+      "两项终审均已放行。",
+    );
+  }
+
+  async function abandonParallelWorkflow(groupId: string) {
+    if (!selectedTask || !snapshot) return;
+    await mutateParallel(
+      "workflow_parallel_abandon",
+      { taskId: selectedTask.id, groupId, expectedRevision: snapshot.revision },
+      "并行组已放弃，任务进入 Blocked。",
+    );
+  }
+
+  async function pauseParallelRun(lease: WorktreeLease) {
+    await mutateParallel(
+      "workflow_pause",
+      {
+        runId: lease.runId,
+        leaseEpoch: lease.leaseEpoch,
+        reason: "OPERATOR_PAUSED_PARALLEL_RUN",
+      },
+      "已暂停分工，请核对租约状态。",
+    );
+  }
+
   async function dispatchWorkflow(enqueue = false) {
-    if (!selectedTask || busy) return;
+    if (!selectedTask || busy || parallelBusyRef.current) return;
     let verificationArgv: string[] = [];
     if (verificationCommand.trim()) {
       try {
@@ -641,6 +714,10 @@ export function useWorkflowWorkspace({
     load,
     openWorktree,
     dispatchWorkflow,
+    dispatchParallelWorkflow,
+    finalizeParallelWorkflow,
+    abandonParallelWorkflow,
+    pauseParallelRun,
     manageQueuedTask,
     togglePolicy,
     retryReleaseRetainedLease,

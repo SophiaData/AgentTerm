@@ -758,6 +758,12 @@ export default function BoardPanel({
               attempts={selectedAttempts}
               comments={selectedComments}
               events={selectedEvents}
+              parallelActive={
+                snapshot?.parallelGroups?.some(
+                  (group) =>
+                    group.taskId === selectedTask.id && !group.released,
+                ) ?? false
+              }
               busy={busy}
               mutate={mutate}
               onOpenWorktree={openSelectedWorktree}

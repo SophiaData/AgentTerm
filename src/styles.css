@@ -7372,6 +7372,50 @@ kbd {
   margin-top: 10px;
 }
 
+.workflow-parallel-fields {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  margin: 10px 0;
+}
+
+.workflow-parallel-fields fieldset {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  border: var(--at-border-width) solid var(--at-border-subtle);
+  border-radius: var(--at-radius-sm);
+  color: var(--at-text-secondary);
+}
+
+.workflow-parallel-fields label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.workflow-parallel-fields select,
+.workflow-parallel-fields textarea,
+.workflow-parallel-fields input {
+  width: 100%;
+  min-width: 0;
+  padding: 6px;
+  border: var(--at-border-width) solid var(--at-border-default);
+  border-radius: var(--at-radius-sm);
+  background: var(--at-surface-elevated);
+  color: var(--at-text-primary);
+  font: inherit;
+}
+
+.workflow-parallel p {
+  overflow-wrap: anywhere;
+}
+
+.workflow-parallel li label {
+  display: block;
+  margin-top: 8px;
+}
+
 .workflow-policy-list label {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr) auto;

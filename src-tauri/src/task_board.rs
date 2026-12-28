@@ -1,10 +1,10 @@
 use agentterm_core::automation::{
     ApprovalActionRequest, ApprovalDecisionRequest, ApprovalDecisionResult, ApprovalRequestResult,
     BotCommPolicy, BotCommPolicyUpdate, BotCommsQuery, BotCommsSnapshot, InboxSnapshot,
-    OrchestratorPlan, OrchestratorPlanRequest, QueuedWorkflow, RuntimeStatus, ThreadHandoff,
-    ThreadHandoffList, ThreadHandoffQuery, ThreadHandoffRequest, WorkflowDispatch,
-    WorkflowDispatchResult, WorkflowInterjectRequest, WorkflowInterjectResult,
-    WorkflowTransitionResult,
+    OrchestratorPlan, OrchestratorPlanRequest, ParallelWorkflowDispatch, ParallelWorkflowResult,
+    QueuedWorkflow, RuntimeStatus, ThreadHandoff, ThreadHandoffList, ThreadHandoffQuery,
+    ThreadHandoffRequest, WorkflowDispatch, WorkflowDispatchResult, WorkflowInterjectRequest,
+    WorkflowInterjectResult, WorkflowTransitionResult,
 };
 use agentterm_core::repository::{
     AttemptRecord, BoardSnapshot, BoardTask, ReviewComment, TaskAssignee, TaskEvent, TaskPriority,
@@ -35,6 +35,13 @@ pub struct ReviewerDecisionInput {
     pub task_id: String,
     pub passed: bool,
     pub summary: String,
+}
+
+#[derive(Debug, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewedDeliveryInput {
+    pub run_id: String,
+    pub commit_sha: String,
 }
 
 fn now_millis() -> u64 {
@@ -367,13 +374,53 @@ pub fn board_human_finalize(
     task_id: String,
     reviewed_run_id: Option<String>,
     reviewed_commit_sha: Option<String>,
+    reviewed_deliveries: Option<Vec<ReviewedDeliveryInput>>,
+) -> Result<BoardSnapshot, String> {
+    let mut params = serde_json::json!({
+        "taskId": task_id,
+        "reviewedRunId": reviewed_run_id,
+        "reviewedCommitSha": reviewed_commit_sha,
+    });
+    if let Some(deliveries) = reviewed_deliveries {
+        params["reviewedDeliveries"] = serde_json::json!(deliveries);
+    }
+    board_call(agentterm_core::protocol::BOARD_HUMAN_FINALIZE, params)
+}
+
+#[tauri::command(async)]
+pub fn workflow_parallel_dispatch(
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+    dispatch: ParallelWorkflowDispatch,
+) -> Result<ParallelWorkflowResult, String> {
+    let snapshot = board_call(
+        agentterm_core::protocol::BOARD_SNAPSHOT,
+        serde_json::Value::Null,
+    )?;
+    let task = snapshot
+        .tasks
+        .iter()
+        .find(|task| task.id == dispatch.task_id)
+        .ok_or_else(|| "并行工作流对应的任务不存在".to_string())?;
+    ensure_workflow_project(&projects, &task.project_id)?;
+    automation_call(
+        agentterm_core::protocol::WORKFLOW_PARALLEL_DISPATCH,
+        serde_json::json!({ "dispatch": dispatch }),
+        "WorkflowParallelDispatch",
+    )
+}
+
+#[tauri::command(async)]
+pub fn workflow_parallel_abandon(
+    task_id: String,
+    group_id: String,
+    expected_revision: u64,
 ) -> Result<BoardSnapshot, String> {
     board_call(
-        agentterm_core::protocol::BOARD_HUMAN_FINALIZE,
+        agentterm_core::protocol::WORKFLOW_PARALLEL_ABANDON,
         serde_json::json!({
             "taskId": task_id,
-            "reviewedRunId": reviewed_run_id,
-            "reviewedCommitSha": reviewed_commit_sha,
+            "groupId": group_id,
+            "expectedRevision": expected_revision,
         }),
     )
 }

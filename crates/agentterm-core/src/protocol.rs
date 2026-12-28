@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::automation::{
     ApprovalAction, ApprovalDecisionResult, ApprovalRequestResult, BotComm, BotCommPolicy,
-    BotCommsSnapshot, InboxSnapshot, OrchestratorPlan, ProviderRateLimit, QueuedWorkflow,
-    RuntimeStatus, ThreadHandoff, ThreadHandoffList, WorkflowDispatchResult,
+    BotCommsSnapshot, InboxSnapshot, OrchestratorPlan, ParallelWorkflowResult, ProviderRateLimit,
+    QueuedWorkflow, RuntimeStatus, ThreadHandoff, ThreadHandoffList, WorkflowDispatchResult,
     WorkflowInterjectResult, WorkflowTransitionResult,
 };
 use crate::model::{ApprovalRequest, ApprovalResponse, Capabilities, Host, SessionSnapshot};
@@ -36,6 +36,8 @@ pub const WORKFLOW_UPSERT: &str = "workflow/upsert";
 pub const WORKFLOW_ADVANCE: &str = "workflow/advance";
 pub const WORKFLOW_CHANGED: &str = "workflow/changed";
 pub const WORKFLOW_DISPATCH: &str = "workflow.dispatch";
+pub const WORKFLOW_PARALLEL_DISPATCH: &str = "workflow.parallel_dispatch";
+pub const WORKFLOW_PARALLEL_ABANDON: &str = "workflow.parallel_abandon";
 pub const WORKFLOW_QUEUE: &str = "workflow.queue";
 pub const WORKFLOW_ENQUEUE: &str = "workflow.enqueue";
 pub const WORKFLOW_PROMOTE: &str = "workflow.promote";
@@ -139,6 +141,7 @@ pub enum RpcResult {
     BoardExport(String),
     Workflow(WorkflowSnapshot),
     WorkflowDispatch(WorkflowDispatchResult),
+    WorkflowParallelDispatch(ParallelWorkflowResult),
     WorkflowQueue(Vec<QueuedWorkflow>),
     WorkflowInterject(WorkflowInterjectResult),
     WorkflowPaused(WorkflowTransitionResult),

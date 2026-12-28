@@ -236,6 +236,37 @@ pub struct WorkflowDispatchResult {
     pub comms: Vec<BotComm>,
 }
 
+/// Two explicitly assigned partitions of one supervised task. Each partition
+/// owns its Worktree and uses the ordinary Coder/Reviewer state machine.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ParallelWorkflowDispatch {
+    pub group_id: String,
+    pub task_id: String,
+    pub assignments: [ParallelWorkflowAssignment; 2],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ParallelWorkflowAssignment {
+    pub worktree_id: String,
+    pub instruction: String,
+    pub verification_argv: Vec<String>,
+    pub coder_cli: ManagedCli,
+    pub reviewer_cli: ManagedCli,
+    #[serde(default)]
+    pub budgets: WorkflowBudgets,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ParallelWorkflowResult {
+    pub group_id: String,
+    pub runs: [WorkflowRun; 2],
+    pub leases: [Option<WorktreeLease>; 2],
+    pub created: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadCheckpoint {

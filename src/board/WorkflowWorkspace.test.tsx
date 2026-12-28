@@ -7,6 +7,7 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WorkflowWorkspace from "./WorkflowWorkspace";
@@ -15,8 +16,9 @@ import type {
   BotCommsSnapshot,
   BotCommPolicy,
   WorktreeLease,
+  WorkflowRun,
 } from "./botCommsTypes";
-import type { BoardSnapshot } from "./types";
+import type { BoardSnapshot, ParallelWorkflowGroup } from "./types";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -150,6 +152,168 @@ afterEach(() => {
 });
 
 describe("WorkflowWorkspace", () => {
+  const secondWorktree = {
+    ...board.worktrees[0],
+    id: "worktree-2",
+    path: "E:\\Demo\\.agentterm\\wt\\two",
+    branch: "agentterm/task-1-two",
+  };
+
+  it("requires two distinct worktrees and forwards each assignment", async () => {
+    const original = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation((command, args) =>
+      command === "board_snapshot"
+        ? Promise.resolve({
+            ...board,
+            worktrees: [...board.worktrees, secondWorktree],
+          })
+        : original?.(command, args),
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    const first = within(await screen.findByRole("group", { name: "分工 1" }));
+    const second = within(screen.getByRole("group", { name: "分工 2" }));
+    for (const [index, fields] of [first, second].entries()) {
+      fireEvent.change(fields.getByLabelText("Worktree"), {
+        target: { value: "worktree-1" },
+      });
+      fireEvent.change(fields.getByLabelText("任务指令"), {
+        target: { value: "scope " + index },
+      });
+      fireEvent.change(fields.getByLabelText(/验收命令/), {
+        target: { value: JSON.stringify(["check", String(index)]) },
+      });
+    }
+    const dispatch = screen.getByRole("button", {
+      name: "派发两项并行分工",
+    }) as HTMLButtonElement;
+    expect(dispatch.disabled).toBe(true);
+    fireEvent.change(second.getByLabelText("Worktree"), {
+      target: { value: "worktree-2" },
+    });
+    expect(dispatch.disabled).toBe(false);
+    fireEvent.click(dispatch);
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("workflow_parallel_dispatch", {
+        dispatch: {
+          taskId: "task-1",
+          groupId: expect.any(String),
+          assignments: [0, 1].map((index) => ({
+            worktreeId: "worktree-" + (index + 1),
+            instruction: "scope " + index,
+            verificationArgv: ["check", String(index)],
+            coderCli: "claude",
+            reviewerCli: "codex",
+            budgets: { maxLoops: 3 },
+          })),
+        },
+      }),
+    );
+  });
+
+  it("restores both runs outside the recent window and requires both reviewed commits", async () => {
+    const original = mocks.invoke.getMockImplementation();
+    const commitShas = ["a".repeat(40), "b".repeat(40)];
+    const waiting: WorkflowRun = {
+      ...automation.runs[0],
+      status: "WAITING_APPROVAL",
+      pauseReason: "REVIEW_APPROVED_AWAITING_HUMAN",
+    };
+    const runs: ParallelWorkflowGroup["runs"] = [
+      waiting,
+      { ...waiting, id: "run-2", worktreeId: secondWorktree.id },
+    ];
+    mocks.invoke.mockImplementation((command, args) => {
+      if (command === "bot_comms_list" && !args?.query?.runId) {
+        return Promise.resolve({
+          ...automation,
+          runs: [],
+          leases: runs.map((run) => ({
+            ...windowLease(run.id, run.worktreeId!),
+            ownerRole: "HUMAN",
+            childPid: null,
+            childStartTs: null,
+          })),
+        });
+      }
+      if (command === "board_snapshot") {
+        return Promise.resolve({
+          ...board,
+          worktrees: [...board.worktrees, secondWorktree],
+          parallelGroups: [
+            { groupId: "group-1", taskId: "task-1", released: false, runs },
+          ],
+          taskEvents: runs.flatMap((run, index) => {
+            const event = {
+              taskId: run.taskId,
+              worktreeId: run.worktreeId,
+              attemptId: null,
+            };
+            const evidence = { runId: run.id, commitSha: commitShas[index] };
+            return [
+              {
+                ...event,
+                id: 2 * index + 1,
+                kind: "ProjectVerification",
+                createdAt: 1,
+                payload: JSON.stringify({
+                  ...evidence,
+                  exitCode: 0,
+                  passed: true,
+                }),
+              },
+              {
+                ...event,
+                id: 2 * index + 2,
+                kind: "ManagedReviewerApproved",
+                createdAt: 2,
+                payload: JSON.stringify({
+                  ...evidence,
+                  checkerVersion: "git-checkpoint-v1",
+                  scriptRequired: true,
+                }),
+              },
+            ];
+          }),
+        });
+      }
+      return original?.(command, args);
+    });
+    const open = vi.fn();
+    render(<WorkflowWorkspace onOpenWorktreeReview={open} />);
+    expect(await screen.findByText(commitShas[0])).toBeTruthy();
+    expect(screen.getByText(commitShas[1])).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: "查看分工 2 复核分支" }),
+    );
+    expect(open).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: "run-2",
+        worktreeId: secondWorktree.id,
+      }),
+    );
+    const finalize = screen.getByRole("button", {
+      name: "双项人工终审放行",
+    }) as HTMLButtonElement;
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "已核对分工 1 的提交与验收" }),
+    );
+    expect(finalize.disabled).toBe(true);
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "已核对分工 2 的提交与验收" }),
+    );
+    expect(finalize.disabled).toBe(false);
+    fireEvent.click(finalize);
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("board_human_finalize", {
+        taskId: "task-1",
+        reviewedDeliveries: runs.map((run, index) => ({
+          runId: run.id,
+          commitSha: commitShas[index],
+        })),
+      }),
+    );
+  });
+
   it("edits real communication policy and dispatches with max_loops", async () => {
     render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
 

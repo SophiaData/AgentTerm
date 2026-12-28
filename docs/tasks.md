@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新于 2026-12-28。候选 PR #177 已冻结，后续能力按独立分支、PR 和 GitHub Actions 验收推进。当前任务为[移动审批与远程运行](handoffs/task-remote-approval-20261228.md)。
+> 更新于 2026-12-28。候选 PR #177 已冻结，后续能力按独立分支、PR 和 GitHub Actions 验收推进。当前任务为[并行组和原生桌面验收](handoffs/task-parallel-worktrees-20261228.md)。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -83,7 +83,7 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 
 ## 唯一下一项
 
-验证 HTTPS 配对、移动审批回执、远程一次性启动及断连核实，通过后合入 main。macOS 测试暂停，双平台验收仍待补齐。
+验证并行组的两项分工、恢复、双 SHA 放行和 Windows 原生桌面。macOS 测试暂停，签名与公证仍待验。
 
 ## 历史入口
 
@@ -103,5 +103,5 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 8. **CLI 接管、真实交互与恢复**。对应 [PR #185](https://github.com/SophiaData/AgentTerm/pull/185)，已合入 main（0610efa）。[Windows Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52318601886) 验证 Codex 原生追加指令与重启续接、Claude PTY 续接。已登录 CLI 的输入、审批及 macOS 验收待补。
 9. **文件与图片/PDF/Markdown 产物预览**。对应 [PR #186](https://github.com/SophiaData/AgentTerm/pull/186)，已合入 main（06c1a3a）。[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52319974141) 验证 Windows 回归、打包前端 PDF 分页和 worker 清理。macOS 及原生安装验证待补。
 10. **看板优先级、负责人和任务依赖**。对应 [PR #187](https://github.com/SophiaData/AgentTerm/pull/187)，已合入 main（78a7c84）。[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52323872377) 验证迁移、编辑、循环及跨项目拒绝，以及入队和派发的前置门禁。
-11. **移动审批、远程运行和外部授权回执**。基线为 main（78a7c84）。移动审批与远程运行使用独立 HTTPS 入口，配对可撤销。远程授权绑定队首和 SHA，重复启动被拒绝。待 Actions 验收。
-12. **Windows/macOS 原生验收、签名/公证和并行组交付**。基线为任务 11 head。完成条件是双端资源/退出、真实双 CLI 并行汇总、签名和公证达到 PRD 发布条件。状态为待开始。
+11. **移动审批、远程运行和外部授权回执**。对应 [PR #188](https://github.com/SophiaData/AgentTerm/pull/188)，已合入 main（3fc59cf）。[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52326183948) 验证双进程 HTTPS、移动审批回执、一次性启动、撤销及断连核实。实际移动设备、外部业务回执及 macOS 待验。
+12. **Windows/macOS 原生验收、签名/公证和并行组交付**。基线为 main（3fc59cf）。两个独立 Worktree 原子准入、重启恢复、终审双 SHA。待 Actions 和 Windows 打包验收，macOS 暂缓，签名与公证缺少配置。

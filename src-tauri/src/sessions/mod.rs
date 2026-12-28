@@ -2364,6 +2364,97 @@ mod tests {
         assert_eq!(child.kill_calls, 1);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires the isolated macOS package job with both real CLIs installed"]
+    fn macos_real_cli_pty_start_and_stop() {
+        use std::sync::mpsc;
+        use std::time::Instant;
+
+        let project = PathBuf::from(std::env::var_os("AGENTTERM_CLI_PROBE_PROJECT").unwrap());
+        let probe_home = std::env::var("AGENTTERM_CLI_PROBE_HOME").unwrap();
+        let env = [
+            ("HOME".to_string(), probe_home.clone()),
+            (
+                "CLAUDE_CONFIG_DIR".to_string(),
+                format!("{probe_home}/.claude"),
+            ),
+            ("CODEX_HOME".to_string(), format!("{probe_home}/.codex")),
+        ];
+        let dirs = super::candidate_search_dirs();
+        for tool in ["claude", "codex"] {
+            let super::ResolveResult::Found(binary) = super::resolve_binary(&[tool], &dirs) else {
+                panic!("{tool}: missing CLI");
+            };
+            let (_, args) = super::build_tool_launch_args(tool, vec![], None, false).unwrap();
+            let mut pty = super::spawn_pty(&binary, &project, 30, 100, &args, &env).unwrap();
+            let pgid = pty.master.process_group_leader().expect("PTY process group");
+            assert_eq!(pty.child.process_id(), Some(pgid as u32));
+            let (send, receive) = mpsc::sync_channel(1);
+            let mut reader = pty.reader;
+            let drain = std::thread::spawn(move || {
+                let mut data = [0; 4096];
+                let mut total = 0;
+                while let Ok(n) = reader.read(&mut data) {
+                    if n == 0 {
+                        break;
+                    }
+                    total += n;
+                    if total >= 128 {
+                        let _ = send.try_send(());
+                    }
+                }
+            });
+            let start = Instant::now();
+            let output = receive.recv_timeout(Duration::from_secs(20)).is_ok();
+            let running = pty.child.try_wait().unwrap().is_none();
+            let elapsed = start.elapsed().as_millis();
+            let resources = std::process::Command::new("/bin/ps")
+                .args(["-axo", "pgid=,rss=,%cpu="])
+                .output();
+            super::terminate_child(pty.child.as_mut()).unwrap();
+            super::kill_process_group(Some(pgid));
+            pty.child.wait().unwrap();
+            drop(pty.writer);
+            drop(pty.master);
+            for _ in 0..100 {
+                if drain.is_finished() && unsafe { libc::kill(-pgid, 0) } != 0 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(drain.is_finished(), "{tool}: PTY output still open");
+            drain.join().unwrap();
+            assert_eq!(
+                unsafe { libc::kill(-pgid, 0) },
+                -1,
+                "{tool}: group survived"
+            );
+            assert!(output && running, "{tool}: no live interactive CLI output");
+            let resources = resources.unwrap();
+            assert!(resources.status.success(), "{tool}: resource sample failed");
+            let listing = String::from_utf8_lossy(&resources.stdout);
+            let mut count = 0;
+            let mut rss = 0u64;
+            let mut cpu = 0f64;
+            for line in listing.lines() {
+                let mut fields = line.split_whitespace();
+                if fields.next().and_then(|value| value.parse::<i32>().ok()) != Some(pgid) {
+                    continue;
+                }
+                count += 1;
+                rss += fields.next().unwrap().parse::<u64>().unwrap();
+                cpu += fields.next().unwrap().parse::<f64>().unwrap();
+            }
+            assert!(
+                count > 0,
+                "{tool}: process group missing from resource sample"
+            );
+            println!("{tool}: process group count={count}, RSS KiB={rss}, CPU %={cpu}");
+            println!("{tool}: real PTY startup in {elapsed} ms, process group stopped");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn kill_process_group_terminates_the_whole_tree() {
