@@ -174,3 +174,9 @@
 
 - GitHub Actions 新增隔离 Git 任务。真实 Claude Coder 调用 Write，真实 Codex Reviewer 接收同一 SHA 的完整 diff 与项目验收退出码。探针核对原始脚本、提交父 SHA、拒绝旧 SHA、人工终审入口和租约释放。模型 API 使用本地合成夹具，人工终审由测试调用真实 RPC，原生桌面与已登录模型验收仍需独立证据。主线程自审，等待 CI。
 - [首轮 Windows](https://github.com/SophiaData/AgentTerm/actions/runs/52216297967/job/161471651642)的真实双 CLI 会话协议、交互续接均通过。新增交付回归在项目脚本非零退出时正确暂停。复跑明确关闭合成仓库的 Git 换行转换，按文本行核对内容，并输出缺文件、文本错误的独立退出码。
+
+## 12-28 | 项目文件引用与最新候选打包
+
+- `f7b504e` 的 GitHub Actions [质量门](https://github.com/SophiaData/AgentTerm/actions/runs/52217121718)和[双平台打包](https://github.com/SophiaData/AgentTerm/actions/runs/52218608284)均通过，未触发正式发布。
+- 项目文件面板新增“引用到当前 Agent”。请求绑定当前会话 ID和项目路径，ACP 草稿插入 `@相对路径`，普通终端使用现有路径转义后插入绝对路径。连接中等待就绪，退出/错误/路径不匹配不注入，用户仍需手动发送。新增文件面板、ACP 和终端回归，主线程自审已核对调用链、控制字符、重复消费和会话切换边界。
+- 尚未取得真实桌面面板点击、双平台运行资源预算、跨设备审批或签名/公证证据，完整目标保持 active。

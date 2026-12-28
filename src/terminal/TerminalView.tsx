@@ -5,8 +5,10 @@ import { createPromptLineTracker } from "./sessionNaming";
 import { connectSession, type ConnectionPhase } from "./sessionTransport";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { createTerminalClipboard } from "./terminalClipboard";
-import { quoteTerminalPaths } from "./terminalPaths";
+import { quoteTerminalPath, quoteTerminalPaths } from "./terminalPaths";
 import type { SessionInfo } from "./types";
+import type { FileReferenceRequest } from "../files/ProjectFiles";
+import { displayPath } from "../projects/displayPath";
 
 const MAX_DROPPED_FILE_BYTES = 64 * 1024 * 1024;
 const MAX_PENDING_OUTPUT_CHARS = 2 * 1024 * 1024;
@@ -28,6 +30,7 @@ type Props = {
   onPromptLine?: (id: string, line: string) => void;
   onOutputActivity?: (id: string, text?: string) => void;
   onUserInput?: (id: string) => void;
+  fileReference?: FileReferenceRequest;
 };
 
 export default function TerminalView({
@@ -43,8 +46,10 @@ export default function TerminalView({
   onPromptLine,
   onOutputActivity,
   onUserInput,
+  fileReference,
 }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const lastReference = useRef<FileReferenceRequest | undefined>(undefined);
   const viewGenerationRef = useRef(0);
   const current = useRef({
     visible,
@@ -551,6 +556,51 @@ export default function TerminalView({
   useEffect(() => {
     controls.current?.setTheme(themeId);
   }, [themeId]);
+
+  useEffect(() => {
+    if (!fileReference || lastReference.current === fileReference) return;
+    if (
+      fileReference.sessionId !== session.id ||
+      fileReference.projectPath !== session.projectPath
+    ) {
+      fileReference.complete(false);
+      return;
+    }
+    if (phase === "connecting") return;
+    lastReference.current = fileReference;
+    if (
+      !visible ||
+      !focused ||
+      !running ||
+      busy ||
+      phase !== "ready" ||
+      !controls.current
+    ) {
+      fileReference.complete(false);
+      return;
+    }
+    const root = displayPath(session.projectPath);
+    const separator = /^[A-Za-z]:|^\\/.test(root) ? "\\" : "/";
+    const absolute =
+      root.replace(/[\\/]+$/, "") +
+      separator +
+      fileReference.relativePath.replaceAll("/", separator);
+    if (/\p{Cc}/u.test(absolute)) {
+      fileReference.complete(false);
+      return;
+    }
+    controls.current.pasteText(" " + quoteTerminalPath(absolute) + " ");
+    fileReference.complete(true);
+  }, [
+    fileReference,
+    session.id,
+    session.projectPath,
+    visible,
+    focused,
+    running,
+    busy,
+    phase,
+  ]);
 
   useEffect(() => {
     if (!focusRequest || !current.current.visible || !current.current.focused)

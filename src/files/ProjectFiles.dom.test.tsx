@@ -108,4 +108,30 @@ describe("project file search", () => {
     expect(screen.queryByText("已加载范围无匹配")).toBeNull();
     expect(screen.queryByText(/搜索仅覆盖已加载目录/)).toBeNull();
   });
+
+  it("offers a selected, loaded file to the current Agent", async () => {
+    const project = { id: "p", name: "项目", path: "E:\\项目" };
+    const store = createFileBrowserStore(
+      project.id,
+      async <T,>() => undefined as T,
+    );
+    const onReferenceFile = vi.fn();
+    render(
+      <ProjectFilesView
+        project={project}
+        state={{
+          ...store.getSnapshot(),
+          selectedPath: "README.md",
+          preview: { path: "README.md", content: "# read", bytes: 6 },
+        }}
+        store={store}
+        onClose={vi.fn()}
+        onReferenceFile={onReferenceFile}
+      />,
+    );
+    await userEvent.setup().click(
+      screen.getByRole("button", { name: "引用到当前 Agent" }),
+    );
+    expect(onReferenceFile).toHaveBeenCalledExactlyOnceWith("README.md");
+  });
 });

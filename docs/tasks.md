@@ -91,7 +91,9 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 
 ## 唯一下一项
 
-核验看板依赖门禁并尽快在同一候选复跑真实任务闭环。`dc10bad` 已通过双平台 Claude 交互式 PTY 接续与 Codex 同轮追加，`841aa64` 已通过双平台打包及 macOS 包内 PDF 实绘。完整验收还需要桌面面板交互、双平台运行资源预算、跨设备审批及发布者签名。Windows 候选签名检查返回 `NotSigned`，GitHub 仓库暂未配置发布签名项或环境。当前证据见[完整目标交接](handoffs/complete-agentterm-20261225.md)、[签名条件](release-signing.md)。
+项目文件面板已接入当前聚焦 Agent 的输入区。ACP 填入 `@相对路径`，普通终端填入经路径转义的绝对路径，均需用户手动发送，且请求绑定会话 ID。候选 `f7b504e` 的四项质量门和 Windows/macOS 桌面、双端 TUI 打包已通过 [Actions 52218608284](https://github.com/SophiaData/AgentTerm/actions/runs/52218608284)。
+
+完整目标仍未完成。下一项是同一候选的真实桌面面板交互和双平台运行资源预算，随后核对真实跨设备审批、Windows Authenticode、macOS Developer ID/公证。当前签名检查仍为 `NotSigned`，仓库没有配置发布签名项或环境。证据见[完整目标交接](handoffs/complete-agentterm-20261225.md)、[签名条件](release-signing.md)。
 
 ## 历史入口
 
