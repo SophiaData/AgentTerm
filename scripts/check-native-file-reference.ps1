@@ -72,14 +72,20 @@ function Assert-TerminalFocus($desktop) {
 }
 
 function Wait-SessionTabs($window, [int] $count) {
+  $name = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '已打开的会话')
   $type = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
+  $found = 0
   $deadline = (Get-Date).AddSeconds(30)
   do {
-    $tabs = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
-    if ($tabs.Count -eq $count) { return $tabs }
+    $tabBar = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $name)
+    if ($tabBar) {
+      $tabs = $tabBar.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
+      $found = $tabs.Count
+      if ($found -eq $count) { return $tabs }
+    }
     Start-Sleep -Milliseconds 250
   } while ((Get-Date) -lt $deadline)
-  throw "Expected $count session tabs, found $($tabs.Count)"
+  throw "Expected $count session tabs in the open session bar, found $found"
 }
 
 function Select-SessionTab($tab) {
