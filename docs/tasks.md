@@ -117,4 +117,5 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 22. **真实只读网关回执与词根验收**。[PR #199](https://github.com/SophiaData/AgentTerm/pull/199) 已合入 main（8c0071e），[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52372478531) 通过。本机网关返回了无表 MaxCompute 查询的完整结果摘要和两个引擎的逐列词根回执，详见[数据任务交接](handoffs/task-readonly-data-20261228.md)。任务卡原生交互与真实业务数据场景仍待验。
 23. **Windows NSIS 安装态验收**。[PR #200](https://github.com/SophiaData/AgentTerm/pull/200) 已合入 main（b428af9）。[Windows 打包验收](https://github.com/SophiaData/AgentTerm/actions/runs/52376359673) 通过，覆盖已安装程序、资源、窗口、文件引用与退出清理。
 24. **Windows 安装态 Claude 审批**。[PR #201](https://github.com/SophiaData/AgentTerm/pull/201) 已合入 main（d6254de）。[Windows 安装态验收](https://github.com/SophiaData/AgentTerm/actions/runs/52379143274) 核对同窗口审批前后的项目文件和真实 CLI 回环工具回执。
-25. **Windows 安装态双会话隔离**。核对切换后的输入只进入目标会话、关闭其中一个会话后另一个仍能继续。详见[交接记录](handoffs/task-windows-session-isolation-20261228.md)。
+25. **Windows 安装态双会话隔离**。[PR #202](https://github.com/SophiaData/AgentTerm/pull/202) 已合入 main（c7a4201）。[Windows 安装态验收](https://github.com/SophiaData/AgentTerm/actions/runs/52386436384) 覆盖切换、不同会话的项目文件输入与关闭后的继续交互。
+26. **Windows 退出后的 Claude 会话续接**。从已安装工作区的最近会话接续原对话，由 CLI 实际请求核对恢复的上下文。详见[交接记录](handoffs/task-windows-installed-resume-20261228.md)。
