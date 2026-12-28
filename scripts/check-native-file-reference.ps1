@@ -19,8 +19,17 @@ function Find-Button($window, [string] $name) {
 
 function Invoke-Button($button) {
   if (-not $button) { throw 'UIA button not found' }
-  $pattern = $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-  $pattern.Invoke()
+  if ($button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+    $pattern.Invoke()
+    return
+  }
+  # Chromium exposes aria-pressed buttons through TogglePattern instead of
+  # InvokePattern. Toggling once is the equivalent click for this probe.
+  if ($button.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
+    $toggle.Toggle()
+    return
+  }
+  throw "UIA button has no supported action pattern: $($button.Current.Name)"
 }
 
 function Wait-Button($window, [string] $name, [int] $seconds = 30) {
