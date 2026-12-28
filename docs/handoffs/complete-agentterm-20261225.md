@@ -143,4 +143,6 @@
 ## 12-28 | 代码与产物预览
 
 - 项目文件面板与任务卡共用 Markdown、PNG、JPEG、GIF、WebP 和逐页 PDF 预览，延用 1 MiB 文件上限。任务卡读取前核对登记版本的 SHA-256。图片与 PDF 先核对文件头，Markdown 沿用现有纯文本解析和 HTML 转义。PDF 使用包内 worker，关闭时取消绘制并释放文档与 worker。
-- 主线程自审已核对 IPC 字段、锁文件、文件路径校验和版本绑定。回归包含图片类型、伪装文件、Markdown HTML 转义和 PDF 篡改。GitHub Actions 与两端实际分页仍待取证。
+- 主线程自审已核对 IPC 字段、锁文件、文件路径校验和版本绑定。回归包含图片类型、伪装文件、Markdown HTML 转义和 PDF 篡改。
+- `0dcdf2f` 的[前端作业](https://github.com/SophiaData/AgentTerm/actions/runs/52202048117/job/161425900954)在 Chromium 中加载构建产物的 PDF worker，逐像素核对两页颜色、来回翻页和关闭后终止。文件 IPC 使用合成夹具。Windows/macOS 桌面打包见[同提交作业](https://github.com/SophiaData/AgentTerm/actions/runs/52202261496)。
+- 启动页选中项目即可打开项目文件面板，继续共用会话内入口和同一套只读绑定。浏览器回归现在从启动页复跑，原生桌面验收仍待取证。

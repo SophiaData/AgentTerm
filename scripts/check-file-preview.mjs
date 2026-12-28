@@ -88,13 +88,6 @@ try {
         name: "Preview fixture",
         path: "/preview-fixture",
       };
-      const session = {
-        id: "preview-session",
-        toolId: "codex",
-        toolName: "Codex",
-        projectPath: project.path,
-        title: "Preview session",
-      };
       window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
       window.__TAURI_INTERNALS__ = {
         transformCallback: () => 1,
@@ -104,7 +97,6 @@ try {
             case "list_projects":
               return [project];
             case "list_sessions":
-              return [session];
             case "detect_tools":
             case "session_history":
               return [];
@@ -145,8 +137,7 @@ try {
   );
 
   await page.goto("http://127.0.0.1:" + server.address().port);
-  await page.getByRole("tab", { name: /Preview session/ }).click();
-  await page.getByRole("button", { name: "文件", exact: true }).click();
+  await page.getByRole("button", { name: "项目文件", exact: true }).click();
   await page.getByRole("button", { name: filename }).click();
 
   async function checkPage(number, rgb) {

@@ -11,6 +11,8 @@
 
 ## 当前状态
 
+项目文件和任务卡已加入图片、Markdown 和 PDF 预览。提交 `0dcdf2f` 的 Chromium 回归已验证构建产物中的 PDF worker、真实页渲染、翻页和关闭清理。原生 Windows/macOS 预览及启动页入口以[本轮交接](handoffs/complete-agentterm-20261225.md#12-28--代码与产物预览)为准。
+
 候选 `c25d865` 的质量门 run `52167722580` 四项通过，双平台打包 run `52168454779` 的 Windows NSIS/npm、macOS ARM64 DMG 和两端 TUI 产物通过。同一候选完成真实 Claude Coder → Codex Reviewer 接力、脚本验收、`git-checkpoint-v1` 独立复核和人工终审。运行 `run-37babf2a61473501-1a2b948362f` 最终 `DONE`，任务 `accept-task-c25d865-001` 为 `Done` 且 `humanApproved=true`。
 
 同候选的 Windows 桌面已通过真实 Claude 目录信任拒绝和退出码回读。后续 Windows 候选使用独立 Codex 配置与本地 Responses 夹具，验证了真实终端输入、输出、关闭应用后原生续接以及换包续接。`dcd82b8` 的 Windows/macOS GitHub Actions 已通过真实 Codex 同轮追加和重启恢复，以及真实 Claude 受管进程原会话续接。桌面面板追加、Claude 交互式续接、已登录模型交互、真实手机跨设备审批和签名/公证仍待验收，证据见[本轮交接](handoffs/complete-agentterm-20261225.md)。

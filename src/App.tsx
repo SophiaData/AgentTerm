@@ -218,6 +218,16 @@ function DesktopApp() {
     setWorktreeReturnsToBoard(false);
   }
 
+  function toggleProjectFiles() {
+    if (!fileProject) return;
+    setFilesOpen(!filesOpen);
+    setWorktreeOpen(false);
+    setWorktreeTarget(null);
+    setWorktreeReturnsToBoard(false);
+    setRemoteOpen(false);
+    setRuntimeInspectorOpen(false);
+  }
+
   // Auto rules deep-link to the workflow task context and its Handoff panel.
   const openAutoWorkflowRun = useCallback(
     (runId: string) => {
@@ -678,15 +688,7 @@ function DesktopApp() {
             onUserInput={activity.reportInput}
             filesOpen={filesOpen && !!fileProject}
             filesDisabled={!fileProject}
-            onToggleFiles={() => {
-              const opening = !(filesOpen && !!fileProject);
-              setFilesOpen(opening);
-              setWorktreeOpen(false);
-              setWorktreeTarget(null);
-              setWorktreeReturnsToBoard(false);
-              setRemoteOpen(false);
-              setRuntimeInspectorOpen(false);
-            }}
+            onToggleFiles={toggleProjectFiles}
             worktreeOpen={worktreeOpen}
             worktreeDisabled={!fileProject}
             onToggleWorktree={() => {
@@ -724,6 +726,8 @@ function DesktopApp() {
               recentHistory={recentHistory}
               closedHistoryCount={closedHistory.length}
               historyExpanded={historyExpanded}
+              filesOpen={filesOpen}
+              onToggleFiles={toggleProjectFiles}
               onSelectTool={setToolId}
               onStartSession={(project, tool) =>
                 void launcher.start(project, tool)
