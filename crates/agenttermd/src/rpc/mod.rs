@@ -114,6 +114,7 @@ impl WorkerKey {
 pub struct BoardState {
     repository: Arc<Mutex<SqliteBoardRepository>>,
     legacy_path: std::path::PathBuf,
+    main_ledger_path: std::path::PathBuf,
     writer: Mutex<Option<SyncSender<BoardWriteJob>>>,
     writer_thread: Mutex<Option<thread::JoinHandle<()>>>,
     revision: Arc<AtomicU64>,

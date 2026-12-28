@@ -2,7 +2,7 @@ mod acp;
 mod autopilot;
 mod daemon_client;
 mod external_links;
-mod journal;
+use agentterm_core::journal;
 mod project_files;
 mod projects;
 mod schedule_mcp;
@@ -13,7 +13,7 @@ mod task_board;
 mod task_commands;
 mod task_dispatch;
 pub mod task_document;
-pub mod task_ledger;
+pub use agentterm_core::task_ledger;
 mod task_process;
 pub mod task_relay;
 mod task_team;
@@ -198,8 +198,23 @@ pub fn run() {
             app.state::<projects::ProjectStore>()
                 .configure(directory.join("agentterm-projects.json"))
                 .map_err(std::io::Error::other)?;
-            app.state::<task_commands::TaskLedgerState>()
-                .configure(directory.join("agentterm-main-task-ledger.log"))
+            let daemon_directory = daemon_client::runtime_root().map_err(std::io::Error::other)?;
+            let daemon_directory = daemon_directory
+                .parent()
+                .ok_or_else(|| std::io::Error::other("daemon 数据目录无效"))?;
+            let ledger_directory = if std::env::var_os("AGENTTERM_DAEMON_DATA_DIR").is_some() {
+                daemon_directory
+            } else {
+                daemon_directory
+                    .parent()
+                    .ok_or_else(|| std::io::Error::other("主任务账本目录无效"))?
+            };
+            let tasks = app.state::<task_commands::TaskLedgerState>();
+            tasks
+                .configure(ledger_directory.join("agentterm-main-task-ledger.log"))
+                .map_err(std::io::Error::other)?;
+            tasks
+                .configure_workflow_database(daemon_directory.join("agentterm-board.sqlite3"))
                 .map_err(std::io::Error::other)?;
             app.state::<sessions::SessionManager>()
                 .configure_history(directory.join("agentterm-session-history.json"))
