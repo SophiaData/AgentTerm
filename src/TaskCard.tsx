@@ -804,8 +804,14 @@ export function TaskCardView({
                     event.preventDefault();
                     onExecuteExternalOperation({
                       ...operation,
-                      externalSystem: "teambition",
-                      action: operation.operationKind,
+                      externalSystem:
+                        operation.operationKind === "knowledge_candidate"
+                          ? "agent-memory"
+                          : "teambition",
+                      action:
+                        operation.operationKind === "knowledge_candidate"
+                          ? "propose"
+                          : operation.operationKind,
                       artifactIds: operation.artifactIds
                         .split(",")
                         .map((value) => value.trim())
@@ -859,6 +865,7 @@ export function TaskCardView({
                       <option value="teambition_status_update">
                         Teambition 状态回写
                       </option>
+                      <option value="knowledge_candidate">知识候选送审</option>
                     </select>
                   </label>
                   <button className="primary-button" disabled={busy}>
