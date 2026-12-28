@@ -163,12 +163,7 @@ impl BoardService {
             ChangeKind::Workflow,
             |result: &WorkflowDispatchResult| result.comms.clone(),
             move |repository| {
-                repository.resume_workflow(
-                    &run_id,
-                    &daemon_instance_id,
-                    now_millis(),
-                    max_workers,
-                )
+                repository.resume_workflow(&run_id, &daemon_instance_id, now_millis(), max_workers)
             },
         )?;
         if let Err(error) = crate::workflow_runtime::start_coder(self, &result, None) {
