@@ -237,20 +237,33 @@ try {
   Send-SessionProbe $desktop $window 'session-a-resumed'
   Write-Output 'Windows installed desktop resumed the original Claude conversation after app exit'
 
+  $files = Find-Button $window '收起文件面板' $false
+  if ($files) { Invoke-Button $files }
   Invoke-Button (Wait-Button $window '看板：多 Worktree 看板' 30)
   Wait-Text $window '任务工作台' 30
   $deadline = (Get-Date).AddSeconds(30)
   do {
     $initialize = Find-Button $window '启用任务记录' $false
-    if ($initialize) { Invoke-Button $initialize; break }
+    if ($initialize) {
+      Invoke-Button $initialize
+      Write-Output 'Windows data task ledger initialization invoked'
+      $ledgerDeadline = (Get-Date).AddSeconds(15)
+      while (-not (Test-Path -LiteralPath (Join-Path $data 'agentterm-main-task-ledger.log'))) {
+        if ((Get-Date) -ge $ledgerDeadline) { throw 'Task ledger initialization did not produce the ledger file' }
+        Start-Sleep -Milliseconds 250
+      }
+      break
+    }
     if (Find-Button $window '保存任务计划' $false) { break }
     Start-Sleep -Milliseconds 250
   } while ((Get-Date) -lt $deadline)
   [void] (Wait-Button $window '保存任务计划' 30)
+  Write-Output 'Windows data task plan form is ready'
   Set-FormText $window '任务目标' 'Verify read-only query evidence'
   Set-FormText $window '工作范围' 'Constant expression through isolated local gateway'
   Invoke-Button (Wait-Button $window '保存任务计划' 30)
   [void] (Wait-Button $window '生成只读排障草稿' 30)
+  Write-Output 'Windows read-only task card is ready'
   Set-FormText $window '查询范围' 'Constant expression'
   Set-FormText $window '只读 SQL' 'SELECT 1'
   Invoke-Button (Wait-Button $window '执行只读查询' 30)
