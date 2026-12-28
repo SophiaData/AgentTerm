@@ -244,7 +244,10 @@ fn parallel_retry_after_reopen_cannot_replace_or_restart_a_partition() {
     repo.abandon_parallel_workflow("group-1", "task-1", 1_050)
         .unwrap();
     assert_eq!(repo.workflow_dispatch_counts("other").unwrap(), (0, false));
-    assert_eq!(repo.snapshot().unwrap().tasks[0].status, BoardStatus::Blocked);
+    assert_eq!(
+        repo.snapshot().unwrap().tasks[0].status,
+        BoardStatus::Blocked
+    );
     assert!(repo.dispatch_workflow(&normal).unwrap().created);
 }
 
