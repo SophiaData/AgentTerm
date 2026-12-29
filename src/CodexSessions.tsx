@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import {
   VERIFICATION_RECORDS_LIMIT,
+  acknowledgeRestoredVerification,
   cancelVerificationCandidate,
   getProjectVerificationState,
   markVerificationSubmitted,
@@ -74,6 +75,9 @@ export default function CodexSessions({
   const [verificationErrors, setVerificationErrors] = useState<
     Record<string, string>
   >({});
+  const [pendingVerificationKeys, setPendingVerificationKeys] = useState<
+    string[]
+  >([]);
   const [checkingKey, setCheckingKey] = useState<string | null>(null);
   const [storageWarning, setStorageWarning] = useState("");
   const requestRef = useRef(0);
@@ -83,6 +87,7 @@ export default function CodexSessions({
     const sync = () => {
       const state = getProjectVerificationState(projectPath);
       setVerificationRecords(state.records);
+      setPendingVerificationKeys(state.pending.map(verificationKey));
       setStorageWarning(state.warning);
     };
     sync();
@@ -270,6 +275,7 @@ export default function CodexSessions({
         }));
         return;
       }
+      acknowledgeRestoredVerification(projectPath, record);
       setVerificationResults((current) => ({ ...current, [turnKey]: result }));
     } catch (error) {
       if (requestRef.current !== request) return;
@@ -403,6 +409,7 @@ export default function CodexSessions({
               const result = verificationResults[turnKey];
               const error = verificationErrors[recordKey];
               const isChecking = checkingKey === recordKey;
+              const pending = pendingVerificationKeys.includes(recordKey);
               return (
                 <li className="workspace-history-item" key={recordKey}>
                   <div className="workspace-history-meta">
@@ -410,7 +417,8 @@ export default function CodexSessions({
                     <span>原项目：{projectPath}</span>
                     <span>会话：{record.threadId}</span>
                     <span>轮次：{record.turnId}</span>
-                    {index >= VERIFICATION_RECORDS_LIMIT ? (
+                    {pending ? <span>发送结果待核实</span> : null}
+                    {index >= VERIFICATION_RECORDS_LIMIT && !pending ? (
                       <span>仅当前窗口核对（未持久化）</span>
                     ) : null}
                     {result ? <span>原轮次状态</span> : null}
@@ -448,6 +456,9 @@ export default function CodexSessions({
           </ul>
           <p className="workspace-history-note">
             只读查询不会重发指令或启动新会话；原轮次完成不代表指令已执行或任务已交付。
+          </p>
+          <p className="workspace-history-note">
+            恢复后标记「发送结果待核实」的记录，需手动只读核对成功或移除后才能再次提交。
           </p>
           <p className="workspace-history-note">
             移除记录只更新本地核对列表，不会中断或改变 Codex 原轮次。
