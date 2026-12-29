@@ -1,11 +1,17 @@
 # Testing policy
 
-## 2026-12-29 · 真实登录 Codex 审批、Abort 与继续输入（待用户实机验收）
+## 2026-12-30 · 外部 Codex 会话只读核对（待本 PR GitHub Actions 验证）
 
-- 本节区分 GitHub Actions 回环证据与用户 Windows 实机证据。任务 41 的 [Project quality 52564820619](https://github.com/SophiaData/AgentTerm/actions/runs/52564820619) 和 [Windows Build packages 52562447057](https://github.com/SophiaData/AgentTerm/actions/runs/52562447057) 证明的是隔离环境、真实 Codex 0.180.0 二进制与本地 `/v1/responses` 回环下的批准、Esc Abort 和继续输入，不代表真实登录账号验收通过。
-- 用户 Windows 实机验收当前为待验收状态，以下候选信息必须由实际安装包回填，不得用回环结果或推测值替代：候选提交 SHA：待填；Build packages 运行号：待填；安装包 artifact 名称：待填；artifact SHA-256：待填；安装后可执行文件 SHA-256（如记录）：待填。
-- 操作与证据要求：由用户在 Windows 实机安装版中手动完成 Codex 登录，不采集、回显或落盘账号、令牌、Cookie、会话文件或原始模型日志；触发真实账号工具审批后按 `y` 批准并核对预期文件副作用；再触发一次审批并按 Esc 选择 Abort/Cancel，核对命令未执行且同会话继续输入仍携带取消后的上下文。截图、日志和结果必须脱敏，只保留必要的时间、动作、结果与固定标记。
-- 通过条件：候选 SHA、运行号、artifact、SHA-256、手动登录说明、`y` 批准、Esc Abort、同会话继续、脱敏证据和用户明确通过均需据实填写。当前没有用户实机证据，任务 42 不记为通过；详细交接见 [任务 42 实机验收交接](handoffs/task-desktop-codex-real-approval.md)。
+- 工作台在向已加载真实 app-server 活跃轮次追加指令后保留原项目、会话和轮次的只读核对入口。后端 `codex_verify_turn` 复用 `Client`/`Proxy`、`registered_project_dir`、`thread/read(includeTurns=false)` 与 `thread/turns/list(itemsView=notLoaded)`，严格校验 UUID、已登记绝对项目、非临时线程和指定轮次；每次最多读取最近 20 轮，找不到或状态未知时返回待核实，不暴露正文。
+- 前端与 Rust 回归覆盖运行中、已完成、失败、中断、冲突或结果待核实、明确取消、发送或核对失联的可操作说明、项目切换丢弃过期响应，以及查询不重发、不启动新会话或任务、完成不代表指令已执行或任务已交付。
+- 扩展 `native_turn_steering_and_persisted_resume` 真实 Codex 0.180.0 探针，在隔离 app-server 中核对运行中/已完成/待核实轮次和错误项目拒绝，并检查重启恢复后的原轮次查询；该探针使用本地回环模型，不等同于真实在线模型/账号验收。
+- 本机未运行测试、格式、构建或打包，完整验证交由本 PR 的 GitHub Actions；macOS 测试保持暂停。
+
+## 2026-12-29 · 真实 Codex 在线模型与账号证据边界（未验证，非研发卡点）
+
+- 任务 41 的 [Project quality 52564820619](https://github.com/SophiaData/AgentTerm/actions/runs/52564820619) 和 [Windows Build packages 52562447057](https://github.com/SophiaData/AgentTerm/actions/runs/52562447057) 证明的是隔离环境、真实 Codex 0.180.0 二进制与本地 `/v1/responses` 回环下的批准、Esc Abort 和继续输入，不代表真实在线模型或真实账号验收通过；不得把本地回环 fixture 写成真实在线通过。
+- 真实在线模型/账号证据尚未验证。PRD 以真实 CLI、本机已有配置可用和阶段用户验收为准，不将用户重新登录、手动步骤或明确签字设为研发前提或继续开发条件。
+- 真实账号证据边界：如后续记录真实在线模型/账号结果，须绑定实际候选 SHA/安装包、脱敏证据与时间，不记录账号、令牌、Cookie、对话正文或原始模型日志；缺少该证据只限制“真实在线模型/账号已验证”的表述，不阻塞后续任务。详细交接见 [任务 42 验收边界](handoffs/task-desktop-codex-real-approval.md)。
 
 ## 2026-12-29 · Windows 安装版 Codex 原生审批
 

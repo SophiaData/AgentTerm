@@ -88,6 +88,7 @@ pub fn run() {
             sessions::rename_session,
             sessions::session_history,
             codex_sessions::codex_connected_threads,
+            codex_sessions::codex_verify_turn,
             codex_sessions::codex_steer_thread,
             external_links::open_external_link,
             terminal_clipboard::save_terminal_dropped_file,

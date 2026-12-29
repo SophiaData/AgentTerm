@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 const labels = {
   idle: "空闲",
@@ -9,10 +9,30 @@ const labels = {
   unknown: "状态待核实",
 };
 
+const turnLabels = {
+  running: "原轮次运行中",
+  completed: "原轮次已完成",
+  failed: "原轮次失败",
+  interrupted: "原轮次已中断",
+  unverified: "结果待核实",
+};
+
 type Thread = {
   id: string;
   status: keyof typeof labels;
   turnId: string | null;
+};
+
+type TurnVerification = {
+  threadId: string;
+  turnId: string;
+  status: keyof typeof turnLabels;
+};
+
+type VerificationTarget = {
+  projectPath: string;
+  threadId: string;
+  turnId: string;
 };
 
 export default function CodexSessions({
@@ -25,28 +45,55 @@ export default function CodexSessions({
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [verification, setVerification] =
+    useState<VerificationTarget | null>(null);
+  const [verificationResult, setVerificationResult] =
+    useState<TurnVerification | null>(null);
+  const [verificationError, setVerificationError] = useState("");
+  const [checking, setChecking] = useState(false);
+  const requestRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      requestRef.current += 1;
+    };
+  }, []);
 
   const refresh = async () => {
+    const request = ++requestRef.current;
     setBusy(true);
     setThreads(null);
     setSelected(null);
     setText("");
     setMessage("");
+    setVerificationResult(null);
+    setVerificationError("");
     try {
-      setThreads(
-        await invoke<Thread[]>("codex_connected_threads", { projectPath }),
-      );
+      const result = await invoke<Thread[]>("codex_connected_threads", {
+        projectPath,
+      });
+      if (requestRef.current !== request) return;
+      setThreads(result);
     } catch (error) {
+      if (requestRef.current !== request) return;
       setMessage(String(error));
     } finally {
-      setBusy(false);
+      if (requestRef.current === request) setBusy(false);
     }
   };
 
   const send = async () => {
-    if (!selected?.turnId || busy || !text.trim()) return;
+    if (!selected?.turnId || busy || checking || !text.trim()) return;
+    const target = {
+      projectPath,
+      threadId: selected.id,
+      turnId: selected.turnId,
+    };
+    const request = ++requestRef.current;
     setBusy(true);
     setMessage("");
+    setVerificationResult(null);
+    setVerificationError("");
     try {
       await invoke("codex_steer_thread", {
         projectPath,
@@ -54,14 +101,61 @@ export default function CodexSessions({
         turnId: selected.turnId,
         text,
       });
-      setMessage("Codex 已接收指令，请在原会话中查看执行结果。");
+      if (requestRef.current !== request) return;
+      setVerification(target);
+      setMessage("Codex 已接收指令。");
     } catch (error) {
-      setMessage(String(error));
+      if (requestRef.current !== request) return;
+      const detail = String(error);
+      if (detail.includes("指令结果待核实")) {
+        setVerification(target);
+        setMessage(detail);
+      } else if (detail === "已取消发送") {
+        setVerification(null);
+        setMessage("已取消发送，未向原轮次提交指令。");
+      } else {
+        setVerification(null);
+        setMessage(detail);
+      }
     } finally {
-      setSelected(null);
-      setThreads(null);
-      setText("");
-      setBusy(false);
+      if (requestRef.current === request) {
+        setSelected(null);
+        setThreads(null);
+        setText("");
+        setBusy(false);
+      }
+    }
+  };
+
+  const verify = async () => {
+    if (!verification || busy || checking) return;
+    const target = verification;
+    const request = ++requestRef.current;
+    setChecking(true);
+    setVerificationResult(null);
+    setVerificationError("");
+    try {
+      const result = await invoke<TurnVerification>("codex_verify_turn", {
+        projectPath: target.projectPath,
+        threadId: target.threadId,
+        turnId: target.turnId,
+      });
+      if (requestRef.current !== request) return;
+      if (
+        result.threadId !== target.threadId ||
+        result.turnId !== target.turnId
+      ) {
+        setVerificationError(
+          "返回的会话或轮次与待核对目标不一致，结果待核实；不会自动重发指令。",
+        );
+        return;
+      }
+      setVerificationResult(result);
+    } catch (error) {
+      if (requestRef.current !== request) return;
+      setVerificationError(String(error));
+    } finally {
+      if (requestRef.current === request) setChecking(false);
     }
   };
 
@@ -72,7 +166,7 @@ export default function CodexSessions({
         <button
           type="button"
           className="ghost-button"
-          disabled={busy}
+          disabled={busy || checking}
           onClick={() => void refresh()}
         >
           {busy ? "处理中…" : threads ? "刷新状态" : "连接已有会话"}
@@ -100,7 +194,7 @@ export default function CodexSessions({
                 <button
                   type="button"
                   className="ghost-button"
-                  disabled={busy}
+                  disabled={busy || checking}
                   onClick={() => {
                     setSelected(thread);
                     setText("");
@@ -118,7 +212,7 @@ export default function CodexSessions({
           <label>
             追加到会话 {selected.id}
             <textarea
-              disabled={busy}
+              disabled={busy || checking}
               maxLength={1000}
               value={text}
               onChange={(event) => setText(event.target.value)}
@@ -127,12 +221,43 @@ export default function CodexSessions({
           <button
             type="button"
             className="primary-button"
-            disabled={busy || !text.trim()}
+            disabled={busy || checking || !text.trim()}
             onClick={() => void send()}
           >
             核对并发送
           </button>
         </div>
+      ) : null}
+      {verification ? (
+        <section className="task-form" aria-label="原轮次只读核对">
+          <div className="workspace-history-meta">
+            <strong>原轮次状态</strong>
+            <span>原项目：{verification.projectPath}</span>
+            <span>会话：{verification.threadId}</span>
+            <span>轮次：{verification.turnId}</span>
+            {verificationResult ? (
+              <span role="status">
+                {turnLabels[verificationResult.status]}
+              </span>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            className="ghost-button"
+            disabled={busy || checking}
+            onClick={() => void verify()}
+          >
+            {checking ? "核对中…" : "只读核对"}
+          </button>
+          {verificationError ? (
+            <p className="tools-error" role="alert">
+              {verificationError}
+            </p>
+          ) : null}
+          <p className="workspace-history-note">
+            只读查询不会重发指令或启动新会话；原轮次完成不代表指令已执行或任务已交付。
+          </p>
+        </section>
       ) : null}
     </section>
   );

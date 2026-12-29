@@ -34,12 +34,14 @@ Windows 首次运行时可能出现 SmartScreen 提示。
 
 终端内可用 Ctrl/Cmd+F 搜索输出；截屏或复制文件后在终端粘贴、或把文件拖入终端时，会把转义后的临时文件路径送进 CLI（Codex CLI 可据此读取附件）。
 
+工作台「外部 Codex 会话」可在向已加载真实 app-server 的活跃轮次追加指令后，按原项目、会话和轮次只读核对原轮次状态；查询不会重发指令、启动新会话或任务，也不读取原文或日志，不能确认追加指令已执行或任务已交付。没有安全连接时会给出可操作说明。
+
 ## 安装
 
 系统要求：
 
 - Windows 10/11 x64，已安装 WebView2；
-- 需要使用的 CLI 已安装并完成各自的账号登录：Claude Code、Codex 或 Agy；
+- 需要使用的 CLI 已安装、按原生方式配置可用，沿用已有登录或服务配置：Claude Code、Codex 或 Agy；
 - 从 Release 的 **Assets** 下载文件名以 `windows-x64-setup.exe` 结尾的安装包。
 
 Windows x64（Node.js 22+）也可以通过 npm 安装桌面版：

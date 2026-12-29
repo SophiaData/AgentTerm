@@ -18,6 +18,7 @@ use crate::tools::{
 };
 
 const MAX_THREADS: usize = 50;
+const MAX_TURNS: usize = 20;
 const MAX_FRAME: usize = 512 * 1024;
 const DISCONNECTED: &str = "无法连接本地 Codex 服务。请确认已启动 app-server 并使用同一账号目录。";
 const STALE: &str = "当前会话或轮次已变化，请重新核实后再操作。";
@@ -227,6 +228,15 @@ impl Client {
             .ok_or_else(|| STALE.into())
     }
 
+    fn turn_status(&mut self, id: &str, turn: &str) -> Result<&'static str, String> {
+        let response = self.call(
+            "thread/turns/list",
+            json!({"threadId": id, "limit": MAX_TURNS, "sortDirection": "desc",
+                   "itemsView": "notLoaded"}),
+        )?;
+        turn_status_from_response(&response, turn)
+    }
+
     fn require_active_turn(
         &mut self,
         project: &Path,
@@ -247,7 +257,8 @@ impl Client {
             "turn/steer",
             json!({"threadId": thread, "expectedTurnId": turn,
                    "input": [{"type": "text", "text": text, "text_elements": []}]}),
-        )?;
+        )
+        .map_err(|_| "指令结果待核实，请在原会话中确认。".to_string())?;
         if reply["turnId"] != turn {
             return Err("指令结果待核实，请在原会话中确认。".into());
         }
@@ -263,12 +274,27 @@ pub struct ConnectedThread {
     turn_id: Option<String>,
 }
 
-fn thread_status(thread: &Value, id: &str, project: &Path) -> Option<&'static str> {
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnVerification {
+    thread_id: String,
+    turn_id: String,
+    status: &'static str,
+}
+
+fn thread_in_project(thread: &Value, id: &str, project: &Path) -> bool {
     if thread["id"] != id || thread["ephemeral"] != false || !is_valid_uuid(id) {
-        return None;
+        return false;
     }
-    let cwd = Path::new(thread["cwd"].as_str()?);
-    if !cwd.is_absolute() || cwd.canonicalize().ok()?.as_path() != project {
+    let Some(cwd) = thread["cwd"].as_str() else {
+        return false;
+    };
+    let cwd = Path::new(cwd);
+    cwd.is_absolute() && cwd.canonicalize().ok().as_deref() == Some(project)
+}
+
+fn thread_status(thread: &Value, id: &str, project: &Path) -> Option<&'static str> {
+    if !thread_in_project(thread, id, project) {
         return None;
     }
     let status = &thread["status"];
@@ -282,6 +308,53 @@ fn thread_status(thread: &Value, id: &str, project: &Path) -> Option<&'static st
         },
         _ => Some("unknown"),
     }
+}
+
+fn turn_status_from_response(response: &Value, turn: &str) -> Result<&'static str, String> {
+    let turns = response["data"].as_array().ok_or(STALE)?;
+    if turns.len() > MAX_TURNS {
+        return Err(STALE.into());
+    }
+    let mut matches = turns.iter().filter(|entry| entry["id"] == turn);
+    let Some(entry) = matches.next() else {
+        return Ok("unverified");
+    };
+    if matches.next().is_some() {
+        return Ok("unverified");
+    }
+    Ok(match entry["status"].as_str() {
+        Some("inProgress") => "running",
+        Some("completed") => "completed",
+        Some("failed") => "failed",
+        Some("interrupted") => "interrupted",
+        _ => "unverified",
+    })
+}
+
+fn verify_turn(
+    client: &mut Client,
+    project: &Path,
+    thread: &str,
+    turn: &str,
+) -> Result<TurnVerification, String> {
+    if !is_valid_uuid(thread) || !is_valid_uuid(turn) {
+        return Err(STALE.into());
+    }
+    if !client.loaded()?.iter().any(|id| id == thread) {
+        return Ok(TurnVerification {
+            thread_id: thread.to_owned(),
+            turn_id: turn.to_owned(),
+            status: "unverified",
+        });
+    }
+    if !thread_in_project(&client.read_thread(thread)?, thread, project) {
+        return Err(STALE.into());
+    }
+    Ok(TurnVerification {
+        thread_id: thread.to_owned(),
+        turn_id: turn.to_owned(),
+        status: client.turn_status(thread, turn)?,
+    })
 }
 
 #[tauri::command(async)]
@@ -310,6 +383,33 @@ pub fn codex_connected_threads(
         }
         Ok(result)
     })
+}
+
+#[tauri::command(async)]
+pub fn codex_verify_turn(
+    projects: tauri::State<'_, ProjectStore>,
+    project_path: String,
+    thread_id: String,
+    turn_id: String,
+) -> Result<TurnVerification, String> {
+    if !is_valid_uuid(&thread_id) || !is_valid_uuid(&turn_id) {
+        return Err("请核对原项目、会话与轮次。".into());
+    }
+    let project = crate::projects::registered_project_dir(&projects, &project_path)?;
+    Proxy::run(move |client| verify_turn(client, &project, &thread_id, &turn_id))
+        .map_err(|error| {
+            if error == DISCONNECTED {
+                "无法连接本地 Codex 服务，无法核对原轮次。请确认 Codex CLI 已安装，原会话仍在运行且本机 app-server 使用同一账号目录，然后重试；不会自动重发指令。".into()
+            } else if error == "未找到可执行的 Codex CLI" {
+                "未找到可执行的 Codex CLI，无法核对原轮次。请确认 Codex CLI 已安装并在原环境中可用，然后重试；不会自动重发指令。".into()
+            } else if error == "无法隔离 Codex 代理进程" {
+                "无法建立安全的 Codex 代理连接，未核对原轮次。请检查本机进程权限后重试，不会自动重发指令。".into()
+            } else if error == STALE {
+                "原会话或轮次已变化，结果待核实。请回到原 Codex 会话确认，不会自动重发指令。".into()
+            } else {
+                error
+            }
+        })
 }
 
 #[tauri::command(async)]
@@ -382,6 +482,68 @@ mod tests {
     }
 
     #[test]
+    fn verification_maps_known_turn_states_without_exposing_content() {
+        let id = "11111111-1111-4111-8111-111111111111";
+        let target = "33333333-3333-4333-8333-333333333333";
+        let dir = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let thread = json!({"id": id, "cwd": dir, "ephemeral": false,
+            "status": {"type": "active", "activeFlags": []}});
+        assert!(thread_in_project(&thread, id, &dir));
+        assert!(!thread_in_project(&thread, id, dir.parent().unwrap()));
+        let mut ephemeral = thread;
+        ephemeral["ephemeral"] = json!(true);
+        assert!(!thread_in_project(&ephemeral, id, &dir));
+
+        let cases = [
+            ("inProgress", "running"),
+            ("completed", "completed"),
+            ("failed", "failed"),
+            ("interrupted", "interrupted"),
+            ("cancelled", "unverified"),
+        ];
+        for (status, expected) in cases {
+            let response = json!({"data": [
+                {"id": "22222222-2222-4222-8222-222222222222", "status": "completed", "items": []},
+                {"id": target, "status": status, "items": [{"type": "agentMessage", "text": "hidden"}]}
+            ]});
+            assert_eq!(turn_status_from_response(&response, target).unwrap(), expected);
+        }
+
+        let missing = json!({"data": [{"id": target, "status": "completed"}]});
+        assert_eq!(
+            turn_status_from_response(&missing, "22222222-2222-4222-8222-222222222222").unwrap(),
+            "unverified"
+        );
+        let conflicting = json!({"data": [
+            {"id": target, "status": "completed"},
+            {"id": target, "status": "inProgress"}
+        ]});
+        assert_eq!(
+            turn_status_from_response(&conflicting, target).unwrap(),
+            "unverified"
+        );
+        assert_eq!(
+            turn_status_from_response(&json!({}), target),
+            Err(STALE.into())
+        );
+        let too_many = json!({"data": vec![json!({}); MAX_TURNS + 1]});
+        assert_eq!(
+            turn_status_from_response(&too_many, target),
+            Err(STALE.into())
+        );
+
+        let verification = TurnVerification {
+            thread_id: id.to_owned(),
+            turn_id: target.to_owned(),
+            status: "completed",
+        };
+        assert_eq!(
+            serde_json::to_value(&verification).unwrap(),
+            json!({"threadId": id, "turnId": target, "status": "completed"})
+        );
+    }
+
+    #[test]
     #[ignore = "requires the isolated Codex app-server started by the CI probe"]
     fn native_turn_steering_and_persisted_resume() {
         let phase = std::env::var("AGENTTERM_CODEX_PROBE_PHASE").unwrap();
@@ -414,6 +576,11 @@ mod tests {
                             })
                         })
                 }));
+                assert_eq!(
+                    verify_turn(client, &project, thread_id, saved["turnId"].as_str().unwrap())?
+                        .status,
+                    "completed"
+                );
                 Ok(())
             })
             .unwrap();
@@ -441,6 +608,18 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
             assert_eq!(
+                verify_turn(client, &project, thread, &previous)?.status,
+                "completed"
+            );
+            assert_eq!(
+                verify_turn(client, &project, thread, &turn)?.status,
+                "running"
+            );
+            assert_eq!(
+                verify_turn(client, project.parent().unwrap(), thread, &turn),
+                Err(STALE.into())
+            );
+            assert_eq!(
                 client.require_active_turn(project.parent().unwrap(), thread, &turn),
                 Err(STALE.into())
             );
@@ -451,6 +630,20 @@ mod tests {
             client.require_active_turn(&project, thread, &turn)?;
             client.steer(thread, &turn, "agentterm-test-steer")?;
             wait_for_probe_turn(client, thread, &turn)?;
+            assert_eq!(
+                verify_turn(client, &project, thread, &turn)?.status,
+                "completed"
+            );
+            assert_eq!(
+                verify_turn(
+                    client,
+                    &project,
+                    thread,
+                    "22222222-2222-4222-8222-222222222222",
+                )?
+                .status,
+                "unverified"
+            );
             let history = client.call(
                 "thread/read",
                 json!({"threadId": thread, "includeTurns": true}),

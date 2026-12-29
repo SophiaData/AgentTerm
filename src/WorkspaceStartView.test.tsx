@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import { invoke } from "@tauri-apps/api/core";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "./projects/types";
 import type { SessionHistoryRecord } from "./terminal/types";
@@ -176,6 +182,229 @@ describe("WorkspaceStartView", () => {
       />,
     );
     expect(screen.queryByText(/Codex 已接收指令/)).toBeNull();
+  });
+
+  it("keeps a read-only turn check after steering without treating completion as delivery", async () => {
+    vi.mocked(invoke).mockClear();
+    const active = { id: "thread-a", status: "active", turnId: "turn-a" };
+    vi.mocked(invoke)
+      .mockResolvedValueOnce([active])
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({
+        threadId: active.id,
+        turnId: active.turnId,
+        status: "completed",
+      });
+    render(<WorkspaceStartView {...makeProps()} />);
+    fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
+    await screen.findByText("运行中");
+    fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "只读核对当前结果" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
+    const check = await screen.findByRole("region", {
+      name: "原轮次只读核对",
+    });
+    expect(check.textContent).toContain(`原项目：${project.path}`);
+    expect(check.textContent).toContain("会话：thread-a");
+    expect(check.textContent).toContain("轮次：turn-a");
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "只读核对" }),
+    );
+    expect(invoke).toHaveBeenLastCalledWith("codex_verify_turn", {
+      projectPath: project.path,
+      threadId: active.id,
+      turnId: active.turnId,
+    });
+    expect(await screen.findByText("原轮次已完成")).toBeTruthy();
+    expect(check.textContent).toContain("不代表指令已执行或任务已交付");
+    expect(invoke).toHaveBeenCalledTimes(3);
+    expect(
+      vi.mocked(invoke).mock.calls.filter(
+        ([command]) => command === "codex_steer_thread",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("retains the turn check when sending or verifying loses its connection", async () => {
+    vi.mocked(invoke).mockClear();
+    const active = { id: "thread-a", status: "active", turnId: "turn-a" };
+    vi.mocked(invoke)
+      .mockResolvedValueOnce([active])
+      .mockRejectedValueOnce(
+        "连接中断，指令结果待核实。请先在原会话中核对，避免重复发送。",
+      )
+      .mockRejectedValueOnce(
+        "无法连接本地 Codex 服务，无法核对原轮次。请确认 Codex CLI 已安装，原会话仍在运行且本机 app-server 使用同一账号目录，然后重试；不会自动重发指令。",
+      )
+      .mockResolvedValueOnce({
+        threadId: active.id,
+        turnId: active.turnId,
+        status: "unverified",
+      });
+    render(<WorkspaceStartView {...makeProps()} />);
+    fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
+    await screen.findByText("运行中");
+    fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "核对原轮次" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
+    expect(await screen.findByText(/连接中断，指令结果待核实/)).toBeTruthy();
+    expect(
+      screen.getByRole("region", { name: "原轮次只读核对" }),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "只读核对" }),
+    );
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("无法连接本地 Codex 服务");
+    expect(alert.textContent).toContain("不会自动重发指令");
+    expect(
+      screen.getByRole("button", { name: "只读核对" }),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "只读核对" }),
+    );
+    expect(await screen.findByText("结果待核实")).toBeTruthy();
+    expect(
+      vi.mocked(invoke).mock.calls.filter(
+        ([command]) => command === "codex_steer_thread",
+      ),
+    ).toHaveLength(1);
+    expect(
+      vi.mocked(invoke).mock.calls.filter(
+        ([command]) => command === "codex_verify_turn",
+      ),
+    ).toHaveLength(2);
+  });
+
+  it("does not retain a turn check after explicit send cancellation", async () => {
+    vi.mocked(invoke).mockClear();
+    const active = { id: "thread-a", status: "active", turnId: "turn-a" };
+    vi.mocked(invoke)
+      .mockResolvedValueOnce([active])
+      .mockRejectedValueOnce("已取消发送");
+    render(<WorkspaceStartView {...makeProps()} />);
+    fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
+    await screen.findByText("运行中");
+    fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "只读核对当前结果" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
+    expect(
+      await screen.findByText("已取消发送，未向原轮次提交指令。"),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("region", { name: "原轮次只读核对" }),
+    ).toBeNull();
+    expect(screen.queryByText(/Codex 已接收指令/)).toBeNull();
+  });
+
+  it.each([
+    "找不到文件夹：E:\\AgentTerm",
+    "已有主任务占用执行位置，当前任务须排队",
+  ])(
+    "shows a definite pre-submit error without retaining a turn check: %s",
+    async (detail) => {
+      vi.mocked(invoke).mockClear();
+      const active = { id: "thread-a", status: "active", turnId: "turn-a" };
+      vi.mocked(invoke)
+        .mockResolvedValueOnce([active])
+        .mockRejectedValueOnce(detail);
+      render(<WorkspaceStartView {...makeProps()} />);
+      fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
+      await screen.findByText("运行中");
+      fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
+      fireEvent.change(screen.getByRole("textbox"), {
+        target: { value: "只读核对当前结果" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
+      expect(await screen.findByText(detail)).toBeTruthy();
+      expect(
+        screen.queryByRole("region", { name: "原轮次只读核对" }),
+      ).toBeNull();
+      expect(screen.queryByText(/待核实/)).toBeNull();
+    },
+  );
+
+  it("reports an interrupted turn without calling it completed", async () => {
+    vi.mocked(invoke).mockClear();
+    const active = { id: "thread-a", status: "active", turnId: "turn-a" };
+    vi.mocked(invoke)
+      .mockResolvedValueOnce([active])
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({
+        threadId: active.id,
+        turnId: active.turnId,
+        status: "interrupted",
+      });
+    render(<WorkspaceStartView {...makeProps()} />);
+    fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
+    await screen.findByText("运行中");
+    fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "只读核对当前结果" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
+    await screen.findByRole("region", { name: "原轮次只读核对" });
+    fireEvent.click(
+      screen.getByRole("button", { name: "只读核对" }),
+    );
+    expect(await screen.findByText("原轮次已中断")).toBeTruthy();
+    expect(screen.queryByText("原轮次已完成")).toBeNull();
+  });
+
+  it("drops an in-flight turn check result after switching projects", async () => {
+    vi.mocked(invoke).mockClear();
+    const active = { id: "thread-a", status: "active", turnId: "turn-a" };
+    let resolveCheck: ((value: unknown) => void) | undefined;
+    const pending = new Promise((resolve) => {
+      resolveCheck = resolve;
+    });
+    vi.mocked(invoke)
+      .mockResolvedValueOnce([active])
+      .mockResolvedValueOnce(undefined)
+      .mockReturnValueOnce(pending as never);
+    const view = render(<WorkspaceStartView {...makeProps()} />);
+    fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
+    await screen.findByText("运行中");
+    fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "只读核对当前结果" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
+    await screen.findByRole("region", { name: "原轮次只读核对" });
+    fireEvent.click(
+      screen.getByRole("button", { name: "只读核对" }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "核对中…" }),
+    ).toBeTruthy();
+
+    view.rerender(
+      <WorkspaceStartView
+        {...makeProps({ selectedProject: { ...project, path: "other" } })}
+      />,
+    );
+    expect(
+      screen.queryByRole("region", { name: "原轮次只读核对" }),
+    ).toBeNull();
+    await act(async () => {
+      resolveCheck?.({
+        threadId: active.id,
+        turnId: active.turnId,
+        status: "completed",
+      });
+      await pending;
+    });
+    expect(screen.queryByText("原轮次已完成")).toBeNull();
   });
 
   it("disables every CLI option while the launcher is busy", () => {
