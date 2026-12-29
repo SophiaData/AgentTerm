@@ -5,7 +5,7 @@
 - 后端 `codex_interrupt_thread` 校验 UUID、已登记项目、已加载非临时会话与当前精确轮次，确认前后重读项目登记，再发送 `turn/interrupt` 和协议规定的 `turnId`。取消不发送；发送后服务端错误、断线、超时或其他不确定回执统一保留“中断结果待核实”语义，不自动重试。
 - 前端回归覆盖活跃轮次入口、确认后只调用一次、成功回执仍需手动只读核对、失联后保留原轮次且核对仍显示运行中、明确取消不留核对入口，以及切换项目后丢弃在途迟到响应。非活跃状态不显示中断入口。
 - 扩展 `native_turn_steering_and_persisted_resume` 真实 Codex CLI 回环探针：先保持一个活跃模型请求，确认错误 `turnId` 被原生服务拒绝且当前轮次继续运行；再中断精确当前轮次，等待只读核对进入 `interrupted`，并在重启恢复后确认原会话中的中断状态可回读。Fixture 使用隔离配置和本地 `/v1/responses` 回环，不产生真实在线模型或账号验收结论。
-- 最终验证提交 `5108621512e4cb5f53438465c6c0270c8e1d808a` 的 [Project quality `52611101577`](https://github.com/SophiaData/AgentTerm/actions/runs/52611101577) 全部启用项通过：`changes`、`frontend`、Windows `rust-windows` 成功，真实 Codex 0.180.0 CLI 回环日志确认 steer、原精确中断进入 `interrupted`、待核实回执后只读核对及重启恢复回读，后续 HTTPS pairing、审批和远程流程也通过。macOS 测试保持暂停；本机未运行测试、构建、检查、格式、lint 或打包。本轮无需用户真实登录，回环证据不代表真实在线模型或账号验收。
+- 功能验证提交 `5108621512e4cb5f53438465c6c0270c8e1d808a` 的 [Project quality `52611101577`](https://github.com/SophiaData/AgentTerm/actions/runs/52611101577) 全部启用项通过：`changes`、`frontend`、Windows `rust-windows` 成功，真实 Codex 0.180.0 CLI 回环日志确认 steer、原精确中断进入 `interrupted`、待核实回执后只读核对及重启恢复回读，后续 HTTPS pairing、审批和远程流程也通过；文档同步后的 head `b478b0b112fa504b1be4699324635f2d1b16cd25` 的 [Project quality `52612239422`](https://github.com/SophiaData/AgentTerm/actions/runs/52612239422) 也全部通过。macOS 测试保持暂停；本机未运行测试、构建、检查、格式、lint 或打包。本轮无需用户真实登录，回环证据不代表真实在线模型或账号验收。
 
 ## 2026-12-30 · Windows 安装版 Claude 待批期间跨会话输入隔离（PR #226 已合入，PR 质量门 52603136250 与主线 Project quality 52606947929 通过）
 
