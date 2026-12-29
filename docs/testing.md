@@ -7,6 +7,7 @@
 - 隔离 `CODEX_HOME`、`HOME`、`USERPROFILE` 和 WebView 数据目录，并在临时项目的 `CODEX_HOME/config.toml` 写入项目信任与自定义 provider 配置。探针不保留原始请求或真实会话内容，仅记录固定状态标记和失败点数。
 - 本轮未在本机运行语法、格式、测试、构建或打包；验证交给 GitHub Actions。失败时只输出固定状态标记、`codex.exe` 进程数、临时会话文件是否存在、各回环阶段是否收到请求和 PowerShell 退出码，不输出原始日志、屏幕数据或请求正文。
 - 首次安装态 [Build packages 52514388257](https://github.com/SophiaData/AgentTerm/actions/runs/52514388257) 中 Claude 检查通过；Codex 在 11:58:57 报 UIA 按钮名为空，未找到 `Codex`，重启路径的 `Close-Desktop` 随后超时，尚未进入 CLI。这与旧运行 52441609310 在同一 runner 再次打开窗口后遇到空 UI Automation 树的情形一致。修正将 Codex 检查拆为独立 `windows-codex-reference` 作业，串行依赖 `desktop`，下载本次 `windows-x64-nsis` 并安装到独立临时目录后运行；`windows-data-workbench`、`publish-npm` 和 `publish-prerelease` 均串行依赖该作业，原有 Claude、移动 HTTPS、发布和 platform 条件保持不变。
+- 第二次安装态 [Build packages 52516566724](https://github.com/SophiaData/AgentTerm/actions/runs/52516566724) 中 desktop、Claude 与 HTTPS 通过；独立 Codex 作业有 `codexProcesses=1` 后变为 0，`sessionFile=False`，首轮/第二轮 Responses 标记均为 False。诊断分支的 `windows-codex-diagnostic` 仅在 `diagnose_codex=true` 且当前分支手动触发时运行，使用固定 run `52516566724` 的 `windows-x64-nsis` 和本地 ConPTY 诊断；不改变正式验收门槛。
 
 ## 2026-12-29 · Windows 安装版拒绝写入
 

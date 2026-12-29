@@ -20,13 +20,17 @@ on:
         description: Publish the verified Windows x64 candidate to npm next from main
         type: boolean
         default: false
+      diagnose_codex:
+        description: Run the temporary read-only Windows Codex startup diagnostic
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   desktop:
-    if: vars.PAUSE_MACOS_QUALITY != 'true' || inputs.platform != 'macos'
+    if: ${{ !inputs.diagnose_codex && (vars.PAUSE_MACOS_QUALITY != 'true' || inputs.platform != 'macos') }}
     strategy:
       fail-fast: false
       matrix:
@@ -461,7 +465,7 @@ jobs:
           retention-days: 7
 
   windows-codex-reference:
-    if: inputs.platform != 'macos'
+    if: ${{ !inputs.diagnose_codex && inputs.platform != 'macos' }}
     needs: desktop
     runs-on: windows-latest
     timeout-minutes: 12
@@ -505,7 +509,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   windows-data-workbench:
-    if: inputs.platform != 'macos'
+    if: ${{ !inputs.diagnose_codex && inputs.platform != 'macos' }}
     needs: [desktop, windows-codex-reference]
     runs-on: windows-latest
     timeout-minutes: 12
@@ -531,7 +535,7 @@ jobs:
         run: python scripts/check-native-codex.py --desktop-data
 
   publish-npm:
-    if: inputs.publish_npm && inputs.platform == 'windows' && github.ref == 'refs/heads/main'
+    if: ${{ !inputs.diagnose_codex && inputs.publish_npm && inputs.platform == 'windows' && github.ref == 'refs/heads/main' }}
     needs: [desktop, windows-codex-reference, windows-data-workbench]
     runs-on: ubuntu-latest
     permissions:
@@ -575,7 +579,7 @@ jobs:
           test "$(npm view agentterm dist-tags.next --registry https://registry.npmjs.org)" = "$NPM_VERSION"
 
   tui:
-    if: ${{ inputs.include_tui && (vars.PAUSE_MACOS_QUALITY != 'true' || inputs.platform != 'macos') }}
+    if: ${{ !inputs.diagnose_codex && inputs.include_tui && (vars.PAUSE_MACOS_QUALITY != 'true' || inputs.platform != 'macos') }}
     strategy:
       fail-fast: false
       matrix:
@@ -608,7 +612,7 @@ jobs:
           if-no-files-found: error
 
   publish-prerelease:
-    if: ${{ inputs.publish_prerelease }}
+    if: ${{ !inputs.diagnose_codex && inputs.publish_prerelease }}
     needs: [desktop, windows-codex-reference, windows-data-workbench, tui]
     runs-on: ubuntu-latest
     permissions:
@@ -663,3 +667,62 @@ jobs:
           gh release view "v$VERSION" --json isDraft,isPrerelease,assets | jq -e '.isDraft and .isPrerelease and (.assets | length == 5) and all(.assets[]; .size > 0)'
           gh release edit "v$VERSION" --draft=false
           gh release view "v$VERSION" --json isDraft,isPrerelease,url
+
+  windows-codex-diagnostic:
+    if: ${{ inputs.diagnose_codex && inputs.platform == 'windows' && github.ref == 'refs/heads/test/desktop-codex-20261229' }}
+    runs-on: windows-latest
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-x64-nsis
+          path: windows-installer
+          run-id: '52516566724'
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+      - name: Install diagnostic NSIS package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installers = @(Get-ChildItem -LiteralPath 'windows-installer' -Filter '*-setup.exe' -File)
+          if ($installers.Count -ne 1) { throw 'Expected exactly one diagnostic NSIS artifact' }
+          $install = Join-Path $env:RUNNER_TEMP 'agentterm-codex-diagnostic-install'
+          if (Test-Path -LiteralPath $install) { throw 'Diagnostic NSIS directory already exists' }
+          $setup = Start-Process -FilePath $installers[0].FullName -ArgumentList "/S /D=$install" -WindowStyle Hidden -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Diagnostic NSIS failed with exit code $($setup.ExitCode)" }
+          foreach ($file in @('agentterm.exe', 'agenttermd.exe', 'mobile-assets/index.html')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $install $file) -PathType Leaf)) {
+              throw "Diagnostic NSIS installation omitted $file"
+            }
+          }
+          "AGENTTERM_NATIVE_ACCEPTANCE_EXE=$(Join-Path $install 'agentterm.exe')" >> $env:GITHUB_ENV
+      - name: Install real Codex CLI and ConPTY diagnostic dependency
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $probe = Join-Path $env:RUNNER_TEMP 'agentterm-codex-diagnostic-cli'
+          if (Test-Path -LiteralPath $probe) { throw 'Diagnostic CLI directory already exists' }
+          New-Item -ItemType Directory -Force -Path $probe | Out-Null
+          npm install --prefix $probe --no-audit --no-fund --save-exact @openai/codex@0.180.0
+          $codex = Join-Path $probe 'node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe'
+          if (-not (Test-Path -LiteralPath $codex -PathType Leaf)) { throw 'Diagnostic Codex CLI binary missing' }
+          $version = (& $codex --version) -join "`n"
+          if ($version -notmatch '0\.180\.0') { throw 'Diagnostic Codex CLI version did not match 0.180.0' }
+          (Split-Path $codex) | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          python -m pip install --disable-pip-version-check --no-input '--only-binary=:all:' pywinpty==3.1.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Classify native Codex ConPTY startup then rerun installed acceptance
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          $diagnosticExit = 0
+          python scripts/diagnose-desktop-codex.py
+          $diagnosticExit = $LASTEXITCODE
+          python scripts/check-native-codex.py --desktop-codex
+          $acceptanceExit = $LASTEXITCODE
+          Write-Output ("Codex diagnostic exit={0}, installed acceptance exit={1}" -f $diagnosticExit, $acceptanceExit)
+          if ($diagnosticExit -ne 0 -or $acceptanceExit -ne 0) { exit 1 }
