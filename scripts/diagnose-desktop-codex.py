@@ -30,6 +30,13 @@ PASTE_TO_ENTER_SECONDS = 2
 ENTER_SETTLE_SECONDS = 0.2
 MODEL_WAIT_SECONDS = 45
 PASTE_VARIANTS = {"exact", "registry_env", "registry_path", "registry_profile"}
+RAW_CONPTY_VARIANTS = {
+    "raw_portable",
+    "raw_flags",
+    "raw_handles",
+    "raw_baseline",
+}
+ALL_PASTE_VARIANTS = PASTE_VARIANTS | RAW_CONPTY_VARIANTS
 REGISTRY_ENV_FIELDS = (
     "PATH",
     "USERPROFILE",
@@ -281,7 +288,7 @@ def project_paths(project):
 
 def build_config_text(project, port, variant):
     normal_path, verbatim_path = project_paths(project)
-    if variant in PASTE_VARIANTS or variant == "no_scheduler":
+    if variant in ALL_PASTE_VARIANTS or variant == "no_scheduler":
         project_keys = [normal_path, verbatim_path]
     elif variant == "single_trust":
         project_keys = [normal_path]
@@ -770,6 +777,446 @@ def run_conpty(codex_binary, args, project, env, variant, server):
     return result
 
 
+def run_raw_conpty(codex_binary, args, project, env, variant, server):
+    import ctypes
+    from ctypes import wintypes
+
+    result = {
+        "launched": False,
+        "action": "paste",
+        "startup_wait_seconds": STARTUP_SECONDS,
+        "alive_before_paste": None,
+        "alive_after_paste": None,
+        "alive_after_enter": None,
+        "alive_after_model_wait": None,
+        "alive_after_wait": None,
+        "bracketed_paste": None,
+        "paste_sent": False,
+        "enter_sent": False,
+        "exited": False,
+        "natural_exit": False,
+        "terminated_by_diagnostic": False,
+        "model_request_before_enter": False,
+        "model_request_after_enter": False,
+        "exit_code": None,
+        "output_bytes": 0,
+        "labels": [],
+        "exception": None,
+        "win_error": None,
+    }
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
+    STARTF_USESTDHANDLES = 0x00000100
+    EXTENDED_STARTUPINFO_PRESENT = 0x00080000
+    CREATE_UNICODE_ENVIRONMENT = 0x00000400
+    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = 0x00020016
+    WAIT_OBJECT_0 = 0
+    WAIT_TIMEOUT = 0x00000102
+
+    class COORD(ctypes.Structure):
+        _fields_ = [("X", ctypes.c_short), ("Y", ctypes.c_short)]
+
+    class SECURITY_ATTRIBUTES(ctypes.Structure):
+        _fields_ = [
+            ("nLength", wintypes.DWORD),
+            ("lpSecurityDescriptor", ctypes.c_void_p),
+            ("bInheritHandle", wintypes.BOOL),
+        ]
+
+    class STARTUPINFOW(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("lpReserved", wintypes.LPWSTR),
+            ("lpDesktop", wintypes.LPWSTR),
+            ("lpTitle", wintypes.LPWSTR),
+            ("dwX", wintypes.DWORD),
+            ("dwY", wintypes.DWORD),
+            ("dwXSize", wintypes.DWORD),
+            ("dwYSize", wintypes.DWORD),
+            ("dwXCountChars", wintypes.DWORD),
+            ("dwYCountChars", wintypes.DWORD),
+            ("dwFillAttribute", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("wShowWindow", wintypes.WORD),
+            ("cbReserved2", wintypes.WORD),
+            ("lpReserved2", ctypes.c_void_p),
+            ("hStdInput", wintypes.HANDLE),
+            ("hStdOutput", wintypes.HANDLE),
+            ("hStdError", wintypes.HANDLE),
+        ]
+
+    class STARTUPINFOEXW(ctypes.Structure):
+        _fields_ = [
+            ("StartupInfo", STARTUPINFOW),
+            ("lpAttributeList", ctypes.c_void_p),
+        ]
+
+    class PROCESS_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("hProcess", wintypes.HANDLE),
+            ("hThread", wintypes.HANDLE),
+            ("dwProcessId", wintypes.DWORD),
+            ("dwThreadId", wintypes.DWORD),
+        ]
+
+    kernel32.CreatePipe.argtypes = [
+        ctypes.POINTER(wintypes.HANDLE),
+        ctypes.POINTER(wintypes.HANDLE),
+        ctypes.POINTER(SECURITY_ATTRIBUTES),
+        wintypes.DWORD,
+    ]
+    kernel32.CreatePipe.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.CreatePseudoConsole.argtypes = [
+        COORD,
+        wintypes.HANDLE,
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    kernel32.CreatePseudoConsole.restype = ctypes.c_long
+    kernel32.ClosePseudoConsole.argtypes = [ctypes.c_void_p]
+    kernel32.ClosePseudoConsole.restype = None
+    kernel32.InitializeProcThreadAttributeList.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    kernel32.InitializeProcThreadAttributeList.restype = wintypes.BOOL
+    kernel32.UpdateProcThreadAttribute.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_size_t,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    kernel32.UpdateProcThreadAttribute.restype = wintypes.BOOL
+    kernel32.DeleteProcThreadAttributeList.argtypes = [ctypes.c_void_p]
+    kernel32.DeleteProcThreadAttributeList.restype = None
+    kernel32.CreateProcessW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.LPWSTR,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.BOOL,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.LPCWSTR,
+        ctypes.POINTER(STARTUPINFOEXW),
+        ctypes.POINTER(PROCESS_INFORMATION),
+    ]
+    kernel32.CreateProcessW.restype = wintypes.BOOL
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.GetExitCodeProcess.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateProcess.restype = wintypes.BOOL
+    kernel32.ReadFile.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p,
+    ]
+    kernel32.ReadFile.restype = wintypes.BOOL
+    kernel32.WriteFile.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p,
+    ]
+    kernel32.WriteFile.restype = wintypes.BOOL
+
+    def close_handle(handle):
+        if handle:
+            try:
+                kernel32.CloseHandle(handle)
+            except Exception:
+                pass
+
+    def win_error():
+        return ctypes.get_last_error() or None
+
+    def process_alive(process_handle):
+        if not process_handle:
+            return False
+        wait = kernel32.WaitForSingleObject(process_handle, 0)
+        return wait == WAIT_TIMEOUT
+
+    def wait_alive(process_handle, seconds):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if not process_alive(process_handle):
+                return False
+            time.sleep(0.1)
+        return process_alive(process_handle)
+
+    def wait_model_or_exit(process_handle, seconds):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if server_flag("request_seen"):
+                return process_alive(process_handle)
+            if not process_alive(process_handle):
+                return False
+            time.sleep(0.1)
+        return process_alive(process_handle)
+
+    process_information = PROCESS_INFORMATION()
+    process_handle = None
+    attribute_buffer = None
+    pseudo_console = ctypes.c_void_p()
+    pseudo_console_created = False
+    input_read = wintypes.HANDLE()
+    input_write = wintypes.HANDLE()
+    output_read = wintypes.HANDLE()
+    output_write = wintypes.HANDLE()
+    attribute_initialized = False
+    reader = None
+    chunks = []
+    chunk_lock = threading.Lock()
+    total = 0
+
+    def current_output():
+        with chunk_lock:
+            return b"".join(chunks)
+
+    def server_flag(name):
+        try:
+            return bool(getattr(server, name))
+        except Exception:
+            return False
+
+    try:
+        security = SECURITY_ATTRIBUTES(
+            ctypes.sizeof(SECURITY_ATTRIBUTES),
+            None,
+            0,
+        )
+        if not kernel32.CreatePipe(
+            ctypes.byref(input_read),
+            ctypes.byref(input_write),
+            ctypes.byref(security),
+            0,
+        ):
+            result["win_error"] = win_error()
+            raise OSError("CreatePipe")
+        if not kernel32.CreatePipe(
+            ctypes.byref(output_read),
+            ctypes.byref(output_write),
+            ctypes.byref(security),
+            0,
+        ):
+            result["win_error"] = win_error()
+            raise OSError("CreatePipe")
+        flags = 0 if variant in {"raw_handles", "raw_baseline"} else 7
+        pseudo_console_result = kernel32.CreatePseudoConsole(
+            COORD(100, 30),
+            input_read,
+            output_write,
+            flags,
+            ctypes.byref(pseudo_console),
+        )
+        if pseudo_console_result != 0:
+            result["win_error"] = pseudo_console_result & 0xFFFFFFFF
+            raise OSError("CreatePseudoConsole")
+        pseudo_console_created = True
+        close_handle(input_read)
+        input_read = wintypes.HANDLE()
+        close_handle(output_write)
+        output_write = wintypes.HANDLE()
+
+        attribute_size = ctypes.c_size_t(0)
+        kernel32.InitializeProcThreadAttributeList(
+            None,
+            1,
+            0,
+            ctypes.byref(attribute_size),
+        )
+        attribute_buffer = ctypes.create_string_buffer(attribute_size.value)
+        if not kernel32.InitializeProcThreadAttributeList(
+            attribute_buffer,
+            1,
+            0,
+            ctypes.byref(attribute_size),
+        ):
+            result["win_error"] = win_error()
+            raise OSError("InitializeProcThreadAttributeList")
+        attribute_initialized = True
+        if not kernel32.UpdateProcThreadAttribute(
+            attribute_buffer,
+            0,
+            PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+            pseudo_console.value,
+            ctypes.sizeof(ctypes.c_void_p),
+            None,
+            None,
+        ):
+            result["win_error"] = win_error()
+            raise OSError("UpdateProcThreadAttribute")
+
+        startup = STARTUPINFOEXW()
+        startup.StartupInfo.cb = ctypes.sizeof(STARTUPINFOEXW)
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES
+        if variant in {"raw_handles", "raw_portable"}:
+            startup.StartupInfo.hStdInput = INVALID_HANDLE_VALUE
+            startup.StartupInfo.hStdOutput = INVALID_HANDLE_VALUE
+            startup.StartupInfo.hStdError = INVALID_HANDLE_VALUE
+        startup.lpAttributeList = ctypes.cast(attribute_buffer, ctypes.c_void_p)
+
+        executable = str(codex_binary)
+        command_line = subprocess.list2cmdline([executable, *args])
+        command_buffer = ctypes.create_unicode_buffer(command_line)
+        application_buffer = ctypes.create_unicode_buffer(executable)
+        cwd_buffer = ctypes.create_unicode_buffer(str(project))
+        environment_parts = [
+            f"{key}={value}"
+            for key, value in env.items()
+            if "=" not in key and "\0" not in key and "\0" not in value
+        ]
+        environment_parts.sort(key=lambda item: item.split("=", 1)[0].casefold())
+        environment_text = "\0".join(environment_parts) + "\0\0"
+        environment_buffer = ctypes.create_unicode_buffer(environment_text)
+
+        application_name = application_buffer if variant == "raw_portable" else None
+        if not kernel32.CreateProcessW(
+            application_name,
+            command_buffer,
+            None,
+            None,
+            False,
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+            environment_buffer,
+            cwd_buffer,
+            ctypes.byref(startup),
+            ctypes.byref(process_information),
+        ):
+            result["win_error"] = win_error()
+            raise OSError("CreateProcessW")
+        result["launched"] = True
+        process_handle = process_information.hProcess
+        process_information.hProcess = wintypes.HANDLE()
+        close_handle(process_information.hThread)
+        process_information.hThread = wintypes.HANDLE()
+
+        def drain():
+            nonlocal total
+            buffer = ctypes.create_string_buffer(4096)
+            bytes_read = wintypes.DWORD()
+            while True:
+                if not kernel32.ReadFile(
+                    output_read,
+                    buffer,
+                    4096,
+                    ctypes.byref(bytes_read),
+                    None,
+                ):
+                    break
+                if bytes_read.value == 0:
+                    break
+                data = buffer.raw[: bytes_read.value]
+                with chunk_lock:
+                    if total < OUTPUT_LIMIT:
+                        remaining = OUTPUT_LIMIT - total
+                        chunks.append(data[:remaining])
+                        total += min(len(data), remaining)
+
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
+
+        result["alive_before_paste"] = wait_alive(process_handle, STARTUP_SECONDS)
+        if result["alive_before_paste"]:
+            bracketed = b"\x1b[?2004h" in current_output()
+            result["bracketed_paste"] = bracketed
+            payload = terminal_reference_payload(project)
+            if bracketed:
+                payload = "\x1b[200~" + payload + "\x1b[201~"
+            payload_bytes = payload.encode("utf-8")
+            written = wintypes.DWORD()
+            kernel32.WriteFile(
+                input_write,
+                payload_bytes,
+                len(payload_bytes),
+                ctypes.byref(written),
+                None,
+            )
+            result["paste_sent"] = written.value == len(payload_bytes)
+            result["alive_after_paste"] = wait_alive(
+                process_handle, PASTE_TO_ENTER_SECONDS
+            )
+            result["model_request_before_enter"] = server_flag("request_seen")
+            if result["alive_after_paste"]:
+                enter_bytes = b"\r"
+                kernel32.WriteFile(
+                    input_write,
+                    enter_bytes,
+                    len(enter_bytes),
+                    ctypes.byref(written),
+                    None,
+                )
+                result["enter_sent"] = True
+                result["alive_after_enter"] = wait_alive(
+                    process_handle, ENTER_SETTLE_SECONDS
+                )
+                if result["alive_after_enter"]:
+                    result["alive_after_model_wait"] = wait_model_or_exit(
+                        process_handle, MODEL_WAIT_SECONDS
+                    )
+                else:
+                    result["alive_after_model_wait"] = False
+            else:
+                result["alive_after_enter"] = False
+                result["alive_after_model_wait"] = False
+        else:
+            result["alive_after_paste"] = False
+            result["alive_after_enter"] = False
+            result["alive_after_model_wait"] = False
+        result["model_request_after_enter"] = server_flag("request_seen")
+        result["alive_after_wait"] = result["alive_after_model_wait"]
+    except Exception as error:
+        result["exception"] = type(error).__name__
+    finally:
+        was_alive = False
+        if process_handle:
+            was_alive = process_alive(process_handle)
+            result["exited"] = not was_alive
+            result["natural_exit"] = not was_alive
+            if was_alive:
+                result["terminated_by_diagnostic"] = True
+                kernel32.TerminateProcess(process_handle, 2)
+                kernel32.WaitForSingleObject(process_handle, 2000)
+            exit_code = wintypes.DWORD()
+            if kernel32.GetExitCodeProcess(process_handle, ctypes.byref(exit_code)):
+                result["exit_code"] = int(exit_code.value)
+            close_handle(process_handle)
+            process_handle = None
+        close_handle(input_write)
+        close_handle(input_read)
+        close_handle(output_write)
+        if reader is not None and not was_alive:
+            reader.join(timeout=1.0)
+        if pseudo_console_created:
+            kernel32.ClosePseudoConsole(pseudo_console)
+        if reader is not None and was_alive:
+            reader.join(timeout=1.0)
+        if attribute_initialized:
+            kernel32.DeleteProcThreadAttributeList(attribute_buffer)
+        close_handle(output_read)
+        raw_output = current_output()
+        text = raw_output.decode("utf-8", errors="replace")
+        result["output_bytes"] = len(raw_output)
+        result["labels"] = safe_labels(text)
+    return result
+
+
 def run_variant(codex_binary, variant):
     with tempfile.TemporaryDirectory(
         prefix=f"at-codex-diag-{variant}-", dir=os.environ.get("RUNNER_TEMP")
@@ -796,7 +1243,14 @@ def run_variant(codex_binary, variant):
                 base_env = clean_environment(home, codex_home, codex_binary)
                 env = portable_pty_environment(base_env, variant)
                 args = build_args(codex_binary, variant, server.server_port)
-                result = run_conpty(codex_binary, args, project, env, variant, server)
+                if variant in RAW_CONPTY_VARIANTS:
+                    result = run_raw_conpty(
+                        codex_binary, args, project, env, variant, server
+                    )
+                else:
+                    result = run_conpty(
+                        codex_binary, args, project, env, variant, server
+                    )
                 artifact = artifact_summary(codex_home)
                 result.update({
                     "diagnostic": "conpty",
@@ -825,7 +1279,13 @@ def main():
     if not codex:
         print(json.dumps({"diagnostic": "setup", "error": "codex_missing"}, sort_keys=True))
         return 1
-    variants = ("exact", "registry_env", "registry_path", "registry_profile")
+    variants = (
+        "exact",
+        "raw_portable",
+        "raw_flags",
+        "raw_handles",
+        "raw_baseline",
+    )
     for variant in variants:
         try:
             result = run_variant(codex, variant)
