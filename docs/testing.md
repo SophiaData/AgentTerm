@@ -1,12 +1,23 @@
 # Testing policy
 
-## 2026-12-30 · ACP 受监督审批（待本 PR GitHub Actions 验证）
+## 2026-12-30 · Windows 安装版 Claude 待批期间跨会话输入隔离（待 [PR #226](https://github.com/SophiaData/AgentTerm/pull/226) GitHub Actions 验证）
+
+- 扩展 Windows 安装态真实 Claude CLI 探针：第一会话第二次 Write 待批时，先经真实 UI 新建并启动第二会话，提交独立 `session-b-pending` 文件引用。UIA 在引用前核对唯一选中标签，引用操作聚焦 xterm 后再以唯一可见的 `Terminal input` 编辑框核对 CLI 输入焦点，确认前台窗口后才发送 Enter；回环 fixture 核对第二会话仅携带自己的首轮上下文，没有继承第一会话的文件引用或工具回执；此时第一会话仍无拒绝标记、拒绝文件、继续输入或错误回执。
+- 明确切回第一会话核对唯一选中标签后，复用已有真实 CLI 焦点，或点击该会话唯一可见的 `Terminal input` 终端并以当前前台窗口核对焦点，再按 Esc 拒绝原工具 ID，随后发送 `session-a-continued`。fixture 核对继续输入请求同时携带第一次 Write 的成功回执和第二次 Write 的原工具 ID 用户拒绝回执，且第二会话已先收到自己的引用；拒绝文件始终不存在。
+- 保留既有第二会话 `session-b` 收到后 A→B→A 路径、第二会话关闭确认、第一会话关闭前最后消息以及桌面重启后 `session-a-resumed` 完整上下文；`DesktopReferenceFixture` 逐步断言安全标记顺序、会话上下文和工具回执隔离，不以单看文件存在或固定延时替代证据。日志只输出固定安全标记。
+- `DesktopReferenceFixture` 不把完整 HTTP 请求体相等当成会话身份：无 `Write` 的辅助请求在 `do_POST` 最前分流，按整组已出现标记的 A/B 归属、引用、提交文件和工具回执做安全校验后返回固定无副作用文本，不调用单 marker 解析，允许同一会话多个历史标记被合并或重复但拒绝 A/B 混用、B 携带 A 引用或工具回执、未提交标记、新越序回执和拒绝文件；无阶段写入或工具响应。带 `Write` 的主交互保持严格路径：每个 marker 在独立用户消息中只计一次且同一消息不混合其他 marker，核对阶段前驱、会话上下文、工具回执和所属会话；首次成功后落阶段文件，同会话同上下文同轮再次出现只回放成功文本且不重复发工具或推进。最新用户消息带 marker 时始终走 marker 路径；无当前 marker 时，只有最新用户消息的新增 `tool_result` 才进入 approved/denied 分支。日志只输出固定安全标记、A/B 标记计数和布尔/数字摘要。
+- 初始提交 `cd5e9e4` 的常规 [Project quality `52584301749`](https://github.com/SophiaData/AgentTerm/actions/runs/52584301749) 全部启用项通过，主会话复核 PASS；Windows [Build packages `52585696915`](https://github.com/SophiaData/AgentTerm/actions/runs/52585696915) 的 desktop job `162713890025` 已走通首次批准并在 `CLI input did not receive focus` 失败：点击当前已选标签会把焦点留在标签按钮，文件引用前不应提前要求 CLI 焦点。该修复待同 PR 新提交的 GitHub Actions 验证。
+- Windows Build packages `52589696316` 的 desktop job `162727691813` 已真实收到 `session-b-pending` 响应，但 fixture 的请求体幂等假设过窄并产生拒绝标记。Windows Build packages `52592750884` 的 desktop job `162738205337` 续证：`session-b-pending` 成功响应后仍出现重复 marker 请求和拒绝；已知同轮可产生多个请求，尚不能证明所有重复 marker 都是同一 HTTP 请求重试。Windows Build packages `52596616594` 的 desktop job `162751530351` 证明 A/B 主交互均成功到 `session-a-switch`，失败点是 `hasWrite=false` 辅助请求把同一会话的多个历史 marker 合并为一条文本却被当成 `marker=invalid`；本轮辅助路径与主路径分流修复待同 PR 新提交验证。
+- Windows Build packages `52599349811` 的 `windows-codex-reference` job `162766413721` 已输出真实 Codex 三次文件引用与显式会话续接成功消息，随后在 `scripts/check-native-codex.py` 的临时目录收尾抛 `Windows Codex desktop temp directory was not removed`。根因是 `agenttermd --stop` 仅异步发送停止 RPC，已断开的连接处理线程仍可通过 `storage::save_state()` 重建隔离目录；上一提交 `509967d` 仅以单次 `root.exists()` 结果为结束条件，可能漏掉目录暂时消失后的晚到重建，已被只读 review 阻断。当前补强先等待隔离 `agenttermd.lock` 释放作为 daemon 退出证据，再保留 `WinError 32/33` 重试，并要求目录连续 1 秒不存在，期间重建则重新删除，超时明确报告 daemon 未停止、文件仍锁定或目录未移除。该补强待同 PR 新提交的 Windows Build packages 验证。
+- 本机未运行测试、格式、构建或打包；完整验证交由 PR #226 GitHub Actions，macOS 测试保持暂停。任务 44 的 ACP 受监督审批已由 [PR #225](https://github.com/SophiaData/AgentTerm/pull/225) 合入 main（`9ecc0a6`），PR 质量门 `52581602144` 通过。
+
+## 2026-12-30 · ACP 受监督审批（PR #225 已合入，PR 质量门 52581602144 通过）
 
 - Rust 状态与协议回归覆盖：`allow_always` 排在前的乱序选项、唯一单次允许、唯一单次拒绝、缺失/未知 `kind`、空 ID、重复 `optionId`、多候选、名称与结构化动作相反时的单次选择、快捷拒绝回退取消、显式 `sessionId` 不匹配拒绝、未携字段旧协议兼容、AgentTerm 不透明 UUID 稳定且不复用、原始数值/字符串 ID 原样返回、在途重复原始 ID 拒绝、旧响应排队后同原始 ID 复用时不通过旧回执且新回执成功返回原 ID、请求前台代次递增、写入失败后重试以及移动端一次性选项过滤。
 - daemon 控制面回归覆盖：同一会话按较高快照版本同步新审批时替换旧 pending、保留当前与旧回执交由状态机按 UUID 丢弃；低版本旧同步和旧清理不能覆盖新请求或已排队回执；跨会话复用同请求 ID 返回 `CONFLICT`。
 - 长期授权回归覆盖：热键入口拒绝 `allow_always` / `reject_always`，直接人工路径也拒绝缺少显式类型的选项；原生确认文案包含项目、会话、CLI 会话、当前操作、选项 ID、真实动作与「范围由 CLI 管理」，覆盖名称与动作相反；缺少 `optionId`、`tool_call_id` 错配、旧弹窗跨待批请求代次或确认期间请求变化均拒绝，确认后再次核对同一请求再提交。
 - 前端回归覆盖：乱序选项下 `Alt+Y` 仅发送 `allow_once` 动作；缺失/未知类型、空 ID、重复 ID 或多 `allow_once` 均不发批准并保留待批；`Alt+N` 发送受校验拒绝动作，后端在缺失/未知/重复/歧义时回退取消；单次与长期选项都按 `kind` 显示动作语义并覆盖误导名称；长期选项明确标注「持续允许/持续拒绝（范围由 CLI 管理）」，人工点击走 `acp_respond_permission` 的后端确认路径；异常选项被禁用时仍可取消。
-- 本机未运行测试、格式、构建或打包；完整验证交由本 PR 的 GitHub Actions；macOS 测试保持暂停。该切片只完成受监督审批与一次性快捷路径，不代表全功能自动批准已完成。
+- 本机未运行测试、格式、构建或打包；完整验证已由 PR #225 的 GitHub Actions 给出并合入 main，主线 [Project quality `52582859566`](https://github.com/SophiaData/AgentTerm/actions/runs/52582859566) 通过；macOS 测试保持暂停。该切片只完成受监督审批与一次性快捷路径，不代表全功能自动批准已完成。
 
 ## 2026-12-30 · 外部 Codex 会话只读核对（待本 PR GitHub Actions 验证）
 

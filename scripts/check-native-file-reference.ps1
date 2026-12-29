@@ -327,6 +327,146 @@ function Select-SessionTab($tab) {
   }
 }
 
+function Wait-SelectedSessionTab($window, [int] $index, [int] $count) {
+  $deadline = (Get-Date).AddSeconds(15)
+  do {
+    $tabs = @(Wait-SessionTabs $window $count)
+    if ($index -ge 0 -and $index -lt $tabs.Count) {
+      $selected = @()
+      for ($i = 0; $i -lt $tabs.Count; $i++) {
+        $selection = $null
+        if ($tabs[$i].TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection) -and
+            $selection.Current.IsSelected) { $selected += $i }
+      }
+      if ($selected.Count -eq 1 -and $selected[0] -eq $index) { return $tabs[$index] }
+    }
+    Start-Sleep -Milliseconds 100
+  } while ((Get-Date) -lt $deadline)
+  throw "Session tab $index was not the single selected tab"
+}
+
+function Assert-TerminalFocusForElement($desktop, $element) {
+  Assert-TerminalFocus $desktop
+  $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+  $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+  $ancestor = $focused
+  while ($ancestor) {
+    if ($ancestor.Equals($element)) { return }
+    $ancestor = $walker.GetParent($ancestor)
+  }
+  throw 'CLI input focus was not inside the selected terminal'
+}
+
+function Wait-TerminalFocusForElement($desktop, $element, [int] $seconds = 10) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  do {
+    try {
+      Assert-TerminalFocusForElement $desktop $element
+      return
+    } catch {
+      if ((Get-Date) -ge $deadline) { throw }
+    }
+    Start-Sleep -Milliseconds 100
+  } while ($true)
+}
+
+function Find-TerminalContainer($element) {
+  $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+  $current = $element
+  while ($current) {
+    if ($current.Current.Name -eq 'CLI 输入与输出') { return $current }
+    $current = $walker.GetParent($current)
+  }
+  return $null
+}
+
+function Test-TerminalInputVisible($inputElement) {
+  $container = Find-TerminalContainer $inputElement
+  if ($container) { return -not $container.Current.IsOffscreen }
+  return -not $inputElement.Current.IsOffscreen
+}
+
+function Get-VisibleTerminalInput($window) {
+  $typeCondition = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Edit
+  )
+  $nameCondition = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::NameProperty,
+    'Terminal input'
+  )
+  $condition = New-Object System.Windows.Automation.AndCondition($typeCondition, $nameCondition)
+  $inputs = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
+  $total = @()
+  $visible = @()
+  foreach ($inputElement in $inputs) {
+    $total += $inputElement
+    if (Test-TerminalInputVisible $inputElement) { $visible += $inputElement }
+  }
+  if ($visible.Count -gt 1) { throw 'Multiple visible CLI terminal inputs were found' }
+  if ($visible.Count -eq 1) { return $visible[0] }
+  if ($total.Count -eq 1) { return $total[0] }
+  return $null
+}
+
+function Wait-VisibleTerminalInput($window, [int] $seconds = 10) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  do {
+    $terminalInput = Get-VisibleTerminalInput $window
+    if ($terminalInput) { return $terminalInput }
+    Start-Sleep -Milliseconds 100
+  } while ((Get-Date) -lt $deadline)
+  throw 'Visible CLI terminal input was not found for the selected session'
+}
+
+function Wait-SessionFocus($desktop, $window, [int] $index, [int] $count) {
+  [void] (Wait-SelectedSessionTab $window $index $count)
+  $terminalInput = Wait-VisibleTerminalInput $window
+  Wait-TerminalFocusForElement $desktop $terminalInput
+  [void] (Wait-SelectedSessionTab $window $index $count)
+}
+
+function Click-Terminal($desktop, $window, [int] $index, [int] $count) {
+  [void] (Wait-SelectedSessionTab $window $index $count)
+  $terminalInput = Wait-VisibleTerminalInput $window
+  $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+  if ($focused -and $focused.Equals($terminalInput)) {
+    Assert-TerminalFocus $desktop
+    [void] (Wait-SelectedSessionTab $window $index $count)
+    return
+  }
+  $target = Find-TerminalContainer $terminalInput
+  if (-not $target) { $target = $terminalInput }
+  $clicked = $false
+  foreach ($candidate in @($target, $terminalInput)) {
+    $point = New-Object System.Windows.Point
+    if ($candidate.TryGetClickablePoint([ref]$point) -and
+        [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
+      $clicked = $true
+      break
+    }
+  }
+  if ($clicked) {
+    try {
+      Wait-TerminalFocusForElement $desktop $terminalInput 3
+      [void] (Wait-SelectedSessionTab $window $index $count)
+      return
+    } catch {
+      if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
+        throw 'AgentTerm is not foreground for terminal focus'
+      }
+      $terminalInput.SetFocus()
+    }
+  } else {
+    if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
+      throw 'AgentTerm is not foreground for terminal focus'
+    }
+    $terminalInput.SetFocus()
+  }
+  Wait-TerminalFocusForElement $desktop $terminalInput
+  [void] (Wait-SelectedSessionTab $window $index $count)
+}
+
 function Clear-ReferenceNotice($window) {
   # Each reference must produce a new acknowledgement. A previous tab's
   # notice can remain visible until explicitly dismissed.
@@ -350,7 +490,8 @@ function Clear-ReferenceNotice($window) {
   }
 }
 
-function Send-SessionProbe($desktop, $window, [string] $marker) {
+function Send-SessionProbe($desktop, $window, [string] $marker, [int] $sessionIndex = -1, [int] $sessionCount = 0) {
+  if ($sessionIndex -ge 0) { [void] (Wait-SelectedSessionTab $window $sessionIndex $sessionCount) }
   Clear-ReferenceNotice $window
   $filename = "$marker.md"
   if (-not (Find-Button $window $filename $false)) {
@@ -360,13 +501,16 @@ function Send-SessionProbe($desktop, $window, [string] $marker) {
   Invoke-Button (Wait-Button $window '引用到当前 Agent' 30)
   Wait-Text $window '已放入当前 Agent 输入区' 30
   Start-Sleep -Seconds 2
-  Assert-TerminalFocus $desktop
+  if ($sessionIndex -ge 0) { Wait-SessionFocus $desktop $window $sessionIndex $sessionCount } else { Assert-TerminalFocus $desktop }
+  Write-Output "Windows native session phase=$marker-focused"
   New-Item -ItemType File -Path (Join-Path $data "$marker-submit") | Out-Null
+  if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) { throw 'AgentTerm lost foreground before session Enter' }
   [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
   $deadline = (Get-Date).AddSeconds(45)
   while (-not (Test-Path -LiteralPath (Join-Path $data $marker))) {
     if (Test-Path -LiteralPath (Join-Path $data 'session-isolation-error')) { throw 'Session context crossed tab boundaries' }
     if (Test-Path -LiteralPath (Join-Path $data 'denial-error')) { throw 'Claude did not report a user denial for the second Write' }
+    if (Test-Path -LiteralPath (Join-Path $data 'approval-error')) { throw 'Claude did not preserve the first Write approval receipt' }
     if ((Get-Date) -ge $deadline) { throw "Missing model receipt for $marker" }
     Start-Sleep -Milliseconds 250
   }
@@ -757,9 +901,12 @@ try {
   }
   # The reference insertion focuses xterm's textarea. Confirm that focus
   # belongs to an edit control under this window before sending a key.
+  [void] (Wait-SessionTabs $window 1)
+  [void] (Wait-SelectedSessionTab $window 0 1)
   Assert-TerminalFocus $desktop
   Write-ResourceSample $desktop 'idle-before-model'
   New-Item -ItemType File -Path (Join-Path $data 'submit') | Out-Null
+  if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) { throw 'AgentTerm lost foreground before initial terminal Enter' }
   [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
   $deadline = (Get-Date).AddSeconds(45)
   while (-not (Test-Path -LiteralPath (Join-Path $data 'active-model-request'))) {
@@ -785,9 +932,12 @@ try {
     if ((Test-Path -LiteralPath $output) -or (Test-Path -LiteralPath $approvalError)) { throw 'Claude tool ran or returned before native approval' }
     Start-Sleep -Milliseconds 100
   } while ((Get-Date) -lt $deadline)
+  [void] (Wait-SessionTabs $window 1)
+  [void] (Wait-SelectedSessionTab $window 0 1)
   Assert-TerminalFocus $desktop
   if (Test-Path -LiteralPath $output) { throw 'Claude wrote before native approval' }
   New-Item -ItemType File -Path (Join-Path $data 'approve') | Out-Null
+  if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) { throw 'AgentTerm lost foreground before approval Enter' }
   [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
   $deadline = (Get-Date).AddSeconds(45)
   while (-not (Test-Path -LiteralPath $accepted)) {
@@ -798,36 +948,62 @@ try {
   if ((Get-Content -Raw -LiteralPath $output) -ne 'approved desktop fixture') { throw 'Approved file content did not match the fixture' }
   Write-Output 'Windows native Claude approval released the exact project write'
   Write-ResourceSample $desktop 'after-approved-write'
+  Write-Output 'Windows native Claude phase=after-approved-write'
 
-  Send-SessionProbe $desktop $window 'session-a-deny'
+  Send-SessionProbe $desktop $window 'session-a-deny' 0 1
+  Write-Output 'Windows native Claude phase=session-a-deny-submitted'
   $deniedOutput = Join-Path $data 'project/denied.txt'
-  $deadline = (Get-Date).AddSeconds(3)
-  do {
-    if (Test-Path -LiteralPath $deniedOutput) { throw 'First approval allowed a second project write' }
-    if (Test-Path -LiteralPath (Join-Path $data 'denial-error')) { throw 'Second Write returned before Esc' }
-    Start-Sleep -Milliseconds 100
-  } while ((Get-Date) -lt $deadline)
-  Assert-TerminalFocus $desktop
-  New-Item -ItemType File -Path (Join-Path $data 'deny') | Out-Null
-  [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
-  # Esc can end the turn. The next user request must carry the matching rejection.
-  Start-Sleep -Seconds 1
-  Send-SessionProbe $desktop $window 'session-a-continued'
-  if (Test-Path -LiteralPath $deniedOutput) { throw 'Rejected Claude write reached the project' }
-  Write-Output 'Windows native Claude Esc rejected the second Write and the original conversation continued'
+  $denialError = Join-Path $data 'denial-error'
+  $sessionIsolationError = Join-Path $data 'session-isolation-error'
+  $continuedReceipt = Join-Path $data 'session-a-continued'
+  if ((Test-Path -LiteralPath $deniedOutput) -or (Test-Path -LiteralPath $denialError) -or
+      (Test-Path -LiteralPath $approvalError) -or (Test-Path -LiteralPath $continuedReceipt)) {
+    throw 'Second Write did not stay pending before cross-session input'
+  }
+  Write-Output 'Windows native Claude phase=session-a-pending'
 
   Invoke-Button (Wait-Button $window '新建会话' 30)
   Invoke-Button (Wait-Button $window 'Claude Code' 30 $true)
+  [void] (Wait-SessionTabs $window 2)
+  [void] (Wait-SelectedSessionTab $window 1 2)
+  Write-Output 'Windows native Claude phase=session-b-selected'
+  Send-SessionProbe $desktop $window 'session-b-pending' 1 2
+  if ((Test-Path -LiteralPath $deniedOutput) -or (Test-Path -LiteralPath $denialError) -or
+      (Test-Path -LiteralPath $approvalError) -or (Test-Path -LiteralPath $sessionIsolationError) -or
+      (Test-Path -LiteralPath $continuedReceipt)) {
+    throw 'Session A changed while session B received its independent reference'
+  }
+  Write-Output 'Windows native Claude kept session A pending while session B received its own reference'
+
   $tabs = @(Wait-SessionTabs $window 2)
-  Send-SessionProbe $desktop $window 'session-b'
   Select-SessionTab $tabs[0]
-  Send-SessionProbe $desktop $window 'session-a-switch'
+  Click-Terminal $desktop $window 0 2
+  Assert-TerminalFocus $desktop
+  Write-Output 'Windows native Claude phase=session-a-esc-ready'
+  New-Item -ItemType File -Path (Join-Path $data 'deny') | Out-Null
+  if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) { throw 'AgentTerm lost foreground before session Esc' }
+  [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+  if ((Test-Path -LiteralPath $deniedOutput) -or (Test-Path -LiteralPath $denialError)) {
+    throw 'Claude did not keep the rejected Write out of the project'
+  }
+  Send-SessionProbe $desktop $window 'session-a-continued' 0 2
+  if (Test-Path -LiteralPath $deniedOutput) { throw 'Rejected Claude write reached the project' }
+  Write-Output 'Windows native Claude Esc rejected the second Write and the original conversation continued'
+
   $tabs = @(Wait-SessionTabs $window 2)
   Select-SessionTab $tabs[1]
+  Send-SessionProbe $desktop $window 'session-b' 1 2
+  $tabs = @(Wait-SessionTabs $window 2)
+  Select-SessionTab $tabs[0]
+  Send-SessionProbe $desktop $window 'session-a-switch' 0 2
+  $tabs = @(Wait-SessionTabs $window 2)
+  Select-SessionTab $tabs[1]
+  [void] (Wait-SelectedSessionTab $window 1 2)
   Invoke-Button (Wait-Button $window '结束会话' 30)
   Invoke-Button (Wait-Button $window '确认结束' 30)
   [void] (Wait-SessionTabs $window 1)
-  Send-SessionProbe $desktop $window 'session-a-after-close'
+  New-Item -ItemType File -Path (Join-Path $data 'session-b-closed') | Out-Null
+  Send-SessionProbe $desktop $window 'session-a-after-close' 0 1
   Write-Output 'Windows native Claude sessions stayed isolated across switch and close'
   Close-Desktop $desktop
 
@@ -835,7 +1011,7 @@ try {
   $window = Wait-DesktopWindow $desktop
   # The normal exit writes an automatic recovery snapshot for the one live tab.
   [void] (Wait-SessionTabs $window 1)
-  Send-SessionProbe $desktop $window 'session-a-resumed'
+  Send-SessionProbe $desktop $window 'session-a-resumed' 0 1
   if (Test-Path -LiteralPath $deniedOutput) { throw 'Rejected Claude write appeared after desktop restart' }
   Write-Output 'Windows installed desktop resumed the original Claude conversation after app exit'
   Close-Desktop $desktop

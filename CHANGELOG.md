@@ -9,6 +9,11 @@
 - 长期授权选项在界面标明「持续允许/持续拒绝（范围由 CLI 管理）」，人工点击后由 Rust 原生确认框核对项目、会话、当前操作、`tool_call_id`、待批请求代次与选项类型，取消不发送，确认后重新核对同一请求再提交；热键不能触发长期授权。
 - 移动端同步过滤未知或长期选项，只保留有效的一次性选项并标明单次语义，继续提供取消；在途重复的原始 `requestId` 不会进入队列，请求完成后再次复用相同原始 ID 时会分配新的不透明请求 ID。
 - 每个 ACP 待批请求使用 AgentTerm 独立稳定的不透明请求 ID，原始 JSON-RPC ID 保留字符串/数字类型仅在 Rust 写回 CLI。旧手机或桌面回执在新请求复用相同原始 ID 时无法误批；daemon 按会话与快照版本替换旧 pending，低版本旧同步/清理不能覆盖较新请求或已排队回执，跨会话同请求 ID 被拒绝，移动端轮询遇到过期回执后继续运行。
+- [PR #225](https://github.com/SophiaData/AgentTerm/pull/225) 已合入 `main`（`9ecc0a6`）；PR 质量门 `52581602144` 与主线 [Project quality `52582859566`](https://github.com/SophiaData/AgentTerm/actions/runs/52582859566) 均通过。
+
+## 未发布：Windows 安装版 Claude 待批期间跨会话输入隔离
+
+- 扩展 Windows 安装态真实 Claude CLI 探针：第一会话第二次 Write 待批时，经真实 UI 新建并输入第二会话独立文件引用，核对只有第二会话收到自己的 Enter、上下文与工具回执，第一会话未批准或拒绝且没有写入或提前回执；再明确切回第一会话按 Esc 拒绝原工具 ID，并保留继续输入、既有切换、关闭第二会话和桌面重启续接证据。该项待 [PR #226](https://github.com/SophiaData/AgentTerm/pull/226) 的 GitHub Actions 验证。
 
 ## 未发布：外部 Codex 会话只读核对
 

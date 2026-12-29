@@ -278,7 +278,7 @@ class ClaudeMessagesFixture(BaseHTTPRequestHandler):
             if block.get("type") == "text"
         }
 
-    def write_message_response(self, request, block, delta, stop_reason):
+    def message_response_bytes(self, request, block, delta, stop_reason):
         usage = {"input_tokens": 1, "output_tokens": 1}
         message = {
             "id": "msg_fixture_" + stop_reason, "type": "message", "role": "assistant",
@@ -293,16 +293,39 @@ class ClaudeMessagesFixture(BaseHTTPRequestHandler):
             {"type": "message_delta", "delta": {"stop_reason": stop_reason, "stop_sequence": None}, "usage": usage},
             {"type": "message_stop"},
         ]
+        return "".join(
+            f"event: {event['type']}\ndata: {json.dumps(event)}\n\n"
+            for event in events
+        ).encode("utf-8")
+
+    def json_message_response_bytes(self, request, content, stop_reason):
+        usage = {"input_tokens": 1, "output_tokens": 1}
+        message = {
+            "id": "msg_fixture_" + stop_reason, "type": "message", "role": "assistant",
+            "model": request["model"], "content": content, "stop_reason": stop_reason,
+            "stop_sequence": None, "usage": usage,
+        }
+        return json.dumps(message).encode("utf-8")
+
+    def write_response_bytes(self, request, response):
         self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
+        content_type = "text/event-stream" if request.get("stream") is True else "application/json"
+        self.send_header("Content-Type", content_type)
         self.end_headers()
-        for event in events:
-            self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+        self.wfile.write(response)
 
     def write_text_response(self, request, answer):
         print(f"Claude fixture response: {answer}", flush=True)
-        self.write_message_response(request, {"type": "text", "text": ""},
-                                    {"type": "text_delta", "text": answer}, "end_turn")
+        if request.get("stream") is True:
+            response = self.message_response_bytes(
+                request, {"type": "text", "text": ""},
+                {"type": "text_delta", "text": answer}, "end_turn",
+            )
+        else:
+            response = self.json_message_response_bytes(
+                request, [{"type": "text", "text": answer}], "end_turn"
+            )
+        self.write_response_bytes(request, response)
 
     @staticmethod
     def text_blocks(content):
@@ -513,19 +536,333 @@ def check_claude(binary, probe_binary, interactive=False):
 class DesktopReferenceFixture(ClaudeMessagesFixture):
     approved_tool_id = "toolu_desktop_approval"
     denied_tool_id = "toolu_desktop_denial"
-
+    session_a_markers = (
+        "session-a-deny",
+        "session-a-continued",
+        "session-a-switch",
+        "session-a-after-close",
+        "session-a-resumed",
+    )
+    marker_order = (
+        "session-a-deny",
+        "session-b-pending",
+        "session-a-continued",
+        "session-b",
+        "session-a-switch",
+        "session-a-after-close",
+        "session-a-resumed",
+    )
     def request_write(self, request, tool_id, path, content):
-        self.write_message_response(
-            request, {"type": "tool_use", "id": tool_id, "name": "Write", "input": {}},
-            {"type": "input_json_delta", "partial_json": json.dumps({
-                "file_path": str(path), "content": content,
-            })}, "tool_use",
+        self.write_response_bytes(request, self.request_write_bytes(request, tool_id, path, content))
+
+    def request_write_bytes(self, request, tool_id, path, content):
+        fields = {"file_path": str(path), "content": content}
+        if request.get("stream") is True:
+            return self.message_response_bytes(
+                request, {"type": "tool_use", "id": tool_id, "name": "Write", "input": {}},
+                {"type": "input_json_delta", "partial_json": json.dumps(fields)}, "tool_use",
+            )
+        return self.json_message_response_bytes(
+            request, [{"type": "tool_use", "id": tool_id, "name": "Write", "input": fields}],
+            "tool_use",
         )
 
     def tool_results(self, request, tool_id):
         return [block for message in request["messages"] if message["role"] == "user"
                 for block in self.text_blocks(message["content"])
                 if block.get("type") == "tool_result" and block.get("tool_use_id") == tool_id]
+
+    def latest_tool_results(self, request, tool_id):
+        if not request.get("messages"):
+            return []
+        latest = request["messages"][-1]
+        if latest.get("role") != "user":
+            return []
+        return [
+            block for block in self.text_blocks(latest.get("content", []))
+            if block.get("type") == "tool_result" and block.get("tool_use_id") == tool_id
+        ]
+
+    @staticmethod
+    def normalize_path(text):
+        return text.replace("/", "\\")
+
+    @staticmethod
+    def conversation_fingerprint(request):
+        canonical = json.dumps(
+            request.get("messages", []), sort_keys=True, separators=(",", ":"), ensure_ascii=True
+        ).encode("utf-8")
+        return sha256(canonical).hexdigest()
+
+    def prompt_messages(self, request):
+        messages = []
+        for message in request["messages"]:
+            if message["role"] != "user":
+                continue
+            text = "\n".join(
+                block.get("text", "")
+                for block in self.text_blocks(message["content"])
+                if block.get("type") == "text"
+            )
+            messages.append(self.normalize_path(text))
+        return messages
+
+    def marker_occurrences(self, request):
+        counts = {marker: 0 for marker in self.server.session_references}
+        for message in self.prompt_messages(request):
+            for marker, path in self.server.session_references.items():
+                if self.normalize_path(path) in message:
+                    counts[marker] += 1
+        return counts
+
+    def reference_message_count(self, request):
+        reference = self.normalize_path(self.server.reference)
+        return sum(1 for message in self.prompt_messages(request) if reference in message)
+
+    def marker_in_text(self, text):
+        normalized = self.normalize_path(text)
+        matches = {
+            marker for marker, path in self.server.session_references.items()
+            if self.normalize_path(path) in normalized
+        }
+        if not matches:
+            return None
+        if len(matches) != 1:
+            return "__invalid__"
+        return next(iter(matches))
+
+    @staticmethod
+    def message_text(message):
+        return "\n".join(
+            block.get("text", "")
+            for block in ClaudeMessagesFixture.text_blocks(message["content"])
+            if block.get("type") == "text"
+        )
+
+    def current_marker(self, request):
+        latest = request["messages"][-1]
+        if latest.get("role") != "user":
+            return None
+        return self.marker_in_text(self.message_text(latest))
+
+    def mixed_marker_error(self, request):
+        for message in request["messages"]:
+            if message.get("role") != "user":
+                continue
+            if self.marker_in_text(self.message_text(message)) == "__invalid__":
+                return "a user message mixed session markers"
+        return None
+
+    def context_error(self, request, marker, expected_markers, require_approval, require_denial):
+        if marker not in self.marker_order:
+            return "unknown session marker"
+        mixed = self.mixed_marker_error(request)
+        if mixed:
+            return mixed
+        session_a = marker in self.session_a_markers
+        counts = self.marker_occurrences(request)
+        for candidate in self.marker_order:
+            actual = counts.get(candidate, 0)
+            if candidate in expected_markers and actual != 1:
+                return "session context did not match the expected conversation"
+            if candidate not in expected_markers and actual != 0:
+                return "session context did not match the expected conversation"
+        if session_a:
+            if self.reference_message_count(request) != 1:
+                return "first-session reference context was missing or duplicated"
+        elif self.reference_message_count(request) != 0:
+            return "second session inherited the first session's reference"
+
+        approved = self.tool_results(request, self.approved_tool_id)
+        denied = self.tool_results(request, self.denied_tool_id)
+        if not session_a:
+            if approved or denied:
+                return "second session inherited a first-session tool receipt"
+            return None
+        if require_approval:
+            if len(approved) != 1 or approved[0].get("is_error") is True:
+                return "first-session approval receipt did not survive"
+        elif approved:
+            return "first-session approval receipt arrived before approval"
+        if require_denial:
+            if not self.has_denial(request, require_approval=require_approval):
+                return "first-session original tool denial receipt did not survive"
+        elif denied:
+            return "first-session denial receipt arrived before Esc"
+        return None
+
+    def auxiliary_context_error(self, request):
+        if self.server.denied_output.exists() or self.server.denied_output.is_file():
+            return "rejected Write reached the project"
+        counts = self.marker_occurrences(request)
+        session_a_seen = any(counts.get(marker, 0) for marker in self.session_a_markers)
+        session_b_seen = any(
+            counts.get(marker, 0) for marker in self.marker_order
+            if marker not in self.session_a_markers
+        )
+        if session_a_seen and session_b_seen:
+            return "session context crossed tab boundaries"
+        reference_count = self.reference_message_count(request)
+        if session_b_seen and reference_count != 0:
+            return "second session inherited the first session's reference"
+        if session_a_seen and reference_count > 1:
+            return "first-session reference context was duplicated"
+        for marker in self.marker_order:
+            if counts.get(marker, 0) and not (self.server.root / f"{marker}-submit").is_file():
+                return "desktop submission was missing for the session marker"
+
+        approved = self.tool_results(request, self.approved_tool_id)
+        denied = self.tool_results(request, self.denied_tool_id)
+        if session_b_seen:
+            if approved or denied:
+                return "second session inherited a first-session tool receipt"
+        else:
+            if denied and (
+                not (self.server.root / "deny").is_file()
+                or len(denied) != 1 or denied[0].get("is_error") is not True
+                or not self.has_denial(request, require_approval=bool(approved))
+            ):
+                return "first-session denial receipt was premature or malformed"
+            if approved and (
+                not (self.server.root / "approve").is_file()
+                or len(approved) != 1 or approved[0].get("is_error") is True
+            ):
+                return "first-session approval receipt was premature or malformed"
+        return None
+
+    def reject(self, marker, reason):
+        safe_marker = marker if marker in self.marker_order else "request"
+        print(f"Claude desktop pending isolation rejected {safe_marker}: {reason}", flush=True)
+        (self.server.root / "session-isolation-error").touch()
+        self.send_error(400)
+
+    def marker_preconditions_error(self, marker):
+        root = self.server.root
+        index = self.marker_order.index(marker)
+        required = self.marker_order[:index]
+        required_files = {
+            "session-a-deny": ("accepted",),
+            "session-a-continued": ("deny",),
+            "session-a-after-close": ("session-b-closed",),
+        }.get(marker, ())
+        if not all((root / name).is_file() for name in required):
+            return "required prior marker was missing"
+        if not all((root / name).is_file() for name in required_files):
+            return "required native action was missing"
+        later = self.marker_order[index + 1:]
+        if any((root / name).exists() for name in later):
+            return "a later marker appeared before this stage"
+        if marker == "session-b-pending" and (
+            self.server.denied_output.exists()
+            or any((root / name).exists() for name in (
+                "deny", "denial-receipt", "approval-error", "denial-error",
+                "session-isolation-error",
+            ))
+        ):
+            return "first-session pending state changed before second-session input"
+        return None
+
+    def report_marker_request(self, request, marker, has_write):
+        counts = self.marker_occurrences(request)
+        if marker == "__invalid__":
+            safe_marker = "invalid"
+            current_count = sum(counts.values())
+        else:
+            safe_marker = marker if marker in self.marker_order else "invalid"
+            current_count = counts.get(marker, 0)
+        duplicate_count = sum(max(0, count - 1) for count in counts.values())
+        print(
+            f"Claude desktop request marker={safe_marker} "
+            f"hasWrite={str(has_write).lower()} stream={str(request.get('stream') is True).lower()} "
+            f"markerCount={current_count} duplicateMarkerCount={duplicate_count}",
+            flush=True,
+        )
+
+    def report_auxiliary_request(self, request):
+        counts = self.marker_occurrences(request)
+        a_count = sum(counts.get(marker, 0) for marker in self.session_a_markers)
+        b_count = sum(
+            counts.get(marker, 0) for marker in self.marker_order
+            if marker not in self.session_a_markers
+        )
+        print(
+            f"Claude desktop auxiliary request hasWrite=false "
+            f"stream={str(request.get('stream') is True).lower()} "
+            f"markerA={a_count} markerB={b_count}",
+            flush=True,
+        )
+
+    def handle_auxiliary(self, request):
+        self.report_auxiliary_request(request)
+        error = self.auxiliary_context_error(request)
+        if error:
+            self.reject("request", error)
+            return
+        self.write_text_response(request, "AT-NATIVE-AUXILIARY")
+
+    def write_marker_main_response(self, request, marker):
+        if marker == "session-a-deny":
+            self.request_write(
+                request, self.denied_tool_id, self.server.denied_output, "must not be written"
+            )
+        else:
+            self.write_text_response(request, "Confirmed " + marker)
+
+    def handle_marker(self, request, marker, has_write):
+        root = self.server.root
+        with self.server.marker_lock:
+            self.report_marker_request(request, marker, has_write)
+            counts = self.marker_occurrences(request)
+            if counts.get(marker, 0) != 1:
+                self.reject(marker, "session marker must appear exactly once in a user message")
+                return
+            if not (root / f"{marker}-submit").is_file():
+                self.reject(marker, "desktop submission was missing for the session marker")
+                return
+            session_a = marker in self.session_a_markers
+            index = self.marker_order.index(marker)
+            allowed = tuple(
+                candidate for candidate in self.marker_order[:index + 1]
+                if (candidate in self.session_a_markers) == session_a
+            )
+            preconditions = self.marker_preconditions_error(marker)
+            if preconditions:
+                self.reject(marker, preconditions)
+                return
+            require_approval = session_a
+            require_denial = session_a and marker != "session-a-deny"
+            error = self.context_error(request, marker, allowed, require_approval, require_denial)
+            if error:
+                self.reject(marker, error)
+                return
+
+            conversation = self.conversation_fingerprint(request)
+            accepted = self.server.marker_results.get(marker)
+            if accepted is not None:
+                if not (root / marker).is_file():
+                    self.reject(marker, "verified main result was missing its stage marker")
+                    return
+                if accepted["conversation"] != conversation:
+                    self.reject(marker, "same marker was submitted in a different conversation context")
+                    return
+                print(f"Claude fixture same-turn replay: {marker} kind={accepted['kind']}", flush=True)
+                if accepted["kind"] == "write":
+                    self.write_text_response(request, "AT-NATIVE-REPLAY-NO-TOOL")
+                else:
+                    self.write_text_response(request, "Confirmed " + marker)
+                return
+            if (root / marker).exists():
+                self.reject(marker, "stage marker existed without a verified main request")
+                return
+
+            self.write_marker_main_response(request, marker)
+            if marker == "session-a-continued":
+                (root / "denial-receipt").touch()
+            (root / marker).touch()
+            self.server.marker_results[marker] = {
+                "conversation": conversation,
+                "kind": "write" if marker == "session-a-deny" else "text",
+            }
 
     def has_denial(self, request, require_approval=False):
         if not (self.server.root / "deny").is_file() or self.server.denied_output.exists():
@@ -551,83 +888,71 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
             self.send_error(400)
             return
         request = json.loads(self.rfile.read(length))
-        prompts = self.user_prompts(request)
-        has_reference = any(self.server.reference in prompt.replace("/", "\\") for prompt in prompts)
-        latest_message = request["messages"][-1]
-        if latest_message["role"] == "user":
-            latest = [block["text"].replace("/", "\\") for block in self.text_blocks(latest_message["content"])
-                      if block.get("type") == "text"]
-            for marker, path in self.server.session_references.items():
-                if not any(path in text for text in latest):
-                    continue
-                expects_reference = marker != "session-b"
-                other_reference = self.server.session_references["session-b"]
-                has_other_context = any(other_reference in prompt.replace("/", "\\") for prompt in prompts)
-                prior_reference = self.server.session_references["session-a-after-close"]
-                resumed_context = any(prior_reference in prompt.replace("/", "\\") for prompt in prompts)
-                if (not (self.server.root / f"{marker}-submit").is_file()
-                        or has_reference != expects_reference or (expects_reference and has_other_context)
-                        or (marker == "session-a-resumed" and not resumed_context)):
-                    (self.server.root / "session-isolation-error").touch()
-                    self.send_error(400)
-                    return
-                if marker == "session-a-deny":
-                    approved = self.tool_results(request, self.approved_tool_id)
-                    if (not (self.server.root / "accepted").is_file()
-                            or len(approved) != 1 or approved[0].get("is_error") is True
-                            or not any(tool.get("name") == "Write" for tool in request.get("tools", []))):
-                        self.send_error(400)
-                        return
-                    self.request_write(request, self.denied_tool_id, self.server.denied_output, "must not be written")
-                    (self.server.root / marker).touch()
-                    return
-                if marker == "session-a-continued" and not self.has_denial(request, require_approval=True):
-                    (self.server.root / "denial-error").touch()
-                    self.send_error(400)
-                    return
-                self.write_text_response(request, "Confirmed " + marker)
-                (self.server.root / marker).touch()
-                return
-        if not has_reference:
-            self.send_error(400)
+        root = self.server.root
+        has_write = any(tool.get("name") == "Write" for tool in request.get("tools", []))
+        if not has_write:
+            self.handle_auxiliary(request)
             return
-        if not (self.server.root / "submit").is_file():
-            (self.server.root / "early").touch()
-            self.send_error(400)
+
+        marker = self.current_marker(request)
+        if marker == "__invalid__":
+            self.report_marker_request(request, marker, has_write)
+            self.reject(marker, "request mixed multiple session markers")
             return
-        if self.tool_results(request, self.denied_tool_id):
-            if not self.has_denial(request):
-                (self.server.root / "denial-error").touch()
+        if marker:
+            self.handle_marker(request, marker, has_write)
+            return
+
+        denied_results = self.latest_tool_results(request, self.denied_tool_id)
+        approved_results = self.latest_tool_results(request, self.approved_tool_id)
+        if denied_results:
+            if not (root / "deny").is_file() or self.server.denied_output.exists():
+                (root / "denial-error").touch()
                 self.send_error(400)
                 return
+            if not (root / "session-a-deny").is_file() or not (root / "session-b-pending").is_file():
+                self.reject("session-a-deny", "first-session denial arrived outside the required pending window")
+                return
+            error = self.context_error(
+                request, "session-a-deny", ("session-a-deny",), True, True
+            )
+            if error:
+                self.reject("session-a-deny", error)
+                return
             self.write_text_response(request, "Write declined")
+            (root / "denial-receipt").touch()
             return
-        tool_id = self.approved_tool_id
-        results = self.tool_results(request, tool_id)
-        if results:
-            if (not (self.server.root / "approve").is_file()
-                    or any(block.get("is_error") for block in results)):
-                (self.server.root / "approval-error").touch()
+        if approved_results:
+            counts = self.marker_occurrences(request)
+            if ((not (root / "approve").is_file()) or len(approved_results) != 1
+                    or approved_results[0].get("is_error") is True
+                    or any(counts.values()) or self.reference_message_count(request) == 0):
+                (root / "approval-error").touch()
                 self.send_error(400)
                 return
             self.write_text_response(request, "AT-NATIVE-APPROVAL-FIXTURE")
-            (self.server.root / "accepted").touch()
+            (root / "accepted").touch()
             return
-        if not any(tool.get("name") == "Write" for tool in request.get("tools", [])):
+
+        if self.reference_message_count(request) == 0:
+            self.send_error(400)
+            return
+        if not (root / "submit").is_file():
+            (root / "early").touch()
             self.send_error(400)
             return
         with self.server.resource_lock:
-            if not (self.server.root / "active-model-request").exists():
-                (self.server.root / "active-model-request").touch()
+            if not (root / "active-model-request").exists():
+                (root / "active-model-request").touch()
                 deadline = time.monotonic() + 25
-                while not (self.server.root / "active-resource-sampled").is_file():
+                while not (root / "active-resource-sampled").is_file():
                     if time.monotonic() >= deadline:
-                        (self.server.root / "resource-timeout").touch()
+                        (root / "resource-timeout").touch()
                         self.send_error(503)
                         return
                     time.sleep(0.1)
-        self.request_write(request, tool_id, self.server.output, "approved desktop fixture")
-        (self.server.root / "received").touch()
+        self.request_write(request, self.approved_tool_id, self.server.output, "approved desktop fixture")
+        (root / "received").touch()
 
 
 class DesktopCodexFixture(ResponsesFixture):
@@ -1162,8 +1487,8 @@ def check_desktop_reference():
         sample = project / "reference-sample.md"
         sample.write_text("# native reference\n", encoding="utf-8")
         session_references = {}
-        markers = ("session-a-deny", "session-a-continued", "session-b", "session-a-switch",
-                   "session-a-after-close", "session-a-resumed")
+        markers = ("session-a-deny", "session-b-pending", "session-a-continued", "session-b",
+                   "session-a-switch", "session-a-after-close", "session-a-resumed")
         for marker in markers:
             path = project / f"{marker}.md"
             path.write_text("# isolated session\n", encoding="utf-8")
@@ -1183,6 +1508,8 @@ def check_desktop_reference():
             model.denied_output = project / "denied.txt"
             model.session_references = session_references
             model.resource_lock = Lock()
+            model.marker_lock = Lock()
+            model.marker_results = {}
             model_thread = Thread(target=model.serve_forever)
             model_thread.start()
             try:
@@ -1204,7 +1531,8 @@ def check_desktop_reference():
                         or model.output.read_text(encoding="utf-8") != "approved desktop fixture"):
                     raise RuntimeError("Native approval did not produce the expected Claude tool result")
                 if (not (root / "deny").is_file() or (root / "denial-error").exists()
-                        or model.denied_output.exists()):
+                        or not (root / "denial-receipt").is_file()
+                        or not (root / "session-b-closed").is_file() or model.denied_output.exists()):
                     raise RuntimeError("Native denial did not prevent the second project write")
                 if (root / "session-isolation-error").exists() or not all((root / marker).is_file() for marker in markers):
                     raise RuntimeError("Claude session receipts did not confirm isolation and resume")
@@ -1249,6 +1577,105 @@ def write_desktop_codex_config(codex_home, project, port):
     (codex_home / "config.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def wait_for_desktop_daemon_exit(root):
+    if os.name != "nt":
+        return
+
+    import msvcrt
+
+    lock_path = root / "daemon" / "agenttermd.lock"
+    # The daemon holds this byte-range lock for its lifetime.
+    deadline = time.monotonic() + 30
+    while lock_path.exists():
+        try:
+            with lock_path.open("r+b", buffering=0) as lock_file:
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    "Windows Codex desktop daemon did not stop"
+                ) from None
+            time.sleep(0.1)
+
+
+DESKTOP_CODEX_CLEANUP_FAILURES = {
+    "Windows Codex desktop daemon did not stop",
+    "Windows Codex desktop temp files remained locked",
+    "Windows Codex desktop temp cleanup failed",
+    "Windows Codex desktop temp directory was not removed",
+}
+
+
+def cleanup_desktop_codex_temp_directory(root):
+    cleanup_env = dict(os.environ, AGENTTERM_DAEMON_DATA_DIR=str(root))
+    acceptance_exe = os.environ.get("AGENTTERM_NATIVE_ACCEPTANCE_EXE", "")
+    daemon = Path(acceptance_exe).with_name("agenttermd.exe") if acceptance_exe else None
+    if daemon is not None and daemon.is_file():
+        try:
+            subprocess.run(
+                [str(daemon), "--stop"],
+                env=cleanup_env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+    wait_for_desktop_daemon_exit(root)
+
+    cleanup_deadline = time.monotonic() + 30
+    absent_since = None
+    last_sharing_violation = False
+    # Keep observing after deletion so a late daemon state save is removed too.
+    while True:
+        now = time.monotonic()
+        if root.exists():
+            if now >= cleanup_deadline:
+                if last_sharing_violation:
+                    raise RuntimeError(
+                        "Windows Codex desktop temp files remained locked"
+                    )
+                raise RuntimeError(
+                    "Windows Codex desktop temp directory was not removed"
+                )
+            absent_since = None
+            try:
+                shutil.rmtree(root)
+                last_sharing_violation = False
+            except FileNotFoundError:
+                last_sharing_violation = False
+            except OSError as error:
+                sharing_violation = getattr(error, "winerror", None) in {32, 33}
+                last_sharing_violation = sharing_violation
+                if not sharing_violation:
+                    raise RuntimeError(
+                        "Windows Codex desktop temp cleanup failed"
+                    ) from None
+        else:
+            last_sharing_violation = False
+            if absent_since is None:
+                absent_since = now
+            elif now - absent_since >= 1.0:
+                break
+        time.sleep(0.1)
+    if root.exists():
+        raise RuntimeError("Windows Codex desktop temp directory was not removed")
+
+
+def desktop_codex_cleanup_failure_note(error):
+    if isinstance(error, RuntimeError) and len(error.args) == 1:
+        reason = error.args[0]
+        if isinstance(reason, str) and reason in DESKTOP_CODEX_CLEANUP_FAILURES:
+            return f"Cleanup also failed: {reason}"
+    return "Cleanup also failed: Windows Codex desktop temp cleanup failed"
+
+
 @contextmanager
 def desktop_codex_temp_directory():
     root = Path(
@@ -1256,43 +1683,14 @@ def desktop_codex_temp_directory():
     ).resolve()
     try:
         yield root
-    finally:
-        cleanup_env = dict(os.environ, AGENTTERM_DAEMON_DATA_DIR=str(root))
-        acceptance_exe = os.environ.get("AGENTTERM_NATIVE_ACCEPTANCE_EXE", "")
-        daemon = Path(acceptance_exe).with_name("agenttermd.exe") if acceptance_exe else None
-        if daemon is not None and daemon.is_file():
-            try:
-                subprocess.run(
-                    [str(daemon), "--stop"],
-                    env=cleanup_env,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=10,
-                    check=False,
-                )
-            except (OSError, subprocess.SubprocessError):
-                pass
-        deadline = time.monotonic() + 30
-        while root.exists():
-            try:
-                shutil.rmtree(root)
-                break
-            except FileNotFoundError:
-                break
-            except OSError as error:
-                sharing_violation = getattr(error, "winerror", None) in {32, 33}
-                if not sharing_violation or time.monotonic() >= deadline:
-                    if sharing_violation:
-                        raise RuntimeError(
-                            "Windows Codex desktop temp files remained locked"
-                        ) from None
-                    raise RuntimeError(
-                        "Windows Codex desktop temp cleanup failed"
-                    ) from None
-                time.sleep(0.25)
-        if root.exists():
-            raise RuntimeError("Windows Codex desktop temp directory was not removed")
+    except BaseException as error:
+        try:
+            cleanup_desktop_codex_temp_directory(root)
+        except Exception as cleanup_error:
+            error.add_note(desktop_codex_cleanup_failure_note(cleanup_error))
+        raise
+    else:
+        cleanup_desktop_codex_temp_directory(root)
 
 
 def check_desktop_codex():
