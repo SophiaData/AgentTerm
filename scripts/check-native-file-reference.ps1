@@ -403,6 +403,74 @@ function Get-CodexChildCount($desktop) {
   return $count
 }
 
+function Get-CodexSessionIds {
+  $sessions = Join-Path $env:CODEX_HOME 'sessions'
+  if (-not (Test-Path -LiteralPath $sessions -PathType Container)) { return @() }
+  $ids = foreach ($file in @(Get-ChildItem -LiteralPath $sessions -Recurse -File -Filter '*.jsonl' -ErrorAction SilentlyContinue)) {
+    try {
+      $first = Get-Content -LiteralPath $file.FullName -TotalCount 1 -ErrorAction Stop
+      if (-not $first) { continue }
+      $record = $first | ConvertFrom-Json -ErrorAction Stop
+    } catch {
+      continue
+    }
+    if ($record.type -ne 'session_meta' -or -not $record.payload) { continue }
+    $id = [string]$record.payload.id
+    if ($id) { $id }
+  }
+  return @($ids | Sort-Object -Unique)
+}
+
+function Get-CodexRecoverySessionId {
+  $path = Join-Path $data 'agentterm-update-recovery.json'
+  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+    throw 'Codex desktop exit did not write a recovery snapshot'
+  }
+  try {
+    $envelope = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -ErrorAction Stop
+  } catch {
+    throw 'Codex desktop recovery snapshot was not readable'
+  }
+  if ($envelope.schema -ne 1 -or -not $envelope.payload) {
+    throw 'Codex desktop recovery snapshot had an unexpected shape'
+  }
+  $sessions = @($envelope.payload.sessions | Where-Object { $_.toolId -eq 'codex' })
+  if ($sessions.Count -ne 1) {
+    throw "Expected one Codex recovery session, found $($sessions.Count)"
+  }
+  $resumeId = ([string]$sessions[0].cliSessionId).Trim()
+  if (-not $resumeId) {
+    throw 'Codex recovery session did not include an explicit cliSessionId'
+  }
+  return $resumeId
+}
+
+function Wait-CodexResumeCommand($desktop, [string] $resumeId) {
+  $deadline = (Get-Date).AddSeconds(45)
+  $resumePattern = '(?i)(?:^|\s)resume\s+' + [regex]::Escape($resumeId) + '(?=\s|$)'
+  do {
+    $rows = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name, CommandLine)
+    $owned = [System.Collections.Generic.HashSet[int]]::new()
+    [void] $owned.Add($desktop.Id)
+    do {
+      $changed = $false
+      foreach ($row in $rows) {
+        if ($owned.Contains([int]$row.ParentProcessId) -and $owned.Add([int]$row.ProcessId)) { $changed = $true }
+      }
+    } while ($changed)
+    foreach ($row in $rows) {
+      if (-not $owned.Contains([int]$row.ProcessId) -or $row.Name -ine 'codex.exe') { continue }
+      $commandLine = [string]$row.CommandLine
+      if ($commandLine -match '(?i)(?:^|\s)--last(?:\s|$)') {
+        throw 'Codex resumed with --last instead of the explicit session id'
+      }
+      if ($commandLine -match $resumePattern) { return }
+    }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  throw 'Codex did not start with resume <explicit session id>'
+}
+
 $exe = $env:AGENTTERM_NATIVE_ACCEPTANCE_EXE
 $data = $env:AGENTTERM_DAEMON_DATA_DIR
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'This probe requires an isolated GitHub-hosted runner' }
@@ -525,6 +593,25 @@ try {
       Write-Output 'Codex desktop phase=first-reference-received'
       Send-CodexReference $desktop $window 'codex-second'
       Write-Output 'Codex desktop phase=second-reference-received'
+      Start-Sleep -Seconds 2
+      Close-Desktop $desktop
+      $resumeId = Get-CodexRecoverySessionId
+      $sessionIds = @(Get-CodexSessionIds)
+      if ($sessionIds -notcontains $resumeId) {
+        throw 'Codex recovery cliSessionId did not match the persisted native session'
+      }
+      $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
+      $window = Wait-DesktopWindow $desktop
+      [void] (Wait-SessionTabs $window 1)
+      Wait-CodexResumeCommand $desktop $resumeId
+      New-Item -ItemType File -Path (Join-Path $data 'codex-resume-verified') | Out-Null
+      Write-Output 'Codex desktop phase=explicit-session-resumed'
+      Send-CodexReference $desktop $window 'codex-third'
+      Write-Output 'Codex desktop phase=third-reference-received'
+      Start-Sleep -Seconds 2
+      Write-Output 'Windows native Codex resumed one explicit session and sent a third project-file reference from the installed desktop'
+      Close-Desktop $desktop
+      return
     } catch {
       $sessions = Join-Path $env:CODEX_HOME 'sessions'
       $hasSession = (Test-Path -LiteralPath $sessions -PathType Container) -and
@@ -534,15 +621,13 @@ try {
         "sessionFile=$hasSession",
         "responsesBeforeSubmit=$([bool](Test-Path -LiteralPath (Join-Path $data 'codex-early')))",
         "responsesFirst=$([bool](Test-Path -LiteralPath (Join-Path $data 'codex-first')))",
-        "responsesSecond=$([bool](Test-Path -LiteralPath (Join-Path $data 'codex-second')))"
+        "responsesSecond=$([bool](Test-Path -LiteralPath (Join-Path $data 'codex-second')))",
+        "explicitResume=$([bool](Test-Path -LiteralPath (Join-Path $data 'codex-resume-verified')))",
+        "responsesThird=$([bool](Test-Path -LiteralPath (Join-Path $data 'codex-third')))"
       ) -join ', '
       Write-Output ("Codex desktop phase=failed, {0}" -f $diagnostics)
       throw
     }
-    Start-Sleep -Seconds 2
-    Write-Output 'Windows native Codex retained the first turn and sent two project-file references from the installed desktop'
-    Close-Desktop $desktop
-    return
   }
   Invoke-Button (Wait-Button $window 'Claude Code' 30 $true)
   Write-Host 'AgentTerm CLI launcher invoked'

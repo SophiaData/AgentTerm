@@ -1,5 +1,14 @@
 # Testing policy
 
+## 2026-12-29 · Windows 安装版 Codex 重启续接
+
+- 在 GitHub Actions 的 Windows NSIS 安装版复用 `--desktop-codex`，不修改生产 PTY 逻辑，也不扩展 macOS。探针先完成真实 Codex 0.180.0 的前两轮文件引用，再正常退出桌面。
+- 退出后读取隔离数据目录的 `agentterm-update-recovery.json`，要求只有一个 Codex 恢复会话，其 `cliSessionId` 非空并与 `CODEX_HOME/sessions` 中真实持久化的 `session_meta.payload.id` 一致。
+- 再次启动安装版，等待自动恢复；核对桌面子进程里的 `codex.exe` 命令行包含 `resume <明确会话 ID>` 且不含 `--last`，随后才允许发送第三份文件引用。
+- 本地 `/v1/responses` 回环要求第三轮请求依次携带首轮用户项、首轮助手回复、第二轮用户项、第二轮助手回复和第三轮用户项，且末条用户项精确为第三份文件路径。失败只输出固定安全标记，不输出原始请求、屏幕数据或真实会话内容。
+- 正式运行 [Build packages 52544228834](https://github.com/SophiaData/AgentTerm/actions/runs/52544228834) 在 `69ba66c5c17728b9006a6f7848aea5511ab6bf09` 上通过：`desktop (windows-latest)`、`windows-codex-reference`、`windows-data-workbench` 均成功。安装态日志依次出现 `first-reference-received`、`second-reference-received`、`explicit-session-resumed`、`third-reference-received`，并输出 `Windows installed desktop resumed an explicit Codex session and sent a third file reference through the real CLI`。
+- 本轮本机仅阅读源码与差异检查，未运行 Python/PowerShell 语法解析、格式、测试、构建或打包；完整验证交给 GitHub Actions。
+
 ## 2026-12-29 · Windows 安装版 Codex 桌面输入
 
 - 在 GitHub Actions 的 Windows NSIS 安装版运行 `--desktop-codex`。工作流安装与 `quality.yml` 相同版本的真实 Codex 0.180.0，由安装版 AgentTerm 启动 Codex PTY，只使用 runner 内临时项目。
