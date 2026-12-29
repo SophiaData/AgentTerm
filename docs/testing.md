@@ -1,5 +1,12 @@
 # Testing policy
 
+## 2026-12-29 · 真实登录 Codex 审批、Abort 与继续输入（待用户实机验收）
+
+- 本节区分 GitHub Actions 回环证据与用户 Windows 实机证据。任务 41 的 [Project quality 52564820619](https://github.com/SophiaData/AgentTerm/actions/runs/52564820619) 和 [Windows Build packages 52562447057](https://github.com/SophiaData/AgentTerm/actions/runs/52562447057) 证明的是隔离环境、真实 Codex 0.180.0 二进制与本地 `/v1/responses` 回环下的批准、Esc Abort 和继续输入，不代表真实登录账号验收通过。
+- 用户 Windows 实机验收当前为待验收状态，以下候选信息必须由实际安装包回填，不得用回环结果或推测值替代：候选提交 SHA：待填；Build packages 运行号：待填；安装包 artifact 名称：待填；artifact SHA-256：待填；安装后可执行文件 SHA-256（如记录）：待填。
+- 操作与证据要求：由用户在 Windows 实机安装版中手动完成 Codex 登录，不采集、回显或落盘账号、令牌、Cookie、会话文件或原始模型日志；触发真实账号工具审批后按 `y` 批准并核对预期文件副作用；再触发一次审批并按 Esc 选择 Abort/Cancel，核对命令未执行且同会话继续输入仍携带取消后的上下文。截图、日志和结果必须脱敏，只保留必要的时间、动作、结果与固定标记。
+- 通过条件：候选 SHA、运行号、artifact、SHA-256、手动登录说明、`y` 批准、Esc Abort、同会话继续、脱敏证据和用户明确通过均需据实填写。当前没有用户实机证据，任务 42 不记为通过；详细交接见 [任务 42 实机验收交接](handoffs/task-desktop-codex-real-approval.md)。
+
 ## 2026-12-29 · Windows 安装版 Codex 原生审批
 
 - 在 GitHub Actions 的 Windows NSIS 安装版运行 `--desktop-codex-approval`，复用真实 Codex 0.180.0、隔离 `CODEX_HOME`/`HOME`/`USERPROFILE`、临时项目和本地 `/v1/responses` 回环；不修改生产 PTY 逻辑，也不扩展 macOS。
