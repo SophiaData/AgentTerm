@@ -1,12 +1,19 @@
 # Testing policy
 
-## 2026-12-30 · ACP 受监督审批（待本 PR GitHub Actions 验证）
+## 2026-12-30 · Windows 安装版 Claude 待批期间跨会话输入隔离（待本 PR GitHub Actions 验证）
+
+- 扩展 Windows 安装态真实 Claude CLI 探针：第一会话第二次 Write 待批时，先经真实 UI 新建并启动第二会话，提交独立 `session-b-pending` 文件引用。UIA 核对唯一选中标签与 CLI 输入焦点后才发送 Enter，回环 fixture 核对第二会话仅携带自己的首轮上下文，没有继承第一会话的文件引用或工具回执；此时第一会话仍无拒绝标记、拒绝文件、继续输入或错误回执。
+- 明确切回第一会话核对选中与焦点后按 Esc，随后发送 `session-a-continued`。fixture 核对继续输入请求同时携带第一次 Write 的成功回执和第二次 Write 的原工具 ID 用户拒绝回执，且第二会话已先收到自己的引用；拒绝文件始终不存在。
+- 保留既有第二会话 `session-b` 收到后 A→B→A 路径、第二会话关闭确认、第一会话关闭前最后消息以及桌面重启后 `session-a-resumed` 完整上下文；`DesktopReferenceFixture` 逐步断言安全标记顺序、会话上下文和工具回执隔离，不以单看文件存在或固定延时替代证据。日志只输出固定安全标记。
+- 本机未运行测试、格式、构建或打包；完整验证交由本 PR GitHub Actions，macOS 测试保持暂停。任务 44 的 ACP 受监督审批已由 [PR #225](https://github.com/SophiaData/AgentTerm/pull/225) 合入 main（`9ecc0a6`），PR 质量门 `52581602144` 通过。
+
+## 2026-12-30 · ACP 受监督审批（PR #225 已合入，PR 质量门 52581602144 通过）
 
 - Rust 状态与协议回归覆盖：`allow_always` 排在前的乱序选项、唯一单次允许、唯一单次拒绝、缺失/未知 `kind`、空 ID、重复 `optionId`、多候选、名称与结构化动作相反时的单次选择、快捷拒绝回退取消、显式 `sessionId` 不匹配拒绝、未携字段旧协议兼容、AgentTerm 不透明 UUID 稳定且不复用、原始数值/字符串 ID 原样返回、在途重复原始 ID 拒绝、旧响应排队后同原始 ID 复用时不通过旧回执且新回执成功返回原 ID、请求前台代次递增、写入失败后重试以及移动端一次性选项过滤。
 - daemon 控制面回归覆盖：同一会话按较高快照版本同步新审批时替换旧 pending、保留当前与旧回执交由状态机按 UUID 丢弃；低版本旧同步和旧清理不能覆盖新请求或已排队回执；跨会话复用同请求 ID 返回 `CONFLICT`。
 - 长期授权回归覆盖：热键入口拒绝 `allow_always` / `reject_always`，直接人工路径也拒绝缺少显式类型的选项；原生确认文案包含项目、会话、CLI 会话、当前操作、选项 ID、真实动作与「范围由 CLI 管理」，覆盖名称与动作相反；缺少 `optionId`、`tool_call_id` 错配、旧弹窗跨待批请求代次或确认期间请求变化均拒绝，确认后再次核对同一请求再提交。
 - 前端回归覆盖：乱序选项下 `Alt+Y` 仅发送 `allow_once` 动作；缺失/未知类型、空 ID、重复 ID 或多 `allow_once` 均不发批准并保留待批；`Alt+N` 发送受校验拒绝动作，后端在缺失/未知/重复/歧义时回退取消；单次与长期选项都按 `kind` 显示动作语义并覆盖误导名称；长期选项明确标注「持续允许/持续拒绝（范围由 CLI 管理）」，人工点击走 `acp_respond_permission` 的后端确认路径；异常选项被禁用时仍可取消。
-- 本机未运行测试、格式、构建或打包；完整验证交由本 PR 的 GitHub Actions；macOS 测试保持暂停。该切片只完成受监督审批与一次性快捷路径，不代表全功能自动批准已完成。
+- 本机未运行测试、格式、构建或打包；完整验证已由 PR #225 的 GitHub Actions 给出并合入 main，主线 [Project quality `52582859566`](https://github.com/SophiaData/AgentTerm/actions/runs/52582859566) 通过；macOS 测试保持暂停。该切片只完成受监督审批与一次性快捷路径，不代表全功能自动批准已完成。
 
 ## 2026-12-30 · 外部 Codex 会话只读核对（待本 PR GitHub Actions 验证）
 

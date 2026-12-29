@@ -327,6 +327,42 @@ function Select-SessionTab($tab) {
   }
 }
 
+function Wait-SelectedSessionTab($window, [int] $index, [int] $count) {
+  $deadline = (Get-Date).AddSeconds(15)
+  do {
+    $tabs = @(Wait-SessionTabs $window $count)
+    if ($index -ge 0 -and $index -lt $tabs.Count) {
+      $selected = @()
+      for ($i = 0; $i -lt $tabs.Count; $i++) {
+        $selection = $null
+        if ($tabs[$i].TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection) -and
+            $selection.Current.IsSelected) { $selected += $i }
+      }
+      if ($selected.Count -eq 1 -and $selected[0] -eq $index) { return $tabs[$index] }
+    }
+    Start-Sleep -Milliseconds 100
+  } while ((Get-Date) -lt $deadline)
+  throw "Session tab $index was not the single selected tab"
+}
+
+function Wait-TerminalFocus($desktop, [int] $seconds = 10) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  do {
+    try {
+      Assert-TerminalFocus $desktop
+      return
+    } catch {
+      if ((Get-Date) -ge $deadline) { throw }
+    }
+    Start-Sleep -Milliseconds 100
+  } while ($true)
+}
+
+function Wait-SessionFocus($desktop, $window, [int] $index, [int] $count) {
+  [void] (Wait-SelectedSessionTab $window $index $count)
+  Wait-TerminalFocus $desktop
+}
+
 function Clear-ReferenceNotice($window) {
   # Each reference must produce a new acknowledgement. A previous tab's
   # notice can remain visible until explicitly dismissed.
@@ -350,7 +386,8 @@ function Clear-ReferenceNotice($window) {
   }
 }
 
-function Send-SessionProbe($desktop, $window, [string] $marker) {
+function Send-SessionProbe($desktop, $window, [string] $marker, [int] $sessionIndex = -1, [int] $sessionCount = 0) {
+  if ($sessionIndex -ge 0) { Wait-SessionFocus $desktop $window $sessionIndex $sessionCount }
   Clear-ReferenceNotice $window
   $filename = "$marker.md"
   if (-not (Find-Button $window $filename $false)) {
@@ -360,13 +397,14 @@ function Send-SessionProbe($desktop, $window, [string] $marker) {
   Invoke-Button (Wait-Button $window '引用到当前 Agent' 30)
   Wait-Text $window '已放入当前 Agent 输入区' 30
   Start-Sleep -Seconds 2
-  Assert-TerminalFocus $desktop
+  if ($sessionIndex -ge 0) { Wait-SessionFocus $desktop $window $sessionIndex $sessionCount } else { Assert-TerminalFocus $desktop }
   New-Item -ItemType File -Path (Join-Path $data "$marker-submit") | Out-Null
   [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
   $deadline = (Get-Date).AddSeconds(45)
   while (-not (Test-Path -LiteralPath (Join-Path $data $marker))) {
     if (Test-Path -LiteralPath (Join-Path $data 'session-isolation-error')) { throw 'Session context crossed tab boundaries' }
     if (Test-Path -LiteralPath (Join-Path $data 'denial-error')) { throw 'Claude did not report a user denial for the second Write' }
+    if (Test-Path -LiteralPath (Join-Path $data 'approval-error')) { throw 'Claude did not preserve the first Write approval receipt' }
     if ((Get-Date) -ge $deadline) { throw "Missing model receipt for $marker" }
     Start-Sleep -Milliseconds 250
   }
@@ -799,35 +837,61 @@ try {
   Write-Output 'Windows native Claude approval released the exact project write'
   Write-ResourceSample $desktop 'after-approved-write'
 
-  Send-SessionProbe $desktop $window 'session-a-deny'
+  Send-SessionProbe $desktop $window 'session-a-deny' 0 1
   $deniedOutput = Join-Path $data 'project/denied.txt'
-  $deadline = (Get-Date).AddSeconds(3)
-  do {
-    if (Test-Path -LiteralPath $deniedOutput) { throw 'First approval allowed a second project write' }
-    if (Test-Path -LiteralPath (Join-Path $data 'denial-error')) { throw 'Second Write returned before Esc' }
-    Start-Sleep -Milliseconds 100
-  } while ((Get-Date) -lt $deadline)
-  Assert-TerminalFocus $desktop
-  New-Item -ItemType File -Path (Join-Path $data 'deny') | Out-Null
-  [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
-  # Esc can end the turn. The next user request must carry the matching rejection.
-  Start-Sleep -Seconds 1
-  Send-SessionProbe $desktop $window 'session-a-continued'
-  if (Test-Path -LiteralPath $deniedOutput) { throw 'Rejected Claude write reached the project' }
-  Write-Output 'Windows native Claude Esc rejected the second Write and the original conversation continued'
+  $denialError = Join-Path $data 'denial-error'
+  $sessionIsolationError = Join-Path $data 'session-isolation-error'
+  $continuedReceipt = Join-Path $data 'session-a-continued'
+  if ((Test-Path -LiteralPath $deniedOutput) -or (Test-Path -LiteralPath $denialError) -or
+      (Test-Path -LiteralPath $approvalError) -or (Test-Path -LiteralPath $continuedReceipt)) {
+    throw 'Second Write did not stay pending before cross-session input'
+  }
+  Wait-SessionFocus $desktop $window 0 1
 
   Invoke-Button (Wait-Button $window '新建会话' 30)
   Invoke-Button (Wait-Button $window 'Claude Code' 30 $true)
   $tabs = @(Wait-SessionTabs $window 2)
-  Send-SessionProbe $desktop $window 'session-b'
+  Select-SessionTab $tabs[1]
+  Wait-SessionFocus $desktop $window 1 2
+  Send-SessionProbe $desktop $window 'session-b-pending' 1 2
+  if ((Test-Path -LiteralPath $deniedOutput) -or (Test-Path -LiteralPath $denialError) -or
+      (Test-Path -LiteralPath $approvalError) -or (Test-Path -LiteralPath $sessionIsolationError) -or
+      (Test-Path -LiteralPath $continuedReceipt)) {
+    throw 'Session A changed while session B received its independent reference'
+  }
+  Write-Output 'Windows native Claude kept session A pending while session B received its own reference'
+
+  $tabs = @(Wait-SessionTabs $window 2)
   Select-SessionTab $tabs[0]
-  Send-SessionProbe $desktop $window 'session-a-switch'
+  Wait-SessionFocus $desktop $window 0 2
+  Assert-TerminalFocus $desktop
+  New-Item -ItemType File -Path (Join-Path $data 'deny') | Out-Null
+  [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+  Wait-SessionFocus $desktop $window 0 2
+  if ((Test-Path -LiteralPath $deniedOutput) -or (Test-Path -LiteralPath $denialError)) {
+    throw 'Claude did not keep the rejected Write out of the project'
+  }
+  Send-SessionProbe $desktop $window 'session-a-continued' 0 2
+  if (Test-Path -LiteralPath $deniedOutput) { throw 'Rejected Claude write reached the project' }
+  Write-Output 'Windows native Claude Esc rejected the second Write and the original conversation continued'
+
   $tabs = @(Wait-SessionTabs $window 2)
   Select-SessionTab $tabs[1]
+  Wait-SessionFocus $desktop $window 1 2
+  Send-SessionProbe $desktop $window 'session-b' 1 2
+  $tabs = @(Wait-SessionTabs $window 2)
+  Select-SessionTab $tabs[0]
+  Wait-SessionFocus $desktop $window 0 2
+  Send-SessionProbe $desktop $window 'session-a-switch' 0 2
+  $tabs = @(Wait-SessionTabs $window 2)
+  Select-SessionTab $tabs[1]
+  Wait-SessionFocus $desktop $window 1 2
   Invoke-Button (Wait-Button $window '结束会话' 30)
   Invoke-Button (Wait-Button $window '确认结束' 30)
   [void] (Wait-SessionTabs $window 1)
-  Send-SessionProbe $desktop $window 'session-a-after-close'
+  New-Item -ItemType File -Path (Join-Path $data 'session-b-closed') | Out-Null
+  Wait-SessionFocus $desktop $window 0 1
+  Send-SessionProbe $desktop $window 'session-a-after-close' 0 1
   Write-Output 'Windows native Claude sessions stayed isolated across switch and close'
   Close-Desktop $desktop
 
@@ -835,7 +899,8 @@ try {
   $window = Wait-DesktopWindow $desktop
   # The normal exit writes an automatic recovery snapshot for the one live tab.
   [void] (Wait-SessionTabs $window 1)
-  Send-SessionProbe $desktop $window 'session-a-resumed'
+  Wait-SessionFocus $desktop $window 0 1
+  Send-SessionProbe $desktop $window 'session-a-resumed' 0 1
   if (Test-Path -LiteralPath $deniedOutput) { throw 'Rejected Claude write appeared after desktop restart' }
   Write-Output 'Windows installed desktop resumed the original Claude conversation after app exit'
   Close-Desktop $desktop

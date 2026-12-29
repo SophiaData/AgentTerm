@@ -513,6 +513,15 @@ def check_claude(binary, probe_binary, interactive=False):
 class DesktopReferenceFixture(ClaudeMessagesFixture):
     approved_tool_id = "toolu_desktop_approval"
     denied_tool_id = "toolu_desktop_denial"
+    session_a_markers = (
+        "session-a-deny",
+        "session-a-continued",
+        "session-a-switch",
+        "session-a-after-close",
+        "session-a-resumed",
+    )
+    session_b_markers = ("session-b-pending", "session-b")
+    all_session_markers = session_a_markers + session_b_markers
 
     def request_write(self, request, tool_id, path, content):
         self.write_message_response(
@@ -526,6 +535,93 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
         return [block for message in request["messages"] if message["role"] == "user"
                 for block in self.text_blocks(message["content"])
                 if block.get("type") == "tool_result" and block.get("tool_use_id") == tool_id]
+
+    @staticmethod
+    def normalize_path(text):
+        return text.replace("/", "\\")
+
+    def prompt_messages(self, request):
+        messages = []
+        for message in request["messages"]:
+            if message["role"] != "user":
+                continue
+            text = "\n".join(
+                block.get("text", "")
+                for block in self.text_blocks(message["content"])
+                if block.get("type") == "text"
+            )
+            messages.append(self.normalize_path(text))
+        return messages
+
+    def marker_message_counts(self, request):
+        messages = self.prompt_messages(request)
+        return {
+            marker: sum(self.normalize_path(path) in message for message in messages)
+            for marker, path in self.server.session_references.items()
+        }
+
+    def reference_message_count(self, request):
+        reference = self.normalize_path(self.server.reference)
+        return sum(reference in message for message in self.prompt_messages(request))
+
+    def current_marker(self, request):
+        latest = request["messages"][-1]
+        if latest["role"] != "user":
+            return None
+        latest_text = self.normalize_path("\n".join(
+            block.get("text", "")
+            for block in self.text_blocks(latest["content"])
+            if block.get("type") == "text"
+        ))
+        matches = [
+            marker
+            for marker, path in self.server.session_references.items()
+            if self.normalize_path(path) in latest_text
+        ]
+        if len(matches) > 1:
+            return "__invalid__"
+        return matches[0] if matches else None
+
+    def context_error(self, request, marker, expected_markers, require_approval, require_denial):
+        if marker not in self.all_session_markers:
+            return "unknown session marker"
+        session_a = marker in self.session_a_markers
+        counts = self.marker_message_counts(request)
+        for candidate in self.all_session_markers:
+            actual = counts.get(candidate, 0)
+            if (candidate in expected_markers and actual == 0) or (
+                candidate not in expected_markers and actual != 0
+            ):
+                return "session context did not match the expected conversation"
+        if session_a:
+            if self.reference_message_count(request) == 0:
+                return "first-session reference context was missing"
+        elif self.reference_message_count(request) != 0:
+            return "second session inherited the first session's reference"
+
+        approved = self.tool_results(request, self.approved_tool_id)
+        denied = self.tool_results(request, self.denied_tool_id)
+        if not session_a:
+            if approved or denied:
+                return "second session inherited a first-session tool receipt"
+            return None
+        if require_approval:
+            if len(approved) != 1 or approved[0].get("is_error") is True:
+                return "first-session approval receipt did not survive"
+        elif approved:
+            return "first-session approval receipt arrived before approval"
+        if require_denial:
+            if not self.has_denial(request, require_approval=require_approval):
+                return "first-session original tool denial receipt did not survive"
+        elif denied:
+            return "first-session denial receipt arrived before Esc"
+        return None
+
+    def reject(self, marker, reason):
+        safe_marker = marker if marker in self.all_session_markers else "request"
+        print(f"Claude desktop pending isolation rejected {safe_marker}: {reason}", flush=True)
+        (self.server.root / "session-isolation-error").touch()
+        self.send_error(400)
 
     def has_denial(self, request, require_approval=False):
         if not (self.server.root / "deny").is_file() or self.server.denied_output.exists():
@@ -551,83 +647,171 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
             self.send_error(400)
             return
         request = json.loads(self.rfile.read(length))
-        prompts = self.user_prompts(request)
-        has_reference = any(self.server.reference in prompt.replace("/", "\\") for prompt in prompts)
-        latest_message = request["messages"][-1]
-        if latest_message["role"] == "user":
-            latest = [block["text"].replace("/", "\\") for block in self.text_blocks(latest_message["content"])
-                      if block.get("type") == "text"]
-            for marker, path in self.server.session_references.items():
-                if not any(path in text for text in latest):
-                    continue
-                expects_reference = marker != "session-b"
-                other_reference = self.server.session_references["session-b"]
-                has_other_context = any(other_reference in prompt.replace("/", "\\") for prompt in prompts)
-                prior_reference = self.server.session_references["session-a-after-close"]
-                resumed_context = any(prior_reference in prompt.replace("/", "\\") for prompt in prompts)
-                if (not (self.server.root / f"{marker}-submit").is_file()
-                        or has_reference != expects_reference or (expects_reference and has_other_context)
-                        or (marker == "session-a-resumed" and not resumed_context)):
-                    (self.server.root / "session-isolation-error").touch()
-                    self.send_error(400)
+        root = self.server.root
+        marker = self.current_marker(request)
+        if marker == "__invalid__":
+            self.reject(marker, "request mixed multiple session markers")
+            return
+        if marker:
+            if not (root / f"{marker}-submit").is_file() or (root / marker).exists():
+                self.reject(marker, "reference was not submitted once by its owning session")
+                return
+            if marker == "session-a-deny":
+                error = self.context_error(request, marker, ("session-a-deny",), True, False)
+                if (error or not (root / "accepted").is_file() or (root / "session-b-pending").exists()
+                        or not any(tool.get("name") == "Write" for tool in request.get("tools", []))):
+                    self.reject(marker, error or "second Write did not start after the approved first Write")
                     return
-                if marker == "session-a-deny":
-                    approved = self.tool_results(request, self.approved_tool_id)
-                    if (not (self.server.root / "accepted").is_file()
-                            or len(approved) != 1 or approved[0].get("is_error") is True
-                            or not any(tool.get("name") == "Write" for tool in request.get("tools", []))):
-                        self.send_error(400)
-                        return
-                    self.request_write(request, self.denied_tool_id, self.server.denied_output, "must not be written")
-                    (self.server.root / marker).touch()
+                self.request_write(request, self.denied_tool_id, self.server.denied_output, "must not be written")
+                (root / marker).touch()
+                return
+            if marker == "session-b-pending":
+                if ((root / "deny").exists() or self.server.denied_output.exists()
+                        or (root / "session-a-continued").exists()
+                        or (root / "approval-error").exists() or (root / "denial-error").exists()
+                        or (root / "session-isolation-error").exists()):
+                    self.reject(marker, "second session received input after the first pending Write changed state")
                     return
-                if marker == "session-a-continued" and not self.has_denial(request, require_approval=True):
-                    (self.server.root / "denial-error").touch()
-                    self.send_error(400)
+                if not (root / "session-a-deny").is_file():
+                    self.reject(marker, "second session arrived before the first session's pending Write")
+                    return
+                error = self.context_error(request, marker, ("session-b-pending",), False, False)
+                if error:
+                    self.reject(marker, error)
                     return
                 self.write_text_response(request, "Confirmed " + marker)
-                (self.server.root / marker).touch()
+                (root / marker).touch()
                 return
-        if not has_reference:
-            self.send_error(400)
-            return
-        if not (self.server.root / "submit").is_file():
-            (self.server.root / "early").touch()
-            self.send_error(400)
-            return
-        if self.tool_results(request, self.denied_tool_id):
-            if not self.has_denial(request):
-                (self.server.root / "denial-error").touch()
+            if marker == "session-a-continued":
+                if ((root / "session-b").exists() or not (root / "session-b-pending").is_file()
+                        or not (root / "deny").is_file()):
+                    self.reject(marker, "first-session continuation was out of order")
+                    return
+                error = self.context_error(
+                    request, marker, ("session-a-deny", "session-a-continued"), True, True
+                )
+                if error:
+                    self.reject(marker, error)
+                    return
+                (root / "denial-receipt").touch()
+                self.write_text_response(request, "Confirmed " + marker)
+                (root / marker).touch()
+                return
+            if marker == "session-b":
+                if (not (root / "session-b-pending").is_file()
+                        or not (root / "session-a-continued").is_file() or (root / "session-a-switch").exists()):
+                    self.reject(marker, "existing second-session reference was out of order")
+                    return
+                error = self.context_error(
+                    request, marker, ("session-b-pending", "session-b"), False, False
+                )
+                if error:
+                    self.reject(marker, error)
+                    return
+                self.write_text_response(request, "Confirmed " + marker)
+                (root / marker).touch()
+                return
+            if marker == "session-a-switch":
+                if not (root / "session-b").is_file() or (root / "session-a-after-close").exists():
+                    self.reject(marker, "first-session switch was out of order")
+                    return
+                error = self.context_error(
+                    request, marker,
+                    ("session-a-deny", "session-a-continued", "session-a-switch"), True, True
+                )
+                if error:
+                    self.reject(marker, error)
+                    return
+                self.write_text_response(request, "Confirmed " + marker)
+                (root / marker).touch()
+                return
+            if marker == "session-a-after-close":
+                if (not (root / "session-a-switch").is_file()
+                        or not (root / "session-b-closed").is_file()
+                        or (root / "session-a-resumed").exists()):
+                    self.reject(marker, "first-session continuation after close was out of order")
+                    return
+                error = self.context_error(
+                    request, marker,
+                    ("session-a-deny", "session-a-continued", "session-a-switch", "session-a-after-close"),
+                    True, True,
+                )
+                if error:
+                    self.reject(marker, error)
+                    return
+                self.write_text_response(request, "Confirmed " + marker)
+                (root / marker).touch()
+                return
+            if marker == "session-a-resumed":
+                if not (root / "session-a-after-close").is_file():
+                    self.reject(marker, "first-session resume arrived before the post-close conversation")
+                    return
+                error = self.context_error(
+                    request, marker,
+                    ("session-a-deny", "session-a-continued", "session-a-switch",
+                     "session-a-after-close", "session-a-resumed"),
+                    True, True,
+                )
+                if error:
+                    self.reject(marker, error)
+                    return
+                self.write_text_response(request, "Confirmed " + marker)
+                (root / marker).touch()
+                return
+
+        approved_results = self.tool_results(request, self.approved_tool_id)
+        denied_results = self.tool_results(request, self.denied_tool_id)
+        if denied_results:
+            if not (root / "deny").is_file() or self.server.denied_output.exists():
+                (root / "denial-error").touch()
                 self.send_error(400)
                 return
+            if not (root / "session-a-deny").is_file() or not (root / "session-b-pending").is_file():
+                self.reject("session-a-deny", "first-session denial arrived outside the required pending window")
+                return
+            error = self.context_error(
+                request, "session-a-deny", ("session-a-deny",), True, True
+            )
+            if error:
+                self.reject("session-a-deny", error)
+                return
             self.write_text_response(request, "Write declined")
+            (root / "denial-receipt").touch()
             return
-        tool_id = self.approved_tool_id
-        results = self.tool_results(request, tool_id)
-        if results:
-            if (not (self.server.root / "approve").is_file()
-                    or any(block.get("is_error") for block in results)):
-                (self.server.root / "approval-error").touch()
+        if approved_results:
+            counts = self.marker_message_counts(request)
+            if ((not (root / "approve").is_file()) or len(approved_results) != 1
+                    or approved_results[0].get("is_error") is True
+                    or any(counts.values()) or self.reference_message_count(request) == 0):
+                (root / "approval-error").touch()
                 self.send_error(400)
                 return
             self.write_text_response(request, "AT-NATIVE-APPROVAL-FIXTURE")
-            (self.server.root / "accepted").touch()
+            (root / "accepted").touch()
+            return
+
+        if self.reference_message_count(request) == 0:
+            self.send_error(400)
+            return
+        if not (root / "submit").is_file():
+            (root / "early").touch()
+            self.send_error(400)
             return
         if not any(tool.get("name") == "Write" for tool in request.get("tools", [])):
             self.send_error(400)
             return
         with self.server.resource_lock:
-            if not (self.server.root / "active-model-request").exists():
-                (self.server.root / "active-model-request").touch()
+            if not (root / "active-model-request").exists():
+                (root / "active-model-request").touch()
                 deadline = time.monotonic() + 25
-                while not (self.server.root / "active-resource-sampled").is_file():
+                while not (root / "active-resource-sampled").is_file():
                     if time.monotonic() >= deadline:
-                        (self.server.root / "resource-timeout").touch()
+                        (root / "resource-timeout").touch()
                         self.send_error(503)
                         return
                     time.sleep(0.1)
-        self.request_write(request, tool_id, self.server.output, "approved desktop fixture")
-        (self.server.root / "received").touch()
+        self.request_write(request, self.approved_tool_id, self.server.output, "approved desktop fixture")
+        (root / "received").touch()
 
 
 class DesktopCodexFixture(ResponsesFixture):
@@ -1162,8 +1346,8 @@ def check_desktop_reference():
         sample = project / "reference-sample.md"
         sample.write_text("# native reference\n", encoding="utf-8")
         session_references = {}
-        markers = ("session-a-deny", "session-a-continued", "session-b", "session-a-switch",
-                   "session-a-after-close", "session-a-resumed")
+        markers = ("session-a-deny", "session-b-pending", "session-a-continued", "session-b",
+                   "session-a-switch", "session-a-after-close", "session-a-resumed")
         for marker in markers:
             path = project / f"{marker}.md"
             path.write_text("# isolated session\n", encoding="utf-8")
@@ -1204,7 +1388,8 @@ def check_desktop_reference():
                         or model.output.read_text(encoding="utf-8") != "approved desktop fixture"):
                     raise RuntimeError("Native approval did not produce the expected Claude tool result")
                 if (not (root / "deny").is_file() or (root / "denial-error").exists()
-                        or model.denied_output.exists()):
+                        or not (root / "denial-receipt").is_file()
+                        or not (root / "session-b-closed").is_file() or model.denied_output.exists()):
                     raise RuntimeError("Native denial did not prevent the second project write")
                 if (root / "session-isolation-error").exists() or not all((root / marker).is_file() for marker in markers):
                     raise RuntimeError("Claude session receipts did not confirm isolation and resume")
