@@ -309,7 +309,8 @@ mod tests {
                 "text": r#"{"decision":"APPROVE","summary":"verified"}"#
             }
         });
-        let completed = r#"{"type":"turn.completed","usage":{"input_tokens":20,"output_tokens":7}}"#;
+        let completed =
+            r#"{"type":"turn.completed","usage":{"input_tokens":20,"output_tokens":7}}"#;
         for bad in [
             "{",
             "null",
