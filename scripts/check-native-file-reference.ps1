@@ -289,7 +289,17 @@ try {
     Close-Desktop $desktop
     return
   }
-  Invoke-Button (Wait-Button $window 'Claude Code' 45 $true)
+  try {
+    Invoke-Button (Wait-Button $window 'Claude Code' 45 $true)
+  } catch {
+    $buttonType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+    if ($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonType).Count -ne 0) { throw }
+    Write-Output 'Windows native launcher accessibility tree was empty. Retrying desktop startup once.'
+    Close-Desktop $desktop
+    $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
+    $window = Wait-DesktopWindow $desktop
+    Invoke-Button (Wait-Button $window 'Claude Code' 45 $true)
+  }
   Write-Host 'AgentTerm CLI launcher invoked'
   Invoke-Button (Wait-Button $window '文件' 45)
   Write-Host 'AgentTerm session file panel invoked'
