@@ -538,9 +538,9 @@ pub struct SessionLaunch<'a> {
     pub title: Option<String>,
 }
 
-fn new_uuid_v4() -> Result<String, String> {
+pub(crate) fn new_uuid_v4() -> Result<String, String> {
     let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).map_err(|error| format!("无法生成会话标识：{error}"))?;
+    getrandom::fill(&mut bytes).map_err(|error| format!("无法生成唯一标识：{error}"))?;
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     Ok(format!(
@@ -1397,6 +1397,52 @@ impl SessionManager {
             .get(session_id)
             .ok_or_else(|| "ACP 会话不存在或已结束".to_string())?;
         let result = session.respond_permission(request_id, option_id);
+        session.emit_snapshot(app);
+        result
+    }
+
+    pub fn acp_permission_details(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        option_id: Option<&str>,
+    ) -> Result<crate::acp::AcpPermissionDetails, String> {
+        let guard = self.lock_acp()?;
+        let session = guard
+            .get(session_id)
+            .ok_or_else(|| "ACP 会话不存在或已结束".to_string())?;
+        session.permission_details(request_id, option_id)
+    }
+
+    pub fn acp_respond_permission_action(
+        &self,
+        app: &AppHandle,
+        session_id: &str,
+        request_id: &str,
+        action: crate::acp::AcpPermissionAction,
+    ) -> Result<(), String> {
+        let guard = self.lock_acp()?;
+        let session = guard
+            .get(session_id)
+            .ok_or_else(|| "ACP 会话不存在或已结束".to_string())?;
+        let result = session.respond_permission_action(request_id, action);
+        session.emit_snapshot(app);
+        result
+    }
+
+    pub fn acp_confirm_permission(
+        &self,
+        app: &AppHandle,
+        session_id: &str,
+        request_id: &str,
+        option_id: &str,
+        expected: &crate::acp::AcpPermissionDetails,
+    ) -> Result<(), String> {
+        let guard = self.lock_acp()?;
+        let session = guard
+            .get(session_id)
+            .ok_or_else(|| "ACP 会话不存在或已结束".to_string())?;
+        let result = session.confirm_permission(request_id, option_id, expected);
         session.emit_snapshot(app);
         result
     }

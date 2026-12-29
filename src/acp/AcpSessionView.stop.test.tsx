@@ -256,8 +256,11 @@ it("highlights permission waiting and prevents approval after cancellation is re
   fireEvent.click(screen.getByRole("button", { name: "停止本轮" }));
   await waitFor(() => expect(cancelCalls()).toHaveLength(1));
   expect(
-    (screen.getByRole("button", { name: "允许一次" }) as HTMLButtonElement)
-      .disabled,
+    (
+      screen.getByRole("button", {
+        name: "允许一次 · 单次允许",
+      }) as HTMLButtonElement
+    ).disabled,
   ).toBe(true);
   expect(screen.getByRole("status").textContent).toContain("正在停止");
 });

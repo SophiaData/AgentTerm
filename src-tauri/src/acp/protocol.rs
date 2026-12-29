@@ -115,10 +115,27 @@ pub(crate) fn apply_server_message(state: &mut AcpState, value: &Value) -> Apply
         (Some("session/request_permission"), true) => {
             let raw_id = value["id"].clone();
             let params = value.get("params").unwrap_or(&Value::Null);
-            let request_id = match &raw_id {
-                Value::String(text) => text.clone(),
-                other => other.to_string(),
-            };
+            if let Some(session_id) = params.get("sessionId") {
+                let matches_bound_session = session_id.as_str().is_some_and(|session_id| {
+                    !session_id.trim().is_empty()
+                        && state.snapshot.cli_session_id.as_deref() == Some(session_id)
+                });
+                if !matches_bound_session {
+                    outgoing.push(json!({
+                        "jsonrpc": "2.0",
+                        "id": raw_id,
+                        "error": {
+                            "code": -32602,
+                            "message": "ACP permission request sessionId does not match the bound CLI session"
+                        }
+                    }));
+                    return ApplyOutcome {
+                        emitted_snapshot: None,
+                        outgoing,
+                        bound_cli_session,
+                    };
+                }
+            }
             let title = params
                 .get("title")
                 .and_then(Value::as_str)
@@ -145,39 +162,61 @@ pub(crate) fn apply_server_message(state: &mut AcpState, value: &Value) -> Apply
                 .map(|items| {
                     items
                         .iter()
-                        .filter_map(|item| {
-                            let option_id = item.get("optionId").and_then(Value::as_str)?;
-                            let name = item
-                                .get("name")
+                        .map(|item| {
+                            let option_id = item
+                                .get("optionId")
                                 .and_then(Value::as_str)
-                                .unwrap_or(option_id);
-                            let kind = item
-                                .get("kind")
-                                .and_then(Value::as_str)
-                                .unwrap_or("allow_once");
-                            Some(AcpPermissionOption {
-                                option_id: option_id.to_string(),
-                                name: name.to_string(),
-                                kind: kind.to_string(),
-                            })
+                                .unwrap_or("")
+                                .to_string();
+                            let name = match item.get("name").and_then(Value::as_str) {
+                                Some(name) => name.to_string(),
+                                None if option_id.is_empty() => "未命名权限选项".to_string(),
+                                None => option_id.clone(),
+                            };
+                            let kind = item.get("kind").and_then(Value::as_str).map(str::to_string);
+                            AcpPermissionOption {
+                                option_id,
+                                name,
+                                kind,
+                            }
                         })
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let request = AcpPermissionRequest {
-                request_id,
-                title,
-                description,
-                tool_call_id,
-                options,
-            };
-            if state.pending_permission_raw_id.is_none() {
-                state.pending_permission_raw_id = Some((request.request_id.clone(), raw_id));
-                state.snapshot.pending_permission = Some(request);
-            } else if state.queued_permissions.len() + 1 < MAX_PENDING_PERMISSIONS {
-                state.queued_permissions.push_back((request, raw_id));
-            } else {
+            let duplicate_raw_id = state
+                .pending_permission_raw_id
+                .as_ref()
+                .is_some_and(|(_, queued_raw_id)| queued_raw_id == &raw_id)
+                || state
+                    .queued_permissions
+                    .iter()
+                    .any(|(_, queued_raw_id)| queued_raw_id == &raw_id);
+            if duplicate_raw_id {
                 outgoing.push(permission_cancelled(raw_id));
+            } else {
+                match new_uuid_v4() {
+                    Ok(request_id) => {
+                        let request = AcpPermissionRequest {
+                            request_id,
+                            title,
+                            description,
+                            tool_call_id,
+                            options,
+                        };
+                        if state.pending_permission_raw_id.is_none() {
+                            state.permission_generation =
+                                state.permission_generation.saturating_add(1);
+                            state.pending_permission_raw_id =
+                                Some((request.request_id.clone(), raw_id));
+                            state.snapshot.pending_permission = Some(request);
+                        } else if state.queued_permissions.len() + 1 < MAX_PENDING_PERMISSIONS {
+                            state.queued_permissions.push_back((request, raw_id));
+                        } else {
+                            outgoing.push(permission_cancelled(raw_id));
+                        }
+                    }
+                    Err(_) => outgoing.push(permission_cancelled(raw_id)),
+                }
             }
             state.bump();
         }

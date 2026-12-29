@@ -737,10 +737,10 @@ pub fn sync_permission(
     Ok(())
 }
 
-pub fn clear_permissions(session_id: &str) -> Result<(), String> {
+pub fn clear_permissions(session_id: &str, revision: u64) -> Result<(), String> {
     let _ = rpc(
         "acp/permissionClear".to_string(),
-        serde_json::json!({ "sessionId": session_id }),
+        serde_json::json!({ "sessionId": session_id, "revision": revision }),
     )?;
     Ok(())
 }

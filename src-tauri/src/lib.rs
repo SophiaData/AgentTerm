@@ -98,6 +98,7 @@ pub fn run() {
             acp::acp_send_prompt,
             acp::acp_cancel_turn,
             acp::acp_respond_permission,
+            acp::acp_respond_permission_action,
             acp::acp_set_config_option,
             acp::acp_search_project_files,
             daemon_client::daemon_status,
