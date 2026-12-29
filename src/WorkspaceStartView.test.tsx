@@ -7,7 +7,15 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  CODEX_VERIFICATION_STORAGE_PREFIX,
+  cancelVerificationCandidate,
+  getProjectVerificationState,
+  markVerificationSubmitted,
+  removeVerificationRecord,
+  startVerification,
+} from "./codexVerifications";
 import type { Project } from "./projects/types";
 import type { SessionHistoryRecord } from "./terminal/types";
 import type { ToolStatus } from "./tools/types";
@@ -16,12 +24,24 @@ import WorkspaceStartView from "./WorkspaceStartView";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 afterEach(cleanup);
+let project: Project;
+let projectSequence = 0;
+beforeEach(() => {
+  projectSequence += 1;
+  localStorage.clear();
+  project = {
+    id: `project-${projectSequence}`,
+    name: "AgentTerm",
+    path: `E:\\AgentTerm-${projectSequence}`,
+  };
+});
 
-const project: Project = {
-  id: "project-1",
-  name: "AgentTerm",
-  path: "E:\\AgentTerm",
-};
+const threadA = "11111111-1111-4111-8111-111111111111";
+const turnA = "22222222-2222-4222-8222-222222222222";
+const threadB = "33333333-3333-4333-8333-333333333333";
+const turnB = "44444444-4444-4444-8444-444444444444";
+const verificationStorageKey = (path: string) =>
+  `${CODEX_VERIFICATION_STORAGE_PREFIX}:${path}`;
 
 const installed: ToolStatus = {
   id: "codex",
@@ -152,10 +172,10 @@ describe("WorkspaceStartView", () => {
   });
 
   it("only steers a confirmed active turn and clears it on project change", async () => {
-    const active = { id: "thread-a", status: "active", turnId: "turn-a" };
+    const active = { id: threadA, status: "active", turnId: turnA };
     vi.mocked(invoke).mockResolvedValueOnce([
       active,
-      { id: "thread-b", status: "approval", turnId: null },
+      { id: threadB, status: "approval", turnId: null },
     ]);
     const view = render(<WorkspaceStartView {...makeProps()} />);
     fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
@@ -178,7 +198,9 @@ describe("WorkspaceStartView", () => {
     expect(await screen.findByText(/Codex 已接收指令/)).toBeTruthy();
     view.rerender(
       <WorkspaceStartView
-        {...makeProps({ selectedProject: { ...project, path: "other" } })}
+        {...makeProps({
+          selectedProject: { ...project, path: `${project.path}-other` },
+        })}
       />,
     );
     expect(screen.queryByText(/Codex 已接收指令/)).toBeNull();
@@ -186,7 +208,7 @@ describe("WorkspaceStartView", () => {
 
   it("keeps a read-only turn check after steering without treating completion as delivery", async () => {
     vi.mocked(invoke).mockClear();
-    const active = { id: "thread-a", status: "active", turnId: "turn-a" };
+    const active = { id: threadA, status: "active", turnId: turnA };
     vi.mocked(invoke)
       .mockResolvedValueOnce([active])
       .mockResolvedValueOnce(undefined)
@@ -207,8 +229,8 @@ describe("WorkspaceStartView", () => {
       name: "原轮次只读核对",
     });
     expect(check.textContent).toContain(`原项目：${project.path}`);
-    expect(check.textContent).toContain("会话：thread-a");
-    expect(check.textContent).toContain("轮次：turn-a");
+    expect(check.textContent).toContain(`会话：${threadA}`);
+    expect(check.textContent).toContain(`轮次：${turnA}`);
     expect(invoke).toHaveBeenCalledTimes(2);
 
     fireEvent.click(screen.getByRole("button", { name: "只读核对" }));
@@ -229,7 +251,7 @@ describe("WorkspaceStartView", () => {
 
   it("retains the turn check when sending or verifying loses its connection", async () => {
     vi.mocked(invoke).mockClear();
-    const active = { id: "thread-a", status: "active", turnId: "turn-a" };
+    const active = { id: threadA, status: "active", turnId: turnA };
     vi.mocked(invoke)
       .mockResolvedValueOnce([active])
       .mockRejectedValueOnce(
@@ -276,7 +298,7 @@ describe("WorkspaceStartView", () => {
 
   it("does not retain a turn check after explicit send cancellation", async () => {
     vi.mocked(invoke).mockClear();
-    const active = { id: "thread-a", status: "active", turnId: "turn-a" };
+    const active = { id: threadA, status: "active", turnId: turnA };
     vi.mocked(invoke)
       .mockResolvedValueOnce([active])
       .mockRejectedValueOnce("已取消发送");
@@ -297,7 +319,7 @@ describe("WorkspaceStartView", () => {
 
   it("interrupts only the confirmed active turn and keeps verification separate", async () => {
     vi.mocked(invoke).mockClear();
-    const active = { id: "thread-a", status: "active", turnId: "turn-a" };
+    const active = { id: threadA, status: "active", turnId: turnA };
     vi.mocked(invoke)
       .mockResolvedValueOnce([active])
       .mockResolvedValueOnce(undefined)
@@ -335,7 +357,7 @@ describe("WorkspaceStartView", () => {
 
   it("retains verification after an indeterminate interrupt without retrying it", async () => {
     vi.mocked(invoke).mockClear();
-    const active = { id: "thread-a", status: "active", turnId: "turn-a" };
+    const active = { id: threadA, status: "active", turnId: turnA };
     vi.mocked(invoke)
       .mockResolvedValueOnce([active])
       .mockRejectedValueOnce(
@@ -369,7 +391,7 @@ describe("WorkspaceStartView", () => {
 
   it("does not retain verification after explicit interrupt cancellation", async () => {
     vi.mocked(invoke).mockClear();
-    const active = { id: "thread-a", status: "active", turnId: "turn-a" };
+    const active = { id: threadA, status: "active", turnId: turnA };
     vi.mocked(invoke)
       .mockResolvedValueOnce([active])
       .mockRejectedValueOnce("已取消中断");
@@ -385,7 +407,7 @@ describe("WorkspaceStartView", () => {
 
   it("drops a late interrupt result after switching projects", async () => {
     vi.mocked(invoke).mockClear();
-    const active = { id: "thread-a", status: "active", turnId: "turn-a" };
+    const active = { id: threadA, status: "active", turnId: turnA };
     let resolveInterrupt: ((value: unknown) => void) | undefined;
     const pending = new Promise((resolve) => {
       resolveInterrupt = resolve;
@@ -401,7 +423,9 @@ describe("WorkspaceStartView", () => {
 
     view.rerender(
       <WorkspaceStartView
-        {...makeProps({ selectedProject: { ...project, path: "other" } })}
+        {...makeProps({
+          selectedProject: { ...project, path: `${project.path}-other` },
+        })}
       />,
     );
     await act(async () => {
@@ -415,6 +439,11 @@ describe("WorkspaceStartView", () => {
         .mocked(invoke)
         .mock.calls.filter(([command]) => command === "codex_interrupt_thread"),
     ).toHaveLength(1);
+    view.rerender(<WorkspaceStartView {...makeProps()} />);
+    expect(screen.getByRole("region", { name: "原轮次只读核对" })).toBeTruthy();
+    expect(screen.getByText(`会话：${active.id}`)).toBeTruthy();
+    expect(screen.queryByText(/Codex 已接受中断请求/)).toBeNull();
+    expect(invoke).toHaveBeenCalledTimes(2);
   });
 
   it.each([
@@ -424,7 +453,7 @@ describe("WorkspaceStartView", () => {
     "shows a definite pre-submit error without retaining a turn check: %s",
     async (detail) => {
       vi.mocked(invoke).mockClear();
-      const active = { id: "thread-a", status: "active", turnId: "turn-a" };
+      const active = { id: threadA, status: "active", turnId: turnA };
       vi.mocked(invoke)
         .mockResolvedValueOnce([active])
         .mockRejectedValueOnce(detail);
@@ -446,7 +475,7 @@ describe("WorkspaceStartView", () => {
 
   it("reports an interrupted turn without calling it completed", async () => {
     vi.mocked(invoke).mockClear();
-    const active = { id: "thread-a", status: "active", turnId: "turn-a" };
+    const active = { id: threadA, status: "active", turnId: turnA };
     vi.mocked(invoke)
       .mockResolvedValueOnce([active])
       .mockResolvedValueOnce(undefined)
@@ -471,7 +500,7 @@ describe("WorkspaceStartView", () => {
 
   it("drops an in-flight turn check result after switching projects", async () => {
     vi.mocked(invoke).mockClear();
-    const active = { id: "thread-a", status: "active", turnId: "turn-a" };
+    const active = { id: threadA, status: "active", turnId: turnA };
     let resolveCheck: ((value: unknown) => void) | undefined;
     const pending = new Promise((resolve) => {
       resolveCheck = resolve;
@@ -494,7 +523,9 @@ describe("WorkspaceStartView", () => {
 
     view.rerender(
       <WorkspaceStartView
-        {...makeProps({ selectedProject: { ...project, path: "other" } })}
+        {...makeProps({
+          selectedProject: { ...project, path: `${project.path}-other` },
+        })}
       />,
     );
     expect(screen.queryByRole("region", { name: "原轮次只读核对" })).toBeNull();
@@ -507,6 +538,526 @@ describe("WorkspaceStartView", () => {
       await pending;
     });
     expect(screen.queryByText("原轮次已完成")).toBeNull();
+  });
+
+  it("persists only minimal target metadata and restores manual checks without auto calls", async () => {
+    vi.mocked(invoke).mockClear();
+    const active = { id: threadA, status: "active", turnId: turnA };
+    vi.mocked(invoke)
+      .mockResolvedValueOnce([active])
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({
+        threadId: active.id,
+        turnId: active.turnId,
+        status: "completed",
+      });
+    const view = render(<WorkspaceStartView {...makeProps()} />);
+    fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
+    await screen.findByText("运行中");
+    fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "不可落盘的正文" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
+    expect(await screen.findByText(/Codex 已接收指令/)).toBeTruthy();
+    expect(screen.getByText("待核实")).toBeTruthy();
+
+    const storageKey = verificationStorageKey(project.path);
+    const raw = localStorage.getItem(storageKey);
+    expect(raw).toBeTruthy();
+    expect(JSON.parse(raw ?? "null")).toEqual({
+      version: 1,
+      records: [{ action: "steer", threadId: threadA, turnId: turnA }],
+    });
+    expect(raw).not.toContain("不可落盘的正文");
+    expect(raw).not.toContain("Codex 已接收指令");
+
+    view.unmount();
+    vi.mocked(invoke).mockClear();
+    const restored = render(<WorkspaceStartView {...makeProps()} />);
+    expect(screen.getByText("待核实")).toBeTruthy();
+    expect(invoke).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "只读核对" }));
+    expect(invoke).toHaveBeenCalledWith("codex_verify_turn", {
+      projectPath: project.path,
+      threadId: threadA,
+      turnId: turnA,
+    });
+    expect(await screen.findByText("原轮次已完成")).toBeTruthy();
+
+    restored.unmount();
+    vi.mocked(invoke).mockClear();
+    render(<WorkspaceStartView {...makeProps()} />);
+    expect(screen.getByText("待核实")).toBeTruthy();
+    expect(screen.queryByText("原轮次已完成")).toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("blocks a duplicate pending submission after switching away and back", async () => {
+    localStorage.setItem(
+      verificationStorageKey(project.path),
+      JSON.stringify({
+        version: 1,
+        records: [{ action: "steer", threadId: threadA, turnId: turnA }],
+      }),
+    );
+    const active = { id: threadA, status: "active", turnId: turnA };
+    let resolveSteer: ((value: unknown) => void) | undefined;
+    const pending = new Promise((resolve) => {
+      resolveSteer = resolve;
+    });
+    vi.mocked(invoke).mockClear();
+    vi.mocked(invoke)
+      .mockResolvedValueOnce([active])
+      .mockReturnValueOnce(pending as never)
+      .mockResolvedValueOnce([active]);
+    const view = render(<WorkspaceStartView {...makeProps()} />);
+    expect(screen.getByText("待核对：追加指令")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
+    await screen.findByText("运行中");
+    fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "第一次提交" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
+    expect(
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(([command]) => command === "codex_steer_thread"),
+    ).toHaveLength(1);
+
+    view.rerender(
+      <WorkspaceStartView
+        {...makeProps({
+          selectedProject: { ...project, path: `${project.path}-other` },
+        })}
+      />,
+    );
+    expect(screen.queryByRole("region", { name: "原轮次只读核对" })).toBeNull();
+    view.rerender(<WorkspaceStartView {...makeProps()} />);
+    expect(screen.getByText("待核对：追加指令")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
+    await screen.findByText("运行中");
+    fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "重复提交" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
+    expect(
+      await screen.findByText("该目标正在提交，请稍候再试。"),
+    ).toBeTruthy();
+    expect(
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(([command]) => command === "codex_steer_thread"),
+    ).toHaveLength(1);
+
+    await act(async () => {
+      resolveSteer?.(undefined);
+      await pending;
+    });
+    expect(screen.getByRole("region", { name: "原轮次只读核对" })).toBeTruthy();
+    expect(
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(([command]) => command === "codex_steer_thread"),
+    ).toHaveLength(1);
+  });
+
+  it("keeps an existing target on cancellation and checks different targets independently", async () => {
+    localStorage.setItem(
+      verificationStorageKey(project.path),
+      JSON.stringify({
+        version: 1,
+        records: [{ action: "steer", threadId: threadA, turnId: turnA }],
+      }),
+    );
+    const activeA = { id: threadA, status: "active", turnId: turnA };
+    const activeB = { id: threadB, status: "active", turnId: turnB };
+    vi.mocked(invoke).mockClear();
+    vi.mocked(invoke)
+      .mockResolvedValueOnce([activeA])
+      .mockRejectedValueOnce("已取消发送")
+      .mockResolvedValueOnce([activeB])
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({
+        threadId: threadA,
+        turnId: turnA,
+        status: "completed",
+      })
+      .mockResolvedValueOnce({
+        threadId: threadB,
+        turnId: turnB,
+        status: "running",
+      });
+    render(<WorkspaceStartView {...makeProps()} />);
+    fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
+    await screen.findByText("运行中");
+    fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "同目标重试" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
+    expect(
+      await screen.findByText("已取消发送，未向原轮次提交指令。"),
+    ).toBeTruthy();
+    expect(screen.getByText("待核对：追加指令")).toBeTruthy();
+    expect(
+      JSON.parse(
+        localStorage.getItem(verificationStorageKey(project.path)) ?? "null",
+      ),
+    ).toEqual({
+      version: 1,
+      records: [{ action: "steer", threadId: threadA, turnId: turnA }],
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
+    await screen.findByText("运行中");
+    fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "第二目标" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
+    expect(await screen.findByText(/Codex 已接收指令/)).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "只读核对" })).toHaveLength(2);
+    fireEvent.click(screen.getAllByRole("button", { name: "只读核对" })[0]);
+    expect(await screen.findByText("原轮次已完成")).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: "只读核对" })[1]);
+    expect(await screen.findByText("原轮次运行中")).toBeTruthy();
+    expect(
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(([command]) => command === "codex_verify_turn"),
+    ).toHaveLength(2);
+  });
+
+  it("deduplicates a read-only check for two actions on the same turn", async () => {
+    localStorage.setItem(
+      verificationStorageKey(project.path),
+      JSON.stringify({
+        version: 1,
+        records: [
+          { action: "steer", threadId: threadA, turnId: turnA },
+          { action: "interrupt", threadId: threadA, turnId: turnA },
+        ],
+      }),
+    );
+    vi.mocked(invoke).mockClear();
+    vi.mocked(invoke).mockResolvedValueOnce({
+      threadId: threadA,
+      turnId: turnA,
+      status: "completed",
+    });
+    render(<WorkspaceStartView {...makeProps()} />);
+    expect(screen.getByText("待核对：追加指令")).toBeTruthy();
+    expect(screen.getByText("待核对：中断当前轮次")).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: "只读核对" })[0]);
+    expect(await screen.findAllByText("原轮次已完成")).toHaveLength(2);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps twenty persisted targets and allows a current-window-only check", async () => {
+    const makeUuid = (value: number) =>
+      `00000000-0000-4000-8000-${value.toString(16).padStart(12, "0")}`;
+    const records = Array.from({ length: 20 }, (_, index) => ({
+      action: index % 2 === 0 ? "steer" : "interrupt",
+      threadId: makeUuid(index + 1),
+      turnId: makeUuid(index + 101),
+    }));
+    localStorage.setItem(
+      verificationStorageKey(project.path),
+      JSON.stringify({ version: 1, records }),
+    );
+    const active = { id: threadA, status: "active", turnId: turnA };
+    vi.mocked(invoke).mockClear();
+    vi.mocked(invoke)
+      .mockResolvedValueOnce([active])
+      .mockResolvedValueOnce(undefined);
+    render(<WorkspaceStartView {...makeProps()} />);
+    expect(screen.getAllByRole("button", { name: "只读核对" })).toHaveLength(
+      20,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
+    await screen.findByText("运行中");
+    fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "第二十一条" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
+    expect(await screen.findByText(/Codex 已接收指令/)).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "只读核对" })).toHaveLength(
+      21,
+    );
+    expect(screen.getByText("仅当前窗口核对（未持久化）")).toBeTruthy();
+    expect(screen.getByText(/仅在当前窗口核对/)).toBeTruthy();
+    const stored = JSON.parse(
+      localStorage.getItem(verificationStorageKey(project.path)) ?? "null",
+    ) as { records: unknown[] };
+    expect(stored.records).toEqual(records);
+    expect(
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(([command]) => command === "codex_steer_thread"),
+    ).toHaveLength(1);
+  });
+
+  it("retains earlier targets when an overflow submission is cancelled", () => {
+    const makeUuid = (value: number) =>
+      `00000000-0000-4000-8000-${value.toString(16).padStart(12, "0")}`;
+    const target = (value: number) => ({
+      action: "steer" as const,
+      threadId: makeUuid(value),
+      turnId: makeUuid(value + 100),
+    });
+    for (let index = 1; index <= 40; index += 1) {
+      const record = target(index);
+      const started = startVerification(
+        project.path,
+        record.action,
+        record.threadId,
+        record.turnId,
+      );
+      expect(started.kind).toBe("staged");
+      markVerificationSubmitted(started);
+    }
+
+    const cancelledRecord = target(41);
+    const cancelled = startVerification(
+      project.path,
+      cancelledRecord.action,
+      cancelledRecord.threadId,
+      cancelledRecord.turnId,
+    );
+    expect(cancelled.kind).toBe("staged");
+    expect(getProjectVerificationState(project.path).records).toHaveLength(41);
+    cancelVerificationCandidate(cancelled);
+    expect(getProjectVerificationState(project.path).records).toEqual(
+      Array.from({ length: 40 }, (_, index) => target(index + 1)),
+    );
+
+    const overflowRecord = target(42);
+    const overflow = startVerification(
+      project.path,
+      overflowRecord.action,
+      overflowRecord.threadId,
+      overflowRecord.turnId,
+    );
+    markVerificationSubmitted(overflow);
+    const records = getProjectVerificationState(project.path).records;
+    expect(records).toHaveLength(40);
+    expect(records[0]).toEqual(target(1));
+    expect(records[20]).toEqual(target(22));
+    expect(records[39]).toEqual(overflowRecord);
+  });
+
+  it("keeps an in-flight target locked after its record is removed", () => {
+    const record = {
+      action: "steer" as const,
+      threadId: threadA,
+      turnId: turnA,
+    };
+    const started = startVerification(
+      project.path,
+      record.action,
+      record.threadId,
+      record.turnId,
+    );
+    expect(started.kind).toBe("staged");
+    if (started.kind !== "staged") return;
+
+    removeVerificationRecord(project.path, started.record);
+    expect(getProjectVerificationState(project.path).records).toEqual([]);
+    expect(
+      startVerification(
+        project.path,
+        record.action,
+        record.threadId,
+        record.turnId,
+      ).kind,
+    ).toBe("pending");
+
+    markVerificationSubmitted(started);
+    expect(
+      startVerification(
+        project.path,
+        record.action,
+        record.threadId,
+        record.turnId,
+      ).kind,
+    ).toBe("staged");
+  });
+
+  it("removes a record by updating the list without touching the CLI turn", () => {
+    localStorage.setItem(
+      verificationStorageKey(project.path),
+      JSON.stringify({
+        version: 1,
+        records: [{ action: "steer", threadId: threadA, turnId: turnA }],
+      }),
+    );
+    const removeItemSpy = vi.spyOn(Storage.prototype, "removeItem");
+    try {
+      vi.mocked(invoke).mockClear();
+      render(<WorkspaceStartView {...makeProps()} />);
+      fireEvent.click(screen.getByRole("button", { name: "移除记录" }));
+      expect(invoke).not.toHaveBeenCalled();
+      expect(removeItemSpy).not.toHaveBeenCalled();
+      expect(
+        screen.queryByRole("region", { name: "原轮次只读核对" }),
+      ).toBeNull();
+      expect(
+        JSON.parse(
+          localStorage.getItem(verificationStorageKey(project.path)) ?? "null",
+        ),
+      ).toEqual({ version: 1, records: [] });
+    } finally {
+      removeItemSpy.mockRestore();
+    }
+  });
+
+  it("does not rebuild a removed target when its late action receipt arrives", async () => {
+    const active = { id: threadA, status: "active", turnId: turnA };
+    let resolveSteer: ((value: unknown) => void) | undefined;
+    const pending = new Promise((resolve) => {
+      resolveSteer = resolve;
+    });
+    vi.mocked(invoke).mockClear();
+    vi.mocked(invoke)
+      .mockResolvedValueOnce([active])
+      .mockReturnValueOnce(pending as never);
+    const view = render(<WorkspaceStartView {...makeProps()} />);
+    fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
+    await screen.findByText("运行中");
+    fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "待移除" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
+    expect(screen.getByRole("region", { name: "原轮次只读核对" })).toBeTruthy();
+
+    view.rerender(
+      <WorkspaceStartView
+        {...makeProps({
+          selectedProject: { ...project, path: `${project.path}-other` },
+        })}
+      />,
+    );
+    view.rerender(<WorkspaceStartView {...makeProps()} />);
+    fireEvent.click(screen.getByRole("button", { name: "移除记录" }));
+    expect(screen.queryByRole("region", { name: "原轮次只读核对" })).toBeNull();
+
+    await act(async () => {
+      resolveSteer?.(undefined);
+      await pending;
+    });
+    expect(screen.queryByRole("region", { name: "原轮次只读核对" })).toBeNull();
+    expect(
+      JSON.parse(
+        localStorage.getItem(verificationStorageKey(project.path)) ?? "null",
+      ),
+    ).toEqual({ version: 1, records: [] });
+  });
+
+  it("keeps in-memory checks working when stored data is corrupt without overwriting it", async () => {
+    const storageKey = verificationStorageKey(project.path);
+    const corruptValue = "{not-json do-not-echo";
+    localStorage.setItem(storageKey, corruptValue);
+    const active = { id: threadA, status: "active", turnId: turnA };
+    vi.mocked(invoke).mockClear();
+    vi.mocked(invoke)
+      .mockResolvedValueOnce([active])
+      .mockResolvedValueOnce(undefined);
+    render(<WorkspaceStartView {...makeProps()} />);
+    expect(screen.getByText(/损坏或无效/)).toBeTruthy();
+    expect(screen.queryByText(/do-not-echo/)).toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
+    await screen.findByText("运行中");
+    fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "损坏存储" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
+    expect(await screen.findByText(/Codex 已接收指令/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "只读核对" })).toBeTruthy();
+    expect(localStorage.getItem(storageKey)).toBe(corruptValue);
+    expect(screen.getByText(/损坏或无效/)).toBeTruthy();
+  });
+
+  it("rejects invalid ids and duplicate stored entries without echoing them", () => {
+    const storageKey = verificationStorageKey(project.path);
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        version: 1,
+        records: [
+          { action: "steer", threadId: threadA, turnId: turnA },
+          { action: "steer", threadId: threadA, turnId: turnA },
+          { action: "steer", threadId: "do-not-echo-id", turnId: turnA },
+        ],
+      }),
+    );
+    const before = localStorage.getItem(storageKey);
+    render(<WorkspaceStartView {...makeProps()} />);
+    expect(screen.getAllByRole("button", { name: "只读核对" })).toHaveLength(1);
+    expect(screen.queryByText(/do-not-echo-id/)).toBeNull();
+    expect(screen.getByText(/损坏或无效/)).toBeTruthy();
+    expect(localStorage.getItem(storageKey)).toBe(before);
+  });
+
+  it("rejects duplicate stored entries without rewriting them", () => {
+    const storageKey = verificationStorageKey(project.path);
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        version: 1,
+        records: [
+          { action: "steer", threadId: threadA, turnId: turnA },
+          { action: "steer", threadId: threadA, turnId: turnA },
+        ],
+      }),
+    );
+    const before = localStorage.getItem(storageKey);
+    render(<WorkspaceStartView {...makeProps()} />);
+    expect(screen.getAllByRole("button", { name: "只读核对" })).toHaveLength(1);
+    expect(screen.getByText(/损坏或无效/)).toBeTruthy();
+    expect(localStorage.getItem(storageKey)).toBe(before);
+  });
+
+  it("keeps an in-memory target when localStorage is unavailable", async () => {
+    const getItemSpy = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(() => {
+        throw new Error("blocked");
+      });
+    const setItemSpy = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new Error("blocked");
+      });
+    try {
+      const active = { id: threadA, status: "active", turnId: turnA };
+      vi.mocked(invoke).mockClear();
+      vi.mocked(invoke)
+        .mockResolvedValueOnce([active])
+        .mockResolvedValueOnce(undefined);
+      render(<WorkspaceStartView {...makeProps()} />);
+      expect(screen.getByText(/无法持久化/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
+      await screen.findByText("运行中");
+      fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
+      fireEvent.change(screen.getByRole("textbox"), {
+        target: { value: "内存核对" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
+      expect(await screen.findByText(/Codex 已接收指令/)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "只读核对" })).toBeTruthy();
+      expect(screen.getByText(/无法持久化/)).toBeTruthy();
+      expect(setItemSpy).not.toHaveBeenCalled();
+    } finally {
+      getItemSpy.mockRestore();
+      setItemSpy.mockRestore();
+    }
   });
 
   it("disables every CLI option while the launcher is busy", () => {

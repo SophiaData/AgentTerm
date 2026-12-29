@@ -1,5 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
+import {
+  VERIFICATION_RECORDS_LIMIT,
+  cancelVerificationCandidate,
+  getProjectVerificationState,
+  markVerificationSubmitted,
+  removeVerificationRecord,
+  startVerification,
+  subscribeProjectVerifications,
+  verificationKey,
+  verificationTurnKey,
+  type VerificationRecord,
+} from "./codexVerifications";
 
 const labels = {
   idle: "空闲",
@@ -17,6 +29,11 @@ const turnLabels = {
   unverified: "结果待核实",
 };
 
+const actionLabels = {
+  steer: "追加指令",
+  interrupt: "中断当前轮次",
+};
+
 type Thread = {
   id: string;
   status: keyof typeof labels;
@@ -29,11 +46,14 @@ type TurnVerification = {
   status: keyof typeof turnLabels;
 };
 
-type VerificationTarget = {
-  projectPath: string;
-  threadId: string;
-  turnId: string;
-};
+function withoutKey<T>(values: Record<string, T>, key: string) {
+  if (!(key in values)) return values;
+  const next: Record<string, T> = {};
+  for (const [entryKey, value] of Object.entries(values)) {
+    if (entryKey !== key) next[entryKey] = value;
+  }
+  return next;
+}
 
 export default function CodexSessions({
   projectPath,
@@ -45,20 +65,40 @@ export default function CodexSessions({
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const [verification, setVerification] = useState<VerificationTarget | null>(
-    null,
-  );
-  const [verificationResult, setVerificationResult] =
-    useState<TurnVerification | null>(null);
-  const [verificationError, setVerificationError] = useState("");
-  const [checking, setChecking] = useState(false);
+  const [verificationRecords, setVerificationRecords] = useState<
+    VerificationRecord[]
+  >([]);
+  const [verificationResults, setVerificationResults] = useState<
+    Record<string, TurnVerification>
+  >({});
+  const [verificationErrors, setVerificationErrors] = useState<
+    Record<string, string>
+  >({});
+  const [checkingKey, setCheckingKey] = useState<string | null>(null);
+  const [storageWarning, setStorageWarning] = useState("");
   const requestRef = useRef(0);
+  const checking = checkingKey !== null;
 
   useEffect(() => {
+    const sync = () => {
+      const state = getProjectVerificationState(projectPath);
+      setVerificationRecords(state.records);
+      setStorageWarning(state.warning);
+    };
+    sync();
+    const unsubscribe = subscribeProjectVerifications(projectPath, sync);
     return () => {
+      unsubscribe();
       requestRef.current += 1;
     };
-  }, []);
+  }, [projectPath]);
+
+  const clearTurnFeedback = (record: VerificationRecord) => {
+    const turnKey = verificationTurnKey(record.threadId, record.turnId);
+    const recordKey = verificationKey(record);
+    setVerificationResults((current) => withoutKey(current, turnKey));
+    setVerificationErrors((current) => withoutKey(current, recordKey));
+  };
 
   const refresh = async () => {
     const request = ++requestRef.current;
@@ -67,8 +107,6 @@ export default function CodexSessions({
     setSelected(null);
     setText("");
     setMessage("");
-    setVerificationResult(null);
-    setVerificationError("");
     try {
       const result = await invoke<Thread[]>("codex_connected_threads", {
         projectPath,
@@ -85,16 +123,23 @@ export default function CodexSessions({
 
   const send = async () => {
     if (!selected?.turnId || busy || checking || !text.trim()) return;
-    const target = {
+    const started = startVerification(
       projectPath,
-      threadId: selected.id,
-      turnId: selected.turnId,
-    };
+      "steer",
+      selected.id,
+      selected.turnId,
+    );
+    if (started.kind === "invalid") {
+      setMessage("请核对会话与轮次。");
+      return;
+    }
+    if (started.kind === "pending") {
+      setMessage("该目标正在提交，请稍候再试。");
+      return;
+    }
     const request = ++requestRef.current;
     setBusy(true);
     setMessage("");
-    setVerificationResult(null);
-    setVerificationError("");
     try {
       await invoke("codex_steer_thread", {
         projectPath,
@@ -102,21 +147,23 @@ export default function CodexSessions({
         turnId: selected.turnId,
         text,
       });
+      markVerificationSubmitted(started);
       if (requestRef.current !== request) return;
-      setVerification(target);
+      clearTurnFeedback(started.record);
       setMessage("Codex 已接收指令。");
     } catch (error) {
-      if (requestRef.current !== request) return;
       const detail = String(error);
       if (detail.includes("指令结果待核实")) {
-        setVerification(target);
+        markVerificationSubmitted(started);
+        if (requestRef.current !== request) return;
+        clearTurnFeedback(started.record);
         setMessage(detail);
-      } else if (detail === "已取消发送") {
-        setVerification(null);
-        setMessage("已取消发送，未向原轮次提交指令。");
       } else {
-        setVerification(null);
-        setMessage(detail);
+        cancelVerificationCandidate(started);
+        if (requestRef.current !== request) return;
+        setMessage(
+          detail === "已取消发送" ? "已取消发送，未向原轮次提交指令。" : detail,
+        );
       }
     } finally {
       if (requestRef.current === request) {
@@ -130,37 +177,48 @@ export default function CodexSessions({
 
   const interruptTurn = async (thread: Thread) => {
     if (!thread.turnId || busy || checking) return;
-    const target = {
+    const started = startVerification(
       projectPath,
-      threadId: thread.id,
-      turnId: thread.turnId,
-    };
+      "interrupt",
+      thread.id,
+      thread.turnId,
+    );
+    if (started.kind === "invalid") {
+      setMessage("请核对会话与轮次。");
+      return;
+    }
+    if (started.kind === "pending") {
+      setMessage("该目标正在提交，请稍候再试。");
+      return;
+    }
     const request = ++requestRef.current;
     setBusy(true);
     setMessage("");
-    setVerificationResult(null);
-    setVerificationError("");
     try {
       await invoke("codex_interrupt_thread", {
         projectPath,
-        threadId: target.threadId,
-        turnId: target.turnId,
+        threadId: started.record.threadId,
+        turnId: started.record.turnId,
       });
+      markVerificationSubmitted(started);
       if (requestRef.current !== request) return;
-      setVerification(target);
+      clearTurnFeedback(started.record);
       setMessage("Codex 已接受中断请求；请只读核对原轮次是否停止。");
     } catch (error) {
-      if (requestRef.current !== request) return;
       const detail = String(error);
       if (detail.includes("中断结果待核实")) {
-        setVerification(target);
+        markVerificationSubmitted(started);
+        if (requestRef.current !== request) return;
+        clearTurnFeedback(started.record);
         setMessage(detail);
-      } else if (detail === "已取消中断") {
-        setVerification(null);
-        setMessage("已取消中断，未向原轮次提交中断请求。");
       } else {
-        setVerification(null);
-        setMessage(detail);
+        cancelVerificationCandidate(started);
+        if (requestRef.current !== request) return;
+        setMessage(
+          detail === "已取消中断"
+            ? "已取消中断，未向原轮次提交中断请求。"
+            : detail,
+        );
       }
     } finally {
       if (requestRef.current === request) {
@@ -172,35 +230,78 @@ export default function CodexSessions({
     }
   };
 
-  const verify = async () => {
-    if (!verification || busy || checking) return;
-    const target = verification;
+  const verify = async (record: VerificationRecord) => {
+    if (busy || checking) return;
+    const recordKey = verificationKey(record);
+    if (
+      !getProjectVerificationState(projectPath).records.some(
+        (item) => verificationKey(item) === recordKey,
+      )
+    ) {
+      return;
+    }
+    const turnKey = verificationTurnKey(record.threadId, record.turnId);
     const request = ++requestRef.current;
-    setChecking(true);
-    setVerificationResult(null);
-    setVerificationError("");
+    setCheckingKey(recordKey);
+    setVerificationResults((current) => withoutKey(current, turnKey));
+    setVerificationErrors((current) => withoutKey(current, recordKey));
     try {
       const result = await invoke<TurnVerification>("codex_verify_turn", {
-        projectPath: target.projectPath,
-        threadId: target.threadId,
-        turnId: target.turnId,
+        projectPath,
+        threadId: record.threadId,
+        turnId: record.turnId,
       });
       if (requestRef.current !== request) return;
       if (
-        result.threadId !== target.threadId ||
-        result.turnId !== target.turnId
+        !getProjectVerificationState(projectPath).records.some(
+          (item) => verificationKey(item) === recordKey,
+        )
       ) {
-        setVerificationError(
-          "返回的会话或轮次与待核对目标不一致，结果待核实；不会自动重发指令。",
-        );
         return;
       }
-      setVerificationResult(result);
+      if (
+        result.threadId !== record.threadId ||
+        result.turnId !== record.turnId
+      ) {
+        setVerificationErrors((current) => ({
+          ...current,
+          [recordKey]:
+            "返回的会话或轮次与待核对目标不一致，结果待核实；不会自动重发指令。",
+        }));
+        return;
+      }
+      setVerificationResults((current) => ({ ...current, [turnKey]: result }));
     } catch (error) {
       if (requestRef.current !== request) return;
-      setVerificationError(String(error));
+      if (
+        !getProjectVerificationState(projectPath).records.some(
+          (item) => verificationKey(item) === recordKey,
+        )
+      ) {
+        return;
+      }
+      setVerificationErrors((current) => ({
+        ...current,
+        [recordKey]: String(error),
+      }));
     } finally {
-      if (requestRef.current === request) setChecking(false);
+      if (requestRef.current === request) setCheckingKey(null);
+    }
+  };
+
+  const removeVerification = (record: VerificationRecord) => {
+    if (busy || checking) return;
+    const recordKey = verificationKey(record);
+    removeVerificationRecord(projectPath, record);
+    setVerificationErrors((current) => withoutKey(current, recordKey));
+    const turnKey = verificationTurnKey(record.threadId, record.turnId);
+    const remainingRecords = getProjectVerificationState(projectPath).records;
+    if (
+      !remainingRecords.some(
+        (item) => verificationTurnKey(item.threadId, item.turnId) === turnKey,
+      )
+    ) {
+      setVerificationResults((current) => withoutKey(current, turnKey));
     }
   };
 
@@ -218,6 +319,9 @@ export default function CodexSessions({
         </button>
       </div>
       {message ? <p role="status">{message}</p> : null}
+      {storageWarning ? (
+        <p className="workspace-history-note">{storageWarning}</p>
+      ) : null}
       {threads?.length === 0 ? (
         <p className="workspace-history-note">
           此项目没有已加载的 Codex 会话。
@@ -283,32 +387,70 @@ export default function CodexSessions({
           </button>
         </div>
       ) : null}
-      {verification ? (
+      {verificationRecords.length ? (
         <section className="task-form" aria-label="原轮次只读核对">
           <div className="workspace-history-meta">
-            <strong>原轮次状态</strong>
-            <span>原项目：{verification.projectPath}</span>
-            <span>会话：{verification.threadId}</span>
-            <span>轮次：{verification.turnId}</span>
-            {verificationResult ? (
-              <span role="status">{turnLabels[verificationResult.status]}</span>
-            ) : null}
+            <strong>待核对目标</strong>
+            <span>恢复后仅显示待核实，需手动只读核对。</span>
           </div>
-          <button
-            type="button"
-            className="ghost-button"
-            disabled={busy || checking}
-            onClick={() => void verify()}
-          >
-            {checking ? "核对中…" : "只读核对"}
-          </button>
-          {verificationError ? (
-            <p className="tools-error" role="alert">
-              {verificationError}
-            </p>
-          ) : null}
+          <ul className="workspace-history-list">
+            {verificationRecords.map((record, index) => {
+              const recordKey = verificationKey(record);
+              const turnKey = verificationTurnKey(
+                record.threadId,
+                record.turnId,
+              );
+              const result = verificationResults[turnKey];
+              const error = verificationErrors[recordKey];
+              const isChecking = checkingKey === recordKey;
+              return (
+                <li className="workspace-history-item" key={recordKey}>
+                  <div className="workspace-history-meta">
+                    <strong>待核对：{actionLabels[record.action]}</strong>
+                    <span>原项目：{projectPath}</span>
+                    <span>会话：{record.threadId}</span>
+                    <span>轮次：{record.turnId}</span>
+                    {index >= VERIFICATION_RECORDS_LIMIT ? (
+                      <span>仅当前窗口核对（未持久化）</span>
+                    ) : null}
+                    {result ? <span>原轮次状态</span> : null}
+                    <span role="status">
+                      {result ? turnLabels[result.status] : "待核实"}
+                    </span>
+                  </div>
+                  <div className="workspace-history-actions">
+                    <button
+                      type="button"
+                      className="ghost-button"
+                      disabled={busy || checking}
+                      onClick={() => void verify(record)}
+                    >
+                      {isChecking ? "核对中…" : "只读核对"}
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost-button"
+                      disabled={busy || checking}
+                      title="仅移除本地核对记录，不会中断或改变 Codex 原轮次"
+                      onClick={() => removeVerification(record)}
+                    >
+                      移除记录
+                    </button>
+                  </div>
+                  {error ? (
+                    <p className="tools-error" role="alert">
+                      {error}
+                    </p>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
           <p className="workspace-history-note">
             只读查询不会重发指令或启动新会话；原轮次完成不代表指令已执行或任务已交付。
+          </p>
+          <p className="workspace-history-note">
+            移除记录只更新本地核对列表，不会中断或改变 Codex 原轮次。
           </p>
         </section>
       ) : null}
