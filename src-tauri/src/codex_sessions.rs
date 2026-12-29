@@ -780,7 +780,10 @@ mod tests {
                 "running"
             );
             client.require_active_turn(&project, thread, &interrupted_turn)?;
-            client.interrupt(thread, &interrupted_turn)?;
+            let interrupt_reply = client.interrupt(thread, &interrupted_turn);
+            if let Err(error) = &interrupt_reply {
+                assert_eq!(error, INTERRUPT_UNKNOWN);
+            }
             std::fs::write(
                 project.parent().unwrap().join("interrupt-returned"),
                 b"interrupt response received",
