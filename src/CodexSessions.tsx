@@ -272,10 +272,7 @@ export default function CodexSessions({
         }));
         return;
       }
-      setVerificationResults((current) => ({
-        ...current,
-        [turnKey]: result,
-      }));
+      setVerificationResults((current) => ({ ...current, [turnKey]: result }));
     } catch (error) {
       if (requestRef.current !== request) return;
       if (

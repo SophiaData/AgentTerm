@@ -719,16 +719,10 @@ describe("WorkspaceStartView", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
     expect(await screen.findByText(/Codex 已接收指令/)).toBeTruthy();
-    expect(
-      screen.getAllByRole("button", { name: "只读核对" }),
-    ).toHaveLength(2);
-    fireEvent.click(
-      screen.getAllByRole("button", { name: "只读核对" })[0],
-    );
+    expect(screen.getAllByRole("button", { name: "只读核对" })).toHaveLength(2);
+    fireEvent.click(screen.getAllByRole("button", { name: "只读核对" })[0]);
     expect(await screen.findByText("原轮次已完成")).toBeTruthy();
-    fireEvent.click(
-      screen.getAllByRole("button", { name: "只读核对" })[1],
-    );
+    fireEvent.click(screen.getAllByRole("button", { name: "只读核对" })[1]);
     expect(await screen.findByText("原轮次运行中")).toBeTruthy();
     expect(
       vi
@@ -757,9 +751,7 @@ describe("WorkspaceStartView", () => {
     render(<WorkspaceStartView {...makeProps()} />);
     expect(screen.getByText("待核对：追加指令")).toBeTruthy();
     expect(screen.getByText("待核对：中断当前轮次")).toBeTruthy();
-    fireEvent.click(
-      screen.getAllByRole("button", { name: "只读核对" })[0],
-    );
+    fireEvent.click(screen.getAllByRole("button", { name: "只读核对" })[0]);
     expect(await screen.findAllByText("原轮次已完成")).toHaveLength(2);
     expect(invoke).toHaveBeenCalledTimes(1);
   });
@@ -915,8 +907,7 @@ describe("WorkspaceStartView", () => {
       ).toBeNull();
       expect(
         JSON.parse(
-          localStorage.getItem(verificationStorageKey(project.path)) ??
-            "null",
+          localStorage.getItem(verificationStorageKey(project.path)) ?? "null",
         ),
       ).toEqual({ version: 1, records: [] });
     } finally {
@@ -953,17 +944,13 @@ describe("WorkspaceStartView", () => {
     );
     view.rerender(<WorkspaceStartView {...makeProps()} />);
     fireEvent.click(screen.getByRole("button", { name: "移除记录" }));
-    expect(
-      screen.queryByRole("region", { name: "原轮次只读核对" }),
-    ).toBeNull();
+    expect(screen.queryByRole("region", { name: "原轮次只读核对" })).toBeNull();
 
     await act(async () => {
       resolveSteer?.(undefined);
       await pending;
     });
-    expect(
-      screen.queryByRole("region", { name: "原轮次只读核对" }),
-    ).toBeNull();
+    expect(screen.queryByRole("region", { name: "原轮次只读核对" })).toBeNull();
     expect(
       JSON.parse(
         localStorage.getItem(verificationStorageKey(project.path)) ?? "null",
