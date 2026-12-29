@@ -633,6 +633,7 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
 class DesktopCodexFixture(ResponsesFixture):
     first_reply = "AT-DESKTOP-CODEX-FIRST-REPLY"
     second_reply = "AT-DESKTOP-CODEX-SECOND-REPLY"
+    third_reply = "AT-DESKTOP-CODEX-THIRD-REPLY"
 
     def touch(self, name):
         (self.server.root / name).touch()
@@ -660,6 +661,7 @@ class DesktopCodexFixture(ResponsesFixture):
         messages = response_messages(request)
         first_path = normalize_reference_message(str(self.server.first_reference))
         second_path = normalize_reference_message(str(self.server.second_reference))
+        third_path = normalize_reference_message(str(self.server.third_reference))
         first_users = [
             (index, text) for index, (role, text) in enumerate(messages)
             if role == "user" and normalize_reference_message(text) == first_path
@@ -668,7 +670,45 @@ class DesktopCodexFixture(ResponsesFixture):
             (index, text) for index, (role, text) in enumerate(messages)
             if role == "user" and normalize_reference_message(text) == second_path
         ]
+        third_users = [
+            (index, text) for index, (role, text) in enumerate(messages)
+            if role == "user" and normalize_reference_message(text) == third_path
+        ]
         last_message = messages[-1] if messages else None
+
+        if third_users:
+            first_assistants = [
+                index for index, (role, text) in enumerate(messages)
+                if role == "assistant" and text.strip() == self.first_reply
+            ]
+            second_assistants = [
+                index for index, (role, text) in enumerate(messages)
+                if role == "assistant" and text.strip() == self.second_reply
+            ]
+            if not (self.server.root / "codex-third-submit").is_file():
+                self.touch("codex-early")
+                self.send_error(400)
+                return
+            if (not (self.server.root / "codex-first").is_file()
+                    or not (self.server.root / "codex-second").is_file()
+                    or not (self.server.root / "codex-resume-verified").is_file()
+                    or len(first_users) != 1 or len(first_assistants) != 1
+                    or len(second_users) != 1 or len(second_assistants) != 1
+                    or len(third_users) != 1
+                    or (self.server.root / "codex-third").exists()
+                    or last_message != ("user", third_users[0][1])
+                    or min(index for index, _ in first_users) >= min(first_assistants)
+                    or min(first_assistants) >= min(index for index, _ in second_users)
+                    or min(index for index, _ in second_users) >= min(second_assistants)
+                    or min(second_assistants) >= min(index for index, _ in third_users)):
+                self.touch("codex-context-error")
+                self.send_error(400)
+                return
+            if not self.send_reply(self.third_reply):
+                self.touch("codex-stream-error")
+                return
+            self.touch("codex-third")
+            return
 
         if second_users:
             if not (self.server.root / "codex-second-submit").is_file():
@@ -1018,13 +1058,16 @@ def check_desktop_codex():
         (home / "AppData" / "Local" / "Temp").mkdir(parents=True, exist_ok=True)
         first_reference = project / "codex-first.md"
         second_reference = project / "codex-second.md"
+        third_reference = project / "codex-third.md"
         first_reference.write_text("# first codex reference\n", encoding="utf-8")
         second_reference.write_text("# second codex reference\n", encoding="utf-8")
+        third_reference.write_text("# third codex reference\n", encoding="utf-8")
         register_desktop_fixture_project(root, project)
         with ThreadingHTTPServer(("127.0.0.1", 0), DesktopCodexFixture) as model:
             model.root = root
             model.first_reference = first_reference
             model.second_reference = second_reference
+            model.third_reference = third_reference
             write_desktop_codex_config(codex_home, project, model.server_port)
             model_thread = Thread(target=model.serve_forever)
             model_thread.start()
@@ -1040,12 +1083,12 @@ def check_desktop_codex():
                 )
                 try:
                     subprocess.run([*desktop_probe_script(root), "-CodexOnly"],
-                                   env=env, check=True, timeout=240)
+                                   env=env, check=True, timeout=360)
                 except subprocess.CalledProcessError as error:
                     diagnostics = [
                         marker for marker in (
                             "codex-early", "codex-context-error", "codex-unexpected", "codex-stream-error",
-                            "codex-first", "codex-second",
+                            "codex-first", "codex-second", "codex-resume-verified", "codex-third",
                         ) if (root / marker).exists()
                     ]
                     if list((codex_home / "sessions").rglob("*.jsonl")):
@@ -1056,12 +1099,14 @@ def check_desktop_codex():
                     ) from error
                 if (root / "codex-early").exists():
                     raise RuntimeError("Codex submitted a project reference before Enter")
-                if not all((root / marker).is_file() for marker in ("codex-first", "codex-second")):
-                    raise RuntimeError("Codex did not complete both desktop reference turns")
+                if not all((root / marker).is_file() for marker in (
+                    "codex-first", "codex-second", "codex-resume-verified", "codex-third",
+                )):
+                    raise RuntimeError("Codex did not complete the resumed desktop reference turns")
                 if ((root / "codex-context-error").exists() or (root / "codex-unexpected").exists()
                         or (root / "codex-stream-error").exists()):
-                    raise RuntimeError("Codex did not preserve separate user turns and the first assistant reply")
-                print("Windows installed desktop sent two Codex file references through the real CLI", flush=True)
+                    raise RuntimeError("Codex did not preserve context across the native resume")
+                print("Windows installed desktop resumed an explicit Codex session and sent a third file reference through the real CLI", flush=True)
             finally:
                 model.shutdown()
                 model_thread.join()

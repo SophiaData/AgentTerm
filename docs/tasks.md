@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新于 2026-12-29。任务 1–38 已按独立 PR 推进，最近的 PR #219 已合入。每项能力在独立 PR 的 GitHub Actions 通过后合入，再启动下一项。
+> 更新于 2026-12-29。任务 1–39 已按独立 PR 推进，最近的 PR #220 已合入。每项能力在独立 PR 的 GitHub Actions 通过后合入，再启动下一项。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -84,7 +84,8 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 ## 当前状态与下一项
 
 Windows 安装版已有最小窗口、Claude 批准写入、双会话隔离、退出后续接和资源采样的回环证据。
-任务 38 的拒绝写入和继续输入回环验收已通过并合入 main（`e851624`）。任务 39 补充真实 Codex CLI 的两轮文件引用输入验收，待 Actions 验证。npm 的 rc.22 发布仍待核实可信发布授权。
+任务 38 的拒绝写入和继续输入回环验收已通过并合入 main（`e851624`）。任务 39 已在 Windows Build packages 52532171004 通过并合入 main（`0ee154b`）。
+任务 40 正在补充真实 Codex CLI 桌面退出重启后的明确 `cliSessionId` 原生续接和第三轮输入验收，结果待 GitHub Actions。npm 的 rc.22 发布仍待核实可信发布授权。
 
 下一阶段仍需完成真实产品验收，包含已登录 Codex/Claude 的真实输入、审批、会话切换、
 长时运行和恢复，真实业务数据查询与外部业务回执，实际移动设备，macOS arm64 真机，
@@ -137,3 +138,4 @@ Windows/macOS 签名与 macOS 公证，以及正式安装验收。macOS 测试�
 37. **结构化复核事件完整性**。Codex/Claude Reviewer 输出出现损坏事件或异常终止时，裁决失效并进入返工。[PR #218](https://github.com/SophiaData/AgentTerm/pull/218) 已合入 main（307673a），[主线验证](https://github.com/SophiaData/AgentTerm/actions/runs/52504203360) 的前端和 Windows 通过。
 38. **Windows 安装版拒绝写入**。同一 Claude 会话批准一次写入后，用 Esc 拒绝另一次写入，核对独立工具 ID、用户拒绝回执、文件与继续输入。[PR #219](https://github.com/SophiaData/AgentTerm/pull/219) 已合入 main（`e851624`）。[Windows Build packages 52508507085](https://github.com/SophiaData/AgentTerm/actions/runs/52508507085) 在 `f6daf9f` 上验证安装态批准、拒绝、继续输入、双会话隔离、重启续接及相邻 Windows 回环范围；PR 质量门 [52510487350](https://github.com/SophiaData/AgentTerm/actions/runs/52510487350) 与主线 [52511813924](https://github.com/SophiaData/AgentTerm/actions/runs/52511813924) 的 Windows/前端通过，macOS 按安排暂停。见[验收交接](handoffs/task-desktop-denial-20261229.md)。
 39. **Windows 安装版 Codex 桌面输入**。在真实 Codex 0.180.0 PTY 中从临时项目连续引用两份文件，核对 Enter 前未提交、Enter 后正确路径以及同一会话保留首轮输入和首轮助手回复后接收第二轮。诊断运行 52529644437 已证明隔离 `home/AppData/Local/Temp` 是根因；正式 Windows Build packages 52532171004 已通过。
+40. **Windows 安装版 Codex 重启续接**。在真实 Codex 0.180.0 两轮文件引用后正常退出桌面，核对恢复快照使用明确 `cliSessionId`，重启后以 `resume <id>` 原生续接且未使用 `--last`，再发送第三轮文件引用验证完整上下文。改动仅限验收探针与台账，待 GitHub Actions 验证。
