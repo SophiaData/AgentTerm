@@ -270,7 +270,7 @@ impl Client {
     fn interrupt(&mut self, thread: &str, turn: &str) -> Result<(), String> {
         accept_interrupt_reply(self.call(
             "turn/interrupt",
-            json!({"threadId": thread, "expectedTurnId": turn}),
+            json!({"threadId": thread, "turnId": turn}),
         ))
     }
 }
@@ -771,7 +771,7 @@ mod tests {
             assert_eq!(
                 client.call(
                     "turn/interrupt",
-                    json!({"threadId": thread, "expectedTurnId": turn}),
+                    json!({"threadId": thread, "turnId": turn}),
                 ),
                 Err(STALE.into())
             );

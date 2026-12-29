@@ -11,7 +11,7 @@
 
 1. 只有已登记项目内、已加载的非临时活跃 Codex 会话取得精确 `turnId` 后才显示“中断当前轮次”；空闲、等待输入/审批或轮次待核实时不提供该入口。
 2. 点击后由 Rust 先连接 app-server 核对已加载会话、非临时线程、已登记项目、active 状态与精确当前轮次，再显示确认框；取消不发送。确认返回后重新核对项目登记，并在发送连接内再次核对同一精确轮次，确保确认前后均校验，避免确认期间轮次变化误中断后继轮次。
-3. 仅调用 Codex 原生 `turn/interrupt`，携带 `threadId` 与 `expectedTurnId`。确认期间会话、轮次或项目变化时不得误中断后继轮次。
+3. 仅调用 Codex 原生 `turn/interrupt`，携带协议规定的 `threadId` 与 `turnId`。确认期间会话、轮次或项目变化时不得误中断后继轮次。
 4. 服务端错误、断线、超时或发送后的不确定回执统一显示“中断结果待核实”，保留原项目和轮次供只读核对，不自动重试、追加指令或启动新会话。
 5. 成功回执只表述中断请求被接受；用户仍需只读核对原轮次是否进入中断状态。项目切换后到达的迟到响应不能更新当前页面。
 6. 真实 Codex CLI 回环探针在可保持运行的模型请求上验证错误轮次被拒绝且当前轮次不中断，精确中断后状态为 `interrupted`，重启恢复后仍可只读核对原轮次与中断状态。该证据只代表隔离配置下的真实 CLI 与本地回环，不代表真实在线模型或账号验收。
@@ -20,7 +20,7 @@
 
 - 后端新增 `codex_interrupt_thread` 与 `Client::interrupt`，复用现有已登记项目、非临时线程、已加载列表和精确轮次校验；原生确认框弹出前读取核验一次，确认后发送前再次核验。结果映射测试确认成功回执与不确定失败分开处理。
 - 前端为已确认活跃轮次增加“中断当前轮次”，处理取消、请求成功后继续核对、失联待核实和项目切换后的迟到响应；回归断言中断只调用一次且不会自动核对成停止。
-- 扩展真实 Codex CLI 探针与本地回环 fixture：模型请求可保持到显式中断，错误 `expectedTurnId` 不中断当前轮次；精确中断进入 `interrupted` 并在重启恢复后回读。
+- 扩展真实 Codex CLI 探针与本地回环 fixture：模型请求可保持到显式中断，错误 `turnId` 不中断当前轮次；精确中断进入 `interrupted` 并在重启恢复后回读。
 - README、CHANGELOG、任务台账、测试记录和任务日志已同步，并补正任务 45 的 PR #226、主线质量门与 Windows 构建验收状态。
-- 提交与 PR：执行者已提交 `009b1028fabf0d1147fb7add981094c5b6813b9a` 并创建 [PR #227](https://github.com/SophiaData/AgentTerm/pull/227)；首轮 Project quality `52608894084` 中 `frontend` 已失败，`rust-windows` 当时仍在运行。格式修复提交 `78388db75c71d9b2a622f21ea672db701795eebf` 已推送，新 Project quality 尚待跟踪。
-- 下一步：等待新 Project quality 的 `frontend`、`rust-windows` 与真实 Codex CLI 回环结果；失败时修复对应问题并继续推送验证，不运行本地测试、构建、lint、格式或打包，不合并或发布。
+- 提交与 PR：执行者已提交 `009b1028fabf0d1147fb7add981094c5b6813b9a` 并创建 [PR #227](https://github.com/SophiaData/AgentTerm/pull/227)。Project quality `52610021139` 的 `changes` 与 `frontend` 成功，`rust-windows` 的格式、编译与 Rust 单测通过，真实 Codex CLI 回环因中断请求误用 `expectedTurnId` 而失败。已依据 Codex 0.180.0 生成的 JSON Schema 改为原生 `turn/interrupt` 的 `turnId` 字段。
+- 下一步：提交上述协议修复并等待新 Project quality 验证 `codex_interrupt_thread` 的确认前/后校验、真实 CLI 中断和重启恢复；不运行本地测试、构建、lint、格式或打包，不合并或发布。
