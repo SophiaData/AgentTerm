@@ -14,7 +14,7 @@
 | 领域                  | 状态       | 可观察结果                                                                                                                                                                                                                               |
 | --------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Windows x64 桌面版    | 可用测试版 | 覆盖安装、多 CLI 会话、文件浏览、更新检查、定时任务管理、NSIS 安装态、数据工作台和资源采样                                                                                                                                               |
-| macOS arm64           | 构建预览   | 云端质量门已恢复，签名、公证和真机交互未完成                                                                                                                                                                                             |
+| macOS arm64           | 构建预览   | 测试按当前安排暂停；签名、公证和真机交互未完成                                                                                                                                                                                           |
 | CLI 会话              | 已支持     | Claude Code、Codex、Agy 独立 PTY；WebView 重载后恢复标签并管理存活进程                                                                                                                                                                   |
 | 项目文件              | 已支持     | 按需目录树、只读文本预览、刷新、系统资源管理器                                                                                                                                                                                           |
 | 定时任务              | 已支持     | Agent 会话内创建；查看/暂停/立即运行/停止/删除；兼容 rc.7/rc.8 记录                                                                                                                                                                      |
@@ -89,7 +89,7 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 
 下一阶段仍需完成真实产品验收，包含已登录 Codex/Claude 的真实输入、审批、会话切换、
 长时运行和恢复，真实业务数据查询与外部业务回执，实际移动设备，macOS arm64 真机，
-Windows/macOS 签名与 macOS 公证，以及正式安装验收。macOS 云端质量门已恢复，仍需完成候选包验收。
+Windows/macOS 签名与 macOS 公证，以及正式安装验收。macOS 测试保持暂停。
 
 ## 历史入口
 
@@ -135,4 +135,4 @@ Windows/macOS 签名与 macOS 公证，以及正式安装验收。macOS 云端�
 34. **受管 CLI 诊断日志上限**。PR #214 已合入主线（4f2e2be），Coder 与 Reviewer 的 stderr 由 daemon 有界排空，诊断文件限制在 DIAGNOSTIC_LIMIT 并保留尾部，quality run 52454132917 全绿。
 35. **Reviewer 输出日志上限**。PR #215 已合入主线（88a69b6），非结构化 Reviewer stdout 文件由 daemon 有界排空，限制在 REVIEW_OUTPUT_LIMIT 并保留尾部，quality run 52456390160 全绿。
 36. **复核输出完整性**。非结构化复核结果从当前进程管道完整读取，在内存中限制为 64 KiB。超限、读取失败或结果未收齐时沿既有无效复核流程返工和暂停。PR #217 已合入 main（3db15e8），[Windows Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52467444994) 验证双 Worktree 和两份 SHA 人工放行。见[交接记录](handoffs/task-review-integrity-20261229.md)。
-37. **结构化复核事件完整性**。Codex/Claude Reviewer 输出出现损坏事件或异常终止时，裁决失效，等待 GitHub Actions 验证。
+37. **结构化复核事件完整性**。Codex/Claude Reviewer 输出出现损坏事件或异常终止时，裁决失效并进入返工。验证见 [PR #218](https://github.com/SophiaData/AgentTerm/pull/218/checks)。

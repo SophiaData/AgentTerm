@@ -4,8 +4,7 @@
 
 - 新增 Codex 和 Claude 结构化复核回归，覆盖批准前后的损坏事件、失败事件、异常终止标记及正常回执。测试交由 GitHub Actions 执行。
 - [运行 52467444994](https://github.com/SophiaData/AgentTerm/actions/runs/52467444994) 的 Windows 输出完整性回归和双 Worktree SHA 交付通过，PR #217 已合入主线（3db15e8）。
-- [主线运行 52468443771](https://github.com/SophiaData/AgentTerm/actions/runs/52468443771) 的 Windows 验收通过。macOS 15 ARM64 runner 因容量不足被取消，macOS 15 larger runner 因账户账单限制未启动，质量门已切换到标准 macOS 15 Intel runner，CLI 探针按架构选择真实二进制。
-- [PR 运行 52470306059](https://github.com/SophiaData/AgentTerm/actions/runs/52470306059) 的 Windows 复核回归、双 Worktree 交付及 macOS Rust、真实 CLI 回环续接通过。macOS 移动 HTTPS 探针在首次请求时报证书验证失败。后续探针先验证测试证书链，再直连 runner 内的 daemon，复测待完成。
+- [运行 52470306059](https://github.com/SophiaData/AgentTerm/actions/runs/52470306059) 的 macOS 移动 HTTPS 探针报告证书校验失败。macOS 测试现已暂停，[运行 52498671459](https://github.com/SophiaData/AgentTerm/actions/runs/52498671459) 已取消。最终候选的前端和 Windows 结果见 [PR #218 检查](https://github.com/SophiaData/AgentTerm/pull/218/checks)。
 
 ## 2026-12-29 · 复核输出完整性
 

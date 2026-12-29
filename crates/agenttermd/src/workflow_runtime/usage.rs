@@ -167,7 +167,7 @@ fn consume_event(
     };
     let event_type = event["type"].as_str();
     if reviewer
-        && (event_type.is_none()
+        && (event_type.is_none_or(|kind| kind.trim().is_empty())
             || *completed
             || matches!(event_type, Some("error" | "turn.failed")))
     {
@@ -178,15 +178,18 @@ fn consume_event(
     {
         output.category = Some(classify_cli_error(&String::from_utf8_lossy(line)));
     }
-    if !*completed
-        && reviewer
-        && cli == ManagedCli::Codex
-        && event_type == Some("item.completed")
-        && event["item"]["type"] == "agent_message"
-    {
-        *last_review = event["item"]["text"]
-            .as_str()
-            .and_then(|text| parse_review_envelope(text).ok());
+    if reviewer && cli == ManagedCli::Codex && event_type == Some("item.completed") {
+        match event["item"]["type"].as_str() {
+            Some("agent_message") => {
+                let Some(text) = event["item"]["text"].as_str() else {
+                    *invalid = true;
+                    return;
+                };
+                *last_review = parse_review_envelope(text).ok();
+            }
+            Some(kind) if !kind.trim().is_empty() => {}
+            _ => *invalid = true,
+        }
     }
     let terminal = match cli {
         ManagedCli::Codex => event_type == Some("turn.completed"),
@@ -300,6 +303,7 @@ mod tests {
             })
         );
     }
+
     #[test]
     fn structured_review_requires_an_intact_event_stream() {
         let approved = serde_json::json!({
@@ -315,8 +319,13 @@ mod tests {
             "{",
             "null",
             "{}",
+            r#"{"type":" "}"#,
+            r#"{"type":"item.completed"}"#,
+            r#"{"type":"item.completed","item":{"type":""}}"#,
+            r#"{"type":"item.completed","item":{"type":"agent_message"}}"#,
             r#"{"type":"turn.failed"}"#,
             r#"{"type":"error"}"#,
+            completed,
         ] {
             for stream in [
                 format!("{bad}\n{approved}\n{completed}"),
@@ -334,7 +343,8 @@ mod tests {
                 .review
                 .is_none()
         );
-        let stream = format!("{approved}\n\n{completed}\n");
+        let tool = r#"{"type":"item.completed","item":{"type":"command_execution"}}"#;
+        let stream = format!("{approved}\n\n{tool}\n{completed}\n");
         let output = collect_output(stream.as_bytes(), Some(ManagedCli::Codex), true);
         assert_eq!(output.review.unwrap().0, ReviewDecision::Approve);
     }
@@ -350,12 +360,15 @@ mod tests {
         let successful = result.to_string();
         result["is_error"] = true.into();
         let failed = result.to_string();
+        result["is_error"] = "false".into();
+        let invalid_status = result.to_string();
         result.as_object_mut().unwrap().remove("is_error");
         let missing_status = result.to_string();
         for stream in [
             format!("{successful}\n{{"),
             format!("{{\n{successful}"),
             failed,
+            invalid_status,
             missing_status,
         ] {
             assert!(

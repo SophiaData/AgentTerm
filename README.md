@@ -8,7 +8,7 @@ AgentTerm 是一个本地优先的桌面 Agent 会话工作台。它把 Claude C
 仍是构建预览，当前发布页未提供经过同等强度真机验收的 macOS 安装包。安装包未签名或公证，
 Windows 首次运行时可能出现 SmartScreen 提示。
 截至 2026-12-29，Windows NSIS 安装态的桌面启动、daemon、移动资源、数据工作台、
-真实 CLI 回环、会话恢复和运行中资源采样已由 GitHub Actions 验证。macOS 云端质量门已恢复，当前候选仍待验证。
+真实 CLI 回环、会话恢复和运行中资源采样已由 GitHub Actions 验证。macOS 验证按当前项目安排暂停。
 
 [下载最新测试版](https://github.com/SophiaData/AgentTerm/releases) ·
 [查看当前开发状态](docs/tasks.md) ·
@@ -52,7 +52,7 @@ agentterm
 npm 包内置桌面程序、daemon 和移动页面资源。当前发布版本可在 [npm](https://www.npmjs.com/package/agentterm) 查看。
 
 macOS 预览包要求 Apple Silicon；当前测试版不提供 Intel Mac 包。
-当前发布页的可下载安装资产为 Windows x64。macOS 候选正在恢复云端验收。
+当前发布页的可下载安装资产为 Windows x64。macOS 测试按项目安排暂停。
 
 ![AgentTerm 项目文件浏览](docs/images/agentterm-files.png)
 
@@ -104,7 +104,7 @@ pnpm check
 ```
 
 完整测试和打包优先由 GitHub Actions 执行；当前 Windows 质量门、桌面打包和安装态
-验收使用独立 job，macOS 质量门已恢复。项目结构、存储边界和原生验收
+验收使用独立 job，macOS 工作流按项目安排暂停。项目结构、存储边界和原生验收
 记录按问题从 [项目索引](PROJECT_INDEX.md) 定位。上述命令是使用说明，
 不构成执行授权，也不表示本轮已运行。
 
