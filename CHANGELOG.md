@@ -2,6 +2,12 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
+## 未发布：Windows 验收与日志上限收口（2026-12-29）
+
+- PR #211 的 Windows 安装态、最小窗口、npm 包和 data workbench 验收通过并合入主线。
+- PR #214、#215 分别限制 Coder/Reviewer stderr 和非结构化 Reviewer stdout 的磁盘占用，均通过 GitHub Actions 质量门并合入主线。
+- npm 发布流程已完成构建和验收，发布步骤返回 ENEEDAUTH。可信发布授权待核实，agentterm@0.2.0-rc.22 尚未发布。
+
 ## 未发布：Reviewer 输出日志上限（2026-12-29）
 
 - Reviewer 的非结构化 stdout 也改为有界尾部排空，REVIEW_OUTPUT_LIMIT 以内保留最新输出和截断标记，避免复核响应文件无限增长。

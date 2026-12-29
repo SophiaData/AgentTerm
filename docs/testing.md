@@ -1,5 +1,11 @@
 # Testing policy
 
+## 2026-12-29 · 最新主线验收收口
+
+- PR #211 的 Build packages run 52443281721 已通过 Windows 桌面、安装态文件引用、最小窗口、移动 HTTPS、Windows npm 包和 data workbench 验收，随后合入 main。
+- PR #214 的 quality run 52454132917 与 PR #215 的 quality run 52456390160 全部通过。macOS job 按仓库 PAUSE_MACOS_QUALITY=true 跳过。
+- 主线 npm 发布 run 52450548022 已通过 Windows、data workbench 和 quality 门，但 npm registry 返回 ENEEDAUTH。当前仍需 npm 维护者核实 agentterm 的可信发布授权，next 仍指向 0.2.0-rc.21。
+
 ## 2026-12-29 · Reviewer 输出日志上限
 
 - 非结构化 Reviewer stdout 由后台有界排空，文件最多保留 REVIEW_OUTPUT_LIMIT 字节，并写入独立截断标记。本机不运行测试、构建或完整质量检查，验证交给 GitHub Actions。
