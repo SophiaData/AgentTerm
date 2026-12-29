@@ -232,22 +232,6 @@ jobs:
           python scripts/check-native-codex.py --desktop-reference
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Verify installed Windows native Codex desktop input
-        if: runner.os == 'Windows'
-        shell: pwsh
-        timeout-minutes: 8
-        run: |
-          $probe = Join-Path $env:RUNNER_TEMP 'agentterm-native-codex-desktop'
-          New-Item -ItemType Directory -Force -Path $probe | Out-Null
-          npm install --prefix $probe --no-audit --no-fund --save-exact @openai/codex@0.180.0
-          $codex = Join-Path $probe 'node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe'
-          if (-not (Test-Path -LiteralPath $codex -PathType Leaf)) { throw 'Codex CLI binary missing' }
-          $version = (& $codex --version) -join "`n"
-          if ($version -notmatch '0\.180\.0') { throw 'Codex CLI version did not match 0.180.0' }
-          $env:PATH = (Split-Path $codex) + [IO.Path]::PathSeparator + $env:PATH
-          python scripts/check-native-codex.py --desktop-codex
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
       - name: Build macOS desktop package
         if: runner.os == 'macOS'
         # tauri-apps/tauri-action v1
@@ -476,9 +460,53 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  windows-data-workbench:
+  windows-codex-reference:
     if: inputs.platform != 'macos'
     needs: desktop
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-x64-nsis
+          path: windows-installer
+      - name: Install NSIS package for native Codex desktop input
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installers = @(Get-ChildItem -LiteralPath 'windows-installer' -Filter '*-setup.exe' -File)
+          if ($installers.Count -ne 1) { throw 'Expected exactly one Windows NSIS artifact' }
+          $install = Join-Path $env:RUNNER_TEMP 'agentterm-native-codex-desktop-install'
+          if (Test-Path -LiteralPath $install) { throw 'NSIS Codex acceptance directory already exists' }
+          # NSIS requires /D to be last and the directory value to be unquoted.
+          $setup = Start-Process -FilePath $installers[0].FullName -ArgumentList "/S /D=$install" -WindowStyle Hidden -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "NSIS failed with exit code $($setup.ExitCode)" }
+          foreach ($file in @('agentterm.exe', 'agenttermd.exe', 'mobile-assets/index.html')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $install $file) -PathType Leaf)) {
+              throw "NSIS Codex installation omitted $file"
+            }
+          }
+          "AGENTTERM_NATIVE_ACCEPTANCE_EXE=$(Join-Path $install 'agentterm.exe')" >> $env:GITHUB_ENV
+      - name: Verify installed Windows native Codex desktop input
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP 'agentterm-native-codex-desktop'
+          if (Test-Path -LiteralPath $probe) { throw 'Codex CLI probe directory already exists' }
+          New-Item -ItemType Directory -Force -Path $probe | Out-Null
+          npm install --prefix $probe --no-audit --no-fund --save-exact @openai/codex@0.180.0
+          $codex = Join-Path $probe 'node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe'
+          if (-not (Test-Path -LiteralPath $codex -PathType Leaf)) { throw 'Codex CLI binary missing' }
+          $version = (& $codex --version) -join "`n"
+          if ($version -notmatch '0\.180\.0') { throw 'Codex CLI version did not match 0.180.0' }
+          $env:PATH = (Split-Path $codex) + [IO.Path]::PathSeparator + $env:PATH
+          python scripts/check-native-codex.py --desktop-codex
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  windows-data-workbench:
+    if: inputs.platform != 'macos'
+    needs: [desktop, windows-codex-reference]
     runs-on: windows-latest
     timeout-minutes: 12
     steps:
@@ -504,7 +532,7 @@ jobs:
 
   publish-npm:
     if: inputs.publish_npm && inputs.platform == 'windows' && github.ref == 'refs/heads/main'
-    needs: [desktop, windows-data-workbench]
+    needs: [desktop, windows-codex-reference, windows-data-workbench]
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -581,7 +609,7 @@ jobs:
 
   publish-prerelease:
     if: ${{ inputs.publish_prerelease }}
-    needs: [desktop, windows-data-workbench, tui]
+    needs: [desktop, windows-codex-reference, windows-data-workbench, tui]
     runs-on: ubuntu-latest
     permissions:
       actions: read

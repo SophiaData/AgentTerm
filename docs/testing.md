@@ -6,6 +6,7 @@
 - 探针从项目文件面板引用 `codex-first.md`，核对 Enter 前没有 Responses 请求，Enter 后真实 CLI 向隔离的本地 `/v1/responses` 回环发送正确路径；完成首轮回复后再引用 `codex-second.md`。用户路径按独立消息去外层空白和引号后精确匹配，首轮助手回复按完整文本匹配；第二轮请求必须分别携带首轮用户项、首轮助手回复和第二轮用户项，且末条用户项就是第二份文件路径。
 - 隔离 `CODEX_HOME`、`HOME`、`USERPROFILE` 和 WebView 数据目录，并在临时项目的 `CODEX_HOME/config.toml` 写入项目信任与自定义 provider 配置。探针不保留原始请求或真实会话内容，仅记录固定状态标记和失败点数。
 - 本轮未在本机运行语法、格式、测试、构建或打包；验证交给 GitHub Actions。失败时只输出固定状态标记、`codex.exe` 进程数、临时会话文件是否存在、各回环阶段是否收到请求和 PowerShell 退出码，不输出原始日志、屏幕数据或请求正文。
+- 首次安装态 [Build packages 52514388257](https://github.com/SophiaData/AgentTerm/actions/runs/52514388257) 中 Claude 检查通过；Codex 在 11:58:57 报 UIA 按钮名为空，未找到 `Codex`，重启路径的 `Close-Desktop` 随后超时，尚未进入 CLI。这与旧运行 52441609310 在同一 runner 再次打开窗口后遇到空 UI Automation 树的情形一致。修正将 Codex 检查拆为独立 `windows-codex-reference` 作业，串行依赖 `desktop`，下载本次 `windows-x64-nsis` 并安装到独立临时目录后运行；`windows-data-workbench`、`publish-npm` 和 `publish-prerelease` 均串行依赖该作业，原有 Claude、移动 HTTPS、发布和 platform 条件保持不变。
 
 ## 2026-12-29 · Windows 安装版拒绝写入
 
