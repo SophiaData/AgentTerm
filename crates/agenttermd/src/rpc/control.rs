@@ -326,6 +326,10 @@ pub(super) fn host_request(
             None => None,
         };
         remote_https(stream, &address, &host.name, &token, payload, &mut response)?;
+        eprintln!(
+            "remote HTTPS response status: {}",
+            response.lines().next().unwrap_or("<empty>")
+        );
     }
     if !response.starts_with("HTTP/1.1 200") {
         return Err(protocol::error(
@@ -335,9 +339,16 @@ pub(super) fn host_request(
         ));
     }
     if operation.is_some() {
-        let (_, body) = response.split_once("\r\n\r\n").ok_or_else(remote_unknown)?;
-        let reply: RpcResponse = serde_json::from_str(body).map_err(|_| remote_unknown())?;
+        let (_, body) = response.split_once("\r\n\r\n").ok_or_else(|| {
+            eprintln!("remote HTTPS response missing HTTP body separator");
+            remote_unknown()
+        })?;
+        let reply: RpcResponse = serde_json::from_str(body).map_err(|error| {
+            eprintln!("remote HTTPS RPC response JSON invalid: {error}");
+            remote_unknown()
+        })?;
         if reply.id != "host-task" || reply.jsonrpc != "2.0" {
+            eprintln!("remote HTTPS RPC response identity mismatch");
             return Err(remote_unknown());
         }
         if reply.error.is_some() {
@@ -347,8 +358,14 @@ pub(super) fn host_request(
                 false,
             ));
         }
-        let value = reply.result.ok_or_else(remote_unknown)?;
-        let result: RpcResult = serde_json::from_value(value).map_err(|_| remote_unknown())?;
+        let value = reply.result.ok_or_else(|| {
+            eprintln!("remote HTTPS RPC response has no result");
+            remote_unknown()
+        })?;
+        let result: RpcResult = serde_json::from_value(value).map_err(|error| {
+            eprintln!("remote HTTPS RPC result shape invalid: {error}");
+            remote_unknown()
+        })?;
         let RpcResult::RemoteTask(Some(task)) = result else {
             return Err(remote_unknown());
         };
