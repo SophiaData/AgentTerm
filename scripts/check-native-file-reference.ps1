@@ -370,8 +370,10 @@ function Send-CodexReference($desktop, $window, [string] $marker) {
     Start-Sleep -Milliseconds 100
   } while ((Get-Date) -lt $holdDeadline)
   Assert-TerminalFocus $desktop
+  Write-Output ("Codex desktop phase=before-enter, marker={0}, codexProcesses={1}" -f $marker, (Get-CodexChildCount $desktop))
   New-Item -ItemType File -Path (Join-Path $data "$marker-submit") | Out-Null
   [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+  Write-Output ("Codex desktop phase=after-enter, marker={0}, codexProcesses={1}" -f $marker, (Get-CodexChildCount $desktop))
   $deadline = (Get-Date).AddSeconds(45)
   while (-not (Test-Path -LiteralPath (Join-Path $data $marker))) {
     if (Test-Path -LiteralPath (Join-Path $data 'codex-early')) { throw 'Codex submitted a project reference before Enter' }
@@ -520,6 +522,9 @@ try {
     Invoke-Button (Wait-Button $window 'Codex' 30 $true)
     Write-Host 'AgentTerm Codex CLI launcher invoked'
     Write-Output ("Codex desktop phase=launched, codexProcesses={0}" -f (Get-CodexChildCount $desktop))
+    Start-Sleep -Seconds 8
+    $desktop.Refresh()
+    Write-Output ("Codex desktop phase=startup-ready, codexProcesses={0}, desktopAlive={1}" -f (Get-CodexChildCount $desktop), (-not $desktop.HasExited))
     try {
       Send-CodexReference $desktop $window 'codex-first'
       Write-Output 'Codex desktop phase=first-reference-received'
@@ -529,9 +534,20 @@ try {
       $sessions = Join-Path $env:CODEX_HOME 'sessions'
       $hasSession = (Test-Path -LiteralPath $sessions -PathType Container) -and
         @(Get-ChildItem -LiteralPath $sessions -Recurse -File -Filter '*.jsonl' -ErrorAction SilentlyContinue).Count -gt 0
+      $codexHome = $env:CODEX_HOME
+      $logsSqlite = $false
+      $codexTuiLog = $false
+      if ($codexHome -and (Test-Path -LiteralPath $codexHome -PathType Container)) {
+        $logsSqlite = @(Get-ChildItem -LiteralPath $codexHome -Recurse -File -Filter 'logs_*.sqlite' -ErrorAction SilentlyContinue).Count -gt 0
+        $codexTuiLog = @(Get-ChildItem -LiteralPath $codexHome -Recurse -File -Filter 'codex-tui.log' -ErrorAction SilentlyContinue).Count -gt 0
+      }
+      $desktop.Refresh()
       $diagnostics = @(
         "codexProcesses=$(Get-CodexChildCount $desktop)",
+        "desktopAlive=$(-not $desktop.HasExited)",
         "sessionFile=$hasSession",
+        "logsSqlite=$logsSqlite",
+        "codexTuiLog=$codexTuiLog",
         "responsesBeforeSubmit=$([bool](Test-Path -LiteralPath (Join-Path $data 'codex-early')))",
         "responsesFirst=$([bool](Test-Path -LiteralPath (Join-Path $data 'codex-first')))",
         "responsesSecond=$([bool](Test-Path -LiteralPath (Join-Path $data 'codex-second')))"

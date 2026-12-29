@@ -22,7 +22,14 @@ except ModuleNotFoundError:
 
 
 OUTPUT_LIMIT = 200_000
-WAIT_SECONDS = 8
+ARTIFACT_READ_LIMIT = 256 * 1024
+BASELINE_WAIT_SECONDS = 8
+STARTUP_SECONDS = 2
+DELAYED_STARTUP_SECONDS = 8
+PASTE_TO_ENTER_SECONDS = 2
+ENTER_SETTLE_SECONDS = 0.2
+MODEL_WAIT_SECONDS = 45
+PASTE_VARIANTS = {"exact", "exact_delayed", "no_daemon"}
 ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|.)")
 SAFE_PHRASES = {
     "config_load": (
@@ -142,8 +149,17 @@ class LoopbackFixture(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         return
 
+    def request_path(self):
+        return self.path.split("?", 1)[0]
+
+    def note_mcp_request(self):
+        if self.request_path() == "/mcp":
+            self.server.mcp_request_seen = True
+            return True
+        return False
+
     def do_GET(self):
-        self.server.mcp_request_seen = True
+        self.note_mcp_request()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", "2")
@@ -151,7 +167,6 @@ class LoopbackFixture(BaseHTTPRequestHandler):
         self.wfile.write(b"{}")
 
     def do_POST_MCP(self):
-        self.server.mcp_request_seen = True
         length = int(self.headers.get("Content-Length", "0"))
         payload = {}
         if 0 < length <= 65536:
@@ -184,13 +199,18 @@ class LoopbackFixture(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_DELETE(self):
-        self.server.mcp_request_seen = True
+        self.note_mcp_request()
         self.send_response(200)
         self.end_headers()
 
     def do_POST(self):
-        if self.path.split("?", 1)[0] != "/v1/responses":
+        path = self.request_path()
+        if path == "/mcp":
+            self.note_mcp_request()
             self.do_POST_MCP()
+            return
+        if path != "/v1/responses":
+            self.send_error(404)
             return
         self.server.request_seen = True
         length = int(self.headers.get("Content-Length", "0"))
@@ -248,7 +268,7 @@ def project_paths(project):
 
 def build_config_text(project, port, variant):
     normal_path, verbatim_path = project_paths(project)
-    if variant in ("exact", "no_scheduler"):
+    if variant in ("exact", "exact_delayed", "no_daemon", "no_scheduler"):
         project_keys = [normal_path, verbatim_path]
     elif variant == "single_trust":
         project_keys = [normal_path]
@@ -268,6 +288,10 @@ def build_config_text(project, port, variant):
         "[features]",
         "plugins = false",
         "apps = false",
+    ]
+    if variant == "no_daemon":
+        lines.append("daemon_auto_start = false")
+    lines.extend([
         "",
         "[model_providers.agentterm_fixture]",
         'name = "AgentTerm loopback fixture"',
@@ -276,7 +300,7 @@ def build_config_text(project, port, variant):
         "requires_openai_auth = false",
         "request_max_retries = 0",
         "stream_max_retries = 0",
-    ]
+    ])
     for key in project_keys:
         lines.extend(["", f"[projects.{json.dumps(key)}]", 'trust_level = "trusted"'])
     return "\n".join(lines) + "\n", len(project_keys)
@@ -307,6 +331,7 @@ def clean_environment(home, codex_home, codex_binary):
         "HOME", "USERPROFILE", "CODEX_HOME", "NO_PROXY", "HTTP_PROXY", "HTTPS_PROXY",
         "ALL_PROXY", "TERM", "COLORTERM", "PYTHONUTF8", "PYTHONIOENCODING", "LANG",
         "LC_ALL", "AGENTTERM_SCHEDULE_TOKEN", "PATH",
+        "CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG",
     }
     env = {
         key: value
@@ -321,6 +346,7 @@ def clean_environment(home, codex_home, codex_binary):
         "HOME": str(home),
         "USERPROFILE": str(home),
         "CODEX_HOME": str(codex_home),
+        "CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG": "1",
         "NO_PROXY": "127.0.0.1,localhost",
         "no_proxy": "127.0.0.1,localhost",
         "HTTP_PROXY": proxy,
@@ -341,28 +367,132 @@ def clean_environment(home, codex_home, codex_binary):
     return env
 
 
-def run_conpty(codex_binary, args, project, env):
+def quote_windows_path(path):
+    normalized = path.rstrip("\\")
+    if not normalized or re.fullmatch(r"[A-Za-z]:", normalized):
+        normalized += "\\"
+    if any(marker in normalized for marker in ("$", "`", "%")) and "'" not in normalized:
+        return "'" + normalized + "'"
+    escaped = []
+    backslashes = 0
+    for character in normalized:
+        if character == "\\":
+            backslashes += 1
+            continue
+        if character == '"':
+            escaped.append("\\" * (backslashes * 2 + 1) + '"')
+        else:
+            escaped.append("\\" * backslashes + character)
+        backslashes = 0
+    escaped.append("\\" * (backslashes * 2))
+    return '"' + "".join(escaped) + '"'
+
+
+def terminal_reference_payload(project):
+    reference, _ = project_paths(project / "codex-first.md")
+    return " " + quote_windows_path(reference) + " "
+
+
+def read_artifact_preview(path):
+    try:
+        with path.open("rb") as handle:
+            return handle.read(ARTIFACT_READ_LIMIT).decode("utf-8", errors="ignore")
+    except OSError:
+        return ""
+
+
+def artifact_summary(codex_home):
+    logs = sorted(codex_home.rglob("logs_*.sqlite"))
+    tui_logs = sorted(codex_home.rglob("codex-tui.log"))
+    session_root = codex_home / "sessions"
+    sessions = sorted(session_root.rglob("*.jsonl")) if session_root.is_dir() else []
+    previews = [read_artifact_preview(path) for path in (logs[:4] + tui_logs[:4])]
+    return {
+        "session_file": bool(sessions),
+        "session_file_count": len(sessions),
+        "logs_sqlite": bool(logs),
+        "logs_sqlite_count": len(logs),
+        "codex_tui_log": bool(tui_logs),
+        "codex_tui_log_count": len(tui_logs),
+        "artifact_labels": safe_labels("\n".join(previews)),
+    }
+
+
+def run_conpty(codex_binary, args, project, env, variant, server):
+    result = {
+        "launched": False,
+        "action": "paste" if variant in PASTE_VARIANTS else "wait",
+        "startup_wait_seconds": (
+            DELAYED_STARTUP_SECONDS if variant == "exact_delayed"
+            else STARTUP_SECONDS if variant in PASTE_VARIANTS
+            else BASELINE_WAIT_SECONDS
+        ),
+        "alive_before_paste": None,
+        "alive_after_paste": None,
+        "alive_after_enter": None,
+        "alive_after_model_wait": None,
+        "alive_after_wait": None,
+        "bracketed_paste": None,
+        "paste_sent": False,
+        "enter_sent": False,
+        "exited": False,
+        "natural_exit": False,
+        "terminated_by_diagnostic": False,
+        "model_request_before_enter": False,
+        "model_request_after_enter": False,
+        "exit_code": None,
+        "output_bytes": 0,
+        "labels": [],
+        "exception": None,
+    }
     try:
         from winpty import Backend, PtyProcess
     except Exception as error:
-        return {
-            "launched": False,
-            "alive_after_wait": False,
-            "exit_code": None,
-            "output_bytes": 0,
-            "labels": [],
-            "exception": safe_exception(error),
-        }
+        result["exception"] = safe_exception(error)
+        return result
 
     chunks = []
     total = 0
     chunk_lock = threading.Lock()
     reader_error = []
     process = None
-    launched = False
-    alive_after_wait = False
-    exit_code = None
-    exception = None
+    reader = None
+
+    def current_output():
+        with chunk_lock:
+            return "".join(chunks)
+
+    def is_alive():
+        if process is None:
+            return False
+        try:
+            return bool(process.isalive())
+        except Exception:
+            return False
+
+    def wait_alive(seconds):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if not is_alive():
+                return False
+            time.sleep(0.1)
+        return is_alive()
+
+    def read_exit_code():
+        if process is None:
+            return None
+        try:
+            status = process.exitstatus
+        except Exception:
+            return None
+        return status if isinstance(status, int) and not isinstance(status, bool) else None
+
+    def server_flag(name):
+        try:
+            return bool(getattr(server, name))
+        except Exception:
+            return False
+
     try:
         # PyWinpty Backend.ConPTY == 0; do not inherit an accidental WinPTY fallback.
         os.environ["PYWINPTY_BACKEND"] = str(Backend.ConPTY)
@@ -373,7 +503,7 @@ def run_conpty(codex_binary, args, project, env):
             dimensions=(30, 100),
             backend=Backend.ConPTY,
         )
-        launched = True
+        result["launched"] = True
 
         def drain():
             nonlocal total
@@ -395,44 +525,75 @@ def run_conpty(codex_binary, args, project, env):
 
         reader = threading.Thread(target=drain, daemon=True)
         reader.start()
-        deadline = time.monotonic() + WAIT_SECONDS
-        while time.monotonic() < deadline:
-            if not process.isalive():
-                break
-            time.sleep(0.1)
-        if process.isalive():
-            alive_after_wait = True
-            try:
-                process.terminate(force=True)
-            except Exception:
-                pass
+
+        if variant in PASTE_VARIANTS:
+            startup_wait = (
+                DELAYED_STARTUP_SECONDS if variant == "exact_delayed" else STARTUP_SECONDS
+            )
+            result["alive_before_paste"] = wait_alive(startup_wait)
+            if result["alive_before_paste"]:
+                bracketed = "\x1b[?2004h" in current_output()
+                result["bracketed_paste"] = bracketed
+                payload = terminal_reference_payload(project)
+                if bracketed:
+                    payload = "\x1b[200~" + payload + "\x1b[201~"
+                process.write(payload)
+                result["paste_sent"] = True
+                result["alive_after_paste"] = wait_alive(PASTE_TO_ENTER_SECONDS)
+                result["model_request_before_enter"] = server_flag("request_seen")
+                if result["alive_after_paste"]:
+                    process.write("\r")
+                    result["enter_sent"] = True
+                    result["alive_after_enter"] = wait_alive(ENTER_SETTLE_SECONDS)
+                    if result["alive_after_enter"]:
+                        result["alive_after_model_wait"] = wait_alive(MODEL_WAIT_SECONDS)
+                    else:
+                        result["alive_after_model_wait"] = False
+                else:
+                    result["alive_after_enter"] = False
+                    result["alive_after_model_wait"] = False
+            else:
+                result["alive_after_paste"] = False
+                result["alive_after_enter"] = False
+                result["alive_after_model_wait"] = False
+            result["model_request_after_enter"] = server_flag("request_seen")
+            result["alive_after_wait"] = result["alive_after_model_wait"]
         else:
-            try:
-                exit_code = process.exitstatus
-            except Exception:
-                pass
-        try:
-            process.close(force=True)
-        except Exception:
-            pass
-        reader.join(timeout=1.0)
+            alive_after_wait = wait_alive(BASELINE_WAIT_SECONDS)
+            result["alive_after_wait"] = alive_after_wait
+            result["alive_after_model_wait"] = alive_after_wait
     except Exception as error:
-        exception = safe_exception(error)
+        result["exception"] = safe_exception(error)
+    finally:
         if process is not None:
+            natural_alive = is_alive()
+            result["exited"] = not natural_alive
+            result["natural_exit"] = not natural_alive
+            if natural_alive:
+                result["terminated_by_diagnostic"] = True
+                try:
+                    process.terminate(force=True)
+                except Exception:
+                    pass
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline and is_alive():
+                    time.sleep(0.05)
+            result["exit_code"] = read_exit_code()
+            if reader is not None:
+                reader.join(timeout=1.0)
             try:
                 process.close(force=True)
             except Exception:
                 pass
+        elif reader is not None:
+            reader.join(timeout=1.0)
 
-    text = "".join(chunks)
-    return {
-        "launched": launched,
-        "alive_after_wait": alive_after_wait,
-        "exit_code": exit_code if isinstance(exit_code, int) else None,
-        "output_bytes": len(text.encode("utf-8", errors="replace")),
-        "labels": safe_labels(text),
-        "exception": exception or (reader_error[0] if reader_error else None),
-    }
+        text = current_output()
+        result["output_bytes"] = len(text.encode("utf-8", errors="replace"))
+        result["labels"] = safe_labels(text)
+        if result["exception"] is None and reader_error:
+            result["exception"] = reader_error[0]
+    return result
 
 
 def run_variant(codex_binary, variant):
@@ -460,18 +621,19 @@ def run_variant(codex_binary, variant):
                         config_parse_ok = False
                 env = clean_environment(home, codex_home, codex_binary)
                 args = build_args(codex_binary, variant, server.server_port)
-                result = run_conpty(codex_binary, args, project, env)
-                session_file = any(codex_home.rglob("*.jsonl"))
+                result = run_conpty(codex_binary, args, project, env, variant, server)
+                artifact = artifact_summary(codex_home)
                 result.update({
                     "diagnostic": "conpty",
                     "variant": variant,
                     "config_parse_ok": config_parse_ok,
                     "trust_key_count": trust_key_count,
                     "scheduler_args": variant not in ("no_scheduler", "app_server_basis"),
-                    "session_file": session_file,
+                    "daemon_auto_start_disabled": variant == "no_daemon",
                     "model_request_seen": bool(server.request_seen),
                     "mcp_request_seen": bool(server.mcp_request_seen),
                 })
+                result.update(artifact)
                 return result
             finally:
                 server.shutdown()
@@ -487,7 +649,15 @@ def main():
     if not codex:
         print(json.dumps({"diagnostic": "setup", "error": "codex_missing"}, sort_keys=True))
         return 1
-    variants = ("exact", "single_trust", "no_trust", "no_scheduler", "app_server_basis")
+    variants = (
+        "exact",
+        "exact_delayed",
+        "no_daemon",
+        "single_trust",
+        "no_trust",
+        "no_scheduler",
+        "app_server_basis",
+    )
     for variant in variants:
         try:
             result = run_variant(codex, variant)
