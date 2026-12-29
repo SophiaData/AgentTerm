@@ -840,7 +840,9 @@ impl SessionManager {
             };
             let (allowed, reason) = session_recovery_gate(record, &live);
             if !allowed {
-                return Err(reason.unwrap_or("无法证明旧会话已退出，暂不允许接续").into());
+                return Err(reason
+                    .unwrap_or("无法证明旧会话已退出，暂不允许接续")
+                    .into());
             }
             if latest_unfinished.is_some() {
                 confirmed_recovery_source = Some(record.id.clone());
@@ -4064,7 +4066,13 @@ mod tests {
         });
 
         let first = manager
-            .reserve_start("retry-first", "codex", &project, Some(cli_id), Some("crashed"))
+            .reserve_start(
+                "retry-first",
+                "codex",
+                &project,
+                Some(cli_id),
+                Some("crashed"),
+            )
             .unwrap();
         assert_eq!(first.recovery_source_id.as_deref(), Some("crashed"));
         drop(first);
@@ -4072,7 +4080,13 @@ mod tests {
         assert_eq!(still_pending[0].ended_at_ms, None);
 
         let reservation = manager
-            .reserve_start("retry-second", "codex", &project, Some(cli_id), Some("crashed"))
+            .reserve_start(
+                "retry-second",
+                "codex",
+                &project,
+                Some(cli_id),
+                Some("crashed"),
+            )
             .unwrap();
         let source_id = reservation.recovery_source_id.clone().unwrap();
         drop(reservation);

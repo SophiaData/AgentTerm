@@ -521,6 +521,20 @@ function Get-ClaudeTranscriptMetadata([string] $root) {
   }
 }
 
+function Wait-ClaudeTranscriptBaseline([string] $root, [int] $seconds = 10) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  do {
+    $metadata = Get-ClaudeTranscriptMetadata $root
+    if ($null -ne $metadata) {
+      foreach ($entry in $metadata.Values) {
+        if ($entry.Length -gt 0) { return $metadata }
+      }
+    }
+    Start-Sleep -Milliseconds 100
+  } while ((Get-Date) -lt $deadline)
+  throw 'Claude transcript baseline is unreadable or empty before the final session probe'
+}
+
 function Test-ClaudeTranscriptMetadataEqual($left, $right) {
   if ($null -eq $left -or $null -eq $right -or $left.Count -ne $right.Count) { return $false }
   foreach ($name in $left.Keys) {
@@ -589,8 +603,7 @@ function Send-SessionProbe($desktop, $window, [string] $marker, [int] $sessionIn
   if ($WaitForClaudeTranscript) {
     if (-not $env:CLAUDE_CONFIG_DIR) { throw 'Isolated Claude transcript root is not configured' }
     $transcriptRoot = Join-Path $env:CLAUDE_CONFIG_DIR 'projects'
-    $transcriptBaseline = Get-ClaudeTranscriptMetadata $transcriptRoot
-    if ($null -eq $transcriptBaseline) { $transcriptBaseline = @{} }
+    $transcriptBaseline = Wait-ClaudeTranscriptBaseline $transcriptRoot 10
   }
   New-Item -ItemType File -Path (Join-Path $data "$marker-submit") | Out-Null
   if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) { throw 'AgentTerm lost foreground before session Enter' }
