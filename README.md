@@ -21,14 +21,14 @@ Windows 首次运行时可能出现 SmartScreen 提示。
 
 | 已支持                                                     | 尚未支持                              |
 | ---------------------------------------------------------- | ------------------------------------- |
-| Windows x64 安装与更新检查、NSIS 安装态验收               | 外部 Windows Terminal 会话接管        |
+| Windows x64 安装与更新检查、NSIS 安装态验收                | 外部 Windows Terminal 会话接管        |
 | 同一窗口保留多个 Claude Code / Codex / Agy 会话            | 把任意 CLI 原生对话断点恢复为同一进程 |
 | 项目文件树、只读文本预览和资源管理器入口                   | 文件编辑、删除、重命名                |
 | WebView 重载或窗口恢复后对账存活 PTY                       | macOS 原生实机验收、签名和公证        |
 | Agent 通过会话工具创建定时任务，工作台管理、暂停和立即运行 | 任意 `.cmd` / `.bat` 静默调度         |
 | 单主任务账本、恢复核实和完成后显式释放                     | 通用持久任务队列和外部生产作业撤销    |
 | 只读数据任务、建模草稿、任务回执和移动审批流程             | 真实业务系统写入和实际移动设备验收    |
-| Windows 安装态资源采样和 data workbench 验收              | 长时资源预算和 macOS 同等验收          |
+| Windows 安装态资源采样和 data workbench 验收               | 长时资源预算和 macOS 同等验收         |
 
 ![AgentTerm 三栏工作区](docs/images/agentterm-workspace.png)
 
