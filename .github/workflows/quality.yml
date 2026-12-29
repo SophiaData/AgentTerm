@@ -166,8 +166,8 @@ jobs:
     # cleanup (ESRCH in process.rs), so run the macOS quality gate for any Rust change.
     # PAUSE_MACOS_QUALITY is temporary. Release verification still requires a successful macOS job.
     if: vars.PAUSE_MACOS_QUALITY != 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true')
-    # Use the standard macOS 15 Intel runner while Apple Silicon capacity and larger runners are unavailable.
-    runs-on: macos-15-intel
+    # Keep the ARM64 gate on a stable image while the macOS 26 pool is constrained.
+    runs-on: macos-15
     timeout-minutes: 35
     steps:
       # actions/checkout v4
@@ -212,13 +212,8 @@ jobs:
           set -euo pipefail
           probe=$(mktemp -d "$RUNNER_TEMP/at-codex-bin.XXXXXX")
           npm install --prefix "$probe" --no-audit --no-fund --save-exact @openai/codex@0.180.0 @anthropic-ai/claude-code@2.1.358
-          if [[ "$(uname -m)" == "arm64" ]]; then
-            binary="$probe/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex"
-            claude="$probe/node_modules/@anthropic-ai/claude-code-darwin-arm64/claude"
-          else
-            binary="$probe/node_modules/@openai/codex-darwin-x64/vendor/x86_64-apple-darwin/bin/codex"
-            claude="$probe/node_modules/@anthropic-ai/claude-code-darwin-x64/claude"
-          fi
+          binary="$probe/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex"
+          claude="$probe/node_modules/@anthropic-ai/claude-code-darwin-arm64/claude"
           "$binary" --version | grep -F '0.180.0'
           "$claude" --version | grep -F '2.1.358'
           python scripts/check-native-codex.py "$binary" "$claude"

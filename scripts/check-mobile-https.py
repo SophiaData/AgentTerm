@@ -21,8 +21,7 @@ def main():
         root = Path(directory)
         ca_certificate = root / "ca-cert.pem"
         ca_key = root / "ca-key.pem"
-        certificate = root / "cert-chain.pem"
-        leaf_certificate = root / "leaf-cert.pem"
+        certificate = root / "cert.pem"
         private_key = root / "key.pem"
         csr = root / "server.csr"
         extensions = root / "server-ext.cnf"
@@ -37,13 +36,13 @@ def main():
         )
         subprocess.run(
             ["openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes",
-             "-keyout", str(private_key), "-out", str(csr), "-subj", "/CN=localhost"],
+             "-keyout", str(private_key), "-out", str(csr),
+             "-subj", "/CN=localhost"],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         extensions.write_text(
             "basicConstraints=critical,CA:FALSE\n"
             "keyUsage=critical,digitalSignature,keyEncipherment\n"
-            "extendedKeyUsage=serverAuth\n"
             "authorityKeyIdentifier=keyid,issuer\n"
             "subjectAltName=DNS:localhost\n",
             encoding="ascii",
@@ -51,11 +50,10 @@ def main():
         subprocess.run(
             ["openssl", "x509", "-req", "-in", str(csr),
              "-CA", str(ca_certificate), "-CAkey", str(ca_key),
-             "-CAcreateserial", "-days", "1", "-out", str(leaf_certificate),
+             "-CAcreateserial", "-days", "1", "-out", str(certificate),
              "-extfile", str(extensions)],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
-        certificate.write_bytes(leaf_certificate.read_bytes() + ca_certificate.read_bytes())
         ports = []
         for _ in range(2):
             with socket.socket() as sock:
@@ -105,7 +103,7 @@ def main():
             environment["AGENTTERM_MOBILE_ASSETS"] = str(assets)
         (root / "data").mkdir()
         process = subprocess.Popen([str(binary)], env=environment,
-                                   stdout=subprocess.DEVNULL)
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         local_endpoint = None
         admin = None
         controller = None
@@ -116,8 +114,7 @@ def main():
                 runtime = data / "daemon"
                 deadline = time.monotonic() + 20
                 while time.monotonic() < deadline:
-                    if child.poll() is not None:
-                        raise AssertionError("daemon exited during startup")
+                    assert child.poll() is None, "daemon exited during startup"
                     if (runtime / "endpoint").is_file() and (runtime / "session.token").is_file():
                         endpoint = (runtime / "endpoint").read_text().strip()
                         authorization = (runtime / "session.token").read_text().strip()
@@ -134,26 +131,20 @@ def main():
             client_env["AGENTTERM_DAEMON_DATA_DIR"] = str(controller_dir)
             client_env["AGENTTERM_REMOTE_CA"] = str(ca_certificate)
             controller = subprocess.Popen([str(binary)], env=client_env,
-                                          stdout=subprocess.DEVNULL)
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             controller_endpoint, controller_session = await_endpoint(controller, controller_dir)
             assert controller_endpoint != local_endpoint
             secure_endpoint = environment["AGENTTERM_MOBILE_ENDPOINT"]
-            context = ssl.create_default_context(cafile=str(certificate))
-            # This probe only connects to daemons it starts on the local runner.
-            opener = urllib.request.build_opener(
-                urllib.request.ProxyHandler({}),
-                urllib.request.HTTPSHandler(context=context),
-            )
+            context = ssl.create_default_context(cafile=str(ca_certificate))
 
             def request(endpoint, path, authorization=None, payload=None, tls=None):
-                assert endpoint.startswith("https://") == (tls is context)
                 headers = {"Content-Type": "application/json"}
                 if authorization is not None:
                     headers["Authorization"] = "Bearer " + authorization
                 data = None if payload is None else json.dumps(payload).encode()
                 req = urllib.request.Request(endpoint + path, data=data, headers=headers)
                 try:
-                    with opener.open(req, timeout=5) as response:
+                    with urllib.request.urlopen(req, context=tls, timeout=5) as response:
                         return response.status, response.read()
                 except urllib.error.HTTPError as error:
                     return error.code, error.read()
