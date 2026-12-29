@@ -455,6 +455,32 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  windows-data-workbench:
+    if: inputs.platform != 'macos'
+    needs: desktop
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-x64-nsis
+          path: windows-installer
+      - name: Install NSIS package for the data workbench
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installers = @(Get-ChildItem -LiteralPath 'windows-installer' -Filter '*-setup.exe' -File)
+          if ($installers.Count -ne 1) { throw 'Expected exactly one Windows NSIS artifact' }
+          $install = Join-Path $env:RUNNER_TEMP 'agentterm-data-workbench'
+          $setup = Start-Process -FilePath $installers[0].FullName -ArgumentList "/S /D=$install" -WindowStyle Hidden -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "NSIS failed with exit code $($setup.ExitCode)" }
+          "AGENTTERM_NATIVE_ACCEPTANCE_EXE=$(Join-Path $install 'agentterm.exe')" >> $env:GITHUB_ENV
+      - name: Verify installed Windows data workbench
+        shell: pwsh
+        timeout-minutes: 7
+        run: python scripts/check-native-codex.py --desktop-data
+
   tui:
     if: ${{ inputs.include_tui && (vars.PAUSE_MACOS_QUALITY != 'true' || inputs.platform != 'macos') }}
     strategy:
@@ -490,7 +516,7 @@ jobs:
 
   publish-prerelease:
     if: ${{ inputs.publish_prerelease }}
-    needs: [desktop, tui]
+    needs: [desktop, windows-data-workbench, tui]
     runs-on: ubuntu-latest
     permissions:
       actions: read

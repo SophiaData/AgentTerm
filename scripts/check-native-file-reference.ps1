@@ -1,3 +1,5 @@
+param([switch] $DataOnly)
+
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
@@ -75,6 +77,128 @@ function Wait-Text($window, [string] $text, [int] $seconds = 30) {
   throw "UIA text not found: $text"
 }
 
+function Invoke-DataButton($window, [string] $name) {
+  $deadline = (Get-Date).AddSeconds(30)
+  do {
+    $button = Find-Button $window $name $false
+    if ($button) {
+      $scroll = $null
+      if ($button.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
+        $scroll.ScrollIntoView()
+      }
+      $point = New-Object System.Windows.Point
+      if ($button.TryGetClickablePoint([ref]$point) -and
+          [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
+        Write-Output "Windows data workbench invoked: $name"
+        return
+      }
+    }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  throw "Data workbench button did not become invokable: $name"
+}
+
+function Set-FormText($window, [string] $name, [string] $value) {
+  $type = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+  $deadline = (Get-Date).AddSeconds(20)
+  do {
+    $edits = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
+    $field = $edits | Where-Object { $_.Current.IsEnabled -and $_.Current.Name.Trim() -eq $name } | Select-Object -First 1
+    if ($field) { break }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  if (-not $field) {
+    Write-Output ('UIA edit names: ' + (($edits | ForEach-Object { $_.Current.Name }) -join ' | '))
+    throw "Form field not found: $name"
+  }
+  $pattern = $null
+  if (-not $field.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) { throw "Form field cannot accept text: $name" }
+  $scroll = $null
+  if ($field.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
+    $scroll.ScrollIntoView()
+  }
+  $deadline = (Get-Date).AddSeconds(8)
+  do {
+    if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
+      [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+    }
+    $point = New-Object System.Windows.Point
+    if ($field.TryGetClickablePoint([ref]$point)) {
+      [void] [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)
+    }
+    Start-Sleep -Milliseconds 250
+    $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+    if ([ProbeWindow]::GetForegroundWindow() -eq $desktop.MainWindowHandle -and
+        $focused.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -and
+        $focused.Current.Name.Trim() -eq $name) { break }
+    if ((Get-Date) -ge $deadline) {
+      throw "Form field did not retain focus: $name. Focused: $($focused.Current.ControlType.ProgrammaticName) $($focused.Current.Name)"
+    }
+  } while ($true)
+  [System.Windows.Forms.Clipboard]::SetText($value)
+  [System.Windows.Forms.SendKeys]::SendWait('^a')
+  [System.Windows.Forms.SendKeys]::SendWait('^v')
+  $deadline = (Get-Date).AddSeconds(5)
+  while ($pattern.Current.Value -ne $value) {
+    if ((Get-Date) -ge $deadline) { throw "Form field did not accept the pasted value: $name" }
+    Start-Sleep -Milliseconds 100
+  }
+  Write-Output "Windows data workbench filled: $name"
+}
+
+function Open-QueryEvidence($window) {
+  $name = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '只读数据查询证据 JSON')
+  $label = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $name)
+  $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+  while ($label -and $label.Current.ControlType -ne [System.Windows.Automation.ControlType]::ListItem) {
+    $label = $walker.GetParent($label)
+  }
+  if (-not $label) { throw 'Query JSON evidence row not found' }
+  Invoke-DataButton $label '查看内容'
+}
+
+function Test-DataWorkbench($window) {
+  if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
+    [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+    Start-Sleep -Milliseconds 250
+  }
+  Invoke-DataButton $window '看板：多 Worktree 看板'
+  Wait-Text $window '任务工作台' 30
+  $deadline = (Get-Date).AddSeconds(30)
+  do {
+    if (Find-Button $window '保存任务计划' $false) { break }
+    $initialize = Find-Button $window '启用任务记录' $false
+    if ($initialize -and -not (Test-Path -LiteralPath (Join-Path $data 'agentterm-main-task-ledger.log'))) {
+      Invoke-DataButton $window '启用任务记录'
+    }
+    Start-Sleep -Milliseconds 500
+  } while ((Get-Date) -lt $deadline)
+  if (-not (Test-Path -LiteralPath (Join-Path $data 'agentterm-main-task-ledger.log'))) { throw 'Task ledger initialization did not produce the ledger file' }
+  [void] (Wait-Button $window '保存任务计划' 30)
+  Write-Output 'Windows data task plan form is ready'
+  Set-FormText $window '任务目标' 'Verify read-only query evidence'
+  Set-FormText $window '工作范围' 'Constant expression through isolated local gateway'
+  Invoke-DataButton $window '保存任务计划'
+  try {
+    [void] (Wait-Button $window '生成只读排障草稿' 30)
+  } catch {
+    $textType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
+    $messages = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $textType) | Where-Object {
+      $_.Current.Name -match '未能|请先|任务|账本|计划|目录|占用|待核实'
+    }
+    Write-Output ('Data task form feedback: ' + (($messages | ForEach-Object { $_.Current.Name } | Select-Object -Last 25) -join ' | '))
+    throw
+  }
+  Write-Output 'Windows read-only task card is ready'
+  Set-FormText $window '查询范围' 'Constant expression'
+  Set-FormText $window '只读 SQL' 'SELECT 1'
+  Invoke-DataButton $window '执行只读查询'
+  Wait-Text $window '查询记录已保存。请打开任务产物查看状态和作业号。' 45
+  Open-QueryEvidence $window
+  Invoke-DataButton $window '刷新查询结果'
+  Wait-Text $window '已按原作业号核对结果，请查看任务产物。' 45
+}
+
 function Assert-TerminalFocus($desktop) {
   if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) { throw 'AgentTerm is not the foreground window' }
   $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
@@ -136,19 +260,46 @@ $exe = $env:AGENTTERM_NATIVE_ACCEPTANCE_EXE
 $data = $env:AGENTTERM_DAEMON_DATA_DIR
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'This probe requires an isolated GitHub-hosted runner' }
 if (-not $exe -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Run with the installed AgentTerm executable' }
-if (-not $data -or -not (Test-Path -LiteralPath (Join-Path $data 'project/reference-sample.md'))) { throw 'Run through the isolated Python fixture' }
+if (-not $data -or -not (Test-Path -LiteralPath (Join-Path $data 'agentterm-projects.json'))) { throw 'Run through the isolated Python fixture' }
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class ProbeWindow {
+  [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+  [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
+  [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+  [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+  public static bool ClickWithinWindow(IntPtr window, int x, int y) {
+    var hit = WindowFromPoint(new Point { X = x, Y = y });
+    if (GetForegroundWindow() != window || GetAncestor(hit, 2) != window || !SetCursorPos(x, y)) return false;
+    mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+    mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    return true;
+  }
 }
 '@
 $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
 try {
   $window = Wait-DesktopWindow $desktop
-  Invoke-Button (Wait-Button $window 'Claude Code' 45 $true)
+  if ($DataOnly) {
+    Test-DataWorkbench $window
+    Close-Desktop $desktop
+    return
+  }
+  try {
+    Invoke-Button (Wait-Button $window 'Claude Code' 45 $true)
+  } catch {
+    $buttonType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+    if ($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonType).Count -ne 0) { throw }
+    Write-Output 'Windows native launcher accessibility tree was empty. Retrying desktop startup once.'
+    Close-Desktop $desktop
+    $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
+    $window = Wait-DesktopWindow $desktop
+    Invoke-Button (Wait-Button $window 'Claude Code' 45 $true)
+  }
   Write-Host 'AgentTerm CLI launcher invoked'
   Invoke-Button (Wait-Button $window '文件' 45)
   Write-Host 'AgentTerm session file panel invoked'

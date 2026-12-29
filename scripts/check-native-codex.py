@@ -533,6 +533,97 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
         (self.server.root / "received").touch()
 
 
+class DesktopDataGatewayFixture(BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        return
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if self.path != "/mcp" or not 0 < length <= 65536:
+            self.send_error(400)
+            return
+        request = json.loads(self.rfile.read(length))
+        params = request["params"]
+        if request.get("method") != "tools/call":
+            self.server.rejected += 1
+            self.send_error(400)
+            return
+        tool, arguments = params["name"], params["arguments"]
+        if tool == "submit_query" and arguments == {"engine": "maxcompute", "sql": "SELECT 1"}:
+            self.server.submissions += 1
+            payload = {"job_code": "unified-desktop-fixture"}
+        elif (tool == "get_query_result" and arguments.get("job_code") == "unified-desktop-fixture"
+                and arguments.get("preview_chars") == 0):
+            self.server.polls += 1
+            payload = {"status": "RUNNING"}
+            if self.server.polls > 12:
+                payload = {"status": "SUCCESS", "total_rows": 1, "total_chars": 5,
+                           "sha256": "03d5c78064dda861841d5d1aa73ecd49d9ef22c4a7081cce6e5e2cfba469096a"}
+        else:
+            self.server.rejected += 1
+            self.send_error(400)
+            return
+        body = json.dumps({"jsonrpc": "2.0", "id": request["id"],
+                           "result": {"structuredContent": payload}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def register_desktop_fixture_project(root, project):
+    canonical = str(project)
+    prefix = "\\\\?\\"
+    if not canonical.startswith(prefix):
+        canonical = prefix + canonical
+    (root / "agentterm-projects.json").write_text(json.dumps({
+        "schema": 1, "projects": [{"id": canonical, "path": canonical, "name": project.name}],
+    }), encoding="utf-8")
+    (root / "agentterm-projects.json.lock").touch()
+
+
+def desktop_probe_script(root):
+    # Windows PowerShell 5.1 needs a UTF-8 BOM for the localized UI names.
+    script = root / "native-probe.ps1"
+    source = Path(__file__).with_name("check-native-file-reference.ps1")
+    script.write_text(source.read_text(encoding="utf-8"), encoding="utf-8-sig")
+    return ["powershell.exe", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", str(script)]
+
+
+def check_desktop_data():
+    if os.name != "nt" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise RuntimeError("Native data probe requires an isolated GitHub-hosted Windows runner")
+    with tempfile.TemporaryDirectory(prefix="at-data-", dir=os.environ["RUNNER_TEMP"]) as temporary:
+        root = Path(temporary).resolve()
+        project = root / "project"
+        project.mkdir()
+        register_desktop_fixture_project(root, project)
+        env = dict(os.environ, AGENTTERM_DAEMON_DATA_DIR=str(root), AGENTTERM_NATIVE_ACCEPTANCE_EXIT="1",
+                   WEBVIEW2_USER_DATA_FOLDER=str(root / "webview"))
+        with ThreadingHTTPServer(("127.0.0.1", 8001), DesktopDataGatewayFixture) as gateway:
+            gateway.submissions, gateway.polls, gateway.rejected = 0, 0, 0
+            gateway_thread = Thread(target=gateway.serve_forever)
+            gateway_thread.start()
+            try:
+                subprocess.run([*desktop_probe_script(root), "-DataOnly"], env=env, check=True, timeout=300)
+                if (gateway.submissions, gateway.polls, gateway.rejected) != (1, 13, 0):
+                    raise RuntimeError("Data workbench did not submit once and refresh the same gateway job")
+                receipts = [json.loads(path.read_text(encoding="utf-8"))
+                            for path in project.glob("agentterm-readonly-query-*.json")]
+                by_status = {receipt["status"]: receipt for receipt in receipts}
+                if len(receipts) != 2 or set(by_status) != {"RUNNING", "SUCCESS"}:
+                    raise RuntimeError("Data workbench did not retain both query evidence versions")
+                initial, completed = by_status["RUNNING"], by_status["SUCCESS"]
+                keys = ("jobCode", "scope", "sqlSha256", "queriedAt")
+                if any(initial[key] != completed[key] for key in keys) or completed["totalRows"] != 1:
+                    raise RuntimeError("Refreshed query evidence lost the original job identity")
+                print("Windows data workbench stored pending and complete evidence for one job", flush=True)
+            finally:
+                gateway.shutdown()
+                gateway_thread.join()
+
+
 def check_desktop_reference():
     if os.name != "nt" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         raise RuntimeError("Native reference probe requires an isolated GitHub-hosted Windows runner")
@@ -549,13 +640,7 @@ def check_desktop_reference():
             path = project / f"{marker}.md"
             path.write_text("# isolated session\n", encoding="utf-8")
             session_references[marker] = str(path)
-        canonical = str(project)
-        if not canonical.startswith("\\\\?\\"):
-            canonical = "\\\\?\\" + canonical
-        (root / "agentterm-projects.json").write_text(json.dumps({
-            "schema": 1, "projects": [{"id": canonical, "path": canonical, "name": project.name}],
-        }), encoding="utf-8")
-        (root / "agentterm-projects.json.lock").touch()
+        register_desktop_fixture_project(root, project)
         fixture_key = "agentterm-loopback-fixture"
         onboarding = json.dumps({
             "hasCompletedOnboarding": True, "theme": "dark",
@@ -564,10 +649,6 @@ def check_desktop_reference():
         })
         for directory in (home, config):
             (directory / ".claude.json").write_text(onboarding, encoding="utf-8")
-        # Windows PowerShell 5.1 uses the active code page for scripts without a BOM.
-        script = root / "check-reference.ps1"
-        source = Path(__file__).with_name("check-native-file-reference.ps1")
-        script.write_text(source.read_text(encoding="utf-8"), encoding="utf-8-sig")
         with ThreadingHTTPServer(("127.0.0.1", 0), DesktopReferenceFixture) as model:
             model.root, model.reference = root, str(sample).removeprefix("\\\\?\\")
             model.output = project / "approved.txt"
@@ -585,8 +666,7 @@ def check_desktop_reference():
                            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", NO_PROXY="127.0.0.1,localhost",
                            AGENTTERM_DAEMON_DATA_DIR=str(root), AGENTTERM_NATIVE_ACCEPTANCE_EXIT="1",
                            WEBVIEW2_USER_DATA_FOLDER=str(root / "webview"))
-                subprocess.run(["powershell.exe", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass",
-                                "-File", str(script)], env=env, check=True, timeout=350)
+                subprocess.run(desktop_probe_script(root), env=env, check=True, timeout=350)
                 if (root / "early").exists() or not (root / "received").is_file():
                     raise RuntimeError("Claude did not receive the project file reference after Enter")
                 if (not (root / "accepted").is_file() or (root / "approval-error").exists()
@@ -602,6 +682,9 @@ def check_desktop_reference():
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
+    if sys.argv[1:] == ["--desktop-data"]:
+        check_desktop_data()
+        return
     if sys.argv[1:] == ["--desktop-reference"]:
         check_desktop_reference()
         return
