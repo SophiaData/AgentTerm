@@ -1605,9 +1605,8 @@ def desktop_codex_temp_directory():
         while root.exists():
             try:
                 shutil.rmtree(root)
-                break
             except FileNotFoundError:
-                break
+                pass
             except OSError as error:
                 sharing_violation = getattr(error, "winerror", None) in {32, 33}
                 if not sharing_violation or time.monotonic() >= deadline:
@@ -1618,6 +1617,11 @@ def desktop_codex_temp_directory():
                     raise RuntimeError(
                         "Windows Codex desktop temp cleanup failed"
                     ) from None
+            if root.exists():
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(
+                        "Windows Codex desktop temp directory was not removed"
+                    )
                 time.sleep(0.25)
         if root.exists():
             raise RuntimeError("Windows Codex desktop temp directory was not removed")
