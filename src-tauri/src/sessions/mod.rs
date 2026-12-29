@@ -758,8 +758,7 @@ impl SessionManager {
         Ok(records
             .into_iter()
             .map(|record| {
-                let (recovery_allowed, recovery_reason) =
-                    session_recovery_gate(&record, &live);
+                let (recovery_allowed, recovery_reason) = session_recovery_gate(&record, &live);
                 SessionHistoryView {
                     record,
                     recovery_allowed,
@@ -1837,11 +1836,9 @@ pub fn start_session(
             cli_session_id.as_deref(),
         )?);
         let recovery_source_id = match (resume.unwrap_or(false), cli_session_id.as_deref()) {
-            (true, Some(cli_id)) => state.recovery_source_id(
-                &launch_dir.to_string_lossy(),
-                &tool_id,
-                cli_id,
-            )?,
+            (true, Some(cli_id)) => {
+                state.recovery_source_id(&launch_dir.to_string_lossy(), &tool_id, cli_id)?
+            }
             _ => None,
         };
         let bridge = schedule_mcp.issue_session(&session_id, &project_path, &tool_id, None)?;
@@ -4019,9 +4016,7 @@ mod tests {
 
         let live = super::SessionRecord {
             root_process_id: Some(std::process::id()),
-            root_process_start_token: crate::task_process::process_start_token(
-                std::process::id(),
-            ),
+            root_process_start_token: crate::task_process::process_start_token(std::process::id()),
             process_tree_isolated: true,
             ..record
         };

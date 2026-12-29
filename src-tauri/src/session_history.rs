@@ -738,12 +738,18 @@ mod tests {
         let path = temp_store("incomplete-process-evidence");
         let history = SessionHistory::configure(path).unwrap();
         let cases = [
-            SessionRecord { root_process_id: Some(42), ..record("pid-only", 10) },
+            SessionRecord {
+                root_process_id: Some(42),
+                ..record("pid-only", 10)
+            },
             SessionRecord {
                 root_process_start_token: Some("start-token".to_string()),
                 ..record("token-only", 20)
             },
-            SessionRecord { process_tree_isolated: true, ..record("isolation-only", 30) },
+            SessionRecord {
+                process_tree_isolated: true,
+                ..record("isolation-only", 30)
+            },
             SessionRecord {
                 root_process_id: Some(0),
                 root_process_start_token: Some("start-token".to_string()),
