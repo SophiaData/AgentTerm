@@ -379,8 +379,8 @@ public static class ProbeWindow {
   }
 }
 '@
-function Set-MinimumWindow($desktop, $window) {
-  [void] [ProbeWindow]::SetThreadDpiAwarenessContext([IntPtr](-4))
+function Test-MinimumWindow($desktop) {
+  $previousDpi = [ProbeWindow]::SetThreadDpiAwarenessContext([IntPtr](-4))
   $handle = $desktop.MainWindowHandle
   $dpi = [ProbeWindow]::GetDpiForWindow($handle)
   if ($dpi -eq 0) { throw 'Windows desktop DPI unavailable' }
@@ -406,12 +406,22 @@ function Set-MinimumWindow($desktop, $window) {
     $width = $client.Right - $client.Left
     $height = $client.Bottom - $client.Top
     if ([Math]::Abs($width - $targetWidth) -le 2 -and [Math]::Abs($height - $targetHeight) -le 2) {
+      [void] [ProbeWindow]::SetThreadDpiAwarenessContext($previousDpi)
+      $window = Find-Window $desktop
       $button = Wait-Button $window 'Claude Code' 30 $true
       $point = New-Object System.Windows.Point
       if ($button.Current.IsOffscreen -or -not $button.TryGetClickablePoint([ref]$point)) {
         throw 'Claude Code launcher is not visible and clickable at the minimum size'
       }
       Write-Output ("Windows minimum client area: width={0}, height={1}, dpi={2}" -f $width, $height, $dpi)
+      [void] [ProbeWindow]::SetThreadDpiAwarenessContext([IntPtr](-4))
+      try {
+        if (-not [ProbeWindow]::SetWindowPos($handle, [IntPtr]::Zero, $rect.Left, $rect.Top, ($rect.Right - $rect.Left), ($rect.Bottom - $rect.Top), 0x0016)) {
+          throw 'Windows desktop original size could not be restored'
+        }
+      } finally {
+        [void] [ProbeWindow]::SetThreadDpiAwarenessContext($previousDpi)
+      }
       return
     }
     # The non-client frame can change after the first resize. Correct the
@@ -424,18 +434,13 @@ function Set-MinimumWindow($desktop, $window) {
 $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
 try {
   $window = Wait-DesktopWindow $desktop
-  if ($MinWindowOnly) {
-    Set-MinimumWindow $desktop $window
-    Close-Desktop $desktop
-    return
-  }
   if ($DataOnly) {
     Test-DataWorkbench $window
     Close-Desktop $desktop
     return
   }
   try {
-    Invoke-Button (Wait-Button $window 'Claude Code' 45 $true)
+    [void] (Wait-Button $window 'Claude Code' 45 $true)
   } catch {
     $buttonType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
     if ($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonType).Count -ne 0) { throw }
@@ -443,8 +448,15 @@ try {
     Close-Desktop $desktop
     $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
     $window = Wait-DesktopWindow $desktop
-    Invoke-Button (Wait-Button $window 'Claude Code' 45 $true)
+    [void] (Wait-Button $window 'Claude Code' 45 $true)
   }
+  Test-MinimumWindow $desktop
+  if ($MinWindowOnly) {
+    Close-Desktop $desktop
+    return
+  }
+  $window = Find-Window $desktop
+  Invoke-Button (Wait-Button $window 'Claude Code' 30 $true)
   Write-Host 'AgentTerm CLI launcher invoked'
   Invoke-Button (Wait-Button $window '文件' 45)
   Write-Host 'AgentTerm session file panel invoked'
