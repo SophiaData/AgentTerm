@@ -22,5 +22,5 @@
 - `DesktopReferenceFixture` 已增加会话标记归属、提交次数、工具回执和阶段顺序断言：第二会话必须保持自己的 `session-b-pending` 与 `session-b` 上下文；第一会话继续输入必须同时保留第一次 Write 成功回执和第二次 Write 原 `tool_call_id` 的拒绝回执；第二会话标签关闭确认后才允许 `session-a-after-close`，重启后续接仍核对完整第一会话上下文。
 - 已同步 README、CHANGELOG、`docs/tasks.md`、`docs/testing.md`、月志和本交接中的 #225 合入事实及本项待验状态。本机未运行测试、构建、检查、lint、格式、安装或打包；完整验证交由 PR 的正常 GitHub Actions，macOS 保持暂停。
 - 前置主线 [Project quality 52582859566](https://github.com/SophiaData/AgentTerm/actions/runs/52582859566) 已在 `9ecc0a6` 上通过，满足提交与开 PR 条件。
-- 远端/PR：本次提交将推送任务分支并创建 PR；精确提交 SHA、PR 号与 CI 结果以 GitHub 回读为准。
-- 唯一下一步：按项目规则精确暂存、提交、推送并创建草稿或正常 PR，触发正常 CI；不合并、不发布。
+- 远端/PR：任务分支已推送至 `origin/test/desktop-pending-isolation-20261230`，实现提交 `a0622ba8f6087dc12e083b519da22aa749762a0c`，[PR #226](https://github.com/SophiaData/AgentTerm/pull/226) 已创建并触发正常 CI；精确当前提交与 CI 结果以 GitHub 回读为准。
+- 唯一下一步：等待 PR #226 正常 CI 与主会话安排的 Windows 包验收；不合并、不发布。

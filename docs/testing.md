@@ -1,11 +1,11 @@
 # Testing policy
 
-## 2026-12-30 · Windows 安装版 Claude 待批期间跨会话输入隔离（待本 PR GitHub Actions 验证）
+## 2026-12-30 · Windows 安装版 Claude 待批期间跨会话输入隔离（待 [PR #226](https://github.com/SophiaData/AgentTerm/pull/226) GitHub Actions 验证）
 
 - 扩展 Windows 安装态真实 Claude CLI 探针：第一会话第二次 Write 待批时，先经真实 UI 新建并启动第二会话，提交独立 `session-b-pending` 文件引用。UIA 核对唯一选中标签与 CLI 输入焦点后才发送 Enter，回环 fixture 核对第二会话仅携带自己的首轮上下文，没有继承第一会话的文件引用或工具回执；此时第一会话仍无拒绝标记、拒绝文件、继续输入或错误回执。
 - 明确切回第一会话核对选中与焦点后按 Esc，随后发送 `session-a-continued`。fixture 核对继续输入请求同时携带第一次 Write 的成功回执和第二次 Write 的原工具 ID 用户拒绝回执，且第二会话已先收到自己的引用；拒绝文件始终不存在。
 - 保留既有第二会话 `session-b` 收到后 A→B→A 路径、第二会话关闭确认、第一会话关闭前最后消息以及桌面重启后 `session-a-resumed` 完整上下文；`DesktopReferenceFixture` 逐步断言安全标记顺序、会话上下文和工具回执隔离，不以单看文件存在或固定延时替代证据。日志只输出固定安全标记。
-- 本机未运行测试、格式、构建或打包；完整验证交由本 PR GitHub Actions，macOS 测试保持暂停。任务 44 的 ACP 受监督审批已由 [PR #225](https://github.com/SophiaData/AgentTerm/pull/225) 合入 main（`9ecc0a6`），PR 质量门 `52581602144` 通过。
+- 本机未运行测试、格式、构建或打包；完整验证交由 PR #226 GitHub Actions，macOS 测试保持暂停。任务 44 的 ACP 受监督审批已由 [PR #225](https://github.com/SophiaData/AgentTerm/pull/225) 合入 main（`9ecc0a6`），PR 质量门 `52581602144` 通过。
 
 ## 2026-12-30 · ACP 受监督审批（PR #225 已合入，PR 质量门 52581602144 通过）
 

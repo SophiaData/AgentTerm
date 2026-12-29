@@ -13,7 +13,7 @@
 
 ## 未发布：Windows 安装版 Claude 待批期间跨会话输入隔离
 
-- 扩展 Windows 安装态真实 Claude CLI 探针：第一会话第二次 Write 待批时，经真实 UI 新建并输入第二会话独立文件引用，核对只有第二会话收到自己的 Enter、上下文与工具回执，第一会话未批准或拒绝且没有写入或提前回执；再明确切回第一会话按 Esc 拒绝原工具 ID，并保留继续输入、既有切换、关闭第二会话和桌面重启续接证据。该项待本 PR GitHub Actions 验证。
+- 扩展 Windows 安装态真实 Claude CLI 探针：第一会话第二次 Write 待批时，经真实 UI 新建并输入第二会话独立文件引用，核对只有第二会话收到自己的 Enter、上下文与工具回执，第一会话未批准或拒绝且没有写入或提前回执；再明确切回第一会话按 Esc 拒绝原工具 ID，并保留继续输入、既有切换、关闭第二会话和桌面重启续接证据。该项待 [PR #226](https://github.com/SophiaData/AgentTerm/pull/226) 的 GitHub Actions 验证。
 
 ## 未发布：外部 Codex 会话只读核对
 
