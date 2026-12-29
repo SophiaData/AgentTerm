@@ -335,7 +335,9 @@ export default function WorkflowWorkspaceView({
                               : null
                           }
                           onRetryReleaseLease={retryReleaseRetainedLease}
-                          resumeDisabled={resumeRunId !== null}
+                          resumeDisabled={
+                            resumeRunId !== null || lease !== undefined
+                          }
                           resumeBusy={resumeRunId === run.id}
                           resumeError={
                             resumeError?.runId === run.id

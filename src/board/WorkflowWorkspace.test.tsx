@@ -430,6 +430,65 @@ describe("WorkflowWorkspace", () => {
     );
   });
 
+  it("resumes only the interrupted run and reports a version rejection", async () => {
+    const original = mocks.invoke.getMockImplementation();
+    const interrupted: WorkflowRun = {
+      ...automation.runs[0],
+      status: "INTERRUPTED",
+    };
+    let resumed = false;
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "workflow_resume") {
+        if (!resumed) {
+          resumed = true;
+          throw new Error("Worktree HEAD 已变化");
+        }
+        return { created: true };
+      }
+      if (command === "bot_comms_list") {
+        return {
+          ...automation,
+          runs: [
+            interrupted,
+            { ...interrupted, id: "running", status: "RUNNING" },
+          ],
+        };
+      }
+      return original?.(command, args);
+    });
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    const button = await screen.findByRole("button", {
+      name: "核对版本并恢复运行",
+    });
+    fireEvent.click(button);
+    const rejection = await screen.findByText("恢复失败：Worktree HEAD 已变化");
+    expect(rejection).toBeTruthy();
+    expect(mocks.invoke).toHaveBeenCalledWith("workflow_resume", {
+      runId: "run-1",
+    });
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(button);
+    expect(await screen.findByText("已核对版本并恢复运行 run-1")).toBeTruthy();
+  });
+
+  it("disables recovery whenever a lease remains on the paused run", async () => {
+    const original = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation((command, args) =>
+      command === "bot_comms_list"
+        ? Promise.resolve({ ...automation, leases: [windowLease("run-1")] })
+        : original?.(command, args),
+    );
+    render(<WorkflowWorkspace onOpenWorktreeReview={vi.fn()} />);
+    const button = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "核对版本并恢复运行",
+    });
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(mocks.invoke).not.toHaveBeenCalledWith("workflow_resume", {
+      runId: "run-1",
+    });
+  });
+
   it("dispatches a task without an existing Worktree", async () => {
     const original = mocks.invoke.getMockImplementation();
     mocks.invoke.mockImplementation(
