@@ -4,6 +4,7 @@
 
 - 未在本机运行测试、构建或打包。GitHub Actions 发布 job 会下载同一次 Windows x64 artifact，核对主线 SHA、版本、平台字段和仓库地址，再执行 `npm publish --provenance --tag next`。
 - npm trusted publisher 配置待核实，`agentterm@0.2.0-rc.22` 尚未发布。
+- 主线发布 run `52445134980` 的 Windows 与 data workbench 验收均通过，发布步骤在全局安装 npm@11.16.0 时因 runner 缺少 `promise-retry` 失败，尚未执行 registry publish。已改用 Node.js 24.24.0 自带 npm 11.21.3。
 - [run 52441609310](https://github.com/SophiaData/AgentTerm/actions/runs/52441609310) 的原生文件引用通过。独立最小窗口步骤安装 Claude CLI 后仍遇到空的 UI Automation 树。候选改为等待同一桌面实例的启动器就绪，验证最小客户区及入口后恢复窗口，再继续引用和审批。
 
 ## 2026-12-29 · Windows 安装态最小窗口验收
