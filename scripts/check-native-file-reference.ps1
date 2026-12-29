@@ -1,4 +1,4 @@
-param([switch] $DataOnly, [switch] $MinWindowOnly, [switch] $CodexOnly)
+param([switch] $DataOnly, [switch] $MinWindowOnly, [switch] $CodexOnly, [switch] $CodexApprovalOnly)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
@@ -350,7 +350,26 @@ function Send-SessionProbe($desktop, $window, [string] $marker) {
   }
 }
 
-function Send-CodexReference($desktop, $window, [string] $marker) {
+function Wait-CodexMarker([string] $marker, [int] $seconds = 45) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  while (-not (Test-Path -LiteralPath (Join-Path $data $marker))) {
+    if (Test-Path -LiteralPath (Join-Path $data 'codex-early')) { throw 'Codex submitted a project request before Enter' }
+    if (Test-Path -LiteralPath (Join-Path $data 'codex-context-error')) { throw 'Codex did not preserve the expected session context' }
+    if (Test-Path -LiteralPath (Join-Path $data 'codex-approval-error')) { throw 'Codex did not return the expected approval receipt' }
+    if (Test-Path -LiteralPath (Join-Path $data 'codex-unexpected')) { throw 'Codex sent an unexpected Responses request' }
+    if (Test-Path -LiteralPath (Join-Path $data 'codex-stream-error')) { throw 'Codex closed the local Responses stream before receiving the response' }
+    if ((Get-Date) -ge $deadline) { throw "Missing model receipt for $marker" }
+    Start-Sleep -Milliseconds 250
+  }
+  if (Test-Path -LiteralPath (Join-Path $data 'codex-early')) { throw 'Codex submitted a project request before Enter' }
+  if (Test-Path -LiteralPath (Join-Path $data 'codex-context-error')) { throw 'Codex did not preserve the expected session context' }
+  if (Test-Path -LiteralPath (Join-Path $data 'codex-approval-error')) { throw 'Codex did not return the expected approval receipt' }
+  if (Test-Path -LiteralPath (Join-Path $data 'codex-unexpected')) { throw 'Codex sent an unexpected Responses request' }
+  if (Test-Path -LiteralPath (Join-Path $data 'codex-stream-error')) { throw 'Codex closed the local Responses stream before receiving the response' }
+}
+
+function Send-CodexReference($desktop, $window, [string] $marker, [string] $waitMarker = '') {
+  if (-not $waitMarker) { $waitMarker = $marker }
   Clear-ReferenceNotice $window
   $filename = "$marker.md"
   if (-not (Find-Button $window $filename $false)) {
@@ -372,18 +391,7 @@ function Send-CodexReference($desktop, $window, [string] $marker) {
   Assert-TerminalFocus $desktop
   New-Item -ItemType File -Path (Join-Path $data "$marker-submit") | Out-Null
   [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-  $deadline = (Get-Date).AddSeconds(45)
-  while (-not (Test-Path -LiteralPath (Join-Path $data $marker))) {
-    if (Test-Path -LiteralPath (Join-Path $data 'codex-early')) { throw 'Codex submitted a project reference before Enter' }
-    if (Test-Path -LiteralPath (Join-Path $data 'codex-context-error')) { throw 'Codex did not preserve separate user turns and the first assistant reply' }
-    if (Test-Path -LiteralPath (Join-Path $data 'codex-unexpected')) { throw 'Codex sent an unexpected Responses request' }
-    if (Test-Path -LiteralPath (Join-Path $data 'codex-stream-error')) { throw 'Codex closed the local Responses stream before receiving the response' }
-    if ((Get-Date) -ge $deadline) { throw "Missing model receipt for $marker" }
-    Start-Sleep -Milliseconds 250
-  }
-  if (Test-Path -LiteralPath (Join-Path $data 'codex-context-error')) { throw 'Codex did not preserve separate user turns and the first assistant reply' }
-  if (Test-Path -LiteralPath (Join-Path $data 'codex-unexpected')) { throw 'Codex sent an unexpected Responses request' }
-  if (Test-Path -LiteralPath (Join-Path $data 'codex-stream-error')) { throw 'Codex closed the local Responses stream before receiving the response' }
+  Wait-CodexMarker $waitMarker
 }
 
 function Get-CodexChildCount($desktop) {
@@ -469,6 +477,58 @@ function Wait-CodexResumeCommand($desktop, [string] $resumeId) {
     Start-Sleep -Milliseconds 250
   } while ((Get-Date) -lt $deadline)
   throw 'Codex did not start with resume <explicit session id>'
+}
+
+function Invoke-CodexApprovalFlow($desktop, $window) {
+  $project = Join-Path $data 'project'
+  $approvedOutput = Join-Path $project 'codex-approved.txt'
+  $cancelledOutput = Join-Path $project 'codex-cancelled.txt'
+
+  Send-CodexReference $desktop $window 'codex-approval-trigger' 'codex-approval-requested'
+  Write-Output 'Codex desktop phase=approval-requested'
+  if (Test-Path -LiteralPath $approvedOutput) {
+    throw 'Codex executed the approved command before native approval'
+  }
+  Start-Sleep -Seconds 3
+  if (Test-Path -LiteralPath $approvedOutput) {
+    throw 'Codex executed the approved command while waiting for native approval'
+  }
+  Assert-TerminalFocus $desktop
+  New-Item -ItemType File -Path (Join-Path $data 'codex-approval-key') | Out-Null
+  [System.Windows.Forms.SendKeys]::SendWait('y')
+  Wait-CodexMarker 'codex-approved'
+  if (-not (Test-Path -LiteralPath $approvedOutput -PathType Leaf)) {
+    throw 'Approved Codex command did not create the project file'
+  }
+  if ((Get-Content -LiteralPath $approvedOutput -Raw) -ne 'AT-DESKTOP-CODEX-TOOL-EXECUTED-FILE') {
+    throw 'Approved Codex command wrote unexpected project content'
+  }
+  Write-Output 'Codex desktop phase=approval-approved'
+
+  Send-CodexReference $desktop $window 'codex-cancel-trigger' 'codex-cancel-requested'
+  Write-Output 'Codex desktop phase=cancel-requested'
+  if (Test-Path -LiteralPath $cancelledOutput) {
+    throw 'Codex executed the command before native Esc cancellation'
+  }
+  Start-Sleep -Seconds 3
+  if (Test-Path -LiteralPath $cancelledOutput) {
+    throw 'Codex executed the command while waiting for native Esc cancellation'
+  }
+  Assert-TerminalFocus $desktop
+  New-Item -ItemType File -Path (Join-Path $data 'codex-cancel-key') | Out-Null
+  [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+  Start-Sleep -Seconds 2
+  if (Test-Path -LiteralPath $cancelledOutput) {
+    throw 'Native Codex Esc cancellation allowed the command to write the project'
+  }
+
+  Send-CodexReference $desktop $window 'codex-continue'
+  if (Test-Path -LiteralPath $cancelledOutput) {
+    throw 'Native Codex Esc cancellation allowed the command to write the project'
+  }
+  Write-Output 'Codex desktop phase=cancel-aborted'
+  Write-Output 'Codex desktop phase=continuation-received'
+  Start-Sleep -Seconds 2
 }
 
 $exe = $env:AGENTTERM_NATIVE_ACCEPTANCE_EXE
@@ -564,7 +624,7 @@ try {
     Close-Desktop $desktop
     return
   }
-  $launcher = if ($CodexOnly) { 'Codex' } else { 'Claude Code' }
+  $launcher = if ($CodexOnly -or $CodexApprovalOnly) { 'Codex' } else { 'Claude Code' }
   try {
     [void] (Wait-Button $window $launcher 45 $true)
   } catch {
@@ -576,7 +636,7 @@ try {
     $window = Wait-DesktopWindow $desktop
     [void] (Wait-Button $window $launcher 45 $true)
   }
-  if (-not $CodexOnly) {
+  if (-not ($CodexOnly -or $CodexApprovalOnly)) {
     Test-MinimumWindow $desktop
   }
   if ($MinWindowOnly) {
@@ -584,6 +644,31 @@ try {
     return
   }
   $window = Find-Window $desktop
+  if ($CodexApprovalOnly) {
+    Invoke-Button (Wait-Button $window 'Codex' 30 $true)
+    Write-Host 'AgentTerm Codex CLI launcher invoked'
+    Write-Output ("Codex desktop phase=launched, codexProcesses={0}" -f (Get-CodexChildCount $desktop))
+    try {
+      Invoke-CodexApprovalFlow $desktop $window
+      Write-Output 'Windows native Codex approved one command, cancelled another with Esc and continued in the same session'
+      Close-Desktop $desktop
+      return
+    } catch {
+      $sessions = Join-Path $env:CODEX_HOME 'sessions'
+      $hasSession = (Test-Path -LiteralPath $sessions -PathType Container) -and
+        @(Get-ChildItem -LiteralPath $sessions -Recurse -File -Filter '*.jsonl' -ErrorAction SilentlyContinue).Count -gt 0
+      $diagnostics = @(
+        "codexProcesses=$(Get-CodexChildCount $desktop)",
+        "sessionFile=$hasSession",
+        "approvalRequested=$([bool](Test-Path -LiteralPath (Join-Path $data 'codex-approval-requested')))",
+        "approved=$([bool](Test-Path -LiteralPath (Join-Path $data 'codex-approved')))",
+        "cancelRequested=$([bool](Test-Path -LiteralPath (Join-Path $data 'codex-cancel-requested')))",
+        "continued=$([bool](Test-Path -LiteralPath (Join-Path $data 'codex-continue')))"
+      ) -join ', '
+      Write-Output ("Codex approval phase=failed, {0}" -f $diagnostics)
+      throw
+    }
+  }
   if ($CodexOnly) {
     Invoke-Button (Wait-Button $window 'Codex' 30 $true)
     Write-Host 'AgentTerm Codex CLI launcher invoked'
