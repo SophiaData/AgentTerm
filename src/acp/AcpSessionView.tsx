@@ -968,7 +968,7 @@ export default function AcpSessionView({
     [snapshot.pendingPermission, respondingPerm, stopping, session.id],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const perm = snapshot.pendingPermission;
     if (
       !visible ||

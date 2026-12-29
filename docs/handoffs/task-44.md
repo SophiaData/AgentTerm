@@ -2,8 +2,8 @@
 
 - 负责人：DeepSeek Flash 为本轮唯一执行者；主会话负责规划、只读审查与合并，不授权自动合并或发布。
 - 分支与基线：`fix/acp-supervised-approval-20261230`，基线 `main` `c810b6bd99aac798eaf8350e3098cb4e5486a6cb`（PR #224 已合入，PR 质量门 `52573367040` 与主线 Project quality `52575153008` 通过）。
-- 已按 D1 将修改前文件备份到本工作树 `backups/task-44-acp-supervised-before-c810b6b/`；`backups/` 不提交。
-- 修改范围：`src-tauri/src/acp/{model,protocol,state,session,commands,tests}.rs`、`src-tauri/src/sessions/mod.rs`、`src-tauri/src/lib.rs`、`src/acp/{types.ts,AcpSessionView.tsx,AcpSessionView.test.tsx}`、`README.md`、`CHANGELOG.md`、`docs/tasks.md`、`docs/testing.md`、`docs/handoffs/task-44.md`、`docs/task-log/2026-12.md`。
+- 已按 D1 将修改前文件备份到本工作树 `backups/task-44-acp-supervised-before-c810b6b/`，本轮 CI 修复前文件另备份到 `backups/task-44-ci-fix-20261230/`；`backups/` 不提交。
+- 修改范围（`c810b6b..工作树`）：`src-tauri/src/acp/{mod,model,protocol,state,session,commands,process,tests}.rs`、`src-tauri/src/sessions/mod.rs`、`src-tauri/src/daemon_client.rs`、`src-tauri/src/lib.rs`、`crates/agenttermd/src/rpc/{mod,control,tests}.rs`、`src/acp/{types.ts,AcpSessionView.tsx,AcpSessionView.test.tsx,AcpSessionView.stop.test.tsx}`、`README.md`、`CHANGELOG.md`、`docs/tasks.md`、`docs/testing.md`、`docs/handoffs/task-44.md`、`docs/task-log/2026-12.md`。
 - 共享资源：无；不启动本地服务或代理，不操作其它 worktree，不执行生产写入。
 - 验证方式：本机只读源码、编辑、diff 与 Git；所有测试、格式、lint、构建和打包仅在 GitHub Actions 执行；macOS 测试保持暂停。
 
@@ -20,5 +20,6 @@
 
 ## 当前状态
 
-- 已完成后端受校验动作入口、绑定 `tool_call_id` 与待批请求代次的原生长期确认、跨会话与原始 ID 复用竞态防护、daemon 同会话旧审批替换、移动端轮询容错与一次性选项过滤、前端快捷动作/动作语义标注/歧义禁用与回归测试，并同步指定文档。
-- 本机未运行测试、格式、lint、构建或打包；唯一下一步：按精确文件暂存并提交，推送分支后创建 PR，由 GitHub Actions 验证并跟进修复 CI。
+- 已提交并推送 `c8358220239af84f7f9e8f25d56273712f14b95d`，PR #225 独立审查已 PASS；旧提交的 Actions run `52580261840` 中 `changes` 与 `rust-windows` 成功、macOS 保持暂停，`frontend` 以 1/659 失败（658 通过），失败点为 `AcpSessionView.test.tsx > Alt+Y never expands approval for missing kind`。
+- 失败根因是权限条渲染后由被动 `useEffect` 注册窗口级快捷键监听，DOM 已可见但监听尚未提交时 `Alt+Y` 会丢失；本轮已将监听改为 `useLayoutEffect`，使待批请求渲染或切换时监听随提交同步注册，审批校验、提示文案与测试断言保持不变。
+- 本机未运行测试、格式、lint、构建或打包；下一步：提交并推送本轮修复到 PR #225 同一分支，以新提交的 GitHub Actions 结果为准，不合并、不发布。
