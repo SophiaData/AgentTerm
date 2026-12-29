@@ -54,6 +54,11 @@ def main():
              "-extfile", str(extensions)],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
+        subprocess.run(
+            ["openssl", "verify", "-CAfile", str(ca_certificate), "-purpose",
+             "sslserver", "-verify_hostname", "localhost", str(certificate)],
+            check=True, stdout=subprocess.DEVNULL,
+        )
         ports = []
         for _ in range(2):
             with socket.socket() as sock:
@@ -136,15 +141,21 @@ def main():
             assert controller_endpoint != local_endpoint
             secure_endpoint = environment["AGENTTERM_MOBILE_ENDPOINT"]
             context = ssl.create_default_context(cafile=str(ca_certificate))
+            # This probe only connects to daemons it starts on the local runner.
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}),
+                urllib.request.HTTPSHandler(context=context),
+            )
 
             def request(endpoint, path, authorization=None, payload=None, tls=None):
+                assert endpoint.startswith("https://") == (tls is context)
                 headers = {"Content-Type": "application/json"}
                 if authorization is not None:
                     headers["Authorization"] = "Bearer " + authorization
                 data = None if payload is None else json.dumps(payload).encode()
                 req = urllib.request.Request(endpoint + path, data=data, headers=headers)
                 try:
-                    with urllib.request.urlopen(req, context=tls, timeout=5) as response:
+                    with opener.open(req, timeout=5) as response:
                         return response.status, response.read()
                 except urllib.error.HTTPError as error:
                     return error.code, error.read()
