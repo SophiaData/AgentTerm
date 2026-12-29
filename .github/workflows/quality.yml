@@ -166,8 +166,8 @@ jobs:
     # cleanup (ESRCH in process.rs), so run the macOS quality gate for any Rust change.
     # PAUSE_MACOS_QUALITY is temporary. Release verification still requires a successful macOS job.
     if: vars.PAUSE_MACOS_QUALITY != 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true')
-    # Use the available Apple Silicon image while the macOS 15 pool is constrained.
-    runs-on: macos-14
+    # Use the Apple Silicon larger runner while the standard macOS 15 pool is constrained.
+    runs-on: macos-15-xlarge
     timeout-minutes: 35
     steps:
       # actions/checkout v4
