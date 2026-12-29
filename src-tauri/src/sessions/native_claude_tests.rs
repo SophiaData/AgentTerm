@@ -37,6 +37,7 @@ fn verify_claude_resume(interactive: bool) {
             ended_at_ms: None,
             exit_reason: None,
             output_bytes: None,
+            ..Default::default()
         })
         .unwrap();
     let output = if interactive {

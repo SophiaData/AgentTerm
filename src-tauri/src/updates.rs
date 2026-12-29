@@ -1116,6 +1116,7 @@ mod tests {
                     ended_at_ms: Some(2000),
                     exit_reason: Some("应用退出".into()),
                     output_bytes: Some(128),
+                    ..Default::default()
                 }],
             )
             .unwrap()

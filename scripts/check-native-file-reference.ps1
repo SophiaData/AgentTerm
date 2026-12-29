@@ -1,4 +1,4 @@
-param([switch] $DataOnly, [switch] $MinWindowOnly, [switch] $CodexOnly, [switch] $CodexApprovalOnly)
+param([switch] $DataOnly, [switch] $MinWindowOnly, [switch] $CodexOnly, [switch] $CodexApprovalOnly, [switch] $CodexRecoveryOnly)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
@@ -132,6 +132,21 @@ function Wait-Text($window, [string] $text, [int] $seconds = 30) {
     Start-Sleep -Milliseconds 250
   } while ((Get-Date) -lt $deadline)
   throw "UIA text not found: $text"
+}
+
+function Wait-TextContaining($window, [string] $text, [int] $seconds = 30) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  do {
+    $elements = $window.FindAll(
+      [System.Windows.Automation.TreeScope]::Descendants,
+      [System.Windows.Automation.Condition]::TrueCondition
+    )
+    foreach ($element in $elements) {
+      if ($element.Current.Name -and $element.Current.Name.Contains($text)) { return }
+    }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  throw "UIA text containing '$text' not found"
 }
 
 function Invoke-DataButton($window, [string] $name) {
@@ -534,7 +549,7 @@ function Wait-CodexMarker([string] $marker, [int] $seconds = 45) {
   if (Test-Path -LiteralPath (Join-Path $data 'codex-stream-error')) { throw 'Codex closed the local Responses stream before receiving the response' }
 }
 
-function Send-CodexReference($desktop, $window, [string] $marker, [string] $waitMarker = '') {
+function Send-CodexReference($desktop, $window, [string] $marker, [string] $waitMarker = '', [switch] $NoCompletionWait) {
   if (-not $waitMarker) { $waitMarker = $marker }
   Clear-ReferenceNotice $window
   $filename = "$marker.md"
@@ -557,7 +572,9 @@ function Send-CodexReference($desktop, $window, [string] $marker, [string] $wait
   Assert-TerminalFocus $desktop
   New-Item -ItemType File -Path (Join-Path $data "$marker-submit") | Out-Null
   [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-  Wait-CodexMarker $waitMarker
+  if (-not $NoCompletionWait) {
+    Wait-CodexMarker $waitMarker
+  }
 }
 
 function Get-CodexChildCount($desktop) {
@@ -575,6 +592,21 @@ function Get-CodexChildCount($desktop) {
     if ($owned.Contains([int]$row.ProcessId) -and $row.Name -ieq 'codex.exe') { $count++ }
   }
   return $count
+}
+
+function Get-CodexChildIds($desktop) {
+  $rows = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name)
+  $owned = [System.Collections.Generic.HashSet[int]]::new()
+  [void] $owned.Add($desktop.Id)
+  do {
+    $changed = $false
+    foreach ($row in $rows) {
+      if ($owned.Contains([int]$row.ParentProcessId) -and $owned.Add([int]$row.ProcessId)) { $changed = $true }
+    }
+  } while ($changed)
+  return @($rows |
+    Where-Object { $owned.Contains([int]$_.ProcessId) -and $_.Name -ieq 'codex.exe' } |
+    ForEach-Object { [int]$_.ProcessId })
 }
 
 function Get-CodexSessionIds {
@@ -790,7 +822,7 @@ try {
     Close-Desktop $desktop
     return
   }
-  $launcher = if ($CodexOnly -or $CodexApprovalOnly) { 'Codex' } else { 'Claude Code' }
+  $launcher = if ($CodexOnly -or $CodexApprovalOnly -or $CodexRecoveryOnly) { 'Codex' } else { 'Claude Code' }
   try {
     [void] (Wait-Button $window $launcher 45 $true)
   } catch {
@@ -807,7 +839,7 @@ try {
     $window = Wait-DesktopWindow $desktop
     [void] (Wait-Button $window $launcher 45 $true)
   }
-  if (-not ($CodexOnly -or $CodexApprovalOnly)) {
+  if (-not ($CodexOnly -or $CodexApprovalOnly -or $CodexRecoveryOnly)) {
     Test-MinimumWindow $desktop
   }
   if ($MinWindowOnly) {
@@ -839,6 +871,67 @@ try {
       Write-Output ("Codex approval phase=failed, {0}" -f $diagnostics)
       throw
     }
+  }
+  if ($CodexRecoveryOnly) {
+    Invoke-Button (Wait-Button $window 'Codex' 30 $true)
+    Send-CodexReference $desktop $window 'codex-recovery-before' '' -NoCompletionWait
+    $deadline = (Get-Date).AddSeconds(45)
+    while (-not (Test-Path -LiteralPath (Join-Path $data 'recovery-long-active'))) {
+      if ((Get-Date) -ge $deadline) { throw 'Codex did not enter the long-running request' }
+      Start-Sleep -Milliseconds 250
+    }
+    $longStarted = Get-Date
+    while (((Get-Date) - $longStarted).TotalSeconds -lt 12) {
+      if ((Get-CodexChildCount $desktop) -lt 1) {
+        throw 'Codex was marked complete during a long-running request'
+      }
+      Start-Sleep -Milliseconds 250
+    }
+    Write-Output 'Codex desktop phase=long-running-still-active'
+    $oldCodexIds = @(Get-CodexChildIds $desktop)
+    if ($oldCodexIds.Count -lt 1) { throw 'No Codex child process was found before forced termination' }
+    New-Item -ItemType File -Path (Join-Path $data 'recovery-crash-requested') | Out-Null
+    Stop-Process -Id $desktop.Id -Force
+    if (-not $desktop.WaitForExit(10000)) {
+      throw 'AgentTerm desktop did not terminate after forced kill'
+    }
+    $exitDeadline = (Get-Date).AddSeconds(20)
+    do {
+      $remaining = @($oldCodexIds | Where-Object {
+        Get-Process -Id $_ -ErrorAction SilentlyContinue
+      })
+      if ($remaining.Count -eq 0) { break }
+      if ((Get-Date) -ge $exitDeadline) { throw 'Old Codex process remained after desktop termination' }
+      Start-Sleep -Milliseconds 250
+    } while ($true)
+    New-Item -ItemType File -Path (Join-Path $data 'recovery-old-process-exited') | Out-Null
+    $disconnectDeadline = (Get-Date).AddSeconds(20)
+    while (-not (Test-Path -LiteralPath (Join-Path $data 'recovery-disconnected'))) {
+      if ((Get-Date) -ge $disconnectDeadline) { throw 'The long model request stayed connected after termination' }
+      Start-Sleep -Milliseconds 250
+    }
+
+    $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
+    $window = Wait-DesktopWindow $desktop
+    Wait-TextContaining $window '结果待核实' 45
+    [void] (Wait-Button $window '确认接续' 45)
+    Start-Sleep -Seconds 2
+    if ((Test-Path -LiteralPath (Join-Path $data 'recovery-auto-retry')) -or
+        (Test-Path -LiteralPath (Join-Path $data 'recovery-after'))) {
+      throw 'Codex automatically replayed the crashed request before explicit confirmation'
+    }
+    $sessionIds = @(Get-CodexSessionIds)
+    if ($sessionIds.Count -ne 1) { throw "Expected one persisted Codex session, found $($sessionIds.Count)" }
+    $resumeId = [string]$sessionIds[0]
+    New-Item -ItemType File -Path (Join-Path $data 'recovery-explicit-confirm') | Out-Null
+    Invoke-Button (Wait-Button $window '确认接续' 30)
+    [void] (Wait-SessionTabs $window 1)
+    Wait-CodexResumeCommand $desktop $resumeId
+    New-Item -ItemType File -Path (Join-Path $data 'recovery-native-resume') | Out-Null
+    Send-CodexReference $desktop $window 'codex-recovery-after'
+    Write-Output 'Windows installed desktop confirmed one explicit Codex recovery after forced termination'
+    Close-Desktop $desktop
+    return
   }
   if ($CodexOnly) {
     Invoke-Button (Wait-Button $window 'Codex' 30 $true)

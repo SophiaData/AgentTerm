@@ -58,7 +58,7 @@ pub fn is_valid_uuid(value: &str) -> bool {
 
 /// A persisted manual terminal session. Only identity, timestamps and end state
 /// are kept; no output, credentials or environment are stored.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionRecord {
     pub id: String,
@@ -69,10 +69,20 @@ pub struct SessionRecord {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_process_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_process_start_token: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub process_tree_isolated: bool,
     pub started_at_ms: u64,
     pub ended_at_ms: Option<u64>,
     pub exit_reason: Option<String>,
     pub output_bytes: Option<u64>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 pub fn now_ms() -> u64 {
@@ -379,6 +389,21 @@ fn validate_record(record: &SessionRecord) -> Result<(), String> {
     let ended_ok = record
         .ended_at_ms
         .is_none_or(|ended| ended >= record.started_at_ms);
+    let root_identity_ok = record
+        .root_process_id
+        .zip(record.root_process_start_token.as_deref())
+        .is_some_and(|(pid, token)| {
+            pid != 0
+                && !token.is_empty()
+                && token.len() <= 128
+                && token
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        });
+    let process_ok = (record.root_process_id.is_none()
+        && record.root_process_start_token.is_none()
+        && !record.process_tree_isolated)
+        || root_identity_ok;
     if record.id.is_empty()
         || record.id.len() > 256
         || record.tool_id.is_empty()
@@ -396,6 +421,7 @@ fn validate_record(record: &SessionRecord) -> Result<(), String> {
         || !cli_session_ok
         || !reason_ok
         || !ended_ok
+        || !process_ok
     {
         return Err("会话历史记录无效或重复；保留原文件，需核实".to_string());
     }
@@ -448,6 +474,9 @@ mod tests {
             .to_string(),
             title: None,
             cli_session_id: None,
+            root_process_id: None,
+            root_process_start_token: None,
+            process_tree_isolated: false,
             started_at_ms: started,
             ended_at_ms: None,
             exit_reason: None,
@@ -674,11 +703,69 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, "legacy-1");
         assert_eq!(listed[0].title, None);
+        assert_eq!(listed[0].root_process_id, None);
+        assert_eq!(listed[0].root_process_start_token, None);
+        assert!(!listed[0].process_tree_isolated);
 
         history.record_rename("legacy-1", "旧记录改名").unwrap();
         let after = history.list().unwrap();
         assert_eq!(after[0].title.as_deref(), Some("旧记录改名"));
         assert_eq!(after[0].cli_session_id, None);
+    }
+
+    #[test]
+    fn process_evidence_roundtrips_across_reopen() {
+        let path = temp_store("process-evidence");
+        let history = SessionHistory::configure(path.clone()).unwrap();
+        let mut record = record("s-process", 10);
+        record.root_process_id = Some(4242);
+        record.root_process_start_token = Some("start-token_123".to_string());
+        record.process_tree_isolated = true;
+        history.record_start(record).unwrap();
+
+        let listed = SessionHistory::configure(path).unwrap().list().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].root_process_id, Some(4242));
+        assert_eq!(
+            listed[0].root_process_start_token.as_deref(),
+            Some("start-token_123")
+        );
+        assert!(listed[0].process_tree_isolated);
+    }
+
+    #[test]
+    fn incomplete_process_evidence_is_rejected() {
+        let path = temp_store("incomplete-process-evidence");
+        let history = SessionHistory::configure(path).unwrap();
+        let cases = [
+            SessionRecord { root_process_id: Some(42), ..record("pid-only", 10) },
+            SessionRecord {
+                root_process_start_token: Some("start-token".to_string()),
+                ..record("token-only", 20)
+            },
+            SessionRecord { process_tree_isolated: true, ..record("isolation-only", 30) },
+            SessionRecord {
+                root_process_id: Some(0),
+                root_process_start_token: Some("start-token".to_string()),
+                process_tree_isolated: true,
+                ..record("zero-pid", 40)
+            },
+            SessionRecord {
+                root_process_id: Some(42),
+                root_process_start_token: Some("bad token".to_string()),
+                process_tree_isolated: true,
+                ..record("invalid-token", 50)
+            },
+        ];
+        for invalid in cases {
+            let id = invalid.id.clone();
+            let error = history.record_start(invalid).unwrap_err();
+            assert!(
+                error.contains("记录无效"),
+                "expected invalid record for {id}, got: {error}"
+            );
+        }
+        assert!(history.list().unwrap().is_empty());
     }
 
     #[test]

@@ -33,7 +33,7 @@ export function historyStatusText(record: SessionHistoryRecord): string {
   if (record.endedAtMs !== null) {
     return record.exitReason ? `已结束 · ${record.exitReason}` : "已结束";
   }
-  return "上次未正常退出";
+  return "结果待核实";
 }
 
 export function formatSessionTime(timestampMs: number): string {

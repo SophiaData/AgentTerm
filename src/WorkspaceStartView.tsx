@@ -224,6 +224,10 @@ export default function WorkspaceStartView({
                     const registeredTool = tools.find(
                       (item) => item.id === record.toolId,
                     );
+                    const missingCliSessionId = !record.cliSessionId?.trim();
+                    const unconfirmedRecovery =
+                      record.endedAtMs === null &&
+                      record.recoveryAllowed !== true;
                     const reasonTitle = reopenTool
                       ? displayPath(record.projectPath)
                       : registeredTool
@@ -248,7 +252,13 @@ export default function WorkspaceStartView({
                         </div>
                         <div className="workspace-history-actions">
                           {[
-                            { label: "接续对话", resume: true },
+                            {
+                              label:
+                                record.endedAtMs === null
+                                  ? "确认接续"
+                                  : "接续对话",
+                              resume: true,
+                            },
                             { label: "再次打开", resume: false },
                           ].map(({ label, resume }) => (
                             <button
@@ -259,12 +269,18 @@ export default function WorkspaceStartView({
                                 launcherBusy ||
                                 toolsLoading ||
                                 !reopenTool ||
-                                (resume && !record.cliSessionId?.trim())
+                                (resume &&
+                                  (missingCliSessionId ||
+                                    unconfirmedRecovery))
                               }
                               title={
-                                resume && !record.cliSessionId?.trim()
-                                  ? "该会话未记录可恢复标识，可使用右侧「再次打开」"
-                                  : reasonTitle
+                                resume && record.recoveryReason
+                                  ? record.recoveryReason
+                                  : resume && missingCliSessionId
+                                    ? "该会话未记录可恢复标识，可使用右侧「再次打开」"
+                                    : resume && unconfirmedRecovery
+                                      ? "尚未核实旧进程已退出，暂不允许接续"
+                                      : reasonTitle
                               }
                               onClick={() => {
                                 if (!reopenTool) return;
@@ -280,7 +296,9 @@ export default function WorkspaceStartView({
                   })}
                 </ul>
                 <p className="workspace-history-note">
-                  历史记录只保存项目位置、时间与结束状态；再次打开会按原项目与工具新开终端。
+                  {recentHistory.some((record) => record.endedAtMs === null)
+                    ? "「结果待核实」表示上次未正常结束；仅在旧进程已退出、无同会话运行且后端确认可恢复时才能确认接续，失败仍保留待核实，不会自动重试。"
+                    : "历史记录只保存项目位置、时间与结束状态；再次打开会按原项目与工具新开终端。"}
                 </p>
               </>
             ) : null}

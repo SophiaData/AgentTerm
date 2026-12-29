@@ -785,4 +785,35 @@ describe("independent CLI sessions", () => {
       mode: "terminal",
     });
   });
+
+  it("does not create a tab when explicit recovery fails", async () => {
+    const { store, invoke } = fixture();
+    invoke.mockRejectedValueOnce(new Error("旧进程身份无法核实"));
+
+    await expect(
+      store.start(project, tool, {
+        resume: true,
+        cliSessionId: "01234567-89ab-4cde-8123-456789abcdef",
+      }),
+    ).resolves.toBeNull();
+
+    expect(
+      invoke.mock.calls.filter(([command]) => command === "start_session"),
+    ).toHaveLength(1);
+    expect(store.getSnapshot()).toMatchObject({
+      sessions: [],
+      activeId: null,
+      paneIds: [],
+      starting: false,
+      startError: "无法启动会话：旧进程身份无法核实",
+    });
+
+    await expect(
+      store.start(project, tool, {
+        resume: true,
+        cliSessionId: "01234567-89ab-4cde-8123-456789abcdef",
+      }),
+    ).resolves.not.toBeNull();
+    expect(store.getSnapshot().sessions).toHaveLength(1);
+  });
 });

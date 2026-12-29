@@ -307,9 +307,11 @@ SessionWorkspace始终在同一父节点按sessionId挂载全部SessionPanel，�
 
 ### 手动会话历史与再次打开（2026-11-21）
 
-手动终端会话的启动与结束（自然退出、显式停止、应用退出清理）由 `session_history.rs` 写入 OS `local_data_dir()` 下的 `agentterm-session-history.json`，采用伴随 `.lock` 文件锁、短竞争重试与 SHA-256 校验追加事件（schema=2、2 MiB软上限、最近50条读取窗口）；接近上限时归档旧日志并安装最近50条有效记录的快照。损坏、缺锁或截断尾部仍失败关闭且保留原文件。历史记录仅存会话 ID、工具 ID/名称、规范项目路径、起止时间戳、退出原因与可选输出字节数，不存屏幕内容、环境变量或凭据。
+手动终端会话的启动与结束（自然退出、显式停止、应用退出清理）由 `session_history.rs` 写入 OS `local_data_dir()` 下的 `agentterm-session-history.json`，采用伴随 `.lock` 文件锁、短竞争重试与 SHA-256 校验追加事件（schema=2、4 MiB 软上限、最近 200 条读取窗口）；接近上限时归档旧日志并安装最近 200 条有效记录的快照。损坏、缺锁或截断尾部仍失败关闭且保留原文件。历史记录仅存会话 ID、工具 ID/名称、规范项目路径、起止时间戳、退出原因、可选输出字节数，以及 Windows 直接 PTY 的根进程 PID、启动 token 与 Job 隔离证明，不存屏幕内容、环境变量或凭据。
 
-历史写入失败只打印标准错误而不中断或丢失正在运行的 CLI；前端 `useSessionHistory` 经 `session_history` 命令在新建页显示最近 5 条未存活会话，读取失败保持可见并提供重新读取入口，工具缺失或未安装时禁用“再次打开”并说明原因。点击“再次打开”会按原项目与原工具调用 `start_session` 启动全新终端进程；明确标注不恢复原进程内存、滚动缓存或 CLI 内部上下文。该机制独立于 `task_ledger` 与 `task_document`，不占用单主任务槽，也不表示已支持外部终端接管或 CLI 原生 `resume` 协议。
+历史写入失败只打印标准错误而不中断或丢失正在运行的 CLI；前端 `useSessionHistory` 经 `session_history` 命令在新建页显示最近 20 条未存活会话，可展开更多；读取失败保持可见并提供重新读取入口，工具缺失或未安装时禁用“再次打开”并说明原因。点击“再次打开”会按原项目与原工具调用 `start_session` 启动全新终端进程；明确标注不恢复原进程内存、滚动缓存或 CLI 内部上下文。
+
+`session_history` 为每条历史记录返回后端计算的 `recoveryAllowed` 与 `recoveryReason`。正常结束记录沿用明确 `cliSessionId` 续接；异常未结束记录必须同时满足合法 CLI 会话 ID、无同工具同 CLI 的活跃会话、Windows Kill-on-Close Job 隔离证明、旧根进程 PID/启动 token 可核实为 `Exited` 或 `Reused`，才允许用户点击「确认接续」。非 Windows 无法证明旧进程退出时继续阻断，前端在字段缺失时也按拒绝处理；`reserve_start` 与启动入口会再次核验同一门禁。启动失败保留原「结果待核实」记录，只有显式续接成功启动新 PTY 后才把原记录写为「已确认续接」。强制终止后不自动续接或自动重发原请求。该机制独立于 `task_ledger` 与 `task_document`，不占用单主任务槽，也不接管外部终端。
 
 ### Windows Codex 启动与终端乱码修复（2026-11-21）
 

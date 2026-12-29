@@ -23,6 +23,8 @@ export type SessionHistoryRecord = {
   endedAtMs: number | null;
   exitReason: string | null;
   outputBytes: number | null;
+  recoveryAllowed?: boolean;
+  recoveryReason?: string | null;
 };
 
 export function sessionTitle(session: SessionInfo): string {

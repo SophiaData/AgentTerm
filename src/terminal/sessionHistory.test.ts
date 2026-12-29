@@ -46,7 +46,7 @@ describe("session history helpers", () => {
   });
 
   it("distinguishes exited sessions from unclosed crashes", () => {
-    expect(historyStatusText(makeRecord())).toBe("上次未正常退出");
+    expect(historyStatusText(makeRecord())).toBe("结果待核实");
     expect(
       historyStatusText(makeRecord({ endedAtMs: 1_763_650_100_000 })),
     ).toBe("已结束");
