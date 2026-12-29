@@ -1,6 +1,6 @@
 use super::{
     BoardService, BotCommsQuery, WorkerKey, WorkerRole, WorkflowDispatch, WorkflowRunStatus,
-    add_approval, handle_with_board, new_state,
+    add_approval, handle_with_board, new_state, sync_approval,
 };
 use agentterm_core::model::{ApprovalOption, ApprovalRequest, SessionSnapshot, SessionState};
 use agentterm_core::protocol::{self, RpcRequest, RpcResponse};
@@ -3411,6 +3411,190 @@ fn mobile_permission_response_updates_the_same_session_state() {
         state.lock().unwrap().sessions[0].state,
         SessionState::Running
     );
+}
+
+#[test]
+fn syncing_permission_replaces_old_session_pending_without_losing_current_response() {
+    let state = new_state();
+    state.lock().unwrap().sessions.push(SessionSnapshot {
+        id: "s1".into(),
+        project_id: None,
+        tool_id: "dsh".into(),
+        title: None,
+        state: SessionState::WaitingApproval,
+        revision: 3,
+    });
+    let approval = |request_id: &str, revision: u64| ApprovalRequest {
+        request_id: request_id.into(),
+        session_id: "s1".into(),
+        prompt: "确认".into(),
+        options: vec![ApprovalOption {
+            id: "allow".into(),
+            label: "允许".into(),
+        }],
+        revision,
+    };
+
+    sync_approval(&state, approval("old", 5)).unwrap();
+    let response = handle_with_board(
+        RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: "r-old".into(),
+            method: "acp/permissionRespond".into(),
+            params: serde_json::json!({
+                "sessionId": "s1",
+                "requestId": "old",
+                "optionId": "allow",
+                "expectedRevision": 5
+            }),
+        },
+        &state,
+        None,
+        "daemon-test",
+    );
+    assert!(response.error.is_none());
+    sync_approval(&state, approval("new", 7)).unwrap();
+    {
+        let guard = state.lock().unwrap();
+        assert_eq!(guard.approvals.len(), 1);
+        assert!(guard.approvals.contains_key("new"));
+        assert_eq!(guard.approval_responses.len(), 1);
+        assert_eq!(guard.approval_responses[0].request_id, "old");
+    }
+    sync_approval(&state, approval("old", 5)).unwrap();
+    assert!(state.lock().unwrap().approvals.contains_key("new"));
+
+    let response = handle_with_board(
+        RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: "r2".into(),
+            method: "acp/permissionRespond".into(),
+            params: serde_json::json!({
+                "sessionId": "s1",
+                "requestId": "new",
+                "optionId": "allow",
+                "expectedRevision": 7
+            }),
+        },
+        &state,
+        None,
+        "daemon-test",
+    );
+    assert!(response.error.is_none());
+    sync_approval(&state, approval("old", 5)).unwrap();
+    sync_approval(&state, approval("new", 7)).unwrap();
+    let guard = state.lock().unwrap();
+    assert!(guard.approvals.is_empty());
+    assert_eq!(guard.approval_responses.len(), 2);
+    assert_eq!(guard.approval_responses[0].request_id, "old");
+    assert_eq!(guard.approval_responses[1].request_id, "new");
+    drop(guard);
+
+    let drained = handle_with_board(
+        RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: "drain".into(),
+            method: "acp/drainPermissionResponses".into(),
+            params: serde_json::json!({ "sessionId": "s1" }),
+        },
+        &state,
+        None,
+        "daemon-test",
+    );
+    assert!(drained.error.is_none());
+    let result = drained.result.unwrap();
+    assert_eq!(result["kind"], "ApprovalResponses");
+    assert_eq!(result["value"].as_array().unwrap().len(), 2);
+    assert_eq!(result["value"][0]["requestId"], "old");
+    assert_eq!(result["value"][1]["requestId"], "new");
+    assert!(state.lock().unwrap().approval_responses.is_empty());
+}
+
+#[test]
+fn permission_request_id_cannot_be_rebound_across_sessions() {
+    let state = new_state();
+    for session_id in ["s1", "s2"] {
+        state.lock().unwrap().sessions.push(SessionSnapshot {
+            id: session_id.into(),
+            project_id: None,
+            tool_id: "dsh".into(),
+            title: None,
+            state: SessionState::WaitingApproval,
+            revision: 1,
+        });
+    }
+    let approval = |session_id: &str| ApprovalRequest {
+        request_id: "shared-id".into(),
+        session_id: session_id.into(),
+        prompt: "确认".into(),
+        options: vec![ApprovalOption {
+            id: "allow".into(),
+            label: "允许".into(),
+        }],
+        revision: 1,
+    };
+    sync_approval(&state, approval("s1")).unwrap();
+    let error = sync_approval(&state, approval("s2")).unwrap_err();
+    assert_eq!(error.code, "CONFLICT");
+    let guard = state.lock().unwrap();
+    assert_eq!(guard.approvals.len(), 1);
+    assert_eq!(guard.approvals["shared-id"].session_id, "s1");
+}
+
+#[test]
+fn stale_permission_clear_cannot_remove_newer_approval() {
+    let state = new_state();
+    state.lock().unwrap().sessions.push(SessionSnapshot {
+        id: "s1".into(),
+        project_id: None,
+        tool_id: "dsh".into(),
+        title: None,
+        state: SessionState::WaitingApproval,
+        revision: 1,
+    });
+    sync_approval(
+        &state,
+        ApprovalRequest {
+            request_id: "current".into(),
+            session_id: "s1".into(),
+            prompt: "确认".into(),
+            options: vec![ApprovalOption {
+                id: "allow".into(),
+                label: "允许".into(),
+            }],
+            revision: 7,
+        },
+    )
+    .unwrap();
+    let response = handle_with_board(
+        RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: "clear-stale".into(),
+            method: "acp/permissionClear".into(),
+            params: serde_json::json!({ "sessionId": "s1", "revision": 6 }),
+        },
+        &state,
+        None,
+        "daemon-test",
+    );
+    assert!(response.error.is_none());
+    let guard = state.lock().unwrap();
+    assert!(guard.approvals.contains_key("current"));
+    drop(guard);
+
+    let response = handle_with_board(
+        RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: "clear-current".into(),
+            method: "acp/permissionClear".into(),
+            params: serde_json::json!({ "sessionId": "s1", "revision": 8 }),
+        },
+        &state,
+        None,
+        "daemon-test",
+    );
+    assert!(response.error.is_none());
+    assert!(state.lock().unwrap().approvals.is_empty());
 }
 
 #[test]

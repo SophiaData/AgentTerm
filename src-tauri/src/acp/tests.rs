@@ -113,6 +113,26 @@ fn permission_state(options: serde_json::Value) -> PermissionStateFixture {
     (state, AcpWriter::from_channel(tx), rx)
 }
 
+fn pending_permission_id(state: &AcpState) -> String {
+    state
+        .snapshot
+        .pending_permission
+        .as_ref()
+        .expect("pending permission")
+        .request_id
+        .clone()
+}
+
+fn queued_permission_id(state: &AcpState, index: usize) -> String {
+    state
+        .queued_permissions
+        .get(index)
+        .expect("queued permission")
+        .0
+        .request_id
+        .clone()
+}
+
 #[test]
 fn disconnected_writer_exposes_failed_setup_in_the_emitted_snapshot() {
     let mut state = AcpState::new("dsh", "/project", None, None);
@@ -166,9 +186,11 @@ fn cancellation_is_bound_to_the_active_turn_and_survives_snapshot_reload() {
     assert_eq!(serialized["busy"], true);
 
     apply_server_message(&mut state, &permission_request(json!(20)));
+    let permission_id = pending_permission_id(&state);
+    assert_ne!(permission_id, "20");
     assert!(
         state
-            .respond_permission(&writer, "20", Some("allow"))
+            .respond_permission(&writer, &permission_id, Some("allow"))
             .is_err()
     );
     assert!(rx.try_recv().is_err());
@@ -210,51 +232,45 @@ fn permissions_are_answered_in_order_and_failed_send_is_retryable() {
     let mut state = AcpState::new("dsh", "/project", None, None);
     apply_server_message(&mut state, &permission_request(json!(42)));
     apply_server_message(&mut state, &permission_request(json!("second")));
+    let first_id = pending_permission_id(&state);
+    let second_id = queued_permission_id(&state, 0);
+    assert_ne!(first_id, "42");
+    assert_ne!(second_id, "second");
+    assert_ne!(first_id, second_id);
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let writer = AcpWriter::from_channel(tx);
     // A full writer queue must retain the first request and its options.
     writer.send_json(&json!({"occupied":true})).unwrap();
     assert!(
         state
-            .respond_permission(&writer, "42", Some("allow"))
+            .respond_permission(&writer, &first_id, Some("allow"))
             .is_err()
     );
-    assert_eq!(
-        state
-            .snapshot
-            .pending_permission
-            .as_ref()
-            .unwrap()
-            .request_id,
-        "42"
-    );
+    assert_eq!(pending_permission_id(&state), first_id);
     rx.recv().unwrap();
     assert!(
         state
-            .respond_permission(&writer, "second", Some("allow"))
+            .respond_permission(&writer, &second_id, Some("allow"))
             .is_err()
     );
     assert!(
         state
-            .respond_permission(&writer, "42", Some("invented"))
+            .respond_permission(&writer, "42", Some("allow"))
+            .is_err()
+    );
+    assert!(
+        state
+            .respond_permission(&writer, &first_id, Some("invented"))
             .is_err()
     );
     state
-        .respond_permission(&writer, "42", Some("allow"))
+        .respond_permission(&writer, &first_id, Some("allow"))
         .unwrap();
     let response: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
     assert_eq!(response["id"], 42);
     assert_eq!(response["result"]["outcome"]["optionId"], "allow");
-    assert_eq!(
-        state
-            .snapshot
-            .pending_permission
-            .as_ref()
-            .unwrap()
-            .request_id,
-        "second"
-    );
-    state.respond_permission(&writer, "second", None).unwrap();
+    assert_eq!(pending_permission_id(&state), second_id);
+    state.respond_permission(&writer, &second_id, None).unwrap();
     let response: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
     assert_eq!(response["id"], "second");
     assert_eq!(response["result"]["outcome"]["outcome"], "cancelled");
@@ -292,15 +308,8 @@ fn permission_requests_must_match_the_bound_cli_session_before_queueing() {
         ),
     );
     assert!(legacy.outgoing.is_empty());
-    assert_eq!(
-        state
-            .snapshot
-            .pending_permission
-            .as_ref()
-            .unwrap()
-            .request_id,
-        "51"
-    );
+    let legacy_id = pending_permission_id(&state);
+    assert_ne!(legacy_id, "51");
 
     let matching = apply_server_message(
         &mut state,
@@ -316,6 +325,9 @@ fn permission_requests_must_match_the_bound_cli_session_before_queueing() {
     );
     assert!(matching.outgoing.is_empty());
     assert_eq!(state.queued_permissions.len(), 1);
+    let matching_id = queued_permission_id(&state, 0);
+    assert_ne!(matching_id, "52");
+    assert_ne!(matching_id, legacy_id);
 
     let mismatch_while_queued = apply_server_message(
         &mut state,
@@ -342,10 +354,12 @@ fn shortcut_approval_selects_only_one_explicit_allow_once_option() {
         {"optionId": "reject-always", "name": "拒绝一次", "kind": "reject_always"},
         {"optionId": "reject-once", "name": "拒绝", "kind": "reject_once"}
     ]));
+    let request_id = pending_permission_id(&state);
     state
-        .respond_permission_action(&writer, "1", AcpPermissionAction::AllowOnce)
+        .respond_permission_action(&writer, &request_id, AcpPermissionAction::AllowOnce)
         .unwrap();
     let response: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
+    assert_eq!(response["id"], 1);
     assert_eq!(response["result"]["outcome"]["outcome"], "selected");
     assert_eq!(response["result"]["outcome"]["optionId"], "allow-once");
 
@@ -353,10 +367,12 @@ fn shortcut_approval_selects_only_one_explicit_allow_once_option() {
         {"optionId": "reject-always-first", "name": "拒绝一次", "kind": "reject_always"},
         {"optionId": "reject-once", "name": "拒绝", "kind": "reject_once"}
     ]));
+    let request_id = pending_permission_id(&state);
     state
-        .respond_permission_action(&writer, "1", AcpPermissionAction::RejectOnce)
+        .respond_permission_action(&writer, &request_id, AcpPermissionAction::RejectOnce)
         .unwrap();
     let response: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
+    assert_eq!(response["id"], 1);
     assert_eq!(response["result"]["outcome"]["outcome"], "selected");
     assert_eq!(response["result"]["outcome"]["optionId"], "reject-once");
 }
@@ -379,9 +395,10 @@ fn shortcut_approval_rejects_missing_unknown_empty_and_ambiguous_options() {
     ];
     for options in cases {
         let (mut state, writer, rx) = permission_state(options);
+        let request_id = pending_permission_id(&state);
         assert!(
             state
-                .respond_permission_action(&writer, "1", AcpPermissionAction::AllowOnce)
+                .respond_permission_action(&writer, &request_id, AcpPermissionAction::AllowOnce)
                 .is_err()
         );
         assert!(rx.try_recv().is_err());
@@ -407,8 +424,9 @@ fn shortcut_rejection_falls_back_to_cancel_without_permanent_rejection() {
     ];
     for options in cases {
         let (mut state, writer, rx) = permission_state(options);
+        let request_id = pending_permission_id(&state);
         state
-            .respond_permission_action(&writer, "1", AcpPermissionAction::RejectOnce)
+            .respond_permission_action(&writer, &request_id, AcpPermissionAction::RejectOnce)
             .unwrap();
         let response: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
         assert_eq!(response["result"]["outcome"]["outcome"], "cancelled");
@@ -421,8 +439,9 @@ fn explicit_cancel_action_clears_the_current_permission_request() {
     let (mut state, writer, rx) = permission_state(json!([
         {"optionId": "allow-always", "name": "允许一次", "kind": "allow_always"}
     ]));
+    let request_id = pending_permission_id(&state);
     state
-        .respond_permission_action(&writer, "1", AcpPermissionAction::Cancel)
+        .respond_permission_action(&writer, &request_id, AcpPermissionAction::Cancel)
         .unwrap();
     let response: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
     assert_eq!(response["result"]["outcome"]["outcome"], "cancelled");
@@ -454,9 +473,10 @@ fn manual_permission_options_require_explicit_standard_kind_and_unique_ids() {
     ];
     for (options, selected) in cases {
         let (mut state, writer, rx) = permission_state(options);
+        let request_id = pending_permission_id(&state);
         assert!(
             state
-                .respond_permission(&writer, "1", Some(selected))
+                .respond_permission(&writer, &request_id, Some(selected))
                 .is_err()
         );
         assert!(rx.try_recv().is_err());
@@ -469,33 +489,100 @@ fn manual_one_time_selection_uses_structured_kind_instead_of_display_name() {
     let (mut state, writer, rx) = permission_state(json!([
         {"optionId": "allow-once", "name": "拒绝", "kind": "allow_once"}
     ]));
+    let request_id = pending_permission_id(&state);
     state
-        .respond_permission(&writer, "1", Some("allow-once"))
+        .respond_permission(&writer, &request_id, Some("allow-once"))
         .unwrap();
     let response: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
     assert_eq!(response["result"]["outcome"]["optionId"], "allow-once");
 }
 
 #[test]
-fn duplicate_normalized_permission_request_ids_do_not_enter_the_queue() {
+fn duplicate_raw_permission_request_ids_do_not_enter_the_queue() {
     let mut state = AcpState::new("dsh", "/project", None, None);
     assert!(
         apply_server_message(&mut state, &permission_request(json!(42)))
             .outgoing
             .is_empty()
     );
-    let duplicate = apply_server_message(&mut state, &permission_request(json!("42")));
-    assert_eq!(duplicate.outgoing, vec![permission_cancelled(json!("42"))]);
-    assert_eq!(
-        state
-            .snapshot
-            .pending_permission
-            .as_ref()
-            .unwrap()
-            .request_id,
-        "42"
-    );
+    let request_id = pending_permission_id(&state);
+    let duplicate = apply_server_message(&mut state, &permission_request(json!(42)));
+    assert_eq!(duplicate.outgoing, vec![permission_cancelled(json!(42))]);
+    assert_eq!(pending_permission_id(&state), request_id);
     assert!(state.queued_permissions.is_empty());
+}
+
+#[test]
+fn permission_request_ids_are_opaque_stable_and_independent_of_raw_json_types() {
+    let mut state = AcpState::new("dsh", "/project", None, None);
+    apply_server_message(&mut state, &permission_request(json!(42)));
+    let first_id = pending_permission_id(&state);
+    assert_ne!(first_id, "42");
+    assert!(crate::session_history::is_valid_uuid(&first_id));
+
+    apply_server_message(
+        &mut state,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {"update": {"sessionUpdate": "usage_update", "used": 1, "size": 2}}
+        }),
+    );
+    assert_eq!(pending_permission_id(&state), first_id);
+
+    let typed = apply_server_message(&mut state, &permission_request(json!("42")));
+    assert!(typed.outgoing.is_empty());
+    assert_eq!(state.queued_permissions.len(), 1);
+    let second_id = queued_permission_id(&state, 0);
+    assert!(crate::session_history::is_valid_uuid(&second_id));
+    assert_ne!(second_id, first_id);
+    assert_ne!(second_id, "42");
+
+    let (tx, rx) = std::sync::mpsc::sync_channel(4);
+    let writer = AcpWriter::from_channel(tx);
+    state.respond_permission(&writer, &first_id, None).unwrap();
+    let first: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
+    assert_eq!(first["id"], 42);
+    assert_eq!(pending_permission_id(&state), second_id);
+    state.respond_permission(&writer, &second_id, None).unwrap();
+    let second: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
+    assert_eq!(second["id"], "42");
+}
+
+#[test]
+fn stale_response_for_reused_raw_id_cannot_approve_new_request() {
+    let mut state = AcpState::new("dsh", "/project", None, None);
+    apply_server_message(&mut state, &permission_request(json!(7)));
+    let old_request_id = pending_permission_id(&state);
+    let (tx, rx) = std::sync::mpsc::sync_channel(4);
+    let writer = AcpWriter::from_channel(tx);
+
+    // Old response is still logically queued while the desktop answers locally.
+    state
+        .respond_permission(&writer, &old_request_id, None)
+        .unwrap();
+    let old_response: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
+    assert_eq!(old_response["id"], 7);
+
+    apply_server_message(&mut state, &permission_request(json!(7)));
+    let new_request_id = pending_permission_id(&state);
+    assert_ne!(new_request_id, old_request_id);
+    assert_ne!(new_request_id, "7");
+
+    assert!(
+        state
+            .respond_permission(&writer, &old_request_id, Some("allow"))
+            .is_err()
+    );
+    assert!(rx.try_recv().is_err());
+    assert_eq!(pending_permission_id(&state), new_request_id);
+
+    state
+        .respond_permission(&writer, &new_request_id, Some("allow"))
+        .unwrap();
+    let new_response: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
+    assert_eq!(new_response["id"], 7);
+    assert_eq!(new_response["result"]["outcome"]["optionId"], "allow");
 }
 
 #[test]
@@ -505,20 +592,14 @@ fn pending_permission_generation_advances_for_each_foreground_request() {
     assert_eq!(state.permission_generation, 1);
     apply_server_message(&mut state, &permission_request(json!(2)));
     assert_eq!(state.permission_generation, 1);
+    let first_id = pending_permission_id(&state);
+    let second_id = queued_permission_id(&state, 0);
 
     let (tx, rx) = std::sync::mpsc::sync_channel(4);
     let writer = AcpWriter::from_channel(tx);
-    state.respond_permission(&writer, "1", None).unwrap();
+    state.respond_permission(&writer, &first_id, None).unwrap();
     rx.recv().unwrap();
-    assert_eq!(
-        state
-            .snapshot
-            .pending_permission
-            .as_ref()
-            .unwrap()
-            .request_id,
-        "2"
-    );
+    assert_eq!(pending_permission_id(&state), second_id);
     assert_eq!(state.permission_generation, 2);
 }
 
@@ -602,7 +683,10 @@ fn long_lived_permission_requires_native_confirmation_and_matching_request() {
         .tool_call_id = Some("call-long".to_string());
     let (tx, rx) = std::sync::mpsc::sync_channel(4);
     let writer = AcpWriter::from_channel(tx);
-    let details = state.permission_details("1", Some("allow-always")).unwrap();
+    let request_id = pending_permission_id(&state);
+    let details = state
+        .permission_details(&request_id, Some("allow-always"))
+        .unwrap();
     assert_eq!(details.action, AcpPermissionAction::AllowAlways);
     assert_eq!(details.project_path, "/project");
     assert_eq!(details.permission_generation, 1);
@@ -625,12 +709,12 @@ fn long_lived_permission_requires_native_confirmation_and_matching_request() {
 
     assert!(
         state
-            .respond_permission(&writer, "1", Some("allow-always"))
+            .respond_permission(&writer, &request_id, Some("allow-always"))
             .is_err()
     );
     assert!(
         state
-            .respond_permission_action(&writer, "1", AcpPermissionAction::AllowAlways)
+            .respond_permission_action(&writer, &request_id, AcpPermissionAction::AllowAlways)
             .is_err()
     );
     assert!(rx.try_recv().is_err());
@@ -639,21 +723,21 @@ fn long_lived_permission_requires_native_confirmation_and_matching_request() {
     stale.title = "另一个请求".to_string();
     assert!(
         state
-            .confirm_permission(&writer, "1", "allow-always", &stale)
+            .confirm_permission(&writer, &request_id, "allow-always", &stale)
             .is_err()
     );
     assert!(
         state
-            .confirm_permission(&writer, "1", "", &details)
+            .confirm_permission(&writer, &request_id, "", &details)
             .is_err()
     );
     assert!(
         state
-            .confirm_permission(&writer, "1", "reject-always", &details)
+            .confirm_permission(&writer, &request_id, "reject-always", &details)
             .is_err()
     );
     assert_eq!(
-        state.permission_details("1", None).unwrap().action,
+        state.permission_details(&request_id, None).unwrap().action,
         AcpPermissionAction::Cancel
     );
     assert!(rx.try_recv().is_err());
@@ -666,7 +750,7 @@ fn long_lived_permission_requires_native_confirmation_and_matching_request() {
         .tool_call_id = Some("call-other".to_string());
     assert!(
         state
-            .confirm_permission(&writer, "1", "allow-always", &details)
+            .confirm_permission(&writer, &request_id, "allow-always", &details)
             .is_err()
     );
     state
@@ -678,9 +762,10 @@ fn long_lived_permission_requires_native_confirmation_and_matching_request() {
     assert!(rx.try_recv().is_err());
 
     state
-        .confirm_permission(&writer, "1", "allow-always", &details)
+        .confirm_permission(&writer, &request_id, "allow-always", &details)
         .unwrap();
     let response: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
+    assert_eq!(response["id"], 1);
     assert_eq!(response["result"]["outcome"]["optionId"], "allow-always");
 
     apply_server_message(
@@ -695,14 +780,15 @@ fn long_lived_permission_requires_native_confirmation_and_matching_request() {
         .tool_call_id = Some("call-long".to_string());
     assert!(
         state
-            .confirm_permission(&writer, "1", "allow-always", &details)
+            .confirm_permission(&writer, &request_id, "allow-always", &details)
             .is_err()
     );
     assert!(rx.try_recv().is_err());
 
     let (mut state, writer, rx) = permission_state(options);
+    let request_id = pending_permission_id(&state);
     let reject_details = state
-        .permission_details("1", Some("reject-always"))
+        .permission_details(&request_id, Some("reject-always"))
         .unwrap();
     let (_, reject_message, reject_label) =
         super::commands::permanent_permission_dialog_text("app-session-1", &reject_details)
@@ -711,9 +797,10 @@ fn long_lived_permission_requires_native_confirmation_and_matching_request() {
     assert!(reject_message.contains("选项文案：允许"));
     assert!(reject_message.contains("权限类型：持续拒绝"));
     state
-        .confirm_permission(&writer, "1", "reject-always", &reject_details)
+        .confirm_permission(&writer, &request_id, "reject-always", &reject_details)
         .unwrap();
     let response: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
+    assert_eq!(response["id"], 1);
     assert_eq!(response["result"]["outcome"]["optionId"], "reject-always");
 }
 
@@ -721,26 +808,19 @@ fn long_lived_permission_requires_native_confirmation_and_matching_request() {
 fn verified_shortcut_action_keeps_request_retryable_on_write_failure() {
     let mut state = AcpState::new("dsh", "/project", None, None);
     apply_server_message(&mut state, &permission_request(json!(42)));
+    let request_id = pending_permission_id(&state);
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let writer = AcpWriter::from_channel(tx);
     writer.send_json(&json!({"occupied": true})).unwrap();
     assert!(
         state
-            .respond_permission_action(&writer, "42", AcpPermissionAction::AllowOnce)
+            .respond_permission_action(&writer, &request_id, AcpPermissionAction::AllowOnce)
             .is_err()
     );
-    assert_eq!(
-        state
-            .snapshot
-            .pending_permission
-            .as_ref()
-            .unwrap()
-            .request_id,
-        "42"
-    );
+    assert_eq!(pending_permission_id(&state), request_id);
     rx.recv().unwrap();
     state
-        .respond_permission_action(&writer, "42", AcpPermissionAction::AllowOnce)
+        .respond_permission_action(&writer, &request_id, AcpPermissionAction::AllowOnce)
         .unwrap();
     let response: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
     assert_eq!(response["id"], 42);
@@ -759,15 +839,7 @@ fn permission_overflow_and_finished_turn_get_explicit_cancellations() {
     }
     let overflow = apply_server_message(&mut state, &permission_request(json!(1000)));
     assert_eq!(overflow.outgoing, vec![permission_cancelled(json!(1000))]);
-    assert_eq!(
-        state
-            .snapshot
-            .pending_permission
-            .as_ref()
-            .unwrap()
-            .request_id,
-        "0"
-    );
+    assert_ne!(pending_permission_id(&state), "0");
     state.active_prompt_id = Some(1001);
     let finished = apply_server_message(
         &mut state,
@@ -894,8 +966,11 @@ fn handshake_session_open_stream_and_permission_roundtrip() {
         }),
     );
     let perm = state.snapshot.pending_permission.as_ref().unwrap();
-    assert_eq!(perm.request_id, "42");
+    let request_id = perm.request_id.clone();
+    assert_ne!(request_id, "42");
+    assert!(crate::session_history::is_valid_uuid(&request_id));
     assert_eq!(perm.options.len(), 2);
+    assert_eq!(pending_permission_id(&state), request_id);
 
     // 6. unknown server request gets JSON-RPC method not found reply
     let unknown = apply_server_message(

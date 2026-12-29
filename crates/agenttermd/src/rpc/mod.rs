@@ -53,6 +53,8 @@ pub struct ControlState {
     pub approvals: HashMap<String, ApprovalRequest>,
     #[serde(default)]
     pub approval_responses: Vec<ApprovalResponse>,
+    #[serde(default)]
+    pub approval_revisions: HashMap<String, u64>,
     pub hosts: Vec<Host>,
     #[serde(skip)]
     pub mobile_pairing: Option<([u8; 32], std::time::Instant)>,

@@ -154,7 +154,20 @@ pub(super) fn clear_permission(
     state: &SharedState,
 ) -> Result<RpcResult, RpcError> {
     let session_id = required(params, "sessionId")?;
+    let revision = params.get("revision").and_then(serde_json::Value::as_u64);
     let mut guard = state.lock().map_err(lock_error)?;
+    if let Some(revision) = revision {
+        if guard
+            .approval_revisions
+            .get(&session_id)
+            .is_some_and(|previous| *previous > revision)
+        {
+            return Ok(RpcResult::Empty);
+        }
+        guard
+            .approval_revisions
+            .insert(session_id.clone(), revision);
+    }
     guard
         .approvals
         .retain(|_, approval| approval.session_id != session_id);
@@ -527,6 +540,7 @@ pub(super) fn unregister_session(
     guard
         .approvals
         .retain(|_, approval| approval.session_id != id);
+    guard.approval_revisions.remove(&id);
     Ok(RpcResult::Sessions(guard.sessions.clone()))
 }
 
@@ -567,13 +581,55 @@ pub fn sync_approval(state: &SharedState, approval: ApprovalRequest) -> Result<(
     {
         return Err(protocol::error("NOT_FOUND", "会话不存在", false));
     }
-    if guard.approvals.len() >= MAX_APPROVALS && !guard.approvals.contains_key(&approval.request_id)
+    if let Some(existing) = guard.approvals.get(&approval.request_id)
+        && existing.session_id != approval.session_id
     {
+        return Err(protocol::error(
+            "CONFLICT",
+            "审批请求 ID 已绑定其他会话",
+            false,
+        ));
+    }
+    if guard.approval_responses.iter().any(|response| {
+        response.request_id == approval.request_id
+            && response.session_id.as_deref() != Some(approval.session_id.as_str())
+    }) {
+        return Err(protocol::error(
+            "CONFLICT",
+            "审批请求 ID 已绑定其他会话",
+            false,
+        ));
+    }
+    if let Some(previous_revision) = guard.approval_revisions.get(&approval.session_id)
+        && *previous_revision >= approval.revision
+    {
+        return Ok(());
+    }
+    let remaining_approvals = guard
+        .approvals
+        .iter()
+        .filter(|(key, existing)| {
+            *key != &approval.request_id && existing.session_id != approval.session_id
+        })
+        .count();
+    if remaining_approvals >= MAX_APPROVALS {
         return Err(protocol::error("LIMIT", "审批请求队列已满", true));
     }
+    let same_request_response_pending = guard.approval_responses.iter().any(|response| {
+        response.session_id.as_deref() == Some(approval.session_id.as_str())
+            && response.request_id == approval.request_id
+    });
+    guard.approvals.retain(|key, existing| {
+        key == &approval.request_id || existing.session_id != approval.session_id
+    });
     guard
-        .approvals
-        .insert(approval.request_id.clone(), approval);
+        .approval_revisions
+        .insert(approval.session_id.clone(), approval.revision);
+    if !same_request_response_pending {
+        guard
+            .approvals
+            .insert(approval.request_id.clone(), approval);
+    }
     Ok(())
 }
 

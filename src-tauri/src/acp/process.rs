@@ -77,16 +77,15 @@ pub(crate) fn start_mobile_approval_poller(
             if let Ok(responses) = crate::daemon_client::drain_permission_responses(&session_id) {
                 let had_response = !responses.is_empty();
                 for response in responses {
-                    if state
-                        .acp_respond_permission(
-                            &app,
-                            &session_id,
-                            &response.request_id,
-                            response.option_id.as_deref(),
-                        )
-                        .is_err()
-                    {
-                        return;
+                    if let Err(error) = state.acp_respond_permission(
+                        &app,
+                        &session_id,
+                        &response.request_id,
+                        response.option_id.as_deref(),
+                    ) {
+                        eprintln!(
+                            "AgentTerm ignored one stale or conflicting ACP permission response for {session_id}: {error}"
+                        );
                     }
                 }
                 if had_response {

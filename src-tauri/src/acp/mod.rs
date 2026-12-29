@@ -13,7 +13,9 @@ use crate::schedule_mcp::SessionBridge;
 use crate::session_history::is_valid_cli_session_id;
 #[cfg(windows)]
 use crate::sessions::WinJob;
-use crate::sessions::{ENV_BLOCKLIST, SessionInfo, SessionManager, strip_windows_verbatim};
+use crate::sessions::{
+    ENV_BLOCKLIST, SessionInfo, SessionManager, new_uuid_v4, strip_windows_verbatim,
+};
 use crate::tools::{is_windows_batch, resolve_direct_command, windows_cmd_executable};
 
 const MAX_MESSAGES: usize = 400;

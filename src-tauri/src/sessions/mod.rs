@@ -538,9 +538,9 @@ pub struct SessionLaunch<'a> {
     pub title: Option<String>,
 }
 
-fn new_uuid_v4() -> Result<String, String> {
+pub(crate) fn new_uuid_v4() -> Result<String, String> {
     let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).map_err(|error| format!("无法生成会话标识：{error}"))?;
+    getrandom::fill(&mut bytes).map_err(|error| format!("无法生成唯一标识：{error}"))?;
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     Ok(format!(

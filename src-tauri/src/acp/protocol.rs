@@ -136,10 +136,6 @@ pub(crate) fn apply_server_message(state: &mut AcpState, value: &Value) -> Apply
                     };
                 }
             }
-            let request_id = match &raw_id {
-                Value::String(text) => text.clone(),
-                other => other.to_string(),
-            };
             let title = params
                 .get("title")
                 .and_then(Value::as_str)
@@ -187,31 +183,40 @@ pub(crate) fn apply_server_message(state: &mut AcpState, value: &Value) -> Apply
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let request = AcpPermissionRequest {
-                request_id,
-                title,
-                description,
-                tool_call_id,
-                options,
-            };
-            let duplicate_request_id = state
+            let duplicate_raw_id = state
                 .pending_permission_raw_id
                 .as_ref()
-                .is_some_and(|(id, _)| id == &request.request_id)
+                .is_some_and(|(_, queued_raw_id)| queued_raw_id == &raw_id)
                 || state
                     .queued_permissions
                     .iter()
-                    .any(|(queued, _)| queued.request_id == request.request_id);
-            if duplicate_request_id {
+                    .any(|(_, queued_raw_id)| queued_raw_id == &raw_id);
+            if duplicate_raw_id {
                 outgoing.push(permission_cancelled(raw_id));
-            } else if state.pending_permission_raw_id.is_none() {
-                state.permission_generation = state.permission_generation.saturating_add(1);
-                state.pending_permission_raw_id = Some((request.request_id.clone(), raw_id));
-                state.snapshot.pending_permission = Some(request);
-            } else if state.queued_permissions.len() + 1 < MAX_PENDING_PERMISSIONS {
-                state.queued_permissions.push_back((request, raw_id));
             } else {
-                outgoing.push(permission_cancelled(raw_id));
+                match new_uuid_v4() {
+                    Ok(request_id) => {
+                        let request = AcpPermissionRequest {
+                            request_id,
+                            title,
+                            description,
+                            tool_call_id,
+                            options,
+                        };
+                        if state.pending_permission_raw_id.is_none() {
+                            state.permission_generation =
+                                state.permission_generation.saturating_add(1);
+                            state.pending_permission_raw_id =
+                                Some((request.request_id.clone(), raw_id));
+                            state.snapshot.pending_permission = Some(request);
+                        } else if state.queued_permissions.len() + 1 < MAX_PENDING_PERMISSIONS {
+                            state.queued_permissions.push_back((request, raw_id));
+                        } else {
+                            outgoing.push(permission_cancelled(raw_id));
+                        }
+                    }
+                    Err(_) => outgoing.push(permission_cancelled(raw_id)),
+                }
             }
             state.bump();
         }

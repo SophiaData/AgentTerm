@@ -43,7 +43,7 @@ pub fn acp_snapshot(
         }
     }
     if snapshot.pending_permission.is_none()
-        && let Err(error) = crate::daemon_client::clear_permissions(&session_id)
+        && let Err(error) = crate::daemon_client::clear_permissions(&session_id, snapshot.version)
     {
         eprintln!("AgentTerm could not clear ACP permission from agenttermd: {error}");
     }
