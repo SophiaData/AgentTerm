@@ -38,7 +38,7 @@ Windows 首次运行时可能出现 SmartScreen 提示。
 
 工作台 ACP 权限栏的 `Alt+Y` / `Alt+N` 只发送由 Rust 后端再次校验的一次性动作：批准只接受唯一且显式标注 `allow_once` 的选项，条件不满足时不发送批准并保留待批请求，由用户人工核对；拒绝只接受唯一 `reject_once`，缺失、未知、重复或存在歧义时发送取消，不会悄悄永久拒绝。每个待批请求在 AgentTerm 内使用独立且稳定的不透明请求 ID，原始 JSON-RPC ID 只在 Rust 写回 CLI，因此复用同一原始 ID 的过期手机或桌面回执无法命中新请求。按钮会按结构化 `kind` 补全「单次允许/单次拒绝/持续允许/持续拒绝」动作语义，避免 CLI 文案误导。`allow_always` / `reject_always` 等长期选项会明确标注「范围由 CLI 管理」，人工点击后仍须在 Rust 原生确认框中核对项目、会话、当前操作、`tool_call_id` 与真实选项类型；取消不会发送结果，确认时会再次核对同一待批请求代次。
 
-上述 ACP 受监督审批已由 [PR #225](https://github.com/SophiaData/AgentTerm/pull/225) 合入主线（`9ecc0a6`）。Windows 安装态新增的 Claude 待批期间跨会话输入隔离检查待 [PR #226](https://github.com/SophiaData/AgentTerm/pull/226) 的 GitHub Actions 验证，结果以对应 PR 为准。
+当一个会话正在等待审批时，可以切到其他会话继续输入，原待批请求仍只属于它自己的会话。
 
 ## 安装
 
@@ -114,19 +114,9 @@ pnpm check
 记录按问题从 [项目索引](PROJECT_INDEX.md) 定位。上述命令是使用说明，
 不构成执行授权，也不表示本轮已运行。
 
-Windows 安装态验收在隔离的 GitHub runner 上启动真实 Claude Code 与 Codex，连接本地
-回环模型。Claude 在同一会话中按 Enter 批准第一项写入；第二次 Write 待批期间真实新建
-第二会话并提交独立文件引用，核对只有第二会话收到自己的 Enter、上下文与工具回执，
-未批准或拒绝第一会话的待批请求，再切回第一会话核对选中与焦点后按 Esc 拒绝原工具 ID、
-保留批准与拒绝回执并继续输入，随后验证既有切换、关闭第二会话和桌面重启续接。Codex 从临时项目连续引用两份文件，核对 Enter 前未提交、Enter 后送达
-正确路径，以及原会话保留首轮输入和首轮回复后接收第二轮。退出并重启桌面后，验收会
-核对恢复快照中的明确 `cliSessionId`、原生 `resume <id>` 命令行且未使用 `--last`，再
-发送第三条文件引用验证完整上下文保留。另以真实 Codex 原生 `exec_command` 审批提示覆盖
-一次批准、一次 Esc 取消（Abort）及同会话继续输入，核对独立工具 ID、用户与取消回执和项目文件状态。验收同时核对独立工具 ID、用户拒绝回执、项目文件、会话切换和重启恢复。其他检查覆盖安装文件、
-进程树、资源采样、数据工作台和移动 HTTPS 资源。真实登录账号、业务数据、实际移动设备、
-签名、公证和 macOS 真机仍待验收。
-Windows 安装态 Codex 探针会在隔离的用户目录下创建标准 `AppData/Local/Temp`，避免真实
-Codex CLI 因注册表临时目录指向不存在路径而在启动阶段退出。
+Windows 安装态验收在隔离的 GitHub runner 上运行真实 Claude Code 与 Codex，复用本机
+已有 CLI 配置并连接本地回环模型；具体记录见 [测试记录](docs/testing.md)。真实业务数据、
+实际移动设备、签名、公证和 macOS 真机仍待验收。
 
 ## 文档入口
 
