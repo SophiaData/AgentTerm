@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新于 2026-12-30。任务 1–41 已按独立 PR 推进；PR #221 已合入任务 40，PR #222 已合入任务 41。每项能力在独立 PR 的 GitHub Actions 通过后合入，再启动下一项。
+> 更新于 2026-12-30。任务 1–43 已按独立 PR 推进；PR #221、#222、#224 已分别合入任务 40、41、43。每项能力在独立 PR 的 GitHub Actions 通过后合入，再启动下一项。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -87,7 +87,7 @@ Windows 安装版已有最小窗口、Claude 批准写入、双会话隔离、�
 任务 38 的拒绝写入和继续输入回环验收已通过并合入 main（`e851624`）。任务 39 已在 Windows Build packages 52532171004 通过并合入 main（`0ee154b`）。
 任务 40 的真实 Codex CLI 桌面退出重启后明确 `cliSessionId` 原生续接和第三轮输入验收已在 Windows Build packages 52544228834 通过，[PR #221](https://github.com/SophiaData/AgentTerm/pull/221) 已合入 main（`9caef89`）。
 任务 41 的真实 Codex CLI 原生审批批准、Esc 取消（Abort）和同会话继续输入 GitHub Actions 回环验收已完成，PR #222 已合入 main（`1374e426dc9e1022a0b233a4382cf7fe376e2310`）；主线 Project quality 52564820619 与 Windows Build packages 52562447057 通过，macOS 测试保持暂停。
-任务 42 的真实在线模型/账号证据边界：真实 CLI 与本地回环已由任务 41 覆盖，真实在线模型及真实账号行为尚未验证，不得把回环 fixture 写成真实在线通过；按 PRD 以真实 CLI、本机已有配置可用和阶段用户验收为准，不要求用户先重新登录或明确签字才能继续开发。任务 43 的外部 Codex 会话只读核对已实现，待本 PR GitHub Actions 验证和主代理审查合并；npm 的 rc.22 发布仍待核实可信发布授权。
+任务 42 的真实在线模型/账号证据边界：真实 CLI 与本地回环已由任务 41 覆盖，真实在线模型及真实账号行为尚未验证，不得把回环 fixture 写成真实在线通过；按 PRD 以真实 CLI、本机已有配置可用和阶段用户验收为准，不要求用户先重新登录或明确签字才能继续开发。任务 43 的外部 Codex 会话只读核对已由 [PR #224](https://github.com/SophiaData/AgentTerm/pull/224) 合入 main（`c810b6b`），PR 质量门 [52573367040](https://github.com/SophiaData/AgentTerm/actions/runs/52573367040) 与主线 [Project quality 52575153008](https://github.com/SophiaData/AgentTerm/actions/runs/52575153008) 已通过；任务 44 的 ACP 受监督审批已实现，待本 PR GitHub Actions 验证和主代理审查合并；npm 的 rc.22 发布仍待核实可信发布授权。
 
 后续阶段仍需按 PRD 完成真实 CLI 会话切换、长时运行和恢复，真实业务数据查询与外部
 业务回执，实际移动设备，macOS arm64 真机，Windows/macOS 签名与 macOS 公证，以及
@@ -144,4 +144,5 @@ macOS 测试保持暂停。
 40. **Windows 安装版 Codex 重启续接**。在真实 Codex 0.180.0 两轮文件引用后正常退出桌面，核对恢复快照使用明确 `cliSessionId`，重启后以 `resume <id>` 原生续接且未使用 `--last`，再发送第三轮文件引用验证完整上下文。Windows Build packages 52544228834 已通过 `desktop (windows-latest)`、`windows-codex-reference`、`windows-data-workbench`；[PR #221](https://github.com/SophiaData/AgentTerm/pull/221) 已合入 main（`9caef8986540bbbaaff6d3a3a2198bffa3b7c86f`）。见[验收交接](handoffs/task-desktop-codex-resume-20261229.md)。
 41. **Windows 安装版 Codex 原生审批**。真实 Codex 0.180.0 通过原生 `exec_command` 审批提示完成一次批准、一次 Esc 取消（Abort）和继续输入，核对独立工具 ID、批准回执、`aborted by user` 输出、项目文件与会话上下文。[PR #222](https://github.com/SophiaData/AgentTerm/pull/222) 已合入 main（`1374e426dc9e1022a0b233a4382cf7fe376e2310`），主线 [Project quality 52564820619](https://github.com/SophiaData/AgentTerm/actions/runs/52564820619) 的 `changes`、`frontend`、`rust-windows` 成功，macOS 按安排保持暂停；[Windows Build packages 52562447057](https://github.com/SophiaData/AgentTerm/actions/runs/52562447057) 的 `desktop (windows-latest)`、`windows-codex-reference`、`windows-data-workbench` 均成功。见[验收交接](handoffs/task-desktop-codex-approval-20261229.md)。
 42. **真实 Codex 在线模型与账号证据边界**。真实 CLI 的审批、Abort 与继续输入已由任务 41 的本地回环覆盖；真实在线模型/账号行为尚未验证，不得把回环 fixture 写成真实在线通过。按 PRD 以真实 CLI、本机已有配置可用和阶段用户验收为准，不要求用户先重新登录或明确签字才能继续开发。见[验收交接](handoffs/task-desktop-codex-real-approval.md)。
-43. **外部 Codex 会话只读核对**。向已加载真实 Codex app-server 的活跃轮次追加指令后，保留原项目、会话和轮次的只读核对入口，显示原轮次运行中、已完成、失败、中断或结果待核实；查询不重发、不读原文或日志、不审批、不抢占、不启动新会话或任务，原轮次完成不代表追加指令已执行或任务已交付。见[任务 43 交接](handoffs/task-43.md)。
+43. **外部 Codex 会话只读核对**。向已加载真实 Codex app-server 的活跃轮次追加指令后，保留原项目、会话和轮次的只读核对入口，显示原轮次运行中、已完成、失败、中断或结果待核实；查询不重发、不读原文或日志、不审批、不抢占、不启动新会话或任务，原轮次完成不代表追加指令已执行或任务已交付。[PR #224](https://github.com/SophiaData/AgentTerm/pull/224) 已合入 main（`c810b6b`），PR 质量门 [52573367040](https://github.com/SophiaData/AgentTerm/actions/runs/52573367040) 与主线 [Project quality 52575153008](https://github.com/SophiaData/AgentTerm/actions/runs/52575153008) 通过。见[任务 43 交接](handoffs/task-43.md)。
+44. **ACP 受监督审批**。修复 `Alt+Y` / `Alt+N` 只选择唯一、显式且有效的 `allow_once` / `reject_once`，歧义时取消；Rust 后端按会话、当前待批请求、选项 ID 与显式 `kind` 再校验，拒绝显式 `sessionId` 与已绑定 CLI 会话不符的报文，并封闭重复规范化 `requestId`；长期授权需明确标注「范围由 CLI 管理」并在 Rust 原生确认框再次核对后由人工确认；移动端仅同步有效一次性选项并保留取消。本切片不宣称全功能自动批准已完成。见[任务 44 交接](handoffs/task-44.md)。

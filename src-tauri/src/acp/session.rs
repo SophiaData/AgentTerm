@@ -152,6 +152,40 @@ impl AcpSessionHandle {
             .respond_permission(&self.writer, request_id, option_id)
     }
 
+    pub(crate) fn permission_details(
+        &self,
+        request_id: &str,
+        option_id: Option<&str>,
+    ) -> Result<AcpPermissionDetails, String> {
+        self.state
+            .lock()
+            .map_err(|_| "ACP 会话状态不可用".to_string())?
+            .permission_details(request_id, option_id)
+    }
+
+    pub fn respond_permission_action(
+        &self,
+        request_id: &str,
+        action: AcpPermissionAction,
+    ) -> Result<(), String> {
+        self.state
+            .lock()
+            .map_err(|_| "ACP 会话状态不可用".to_string())?
+            .respond_permission_action(&self.writer, request_id, action)
+    }
+
+    pub(crate) fn confirm_permission(
+        &self,
+        request_id: &str,
+        option_id: &str,
+        expected: &AcpPermissionDetails,
+    ) -> Result<(), String> {
+        self.state
+            .lock()
+            .map_err(|_| "ACP 会话状态不可用".to_string())?
+            .confirm_permission(&self.writer, request_id, option_id, expected)
+    }
+
     pub fn set_config_option(&self, config_id: &str, value: &str) -> Result<(), String> {
         let config_id = config_id.trim();
         if config_id.is_empty() || value.is_empty() {

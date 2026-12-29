@@ -48,5 +48,5 @@ pub(crate) use process::*;
 pub(crate) use protocol::*;
 pub(crate) use search::search_project_files_in_dir;
 pub(crate) use session::{AcpEmitWarningThrottle, AcpSessionHandle, warn_acp_emit_failure};
-pub(crate) use state::AcpState;
+pub(crate) use state::{AcpState, mobile_permission_options};
 pub(crate) use writer::AcpWriter;

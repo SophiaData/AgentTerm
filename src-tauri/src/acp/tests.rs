@@ -93,6 +93,23 @@ fn permission_request(id: serde_json::Value) -> serde_json::Value {
             "params":{"options":[{"optionId":"allow", "name":"允许一次", "kind":"allow_once"}]}})
 }
 
+fn permission_request_with_options(
+    id: serde_json::Value,
+    options: serde_json::Value,
+) -> serde_json::Value {
+    json!({"jsonrpc":"2.0", "id":id, "method":"session/request_permission",
+            "params":{"options":options}})
+}
+
+type PermissionStateFixture = (AcpState, AcpWriter, std::sync::mpsc::Receiver<String>);
+
+fn permission_state(options: serde_json::Value) -> PermissionStateFixture {
+    let mut state = AcpState::new("dsh", "/project", None, None);
+    apply_server_message(&mut state, &permission_request_with_options(json!(1), options));
+    let (tx, rx) = std::sync::mpsc::sync_channel(4);
+    (state, AcpWriter::from_channel(tx), rx)
+}
+
 #[test]
 fn disconnected_writer_exposes_failed_setup_in_the_emitted_snapshot() {
     let mut state = AcpState::new("dsh", "/project", None, None);
@@ -239,6 +256,405 @@ fn permissions_are_answered_in_order_and_failed_send_is_retryable() {
     assert_eq!(response["id"], "second");
     assert_eq!(response["result"]["outcome"]["outcome"], "cancelled");
     assert!(state.snapshot.pending_permission.is_none());
+}
+
+#[test]
+fn permission_requests_must_match_the_bound_cli_session_before_queueing() {
+    let mut state = AcpState::new("dsh", "/project", Some("sess_bound".into()), None);
+
+    let mismatch = apply_server_message(
+        &mut state,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 50,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "sess_other",
+                "options": [{"optionId": "allow", "name": "允许一次", "kind": "allow_once"}]
+            }
+        }),
+    );
+    assert!(mismatch.emitted_snapshot.is_none());
+    assert_eq!(mismatch.outgoing.len(), 1);
+    assert_eq!(mismatch.outgoing[0]["id"], 50);
+    assert_eq!(mismatch.outgoing[0]["error"]["code"], -32602);
+    assert!(state.snapshot.pending_permission.is_none());
+    assert!(state.queued_permissions.is_empty());
+
+    let legacy = apply_server_message(
+        &mut state,
+        &permission_request_with_options(
+            json!(51),
+            json!([{"optionId": "allow", "name": "允许一次", "kind": "allow_once"}]),
+        ),
+    );
+    assert!(legacy.outgoing.is_empty());
+    assert_eq!(
+        state.snapshot.pending_permission.as_ref().unwrap().request_id,
+        "51"
+    );
+
+    let matching = apply_server_message(
+        &mut state,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 52,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "sess_bound",
+                "options": [{"optionId": "allow", "name": "允许一次", "kind": "allow_once"}]
+            }
+        }),
+    );
+    assert!(matching.outgoing.is_empty());
+    assert_eq!(state.queued_permissions.len(), 1);
+
+    let mismatch_while_queued = apply_server_message(
+        &mut state,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 53,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "sess_other",
+                "options": [{"optionId": "allow", "name": "允许一次", "kind": "allow_once"}]
+            }
+        }),
+    );
+    assert_eq!(mismatch_while_queued.outgoing.len(), 1);
+    assert_eq!(mismatch_while_queued.outgoing[0]["error"]["code"], -32602);
+    assert_eq!(state.queued_permissions.len(), 1);
+}
+
+#[test]
+fn shortcut_approval_selects_only_one_explicit_allow_once_option() {
+    let (mut state, writer, rx) = permission_state(json!([
+        {"optionId": "allow-always-first", "name": "允许一次", "kind": "allow_always"},
+        {"optionId": "allow-once", "name": "允许一次", "kind": "allow_once"},
+        {"optionId": "reject-always", "name": "拒绝一次", "kind": "reject_always"},
+        {"optionId": "reject-once", "name": "拒绝", "kind": "reject_once"}
+    ]));
+    state
+        .respond_permission_action(&writer, "1", AcpPermissionAction::AllowOnce)
+        .unwrap();
+    let response: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
+    assert_eq!(response["result"]["outcome"]["outcome"], "selected");
+    assert_eq!(response["result"]["outcome"]["optionId"], "allow-once");
+
+    let (mut state, writer, rx) = permission_state(json!([
+        {"optionId": "reject-always-first", "name": "拒绝一次", "kind": "reject_always"},
+        {"optionId": "reject-once", "name": "拒绝", "kind": "reject_once"}
+    ]));
+    state
+        .respond_permission_action(&writer, "1", AcpPermissionAction::RejectOnce)
+        .unwrap();
+    let response: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
+    assert_eq!(response["result"]["outcome"]["outcome"], "selected");
+    assert_eq!(response["result"]["outcome"]["optionId"], "reject-once");
+}
+
+#[test]
+fn shortcut_approval_rejects_missing_unknown_empty_and_ambiguous_options() {
+    let cases = [
+        json!([{"optionId": "allow-always", "name": "允许一次", "kind": "allow_always"}]),
+        json!([{"optionId": "missing-kind", "name": "允许一次"}]),
+        json!([{"optionId": "unknown-kind", "name": "允许一次", "kind": "mystery"}]),
+        json!([{"optionId": "", "name": "允许一次", "kind": "allow_once"}]),
+        json!([
+            {"optionId": "duplicate", "name": "允许一次", "kind": "allow_once"},
+            {"optionId": "duplicate", "name": "拒绝", "kind": "reject_once"}
+        ]),
+        json!([
+            {"optionId": "allow-a", "name": "允许一次", "kind": "allow_once"},
+            {"optionId": "allow-b", "name": "也允许一次", "kind": "allow_once"}
+        ]),
+    ];
+    for options in cases {
+        let (mut state, writer, rx) = permission_state(options);
+        assert!(
+            state
+                .respond_permission_action(&writer, "1", AcpPermissionAction::AllowOnce)
+                .is_err()
+        );
+        assert!(rx.try_recv().is_err());
+        assert!(state.snapshot.pending_permission.is_some());
+    }
+}
+
+#[test]
+fn shortcut_rejection_falls_back_to_cancel_without_permanent_rejection() {
+    let cases = [
+        json!([{"optionId": "reject-always", "name": "拒绝一次", "kind": "reject_always"}]),
+        json!([{"optionId": "missing-kind", "name": "拒绝"}]),
+        json!([{"optionId": "unknown-kind", "name": "拒绝", "kind": "mystery"}]),
+        json!([{"optionId": "", "name": "拒绝", "kind": "reject_once"}]),
+        json!([
+            {"optionId": "duplicate", "name": "拒绝", "kind": "reject_once"},
+            {"optionId": "duplicate", "name": "允许一次", "kind": "allow_once"}
+        ]),
+        json!([
+            {"optionId": "reject-a", "name": "拒绝", "kind": "reject_once"},
+            {"optionId": "reject-b", "name": "也拒绝", "kind": "reject_once"}
+        ]),
+    ];
+    for options in cases {
+        let (mut state, writer, rx) = permission_state(options);
+        state
+            .respond_permission_action(&writer, "1", AcpPermissionAction::RejectOnce)
+            .unwrap();
+        let response: serde_json::Value =
+            serde_json::from_str(&rx.recv().unwrap()).unwrap();
+        assert_eq!(response["result"]["outcome"]["outcome"], "cancelled");
+        assert!(state.snapshot.pending_permission.is_none());
+    }
+}
+
+#[test]
+fn explicit_cancel_action_clears_the_current_permission_request() {
+    let (mut state, writer, rx) = permission_state(json!([
+        {"optionId": "allow-always", "name": "允许一次", "kind": "allow_always"}
+    ]));
+    state
+        .respond_permission_action(&writer, "1", AcpPermissionAction::Cancel)
+        .unwrap();
+    let response: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
+    assert_eq!(response["result"]["outcome"]["outcome"], "cancelled");
+    assert!(state.snapshot.pending_permission.is_none());
+}
+
+#[test]
+fn manual_permission_options_require_explicit_standard_kind_and_unique_ids() {
+    let cases = [
+        (
+            json!([{"optionId": "missing-kind", "name": "允许一次"}]),
+            "missing-kind",
+        ),
+        (
+            json!([{"optionId": "unknown-kind", "name": "允许一次", "kind": "mystery"}]),
+            "unknown-kind",
+        ),
+        (
+            json!([{"optionId": " ", "name": "允许一次", "kind": "allow_once"}]),
+            " ",
+        ),
+        (
+            json!([
+                {"optionId": "duplicate", "name": "允许一次", "kind": "allow_once"},
+                {"optionId": "duplicate", "name": "拒绝", "kind": "reject_once"}
+            ]),
+            "duplicate",
+        ),
+    ];
+    for (options, selected) in cases {
+        let (mut state, writer, rx) = permission_state(options);
+        assert!(
+            state
+                .respond_permission(&writer, "1", Some(selected))
+                .is_err()
+        );
+        assert!(rx.try_recv().is_err());
+        assert!(state.snapshot.pending_permission.is_some());
+    }
+}
+
+#[test]
+fn duplicate_normalized_permission_request_ids_do_not_enter_the_queue() {
+    let mut state = AcpState::new("dsh", "/project", None, None);
+    assert!(
+        apply_server_message(&mut state, &permission_request(json!(42)))
+            .outgoing
+            .is_empty()
+    );
+    let duplicate = apply_server_message(&mut state, &permission_request(json!("42")));
+    assert_eq!(duplicate.outgoing, vec![permission_cancelled(json!("42"))]);
+    assert_eq!(
+        state
+            .snapshot
+            .pending_permission
+            .as_ref()
+            .unwrap()
+            .request_id,
+        "42"
+    );
+    assert!(state.queued_permissions.is_empty());
+}
+
+#[test]
+fn mobile_sync_exposes_only_valid_one_time_options() {
+    let permission = AcpPermissionRequest {
+        request_id: "mobile-1".to_string(),
+        title: "允许命令".to_string(),
+        description: None,
+        tool_call_id: None,
+        options: vec![
+            AcpPermissionOption {
+                option_id: "allow-always".to_string(),
+                name: "允许一次".to_string(),
+                kind: Some("allow_always".to_string()),
+            },
+            AcpPermissionOption {
+                option_id: "allow-once".to_string(),
+                name: "允许".to_string(),
+                kind: Some("allow_once".to_string()),
+            },
+            AcpPermissionOption {
+                option_id: "reject-once".to_string(),
+                name: "拒绝".to_string(),
+                kind: Some("reject_once".to_string()),
+            },
+            AcpPermissionOption {
+                option_id: "unknown".to_string(),
+                name: "未知".to_string(),
+                kind: Some("mystery".to_string()),
+            },
+            AcpPermissionOption {
+                option_id: "missing".to_string(),
+                name: "缺少类型".to_string(),
+                kind: None,
+            },
+        ],
+    };
+    assert_eq!(
+        mobile_permission_options(&permission),
+        vec![
+            ("allow-once".to_string(), "允许（单次允许）".to_string()),
+            ("reject-once".to_string(), "拒绝（单次拒绝）".to_string()),
+        ]
+    );
+
+    let duplicate_permission = AcpPermissionRequest {
+        options: vec![
+            AcpPermissionOption {
+                option_id: "duplicate".to_string(),
+                name: "允许".to_string(),
+                kind: Some("allow_once".to_string()),
+            },
+            AcpPermissionOption {
+                option_id: "duplicate".to_string(),
+                name: "拒绝".to_string(),
+                kind: Some("reject_once".to_string()),
+            },
+        ],
+        ..permission
+    };
+    assert!(mobile_permission_options(&duplicate_permission).is_empty());
+}
+
+#[test]
+fn long_lived_permission_requires_native_confirmation_and_matching_request() {
+    let options = json!([
+        {"optionId": "allow-always", "name": "允许一次", "kind": "allow_always"},
+        {"optionId": "reject-always", "name": "拒绝一次", "kind": "reject_always"}
+    ]);
+    let mut state = AcpState::new("dsh", "/project", Some("sess_long".into()), None);
+    apply_server_message(
+        &mut state,
+        &permission_request_with_options(json!(1), options.clone()),
+    );
+    let (tx, rx) = std::sync::mpsc::sync_channel(4);
+    let writer = AcpWriter::from_channel(tx);
+    let details = state.permission_details("1", Some("allow-always")).unwrap();
+    assert_eq!(details.action, AcpPermissionAction::AllowAlways);
+    assert_eq!(details.project_path, "/project");
+    assert_eq!(details.option_id.as_deref(), Some("allow-always"));
+
+    let (title, message, confirm_label) =
+        super::commands::permanent_permission_dialog_text("app-session-1", &details).unwrap();
+    assert_eq!(title, "确认 ACP 长期授权");
+    assert_eq!(confirm_label, "确认持续允许");
+    assert!(message.contains("项目：/project"));
+    assert!(message.contains("会话：app-session-1"));
+    assert!(message.contains("CLI 会话：sess_long"));
+    assert!(message.contains("当前操作：需要确认工具操作权限"));
+    assert!(message.contains("权限类型：持续允许"));
+    assert!(message.contains("范围与有效期由 CLI 管理"));
+    assert!(message.contains("选项 ID：allow-always"));
+    assert!(!message.contains("本会话"));
+
+    assert!(
+        state
+            .respond_permission(&writer, "1", Some("allow-always"))
+            .is_err()
+    );
+    assert!(
+        state
+            .respond_permission_action(&writer, "1", AcpPermissionAction::AllowAlways)
+            .is_err()
+    );
+    assert!(rx.try_recv().is_err());
+
+    let mut stale = details.clone();
+    stale.title = "另一个请求".to_string();
+    assert!(
+        state
+            .confirm_permission(&writer, "1", "allow-always", &stale)
+            .is_err()
+    );
+    assert!(
+        state
+            .confirm_permission(&writer, "1", "", &details)
+            .is_err()
+    );
+    assert!(
+        state
+            .confirm_permission(&writer, "1", "reject-always", &details)
+            .is_err()
+    );
+    assert_eq!(
+        state.permission_details("1", None).unwrap().action,
+        AcpPermissionAction::Cancel
+    );
+    assert!(rx.try_recv().is_err());
+    state
+        .confirm_permission(&writer, "1", "allow-always", &details)
+        .unwrap();
+    let response: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
+    assert_eq!(response["result"]["outcome"]["optionId"], "allow-always");
+
+    let (mut state, writer, rx) = permission_state(options);
+    let reject_details = state
+        .permission_details("1", Some("reject-always"))
+        .unwrap();
+    let (_, reject_message, reject_label) =
+        super::commands::permanent_permission_dialog_text("app-session-1", &reject_details)
+            .unwrap();
+    assert_eq!(reject_label, "确认持续拒绝");
+    assert!(reject_message.contains("权限类型：持续拒绝"));
+    state
+        .confirm_permission(&writer, "1", "reject-always", &reject_details)
+        .unwrap();
+    let response: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
+    assert_eq!(response["result"]["outcome"]["optionId"], "reject-always");
+}
+
+#[test]
+fn verified_shortcut_action_keeps_request_retryable_on_write_failure() {
+    let mut state = AcpState::new("dsh", "/project", None, None);
+    apply_server_message(&mut state, &permission_request(json!(42)));
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let writer = AcpWriter::from_channel(tx);
+    writer.send_json(&json!({"occupied": true})).unwrap();
+    assert!(
+        state
+            .respond_permission_action(&writer, "42", AcpPermissionAction::AllowOnce)
+            .is_err()
+    );
+    assert_eq!(
+        state
+            .snapshot
+            .pending_permission
+            .as_ref()
+            .unwrap()
+            .request_id,
+        "42"
+    );
+    rx.recv().unwrap();
+    state
+        .respond_permission_action(&writer, "42", AcpPermissionAction::AllowOnce)
+        .unwrap();
+    let response: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
+    assert_eq!(response["id"], 42);
+    assert_eq!(response["result"]["outcome"]["optionId"], "allow");
 }
 
 #[test]

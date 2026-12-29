@@ -1,5 +1,12 @@
 # Testing policy
 
+## 2026-12-30 · ACP 受监督审批（待本 PR GitHub Actions 验证）
+
+- Rust 状态与协议回归覆盖：`allow_always` 排在前的乱序选项、唯一单次允许、唯一单次拒绝、缺失/未知 `kind`、空 ID、重复 `optionId`、多候选、快捷拒绝回退取消、显式 `sessionId` 不匹配拒绝、未携字段旧协议兼容、重复规范化 `requestId`（`42` 与 `"42"`）、写入失败后重试以及移动端一次性选项过滤。
+- 长期授权回归覆盖：热键入口拒绝 `allow_always` / `reject_always`，直接人工路径也拒绝缺少显式类型的选项；原生确认文案包含项目、会话、CLI 会话、当前操作、选项 ID 与「范围由 CLI 管理」；缺少 `optionId`、选项错配或确认期间请求变化均拒绝，确认后再次核对同一请求再提交。
+- 前端回归覆盖：乱序选项下 `Alt+Y` 仅发送 `allow_once` 动作；缺失/未知类型、空 ID、重复 ID 或多 `allow_once` 均不发批准；`Alt+N` 发送受校验拒绝动作并由后端回退取消；长期选项明确标注「持续允许/持续拒绝（范围由 CLI 管理）」，人工点击走 `acp_respond_permission` 的后端确认路径；异常选项被禁用时仍可取消。
+- 本机未运行测试、格式、构建或打包；完整验证交由本 PR 的 GitHub Actions；macOS 测试保持暂停。该切片只完成受监督审批与一次性快捷路径，不代表全功能自动批准已完成。
+
 ## 2026-12-30 · 外部 Codex 会话只读核对（待本 PR GitHub Actions 验证）
 
 - 工作台在向已加载真实 app-server 活跃轮次追加指令后保留原项目、会话和轮次的只读核对入口。后端 `codex_verify_turn` 复用 `Client`/`Proxy`、`registered_project_dir`、`thread/read(includeTurns=false)` 与 `thread/turns/list(itemsView=notLoaded)`，严格校验 UUID、已登记绝对项目、非临时线程和指定轮次；每次最多读取最近 20 轮，找不到或状态未知时返回待核实，不暴露正文。

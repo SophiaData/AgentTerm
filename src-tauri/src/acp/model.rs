@@ -52,7 +52,18 @@ pub struct AcpTimelineEntry {
 pub struct AcpPermissionOption {
     pub option_id: String,
     pub name: String,
-    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AcpPermissionAction {
+    AllowOnce,
+    RejectOnce,
+    AllowAlways,
+    RejectAlways,
+    Cancel,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -65,6 +76,18 @@ pub struct AcpPermissionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
     pub options: Vec<AcpPermissionOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcpPermissionDetails {
+    pub(crate) project_path: String,
+    pub(crate) cli_session_id: Option<String>,
+    pub(crate) request_id: String,
+    pub(crate) title: String,
+    pub(crate) description: Option<String>,
+    pub(crate) option_id: Option<String>,
+    pub(crate) option_name: Option<String>,
+    pub(crate) action: AcpPermissionAction,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

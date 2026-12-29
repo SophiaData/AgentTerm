@@ -115,6 +115,27 @@ pub(crate) fn apply_server_message(state: &mut AcpState, value: &Value) -> Apply
         (Some("session/request_permission"), true) => {
             let raw_id = value["id"].clone();
             let params = value.get("params").unwrap_or(&Value::Null);
+            if let Some(session_id) = params.get("sessionId") {
+                let matches_bound_session = session_id.as_str().is_some_and(|session_id| {
+                    !session_id.trim().is_empty()
+                        && state.snapshot.cli_session_id.as_deref() == Some(session_id)
+                });
+                if !matches_bound_session {
+                    outgoing.push(json!({
+                        "jsonrpc": "2.0",
+                        "id": raw_id,
+                        "error": {
+                            "code": -32602,
+                            "message": "ACP permission request sessionId does not match the bound CLI session"
+                        }
+                    }));
+                    return ApplyOutcome {
+                        emitted_snapshot: None,
+                        outgoing,
+                        bound_cli_session,
+                    };
+                }
+            }
             let request_id = match &raw_id {
                 Value::String(text) => text.clone(),
                 other => other.to_string(),
@@ -145,21 +166,32 @@ pub(crate) fn apply_server_message(state: &mut AcpState, value: &Value) -> Apply
                 .map(|items| {
                     items
                         .iter()
-                        .filter_map(|item| {
-                            let option_id = item.get("optionId").and_then(Value::as_str)?;
+                        .map(|item| {
+                            let option_id = item
+                                .get("optionId")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
                             let name = item
                                 .get("name")
                                 .and_then(Value::as_str)
-                                .unwrap_or(option_id);
+                                .unwrap_or_else(|| {
+                                    if option_id.is_empty() {
+                                        "未命名权限选项"
+                                    } else {
+                                        option_id.as_str()
+                                    }
+                                })
+                                .to_string();
                             let kind = item
                                 .get("kind")
                                 .and_then(Value::as_str)
-                                .unwrap_or("allow_once");
-                            Some(AcpPermissionOption {
-                                option_id: option_id.to_string(),
-                                name: name.to_string(),
-                                kind: kind.to_string(),
-                            })
+                                .map(str::to_string);
+                            AcpPermissionOption {
+                                option_id,
+                                name,
+                                kind,
+                            }
                         })
                         .collect::<Vec<_>>()
                 })
@@ -171,7 +203,17 @@ pub(crate) fn apply_server_message(state: &mut AcpState, value: &Value) -> Apply
                 tool_call_id,
                 options,
             };
-            if state.pending_permission_raw_id.is_none() {
+            let duplicate_request_id = state
+                .pending_permission_raw_id
+                .as_ref()
+                .is_some_and(|(id, _)| id == &request.request_id)
+                || state
+                    .queued_permissions
+                    .iter()
+                    .any(|(queued, _)| queued.request_id == request.request_id);
+            if duplicate_request_id {
+                outgoing.push(permission_cancelled(raw_id));
+            } else if state.pending_permission_raw_id.is_none() {
                 state.pending_permission_raw_id = Some((request.request_id.clone(), raw_id));
                 state.snapshot.pending_permission = Some(request);
             } else if state.queued_permissions.len() + 1 < MAX_PENDING_PERMISSIONS {

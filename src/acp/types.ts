@@ -44,8 +44,15 @@ export type AcpTimelineEntry = {
 export type AcpPermissionOption = {
   optionId: string;
   name: string;
-  kind: string;
+  kind?: string | null;
 };
+
+export type AcpPermissionAction =
+  | "allow_once"
+  | "reject_once"
+  | "allow_always"
+  | "reject_always"
+  | "cancel";
 
 export type AcpPermissionRequest = {
   requestId: string;

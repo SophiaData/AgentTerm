@@ -1,0 +1,23 @@
+# ACP 受监督审批修复（任务 44）
+
+- 负责人：DeepSeek Flash 为本轮唯一执行者；主会话负责规划、只读审查与合并，不授权自动合并或发布。
+- 分支与基线：`fix/acp-supervised-approval-20261230`，基线 `main` `c810b6bd99aac798eaf8350e3098cb4e5486a6cb`（PR #224 已合入，PR 质量门 `52573367040` 与主线 Project quality `52575153008` 通过）。
+- 已按 D1 将修改前文件备份到本工作树 `backups/task-44-acp-supervised-before-c810b6b/`；`backups/` 不提交。
+- 修改范围：`src-tauri/src/acp/{model,protocol,state,session,commands,tests}.rs`、`src-tauri/src/sessions/mod.rs`、`src-tauri/src/lib.rs`、`src/acp/{types.ts,AcpSessionView.tsx,AcpSessionView.test.tsx}`、`README.md`、`CHANGELOG.md`、`docs/tasks.md`、`docs/testing.md`、`docs/handoffs/task-44.md`、`docs/task-log/2026-12.md`。
+- 共享资源：无；不启动本地服务或代理，不操作其它 worktree，不执行生产写入。
+- 验证方式：本机只读源码、编辑、diff 与 Git；所有测试、格式、lint、构建和打包仅在 GitHub Actions 执行；macOS 测试保持暂停。
+
+## 验收边界
+
+1. ACP 审批快捷键批准只接受唯一、无歧义、ID 有效且显式 `kind=allow_once` 的选项，不回退到非 reject、`allow_always` 或未知选项。
+2. 快捷键拒绝只接受唯一 `reject_once`；缺失、未知、空 ID、重复 ID 或多候选时发送取消，不静默永久拒绝。
+3. Rust 后端对快捷键动作再次校验当前会话、当前待批请求与真实选项类型，而非只按 ID 存在放行。
+4. 人工点击明确标准一次性选项、正常移动端单次回执、取消、排队和写入失败重试保持兼容。
+5. 长期授权仅在界面按结构化 `kind` 标明「持续允许/持续拒绝（范围由 CLI 管理）」，人工点击后由 Rust 原生确认框核对项目、会话、当前操作与选项类型再确认；热键、未知/缺失类型、重复 ID、同名误导和跨会话请求均不能扩大权限。
+6. ACP 权限报文显式 `sessionId` 与已绑定 `cliSessionId` 不符时拒绝，不进入当前或排队审批；未携带字段的旧协议报文保持兼容。
+7. 覆盖乱序（`always` 在前）、单/多候选、缺失/未知 `kind`、重复选项、重复规范化 `requestId`、跨会话、取消、后端校验、移动端一次性选项过滤及正常一次性操作。
+
+## 当前状态
+
+- 已完成后端受校验动作入口、原生长期确认、跨会话与重复请求防护、移动端一次性选项过滤、前端快捷动作/歧义禁用与回归测试，并同步指定文档。
+- 本机未运行测试、格式、lint、构建或打包；唯一下一步：按精确文件暂存并提交，推送分支后创建 PR，由 GitHub Actions 验证并跟进修复 CI。

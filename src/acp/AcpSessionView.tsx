@@ -20,6 +20,8 @@ import AcpRichText, {
 import type {
   AcpImageAttachment,
   AcpMessage,
+  AcpPermissionAction,
+  AcpPermissionOption,
   AcpSnapshot,
   AcpToolCall,
   AcpUsage,
@@ -48,6 +50,7 @@ type Props = {
 };
 
 type CancelIntent = { sessionId: string; turnId: number; atMs: number };
+type StandardPermissionKind = Exclude<AcpPermissionAction, "cancel">;
 const CANCEL_WAIT_MS = 10_000;
 
 const VIRTUAL_FEED_THRESHOLD = 80;
@@ -56,6 +59,45 @@ const VIRTUAL_FEED_OVERSCAN = 6;
 const FEED_ROW_GAP = 14;
 
 type MeasureEntryRef = (element: HTMLElement | null) => void;
+
+function permissionOptionIdsAreValidAndUnique(
+  options: AcpPermissionOption[],
+): boolean {
+  const seen = new Set<string>();
+  for (const option of options) {
+    if (!option.optionId.trim() || seen.has(option.optionId)) {
+      return false;
+    }
+    seen.add(option.optionId);
+  }
+  return true;
+}
+
+function isStandardPermissionKind(
+  kind: string | null | undefined,
+): kind is StandardPermissionKind {
+  return (
+    kind === "allow_once" ||
+    kind === "allow_always" ||
+    kind === "reject_once" ||
+    kind === "reject_always"
+  );
+}
+
+function uniquePermissionOption(
+  options: AcpPermissionOption[],
+  kind: StandardPermissionKind,
+): AcpPermissionOption | null {
+  if (!permissionOptionIdsAreValidAndUnique(options)) return null;
+  const matches = options.filter((option) => option.kind === kind);
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function permissionScopeLabel(kind: StandardPermissionKind): string | null {
+  if (kind === "allow_always") return "持续允许（范围由 CLI 管理）";
+  if (kind === "reject_always") return "持续拒绝（范围由 CLI 管理）";
+  return null;
+}
 
 function toolStatusLabel(status: string): string {
   switch (status) {
@@ -902,6 +944,29 @@ export default function AcpSessionView({
     [snapshot.pendingPermission, respondingPerm, stopping, session.id],
   );
 
+  const respondPermissionAction = useCallback(
+    async (action: AcpPermissionAction) => {
+      const perm = snapshot.pendingPermission;
+      if (!perm || respondingPerm || stopping || cancelIntentRef.current)
+        return;
+      setRespondingPerm(true);
+      setActionError(null);
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("acp_respond_permission_action", {
+          sessionId: session.id,
+          requestId: perm.requestId,
+          action,
+        });
+      } catch (error) {
+        setActionError(error instanceof Error ? error.message : String(error));
+      } finally {
+        setRespondingPerm(false);
+      }
+    },
+    [snapshot.pendingPermission, respondingPerm, stopping, session.id],
+  );
+
   useEffect(() => {
     const perm = snapshot.pendingPermission;
     if (
@@ -926,19 +991,21 @@ export default function AcpSessionView({
         return;
       }
       if (event.code === "KeyY") {
-        const approveOpt =
-          perm.options.find((opt) => !opt.kind.startsWith("reject")) ??
-          perm.options[0];
-        if (approveOpt) {
-          event.preventDefault();
-          void respondPermission(approveOpt.optionId);
-        }
-      } else if (event.code === "KeyN") {
-        const rejectOpt = perm.options.find((opt) =>
-          opt.kind.startsWith("reject"),
+        const approveOption = uniquePermissionOption(
+          perm.options,
+          "allow_once",
         );
+        if (!approveOption) {
+          setActionError(
+            "当前没有唯一明确的单次允许选项，未发送批准，请人工核对。",
+          );
+          return;
+        }
         event.preventDefault();
-        void respondPermission(rejectOpt ? rejectOpt.optionId : null);
+        void respondPermissionAction("allow_once");
+      } else if (event.code === "KeyN") {
+        event.preventDefault();
+        void respondPermissionAction("reject_once");
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -949,7 +1016,7 @@ export default function AcpSessionView({
     snapshot.pendingPermission,
     respondingPerm,
     stopping,
-    respondPermission,
+    respondPermissionAction,
   ]);
 
   const switchingConfig = Object.keys(pendingConfigValues).length > 0;
@@ -1045,6 +1112,11 @@ export default function AcpSessionView({
           : snapshot.busy
             ? "is-busy"
             : "is-ready";
+
+  const pendingPermission = snapshot.pendingPermission;
+  const pendingPermissionIdsValid = pendingPermission
+    ? permissionOptionIdsAreValidAndUnique(pendingPermission.options)
+    : false;
 
   const configControls = snapshot.configOptions?.length ? (
     <div className="acp-config-pills" role="group" aria-label="ACP 会话配置">
@@ -1320,45 +1392,64 @@ export default function AcpSessionView({
         ) : null}
       </div>
 
-      {snapshot.pendingPermission ? (
+      {pendingPermission ? (
         <section
           className="acp-permission-bar"
           role="region"
           aria-label="权限确认"
         >
           <div className="acp-permission-copy">
-            <strong>{snapshot.pendingPermission.title}</strong>
-            {snapshot.pendingPermission.description ? (
-              <p>{snapshot.pendingPermission.description}</p>
+            <strong>{pendingPermission.title}</strong>
+            {pendingPermission.description ? (
+              <p>{pendingPermission.description}</p>
+            ) : null}
+            {!pendingPermissionIdsValid ? (
+              <p>权限选项编号缺失或重复，已禁用单项选择，请取消本次请求。</p>
             ) : null}
           </div>
           <div className="acp-permission-actions">
-            {snapshot.pendingPermission.options.length ? (
-              snapshot.pendingPermission.options.map((option) => (
+            {pendingPermission.options.map((option, index) => {
+              const standardKind = isStandardPermissionKind(option.kind)
+                ? option.kind
+                : null;
+              const scopeLabel = standardKind
+                ? permissionScopeLabel(standardKind)
+                : null;
+              const unsupported = !standardKind;
+              return (
                 <button
-                  key={option.optionId}
+                  key={`${option.optionId}-${index}`}
                   type="button"
                   className={
-                    option.kind.startsWith("reject")
+                    option.kind?.startsWith("reject")
                       ? "danger-button"
                       : "primary-button"
                   }
-                  disabled={respondingPerm || stopping}
+                  disabled={
+                    respondingPerm ||
+                    stopping ||
+                    !pendingPermissionIdsValid ||
+                    unsupported
+                  }
                   onClick={() => void respondPermission(option.optionId)}
                 >
                   {option.name}
+                  {scopeLabel
+                    ? ` · ${scopeLabel}`
+                    : unsupported
+                      ? "（不支持的范围）"
+                      : null}
                 </button>
-              ))
-            ) : (
-              <button
-                type="button"
-                className="danger-button"
-                disabled={respondingPerm || stopping}
-                onClick={() => void respondPermission(null)}
-              >
-                拒绝
-              </button>
-            )}
+              );
+            })}
+            <button
+              type="button"
+              className="danger-button"
+              disabled={respondingPerm || stopping}
+              onClick={() => void respondPermission(null)}
+            >
+              取消本次
+            </button>
           </div>
         </section>
       ) : null}

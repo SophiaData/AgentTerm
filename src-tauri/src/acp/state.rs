@@ -282,35 +282,147 @@ impl AcpState {
         Ok(())
     }
 
+    pub(super) fn permission_details(
+        &self,
+        request_id: &str,
+        option_id: Option<&str>,
+    ) -> Result<AcpPermissionDetails, String> {
+        let request = self.permission_request(request_id)?;
+        let (option_id, option_name, action) = match option_id {
+            None => (None, None, AcpPermissionAction::Cancel),
+            Some(chosen) => {
+                validate_unique_permission_option_ids(&request.options)?;
+                if chosen.trim().is_empty() {
+                    return Err("权限选项编号无效，请重新核对请求".to_string());
+                }
+                let option = request
+                    .options
+                    .iter()
+                    .find(|option| option.option_id == chosen)
+                    .ok_or_else(|| "权限选项无效，请重新核对请求".to_string())?;
+                (
+                    Some(option.option_id.clone()),
+                    Some(option.name.clone()),
+                    permission_action_from_kind(option.kind.as_deref())?,
+                )
+            }
+        };
+        Ok(AcpPermissionDetails {
+            project_path: self.project_path.clone(),
+            cli_session_id: self.snapshot.cli_session_id.clone(),
+            request_id: request.request_id.clone(),
+            title: request.title.clone(),
+            description: request.description.clone(),
+            option_id,
+            option_name,
+            action,
+        })
+    }
+
     pub(super) fn respond_permission(
         &mut self,
         writer: &AcpWriter,
         request_id: &str,
         option_id: Option<&str>,
     ) -> Result<(), String> {
+        let details = self.permission_details(request_id, option_id)?;
+        let selected = match details.action {
+            AcpPermissionAction::Cancel => None,
+            AcpPermissionAction::AllowOnce | AcpPermissionAction::RejectOnce => {
+                Some(details.option_id.ok_or_else(|| {
+                    "当前待批权限请求缺少选项".to_string()
+                })?)
+            }
+            AcpPermissionAction::AllowAlways | AcpPermissionAction::RejectAlways => {
+                return Err("长期授权需要通过原生确认框明确确认".to_string());
+            }
+        };
+        let raw_id = self.pending_permission_raw(request_id)?;
+        self.send_permission_outcome(writer, raw_id, selected.as_deref())
+    }
+
+    pub(super) fn respond_permission_action(
+        &mut self,
+        writer: &AcpWriter,
+        request_id: &str,
+        action: AcpPermissionAction,
+    ) -> Result<(), String> {
+        let selected = {
+            let request = self.permission_request(request_id)?;
+            match action {
+                AcpPermissionAction::AllowOnce => Some(
+                    unique_permission_option_id(&request.options, "allow_once")
+                        .ok_or_else(|| "没有唯一明确的单次允许选项".to_string())?
+                        .to_string(),
+                ),
+                AcpPermissionAction::RejectOnce => {
+                    unique_permission_option_id(&request.options, "reject_once")
+                        .map(str::to_string)
+                }
+                AcpPermissionAction::AllowAlways | AcpPermissionAction::RejectAlways => {
+                    return Err("长期授权需要通过原生确认框明确确认".to_string());
+                }
+                AcpPermissionAction::Cancel => None,
+            }
+        };
+        let raw_id = self.pending_permission_raw(request_id)?;
+        self.send_permission_outcome(writer, raw_id, selected.as_deref())
+    }
+
+    pub(super) fn confirm_permission(
+        &mut self,
+        writer: &AcpWriter,
+        request_id: &str,
+        option_id: &str,
+        expected: &AcpPermissionDetails,
+    ) -> Result<(), String> {
+        let current = self.permission_details(request_id, Some(option_id))?;
+        if current != *expected {
+            return Err("权限请求或选项已变化，请重新核对".to_string());
+        }
+        if !matches!(
+            current.action,
+            AcpPermissionAction::AllowAlways | AcpPermissionAction::RejectAlways
+        ) {
+            return Err("只有长期授权选项需要原生确认".to_string());
+        }
+        let raw_id = self.pending_permission_raw(request_id)?;
+        self.send_permission_outcome(writer, raw_id, Some(option_id))
+    }
+
+    fn permission_request(&self, request_id: &str) -> Result<&AcpPermissionRequest, String> {
         if self.snapshot.cancel_requested_at_ms.is_some() {
             return Err("正在等待本轮停止，不能再处理权限确认".to_string());
         }
+        let Some((expected_id, _raw_id)) = self.pending_permission_raw_id.as_ref() else {
+            return Err("当前没有待处理的权限确认".to_string());
+        };
+        if expected_id != request_id {
+            return Err("权限请求已过期或编号不匹配".to_string());
+        }
+        self.snapshot
+            .pending_permission
+            .as_ref()
+            .filter(|request| request.request_id == *request_id)
+            .ok_or_else(|| "当前待批权限请求与原始报文不一致".to_string())
+    }
+
+    fn pending_permission_raw(&self, request_id: &str) -> Result<Value, String> {
         let Some((expected_id, raw_id)) = self.pending_permission_raw_id.as_ref() else {
             return Err("当前没有待处理的权限确认".to_string());
         };
         if expected_id != request_id {
             return Err("权限请求已过期或编号不匹配".to_string());
         }
-        if let Some(chosen) = option_id
-            && !self
-                .snapshot
-                .pending_permission
-                .as_ref()
-                .is_some_and(|request| {
-                    request
-                        .options
-                        .iter()
-                        .any(|option| option.option_id == chosen)
-                })
-        {
-            return Err("权限选项无效，请重新核对请求".to_string());
-        }
+        Ok(raw_id.clone())
+    }
+
+    fn send_permission_outcome(
+        &mut self,
+        writer: &AcpWriter,
+        raw_id: Value,
+        option_id: Option<&str>,
+    ) -> Result<(), String> {
         let outcome = match option_id {
             Some(chosen) => json!({ "outcome": "selected", "optionId": chosen }),
             None => json!({ "outcome": "cancelled" }),
@@ -348,4 +460,65 @@ impl AcpState {
 
 pub(super) fn permission_cancelled(raw_id: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": raw_id, "result": {"outcome": {"outcome": "cancelled"}}})
+}
+
+fn validate_unique_permission_option_ids(options: &[AcpPermissionOption]) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    for option in options {
+        if option.option_id.trim().is_empty() {
+            return Err("权限选项缺少有效编号，请取消后重试".to_string());
+        }
+        if !seen.insert(option.option_id.as_str()) {
+            return Err("权限选项编号重复，不能据此扩大权限".to_string());
+        }
+    }
+    Ok(())
+}
+
+fn unique_permission_option_id<'a>(
+    options: &'a [AcpPermissionOption],
+    kind: &str,
+) -> Option<&'a str> {
+    validate_unique_permission_option_ids(options).ok()?;
+    let mut matches = options
+        .iter()
+        .filter(|option| option.kind.as_deref() == Some(kind));
+    let first = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(first.option_id.as_str())
+}
+
+fn permission_action_from_kind(kind: Option<&str>) -> Result<AcpPermissionAction, String> {
+    match kind {
+        Some("allow_once") => Ok(AcpPermissionAction::AllowOnce),
+        Some("reject_once") => Ok(AcpPermissionAction::RejectOnce),
+        Some("allow_always") => Ok(AcpPermissionAction::AllowAlways),
+        Some("reject_always") => Ok(AcpPermissionAction::RejectAlways),
+        Some(_) | None => Err("权限选项缺少明确类型或类型不受支持".to_string()),
+    }
+}
+
+pub(crate) fn mobile_permission_options(
+    permission: &AcpPermissionRequest,
+) -> Vec<(String, String)> {
+    if validate_unique_permission_option_ids(&permission.options).is_err() {
+        return Vec::new();
+    }
+    permission
+        .options
+        .iter()
+        .filter_map(|option| match option.kind.as_deref() {
+            Some("allow_once") => Some((
+                option.option_id.clone(),
+                format!("{}（单次允许）", option.name),
+            )),
+            Some("reject_once") => Some((
+                option.option_id.clone(),
+                format!("{}（单次拒绝）", option.name),
+            )),
+            _ => None,
+        })
+        .collect()
 }

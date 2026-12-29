@@ -1401,6 +1401,52 @@ impl SessionManager {
         result
     }
 
+    pub fn acp_permission_details(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        option_id: Option<&str>,
+    ) -> Result<crate::acp::AcpPermissionDetails, String> {
+        let guard = self.lock_acp()?;
+        let session = guard
+            .get(session_id)
+            .ok_or_else(|| "ACP 会话不存在或已结束".to_string())?;
+        session.permission_details(request_id, option_id)
+    }
+
+    pub fn acp_respond_permission_action(
+        &self,
+        app: &AppHandle,
+        session_id: &str,
+        request_id: &str,
+        action: crate::acp::AcpPermissionAction,
+    ) -> Result<(), String> {
+        let guard = self.lock_acp()?;
+        let session = guard
+            .get(session_id)
+            .ok_or_else(|| "ACP 会话不存在或已结束".to_string())?;
+        let result = session.respond_permission_action(request_id, action);
+        session.emit_snapshot(app);
+        result
+    }
+
+    pub fn acp_confirm_permission(
+        &self,
+        app: &AppHandle,
+        session_id: &str,
+        request_id: &str,
+        option_id: &str,
+        expected: &crate::acp::AcpPermissionDetails,
+    ) -> Result<(), String> {
+        let guard = self.lock_acp()?;
+        let session = guard
+            .get(session_id)
+            .ok_or_else(|| "ACP 会话不存在或已结束".to_string())?;
+        let result = session.confirm_permission(request_id, option_id, expected);
+        session.emit_snapshot(app);
+        result
+    }
+
     pub fn acp_set_config_option(
         &self,
         app: &AppHandle,

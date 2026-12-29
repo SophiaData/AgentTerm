@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import AcpSessionView from "./AcpSessionView";
-import type { AcpSnapshot } from "./types";
+import type { AcpPermissionOption, AcpSnapshot } from "./types";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -49,6 +49,30 @@ const baseProps = {
   onOutputActivity: vi.fn(),
   onUserInput: vi.fn(),
 };
+
+function permissionSnapshot(options: AcpPermissionOption[]): AcpSnapshot {
+  return {
+    phase: "ready",
+    busy: true,
+    cliSessionId: "sess_permission",
+    messages: [],
+    toolCalls: [],
+    pendingPermission: {
+      requestId: "perm-1",
+      title: "允许执行命令？",
+      description: "只处理当前待批请求",
+      options,
+    },
+    version: 1,
+  };
+}
+
+function mockSnapshot(snapshot: AcpSnapshot) {
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "acp_snapshot") return snapshot;
+    return undefined;
+  });
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -726,13 +750,265 @@ describe("AcpSessionView", () => {
     );
     expect(input.value).toBe("下一条待发草稿");
 
-    // Alt+Y (KeyY) triggers primary approval option
+    // Alt+Y sends the verified one-time action rather than a display label or raw ID
     fireEvent.keyDown(window, { code: "KeyY", key: "y", altKey: true });
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        "acp_respond_permission_action",
+        {
+          sessionId: "acp-session-1",
+          requestId: "99",
+          action: "allow_once",
+        },
+      ),
+    );
+  });
+
+  it("sends verified one-time actions even when always options appear first", async () => {
+    const snapshot = permissionSnapshot([
+      {
+        optionId: "allow-always",
+        name: "允许一次",
+        kind: "allow_always",
+      },
+      { optionId: "allow-once", name: "允许一次", kind: "allow_once" },
+      {
+        optionId: "reject-always",
+        name: "拒绝一次",
+        kind: "reject_always",
+      },
+      { optionId: "reject-once", name: "拒绝", kind: "reject_once" },
+    ]);
+    mockSnapshot(snapshot);
+    render(<AcpSessionView {...baseProps} />);
+    await screen.findByRole("region", { name: "权限确认" });
+
+    fireEvent.keyDown(window, { code: "KeyY", key: "y", altKey: true });
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        "acp_respond_permission_action",
+        {
+          sessionId: "acp-session-1",
+          requestId: "perm-1",
+          action: "allow_once",
+        },
+      ),
+    );
+  });
+
+  it.each([
+    {
+      label: "always-only",
+      options: [
+        {
+          optionId: "allow-always",
+          name: "允许一次",
+          kind: "allow_always" as const,
+        },
+      ],
+    },
+    {
+      label: "missing kind",
+      options: [{ optionId: "missing-kind", name: "允许一次" }],
+    },
+    {
+      label: "unknown kind",
+      options: [{ optionId: "unknown-kind", name: "允许一次", kind: "mystery" }],
+    },
+    {
+      label: "empty ID",
+      options: [{ optionId: " ", name: "允许一次", kind: "allow_once" }],
+    },
+    {
+      label: "duplicate ID",
+      options: [
+        { optionId: "duplicate", name: "允许一次", kind: "allow_once" },
+        { optionId: "duplicate", name: "拒绝", kind: "reject_once" },
+      ],
+    },
+    {
+      label: "multiple allow_once",
+      options: [
+        { optionId: "allow-a", name: "允许一次", kind: "allow_once" },
+        { optionId: "allow-b", name: "也允许一次", kind: "allow_once" },
+      ],
+    },
+  ])("Alt+Y never expands approval for $label", async ({ options }) => {
+    mockSnapshot(permissionSnapshot(options as AcpPermissionOption[]));
+    render(<AcpSessionView {...baseProps} />);
+    await screen.findByRole("region", { name: "权限确认" });
+
+    fireEvent.keyDown(window, { code: "KeyY", key: "y", altKey: true });
+    await screen.findByText(/当前没有唯一明确的单次允许选项/);
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      "acp_respond_permission",
+      expect.anything(),
+    );
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      "acp_respond_permission_action",
+      expect.anything(),
+    );
+  });
+
+  it("Alt+N sends only the verified reject_once action", async () => {
+    mockSnapshot(
+      permissionSnapshot([
+        {
+          optionId: "reject-always",
+          name: "拒绝一次",
+          kind: "reject_always",
+        },
+        { optionId: "reject-once", name: "拒绝", kind: "reject_once" },
+      ]),
+    );
+    render(<AcpSessionView {...baseProps} />);
+    await screen.findByRole("region", { name: "权限确认" });
+
+    fireEvent.keyDown(window, { code: "KeyN", key: "n", altKey: true });
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        "acp_respond_permission_action",
+        {
+          sessionId: "acp-session-1",
+          requestId: "perm-1",
+          action: "reject_once",
+        },
+      ),
+    );
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      "acp_respond_permission",
+      expect.anything(),
+    );
+  });
+
+  it("Alt+N delegates missing or ambiguous reject_once to verified cancellation", async () => {
+    mockSnapshot(
+      permissionSnapshot([
+        { optionId: "missing-kind", name: "拒绝" },
+        { optionId: "unknown-kind", name: "拒绝", kind: "mystery" },
+      ]),
+    );
+    render(<AcpSessionView {...baseProps} />);
+    await screen.findByRole("region", { name: "权限确认" });
+
+    fireEvent.keyDown(window, { code: "KeyN", key: "n", altKey: true });
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        "acp_respond_permission_action",
+        {
+          sessionId: "acp-session-1",
+          requestId: "perm-1",
+          action: "reject_once",
+        },
+      ),
+    );
+  });
+
+  it("labels permanent options with CLI-managed scope and sends them to the backend confirmation path", async () => {
+    mockSnapshot(
+      permissionSnapshot([
+        {
+          optionId: "allow-always",
+          name: "允许一次",
+          kind: "allow_always",
+        },
+        {
+          optionId: "reject-always",
+          name: "拒绝一次",
+          kind: "reject_always",
+        },
+      ]),
+    );
+    render(<AcpSessionView {...baseProps} />);
+    await screen.findByRole("region", { name: "权限确认" });
+
+    const allowButton = screen.getByRole("button", {
+      name: "允许一次 · 持续允许（范围由 CLI 管理）",
+    });
+    expect(
+      screen.getByRole("button", {
+        name: "拒绝一次 · 持续拒绝（范围由 CLI 管理）",
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("region", { name: "权限确认" }).textContent,
+    ).not.toContain("本会话");
+    fireEvent.click(allowButton);
+
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        "acp_respond_permission",
+        {
+          sessionId: "acp-session-1",
+          requestId: "perm-1",
+          optionId: "allow-always",
+        },
+      ),
+    );
+    await waitFor(() =>
+      expect((allowButton as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "拒绝一次 · 持续拒绝（范围由 CLI 管理）",
+      }),
+    );
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        "acp_respond_permission",
+        {
+          sessionId: "acp-session-1",
+          requestId: "perm-1",
+          optionId: "reject-always",
+        },
+      ),
+    );
+  });
+
+  it("disables unknown or ambiguous options while keeping cancel available", async () => {
+    mockSnapshot(
+      permissionSnapshot([
+        { optionId: "duplicate", name: "允许一次", kind: "allow_once" },
+        { optionId: "duplicate", name: "拒绝", kind: "reject_once" },
+        { optionId: "unknown", name: "未知", kind: "mystery" },
+        { optionId: "missing", name: "缺少类型" },
+      ]),
+    );
+    render(<AcpSessionView {...baseProps} />);
+    await screen.findByRole("region", { name: "权限确认" });
+
+    expect(
+      (screen.getByRole("button", { name: "允许一次" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "未知（不支持的范围）",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "缺少类型（不支持的范围）",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    expect(
+      screen.getByRole("region", { name: "权限确认" }).textContent,
+    ).toContain("权限选项编号缺失或重复");
+
+    const cancel = screen.getByRole("button", {
+      name: "取消本次",
+    }) as HTMLButtonElement;
+    expect(cancel.disabled).toBe(false);
+    fireEvent.click(cancel);
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("acp_respond_permission", {
         sessionId: "acp-session-1",
-        requestId: "99",
-        optionId: "allow-once",
+        requestId: "perm-1",
+        optionId: null,
       }),
     );
   });
