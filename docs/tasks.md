@@ -132,3 +132,4 @@ Windows/macOS 签名与 macOS 公证，以及正式安装验收。macOS 测试�
 31. **Windows 安装态运行中资源采样**。对应 [PR #208](https://github.com/SophiaData/AgentTerm/pull/208)，已合入 main（20e7e5e）。[Project quality](https://github.com/SophiaData/AgentTerm/actions/runs/52425947061) 与 [Build packages](https://github.com/SophiaData/AgentTerm/actions/runs/52425946146) 通过，覆盖桌面、WebView2、Claude CLI、daemon 的空闲与请求中资源采样、日志增长、Windows NSIS、npm 包和 data workbench 安装态。macOS 仍暂停。详见[交接记录](handoffs/task-windows-active-resources-20261229.md)。
 32. **Windows 安装态最小窗口验收**。PR #210 已合入主线，质量门通过，但 [Windows 打包验收](https://github.com/SophiaData/AgentTerm/actions/runs/52432054026) 失败。客户区测得 736×536，双会话探针缺少 session-b 回执。待云端复验。
 33. **Windows x64 npm 发包**。新增 GitHub Actions 可信发布入口，候选版发布到 next 标签。维护者需要完成 npm 授权，rc.22 实际发布待完成。
+34. **受管 CLI 诊断日志上限**。Coder 与 Reviewer 的 stderr 由 daemon 有界排空，诊断文件限制在 DIAGNOSTIC_LIMIT 并保留尾部。GitHub Actions 验证待完成。

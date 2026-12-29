@@ -1,5 +1,10 @@
 # Testing policy
 
+## 2026-12-29 · 受管 CLI 诊断日志上限
+
+- 修改 Coder 和 Reviewer 的 stderr 管道为有界尾部写入。每个诊断文件最多保留 DIAGNOSTIC_LIMIT 字节，并写入截断标记，避免长时 CLI 输出无限增长磁盘占用。
+- 本机不运行测试、构建或完整质量检查。验证交给 GitHub Actions。
+
 ## 2026-12-29 · Windows npm 发布入口
 
 - 未在本机运行测试、构建或打包。GitHub Actions 发布 job 会下载同一次 Windows x64 artifact，核对主线 SHA、版本、平台字段和仓库地址，再执行 `npm publish --provenance --tag next`。

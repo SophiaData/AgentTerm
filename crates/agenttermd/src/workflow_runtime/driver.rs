@@ -85,7 +85,10 @@ pub(super) fn drive_run(
         let output_category = child
             .lock()
             .ok()
-            .map(|mut c| finish_usage(&context.service, &mut c))
+            .map(|mut c| {
+                c.finish_stderr();
+                finish_usage(&context.service, &mut c)
+            })
             .and_then(|output| output.category);
         drop(child);
         // The run may have been paused while keeping this lease epoch alive
@@ -464,7 +467,10 @@ fn run_reviewer_loop(
         let cli_output = child
             .lock()
             .ok()
-            .map(|mut c| finish_usage(&context.service, &mut c))
+            .map(|mut c| {
+                c.finish_stderr();
+                finish_usage(&context.service, &mut c)
+            })
             .unwrap_or_default();
         drop(child);
         let stderr = read_bounded_tail(&stderr_path, DIAGNOSTIC_LIMIT).unwrap_or_default();

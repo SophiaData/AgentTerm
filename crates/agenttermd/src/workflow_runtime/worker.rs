@@ -121,18 +121,14 @@ pub(super) fn spawn_coder(
         apply_unattended_env_sanitization(&mut command);
     }
     let stderr_path = worker_stderr_path(&context.run_id, loop_index, lease_epoch, "coder")?;
-    let stderr = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&stderr_path)
-        .map_err(|error| format!("无法创建 Coder 诊断输出：{error}"))?;
-    command.stderr(Stdio::from(stderr));
+    command.stderr(Stdio::piped());
     let spawn = || {
         let input = stdin_prompt.as_deref().map(str::as_bytes);
         let mut child = ManagedChild::spawn_with_input(&mut command, input)?;
         let cli = context.coder_cli;
         child.drain_stdout(move |stream| collect_output(stream, cli, false))?;
+        child
+            .drain_stderr(stderr_path.clone(), DIAGNOSTIC_LIMIT as usize)?;
         Ok::<_, std::io::Error>(SpawnedWorker {
             child,
             stderr_path: stderr_path.clone(),
@@ -164,12 +160,6 @@ pub(super) fn spawn_reviewer(
         .truncate(true)
         .open(output_path)
         .map_err(|error| format!("无法创建 Reviewer 输出：{error}"))?;
-    let stderr = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(stderr_path)
-        .map_err(|error| format!("无法创建 Reviewer 诊断输出：{error}"))?;
     let mut prompt = if repair_attempts == 0 {
         format!(
             "You are the read-only Reviewer for AgentTerm run {}. Inspect snapshot {} \
@@ -216,7 +206,7 @@ pub(super) fn spawn_reviewer(
     } else {
         command.stdout(Stdio::from(output));
     }
-    command.stderr(Stdio::from(stderr));
+    command.stderr(Stdio::piped());
     let mut child =
         ManagedChild::spawn_with_input(&mut command, stdin_prompt.as_deref().map(str::as_bytes))
             .map_err(|error| error.to_string())?;
@@ -225,6 +215,9 @@ pub(super) fn spawn_reviewer(
             .drain_stdout(move |stream| collect_output(stream, Some(cli), true))
             .map_err(|error| error.to_string())?;
     }
+    child
+        .drain_stderr(stderr_path.to_owned(), DIAGNOSTIC_LIMIT as usize)
+        .map_err(|error| error.to_string())?;
     Ok(child)
 }
 

@@ -1,13 +1,15 @@
+use std::fs::OpenOptions;
 use std::io;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, ChildStderr, Command};
 
 pub struct ManagedChild {
     child: Child,
     start_ts: Option<u64>,
     reaped: bool,
     diagnostic: Option<std::sync::mpsc::Receiver<crate::workflow_runtime::CliOutput>>,
+    stderr_drain: Option<std::sync::mpsc::Receiver<()>>,
     pub(crate) usage_attempt_id: Option<String>,
     #[cfg(windows)]
     job: JobHandle,
@@ -62,6 +64,7 @@ impl ManagedChild {
             start_ts,
             reaped: false,
             diagnostic: None,
+            stderr_drain: None,
             usage_attempt_id: None,
             #[cfg(windows)]
             job,
@@ -107,6 +110,27 @@ impl ManagedChild {
             .take()?
             .recv_timeout(std::time::Duration::from_millis(500))
             .ok()
+    }
+
+    pub(crate) fn drain_stderr(&mut self, path: PathBuf, limit: usize) -> io::Result<()> {
+        let stderr = self.child.stderr.take().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "子进程未配置标准错误管道")
+        })?;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("agentterm-cli-stderr".into())
+            .spawn(move || {
+                drain_bounded_stderr(stderr, &path, limit);
+                let _ = sender.send(());
+            })?;
+        self.stderr_drain = Some(receiver);
+        Ok(())
+    }
+
+    pub(crate) fn finish_stderr(&mut self) {
+        if let Some(receiver) = self.stderr_drain.take() {
+            let _ = receiver.recv_timeout(std::time::Duration::from_millis(500));
+        }
     }
 
     pub fn pid(&self) -> u32 {
@@ -186,6 +210,66 @@ impl Drop for ManagedChild {
         if let Err(error) = self.child.wait() {
             eprintln!("AgentTerm worker reap failed: {error}");
         }
+    }
+}
+
+fn drain_bounded_stderr(mut stderr: ChildStderr, path: &Path, limit: usize) {
+    let mut tail = Vec::with_capacity(limit);
+    let mut buffer = [0_u8; 4096];
+    let mut truncated = false;
+    loop {
+        match stderr.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(size) => {
+                tail.extend_from_slice(&buffer[..size]);
+                let tail_limit = limit.saturating_sub(TRUNCATION_MARKER.len());
+                if tail.len() > tail_limit {
+                    let remove = tail.len() - tail_limit;
+                    tail.drain(..remove);
+                    truncated = true;
+                }
+                write_bounded_stderr(path, &tail, truncated);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    write_bounded_stderr(path, &tail, truncated);
+}
+
+fn write_bounded_stderr(path: &Path, tail: &[u8], truncated: bool) {
+    let Ok(mut file) = OpenOptions::new().create(true).write(true).truncate(true).open(path) else {
+        return;
+    };
+    if truncated {
+        let _ = file.write_all(TRUNCATION_MARKER);
+    }
+    let _ = file.write_all(tail);
+}
+
+const TRUNCATION_MARKER: &[u8] = b"[AgentTerm stderr truncated; showing the tail]\n";
+
+#[cfg(test)]
+mod tests {
+    use super::write_bounded_stderr;
+    use std::fs;
+
+    #[test]
+    fn bounded_stderr_writer_marks_and_replaces_truncated_tail() {
+        let path = std::env::temp_dir().join(format!(
+            "agentterm-bounded-stderr-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        write_bounded_stderr(&path, b"tail", true);
+        let output = fs::read_to_string(&path).unwrap();
+        assert!(output.starts_with("[AgentTerm stderr truncated;"));
+        assert!(output.ends_with("tail"));
+        assert!(output.len() <= 8 * 1024);
+        let _ = fs::remove_file(path);
     }
 }
 
