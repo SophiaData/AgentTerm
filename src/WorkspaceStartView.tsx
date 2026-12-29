@@ -270,8 +270,7 @@ export default function WorkspaceStartView({
                                 toolsLoading ||
                                 !reopenTool ||
                                 (resume &&
-                                  (missingCliSessionId ||
-                                    unconfirmedRecovery))
+                                  (missingCliSessionId || unconfirmedRecovery))
                               }
                               title={
                                 resume && record.recoveryReason
