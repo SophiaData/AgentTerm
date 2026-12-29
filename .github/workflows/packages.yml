@@ -227,6 +227,8 @@ jobs:
           $env:PATH = (Split-Path $claude) + [IO.Path]::PathSeparator + $env:PATH
           python scripts/check-native-codex.py --desktop-reference
 
+          python scripts/check-native-codex.py --desktop-min-window
+
       - name: Build macOS desktop package
         if: runner.os == 'macOS'
         # tauri-apps/tauri-action v1

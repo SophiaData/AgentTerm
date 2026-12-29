@@ -1,4 +1,4 @@
-param([switch] $DataOnly)
+param([switch] $DataOnly, [switch] $MinWindowOnly)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
@@ -333,9 +333,17 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class ProbeWindow {
+  [StructLayout(LayoutKind.Sequential)] public struct Rect {
+    public int Left, Top, Right, Bottom;
+  }
   [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, out Rect rect);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
+  [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
   [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
   [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
   [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
@@ -349,9 +357,52 @@ public static class ProbeWindow {
   }
 }
 '@
+function Set-MinimumWindow($desktop, $window) {
+  [void] [ProbeWindow]::SetThreadDpiAwarenessContext([IntPtr](-4))
+  $handle = $desktop.MainWindowHandle
+  $dpi = [ProbeWindow]::GetDpiForWindow($handle)
+  if ($dpi -eq 0) { throw 'Windows desktop DPI unavailable' }
+  $targetWidth = [int][Math]::Round(720 * $dpi / 96.0)
+  $targetHeight = [int][Math]::Round(520 * $dpi / 96.0)
+  $rect = New-Object ProbeWindow+Rect
+  $client = New-Object ProbeWindow+Rect
+  if (-not [ProbeWindow]::GetWindowRect($handle, [ref]$rect) -or
+      -not [ProbeWindow]::GetClientRect($handle, [ref]$client)) {
+    throw 'Windows desktop window rectangle was unavailable'
+  }
+  $outerWidth = $targetWidth + ($rect.Right - $rect.Left) - ($client.Right - $client.Left)
+  $outerHeight = $targetHeight + ($rect.Bottom - $rect.Top) - ($client.Bottom - $client.Top)
+  if (-not [ProbeWindow]::SetWindowPos($handle, [IntPtr]::Zero, $rect.Left, $rect.Top, $outerWidth, $outerHeight, 0x0016)) {
+    throw 'Windows desktop minimum-size resize was rejected'
+  }
+  $deadline = (Get-Date).AddSeconds(10)
+  do {
+    if (-not [ProbeWindow]::GetClientRect($handle, [ref]$client)) {
+      throw 'Windows desktop window rectangle disappeared after resize'
+    }
+    $width = $client.Right - $client.Left
+    $height = $client.Bottom - $client.Top
+    if ([Math]::Abs($width - $targetWidth) -le 2 -and [Math]::Abs($height - $targetHeight) -le 2) {
+      $button = Wait-Button $window 'Claude Code' 30 $true
+      $point = New-Object System.Windows.Point
+      if ($button.Current.IsOffscreen -or -not $button.TryGetClickablePoint([ref]$point)) {
+        throw 'Claude Code launcher is not visible and clickable at the minimum size'
+      }
+      Write-Output ("Windows minimum client area: width={0}, height={1}, dpi={2}" -f $width, $height, $dpi)
+      return
+    }
+    Start-Sleep -Milliseconds 100
+  } while ((Get-Date) -lt $deadline)
+  throw "Windows minimum client size did not match the target: $width x $height at $dpi DPI"
+}
 $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
 try {
   $window = Wait-DesktopWindow $desktop
+  if ($MinWindowOnly) {
+    Set-MinimumWindow $desktop $window
+    Close-Desktop $desktop
+    return
+  }
   if ($DataOnly) {
     Test-DataWorkbench $window
     Close-Desktop $desktop
