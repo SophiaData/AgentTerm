@@ -423,8 +423,8 @@ fn remote_https(
         .with_no_client_auth();
     let name = rustls::pki_types::ServerName::try_from(server_name.to_owned())
         .map_err(|_| protocol::error("INVALID_PARAMS", "Host 名称不是有效 TLS 主机名", false))?;
-    let connection = rustls::ClientConnection::new(std::sync::Arc::new(config), name)
-        .map_err(|error| {
+    let connection =
+        rustls::ClientConnection::new(std::sync::Arc::new(config), name).map_err(|error| {
             eprintln!("remote HTTPS TLS client setup failed: {error}");
             protocol::error("HOST_AUTH_FAILED", "TLS 主机名校验失败", false)
         })?;
