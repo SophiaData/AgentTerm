@@ -887,13 +887,30 @@ class DesktopCodexApprovalFixture(ResponsesFixture):
                 == self.server.approval_content
                 and not self.server.cancel_output.exists()
             )
-            if not (self.server.approval_call_id != self.server.cancel_call_id
-                    and (self.server.root / "codex-continue-submit").is_file()
+            distinct_calls = self.approval_call_id != self.cancel_call_id
+            continue_submit = (self.server.root / "codex-continue-submit").is_file()
+            cancel_key = (self.server.root / "codex-cancel-key").is_file()
+            continue_absent = not (self.server.root / "codex-continue").exists()
+            order_ok = order == sorted(order) and -1 not in order
+            last_continue = last_message == ("user", messages[continue_users[0]][1])
+            if not (distinct_calls
+                    and continue_submit and cancel_key
                     and len(approval_calls) == 1 and len(cancel_calls) == 1
                     and approval_output_ok and cancel_output_ok and turn_aborted and files_ok
-                    and order == sorted(order) and -1 not in order
-                    and last_message == ("user", messages[continue_users[0]][1])
-                    and not (self.server.root / "codex-continue").exists()):
+                    and order_ok and last_continue and continue_absent):
+                print(
+                    "Codex approval continuation mismatch: "
+                    f"users=({len(approval_users)},{len(approval_assistants)},"
+                    f"{len(cancel_users)},{len(continue_users)}) "
+                    f"calls=({len(approval_calls)},{len(cancel_calls)}) "
+                    f"outputs=({len(approval_outputs)},{len(cancel_outputs)}) "
+                    f"distinct_calls={distinct_calls} continue_submit={continue_submit} "
+                    f"cancel_key={cancel_key} turn_aborted={turn_aborted} "
+                    f"approval_output_ok={approval_output_ok} cancel_output_ok={cancel_output_ok} "
+                    f"files_ok={files_ok} order_ok={order_ok} last_continue={last_continue} "
+                    f"continue_absent={continue_absent}",
+                    flush=True,
+                )
                 self.touch("codex-context-error")
                 self.send_error(400)
                 return
