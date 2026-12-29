@@ -464,7 +464,7 @@ jobs:
     if: inputs.platform != 'macos'
     needs: desktop
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -490,7 +490,7 @@ jobs:
           "AGENTTERM_NATIVE_ACCEPTANCE_EXE=$(Join-Path $install 'agentterm.exe')" >> $env:GITHUB_ENV
       - name: Verify installed Windows native Codex desktop input
         shell: pwsh
-        timeout-minutes: 8
+        timeout-minutes: 16
         run: |
           $probe = Join-Path $env:RUNNER_TEMP 'agentterm-native-codex-desktop'
           if (Test-Path -LiteralPath $probe) { throw 'Codex CLI probe directory already exists' }
@@ -504,6 +504,8 @@ jobs:
           python scripts/check-native-codex.py --desktop-codex
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/check-native-codex.py --desktop-codex-approval
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check-native-codex.py --desktop-codex-recovery
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   windows-data-workbench:

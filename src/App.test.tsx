@@ -223,7 +223,7 @@ describe("AgentTerm application shell", () => {
     expect(html).toContain("已结束 · 已停止");
     expect(html).toContain("排查夜间任务异常");
     expect(html).toContain("Codex · Other");
-    expect(html).toContain("上次未正常退出");
+    expect(html).toContain("结果待核实");
     expect(html).not.toContain("Claude Code · Data");
     expect(html).toContain("再次打开会按原项目与工具新开终端");
     expect(html).toContain('title="Codex未安装"');

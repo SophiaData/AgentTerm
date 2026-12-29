@@ -683,12 +683,28 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
             return mixed
         session_a = marker in self.session_a_markers
         counts = self.marker_occurrences(request)
-        for candidate in self.marker_order:
-            actual = counts.get(candidate, 0)
-            if candidate in expected_markers and actual != 1:
-                return "session context did not match the expected conversation"
-            if candidate not in expected_markers and actual != 0:
-                return "session context did not match the expected conversation"
+        missing = [
+            f"{candidate}=0"
+            for candidate in self.marker_order
+            if candidate in expected_markers and counts.get(candidate, 0) == 0
+        ]
+        duplicate = [
+            f"{candidate}={counts[candidate]}"
+            for candidate in self.marker_order
+            if candidate in expected_markers and counts.get(candidate, 0) > 1
+        ]
+        unexpected = [
+            f"{candidate}={counts[candidate]}"
+            for candidate in self.marker_order
+            if candidate not in expected_markers and counts.get(candidate, 0) > 0
+        ]
+        if missing or duplicate or unexpected:
+            return (
+                "session context did not match the expected conversation "
+                f"(missing={','.join(missing) or 'none'}, "
+                f"duplicate={','.join(duplicate) or 'none'}, "
+                f"unexpected={','.join(unexpected) or 'none'})"
+            )
         if session_a:
             if self.reference_message_count(request) != 1:
                 return "first-session reference context was missing or duplicated"
@@ -1098,6 +1114,91 @@ class DesktopCodexFixture(ResponsesFixture):
             return
 
         self.touch("codex-unexpected")
+        self.send_error(400)
+
+
+class DesktopCodexRecoveryFixture(ResponsesFixture):
+    before_reply = "AT-DESKTOP-CODEX-RECOVERY-BEFORE-REPLY"
+    after_reply = "AT-DESKTOP-CODEX-RECOVERY-AFTER-REPLY"
+
+    def touch(self, name):
+        (self.server.root / name).touch()
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if self.path.split("?", 1)[0] != "/v1/responses" or not 0 < length <= 2_000_000:
+            self.send_error(400)
+            return
+        try:
+            request = json.loads(self.rfile.read(length))
+        except (TypeError, ValueError):
+            self.send_error(400)
+            return
+        messages = response_messages(request)
+        before = normalize_reference_message(str(self.server.before_reference))
+        after = normalize_reference_message(str(self.server.after_reference))
+        before_users = [
+            (index, text) for index, (role, text) in enumerate(messages)
+            if role == "user" and normalize_reference_message(text) == before
+        ]
+        after_users = [
+            (index, text) for index, (role, text) in enumerate(messages)
+            if role == "user" and normalize_reference_message(text) == after
+        ]
+        last_message = messages[-1] if messages else None
+        if after_users:
+            if ((self.server.root / "recovery-explicit-confirm").exists() is False
+                    or (self.server.root / "recovery-native-resume").exists() is False):
+                self.touch("recovery-auto-retry")
+                self.send_error(409)
+                return
+            if not (self.server.root / "codex-recovery-after-submit").is_file():
+                self.touch("recovery-early")
+                self.send_error(400)
+                return
+            if (len(before_users) != 1 or len(after_users) != 1
+                    or last_message != ("user", after_users[0][1])
+                    or min(index for index, _ in before_users)
+                    >= min(index for index, _ in after_users)):
+                self.touch("recovery-context-error")
+                self.send_error(400)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.write_response(self.after_reply)
+            self.touch("recovery-after")
+            return
+        if before_users:
+            if not (self.server.root / "codex-recovery-before-submit").is_file():
+                self.touch("recovery-early")
+                self.send_error(400)
+                return
+            if (self.server.root / "recovery-long-active").exists():
+                self.touch("recovery-auto-retry")
+                self.send_error(409)
+                return
+            self.touch("recovery-long-active")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            deadline = time.monotonic() + 120
+            try:
+                while not (self.server.root / "recovery-crash-requested").exists():
+                    if time.monotonic() >= deadline:
+                        self.touch("recovery-long-timeout")
+                        return
+                    self.wfile.write(b": long-running\n\n")
+                    self.wfile.flush()
+                    time.sleep(0.2)
+                while True:
+                    self.wfile.write(b": crash-pending\n\n")
+                    self.wfile.flush()
+                    time.sleep(0.1)
+            except (ConnectionError, OSError):
+                self.touch("recovery-disconnected")
+                return
+        self.touch("recovery-unexpected")
         self.send_error(400)
 
 
@@ -1781,6 +1882,84 @@ def check_desktop_codex():
                 model_thread.join()
 
 
+def check_desktop_codex_recovery():
+    if os.name != "nt" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise RuntimeError(
+            "Native Codex recovery probe requires an isolated GitHub-hosted Windows runner"
+        )
+    if not shutil.which("codex"):
+        raise RuntimeError("Real Codex CLI is not available on PATH")
+    with desktop_codex_temp_directory() as root:
+        home, codex_home, project = (
+            root / name for name in ("home", "codex", "project")
+        )
+        for path in (home, codex_home, project):
+            path.mkdir()
+        (home / "AppData" / "Local" / "Temp").mkdir(parents=True, exist_ok=True)
+        before_reference = project / "codex-recovery-before.md"
+        after_reference = project / "codex-recovery-after.md"
+        before_reference.write_text("# long-running codex reference\n", encoding="utf-8")
+        after_reference.write_text("# resumed codex reference\n", encoding="utf-8")
+        register_desktop_fixture_project(root, project)
+        with ThreadingHTTPServer(("127.0.0.1", 0), DesktopCodexRecoveryFixture) as model:
+            model.root = root
+            model.before_reference = before_reference
+            model.after_reference = after_reference
+            write_desktop_codex_config(codex_home, project, model.server_port)
+            model_thread = Thread(target=model.serve_forever)
+            model_thread.start()
+            try:
+                env = {
+                    key: value for key, value in os.environ.items()
+                    if not key.startswith(("ANTHROPIC_", "CLAUDE_CODE_", "OPENAI_", "CODEX_"))
+                    and key not in ("CLAUDECODE", "CI", "WEBVIEW2_USER_DATA_FOLDER")
+                }
+                env.update(
+                    HOME=str(home), USERPROFILE=str(home), CODEX_HOME=str(codex_home),
+                    NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost",
+                    AGENTTERM_DAEMON_DATA_DIR=str(root), AGENTTERM_NATIVE_ACCEPTANCE_EXIT="1",
+                    WEBVIEW2_USER_DATA_FOLDER=str(root / "webview"),
+                )
+                try:
+                    subprocess.run(
+                        [*desktop_probe_script(root), "-CodexRecoveryOnly"],
+                        env=env, check=True, timeout=360,
+                    )
+                except subprocess.CalledProcessError as error:
+                    diagnostics = [
+                        marker for marker in (
+                            "recovery-long-active", "recovery-auto-retry", "recovery-old-process-exited",
+                            "recovery-disconnected", "recovery-explicit-confirm",
+                            "recovery-native-resume", "recovery-context-error",
+                            "recovery-unexpected", "recovery-after",
+                        ) if (root / marker).exists()
+                    ]
+                    raise RuntimeError(
+                        "Windows Codex recovery probe failed with exit code "
+                        f"{error.returncode}; safe markers: {', '.join(diagnostics) or 'none'}"
+                    ) from error
+                required = (
+                    "recovery-long-active", "recovery-old-process-exited",
+                    "recovery-disconnected", "recovery-explicit-confirm",
+                    "recovery-native-resume", "recovery-after",
+                )
+                if not all((root / marker).is_file() for marker in required):
+                    raise RuntimeError("Windows Codex recovery did not complete every required step")
+                if any((root / marker).exists() for marker in (
+                    "recovery-auto-retry", "recovery-context-error",
+                    "recovery-unexpected", "recovery-long-timeout", "recovery-early",
+                )):
+                    raise RuntimeError("Windows Codex recovery replayed or crossed the original context")
+                print(
+                    "Windows installed desktop kept a long Codex request active, verified the old CLI exited, "
+                    "and resumed only after explicit confirmation",
+                    flush=True,
+                )
+            finally:
+                model.shutdown()
+                model_thread.join()
+
+
 def check_desktop_codex_approval():
     if os.name != "nt" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         raise RuntimeError(
@@ -1895,6 +2074,9 @@ def main():
         return
     if sys.argv[1:] == ["--desktop-codex"]:
         check_desktop_codex()
+        return
+    if sys.argv[1:] == ["--desktop-codex-recovery"]:
+        check_desktop_codex_recovery()
         return
     if sys.argv[1:] == ["--desktop-codex-approval"]:
         check_desktop_codex_approval()

@@ -13,6 +13,7 @@ export type TitleSource = "default" | "auto" | "manual";
 export type StartOptions = {
   resume?: boolean;
   cliSessionId?: string | null;
+  recoverySourceId?: string | null;
   title?: string | null;
   worktreeId?: string | null;
 };
@@ -63,6 +64,7 @@ export function createSessionStore(invoke: Invoke) {
   let operation = false;
   let reconciling = false;
   let mutationEpoch = 0;
+  let navigationEpoch = 0;
   const renameEpochs = new Map<string, number>();
   const autoNaming = new Set<string>();
   const pendingCloseCommands = new Map<string, Promise<unknown>>();
@@ -73,6 +75,7 @@ export function createSessionStore(invoke: Invoke) {
   };
   const select = (id: string) => {
     if (state.sessions.some((s) => s.info.id === id)) {
+      navigationEpoch += 1;
       const paneIds = state.paneIds.includes(id)
         ? state.paneIds
         : state.paneIds.length === 2
@@ -99,8 +102,10 @@ export function createSessionStore(invoke: Invoke) {
       state.activeId !== null &&
       state.activeId !== id &&
       state.paneIds.includes(id)
-    )
+    ) {
+      navigationEpoch += 1;
       update({ activeId: id });
+    }
   };
   const split = (partnerId?: string) => {
     const active = state.sessions.find((s) => s.info.id === state.activeId);
@@ -126,23 +131,38 @@ export function createSessionStore(invoke: Invoke) {
         focusRequest: state.focusRequest + 1,
       });
   };
-  const showLauncher = () => update({ activeId: null, startError: null });
+  const showLauncher = () => {
+    navigationEpoch += 1;
+    update({ activeId: null, startError: null });
+  };
 
   const start = async (
     project: Project,
     tool: ToolStatus,
     options?: StartOptions,
   ): Promise<string | null> => {
+    const isResume = options?.resume === true;
     if (operation) return null;
-    if (options?.resume && !options.cliSessionId?.trim()) {
+    if (isResume && !options.cliSessionId?.trim()) {
       update({
         startError:
           "无法确认原对话，请使用「新开终端」；不会自动接续最近一次对话。",
       });
       return null;
     }
+    if (
+      isResume &&
+      options?.recoverySourceId !== undefined &&
+      !options.recoverySourceId?.trim()
+    ) {
+      update({
+        startError: "无法确认待核实的历史记录，请刷新历史后重试。",
+      });
+      return null;
+    }
     operation = true;
     mutationEpoch += 1;
+    const navigationEpochAtStart = navigationEpoch;
     update({ starting: true, startError: null });
     const id = newSessionId();
     try {
@@ -153,12 +173,17 @@ export function createSessionStore(invoke: Invoke) {
         rows: DEFAULT_ROWS,
         cols: DEFAULT_COLS,
         ...(options?.worktreeId ? { worktreeId: options.worktreeId } : {}),
-        ...(options?.resume ? { resume: true } : {}),
+        ...(isResume ? { resume: true } : {}),
         ...(options?.cliSessionId
           ? { cliSessionId: options.cliSessionId }
           : {}),
+        ...(isResume && options?.recoverySourceId !== undefined
+          ? { recoverySourceId: options.recoverySourceId }
+          : {}),
         ...(options?.title?.trim() ? { title: options.title.trim() } : {}),
       });
+      const navigatedDuringResume =
+        isResume && navigationEpoch !== navigationEpochAtStart;
       const resolvedTitle =
         info.title?.trim() || options?.title?.trim() || null;
       const next: ActiveSession = {
@@ -171,10 +196,14 @@ export function createSessionStore(invoke: Invoke) {
         closeError: null,
       };
       update({ sessions: [...state.sessions, next] });
-      select(info.id);
+      if (!navigatedDuringResume) select(info.id);
       return info.id;
     } catch (error) {
-      update({ startError: `无法启动会话：${errorMessage(error)}` });
+      const navigatedDuringResume =
+        isResume && navigationEpoch !== navigationEpochAtStart;
+      if (!navigatedDuringResume) {
+        update({ startError: `无法启动会话：${errorMessage(error)}` });
+      }
       return null;
     } finally {
       operation = false;

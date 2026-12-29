@@ -307,12 +307,16 @@ SessionWorkspace始终在同一父节点按sessionId挂载全部SessionPanel，�
 
 ### 手动会话历史与再次打开（2026-11-21）
 
-手动终端会话的启动与结束（自然退出、显式停止、应用退出清理）由 `session_history.rs` 写入 OS `local_data_dir()` 下的 `agentterm-session-history.json`，采用伴随 `.lock` 文件锁、短竞争重试与 SHA-256 校验追加事件（schema=2、2 MiB软上限、最近50条读取窗口）；接近上限时归档旧日志并安装最近50条有效记录的快照。损坏、缺锁或截断尾部仍失败关闭且保留原文件。历史记录仅存会话 ID、工具 ID/名称、规范项目路径、起止时间戳、退出原因与可选输出字节数，不存屏幕内容、环境变量或凭据。
+手动终端会话的启动与结束（自然退出、显式停止、应用退出清理）由 `session_history.rs` 写入 OS `local_data_dir()` 下的 `agentterm-session-history.json`，采用伴随 `.lock` 文件锁、短竞争重试与 SHA-256 校验追加事件（schema=2、4 MiB 软上限、最近 200 条读取窗口）；接近上限时归档旧日志并安装最近 200 条有效记录的快照。损坏、缺锁或截断尾部仍失败关闭且保留原文件。历史记录仅存会话 ID、工具 ID/名称、规范项目路径、起止时间戳、退出原因、可选输出字节数，以及 Windows 直接 PTY 的根进程 PID、启动 token 与 Job 隔离证明，不存屏幕内容、环境变量或凭据。
 
-历史写入失败只打印标准错误而不中断或丢失正在运行的 CLI；前端 `useSessionHistory` 经 `session_history` 命令在新建页显示最近 5 条未存活会话，读取失败保持可见并提供重新读取入口，工具缺失或未安装时禁用“再次打开”并说明原因。点击“再次打开”会按原项目与原工具调用 `start_session` 启动全新终端进程；明确标注不恢复原进程内存、滚动缓存或 CLI 内部上下文。该机制独立于 `task_ledger` 与 `task_document`，不占用单主任务槽，也不表示已支持外部终端接管或 CLI 原生 `resume` 协议。
+历史写入失败只打印标准错误而不中断或丢失正在运行的 CLI；前端 `useSessionHistory` 经 `session_history` 命令在新建页显示最近 20 条未存活会话，可展开更多；读取失败保持可见并提供重新读取入口，工具缺失或未安装时禁用“再次打开”并说明原因。点击“再次打开”会按原项目与原工具调用 `start_session` 启动全新终端进程；明确标注不恢复原进程内存、滚动缓存或 CLI 内部上下文。
+
+Windows 手动 PTY 启动通过仓库内最小修补的 `portable-pty` 路径创建挂起根进程，在 `AssignProcessToJobObject`、`IsProcessInJob` 与 Job 活动进程计数均证实后恢复主线程；Job 仅设置 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`，不开放 breakaway，因此 `cmd.exe`/`.cmd` 在根进程恢复前派生出的后代继承同一 Job。会话移除或桌面进程退出时关闭最后一个 Job 句柄，由内核终止同 Job 的全部后代，不只依赖根 PID 存活检查。Job 创建、绑定、核验或恢复任一步失败时不写 `process_tree_isolated`，并回退普通启动供重启后拒绝异常续接。
+
+`session_history` 为每条历史记录返回后端计算的 `recoveryAllowed` 与 `recoveryReason`。正常结束记录沿用明确 `cliSessionId` 续接；异常未结束记录必须同时满足合法 CLI 会话 ID、无同工具同 CLI 的活跃会话、Windows Kill-on-Close Job 隔离证明、旧根进程 PID/启动 token 可核实为 `Exited` 或 `Reused`，才允许用户点击「确认接续」。只有点击异常记录时前端才把源历史记录 ID 传给 `start_session`；`reserve_start` 在同一次预留内读取最新匹配历史，只要存在同工具、同项目、同 CLI 会话的未结束记录，就必须与该来源 ID 完全一致，拒绝旧记录、旧快照、空 ID 和已结束记录的误确认。正常结束历史与更新自动恢复不传该 ID，并在历史读取或门禁失败时继续阻断。更新恢复快照会过滤未结束记录及被同一对话较新异常覆盖的项。启动入口复用该次预留已经解析的来源 ID，不再次读取历史查找不同记录；启动失败保留原「结果待核实」记录，只有显式续接成功启动新 PTY 后才把原记录写为「已确认接续，原结果待核实」，这不代表任务成功。强制终止后不自动续接或自动重发原请求。该机制独立于 `task_ledger` 与 `task_document`，不占用单主任务槽，也不接管外部终端。
 
 ### Windows Codex 启动与终端乱码修复（2026-11-21）
 
 - `tools.rs` 在 Windows 上跳过无扩展名 POSIX shell 包装（例如 npm `codex`）及 `.ps1`，优先解析 `.exe`/`.com`，其次 `.cmd`/`.bat`；对 `.cmd`/`.bat` 的版本检测通过 `cmd.exe /D /C` 并加 `CREATE_NO_WINDOW` 执行。
-- `sessions.rs` 抽取 `build_pty_command` 与 `strip_windows_verbatim`：通过 PTY 启动 `.cmd`/`.bat` 包装时经 `cmd.exe /D /C` 调度；去除 `\\?\` 前缀并注入 `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8` 及 `LANG`/`LC_ALL=C.UTF-8`；Windows 宿主控制台设为 UTF-8（CP 65001）并挂载 `WinJob` 清理派生子进程树；`trim_buffer_front` 回放裁剪时按行与 ANSI CSI/OSC 边界跳过残缺转义序列。
+- `sessions.rs` 抽取 `build_pty_command` 与 `strip_windows_verbatim`：通过 PTY 启动 `.cmd`/`.bat` 包装时经 `cmd.exe /D /C` 调度；去除 `\\?\` 前缀并注入 `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8` 及 `LANG`/`LC_ALL=C.UTF-8`；Windows 宿主控制台设为 UTF-8（CP 65001），并在根进程恢复前挂载 Kill-on-Close Job（仓库内 `vendor/portable-pty` 最小补丁）清理派生子进程树；`trim_buffer_front` 回放裁剪时按行与 ANSI CSI/OSC 边界跳过残缺转义序列。
 - `TerminalView.tsx` 补全 Windows CJK 等宽字体栈（`Cascadia Mono`/`Consolas`/`Microsoft YaHei`/`Noto Sans SC`）与 `windowsPty` ConPTY 属性；`offsetStitch.ts` 在 UTF-8 字节偏移拼接跨越中间字节时跳过残余 continuation bytes，防止出现 `\uFFFD`。真实桌面启动 Codex 与物理键盘交互待打新包后实测验证。

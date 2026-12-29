@@ -1,4 +1,4 @@
-param([switch] $DataOnly, [switch] $MinWindowOnly, [switch] $CodexOnly, [switch] $CodexApprovalOnly)
+param([switch] $DataOnly, [switch] $MinWindowOnly, [switch] $CodexOnly, [switch] $CodexApprovalOnly, [switch] $CodexRecoveryOnly)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
@@ -132,6 +132,21 @@ function Wait-Text($window, [string] $text, [int] $seconds = 30) {
     Start-Sleep -Milliseconds 250
   } while ((Get-Date) -lt $deadline)
   throw "UIA text not found: $text"
+}
+
+function Wait-TextContaining($window, [string] $text, [int] $seconds = 30) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  do {
+    $elements = $window.FindAll(
+      [System.Windows.Automation.TreeScope]::Descendants,
+      [System.Windows.Automation.Condition]::TrueCondition
+    )
+    foreach ($element in $elements) {
+      if ($element.Current.Name -and $element.Current.Name.Contains($text)) { return }
+    }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  throw "UIA text containing '$text' not found"
 }
 
 function Invoke-DataButton($window, [string] $name) {
@@ -490,7 +505,87 @@ function Clear-ReferenceNotice($window) {
   }
 }
 
-function Send-SessionProbe($desktop, $window, [string] $marker, [int] $sessionIndex = -1, [int] $sessionCount = 0) {
+function Get-ClaudeTranscriptMetadata([string] $root) {
+  if (-not (Test-Path -LiteralPath $root -PathType Container)) { return $null }
+  try {
+    $metadata = @{}
+    foreach ($file in @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter '*.jsonl' -ErrorAction Stop)) {
+      $metadata[$file.Name] = [pscustomobject]@{
+        Length = [long]$file.Length
+        WriteTicks = [long]$file.LastWriteTimeUtc.Ticks
+      }
+    }
+    return $metadata
+  } catch {
+    return $null
+  }
+}
+
+function Wait-ClaudeTranscriptBaseline([string] $root, [int] $seconds = 10) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  do {
+    $metadata = Get-ClaudeTranscriptMetadata $root
+    if ($null -ne $metadata) {
+      foreach ($entry in $metadata.Values) {
+        if ($entry.Length -gt 0) { return $metadata }
+      }
+    }
+    Start-Sleep -Milliseconds 100
+  } while ((Get-Date) -lt $deadline)
+  throw 'Claude transcript baseline is unreadable or empty before the final session probe'
+}
+
+function Test-ClaudeTranscriptMetadataEqual($left, $right) {
+  if ($null -eq $left -or $null -eq $right -or $left.Count -ne $right.Count) { return $false }
+  foreach ($name in $left.Keys) {
+    if (-not $right.ContainsKey($name) -or
+        $left[$name].Length -ne $right[$name].Length -or
+        $left[$name].WriteTicks -ne $right[$name].WriteTicks) {
+      return $false
+    }
+  }
+  return $true
+}
+
+function Test-ClaudeTranscriptMetadataGrew($baseline, $current) {
+  if ($null -eq $baseline -or $null -eq $current) { return $false }
+  $grew = $false
+  foreach ($name in $baseline.Keys) {
+    if (-not $current.ContainsKey($name) -or
+        $current[$name].Length -lt $baseline[$name].Length) {
+      return $false
+    }
+    if ($current[$name].Length -gt $baseline[$name].Length) { $grew = $true }
+  }
+  foreach ($name in $current.Keys) {
+    if (-not $baseline.ContainsKey($name) -and $current[$name].Length -gt 0) {
+      $grew = $true
+    }
+  }
+  return $grew
+}
+
+function Wait-ClaudeTranscriptCommit([string] $root, $baseline, [int] $seconds = 20) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  $stableSince = $null
+  $last = $null
+  do {
+    $current = Get-ClaudeTranscriptMetadata $root
+    if (-not (Test-ClaudeTranscriptMetadataGrew $baseline $current)) {
+      $stableSince = $null
+      $last = $current
+    } elseif ($null -eq $stableSince -or -not (Test-ClaudeTranscriptMetadataEqual $last $current)) {
+      $last = $current
+      $stableSince = Get-Date
+    } elseif (((Get-Date) - $stableSince).TotalMilliseconds -ge 750) {
+      return
+    }
+    Start-Sleep -Milliseconds 100
+  } while ((Get-Date) -lt $deadline)
+  throw 'Claude transcript metadata did not grow and settle after the final session probe'
+}
+
+function Send-SessionProbe($desktop, $window, [string] $marker, [int] $sessionIndex = -1, [int] $sessionCount = 0, [switch] $WaitForClaudeTranscript) {
   if ($sessionIndex -ge 0) { [void] (Wait-SelectedSessionTab $window $sessionIndex $sessionCount) }
   Clear-ReferenceNotice $window
   $filename = "$marker.md"
@@ -503,6 +598,13 @@ function Send-SessionProbe($desktop, $window, [string] $marker, [int] $sessionIn
   Start-Sleep -Seconds 2
   if ($sessionIndex -ge 0) { Wait-SessionFocus $desktop $window $sessionIndex $sessionCount } else { Assert-TerminalFocus $desktop }
   Write-Output "Windows native session phase=$marker-focused"
+  $transcriptRoot = ''
+  $transcriptBaseline = @()
+  if ($WaitForClaudeTranscript) {
+    if (-not $env:CLAUDE_CONFIG_DIR) { throw 'Isolated Claude transcript root is not configured' }
+    $transcriptRoot = Join-Path $env:CLAUDE_CONFIG_DIR 'projects'
+    $transcriptBaseline = Wait-ClaudeTranscriptBaseline $transcriptRoot 10
+  }
   New-Item -ItemType File -Path (Join-Path $data "$marker-submit") | Out-Null
   if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) { throw 'AgentTerm lost foreground before session Enter' }
   [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
@@ -514,6 +616,7 @@ function Send-SessionProbe($desktop, $window, [string] $marker, [int] $sessionIn
     if ((Get-Date) -ge $deadline) { throw "Missing model receipt for $marker" }
     Start-Sleep -Milliseconds 250
   }
+  if ($transcriptRoot) { Wait-ClaudeTranscriptCommit $transcriptRoot $transcriptBaseline 20 }
 }
 
 function Wait-CodexMarker([string] $marker, [int] $seconds = 45) {
@@ -534,7 +637,7 @@ function Wait-CodexMarker([string] $marker, [int] $seconds = 45) {
   if (Test-Path -LiteralPath (Join-Path $data 'codex-stream-error')) { throw 'Codex closed the local Responses stream before receiving the response' }
 }
 
-function Send-CodexReference($desktop, $window, [string] $marker, [string] $waitMarker = '') {
+function Send-CodexReference($desktop, $window, [string] $marker, [string] $waitMarker = '', [switch] $NoCompletionWait) {
   if (-not $waitMarker) { $waitMarker = $marker }
   Clear-ReferenceNotice $window
   $filename = "$marker.md"
@@ -557,7 +660,9 @@ function Send-CodexReference($desktop, $window, [string] $marker, [string] $wait
   Assert-TerminalFocus $desktop
   New-Item -ItemType File -Path (Join-Path $data "$marker-submit") | Out-Null
   [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-  Wait-CodexMarker $waitMarker
+  if (-not $NoCompletionWait) {
+    Wait-CodexMarker $waitMarker
+  }
 }
 
 function Get-CodexChildCount($desktop) {
@@ -575,6 +680,21 @@ function Get-CodexChildCount($desktop) {
     if ($owned.Contains([int]$row.ProcessId) -and $row.Name -ieq 'codex.exe') { $count++ }
   }
   return $count
+}
+
+function Get-CodexChildIds($desktop) {
+  $rows = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name)
+  $owned = [System.Collections.Generic.HashSet[int]]::new()
+  [void] $owned.Add($desktop.Id)
+  do {
+    $changed = $false
+    foreach ($row in $rows) {
+      if ($owned.Contains([int]$row.ParentProcessId) -and $owned.Add([int]$row.ProcessId)) { $changed = $true }
+    }
+  } while ($changed)
+  return @($rows |
+    Where-Object { $owned.Contains([int]$_.ProcessId) -and $_.Name -ieq 'codex.exe' } |
+    ForEach-Object { [int]$_.ProcessId })
 }
 
 function Get-CodexSessionIds {
@@ -790,7 +910,7 @@ try {
     Close-Desktop $desktop
     return
   }
-  $launcher = if ($CodexOnly -or $CodexApprovalOnly) { 'Codex' } else { 'Claude Code' }
+  $launcher = if ($CodexOnly -or $CodexApprovalOnly -or $CodexRecoveryOnly) { 'Codex' } else { 'Claude Code' }
   try {
     [void] (Wait-Button $window $launcher 45 $true)
   } catch {
@@ -807,7 +927,7 @@ try {
     $window = Wait-DesktopWindow $desktop
     [void] (Wait-Button $window $launcher 45 $true)
   }
-  if (-not ($CodexOnly -or $CodexApprovalOnly)) {
+  if (-not ($CodexOnly -or $CodexApprovalOnly -or $CodexRecoveryOnly)) {
     Test-MinimumWindow $desktop
   }
   if ($MinWindowOnly) {
@@ -839,6 +959,80 @@ try {
       Write-Output ("Codex approval phase=failed, {0}" -f $diagnostics)
       throw
     }
+  }
+  if ($CodexRecoveryOnly) {
+    Invoke-Button (Wait-Button $window 'Codex' 30 $true)
+    Send-CodexReference $desktop $window 'codex-recovery-before' '' -NoCompletionWait
+    $deadline = (Get-Date).AddSeconds(45)
+    while (-not (Test-Path -LiteralPath (Join-Path $data 'recovery-long-active'))) {
+      if ((Get-Date) -ge $deadline) { throw 'Codex did not enter the long-running request' }
+      Start-Sleep -Milliseconds 250
+    }
+    $longStarted = Get-Date
+    $recoveryDisconnected = Join-Path $data 'recovery-disconnected'
+    $recoveryLongTimeout = Join-Path $data 'recovery-long-timeout'
+    while (((Get-Date) - $longStarted).TotalSeconds -lt 60) {
+      if ((Test-Path -LiteralPath $recoveryDisconnected) -or
+          (Test-Path -LiteralPath $recoveryLongTimeout)) {
+        throw 'The long-running model connection ended before forced termination'
+      }
+      if ((Get-CodexChildCount $desktop) -lt 1) {
+        throw 'Codex was marked complete during a long-running request'
+      }
+      Start-Sleep -Milliseconds 250
+    }
+    if ((Test-Path -LiteralPath $recoveryDisconnected) -or
+        (Test-Path -LiteralPath $recoveryLongTimeout)) {
+      throw 'The long-running model connection ended before forced termination'
+    }
+    Write-Output 'Codex desktop phase=long-running-still-active'
+    $oldCodexIds = @(Get-CodexChildIds $desktop)
+    if ($oldCodexIds.Count -lt 1) { throw 'No Codex child process was found before forced termination' }
+    New-Item -ItemType File -Path (Join-Path $data 'recovery-crash-requested') | Out-Null
+    Stop-Process -Id $desktop.Id -Force
+    if (-not $desktop.WaitForExit(10000)) {
+      throw 'AgentTerm desktop did not terminate after forced kill'
+    }
+    $exitDeadline = (Get-Date).AddSeconds(20)
+    do {
+      $remaining = @($oldCodexIds | Where-Object {
+        Get-Process -Id $_ -ErrorAction SilentlyContinue
+      })
+      if ($remaining.Count -eq 0) { break }
+      if ((Get-Date) -ge $exitDeadline) { throw 'Old Codex process remained after desktop termination' }
+      Start-Sleep -Milliseconds 250
+    } while ($true)
+    New-Item -ItemType File -Path (Join-Path $data 'recovery-old-process-exited') | Out-Null
+    $disconnectDeadline = (Get-Date).AddSeconds(20)
+    while (-not (Test-Path -LiteralPath (Join-Path $data 'recovery-disconnected'))) {
+      if ((Get-Date) -ge $disconnectDeadline) { throw 'The long model request stayed connected after termination' }
+      Start-Sleep -Milliseconds 250
+    }
+
+    $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
+    $window = Wait-DesktopWindow $desktop
+    Wait-TextContaining $window '结果待核实' 45
+    [void] (Wait-Button $window '确认接续' 45)
+    Start-Sleep -Seconds 2
+    if ((Test-Path -LiteralPath (Join-Path $data 'recovery-auto-retry')) -or
+        (Test-Path -LiteralPath (Join-Path $data 'recovery-after'))) {
+      throw 'Codex automatically replayed the crashed request before explicit confirmation'
+    }
+    $sessionIds = @(Get-CodexSessionIds)
+    if ($sessionIds.Count -ne 1) { throw "Expected one persisted Codex session, found $($sessionIds.Count)" }
+    $resumeId = [string]$sessionIds[0]
+    if ((Get-CodexChildCount $desktop) -ne 0) {
+      throw 'Codex started automatically before explicit confirmation'
+    }
+    New-Item -ItemType File -Path (Join-Path $data 'recovery-explicit-confirm') | Out-Null
+    Invoke-Button (Wait-Button $window '确认接续' 30)
+    [void] (Wait-SessionTabs $window 1)
+    Wait-CodexResumeCommand $desktop $resumeId
+    New-Item -ItemType File -Path (Join-Path $data 'recovery-native-resume') | Out-Null
+    Send-CodexReference $desktop $window 'codex-recovery-after' 'recovery-after'
+    Write-Output 'Windows installed desktop confirmed one explicit Codex recovery after forced termination'
+    Close-Desktop $desktop
+    return
   }
   if ($CodexOnly) {
     Invoke-Button (Wait-Button $window 'Codex' 30 $true)
@@ -1003,7 +1197,7 @@ try {
   Invoke-Button (Wait-Button $window '确认结束' 30)
   [void] (Wait-SessionTabs $window 1)
   New-Item -ItemType File -Path (Join-Path $data 'session-b-closed') | Out-Null
-  Send-SessionProbe $desktop $window 'session-a-after-close' 0 1
+  Send-SessionProbe $desktop $window 'session-a-after-close' 0 1 -WaitForClaudeTranscript
   Write-Output 'Windows native Claude sessions stayed isolated across switch and close'
   Close-Desktop $desktop
 

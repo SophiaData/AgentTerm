@@ -672,11 +672,14 @@ describe("WorkspaceStartView", () => {
     const resume = screen.getAllByRole("button", {
       name: "接续对话",
     }) as HTMLButtonElement[];
-    expect(resume).toHaveLength(2);
+    expect(resume).toHaveLength(1);
     expect(resume[0].disabled).toBe(false);
-    expect(resume[1].disabled).toBe(true);
     fireEvent.click(resume[0]);
     expect(onOpenHistory).toHaveBeenCalledWith(record, installed, true);
+    const recover = screen.getByRole("button", {
+      name: "确认接续",
+    }) as HTMLButtonElement;
+    expect(recover.disabled).toBe(true);
     const reopen = screen.getAllByRole("button", {
       name: "再次打开",
     }) as HTMLButtonElement[];
@@ -780,6 +783,82 @@ describe("WorkspaceStartView", () => {
       name: "再次打开",
     }) as HTMLButtonElement;
     expect(reopen.disabled).toBe(false);
+  });
+
+  it("requires the backend recovery gate before confirming an abnormal resume", () => {
+    const recovery: SessionHistoryRecord = {
+      ...record,
+      id: "h-recovery",
+      endedAtMs: null,
+      exitReason: null,
+      recoveryAllowed: false,
+      recoveryReason: "旧进程树没有隔离证明，暂不允许接续",
+    };
+    const onOpenHistory = vi.fn();
+    const view = render(
+      <WorkspaceStartView
+        {...makeProps({
+          recentHistory: [recovery],
+          closedHistoryCount: 1,
+          onOpenHistory,
+        })}
+      />,
+    );
+    expect(screen.getByText(/结果待核实 ·/)).toBeTruthy();
+    expect(screen.getByText(/「结果待核实」表示上次未正常结束/)).toBeTruthy();
+    const blocked = screen.getByRole("button", {
+      name: "确认接续",
+    }) as HTMLButtonElement;
+    expect(blocked.disabled).toBe(true);
+    expect(blocked.getAttribute("title")).toBe(
+      "旧进程树没有隔离证明，暂不允许接续",
+    );
+    expect(onOpenHistory).not.toHaveBeenCalled();
+
+    view.rerender(
+      <WorkspaceStartView
+        {...makeProps({
+          recentHistory: [
+            {
+              ...recovery,
+              recoveryAllowed: undefined,
+              recoveryReason: null,
+            },
+          ],
+          closedHistoryCount: 1,
+          onOpenHistory,
+        })}
+      />,
+    );
+    const unconfirmed = screen.getByRole("button", {
+      name: "确认接续",
+    }) as HTMLButtonElement;
+    expect(unconfirmed.disabled).toBe(true);
+    expect(unconfirmed.getAttribute("title")).toBe(
+      "尚未核实旧进程已退出，暂不允许接续",
+    );
+    fireEvent.click(unconfirmed);
+    expect(onOpenHistory).not.toHaveBeenCalled();
+
+    view.rerender(
+      <WorkspaceStartView
+        {...makeProps({
+          recentHistory: [{ ...recovery, recoveryAllowed: true }],
+          closedHistoryCount: 1,
+          onOpenHistory,
+        })}
+      />,
+    );
+    const confirm = screen.getByRole("button", {
+      name: "确认接续",
+    }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(false);
+    fireEvent.click(confirm);
+    expect(onOpenHistory).toHaveBeenCalledWith(
+      { ...recovery, recoveryAllowed: true },
+      installed,
+      true,
+    );
   });
 
   it("shows the expand toggle only above 20 closed sessions", () => {

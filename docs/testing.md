@@ -1,11 +1,22 @@
 # Testing policy
 
-## 2026-12-30 · 外部 Codex 活跃轮次显式中断（PR 质量门 52611101577 通过）
+## 2026-12-30 · Windows 安装版长时活跃任务待核实与显式续接（GitHub Actions 验证中）
+
+- `session_history` 后端回归覆盖合法根进程 PID/启动 token/隔离证明跨重开回读、只有 PID 或 token、只有隔离标志、零 PID、非法 token 元数据拒绝写入，以及旧记录不含新字段仍按默认值读取。续接门禁测试覆盖正常结束记录、同工具同 CLI 活跃会话、缺少恢复证据、Windows 下旧进程退出或 PID 复用才允许、旧进程仍存活时阻断；显式确认必须精确匹配最新未结束记录，旧记录、旧快照、空来源和已结束记录误确认均拒绝，失败不改写原记录。
+- 前端回归覆盖异常未结束记录在 `recoveryAllowed` 缺失或 `false` 时禁用「确认接续」并显示后端原因，只有显式 `true` 且具备 CLI 会话 ID 才启用；只有点击异常记录才传递源历史记录 ID，正常历史续接和更新自动恢复不传。显式续接启动失败不创建成功标签且可重试，历史重读失败保留原待核实记录，较早的迟到读取结果不能覆盖较新的历史结果；用户切换标签、切走项目或回启动页后，迟到的续接只登记标签，不抢焦点也不写回过期错误。
+- Windows PTY 回归覆盖真实 `.cmd` 根进程直接启动写入自身 PID 并睡眠的 PowerShell 后代，PID 先写临时文件再原子移入目标位置；并发排空 PTY 并响应光标/终端查询，将 Windows 关闭管道时的 BrokenPipe 视为 EOF。测试检查后代仍在 Job 内，显式终止根 `cmd.exe` 后核对后代仍存活且仍在 Job 内，再关闭 Job 句柄核对后代退出；超时只输出根是否退出、PID 文件/暂存文件是否存在的安全状态。恢复门禁回归覆盖根 PID 已消失但 `process_tree_isolated=false` 时继续拒绝。该测试不使用模拟的 Job 成员身份。
+- 更新恢复快照回归覆盖正常结束记录仍可补齐 `cliSessionId`，未结束记录和被同工具、同项目、同 CLI 会话较新异常覆盖的项会被过滤；过滤后快照为空时返回与落盘一致的 `None`。
+- Windows `Build packages` 的 `windows-codex-reference` 作业在现有 Codex 桌面输入和原生审批后运行 `--desktop-codex-recovery`。探针使用真实 Codex 0.180.0、隔离 `CODEX_HOME`/`HOME`/`USERPROFILE`、临时项目和本地 `/v1/responses` 回环；保持请求活跃至少 60 秒，并在保持循环及结束点持续断言 `recovery-disconnected` 与 `recovery-long-timeout` 不存在，确认模型连接未提前断开或超时，不只依赖 `codex.exe` 仍存活。随后只强制终止桌面根进程，核对旧 Codex 退出、连接断开、重启后「结果待核实」和确认前无自动启动或重发；点击「确认接续」后核对明确 `resume <id>` 且无 `--last`，再发送新引用并核对原上下文只出现一次。
+- 恢复探针在重启后、确认前核对 `Get-CodexChildCount` 为 0，防止未确认就自动启动 CLI；该检查只读进程树，不终止或复用按需 app-server PID。新引用实际等待 `recovery-after` 回执；fixture 要求 after 请求必须发生在 `codex-recovery-after-submit` 之后，任何第二次仅含 before 的请求即使点过确认也标记 `recovery-auto-retry`。
+- Windows 安装态 Claude 会话隔离探针在最后一次 `session-a-after-close` 提交前记录隔离 `CLAUDE_CONFIG_DIR/projects` 下 `.jsonl` 元数据；提交成功后，只有同一文件长度实际增长或新增非空会话文件，且随后约 750 ms 无元数据变化才关窗。目录短时不可读、文件减少或回到基线继续等待，不读取正文、不输出路径；fixture 诊断只输出白名单会话标记的缺失、重复和意外计数，不放松上下文、审批、隔离和重启恢复断言。
+- 该探针只使用本地回环和临时数据，不需要用户真实登录、真实账号或凭据，不代表真实在线模型或账号验收。本机未运行测试、构建、lint、格式或打包，完整验证交由本 PR 的 GitHub Actions；旧 run `52620940329` 与 `52621945108` 仅作为失败证据，不代表本轮修复已通过，macOS 保持暂停。
+
+## 2026-12-30 · 外部 Codex 活跃轮次显式中断（PR #227 已合入，PR 质量门 52611101577 通过）
 
 - 后端 `codex_interrupt_thread` 校验 UUID、已登记项目、已加载非临时会话与当前精确轮次，确认前后重读项目登记，再发送 `turn/interrupt` 和协议规定的 `turnId`。取消不发送；发送后服务端错误、断线、超时或其他不确定回执统一保留“中断结果待核实”语义，不自动重试。
 - 前端回归覆盖活跃轮次入口、确认后只调用一次、成功回执仍需手动只读核对、失联后保留原轮次且核对仍显示运行中、明确取消不留核对入口，以及切换项目后丢弃在途迟到响应。非活跃状态不显示中断入口。
 - 扩展 `native_turn_steering_and_persisted_resume` 真实 Codex CLI 回环探针：先保持一个活跃模型请求，确认错误 `turnId` 被原生服务拒绝且当前轮次继续运行；再中断精确当前轮次，等待只读核对进入 `interrupted`，并在重启恢复后确认原会话中的中断状态可回读。Fixture 使用隔离配置和本地 `/v1/responses` 回环，不产生真实在线模型或账号验收结论。
-- 功能验证提交 `5108621512e4cb5f53438465c6c0270c8e1d808a` 的 [Project quality `52611101577`](https://github.com/SophiaData/AgentTerm/actions/runs/52611101577) 全部启用项通过：`changes`、`frontend`、Windows `rust-windows` 成功，真实 Codex 0.180.0 CLI 回环日志确认 steer、原精确中断进入 `interrupted`、待核实回执后只读核对及重启恢复回读，后续 HTTPS pairing、审批和远程流程也通过；文档同步后的 head `b478b0b112fa504b1be4699324635f2d1b16cd25` 的 [Project quality `52612239422`](https://github.com/SophiaData/AgentTerm/actions/runs/52612239422) 也全部通过。macOS 测试保持暂停；本机未运行测试、构建、检查、格式、lint 或打包。本轮无需用户真实登录，回环证据不代表真实在线模型或账号验收。
+- 功能验证提交 `5108621512e4cb5f53438465c6c0270c8e1d808a` 的 [Project quality `52611101577`](https://github.com/SophiaData/AgentTerm/actions/runs/52611101577) 全部启用项通过：`changes`、`frontend`、Windows `rust-windows` 成功，真实 Codex 0.180.0 CLI 回环日志确认 steer、原精确中断进入 `interrupted`、待核实回执后只读核对及重启恢复回读，后续 HTTPS pairing、审批和远程流程也通过；文档同步后的 head `b478b0b112fa504b1be4699324635f2d1b16cd25` 的 [Project quality `52612239422`](https://github.com/SophiaData/AgentTerm/actions/runs/52612239422) 也全部通过。PR #227 已合入 main（`2992fbb1de09af96204ad912565a5ab6c9206bf2`），主线 [Project quality `52615129988`](https://github.com/SophiaData/AgentTerm/actions/runs/52615129988) 通过。macOS 测试保持暂停；本机未运行测试、构建、检查、格式、lint 或打包。本轮无需用户真实登录，回环证据不代表真实在线模型或账号验收。
 
 ## 2026-12-30 · Windows 安装版 Claude 待批期间跨会话输入隔离（PR #226 已合入，PR 质量门 52603136250 与主线 Project quality 52606947929 通过）
 

@@ -747,6 +747,7 @@ describe("independent CLI sessions", () => {
         title: "更新前未完成的分析",
       }),
     );
+    expect(invoke.mock.calls[0][1]).not.toHaveProperty("recoverySourceId");
     const restored = store.getSnapshot().sessions[0];
     expect(restored.label).toBe("更新前未完成的分析");
     expect(restored.titleSource).toBe("manual");
@@ -754,6 +755,122 @@ describe("independent CLI sessions", () => {
     await store.autoName(restored.info.id, "新的问题不应覆盖已恢复的标题");
     expect(store.getSnapshot().sessions[0].label).toBe("更新前未完成的分析");
     expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("binds an explicit recovery source record only when confirming an abnormal history record", async () => {
+    const { store, invoke } = fixture();
+    const cliSessionId = "01234567-89ab-4cde-8123-456789abcdef";
+    await store.start(project, tool, {
+      resume: true,
+      cliSessionId,
+      recoverySourceId: "history-crashed",
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "start_session",
+      expect.objectContaining({
+        resume: true,
+        cliSessionId,
+        recoverySourceId: "history-crashed",
+      }),
+    );
+
+    store.showLauncher();
+    invoke.mockClear();
+    await store.start(project, tool, { resume: true, cliSessionId });
+    expect(invoke.mock.calls[0][1]).not.toHaveProperty("recoverySourceId");
+  });
+
+  it.each(["", "   ", null])(
+    "refuses an explicit blank recovery source record: %s",
+    async (recoverySourceId) => {
+      const { store, invoke } = fixture();
+      await expect(
+        store.start(project, tool, {
+          resume: true,
+          cliSessionId: "01234567-89ab-4cde-8123-456789abcdef",
+          recoverySourceId,
+        }),
+      ).resolves.toBeNull();
+      expect(invoke).not.toHaveBeenCalled();
+      expect(store.getSnapshot().startError).toContain("待核实的历史记录");
+    },
+  );
+
+  it("registers a late resume without stealing focus after selecting another tab", async () => {
+    const { store, invoke } = fixture();
+    const existing = await store.start(other, tool);
+    expect(existing).not.toBeNull();
+    store.showLauncher();
+    const pending = deferred<unknown>();
+    invoke.mockImplementationOnce((_command, args) =>
+      pending.promise.then(() => ({
+        id: args.sessionId,
+        toolId: args.toolId,
+        toolName: tool.name,
+        projectPath: args.projectPath,
+      })),
+    );
+    const resuming = store.start(project, tool, {
+      resume: true,
+      cliSessionId: "01234567-89ab-4cde-8123-456789abcdef",
+    });
+    store.select(existing!);
+    const before = store.getSnapshot();
+
+    pending.resolve(undefined);
+    await expect(resuming).resolves.toEqual(expect.any(String));
+
+    const after = store.getSnapshot();
+    expect(after.sessions).toHaveLength(2);
+    expect(after.activeId).toBe(existing);
+    expect(after.focusRequest).toBe(before.focusRequest);
+  });
+
+  it("keeps the launcher selected and suppresses a late resume error after navigation", async () => {
+    const { store, invoke } = fixture();
+    const pending = deferred<unknown>();
+    invoke.mockImplementationOnce(() => pending.promise);
+    const resuming = store.start(project, tool, {
+      resume: true,
+      cliSessionId: "01234567-89ab-4cde-8123-456789abcdef",
+    });
+    store.showLauncher();
+    pending.reject(new Error("late recovery error"));
+
+    await expect(resuming).resolves.toBeNull();
+    expect(store.getSnapshot()).toMatchObject({
+      sessions: [],
+      activeId: null,
+      focusRequest: 0,
+      starting: false,
+      startError: null,
+    });
+  });
+
+  it("registers a late resume without leaving the launcher after returning to it", async () => {
+    const { store, invoke } = fixture();
+    const pending = deferred<unknown>();
+    invoke.mockImplementationOnce((_command, args) =>
+      pending.promise.then(() => ({
+        id: args.sessionId,
+        toolId: args.toolId,
+        toolName: tool.name,
+        projectPath: args.projectPath,
+      })),
+    );
+    const resuming = store.start(project, tool, {
+      resume: true,
+      cliSessionId: "01234567-89ab-4cde-8123-456789abcdef",
+    });
+    store.showLauncher();
+    pending.resolve(undefined);
+
+    await expect(resuming).resolves.toEqual(expect.any(String));
+    const state = store.getSnapshot();
+    expect(state.sessions).toHaveLength(1);
+    expect(state.activeId).toBeNull();
+    expect(state.focusRequest).toBe(0);
+    expect(state.startError).toBeNull();
   });
 
   it("starts a Small Handoff inside the selected Worktree", async () => {
@@ -784,5 +901,36 @@ describe("independent CLI sessions", () => {
       targetSessionId,
       mode: "terminal",
     });
+  });
+
+  it("does not create a tab when explicit recovery fails", async () => {
+    const { store, invoke } = fixture();
+    invoke.mockRejectedValueOnce(new Error("旧进程身份无法核实"));
+
+    await expect(
+      store.start(project, tool, {
+        resume: true,
+        cliSessionId: "01234567-89ab-4cde-8123-456789abcdef",
+      }),
+    ).resolves.toBeNull();
+
+    expect(
+      invoke.mock.calls.filter(([command]) => command === "start_session"),
+    ).toHaveLength(1);
+    expect(store.getSnapshot()).toMatchObject({
+      sessions: [],
+      activeId: null,
+      paneIds: [],
+      starting: false,
+      startError: "无法启动会话：旧进程身份无法核实",
+    });
+
+    await expect(
+      store.start(project, tool, {
+        resume: true,
+        cliSessionId: "01234567-89ab-4cde-8123-456789abcdef",
+      }),
+    ).resolves.not.toBeNull();
+    expect(store.getSnapshot().sessions).toHaveLength(1);
   });
 });
