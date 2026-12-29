@@ -2,6 +2,9 @@ name: Format task 43 temp
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - tmp/format-task43-20261230
 
 jobs:
   format:
