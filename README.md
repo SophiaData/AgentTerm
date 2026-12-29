@@ -5,8 +5,10 @@ AgentTerm 是一个本地优先的桌面 Agent 会话工作台。它把 Claude C
 可定时执行的本地任务。
 
 当前版本是**公开测试版**。Windows x64 已有可安装包；macOS Apple Silicon
-安装包会随测试版构建发布，但尚未完成同等强度的真机验收。安装包未签名或公证，
+仍是构建预览，当前发布页未提供经过同等强度真机验收的 macOS 安装包。安装包未签名或公证，
 Windows 首次运行时可能出现 SmartScreen 提示。
+截至 2026-12-29，Windows NSIS 安装态的桌面启动、daemon、移动资源、数据工作台、
+真实 CLI 回环、会话恢复和运行中资源采样已由 GitHub Actions 验证。macOS 验证按当前项目安排暂停。
 
 [下载最新测试版](https://github.com/SophiaData/AgentTerm/releases) ·
 [查看当前开发状态](docs/tasks.md) ·
@@ -19,12 +21,14 @@ Windows 首次运行时可能出现 SmartScreen 提示。
 
 | 已支持                                                     | 尚未支持                              |
 | ---------------------------------------------------------- | ------------------------------------- |
-| Windows x64 安装与更新检查                                 | 外部 Windows Terminal 会话接管        |
+| Windows x64 安装与更新检查、NSIS 安装态验收                | 外部 Windows Terminal 会话接管        |
 | 同一窗口保留多个 Claude Code / Codex / Agy 会话            | 把任意 CLI 原生对话断点恢复为同一进程 |
 | 项目文件树、只读文本预览和资源管理器入口                   | 文件编辑、删除、重命名                |
 | WebView 重载或窗口恢复后对账存活 PTY                       | macOS 原生实机验收、签名和公证        |
 | Agent 通过会话工具创建定时任务，工作台管理、暂停和立即运行 | 任意 `.cmd` / `.bat` 静默调度         |
 | 单主任务账本、恢复核实和完成后显式释放                     | 通用持久任务队列和外部生产作业撤销    |
+| 只读数据任务、建模草稿、任务回执和移动审批流程             | 真实业务系统写入和实际移动设备验收    |
+| Windows 安装态资源采样和 data workbench 验收               | 长时资源预算和 macOS 同等验收         |
 
 ![AgentTerm 三栏工作区](docs/images/agentterm-workspace.png)
 
@@ -39,6 +43,7 @@ Windows 首次运行时可能出现 SmartScreen 提示。
 - 从 Release 的 **Assets** 下载文件名以 `windows-x64-setup.exe` 结尾的安装包。
 
 macOS 预览包要求 Apple Silicon；当前测试版不提供 Intel Mac 包。
+当前发布页的可下载安装资产为 Windows x64。macOS 测试按项目安排暂停。
 
 ![AgentTerm 项目文件浏览](docs/images/agentterm-files.png)
 
@@ -66,6 +71,13 @@ agentterm workflow snapshot \
 已授权且满足人工放行条件的边推进。过期 revision、跨项目绑定和未声明 capability
 都会以非零状态退出，并返回可读错误。
 
+## 常用工作路径
+
+1. 添加本地项目后，在工作区打开 Claude Code、Codex 或 Agy 会话。会话、项目和文件预览在同一窗口管理，应用只使用各 CLI 已有的本机登录状态。
+2. 通过任务面板导入或创建任务，先查看来源身份、项目绑定、计划和当前运行证据。需要继续暂停或中断的运行时，只有在 Worktree 版本、分支和租约核对通过后才显示恢复入口。
+3. 只读数据任务会保留原作业号、查询摘要和文件产物。待核实结果可以按原作业号续查，建模任务生成设计、字段清单、调度和 DDL/DML 草稿，生产写入仍需人工在目标系统中完成。
+4. 看板中的分配、依赖、审批、移动回执、Git 变更和知识候选都按任务版本保存。高风险操作需要人工确认，任务完成后才释放占用。
+
 ## 本地开发
 
 需要 Node.js 22.22.2+、pnpm、Rust 1.90+、Python 3，以及对应平台的 Tauri
@@ -82,10 +94,14 @@ pnpm dev:app
 pnpm check
 ```
 
-完整测试优先由 GitHub Actions 在 Linux、macOS 和 Windows 上执行；桌面与 TUI
-打包使用独立 job，可在质量门通过后并行运行。项目结构、存储边界和原生验收
+完整测试和打包优先由 GitHub Actions 执行；当前 Windows 质量门、桌面打包和安装态
+验收使用独立 job，macOS 工作流按项目安排暂停。项目结构、存储边界和原生验收
 记录按问题从 [项目索引](PROJECT_INDEX.md) 定位。上述命令是使用说明，
 不构成执行授权，也不表示本轮已运行。
+
+Windows 安装态验收使用隔离 runner 和回环 CLI fixture，验证安装文件、进程树、
+资源采样、会话恢复、数据工作台和移动 HTTPS 资源。它不替代真实登录账号、真实业务
+数据、实际移动设备、签名、公证或 macOS 真机验收。
 
 ## 文档入口
 

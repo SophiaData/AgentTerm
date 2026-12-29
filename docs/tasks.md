@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新于 2026-12-28。PR #177、#197 和 #198 已合入。每项能力在独立 PR 的 GitHub Actions 通过后合入，再启动下一项。
+> 更新于 2026-12-29。任务 1–31 已按独立 PR 推进，最近的 PR #208 已合入。每项能力在独立 PR 的 GitHub Actions 通过后合入，再启动下一项。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -13,8 +13,8 @@
 
 | 领域                  | 状态       | 可观察结果                                                                                                                                                                                                                               |
 | --------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Windows x64 桌面版    | 可用测试版 | 覆盖安装、多 CLI 会话、文件浏览、更新检查、定时任务管理                                                                                                                                                                                  |
-| macOS arm64           | 构建预览   | CI 可构建；签名、公证和真机交互未完成                                                                                                                                                                                                    |
+| Windows x64 桌面版    | 可用测试版 | 覆盖安装、多 CLI 会话、文件浏览、更新检查、定时任务管理、NSIS 安装态、数据工作台和资源采样                                                                                                                                               |
+| macOS arm64           | 构建预览   | 测试按当前安排暂停；签名、公证和真机交互未完成                                                                                                                                                                                           |
 | CLI 会话              | 已支持     | Claude Code、Codex、Agy 独立 PTY；WebView 重载后恢复标签并管理存活进程                                                                                                                                                                   |
 | 项目文件              | 已支持     | 按需目录树、只读文本预览、刷新、系统资源管理器                                                                                                                                                                                           |
 | 定时任务              | 已支持     | Agent 会话内创建；查看/暂停/立即运行/停止/删除；兼容 rc.7/rc.8 记录                                                                                                                                                                      |
@@ -81,9 +81,15 @@ Phase 4b 已合入 `main`：在既有看板抽屉中增加纯 React/SVG 工作�
 
 PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已合入 `main`，分别覆盖五区桌面壳层、增量租约与自动流转、Inbox 和审批插话。审批和插话仍经单写者提交，提交后才广播事件。
 
-## 唯一下一项
+## 当前状态与下一项
 
-在真实 Windows 桌面工作区验收已登录 Codex/Claude 的输入、审批、会话切换与恢复。macOS 测试暂停，签名与公证仍待验。
+截至 2026-12-29，任务 1–31 的代码切片均已拆分为独立 PR，已合入的 Windows 质量门、
+桌面打包和安装态回环验收证据已登记。任务 31 的资源采样和 data workbench 安装态
+检查由 PR #208 完成并合入 `main`（`20e7e5e`）。
+
+下一阶段仍需完成真实产品验收，包含已登录 Codex/Claude 的真实输入、审批、会话切换、
+长时运行和恢复，真实业务数据查询与外部业务回执，实际移动设备，macOS arm64 真机，
+Windows/macOS 签名与 macOS 公证，以及正式安装验收。macOS 测试保持暂停。
 
 ## 历史入口
 
@@ -123,4 +129,4 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 28. **Windows 安装态数据任务**。[PR #205](https://github.com/SophiaData/AgentTerm/pull/205) 已合入 main（06f89db）。[Windows 安装态验收](https://github.com/SophiaData/AgentTerm/actions/runs/52416809331) 从任务卡提交一次查询并刷新同一作业，保存运行中及完成回执。
 29. **Windows 安装态建模草稿**。[PR #206](https://github.com/SophiaData/AgentTerm/pull/206) 已合入 main（856f4da）。[Windows 安装态验收](https://github.com/SophiaData/AgentTerm/actions/runs/52422516639) 核对六份合成建模产物以及完整 DDL 词根回执。
 30. **受管运行恢复界面**。[PR #207](https://github.com/SophiaData/AgentTerm/pull/207) 已合入 main（696a37d），[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52424095429) 通过。暂停或中断运行仍有租约时禁用恢复，版本拒绝在原运行行内显示。
-31. **Windows 安装态运行中资源采样**。分别记录桌面、WebView、CLI 与 daemon 进程，核对空闲和真实 CLI 请求中的开销及日志增长。详见[交接记录](handoffs/task-windows-active-resources-20261229.md)。
+31. **Windows 安装态运行中资源采样**。对应 [PR #208](https://github.com/SophiaData/AgentTerm/pull/208)，已合入 main（20e7e5e）。[Project quality](https://github.com/SophiaData/AgentTerm/actions/runs/52425947061) 与 [Build packages](https://github.com/SophiaData/AgentTerm/actions/runs/52425946146) 通过，覆盖桌面、WebView2、Claude CLI、daemon 的空闲与请求中资源采样、日志增长、Windows NSIS、npm 包和 data workbench 安装态。macOS 仍暂停。详见[交接记录](handoffs/task-windows-active-resources-20261229.md)。

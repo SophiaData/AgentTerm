@@ -2,6 +2,13 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
+## 未发布：Windows 安装态运行中资源采样（2026-12-29）
+
+- PR [#208](https://github.com/SophiaData/AgentTerm/pull/208) 已合入 `main`，合并提交为 `20e7e5e`。
+- Windows 安装态探针在真实 Claude CLI 回环请求期间识别桌面、WebView2、`agenttermd` 和 CLI 进程，采集空闲、请求执行中和审批写入后的 RSS、累计 CPU 时间以及隔离日志/transcript 增长。
+- GitHub Actions 同时验证 Windows NSIS 安装态、桌面退出清理、移动 HTTPS 资源、Windows npm 包和 data workbench 安装态。macOS 检查按当前安排跳过。
+- 本轮不把回环 fixture 当成真实业务验收，真实登录账号、真实业务数据、实际移动设备、长时资源预算、签名、公证和 macOS 真机仍待完成。
+
 ## 未发布：PR-1 底线止血（2026-12-22）
 
 - 后端 worktree / daemon 共 14 个命令离开 UI 主线程（`async fn` + `spawn_blocking`）；git、gh 子进程 30/120 秒超时后终止，daemon TCP connect 2 秒、读写 3 秒超时并返回可读中文错误。
