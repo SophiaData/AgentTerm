@@ -280,7 +280,8 @@ fn write_bounded_file(path: &Path, tail: &[u8], truncated: bool, marker: &[u8]) 
 }
 
 const TRUNCATION_MARKER: &[u8] = b"[AgentTerm stderr truncated; showing the tail]\n";
-const OUTPUT_TRUNCATION_MARKER: &[u8] = b"[AgentTerm reviewer output truncated; showing the tail]\n";
+const OUTPUT_TRUNCATION_MARKER: &[u8] =
+    b"[AgentTerm reviewer output truncated; showing the tail]\n";
 
 #[cfg(windows)]
 struct JobHandle(windows_sys::Win32::Foundation::HANDLE);
