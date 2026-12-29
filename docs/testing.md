@@ -1,10 +1,22 @@
 # Testing policy
 
+## 2026-12-29 · Windows 安装版 Codex 桌面输入
+
+- 在 GitHub Actions 的 Windows NSIS 安装版运行 `--desktop-codex`。工作流安装与 `quality.yml` 相同版本的真实 Codex 0.180.0，由安装版 AgentTerm 启动 Codex PTY，只使用 runner 内临时项目。
+- 探针从项目文件面板引用 `codex-first.md`，核对 Enter 前没有 Responses 请求，Enter 后真实 CLI 向隔离的本地 `/v1/responses` 回环发送正确路径；完成首轮回复后再引用 `codex-second.md`。用户路径按独立消息去外层空白和引号后精确匹配，首轮助手回复按完整文本匹配；第二轮请求必须分别携带首轮用户项、首轮助手回复和第二轮用户项，且末条用户项就是第二份文件路径。
+- 隔离 `CODEX_HOME`、`HOME`、`USERPROFILE` 和 WebView 数据目录，并在临时项目的 `CODEX_HOME/config.toml` 写入项目信任与自定义 provider 配置。探针不保留原始请求或真实会话内容，仅记录固定状态标记和失败点数。
+- 根因验证：诊断运行 [52529644437](https://github.com/SophiaData/AgentTerm/actions/runs/52529644437) 在 `7cc8558` 上确认，向隔离 `home` 创建 `AppData/Local/Temp` 后，安装态 Codex 从 `codexProcesses=1` 保持到两轮引用完成，并输出 `Windows installed desktop sent two Codex file references through the real CLI`。原因是 `portable-pty` Windows 环境块由注册表覆盖 `TEMP/TMP`，隔离 `USERPROFILE` 下缺少该标准目录。临时 raw/registry 诊断与手动诊断 workflow 分支已清理，正式检查只保留该单变量修复。
+- 本轮未在本机运行语法、格式、测试、构建或打包；验证交给 GitHub Actions。失败时只输出固定状态标记、`codex.exe` 进程数、临时会话文件是否存在、各回环阶段是否收到请求和 PowerShell 退出码，不输出原始日志、屏幕数据或请求正文。
+- 正式运行 [52530158255](https://github.com/SophiaData/AgentTerm/actions/runs/52530158255) 在 `d59ff80` 上 Windows desktop 全绿，安装态 Codex 两轮引用成功；随后清理临时目录时因 `agentterm-board.sqlite3` 仍被占用抛 `WinError 32`。现已改为显式清理上下文：退出时再次向隔离数据目录发送 `agenttermd --stop`，仅对 `WinError 32/33` 重试删除，并在结束时确认目录无残留。
+- 正式复验 [52532171004](https://github.com/SophiaData/AgentTerm/actions/runs/52532171004) 在 `97afa45` 上全绿：`desktop (windows-latest)` 通过，`windows-codex-reference` 完成真实 Codex 0.180.0 两轮引用并正常清理临时目录，`windows-data-workbench` 通过。
+- 首次安装态 [Build packages 52514388257](https://github.com/SophiaData/AgentTerm/actions/runs/52514388257) 中 Claude 检查通过；Codex 在 11:58:57 报 UIA 按钮名为空，未找到 `Codex`，重启路径的 `Close-Desktop` 随后超时，尚未进入 CLI。这与旧运行 52441609310 在同一 runner 再次打开窗口后遇到空 UI Automation 树的情形一致。修正将 Codex 检查拆为独立 `windows-codex-reference` 作业，串行依赖 `desktop`，下载本次 `windows-x64-nsis` 并安装到独立临时目录后运行；`windows-data-workbench`、`publish-npm` 和 `publish-prerelease` 均串行依赖该作业，原有 Claude、移动 HTTPS、发布和 platform 条件保持不变。
+
 ## 2026-12-29 · Windows 安装版拒绝写入
 
 - 在 GitHub Actions 的 Windows NSIS 安装版运行 `--desktop-reference`。回环模型只在已收到第一项成功回执的同一会话中发出第二个 Write，并为两项分配不同工具 ID。第二次请求等待 Esc，继续输入必须同时携带第一项成功回执与第二项用户拒绝的 `tool_result`。
 - 按 Esc 前、继续输入后和桌面重启后分别检查 `denied.txt` 均不存在，同时核对 `approved.txt` 的内容。检查只使用 runner 内的临时项目。
 - [Windows Build packages 52508507085](https://github.com/SophiaData/AgentTerm/actions/runs/52508507085) 在提交 `f6daf9f3f03ffae9200aed04f4e1461a14e61f36` 上通过。Windows 安装态确认 Enter 后文件引用送达、批准第一项 Write、Esc 拒绝第二项 Write 后原会话继续，`session-a-continued`、`session-b`、`session-a-switch`、`session-a-after-close`、`session-a-resumed` 回执齐全，桌面重启后恢复原 Claude 会话。Mobile HTTPS 和完整 DDL 建模词根回环也通过。
+- PR #219 已合入 main（`e85162472c1f04158c634f6e70d75574e731faa6`）。PR 质量门 [52510487350](https://github.com/SophiaData/AgentTerm/actions/runs/52510487350) 与主线 [52511813924](https://github.com/SophiaData/AgentTerm/actions/runs/52511813924) 的 `changes`、`frontend`、`rust-windows` 成功，macOS 按用户要求跳过。
 
 ## 2026-12-29 · 结构化复核事件完整性
 
