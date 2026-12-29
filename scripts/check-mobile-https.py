@@ -82,7 +82,8 @@ def main():
             environment["AGENTTERM_MOBILE_ASSETS"] = str(assets)
         (root / "data").mkdir()
         process = subprocess.Popen([str(binary)], env=environment,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                   text=True)
         local_endpoint = None
         admin = None
         controller = None
@@ -93,7 +94,9 @@ def main():
                 runtime = data / "daemon"
                 deadline = time.monotonic() + 20
                 while time.monotonic() < deadline:
-                    assert child.poll() is None, "daemon exited during startup"
+                    if child.poll() is not None:
+                        detail = child.stderr.read() if child.stderr is not None else ""
+                        raise AssertionError(f"daemon exited during startup: {detail.strip()}")
                     if (runtime / "endpoint").is_file() and (runtime / "session.token").is_file():
                         endpoint = (runtime / "endpoint").read_text().strip()
                         authorization = (runtime / "session.token").read_text().strip()
@@ -110,7 +113,8 @@ def main():
             client_env["AGENTTERM_DAEMON_DATA_DIR"] = str(controller_dir)
             client_env["AGENTTERM_REMOTE_CA"] = str(ca_certificate)
             controller = subprocess.Popen([str(binary)], env=client_env,
-                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                          text=True)
             controller_endpoint, controller_session = await_endpoint(controller, controller_dir)
             assert controller_endpoint != local_endpoint
             secure_endpoint = environment["AGENTTERM_MOBILE_ENDPOINT"]
