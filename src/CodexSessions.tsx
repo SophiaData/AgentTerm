@@ -162,9 +162,7 @@ export default function CodexSessions({
         cancelVerificationCandidate(started);
         if (requestRef.current !== request) return;
         setMessage(
-          detail === "已取消发送"
-            ? "已取消发送，未向原轮次提交指令。"
-            : detail,
+          detail === "已取消发送" ? "已取消发送，未向原轮次提交指令。" : detail,
         );
       }
     } finally {

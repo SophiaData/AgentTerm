@@ -774,9 +774,9 @@ describe("WorkspaceStartView", () => {
       .mockResolvedValueOnce([active])
       .mockResolvedValueOnce(undefined);
     render(<WorkspaceStartView {...makeProps()} />);
-    expect(
-      screen.getAllByRole("button", { name: "只读核对" }),
-    ).toHaveLength(20);
+    expect(screen.getAllByRole("button", { name: "只读核对" })).toHaveLength(
+      20,
+    );
     fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
     await screen.findByText("运行中");
     fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
@@ -785,9 +785,9 @@ describe("WorkspaceStartView", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
     expect(await screen.findByText(/Codex 已接收指令/)).toBeTruthy();
-    expect(
-      screen.getAllByRole("button", { name: "只读核对" }),
-    ).toHaveLength(21);
+    expect(screen.getAllByRole("button", { name: "只读核对" })).toHaveLength(
+      21,
+    );
     expect(screen.getByText("仅当前窗口核对（未持久化）")).toBeTruthy();
     expect(screen.getByText(/仅在当前窗口核对/)).toBeTruthy();
     const stored = JSON.parse(
@@ -999,9 +999,7 @@ describe("WorkspaceStartView", () => {
     );
     const before = localStorage.getItem(storageKey);
     render(<WorkspaceStartView {...makeProps()} />);
-    expect(
-      screen.getAllByRole("button", { name: "只读核对" }),
-    ).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "只读核对" })).toHaveLength(1);
     expect(screen.queryByText(/do-not-echo-id/)).toBeNull();
     expect(screen.getByText(/损坏或无效/)).toBeTruthy();
     expect(localStorage.getItem(storageKey)).toBe(before);
@@ -1021,9 +1019,7 @@ describe("WorkspaceStartView", () => {
     );
     const before = localStorage.getItem(storageKey);
     render(<WorkspaceStartView {...makeProps()} />);
-    expect(
-      screen.getAllByRole("button", { name: "只读核对" }),
-    ).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "只读核对" })).toHaveLength(1);
     expect(screen.getByText(/损坏或无效/)).toBeTruthy();
     expect(localStorage.getItem(storageKey)).toBe(before);
   });
