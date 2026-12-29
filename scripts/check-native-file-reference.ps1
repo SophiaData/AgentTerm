@@ -197,6 +197,39 @@ function Test-DataWorkbench($window) {
   Open-QueryEvidence $window
   Invoke-DataButton $window '刷新查询结果'
   Wait-Text $window '已按原作业号核对结果，请查看任务产物。' 45
+
+  Invoke-DataButton $window '生成建模草稿'
+  Set-FormText $window '来源表' 'fixture_orders'
+  Set-FormText $window '目标表（本地候选）' 'agentterm_order_draft'
+  Set-FormText $window '数据粒度' 'One row per order'
+  Set-FormText $window '调度及水位计划' 'Daily from fixture'
+  Set-FormText $window '源数据过滤条件' 'order_id IS NOT NULL'
+  Set-FormText $window '主键字段（逗号分隔）' 'order_id'
+  Set-FormText $window '目标字段' 'order_id'
+  Set-FormText $window '来源字段' 'order_id'
+  Set-FormText $window '字段类型' 'TEXT'
+  Set-FormText $window '字段说明' 'Order identifier'
+  $name = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '可为空')
+  $options = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $name)
+  $nullable = $options | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::CheckBox } | Select-Object -First 1
+  $toggle = $null
+  if (-not $nullable -or -not $nullable.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) { throw 'Model field nullability checkbox is unavailable' }
+  if ($toggle.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) {
+    $point = New-Object System.Windows.Point
+    if (-not $nullable.TryGetClickablePoint([ref]$point) -or
+        -not [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) { throw 'Cannot click the model field nullability checkbox' }
+  }
+  $deadline = (Get-Date).AddSeconds(5)
+  while ($toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::Off) {
+    if ((Get-Date) -ge $deadline) { throw 'Model key field remained nullable' }
+    Start-Sleep -Milliseconds 100
+  }
+  Invoke-DataButton $window '校验词根并生成本地交付包'
+  $deadline = (Get-Date).AddSeconds(45)
+  while (-not (Get-ChildItem -LiteralPath (Join-Path $data 'project') -Filter 'agentterm-model-*-design.md' -File)) {
+    if ((Get-Date) -ge $deadline) { throw 'Modeling delivery did not produce a design artifact' }
+    Start-Sleep -Milliseconds 250
+  }
 }
 
 function Assert-TerminalFocus($desktop) {
