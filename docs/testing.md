@@ -1,5 +1,9 @@
 # Testing policy
 
+## 2026-12-29 · Reviewer 输出日志上限
+
+- 非结构化 Reviewer stdout 由后台有界排空，文件最多保留 REVIEW_OUTPUT_LIMIT 字节，并写入独立截断标记。本机不运行测试、构建或完整质量检查，验证交给 GitHub Actions。
+
 ## 2026-12-29 · 受管 CLI 诊断日志上限
 
 - 修改 Coder 和 Reviewer 的 stderr 管道为有界尾部写入。每个诊断文件最多保留 DIAGNOSTIC_LIMIT 字节，并写入截断标记，避免长时 CLI 输出无限增长磁盘占用。
