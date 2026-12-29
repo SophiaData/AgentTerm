@@ -176,9 +176,9 @@ describe("WorkspaceStartView", () => {
       text: "只读核对当前结果",
     });
     expect(await screen.findByText(/Codex 已接收指令/)).toBeTruthy();
-    expect(screen.getAllByRole("button", { name: "中断当前轮次" })).toHaveLength(
-      1,
-    );
+    expect(
+      screen.getAllByRole("button", { name: "中断当前轮次" }),
+    ).toHaveLength(1);
     view.rerender(
       <WorkspaceStartView
         {...makeProps({ selectedProject: { ...project, path: "other" } })}
