@@ -613,9 +613,6 @@ mod windows_job_tests {
         )
         .unwrap();
         let job = pty.job.as_ref().expect("Windows Job must exist");
-        wait_until("root cmd.exe exit", Duration::from_secs(20), || {
-            pty.child.try_wait().unwrap().is_some()
-        });
         wait_until("descendant pid file", Duration::from_secs(20), || {
             pid_file.is_file()
         });
@@ -630,6 +627,21 @@ mod windows_job_tests {
             "cmd.exe descendant escaped the Kill-on-Close Job"
         );
         assert!(process_is_alive(descendant_pid));
+
+        if pty.child.try_wait().unwrap().is_none() {
+            pty.child.kill().unwrap();
+        }
+        wait_until("root cmd.exe exit", Duration::from_secs(10), || {
+            pty.child.try_wait().unwrap().is_some()
+        });
+        assert!(
+            job.contains_process(descendant_pid),
+            "descendant left the Job when the root cmd.exe exited"
+        );
+        assert!(
+            process_is_alive(descendant_pid),
+            "descendant died when only the root cmd.exe exited"
+        );
 
         drop(pty.job.take());
         wait_until(

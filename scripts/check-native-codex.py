@@ -1136,6 +1136,10 @@ class DesktopCodexRecoveryFixture(ResponsesFixture):
                 self.touch("recovery-auto-retry")
                 self.send_error(409)
                 return
+            if not (self.server.root / "codex-recovery-after-submit").is_file():
+                self.touch("recovery-early")
+                self.send_error(400)
+                return
             if (len(before_users) != 1 or len(after_users) != 1
                     or last_message != ("user", after_users[0][1])
                     or min(index for index, _ in before_users)
@@ -1155,8 +1159,7 @@ class DesktopCodexRecoveryFixture(ResponsesFixture):
                 self.send_error(400)
                 return
             if (self.server.root / "recovery-long-active").exists():
-                if not (self.server.root / "recovery-explicit-confirm").is_file():
-                    self.touch("recovery-auto-retry")
+                self.touch("recovery-auto-retry")
                 self.send_error(409)
                 return
             self.touch("recovery-long-active")

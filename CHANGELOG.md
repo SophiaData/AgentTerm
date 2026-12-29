@@ -7,8 +7,8 @@
 - 手动 CLI 会话历史在 Windows 直接启动 PTY 时记录根进程 PID、系统启动 token 与 Kill-on-Close Job 隔离证明；Windows 启动改为先挂起创建 CLI 根进程，在 `AssignProcessToJobObject` 并核对 Job 归属及活动进程计数后再恢复线程，使 `cmd.exe`/`.cmd` 派生的后代在 CLI 开始前即受禁止逃逸的 Job 约束；任一 Job 步骤失败回退普通启动且不写入隔离证明。会话移除或桌面进程退出时关闭最后一个 Job 句柄，由内核终止同 Job 的全部后代，不只依赖根 PID 检查。非 Windows 无法证明旧进程退出时继续拒绝异常续接。
 - 异常未结束记录统一显示「结果待核实」。只有存在合法 CLI 会话 ID、无同工具同 CLI 会话运行、旧根进程可核实为已退出或 PID 已复用且具备隔离证明时，后端才返回 `recoveryAllowed=true`；前端仅在显式 `true` 时启用「确认接续」，旧后端或缺失字段按拒绝处理。
 - 「确认接续」沿用明确 CLI 会话 ID 续接，不使用 `--last`；启动成功后旧异常记录才写为「已确认续接」，启动失败保留待核实且不自动重试。后端在启动会话时也重新核对同一门禁。
-- Windows 回归覆盖 `cmd.exe`/`.cmd` 根进程派生后代仍位于 Job 内且关闭 Job 时后代退出，并覆盖旧根进程已消失但缺少隔离证明时恢复门禁继续拒绝。
-- 扩展 Windows 安装版真实 Codex 0.180.0 回环探针，保持长时模型连接至少 60 秒；保持期间持续确认 `recovery-disconnected` 与 `recovery-long-timeout` 均未出现，不只依赖 CLI 进程存活。随后只强制终止桌面与旧 CLI，核对重启后待核实、确认前无自动重发、显式确认后 `resume <id>` 且保留原上下文。探针与 CI 均使用本地回环和隔离配置，不需要真实登录、账号或凭据，不代表真实在线模型验收。
+- Windows 回归覆盖真实 `.cmd` 根进程派生的 PowerShell 后代仍位于 Job 内，显式终止根 `cmd.exe` 后后代仍存活且留在 Job 内，关闭 Job 时后代退出；并覆盖旧根进程已消失但缺少隔离证明时恢复门禁继续拒绝。
+- 扩展 Windows 安装版真实 Codex 0.180.0 回环探针，保持长时模型连接至少 60 秒；保持期间持续确认 `recovery-disconnected` 与 `recovery-long-timeout` 均未出现，不只依赖 CLI 进程存活。随后只强制终止桌面与旧 CLI，核对重启后待核实、确认前无自动启动或自动重发；显式确认后 `resume <id>`，新输入只在 `codex-recovery-after-submit` 后发出并保留原上下文。探针与 CI 均使用本地回环和隔离配置，不需要真实登录、账号或凭据，不代表真实在线模型验收。
 - 本机未运行测试、构建、lint、格式或打包，完整验证交给本 PR 的 GitHub Actions；macOS 保持暂停。
 
 ## 未发布：外部 Codex 活跃轮次显式中断

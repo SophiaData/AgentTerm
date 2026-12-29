@@ -4007,7 +4007,7 @@ mod tests {
         };
         let (allowed, reason) = super::session_recovery_gate(&record, &[]);
         assert!(!allowed);
-        assert_eq!(reason, Some("旧进程树没有隔离证明，暂不允许续接"));
+        assert_eq!(reason, Some("旧进程树没有隔离证明，暂不允许接续"));
     }
 
     #[cfg(windows)]

@@ -933,12 +933,15 @@ try {
     $sessionIds = @(Get-CodexSessionIds)
     if ($sessionIds.Count -ne 1) { throw "Expected one persisted Codex session, found $($sessionIds.Count)" }
     $resumeId = [string]$sessionIds[0]
+    if ((Get-CodexChildCount $desktop) -ne 0) {
+      throw 'Codex started automatically before explicit confirmation'
+    }
     New-Item -ItemType File -Path (Join-Path $data 'recovery-explicit-confirm') | Out-Null
     Invoke-Button (Wait-Button $window '确认接续' 30)
     [void] (Wait-SessionTabs $window 1)
     Wait-CodexResumeCommand $desktop $resumeId
     New-Item -ItemType File -Path (Join-Path $data 'recovery-native-resume') | Out-Null
-    Send-CodexReference $desktop $window 'codex-recovery-after'
+    Send-CodexReference $desktop $window 'codex-recovery-after' 'recovery-after'
     Write-Output 'Windows installed desktop confirmed one explicit Codex recovery after forced termination'
     Close-Desktop $desktop
     return
