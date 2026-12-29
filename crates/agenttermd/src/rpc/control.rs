@@ -424,7 +424,10 @@ fn remote_https(
     let name = rustls::pki_types::ServerName::try_from(server_name.to_owned())
         .map_err(|_| protocol::error("INVALID_PARAMS", "Host 名称不是有效 TLS 主机名", false))?;
     let connection = rustls::ClientConnection::new(std::sync::Arc::new(config), name)
-        .map_err(|_| protocol::error("HOST_AUTH_FAILED", "TLS 主机名校验失败", false))?;
+        .map_err(|error| {
+            eprintln!("remote HTTPS TLS client setup failed: {error}");
+            protocol::error("HOST_AUTH_FAILED", "TLS 主机名校验失败", false)
+        })?;
     let mut tls = rustls::StreamOwned::new(connection, stream);
     let (route, body) = match payload {
         Some(body) => ("POST /rpc", body),
@@ -435,7 +438,10 @@ fn remote_https(
         "{route} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
-    .map_err(|_| remote_unknown())?;
+    .map_err(|error| {
+        eprintln!("remote HTTPS request write failed: {error}");
+        remote_unknown()
+    })?;
     tls.take(agentterm_core::limits::MAX_RPC_BYTES as u64)
         .read_to_string(response)
         .map_err(|error| {
