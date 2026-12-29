@@ -572,6 +572,17 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
                 for block in self.text_blocks(message["content"])
                 if block.get("type") == "tool_result" and block.get("tool_use_id") == tool_id]
 
+    def latest_tool_results(self, request, tool_id):
+        if not request.get("messages"):
+            return []
+        latest = request["messages"][-1]
+        if latest.get("role") != "user":
+            return []
+        return [
+            block for block in self.text_blocks(latest.get("content", []))
+            if block.get("type") == "tool_result" and block.get("tool_use_id") == tool_id
+        ]
+
     @staticmethod
     def normalize_path(text):
         return text.replace("/", "\\")
@@ -597,28 +608,28 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
         return messages
 
     def marker_occurrences(self, request):
-        messages = self.prompt_messages(request)
-        return {
-            marker: sum(message.count(self.normalize_path(path)) for message in messages)
-            for marker, path in self.server.session_references.items()
-        }
+        counts = {marker: 0 for marker in self.server.session_references}
+        for message in self.prompt_messages(request):
+            for marker, path in self.server.session_references.items():
+                if self.normalize_path(path) in message:
+                    counts[marker] += 1
+        return counts
 
     def reference_message_count(self, request):
         reference = self.normalize_path(self.server.reference)
-        return sum(message.count(reference) for message in self.prompt_messages(request))
+        return sum(1 for message in self.prompt_messages(request) if reference in message)
 
     def marker_in_text(self, text):
         normalized = self.normalize_path(text)
-        matches = []
-        for marker, path in self.server.session_references.items():
-            occurrences = normalized.count(self.normalize_path(path))
-            if occurrences:
-                matches.append((marker, occurrences))
+        matches = {
+            marker for marker, path in self.server.session_references.items()
+            if self.normalize_path(path) in normalized
+        }
         if not matches:
             return None
-        if len(matches) != 1 or matches[0][1] != 1:
+        if len(matches) != 1:
             return "__invalid__"
-        return matches[0][0]
+        return next(iter(matches))
 
     @staticmethod
     def message_text(message):
@@ -630,22 +641,33 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
 
     def current_marker(self, request):
         latest = request["messages"][-1]
-        if latest["role"] != "user":
+        if latest.get("role") != "user":
             return None
         return self.marker_in_text(self.message_text(latest))
 
     def latest_conversation_marker(self, request):
         for message in reversed(request["messages"]):
-            if message["role"] != "user":
+            if message.get("role") != "user":
                 continue
             marker = self.marker_in_text(self.message_text(message))
             if marker:
                 return marker
         return None
 
+    def mixed_marker_error(self, request):
+        for message in request["messages"]:
+            if message.get("role") != "user":
+                continue
+            if self.marker_in_text(self.message_text(message)) == "__invalid__":
+                return "a user message mixed session markers"
+        return None
+
     def context_error(self, request, marker, expected_markers, require_approval, require_denial):
         if marker not in self.marker_order:
             return "unknown session marker"
+        mixed = self.mixed_marker_error(request)
+        if mixed:
+            return mixed
         session_a = marker in self.session_a_markers
         counts = self.marker_occurrences(request)
         for candidate in self.marker_order:
@@ -679,6 +701,9 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
         return None
 
     def auxiliary_context_error(self, request, marker, allowed_markers):
+        mixed = self.mixed_marker_error(request)
+        if mixed:
+            return mixed
         session_a = marker in self.session_a_markers
         if self.server.denied_output.exists():
             return "rejected Write reached the project"
@@ -692,8 +717,8 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
         reference_count = self.reference_message_count(request)
         if not session_a and reference_count != 0:
             return "second session inherited the first session's reference"
-        if session_a and reference_count > 1:
-            return "first-session reference context was duplicated"
+        if session_a and reference_count != 1:
+            return "first-session reference context was missing or duplicated"
 
         approved = self.tool_results(request, self.approved_tool_id)
         denied = self.tool_results(request, self.denied_tool_id)
@@ -859,8 +884,17 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
         request = json.loads(self.rfile.read(length))
         root = self.server.root
         has_write = any(tool.get("name") == "Write" for tool in request.get("tools", []))
-        denied_results = self.tool_results(request, self.denied_tool_id)
-        approved_results = self.tool_results(request, self.approved_tool_id)
+        marker = self.current_marker(request)
+        if marker == "__invalid__":
+            self.report_marker_request(request, marker, has_write)
+            self.reject(marker, "request mixed multiple session markers")
+            return
+        if marker:
+            self.handle_marker(request, marker, has_write)
+            return
+
+        denied_results = self.latest_tool_results(request, self.denied_tool_id)
+        approved_results = self.latest_tool_results(request, self.approved_tool_id)
         if denied_results:
             if not (root / "deny").is_file() or self.server.denied_output.exists():
                 (root / "denial-error").touch()
@@ -890,14 +924,6 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
             (root / "accepted").touch()
             return
 
-        marker = self.current_marker(request)
-        if marker == "__invalid__":
-            self.report_marker_request(request, marker, has_write)
-            self.reject(marker, "request mixed multiple session markers")
-            return
-        if marker:
-            self.handle_marker(request, marker, has_write)
-            return
         if not has_write:
             history_marker = self.latest_conversation_marker(request)
             if history_marker == "__invalid__":

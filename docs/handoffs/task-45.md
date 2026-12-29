@@ -21,7 +21,7 @@
 - 已扩展 Windows 安装态真实 Claude UI 探针：在第一会话第二次 Write 待批后真实新建并输入第二会话 `session-b-pending`，核对唯一选中标签与 CLI 输入焦点后发送 Enter；随后切回第一会话再次核对选中与焦点后按 Esc，继续输入时核对原工具 ID 的拒绝回执。
 - 修复 Windows 安装版焦点失败：点击当前已选标签会让焦点停在标签按钮，而文件引用会由前端 `pasteText` 聚焦 xterm；因此文件引用前仅等待目标标签唯一选中，引用完成并确认唯一可见 `Terminal input` 编辑框的 CLI 焦点与前台窗口后再发送 Enter。直接按 Esc 前优先复用已有真实 CLI 焦点，否则用 UIA 点击已选中会话的唯一可见终端，核对焦点归属该终端后再发送 Esc；每个 SendWait 前均保留唯一选中、CLI 焦点与前台窗口核对。
 - 按顺序表和共用校验精简 `DesktopReferenceFixture` 的标记分支，保留每个安全标记的严格前驱、跨会话上下文、工具回执和关闭重启断言。
-- 修复会话上下文与辅助请求误判：按真实用户消息中的 marker 出现次数和所属会话核对，不把完整 HTTP 请求体相等当成会话身份。带 `Write` 工具的主交互才校验阶段前驱、上下文和回执并落阶段文件；同会话同上下文同轮主请求只回放成功文本且不重复发工具或推进。无 `Write` 辅助请求只校验已提交和安全上下文后返回固定无副作用文本，不推进阶段或触发 Write；带工具结果的请求优先进入既有 approved/denied 分支。新增用户消息、重复 marker、越序和跨会话上下文均失败。
+- 修复会话上下文与辅助请求误判：按独立用户消息中是否出现 marker 及所属会话核对，不把完整 HTTP 请求体相等当成会话身份。最新用户消息带 marker 时始终进入 marker 路径；带 `Write` 工具的主交互才校验阶段前驱、上下文和回执并落阶段文件，同会话同上下文同轮主请求只回放成功文本且不重复发工具或推进。无 `Write` 辅助请求只校验已提交和安全上下文后返回固定无副作用文本，不推进阶段或触发 Write；当前无 marker 时只有最新用户消息的新增 `tool_result` 进入既有 approved/denied 分支，不能把历史回执当本次回执。新增用户消息、重复 marker、越序和跨会话上下文均失败。
 - `DesktopReferenceFixture` 已增加会话标记归属、提交次数、工具回执和阶段顺序断言：第二会话必须保持自己的 `session-b-pending` 与 `session-b` 上下文；第一会话继续输入必须同时保留第一次 Write 成功回执和第二次 Write 原 `tool_call_id` 的拒绝回执；第二会话标签关闭确认后才允许 `session-a-after-close`，重启后续接仍核对完整第一会话上下文。
 - 已同步 README、CHANGELOG、`docs/tasks.md`、`docs/testing.md`、月志和本交接中的 #225 合入事实及本项待验状态。本机未运行测试、构建、检查、lint、格式、安装或打包；完整验证交由 PR 的正常 GitHub Actions，macOS 保持暂停。
 - 前置主线 [Project quality 52582859566](https://github.com/SophiaData/AgentTerm/actions/runs/52582859566) 已在 `9ecc0a6` 上通过，满足提交与开 PR 条件。
