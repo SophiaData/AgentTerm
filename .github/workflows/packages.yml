@@ -700,7 +700,7 @@ jobs:
             }
           }
           "AGENTTERM_NATIVE_ACCEPTANCE_EXE=$(Join-Path $install 'agentterm.exe')" >> $env:GITHUB_ENV
-      - name: Install real Codex CLI and ConPTY diagnostic dependency
+      - name: Install real Codex CLI
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -713,16 +713,11 @@ jobs:
           $version = (& $codex --version) -join "`n"
           if ($version -notmatch '0\.180\.0') { throw 'Diagnostic Codex CLI version did not match 0.180.0' }
           (Split-Path $codex) | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          python -m pip install --disable-pip-version-check --no-input '--only-binary=:all:' pywinpty==3.1.2
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Classify native Codex ConPTY startup then rerun installed acceptance
+      - name: Classify installed Codex terminal output
         shell: pwsh
         timeout-minutes: 12
         run: |
-          $diagnosticExit = 0
-          python scripts/diagnose-desktop-codex.py
-          $diagnosticExit = $LASTEXITCODE
           python scripts/check-native-codex.py --desktop-codex
           $acceptanceExit = $LASTEXITCODE
-          Write-Output ("Codex diagnostic exit={0}, installed acceptance exit={1}" -f $diagnosticExit, $acceptanceExit)
-          if ($diagnosticExit -ne 0 -or $acceptanceExit -ne 0) { exit 1 }
+          Write-Output ("Codex installed acceptance exit={0}" -f $acceptanceExit)
+          exit $acceptanceExit

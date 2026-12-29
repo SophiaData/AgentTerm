@@ -490,6 +490,236 @@ function Test-MinimumWindow($desktop) {
   } while ((Get-Date) -lt $deadline)
   throw "Windows minimum client size did not match the target: $width x $height at $dpi DPI"
 }
+
+function Test-DesktopForeground($desktop) {
+  $deadline = (Get-Date).AddSeconds(2)
+  do {
+    if ([ProbeWindow]::GetForegroundWindow() -eq $desktop.MainWindowHandle) { return $true }
+    [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+    Start-Sleep -Milliseconds 100
+  } while ((Get-Date) -lt $deadline)
+  return $false
+}
+
+function Test-FocusedEditInDesktop($desktop) {
+  if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) { return $false }
+  $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+  if (-not $focused -or $focused.Current.ControlType -ne [System.Windows.Automation.ControlType]::Edit) { return $false }
+  $ancestor = $focused
+  $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+  while ($ancestor -and $ancestor.Current.NativeWindowHandle -ne $desktop.MainWindowHandle.ToInt64()) {
+    $ancestor = $walker.GetParent($ancestor)
+  }
+  return [bool]$ancestor
+}
+
+function Focus-SearchInput($desktop, $searchField) {
+  if (-not (Test-DesktopForeground $desktop)) { return $false }
+  $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+  if ($focused -and $focused.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -and
+      $focused.Current.Name.Trim() -eq '在终端中搜索') { return $true }
+  $point = New-Object System.Windows.Point
+  if ($searchField.TryGetClickablePoint([ref]$point)) {
+    [void] [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)
+  }
+  $deadline = (Get-Date).AddSeconds(2)
+  do {
+    if (-not (Test-DesktopForeground $desktop)) { return $false }
+    $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+    if ($focused -and $focused.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -and
+        $focused.Current.Name.Trim() -eq '在终端中搜索') { return $true }
+    Start-Sleep -Milliseconds 100
+  } while ((Get-Date) -lt $deadline)
+  return $false
+}
+
+function Get-CodexTerminalSearchDiagnostic($desktop, $window) {
+  $result = [ordered]@{
+    SearchOpened = $false
+    ReplayNotice = $false
+    FocusVerified = $false
+    Tested = 0
+    Matches = @()
+    Error = 'none'
+  }
+  try {
+    $endedCondition = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::NameProperty,
+      '进程已结束，输出保留在下方'
+    )
+    $deadline = (Get-Date).AddSeconds(3)
+    do {
+      $result.ReplayNotice = $null -ne $window.FindFirst(
+        [System.Windows.Automation.TreeScope]::Descendants,
+        $endedCondition
+      )
+      if ($result.ReplayNotice) { break }
+      Start-Sleep -Milliseconds 100
+    } while ((Get-Date) -lt $deadline)
+
+    if (-not (Test-DesktopForeground $desktop)) {
+      $result.Error = 'foreground'
+      return [pscustomobject]$result
+    }
+    if (Test-FocusedEditInDesktop $desktop) {
+      $result.FocusVerified = $true
+    } else {
+      $hostCondition = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::NameProperty,
+        'CLI 输入与输出'
+      )
+      $terminalHost = $window.FindFirst(
+        [System.Windows.Automation.TreeScope]::Descendants,
+        $hostCondition
+      )
+      if (-not $terminalHost) {
+        $result.Error = 'terminal_host'
+        return [pscustomobject]$result
+      }
+      $point = New-Object System.Windows.Point
+      if ($terminalHost.TryGetClickablePoint([ref]$point)) {
+        [void] [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)
+      } else {
+        $rect = $terminalHost.Current.BoundingRectangle
+        if ($rect.IsEmpty -or $rect.Width -le 0 -or $rect.Height -le 0) {
+          $result.Error = 'terminal_rect'
+          return [pscustomobject]$result
+        }
+        [void] [ProbeWindow]::ClickWithinWindow(
+          $desktop.MainWindowHandle,
+          [int]($rect.Left + $rect.Width / 2),
+          [int]($rect.Top + $rect.Height / 2)
+        )
+      }
+      $deadline = (Get-Date).AddSeconds(2)
+      do {
+        if (Test-DesktopForeground $desktop) {
+          if (Test-FocusedEditInDesktop $desktop) {
+            $result.FocusVerified = $true
+            break
+          }
+        }
+        Start-Sleep -Milliseconds 100
+      } while ((Get-Date) -lt $deadline)
+    }
+    if (-not $result.FocusVerified) {
+      $result.Error = 'focus'
+      return [pscustomobject]$result
+    }
+
+    [System.Windows.Forms.SendKeys]::SendWait('^f')
+    $searchCondition = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::NameProperty,
+      '在终端中搜索'
+    )
+    $searchField = $null
+    $deadline = (Get-Date).AddSeconds(3)
+    do {
+      $searchField = $window.FindFirst(
+        [System.Windows.Automation.TreeScope]::Descendants,
+        $searchCondition
+      )
+      if ($searchField) { break }
+      Start-Sleep -Milliseconds 100
+    } while ((Get-Date) -lt $deadline)
+    if (-not $searchField) {
+      $result.Error = 'open_search'
+      return [pscustomobject]$result
+    }
+    $result.SearchOpened = $true
+    $valuePattern = $null
+    if (-not $searchField.TryGetCurrentPattern(
+        [System.Windows.Automation.ValuePattern]::Pattern,
+        [ref]$valuePattern
+      )) {
+      $result.Error = 'value_pattern'
+      return [pscustomobject]$result
+    }
+
+    $probes = @(
+      @{ Label = 'config_error'; Terms = @('error loading config', 'failed to load config', 'invalid config', 'config.toml') },
+      @{ Label = 'duplicate_key'; Terms = @('duplicate key', 'duplicate field', 'already defined') },
+      @{ Label = 'invalid_value'; Terms = @('invalid value') },
+      @{ Label = 'model'; Terms = @('model_provider', 'model not found', 'invalid model', 'model') },
+      @{ Label = 'sandbox'; Terms = @('workspace-write', 'sandbox') },
+      @{ Label = 'terminal'; Terms = @('not a tty', 'not a terminal', 'conpty', 'console mode', 'terminal') },
+      @{ Label = 'cursor'; Terms = @('cursor') },
+      @{ Label = 'mcp'; Terms = @('mcp_servers', 'mcp') },
+      @{ Label = 'agentterm_scheduler'; Terms = @('agentterm_scheduler') },
+      @{ Label = 'permission'; Terms = @('permission denied', 'access is denied', 'os error 5') },
+      @{ Label = 'unexpected'; Terms = @('unexpected argument', 'unrecognized option', 'unknown option', 'unexpected') },
+      @{ Label = 'directory'; Terms = @('working directory', 'current directory', 'directory') },
+      @{ Label = 'required'; Terms = @('required') },
+      @{ Label = 'os_error'; Terms = @('os error') },
+      @{ Label = 'login'; Terms = @('login required', 'not logged in', 'please log in', 'authenticate') },
+      @{ Label = 'trust'; Terms = @('trust this folder', 'do you trust', 'trust_level') },
+      @{ Label = 'panic'; Terms = @('panicked at', 'rust backtrace') },
+      @{ Label = 'launch'; Terms = @('program not found', 'cannot find the file', 'failed to spawn', 'no such file') },
+      @{ Label = 'network'; Terms = @('connection refused', 'failed to connect', 'timed out', 'connection reset') },
+      @{ Label = 'onboarding'; Terms = @('welcome to codex', 'onboarding') },
+      @{ Label = 'generic_error'; Terms = @('error') },
+      @{ Label = 'codex_mention'; Terms = @('codex') }
+    )
+    $missCondition = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::NameProperty,
+      '无匹配'
+    )
+    $matched = [System.Collections.Generic.List[string]]::new()
+    $runSearch = $true
+    foreach ($probe in $probes) {
+      foreach ($term in $probe.Terms) {
+        if (-not (Focus-SearchInput $desktop $searchField)) {
+          $runSearch = $false
+          $result.Error = 'search_focus'
+          break
+        }
+        [System.Windows.Forms.Clipboard]::SetText($term)
+        [System.Windows.Forms.SendKeys]::SendWait('^a')
+        [System.Windows.Forms.SendKeys]::SendWait('^v')
+        $deadline = (Get-Date).AddSeconds(2)
+        while ($valuePattern.Current.Value -ne $term) {
+          if ((Get-Date) -ge $deadline) { break }
+          Start-Sleep -Milliseconds 50
+        }
+        if ($valuePattern.Current.Value -ne $term) {
+          $runSearch = $false
+          $result.Error = 'search_input'
+          break
+        }
+        $result.Tested += 1
+        Start-Sleep -Milliseconds 100
+        if (-not (Focus-SearchInput $desktop $searchField)) {
+          $runSearch = $false
+          $result.Error = 'search_focus'
+          break
+        }
+        [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+        Start-Sleep -Milliseconds 250
+        $miss = $null -ne $window.FindFirst(
+          [System.Windows.Automation.TreeScope]::Descendants,
+          $missCondition
+        )
+        if (-not $miss) {
+          [void] $matched.Add($probe.Label)
+          break
+        }
+      }
+      if (-not $runSearch) { break }
+    }
+    $result.Matches = @($matched)
+    if (Test-DesktopForeground $desktop) {
+      $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+      if ($focused -and $focused.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -and
+          $focused.Current.Name.Trim() -eq '在终端中搜索') {
+        [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+      }
+    }
+  } catch {
+    $result.Error = 'terminal_search_exception'
+  }
+  return [pscustomobject]$result
+}
+
 $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
 try {
   $window = Wait-DesktopWindow $desktop
@@ -524,8 +754,17 @@ try {
     Write-Output ("Codex desktop phase=launched, codexProcesses={0}" -f (Get-CodexChildCount $desktop))
     Start-Sleep -Seconds 8
     $desktop.Refresh()
-    Write-Output ("Codex desktop phase=startup-ready, codexProcesses={0}, desktopAlive={1}" -f (Get-CodexChildCount $desktop), (-not $desktop.HasExited))
+    $startupProcessCount = Get-CodexChildCount $desktop
+    Write-Output ("Codex desktop phase=startup-ready, codexProcesses={0}, desktopAlive={1}" -f $startupProcessCount, (-not $desktop.HasExited))
     try {
+      if ($startupProcessCount -eq 0) {
+        $terminalDiagnostic = Get-CodexTerminalSearchDiagnostic $desktop $window
+        $matched = @($terminalDiagnostic.Matches)
+        $matchText = 'none'
+        if ($matched.Count -gt 0) { $matchText = $matched -join '|' }
+        Write-Output ("Codex desktop phase=terminal-search, searchOpened={0}, focusVerified={1}, replayNotice={2}, tested={3}, matches={4}, error={5}" -f $terminalDiagnostic.SearchOpened, $terminalDiagnostic.FocusVerified, $terminalDiagnostic.ReplayNotice, $terminalDiagnostic.Tested, $matchText, $terminalDiagnostic.Error)
+        throw 'Codex exited before model receipt'
+      }
       Send-CodexReference $desktop $window 'codex-first'
       Write-Output 'Codex desktop phase=first-reference-received'
       Send-CodexReference $desktop $window 'codex-second'
