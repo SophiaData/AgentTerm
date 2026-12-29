@@ -138,7 +138,7 @@ def main():
             controller_endpoint, controller_session = await_endpoint(controller, controller_dir)
             assert controller_endpoint != local_endpoint
             secure_endpoint = environment["AGENTTERM_MOBILE_ENDPOINT"]
-            context = ssl.create_default_context(cafile=str(ca_certificate))
+            context = ssl.create_default_context(cafile=str(certificate))
             # This probe only connects to daemons it starts on the local runner.
             opener = urllib.request.build_opener(
                 urllib.request.ProxyHandler({}),
