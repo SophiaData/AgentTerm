@@ -12,7 +12,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from threading import Barrier, BrokenBarrierError, Event, Thread
+from threading import Barrier, BrokenBarrierError, Event, Lock, Thread
 import time
 
 
@@ -526,6 +526,16 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
         if not any(tool.get("name") == "Write" for tool in request.get("tools", [])):
             self.send_error(400)
             return
+        with self.server.resource_lock:
+            if not (self.server.root / "active-model-request").exists():
+                (self.server.root / "active-model-request").touch()
+                deadline = time.monotonic() + 25
+                while not (self.server.root / "active-resource-sampled").is_file():
+                    if time.monotonic() >= deadline:
+                        (self.server.root / "resource-timeout").touch()
+                        self.send_error(503)
+                        return
+                    time.sleep(0.1)
         self.write_message_response(
             request, {"type": "tool_use", "id": tool_id, "name": "Write", "input": {}},
             {"type": "input_json_delta", "partial_json": json.dumps({
@@ -697,6 +707,7 @@ def check_desktop_reference():
             model.root, model.reference = root, str(sample).removeprefix("\\\\?\\")
             model.output = project / "approved.txt"
             model.session_references = session_references
+            model.resource_lock = Lock()
             model_thread = Thread(target=model.serve_forever)
             model_thread.start()
             try:
@@ -719,6 +730,8 @@ def check_desktop_reference():
                     raise RuntimeError("Native approval did not produce the expected Claude tool result")
                 if (root / "session-isolation-error").exists() or not all((root / marker).is_file() for marker in markers):
                     raise RuntimeError("Claude session receipts did not confirm isolation and resume")
+                if (root / "resource-timeout").exists() or not (root / "active-resource-sampled").is_file():
+                    raise RuntimeError("Active desktop and CLI resource window was not sampled")
             finally:
                 model.shutdown()
                 model_thread.join()
