@@ -211,7 +211,10 @@ fn invalid_reviewer_output_pauses_the_run_after_the_repair_budget() {
 #[test]
 fn oversized_approval_cannot_advance_to_human_delivery() {
     let approval = r#"{"decision":"APPROVE","summary":"tail"}"#;
-    let output = format!("{}\n{approval}", "x".repeat(runtime::REVIEW_OUTPUT_LIMIT as usize));
+    let output = format!(
+        "{}\n{approval}",
+        "x".repeat(runtime::REVIEW_OUTPUT_LIMIT as usize)
+    );
     assert_invalid_review_pauses(&output);
 }
 

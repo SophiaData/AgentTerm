@@ -459,7 +459,9 @@ fn unattended_reviewer_spawn_strips_publish_credentials_and_keeps_other_variable
     .expect("the unattended reviewer must spawn");
     let status = child.wait().unwrap();
     assert!(status.success(), "reviewer env dump failed: {status:?}");
-    let output = child.take_review_output().expect("complete reviewer output");
+    let output = child
+        .take_review_output()
+        .expect("complete reviewer output");
     for key in ["GH_TOKEN", "NPM_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS"] {
         assert!(
             !output.contains(&format!("{key}=")),
