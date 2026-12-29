@@ -278,7 +278,7 @@ class ClaudeMessagesFixture(BaseHTTPRequestHandler):
             if block.get("type") == "text"
         }
 
-    def write_message_response(self, request, block, delta, stop_reason):
+    def message_response_bytes(self, request, block, delta, stop_reason):
         usage = {"input_tokens": 1, "output_tokens": 1}
         message = {
             "id": "msg_fixture_" + stop_reason, "type": "message", "role": "assistant",
@@ -293,11 +293,19 @@ class ClaudeMessagesFixture(BaseHTTPRequestHandler):
             {"type": "message_delta", "delta": {"stop_reason": stop_reason, "stop_sequence": None}, "usage": usage},
             {"type": "message_stop"},
         ]
+        return "".join(
+            f"event: {event['type']}\ndata: {json.dumps(event)}\n\n"
+            for event in events
+        ).encode("utf-8")
+
+    def write_sse_bytes(self, response):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        for event in events:
-            self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+        self.wfile.write(response)
+
+    def write_message_response(self, request, block, delta, stop_reason):
+        self.write_sse_bytes(self.message_response_bytes(request, block, delta, stop_reason))
 
     def write_text_response(self, request, answer):
         print(f"Claude fixture response: {answer}", flush=True)
@@ -531,7 +539,10 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
     )
 
     def request_write(self, request, tool_id, path, content):
-        self.write_message_response(
+        self.write_sse_bytes(self.request_write_bytes(request, tool_id, path, content))
+
+    def request_write_bytes(self, request, tool_id, path, content):
+        return self.message_response_bytes(
             request, {"type": "tool_use", "id": tool_id, "name": "Write", "input": {}},
             {"type": "input_json_delta", "partial_json": json.dumps({
                 "file_path": str(path), "content": content,
@@ -546,6 +557,13 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
     @staticmethod
     def normalize_path(text):
         return text.replace("/", "\\")
+
+    @staticmethod
+    def request_fingerprint(request):
+        canonical = json.dumps(
+            request, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+        ).encode("utf-8")
+        return sha256(canonical).hexdigest()
 
     def prompt_messages(self, request):
         messages = []
@@ -658,36 +676,50 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
 
     def handle_marker(self, request, marker):
         root = self.server.root
-        if ((not (root / f"{marker}-submit").is_file()) or (root / marker).exists()):
-            self.reject(marker, "reference was not submitted once by its owning session")
-            return
-        preconditions = self.marker_preconditions_error(marker)
-        if preconditions:
-            self.reject(marker, preconditions)
-            return
-        session_a = marker in self.session_a_markers
-        index = self.marker_order.index(marker)
-        expected = tuple(
-            candidate for candidate in self.marker_order[:index + 1]
-            if (candidate in self.session_a_markers) == session_a
-        )
-        require_approval = session_a
-        require_denial = session_a and marker != "session-a-deny"
-        error = self.context_error(request, marker, expected, require_approval, require_denial)
-        if error:
-            self.reject(marker, error)
-            return
-        if marker == "session-a-deny":
-            if not any(tool.get("name") == "Write" for tool in request.get("tools", [])):
-                self.reject(marker, "second Write tool was unavailable for native approval")
+        cache_key = (marker, self.request_fingerprint(request))
+        with self.server.marker_lock:
+            cached = self.server.marker_responses.get(cache_key)
+            if cached is not None:
+                print(f"Claude fixture retry reused: {marker}", flush=True)
+                self.write_sse_bytes(cached)
                 return
-            self.request_write(request, self.denied_tool_id, self.server.denied_output, "must not be written")
-        elif marker == "session-a-continued":
-            (root / "denial-receipt").touch()
-            self.write_text_response(request, "Confirmed " + marker)
-        else:
-            self.write_text_response(request, "Confirmed " + marker)
-        (root / marker).touch()
+            if ((not (root / f"{marker}-submit").is_file()) or (root / marker).exists()):
+                self.reject(marker, "reference was not submitted once by its owning session")
+                return
+            preconditions = self.marker_preconditions_error(marker)
+            if preconditions:
+                self.reject(marker, preconditions)
+                return
+            session_a = marker in self.session_a_markers
+            index = self.marker_order.index(marker)
+            expected = tuple(
+                candidate for candidate in self.marker_order[:index + 1]
+                if (candidate in self.session_a_markers) == session_a
+            )
+            require_approval = session_a
+            require_denial = session_a and marker != "session-a-deny"
+            error = self.context_error(request, marker, expected, require_approval, require_denial)
+            if error:
+                self.reject(marker, error)
+                return
+            if marker == "session-a-deny":
+                if not any(tool.get("name") == "Write" for tool in request.get("tools", [])):
+                    self.reject(marker, "second Write tool was unavailable for native approval")
+                    return
+                response = self.request_write_bytes(
+                    request, self.denied_tool_id, self.server.denied_output, "must not be written"
+                )
+            else:
+                print(f"Claude fixture response: Confirmed {marker}", flush=True)
+                response = self.message_response_bytes(
+                    request, {"type": "text", "text": ""},
+                    {"type": "text_delta", "text": "Confirmed " + marker}, "end_turn",
+                )
+            self.write_sse_bytes(response)
+            if marker == "session-a-continued":
+                (root / "denial-receipt").touch()
+            (root / marker).touch()
+            self.server.marker_responses[cache_key] = response
 
     def has_denial(self, request, require_approval=False):
         if not (self.server.root / "deny").is_file() or self.server.denied_output.exists():
@@ -1330,6 +1362,8 @@ def check_desktop_reference():
             model.denied_output = project / "denied.txt"
             model.session_references = session_references
             model.resource_lock = Lock()
+            model.marker_lock = Lock()
+            model.marker_responses = {}
             model_thread = Thread(target=model.serve_forever)
             model_thread.start()
             try:

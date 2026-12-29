@@ -1,9 +1,9 @@
 # Windows 安装版 Claude 待批期间跨会话输入隔离（任务 45）
 
-- 状态：实现、焦点修复与文档完成，待一次提交推送并由 GitHub Actions 验证。
+- 状态：实现、焦点修复、重试幂等修复与文档完成，待一次提交推送并由 GitHub Actions 验证。
 - 负责人：DeepSeek Flash 为本轮唯一执行者；主会话负责规划、只读审查与合并，不授权自动合并或发布。
 - 分支与基线：`test/desktop-pending-isolation-20261230`，基线 `main` `9ecc0a6ae52ae01c708fb133053578b11ba3ca6b`（PR #225 已合入，PR 质量门 `52581602144` 与主线 [Project quality `52582859566`](https://github.com/SophiaData/AgentTerm/actions/runs/52582859566) 均通过）。
-- 已确认修改范围：`scripts/check-native-file-reference.ps1`、`scripts/check-native-codex.py`、`README.md`、`CHANGELOG.md`、`docs/tasks.md`、`docs/testing.md`、`docs/handoffs/task-45.md`、`docs/task-log/2026-12.md`。修改前文件已备份到本工作树 `backups/task-45-desktop-pending-before-9ecc0a6/` 与 `backups/task-45-focus-ci-fix-before-cd5e9e4/`，`backups/` 不提交。
+- 已确认修改范围：`scripts/check-native-file-reference.ps1`、`scripts/check-native-codex.py`、`README.md`、`CHANGELOG.md`、`docs/tasks.md`、`docs/testing.md`、`docs/handoffs/task-45.md`、`docs/task-log/2026-12.md`。修改前文件已备份到本工作树 `backups/task-45-desktop-pending-before-9ecc0a6/`、`backups/task-45-focus-ci-fix-before-cd5e9e4/` 与 `backups/task-45-marker-retry-before-516232e/`，`backups/` 不提交。
 - 共享资源：无。只在任务专用 worktree 操作，不改其它 worktree、全局配置、通用工作流或生产环境。
 - 验证方式：本机只做源码阅读、编辑、Git 差异与文档核对，不运行测试、构建、检查、lint、格式、安装或打包；完整验证交由本 PR 正常 GitHub Actions，macOS 保持暂停。
 
@@ -21,8 +21,9 @@
 - 已扩展 Windows 安装态真实 Claude UI 探针：在第一会话第二次 Write 待批后真实新建并输入第二会话 `session-b-pending`，核对唯一选中标签与 CLI 输入焦点后发送 Enter；随后切回第一会话再次核对选中与焦点后按 Esc，继续输入时核对原工具 ID 的拒绝回执。
 - 修复 Windows 安装版焦点失败：点击当前已选标签会让焦点停在标签按钮，而文件引用会由前端 `pasteText` 聚焦 xterm；因此文件引用前仅等待目标标签唯一选中，引用完成并确认唯一可见 `Terminal input` 编辑框的 CLI 焦点与前台窗口后再发送 Enter。直接按 Esc 前优先复用已有真实 CLI 焦点，否则用 UIA 点击已选中会话的唯一可见终端，核对焦点归属该终端后再发送 Esc；每个 SendWait 前均保留唯一选中、CLI 焦点与前台窗口核对。
 - 按顺序表和共用校验精简 `DesktopReferenceFixture` 的标记分支，保留每个安全标记的严格前驱、跨会话上下文、工具回执和关闭重启断言。
+- 修复回环请求重试误判：`DesktopReferenceFixture` 按 `(marker, 请求体规范化 SHA-256)` 缓存首次成功 SSE 字节，并在锁内完成一次阶段校验、响应写入与标记落盘。完全相同请求的重试只回放原响应，不重复生成 tool/text、不写阶段文件或错误标记；同一 marker 的不同请求仍拒绝，首次提交一次、跨会话上下文与第一会话未变化断言保持不变。
 - `DesktopReferenceFixture` 已增加会话标记归属、提交次数、工具回执和阶段顺序断言：第二会话必须保持自己的 `session-b-pending` 与 `session-b` 上下文；第一会话继续输入必须同时保留第一次 Write 成功回执和第二次 Write 原 `tool_call_id` 的拒绝回执；第二会话标签关闭确认后才允许 `session-a-after-close`，重启后续接仍核对完整第一会话上下文。
 - 已同步 README、CHANGELOG、`docs/tasks.md`、`docs/testing.md`、月志和本交接中的 #225 合入事实及本项待验状态。本机未运行测试、构建、检查、lint、格式、安装或打包；完整验证交由 PR 的正常 GitHub Actions，macOS 保持暂停。
 - 前置主线 [Project quality 52582859566](https://github.com/SophiaData/AgentTerm/actions/runs/52582859566) 已在 `9ecc0a6` 上通过，满足提交与开 PR 条件。
-- 远端/PR：任务分支已推送至 `origin/test/desktop-pending-isolation-20261230`，初始实现提交 `a0622ba8f6087dc12e083b519da22aa749762a0c`，[PR #226](https://github.com/SophiaData/AgentTerm/pull/226) 已创建。`cd5e9e4` 的常规 Project quality `52584301749` 全部启用项成功、主会话复核 PASS；Windows Build packages `52585696915` 的 `desktop (windows-latest)` job `162713890025` 在首次批准后的 CLI 焦点核对失败。
-- 唯一下一步：将本轮焦点修复、fixture 收敛和文档同步合并为一次提交并推送至 PR #226，随后等待正常 CI 与主会话重新触发的 Windows 包验收；不合并、不发布。
+- 远端/PR：任务分支已推送至 `origin/test/desktop-pending-isolation-20261230`，初始实现提交 `a0622ba8f6087dc12e083b519da22aa749762a0c`，[PR #226](https://github.com/SophiaData/AgentTerm/pull/226) 已创建。`cd5e9e4` 的常规 Project quality `52584301749` 全部启用项成功、主会话复核 PASS；Windows Build packages `52589696316` 的 `desktop (windows-latest)` job `162727691813` 已走通 `session-b-pending` 回环响应，但同一请求重试被 fixture 误判为重复提交并写入 `session-isolation-error`。
+- 唯一下一步：将本轮重试幂等修复与文档同步合并为一次提交并推送至 PR #226，随后等待正常 CI 与主会话重新触发的 Windows 包验收；不合并、不发布。
