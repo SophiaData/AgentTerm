@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新于 2026-12-29。任务 1–31 已按独立 PR 推进，最近的 PR #208 已合入。每项能力在独立 PR 的 GitHub Actions 通过后合入，再启动下一项。
+> 更新于 2026-12-29。任务 1–35 已按独立 PR 推进，最近的 PR #215 已合入。每项能力在独立 PR 的 GitHub Actions 通过后合入，再启动下一项。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -130,7 +130,7 @@ Windows/macOS 签名与 macOS 公证，以及正式安装验收。macOS 测试�
 29. **Windows 安装态建模草稿**。[PR #206](https://github.com/SophiaData/AgentTerm/pull/206) 已合入 main（856f4da）。[Windows 安装态验收](https://github.com/SophiaData/AgentTerm/actions/runs/52422516639) 核对六份合成建模产物以及完整 DDL 词根回执。
 30. **受管运行恢复界面**。[PR #207](https://github.com/SophiaData/AgentTerm/pull/207) 已合入 main（696a37d），[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52424095429) 通过。暂停或中断运行仍有租约时禁用恢复，版本拒绝在原运行行内显示。
 31. **Windows 安装态运行中资源采样**。对应 [PR #208](https://github.com/SophiaData/AgentTerm/pull/208)，已合入 main（20e7e5e）。[Project quality](https://github.com/SophiaData/AgentTerm/actions/runs/52425947061) 与 [Build packages](https://github.com/SophiaData/AgentTerm/actions/runs/52425946146) 通过，覆盖桌面、WebView2、Claude CLI、daemon 的空闲与请求中资源采样、日志增长、Windows NSIS、npm 包和 data workbench 安装态。macOS 仍暂停。详见[交接记录](handoffs/task-windows-active-resources-20261229.md)。
-32. **Windows 安装态最小窗口验收**。PR #210 已合入主线，质量门通过，但 [Windows 打包验收](https://github.com/SophiaData/AgentTerm/actions/runs/52432054026) 失败。客户区测得 736×536，双会话探针缺少 session-b 回执。待云端复验。
-33. **Windows x64 npm 发包**。新增 GitHub Actions 可信发布入口，候选版发布到 next 标签。维护者需要完成 npm 授权，rc.22 实际发布待完成。
-34. **受管 CLI 诊断日志上限**。Coder 与 Reviewer 的 stderr 由 daemon 有界排空，诊断文件限制在 DIAGNOSTIC_LIMIT 并保留尾部。GitHub Actions 验证待完成。
-35. **Reviewer 输出日志上限**。非结构化 Reviewer stdout 文件由 daemon 有界排空，限制在 REVIEW_OUTPUT_LIMIT 并保留尾部。GitHub Actions 验证待完成。
+32. **Windows 安装态最小窗口验收**。PR #210 已合入主线，PR #211 的 Build packages run 52443281721 通过桌面启动、双会话文件引用、最小窗口、移动 HTTPS、npm 包和 data workbench 安装态验收。
+33. **Windows x64 npm 发包**。PR #211–#213 已合入主线，Build packages 已通过 Windows 与 data workbench 验收。发布步骤仍因 npm 账户未配置 trusted publisher 而返回 ENEEDAUTH，agentterm@0.2.0-rc.22 尚未进入 registry。
+34. **受管 CLI 诊断日志上限**。PR #214 已合入主线（4f2e2be），Coder 与 Reviewer 的 stderr 由 daemon 有界排空，诊断文件限制在 DIAGNOSTIC_LIMIT 并保留尾部，quality run 52454132917 全绿。
+35. **Reviewer 输出日志上限**。PR #215 已合入主线（88a69b6），非结构化 Reviewer stdout 文件由 daemon 有界排空，限制在 REVIEW_OUTPUT_LIMIT 并保留尾部，quality run 52456390160 全绿。
