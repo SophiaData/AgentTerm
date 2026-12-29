@@ -1,6 +1,6 @@
 # Windows 安装版 Codex 桌面输入验收
 
-- 状态：独立 `windows-codex-reference` 已可启动窗口，但 Codex 进程在启动阶段退出；当前分支已增强临时只读诊断，待主会话审查后手动触发。
+- 状态：独立 `windows-codex-reference` 已可启动窗口，但 Codex 进程在启动阶段退出；已准备 portable-pty 环境来源对照诊断，待触发 Actions 核实根因后做最小源码修复。
 - 主会话负责规划、实现审查与合并决策；DeepSeek V4 Pro 为本轮唯一执行者，分支 `test/desktop-codex-20261229`，基线 `e85162472c1f04158c634f6e70d75574e731faa6`。
 - 范围限于 Windows 安装态回环与探针脚本、Windows 打包工作流、README、更新日志、验收台账和本交接记录。不改应用生产逻辑，不扩展 macOS。
 - 已按 D1 将修改前文件备份到工作树 `backups/desktop-codex-before-e851624/`。
@@ -10,7 +10,9 @@
 - 首次临时诊断 [Build packages 52520239090](https://github.com/SophiaData/AgentTerm/actions/runs/52520239090) 中，五个原有 ConPTY 变体仅等待 8 秒时均保持存活，含 scheduler 的变体收到 `/mcp` 请求，但桌面实际进程仍从 1 变 0，且未到 `/v1/responses`。该轮诊断未执行粘贴和 CR，尚未覆盖实际输入后的退出路径。
 - 临时诊断方案：正常 `packages.yml` 已备份到 `backups/desktop-codex-before-diagnostic-76728dd/`，本轮增强前又备份到 `backups/desktop-codex-before-diagnostic2-ad722b9/`。手动触发本分支时传 `diagnose_codex=true`，其它构建、发布和移动 HTTPS 作业跳过，仅运行只读 `windows-codex-diagnostic`；该作业使用内置 `github.token` 下载固定 run `52516566724` 的 `windows-x64-nsis`，安装到独立临时目录，再安装真实 Codex 0.180.0 与临时 `pywinpty`。ConPTY 诊断现包含 `exact`（等待 2 秒后按真实格式粘贴，等待 2 秒发送 CR，再等待模型）、`exact_delayed`（启动后先等待 8 秒再粘贴）和 `no_daemon`（`[features] daemon_auto_start = false`）变体，同时保留单信任键、无信任键、无 scheduler 参数、app-server 基线。终端启用 bracketed paste 时按协议包裹，临时环境统一设置 `CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG=1`；`/mcp` 标记仅在路径为 `/mcp` 时设置。诊断只输出固定阶段标签、进程存活与退出数字/布尔值、临时 `logs_*.sqlite`/`codex-tui.log`/`sessions/*.jsonl` 存在性和白名单错误标签，不输出终端原文、请求或文件内容。
 - 安装态 `--desktop-codex` 复核现会在点击 Codex 启动入口后等待 8 秒再发送第一份引用，并在 Enter 前后输出 `codex.exe` 进程数。失败时读取隔离 `$AGENTTERM_DAEMON_DATA_DIR/agentterm-session-history.json` 的 JSONL，支持 camelCase 与 snake_case 字段，只输出 `historyEndEvents`、`codexHistoryEndEvents`、numeric `exitCode` 和 `output_bytes`；同时输出 `logsSqlite`、`codexTuiLog`、`sessionFiles` 布尔值与计数，并在内存中用固定白名单分类错误标签，不输出原始事件、日志、路径、环境或截图。
+- 根因线索：临时诊断 [52522277543](https://github.com/SophiaData/AgentTerm/actions/runs/52522277543) 已证明同一 Codex 0.180.0、相同参数、cwd、隔离 `CODEX_HOME` 和 PATH 下，直接 ConPTY 可以启动并在 Enter 后收到 `/v1/responses`；安装态 [52524030875](https://github.com/SophiaData/AgentTerm/actions/runs/52524030875) 仍在 8 秒内从 `codexProcesses=1` 变为 0，记录 `exitCode=1`、`output_bytes=3172`、无 SQLite/TUI 日志或会话文件。与直接 ConPTY 相比，AgentTerm 使用 `portable-pty 0.9.0`，其 Windows `CommandBuilder` 会从 HKLM/HKCU 注册表环境重建子进程环境并覆盖父进程同名变量（尤其是 `PATH`），而 pywinpty 原样传递调用方环境；`portable-pty` 同时使用 `0` 以外的 ConPTY 创建标志。当前先隔离环境来源，不重复 56 个宽泛短语分类。
+- 本轮临时诊断矩阵：`exact`（调用方隔离环境基线）、`registry_env`（完整模拟 portable-pty 注册表覆盖）、`registry_path`（仅用注册表 `PATH`）、`registry_profile`（仅用注册表用户目录变量），四组均用同一 Codex 0.180.0、相同参数与 cwd，并输出白名单 `registry_overridden` 字段名、`codex_dir_on_child_path`、`userprofile_matches_home`、`codex_home_preserved`、阶段存活、退出码、模型请求和临时日志存在性；不输出任何环境值、终端原文、请求或文件内容。
 - 隔离 `CODEX_HOME`、`HOME`、`USERPROFILE` 和 WebView 数据目录；在临时项目的 `CODEX_HOME/config.toml` 中预置项目信任、自定义 Responses provider 与关闭自动更新检查，不使用真实账号，不记录凭据。探针只保留固定状态标记与失败点数，不输出原始请求或真实会话内容。
-- 改动文件：`scripts/check-native-codex.py`、`scripts/check-native-file-reference.ps1`、`scripts/diagnose-desktop-codex.py`（临时诊断）、`.github/workflows/packages.yml`、`README.md`、`CHANGELOG.md`、`docs/tasks.md`、`docs/testing.md`、`docs/task-log/2026-12.md` 和本交接记录。
+- 改动文件：`scripts/check-native-codex.py`、`scripts/check-native-file-reference.ps1`、`scripts/diagnose-desktop-codex.py`（临时诊断）、`.github/workflows/packages.yml`、`README.md`、`CHANGELOG.md`、`docs/tasks.md`、`docs/testing.md`、`docs/task-log/2026-12.md` 和本交接记录。本轮诊断前备份位于 `backups/desktop-codex-before-pty-matrix-2f4d0cf/`。
 - 检查状态：本机只做源码阅读、Git 差异检查和静态自检，未运行 Python/PowerShell 语法解析、项目格式、测试、构建或打包。本轮未触发 GitHub Actions，尚未创建 PR。
 - 下一步：主会话审查诊断差异后批准手动触发本次只读诊断；根据固定标签再决定修复或恢复并重跑完整验收。真实登录账号交互与 macOS 仍另行验收或保持暂停。

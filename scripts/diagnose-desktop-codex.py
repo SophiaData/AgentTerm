@@ -29,7 +29,20 @@ DELAYED_STARTUP_SECONDS = 8
 PASTE_TO_ENTER_SECONDS = 2
 ENTER_SETTLE_SECONDS = 0.2
 MODEL_WAIT_SECONDS = 45
-PASTE_VARIANTS = {"exact", "exact_delayed", "no_daemon"}
+PASTE_VARIANTS = {"exact", "registry_env", "registry_path", "registry_profile"}
+REGISTRY_ENV_FIELDS = (
+    "PATH",
+    "USERPROFILE",
+    "HOME",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "TEMP",
+    "TMP",
+    "PATHEXT",
+    "COMSPEC",
+)
 ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|.)")
 SAFE_PHRASES = {
     "config_load": (
@@ -268,7 +281,7 @@ def project_paths(project):
 
 def build_config_text(project, port, variant):
     normal_path, verbatim_path = project_paths(project)
-    if variant in ("exact", "exact_delayed", "no_daemon", "no_scheduler"):
+    if variant in PASTE_VARIANTS or variant == "no_scheduler":
         project_keys = [normal_path, verbatim_path]
     elif variant == "single_trust":
         project_keys = [normal_path]
@@ -365,6 +378,157 @@ def clean_environment(home, codex_home, codex_binary):
         "PATH": os.pathsep.join([str(Path(codex_binary).parent), os.environ.get("PATH", "")]),
     })
     return env
+
+
+def environment_key(environment, name):
+    target = name.upper()
+    return next((key for key in environment if key.upper() == target), None)
+
+
+def environment_value(environment, name):
+    key = environment_key(environment, name)
+    return None if key is None else environment.get(key)
+
+
+def remove_environment_key(environment, name):
+    key = environment_key(environment, name)
+    if key is not None:
+        environment.pop(key, None)
+
+
+def expand_registry_value(value):
+    if not isinstance(value, str):
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.ExpandEnvironmentStringsW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+    ]
+    kernel32.ExpandEnvironmentStringsW.restype = wintypes.DWORD
+    required = kernel32.ExpandEnvironmentStringsW(value, None, 0)
+    if required == 0:
+        return value
+    buffer = ctypes.create_unicode_buffer(required)
+    written = kernel32.ExpandEnvironmentStringsW(value, buffer, required)
+    if written == 0 or written > required:
+        return value
+    return buffer.value
+
+
+def registry_environment(base_env):
+    import winreg
+
+    environment = dict(base_env)
+    sources = (
+        (
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+            False,
+        ),
+        (winreg.HKEY_CURRENT_USER, "Environment", True),
+    )
+    for hive, subkey, merge_path in sources:
+        try:
+            with winreg.OpenKey(hive, subkey) as key:
+                index = 0
+                while True:
+                    try:
+                        name, raw_value, _value_type = winreg.EnumValue(key, index)
+                    except OSError:
+                        break
+                    index += 1
+                    if not isinstance(name, str):
+                        continue
+                    if not merge_path and name.upper() == "USERNAME":
+                        continue
+                    value = expand_registry_value(raw_value)
+                    if value is None:
+                        continue
+                    if merge_path and name.upper() == "PATH":
+                        existing = environment_value(environment, "PATH")
+                        if existing is not None:
+                            value = existing + ";" + value
+                    remove_environment_key(environment, name)
+                    environment[name] = value
+        except OSError:
+            continue
+    return environment
+
+
+def portable_pty_environment(base_env, variant):
+    if variant not in {"registry_env", "registry_path", "registry_profile"}:
+        return dict(base_env)
+    registry = registry_environment(base_env)
+    if variant == "registry_env":
+        environment = registry
+    elif variant == "registry_path":
+        environment = dict(base_env)
+        registry_path = environment_value(registry, "PATH")
+        if registry_path is not None:
+            remove_environment_key(environment, "PATH")
+            environment["PATH"] = registry_path
+    else:
+        environment = dict(base_env)
+        for name in ("USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH"):
+            value = environment_value(registry, name)
+            if value is not None:
+                remove_environment_key(environment, name)
+                environment[name] = value
+    for name in (
+        "PORT",
+        "ELECTRON_RENDERER_PORT",
+        "ELECTRON_RUN_AS_NODE",
+        "TMUX",
+        "TMUX_PANE",
+        "STY",
+        "WINDOW",
+        "ZELLIJ",
+        "ZELLIJ_SESSION_NAME",
+        "ZELLIJ_PANE_ID",
+    ):
+        remove_environment_key(environment, name)
+    for key, value in base_env.items():
+        if key.upper() in {
+            "TERM",
+            "COLORTERM",
+            "PYTHONUTF8",
+            "PYTHONIOENCODING",
+            "LANG",
+            "LC_ALL",
+        }:
+            environment[key] = value
+    environment["AGENTTERM_SCHEDULE_TOKEN"] = base_env["AGENTTERM_SCHEDULE_TOKEN"]
+    return environment
+
+
+def environment_delta(base_env, environment, codex_binary):
+    changed = [
+        name
+        for name in REGISTRY_ENV_FIELDS
+        if environment_value(base_env, name) != environment_value(environment, name)
+    ]
+    codex_directory = str(Path(codex_binary).parent).casefold()
+    child_paths = [
+        item.casefold()
+        for item in (environment_value(environment, "PATH") or "").split(os.pathsep)
+        if item
+    ]
+    return {
+        "registry_overridden": changed,
+        "codex_dir_on_child_path": codex_directory in child_paths,
+        "userprofile_matches_home": (
+            environment_value(environment, "USERPROFILE")
+            == environment_value(base_env, "USERPROFILE")
+        ),
+        "codex_home_preserved": (
+            environment_value(environment, "CODEX_HOME")
+            == environment_value(base_env, "CODEX_HOME")
+        ),
+    }
 
 
 def quote_windows_path(path):
@@ -478,6 +642,16 @@ def run_conpty(codex_binary, args, project, env, variant, server):
             time.sleep(0.1)
         return is_alive()
 
+    def wait_model_or_exit(seconds):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if server_flag("request_seen"):
+                return is_alive()
+            if not is_alive():
+                return False
+            time.sleep(0.1)
+        return is_alive()
+
     def read_exit_code():
         if process is None:
             return None
@@ -546,7 +720,7 @@ def run_conpty(codex_binary, args, project, env, variant, server):
                     result["enter_sent"] = True
                     result["alive_after_enter"] = wait_alive(ENTER_SETTLE_SECONDS)
                     if result["alive_after_enter"]:
-                        result["alive_after_model_wait"] = wait_alive(MODEL_WAIT_SECONDS)
+                        result["alive_after_model_wait"] = wait_model_or_exit(MODEL_WAIT_SECONDS)
                     else:
                         result["alive_after_model_wait"] = False
                 else:
@@ -619,7 +793,8 @@ def run_variant(codex_binary, variant):
                         config_parse_ok = True
                     except Exception:
                         config_parse_ok = False
-                env = clean_environment(home, codex_home, codex_binary)
+                base_env = clean_environment(home, codex_home, codex_binary)
+                env = portable_pty_environment(base_env, variant)
                 args = build_args(codex_binary, variant, server.server_port)
                 result = run_conpty(codex_binary, args, project, env, variant, server)
                 artifact = artifact_summary(codex_home)
@@ -633,6 +808,7 @@ def run_variant(codex_binary, variant):
                     "model_request_seen": bool(server.request_seen),
                     "mcp_request_seen": bool(server.mcp_request_seen),
                 })
+                result.update(environment_delta(base_env, env, codex_binary))
                 result.update(artifact)
                 return result
             finally:
@@ -649,15 +825,7 @@ def main():
     if not codex:
         print(json.dumps({"diagnostic": "setup", "error": "codex_missing"}, sort_keys=True))
         return 1
-    variants = (
-        "exact",
-        "exact_delayed",
-        "no_daemon",
-        "single_trust",
-        "no_trust",
-        "no_scheduler",
-        "app_server_basis",
-    )
+    variants = ("exact", "registry_env", "registry_path", "registry_profile")
     for variant in variants:
         try:
             result = run_variant(codex, variant)
