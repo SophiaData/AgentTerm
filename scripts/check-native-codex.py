@@ -754,6 +754,254 @@ class DesktopCodexFixture(ResponsesFixture):
         self.send_error(400)
 
 
+class DesktopCodexApprovalFixture(ResponsesFixture):
+    approval_call_id = "call_desktop_codex_approval"
+    cancel_call_id = "call_desktop_codex_cancel"
+    approval_reply = "AT-DESKTOP-CODEX-APPROVAL-REPLY"
+    continue_reply = "AT-DESKTOP-CODEX-CONTINUE-REPLY"
+    tool_marker = "AT-DESKTOP-CODEX-TOOL-EXECUTED"
+
+    def touch(self, name):
+        (self.server.root / name).touch()
+
+    @staticmethod
+    def function_calls(payload, call_id):
+        return [
+            item for item in payload.get("input", [])
+            if isinstance(item, dict)
+            and item.get("type") == "function_call"
+            and item.get("call_id") == call_id
+            and item.get("name") == "exec_command"
+        ]
+
+    @staticmethod
+    def function_outputs(payload, call_id):
+        outputs = []
+        for item in payload.get("input", []):
+            if not (isinstance(item, dict)
+                    and item.get("type") == "function_call_output"
+                    and item.get("call_id") == call_id):
+                continue
+            output = item.get("output", "")
+            outputs.append(output if isinstance(output, str) else json.dumps(output))
+        return outputs
+
+    @staticmethod
+    def reference_messages(messages, path):
+        expected = normalize_reference_message(str(path))
+        return [
+            index for index, (role, text) in enumerate(messages)
+            if role == "user" and normalize_reference_message(text) == expected
+        ]
+
+    @staticmethod
+    def reply_messages(messages, reply):
+        return [
+            index for index, (role, text) in enumerate(messages)
+            if role == "assistant" and text.strip() == reply
+        ]
+
+    def send_tool_call(self, call_id, command, justification):
+        arguments = json.dumps({
+            "cmd": command,
+            "workdir": str(self.server.project).removeprefix("\\\\?\\"),
+            "yield_time_ms": 10000,
+            "sandbox_permissions": "require_escalated",
+            "justification": justification,
+        })
+        response_id = f"resp-{call_id}"
+        events = [
+            {"type": "response.created", "response": {"id": response_id}},
+            {
+                "type": "response.output_item.done",
+                "item": {
+                    "type": "function_call",
+                    "call_id": call_id,
+                    "name": "exec_command",
+                    "arguments": arguments,
+                },
+            },
+            {
+                "type": "response.completed",
+                "response": {
+                    "id": response_id,
+                    "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+                },
+            },
+        ]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        try:
+            for event in events:
+                self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+        except ConnectionError:
+            return False
+        return True
+
+    def has_cancellation_receipt(self, output):
+        normalized = output.casefold()
+        return "aborted by user" in normalized
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if self.path.split("?", 1)[0] != "/v1/responses" or not 0 < length <= 2_000_000:
+            self.send_error(400)
+            return
+        try:
+            payload = json.loads(self.rfile.read(length))
+        except (TypeError, ValueError):
+            self.send_error(400)
+            return
+        messages = response_messages(payload)
+        last_message = messages[-1] if messages else None
+        approval_users = self.reference_messages(messages, self.server.approval_reference)
+        cancel_users = self.reference_messages(messages, self.server.cancel_reference)
+        continue_users = self.reference_messages(messages, self.server.continue_reference)
+        approval_assistants = self.reply_messages(messages, self.approval_reply)
+        approval_calls = self.function_calls(payload, self.approval_call_id)
+        cancel_calls = self.function_calls(payload, self.cancel_call_id)
+        approval_outputs = self.function_outputs(payload, self.approval_call_id)
+        cancel_outputs = self.function_outputs(payload, self.cancel_call_id)
+        turn_aborted = any(
+            role == "user" and "<turn_aborted>" in text
+            for role, text in messages
+        )
+
+        if continue_users:
+            order = [
+                approval_users[0] if len(approval_users) == 1 else -1,
+                approval_assistants[0] if len(approval_assistants) == 1 else -1,
+                cancel_users[0] if len(cancel_users) == 1 else -1,
+                continue_users[0] if len(continue_users) == 1 else -1,
+            ]
+            approval_output_ok = (
+                len(approval_outputs) == 1 and self.tool_marker in approval_outputs[0]
+            )
+            cancel_output_ok = (
+                len(cancel_outputs) == 1 and self.has_cancellation_receipt(cancel_outputs[0])
+            )
+            files_ok = (
+                self.server.approval_output.is_file()
+                and self.server.approval_output.read_text(encoding="utf-8")
+                == self.server.approval_content
+                and not self.server.cancel_output.exists()
+            )
+            distinct_calls = self.approval_call_id != self.cancel_call_id
+            continue_submit = (self.server.root / "codex-continue-submit").is_file()
+            cancel_key = (self.server.root / "codex-cancel-key").is_file()
+            continue_absent = not (self.server.root / "codex-continue").exists()
+            order_ok = order == sorted(order) and -1 not in order
+            last_continue = last_message == ("user", messages[continue_users[0]][1])
+            if not (distinct_calls
+                    and continue_submit and cancel_key
+                    and len(approval_calls) == 1 and len(cancel_calls) == 1
+                    and approval_output_ok and cancel_output_ok and turn_aborted and files_ok
+                    and order_ok and last_continue and continue_absent):
+                print(
+                    "Codex approval continuation mismatch: "
+                    f"users=({len(approval_users)},{len(approval_assistants)},"
+                    f"{len(cancel_users)},{len(continue_users)}) "
+                    f"calls=({len(approval_calls)},{len(cancel_calls)}) "
+                    f"outputs=({len(approval_outputs)},{len(cancel_outputs)}) "
+                    f"distinct_calls={distinct_calls} continue_submit={continue_submit} "
+                    f"cancel_key={cancel_key} turn_aborted={turn_aborted} "
+                    f"approval_output_ok={approval_output_ok} cancel_output_ok={cancel_output_ok} "
+                    f"files_ok={files_ok} order_ok={order_ok} last_continue={last_continue} "
+                    f"continue_absent={continue_absent}",
+                    flush=True,
+                )
+                self.touch("codex-context-error")
+                self.send_error(400)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            try:
+                self.write_response(self.continue_reply)
+            except ConnectionError:
+                self.touch("codex-stream-error")
+                return
+            self.touch("codex-continue")
+            return
+
+        if cancel_users:
+            if (not (self.server.root / "codex-cancel-trigger-submit").is_file()
+                    or len(approval_users) != 1 or len(approval_assistants) != 1
+                    or len(cancel_users) != 1 or len(approval_outputs) != 1
+                    or len(approval_calls) != 1
+                    or not (self.tool_marker in approval_outputs[0])
+                    or not self.server.approval_output.is_file()
+                    or self.server.cancel_output.exists()
+                    or last_message != ("user", messages[cancel_users[0]][1])
+                    or not (approval_users[0] < approval_assistants[0] < cancel_users[0])):
+                self.touch("codex-context-error")
+                self.send_error(400)
+                return
+            if not self.send_tool_call(
+                self.cancel_call_id,
+                self.server.cancel_command,
+                "AgentTerm desktop cancellation fixture",
+            ):
+                self.touch("codex-stream-error")
+                return
+            self.touch("codex-cancel-requested")
+            return
+
+        if approval_outputs:
+            if not (self.server.root / "codex-approval-key").is_file():
+                self.touch("codex-approval-error")
+                self.send_error(400)
+                return
+            approval_output_ok = (
+                len(approval_outputs) == 1 and self.tool_marker in approval_outputs[0]
+            )
+            files_ok = (
+                self.server.approval_output.is_file()
+                and self.server.approval_output.read_text(encoding="utf-8")
+                == self.server.approval_content
+                and not self.server.cancel_output.exists()
+            )
+            if not (approval_output_ok and files_ok and len(approval_calls) == 1
+                    and len(approval_users) == 1 and len(cancel_users) == 0
+                    and not (self.server.root / "codex-approved").exists()):
+                self.touch("codex-approval-error")
+                self.send_error(400)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            try:
+                self.write_response(self.approval_reply)
+            except ConnectionError:
+                self.touch("codex-stream-error")
+                return
+            self.touch("codex-approved")
+            return
+
+        if approval_users:
+            if (not (self.server.root / "codex-approval-trigger-submit").is_file()
+                    or len(approval_users) != 1 or len(cancel_users) != 0
+                    or last_message != ("user", messages[approval_users[0]][1])
+                    or self.server.approval_output.exists()
+                    or self.server.cancel_output.exists()):
+                self.touch("codex-context-error")
+                self.send_error(400)
+                return
+            if not self.send_tool_call(
+                self.approval_call_id,
+                self.server.approval_command,
+                "AgentTerm desktop approval fixture",
+            ):
+                self.touch("codex-stream-error")
+                return
+            self.touch("codex-approval-requested")
+            return
+
+        self.touch("codex-unexpected")
+        self.send_error(400)
+
+
 class DesktopDataGatewayFixture(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         return
@@ -978,6 +1226,7 @@ def write_desktop_codex_config(codex_home, project, port):
         'model = "agentterm-probe"',
         'model_provider = "agentterm_fixture"',
         'approval_policy = "on-request"',
+        'approvals_reviewer = "user"',
         'sandbox_mode = "workspace-write"',
         'web_search = "disabled"',
         'check_for_update_on_startup = false',
@@ -1112,6 +1361,107 @@ def check_desktop_codex():
                 model_thread.join()
 
 
+def check_desktop_codex_approval():
+    if os.name != "nt" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise RuntimeError(
+            "Native Codex desktop approval probe requires an isolated GitHub-hosted Windows runner"
+        )
+    if not shutil.which("codex"):
+        raise RuntimeError("Real Codex CLI is not available on PATH")
+    content = DesktopCodexApprovalFixture.tool_marker + "-FILE"
+    with desktop_codex_temp_directory() as root:
+        home, codex_home, project = (root / name for name in ("home", "codex", "project"))
+        for path in (home, codex_home, project):
+            path.mkdir()
+        (home / "AppData" / "Local" / "Temp").mkdir(parents=True, exist_ok=True)
+        approval_reference = project / "codex-approval-trigger.md"
+        cancel_reference = project / "codex-cancel-trigger.md"
+        continue_reference = project / "codex-continue.md"
+        for reference in (approval_reference, cancel_reference, continue_reference):
+            reference.write_text("# isolated Codex approval\n", encoding="utf-8")
+        helper = project / "codex_approval_action.py"
+        helper.write_text(
+            "from pathlib import Path\n"
+            "import sys\n"
+            f"Path(sys.argv[1]).write_text({content!r}, encoding='utf-8')\n"
+            f"print({DesktopCodexApprovalFixture.tool_marker!r})\n",
+            encoding="utf-8",
+        )
+        approval_output = project / "codex-approved.txt"
+        cancel_output = project / "codex-cancelled.txt"
+        approval_command = subprocess.list2cmdline([
+            sys.executable, str(helper), str(approval_output),
+        ])
+        cancel_command = subprocess.list2cmdline([
+            sys.executable, str(helper), str(cancel_output),
+        ])
+        register_desktop_fixture_project(root, project)
+        with ThreadingHTTPServer(("127.0.0.1", 0), DesktopCodexApprovalFixture) as model:
+            model.root = root
+            model.project = project
+            model.approval_reference = approval_reference
+            model.cancel_reference = cancel_reference
+            model.continue_reference = continue_reference
+            model.approval_command = approval_command
+            model.cancel_command = cancel_command
+            model.approval_output = approval_output
+            model.cancel_output = cancel_output
+            model.approval_content = content
+            write_desktop_codex_config(codex_home, project, model.server_port)
+            model_thread = Thread(target=model.serve_forever)
+            model_thread.start()
+            try:
+                env = {key: value for key, value in os.environ.items()
+                       if not key.startswith(("ANTHROPIC_", "CLAUDE_CODE_", "OPENAI_", "CODEX_"))
+                       and key not in ("CLAUDECODE", "CI", "WEBVIEW2_USER_DATA_FOLDER")}
+                env.update(
+                    HOME=str(home), USERPROFILE=str(home), CODEX_HOME=str(codex_home),
+                    NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost",
+                    AGENTTERM_DAEMON_DATA_DIR=str(root), AGENTTERM_NATIVE_ACCEPTANCE_EXIT="1",
+                    WEBVIEW2_USER_DATA_FOLDER=str(root / "webview"),
+                )
+                try:
+                    subprocess.run([*desktop_probe_script(root), "-CodexApprovalOnly"],
+                                   env=env, check=True, timeout=240)
+                except subprocess.CalledProcessError as error:
+                    diagnostics = [
+                        marker for marker in (
+                            "codex-early", "codex-context-error", "codex-unexpected", "codex-stream-error",
+                            "codex-approval-error",
+                            "codex-approval-requested", "codex-approved",
+                            "codex-cancel-requested", "codex-continue",
+                        ) if (root / marker).exists()
+                    ]
+                    if list((codex_home / "sessions").rglob("*.jsonl")):
+                        diagnostics.append("session-file-present")
+                    raise RuntimeError(
+                        "Windows Codex desktop approval probe failed with exit code "
+                        f"{error.returncode}; safe markers: {', '.join(diagnostics) or 'none'}"
+                    ) from error
+                if (root / "codex-early").exists():
+                    raise RuntimeError("Codex submitted an approval fixture request before Enter")
+                if not all((root / marker).is_file() for marker in (
+                    "codex-approved", "codex-continue",
+                )):
+                    raise RuntimeError("Codex did not complete approval, cancellation and continuation")
+                if ((root / "codex-context-error").exists() or (root / "codex-unexpected").exists()
+                        or (root / "codex-stream-error").exists()
+                        or (root / "codex-approval-error").exists()):
+                    raise RuntimeError("Codex did not preserve approval and Abort receipts with same-session context")
+                if (not approval_output.is_file()
+                        or approval_output.read_text(encoding="utf-8") != content):
+                    raise RuntimeError("Approved Codex command did not create the expected file")
+                if cancel_output.exists():
+                    raise RuntimeError("Cancelled Codex command created a project file")
+                print(
+                    "Windows installed desktop completed a real Codex approval, Esc Abort and same-session continuation",
+                    flush=True,
+                )
+            finally:
+                model.shutdown()
+                model_thread.join()
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     if sys.argv[1:] == ["--desktop-data"]:
@@ -1125,6 +1475,9 @@ def main():
         return
     if sys.argv[1:] == ["--desktop-codex"]:
         check_desktop_codex()
+        return
+    if sys.argv[1:] == ["--desktop-codex-approval"]:
+        check_desktop_codex_approval()
         return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("codex", type=Path)

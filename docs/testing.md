@@ -1,5 +1,13 @@
 # Testing policy
 
+## 2026-12-29 · Windows 安装版 Codex 原生审批
+
+- 在 GitHub Actions 的 Windows NSIS 安装版运行 `--desktop-codex-approval`，复用真实 Codex 0.180.0、隔离 `CODEX_HOME`/`HOME`/`USERPROFILE`、临时项目和本地 `/v1/responses` 回环；不修改生产 PTY 逻辑，也不扩展 macOS。
+- 回环先返回一个 `exec_command` 工具调用，携带明确的 `sandbox_permissions=require_escalated` 与隔离临时项目内的工作目录；探针在按下 `y` 前确认批准文件尚未出现，按 `y` 后核对工具输出包含固定成功标记、项目文件存在且内容准确。
+- 第二轮要求真实 Codex 在收到批准回执后发出另一个独立工具 ID 的 `exec_command`；探针按 Esc 取消/Abort，核对取消命令未创建文件，并确认两次请求使用不同 call ID。
+- 第三轮发送继续输入，回环核对批准成功回执、第二个工具的 `aborted by user` 输出、`<turn_aborted>` 上下文标记和会话顺序，同时确认批准文件存在、取消命令文件不存在。失败只输出固定安全标记与布尔诊断，不输出原始请求、屏幕数据或真实会话内容。
+- 本轮本机仅阅读源码与差异检查，未运行 Python/PowerShell 语法解析、格式、测试、构建或打包；完整验证交给 GitHub Actions。
+
 ## 2026-12-29 · Windows 安装版 Codex 重启续接
 
 - 在 GitHub Actions 的 Windows NSIS 安装版复用 `--desktop-codex`，不修改生产 PTY 逻辑，也不扩展 macOS。探针先完成真实 Codex 0.180.0 的前两轮文件引用，再正常退出桌面。

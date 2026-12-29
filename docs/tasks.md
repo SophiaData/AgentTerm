@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新于 2026-12-29。任务 1–39 已按独立 PR 推进，最近的 PR #220 已合入。每项能力在独立 PR 的 GitHub Actions 通过后合入，再启动下一项。
+> 更新于 2026-12-29。任务 1–40 已按独立 PR 推进，最近的 PR #221 已合入。每项能力在独立 PR 的 GitHub Actions 通过后合入，再启动下一项。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -85,7 +85,8 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 
 Windows 安装版已有最小窗口、Claude 批准写入、双会话隔离、退出后续接和资源采样的回环证据。
 任务 38 的拒绝写入和继续输入回环验收已通过并合入 main（`e851624`）。任务 39 已在 Windows Build packages 52532171004 通过并合入 main（`0ee154b`）。
-任务 40 的真实 Codex CLI 桌面退出重启后明确 `cliSessionId` 原生续接和第三轮输入验收已在 Windows Build packages 52544228834 通过，待 PR 审查合并。npm 的 rc.22 发布仍待核实可信发布授权。
+任务 40 的真实 Codex CLI 桌面退出重启后明确 `cliSessionId` 原生续接和第三轮输入验收已在 Windows Build packages 52544228834 通过并合入 main（`9caef89`）。
+任务 41 正在补充真实 Codex CLI 的原生审批批准、Esc 取消（Abort）和同会话继续输入验收，结果待 GitHub Actions。npm 的 rc.22 发布仍待核实可信发布授权。
 
 下一阶段仍需完成真实产品验收，包含已登录 Codex/Claude 的真实输入、审批、会话切换、
 长时运行和恢复，真实业务数据查询与外部业务回执，实际移动设备，macOS arm64 真机，
@@ -139,3 +140,4 @@ Windows/macOS 签名与 macOS 公证，以及正式安装验收。macOS 测试�
 38. **Windows 安装版拒绝写入**。同一 Claude 会话批准一次写入后，用 Esc 拒绝另一次写入，核对独立工具 ID、用户拒绝回执、文件与继续输入。[PR #219](https://github.com/SophiaData/AgentTerm/pull/219) 已合入 main（`e851624`）。[Windows Build packages 52508507085](https://github.com/SophiaData/AgentTerm/actions/runs/52508507085) 在 `f6daf9f` 上验证安装态批准、拒绝、继续输入、双会话隔离、重启续接及相邻 Windows 回环范围；PR 质量门 [52510487350](https://github.com/SophiaData/AgentTerm/actions/runs/52510487350) 与主线 [52511813924](https://github.com/SophiaData/AgentTerm/actions/runs/52511813924) 的 Windows/前端通过，macOS 按安排暂停。见[验收交接](handoffs/task-desktop-denial-20261229.md)。
 39. **Windows 安装版 Codex 桌面输入**。在真实 Codex 0.180.0 PTY 中从临时项目连续引用两份文件，核对 Enter 前未提交、Enter 后正确路径以及同一会话保留首轮输入和首轮助手回复后接收第二轮。诊断运行 52529644437 已证明隔离 `home/AppData/Local/Temp` 是根因；正式 Windows Build packages 52532171004 已通过。
 40. **Windows 安装版 Codex 重启续接**。在真实 Codex 0.180.0 两轮文件引用后正常退出桌面，核对恢复快照使用明确 `cliSessionId`，重启后以 `resume <id>` 原生续接且未使用 `--last`，再发送第三轮文件引用验证完整上下文。Windows Build packages 52544228834 已通过 `desktop (windows-latest)`、`windows-codex-reference`、`windows-data-workbench`，待 PR 审查合并。
+41. **Windows 安装版 Codex 原生审批**。真实 Codex 0.180.0 通过原生 `exec_command` 审批提示完成一次批准、一次 Esc 取消（Abort）和继续输入，核对独立工具 ID、批准回执、`aborted by user` 输出、项目文件与会话上下文。改动限定验收探针、工作流步骤和台账，待 GitHub Actions 验证。

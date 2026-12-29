@@ -503,6 +503,8 @@ jobs:
           $env:PATH = (Split-Path $codex) + [IO.Path]::PathSeparator + $env:PATH
           python scripts/check-native-codex.py --desktop-codex
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check-native-codex.py --desktop-codex-approval
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   windows-data-workbench:
     if: inputs.platform != 'macos'
