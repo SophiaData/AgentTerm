@@ -8,7 +8,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import re
 import signal
 import shutil
 import subprocess
@@ -928,264 +927,6 @@ def check_desktop_reference():
                 model_thread.join()
 
 
-ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|.)")
-CODEX_DIAGNOSTIC_READ_LIMIT = 256 * 1024
-CODEX_DIAGNOSTIC_PHRASES = {
-    "config_load": (
-        "error loading config",
-        "failed to load config",
-        "error parsing",
-        "invalid config",
-        "unknown field",
-        "missing field",
-        "invalid type",
-        "config.toml",
-    ),
-    "duplicate_key": (
-        "duplicate key",
-        "duplicate field",
-        "duplicate table",
-        "already defined",
-        "redefinition",
-    ),
-    "windows_sandbox": (
-        "windows sandbox",
-        "sandbox setup",
-        "sandbox failed",
-        "sandbox error",
-        "sandbox unavailable",
-        "createprocessasuser",
-        "restricted token",
-    ),
-    "onboarding": (
-        "welcome to codex",
-        "onboarding",
-        "choose how you want",
-        "connect your account",
-        "model provider",
-    ),
-    "trust": (
-        "trust this folder",
-        "trust the folder",
-        "trust this project",
-        "do you trust",
-        "project trust",
-    ),
-    "login": (
-        "please log in",
-        "not logged in",
-        "login required",
-        "sign in",
-        "authenticate",
-        "unauthorized",
-    ),
-    "cli_args": (
-        "unexpected argument",
-        "unrecognized option",
-        "unknown option",
-        "required arguments",
-        "error: the argument",
-        "invalid value",
-        "conflicts with",
-        "usage:",
-    ),
-    "terminal": (
-        "not a tty",
-        "not a terminal",
-        "terminal does not",
-        "conpty",
-        "console mode",
-        "failed to initialize terminal",
-        "no console",
-    ),
-    "panic": (
-        "panicked at",
-        "thread 'main' panicked",
-        "thread \"main\" panicked",
-        "rust backtrace",
-    ),
-    "network": (
-        "connection refused",
-        "failed to connect",
-        "error sending request",
-        "dns error",
-        "timed out",
-        "connection reset",
-        "network error",
-    ),
-    "process_launch": (
-        "failed to spawn",
-        "program not found",
-        "cannot find the file",
-        "no such file or directory",
-    ),
-    "permission": (
-        "access is denied",
-        "permission denied",
-        "os error 5",
-    ),
-}
-
-
-def safe_diagnostic_labels(text):
-    cleaned = ANSI_ESCAPE.sub("", text).lower()
-    labels = [
-        label
-        for label, phrases in CODEX_DIAGNOSTIC_PHRASES.items()
-        if any(phrase in cleaned for phrase in phrases)
-    ]
-    return sorted(set(labels))
-
-
-def numeric_exit_code(reason):
-    if not isinstance(reason, str):
-        return None
-    text = reason.strip()
-    if re.fullmatch(r"-?\d+", text):
-        return int(text)
-    match = re.search(r"\bcode\s*[:=]?\s*(-?\d+)\b", text, re.IGNORECASE)
-    if match:
-        return int(match.group(1))
-    return None
-
-
-def read_session_history_summary(root):
-    path = root / "agentterm-session-history.json"
-    summary = {
-        "historyFound": path.is_file(),
-        "historyParseOk": None,
-        "historyEndEvents": 0,
-        "codexHistoryEndEvents": 0,
-        "exitCode": None,
-        "output_bytes": None,
-    }
-    if not summary["historyFound"]:
-        return summary
-
-    parse_ok = True
-    tool_by_session = {}
-    any_end_seen = False
-    codex_end_seen = False
-    last_any_exit_code = None
-    last_any_output_bytes = None
-    last_codex_exit_code = None
-    last_codex_output_bytes = None
-    try:
-        with path.open("r", encoding="utf-8", errors="replace") as history:
-            for line in history:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except (TypeError, ValueError):
-                    parse_ok = False
-                    continue
-                event = row.get("event") if isinstance(row, dict) else None
-                if not isinstance(event, dict):
-                    parse_ok = False
-                    continue
-                kind = event.get("kind")
-                if kind == "start":
-                    record = event.get("record")
-                    if not isinstance(record, dict):
-                        parse_ok = False
-                        continue
-                    session_id = record.get("id")
-                    tool_id = record.get("toolId", record.get("tool_id"))
-                    if isinstance(session_id, str):
-                        tool_by_session[session_id] = str(tool_id or "").casefold()
-                    continue
-                if kind != "end":
-                    continue
-
-                summary["historyEndEvents"] += 1
-                any_end_seen = True
-                session_id = event.get("id")
-                is_codex = isinstance(session_id, str) and tool_by_session.get(session_id) in {
-                    "codex", "codex cli",
-                }
-                if is_codex:
-                    summary["codexHistoryEndEvents"] += 1
-                    codex_end_seen = True
-
-                reason = event.get("exitReason", event.get("exit_reason"))
-                exit_code = numeric_exit_code(reason)
-                raw_output_bytes = event.get("outputBytes", event.get("output_bytes"))
-                output_bytes = (
-                    raw_output_bytes
-                    if isinstance(raw_output_bytes, int)
-                    and not isinstance(raw_output_bytes, bool)
-                    and raw_output_bytes >= 0
-                    else None
-                )
-                last_any_exit_code = exit_code
-                last_any_output_bytes = output_bytes
-                if is_codex:
-                    last_codex_exit_code = exit_code
-                    last_codex_output_bytes = output_bytes
-    except OSError:
-        parse_ok = False
-
-    summary["historyParseOk"] = parse_ok
-    if codex_end_seen:
-        summary["exitCode"] = last_codex_exit_code
-        summary["output_bytes"] = last_codex_output_bytes
-    elif any_end_seen:
-        summary["exitCode"] = last_any_exit_code
-        summary["output_bytes"] = last_any_output_bytes
-    return summary
-
-
-def read_limited_diagnostic_text(path):
-    try:
-        with path.open("rb") as handle:
-            return handle.read(CODEX_DIAGNOSTIC_READ_LIMIT).decode("utf-8", errors="ignore")
-    except OSError:
-        return ""
-
-
-def read_codex_artifact_summary(codex_home):
-    logs = sorted(codex_home.rglob("logs_*.sqlite"))
-    tui_logs = sorted(codex_home.rglob("codex-tui.log"))
-    session_root = codex_home / "sessions"
-    sessions = sorted(session_root.rglob("*.jsonl")) if session_root.is_dir() else []
-    previews = [read_limited_diagnostic_text(path) for path in (logs[:4] + tui_logs[:4])]
-    return {
-        "logsSqlite": bool(logs),
-        "logsSqliteCount": len(logs),
-        "codexTuiLog": bool(tui_logs),
-        "codexTuiLogCount": len(tui_logs),
-        "sessionFiles": bool(sessions),
-        "sessionFileCount": len(sessions),
-        "labels": safe_diagnostic_labels("\n".join(previews)),
-    }
-
-
-def codex_failure_diagnostics(root, codex_home, markers, returncode):
-    history = read_session_history_summary(root)
-    artifacts = read_codex_artifact_summary(codex_home)
-    marker_text = "|".join(markers) if markers else "none"
-    label_text = "|".join(artifacts["labels"]) if artifacts["labels"] else "none"
-    return (
-        "Windows Codex desktop probe failed: "
-        f"returnCode={returncode}, markers={marker_text}, "
-        f"historyFound={history['historyFound']}, "
-        f"historyParseOk={history['historyParseOk']}, "
-        f"historyEndEvents={history['historyEndEvents']}, "
-        f"codexHistoryEndEvents={history['codexHistoryEndEvents']}, "
-        f"exitCode={history['exitCode']}, "
-        f"output_bytes={history['output_bytes']}, "
-        f"logsSqlite={artifacts['logsSqlite']}, "
-        f"logsSqliteCount={artifacts['logsSqliteCount']}, "
-        f"codexTuiLog={artifacts['codexTuiLog']}, "
-        f"codexTuiLogCount={artifacts['codexTuiLogCount']}, "
-        f"sessionFiles={artifacts['sessionFiles']}, "
-        f"sessionFileCount={artifacts['sessionFileCount']}, "
-        f"labels={label_text}"
-    )
-
-
 def write_desktop_codex_config(codex_home, project, port):
     project_path = str(project).removeprefix("\\\\?\\")
     project_keys = [project_path]
@@ -1248,7 +989,6 @@ def check_desktop_codex():
                        and key not in ("CLAUDECODE", "CI", "WEBVIEW2_USER_DATA_FOLDER")}
                 env.update(
                     HOME=str(home), USERPROFILE=str(home), CODEX_HOME=str(codex_home),
-                    CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG="1",
                     NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost",
                     AGENTTERM_DAEMON_DATA_DIR=str(root), AGENTTERM_NATIVE_ACCEPTANCE_EXIT="1",
                     WEBVIEW2_USER_DATA_FOLDER=str(root / "webview"),
@@ -1257,17 +997,18 @@ def check_desktop_codex():
                     subprocess.run([*desktop_probe_script(root), "-CodexOnly"],
                                    env=env, check=True, timeout=240)
                 except subprocess.CalledProcessError as error:
-                    markers = [
+                    diagnostics = [
                         marker for marker in (
                             "codex-early", "codex-context-error", "codex-unexpected", "codex-stream-error",
                             "codex-first", "codex-second",
                         ) if (root / marker).exists()
                     ]
-                    diagnostics = codex_failure_diagnostics(
-                        root, codex_home, markers, error.returncode,
-                    )
-                    print(diagnostics, flush=True)
-                    raise RuntimeError(diagnostics) from None
+                    if list((codex_home / "sessions").rglob("*.jsonl")):
+                        diagnostics.append("session-file-present")
+                    raise RuntimeError(
+                        "Windows Codex desktop probe failed with exit code "
+                        f"{error.returncode}; safe markers: {', '.join(diagnostics) or 'none'}"
+                    ) from error
                 if (root / "codex-early").exists():
                     raise RuntimeError("Codex submitted a project reference before Enter")
                 if not all((root / marker).is_file() for marker in ("codex-first", "codex-second")):

@@ -5,6 +5,7 @@
 ## 未发布：Windows 安装版 Codex 桌面输入验收
 
 - 增加 Windows 安装态真实 Codex CLI 的项目文件引用检查，验证同一会话连续两轮输入、Enter 前未提交以及首轮上下文保留。
+- 修复验收探针的隔离用户目录缺少 `AppData/Local/Temp` 导致真实 Codex CLI 启动即退出的问题，并在安装版复验两轮文件引用。
 
 ## 未发布：Windows 安装版拒绝写入验收
 
