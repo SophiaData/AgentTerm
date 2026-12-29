@@ -960,13 +960,58 @@ def write_desktop_codex_config(codex_home, project, port):
     (codex_home / "config.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+@contextmanager
+def desktop_codex_temp_directory():
+    root = Path(
+        tempfile.mkdtemp(prefix="at-desktop-codex-", dir=os.environ["RUNNER_TEMP"])
+    ).resolve()
+    try:
+        yield root
+    finally:
+        cleanup_env = dict(os.environ, AGENTTERM_DAEMON_DATA_DIR=str(root))
+        acceptance_exe = os.environ.get("AGENTTERM_NATIVE_ACCEPTANCE_EXE", "")
+        daemon = Path(acceptance_exe).with_name("agenttermd.exe") if acceptance_exe else None
+        if daemon is not None and daemon.is_file():
+            try:
+                subprocess.run(
+                    [str(daemon), "--stop"],
+                    env=cleanup_env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+        deadline = time.monotonic() + 30
+        while root.exists():
+            try:
+                shutil.rmtree(root)
+                break
+            except FileNotFoundError:
+                break
+            except OSError as error:
+                sharing_violation = getattr(error, "winerror", None) in {32, 33}
+                if not sharing_violation or time.monotonic() >= deadline:
+                    if sharing_violation:
+                        raise RuntimeError(
+                            "Windows Codex desktop temp files remained locked"
+                        ) from None
+                    raise RuntimeError(
+                        "Windows Codex desktop temp cleanup failed"
+                    ) from None
+                time.sleep(0.25)
+        if root.exists():
+            raise RuntimeError("Windows Codex desktop temp directory was not removed")
+
+
 def check_desktop_codex():
     if os.name != "nt" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         raise RuntimeError("Native Codex desktop probe requires an isolated GitHub-hosted Windows runner")
     if not shutil.which("codex"):
         raise RuntimeError("Real Codex CLI is not available on PATH")
-    with tempfile.TemporaryDirectory(prefix="at-desktop-codex-", dir=os.environ["RUNNER_TEMP"]) as temporary:
-        root = Path(temporary).resolve()
+    with desktop_codex_temp_directory() as root:
         home, codex_home, project = (root / name for name in ("home", "codex", "project"))
         for path in (home, codex_home, project):
             path.mkdir()
