@@ -127,8 +127,7 @@ pub(super) fn spawn_coder(
         let mut child = ManagedChild::spawn_with_input(&mut command, input)?;
         let cli = context.coder_cli;
         child.drain_stdout(move |stream| collect_output(stream, cli, false))?;
-        child
-            .drain_stderr(stderr_path.clone(), DIAGNOSTIC_LIMIT as usize)?;
+        child.drain_stderr(stderr_path.clone(), DIAGNOSTIC_LIMIT as usize)?;
         Ok::<_, std::io::Error>(SpawnedWorker {
             child,
             stderr_path: stderr_path.clone(),

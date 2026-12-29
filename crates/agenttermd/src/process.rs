@@ -238,7 +238,12 @@ fn drain_bounded_stderr(mut stderr: ChildStderr, path: &Path, limit: usize) {
 }
 
 fn write_bounded_stderr(path: &Path, tail: &[u8], truncated: bool) {
-    let Ok(mut file) = OpenOptions::new().create(true).write(true).truncate(true).open(path) else {
+    let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)
+    else {
         return;
     };
     if truncated {
