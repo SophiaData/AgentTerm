@@ -153,12 +153,6 @@ pub(super) fn spawn_reviewer(
     review: (u32, Option<&str>),
 ) -> Result<ManagedChild, String> {
     let (repair_attempts, evidence) = review;
-    let output = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(output_path)
-        .map_err(|error| format!("无法创建 Reviewer 输出：{error}"))?;
     let mut prompt = if repair_attempts == 0 {
         format!(
             "You are the read-only Reviewer for AgentTerm run {}. Inspect snapshot {} \
@@ -200,11 +194,7 @@ pub(super) fn spawn_reviewer(
     if is_unattended_issue(&context.issue_id) {
         apply_unattended_env_sanitization(&mut command);
     }
-    if context.reviewer_cli.is_some() {
-        command.stdout(Stdio::piped());
-    } else {
-        command.stdout(Stdio::from(output));
-    }
+    command.stdout(Stdio::piped());
     command.stderr(Stdio::piped());
     let mut child =
         ManagedChild::spawn_with_input(&mut command, stdin_prompt.as_deref().map(str::as_bytes))
@@ -212,6 +202,10 @@ pub(super) fn spawn_reviewer(
     if let Some(cli) = context.reviewer_cli {
         child
             .drain_stdout(move |stream| collect_output(stream, Some(cli), true))
+            .map_err(|error| error.to_string())?;
+    } else {
+        child
+            .drain_stdout_to_file(output_path.to_owned(), REVIEW_OUTPUT_LIMIT as usize)
             .map_err(|error| error.to_string())?;
     }
     child

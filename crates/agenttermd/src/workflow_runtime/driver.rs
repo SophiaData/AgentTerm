@@ -86,6 +86,7 @@ pub(super) fn drive_run(
             .lock()
             .ok()
             .map(|mut c| {
+                c.finish_output();
                 c.finish_stderr();
                 finish_usage(&context.service, &mut c)
             })
@@ -468,6 +469,7 @@ fn run_reviewer_loop(
             .lock()
             .ok()
             .map(|mut c| {
+                c.finish_output();
                 c.finish_stderr();
                 finish_usage(&context.service, &mut c)
             })

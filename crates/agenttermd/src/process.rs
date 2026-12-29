@@ -2,7 +2,7 @@ use std::fs::OpenOptions;
 use std::io;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, Command};
+use std::process::{Child, ChildStderr, ChildStdout, Command};
 
 pub struct ManagedChild {
     child: Child,
@@ -10,6 +10,7 @@ pub struct ManagedChild {
     reaped: bool,
     diagnostic: Option<std::sync::mpsc::Receiver<crate::workflow_runtime::CliOutput>>,
     stderr_drain: Option<std::sync::mpsc::Receiver<()>>,
+    output_drain: Option<std::sync::mpsc::Receiver<()>>,
     pub(crate) usage_attempt_id: Option<String>,
     #[cfg(windows)]
     job: JobHandle,
@@ -65,6 +66,7 @@ impl ManagedChild {
             reaped: false,
             diagnostic: None,
             stderr_drain: None,
+            output_drain: None,
             usage_attempt_id: None,
             #[cfg(windows)]
             job,
@@ -129,6 +131,27 @@ impl ManagedChild {
 
     pub(crate) fn finish_stderr(&mut self) {
         if let Some(receiver) = self.stderr_drain.take() {
+            let _ = receiver.recv_timeout(std::time::Duration::from_millis(500));
+        }
+    }
+
+    pub(crate) fn drain_stdout_to_file(&mut self, path: PathBuf, limit: usize) -> io::Result<()> {
+        let stdout = self.child.stdout.take().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "子进程未配置标准输出管道")
+        })?;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("agentterm-review-output".into())
+            .spawn(move || {
+                drain_bounded_stream(stdout, &path, limit, OUTPUT_TRUNCATION_MARKER);
+                let _ = sender.send(());
+            })?;
+        self.output_drain = Some(receiver);
+        Ok(())
+    }
+
+    pub(crate) fn finish_output(&mut self) {
+        if let Some(receiver) = self.output_drain.take() {
             let _ = receiver.recv_timeout(std::time::Duration::from_millis(500));
         }
     }
@@ -214,30 +237,34 @@ impl Drop for ManagedChild {
 }
 
 fn drain_bounded_stderr(mut stderr: ChildStderr, path: &Path, limit: usize) {
+    drain_bounded_stream(stderr, path, limit, TRUNCATION_MARKER);
+}
+
+fn drain_bounded_stream(mut stream: impl Read, path: &Path, limit: usize, marker: &[u8]) {
     let mut tail = Vec::with_capacity(limit);
     let mut buffer = [0_u8; 4096];
     let mut truncated = false;
     loop {
-        match stderr.read(&mut buffer) {
+        match stream.read(&mut buffer) {
             Ok(0) => break,
             Ok(size) => {
                 tail.extend_from_slice(&buffer[..size]);
-                let tail_limit = limit.saturating_sub(TRUNCATION_MARKER.len());
+                let tail_limit = limit.saturating_sub(marker.len());
                 if tail.len() > tail_limit {
                     let remove = tail.len() - tail_limit;
                     tail.drain(..remove);
                     truncated = true;
                 }
-                write_bounded_stderr(path, &tail, truncated);
+                write_bounded_file(path, &tail, truncated, marker);
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         }
     }
-    write_bounded_stderr(path, &tail, truncated);
+    write_bounded_file(path, &tail, truncated, marker);
 }
 
-fn write_bounded_stderr(path: &Path, tail: &[u8], truncated: bool) {
+fn write_bounded_file(path: &Path, tail: &[u8], truncated: bool, marker: &[u8]) {
     let Ok(mut file) = OpenOptions::new()
         .create(true)
         .write(true)
@@ -247,12 +274,13 @@ fn write_bounded_stderr(path: &Path, tail: &[u8], truncated: bool) {
         return;
     };
     if truncated {
-        let _ = file.write_all(TRUNCATION_MARKER);
+        let _ = file.write_all(marker);
     }
     let _ = file.write_all(tail);
 }
 
 const TRUNCATION_MARKER: &[u8] = b"[AgentTerm stderr truncated; showing the tail]\n";
+const OUTPUT_TRUNCATION_MARKER: &[u8] = b"[AgentTerm reviewer output truncated; showing the tail]\n";
 
 #[cfg(windows)]
 struct JobHandle(windows_sys::Win32::Foundation::HANDLE);
@@ -678,11 +706,29 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        write_bounded_stderr(&path, b"tail", true);
+        write_bounded_file(&path, b"tail", true, TRUNCATION_MARKER);
         let output = fs::read_to_string(&path).unwrap();
         assert!(output.starts_with("[AgentTerm stderr truncated;"));
         assert!(output.ends_with("tail"));
         assert!(output.len() <= 8 * 1024);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn bounded_output_writer_uses_a_distinct_marker_and_limit() {
+        let path = std::env::temp_dir().join(format!(
+            "agentterm-bounded-output-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        write_bounded_file(&path, b"review tail", true, OUTPUT_TRUNCATION_MARKER);
+        let output = fs::read_to_string(&path).unwrap();
+        assert!(output.starts_with("[AgentTerm reviewer output truncated;"));
+        assert!(output.ends_with("review tail"));
+        assert!(output.len() <= 64 * 1024);
         let _ = fs::remove_file(path);
     }
 
