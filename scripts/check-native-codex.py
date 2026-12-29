@@ -1163,7 +1163,7 @@ class DesktopCodexRecoveryFixture(ResponsesFixture):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            deadline = time.monotonic() + 30
+            deadline = time.monotonic() + 120
             try:
                 while not (self.server.root / "recovery-crash-requested").exists():
                     if time.monotonic() >= deadline:

@@ -61,6 +61,9 @@ export default function WorkspaceStartView({
   onReloadHistory,
   onOpenHistory,
 }: WorkspaceStartViewProps) {
+  const hasUnconfirmedHistory = recentHistory.some(
+    (record) => record.endedAtMs === null,
+  );
   return (
     <div className="workspace-start">
       <div className="workspace-start-content">
@@ -295,10 +298,13 @@ export default function WorkspaceStartView({
                   })}
                 </ul>
                 <p className="workspace-history-note">
-                  {recentHistory.some((record) => record.endedAtMs === null)
-                    ? "「结果待核实」表示上次未正常结束；仅在旧进程已退出、无同会话运行且后端确认可恢复时才能确认接续，失败仍保留待核实，不会自动重试。"
-                    : "历史记录只保存项目位置、时间与结束状态；再次打开会按原项目与工具新开终端。"}
+                  历史记录只保存项目位置、时间与结束状态；再次打开会按原项目与工具新开终端。
                 </p>
+                {hasUnconfirmedHistory ? (
+                  <p className="workspace-history-note">
+                    「结果待核实」表示上次未正常结束；仅在旧进程已退出、无同会话运行且后端确认可恢复时才能确认接续，失败仍保留待核实，不会自动重试。
+                  </p>
+                ) : null}
               </>
             ) : null}
           </section>

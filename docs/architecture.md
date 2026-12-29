@@ -311,10 +311,12 @@ SessionWorkspace始终在同一父节点按sessionId挂载全部SessionPanel，�
 
 历史写入失败只打印标准错误而不中断或丢失正在运行的 CLI；前端 `useSessionHistory` 经 `session_history` 命令在新建页显示最近 20 条未存活会话，可展开更多；读取失败保持可见并提供重新读取入口，工具缺失或未安装时禁用“再次打开”并说明原因。点击“再次打开”会按原项目与原工具调用 `start_session` 启动全新终端进程；明确标注不恢复原进程内存、滚动缓存或 CLI 内部上下文。
 
+Windows 手动 PTY 启动通过仓库内最小修补的 `portable-pty` 路径创建挂起根进程，在 `AssignProcessToJobObject`、`IsProcessInJob` 与 Job 活动进程计数均证实后恢复主线程；Job 仅设置 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`，不开放 breakaway，因此 `cmd.exe`/`.cmd` 在根进程恢复前派生出的后代继承同一 Job。会话移除或桌面进程退出时关闭最后一个 Job 句柄，由内核终止同 Job 的全部后代，不只依赖根 PID 存活检查。Job 创建、绑定、核验或恢复任一步失败时不写 `process_tree_isolated`，并回退普通启动供重启后拒绝异常续接。
+
 `session_history` 为每条历史记录返回后端计算的 `recoveryAllowed` 与 `recoveryReason`。正常结束记录沿用明确 `cliSessionId` 续接；异常未结束记录必须同时满足合法 CLI 会话 ID、无同工具同 CLI 的活跃会话、Windows Kill-on-Close Job 隔离证明、旧根进程 PID/启动 token 可核实为 `Exited` 或 `Reused`，才允许用户点击「确认接续」。非 Windows 无法证明旧进程退出时继续阻断，前端在字段缺失时也按拒绝处理；`reserve_start` 与启动入口会再次核验同一门禁。启动失败保留原「结果待核实」记录，只有显式续接成功启动新 PTY 后才把原记录写为「已确认续接」。强制终止后不自动续接或自动重发原请求。该机制独立于 `task_ledger` 与 `task_document`，不占用单主任务槽，也不接管外部终端。
 
 ### Windows Codex 启动与终端乱码修复（2026-11-21）
 
 - `tools.rs` 在 Windows 上跳过无扩展名 POSIX shell 包装（例如 npm `codex`）及 `.ps1`，优先解析 `.exe`/`.com`，其次 `.cmd`/`.bat`；对 `.cmd`/`.bat` 的版本检测通过 `cmd.exe /D /C` 并加 `CREATE_NO_WINDOW` 执行。
-- `sessions.rs` 抽取 `build_pty_command` 与 `strip_windows_verbatim`：通过 PTY 启动 `.cmd`/`.bat` 包装时经 `cmd.exe /D /C` 调度；去除 `\\?\` 前缀并注入 `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8` 及 `LANG`/`LC_ALL=C.UTF-8`；Windows 宿主控制台设为 UTF-8（CP 65001）并挂载 `WinJob` 清理派生子进程树；`trim_buffer_front` 回放裁剪时按行与 ANSI CSI/OSC 边界跳过残缺转义序列。
+- `sessions.rs` 抽取 `build_pty_command` 与 `strip_windows_verbatim`：通过 PTY 启动 `.cmd`/`.bat` 包装时经 `cmd.exe /D /C` 调度；去除 `\\?\` 前缀并注入 `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8` 及 `LANG`/`LC_ALL=C.UTF-8`；Windows 宿主控制台设为 UTF-8（CP 65001），并在根进程恢复前挂载 Kill-on-Close Job（仓库内 `vendor/portable-pty` 最小补丁）清理派生子进程树；`trim_buffer_front` 回放裁剪时按行与 ANSI CSI/OSC 边界跳过残缺转义序列。
 - `TerminalView.tsx` 补全 Windows CJK 等宽字体栈（`Cascadia Mono`/`Consolas`/`Microsoft YaHei`/`Noto Sans SC`）与 `windowsPty` ConPTY 属性；`offsetStitch.ts` 在 UTF-8 字节偏移拼接跨越中间字节时跳过残余 continuation bytes，防止出现 `\uFFFD`。真实桌面启动 Codex 与物理键盘交互待打新包后实测验证。

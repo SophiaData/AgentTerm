@@ -881,7 +881,7 @@ try {
       Start-Sleep -Milliseconds 250
     }
     $longStarted = Get-Date
-    while (((Get-Date) - $longStarted).TotalSeconds -lt 12) {
+    while (((Get-Date) - $longStarted).TotalSeconds -lt 60) {
       if ((Get-CodexChildCount $desktop) -lt 1) {
         throw 'Codex was marked complete during a long-running request'
       }

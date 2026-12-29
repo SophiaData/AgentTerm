@@ -804,7 +804,8 @@ describe("WorkspaceStartView", () => {
         })}
       />,
     );
-    expect(screen.getByText(/结果待核实/)).toBeTruthy();
+    expect(screen.getByText(/结果待核实 ·/)).toBeTruthy();
+    expect(screen.getByText(/「结果待核实」表示上次未正常结束/)).toBeTruthy();
     const blocked = screen.getByRole("button", {
       name: "确认接续",
     }) as HTMLButtonElement;

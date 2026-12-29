@@ -495,8 +495,9 @@ struct PtySession {
     /// exits, so the reader thread can reach EOF and release its handle (#15).
     #[cfg(unix)]
     pgid: Option<libc::pid_t>,
+    /// Dropping this last Job handle triggers Kill-on-Close for remaining descendants.
     #[cfg(windows)]
-    job: Option<WinJob>,
+    job: Option<Box<dyn portable_pty::JobControl>>,
     child: Box<dyn portable_pty::Child + Send + Sync>,
     resource_started_at: Option<u64>,
     writer: SessionWriter,
@@ -521,7 +522,7 @@ pub struct SpawnedPty {
     pub writer: Box<dyn std::io::Write + Send>,
     pub reader: Box<dyn Read + Send>,
     #[cfg(windows)]
-    pub job: Option<WinJob>,
+    pub job: Option<Box<dyn portable_pty::JobControl>>,
 }
 
 pub struct SessionLaunch<'a> {
@@ -3988,6 +3989,25 @@ mod tests {
         let (allowed, reason) = super::session_recovery_gate(&pending, &[]);
         assert!(!allowed);
         assert!(reason.is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn abnormal_recovery_requires_job_evidence_even_when_root_is_absent() {
+        let record = super::SessionRecord {
+            id: "escaped".into(),
+            tool_id: "codex".into(),
+            tool_name: "Codex".into(),
+            project_path: history_project(),
+            cli_session_id: Some("sess_original".into()),
+            root_process_id: Some(u32::MAX - 1),
+            root_process_start_token: Some("1".into()),
+            process_tree_isolated: false,
+            ..Default::default()
+        };
+        let (allowed, reason) = super::session_recovery_gate(&record, &[]);
+        assert!(!allowed);
+        assert_eq!(reason, Some("旧进程树没有隔离证明，暂不允许续接"));
     }
 
     #[cfg(windows)]
