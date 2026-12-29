@@ -22,5 +22,6 @@
 - 前端：异常记录操作改为「确认接续」，使用 fail-closed 的 `recoveryAllowed === true` 门禁；补启动失败不创建标签、历史读取失败保留记录与迟到响应丢弃回归。
 - 探针与 CI：新增 `--desktop-codex-recovery`，接入 Windows `Build packages` 的 `windows-codex-reference` 作业；作业超时调整为 20 分钟、检查步骤调整为 16 分钟。
 - 文档：同步 README、CHANGELOG、任务台账、测试记录、架构边界、任务 46 已合入信息与本交接记录。任务 46 已由 PR #227 合入 main（`2992fbb`），主线 Project quality `52615129988` 通过。
-- 提交与 PR：待提交、推送和创建独立 PR；完成状态以该 PR 当前 head 的 Project quality 与 Windows Build packages 为准。
+- 提交与 PR：已提交并推送，创建 [PR #228](https://github.com/SophiaData/AgentTerm/pull/228)；初始提交 `7a2613a4554b2a47d4593bbc194f55d28616f522`。PR 首轮 GitHub Actions 的 `frontend` 与 `rust-windows` 均只报格式问题，未进入编译或测试；已按 CI 精确输出修复 `src/WorkspaceStartView.tsx` 的 Prettier 格式（`cb288d3`）和 `src-tauri/src/session_history.rs`、`src-tauri/src/sessions/mod.rs` 的 `cargo fmt` 格式（`29c8d39`），并推送新 head。
+- 完成状态：以 PR #228 当前 head 的 Project quality 与 Windows Build packages 为准；当前 head 仍在 GitHub Actions 验证中，macOS 保持暂停。
 - 下一步：等待 GitHub Actions 完整验证；失败时只按 CI 输出最小修复，不运行本地测试、构建、lint、格式或打包，不合并、不发布、不部署。
