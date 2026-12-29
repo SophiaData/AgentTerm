@@ -659,8 +659,7 @@ mod tests {
                     "completed"
                 );
                 assert!(history.iter().any(|turn| {
-                    turn["id"] == saved["interruptedTurnId"]
-                        && turn["status"] == "interrupted"
+                    turn["id"] == saved["interruptedTurnId"] && turn["status"] == "interrupted"
                 }));
                 assert_eq!(
                     verify_turn(
@@ -751,10 +750,7 @@ mod tests {
             let interrupted_turn =
                 start_probe_turn(client, thread, "agentterm-test-interrupt-active")?;
             assert_ne!(interrupted_turn, turn);
-            let interrupt_sampling = project
-                .parent()
-                .unwrap()
-                .join("interrupt-sampling-started");
+            let interrupt_sampling = project.parent().unwrap().join("interrupt-sampling-started");
             let deadline = std::time::Instant::now() + Duration::from_secs(12);
             while !interrupt_sampling.exists() {
                 if std::time::Instant::now() >= deadline {
@@ -786,9 +782,7 @@ mod tests {
             .unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(8);
             loop {
-                if verify_turn(client, &project, thread, &interrupted_turn)?.status
-                    == "interrupted"
-                {
+                if verify_turn(client, &project, thread, &interrupted_turn)?.status == "interrupted" {
                     break;
                 }
                 if std::time::Instant::now() >= deadline {

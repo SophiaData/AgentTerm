@@ -176,9 +176,9 @@ describe("WorkspaceStartView", () => {
       text: "只读核对当前结果",
     });
     expect(await screen.findByText(/Codex 已接收指令/)).toBeTruthy();
-    expect(
-      screen.getAllByRole("button", { name: "中断当前轮次" }),
-    ).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "中断当前轮次" })).toHaveLength(
+      1,
+    );
     view.rerender(
       <WorkspaceStartView
         {...makeProps({ selectedProject: { ...project, path: "other" } })}
@@ -321,9 +321,7 @@ describe("WorkspaceStartView", () => {
     expect(
       await screen.findByText(/Codex 已接受中断请求；请只读核对/),
     ).toBeTruthy();
-    expect(
-      screen.getByRole("region", { name: "原轮次只读核对" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("region", { name: "原轮次只读核对" })).toBeTruthy();
     expect(screen.queryByText("原轮次已中断")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "只读核对" }));
@@ -352,12 +350,8 @@ describe("WorkspaceStartView", () => {
     fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
     await screen.findByText("运行中");
     fireEvent.click(screen.getByRole("button", { name: "中断当前轮次" }));
-    expect(
-      await screen.findByText(/连接中断，中断结果待核实/),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("region", { name: "原轮次只读核对" }),
-    ).toBeTruthy();
+    expect(await screen.findByText(/连接中断，中断结果待核实/)).toBeTruthy();
+    expect(screen.getByRole("region", { name: "原轮次只读核对" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "只读核对" }));
     expect(await screen.findByText("原轮次运行中")).toBeTruthy();
@@ -386,9 +380,7 @@ describe("WorkspaceStartView", () => {
     expect(
       await screen.findByText("已取消中断，未向原轮次提交中断请求。"),
     ).toBeTruthy();
-    expect(
-      screen.queryByRole("region", { name: "原轮次只读核对" }),
-    ).toBeNull();
+    expect(screen.queryByRole("region", { name: "原轮次只读核对" })).toBeNull();
   });
 
   it("drops a late interrupt result after switching projects", async () => {
@@ -416,9 +408,7 @@ describe("WorkspaceStartView", () => {
       resolveInterrupt?.(undefined);
       await pending;
     });
-    expect(
-      screen.queryByRole("region", { name: "原轮次只读核对" }),
-    ).toBeNull();
+    expect(screen.queryByRole("region", { name: "原轮次只读核对" })).toBeNull();
     expect(screen.queryByText(/Codex 已接受中断请求/)).toBeNull();
     expect(
       vi
