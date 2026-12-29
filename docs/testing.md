@@ -5,9 +5,9 @@
 - 扩展 Windows 安装态真实 Claude CLI 探针：第一会话第二次 Write 待批时，先经真实 UI 新建并启动第二会话，提交独立 `session-b-pending` 文件引用。UIA 在引用前核对唯一选中标签，引用操作聚焦 xterm 后再以唯一可见的 `Terminal input` 编辑框核对 CLI 输入焦点，确认前台窗口后才发送 Enter；回环 fixture 核对第二会话仅携带自己的首轮上下文，没有继承第一会话的文件引用或工具回执；此时第一会话仍无拒绝标记、拒绝文件、继续输入或错误回执。
 - 明确切回第一会话核对唯一选中标签后，复用已有真实 CLI 焦点，或点击该会话唯一可见的 `Terminal input` 终端并以当前前台窗口核对焦点，再按 Esc 拒绝原工具 ID，随后发送 `session-a-continued`。fixture 核对继续输入请求同时携带第一次 Write 的成功回执和第二次 Write 的原工具 ID 用户拒绝回执，且第二会话已先收到自己的引用；拒绝文件始终不存在。
 - 保留既有第二会话 `session-b` 收到后 A→B→A 路径、第二会话关闭确认、第一会话关闭前最后消息以及桌面重启后 `session-a-resumed` 完整上下文；`DesktopReferenceFixture` 逐步断言安全标记顺序、会话上下文和工具回执隔离，不以单看文件存在或固定延时替代证据。日志只输出固定安全标记。
-- `DesktopReferenceFixture` 以安全标记和完整请求体的规范化摘要作为幂等键：首次有效请求在锁内一次校验、生成并发送 SSE 响应，再写入阶段标记并缓存响应字节；Claude 对同一请求的重试只回放原字节，不重新校验或触碰阶段文件、拒绝回执和错误标记。同一 marker 的不同请求仍因阶段文件已存在而被拒绝，首次提交只允许一次、跨会话上下文及第一会话未变化断言保持不变。
+- `DesktopReferenceFixture` 不把完整 HTTP 请求体相等当成会话身份：每个 marker 必须在对应真实用户消息中恰好出现一次，带 `Write` 工具的主交互才校验阶段前驱、会话上下文与工具回执，首次成功后落阶段文件，同会话同上下文同轮再次出现只回放成功文本且不重复发工具或推进阶段；无 `Write` 的辅助请求只校验已提交、自身安全上下文和回执合法性后返回固定无副作用文本，不写阶段文件。带工具结果的请求优先进入既有 approved/denied 分支；新增用户消息、重复 marker、越序和跨会话上下文均失败。顺序、上下文和回执诊断只输出固定安全标记及布尔/数字摘要。
 - 初始提交 `cd5e9e4` 的常规 [Project quality `52584301749`](https://github.com/SophiaData/AgentTerm/actions/runs/52584301749) 全部启用项通过，主会话复核 PASS；Windows [Build packages `52585696915`](https://github.com/SophiaData/AgentTerm/actions/runs/52585696915) 的 desktop job `162713890025` 已走通首次批准并在 `CLI input did not receive focus` 失败：点击当前已选标签会把焦点留在标签按钮，文件引用前不应提前要求 CLI 焦点。该修复待同 PR 新提交的 GitHub Actions 验证。
-- Windows Build packages `52589696316` 的 desktop job `162727691813` 已真实收到 `session-b-pending` 回环响应，但同一请求重试再次进入阶段校验而被判重复提交，并写入 `session-isolation-error` 导致探针误报第一会话变化；该重试幂等修复待同 PR 新提交的 GitHub Actions 验证。
+- Windows Build packages `52589696316` 的 desktop job `162727691813` 已真实收到 `session-b-pending` 响应，但 fixture 的请求体幂等假设过窄并产生拒绝标记。Windows Build packages `52592750884` 的 desktop job `162738205337` 续证：`session-b-pending` 成功响应后仍出现重复 marker 请求和拒绝；已知同轮可产生多个请求，尚不能证明所有重复 marker 都是同一 HTTP 请求重试。该会话上下文与辅助请求修复待同 PR 新提交的 GitHub Actions 验证。
 - 本机未运行测试、格式、构建或打包；完整验证交由 PR #226 GitHub Actions，macOS 测试保持暂停。任务 44 的 ACP 受监督审批已由 [PR #225](https://github.com/SophiaData/AgentTerm/pull/225) 合入 main（`9ecc0a6`），PR 质量门 `52581602144` 通过。
 
 ## 2026-12-30 · ACP 受监督审批（PR #225 已合入，PR 质量门 52581602144 通过）

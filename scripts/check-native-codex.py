@@ -298,19 +298,34 @@ class ClaudeMessagesFixture(BaseHTTPRequestHandler):
             for event in events
         ).encode("utf-8")
 
-    def write_sse_bytes(self, response):
+    def json_message_response_bytes(self, request, content, stop_reason):
+        usage = {"input_tokens": 1, "output_tokens": 1}
+        message = {
+            "id": "msg_fixture_" + stop_reason, "type": "message", "role": "assistant",
+            "model": request["model"], "content": content, "stop_reason": stop_reason,
+            "stop_sequence": None, "usage": usage,
+        }
+        return json.dumps(message).encode("utf-8")
+
+    def write_response_bytes(self, request, response):
         self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
+        content_type = "text/event-stream" if request.get("stream") is True else "application/json"
+        self.send_header("Content-Type", content_type)
         self.end_headers()
         self.wfile.write(response)
 
-    def write_message_response(self, request, block, delta, stop_reason):
-        self.write_sse_bytes(self.message_response_bytes(request, block, delta, stop_reason))
-
     def write_text_response(self, request, answer):
         print(f"Claude fixture response: {answer}", flush=True)
-        self.write_message_response(request, {"type": "text", "text": ""},
-                                    {"type": "text_delta", "text": answer}, "end_turn")
+        if request.get("stream") is True:
+            response = self.message_response_bytes(
+                request, {"type": "text", "text": ""},
+                {"type": "text_delta", "text": answer}, "end_turn",
+            )
+        else:
+            response = self.json_message_response_bytes(
+                request, [{"type": "text", "text": answer}], "end_turn"
+            )
+        self.write_response_bytes(request, response)
 
     @staticmethod
     def text_blocks(content):
@@ -537,16 +552,19 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
         "session-a-after-close",
         "session-a-resumed",
     )
-
     def request_write(self, request, tool_id, path, content):
-        self.write_sse_bytes(self.request_write_bytes(request, tool_id, path, content))
+        self.write_response_bytes(request, self.request_write_bytes(request, tool_id, path, content))
 
     def request_write_bytes(self, request, tool_id, path, content):
-        return self.message_response_bytes(
-            request, {"type": "tool_use", "id": tool_id, "name": "Write", "input": {}},
-            {"type": "input_json_delta", "partial_json": json.dumps({
-                "file_path": str(path), "content": content,
-            })}, "tool_use",
+        fields = {"file_path": str(path), "content": content}
+        if request.get("stream") is True:
+            return self.message_response_bytes(
+                request, {"type": "tool_use", "id": tool_id, "name": "Write", "input": {}},
+                {"type": "input_json_delta", "partial_json": json.dumps(fields)}, "tool_use",
+            )
+        return self.json_message_response_bytes(
+            request, [{"type": "tool_use", "id": tool_id, "name": "Write", "input": fields}],
+            "tool_use",
         )
 
     def tool_results(self, request, tool_id):
@@ -559,9 +577,9 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
         return text.replace("/", "\\")
 
     @staticmethod
-    def request_fingerprint(request):
+    def conversation_fingerprint(request):
         canonical = json.dumps(
-            request, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+            request.get("messages", []), sort_keys=True, separators=(",", ":"), ensure_ascii=True
         ).encode("utf-8")
         return sha256(canonical).hexdigest()
 
@@ -578,49 +596,67 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
             messages.append(self.normalize_path(text))
         return messages
 
-    def marker_message_counts(self, request):
+    def marker_occurrences(self, request):
         messages = self.prompt_messages(request)
         return {
-            marker: sum(self.normalize_path(path) in message for message in messages)
+            marker: sum(message.count(self.normalize_path(path)) for message in messages)
             for marker, path in self.server.session_references.items()
         }
 
     def reference_message_count(self, request):
         reference = self.normalize_path(self.server.reference)
-        return sum(reference in message for message in self.prompt_messages(request))
+        return sum(message.count(reference) for message in self.prompt_messages(request))
+
+    def marker_in_text(self, text):
+        normalized = self.normalize_path(text)
+        matches = []
+        for marker, path in self.server.session_references.items():
+            occurrences = normalized.count(self.normalize_path(path))
+            if occurrences:
+                matches.append((marker, occurrences))
+        if not matches:
+            return None
+        if len(matches) != 1 or matches[0][1] != 1:
+            return "__invalid__"
+        return matches[0][0]
+
+    @staticmethod
+    def message_text(message):
+        return "\n".join(
+            block.get("text", "")
+            for block in ClaudeMessagesFixture.text_blocks(message["content"])
+            if block.get("type") == "text"
+        )
 
     def current_marker(self, request):
         latest = request["messages"][-1]
         if latest["role"] != "user":
             return None
-        latest_text = self.normalize_path("\n".join(
-            block.get("text", "")
-            for block in self.text_blocks(latest["content"])
-            if block.get("type") == "text"
-        ))
-        matches = [
-            marker
-            for marker, path in self.server.session_references.items()
-            if self.normalize_path(path) in latest_text
-        ]
-        if len(matches) > 1:
-            return "__invalid__"
-        return matches[0] if matches else None
+        return self.marker_in_text(self.message_text(latest))
+
+    def latest_conversation_marker(self, request):
+        for message in reversed(request["messages"]):
+            if message["role"] != "user":
+                continue
+            marker = self.marker_in_text(self.message_text(message))
+            if marker:
+                return marker
+        return None
 
     def context_error(self, request, marker, expected_markers, require_approval, require_denial):
         if marker not in self.marker_order:
             return "unknown session marker"
         session_a = marker in self.session_a_markers
-        counts = self.marker_message_counts(request)
+        counts = self.marker_occurrences(request)
         for candidate in self.marker_order:
             actual = counts.get(candidate, 0)
-            if (candidate in expected_markers and actual == 0) or (
-                candidate not in expected_markers and actual != 0
-            ):
+            if candidate in expected_markers and actual != 1:
+                return "session context did not match the expected conversation"
+            if candidate not in expected_markers and actual != 0:
                 return "session context did not match the expected conversation"
         if session_a:
-            if self.reference_message_count(request) == 0:
-                return "first-session reference context was missing"
+            if self.reference_message_count(request) != 1:
+                return "first-session reference context was missing or duplicated"
         elif self.reference_message_count(request) != 0:
             return "second session inherited the first session's reference"
 
@@ -640,6 +676,41 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
                 return "first-session original tool denial receipt did not survive"
         elif denied:
             return "first-session denial receipt arrived before Esc"
+        return None
+
+    def auxiliary_context_error(self, request, marker, allowed_markers):
+        session_a = marker in self.session_a_markers
+        if self.server.denied_output.exists():
+            return "rejected Write reached the project"
+        counts = self.marker_occurrences(request)
+        for candidate in self.marker_order:
+            actual = counts.get(candidate, 0)
+            if actual > 1:
+                return "session marker was duplicated"
+            if actual and candidate not in allowed_markers:
+                return "session context crossed tab boundaries"
+        reference_count = self.reference_message_count(request)
+        if not session_a and reference_count != 0:
+            return "second session inherited the first session's reference"
+        if session_a and reference_count > 1:
+            return "first-session reference context was duplicated"
+
+        approved = self.tool_results(request, self.approved_tool_id)
+        denied = self.tool_results(request, self.denied_tool_id)
+        if not session_a:
+            if approved or denied:
+                return "second session inherited a first-session tool receipt"
+            return None
+        if approved and (
+            not (self.server.root / "approve").is_file()
+            or len(approved) != 1 or approved[0].get("is_error") is True
+        ):
+            return "first-session approval receipt was premature or malformed"
+        if denied:
+            if (not (self.server.root / "deny").is_file()
+                    or len(denied) != 1 or denied[0].get("is_error") is not True
+                    or not self.has_denial(request, require_approval=bool(approved))):
+                return "first-session denial receipt was premature or malformed"
         return None
 
     def reject(self, marker, reason):
@@ -674,52 +745,93 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
             return "first-session pending state changed before second-session input"
         return None
 
-    def handle_marker(self, request, marker):
+    def report_marker_request(self, request, marker, has_write):
+        counts = self.marker_occurrences(request)
+        if marker == "__invalid__":
+            safe_marker = "invalid"
+            current_count = sum(counts.values())
+        else:
+            safe_marker = marker if marker in self.marker_order else "invalid"
+            current_count = counts.get(marker, 0)
+        duplicate_count = sum(max(0, count - 1) for count in counts.values())
+        print(
+            f"Claude desktop request marker={safe_marker} "
+            f"hasWrite={str(has_write).lower()} stream={str(request.get('stream') is True).lower()} "
+            f"markerCount={current_count} duplicateMarkerCount={duplicate_count}",
+            flush=True,
+        )
+
+    def write_marker_main_response(self, request, marker):
+        if marker == "session-a-deny":
+            self.request_write(
+                request, self.denied_tool_id, self.server.denied_output, "must not be written"
+            )
+        else:
+            self.write_text_response(request, "Confirmed " + marker)
+
+    def handle_marker(self, request, marker, has_write):
         root = self.server.root
-        cache_key = (marker, self.request_fingerprint(request))
         with self.server.marker_lock:
-            cached = self.server.marker_responses.get(cache_key)
-            if cached is not None:
-                print(f"Claude fixture retry reused: {marker}", flush=True)
-                self.write_sse_bytes(cached)
+            self.report_marker_request(request, marker, has_write)
+            counts = self.marker_occurrences(request)
+            if counts.get(marker, 0) != 1:
+                self.reject(marker, "session marker must appear exactly once in a user message")
                 return
-            if ((not (root / f"{marker}-submit").is_file()) or (root / marker).exists()):
-                self.reject(marker, "reference was not submitted once by its owning session")
+            if not (root / f"{marker}-submit").is_file():
+                self.reject(marker, "desktop submission was missing for the session marker")
                 return
+            session_a = marker in self.session_a_markers
+            index = self.marker_order.index(marker)
+            allowed = tuple(
+                candidate for candidate in self.marker_order[:index + 1]
+                if (candidate in self.session_a_markers) == session_a
+            )
+            if not has_write:
+                error = self.auxiliary_context_error(request, marker, allowed)
+                if error:
+                    self.reject(marker, error)
+                    return
+                self.write_text_response(request, "AT-NATIVE-AUXILIARY")
+                return
+
             preconditions = self.marker_preconditions_error(marker)
             if preconditions:
                 self.reject(marker, preconditions)
                 return
-            session_a = marker in self.session_a_markers
-            index = self.marker_order.index(marker)
-            expected = tuple(
-                candidate for candidate in self.marker_order[:index + 1]
-                if (candidate in self.session_a_markers) == session_a
-            )
             require_approval = session_a
             require_denial = session_a and marker != "session-a-deny"
-            error = self.context_error(request, marker, expected, require_approval, require_denial)
+            error = self.context_error(request, marker, allowed, require_approval, require_denial)
             if error:
                 self.reject(marker, error)
                 return
-            if marker == "session-a-deny":
-                if not any(tool.get("name") == "Write" for tool in request.get("tools", [])):
-                    self.reject(marker, "second Write tool was unavailable for native approval")
+
+            conversation = self.conversation_fingerprint(request)
+            accepted = self.server.marker_results.get(marker)
+            if accepted is not None:
+                if not (root / marker).is_file():
+                    self.reject(marker, "verified main result was missing its stage marker")
                     return
-                response = self.request_write_bytes(
-                    request, self.denied_tool_id, self.server.denied_output, "must not be written"
-                )
-            else:
-                print(f"Claude fixture response: Confirmed {marker}", flush=True)
-                response = self.message_response_bytes(
-                    request, {"type": "text", "text": ""},
-                    {"type": "text_delta", "text": "Confirmed " + marker}, "end_turn",
-                )
-            self.write_sse_bytes(response)
+                if accepted["conversation"] != conversation:
+                    self.reject(marker, "same marker was submitted in a different conversation context")
+                    return
+                print(f"Claude fixture same-turn replay: {marker} kind={accepted['kind']}", flush=True)
+                if accepted["kind"] == "write":
+                    self.write_text_response(request, "AT-NATIVE-REPLAY-NO-TOOL")
+                else:
+                    self.write_text_response(request, "Confirmed " + marker)
+                return
+            if (root / marker).exists():
+                self.reject(marker, "stage marker existed without a verified main request")
+                return
+
+            self.write_marker_main_response(request, marker)
             if marker == "session-a-continued":
                 (root / "denial-receipt").touch()
             (root / marker).touch()
-            self.server.marker_responses[cache_key] = response
+            self.server.marker_results[marker] = {
+                "conversation": conversation,
+                "kind": "write" if marker == "session-a-deny" else "text",
+            }
 
     def has_denial(self, request, require_approval=False):
         if not (self.server.root / "deny").is_file() or self.server.denied_output.exists():
@@ -746,16 +858,9 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
             return
         request = json.loads(self.rfile.read(length))
         root = self.server.root
-        marker = self.current_marker(request)
-        if marker == "__invalid__":
-            self.reject(marker, "request mixed multiple session markers")
-            return
-        if marker:
-            self.handle_marker(request, marker)
-            return
-
-        approved_results = self.tool_results(request, self.approved_tool_id)
+        has_write = any(tool.get("name") == "Write" for tool in request.get("tools", []))
         denied_results = self.tool_results(request, self.denied_tool_id)
+        approved_results = self.tool_results(request, self.approved_tool_id)
         if denied_results:
             if not (root / "deny").is_file() or self.server.denied_output.exists():
                 (root / "denial-error").touch()
@@ -774,7 +879,7 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
             (root / "denial-receipt").touch()
             return
         if approved_results:
-            counts = self.marker_message_counts(request)
+            counts = self.marker_occurrences(request)
             if ((not (root / "approve").is_file()) or len(approved_results) != 1
                     or approved_results[0].get("is_error") is True
                     or any(counts.values()) or self.reference_message_count(request) == 0):
@@ -785,14 +890,31 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
             (root / "accepted").touch()
             return
 
+        marker = self.current_marker(request)
+        if marker == "__invalid__":
+            self.report_marker_request(request, marker, has_write)
+            self.reject(marker, "request mixed multiple session markers")
+            return
+        if marker:
+            self.handle_marker(request, marker, has_write)
+            return
+        if not has_write:
+            history_marker = self.latest_conversation_marker(request)
+            if history_marker == "__invalid__":
+                self.report_marker_request(request, history_marker, False)
+                self.reject(history_marker, "request mixed multiple session markers")
+                return
+            if history_marker:
+                self.handle_marker(request, history_marker, False)
+                return
+            self.write_text_response(request, "AT-NATIVE-AUXILIARY")
+            return
+
         if self.reference_message_count(request) == 0:
             self.send_error(400)
             return
         if not (root / "submit").is_file():
             (root / "early").touch()
-            self.send_error(400)
-            return
-        if not any(tool.get("name") == "Write" for tool in request.get("tools", [])):
             self.send_error(400)
             return
         with self.server.resource_lock:
@@ -1363,7 +1485,7 @@ def check_desktop_reference():
             model.session_references = session_references
             model.resource_lock = Lock()
             model.marker_lock = Lock()
-            model.marker_responses = {}
+            model.marker_results = {}
             model_thread = Thread(target=model.serve_forever)
             model_thread.start()
             try:
