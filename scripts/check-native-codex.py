@@ -72,6 +72,18 @@ class ResponsesFixture(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         messages = input_text(json.loads(self.rfile.read(length)))
+        if "agentterm-test-interrupt-active" in messages:
+            self.server.interrupt_sampling_started.touch()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            deadline = time.monotonic() + 12
+            while (
+                not self.server.interrupt_returned.exists()
+                and time.monotonic() < deadline
+            ):
+                time.sleep(0.02)
+            return
         if "agentterm-test-steer" in messages:
             reply = "agentterm-test-steer-consumed"
             self.server.steer_consumed.set()
@@ -195,7 +207,10 @@ def check_codex(binary, probe_binary):
         for path in (home, codex_home, project):
             path.mkdir(mode=0o700)
         with ThreadingHTTPServer(("127.0.0.1", 0), ResponsesFixture) as model:
-            model.sampling_started, model.steer_consumed = root / "sampling-started", Event()
+            model.sampling_started = root / "sampling-started"
+            model.steer_consumed = Event()
+            model.interrupt_sampling_started = root / "interrupt-sampling-started"
+            model.interrupt_returned = root / "interrupt-returned"
             port = model.server_port
             (codex_home / "config.toml").write_text(
                 f'''model = "agentterm-probe"
@@ -238,8 +253,15 @@ stream_max_retries = 0
                     env["AGENTTERM_CODEX_PROBE_PHASE"] = phase
                     with app_server(binary, codex_home, project, env, check):
                         run_probe(check, env, f"native Codex {phase}")
-                if not model.sampling_started.exists() or not model.steer_consumed.is_set():
-                    raise RuntimeError("the model transport did not receive both active and steered input")
+                if (
+                    not model.sampling_started.exists()
+                    or not model.steer_consumed.is_set()
+                    or not model.interrupt_sampling_started.exists()
+                    or not model.interrupt_returned.exists()
+                ):
+                    raise RuntimeError(
+                        "the model transport did not receive active, steered, and interruptible input"
+                    )
             finally:
                 model.shutdown()
                 model_thread.join()

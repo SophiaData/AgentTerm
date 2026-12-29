@@ -22,6 +22,7 @@ const MAX_TURNS: usize = 20;
 const MAX_FRAME: usize = 512 * 1024;
 const DISCONNECTED: &str = "无法连接本地 Codex 服务。请确认已启动 app-server 并使用同一账号目录。";
 const STALE: &str = "当前会话或轮次已变化，请重新核实后再操作。";
+const INTERRUPT_UNKNOWN: &str = "中断结果待核实，请在原会话中核对。";
 
 struct Pipe {
     input: ChildStdin,
@@ -265,6 +266,17 @@ impl Client {
         }
         Ok(())
     }
+
+    fn interrupt(&mut self, thread: &str, turn: &str) -> Result<(), String> {
+        accept_interrupt_reply(self.call(
+            "turn/interrupt",
+            json!({"threadId": thread, "expectedTurnId": turn}),
+        ))
+    }
+}
+
+fn accept_interrupt_reply(reply: Result<Value, String>) -> Result<(), String> {
+    reply.map(|_| ()).map_err(|_| INTERRUPT_UNKNOWN.to_string())
 }
 
 #[derive(Serialize)]
@@ -463,6 +475,49 @@ pub fn codex_steer_thread(
     })
 }
 
+#[tauri::command(async)]
+pub fn codex_interrupt_thread(
+    app: tauri::AppHandle,
+    projects: tauri::State<'_, ProjectStore>,
+    project_path: String,
+    thread_id: String,
+    turn_id: String,
+) -> Result<(), String> {
+    if !is_valid_uuid(&thread_id) || !is_valid_uuid(&turn_id) {
+        return Err("请核对会话与轮次。".into());
+    }
+    let project = crate::projects::registered_project_dir(&projects, &project_path)?;
+    let approved = app
+        .dialog()
+        .message(format!(
+            "项目 {}\n会话 {thread_id}\n轮次 {turn_id}",
+            project.display()
+        ))
+        .title("中断正在运行的 Codex 轮次")
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "中断".into(),
+            "取消".into(),
+        ))
+        .blocking_show();
+    if !approved {
+        return Err("已取消中断".into());
+    }
+    if crate::projects::registered_project_dir(&projects, &project_path)? != project {
+        return Err(STALE.into());
+    }
+    Proxy::run(move |client| {
+        client.require_active_turn(&project, &thread_id, &turn_id)?;
+        client.interrupt(&thread_id, &turn_id)
+    })
+    .map_err(|error| {
+        if error == DISCONNECTED {
+            "连接中断，中断结果待核实。请只读核对原轮次，不要重复提交。".into()
+        } else {
+            error
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -548,6 +603,19 @@ mod tests {
     }
 
     #[test]
+    fn interrupt_maps_an_indeterminate_reply_to_a_verification_required_result() {
+        assert_eq!(accept_interrupt_reply(Ok(json!({}))), Ok(()));
+        assert_eq!(
+            accept_interrupt_reply(Err(DISCONNECTED.into())),
+            Err(INTERRUPT_UNKNOWN.into())
+        );
+        assert_eq!(
+            accept_interrupt_reply(Err(STALE.into())),
+            Err(INTERRUPT_UNKNOWN.into())
+        );
+    }
+
+    #[test]
     #[ignore = "requires the isolated Codex app-server started by the CI probe"]
     fn native_turn_steering_and_persisted_resume() {
         let phase = std::env::var("AGENTTERM_CODEX_PROBE_PHASE").unwrap();
@@ -590,10 +658,24 @@ mod tests {
                     .status,
                     "completed"
                 );
+                assert!(history.iter().any(|turn| {
+                    turn["id"] == saved["interruptedTurnId"]
+                        && turn["status"] == "interrupted"
+                }));
+                assert_eq!(
+                    verify_turn(
+                        client,
+                        &project,
+                        thread_id,
+                        saved["interruptedTurnId"].as_str().unwrap()
+                    )?
+                    .status,
+                    "interrupted"
+                );
                 Ok(())
             })
             .unwrap();
-            println!("Codex original thread and steered output restored");
+            println!("Codex original thread, steered output, and interrupted turn restored");
             return;
         }
         assert_eq!(phase, "steer");
@@ -665,12 +747,69 @@ mod tests {
             let items = current["items"].as_array().expect("turn items");
             assert!(items.iter().any(|item| item["type"] == "agentMessage"
                 && item["text"] == "agentterm-test-steer-consumed"));
-            Ok(json!({"threadId": thread, "turnId": turn}))
+
+            let interrupted_turn =
+                start_probe_turn(client, thread, "agentterm-test-interrupt-active")?;
+            assert_ne!(interrupted_turn, turn);
+            let interrupt_sampling = project
+                .parent()
+                .unwrap()
+                .join("interrupt-sampling-started");
+            let deadline = std::time::Instant::now() + Duration::from_secs(12);
+            while !interrupt_sampling.exists() {
+                if std::time::Instant::now() >= deadline {
+                    return Err("Codex 未开始可中断的模型请求".into());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(
+                verify_turn(client, &project, thread, &interrupted_turn)?.status,
+                "running"
+            );
+            assert_eq!(
+                client.call(
+                    "turn/interrupt",
+                    json!({"threadId": thread, "expectedTurnId": turn}),
+                ),
+                Err(STALE.into())
+            );
+            assert_eq!(
+                verify_turn(client, &project, thread, &interrupted_turn)?.status,
+                "running"
+            );
+            client.require_active_turn(&project, thread, &interrupted_turn)?;
+            client.interrupt(thread, &interrupted_turn)?;
+            std::fs::write(
+                project.parent().unwrap().join("interrupt-returned"),
+                b"interrupt response received",
+            )
+            .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(8);
+            loop {
+                if verify_turn(client, &project, thread, &interrupted_turn)?.status
+                    == "interrupted"
+                {
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err("Codex 未确认原轮次已中断".into());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(
+                client.require_active_turn(&project, thread, &interrupted_turn),
+                Err(STALE.into())
+            );
+            Ok(json!({
+                "threadId": thread,
+                "turnId": turn,
+                "interruptedTurnId": interrupted_turn
+            }))
         })
         .unwrap();
         std::fs::write(identity, serde_json::to_vec(&saved).unwrap()).unwrap();
         println!(
-            "Codex accepted the current turn and rejected the stale turn and different project"
+            "Codex steered the current turn, interrupted the exact next turn, and rejected stale targets"
         );
     }
 

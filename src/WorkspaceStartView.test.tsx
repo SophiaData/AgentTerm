@@ -176,6 +176,9 @@ describe("WorkspaceStartView", () => {
       text: "只读核对当前结果",
     });
     expect(await screen.findByText(/Codex 已接收指令/)).toBeTruthy();
+    expect(
+      screen.getAllByRole("button", { name: "中断当前轮次" }),
+    ).toHaveLength(1);
     view.rerender(
       <WorkspaceStartView
         {...makeProps({ selectedProject: { ...project, path: "other" } })}
@@ -293,6 +296,135 @@ describe("WorkspaceStartView", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("region", { name: "原轮次只读核对" })).toBeNull();
     expect(screen.queryByText(/Codex 已接收指令/)).toBeNull();
+  });
+
+  it("interrupts only the confirmed active turn and keeps verification separate", async () => {
+    vi.mocked(invoke).mockClear();
+    const active = { id: "thread-a", status: "active", turnId: "turn-a" };
+    vi.mocked(invoke)
+      .mockResolvedValueOnce([active])
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({
+        threadId: active.id,
+        turnId: active.turnId,
+        status: "interrupted",
+      });
+    render(<WorkspaceStartView {...makeProps()} />);
+    fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
+    await screen.findByText("运行中");
+    fireEvent.click(screen.getByRole("button", { name: "中断当前轮次" }));
+    expect(invoke).toHaveBeenCalledWith("codex_interrupt_thread", {
+      projectPath: project.path,
+      threadId: active.id,
+      turnId: active.turnId,
+    });
+    expect(
+      await screen.findByText(/Codex 已接受中断请求；请只读核对/),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("region", { name: "原轮次只读核对" }),
+    ).toBeTruthy();
+    expect(screen.queryByText("原轮次已中断")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "只读核对" }));
+    expect(await screen.findByText("原轮次已中断")).toBeTruthy();
+    expect(
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(([command]) => command === "codex_interrupt_thread"),
+    ).toHaveLength(1);
+  });
+
+  it("retains verification after an indeterminate interrupt without retrying it", async () => {
+    vi.mocked(invoke).mockClear();
+    const active = { id: "thread-a", status: "active", turnId: "turn-a" };
+    vi.mocked(invoke)
+      .mockResolvedValueOnce([active])
+      .mockRejectedValueOnce(
+        "连接中断，中断结果待核实。请只读核对原轮次，不要重复提交。",
+      )
+      .mockResolvedValueOnce({
+        threadId: active.id,
+        turnId: active.turnId,
+        status: "running",
+      });
+    render(<WorkspaceStartView {...makeProps()} />);
+    fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
+    await screen.findByText("运行中");
+    fireEvent.click(screen.getByRole("button", { name: "中断当前轮次" }));
+    expect(
+      await screen.findByText(/连接中断，中断结果待核实/),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("region", { name: "原轮次只读核对" }),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "只读核对" }));
+    expect(await screen.findByText("原轮次运行中")).toBeTruthy();
+    expect(
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(([command]) => command === "codex_interrupt_thread"),
+    ).toHaveLength(1);
+    expect(
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(([command]) => command === "codex_verify_turn"),
+    ).toHaveLength(1);
+  });
+
+  it("does not retain verification after explicit interrupt cancellation", async () => {
+    vi.mocked(invoke).mockClear();
+    const active = { id: "thread-a", status: "active", turnId: "turn-a" };
+    vi.mocked(invoke)
+      .mockResolvedValueOnce([active])
+      .mockRejectedValueOnce("已取消中断");
+    render(<WorkspaceStartView {...makeProps()} />);
+    fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
+    await screen.findByText("运行中");
+    fireEvent.click(screen.getByRole("button", { name: "中断当前轮次" }));
+    expect(
+      await screen.findByText("已取消中断，未向原轮次提交中断请求。"),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("region", { name: "原轮次只读核对" }),
+    ).toBeNull();
+  });
+
+  it("drops a late interrupt result after switching projects", async () => {
+    vi.mocked(invoke).mockClear();
+    const active = { id: "thread-a", status: "active", turnId: "turn-a" };
+    let resolveInterrupt: ((value: unknown) => void) | undefined;
+    const pending = new Promise((resolve) => {
+      resolveInterrupt = resolve;
+    });
+    vi.mocked(invoke)
+      .mockResolvedValueOnce([active])
+      .mockReturnValueOnce(pending as never);
+    const view = render(<WorkspaceStartView {...makeProps()} />);
+    fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
+    await screen.findByText("运行中");
+    fireEvent.click(screen.getByRole("button", { name: "中断当前轮次" }));
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    view.rerender(
+      <WorkspaceStartView
+        {...makeProps({ selectedProject: { ...project, path: "other" } })}
+      />,
+    );
+    await act(async () => {
+      resolveInterrupt?.(undefined);
+      await pending;
+    });
+    expect(
+      screen.queryByRole("region", { name: "原轮次只读核对" }),
+    ).toBeNull();
+    expect(screen.queryByText(/Codex 已接受中断请求/)).toBeNull();
+    expect(
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(([command]) => command === "codex_interrupt_thread"),
+    ).toHaveLength(1);
   });
 
   it.each([
