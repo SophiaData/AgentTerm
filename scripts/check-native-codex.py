@@ -2,6 +2,8 @@
 
 import argparse
 from contextlib import contextmanager
+import csv
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -559,6 +561,12 @@ class DesktopDataGatewayFixture(BaseHTTPRequestHandler):
             if self.server.polls > 12:
                 payload = {"status": "SUCCESS", "total_rows": 1, "total_chars": 5,
                            "sha256": "03d5c78064dda861841d5d1aa73ecd49d9ef22c4a7081cce6e5e2cfba469096a"}
+        elif tool == "check_column_roots" and arguments == {
+            "engine": "hologres",
+            "column_names": "CREATE TABLE agentterm_order_draft (\n  order_id TEXT NOT NULL\n);\n",
+        }:
+            self.server.model_ddl.append(arguments["column_names"])
+            payload = {"results": [{"field_name": "order_id", "is_valid": True}]}
         else:
             self.server.rejected += 1
             self.send_error(400)
@@ -591,6 +599,39 @@ def desktop_probe_script(root):
     return ["powershell.exe", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", str(script)]
 
 
+def check_modeling_artifacts(project, validated_ddl):
+    parts = ("design.md", "fields.csv", "schedule.md", "ddl.sql", "dml.sql", "roots.json")
+    designs = list(project.glob("agentterm-model-*-design.md"))
+    if len(designs) != 1:
+        raise RuntimeError("Expected exactly one modeling design artifact")
+    prefix = designs[0].name.removesuffix("-design.md")
+    paths = {part: project / f"{prefix}-{part}" for part in parts}
+    if any(not path.is_file() for path in paths.values()):
+        raise RuntimeError("Modeling delivery is missing an artifact")
+    ddl = paths["ddl.sql"].read_bytes()
+    roots = json.loads(paths["roots.json"].read_text(encoding="utf-8"))
+    if validated_ddl != [ddl.decode("utf-8")] or roots != {
+        "engine": "hologres", "ddlSha256": sha256(ddl).hexdigest(),
+        "fields": [{"fieldName": "order_id", "valid": True}],
+    }:
+        raise RuntimeError("Modeling root receipt did not bind the actual DDL")
+    with paths["fields.csv"].open(encoding="utf-8", newline="") as fields:
+        if list(csv.DictReader(fields)) != [{
+            "column_name": "order_id", "data_type": "TEXT", "is_nullable": "false",
+            "description": "Order identifier", "source_column": "order_id", "root_check": "pass",
+        }]:
+            raise RuntimeError("Delivered field mapping did not match the form")
+    dml = paths["dml.sql"].read_text(encoding="utf-8")
+    expected_dml = ("INSERT INTO agentterm_order_draft (order_id)\nSELECT\n"
+                    "  CAST(order_id AS TEXT) AS order_id\nFROM fixture_orders\nWHERE order_id IS NOT NULL;\n")
+    if not dml.endswith(expected_dml):
+        raise RuntimeError("DML did not match the approved modeling input")
+    design = paths["design.md"].read_text(encoding="utf-8")
+    schedule = paths["schedule.md"].read_text(encoding="utf-8")
+    if any(paths[part].name not in design for part in parts if part != "design.md") or "Daily from fixture" not in schedule:
+        raise RuntimeError("Modeling design references or schedule are incomplete")
+
+
 def check_desktop_data():
     if os.name != "nt" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         raise RuntimeError("Native data probe requires an isolated GitHub-hosted Windows runner")
@@ -603,6 +644,7 @@ def check_desktop_data():
                    WEBVIEW2_USER_DATA_FOLDER=str(root / "webview"))
         with ThreadingHTTPServer(("127.0.0.1", 8001), DesktopDataGatewayFixture) as gateway:
             gateway.submissions, gateway.polls, gateway.rejected = 0, 0, 0
+            gateway.model_ddl = []
             gateway_thread = Thread(target=gateway.serve_forever)
             gateway_thread.start()
             try:
@@ -619,6 +661,8 @@ def check_desktop_data():
                 if any(initial[key] != completed[key] for key in keys) or completed["totalRows"] != 1:
                     raise RuntimeError("Refreshed query evidence lost the original job identity")
                 print("Windows data workbench stored pending and complete evidence for one job", flush=True)
+                check_modeling_artifacts(project, gateway.model_ddl)
+                print("Windows data workbench generated six matching modeling artifacts", flush=True)
             finally:
                 gateway.shutdown()
                 gateway_thread.join()
