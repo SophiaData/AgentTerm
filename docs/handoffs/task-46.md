@@ -1,6 +1,6 @@
 # 外部 Codex 活跃轮次显式中断（任务 46）
 
-- 状态：实现、回归用例与文档已提交并创建 PR，正在按 GitHub Actions 结果修复和验证。
+- 状态：实现、回归用例与文档已提交并创建 PR，当前 head 的 GitHub Actions 验证通过，待维护者合并。
 - 负责人：DeepSeek Flash 为执行者；主会话负责规划、只读审查、CI 跟踪与合并。
 - 分支与基线：`feat/codex-interrupt-20261230`，基线 `main` `2d9ebfa3346efeed19883324c4e787cf2bfc5969`。
 - 已修改范围：`src-tauri/src/codex_sessions.rs`、`src-tauri/src/lib.rs`、`src/CodexSessions.tsx`、`src/WorkspaceStartView.test.tsx`、`scripts/check-native-codex.py`、`README.md`、`CHANGELOG.md`、`docs/tasks.md`、`docs/testing.md`、`docs/handoffs/task-45.md`、`docs/handoffs/task-46.md`、`docs/task-log/2026-12.md`。修改前文件备份到本工作树 `backups/task-46-before-2d9ebfa/`，`backups/` 不提交。
@@ -21,6 +21,7 @@
 - 后端新增 `codex_interrupt_thread` 与 `Client::interrupt`，复用现有已登记项目、非临时线程、已加载列表和精确轮次校验；原生确认框弹出前读取核验一次，确认后发送前再次核验。结果映射测试确认成功回执与不确定失败分开处理。
 - 前端为已确认活跃轮次增加“中断当前轮次”，处理取消、请求成功后继续核对、失联待核实和项目切换后的迟到响应；回归断言中断只调用一次且不会自动核对成停止。
 - 扩展真实 Codex CLI 探针与本地回环 fixture：模型请求可保持到显式中断，错误 `turnId` 不中断当前轮次；精确中断进入 `interrupted` 并在重启恢复后回读。
+- GitHub Actions 探针确认 `client.interrupt` 的不确定回执按产品语义保留“待核实”，只读核对随后确认原轮次进入 `interrupted`，未再次发送中断；重启恢复后仍可回读原会话、steered 输出与中断状态。
 - README、CHANGELOG、任务台账、测试记录和任务日志已同步，并补正任务 45 的 PR #226、主线质量门与 Windows 构建验收状态。
-- 提交与 PR：执行者已提交 `009b1028fabf0d1147fb7add981094c5b6813b9a` 并创建 [PR #227](https://github.com/SophiaData/AgentTerm/pull/227)。Project quality `52610021139` 的 `changes` 与 `frontend` 成功，`rust-windows` 的格式、编译与 Rust 单测通过，真实 Codex CLI 回环因中断请求误用 `expectedTurnId` 而失败。已依据 Codex 0.180.0 生成的 JSON Schema 改为原生 `turn/interrupt` 的 `turnId` 字段。
-- 下一步：提交上述协议修复并等待新 Project quality 验证 `codex_interrupt_thread` 的确认前/后校验、真实 CLI 中断和重启恢复；不运行本地测试、构建、lint、格式或打包，不合并或发布。
+- 提交与 PR：执行者已提交 `009b1028fabf0d1147fb7add981094c5b6813b9a` 并创建 [PR #227](https://github.com/SophiaData/AgentTerm/pull/227)。后续 CI 修正了格式、断言时机、确认前校验及原生协议字段 `turnId`；最新提交 `5108621512e4cb5f53438465c6c0270c8e1d808a` 的 [Project quality `52611101577`](https://github.com/SophiaData/AgentTerm/actions/runs/52611101577) 中 `changes`、`frontend`、`rust-windows` 均成功，macOS 保持暂停。
+- 下一步：等待主代理只读审查与合并；合并后另行核对主线 Project quality。不发布、不部署，不运行本地测试、构建、lint、格式或打包。
