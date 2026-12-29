@@ -1,7 +1,7 @@
 # Windows 安装版 Codex 桌面输入验收
 
 - 状态：根因已定位为验收探针隔离 `USERPROFILE` 后未创建 `%USERPROFILE%\AppData\Local\Temp`；最小修复已补建该目录，待正式 Windows Build packages 复验。
-- 主会话负责规划、实现审查与合并决策；DeepSeek V4 Pro 为本轮唯一执行者，分支 `test/desktop-codex-20261229`，基线 `e85162472c1f04158c634f6e70d75574e731faa6`。
+- 主会话负责规划、实现审查与合并决策；DeepSeek Flash 为本轮唯一执行者，分支 `test/desktop-codex-20261229`，基线 `e85162472c1f04158c634f6e70d75574e731faa6`。
 - 范围限于 Windows 安装态回环与探针脚本、Windows 打包工作流、README、更新日志、验收台账和本交接记录。不改应用生产逻辑，不扩展 macOS。
 - 已按 D1 将修改前文件备份到工作树 `backups/desktop-codex-before-e851624/`。
 - 已实现：Windows 打包工作流安装真实 Codex 0.180.0 并运行 `--desktop-codex`。安装版 AgentTerm 启动 Codex PTY 后，探针通过项目文件面板依次引用两份文件；回环模型按独立消息去外层空白与引号后精确核对路径，按完整文本核对首轮助手回复，并确认 Enter 前无请求、第二轮末条用户项是第二份路径且首轮助手回复位于两轮用户项之间。
