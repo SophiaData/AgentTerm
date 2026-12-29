@@ -28,6 +28,28 @@ function Close-Desktop($desktop) {
   if ($desktop.ExitCode -ne 0) { throw "AgentTerm exited with code $($desktop.ExitCode)" }
 }
 
+function Stop-DesktopForRetry($desktop) {
+  if ($desktop.HasExited) { return }
+  $rows = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId)
+  $owned = [System.Collections.Generic.HashSet[int]]::new()
+  [void] $owned.Add($desktop.Id)
+  do {
+    $changed = $false
+    foreach ($row in $rows) {
+      if ($owned.Contains([int]$row.ParentProcessId) -and $owned.Add([int]$row.ProcessId)) { $changed = $true }
+    }
+  } while ($changed)
+  foreach ($row in $rows) {
+    if ($owned.Contains([int]$row.ProcessId)) {
+      Stop-Process -Id ([int]$row.ProcessId) -Force -ErrorAction SilentlyContinue
+    }
+  }
+  Wait-Process -Id $desktop.Id -Timeout 10 -ErrorAction SilentlyContinue
+  if (-not $desktop.HasExited) {
+    throw 'AgentTerm retry cleanup did not terminate the unresponsive desktop'
+  }
+}
+
 function Write-ResourceSample($desktop, [string] $phase) {
   $rows = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name)
   $owned = [System.Collections.Generic.HashSet[int]]::new()
@@ -631,7 +653,12 @@ try {
     $buttonType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
     if ($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonType).Count -ne 0) { throw }
     Write-Output 'Windows native launcher accessibility tree was empty. Retrying desktop startup once.'
-    Close-Desktop $desktop
+    try {
+      Close-Desktop $desktop
+    } catch {
+      Write-Output ("Windows native launcher cleanup failed before retry: {0}" -f $_.Exception.Message)
+      Stop-DesktopForRetry $desktop
+    }
     $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
     $window = Wait-DesktopWindow $desktop
     [void] (Wait-Button $window $launcher 45 $true)
