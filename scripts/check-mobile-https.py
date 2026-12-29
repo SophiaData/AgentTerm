@@ -20,19 +20,42 @@ def main():
     with tempfile.TemporaryDirectory(prefix="agentterm-mobile-") as directory:
         root = Path(directory)
         ca_certificate = root / "ca-cert.pem"
-        certificate = ca_certificate
+        ca_key = root / "ca-key.pem"
+        certificate = root / "cert-chain.pem"
+        leaf_certificate = root / "leaf-cert.pem"
         private_key = root / "key.pem"
+        csr = root / "server.csr"
+        extensions = root / "server-ext.cnf"
         subprocess.run(
             ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-             "-keyout", str(private_key), "-out", str(certificate), "-days", "1",
-             "-subj", "/CN=localhost",
+             "-keyout", str(ca_key), "-out", str(ca_certificate), "-days", "1",
+             "-subj", "/CN=AgentTerm test CA",
              "-addext", "basicConstraints=critical,CA:TRUE",
-             "-addext", "keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign,cRLSign",
-             "-addext", "subjectKeyIdentifier=hash",
-             "-addext", "extendedKeyUsage=serverAuth",
-             "-addext", "subjectAltName=DNS:localhost"],
+             "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+             "-addext", "subjectKeyIdentifier=hash"],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
+        subprocess.run(
+            ["openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes",
+             "-keyout", str(private_key), "-out", str(csr), "-subj", "/CN=localhost"],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        extensions.write_text(
+            "basicConstraints=critical,CA:FALSE\n"
+            "keyUsage=critical,digitalSignature,keyEncipherment\n"
+            "extendedKeyUsage=serverAuth\n"
+            "authorityKeyIdentifier=keyid,issuer\n"
+            "subjectAltName=DNS:localhost\n",
+            encoding="ascii",
+        )
+        subprocess.run(
+            ["openssl", "x509", "-req", "-in", str(csr),
+             "-CA", str(ca_certificate), "-CAkey", str(ca_key),
+             "-CAcreateserial", "-days", "1", "-out", str(leaf_certificate),
+             "-extfile", str(extensions)],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        certificate.write_bytes(leaf_certificate.read_bytes() + ca_certificate.read_bytes())
         ports = []
         for _ in range(2):
             with socket.socket() as sock:
