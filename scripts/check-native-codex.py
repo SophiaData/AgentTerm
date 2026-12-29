@@ -678,6 +678,22 @@ def check_desktop_data():
                 gateway_thread.join()
 
 
+def check_desktop_min_window():
+    if os.name != "nt" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise RuntimeError("Native minimum-window probe requires an isolated GitHub-hosted Windows runner")
+    with tempfile.TemporaryDirectory(prefix="at-min-window-", dir=os.environ["RUNNER_TEMP"]) as temporary:
+        root = Path(temporary).resolve()
+        project = root / "project"
+        project.mkdir()
+        register_desktop_fixture_project(root, project)
+        env = dict(os.environ, AGENTTERM_DAEMON_DATA_DIR=str(root),
+                   AGENTTERM_NATIVE_ACCEPTANCE_EXIT="1",
+                   WEBVIEW2_USER_DATA_FOLDER=str(root / "webview"))
+        subprocess.run([*desktop_probe_script(root), "-MinWindowOnly"],
+                       env=env, check=True, timeout=120)
+        print("Windows installed desktop remained usable at the configured 720x520 minimum", flush=True)
+
+
 def check_desktop_reference():
     if os.name != "nt" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         raise RuntimeError("Native reference probe requires an isolated GitHub-hosted Windows runner")
@@ -741,6 +757,9 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8")
     if sys.argv[1:] == ["--desktop-data"]:
         check_desktop_data()
+        return
+    if sys.argv[1:] == ["--desktop-min-window"]:
+        check_desktop_min_window()
         return
     if sys.argv[1:] == ["--desktop-reference"]:
         check_desktop_reference()

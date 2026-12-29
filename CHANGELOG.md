@@ -2,6 +2,12 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
+## 未发布：Windows 安装态最小窗口验收（2026-12-29）
+
+- 新增已安装 Windows desktop 的最小窗口探针，将窗口调整到 720×520，核对真实窗口矩形和 Claude Code 入口可访问性。
+- 该检查接入 GitHub Actions 的 Windows `Build packages` job，仍保持 macOS 暂停。
+- 这项验收只覆盖窗口布局约束，不替代真实登录账号、真实输入、审批、业务数据、移动设备、签名、公证或 macOS 真机验收。
+
 ## 未发布：Windows 安装态运行中资源采样（2026-12-29）
 
 - PR [#208](https://github.com/SophiaData/AgentTerm/pull/208) 已合入 `main`，合并提交为 `20e7e5e`。

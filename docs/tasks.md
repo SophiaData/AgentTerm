@@ -83,7 +83,7 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 
 ## 当前状态与下一项
 
-截至 2026-12-29，任务 1–31 的代码切片均已拆分为独立 PR，已合入的 Windows 质量门、
+截至 2026-12-29，任务 1–32 的代码切片均已拆分为独立 PR，已合入的 Windows 质量门、
 桌面打包和安装态回环验收证据已登记。任务 31 的资源采样和 data workbench 安装态
 检查由 PR #208 完成并合入 `main`（`20e7e5e`）。
 
@@ -130,3 +130,4 @@ Windows/macOS 签名与 macOS 公证，以及正式安装验收。macOS 测试�
 29. **Windows 安装态建模草稿**。[PR #206](https://github.com/SophiaData/AgentTerm/pull/206) 已合入 main（856f4da）。[Windows 安装态验收](https://github.com/SophiaData/AgentTerm/actions/runs/52422516639) 核对六份合成建模产物以及完整 DDL 词根回执。
 30. **受管运行恢复界面**。[PR #207](https://github.com/SophiaData/AgentTerm/pull/207) 已合入 main（696a37d），[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52424095429) 通过。暂停或中断运行仍有租约时禁用恢复，版本拒绝在原运行行内显示。
 31. **Windows 安装态运行中资源采样**。对应 [PR #208](https://github.com/SophiaData/AgentTerm/pull/208)，已合入 main（20e7e5e）。[Project quality](https://github.com/SophiaData/AgentTerm/actions/runs/52425947061) 与 [Build packages](https://github.com/SophiaData/AgentTerm/actions/runs/52425946146) 通过，覆盖桌面、WebView2、Claude CLI、daemon 的空闲与请求中资源采样、日志增长、Windows NSIS、npm 包和 data workbench 安装态。macOS 仍暂停。详见[交接记录](handoffs/task-windows-active-resources-20261229.md)。
+32. **Windows 安装态最小窗口验收**。从最新 main 增加 `--desktop-min-window` 安装态探针，将窗口调整到 720×520 并确认实际窗口矩形不小于配置的最小值、Claude Code 入口仍可访问。完整验证交给 GitHub Actions，真实账号输入、审批和任务端到端仍待人工验收。

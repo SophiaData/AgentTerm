@@ -1,5 +1,12 @@
 # Testing policy
 
+## 2026-12-29 · Windows 安装态最小窗口验收
+
+- 从 `main`（`64413c9`）增加 Windows 安装态 `--desktop-min-window` 探针。探针通过 UI Automation 取得已安装窗口，调用 Win32 调整到 720×520，读取实际窗口矩形，并确认 Claude Code 启动入口仍可访问后正常退出。
+- 验收接入 `Build packages` 的 Windows desktop job，使用与 NSIS、文件引用和资源采样相同的隔离 runner。
+- 该切片只证明窗口最小尺寸和入口可访问性，不代表真实登录账号输入、审批、真实业务数据、移动设备、签名、公证或 macOS 真机验收完成。
+- 本轮不在本机运行测试、构建或打包，结果以该分支 GitHub Actions 为准。
+
 ## 2026-12-29 · Windows 安装态资源与数据工作台验收
 
 - PR [#208](https://github.com/SophiaData/AgentTerm/pull/208) 已合入 `main`，合并提交为 `20e7e5e`。
