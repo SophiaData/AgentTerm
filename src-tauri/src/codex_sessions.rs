@@ -788,7 +788,8 @@ mod tests {
             .unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(8);
             loop {
-                if verify_turn(client, &project, thread, &interrupted_turn)?.status == "interrupted" {
+                if verify_turn(client, &project, thread, &interrupted_turn)?.status == "interrupted"
+                {
                     break;
                 }
                 if std::time::Instant::now() >= deadline {
