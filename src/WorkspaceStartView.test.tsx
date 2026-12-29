@@ -643,9 +643,7 @@ describe("WorkspaceStartView", () => {
       target: { value: "重复提交" },
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
-    expect(
-      await screen.findByText("该目标正在提交，请稍候再试。"),
-    ).toBeTruthy();
+    expect(await screen.findByText("该目标正在提交，请稍候再试。")).toBeTruthy();
     expect(
       vi
         .mocked(invoke)
