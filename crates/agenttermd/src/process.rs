@@ -2,7 +2,7 @@ use std::fs::OpenOptions;
 use std::io;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, ChildStdout, Command};
+use std::process::{Child, ChildStderr, Command};
 
 pub struct ManagedChild {
     child: Child,
@@ -236,7 +236,7 @@ impl Drop for ManagedChild {
     }
 }
 
-fn drain_bounded_stderr(mut stderr: ChildStderr, path: &Path, limit: usize) {
+fn drain_bounded_stderr(stderr: ChildStderr, path: &Path, limit: usize) {
     drain_bounded_stream(stderr, path, limit, TRUNCATION_MARKER);
 }
 
