@@ -1229,6 +1229,7 @@ def check_desktop_codex():
         home, codex_home, project = (root / name for name in ("home", "codex", "project"))
         for path in (home, codex_home, project):
             path.mkdir()
+        (home / "AppData" / "Local" / "Temp").mkdir(parents=True, exist_ok=True)
         first_reference = project / "codex-first.md"
         second_reference = project / "codex-second.md"
         first_reference.write_text("# first codex reference\n", encoding="utf-8")

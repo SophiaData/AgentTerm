@@ -808,6 +808,7 @@ def run_raw_conpty(codex_binary, args, project, env, variant, server):
         "labels": [],
         "exception": None,
         "win_error": None,
+        "dsr_responded": False,
     }
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
@@ -1085,7 +1086,7 @@ def run_raw_conpty(codex_binary, args, project, env, variant, server):
         startup.lpAttributeList = ctypes.cast(attribute_buffer, ctypes.c_void_p)
 
         executable = str(codex_binary)
-        command_line = subprocess.list2cmdline([executable, *args])
+        command_line = subprocess.list2cmdline(args)
         command_buffer = ctypes.create_unicode_buffer(command_line)
         application_buffer = ctypes.create_unicode_buffer(executable)
         cwd_buffer = ctypes.create_unicode_buffer(str(project))
@@ -1145,11 +1146,31 @@ def run_raw_conpty(codex_binary, args, project, env, variant, server):
         reader.start()
 
         result["alive_before_paste"] = wait_alive(process_handle, STARTUP_SECONDS)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if b"\x1b[6n" in current_output() or b"\x1b[?2004h" in current_output():
+                break
+            time.sleep(0.05)
         bracketed = (
             b"\x1b[?2004h" in current_output()
             if result["alive_before_paste"]
             else None
         )
+        dsr_responded = False
+        if result["alive_before_paste"] and b"\x1b[6n" in current_output():
+            written = wintypes.DWORD()
+            dsr_reply = b"\x1b[1;1R"
+            kernel32.WriteFile(
+                input_write,
+                dsr_reply,
+                len(dsr_reply),
+                ctypes.byref(written),
+                None,
+            )
+            dsr_responded = written.value == len(dsr_reply)
+            time.sleep(0.2)
+            bracketed = b"\x1b[?2004h" in current_output()
+        result["dsr_responded"] = dsr_responded
         if result["alive_before_paste"]:
             result["bracketed_paste"] = bracketed
         if (
