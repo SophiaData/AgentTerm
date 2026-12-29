@@ -487,6 +487,12 @@ pub fn codex_interrupt_thread(
         return Err("请核对会话与轮次。".into());
     }
     let project = crate::projects::registered_project_dir(&projects, &project_path)?;
+    Proxy::run({
+        let project = project.clone();
+        let thread_id = thread_id.clone();
+        let turn_id = turn_id.clone();
+        move |client| client.require_active_turn(&project, &thread_id, &turn_id)
+    })?;
     let approved = app
         .dialog()
         .message(format!(
