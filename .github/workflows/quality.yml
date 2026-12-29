@@ -74,6 +74,13 @@ jobs:
       - name: Run frontend and contract checks
         run: pnpm check:frontend
 
+      - name: Diagnose frontend formatting diff
+        if: failure()
+        continue-on-error: true
+        run: |
+          pnpm exec prettier --write src/CodexSessions.tsx src/WorkspaceStartView.test.tsx
+          git diff -- src/CodexSessions.tsx src/WorkspaceStartView.test.tsx
+
       - name: Verify packaged PDF worker, page rendering and cleanup
         timeout-minutes: 6
         run: |
