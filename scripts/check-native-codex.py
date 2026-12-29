@@ -1602,6 +1602,80 @@ def wait_for_desktop_daemon_exit(root):
             time.sleep(0.1)
 
 
+DESKTOP_CODEX_CLEANUP_FAILURES = {
+    "Windows Codex desktop daemon did not stop",
+    "Windows Codex desktop temp files remained locked",
+    "Windows Codex desktop temp cleanup failed",
+    "Windows Codex desktop temp directory was not removed",
+}
+
+
+def cleanup_desktop_codex_temp_directory(root):
+    cleanup_env = dict(os.environ, AGENTTERM_DAEMON_DATA_DIR=str(root))
+    acceptance_exe = os.environ.get("AGENTTERM_NATIVE_ACCEPTANCE_EXE", "")
+    daemon = Path(acceptance_exe).with_name("agenttermd.exe") if acceptance_exe else None
+    if daemon is not None and daemon.is_file():
+        try:
+            subprocess.run(
+                [str(daemon), "--stop"],
+                env=cleanup_env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+    wait_for_desktop_daemon_exit(root)
+
+    cleanup_deadline = time.monotonic() + 30
+    absent_since = None
+    last_sharing_violation = False
+    # Keep observing after deletion so a late daemon state save is removed too.
+    while True:
+        now = time.monotonic()
+        if root.exists():
+            if now >= cleanup_deadline:
+                if last_sharing_violation:
+                    raise RuntimeError(
+                        "Windows Codex desktop temp files remained locked"
+                    )
+                raise RuntimeError(
+                    "Windows Codex desktop temp directory was not removed"
+                )
+            absent_since = None
+            try:
+                shutil.rmtree(root)
+                last_sharing_violation = False
+            except FileNotFoundError:
+                last_sharing_violation = False
+            except OSError as error:
+                sharing_violation = getattr(error, "winerror", None) in {32, 33}
+                last_sharing_violation = sharing_violation
+                if not sharing_violation:
+                    raise RuntimeError(
+                        "Windows Codex desktop temp cleanup failed"
+                    ) from None
+        else:
+            last_sharing_violation = False
+            if absent_since is None:
+                absent_since = now
+            elif now - absent_since >= 1.0:
+                break
+        time.sleep(0.1)
+    if root.exists():
+        raise RuntimeError("Windows Codex desktop temp directory was not removed")
+
+
+def desktop_codex_cleanup_failure_note(error):
+    if isinstance(error, RuntimeError) and len(error.args) == 1:
+        reason = error.args[0]
+        if isinstance(reason, str) and reason in DESKTOP_CODEX_CLEANUP_FAILURES:
+            return f"Cleanup also failed: {reason}"
+    return "Cleanup also failed: Windows Codex desktop temp cleanup failed"
+
+
 @contextmanager
 def desktop_codex_temp_directory():
     root = Path(
@@ -1609,62 +1683,14 @@ def desktop_codex_temp_directory():
     ).resolve()
     try:
         yield root
-    finally:
-        cleanup_env = dict(os.environ, AGENTTERM_DAEMON_DATA_DIR=str(root))
-        acceptance_exe = os.environ.get("AGENTTERM_NATIVE_ACCEPTANCE_EXE", "")
-        daemon = Path(acceptance_exe).with_name("agenttermd.exe") if acceptance_exe else None
-        if daemon is not None and daemon.is_file():
-            try:
-                subprocess.run(
-                    [str(daemon), "--stop"],
-                    env=cleanup_env,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=10,
-                    check=False,
-                )
-            except (OSError, subprocess.SubprocessError):
-                pass
-        wait_for_desktop_daemon_exit(root)
-
-        cleanup_deadline = time.monotonic() + 30
-        absent_since = None
-        last_sharing_violation = False
-        # Keep observing after deletion so a late daemon state save is removed too.
-        while True:
-            now = time.monotonic()
-            if root.exists():
-                if now >= cleanup_deadline:
-                    if last_sharing_violation:
-                        raise RuntimeError(
-                            "Windows Codex desktop temp files remained locked"
-                        )
-                    raise RuntimeError(
-                        "Windows Codex desktop temp directory was not removed"
-                    )
-                absent_since = None
-                try:
-                    shutil.rmtree(root)
-                    last_sharing_violation = False
-                except FileNotFoundError:
-                    last_sharing_violation = False
-                except OSError as error:
-                    sharing_violation = getattr(error, "winerror", None) in {32, 33}
-                    last_sharing_violation = sharing_violation
-                    if not sharing_violation:
-                        raise RuntimeError(
-                            "Windows Codex desktop temp cleanup failed"
-                        ) from None
-            else:
-                last_sharing_violation = False
-                if absent_since is None:
-                    absent_since = now
-                elif now - absent_since >= 1.0:
-                    break
-            time.sleep(0.1)
-        if root.exists():
-            raise RuntimeError("Windows Codex desktop temp directory was not removed")
+    except BaseException as error:
+        try:
+            cleanup_desktop_codex_temp_directory(root)
+        except Exception as cleanup_error:
+            error.add_note(desktop_codex_cleanup_failure_note(cleanup_error))
+        raise
+    else:
+        cleanup_desktop_codex_temp_directory(root)
 
 
 def check_desktop_codex():
