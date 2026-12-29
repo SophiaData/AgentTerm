@@ -211,9 +211,7 @@ describe("WorkspaceStartView", () => {
     expect(check.textContent).toContain("轮次：turn-a");
     expect(invoke).toHaveBeenCalledTimes(2);
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "只读核对" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "只读核对" }));
     expect(invoke).toHaveBeenLastCalledWith("codex_verify_turn", {
       projectPath: project.path,
       threadId: active.id,
@@ -223,9 +221,9 @@ describe("WorkspaceStartView", () => {
     expect(check.textContent).toContain("不代表指令已执行或任务已交付");
     expect(invoke).toHaveBeenCalledTimes(3);
     expect(
-      vi.mocked(invoke).mock.calls.filter(
-        ([command]) => command === "codex_steer_thread",
-      ),
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(([command]) => command === "codex_steer_thread"),
     ).toHaveLength(1);
   });
 
@@ -254,33 +252,25 @@ describe("WorkspaceStartView", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
     expect(await screen.findByText(/连接中断，指令结果待核实/)).toBeTruthy();
-    expect(
-      screen.getByRole("region", { name: "原轮次只读核对" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("region", { name: "原轮次只读核对" })).toBeTruthy();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "只读核对" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "只读核对" }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("无法连接本地 Codex 服务");
     expect(alert.textContent).toContain("不会自动重发指令");
-    expect(
-      screen.getByRole("button", { name: "只读核对" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "只读核对" })).toBeTruthy();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "只读核对" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "只读核对" }));
     expect(await screen.findByText("结果待核实")).toBeTruthy();
     expect(
-      vi.mocked(invoke).mock.calls.filter(
-        ([command]) => command === "codex_steer_thread",
-      ),
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(([command]) => command === "codex_steer_thread"),
     ).toHaveLength(1);
     expect(
-      vi.mocked(invoke).mock.calls.filter(
-        ([command]) => command === "codex_verify_turn",
-      ),
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(([command]) => command === "codex_verify_turn"),
     ).toHaveLength(2);
   });
 
@@ -301,9 +291,7 @@ describe("WorkspaceStartView", () => {
     expect(
       await screen.findByText("已取消发送，未向原轮次提交指令。"),
     ).toBeTruthy();
-    expect(
-      screen.queryByRole("region", { name: "原轮次只读核对" }),
-    ).toBeNull();
+    expect(screen.queryByRole("region", { name: "原轮次只读核对" })).toBeNull();
     expect(screen.queryByText(/Codex 已接收指令/)).toBeNull();
   });
 
@@ -354,9 +342,7 @@ describe("WorkspaceStartView", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
     await screen.findByRole("region", { name: "原轮次只读核对" });
-    fireEvent.click(
-      screen.getByRole("button", { name: "只读核对" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "只读核对" }));
     expect(await screen.findByText("原轮次已中断")).toBeTruthy();
     expect(screen.queryByText("原轮次已完成")).toBeNull();
   });
@@ -381,21 +367,15 @@ describe("WorkspaceStartView", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
     await screen.findByRole("region", { name: "原轮次只读核对" });
-    fireEvent.click(
-      screen.getByRole("button", { name: "只读核对" }),
-    );
-    expect(
-      await screen.findByRole("button", { name: "核对中…" }),
-    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "只读核对" }));
+    expect(await screen.findByRole("button", { name: "核对中…" })).toBeTruthy();
 
     view.rerender(
       <WorkspaceStartView
         {...makeProps({ selectedProject: { ...project, path: "other" } })}
       />,
     );
-    expect(
-      screen.queryByRole("region", { name: "原轮次只读核对" }),
-    ).toBeNull();
+    expect(screen.queryByRole("region", { name: "原轮次只读核对" })).toBeNull();
     await act(async () => {
       resolveCheck?.({
         threadId: active.id,

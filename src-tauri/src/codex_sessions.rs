@@ -253,12 +253,13 @@ impl Client {
     }
 
     fn steer(&mut self, thread: &str, turn: &str, text: &str) -> Result<(), String> {
-        let reply = self.call(
-            "turn/steer",
-            json!({"threadId": thread, "expectedTurnId": turn,
+        let reply = self
+            .call(
+                "turn/steer",
+                json!({"threadId": thread, "expectedTurnId": turn,
                    "input": [{"type": "text", "text": text, "text_elements": []}]}),
-        )
-        .map_err(|_| "指令结果待核实，请在原会话中确认。".to_string())?;
+            )
+            .map_err(|_| "指令结果待核实，请在原会话中确认。".to_string())?;
         if reply["turnId"] != turn {
             return Err("指令结果待核实，请在原会话中确认。".into());
         }
@@ -506,7 +507,10 @@ mod tests {
                 {"id": "22222222-2222-4222-8222-222222222222", "status": "completed", "items": []},
                 {"id": target, "status": status, "items": [{"type": "agentMessage", "text": "hidden"}]}
             ]});
-            assert_eq!(turn_status_from_response(&response, target).unwrap(), expected);
+            assert_eq!(
+                turn_status_from_response(&response, target).unwrap(),
+                expected
+            );
         }
 
         let missing = json!({"data": [{"id": target, "status": "completed"}]});
@@ -577,8 +581,13 @@ mod tests {
                         })
                 }));
                 assert_eq!(
-                    verify_turn(client, &project, thread_id, saved["turnId"].as_str().unwrap())?
-                        .status,
+                    verify_turn(
+                        client,
+                        &project,
+                        thread_id,
+                        saved["turnId"].as_str().unwrap()
+                    )?
+                    .status,
                     "completed"
                 );
                 Ok(())

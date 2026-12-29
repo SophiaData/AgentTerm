@@ -45,8 +45,9 @@ export default function CodexSessions({
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const [verification, setVerification] =
-    useState<VerificationTarget | null>(null);
+  const [verification, setVerification] = useState<VerificationTarget | null>(
+    null,
+  );
   const [verificationResult, setVerificationResult] =
     useState<TurnVerification | null>(null);
   const [verificationError, setVerificationError] = useState("");
@@ -236,9 +237,7 @@ export default function CodexSessions({
             <span>会话：{verification.threadId}</span>
             <span>轮次：{verification.turnId}</span>
             {verificationResult ? (
-              <span role="status">
-                {turnLabels[verificationResult.status]}
-              </span>
+              <span role="status">{turnLabels[verificationResult.status]}</span>
             ) : null}
           </div>
           <button
