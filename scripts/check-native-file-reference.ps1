@@ -372,11 +372,12 @@ function Set-MinimumWindow($desktop, $window) {
   }
   $outerWidth = $targetWidth + ($rect.Right - $rect.Left) - ($client.Right - $client.Left)
   $outerHeight = $targetHeight + ($rect.Bottom - $rect.Top) - ($client.Bottom - $client.Top)
-  if (-not [ProbeWindow]::SetWindowPos($handle, [IntPtr]::Zero, $rect.Left, $rect.Top, $outerWidth, $outerHeight, 0x0016)) {
-    throw 'Windows desktop minimum-size resize was rejected'
-  }
   $deadline = (Get-Date).AddSeconds(10)
   do {
+    if (-not [ProbeWindow]::SetWindowPos($handle, [IntPtr]::Zero, $rect.Left, $rect.Top, $outerWidth, $outerHeight, 0x0016)) {
+      throw 'Windows desktop minimum-size resize was rejected'
+    }
+    Start-Sleep -Milliseconds 100
     if (-not [ProbeWindow]::GetClientRect($handle, [ref]$client)) {
       throw 'Windows desktop window rectangle disappeared after resize'
     }
@@ -391,7 +392,10 @@ function Set-MinimumWindow($desktop, $window) {
       Write-Output ("Windows minimum client area: width={0}, height={1}, dpi={2}" -f $width, $height, $dpi)
       return
     }
-    Start-Sleep -Milliseconds 100
+    # The non-client frame can change after the first resize. Correct the
+    # request using the measured client area, not the initial frame estimate.
+    $outerWidth += $targetWidth - $width
+    $outerHeight += $targetHeight - $height
   } while ((Get-Date) -lt $deadline)
   throw "Windows minimum client size did not match the target: $width x $height at $dpi DPI"
 }

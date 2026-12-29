@@ -2,6 +2,10 @@
   "name": "agentterm",
   "version": "0.2.0-rc.22",
   "description": "Desktop workspace for Claude Code, Codex, and Agy",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SophiaData/AgentTerm.git"
+  },
   "bin": {
     "agentterm": "bin/agentterm.js"
   },

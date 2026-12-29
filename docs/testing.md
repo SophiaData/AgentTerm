@@ -1,5 +1,10 @@
 # Testing policy
 
+## 2026-12-29 · Windows npm 发布入口
+
+- 未在本机运行测试、构建或打包。GitHub Actions 发布 job 会下载同一次 Windows x64 artifact，核对主线 SHA、版本、平台字段和仓库地址，再执行 `npm publish --provenance --tag next`。
+- npm trusted publisher 尚未配置，`agentterm@0.2.0-rc.22` 尚未发布。
+
 ## 2026-12-29 · Windows 安装态最小窗口验收
 
 - 从 `main`（`64413c9`）增加 Windows 安装态 `--desktop-min-window` 探针。探针通过 UI Automation 取得已安装窗口，调用 Win32 调整到 720×520，读取实际窗口矩形，并确认 Claude Code 启动入口仍可访问后正常退出。
