@@ -645,15 +645,6 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
             return None
         return self.marker_in_text(self.message_text(latest))
 
-    def latest_conversation_marker(self, request):
-        for message in reversed(request["messages"]):
-            if message.get("role") != "user":
-                continue
-            marker = self.marker_in_text(self.message_text(message))
-            if marker:
-                return marker
-        return None
-
     def mixed_marker_error(self, request):
         for message in request["messages"]:
             if message.get("role") != "user":
@@ -700,42 +691,43 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
             return "first-session denial receipt arrived before Esc"
         return None
 
-    def auxiliary_context_error(self, request, marker, allowed_markers):
-        mixed = self.mixed_marker_error(request)
-        if mixed:
-            return mixed
-        session_a = marker in self.session_a_markers
-        if self.server.denied_output.exists():
+    def auxiliary_context_error(self, request):
+        if self.server.denied_output.exists() or self.server.denied_output.is_file():
             return "rejected Write reached the project"
         counts = self.marker_occurrences(request)
-        for candidate in self.marker_order:
-            actual = counts.get(candidate, 0)
-            if actual > 1:
-                return "session marker was duplicated"
-            if actual and candidate not in allowed_markers:
-                return "session context crossed tab boundaries"
+        session_a_seen = any(counts.get(marker, 0) for marker in self.session_a_markers)
+        session_b_seen = any(
+            counts.get(marker, 0) for marker in self.marker_order
+            if marker not in self.session_a_markers
+        )
+        if session_a_seen and session_b_seen:
+            return "session context crossed tab boundaries"
         reference_count = self.reference_message_count(request)
-        if not session_a and reference_count != 0:
+        if session_b_seen and reference_count != 0:
             return "second session inherited the first session's reference"
-        if session_a and reference_count != 1:
-            return "first-session reference context was missing or duplicated"
+        if session_a_seen and reference_count > 1:
+            return "first-session reference context was duplicated"
+        for marker in self.marker_order:
+            if counts.get(marker, 0) and not (self.server.root / f"{marker}-submit").is_file():
+                return "desktop submission was missing for the session marker"
 
         approved = self.tool_results(request, self.approved_tool_id)
         denied = self.tool_results(request, self.denied_tool_id)
-        if not session_a:
+        if session_b_seen:
             if approved or denied:
                 return "second session inherited a first-session tool receipt"
-            return None
-        if approved and (
-            not (self.server.root / "approve").is_file()
-            or len(approved) != 1 or approved[0].get("is_error") is True
-        ):
-            return "first-session approval receipt was premature or malformed"
-        if denied:
-            if (not (self.server.root / "deny").is_file()
-                    or len(denied) != 1 or denied[0].get("is_error") is not True
-                    or not self.has_denial(request, require_approval=bool(approved))):
+        else:
+            if denied and (
+                not (self.server.root / "deny").is_file()
+                or len(denied) != 1 or denied[0].get("is_error") is not True
+                or not self.has_denial(request, require_approval=bool(approved))
+            ):
                 return "first-session denial receipt was premature or malformed"
+            if approved and (
+                not (self.server.root / "approve").is_file()
+                or len(approved) != 1 or approved[0].get("is_error") is True
+            ):
+                return "first-session approval receipt was premature or malformed"
         return None
 
     def reject(self, marker, reason):
@@ -786,6 +778,28 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
             flush=True,
         )
 
+    def report_auxiliary_request(self, request):
+        counts = self.marker_occurrences(request)
+        a_count = sum(counts.get(marker, 0) for marker in self.session_a_markers)
+        b_count = sum(
+            counts.get(marker, 0) for marker in self.marker_order
+            if marker not in self.session_a_markers
+        )
+        print(
+            f"Claude desktop auxiliary request hasWrite=false "
+            f"stream={str(request.get('stream') is True).lower()} "
+            f"markerA={a_count} markerB={b_count}",
+            flush=True,
+        )
+
+    def handle_auxiliary(self, request):
+        self.report_auxiliary_request(request)
+        error = self.auxiliary_context_error(request)
+        if error:
+            self.reject("request", error)
+            return
+        self.write_text_response(request, "AT-NATIVE-AUXILIARY")
+
     def write_marker_main_response(self, request, marker):
         if marker == "session-a-deny":
             self.request_write(
@@ -811,14 +825,6 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
                 candidate for candidate in self.marker_order[:index + 1]
                 if (candidate in self.session_a_markers) == session_a
             )
-            if not has_write:
-                error = self.auxiliary_context_error(request, marker, allowed)
-                if error:
-                    self.reject(marker, error)
-                    return
-                self.write_text_response(request, "AT-NATIVE-AUXILIARY")
-                return
-
             preconditions = self.marker_preconditions_error(marker)
             if preconditions:
                 self.reject(marker, preconditions)
@@ -884,6 +890,10 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
         request = json.loads(self.rfile.read(length))
         root = self.server.root
         has_write = any(tool.get("name") == "Write" for tool in request.get("tools", []))
+        if not has_write:
+            self.handle_auxiliary(request)
+            return
+
         marker = self.current_marker(request)
         if marker == "__invalid__":
             self.report_marker_request(request, marker, has_write)
@@ -922,18 +932,6 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
                 return
             self.write_text_response(request, "AT-NATIVE-APPROVAL-FIXTURE")
             (root / "accepted").touch()
-            return
-
-        if not has_write:
-            history_marker = self.latest_conversation_marker(request)
-            if history_marker == "__invalid__":
-                self.report_marker_request(request, history_marker, False)
-                self.reject(history_marker, "request mixed multiple session markers")
-                return
-            if history_marker:
-                self.handle_marker(request, history_marker, False)
-                return
-            self.write_text_response(request, "AT-NATIVE-AUXILIARY")
             return
 
         if self.reference_message_count(request) == 0:

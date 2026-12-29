@@ -1,9 +1,9 @@
 # Windows 安装版 Claude 待批期间跨会话输入隔离（任务 45）
 
-- 状态：实现、焦点修复、会话上下文与辅助请求修复完成，待一次提交推送并由 GitHub Actions 验证。
+- 状态：实现、焦点修复、辅助请求最前分流修复完成，待一次提交推送并由 GitHub Actions 验证。
 - 负责人：DeepSeek Flash 为本轮唯一执行者；主会话负责规划、只读审查与合并，不授权自动合并或发布。
 - 分支与基线：`test/desktop-pending-isolation-20261230`，基线 `main` `9ecc0a6ae52ae01c708fb133053578b11ba3ca6b`（PR #225 已合入，PR 质量门 `52581602144` 与主线 [Project quality `52582859566`](https://github.com/SophiaData/AgentTerm/actions/runs/52582859566) 均通过）。
-- 已确认修改范围：`scripts/check-native-file-reference.ps1`、`scripts/check-native-codex.py`、`README.md`、`CHANGELOG.md`、`docs/tasks.md`、`docs/testing.md`、`docs/handoffs/task-45.md`、`docs/task-log/2026-12.md`。修改前文件已备份到本工作树 `backups/task-45-desktop-pending-before-9ecc0a6/`、`backups/task-45-focus-ci-fix-before-cd5e9e4/`、`backups/task-45-marker-retry-before-516232e/` 与 `backups/task-45-aux-requests-before-f500d6c/`，`backups/` 不提交。
+- 已确认修改范围：`scripts/check-native-file-reference.ps1`、`scripts/check-native-codex.py`、`README.md`、`CHANGELOG.md`、`docs/tasks.md`、`docs/testing.md`、`docs/handoffs/task-45.md`、`docs/task-log/2026-12.md`。修改前文件已备份到本工作树 `backups/task-45-desktop-pending-before-9ecc0a6/`、`backups/task-45-focus-ci-fix-before-cd5e9e4/`、`backups/task-45-marker-retry-before-516232e/`、`backups/task-45-aux-requests-before-f500d6c/` 与 `backups/task-45-aux-first-before-1d2fbf0/`，`backups/` 不提交。
 - 共享资源：无。只在任务专用 worktree 操作，不改其它 worktree、全局配置、通用工作流或生产环境。
 - 验证方式：本机只做源码阅读、编辑、Git 差异与文档核对，不运行测试、构建、检查、lint、格式、安装或打包；完整验证交由本 PR 正常 GitHub Actions，macOS 保持暂停。
 
@@ -21,9 +21,9 @@
 - 已扩展 Windows 安装态真实 Claude UI 探针：在第一会话第二次 Write 待批后真实新建并输入第二会话 `session-b-pending`，核对唯一选中标签与 CLI 输入焦点后发送 Enter；随后切回第一会话再次核对选中与焦点后按 Esc，继续输入时核对原工具 ID 的拒绝回执。
 - 修复 Windows 安装版焦点失败：点击当前已选标签会让焦点停在标签按钮，而文件引用会由前端 `pasteText` 聚焦 xterm；因此文件引用前仅等待目标标签唯一选中，引用完成并确认唯一可见 `Terminal input` 编辑框的 CLI 焦点与前台窗口后再发送 Enter。直接按 Esc 前优先复用已有真实 CLI 焦点，否则用 UIA 点击已选中会话的唯一可见终端，核对焦点归属该终端后再发送 Esc；每个 SendWait 前均保留唯一选中、CLI 焦点与前台窗口核对。
 - 按顺序表和共用校验精简 `DesktopReferenceFixture` 的标记分支，保留每个安全标记的严格前驱、跨会话上下文、工具回执和关闭重启断言。
-- 修复会话上下文与辅助请求误判：按独立用户消息中是否出现 marker 及所属会话核对，不把完整 HTTP 请求体相等当成会话身份。最新用户消息带 marker 时始终进入 marker 路径；带 `Write` 工具的主交互才校验阶段前驱、上下文和回执并落阶段文件，同会话同上下文同轮主请求只回放成功文本且不重复发工具或推进。无 `Write` 辅助请求只校验已提交和安全上下文后返回固定无副作用文本，不推进阶段或触发 Write；当前无 marker 时只有最新用户消息的新增 `tool_result` 进入既有 approved/denied 分支，不能把历史回执当本次回执。新增用户消息、重复 marker、越序和跨会话上下文均失败。
+- 修复辅助请求分流：无 `Write` 请求在 `do_POST` 最前按整组已出现标记的 A/B 归属、引用、提交文件和工具回执做独立安全校验，返回固定无副作用文本，不调用单 marker 解析、不写阶段文件或触发 Write；允许同一会话多个历史标记被合并或重复，拒绝 A/B 混用、B 携带 A 引用或工具回执、未提交标记、越序/错配回执和拒绝文件。带 `Write` 主流程仍按当前 marker、独立用户消息计数、阶段前置、顺序、回执和所属会话严格校验；同会话同上下文同轮主请求只回放成功文本且不重复发工具或推进。
 - `DesktopReferenceFixture` 已增加会话标记归属、提交次数、工具回执和阶段顺序断言：第二会话必须保持自己的 `session-b-pending` 与 `session-b` 上下文；第一会话继续输入必须同时保留第一次 Write 成功回执和第二次 Write 原 `tool_call_id` 的拒绝回执；第二会话标签关闭确认后才允许 `session-a-after-close`，重启后续接仍核对完整第一会话上下文。
 - 已同步 README、CHANGELOG、`docs/tasks.md`、`docs/testing.md`、月志和本交接中的 #225 合入事实及本项待验状态。本机未运行测试、构建、检查、lint、格式、安装或打包；完整验证交由 PR 的正常 GitHub Actions，macOS 保持暂停。
 - 前置主线 [Project quality 52582859566](https://github.com/SophiaData/AgentTerm/actions/runs/52582859566) 已在 `9ecc0a6` 上通过，满足提交与开 PR 条件。
-- 远端/PR：任务分支已推送至 `origin/test/desktop-pending-isolation-20261230`，初始实现提交 `a0622ba8f6087dc12e083b519da22aa749762a0c`，[PR #226](https://github.com/SophiaData/AgentTerm/pull/226) 已创建。`cd5e9e4` 的常规 Project quality `52584301749` 全部启用项成功、主会话复核 PASS；Windows Build packages `52592750884` 的 `desktop (windows-latest)` job `162738205337` 已真实收到 `session-b-pending` 成功响应，随后出现多次重复 marker 请求并被拒绝，已知同轮可产生多个请求，不能据此认定全部为同请求重试。
-- 唯一下一步：将本轮会话上下文与辅助请求修复、文档更正合并为一次提交并推送至 PR #226，随后等待正常 CI 与主会话重新触发的 Windows 包验收；不合并、不发布。
+- 远端/PR：任务分支已推送至 `origin/test/desktop-pending-isolation-20261230`，初始实现提交 `a0622ba8f6087dc12e083b519da22aa749762a0c`，[PR #226](https://github.com/SophiaData/AgentTerm/pull/226) 已创建。`cd5e9e4` 的常规 Project quality `52584301749` 全部启用项成功；`1d2fbf0` 的常规 Project quality `52595294683` 通过。Windows Build packages `52596616594` 的 `desktop (windows-latest)` job `162751530351` 证明 A/B 主交互成功到 `session-a-switch`，失败因无 Write 辅助请求合并同一会话多个历史 marker 被当成 `marker=invalid`。
+- 唯一下一步：将本轮辅助请求最前分流与文档同步一次提交推送至 PR #226，随后等待正常 CI 与主会话重新触发的 Windows 包验收；不合并、不发布。
