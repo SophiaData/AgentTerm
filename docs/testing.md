@@ -1,5 +1,14 @@
 # Testing policy
 
+## 2026-12-29 · Windows 安装态资源与数据工作台验收
+
+- PR [#208](https://github.com/SophiaData/AgentTerm/pull/208) 已合入 `main`，合并提交为 `20e7e5e`。
+- [Project quality run 52425947061](https://github.com/SophiaData/AgentTerm/actions/runs/52425947061) 的 `changes`、`frontend` 和 `rust-windows` 通过，macOS job 按当前安排跳过。
+- [Build packages run 52425946146](https://github.com/SophiaData/AgentTerm/actions/runs/52425946146) 通过 Windows 桌面打包、NSIS 安装、桌面启动与清理、native project-file reference、Windows npm 包移动 HTTPS，以及独立的 Windows data workbench 安装态检查。
+- 资源探针在隔离安装目录中识别桌面、WebView2、`agenttermd` 和 Claude CLI，分别记录空闲阶段、CLI 回环请求执行阶段和审批写入后的 RSS、累计 CPU 时间及日志/transcript 字节数。
+- 本轮完整测试、构建和打包均由 GitHub Actions 执行，未在本机运行测试、构建或打包。macOS 测试保持暂停。
+- 该结果是 Windows 安装态和回环 fixture 证据，不代表真实登录账号、真实业务数据、实际移动设备、长时资源预算、签名、公证或 macOS 真机验收已经完成。
+
 ## 2026-12-05 · 第一版 Agent 工作区 UI 主线纠偏（Windows/macOS CI通过，桌面待验）
 
 - 按用户反馈暂停后端终局扩展，第一版聚焦本机项目/会话工作区：真实 CLI 会话为中心，默认任务上下文侧栏，项目文件与任务面板互斥；统一项目栏、标签、面板间距和 Slate/单一运行强调色。

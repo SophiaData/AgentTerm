@@ -7,6 +7,8 @@ AgentTerm 是一个本地优先的桌面 Agent 会话工作台。它把 Claude C
 当前版本是**公开测试版**。Windows x64 已有可安装包；macOS Apple Silicon
 安装包会随测试版构建发布，但尚未完成同等强度的真机验收。安装包未签名或公证，
 Windows 首次运行时可能出现 SmartScreen 提示。
+截至 2026-12-29，Windows NSIS 安装态的桌面启动、daemon、移动资源、数据工作台、
+真实 CLI 回环、会话恢复和运行中资源采样已由 GitHub Actions 验证。macOS 验证按当前项目安排暂停。
 
 [下载最新测试版](https://github.com/SophiaData/AgentTerm/releases) ·
 [查看当前开发状态](docs/tasks.md) ·
@@ -19,12 +21,14 @@ Windows 首次运行时可能出现 SmartScreen 提示。
 
 | 已支持                                                     | 尚未支持                              |
 | ---------------------------------------------------------- | ------------------------------------- |
-| Windows x64 安装与更新检查                                 | 外部 Windows Terminal 会话接管        |
+| Windows x64 安装与更新检查、NSIS 安装态验收                  | 外部 Windows Terminal 会话接管        |
 | 同一窗口保留多个 Claude Code / Codex / Agy 会话            | 把任意 CLI 原生对话断点恢复为同一进程 |
 | 项目文件树、只读文本预览和资源管理器入口                   | 文件编辑、删除、重命名                |
 | WebView 重载或窗口恢复后对账存活 PTY                       | macOS 原生实机验收、签名和公证        |
 | Agent 通过会话工具创建定时任务，工作台管理、暂停和立即运行 | 任意 `.cmd` / `.bat` 静默调度         |
 | 单主任务账本、恢复核实和完成后显式释放                     | 通用持久任务队列和外部生产作业撤销    |
+| 只读数据任务、建模草稿、任务回执和移动审批流程             | 真实业务系统写入和实际移动设备验收    |
+| Windows 安装态资源采样和 data workbench 验收               | 长时资源预算和 macOS 同等验收          |
 
 ![AgentTerm 三栏工作区](docs/images/agentterm-workspace.png)
 
@@ -82,10 +86,14 @@ pnpm dev:app
 pnpm check
 ```
 
-完整测试优先由 GitHub Actions 在 Linux、macOS 和 Windows 上执行；桌面与 TUI
-打包使用独立 job，可在质量门通过后并行运行。项目结构、存储边界和原生验收
+完整测试和打包优先由 GitHub Actions 执行；当前 Windows 质量门、桌面打包和安装态
+验收使用独立 job，macOS 工作流按项目安排暂停。项目结构、存储边界和原生验收
 记录按问题从 [项目索引](PROJECT_INDEX.md) 定位。上述命令是使用说明，
 不构成执行授权，也不表示本轮已运行。
+
+Windows 安装态验收使用隔离 runner 和回环 CLI fixture，验证安装文件、进程树、
+资源采样、会话恢复、数据工作台和移动 HTTPS 资源。它不替代真实登录账号、真实业务
+数据、实际移动设备、签名、公证或 macOS 真机验收。
 
 ## 文档入口
 
