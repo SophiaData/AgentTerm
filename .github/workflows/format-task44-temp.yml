@@ -1,0 +1,25 @@
+name: Format task 44 temp
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - tmp/format-task44-20261230
+
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          version: 11.24.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.22.2
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Print exact Prettier diff
+        run: |
+          pnpm exec prettier --write src/acp/AcpSessionView.stop.test.tsx src/acp/AcpSessionView.test.tsx src/acp/types.ts
+          git diff -- src/acp/AcpSessionView.stop.test.tsx src/acp/AcpSessionView.test.tsx src/acp/types.ts
