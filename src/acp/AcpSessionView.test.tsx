@@ -815,7 +815,9 @@ describe("AcpSessionView", () => {
     },
     {
       label: "unknown kind",
-      options: [{ optionId: "unknown-kind", name: "允许一次", kind: "mystery" }],
+      options: [
+        { optionId: "unknown-kind", name: "允许一次", kind: "mystery" },
+      ],
     },
     {
       label: "empty ID",
@@ -938,14 +940,11 @@ describe("AcpSessionView", () => {
     fireEvent.click(allowButton);
 
     await waitFor(() =>
-      expect(mocks.invoke).toHaveBeenCalledWith(
-        "acp_respond_permission",
-        {
-          sessionId: "acp-session-1",
-          requestId: "perm-1",
-          optionId: "allow-always",
-        },
-      ),
+      expect(mocks.invoke).toHaveBeenCalledWith("acp_respond_permission", {
+        sessionId: "acp-session-1",
+        requestId: "perm-1",
+        optionId: "allow-always",
+      }),
     );
     await waitFor(() =>
       expect((allowButton as HTMLButtonElement).disabled).toBe(false),
@@ -956,14 +955,11 @@ describe("AcpSessionView", () => {
       }),
     );
     await waitFor(() =>
-      expect(mocks.invoke).toHaveBeenCalledWith(
-        "acp_respond_permission",
-        {
-          sessionId: "acp-session-1",
-          requestId: "perm-1",
-          optionId: "reject-always",
-        },
-      ),
+      expect(mocks.invoke).toHaveBeenCalledWith("acp_respond_permission", {
+        sessionId: "acp-session-1",
+        requestId: "perm-1",
+        optionId: "reject-always",
+      }),
     );
   });
 

@@ -48,11 +48,7 @@ export type AcpPermissionOption = {
 };
 
 export type AcpPermissionAction =
-  | "allow_once"
-  | "reject_once"
-  | "allow_always"
-  | "reject_always"
-  | "cancel";
+  "allow_once" | "reject_once" | "allow_always" | "reject_always" | "cancel";
 
 export type AcpPermissionRequest = {
   requestId: string;

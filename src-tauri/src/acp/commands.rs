@@ -88,8 +88,7 @@ pub fn acp_respond_permission(
     request_id: String,
     option_id: Option<String>,
 ) -> Result<(), String> {
-    let details =
-        state.acp_permission_details(&session_id, &request_id, option_id.as_deref())?;
+    let details = state.acp_permission_details(&session_id, &request_id, option_id.as_deref())?;
     match details.action {
         AcpPermissionAction::AllowAlways | AcpPermissionAction::RejectAlways => {
             let option_id = option_id
@@ -113,22 +112,13 @@ pub fn acp_respond_permission(
             if !confirmed {
                 return Ok(());
             }
-            state.acp_confirm_permission(
-                &app,
-                &session_id,
-                &request_id,
-                option_id,
-                &details,
-            )
+            state.acp_confirm_permission(&app, &session_id, &request_id, option_id, &details)
         }
         AcpPermissionAction::AllowOnce
         | AcpPermissionAction::RejectOnce
-        | AcpPermissionAction::Cancel => state.acp_respond_permission(
-            &app,
-            &session_id,
-            &request_id,
-            option_id.as_deref(),
-        ),
+        | AcpPermissionAction::Cancel => {
+            state.acp_respond_permission(&app, &session_id, &request_id, option_id.as_deref())
+        }
     }
 }
 

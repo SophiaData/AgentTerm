@@ -332,11 +332,11 @@ impl AcpState {
         let details = self.permission_details(request_id, option_id)?;
         let selected = match details.action {
             AcpPermissionAction::Cancel => None,
-            AcpPermissionAction::AllowOnce | AcpPermissionAction::RejectOnce => {
-                Some(details.option_id.ok_or_else(|| {
-                    "当前待批权限请求缺少选项".to_string()
-                })?)
-            }
+            AcpPermissionAction::AllowOnce | AcpPermissionAction::RejectOnce => Some(
+                details
+                    .option_id
+                    .ok_or_else(|| "当前待批权限请求缺少选项".to_string())?,
+            ),
             AcpPermissionAction::AllowAlways | AcpPermissionAction::RejectAlways => {
                 return Err("长期授权需要通过原生确认框明确确认".to_string());
             }
@@ -360,8 +360,7 @@ impl AcpState {
                         .to_string(),
                 ),
                 AcpPermissionAction::RejectOnce => {
-                    unique_permission_option_id(&request.options, "reject_once")
-                        .map(str::to_string)
+                    unique_permission_option_id(&request.options, "reject_once").map(str::to_string)
                 }
                 AcpPermissionAction::AllowAlways | AcpPermissionAction::RejectAlways => {
                     return Err("长期授权需要通过原生确认框明确确认".to_string());

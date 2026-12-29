@@ -260,8 +260,7 @@ it("highlights permission waiting and prevents approval after cancellation is re
       screen.getByRole("button", {
         name: "允许一次 · 单次允许",
       }) as HTMLButtonElement
-    )
-      .disabled,
+    ).disabled,
   ).toBe(true);
   expect(screen.getByRole("status").textContent).toContain("正在停止");
 });

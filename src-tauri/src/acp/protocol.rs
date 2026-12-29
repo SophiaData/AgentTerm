@@ -183,10 +183,7 @@ pub(crate) fn apply_server_message(state: &mut AcpState, value: &Value) -> Apply
                                     }
                                 })
                                 .to_string();
-                            let kind = item
-                                .get("kind")
-                                .and_then(Value::as_str)
-                                .map(str::to_string);
+                            let kind = item.get("kind").and_then(Value::as_str).map(str::to_string);
                             AcpPermissionOption {
                                 option_id,
                                 name,

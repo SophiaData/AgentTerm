@@ -105,7 +105,10 @@ type PermissionStateFixture = (AcpState, AcpWriter, std::sync::mpsc::Receiver<St
 
 fn permission_state(options: serde_json::Value) -> PermissionStateFixture {
     let mut state = AcpState::new("dsh", "/project", None, None);
-    apply_server_message(&mut state, &permission_request_with_options(json!(1), options));
+    apply_server_message(
+        &mut state,
+        &permission_request_with_options(json!(1), options),
+    );
     let (tx, rx) = std::sync::mpsc::sync_channel(4);
     (state, AcpWriter::from_channel(tx), rx)
 }
@@ -290,7 +293,12 @@ fn permission_requests_must_match_the_bound_cli_session_before_queueing() {
     );
     assert!(legacy.outgoing.is_empty());
     assert_eq!(
-        state.snapshot.pending_permission.as_ref().unwrap().request_id,
+        state
+            .snapshot
+            .pending_permission
+            .as_ref()
+            .unwrap()
+            .request_id,
         "51"
     );
 
@@ -402,8 +410,7 @@ fn shortcut_rejection_falls_back_to_cancel_without_permanent_rejection() {
         state
             .respond_permission_action(&writer, "1", AcpPermissionAction::RejectOnce)
             .unwrap();
-        let response: serde_json::Value =
-            serde_json::from_str(&rx.recv().unwrap()).unwrap();
+        let response: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
         assert_eq!(response["result"]["outcome"]["outcome"], "cancelled");
         assert!(state.snapshot.pending_permission.is_none());
     }
@@ -504,7 +511,12 @@ fn pending_permission_generation_advances_for_each_foreground_request() {
     state.respond_permission(&writer, "1", None).unwrap();
     rx.recv().unwrap();
     assert_eq!(
-        state.snapshot.pending_permission.as_ref().unwrap().request_id,
+        state
+            .snapshot
+            .pending_permission
+            .as_ref()
+            .unwrap()
+            .request_id,
         "2"
     );
     assert_eq!(state.permission_generation, 2);
@@ -582,8 +594,12 @@ fn long_lived_permission_requires_native_confirmation_and_matching_request() {
         &mut state,
         &permission_request_with_options(json!(1), options.clone()),
     );
-    state.snapshot.pending_permission.as_mut().unwrap().tool_call_id =
-        Some("call-long".to_string());
+    state
+        .snapshot
+        .pending_permission
+        .as_mut()
+        .unwrap()
+        .tool_call_id = Some("call-long".to_string());
     let (tx, rx) = std::sync::mpsc::sync_channel(4);
     let writer = AcpWriter::from_channel(tx);
     let details = state.permission_details("1", Some("allow-always")).unwrap();
@@ -642,15 +658,23 @@ fn long_lived_permission_requires_native_confirmation_and_matching_request() {
     );
     assert!(rx.try_recv().is_err());
 
-    state.snapshot.pending_permission.as_mut().unwrap().tool_call_id =
-        Some("call-other".to_string());
+    state
+        .snapshot
+        .pending_permission
+        .as_mut()
+        .unwrap()
+        .tool_call_id = Some("call-other".to_string());
     assert!(
         state
             .confirm_permission(&writer, "1", "allow-always", &details)
             .is_err()
     );
-    state.snapshot.pending_permission.as_mut().unwrap().tool_call_id =
-        Some("call-long".to_string());
+    state
+        .snapshot
+        .pending_permission
+        .as_mut()
+        .unwrap()
+        .tool_call_id = Some("call-long".to_string());
     assert!(rx.try_recv().is_err());
 
     state
@@ -663,8 +687,12 @@ fn long_lived_permission_requires_native_confirmation_and_matching_request() {
         &mut state,
         &permission_request_with_options(json!(1), options.clone()),
     );
-    state.snapshot.pending_permission.as_mut().unwrap().tool_call_id =
-        Some("call-long".to_string());
+    state
+        .snapshot
+        .pending_permission
+        .as_mut()
+        .unwrap()
+        .tool_call_id = Some("call-long".to_string());
     assert!(
         state
             .confirm_permission(&writer, "1", "allow-always", &details)
