@@ -1577,6 +1577,31 @@ def write_desktop_codex_config(codex_home, project, port):
     (codex_home / "config.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def wait_for_desktop_daemon_exit(root):
+    if os.name != "nt":
+        return
+
+    import msvcrt
+
+    lock_path = root / "daemon" / "agenttermd.lock"
+    # The daemon holds this byte-range lock for its lifetime.
+    deadline = time.monotonic() + 30
+    while lock_path.exists():
+        try:
+            with lock_path.open("r+b", buffering=0) as lock_file:
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    "Windows Codex desktop daemon did not stop"
+                ) from None
+            time.sleep(0.1)
+
+
 @contextmanager
 def desktop_codex_temp_directory():
     root = Path(
@@ -1601,28 +1626,43 @@ def desktop_codex_temp_directory():
                 )
             except (OSError, subprocess.SubprocessError):
                 pass
-        deadline = time.monotonic() + 30
-        while root.exists():
-            try:
-                shutil.rmtree(root)
-            except FileNotFoundError:
-                pass
-            except OSError as error:
-                sharing_violation = getattr(error, "winerror", None) in {32, 33}
-                if not sharing_violation or time.monotonic() >= deadline:
-                    if sharing_violation:
+        wait_for_desktop_daemon_exit(root)
+
+        cleanup_deadline = time.monotonic() + 30
+        absent_since = None
+        last_sharing_violation = False
+        # Keep observing after deletion so a late daemon state save is removed too.
+        while True:
+            now = time.monotonic()
+            if root.exists():
+                if now >= cleanup_deadline:
+                    if last_sharing_violation:
                         raise RuntimeError(
                             "Windows Codex desktop temp files remained locked"
-                        ) from None
-                    raise RuntimeError(
-                        "Windows Codex desktop temp cleanup failed"
-                    ) from None
-            if root.exists():
-                if time.monotonic() >= deadline:
+                        )
                     raise RuntimeError(
                         "Windows Codex desktop temp directory was not removed"
                     )
-                time.sleep(0.25)
+                absent_since = None
+                try:
+                    shutil.rmtree(root)
+                    last_sharing_violation = False
+                except FileNotFoundError:
+                    last_sharing_violation = False
+                except OSError as error:
+                    sharing_violation = getattr(error, "winerror", None) in {32, 33}
+                    last_sharing_violation = sharing_violation
+                    if not sharing_violation:
+                        raise RuntimeError(
+                            "Windows Codex desktop temp cleanup failed"
+                        ) from None
+            else:
+                last_sharing_violation = False
+                if absent_since is None:
+                    absent_since = now
+                elif now - absent_since >= 1.0:
+                    break
+            time.sleep(0.1)
         if root.exists():
             raise RuntimeError("Windows Codex desktop temp directory was not removed")
 
