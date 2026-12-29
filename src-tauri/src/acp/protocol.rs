@@ -172,17 +172,11 @@ pub(crate) fn apply_server_message(state: &mut AcpState, value: &Value) -> Apply
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .to_string();
-                            let name = item
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or_else(|| {
-                                    if option_id.is_empty() {
-                                        "未命名权限选项"
-                                    } else {
-                                        option_id.as_str()
-                                    }
-                                })
-                                .to_string();
+                            let name = match item.get("name").and_then(Value::as_str) {
+                                Some(name) => name.to_string(),
+                                None if option_id.is_empty() => "未命名权限选项".to_string(),
+                                None => option_id.clone(),
+                            };
                             let kind = item.get("kind").and_then(Value::as_str).map(str::to_string);
                             AcpPermissionOption {
                                 option_id,
