@@ -10,7 +10,7 @@ pub struct ManagedChild {
     reaped: bool,
     diagnostic: Option<std::sync::mpsc::Receiver<crate::workflow_runtime::CliOutput>>,
     stderr_drain: Option<std::sync::mpsc::Receiver<()>>,
-    output_drain: Option<std::sync::mpsc::Receiver<()>>,
+    review_output: Option<std::sync::mpsc::Receiver<io::Result<String>>>,
     pub(crate) usage_attempt_id: Option<String>,
     #[cfg(windows)]
     job: JobHandle,
@@ -66,7 +66,7 @@ impl ManagedChild {
             reaped: false,
             diagnostic: None,
             stderr_drain: None,
-            output_drain: None,
+            review_output: None,
             usage_attempt_id: None,
             #[cfg(windows)]
             job,
@@ -135,7 +135,7 @@ impl ManagedChild {
         }
     }
 
-    pub(crate) fn drain_stdout_to_file(&mut self, path: PathBuf, limit: usize) -> io::Result<()> {
+    pub(crate) fn drain_review_output(&mut self, limit: u64) -> io::Result<()> {
         let stdout = self.child.stdout.take().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "子进程未配置标准输出管道")
         })?;
@@ -143,17 +143,18 @@ impl ManagedChild {
         std::thread::Builder::new()
             .name("agentterm-review-output".into())
             .spawn(move || {
-                drain_bounded_stream(stdout, &path, limit, OUTPUT_TRUNCATION_MARKER);
-                let _ = sender.send(());
+                let _ = sender.send(read_complete_output(stdout, limit));
             })?;
-        self.output_drain = Some(receiver);
+        self.review_output = Some(receiver);
         Ok(())
     }
 
-    pub(crate) fn finish_output(&mut self) {
-        if let Some(receiver) = self.output_drain.take() {
-            let _ = receiver.recv_timeout(std::time::Duration::from_millis(500));
-        }
+    pub(crate) fn take_review_output(&mut self) -> Option<String> {
+        self.review_output
+            .take()?
+            .recv_timeout(std::time::Duration::from_millis(500))
+            .ok()?
+            .ok()
     }
 
     pub fn pid(&self) -> u32 {
@@ -236,6 +237,22 @@ impl Drop for ManagedChild {
     }
 }
 
+fn read_complete_output(mut stream: impl Read, limit: u64) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    (&mut stream)
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        // Drain excess bytes so a verbose reviewer can exit normally.
+        io::copy(&mut stream, &mut io::sink())?;
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "review output exceeds its byte limit",
+        ));
+    }
+    String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
 fn drain_bounded_stderr(stderr: ChildStderr, path: &Path, limit: usize) {
     drain_bounded_stream(stderr, path, limit, TRUNCATION_MARKER);
 }
@@ -280,8 +297,6 @@ fn write_bounded_file(path: &Path, tail: &[u8], truncated: bool, marker: &[u8]) 
 }
 
 const TRUNCATION_MARKER: &[u8] = b"[AgentTerm stderr truncated; showing the tail]\n";
-const OUTPUT_TRUNCATION_MARKER: &[u8] =
-    b"[AgentTerm reviewer output truncated; showing the tail]\n";
 
 #[cfg(windows)]
 struct JobHandle(windows_sys::Win32::Foundation::HANDLE);
@@ -716,21 +731,34 @@ mod tests {
     }
 
     #[test]
-    fn bounded_output_writer_uses_a_distinct_marker_and_limit() {
-        let path = std::env::temp_dir().join(format!(
-            "agentterm-bounded-output-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        write_bounded_file(&path, b"review tail", true, OUTPUT_TRUNCATION_MARKER);
-        let output = fs::read_to_string(&path).unwrap();
-        assert!(output.starts_with("[AgentTerm reviewer output truncated;"));
-        assert!(output.ends_with("review tail"));
-        assert!(output.len() <= 64 * 1024);
-        let _ = fs::remove_file(path);
+    fn review_output_accepts_the_exact_limit_and_drains_past_it() {
+        let approval = br#"{"decision":"APPROVE","summary":"checked"}"#;
+        let limit = approval.len() as u64;
+        let complete = read_complete_output(approval.as_slice(), limit).unwrap();
+        assert_eq!(complete.as_bytes(), approval);
+
+        let oversized = [b"prefix\n".as_slice(), approval].concat();
+        let mut stream = oversized.as_slice();
+        let error = read_complete_output(&mut stream, limit).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(stream.is_empty());
+    }
+
+    #[test]
+    fn review_output_rejects_invalid_encoding_and_read_failure() {
+        let invalid = read_complete_output(&[0xff][..], 64).unwrap_err();
+        assert_eq!(invalid.kind(), io::ErrorKind::InvalidData);
+        let approval = br#"{"decision":"APPROVE","summary":"checked"}"#;
+        let stream = approval.as_slice().chain(FailedRead);
+        assert!(read_complete_output(stream, 64).is_err());
+    }
+
+    struct FailedRead;
+
+    impl Read for FailedRead {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("incomplete reviewer output"))
+        }
     }
 
     #[test]

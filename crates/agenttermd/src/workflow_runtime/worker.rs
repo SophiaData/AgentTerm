@@ -146,7 +146,6 @@ pub(super) fn spawn_coder(
 pub(super) fn spawn_reviewer(
     context: &RunContext,
     snapshot: &Path,
-    output_path: &Path,
     stderr_path: &Path,
     loop_index: u32,
     lease_epoch: u64,
@@ -205,7 +204,7 @@ pub(super) fn spawn_reviewer(
             .map_err(|error| error.to_string())?;
     } else {
         child
-            .drain_stdout_to_file(output_path.to_owned(), REVIEW_OUTPUT_LIMIT as usize)
+            .drain_review_output(REVIEW_OUTPUT_LIMIT)
             .map_err(|error| error.to_string())?;
     }
     child
@@ -548,22 +547,6 @@ pub(super) fn stop_worker_registration(
         service.unregister_worker_if_same(key, child);
     }
     stopped
-}
-
-pub(super) fn reviewer_output_path(
-    run_id: &str,
-    loop_index: u32,
-    lease_epoch: u64,
-    repair_attempts: u32,
-) -> Result<PathBuf, String> {
-    let directory = crate::storage::data_dir()
-        .map_err(|error| error.to_string())?
-        .join("workflow-review");
-    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-    Ok(directory.join(format!(
-        "{}-loop-{loop_index}-epoch-{lease_epoch}-repair-{repair_attempts}.json",
-        short_hash(run_id),
-    )))
 }
 
 pub(super) fn reviewer_stderr_path(
