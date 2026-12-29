@@ -84,7 +84,7 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 ## 当前状态与下一项
 
 Windows 安装版已有最小窗口、Claude 批准写入、双会话隔离、退出后续接和资源采样的回环证据。
-任务 38 补充拒绝写入和继续输入的验收。npm 的 rc.22 发布仍待核实可信发布授权。
+任务 38 的拒绝写入和继续输入回环验收已通过（[运行 52508507085](https://github.com/SophiaData/AgentTerm/actions/runs/52508507085)）。npm 的 rc.22 发布仍待核实可信发布授权。
 
 下一阶段仍需完成真实产品验收，包含已登录 Codex/Claude 的真实输入、审批、会话切换、
 长时运行和恢复，真实业务数据查询与外部业务回执，实际移动设备，macOS arm64 真机，
@@ -135,4 +135,4 @@ Windows/macOS 签名与 macOS 公证，以及正式安装验收。macOS 测试�
 35. **Reviewer 输出日志上限**。PR #215 已合入主线（88a69b6），非结构化 Reviewer stdout 文件由 daemon 有界排空，限制在 REVIEW_OUTPUT_LIMIT 并保留尾部，quality run 52456390160 全绿。
 36. **复核输出完整性**。非结构化复核结果从当前进程管道完整读取，在内存中限制为 64 KiB。超限、读取失败或结果未收齐时沿既有无效复核流程返工和暂停。PR #217 已合入 main（3db15e8），[Windows Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52467444994) 验证双 Worktree 和两份 SHA 人工放行。见[交接记录](handoffs/task-review-integrity-20261229.md)。
 37. **结构化复核事件完整性**。Codex/Claude Reviewer 输出出现损坏事件或异常终止时，裁决失效并进入返工。[PR #218](https://github.com/SophiaData/AgentTerm/pull/218) 已合入 main（307673a），[主线验证](https://github.com/SophiaData/AgentTerm/actions/runs/52504203360) 的前端和 Windows 通过。
-38. **Windows 安装版拒绝写入**。同一 Claude 会话批准一次写入后，用 Esc 拒绝另一次写入，核对独立工具 ID、用户拒绝回执、文件与继续输入。见[验收交接](handoffs/task-desktop-denial-20261229.md)。
+38. **Windows 安装版拒绝写入**。同一 Claude 会话批准一次写入后，用 Esc 拒绝另一次写入，核对独立工具 ID、用户拒绝回执、文件与继续输入。已通过，[Windows Build packages 52508507085](https://github.com/SophiaData/AgentTerm/actions/runs/52508507085) 在 `f6daf9f` 上验证安装态批准、拒绝、继续输入、双会话隔离、重启续接及相邻 Windows 回环范围。见[验收交接](handoffs/task-desktop-denial-20261229.md)。

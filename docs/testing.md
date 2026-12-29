@@ -3,7 +3,8 @@
 ## 2026-12-29 · Windows 安装版拒绝写入
 
 - 在 GitHub Actions 的 Windows NSIS 安装版运行 `--desktop-reference`。回环模型只在已收到第一项成功回执的同一会话中发出第二个 Write，并为两项分配不同工具 ID。第二次请求等待 Esc，继续输入必须同时携带第一项成功回执与第二项用户拒绝的 `tool_result`。
-- 按 Esc 前、继续输入后和桌面重启后检查 `denied.txt` 均不存在，同时核对 `approved.txt` 的内容。检查只使用 runner 内的临时项目。
+- 按 Esc 前、继续输入后和桌面重启后分别检查 `denied.txt` 均不存在，同时核对 `approved.txt` 的内容。检查只使用 runner 内的临时项目。
+- [Windows Build packages 52508507085](https://github.com/SophiaData/AgentTerm/actions/runs/52508507085) 在提交 `f6daf9f3f03ffae9200aed04f4e1461a14e61f36` 上通过。Windows 安装态确认 Enter 后文件引用送达、批准第一项 Write、Esc 拒绝第二项 Write 后原会话继续，`session-a-continued`、`session-b`、`session-a-switch`、`session-a-after-close`、`session-a-resumed` 回执齐全，桌面重启后恢复原 Claude 会话。Mobile HTTPS 和完整 DDL 建模词根回环也通过。
 
 ## 2026-12-29 · 结构化复核事件完整性
 
