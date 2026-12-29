@@ -214,9 +214,22 @@ function Test-DataWorkbench($window) {
   $nullable = $options | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::CheckBox } | Select-Object -First 1
   $toggle = $null
   if (-not $nullable -or -not $nullable.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) { throw 'Model field nullability checkbox is unavailable' }
-  if ($toggle.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) { $toggle.Toggle() }
+  if ($toggle.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) {
+    $point = New-Object System.Windows.Point
+    if (-not $nullable.TryGetClickablePoint([ref]$point) -or
+        -not [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) { throw 'Cannot click the model field nullability checkbox' }
+  }
+  $deadline = (Get-Date).AddSeconds(5)
+  while ($toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::Off) {
+    if ((Get-Date) -ge $deadline) { throw 'Model key field remained nullable' }
+    Start-Sleep -Milliseconds 100
+  }
   Invoke-DataButton $window '校验词根并生成本地交付包'
-  Wait-Text $window '建模设计、字段、调度和 SQL 草稿已生成并登记为任务产物。' 45
+  $deadline = (Get-Date).AddSeconds(45)
+  while (-not (Get-ChildItem -LiteralPath (Join-Path $data 'project') -Filter 'agentterm-model-*-design.md' -File)) {
+    if ((Get-Date) -ge $deadline) { throw 'Modeling delivery did not produce a design artifact' }
+    Start-Sleep -Milliseconds 250
+  }
 }
 
 function Assert-TerminalFocus($desktop) {

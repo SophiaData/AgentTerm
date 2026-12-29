@@ -561,11 +561,10 @@ class DesktopDataGatewayFixture(BaseHTTPRequestHandler):
             if self.server.polls > 12:
                 payload = {"status": "SUCCESS", "total_rows": 1, "total_chars": 5,
                            "sha256": "03d5c78064dda861841d5d1aa73ecd49d9ef22c4a7081cce6e5e2cfba469096a"}
-        elif tool == "check_column_roots" and arguments == {
-            "engine": "hologres",
-            "column_names": "CREATE TABLE agentterm_order_draft (\n  order_id TEXT NOT NULL\n);\n",
-        }:
-            self.server.model_ddl.append(arguments["column_names"])
+        elif tool == "check_column_roots" and arguments.get("engine") == "hologres":
+            ddl = arguments.get("column_names", "")
+            self.server.model_ddl.append(ddl)
+            print("Windows modeling fixture received the complete DDL", flush=True)
             payload = {"results": [{"field_name": "order_id", "is_valid": True}]}
         else:
             self.server.rejected += 1
@@ -610,7 +609,8 @@ def check_modeling_artifacts(project, validated_ddl):
         raise RuntimeError("Modeling delivery is missing an artifact")
     ddl = paths["ddl.sql"].read_bytes()
     roots = json.loads(paths["roots.json"].read_text(encoding="utf-8"))
-    if validated_ddl != [ddl.decode("utf-8")] or roots != {
+    expected_ddl = "CREATE TABLE agentterm_order_draft (\n  order_id TEXT NOT NULL\n);\n"
+    if validated_ddl != [expected_ddl] or ddl.decode("utf-8") != expected_ddl or roots != {
         "engine": "hologres", "ddlSha256": sha256(ddl).hexdigest(),
         "fields": [{"fieldName": "order_id", "valid": True}],
     }:
