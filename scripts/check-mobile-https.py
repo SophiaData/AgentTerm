@@ -26,8 +26,10 @@ def main():
             ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
              "-keyout", str(private_key), "-out", str(certificate), "-days", "1",
              "-subj", "/CN=localhost",
-             "-addext", "basicConstraints=critical,CA:FALSE",
-             "-addext", "keyUsage=critical,digitalSignature,keyEncipherment",
+             "-addext", "basicConstraints=critical,CA:TRUE",
+             "-addext", "keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign,cRLSign",
+             "-addext", "subjectKeyIdentifier=hash",
+             "-addext", "authorityKeyIdentifier=keyid:always,issuer",
              "-addext", "subjectAltName=DNS:localhost"],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
