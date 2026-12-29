@@ -29,7 +29,7 @@ def main():
              "-addext", "basicConstraints=critical,CA:TRUE",
              "-addext", "keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign,cRLSign",
              "-addext", "subjectKeyIdentifier=hash",
-             "-addext", "authorityKeyIdentifier=keyid:always,issuer",
+             "-addext", "extendedKeyUsage=serverAuth",
              "-addext", "subjectAltName=DNS:localhost"],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
