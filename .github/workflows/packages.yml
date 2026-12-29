@@ -232,6 +232,11 @@ jobs:
           python scripts/check-native-codex.py --desktop-reference
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Verify installed Windows minimum window
+        if: runner.os == 'Windows' && !cancelled()
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
           python scripts/check-native-codex.py --desktop-min-window
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

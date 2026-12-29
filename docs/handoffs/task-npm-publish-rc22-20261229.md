@@ -5,3 +5,4 @@
 - 主会话自审范围为本次差异，不在本机运行测试、打包或构建。
 - npm 注册表当前为 rc.21，待发布 rc.22。维护者需要配置可信发布，仓库 SophiaData/AgentTerm，工作流 packages.yml。
 - #210 Windows 安装态验收曾失败，见 [运行记录](https://github.com/SophiaData/AgentTerm/actions/runs/52432054026)。
+- PR #211 的 [Windows 验收](https://github.com/SophiaData/AgentTerm/actions/runs/52435469411) 两次缺少 session-b 回执。探针先关闭前一轮文件引用提示并等待其消失，再等当前引用完成，沿用首会话的两秒输入等待。最小窗口改为独立步骤，双会话失败仍会阻止发布。

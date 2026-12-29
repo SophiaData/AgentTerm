@@ -306,6 +306,27 @@ function Select-SessionTab($tab) {
 }
 
 function Send-SessionProbe($desktop, $window, [string] $marker) {
+  # Each reference must produce a new acknowledgement. A previous tab's
+  # notice can remain visible until explicitly dismissed.
+  $noticeName = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '已放入当前 Agent 输入区')
+  $oldNotice = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $noticeName)
+  if ($oldNotice) {
+    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+    $notice = $walker.GetParent($oldNotice)
+    $close = $null
+    while ($notice -and -not $notice.Equals($window)) {
+      $close = Find-Button $notice '关闭' $false
+      if ($close) { break }
+      $notice = $walker.GetParent($notice)
+    }
+    if (-not $close) { throw 'Unable to dismiss the previous reference notice' }
+    Invoke-Button $close
+    $clearDeadline = (Get-Date).AddSeconds(5)
+    while ($window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $noticeName)) {
+      if ((Get-Date) -ge $clearDeadline) { throw 'Previous reference notice did not clear' }
+      Start-Sleep -Milliseconds 100
+    }
+  }
   $filename = "$marker.md"
   if (-not (Find-Button $window $filename $false)) {
     Invoke-Button (Wait-Button $window '文件' 30)
@@ -313,6 +334,7 @@ function Send-SessionProbe($desktop, $window, [string] $marker) {
   Invoke-Button (Wait-Button $window $filename 30)
   Invoke-Button (Wait-Button $window '引用到当前 Agent' 30)
   Wait-Text $window '已放入当前 Agent 输入区' 30
+  Start-Sleep -Seconds 2
   Assert-TerminalFocus $desktop
   New-Item -ItemType File -Path (Join-Path $data "$marker-submit") | Out-Null
   [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')

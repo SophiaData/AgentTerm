@@ -3,7 +3,7 @@
 ## 2026-12-29 · Windows npm 发布入口
 
 - 未在本机运行测试、构建或打包。GitHub Actions 发布 job 会下载同一次 Windows x64 artifact，核对主线 SHA、版本、平台字段和仓库地址，再执行 `npm publish --provenance --tag next`。
-- npm trusted publisher 尚未配置，`agentterm@0.2.0-rc.22` 尚未发布。
+- npm trusted publisher 配置待核实，`agentterm@0.2.0-rc.22` 尚未发布。
 
 ## 2026-12-29 · Windows 安装态最小窗口验收
 
