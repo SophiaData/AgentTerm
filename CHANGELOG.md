@@ -2,6 +2,11 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
+## 未发布：受管 CLI 诊断日志上限（2026-12-29）
+
+- Coder 和 Reviewer 的 stderr 改为后台排空并保留有界尾部，诊断文件最多占用 DIAGNOSTIC_LIMIT，超出部分保留截断标记和最新输出。
+- 本轮完整验证交给 GitHub Actions，未在本机运行测试、构建或打包。
+
 ## 未发布：Windows npm 可信发布（2026-12-29）
 
 - 增加 GitHub Actions 手动 npm 发包入口，核对主线质量门和 Windows 安装态验收后，通过 npm OIDC 发布候选版到 next 标签。
