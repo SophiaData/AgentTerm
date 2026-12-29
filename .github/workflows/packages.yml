@@ -47,7 +47,7 @@ jobs:
       # actions/setup-node v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: "22.22.2"
+          node-version: "24.24.0"
           cache: pnpm
 
       # dtolnay/rust-toolchain stable branch commit; toolchain is fixed separately
@@ -526,7 +526,6 @@ jobs:
       - name: Publish Windows x64 package to npm
         run: |
           set -euo pipefail
-          npm install --global npm@11.16.0
           npm publish "npm-dist/agentterm-$NPM_VERSION.tgz" --registry https://registry.npmjs.org --access public --tag next --provenance
           npm view "agentterm@$NPM_VERSION" version --registry https://registry.npmjs.org
           test "$(npm view agentterm dist-tags.next --registry https://registry.npmjs.org)" = "$NPM_VERSION"
