@@ -214,6 +214,7 @@ pub(crate) fn apply_server_message(state: &mut AcpState, value: &Value) -> Apply
             if duplicate_request_id {
                 outgoing.push(permission_cancelled(raw_id));
             } else if state.pending_permission_raw_id.is_none() {
+                state.permission_generation = state.permission_generation.saturating_add(1);
                 state.pending_permission_raw_id = Some((request.request_id.clone(), raw_id));
                 state.snapshot.pending_permission = Some(request);
             } else if state.queued_permissions.len() + 1 < MAX_PENDING_PERMISSIONS {

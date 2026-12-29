@@ -82,9 +82,11 @@ pub struct AcpPermissionRequest {
 pub struct AcpPermissionDetails {
     pub(crate) project_path: String,
     pub(crate) cli_session_id: Option<String>,
+    pub(crate) permission_generation: u64,
     pub(crate) request_id: String,
     pub(crate) title: String,
     pub(crate) description: Option<String>,
+    pub(crate) tool_call_id: Option<String>,
     pub(crate) option_id: Option<String>,
     pub(crate) option_name: Option<String>,
     pub(crate) action: AcpPermissionAction,

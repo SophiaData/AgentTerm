@@ -93,10 +93,11 @@ function uniquePermissionOption(
   return matches.length === 1 ? matches[0] : null;
 }
 
-function permissionScopeLabel(kind: StandardPermissionKind): string | null {
+function permissionScopeLabel(kind: StandardPermissionKind): string {
+  if (kind === "allow_once") return "单次允许";
+  if (kind === "reject_once") return "单次拒绝";
   if (kind === "allow_always") return "持续允许（范围由 CLI 管理）";
-  if (kind === "reject_always") return "持续拒绝（范围由 CLI 管理）";
-  return null;
+  return "持续拒绝（范围由 CLI 管理）";
 }
 
 function toolStatusLabel(status: string): string {

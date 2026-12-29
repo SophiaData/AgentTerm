@@ -14,6 +14,7 @@ pub(crate) struct AcpState {
     pub(super) active_stream: Option<(String, Option<String>)>,
     pub(super) pending_permission_raw_id: Option<(String, Value)>,
     pub(super) queued_permissions: VecDeque<(AcpPermissionRequest, Value)>,
+    pub(super) permission_generation: u64,
     next_message_seq: u64,
     active_stream_chars: usize,
     pub(super) total_output_bytes: u64,
@@ -56,6 +57,7 @@ impl AcpState {
             active_stream: None,
             pending_permission_raw_id: None,
             queued_permissions: VecDeque::new(),
+            permission_generation: 0,
             next_message_seq: 0,
             active_stream_chars: 0,
             total_output_bytes: 0,
@@ -310,9 +312,11 @@ impl AcpState {
         Ok(AcpPermissionDetails {
             project_path: self.project_path.clone(),
             cli_session_id: self.snapshot.cli_session_id.clone(),
+            permission_generation: self.permission_generation,
             request_id: request.request_id.clone(),
             title: request.title.clone(),
             description: request.description.clone(),
+            tool_call_id: request.tool_call_id.clone(),
             option_id,
             option_name,
             action,
@@ -433,6 +437,7 @@ impl AcpState {
             "result": { "outcome": outcome }
         }))?;
         if let Some((next, raw_id)) = self.queued_permissions.pop_front() {
+            self.permission_generation = self.permission_generation.saturating_add(1);
             self.pending_permission_raw_id = Some((next.request_id.clone(), raw_id));
             self.snapshot.pending_permission = Some(next);
         } else {

@@ -458,6 +458,18 @@ fn manual_permission_options_require_explicit_standard_kind_and_unique_ids() {
 }
 
 #[test]
+fn manual_one_time_selection_uses_structured_kind_instead_of_display_name() {
+    let (mut state, writer, rx) = permission_state(json!([
+        {"optionId": "allow-once", "name": "拒绝", "kind": "allow_once"}
+    ]));
+    state
+        .respond_permission(&writer, "1", Some("allow-once"))
+        .unwrap();
+    let response: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
+    assert_eq!(response["result"]["outcome"]["optionId"], "allow-once");
+}
+
+#[test]
 fn duplicate_normalized_permission_request_ids_do_not_enter_the_queue() {
     let mut state = AcpState::new("dsh", "/project", None, None);
     assert!(
@@ -477,6 +489,25 @@ fn duplicate_normalized_permission_request_ids_do_not_enter_the_queue() {
         "42"
     );
     assert!(state.queued_permissions.is_empty());
+}
+
+#[test]
+fn pending_permission_generation_advances_for_each_foreground_request() {
+    let mut state = AcpState::new("dsh", "/project", None, None);
+    apply_server_message(&mut state, &permission_request(json!(1)));
+    assert_eq!(state.permission_generation, 1);
+    apply_server_message(&mut state, &permission_request(json!(2)));
+    assert_eq!(state.permission_generation, 1);
+
+    let (tx, rx) = std::sync::mpsc::sync_channel(4);
+    let writer = AcpWriter::from_channel(tx);
+    state.respond_permission(&writer, "1", None).unwrap();
+    rx.recv().unwrap();
+    assert_eq!(
+        state.snapshot.pending_permission.as_ref().unwrap().request_id,
+        "2"
+    );
+    assert_eq!(state.permission_generation, 2);
 }
 
 #[test]
@@ -543,19 +574,23 @@ fn mobile_sync_exposes_only_valid_one_time_options() {
 #[test]
 fn long_lived_permission_requires_native_confirmation_and_matching_request() {
     let options = json!([
-        {"optionId": "allow-always", "name": "允许一次", "kind": "allow_always"},
-        {"optionId": "reject-always", "name": "拒绝一次", "kind": "reject_always"}
+        {"optionId": "allow-always", "name": "拒绝", "kind": "allow_always"},
+        {"optionId": "reject-always", "name": "允许", "kind": "reject_always"}
     ]);
     let mut state = AcpState::new("dsh", "/project", Some("sess_long".into()), None);
     apply_server_message(
         &mut state,
         &permission_request_with_options(json!(1), options.clone()),
     );
+    state.snapshot.pending_permission.as_mut().unwrap().tool_call_id =
+        Some("call-long".to_string());
     let (tx, rx) = std::sync::mpsc::sync_channel(4);
     let writer = AcpWriter::from_channel(tx);
     let details = state.permission_details("1", Some("allow-always")).unwrap();
     assert_eq!(details.action, AcpPermissionAction::AllowAlways);
     assert_eq!(details.project_path, "/project");
+    assert_eq!(details.permission_generation, 1);
+    assert_eq!(details.tool_call_id.as_deref(), Some("call-long"));
     assert_eq!(details.option_id.as_deref(), Some("allow-always"));
 
     let (title, message, confirm_label) =
@@ -569,6 +604,7 @@ fn long_lived_permission_requires_native_confirmation_and_matching_request() {
     assert!(message.contains("权限类型：持续允许"));
     assert!(message.contains("范围与有效期由 CLI 管理"));
     assert!(message.contains("选项 ID：allow-always"));
+    assert!(message.contains("选项文案：拒绝"));
     assert!(!message.contains("本会话"));
 
     assert!(
@@ -605,11 +641,36 @@ fn long_lived_permission_requires_native_confirmation_and_matching_request() {
         AcpPermissionAction::Cancel
     );
     assert!(rx.try_recv().is_err());
+
+    state.snapshot.pending_permission.as_mut().unwrap().tool_call_id =
+        Some("call-other".to_string());
+    assert!(
+        state
+            .confirm_permission(&writer, "1", "allow-always", &details)
+            .is_err()
+    );
+    state.snapshot.pending_permission.as_mut().unwrap().tool_call_id =
+        Some("call-long".to_string());
+    assert!(rx.try_recv().is_err());
+
     state
         .confirm_permission(&writer, "1", "allow-always", &details)
         .unwrap();
     let response: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
     assert_eq!(response["result"]["outcome"]["optionId"], "allow-always");
+
+    apply_server_message(
+        &mut state,
+        &permission_request_with_options(json!(1), options.clone()),
+    );
+    state.snapshot.pending_permission.as_mut().unwrap().tool_call_id =
+        Some("call-long".to_string());
+    assert!(
+        state
+            .confirm_permission(&writer, "1", "allow-always", &details)
+            .is_err()
+    );
+    assert!(rx.try_recv().is_err());
 
     let (mut state, writer, rx) = permission_state(options);
     let reject_details = state
@@ -619,6 +680,7 @@ fn long_lived_permission_requires_native_confirmation_and_matching_request() {
         super::commands::permanent_permission_dialog_text("app-session-1", &reject_details)
             .unwrap();
     assert_eq!(reject_label, "确认持续拒绝");
+    assert!(reject_message.contains("选项文案：允许"));
     assert!(reject_message.contains("权限类型：持续拒绝"));
     state
         .confirm_permission(&writer, "1", "reject-always", &reject_details)

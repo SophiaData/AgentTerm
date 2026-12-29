@@ -350,7 +350,9 @@ describe("AcpSessionView", () => {
       "acp-update",
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "允许一次" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "允许一次 · 单次允许" }),
+    );
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("acp_respond_permission", {
         sessionId: "acp-session-1",
@@ -978,8 +980,11 @@ describe("AcpSessionView", () => {
     await screen.findByRole("region", { name: "权限确认" });
 
     expect(
-      (screen.getByRole("button", { name: "允许一次" }) as HTMLButtonElement)
-        .disabled,
+      (
+        screen.getByRole("button", {
+          name: "允许一次 · 单次允许",
+        }) as HTMLButtonElement
+      ).disabled,
     ).toBe(true);
     expect(
       (
@@ -1009,6 +1014,42 @@ describe("AcpSessionView", () => {
         sessionId: "acp-session-1",
         requestId: "perm-1",
         optionId: null,
+      }),
+    );
+  });
+
+  it("keeps a misleading option name visibly labeled with its structured action", async () => {
+    mockSnapshot(
+      permissionSnapshot([
+        {
+          optionId: "allow-once",
+          name: "拒绝",
+          kind: "allow_once",
+        },
+        {
+          optionId: "allow-always",
+          name: "拒绝",
+          kind: "allow_always",
+        },
+      ]),
+    );
+    render(<AcpSessionView {...baseProps} />);
+    await screen.findByRole("region", { name: "权限确认" });
+
+    const once = screen.getByRole("button", {
+      name: "拒绝 · 单次允许",
+    });
+    expect(
+      screen.getByRole("button", {
+        name: "拒绝 · 持续允许（范围由 CLI 管理）",
+      }),
+    ).toBeTruthy();
+    fireEvent.click(once);
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("acp_respond_permission", {
+        sessionId: "acp-session-1",
+        requestId: "perm-1",
+        optionId: "allow-once",
       }),
     );
   });
