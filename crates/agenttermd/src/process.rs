@@ -254,30 +254,6 @@ fn write_bounded_stderr(path: &Path, tail: &[u8], truncated: bool) {
 
 const TRUNCATION_MARKER: &[u8] = b"[AgentTerm stderr truncated; showing the tail]\n";
 
-#[cfg(test)]
-mod tests {
-    use super::write_bounded_stderr;
-    use std::fs;
-
-    #[test]
-    fn bounded_stderr_writer_marks_and_replaces_truncated_tail() {
-        let path = std::env::temp_dir().join(format!(
-            "agentterm-bounded-stderr-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        write_bounded_stderr(&path, b"tail", true);
-        let output = fs::read_to_string(&path).unwrap();
-        assert!(output.starts_with("[AgentTerm stderr truncated;"));
-        assert!(output.ends_with("tail"));
-        assert!(output.len() <= 8 * 1024);
-        let _ = fs::remove_file(path);
-    }
-}
-
 #[cfg(windows)]
 struct JobHandle(windows_sys::Win32::Foundation::HANDLE);
 
@@ -682,6 +658,7 @@ pub fn short_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::time::{Duration, Instant};
 
     #[test]
@@ -689,6 +666,24 @@ mod tests {
         let mut buffer = [0_u8; 2];
         let error = write_input(&mut buffer[..], b"input").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+    }
+
+    #[test]
+    fn bounded_stderr_writer_marks_and_replaces_truncated_tail() {
+        let path = std::env::temp_dir().join(format!(
+            "agentterm-bounded-stderr-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        write_bounded_stderr(&path, b"tail", true);
+        let output = fs::read_to_string(&path).unwrap();
+        assert!(output.starts_with("[AgentTerm stderr truncated;"));
+        assert!(output.ends_with("tail"));
+        assert!(output.len() <= 8 * 1024);
+        let _ = fs::remove_file(path);
     }
 
     #[test]
