@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,41 @@ def input_text(payload):
         for part in message.get("content", [])
         if part.get("type") == "input_text"
     }
+
+
+def response_messages(payload):
+    messages = []
+    for item in payload.get("input", []):
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        item_type = item.get("type")
+        if item_type == "message":
+            if role not in ("user", "assistant"):
+                continue
+            normalized_role = role
+        elif role in ("assistant", "agent") or item_type in ("assistant_message", "agent_message"):
+            normalized_role = "assistant"
+        else:
+            continue
+        content = item.get("content", item.get("text", []))
+        if isinstance(content, str):
+            parts = [content]
+        elif isinstance(content, list):
+            parts = [part.get("text", "") for part in content
+                     if isinstance(part, dict)
+                     and part.get("type") in ("input_text", "output_text")]
+        else:
+            parts = []
+        messages.append((normalized_role, "\n".join(parts)))
+    return messages
+
+
+def normalize_reference_message(text):
+    stripped = text.strip()
+    if len(stripped) >= 2 and stripped[0] == stripped[-1] and stripped[0] in ('"', "'"):
+        stripped = stripped[1:-1]
+    return stripped.replace("/", "\\").rstrip("\\").casefold()
 
 
 class ResponsesFixture(BaseHTTPRequestHandler):
@@ -47,7 +83,7 @@ class ResponsesFixture(BaseHTTPRequestHandler):
             self.end_headers()
             self.server.steer_consumed.wait(12)
             reply = "agentterm-test-initial-sampling"
-            self.write_response(reply)
+            self.write_response(reply, allow_disconnect=True)
             return
         elif "agentterm-test-first" in messages:
             reply = "agentterm-test-first-complete"
@@ -59,7 +95,7 @@ class ResponsesFixture(BaseHTTPRequestHandler):
         self.end_headers()
         self.write_response(reply)
 
-    def write_response(self, reply):
+    def write_response(self, reply, allow_disconnect=False):
         response_id = f"resp-{reply}"
         events = [
             {"type": "response.created", "response": {"id": response_id}},
@@ -84,8 +120,9 @@ class ResponsesFixture(BaseHTTPRequestHandler):
             for event in events:
                 self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
         except ConnectionError:
+            if not allow_disconnect:
+                raise
             # Codex may interrupt the previous sample when a steering message arrives.
-            pass
 
 
 @contextmanager
@@ -593,6 +630,90 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
         (self.server.root / "received").touch()
 
 
+class DesktopCodexFixture(ResponsesFixture):
+    first_reply = "AT-DESKTOP-CODEX-FIRST-REPLY"
+    second_reply = "AT-DESKTOP-CODEX-SECOND-REPLY"
+
+    def touch(self, name):
+        (self.server.root / name).touch()
+
+    def send_reply(self, reply):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        try:
+            self.write_response(reply)
+        except ConnectionError:
+            return False
+        return True
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if self.path.split("?", 1)[0] != "/v1/responses" or not 0 < length <= 2_000_000:
+            self.send_error(400)
+            return
+        try:
+            request = json.loads(self.rfile.read(length))
+        except (TypeError, ValueError):
+            self.send_error(400)
+            return
+        messages = response_messages(request)
+        first_path = normalize_reference_message(str(self.server.first_reference))
+        second_path = normalize_reference_message(str(self.server.second_reference))
+        first_users = [
+            (index, text) for index, (role, text) in enumerate(messages)
+            if role == "user" and normalize_reference_message(text) == first_path
+        ]
+        second_users = [
+            (index, text) for index, (role, text) in enumerate(messages)
+            if role == "user" and normalize_reference_message(text) == second_path
+        ]
+        last_message = messages[-1] if messages else None
+
+        if second_users:
+            if not (self.server.root / "codex-second-submit").is_file():
+                self.touch("codex-early")
+                self.send_error(400)
+                return
+            assistant_turns = [
+                index for index, (role, text) in enumerate(messages)
+                if role == "assistant" and text.strip() == self.first_reply
+            ]
+            if (not (self.server.root / "codex-first").is_file()
+                    or len(first_users) != 1 or len(assistant_turns) != 1 or len(second_users) != 1
+                    or (self.server.root / "codex-second").exists()
+                    or last_message != ("user", second_users[0][1])
+                    or min(index for index, _ in first_users) >= min(assistant_turns)
+                    or min(assistant_turns) >= min(index for index, _ in second_users)):
+                self.touch("codex-context-error")
+                self.send_error(400)
+                return
+            if not self.send_reply(self.second_reply):
+                self.touch("codex-stream-error")
+                return
+            self.touch("codex-second")
+            return
+
+        if first_users:
+            if not (self.server.root / "codex-first-submit").is_file():
+                self.touch("codex-early")
+                self.send_error(400)
+                return
+            if (len(first_users) != 1 or (self.server.root / "codex-first").exists()
+                    or last_message != ("user", first_users[0][1])):
+                self.touch("codex-context-error")
+                self.send_error(400)
+                return
+            if not self.send_reply(self.first_reply):
+                self.touch("codex-stream-error")
+                return
+            self.touch("codex-first")
+            return
+
+        self.touch("codex-unexpected")
+        self.send_error(400)
+
+
 class DesktopDataGatewayFixture(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         return
@@ -806,6 +927,100 @@ def check_desktop_reference():
                 model_thread.join()
 
 
+def write_desktop_codex_config(codex_home, project, port):
+    project_path = str(project).removeprefix("\\\\?\\")
+    project_keys = [project_path]
+    if os.name == "nt":
+        verbatim = "\\\\?\\" + project_path
+        if verbatim != project_path:
+            project_keys.append(verbatim)
+    lines = [
+        'model = "agentterm-probe"',
+        'model_provider = "agentterm_fixture"',
+        'approval_policy = "on-request"',
+        'sandbox_mode = "workspace-write"',
+        'web_search = "disabled"',
+        'check_for_update_on_startup = false',
+        f'chatgpt_base_url = "http://127.0.0.1:{port}"',
+        "",
+        "[features]",
+        "plugins = false",
+        "apps = false",
+        "",
+        "[model_providers.agentterm_fixture]",
+        'name = "AgentTerm loopback fixture"',
+        f'base_url = "http://127.0.0.1:{port}/v1"',
+        'wire_api = "responses"',
+        "requires_openai_auth = false",
+        "request_max_retries = 0",
+        "stream_max_retries = 0",
+    ]
+    for key in project_keys:
+        lines.extend(["", f"[projects.{json.dumps(key)}]", 'trust_level = "trusted"'])
+    (codex_home / "config.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def check_desktop_codex():
+    if os.name != "nt" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise RuntimeError("Native Codex desktop probe requires an isolated GitHub-hosted Windows runner")
+    if not shutil.which("codex"):
+        raise RuntimeError("Real Codex CLI is not available on PATH")
+    with tempfile.TemporaryDirectory(prefix="at-desktop-codex-", dir=os.environ["RUNNER_TEMP"]) as temporary:
+        root = Path(temporary).resolve()
+        home, codex_home, project = (root / name for name in ("home", "codex", "project"))
+        for path in (home, codex_home, project):
+            path.mkdir()
+        first_reference = project / "codex-first.md"
+        second_reference = project / "codex-second.md"
+        first_reference.write_text("# first codex reference\n", encoding="utf-8")
+        second_reference.write_text("# second codex reference\n", encoding="utf-8")
+        register_desktop_fixture_project(root, project)
+        with ThreadingHTTPServer(("127.0.0.1", 0), DesktopCodexFixture) as model:
+            model.root = root
+            model.first_reference = first_reference
+            model.second_reference = second_reference
+            write_desktop_codex_config(codex_home, project, model.server_port)
+            model_thread = Thread(target=model.serve_forever)
+            model_thread.start()
+            try:
+                env = {key: value for key, value in os.environ.items()
+                       if not key.startswith(("ANTHROPIC_", "CLAUDE_CODE_", "OPENAI_", "CODEX_"))
+                       and key not in ("CLAUDECODE", "CI", "WEBVIEW2_USER_DATA_FOLDER")}
+                env.update(
+                    HOME=str(home), USERPROFILE=str(home), CODEX_HOME=str(codex_home),
+                    NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost",
+                    AGENTTERM_DAEMON_DATA_DIR=str(root), AGENTTERM_NATIVE_ACCEPTANCE_EXIT="1",
+                    WEBVIEW2_USER_DATA_FOLDER=str(root / "webview"),
+                )
+                try:
+                    subprocess.run([*desktop_probe_script(root), "-CodexOnly"],
+                                   env=env, check=True, timeout=240)
+                except subprocess.CalledProcessError as error:
+                    diagnostics = [
+                        marker for marker in (
+                            "codex-early", "codex-context-error", "codex-unexpected", "codex-stream-error",
+                            "codex-first", "codex-second",
+                        ) if (root / marker).exists()
+                    ]
+                    if list((codex_home / "sessions").rglob("*.jsonl")):
+                        diagnostics.append("session-file-present")
+                    raise RuntimeError(
+                        "Windows Codex desktop probe failed with exit code "
+                        f"{error.returncode}; safe markers: {', '.join(diagnostics) or 'none'}"
+                    ) from error
+                if (root / "codex-early").exists():
+                    raise RuntimeError("Codex submitted a project reference before Enter")
+                if not all((root / marker).is_file() for marker in ("codex-first", "codex-second")):
+                    raise RuntimeError("Codex did not complete both desktop reference turns")
+                if ((root / "codex-context-error").exists() or (root / "codex-unexpected").exists()
+                        or (root / "codex-stream-error").exists()):
+                    raise RuntimeError("Codex did not preserve separate user turns and the first assistant reply")
+                print("Windows installed desktop sent two Codex file references through the real CLI", flush=True)
+            finally:
+                model.shutdown()
+                model_thread.join()
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     if sys.argv[1:] == ["--desktop-data"]:
@@ -816,6 +1031,9 @@ def main():
         return
     if sys.argv[1:] == ["--desktop-reference"]:
         check_desktop_reference()
+        return
+    if sys.argv[1:] == ["--desktop-codex"]:
+        check_desktop_codex()
         return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("codex", type=Path)

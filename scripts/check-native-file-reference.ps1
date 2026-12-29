@@ -1,4 +1,4 @@
-param([switch] $DataOnly, [switch] $MinWindowOnly)
+param([switch] $DataOnly, [switch] $MinWindowOnly, [switch] $CodexOnly)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
@@ -305,28 +305,31 @@ function Select-SessionTab($tab) {
   }
 }
 
-function Send-SessionProbe($desktop, $window, [string] $marker) {
+function Clear-ReferenceNotice($window) {
   # Each reference must produce a new acknowledgement. A previous tab's
   # notice can remain visible until explicitly dismissed.
   $noticeName = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '已放入当前 Agent 输入区')
   $oldNotice = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $noticeName)
-  if ($oldNotice) {
-    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
-    $notice = $walker.GetParent($oldNotice)
-    $close = $null
-    while ($notice -and -not $notice.Equals($window)) {
-      $close = Find-Button $notice '关闭' $false
-      if ($close) { break }
-      $notice = $walker.GetParent($notice)
-    }
-    if (-not $close) { throw 'Unable to dismiss the previous reference notice' }
-    Invoke-Button $close
-    $clearDeadline = (Get-Date).AddSeconds(5)
-    while ($window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $noticeName)) {
-      if ((Get-Date) -ge $clearDeadline) { throw 'Previous reference notice did not clear' }
-      Start-Sleep -Milliseconds 100
-    }
+  if (-not $oldNotice) { return }
+  $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+  $notice = $walker.GetParent($oldNotice)
+  $close = $null
+  while ($notice -and -not $notice.Equals($window)) {
+    $close = Find-Button $notice '关闭' $false
+    if ($close) { break }
+    $notice = $walker.GetParent($notice)
   }
+  if (-not $close) { throw 'Unable to dismiss the previous reference notice' }
+  Invoke-Button $close
+  $clearDeadline = (Get-Date).AddSeconds(5)
+  while ($window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $noticeName)) {
+    if ((Get-Date) -ge $clearDeadline) { throw 'Previous reference notice did not clear' }
+    Start-Sleep -Milliseconds 100
+  }
+}
+
+function Send-SessionProbe($desktop, $window, [string] $marker) {
+  Clear-ReferenceNotice $window
   $filename = "$marker.md"
   if (-not (Find-Button $window $filename $false)) {
     Invoke-Button (Wait-Button $window '文件' 30)
@@ -345,6 +348,59 @@ function Send-SessionProbe($desktop, $window, [string] $marker) {
     if ((Get-Date) -ge $deadline) { throw "Missing model receipt for $marker" }
     Start-Sleep -Milliseconds 250
   }
+}
+
+function Send-CodexReference($desktop, $window, [string] $marker) {
+  Clear-ReferenceNotice $window
+  $filename = "$marker.md"
+  if (-not (Find-Button $window $filename $false)) {
+    Invoke-Button (Wait-Button $window '文件' 30)
+  }
+  Invoke-Button (Wait-Button $window $filename 30)
+  Invoke-Button (Wait-Button $window '引用到当前 Agent' 45)
+  Wait-Text $window '已放入当前 Agent 输入区' 30
+  $holdDeadline = (Get-Date).AddSeconds(2)
+  do {
+    if (Test-Path -LiteralPath (Join-Path $data 'codex-early')) {
+      throw "Codex submitted $marker before Enter"
+    }
+    if (Test-Path -LiteralPath (Join-Path $data 'codex-unexpected')) {
+      throw 'Codex sent an unexpected Responses request'
+    }
+    Start-Sleep -Milliseconds 100
+  } while ((Get-Date) -lt $holdDeadline)
+  Assert-TerminalFocus $desktop
+  New-Item -ItemType File -Path (Join-Path $data "$marker-submit") | Out-Null
+  [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+  $deadline = (Get-Date).AddSeconds(45)
+  while (-not (Test-Path -LiteralPath (Join-Path $data $marker))) {
+    if (Test-Path -LiteralPath (Join-Path $data 'codex-early')) { throw 'Codex submitted a project reference before Enter' }
+    if (Test-Path -LiteralPath (Join-Path $data 'codex-context-error')) { throw 'Codex did not preserve separate user turns and the first assistant reply' }
+    if (Test-Path -LiteralPath (Join-Path $data 'codex-unexpected')) { throw 'Codex sent an unexpected Responses request' }
+    if (Test-Path -LiteralPath (Join-Path $data 'codex-stream-error')) { throw 'Codex closed the local Responses stream before receiving the response' }
+    if ((Get-Date) -ge $deadline) { throw "Missing model receipt for $marker" }
+    Start-Sleep -Milliseconds 250
+  }
+  if (Test-Path -LiteralPath (Join-Path $data 'codex-context-error')) { throw 'Codex did not preserve separate user turns and the first assistant reply' }
+  if (Test-Path -LiteralPath (Join-Path $data 'codex-unexpected')) { throw 'Codex sent an unexpected Responses request' }
+  if (Test-Path -LiteralPath (Join-Path $data 'codex-stream-error')) { throw 'Codex closed the local Responses stream before receiving the response' }
+}
+
+function Get-CodexChildCount($desktop) {
+  $rows = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name)
+  $owned = [System.Collections.Generic.HashSet[int]]::new()
+  [void] $owned.Add($desktop.Id)
+  do {
+    $changed = $false
+    foreach ($row in $rows) {
+      if ($owned.Contains([int]$row.ParentProcessId) -and $owned.Add([int]$row.ProcessId)) { $changed = $true }
+    }
+  } while ($changed)
+  $count = 0
+  foreach ($row in $rows) {
+    if ($owned.Contains([int]$row.ProcessId) -and $row.Name -ieq 'codex.exe') { $count++ }
+  }
+  return $count
 }
 
 $exe = $env:AGENTTERM_NATIVE_ACCEPTANCE_EXE
@@ -440,8 +496,9 @@ try {
     Close-Desktop $desktop
     return
   }
+  $launcher = if ($CodexOnly) { 'Codex' } else { 'Claude Code' }
   try {
-    [void] (Wait-Button $window 'Claude Code' 45 $true)
+    [void] (Wait-Button $window $launcher 45 $true)
   } catch {
     $buttonType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
     if ($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonType).Count -ne 0) { throw }
@@ -449,14 +506,44 @@ try {
     Close-Desktop $desktop
     $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
     $window = Wait-DesktopWindow $desktop
-    [void] (Wait-Button $window 'Claude Code' 45 $true)
+    [void] (Wait-Button $window $launcher 45 $true)
   }
-  Test-MinimumWindow $desktop
+  if (-not $CodexOnly) {
+    Test-MinimumWindow $desktop
+  }
   if ($MinWindowOnly) {
     Close-Desktop $desktop
     return
   }
   $window = Find-Window $desktop
+  if ($CodexOnly) {
+    Invoke-Button (Wait-Button $window 'Codex' 30 $true)
+    Write-Host 'AgentTerm Codex CLI launcher invoked'
+    Write-Output ("Codex desktop phase=launched, codexProcesses={0}" -f (Get-CodexChildCount $desktop))
+    try {
+      Send-CodexReference $desktop $window 'codex-first'
+      Write-Output 'Codex desktop phase=first-reference-received'
+      Send-CodexReference $desktop $window 'codex-second'
+      Write-Output 'Codex desktop phase=second-reference-received'
+    } catch {
+      $sessions = Join-Path $env:CODEX_HOME 'sessions'
+      $hasSession = (Test-Path -LiteralPath $sessions -PathType Container) -and
+        @(Get-ChildItem -LiteralPath $sessions -Recurse -File -Filter '*.jsonl' -ErrorAction SilentlyContinue).Count -gt 0
+      $diagnostics = @(
+        "codexProcesses=$(Get-CodexChildCount $desktop)",
+        "sessionFile=$hasSession",
+        "responsesBeforeSubmit=$([bool](Test-Path -LiteralPath (Join-Path $data 'codex-early')))",
+        "responsesFirst=$([bool](Test-Path -LiteralPath (Join-Path $data 'codex-first')))",
+        "responsesSecond=$([bool](Test-Path -LiteralPath (Join-Path $data 'codex-second')))"
+      ) -join ', '
+      Write-Output ("Codex desktop phase=failed, {0}" -f $diagnostics)
+      throw
+    }
+    Start-Sleep -Seconds 2
+    Write-Output 'Windows native Codex retained the first turn and sent two project-file references from the installed desktop'
+    Close-Desktop $desktop
+    return
+  }
   Invoke-Button (Wait-Button $window 'Claude Code' 30 $true)
   Write-Host 'AgentTerm CLI launcher invoked'
   Invoke-Button (Wait-Button $window '文件' 45)

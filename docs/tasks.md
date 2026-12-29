@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件承担项目级 NOW 职责：产品目标、进展、阻塞和集成下一步在此定点更新；单个开发任务的断点以其 handoff 为准。
-> 更新于 2026-12-29。任务 1–37 已按独立 PR 推进，PR #218 已合入。每项能力在独立 PR 的 GitHub Actions 通过后合入，再启动下一项。
+> 更新于 2026-12-29。任务 1–38 已按独立 PR 推进，最近的 PR #219 已合入。每项能力在独立 PR 的 GitHub Actions 通过后合入，再启动下一项。
 > 下方产品状态以本页当前证据为准；历史和单个开发任务断点按项目索引、交接记录与测试记录追溯，不把旧快照当作新验收。
 
 ## 当前文档任务入口（2026-12-04）
@@ -19,7 +19,7 @@
 | 项目文件              | 已支持     | 按需目录树、只读文本预览、刷新、系统资源管理器                                                                                                                                                                                           |
 | 定时任务              | 已支持     | Agent 会话内创建；查看/暂停/立即运行/停止/删除；兼容 rc.7/rc.8 记录                                                                                                                                                                      |
 | 主任务账本            | 已支持     | 单占用、待核实恢复、人工完成后释放                                                                                                                                                                                                       |
-| 第一版 Agent 工作区   | 待验收     | Windows 安装版已覆盖最小窗口、Claude CLI 回环审批和双会话恢复，已登录账号交互与业务任务端到端验收待完成                                                                                                                                  |
+| 第一版 Agent 工作区   | 待验收     | Windows 安装版已覆盖最小窗口、Claude CLI 回环审批和双会话恢复；Codex 安装态输入验收待 Actions 验证，已登录账号交互与业务任务端到端验收待完成                                                                                              |
 | 自更新                | 已支持     | 按当前版本自动选择通道、GitHub SHA-256 校验、退出后再安装                                                                                                                                                                                |
 | 公共仓库门面          | 已支持     | MIT 许可、下载入口、截图、贡献和安全说明                                                                                                                                                                                                 |
 | 安全边界修复          | 质量门通过 | 会话项目登记授权与 Agy MCP 原子写入已修改，Windows/macOS CI 已验证                                                                                                                                                                       |
@@ -84,7 +84,7 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 ## 当前状态与下一项
 
 Windows 安装版已有最小窗口、Claude 批准写入、双会话隔离、退出后续接和资源采样的回环证据。
-任务 38 的拒绝写入和继续输入回环验收已通过（[运行 52508507085](https://github.com/SophiaData/AgentTerm/actions/runs/52508507085)）。npm 的 rc.22 发布仍待核实可信发布授权。
+任务 38 的拒绝写入和继续输入回环验收已通过并合入 main（`e851624`）。任务 39 补充真实 Codex CLI 的两轮文件引用输入验收，待 Actions 验证。npm 的 rc.22 发布仍待核实可信发布授权。
 
 下一阶段仍需完成真实产品验收，包含已登录 Codex/Claude 的真实输入、审批、会话切换、
 长时运行和恢复，真实业务数据查询与外部业务回执，实际移动设备，macOS arm64 真机，
@@ -135,4 +135,5 @@ Windows/macOS 签名与 macOS 公证，以及正式安装验收。macOS 测试�
 35. **Reviewer 输出日志上限**。PR #215 已合入主线（88a69b6），非结构化 Reviewer stdout 文件由 daemon 有界排空，限制在 REVIEW_OUTPUT_LIMIT 并保留尾部，quality run 52456390160 全绿。
 36. **复核输出完整性**。非结构化复核结果从当前进程管道完整读取，在内存中限制为 64 KiB。超限、读取失败或结果未收齐时沿既有无效复核流程返工和暂停。PR #217 已合入 main（3db15e8），[Windows Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52467444994) 验证双 Worktree 和两份 SHA 人工放行。见[交接记录](handoffs/task-review-integrity-20261229.md)。
 37. **结构化复核事件完整性**。Codex/Claude Reviewer 输出出现损坏事件或异常终止时，裁决失效并进入返工。[PR #218](https://github.com/SophiaData/AgentTerm/pull/218) 已合入 main（307673a），[主线验证](https://github.com/SophiaData/AgentTerm/actions/runs/52504203360) 的前端和 Windows 通过。
-38. **Windows 安装版拒绝写入**。同一 Claude 会话批准一次写入后，用 Esc 拒绝另一次写入，核对独立工具 ID、用户拒绝回执、文件与继续输入。已通过，[Windows Build packages 52508507085](https://github.com/SophiaData/AgentTerm/actions/runs/52508507085) 在 `f6daf9f` 上验证安装态批准、拒绝、继续输入、双会话隔离、重启续接及相邻 Windows 回环范围。见[验收交接](handoffs/task-desktop-denial-20261229.md)。
+38. **Windows 安装版拒绝写入**。同一 Claude 会话批准一次写入后，用 Esc 拒绝另一次写入，核对独立工具 ID、用户拒绝回执、文件与继续输入。[PR #219](https://github.com/SophiaData/AgentTerm/pull/219) 已合入 main（`e851624`）。[Windows Build packages 52508507085](https://github.com/SophiaData/AgentTerm/actions/runs/52508507085) 在 `f6daf9f` 上验证安装态批准、拒绝、继续输入、双会话隔离、重启续接及相邻 Windows 回环范围；PR 质量门 [52510487350](https://github.com/SophiaData/AgentTerm/actions/runs/52510487350) 与主线 [52511813924](https://github.com/SophiaData/AgentTerm/actions/runs/52511813924) 的 Windows/前端通过，macOS 按安排暂停。见[验收交接](handoffs/task-desktop-denial-20261229.md)。
+39. **Windows 安装版 Codex 桌面输入**。在真实 Codex 0.180.0 PTY 中从临时项目连续引用两份文件，核对 Enter 前未提交、Enter 后正确路径以及同一会话保留首轮输入和首轮助手回复后接收第二轮。待 GitHub Actions 的 Windows Build packages 验证。
