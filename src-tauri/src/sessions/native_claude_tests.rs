@@ -66,7 +66,7 @@ fn verify_claude_resume(interactive: bool) {
     assert_eq!(records[0].cli_session_id.as_deref(), Some(session.as_str()));
     assert!(
         manager
-            .reserve_start("wrong-project", "claude", "unrelated", Some(&session))
+            .reserve_start("wrong-project", "claude", "unrelated", Some(&session), None)
             .is_err()
     );
     let _reservation = manager
@@ -75,6 +75,7 @@ fn verify_claude_resume(interactive: bool) {
             "claude",
             &project_path,
             Some(&session),
+            None,
         )
         .unwrap();
     let (resumed, args) = build_tool_launch_args("claude", vec![], Some(&session), true).unwrap();

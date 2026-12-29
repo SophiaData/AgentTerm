@@ -273,25 +273,52 @@ impl UpdateManager {
         records: &[SessionRecord],
     ) -> Result<Option<UpdateRecoverySnapshot>, String> {
         let mut changed = false;
-        for item in &mut snapshot.sessions {
-            let confirmed = records
-                .iter()
-                .find(|record| {
-                    record.id == item.id
-                        && record.tool_id == item.tool_id
-                        && record.project_path == item.project_path
-                })
-                .and_then(|record| record.cli_session_id.as_ref())
+        let mut retained = Vec::with_capacity(snapshot.sessions.len());
+        for mut item in snapshot.sessions.drain(..) {
+            let exact = records.iter().find(|record| {
+                record.id == item.id
+                    && record.tool_id == item.tool_id
+                    && record.project_path == item.project_path
+            });
+            let Some(record) = exact else {
+                if item.cli_session_id.take().is_some() {
+                    changed = true;
+                }
+                retained.push(item);
+                continue;
+            };
+            if record.ended_at_ms.is_none() {
+                changed = true;
+                continue;
+            }
+            let confirmed = record
+                .cli_session_id
+                .as_ref()
                 .filter(|id| !id.trim().is_empty());
             if item.cli_session_id.as_ref() != confirmed {
                 item.cli_session_id = confirmed.cloned();
                 changed = true;
             }
+            let covered_by_unfinished = confirmed.is_some_and(|cli_id| {
+                records.iter().any(|other| {
+                    other.ended_at_ms.is_none()
+                        && other.tool_id == record.tool_id
+                        && other.project_path == record.project_path
+                        && other.cli_session_id.as_deref() == Some(cli_id.as_str())
+                })
+            });
+            if covered_by_unfinished {
+                changed = true;
+                continue;
+            }
+            retained.push(item);
         }
+        snapshot.sessions = retained;
+        let next = (!snapshot.is_empty()).then_some(snapshot);
         if changed {
-            self.save_recovery(Some(snapshot.clone()))?;
+            self.save_recovery(next.clone())?;
         }
-        Ok(Some(snapshot))
+        Ok(next)
     }
 
     fn reusable_prepared(&self, download_url: &str) -> Option<PreparedInstaller> {
@@ -1135,5 +1162,141 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(missing.sessions[0].cli_session_id.is_none());
+    }
+
+    #[test]
+    fn enrich_recovery_filters_unfinished_and_newer_abnormal_conversations() {
+        let path = temp_recovery_path("filter-abnormal");
+        let manager = super::UpdateManager::default();
+        manager.configure_recovery(path).unwrap();
+        let project = "E:\\AgentTerm";
+        let snapshot = super::UpdateRecoverySnapshot {
+            created_at_ms: 1,
+            target_version: None,
+            sessions: vec![
+                super::RecoverableSession {
+                    id: "normal".into(),
+                    tool_id: "codex".into(),
+                    tool_name: "Codex".into(),
+                    project_path: project.into(),
+                    title: None,
+                    cli_session_id: Some("stale".into()),
+                },
+                super::RecoverableSession {
+                    id: "pending".into(),
+                    tool_id: "codex".into(),
+                    tool_name: "Codex".into(),
+                    project_path: project.into(),
+                    title: None,
+                    cli_session_id: Some("conv-pending".into()),
+                },
+                super::RecoverableSession {
+                    id: "covered".into(),
+                    tool_id: "codex".into(),
+                    tool_name: "Codex".into(),
+                    project_path: project.into(),
+                    title: None,
+                    cli_session_id: Some("conv-covered".into()),
+                },
+                super::RecoverableSession {
+                    id: "missing".into(),
+                    tool_id: "codex".into(),
+                    tool_name: "Codex".into(),
+                    project_path: project.into(),
+                    title: None,
+                    cli_session_id: Some("stale-missing".into()),
+                },
+            ],
+            had_active_dispatch: false,
+            interrupted_scheduled_task_id: None,
+        };
+        let records = vec![
+            super::SessionRecord {
+                id: "newer-abnormal".into(),
+                tool_id: "codex".into(),
+                tool_name: "Codex".into(),
+                project_path: project.into(),
+                cli_session_id: Some("conv-covered".into()),
+                started_at_ms: 4000,
+                ..Default::default()
+            },
+            super::SessionRecord {
+                id: "covered".into(),
+                tool_id: "codex".into(),
+                tool_name: "Codex".into(),
+                project_path: project.into(),
+                cli_session_id: Some("conv-covered".into()),
+                started_at_ms: 1000,
+                ended_at_ms: Some(2000),
+                ..Default::default()
+            },
+            super::SessionRecord {
+                id: "pending".into(),
+                tool_id: "codex".into(),
+                tool_name: "Codex".into(),
+                project_path: project.into(),
+                cli_session_id: Some("conv-pending".into()),
+                started_at_ms: 3000,
+                ..Default::default()
+            },
+            super::SessionRecord {
+                id: "normal".into(),
+                tool_id: "codex".into(),
+                tool_name: "Codex".into(),
+                project_path: project.into(),
+                cli_session_id: Some("conv-normal".into()),
+                started_at_ms: 100,
+                ended_at_ms: Some(200),
+                ..Default::default()
+            },
+        ];
+
+        let enriched = manager
+            .enrich_recovery_from_records(snapshot, &records)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            enriched
+                .sessions
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["normal", "missing"]
+        );
+        assert_eq!(
+            enriched.sessions[0].cli_session_id.as_deref(),
+            Some("conv-normal")
+        );
+        assert!(enriched.sessions[1].cli_session_id.is_none());
+        let reloaded = manager.load_recovery().unwrap().unwrap();
+        assert_eq!(reloaded.sessions.len(), 2);
+        assert_eq!(reloaded.sessions[0].id, "normal");
+
+        let only_pending = super::UpdateRecoverySnapshot {
+            created_at_ms: 2,
+            target_version: None,
+            sessions: vec![super::RecoverableSession {
+                id: "pending".into(),
+                tool_id: "codex".into(),
+                tool_name: "Codex".into(),
+                project_path: project.into(),
+                title: None,
+                cli_session_id: Some("conv-pending".into()),
+            }],
+            had_active_dispatch: false,
+            interrupted_scheduled_task_id: None,
+        };
+        let pending_records = records
+            .iter()
+            .filter(|record| record.id == "pending")
+            .cloned()
+            .collect::<Vec<_>>();
+        assert!(
+            manager
+                .enrich_recovery_from_records(only_pending, &pending_records)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(manager.load_recovery().unwrap(), None);
     }
 }

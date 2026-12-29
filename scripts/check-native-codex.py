@@ -683,12 +683,28 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
             return mixed
         session_a = marker in self.session_a_markers
         counts = self.marker_occurrences(request)
-        for candidate in self.marker_order:
-            actual = counts.get(candidate, 0)
-            if candidate in expected_markers and actual != 1:
-                return "session context did not match the expected conversation"
-            if candidate not in expected_markers and actual != 0:
-                return "session context did not match the expected conversation"
+        missing = [
+            f"{candidate}=0"
+            for candidate in self.marker_order
+            if candidate in expected_markers and counts.get(candidate, 0) == 0
+        ]
+        duplicate = [
+            f"{candidate}={counts[candidate]}"
+            for candidate in self.marker_order
+            if candidate in expected_markers and counts.get(candidate, 0) > 1
+        ]
+        unexpected = [
+            f"{candidate}={counts[candidate]}"
+            for candidate in self.marker_order
+            if candidate not in expected_markers and counts.get(candidate, 0) > 0
+        ]
+        if missing or duplicate or unexpected:
+            return (
+                "session context did not match the expected conversation "
+                f"(missing={','.join(missing) or 'none'}, "
+                f"duplicate={','.join(duplicate) or 'none'}, "
+                f"unexpected={','.join(unexpected) or 'none'})"
+            )
         if session_a:
             if self.reference_message_count(request) != 1:
                 return "first-session reference context was missing or duplicated"

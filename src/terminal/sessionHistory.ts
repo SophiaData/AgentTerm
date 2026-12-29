@@ -31,6 +31,12 @@ export function projectFromRecord(record: SessionHistoryRecord): Project {
 
 export function historyStatusText(record: SessionHistoryRecord): string {
   if (record.endedAtMs !== null) {
+    if (
+      record.exitReason === "已确认接续" ||
+      record.exitReason === "已确认接续，原结果待核实"
+    ) {
+      return "已确认接续 · 原结果仍待核实";
+    }
     return record.exitReason ? `已结束 · ${record.exitReason}` : "已结束";
   }
   return "结果待核实";

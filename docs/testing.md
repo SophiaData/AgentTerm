@@ -2,12 +2,14 @@
 
 ## 2026-12-30 · Windows 安装版长时活跃任务待核实与显式续接（GitHub Actions 验证中）
 
-- `session_history` 后端回归覆盖合法根进程 PID/启动 token/隔离证明跨重开回读、只有 PID 或 token、只有隔离标志、零 PID、非法 token 元数据拒绝写入，以及旧记录不含新字段仍按默认值读取。续接门禁测试覆盖正常结束记录、同工具同 CLI 活跃会话、缺少恢复证据、Windows 下旧进程退出或 PID 复用才允许、旧进程仍存活时阻断，以及被拒绝的续接不会改写原「结果待核实」记录。
-- 前端回归覆盖异常未结束记录在 `recoveryAllowed` 缺失或 `false` 时禁用「确认接续」并显示后端原因，只有显式 `true` 且具备 CLI 会话 ID 才启用；显式续接启动失败不创建成功标签且可重试，历史重读失败保留原待核实记录，较早的迟到读取结果不能覆盖较新的历史结果。
-- Windows PTY 回归覆盖真实 `.cmd` 根进程经 `cmd.exe /D /C` 启动 PowerShell 后代：等待真实后代 PID 文件后检查后代仍在 Job 内，显式终止根 `cmd.exe` 后核对后代仍存活且仍在 Job 内，再关闭 Job 句柄核对后代退出；不再依赖 ConPTY/控制台让根进程立即退出。恢复门禁回归覆盖根 PID 已消失但 `process_tree_isolated=false` 时继续拒绝。该测试不使用模拟的 Job 成员身份。
+- `session_history` 后端回归覆盖合法根进程 PID/启动 token/隔离证明跨重开回读、只有 PID 或 token、只有隔离标志、零 PID、非法 token 元数据拒绝写入，以及旧记录不含新字段仍按默认值读取。续接门禁测试覆盖正常结束记录、同工具同 CLI 活跃会话、缺少恢复证据、Windows 下旧进程退出或 PID 复用才允许、旧进程仍存活时阻断；显式确认必须精确匹配最新未结束记录，旧记录、旧快照、空来源和已结束记录误确认均拒绝，失败不改写原记录。
+- 前端回归覆盖异常未结束记录在 `recoveryAllowed` 缺失或 `false` 时禁用「确认接续」并显示后端原因，只有显式 `true` 且具备 CLI 会话 ID 才启用；只有点击异常记录才传递源历史记录 ID，正常历史续接和更新自动恢复不传。显式续接启动失败不创建成功标签且可重试，历史重读失败保留原待核实记录，较早的迟到读取结果不能覆盖较新的历史结果；用户切换标签、切走项目或回启动页后，迟到的续接只登记标签，不抢焦点也不写回过期错误。
+- Windows PTY 回归覆盖真实 `.cmd` 根进程直接启动写入自身 PID 并睡眠的 PowerShell 后代，PID 先写临时文件再原子移入目标位置；并发排空 PTY 并响应光标/终端查询，将 Windows 关闭管道时的 BrokenPipe 视为 EOF。测试检查后代仍在 Job 内，显式终止根 `cmd.exe` 后核对后代仍存活且仍在 Job 内，再关闭 Job 句柄核对后代退出；超时只输出根是否退出、PID 文件/暂存文件是否存在的安全状态。恢复门禁回归覆盖根 PID 已消失但 `process_tree_isolated=false` 时继续拒绝。该测试不使用模拟的 Job 成员身份。
+- 更新恢复快照回归覆盖正常结束记录仍可补齐 `cliSessionId`，未结束记录和被同工具、同项目、同 CLI 会话较新异常覆盖的项会被过滤；过滤后快照为空时返回与落盘一致的 `None`。
 - Windows `Build packages` 的 `windows-codex-reference` 作业在现有 Codex 桌面输入和原生审批后运行 `--desktop-codex-recovery`。探针使用真实 Codex 0.180.0、隔离 `CODEX_HOME`/`HOME`/`USERPROFILE`、临时项目和本地 `/v1/responses` 回环；保持请求活跃至少 60 秒，并在保持循环及结束点持续断言 `recovery-disconnected` 与 `recovery-long-timeout` 不存在，确认模型连接未提前断开或超时，不只依赖 `codex.exe` 仍存活。随后只强制终止桌面根进程，核对旧 Codex 退出、连接断开、重启后「结果待核实」和确认前无自动启动或重发；点击「确认接续」后核对明确 `resume <id>` 且无 `--last`，再发送新引用并核对原上下文只出现一次。
 - 恢复探针在重启后、确认前核对 `Get-CodexChildCount` 为 0，防止未确认就自动启动 CLI；该检查只读进程树，不终止或复用按需 app-server PID。新引用实际等待 `recovery-after` 回执；fixture 要求 after 请求必须发生在 `codex-recovery-after-submit` 之后，任何第二次仅含 before 的请求即使点过确认也标记 `recovery-auto-retry`。
-- 该探针只使用本地回环和临时数据，不需要用户真实登录、真实账号或凭据，不代表真实在线模型或账号验收。本机未运行测试、构建、lint、格式或打包，完整验证交由本 PR 的 GitHub Actions；macOS 保持暂停。
+- Windows 安装态 Claude 会话隔离探针在最后一次 `session-a-after-close` 提交前记录隔离 `CLAUDE_CONFIG_DIR/projects` 下 `.jsonl` 元数据；提交成功后，只有同一文件长度实际增长或新增非空会话文件，且随后约 750 ms 无元数据变化才关窗。目录短时不可读、文件减少或回到基线继续等待，不读取正文、不输出路径；fixture 诊断只输出白名单会话标记的缺失、重复和意外计数，不放松上下文、审批、隔离和重启恢复断言。
+- 该探针只使用本地回环和临时数据，不需要用户真实登录、真实账号或凭据，不代表真实在线模型或账号验收。本机未运行测试、构建、lint、格式或打包，完整验证交由本 PR 的 GitHub Actions；旧 run `52620940329` 与 `52621945108` 仅作为失败证据，不代表本轮修复已通过，macOS 保持暂停。
 
 ## 2026-12-30 · 外部 Codex 活跃轮次显式中断（PR #227 已合入，PR 质量门 52611101577 通过）
 

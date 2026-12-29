@@ -505,7 +505,73 @@ function Clear-ReferenceNotice($window) {
   }
 }
 
-function Send-SessionProbe($desktop, $window, [string] $marker, [int] $sessionIndex = -1, [int] $sessionCount = 0) {
+function Get-ClaudeTranscriptMetadata([string] $root) {
+  if (-not (Test-Path -LiteralPath $root -PathType Container)) { return $null }
+  try {
+    $metadata = @{}
+    foreach ($file in @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter '*.jsonl' -ErrorAction Stop)) {
+      $metadata[$file.Name] = [pscustomobject]@{
+        Length = [long]$file.Length
+        WriteTicks = [long]$file.LastWriteTimeUtc.Ticks
+      }
+    }
+    return $metadata
+  } catch {
+    return $null
+  }
+}
+
+function Test-ClaudeTranscriptMetadataEqual($left, $right) {
+  if ($null -eq $left -or $null -eq $right -or $left.Count -ne $right.Count) { return $false }
+  foreach ($name in $left.Keys) {
+    if (-not $right.ContainsKey($name) -or
+        $left[$name].Length -ne $right[$name].Length -or
+        $left[$name].WriteTicks -ne $right[$name].WriteTicks) {
+      return $false
+    }
+  }
+  return $true
+}
+
+function Test-ClaudeTranscriptMetadataGrew($baseline, $current) {
+  if ($null -eq $baseline -or $null -eq $current) { return $false }
+  $grew = $false
+  foreach ($name in $baseline.Keys) {
+    if (-not $current.ContainsKey($name) -or
+        $current[$name].Length -lt $baseline[$name].Length) {
+      return $false
+    }
+    if ($current[$name].Length -gt $baseline[$name].Length) { $grew = $true }
+  }
+  foreach ($name in $current.Keys) {
+    if (-not $baseline.ContainsKey($name) -and $current[$name].Length -gt 0) {
+      $grew = $true
+    }
+  }
+  return $grew
+}
+
+function Wait-ClaudeTranscriptCommit([string] $root, $baseline, [int] $seconds = 20) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  $stableSince = $null
+  $last = $null
+  do {
+    $current = Get-ClaudeTranscriptMetadata $root
+    if (-not (Test-ClaudeTranscriptMetadataGrew $baseline $current)) {
+      $stableSince = $null
+      $last = $current
+    } elseif ($null -eq $stableSince -or -not (Test-ClaudeTranscriptMetadataEqual $last $current)) {
+      $last = $current
+      $stableSince = Get-Date
+    } elseif (((Get-Date) - $stableSince).TotalMilliseconds -ge 750) {
+      return
+    }
+    Start-Sleep -Milliseconds 100
+  } while ((Get-Date) -lt $deadline)
+  throw 'Claude transcript metadata did not grow and settle after the final session probe'
+}
+
+function Send-SessionProbe($desktop, $window, [string] $marker, [int] $sessionIndex = -1, [int] $sessionCount = 0, [switch] $WaitForClaudeTranscript) {
   if ($sessionIndex -ge 0) { [void] (Wait-SelectedSessionTab $window $sessionIndex $sessionCount) }
   Clear-ReferenceNotice $window
   $filename = "$marker.md"
@@ -518,6 +584,14 @@ function Send-SessionProbe($desktop, $window, [string] $marker, [int] $sessionIn
   Start-Sleep -Seconds 2
   if ($sessionIndex -ge 0) { Wait-SessionFocus $desktop $window $sessionIndex $sessionCount } else { Assert-TerminalFocus $desktop }
   Write-Output "Windows native session phase=$marker-focused"
+  $transcriptRoot = ''
+  $transcriptBaseline = @()
+  if ($WaitForClaudeTranscript) {
+    if (-not $env:CLAUDE_CONFIG_DIR) { throw 'Isolated Claude transcript root is not configured' }
+    $transcriptRoot = Join-Path $env:CLAUDE_CONFIG_DIR 'projects'
+    $transcriptBaseline = Get-ClaudeTranscriptMetadata $transcriptRoot
+    if ($null -eq $transcriptBaseline) { $transcriptBaseline = @{} }
+  }
   New-Item -ItemType File -Path (Join-Path $data "$marker-submit") | Out-Null
   if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) { throw 'AgentTerm lost foreground before session Enter' }
   [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
@@ -529,6 +603,7 @@ function Send-SessionProbe($desktop, $window, [string] $marker, [int] $sessionIn
     if ((Get-Date) -ge $deadline) { throw "Missing model receipt for $marker" }
     Start-Sleep -Milliseconds 250
   }
+  if ($transcriptRoot) { Wait-ClaudeTranscriptCommit $transcriptRoot $transcriptBaseline 20 }
 }
 
 function Wait-CodexMarker([string] $marker, [int] $seconds = 45) {
@@ -1109,7 +1184,7 @@ try {
   Invoke-Button (Wait-Button $window '确认结束' 30)
   [void] (Wait-SessionTabs $window 1)
   New-Item -ItemType File -Path (Join-Path $data 'session-b-closed') | Out-Null
-  Send-SessionProbe $desktop $window 'session-a-after-close' 0 1
+  Send-SessionProbe $desktop $window 'session-a-after-close' 0 1 -WaitForClaudeTranscript
   Write-Output 'Windows native Claude sessions stayed isolated across switch and close'
   Close-Desktop $desktop
 

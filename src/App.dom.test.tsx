@@ -831,6 +831,46 @@ describe("App interactions", () => {
     expect(screen.getByRole("button", { name: "展开全部（22）" })).toBeTruthy();
   });
 
+  it("binds abnormal confirmation to the exact source history record", async () => {
+    const { start } = mockLauncher(vi.fn(), []);
+    const cliSessionId = "01234567-89ab-4cde-8123-456789abcdef";
+    vi.spyOn(historyModule, "useSessionHistory").mockReturnValue({
+      records: [
+        {
+          id: "history-crashed",
+          toolId: "claude",
+          toolName: "Claude Code",
+          projectPath: "E:\\AgentTerm",
+          title: "长时任务待核实",
+          cliSessionId,
+          startedAtMs: 1000,
+          endedAtMs: null,
+          exitReason: null,
+          outputBytes: null,
+          recoveryAllowed: true,
+        },
+      ],
+      loading: false,
+      error: null,
+      reload: vi.fn(),
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "确认接续" }));
+
+    expect(start).toHaveBeenCalledWith(
+      { id: "project-1", name: "AgentTerm", path: "E:\\AgentTerm" },
+      expect.objectContaining({ id: "claude" }),
+      {
+        resume: true,
+        cliSessionId,
+        title: "长时任务待核实",
+        recoverySourceId: "history-crashed",
+      },
+    );
+  });
+
   it("renders agent tags on active sidebar links and workspace tabs", () => {
     mockLauncher(vi.fn(), [
       {

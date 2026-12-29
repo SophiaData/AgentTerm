@@ -769,33 +769,22 @@ impl SessionManager {
             .collect())
     }
 
-    fn recovery_source_id(
-        &self,
-        project_path: &str,
-        tool_id: &str,
-        cli_session_id: &str,
-    ) -> Result<Option<String>, String> {
-        let live = self.list_live()?;
-        let records = self.list_history()?;
-        Ok(records
-            .into_iter()
-            .find(|record| {
-                record.ended_at_ms.is_none()
-                    && record.tool_id == tool_id
-                    && record.project_path == project_path
-                    && record.cli_session_id.as_deref() == Some(cli_session_id)
-                    && session_recovery_gate(record, &live).0
-            })
-            .map(|record| record.id))
-    }
-
     fn reserve_start(
         &self,
         id: &str,
         tool_id: &str,
         project_path: &str,
         resume_id: Option<&str>,
+        recovery_source_id: Option<&str>,
     ) -> Result<SessionReservation, String> {
+        if let Some(source_id) = recovery_source_id
+            && source_id.trim().is_empty()
+        {
+            return Err("确认接续缺少准确的源历史记录标识".into());
+        }
+        if recovery_source_id.is_some() && resume_id.is_none() {
+            return Err("确认接续必须绑定明确的 CLI 会话".into());
+        }
         let mut pending = self
             .starting
             .lock()
@@ -806,39 +795,62 @@ impl SessionManager {
         {
             return Err("会话已存在，请换一个会话再启动".into());
         }
+        let mut confirmed_recovery_source = None;
         if let Some(cli_id) = resume_id {
+            if !is_valid_cli_session_id(tool_id, cli_id) {
+                return Err("无效的 CLI 会话恢复标识".into());
+            }
+            let live = self.list_live()?;
             if pending
                 .values()
                 .any(|other| other.as_deref() == Some(cli_id))
-                || self.list_live()?.iter().any(|session| {
+                || live.iter().any(|session| {
                     session.tool_id == tool_id && session.cli_session_id.as_deref() == Some(cli_id)
                 })
             {
                 return Err("此对话仍在运行，请切换至原会话".into());
             }
-            let live = self.list_live()?;
-            let known = self.list_history()?.into_iter().find(|record| {
-                record.tool_id == tool_id
-                    && record.project_path == project_path
-                    && record.cli_session_id.as_deref() == Some(cli_id)
-            });
-            match known {
-                Some(record) if session_recovery_gate(&record, &live).0 => {}
-                Some(record) => {
-                    return Err(session_recovery_gate(&record, &live)
-                        .1
-                        .unwrap_or("无法证明旧会话已退出，暂不允许接续")
-                        .into());
+            let records = self.list_history()?;
+            let matching = records
+                .iter()
+                .filter(|record| {
+                    record.tool_id == tool_id
+                        && record.project_path == project_path
+                        && record.cli_session_id.as_deref() == Some(cli_id)
+                })
+                .collect::<Vec<_>>();
+            let latest_unfinished = matching
+                .iter()
+                .copied()
+                .find(|record| record.ended_at_ms.is_none());
+            if let Some(record) = latest_unfinished {
+                if recovery_source_id != Some(record.id.as_str()) {
+                    let message = if recovery_source_id.is_none() {
+                        "该对话存在待核实记录，必须在对应历史记录中明确确认接续"
+                    } else {
+                        "确认接续来源与当前待核实记录不一致，请刷新历史后重试"
+                    };
+                    return Err(message.into());
                 }
-                None => {
-                    return Err("无法确认此项目的原对话，请核对历史记录或新开终端".into());
-                }
+            } else if recovery_source_id.is_some() {
+                return Err("该历史记录当前不需要确认接续，请刷新历史后重试".into());
+            }
+            let Some(record) = latest_unfinished.or_else(|| matching.first().copied()) else {
+                return Err("无法确认此项目的原对话，请核对历史记录或新开终端".into());
+            };
+            let (allowed, reason) = session_recovery_gate(record, &live);
+            if !allowed {
+                return Err(reason.unwrap_or("无法证明旧会话已退出，暂不允许接续").into());
+            }
+            if latest_unfinished.is_some() {
+                confirmed_recovery_source = Some(record.id.clone());
             }
         }
         pending.insert(id.to_owned(), resume_id.map(str::to_owned));
         Ok(SessionReservation {
             pending: Arc::clone(&self.starting),
             id: id.to_owned(),
+            recovery_source_id: confirmed_recovery_source,
         })
     }
 
@@ -1820,6 +1832,7 @@ pub fn start_session(
     worktree_id: Option<String>,
     resume: Option<bool>,
     cli_session_id: Option<String>,
+    recovery_source_id: Option<String>,
     title: Option<String>,
 ) -> Result<SessionInfo, String> {
     projects.with_registered_project(&project_path, |project_dir, project_path| {
@@ -1830,27 +1843,21 @@ pub fn start_session(
             .unwrap_or(project_dir);
         // Reserve only after project authorization; unregistered paths must not
         // receive an MCP token or mutate the shared Agy configuration.
-        let reservation = Arc::new(state.reserve_start(
+        let resume = resume.unwrap_or(false);
+        let resume_cli_session_id = resume.then_some(cli_session_id.as_deref()).flatten();
+        let reservation = state.reserve_start(
             &session_id,
             &tool_id,
             &launch_dir.to_string_lossy(),
-            cli_session_id.as_deref(),
-        )?);
-        let recovery_source_id = match (resume.unwrap_or(false), cli_session_id.as_deref()) {
-            (true, Some(cli_id)) => {
-                state.recovery_source_id(&launch_dir.to_string_lossy(), &tool_id, cli_id)?
-            }
-            _ => None,
-        };
+            resume_cli_session_id,
+            recovery_source_id.as_deref(),
+        )?;
+        let confirmed_recovery_source_id = reservation.recovery_source_id.clone();
+        let reservation = Arc::new(reservation);
         let bridge = schedule_mcp.issue_session(&session_id, &project_path, &tool_id, None)?;
         let tool_env = bridge.environment();
         let (resolved_cli_id, tool_args) = match bridge.command_args(&tool_id).and_then(|args| {
-            build_tool_launch_args(
-                &tool_id,
-                args,
-                cli_session_id.as_deref(),
-                resume.unwrap_or(false),
-            )
+            build_tool_launch_args(&tool_id, args, cli_session_id.as_deref(), resume)
         }) {
             Ok(result) => result,
             Err(error) => {
@@ -1876,8 +1883,8 @@ pub fn start_session(
             Arc::clone(&reservation),
         ) {
             Ok(info) => {
-                if let Some(source_id) = recovery_source_id {
-                    state.record_end(&source_id, Some("已确认续接".into()), None);
+                if let Some(source_id) = confirmed_recovery_source_id {
+                    state.record_end(&source_id, Some("已确认接续，原结果待核实".into()), None);
                 }
                 if let Err(error) = crate::daemon_client::register_live_session(
                     &info.id,
@@ -2045,13 +2052,13 @@ mod tests {
     fn session_id_is_reserved_until_the_owner_releases_it() {
         let manager = SessionManager::default();
         let reservation = manager
-            .reserve_start("reserved", "codex", "", None)
+            .reserve_start("reserved", "codex", "", None, None)
             .unwrap();
         let contender = manager.clone();
         assert!(
             std::thread::spawn(move || {
                 contender
-                    .reserve_start("reserved", "codex", "", None)
+                    .reserve_start("reserved", "codex", "", None, None)
                     .is_err()
             })
             .join()
@@ -2059,11 +2066,15 @@ mod tests {
         );
         assert!(
             manager
-                .reserve_start("different", "codex", "", None)
+                .reserve_start("different", "codex", "", None, None)
                 .is_ok()
         );
         drop(reservation);
-        assert!(manager.reserve_start("reserved", "codex", "", None).is_ok());
+        assert!(
+            manager
+                .reserve_start("reserved", "codex", "", None, None)
+                .is_ok()
+        );
     }
 
     /// A child whose `kill` can be made to fail, for exercising the stop failure
@@ -3907,8 +3918,9 @@ mod tests {
             output_bytes: None,
             ..Default::default()
         });
-        let start =
-            |id: &str, path: &str| manager.reserve_start(id, "dsh", path, Some("sess_original"));
+        let start = |id: &str, path: &str| {
+            manager.reserve_start(id, "dsh", path, Some("sess_original"), None)
+        };
         assert!(start("other", "other-project").is_err());
         let first = start("first", &project).unwrap();
         assert!(start("second", &project).is_err());
@@ -3935,7 +3947,13 @@ mod tests {
 
         let before = manager.list_history().unwrap();
         let error = manager
-            .reserve_start("retry", "codex", &project, Some("sess_original"))
+            .reserve_start(
+                "retry",
+                "codex",
+                &project,
+                Some("sess_original"),
+                Some("crashed"),
+            )
             .err()
             .expect("pending record without recovery proof must be blocked");
         assert!(!error.is_empty());
@@ -3946,11 +3964,124 @@ mod tests {
         assert_eq!(after[0].id, "crashed");
         assert_eq!(after[0].ended_at_ms, None);
         assert_eq!(after[0].exit_reason, None);
+    }
+
+    #[test]
+    fn confirmation_must_match_the_latest_unfinished_record_exactly() {
+        let manager = SessionManager::default();
+        manager
+            .configure_history(history_store("exact-recovery-source"))
+            .unwrap();
+        let project = history_project();
+        let cli_id = "sess_original";
+        manager.record_start(super::SessionRecord {
+            id: "old-ended".into(),
+            tool_id: "codex".into(),
+            tool_name: "Codex".into(),
+            project_path: project.clone(),
+            cli_session_id: Some(cli_id.into()),
+            started_at_ms: 1,
+            ended_at_ms: Some(2),
+            ..Default::default()
+        });
+        manager.record_start(super::SessionRecord {
+            id: "latest-pending".into(),
+            tool_id: "codex".into(),
+            tool_name: "Codex".into(),
+            project_path: project.clone(),
+            cli_session_id: Some(cli_id.into()),
+            started_at_ms: 3,
+            ..Default::default()
+        });
+
+        let before = manager.list_history().unwrap();
+        for (label, source_id, expected) in [
+            ("missing", None, "待核实"),
+            ("old", Some("old-ended"), "不一致"),
+            ("empty", Some("   "), "准确的源历史记录标识"),
+        ] {
+            let error = manager
+                .reserve_start(
+                    &format!("retry-{label}"),
+                    "codex",
+                    &project,
+                    Some(cli_id),
+                    source_id,
+                )
+                .err()
+                .expect("unconfirmed recovery must be blocked");
+            assert!(error.contains(expected), "got: {error}");
+        }
+        assert_eq!(manager.list_history().unwrap(), before);
+
+        let ended = SessionManager::default();
+        ended
+            .configure_history(history_store("ended-source"))
+            .unwrap();
+        ended.record_start(super::SessionRecord {
+            id: "normal-ended".into(),
+            tool_id: "codex".into(),
+            tool_name: "Codex".into(),
+            project_path: project.clone(),
+            cli_session_id: Some(cli_id.into()),
+            started_at_ms: 1,
+            ended_at_ms: Some(2),
+            ..Default::default()
+        });
+        let error = ended
+            .reserve_start(
+                "retry-normal",
+                "codex",
+                &project,
+                Some(cli_id),
+                Some("normal-ended"),
+            )
+            .err()
+            .expect("confirmed recovery should reject a normal ended record");
+        assert!(error.contains("不需要确认接续"), "got: {error}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn confirmed_recovery_marks_only_the_confirmed_history_after_start_success() {
+        let manager = SessionManager::default();
+        manager
+            .configure_history(history_store("confirmed-recovery"))
+            .unwrap();
+        let project = history_project();
+        let cli_id = "sess_original";
+        manager.record_start(super::SessionRecord {
+            id: "crashed".into(),
+            tool_id: "codex".into(),
+            tool_name: "Codex".into(),
+            project_path: project.clone(),
+            cli_session_id: Some(cli_id.into()),
+            root_process_id: Some(u32::MAX - 1),
+            root_process_start_token: Some("1".into()),
+            process_tree_isolated: true,
+            started_at_ms: 1,
+            ..Default::default()
+        });
+
+        let first = manager
+            .reserve_start("retry-first", "codex", &project, Some(cli_id), Some("crashed"))
+            .unwrap();
+        assert_eq!(first.recovery_source_id.as_deref(), Some("crashed"));
+        drop(first);
+        let still_pending = manager.list_history().unwrap();
+        assert_eq!(still_pending[0].ended_at_ms, None);
+
+        let reservation = manager
+            .reserve_start("retry-second", "codex", &project, Some(cli_id), Some("crashed"))
+            .unwrap();
+        let source_id = reservation.recovery_source_id.clone().unwrap();
+        drop(reservation);
+        manager.record_end(&source_id, Some("已确认接续，原结果待核实".into()), None);
+        let confirmed = manager.list_history().unwrap();
+        assert!(confirmed[0].ended_at_ms.is_some());
         assert_eq!(
-            manager
-                .recovery_source_id(&project, "codex", "sess_original")
-                .unwrap(),
-            None
+            confirmed[0].exit_reason.as_deref(),
+            Some("已确认接续，原结果待核实")
         );
     }
 

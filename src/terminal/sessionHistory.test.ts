@@ -58,6 +58,22 @@ describe("session history helpers", () => {
         }),
       ),
     ).toBe("已结束 · 已停止");
+    expect(
+      historyStatusText(
+        makeRecord({
+          endedAtMs: 1_763_650_100_000,
+          exitReason: "已确认接续",
+        }),
+      ),
+    ).toBe("已确认接续 · 原结果仍待核实");
+    expect(
+      historyStatusText(
+        makeRecord({
+          endedAtMs: 1_763_650_100_000,
+          exitReason: "已确认接续，原结果待核实",
+        }),
+      ),
+    ).toBe("已确认接续 · 原结果仍待核实");
   });
 
   it("filters out live sessions and limits displayed recent entries", () => {

@@ -370,6 +370,9 @@ function DesktopApp() {
             resume: true,
             cliSessionId: record.cliSessionId ?? undefined,
             title: record.title ?? undefined,
+            ...(record.endedAtMs === null
+              ? { recoverySourceId: record.id }
+              : {}),
           }
         : undefined,
     );

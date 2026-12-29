@@ -313,7 +313,7 @@ SessionWorkspace始终在同一父节点按sessionId挂载全部SessionPanel，�
 
 Windows 手动 PTY 启动通过仓库内最小修补的 `portable-pty` 路径创建挂起根进程，在 `AssignProcessToJobObject`、`IsProcessInJob` 与 Job 活动进程计数均证实后恢复主线程；Job 仅设置 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`，不开放 breakaway，因此 `cmd.exe`/`.cmd` 在根进程恢复前派生出的后代继承同一 Job。会话移除或桌面进程退出时关闭最后一个 Job 句柄，由内核终止同 Job 的全部后代，不只依赖根 PID 存活检查。Job 创建、绑定、核验或恢复任一步失败时不写 `process_tree_isolated`，并回退普通启动供重启后拒绝异常续接。
 
-`session_history` 为每条历史记录返回后端计算的 `recoveryAllowed` 与 `recoveryReason`。正常结束记录沿用明确 `cliSessionId` 续接；异常未结束记录必须同时满足合法 CLI 会话 ID、无同工具同 CLI 的活跃会话、Windows Kill-on-Close Job 隔离证明、旧根进程 PID/启动 token 可核实为 `Exited` 或 `Reused`，才允许用户点击「确认接续」。非 Windows 无法证明旧进程退出时继续阻断，前端在字段缺失时也按拒绝处理；`reserve_start` 与启动入口会再次核验同一门禁。启动失败保留原「结果待核实」记录，只有显式续接成功启动新 PTY 后才把原记录写为「已确认续接」。强制终止后不自动续接或自动重发原请求。该机制独立于 `task_ledger` 与 `task_document`，不占用单主任务槽，也不接管外部终端。
+`session_history` 为每条历史记录返回后端计算的 `recoveryAllowed` 与 `recoveryReason`。正常结束记录沿用明确 `cliSessionId` 续接；异常未结束记录必须同时满足合法 CLI 会话 ID、无同工具同 CLI 的活跃会话、Windows Kill-on-Close Job 隔离证明、旧根进程 PID/启动 token 可核实为 `Exited` 或 `Reused`，才允许用户点击「确认接续」。只有点击异常记录时前端才把源历史记录 ID 传给 `start_session`；`reserve_start` 在同一次预留内读取最新匹配历史，只要存在同工具、同项目、同 CLI 会话的未结束记录，就必须与该来源 ID 完全一致，拒绝旧记录、旧快照、空 ID 和已结束记录的误确认。正常结束历史与更新自动恢复不传该 ID，并在历史读取或门禁失败时继续阻断。更新恢复快照会过滤未结束记录及被同一对话较新异常覆盖的项。启动入口复用该次预留已经解析的来源 ID，不再次读取历史查找不同记录；启动失败保留原「结果待核实」记录，只有显式续接成功启动新 PTY 后才把原记录写为「已确认接续，原结果待核实」，这不代表任务成功。强制终止后不自动续接或自动重发原请求。该机制独立于 `task_ledger` 与 `task_document`，不占用单主任务槽，也不接管外部终端。
 
 ### Windows Codex 启动与终端乱码修复（2026-11-21）
 

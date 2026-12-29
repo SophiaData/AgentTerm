@@ -527,6 +527,7 @@ pub(super) fn wait_for_drain(
 pub(super) struct SessionReservation {
     pub(super) pending: Arc<Mutex<HashMap<String, Option<String>>>>,
     pub(super) id: String,
+    pub(super) recovery_source_id: Option<String>,
 }
 
 impl Drop for SessionReservation {
@@ -540,7 +541,7 @@ impl Drop for SessionReservation {
 #[cfg(all(test, windows))]
 mod windows_job_tests {
     use super::*;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -571,6 +572,45 @@ mod windows_job_tests {
         }
     }
 
+    fn drain_pty_process(
+        mut reader: Box<dyn Read + Send>,
+        mut writer: Box<dyn std::io::Write + Send>,
+    ) -> Result<(), String> {
+        let mut data = [0; 8192];
+        let mut decoder = Utf8Stream::default();
+        let mut terminal = String::new();
+        loop {
+            let read = match reader.read(&mut data) {
+                Ok(read) => read,
+                Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => return Ok(()),
+                Err(error) => return Err(format!("PTY reader failed: {error}")),
+            };
+            if read == 0 {
+                return Ok(());
+            }
+            terminal.push_str(&decoder.push(&data[..read]));
+            let mut answered = false;
+            for (query, response) in [
+                ("\x1b[6n", "\x1b[1;1R"),
+                ("\x1b[c", "\x1b[?1;2c"),
+                ("\x1b[>c", "\x1b[>0;0;0c"),
+            ] {
+                while let Some(index) = terminal.find(query) {
+                    terminal.replace_range(index..index + query.len(), "");
+                    writer
+                        .write_all(response.as_bytes())
+                        .map_err(|error| format!("PTY query response failed: {error}"))?;
+                    answered = true;
+                }
+            }
+            if answered {
+                writer
+                    .flush()
+                    .map_err(|error| format!("PTY query flush failed: {error}"))?;
+            }
+        }
+    }
+
     #[test]
     fn windows_cmd_descendant_stays_in_job_and_dies_when_job_closes() {
         let root = std::env::temp_dir().join(format!(
@@ -580,27 +620,26 @@ mod windows_job_tests {
         ));
         std::fs::create_dir_all(&root).unwrap();
         let pid_file = root.join("descendant.pid");
+        let staged_pid_file = root.join("descendant.pid.tmp");
         let helper = root.join("helper.ps1");
         std::fs::write(
             &helper,
             concat!(
-                "$psi = New-Object System.Diagnostics.ProcessStartInfo\n",
-                "$psi.FileName = 'powershell.exe'\n",
-                "$psi.Arguments = '-NoProfile -Command \"Start-Sleep -Seconds 30\"'\n",
-                "$psi.UseShellExecute = $false\n",
-                "$child = [System.Diagnostics.Process]::Start($psi)\n",
-                "Set-Content -LiteralPath $env:AGENTTERM_PTY_TEST_PIDFILE ",
-                "-Value $child.Id -Encoding ascii\n",
+                "$stage = $env:AGENTTERM_PTY_TEST_PIDFILE + '.tmp'\n",
+                "[System.IO.File]::WriteAllText($stage, [string]$PID, ",
+                "[System.Text.Encoding]::ASCII)\n",
+                "[System.IO.File]::Move($stage, $env:AGENTTERM_PTY_TEST_PIDFILE)\n",
+                "Start-Sleep -Seconds 30\n",
             ),
         )
         .unwrap();
         let wrapper = root.join("start-cli.cmd");
         std::fs::write(
             &wrapper,
-            "@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%~dp0helper.ps1\"\r\nexit /b %ERRORLEVEL%\r\n",
+            "@echo off\r\npowershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%~dp0helper.ps1\"\r\nexit /b %ERRORLEVEL%\r\n",
         )
         .unwrap();
-        let mut pty = spawn_pty(
+        let pty = spawn_pty(
             &wrapper,
             &root,
             24,
@@ -612,27 +651,45 @@ mod windows_job_tests {
             )],
         )
         .unwrap();
-        let job = pty.job.as_ref().expect("Windows Job must exist");
-        wait_until("descendant pid file", Duration::from_secs(20), || {
-            pid_file.is_file()
-        });
-        let descendant_pid = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse::<u32>()
-            .unwrap();
-        assert!(descendant_pid > 0);
+        let SpawnedPty {
+            master,
+            mut child,
+            writer,
+            reader,
+            job,
+        } = pty;
+        let job = job.expect("Windows Job must exist");
+        let drain = std::thread::spawn(move || drain_pty_process(reader, writer));
+        let pid_deadline = Instant::now() + Duration::from_secs(20);
+        let descendant_pid = loop {
+            if let Ok(text) = std::fs::read_to_string(&pid_file)
+                && let Ok(pid) = text.trim().parse::<u32>()
+                && pid > 0
+            {
+                break pid;
+            }
+            if Instant::now() >= pid_deadline {
+                let root_exited = child.try_wait().ok().flatten().is_some();
+                panic!(
+                    "timed out waiting for descendant pid file; rootExited={root_exited}, \
+                     pidFilePresent={}, stagedPidPresent={}",
+                    pid_file.is_file(),
+                    staged_pid_file.is_file(),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
         assert!(
             job.contains_process(descendant_pid),
             "cmd.exe descendant escaped the Kill-on-Close Job"
         );
         assert!(process_is_alive(descendant_pid));
 
-        if pty.child.try_wait().unwrap().is_none() {
-            pty.child.kill().unwrap();
+        if child.try_wait().unwrap().is_none() {
+            child.kill().unwrap();
         }
         wait_until("root cmd.exe exit", Duration::from_secs(10), || {
-            pty.child.try_wait().unwrap().is_some()
+            child.try_wait().unwrap().is_some()
         });
         assert!(
             job.contains_process(descendant_pid),
@@ -643,12 +700,26 @@ mod windows_job_tests {
             "descendant died when only the root cmd.exe exited"
         );
 
-        drop(pty.job.take());
+        drop(job);
         wait_until(
             "Job close to terminate descendant",
             Duration::from_secs(10),
             || !process_is_alive(descendant_pid),
         );
+        drop(master);
+        let drain_deadline = Instant::now() + Duration::from_secs(3);
+        while !drain.is_finished() && Instant::now() < drain_deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            drain.is_finished(),
+            "PTY reader did not finish after Job close"
+        );
+        drain
+            .join()
+            .map_err(|_| "PTY reader panicked".to_string())
+            .and_then(|result| result)
+            .unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
 }
