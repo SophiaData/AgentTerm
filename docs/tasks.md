@@ -83,7 +83,7 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 
 ## 当前状态与下一项
 
-截至 2026-12-29，任务 1–32 的代码切片均已拆分为独立 PR，已合入的 Windows 质量门、
+截至 2026-12-29，任务 1–35 的代码切片均已拆分为独立 PR，已合入的 Windows 质量门、
 桌面打包和安装态回环验收证据已登记。任务 31 的资源采样和 data workbench 安装态
 检查由 PR #208 完成并合入 `main`（`20e7e5e`）。
 
@@ -131,6 +131,6 @@ Windows/macOS 签名与 macOS 公证，以及正式安装验收。macOS 测试�
 30. **受管运行恢复界面**。[PR #207](https://github.com/SophiaData/AgentTerm/pull/207) 已合入 main（696a37d），[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52424095429) 通过。暂停或中断运行仍有租约时禁用恢复，版本拒绝在原运行行内显示。
 31. **Windows 安装态运行中资源采样**。对应 [PR #208](https://github.com/SophiaData/AgentTerm/pull/208)，已合入 main（20e7e5e）。[Project quality](https://github.com/SophiaData/AgentTerm/actions/runs/52425947061) 与 [Build packages](https://github.com/SophiaData/AgentTerm/actions/runs/52425946146) 通过，覆盖桌面、WebView2、Claude CLI、daemon 的空闲与请求中资源采样、日志增长、Windows NSIS、npm 包和 data workbench 安装态。macOS 仍暂停。详见[交接记录](handoffs/task-windows-active-resources-20261229.md)。
 32. **Windows 安装态最小窗口验收**。PR #210 已合入主线，PR #211 的 Build packages run 52443281721 通过桌面启动、双会话文件引用、最小窗口、移动 HTTPS、npm 包和 data workbench 安装态验收。
-33. **Windows x64 npm 发包**。PR #211–#213 已合入主线，Build packages 已通过 Windows 与 data workbench 验收。发布步骤仍因 npm 账户未配置 trusted publisher 而返回 ENEEDAUTH，agentterm@0.2.0-rc.22 尚未进入 registry。
+33. **Windows x64 npm 发包**。PR #211–#213 已合入主线，Build packages 已通过 Windows 与 data workbench 验收。发布步骤返回 ENEEDAUTH，仍需 npm 维护者核实可信发布授权，agentterm@0.2.0-rc.22 尚未进入 registry。
 34. **受管 CLI 诊断日志上限**。PR #214 已合入主线（4f2e2be），Coder 与 Reviewer 的 stderr 由 daemon 有界排空，诊断文件限制在 DIAGNOSTIC_LIMIT 并保留尾部，quality run 52454132917 全绿。
 35. **Reviewer 输出日志上限**。PR #215 已合入主线（88a69b6），非结构化 Reviewer stdout 文件由 daemon 有界排空，限制在 REVIEW_OUTPUT_LIMIT 并保留尾部，quality run 52456390160 全绿。
