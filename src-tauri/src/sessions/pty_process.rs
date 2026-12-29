@@ -632,9 +632,11 @@ mod windows_job_tests {
         assert!(process_is_alive(descendant_pid));
 
         drop(pty.job.take());
-        wait_until("Job close to terminate descendant", Duration::from_secs(10), || {
-            !process_is_alive(descendant_pid)
-        });
+        wait_until(
+            "Job close to terminate descendant",
+            Duration::from_secs(10),
+            || !process_is_alive(descendant_pid),
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

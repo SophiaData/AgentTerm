@@ -881,11 +881,21 @@ try {
       Start-Sleep -Milliseconds 250
     }
     $longStarted = Get-Date
+    $recoveryDisconnected = Join-Path $data 'recovery-disconnected'
+    $recoveryLongTimeout = Join-Path $data 'recovery-long-timeout'
     while (((Get-Date) - $longStarted).TotalSeconds -lt 60) {
+      if ((Test-Path -LiteralPath $recoveryDisconnected) -or
+          (Test-Path -LiteralPath $recoveryLongTimeout)) {
+        throw 'The long-running model connection ended before forced termination'
+      }
       if ((Get-CodexChildCount $desktop) -lt 1) {
         throw 'Codex was marked complete during a long-running request'
       }
       Start-Sleep -Milliseconds 250
+    }
+    if ((Test-Path -LiteralPath $recoveryDisconnected) -or
+        (Test-Path -LiteralPath $recoveryLongTimeout)) {
+      throw 'The long-running model connection ended before forced termination'
     }
     Write-Output 'Codex desktop phase=long-running-still-active'
     $oldCodexIds = @(Get-CodexChildIds $desktop)

@@ -5,7 +5,7 @@
 - `session_history` 后端回归覆盖合法根进程 PID/启动 token/隔离证明跨重开回读、只有 PID 或 token、只有隔离标志、零 PID、非法 token 元数据拒绝写入，以及旧记录不含新字段仍按默认值读取。续接门禁测试覆盖正常结束记录、同工具同 CLI 活跃会话、缺少恢复证据、Windows 下旧进程退出或 PID 复用才允许、旧进程仍存活时阻断，以及被拒绝的续接不会改写原「结果待核实」记录。
 - 前端回归覆盖异常未结束记录在 `recoveryAllowed` 缺失或 `false` 时禁用「确认接续」并显示后端原因，只有显式 `true` 且具备 CLI 会话 ID 才启用；显式续接启动失败不创建成功标签且可重试，历史重读失败保留原待核实记录，较早的迟到读取结果不能覆盖较新的历史结果。
 - Windows PTY 回归覆盖真实 `cmd.exe`/`.cmd` 根进程启动 PowerShell 后代：根进程退出后检查后代仍在 Job 内，显式关闭 Job 句柄后核对后代退出；恢复门禁回归覆盖根 PID 已消失但 `process_tree_isolated=false` 时继续拒绝。该测试不使用模拟的 Job 成员身份。
-- Windows `Build packages` 的 `windows-codex-reference` 作业在现有 Codex 桌面输入和原生审批后运行 `--desktop-codex-recovery`。探针使用真实 Codex 0.180.0、隔离 `CODEX_HOME`/`HOME`/`USERPROFILE`、临时项目和本地 `/v1/responses` 回环；保持请求活跃至少 60 秒后只强制终止桌面根进程，核对旧 Codex 退出、连接断开、重启后「结果待核实」和确认前无自动重发；点击「确认接续」后核对明确 `resume <id>` 且无 `--last`，再发送新引用并核对原上下文只出现一次。
+- Windows `Build packages` 的 `windows-codex-reference` 作业在现有 Codex 桌面输入和原生审批后运行 `--desktop-codex-recovery`。探针使用真实 Codex 0.180.0、隔离 `CODEX_HOME`/`HOME`/`USERPROFILE`、临时项目和本地 `/v1/responses` 回环；保持请求活跃至少 60 秒，并在保持循环及结束点持续断言 `recovery-disconnected` 与 `recovery-long-timeout` 不存在，确认模型连接未提前断开或超时，不只依赖 `codex.exe` 仍存活。随后只强制终止桌面根进程，核对旧 Codex 退出、连接断开、重启后「结果待核实」和确认前无自动重发；点击「确认接续」后核对明确 `resume <id>` 且无 `--last`，再发送新引用并核对原上下文只出现一次。
 - 该探针只使用本地回环和临时数据，不需要用户真实登录、真实账号或凭据，不代表真实在线模型或账号验收。本机未运行测试、构建、lint、格式或打包，完整验证交由本 PR 的 GitHub Actions；macOS 保持暂停。
 
 ## 2026-12-30 · 外部 Codex 活跃轮次显式中断（PR #227 已合入，PR 质量门 52611101577 通过）
