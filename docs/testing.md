@@ -1,5 +1,11 @@
 # Testing policy
 
+## 2026-12-29 · 结构化复核事件完整性
+
+- 新增 Codex 和 Claude 结构化复核回归，覆盖批准前后的损坏事件、失败事件、异常终止标记及正常回执。测试交由 GitHub Actions 执行。
+- [运行 52467444994](https://github.com/SophiaData/AgentTerm/actions/runs/52467444994) 的 Windows 输出完整性回归和双 Worktree SHA 交付通过，PR #217 已合入主线（3db15e8）。
+- macOS 云端质量门已恢复，[主线运行 52468443771](https://github.com/SophiaData/AgentTerm/actions/runs/52468443771) 当前待取得完整结论。
+
 ## 2026-12-29 · 复核输出完整性
 
 - 进程层回归覆盖恰好达到上限、超限后排空、无效 UTF-8，以及读到完整 JSON 后仍发生读取错误。工作流回归确认超限结果末尾包含 APPROVE 时，任务仍在一次返工后以 INVALID_REVIEW_DECISION 暂停。

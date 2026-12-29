@@ -154,13 +154,25 @@ fn consume_event(
     invalid: &mut bool,
 ) {
     let Ok(event) = serde_json::from_slice::<Value>(line) else {
-        if !line.iter().all(u8::is_ascii_whitespace) && output.category == Some("CLI_NONZERO_EXIT")
-        {
-            output.category = Some(classify_cli_error(&String::from_utf8_lossy(line)));
+        if !line.iter().all(u8::is_ascii_whitespace) {
+            if reviewer {
+                // A corrupted event may contain a later review decision.
+                *invalid = true;
+            }
+            if output.category == Some("CLI_NONZERO_EXIT") {
+                output.category = Some(classify_cli_error(&String::from_utf8_lossy(line)));
+            }
         }
         return;
     };
     let event_type = event["type"].as_str();
+    if reviewer
+        && (event_type.is_none()
+            || *completed
+            || matches!(event_type, Some("error" | "turn.failed")))
+    {
+        *invalid = true;
+    }
     if matches!(event_type, Some("error" | "turn.failed"))
         && output.category == Some("CLI_NONZERO_EXIT")
     {
@@ -190,7 +202,7 @@ fn consume_event(
     *completed = true;
     output.usage = parse_usage(cli, &event);
     if reviewer && cli == ManagedCli::Claude {
-        *last_review = if event["is_error"] == true {
+        *last_review = if event["is_error"].as_bool() != Some(false) {
             None
         } else {
             event["result"]
@@ -288,6 +300,73 @@ mod tests {
             })
         );
     }
+    #[test]
+    fn structured_review_requires_an_intact_event_stream() {
+        let approved = serde_json::json!({
+            "type": "item.completed",
+            "item": {
+                "type": "agent_message",
+                "text": r#"{"decision":"APPROVE","summary":"verified"}"#
+            }
+        });
+        let completed = r#"{"type":"turn.completed","usage":{"input_tokens":20,"output_tokens":7}}"#;
+        for bad in [
+            "{",
+            "null",
+            "{}",
+            r#"{"type":"turn.failed"}"#,
+            r#"{"type":"error"}"#,
+        ] {
+            for stream in [
+                format!("{bad}\n{approved}\n{completed}"),
+                format!("{approved}\n{bad}\n{completed}"),
+                format!("{approved}\n{completed}\n{bad}"),
+            ] {
+                let output = collect_output(stream.as_bytes(), Some(ManagedCli::Codex), true);
+                assert!(output.review.is_none());
+                assert!(output.usage.is_none());
+            }
+        }
+        let stream = format!("{approved}\n{completed}\n{approved}");
+        assert!(
+            collect_output(stream.as_bytes(), Some(ManagedCli::Codex), true)
+                .review
+                .is_none()
+        );
+        let stream = format!("{approved}\n\n{completed}\n");
+        let output = collect_output(stream.as_bytes(), Some(ManagedCli::Codex), true);
+        assert_eq!(output.review.unwrap().0, ReviewDecision::Approve);
+    }
+
+    #[test]
+    fn claude_reviewer_requires_a_successful_intact_result() {
+        let mut result = serde_json::json!({
+            "type": "result",
+            "is_error": false,
+            "result": r#"{"decision":"APPROVE","summary":"verified"}"#,
+            "usage": {"input_tokens": 3, "output_tokens": 5}
+        });
+        let successful = result.to_string();
+        result["is_error"] = true.into();
+        let failed = result.to_string();
+        result.as_object_mut().unwrap().remove("is_error");
+        let missing_status = result.to_string();
+        for stream in [
+            format!("{successful}\n{{"),
+            format!("{{\n{successful}"),
+            failed,
+            missing_status,
+        ] {
+            assert!(
+                collect_output(stream.as_bytes(), Some(ManagedCli::Claude), true)
+                    .review
+                    .is_none()
+            );
+        }
+        let output = collect_output(successful.as_bytes(), Some(ManagedCli::Claude), true);
+        assert_eq!(output.review.unwrap().0, ReviewDecision::Approve);
+    }
+
     #[test]
     fn malformed_or_duplicate_receipts_remain_unknown() {
         for line in [

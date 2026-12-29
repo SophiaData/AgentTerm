@@ -8,7 +8,7 @@ AgentTerm 是一个本地优先的桌面 Agent 会话工作台。它把 Claude C
 仍是构建预览，当前发布页未提供经过同等强度真机验收的 macOS 安装包。安装包未签名或公证，
 Windows 首次运行时可能出现 SmartScreen 提示。
 截至 2026-12-29，Windows NSIS 安装态的桌面启动、daemon、移动资源、数据工作台、
-真实 CLI 回环、会话恢复和运行中资源采样已由 GitHub Actions 验证。macOS 验证按当前项目安排暂停。
+真实 CLI 回环、会话恢复和运行中资源采样已由 GitHub Actions 验证。macOS 云端质量门已恢复，当前候选仍待验证。
 
 [下载最新测试版](https://github.com/SophiaData/AgentTerm/releases) ·
 [查看当前开发状态](docs/tasks.md) ·
@@ -52,7 +52,7 @@ agentterm
 npm 包内置桌面程序、daemon 和移动页面资源。当前发布版本可在 [npm](https://www.npmjs.com/package/agentterm) 查看。
 
 macOS 预览包要求 Apple Silicon；当前测试版不提供 Intel Mac 包。
-当前发布页的可下载安装资产为 Windows x64。macOS 测试按项目安排暂停。
+当前发布页的可下载安装资产为 Windows x64。macOS 候选正在恢复云端验收。
 
 ![AgentTerm 项目文件浏览](docs/images/agentterm-files.png)
 
@@ -85,7 +85,7 @@ agentterm workflow snapshot \
 1. 添加本地项目后，在工作区打开 Claude Code、Codex 或 Agy 会话。会话、项目和文件预览在同一窗口管理，应用只使用各 CLI 已有的本机登录状态。
 2. 通过任务面板导入或创建任务，先查看来源身份、项目绑定、计划和当前运行证据。需要继续暂停或中断的运行时，只有在 Worktree 版本、分支和租约核对通过后才显示恢复入口。
 3. 只读数据任务会保留原作业号、查询摘要和文件产物。待核实结果可以按原作业号续查，建模任务生成设计、字段清单、调度和 DDL/DML 草稿，生产写入仍需人工在目标系统中完成。
-4. 看板中的分配、依赖、审批、移动回执、Git 变更和知识候选都按任务版本保存。受管代码交付要求复核结果完整，超限或读取中断会进入返工。高风险操作需要人工确认，任务完成后才释放占用。
+4. 看板中的分配、依赖、审批、移动回执、Git 变更和知识候选都按任务版本保存。受管代码交付要求复核结果完整，超限、读取中断或结构化事件损坏会进入返工。高风险操作需要人工确认，任务完成后才释放占用。
 
 ## 本地开发
 
@@ -104,7 +104,7 @@ pnpm check
 ```
 
 完整测试和打包优先由 GitHub Actions 执行；当前 Windows 质量门、桌面打包和安装态
-验收使用独立 job，macOS 工作流按项目安排暂停。项目结构、存储边界和原生验收
+验收使用独立 job，macOS 质量门已恢复。项目结构、存储边界和原生验收
 记录按问题从 [项目索引](PROJECT_INDEX.md) 定位。上述命令是使用说明，
 不构成执行授权，也不表示本轮已运行。
 
