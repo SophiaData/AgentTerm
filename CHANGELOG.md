@@ -2,6 +2,11 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
+## 未发布：Windows npm 可信发布（2026-12-29）
+
+- 增加 GitHub Actions 手动 npm 发包入口，核对主线质量门和 Windows 安装态验收后，通过 npm OIDC 发布候选版到 next 标签。
+- README 增加 npm 安装命令。当前 npm 注册表仍为 0.2.0-rc.21，rc.22 待发布。
+
 ## 未发布：Windows 安装态最小窗口验收（2026-12-29）
 
 - 新增已安装 Windows desktop 的最小窗口探针，将窗口调整到 720×520，核对真实窗口矩形和 Claude Code 入口可访问性。

@@ -42,6 +42,15 @@ Windows 首次运行时可能出现 SmartScreen 提示。
 - 需要使用的 CLI 已安装并完成各自的账号登录：Claude Code、Codex 或 Agy；
 - 从 Release 的 **Assets** 下载文件名以 `windows-x64-setup.exe` 结尾的安装包。
 
+Windows x64（Node.js 22+）也可以通过 npm 安装桌面版：
+
+```bash
+npm install -g agentterm@next
+agentterm
+```
+
+npm 包内置桌面程序、daemon 和移动页面资源。当前发布版本可在 [npm](https://www.npmjs.com/package/agentterm) 查看。
+
 macOS 预览包要求 Apple Silicon；当前测试版不提供 Intel Mac 包。
 当前发布页的可下载安装资产为 Windows x64。macOS 测试按项目安排暂停。
 

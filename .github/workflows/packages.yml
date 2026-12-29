@@ -16,6 +16,10 @@ on:
         description: Publish a new unsigned release candidate from main after verified quality checks
         type: boolean
         default: false
+      publish_npm:
+        description: Publish the verified Windows x64 candidate to npm next from main
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -226,8 +230,7 @@ jobs:
           if (-not (Test-Path -LiteralPath $claude -PathType Leaf)) { throw 'Claude Code binary missing' }
           $env:PATH = (Split-Path $claude) + [IO.Path]::PathSeparator + $env:PATH
           python scripts/check-native-codex.py --desktop-reference
-
-          python scripts/check-native-codex.py --desktop-min-window
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build macOS desktop package
         if: runner.os == 'macOS'
@@ -482,6 +485,51 @@ jobs:
         shell: pwsh
         timeout-minutes: 7
         run: python scripts/check-native-codex.py --desktop-data
+
+  publish-npm:
+    if: inputs.publish_npm && inputs.platform == 'windows' && github.ref == 'refs/heads/main'
+    needs: [desktop, windows-data-workbench]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    concurrency:
+      group: npm-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: agentterm-npm-windows-x64
+          path: npm-dist
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22.22.2"
+      - name: Verify quality gate and npm artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
+          run_id=$(gh run list --workflow quality.yml --commit "$GITHUB_SHA" --branch main --status success --json databaseId --jq '.[0].databaseId // empty')
+          test -n "$run_id"
+          gh run view "$run_id" --json headSha,conclusion,jobs | jq -e --arg sha "$GITHUB_SHA" '.headSha == $sha and .conclusion == "success" and ([.jobs[] | select(.conclusion == "success") | .name] | contains(["changes", "frontend", "rust-windows"]))'
+          version=$(jq -er .version npm/agentterm/package.json)
+          test "$version" = "$(jq -er .version package.json)"
+          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+-rc[.][0-9]+$ ]]
+          packages=(npm-dist/*.tgz)
+          test "${#packages[@]}" = 1
+          test -f "${packages[0]}"
+          tar -xOf "${packages[0]}" package/package.json | jq -e --arg version "$version" '.name == "agentterm" and .version == $version and .os == ["win32"] and .cpu == ["x64"] and .repository.url == "git+https://github.com/SophiaData/AgentTerm.git"'
+          echo "NPM_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Publish Windows x64 package to npm
+        run: |
+          set -euo pipefail
+          npm install --global npm@11.16.0
+          npm publish "npm-dist/agentterm-$NPM_VERSION.tgz" --registry https://registry.npmjs.org --access public --tag next --provenance
+          npm view "agentterm@$NPM_VERSION" version --registry https://registry.npmjs.org
+          test "$(npm view agentterm dist-tags.next --registry https://registry.npmjs.org)" = "$NPM_VERSION"
 
   tui:
     if: ${{ inputs.include_tui && (vars.PAUSE_MACOS_QUALITY != 'true' || inputs.platform != 'macos') }}

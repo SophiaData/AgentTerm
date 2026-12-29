@@ -76,8 +76,13 @@ node scripts/package-npm.mjs \
 ```
 
 This stages both the real desktop executable and its sibling daemon under
-`vendor/` and creates a Windows x64 npm tarball. Release publication remains
-manual. After downloading the
+`vendor/` and creates a Windows x64 npm tarball. To publish an authorized release
+candidate to npm, configure npm trusted publishing for owner `SophiaData`,
+repository `AgentTerm` and workflow `packages.yml`. Run `Build packages` on
+`main` with `platform=windows` and `publish_npm=true` after the main quality
+gate succeeds. The workflow publishes the verified npm artifact to `next`
+with provenance after the Windows desktop and data workbench jobs succeed.
+After downloading the
 builder artifacts, assemble normalized names and hashes with:
 
 ```bash
