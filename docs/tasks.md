@@ -122,4 +122,5 @@ PR #142、#143 和 [#144](https://github.com/SophiaData/AgentTerm/pull/144) 已�
 27. **只读查询结果续查**。[PR #204](https://github.com/SophiaData/AgentTerm/pull/204) 已合入 main（27d9b21），[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52394593166) 通过。待核实 JSON 证据可按原作业号刷新并登记交付版本。
 28. **Windows 安装态数据任务**。[PR #205](https://github.com/SophiaData/AgentTerm/pull/205) 已合入 main（06f89db）。[Windows 安装态验收](https://github.com/SophiaData/AgentTerm/actions/runs/52416809331) 从任务卡提交一次查询并刷新同一作业，保存运行中及完成回执。
 29. **Windows 安装态建模草稿**。[PR #206](https://github.com/SophiaData/AgentTerm/pull/206) 已合入 main（856f4da）。[Windows 安装态验收](https://github.com/SophiaData/AgentTerm/actions/runs/52422516639) 核对六份合成建模产物以及完整 DDL 词根回执。
-30. **受管运行恢复界面**。暂停或中断运行仍有租约时禁用恢复，版本拒绝在原运行行内显示。详见[交接记录](handoffs/task-workflow-resume-ui-20261229.md)。
+30. **受管运行恢复界面**。[PR #207](https://github.com/SophiaData/AgentTerm/pull/207) 已合入 main（696a37d），[Actions](https://github.com/SophiaData/AgentTerm/actions/runs/52424095429) 通过。暂停或中断运行仍有租约时禁用恢复，版本拒绝在原运行行内显示。
+31. **Windows 安装态运行中资源采样**。分别记录桌面、WebView、CLI 与 daemon 进程，核对空闲和真实 CLI 请求中的开销及日志增长。详见[交接记录](handoffs/task-windows-active-resources-20261229.md)。

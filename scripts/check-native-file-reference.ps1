@@ -28,6 +28,41 @@ function Close-Desktop($desktop) {
   if ($desktop.ExitCode -ne 0) { throw "AgentTerm exited with code $($desktop.ExitCode)" }
 }
 
+function Write-ResourceSample($desktop, [string] $phase) {
+  $rows = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name)
+  $owned = [System.Collections.Generic.HashSet[int]]::new()
+  [void] $owned.Add($desktop.Id)
+  do {
+    $changed = $false
+    foreach ($row in $rows) {
+      if ($owned.Contains([int]$row.ParentProcessId) -and $owned.Add([int]$row.ProcessId)) { $changed = $true }
+    }
+  } while ($changed)
+  $counts = [ordered]@{ desktop = 0; daemon = 0; webview = 0; cli = 0; other = 0 }
+  foreach ($item in @($rows | Where-Object { $owned.Contains([int]$_.ProcessId) })) {
+    $process = Get-Process -Id $item.ProcessId -ErrorAction SilentlyContinue
+    if (-not $process) { continue }
+    $role = switch ($process.ProcessName.ToLowerInvariant()) {
+      'agentterm' { 'desktop' }
+      'agenttermd' { 'daemon' }
+      'msedgewebview2' { 'webview' }
+      'claude' { 'cli' }
+      default { 'other' }
+    }
+    $counts[$role]++
+    Write-Output ("Windows resource phase={0}, role={1}, pid={2}, rssBytes={3}, cpuSeconds={4:F3}" -f $phase, $role, $process.Id, $process.WorkingSet64, $process.CPU)
+  }
+  if ($counts.desktop -ne 1 -or $counts.cli -lt 1 -or $counts.webview -lt 1) { throw "Incomplete Windows desktop resource sample: $phase" }
+  $logPaths = @((Join-Path $data 'daemon'), (Join-Path $env:CLAUDE_CONFIG_DIR 'projects'), (Join-Path $env:USERPROFILE '.claude/projects'))
+  $files = @(foreach ($path in $logPaths) {
+    if (Test-Path -LiteralPath $path -PathType Container) {
+      Get-ChildItem -LiteralPath $path -Recurse -File | Where-Object { $_.Extension -in '.log', '.jsonl' }
+    }
+  })
+  $logBytes = ($files | Sort-Object FullName -Unique | Measure-Object -Property Length -Sum).Sum
+  Write-Output ("Windows resource phase={0}, trackedLogBytes={1}" -f $phase, [long]$logBytes)
+}
+
 function Find-Button($window, [string] $name, [bool] $prefix) {
   $type = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
   $buttons = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
@@ -349,8 +384,18 @@ try {
   # The reference insertion focuses xterm's textarea. Confirm that focus
   # belongs to an edit control under this window before sending a key.
   Assert-TerminalFocus $desktop
+  Write-ResourceSample $desktop 'idle-before-model'
   New-Item -ItemType File -Path (Join-Path $data 'submit') | Out-Null
   [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+  $deadline = (Get-Date).AddSeconds(45)
+  while (-not (Test-Path -LiteralPath (Join-Path $data 'active-model-request'))) {
+    if ((Get-Date) -ge $deadline) { throw 'Claude did not open the active model request' }
+    Start-Sleep -Milliseconds 250
+  }
+  Write-ResourceSample $desktop 'active-model-start'
+  Start-Sleep -Seconds 2
+  Write-ResourceSample $desktop 'active-model-end'
+  New-Item -ItemType File -Path (Join-Path $data 'active-resource-sampled') | Out-Null
   $deadline = (Get-Date).AddSeconds(45)
   while (-not (Test-Path -LiteralPath (Join-Path $data 'received'))) {
     if ((Get-Date) -ge $deadline) { throw 'Claude did not receive the exact referenced file path' }
@@ -378,6 +423,7 @@ try {
   }
   if ((Get-Content -Raw -LiteralPath $output) -ne 'approved desktop fixture') { throw 'Approved file content did not match the fixture' }
   Write-Output 'Windows native Claude approval released the exact project write'
+  Write-ResourceSample $desktop 'after-approved-write'
 
   Invoke-Button (Wait-Button $window '新建会话' 30)
   Invoke-Button (Wait-Button $window 'Claude Code' 30 $true)
