@@ -128,6 +128,50 @@ export default function CodexSessions({
     }
   };
 
+  const interruptTurn = async (thread: Thread) => {
+    if (!thread.turnId || busy || checking) return;
+    const target = {
+      projectPath,
+      threadId: thread.id,
+      turnId: thread.turnId,
+    };
+    const request = ++requestRef.current;
+    setBusy(true);
+    setMessage("");
+    setVerificationResult(null);
+    setVerificationError("");
+    try {
+      await invoke("codex_interrupt_thread", {
+        projectPath,
+        threadId: target.threadId,
+        turnId: target.turnId,
+      });
+      if (requestRef.current !== request) return;
+      setVerification(target);
+      setMessage("Codex 已接受中断请求；请只读核对原轮次是否停止。");
+    } catch (error) {
+      if (requestRef.current !== request) return;
+      const detail = String(error);
+      if (detail.includes("中断结果待核实")) {
+        setVerification(target);
+        setMessage(detail);
+      } else if (detail === "已取消中断") {
+        setVerification(null);
+        setMessage("已取消中断，未向原轮次提交中断请求。");
+      } else {
+        setVerification(null);
+        setMessage(detail);
+      }
+    } finally {
+      if (requestRef.current === request) {
+        setSelected(null);
+        setThreads(null);
+        setText("");
+        setBusy(false);
+      }
+    }
+  };
+
   const verify = async () => {
     if (!verification || busy || checking) return;
     const target = verification;
@@ -192,17 +236,27 @@ export default function CodexSessions({
                 </span>
               </div>
               {thread.status === "active" && thread.turnId ? (
-                <button
-                  type="button"
-                  className="ghost-button"
-                  disabled={busy || checking}
-                  onClick={() => {
-                    setSelected(thread);
-                    setText("");
-                  }}
-                >
-                  追加指令
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="ghost-button"
+                    disabled={busy || checking}
+                    onClick={() => {
+                      setSelected(thread);
+                      setText("");
+                    }}
+                  >
+                    追加指令
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost-button"
+                    disabled={busy || checking}
+                    onClick={() => void interruptTurn(thread)}
+                  >
+                    中断当前轮次
+                  </button>
+                </>
               ) : null}
             </li>
           ))}

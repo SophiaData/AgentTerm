@@ -1,11 +1,11 @@
 # Windows 安装版 Claude 待批期间跨会话输入隔离（任务 45）
 
-- 状态：实现、焦点修复与辅助请求最前分流修复完成，Codex 临时目录收尾及异常保留补强已完成，待 [PR #226](https://github.com/SophiaData/AgentTerm/pull/226) 当前 head 的 GitHub Actions 验收。
+- 状态：已完成并通过 [PR #226](https://github.com/SophiaData/AgentTerm/pull/226) 合入 `main`（`2d9ebfa3346efeed19883324c4e787cf2bfc5969`）。
 - 负责人：DeepSeek Flash 为本轮唯一执行者；主会话负责规划、只读审查与合并，不授权自动合并或发布。
 - 分支与基线：`test/desktop-pending-isolation-20261230`，基线 `main` `9ecc0a6ae52ae01c708fb133053578b11ba3ca6b`（PR #225 已合入，PR 质量门 `52581602144` 与主线 [Project quality `52582859566`](https://github.com/SophiaData/AgentTerm/actions/runs/52582859566) 均通过）。
 - 已确认修改范围：`scripts/check-native-file-reference.ps1`、`scripts/check-native-codex.py`、`README.md`、`CHANGELOG.md`、`docs/tasks.md`、`docs/testing.md`、`docs/handoffs/task-45.md`、`docs/task-log/2026-12.md`。修改前文件已备份到本工作树 `backups/task-45-desktop-pending-before-9ecc0a6/`、`backups/task-45-focus-ci-fix-before-cd5e9e4/`、`backups/task-45-marker-retry-before-516232e/`、`backups/task-45-aux-requests-before-f500d6c/`、`backups/task-45-aux-first-before-1d2fbf0/`、`backups/task-45-codex-cleanup-before-82bb053/`、`backups/task-45-codex-cleanup-review-before-509967d/` 与 `backups/task-45-cleanup-exception-before-0d1b61b/`，`backups/` 不提交。
 - 共享资源：无。只在任务专用 worktree 操作，不改其它 worktree、全局配置、通用工作流或生产环境。
-- 验证方式：本机以源码阅读、编辑和文档核对为主，不运行测试、构建、lint、格式、安装或打包；本任务早前一次无输出 `git diff --check` 的偏差已记录在月志，完整验证交由本 PR 正常 GitHub Actions，macOS 保持暂停。
+- 验证方式：本机以源码阅读、编辑和文档核对为主，不运行测试、构建、lint、格式、安装或打包；本任务早前一次无输出 `git diff --check` 的偏差已记录在月志。完整验证由 GitHub Actions 完成：PR 质量门 `52603136250`、Windows Build packages `52604370817` 与主线 Project quality `52606947929` 均通过，macOS 保持暂停。
 
 ## 验收边界
 
@@ -27,4 +27,4 @@
 - 已同步 README、CHANGELOG、`docs/tasks.md`、`docs/testing.md`、月志和本交接中的 #225 合入事实及本项待验状态。完整验证交由 PR 的正常 GitHub Actions，macOS 保持暂停。
 - 前置主线 [Project quality 52582859566](https://github.com/SophiaData/AgentTerm/actions/runs/52582859566) 已在 `9ecc0a6` 上通过，满足提交与开 PR 条件。
 - 远端/PR：任务分支已推送至 `origin/test/desktop-pending-isolation-20261230`，初始实现提交 `a0622ba8f6087dc12e083b519da22aa749762a0c`，[PR #226](https://github.com/SophiaData/AgentTerm/pull/226) 已创建。`cd5e9e4` 的常规 Project quality `52584301749` 全部启用项成功；`1d2fbf0` 的常规 Project quality `52595294683` 与 `82bb053` 的 `52598087715` 通过。Windows Build packages `52596616594` 的 `desktop (windows-latest)` job `162751530351` 证明 A/B 主交互成功到 `session-a-switch`，失败因无 Write 辅助请求合并同一会话多个历史 marker 被当成 `marker=invalid`；`52599349811` 的 `windows-codex-reference` job `162766413721` 已确认真实 Codex 三次文件引用与显式会话续接成功，唯一失败是临时目录收尾。
-- 下一步：等待 [PR #226](https://github.com/SophiaData/AgentTerm/pull/226) 当前 head 的 GitHub Actions 验收结果；不合并、不发布。
+- 最终结果：[PR #226](https://github.com/SophiaData/AgentTerm/pull/226) 已合入 `main`（`2d9ebfa3346efeed19883324c4e787cf2bfc5969`）；[Windows Build packages `52604370817`](https://github.com/SophiaData/AgentTerm/actions/runs/52604370817) 的 `desktop (windows-latest)`、`windows-codex-reference`、`windows-data-workbench` 成功，主线 [Project quality `52606947929`](https://github.com/SophiaData/AgentTerm/actions/runs/52606947929) 的 `changes`、`frontend`、`rust-windows` 成功，macOS 保持暂停。未发布。
