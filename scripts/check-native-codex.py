@@ -474,6 +474,40 @@ def check_claude(binary, probe_binary, interactive=False):
 
 
 class DesktopReferenceFixture(ClaudeMessagesFixture):
+    approved_tool_id = "toolu_desktop_approval"
+    denied_tool_id = "toolu_desktop_denial"
+
+    def request_write(self, request, tool_id, path, content):
+        self.write_message_response(
+            request, {"type": "tool_use", "id": tool_id, "name": "Write", "input": {}},
+            {"type": "input_json_delta", "partial_json": json.dumps({
+                "file_path": str(path), "content": content,
+            })}, "tool_use",
+        )
+
+    def tool_results(self, request, tool_id):
+        return [block for message in request["messages"] if message["role"] == "user"
+                for block in self.text_blocks(message["content"])
+                if block.get("type") == "tool_result" and block.get("tool_use_id") == tool_id]
+
+    def has_denial(self, request, require_approval=False):
+        if not (self.server.root / "deny").is_file() or self.server.denied_output.exists():
+            return False
+        if require_approval:
+            approved = self.tool_results(request, self.approved_tool_id)
+            if len(approved) != 1 or approved[0].get("is_error") is True:
+                print("Claude denial: approved Write receipt was missing from the same conversation", flush=True)
+                return False
+        denied = self.tool_results(request, self.denied_tool_id)
+        if len(denied) != 1 or denied[0].get("is_error") is not True:
+            print(f"Claude denial: {len(denied)} matching results, expected one error receipt", flush=True)
+            return False
+        content = self.text_blocks(denied[0].get("content", []))
+        reason = " ".join(block.get("text", "") for block in content).lower()
+        return any(phrase in reason for phrase in ("user rejected", "interrupted by user", "user denied",
+                                                   "user declined", "rejected by the user", "denied by the user",
+                                                   "declined by the user", "doesn't want to proceed"))
+
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
         if self.path.split("?", 1)[0] != "/v1/messages" or not 0 < length <= 2_000_000:
@@ -500,6 +534,20 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
                     (self.server.root / "session-isolation-error").touch()
                     self.send_error(400)
                     return
+                if marker == "session-a-deny":
+                    approved = self.tool_results(request, self.approved_tool_id)
+                    if (not (self.server.root / "accepted").is_file()
+                            or len(approved) != 1 or approved[0].get("is_error") is True
+                            or not any(tool.get("name") == "Write" for tool in request.get("tools", []))):
+                        self.send_error(400)
+                        return
+                    self.request_write(request, self.denied_tool_id, self.server.denied_output, "must not be written")
+                    (self.server.root / marker).touch()
+                    return
+                if marker == "session-a-continued" and not self.has_denial(request, require_approval=True):
+                    (self.server.root / "denial-error").touch()
+                    self.send_error(400)
+                    return
                 self.write_text_response(request, "Confirmed " + marker)
                 (self.server.root / marker).touch()
                 return
@@ -510,10 +558,15 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
             (self.server.root / "early").touch()
             self.send_error(400)
             return
-        tool_id = "toolu_desktop_approval"
-        results = [block for message in request["messages"]
-                   for block in self.text_blocks(message["content"])
-                   if block.get("tool_use_id") == tool_id]
+        if self.tool_results(request, self.denied_tool_id):
+            if not self.has_denial(request):
+                (self.server.root / "denial-error").touch()
+                self.send_error(400)
+                return
+            self.write_text_response(request, "Write declined")
+            return
+        tool_id = self.approved_tool_id
+        results = self.tool_results(request, tool_id)
         if results:
             if (not (self.server.root / "approve").is_file()
                     or any(block.get("is_error") for block in results)):
@@ -536,12 +589,7 @@ class DesktopReferenceFixture(ClaudeMessagesFixture):
                         self.send_error(503)
                         return
                     time.sleep(0.1)
-        self.write_message_response(
-            request, {"type": "tool_use", "id": tool_id, "name": "Write", "input": {}},
-            {"type": "input_json_delta", "partial_json": json.dumps({
-                "file_path": str(self.server.output), "content": "approved desktop fixture",
-            })}, "tool_use",
-        )
+        self.request_write(request, tool_id, self.server.output, "approved desktop fixture")
         (self.server.root / "received").touch()
 
 
@@ -705,7 +753,8 @@ def check_desktop_reference():
         sample = project / "reference-sample.md"
         sample.write_text("# native reference\n", encoding="utf-8")
         session_references = {}
-        markers = ("session-b", "session-a-switch", "session-a-after-close", "session-a-resumed")
+        markers = ("session-a-deny", "session-a-continued", "session-b", "session-a-switch",
+                   "session-a-after-close", "session-a-resumed")
         for marker in markers:
             path = project / f"{marker}.md"
             path.write_text("# isolated session\n", encoding="utf-8")
@@ -722,6 +771,7 @@ def check_desktop_reference():
         with ThreadingHTTPServer(("127.0.0.1", 0), DesktopReferenceFixture) as model:
             model.root, model.reference = root, str(sample).removeprefix("\\\\?\\")
             model.output = project / "approved.txt"
+            model.denied_output = project / "denied.txt"
             model.session_references = session_references
             model.resource_lock = Lock()
             model_thread = Thread(target=model.serve_forever)
@@ -744,6 +794,9 @@ def check_desktop_reference():
                         or not model.output.is_file()
                         or model.output.read_text(encoding="utf-8") != "approved desktop fixture"):
                     raise RuntimeError("Native approval did not produce the expected Claude tool result")
+                if (not (root / "deny").is_file() or (root / "denial-error").exists()
+                        or model.denied_output.exists()):
+                    raise RuntimeError("Native denial did not prevent the second project write")
                 if (root / "session-isolation-error").exists() or not all((root / marker).is_file() for marker in markers):
                     raise RuntimeError("Claude session receipts did not confirm isolation and resume")
                 if (root / "resource-timeout").exists() or not (root / "active-resource-sampled").is_file():

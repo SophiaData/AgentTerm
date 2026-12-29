@@ -1,8 +1,14 @@
 # Testing policy
 
+## 2026-12-29 · Windows 安装版拒绝写入
+
+- 在 GitHub Actions 的 Windows NSIS 安装版运行 `--desktop-reference`。回环模型只在已收到第一项成功回执的同一会话中发出第二个 Write，并为两项分配不同工具 ID。第二次请求等待 Esc，继续输入必须同时携带第一项成功回执与第二项用户拒绝的 `tool_result`。
+- 按 Esc 前、继续输入后和桌面重启后分别检查 `denied.txt` 均不存在，同时核对 `approved.txt` 的内容。检查只使用 runner 内的临时项目。
+- [Windows Build packages 52508507085](https://github.com/SophiaData/AgentTerm/actions/runs/52508507085) 在提交 `f6daf9f3f03ffae9200aed04f4e1461a14e61f36` 上通过。Windows 安装态确认 Enter 后文件引用送达、批准第一项 Write、Esc 拒绝第二项 Write 后原会话继续，`session-a-continued`、`session-b`、`session-a-switch`、`session-a-after-close`、`session-a-resumed` 回执齐全，桌面重启后恢复原 Claude 会话。Mobile HTTPS 和完整 DDL 建模词根回环也通过。
+
 ## 2026-12-29 · 结构化复核事件完整性
 
-- 新增 Codex 和 Claude 结构化复核回归，覆盖批准前后的损坏事件、失败事件、异常终止标记及正常回执。测试交由 GitHub Actions 执行。
+- [PR #218 验证](https://github.com/SophiaData/AgentTerm/actions/runs/52502823677) 的前端、Windows Rust、Codex 和 Claude 两条结构化回归、真实 CLI 回环及 HTTPS 通过。合入 307673a 后的[主线检查](https://github.com/SophiaData/AgentTerm/actions/runs/52504203360)通过相同范围。
 - [运行 52467444994](https://github.com/SophiaData/AgentTerm/actions/runs/52467444994) 的 Windows 输出完整性回归和双 Worktree SHA 交付通过，PR #217 已合入主线（3db15e8）。
 - [运行 52470306059](https://github.com/SophiaData/AgentTerm/actions/runs/52470306059) 的 macOS 移动 HTTPS 探针报告证书校验失败。macOS 测试现已暂停，[运行 52498671459](https://github.com/SophiaData/AgentTerm/actions/runs/52498671459) 已取消。最终候选的前端和 Windows 结果见 [PR #218 检查](https://github.com/SophiaData/AgentTerm/pull/218/checks)。
 

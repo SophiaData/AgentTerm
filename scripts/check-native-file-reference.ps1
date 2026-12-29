@@ -341,6 +341,7 @@ function Send-SessionProbe($desktop, $window, [string] $marker) {
   $deadline = (Get-Date).AddSeconds(45)
   while (-not (Test-Path -LiteralPath (Join-Path $data $marker))) {
     if (Test-Path -LiteralPath (Join-Path $data 'session-isolation-error')) { throw 'Session context crossed tab boundaries' }
+    if (Test-Path -LiteralPath (Join-Path $data 'denial-error')) { throw 'Claude did not report a user denial for the second Write' }
     if ((Get-Date) -ge $deadline) { throw "Missing model receipt for $marker" }
     Start-Sleep -Milliseconds 250
   }
@@ -514,6 +515,23 @@ try {
   Write-Output 'Windows native Claude approval released the exact project write'
   Write-ResourceSample $desktop 'after-approved-write'
 
+  Send-SessionProbe $desktop $window 'session-a-deny'
+  $deniedOutput = Join-Path $data 'project/denied.txt'
+  $deadline = (Get-Date).AddSeconds(3)
+  do {
+    if (Test-Path -LiteralPath $deniedOutput) { throw 'First approval allowed a second project write' }
+    if (Test-Path -LiteralPath (Join-Path $data 'denial-error')) { throw 'Second Write returned before Esc' }
+    Start-Sleep -Milliseconds 100
+  } while ((Get-Date) -lt $deadline)
+  Assert-TerminalFocus $desktop
+  New-Item -ItemType File -Path (Join-Path $data 'deny') | Out-Null
+  [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+  # Esc can end the turn. The next user request must carry the matching rejection.
+  Start-Sleep -Seconds 1
+  Send-SessionProbe $desktop $window 'session-a-continued'
+  if (Test-Path -LiteralPath $deniedOutput) { throw 'Rejected Claude write reached the project' }
+  Write-Output 'Windows native Claude Esc rejected the second Write and the original conversation continued'
+
   Invoke-Button (Wait-Button $window '新建会话' 30)
   Invoke-Button (Wait-Button $window 'Claude Code' 30 $true)
   $tabs = @(Wait-SessionTabs $window 2)
@@ -534,6 +552,7 @@ try {
   # The normal exit writes an automatic recovery snapshot for the one live tab.
   [void] (Wait-SessionTabs $window 1)
   Send-SessionProbe $desktop $window 'session-a-resumed'
+  if (Test-Path -LiteralPath $deniedOutput) { throw 'Rejected Claude write appeared after desktop restart' }
   Write-Output 'Windows installed desktop resumed the original Claude conversation after app exit'
   Close-Desktop $desktop
 } finally {
