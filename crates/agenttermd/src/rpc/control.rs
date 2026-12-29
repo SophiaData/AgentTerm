@@ -438,7 +438,10 @@ fn remote_https(
     .map_err(|_| remote_unknown())?;
     tls.take(agentterm_core::limits::MAX_RPC_BYTES as u64)
         .read_to_string(response)
-        .map_err(|_| remote_unknown())?;
+        .map_err(|error| {
+            eprintln!("remote HTTPS response read failed: {error}");
+            remote_unknown()
+        })?;
     Ok(())
 }
 
