@@ -917,7 +917,7 @@ class DesktopCodexApprovalFixture(ResponsesFixture):
                     or not self.server.approval_output.is_file()
                     or self.server.cancel_output.exists()
                     or last_message != ("user", messages[cancel_users[0]][1])
-                    or not (approval_users[0] < approval_assistants[0] < cancel_users[0])):
+                    or not (approval_users[0] < approval_assistants[0] < cancel_users[0]):
                 self.touch("codex-context-error")
                 self.send_error(400)
                 return
@@ -967,7 +967,7 @@ class DesktopCodexApprovalFixture(ResponsesFixture):
                     or len(approval_users) != 1 or len(cancel_users) != 0
                     or last_message != ("user", messages[approval_users[0]][1])
                     or self.server.approval_output.exists()
-                    or self.server.cancel_output.exists()):
+                    or self.server.cancel_output.exists():
                 self.touch("codex-context-error")
                 self.send_error(400)
                 return
