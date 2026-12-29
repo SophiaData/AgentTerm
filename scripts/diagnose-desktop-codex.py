@@ -34,9 +34,13 @@ PASTE_VARIANTS = {"exact", "registry_env", "registry_path", "registry_profile"}
 RAW_CONPTY_VARIANTS = {
     "raw_portable",
     "raw_flags",
+    "raw_flag1",
+    "raw_flag2",
+    "raw_flag4",
     "raw_handles",
     "raw_baseline",
 }
+RAW_QUICK_VARIANTS = {"raw_flag1", "raw_flag2", "raw_flag4"}
 ALL_PASTE_VARIANTS = PASTE_VARIANTS | RAW_CONPTY_VARIANTS
 REGISTRY_ENV_FIELDS = (
     "PATH",
@@ -1018,7 +1022,14 @@ def run_raw_conpty(codex_binary, args, project, env, variant, server):
         ):
             result["win_error"] = win_error()
             raise OSError("CreatePipe")
-        flags = 0 if variant in {"raw_handles", "raw_baseline"} else 7
+        flag_by_variant = {
+            "raw_flag1": 1,
+            "raw_flag2": 2,
+            "raw_flag4": 4,
+            "raw_handles": 0,
+            "raw_baseline": 0,
+        }
+        flags = flag_by_variant.get(variant, 7)
         pseudo_console_result = kernel32.CreatePseudoConsole(
             COORD(100, 30),
             input_read,
@@ -1134,9 +1145,21 @@ def run_raw_conpty(codex_binary, args, project, env, variant, server):
         reader.start()
 
         result["alive_before_paste"] = wait_alive(process_handle, STARTUP_SECONDS)
+        bracketed = (
+            b"\x1b[?2004h" in current_output()
+            if result["alive_before_paste"]
+            else None
+        )
         if result["alive_before_paste"]:
-            bracketed = b"\x1b[?2004h" in current_output()
             result["bracketed_paste"] = bracketed
+        if (
+            result["alive_before_paste"]
+            and not bracketed
+            and variant in RAW_QUICK_VARIANTS
+        ):
+            result["alive_after_wait"] = wait_alive(process_handle, 5)
+            result["alive_after_model_wait"] = result["alive_after_wait"]
+        elif result["alive_before_paste"]:
             payload = terminal_reference_payload(project)
             if bracketed:
                 payload = "\x1b[200~" + payload + "\x1b[201~"
@@ -1281,9 +1304,11 @@ def main():
         print(json.dumps({"diagnostic": "setup", "error": "codex_missing"}, sort_keys=True))
         return 1
     variants = (
-        "exact",
         "raw_portable",
         "raw_flags",
+        "raw_flag1",
+        "raw_flag2",
+        "raw_flag4",
         "raw_handles",
         "raw_baseline",
     )
