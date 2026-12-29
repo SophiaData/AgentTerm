@@ -14,7 +14,10 @@ const failureHints = new Map([
   ["CLI_SANDBOX_UNAVAILABLE", "请检查 CLI 沙箱服务和子进程启动权限。"],
   ["CLI_CONNECTION_FAILED", "请检查 CLI 与模型服务的连接。"],
   ["CLI_PROVIDER_ERROR", "请检查模型服务是否可用。"],
-  ["CLI_INVALID_REVIEW_DECISION", "请核对复核结果的决定和摘要格式。"],
+  [
+    "CLI_INVALID_REVIEW_DECISION",
+    "请核对复核输出是否完整，确认决定和摘要格式正确。",
+  ],
   ["CLI_NONZERO_EXIT", "请核对 CLI 退出状态和工作区改动，再决定是否重派。"],
 ]);
 

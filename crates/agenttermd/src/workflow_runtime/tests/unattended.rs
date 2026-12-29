@@ -405,7 +405,6 @@ fn unattended_reviewer_spawn_strips_publish_credentials_and_keeps_other_variable
     ));
     let snapshot = root.join("snapshot");
     fs::create_dir_all(&snapshot).unwrap();
-    let output_path = root.join("review-output.txt");
     let stderr_path = root.join("review-stderr.txt");
     let (board, dispatched) = backoff_fixture(&root, "reviewer-env");
     let mut context = backoff_context(&board, &dispatched);
@@ -452,7 +451,6 @@ fn unattended_reviewer_spawn_strips_publish_credentials_and_keeps_other_variable
     let mut child = runtime::spawn_reviewer(
         &context,
         &snapshot,
-        &output_path,
         &stderr_path,
         1,
         context.lease_epoch,
@@ -461,7 +459,9 @@ fn unattended_reviewer_spawn_strips_publish_credentials_and_keeps_other_variable
     .expect("the unattended reviewer must spawn");
     let status = child.wait().unwrap();
     assert!(status.success(), "reviewer env dump failed: {status:?}");
-    let output = String::from_utf8_lossy(&fs::read(&output_path).unwrap_or_default()).into_owned();
+    let output = child
+        .take_review_output()
+        .expect("complete reviewer output");
     for key in ["GH_TOKEN", "NPM_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS"] {
         assert!(
             !output.contains(&format!("{key}=")),

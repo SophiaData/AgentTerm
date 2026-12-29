@@ -223,16 +223,21 @@ fn ensure_plain_parent(root: &Path, relative: &Path) -> Result<PathBuf, String> 
     let mut current = fs::canonicalize(root).map_err(|error| error.to_string())?;
     for component in relative.components() {
         current.push(component.as_os_str());
-        match fs::symlink_metadata(&current) {
-            Ok(metadata)
-                if metadata.is_dir()
-                    && !metadata.file_type().is_symlink()
-                    && !is_reparse_point(&metadata) => {}
-            Ok(_) => return Err("Worktree 根目录必须是无链接的目录".into()),
+        let metadata = match fs::symlink_metadata(&current) {
+            Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&current).map_err(|error| error.to_string())?
+                // Parallel reviewers can race to create a shared parent.
+                match fs::create_dir(&current) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error.to_string()),
+                }
+                fs::symlink_metadata(&current).map_err(|error| error.to_string())?
             }
             Err(error) => return Err(error.to_string()),
+        };
+        if !metadata.is_dir() || metadata.file_type().is_symlink() || is_reparse_point(&metadata) {
+            return Err("Worktree 根目录必须是无链接的目录".into());
         }
     }
     Ok(current)
@@ -302,6 +307,30 @@ fn hex_digest(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod path_tests {
     use super::*;
+
+    #[test]
+    fn parallel_reviewers_share_only_plain_parent_directories() {
+        let root = std::env::temp_dir().join(format!(
+            "agentterm-parallel-review-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        fs::create_dir(&root).unwrap();
+        let expected = root.canonicalize().unwrap().join(".agentterm/review");
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let create = || {
+                barrier.wait();
+                ensure_plain_parent(&root, Path::new(".agentterm/review"))
+            };
+            let first = scope.spawn(create);
+            let second = scope.spawn(create);
+            assert_eq!(first.join().unwrap().unwrap(), expected);
+            assert_eq!(second.join().unwrap().unwrap(), expected);
+        });
+        fs::write(expected.join("file"), "fixture").unwrap();
+        assert!(ensure_plain_parent(&root, Path::new(".agentterm/review/file")).is_err());
+    }
 
     #[test]
     fn review_parent_creates_missing_directories_and_rejects_escape() {

@@ -1,5 +1,11 @@
 # Testing policy
 
+## 2026-12-29 · 复核输出完整性
+
+- 进程层回归覆盖恰好达到上限、超限后排空、无效 UTF-8，以及读到完整 JSON 后仍发生读取错误。工作流回归确认超限结果末尾包含 APPROVE 时，任务仍在一次返工后以 INVALID_REVIEW_DECISION 暂停。
+- 本机仅做源码与差异检查。Rust 回归和 Windows 受管交付验证由 GitHub Actions 执行。
+- [运行 52464845524](https://github.com/SophiaData/AgentTerm/actions/runs/52464845524) 的四项输出回归及单任务交付通过。并行交付出现 Windows 错误 183，新增共享复核目录并发创建回归，并检查同名文件仍会被拒绝。
+
 ## 2026-12-29 · 最新主线验收收口
 
 - PR #211 的 Build packages run 52443281721 已通过 Windows 桌面、安装态文件引用、最小窗口、移动 HTTPS、Windows npm 包和 data workbench 验收，随后合入 main。

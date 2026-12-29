@@ -17,13 +17,12 @@ fn provider_limit_reason(status: Option<u16>, quota: bool) -> &'static str {
 struct ReviewArtifacts {
     repository_worktree: PathBuf,
     snapshot: PathBuf,
-    outputs: Vec<PathBuf>,
     stderr: Vec<PathBuf>,
 }
 
 impl Drop for ReviewArtifacts {
     fn drop(&mut self) {
-        for path in self.outputs.iter().chain(&self.stderr) {
+        for path in &self.stderr {
             let _ = fs::remove_file(path);
         }
         let _ = Command::new("git")
@@ -86,7 +85,6 @@ pub(super) fn drive_run(
             .lock()
             .ok()
             .map(|mut c| {
-                c.finish_output();
                 c.finish_stderr();
                 finish_usage(&context.service, &mut c)
             })
@@ -393,7 +391,6 @@ fn run_reviewer_loop(
     let mut artifacts = ReviewArtifacts {
         repository_worktree: context.worktree_path.clone(),
         snapshot: snapshot.clone(),
-        outputs: Vec::new(),
         stderr: Vec::new(),
     };
     let checked = run_project_check(
@@ -421,16 +418,12 @@ fn run_reviewer_loop(
                 lease_epoch,
             )
             .map_err(|error| error.code)?;
-        let output_path =
-            reviewer_output_path(&context.run_id, loop_index, lease_epoch, repair_attempts)?;
         let stderr_path =
             reviewer_stderr_path(&context.run_id, loop_index, lease_epoch, repair_attempts)?;
-        artifacts.outputs.push(output_path.clone());
         artifacts.stderr.push(stderr_path.clone());
         let mut child = spawn_reviewer(
             context,
             &snapshot,
-            &output_path,
             &stderr_path,
             loop_index,
             lease_epoch,
@@ -465,18 +458,17 @@ fn run_reviewer_loop(
             WorkerWait::TimedOut => return Err("MAX_WALL_SECS".into()),
             WorkerWait::ApprovalRequested => return Err("APPROVAL_REQUESTED".into()),
         };
-        let cli_output = child
+        let (cli_output, output) = child
             .lock()
             .ok()
             .map(|mut c| {
-                c.finish_output();
                 c.finish_stderr();
-                finish_usage(&context.service, &mut c)
+                let output = c.take_review_output();
+                (finish_usage(&context.service, &mut c), output)
             })
             .unwrap_or_default();
         drop(child);
         let stderr = read_bounded_tail(&stderr_path, DIAGNOSTIC_LIMIT).unwrap_or_default();
-        let output = read_bounded_tail(&output_path, REVIEW_OUTPUT_LIMIT);
         let diagnostic = if status.success() {
             "CLI_INVALID_REVIEW_DECISION".to_owned()
         } else {
@@ -551,7 +543,7 @@ fn run_reviewer_loop(
             if context.reviewer_cli.is_some() {
                 cli_output.review.ok_or(())
             } else {
-                parse_review_envelope(&output?)
+                output.as_deref().ok_or(()).and_then(parse_review_envelope)
             }
         } else {
             Err(())

@@ -191,10 +191,7 @@ fn real_review_loop_pauses_after_three_request_changes_rounds() {
             .count(),
         0
     );
-    assert_eq!(
-        fs::read_dir(data.join("workflow-review")).unwrap().count(),
-        0
-    );
+    assert!(!data.join("workflow-review").exists());
     assert_eq!(
         fs::read_dir(data.join("workflow-diagnostics"))
             .unwrap()
@@ -208,6 +205,20 @@ fn real_review_loop_pauses_after_three_request_changes_rounds() {
 /// INVALID_REVIEW_DECISION, releasing the lease.
 #[test]
 fn invalid_reviewer_output_pauses_the_run_after_the_repair_budget() {
+    assert_invalid_review_pauses("not a review envelope");
+}
+
+#[test]
+fn oversized_approval_cannot_advance_to_human_delivery() {
+    let approval = r#"{"decision":"APPROVE","summary":"tail"}"#;
+    let output = format!(
+        "{}\n{approval}",
+        "x".repeat(runtime::REVIEW_OUTPUT_LIMIT as usize)
+    );
+    assert_invalid_review_pauses(&output);
+}
+
+fn assert_invalid_review_pauses(output: &str) {
     let _env_lock = runtime::TEST_ENV_LOCK
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -247,6 +258,8 @@ fn invalid_reviewer_output_pauses_the_run_after_the_repair_budget() {
         std::env::set_var("AGENTTERM_DAEMON_DATA_DIR", &data);
     }
     let reviewer_calls = root.join("reviewer.calls");
+    let response = root.join("review-response.txt");
+    fs::write(&response, output).unwrap();
     if cfg!(windows) {
         let coder_script = root.join("coder.cmd");
         fs::write(
@@ -263,8 +276,9 @@ fn invalid_reviewer_output_pauses_the_run_after_the_repair_budget() {
             format!(
                 "@echo off\r\n\
                  echo call>>\"{calls}\"\r\n\
-                 echo this is not a review envelope\r\n",
-                calls = reviewer_calls.display()
+                 type \"{response}\"\r\n",
+                calls = reviewer_calls.display(),
+                response = response.display()
             ),
         )
         .unwrap();
@@ -302,8 +316,9 @@ fn invalid_reviewer_output_pauses_the_run_after_the_repair_budget() {
             format!(
                 "#!/bin/sh\n\
                  echo call >> '{calls}'\n\
-                 echo this is not a review envelope\n",
-                calls = reviewer_calls.display()
+                 cat '{response}'\n",
+                calls = reviewer_calls.display(),
+                response = response.display()
             ),
         )
         .unwrap();
