@@ -82,12 +82,15 @@ function Invoke-DataButton($window, [string] $name) {
   do {
     $button = Find-Button $window $name $false
     if ($button) {
-      try {
-        Invoke-Button $button
+      $scroll = $null
+      if ($button.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
+        $scroll.ScrollIntoView()
+      }
+      $point = New-Object System.Windows.Point
+      if ($button.TryGetClickablePoint([ref]$point) -and
+          [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
         Write-Output "Windows data workbench invoked: $name"
         return
-      } catch {
-        if ($_.FullyQualifiedErrorId -ne 'ElementNotEnabledException') { throw }
       }
     }
     Start-Sleep -Milliseconds 250
@@ -179,9 +182,11 @@ function Test-DataWorkbench($window) {
   try {
     [void] (Wait-Button $window '生成只读排障草稿' 30)
   } catch {
-    $alerts = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AriaRoleProperty, 'alert')
-    $messages = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $alerts)
-    Write-Output ('Data task form feedback: ' + (($messages | ForEach-Object { $_.Current.Name }) -join ' | '))
+    $textType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
+    $messages = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $textType) | Where-Object {
+      $_.Current.Name -match '未能|请先|任务|账本|计划|目录|占用|待核实'
+    }
+    Write-Output ('Data task form feedback: ' + (($messages | ForEach-Object { $_.Current.Name } | Select-Object -Last 25) -join ' | '))
     throw
   }
   Write-Output 'Windows read-only task card is ready'
