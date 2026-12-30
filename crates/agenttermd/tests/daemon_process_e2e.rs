@@ -14,7 +14,7 @@
 //! directory.
 
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -1465,111 +1465,28 @@ fn process_exists(pid: u32) -> bool {
     }
 }
 
-#[cfg(windows)]
-fn spawn_external_sleeper() -> Child {
-    Command::new("powershell.exe")
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Start-Sleep -Seconds 60",
-        ])
+fn spawn_ignored_helper(name: &str) -> Child {
+    Command::new(std::env::current_exe().expect("current test executable"))
+        .args(["--ignored", "--exact", name])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("spawn external terminal process")
+        .unwrap_or_else(|error| panic!("spawn ignored helper {name}: {error}"))
 }
 
-#[cfg(unix)]
-fn spawn_external_sleeper() -> Child {
-    Command::new("sleep")
-        .arg("60")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn external terminal process")
+fn pty_fixture_program() -> String {
+    std::env::current_exe()
+        .expect("current test executable")
+        .to_string_lossy()
+        .into_owned()
 }
 
-fn write_pty_fixture(harness: &Harness, pid_file: &Path) -> (String, Vec<String>) {
-    #[cfg(windows)]
-    {
-        let fixture = harness.root.join("pty_fixture.ps1");
-        fs::write(
-            &fixture,
-            r#"param([Parameter(Mandatory = $true)][string]$PidFile)
-$child = Start-Process -FilePath $env:ComSpec -ArgumentList '/D','/C','ping -n 60 127.0.0.1 >NUL' -PassThru -WindowStyle Hidden
-[System.IO.File]::WriteAllText($PidFile, "$PID $($child.Id)")
-Write-Output 'PTY_READY'
-while ($true) {
-    $line = [Console]::In.ReadLine()
-    if ($null -eq $line) {
-        Start-Sleep -Milliseconds 50
-        continue
-    }
-    $command = $line.Trim()
-    if ($command -eq 'quit') {
-        break
-    }
-    if ($command -eq 'burst') {
-        Write-Output ('A' * 150000)
-        Write-Output 'BURST_DONE'
-    } else {
-        Write-Output ('ECHO:' + $command)
-    }
-}
-"#,
-        )
-        .expect("write Windows PTY fixture");
-        (
-            "powershell.exe".to_string(),
-            vec![
-                "-NoLogo".to_string(),
-                "-NoProfile".to_string(),
-                "-NonInteractive".to_string(),
-                "-ExecutionPolicy".to_string(),
-                "Bypass".to_string(),
-                "-File".to_string(),
-                fixture.to_string_lossy().into_owned(),
-                pid_file.to_string_lossy().into_owned(),
-            ],
-        )
-    }
-    #[cfg(unix)]
-    {
-        let fixture = harness.root.join("pty_fixture.sh");
-        fs::write(
-            &fixture,
-            r#"#!/bin/sh
-pid_file="$1"
-sleep 60 &
-child=$!
-printf '%s %s\n' "$$" "$child" > "$pid_file"
-printf 'PTY_READY\n'
-while IFS= read -r line; do
-    command=$(printf '%s' "$line" | tr -d '\r')
-    case "$command" in
-        quit) break ;;
-        burst)
-            printf '%150000s\n' '' | tr ' ' 'A'
-            printf 'BURST_DONE\n'
-            ;;
-        *) printf 'ECHO:%s\n' "$command" ;;
-    esac
-done
-"#,
-        )
-        .expect("write Unix PTY fixture");
-        (
-            "/bin/sh".to_string(),
-            vec![
-                fixture.to_string_lossy().into_owned(),
-                pid_file.to_string_lossy().into_owned(),
-            ],
-        )
-    }
+fn pty_fixture_args() -> Vec<String> {
+    ["--ignored", "--exact", "background_pty_fixture_root", "--nocapture"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
 }
 
 fn pty_rpc_body(method: &str) -> String {
@@ -1654,9 +1571,12 @@ fn background_pty_is_opt_in_and_only_the_local_admin_token_can_call_it() {
 fn background_pty_owns_tree_replay_input_stop_confirmation_and_restart_liveness() {
     let harness = Harness::new("background-pty-service");
     let pid_file = harness.root.join("pty-pids.txt");
-    let (fixture_program, fixture_args) = write_pty_fixture(&harness, &pid_file);
+    let pid_file_text = pid_file.to_string_lossy().into_owned();
 
-    let mut daemon = harness.start_daemon_with_background_pty();
+    let mut daemon = harness.start_daemon_with_env(&[
+        ("AGENTTERM_BACKGROUND_PTY", "1"),
+        ("AGENTTERM_PTY_FIXTURE_PID_FILE", &pid_file_text),
+    ]);
     let client = daemon.client();
 
     let external_id = "external-terminal-process";
@@ -1664,13 +1584,13 @@ fn background_pty_owns_tree_replay_input_stop_confirmation_and_restart_liveness(
         "session/register",
         json!({"id": external_id, "toolId": "external", "title": "external"}),
     );
-    let mut external = spawn_external_sleeper();
+    let mut external = spawn_ignored_helper("background_pty_fixture_leaf");
     let external_pid = external.id();
     let started = client.ok(
         protocol::BACKGROUND_PTY_START,
         json!({
-            "program": fixture_program,
-            "args": fixture_args,
+            "program": pty_fixture_program(),
+            "args": pty_fixture_args(),
             "cwd": harness.project_id(),
             "rows": 24,
             "cols": 80,
@@ -1841,4 +1761,55 @@ fn background_pty_owns_tree_replay_input_stop_confirmation_and_restart_liveness(
         "NOT_FOUND"
     );
     restarted.stop();
+}
+
+#[test]
+#[ignore = "spawned by background_pty_owns_tree_replay_input_stop_confirmation_and_restart_liveness"]
+fn background_pty_fixture_leaf() {
+    thread::sleep(Duration::from_secs(60));
+}
+
+#[test]
+#[ignore = "spawned by background_pty_owns_tree_replay_input_stop_confirmation_and_restart_liveness"]
+fn background_pty_fixture_root() {
+    let pid_file = std::env::var("AGENTTERM_PTY_FIXTURE_PID_FILE")
+        .expect("PTY fixture pid file environment variable");
+    let mut child = spawn_ignored_helper("background_pty_fixture_leaf");
+    fs::write(
+        &pid_file,
+        format!("{} {}", std::process::id(), child.id()),
+    )
+    .expect("write PTY fixture process IDs");
+
+    let stdout = io::stdout();
+    let mut output = stdout.lock();
+    writeln!(output, "PTY_READY").expect("write PTY_READY");
+    output.flush().expect("flush PTY_READY");
+
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let count = input.read_line(&mut line).expect("read PTY fixture line");
+        if count == 0 {
+            thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+        let command = line.trim();
+        if command == "quit" {
+            break;
+        }
+        if command == "burst" {
+            output
+                .write_all(&vec![b'A'; 150_000])
+                .expect("write PTY burst");
+            writeln!(output, "\nBURST_DONE").expect("write BURST_DONE");
+        } else {
+            writeln!(output, "ECHO:{command}").expect("write PTY echo");
+        }
+        output.flush().expect("flush PTY fixture output");
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
