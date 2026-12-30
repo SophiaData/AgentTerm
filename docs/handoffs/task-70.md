@@ -2,7 +2,7 @@
 
 - 状态：[PR #251](https://github.com/SophiaData/AgentTerm/pull/251) 已创建。功能 head `4de44fce6261bba56a1f6d5072945da0a1aa5b7a` 的 Project quality 已通过，文档回填提交后的精确 head 等待新触发的 PR CI 与主审，本任务不自行合并。
 - 负责人：执行代理负责当前工作树开发与文档；主会话负责规划、审核和合并决策。
-- 分支与基线：`feat/task70-background-pty-20261230`，基线 `origin/main` `4e05ab7cbfcf5cff54850605b5bcef8e357c2131`。
+- 分支与基线：`feat/task70-background-pty-20261230`，已同步 `origin/main` `fb7a58b53c60edaa1dce48a039360828dada736e`。
 - 修改前备份：`backups/task70-background-pty-20261230/`，不提交。
 - 修改范围：`crates/agentterm-core/src/protocol.rs`、`crates/agenttermd/src/background_pty.rs`、`crates/agenttermd/src/rpc/background_pty.rs`、`crates/agenttermd/src/rpc/{mod,dispatch,tests}.rs`、`crates/agenttermd/src/{daemon,lib}.rs`、`crates/agenttermd/tests/daemon_process_e2e.rs`、`vendor/portable-pty/src/{lib.rs,win/psuedocon.rs}`、`Cargo.lock`、`crates/agenttermd/Cargo.toml`，以及 README、PRD、架构、控制面 RFC、决策索引、测试、更新日志、任务台账、12 月任务日志和本交接。
 - 共享资源：不操作任务 62、任务 69、其他工作树、全局配置、真实账号、Cookie、Token、生产数据或 macOS；不读取或落盘真实凭据。

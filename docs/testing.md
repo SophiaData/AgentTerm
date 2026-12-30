@@ -10,6 +10,11 @@
 - 验证只走 GitHub Actions，macOS 按项目当前安排暂停。本机未运行测试、构建、lint、格式、检查、安装或打包（含 `git diff --check`）。测试只使用临时目录、合成 helper 进程与回环端口，不读取真实 CLI 登录、模型、凭据、生产数据或其他工作树。
 - [PR #251](https://github.com/SophiaData/AgentTerm/pull/251) 的实现 head `4de44fce6261bba56a1f6d5072945da0a1aa5b7a` 的 [Project quality `52803470430`](https://github.com/SophiaData/AgentTerm/actions/runs/52803470430) 已通过：`changes`、`frontend` 与 `rust-windows` 成功，`rust-windows` 用时 10 分 53 秒，包含完整 Rust workspace 检查、真实 CLI 验收、HTTPS pairing/审批/远程工作流及前端构建。`quality (macos-latest)` 按暂停策略跳过。文档回填提交的精确 head 结果以新触发的 PR CI 为准。
 
+## 2026-12-30 · Playbook 版本选择测试时序修复（任务 69，本地提交待 PR）
+
+- `PlaybookWorkspace.dom.test.tsx` 的旧版本编辑回归改为先等待异步加载后的 `版本` select 中 `v1 · r1 · 旧版` option 实际挂载，并确认 select 与 option 均未禁用后再选择；通过 option 元素交互，不使用固定 sleep，也不修改产品状态。
+- 该用例继续覆盖编辑旧版本、保留参数说明、以当前 aggregate revision 提交 `playbook_update` 并追加第三版。分支已同步含 PR #246 的最新 `main` `4e05ab7cbfcf5cff54850605b5bcef8e357c2131`；本机未运行测试、构建、lint、格式、检查、安装或打包（含 `git diff --check`），完整验证仅交由独立 PR 的 GitHub Actions，macOS 保持暂停。
+
 ## 2026-12-30 · 本地版本化 Playbook 与定时任务来源绑定（任务 67，Project quality 通过）
 
 - Rust 回归覆盖首版创建、编辑只追加不可变新版本、旧版本逐字段保持不变、过期 revision 拒绝且不写入新版本、非法 ID/精确版本/revision、参数数量/名称/类型/最大长度/缺失与多余参数、模板未闭合/嵌套/未知或未使用引用、展开后总长度、控制字符与隐藏/双向控制字符，以及名称、说明、模板、参数显示名、参数说明和值中的明显凭据样式拒绝。

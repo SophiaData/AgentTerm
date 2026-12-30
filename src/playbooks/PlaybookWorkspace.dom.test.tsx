@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -224,7 +225,7 @@ describe("PlaybookWorkspace", () => {
     );
   });
 
-  it("edits an older exact version by appending a new version with current revision", async () => {
+  it("waits for loaded version options before editing an older exact version", async () => {
     let stored: Playbook[] = [
       {
         id: "pb-ui-1",
@@ -255,7 +256,14 @@ describe("PlaybookWorkspace", () => {
     const user = userEvent.setup();
     render(<PlaybookWorkspace projects={[project]} />);
 
-    await user.selectOptions(await screen.findByLabelText("版本"), "1");
+    const versionSelect = await screen.findByLabelText("版本");
+    const olderVersionOption = await within(versionSelect).findByRole(
+      "option",
+      { name: /v1 · r1 · 旧版/ },
+    );
+    expect((versionSelect as HTMLSelectElement).disabled).toBe(false);
+    expect((olderVersionOption as HTMLOptionElement).disabled).toBe(false);
+    await user.selectOptions(versionSelect, olderVersionOption);
     await user.click(
       screen.getByRole("button", { name: "编辑并保存为新版本" }),
     );
