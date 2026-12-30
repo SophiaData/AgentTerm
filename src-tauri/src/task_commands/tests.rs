@@ -2560,7 +2560,8 @@ fn controlled_dispatch_precheck_and_activation_reject_diagnostic_documents() {
             ledger_revision,
             "missing-session",
         )
-        .unwrap_err();
+        .err()
+        .expect("预检应拒绝诊断文档");
     assert!(precheck.contains("自动拆解并派发"), "{precheck}");
     drop(runtime);
 

@@ -423,8 +423,8 @@ fn later_covered_native_success<'a>(
         .max_by_key(|fact| fact.artifact_order)
 }
 
-fn covered_native_success_after<'a>(
-    facts: &[&'a QueryEvidenceFact],
+fn covered_native_success_after(
+    facts: &[&QueryEvidenceFact],
     latest_groups: Option<&[DiagnosticEvidenceGroup]>,
     scope: Option<&str>,
     sql_sha256: Option<&str>,
@@ -767,73 +767,73 @@ fn collect_query_blockers(
         {
             let known_job = fact.evidence.job_code.as_deref();
             let status = fact.evidence.status.as_str();
-            if is_pending_or_unknown(status) {
-                if let Some(job_code) = known_job {
-                    let terminal = later_confirmed_same_job(
-                        &ordered,
-                        None,
-                        &fact.artifact_id,
-                        job_code,
-                        fact.artifact_order,
-                        Some(fact.evidence.scope.as_str()),
-                        Some(fact.evidence.sql_sha256.as_str()),
-                    );
-                    if let Some(terminal) = terminal {
-                        match terminal.evidence.status.as_str() {
-                            "SUCCESS" => {
-                                if covered_native_success_after(
-                                    &ordered,
-                                    latest_groups,
-                                    Some(fact.evidence.scope.as_str()),
-                                    Some(sql_sha256.as_str()),
-                                    terminal.artifact_order,
-                                ) {
-                                    continue;
-                                }
-                                blockers.insert(query_issue_blocker(
-                                    "存在来源未核实的",
-                                    job_code,
-                                    sql_sha256,
-                                    "查询回执，同源同作业已确认成功，但旧证据仍缺少之后的原生成功补证",
-                                    "请重新执行同范围同 SQL 的原生只读查询，并生成包含后续成功证据的新报告",
-                                ));
+            if is_pending_or_unknown(status)
+                && let Some(job_code) = known_job
+            {
+                let terminal = later_confirmed_same_job(
+                    &ordered,
+                    None,
+                    &fact.artifact_id,
+                    job_code,
+                    fact.artifact_order,
+                    Some(fact.evidence.scope.as_str()),
+                    Some(fact.evidence.sql_sha256.as_str()),
+                );
+                if let Some(terminal) = terminal {
+                    match terminal.evidence.status.as_str() {
+                        "SUCCESS" => {
+                            if covered_native_success_after(
+                                &ordered,
+                                latest_groups,
+                                Some(fact.evidence.scope.as_str()),
+                                Some(sql_sha256.as_str()),
+                                terminal.artifact_order,
+                            ) {
                                 continue;
                             }
-                            status if is_confirmed_failure(status) => {
-                                if covered_native_success_after(
-                                    &ordered,
-                                    latest_groups,
-                                    Some(fact.evidence.scope.as_str()),
-                                    Some(sql_sha256.as_str()),
-                                    terminal.artifact_order,
-                                ) {
-                                    continue;
-                                }
-                                blockers.insert(query_issue_blocker(
-                                    "存在来源未核实的",
-                                    job_code,
-                                    sql_sha256,
-                                    &format!(
-                                        "查询回执，同源同作业已确认终止（{status}），但缺少之后的原生成功补证"
-                                    ),
-                                    "请重新执行同范围同 SQL 的原生只读查询，并生成包含后续成功证据的新报告",
-                                ));
-                                continue;
-                            }
-                            _ => {}
+                            blockers.insert(query_issue_blocker(
+                                "存在来源未核实的",
+                                job_code,
+                                sql_sha256,
+                                "查询回执，同源同作业已确认成功，但旧证据仍缺少之后的原生成功补证",
+                                "请重新执行同范围同 SQL 的原生只读查询，并生成包含后续成功证据的新报告",
+                            ));
+                            continue;
                         }
+                        status if is_confirmed_failure(status) => {
+                            if covered_native_success_after(
+                                &ordered,
+                                latest_groups,
+                                Some(fact.evidence.scope.as_str()),
+                                Some(sql_sha256.as_str()),
+                                terminal.artifact_order,
+                            ) {
+                                continue;
+                            }
+                            blockers.insert(query_issue_blocker(
+                                "存在来源未核实的",
+                                job_code,
+                                sql_sha256,
+                                &format!(
+                                    "查询回执，同源同作业已确认终止（{status}），但缺少之后的原生成功补证"
+                                ),
+                                "请重新执行同范围同 SQL 的原生只读查询，并生成包含后续成功证据的新报告",
+                            ));
+                            continue;
+                        }
+                        _ => {}
                     }
-                    blockers.insert(query_issue_blocker(
-                        "存在来源未核实的",
-                        job_code,
-                        sql_sha256,
-                        &format!("查询回执（{status}），尚无可核实的同源同作业终态"),
-                        &format!(
-                            "请按原作业号 {job_code} 续查或核实，取得同源同作业终态后生成新报告，不要直接发起新作业"
-                        ),
-                    ));
-                    continue;
                 }
+                blockers.insert(query_issue_blocker(
+                    "存在来源未核实的",
+                    job_code,
+                    sql_sha256,
+                    &format!("查询回执（{status}），尚无可核实的同源同作业终态"),
+                    &format!(
+                        "请按原作业号 {job_code} 续查或核实，取得同源同作业终态后生成新报告，不要直接发起新作业"
+                    ),
+                ));
+                continue;
             }
             let require_same_sql = status != "REJECTED"
                 && (known_job.is_some() || !fact.evidence.sql_sha256.is_empty());
@@ -2825,7 +2825,7 @@ mod tests {
         let directory = history_directory();
         let store = DocumentStore::at(&directory, "task-review-legacy", 1)
             .expect("create diagnostic store");
-        let (mut document, _) = store
+        store
             .create_without_notification(plan(&directory, "task-review-legacy"))
             .unwrap();
         let legacy = query_evidence(
@@ -2838,7 +2838,7 @@ mod tests {
         );
         let json = evidence_json(&legacy).unwrap();
         let path = evidence_path(&legacy);
-        document = store
+        let document = store
             .write_text_artifact(&path, "手工查询证据", &json)
             .unwrap();
         let legacy_id = document.artifacts.last().unwrap().id.clone();
@@ -3219,7 +3219,7 @@ mod tests {
     fn reviewer_gate_requires_controlled_refresh_and_native_success_for_legacy_error() {
         let directory = history_directory();
         let store = DocumentStore::at(&directory, "task-review-old-error", 1).unwrap();
-        let (mut document, _) = store
+        store
             .create_without_notification(plan(&directory, "task-review-old-error"))
             .unwrap();
         let mut legacy = query_evidence(
@@ -3231,7 +3231,7 @@ mod tests {
             0,
         );
         legacy.error = None;
-        document = store
+        let document = store
             .write_text_artifact(
                 &evidence_path(&legacy),
                 "旧版异常证据",
@@ -3521,7 +3521,7 @@ mod tests {
             "manual-job",
             9,
         );
-        let (with_manual_success, _) = store
+        let with_manual_success = store
             .write_text_artifact(
                 &evidence_path(&manual_same_job),
                 "手工伪造同作业成功",
@@ -3669,7 +3669,7 @@ mod tests {
     fn reviewer_gate_handles_unsubmitted_receipts_without_invalid_plan() {
         let directory = history_directory();
         let rejected_store = DocumentStore::at(&directory, "task-review-rejected", 1).unwrap();
-        let (mut rejected_document, _) = rejected_store
+        rejected_store
             .create_without_notification(plan(&directory, "task-review-rejected"))
             .unwrap();
         let mut rejected = query_evidence(
@@ -3681,7 +3681,7 @@ mod tests {
             0,
         );
         rejected.job_code = None;
-        rejected_document = rejected_store
+        let rejected_document = rejected_store
             .write_text_artifact(
                 &evidence_path(&rejected),
                 "提交前拒绝回执",
@@ -3734,7 +3734,7 @@ mod tests {
         assert!(ready.blockers.is_empty(), "{:?}", ready.blockers);
 
         let no_job_store = DocumentStore::at(&directory, "task-review-no-job-error", 1).unwrap();
-        let (mut no_job_document, _) = no_job_store
+        no_job_store
             .create_without_notification(plan(&directory, "task-review-no-job-error"))
             .unwrap();
         let mut no_job_error = query_evidence(
@@ -3747,7 +3747,7 @@ mod tests {
         );
         no_job_error.job_code = None;
         no_job_error.error = Some("查询异常".into());
-        no_job_document = no_job_store
+        let no_job_document = no_job_store
             .write_text_artifact(
                 &evidence_path(&no_job_error),
                 "无作业号异常回执",

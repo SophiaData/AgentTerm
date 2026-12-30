@@ -33,8 +33,10 @@ use validation::{
     validate_process_identity, validate_roots, validate_session_link,
 };
 pub(crate) use validation::{
-    team_next_step, team_review_input_sha256, team_review_input_sha256_v2, validate_assignments,
+    team_next_step, team_review_input_sha256_v2, validate_assignments,
 };
+#[cfg(test)]
+pub(crate) use validation::team_review_input_sha256;
 
 const HEADER: &str = "AGENTTERM_TASK_DOCUMENT\t1\n";
 const JOURNAL_LIMIT: u64 = 8 * 1024 * 1024;
