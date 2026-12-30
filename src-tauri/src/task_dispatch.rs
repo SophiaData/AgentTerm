@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::sessions::SessionInfo;
 use crate::task_commands::{TaskLedgerState, WorkbenchView};
-use crate::task_document::{AttemptState, Document, DocumentStore};
+use crate::task_document::{AttemptState, Document, DocumentStore, document_involves_diagnostics};
 use crate::task_ledger::{ActiveTask, Ledger, LedgerError, Phase, Snapshot};
 use crate::task_relay::{Cli, Plan as RelayPlan, Ticket};
 
@@ -148,6 +148,7 @@ impl TaskLedgerState {
         if !document.events.is_empty() {
             return Err("任务已有执行记录，不能启动旧式受控接力".into());
         }
+        ensure_legacy_controlled_dispatch_allowed(&document)?;
         let info = sessions
             .session_info(session_id)
             .map_err(|_| "关联的 CLI 会话不存在或已经结束，不能受控派发".to_string())?;
@@ -255,6 +256,7 @@ impl TaskLedgerState {
                 if !document.events.is_empty() {
                     return Err("任务已有执行记录，不能启动旧式受控接力".into());
                 }
+                ensure_legacy_controlled_dispatch_allowed(document)?;
                 ensure_dispatch_document(active, document, &task_id, generation)
             },
         )?;
@@ -473,6 +475,16 @@ fn ensure_dispatch_document(
         return Err("任务计划或账本版本已变化，不能派发".into());
     }
     ensure_no_unresolved_dispatch_receipt(document)
+}
+
+fn ensure_legacy_controlled_dispatch_allowed(document: &Document) -> Result<(), String> {
+    if document_involves_diagnostics(document) {
+        return Err(
+            "任务已登记排障报告或查询证据，不能使用旧式受控执行；请选择“自动拆解并派发”完成最终审查"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 fn ensure_no_unresolved_dispatch_receipt(document: &Document) -> Result<(), String> {

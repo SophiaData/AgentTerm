@@ -213,6 +213,7 @@ export function TaskCardView({
     sessionLink,
     canAssociateSession,
     canDispatch,
+    diagnosticWorkflowRequired,
     canReassociate,
     canStop,
     attempts,
@@ -632,14 +633,18 @@ export function TaskCardView({
         <section className="task-notice" aria-label="下一步">
           <h3>
             {document
-              ? canDispatch || canTeamDispatch
-                ? "计划已保存，可以开始受控执行"
-                : "计划已保存，可以整理交付文件"
+              ? diagnosticWorkflowRequired
+                ? "当前任务需要通过自动拆解完成最终审查"
+                : canDispatch || canTeamDispatch
+                  ? "计划已保存，可以开始受控执行"
+                  : "计划已保存，可以整理交付文件"
               : "补全计划后继续"}
           </h3>
           <p>
             {document
-              ? "受控执行会按执行 Agent → 验收 Agent 顺序运行，只使用受限的本地只读 relay；当前终端不会被接管。"
+              ? diagnosticWorkflowRequired
+                ? "当前任务已登记排障报告或查询证据，请选择“自动拆解并派发”；旧式受控执行不会作为通过依据。"
+                : "受控执行会按执行 Agent → 验收 Agent 顺序运行，只使用受限的本地只读 relay；当前终端不会被接管。"
               : "你可以在这里查看计划、添加已有文件并核对版本。"}
           </p>
           {canDispatch || canTeamDispatch ? (
@@ -1020,7 +1025,7 @@ export function TaskCardView({
                 <div className="artifact-form">
                   <p className="tool-detail">
                     从当前任务已登记且文件未变化的查询证据生成统一
-                    Markdown。人工结论与查询事实分开呈现，报告固定标记为待复核，不会完成任务、解锁或重发查询。
+                    Markdown。最新报告会完整替代旧报告送入最终审查，请包含当前全部相关查询事实并把已解决事项从待核实中移除。人工结论与查询事实分开呈现，报告固定标记为待复核，不会完成任务、解锁或重发查询。
                   </p>
                   <fieldset disabled={reportBlocked}>
                     <legend>选择查询证据</legend>
