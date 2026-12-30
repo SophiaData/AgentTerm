@@ -9,7 +9,7 @@
 - E2E 以测试二进制内的原生 helper 启动根进程与后代，并在测试客户端应答 Windows ConPTY 的 `ESC[6n`/`ESC[c`/`ESC[>c` 终端查询，覆盖真实输入回显、缩放、150000 字节突发后的 128 KiB 有界回放、单调偏移、`pty/attach` 缺口 reset 与精确偏移续读；显式停止后分别确认根进程和后代均退出，重复停止、输入、缩放均被拒绝。
 - 重启 E2E 确认 daemon 重启后，既有 `session/list` 仍可见持久化 `Running` 元数据，但 `pty/list` 为空且原 `pty/*` 会话返回 `NOT_FOUND`，不会把旧元数据恢复成存活 PTY。
 - 验证只走 GitHub Actions，macOS 按项目当前安排暂停。本机未运行测试、构建、lint、格式、检查、安装或打包（含 `git diff --check`）。测试只使用临时目录、合成 helper 进程与回环端口，不读取真实 CLI 登录、模型、凭据、生产数据或其他工作树。
-- [PR #251](https://github.com/SophiaData/AgentTerm/pull/251) 的基础实现 head `4de44fce6261bba56a1f6d5072945da0a1aa5b7a` 的 [Project quality `52803470430`](https://github.com/SophiaData/AgentTerm/actions/runs/52803470430) 已通过：`changes`、`frontend` 与 `rust-windows` 成功，`rust-windows` 用时 10 分 53 秒，包含完整 Rust workspace 检查、真实 CLI 验收、HTTPS pairing/审批/远程工作流及前端构建。`quality (macos-latest)` 按暂停策略跳过。主审补充的两轮容量淘汰与失败启动保留修复及本次主线同步由 PR #251 最终 head Project quality 复核。
+- [PR #251](https://github.com/SophiaData/AgentTerm/pull/251) 的基础实现 head `4de44fce6261bba56a1f6d5072945da0a1aa5b7a` 的 [Project quality `52803470430`](https://github.com/SophiaData/AgentTerm/actions/runs/52803470430) 与最终代码 head `949b16ad760fc7a0d48faf1038b0a9acdfd90092` 的 [Project quality `52808072539`](https://github.com/SophiaData/AgentTerm/actions/runs/52808072539) 均已通过：`changes`、`frontend` 与 `rust-windows` 成功，最终代码 head 的 `rust-windows` 用时 8 分 39 秒，包含完整 Rust workspace 检查、真实 CLI 验收、HTTPS pairing/审批/远程工作流及前端构建，`quality (macos-latest)` 按暂停策略跳过。两轮容量淘汰修复、启动失败保留回归和最新 `main` 同步均包含在最终代码 head；文档回填提交后的精确 head 等待新的 PR CI。
 
 ## 2026-12-30 · Playbook 版本选择测试时序修复（任务 69，PR #252 已合入）
 

@@ -1,6 +1,6 @@
 # Daemon 后台直接 PTY 第一阶段（任务 70）
 
-- 状态：[PR #251](https://github.com/SophiaData/AgentTerm/pull/251) 已创建。基础实现 head `4de44fce6261bba56a1f6d5072945da0a1aa5b7a` 的 Project quality 已通过。主审补充的两轮容量淘汰修复（含启动失败保留）与最新 `main` 同步等待最终精确 head 的 Project quality 与主审，本任务不自行合并。
+- 状态：[PR #251](https://github.com/SophiaData/AgentTerm/pull/251) 已创建。基础实现 head `4de44fce6261bba56a1f6d5072945da0a1aa5b7a` 与最终代码 head `949b16ad760fc7a0d48faf1038b0a9acdfd90092` 的 Project quality 均已通过。文档回填提交后的精确 head 等待新的 PR CI 与主审，本任务不自行合并。
 - 负责人：执行代理负责当前工作树开发与文档；主会话负责规划、审核和合并决策。
 - 分支与基线：`feat/task70-background-pty-20261230`，已同步 `origin/main` `dc8c2a11c419ecf122699794a63b8b51e1323953`（PR #253）。
 - 修改前备份：`backups/task70-background-pty-20261230/`，不提交。
@@ -38,6 +38,6 @@
 
 ## 验证与主审
 
-- PR #251 的基础实现 head `4de44fce6261bba56a1f6d5072945da0a1aa5b7a` 的 [Project quality `52803470430`](https://github.com/SophiaData/AgentTerm/actions/runs/52803470430) 已通过：`changes`、`frontend` 与 `rust-windows` 成功，`rust-windows` 用时 10 分 53 秒，包含完整 Rust workspace 检查、真实 CLI 验收、HTTPS pairing/审批/远程工作流及前端构建。`quality (macos-latest)` 按暂停策略跳过。主审补充的容量淘汰修复已并入当前 PR，其精确 head 的 Project quality 等待新的 PR CI。
+- PR #251 的基础实现 head `4de44fce6261bba56a1f6d5072945da0a1aa5b7a` 的 [Project quality `52803470430`](https://github.com/SophiaData/AgentTerm/actions/runs/52803470430) 与最终代码 head `949b16ad760fc7a0d48faf1038b0a9acdfd90092` 的 [Project quality `52808072539`](https://github.com/SophiaData/AgentTerm/actions/runs/52808072539) 均已通过：`changes`、`frontend` 与 `rust-windows` 成功，最终代码 head 的 `rust-windows` 用时 8 分 39 秒，包含完整 Rust workspace 检查、真实 CLI 验收、HTTPS pairing/审批/远程工作流及前端构建，`quality (macos-latest)` 按暂停策略跳过。两轮容量淘汰修复、启动失败保留回归和最新 `main` 同步均包含在最终代码 head；文档回填提交后的精确 head 等待新的 PR CI。
 - 主审需重点核对跨平台 Job/进程组停止证明、输入超时后的封锁语义、快照/附着的嵌套返回结构和能力开关默认关闭兼容性。
 - 当前未在本地运行任何测试、构建、lint、格式、检查、安装或打包，也未合并、发布或操作生产环境。
