@@ -113,8 +113,14 @@ mod tests {
     #[test]
     fn tray_menu_ids_map_to_the_expected_commands() {
         assert_eq!(parse_tray_command("show-window"), Some(TrayCommand::Show));
-        assert_eq!(parse_tray_command("close-window"), Some(TrayCommand::CloseWindow));
-        assert_eq!(parse_tray_command("hide-window"), Some(TrayCommand::CloseWindow));
+        assert_eq!(
+            parse_tray_command("close-window"),
+            Some(TrayCommand::CloseWindow)
+        );
+        assert_eq!(
+            parse_tray_command("hide-window"),
+            Some(TrayCommand::CloseWindow)
+        );
         assert_eq!(parse_tray_command("quit-app"), Some(TrayCommand::Quit));
     }
 

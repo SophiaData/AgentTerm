@@ -3901,8 +3901,7 @@ mod tests {
                 RecordingSink::new(),
             )
             .unwrap();
-        *backend.subsequent_capability.lock().unwrap() =
-            Some(Ok("daemon-restarted".to_string()));
+        *backend.subsequent_capability.lock().unwrap() = Some(Ok("daemon-restarted".to_string()));
         let error = manager.stop_all().unwrap_err();
         assert!(error.contains("无法安全结束所有终端"), "{error}");
         assert!(error.contains("daemonId 已变化"), "{error}");
@@ -3955,17 +3954,11 @@ mod tests {
                 RecordingSink::new(),
             )
             .unwrap();
-        backend.fail_next_rpc(
-            protocol::BACKGROUND_PTY_STOP,
-            "无法确认整个受管进程树退出",
-        );
+        backend.fail_next_rpc(protocol::BACKGROUND_PTY_STOP, "无法确认整个受管进程树退出");
         let error = manager.stop_all().unwrap_err();
         assert!(error.contains("无法安全结束所有终端"), "{error}");
         assert!(error.contains("无法确认整个受管进程树退出"), "{error}");
-        backend.fail_next_rpc(
-            protocol::BACKGROUND_PTY_STOP,
-            "无法确认整个受管进程树退出",
-        );
+        backend.fail_next_rpc(protocol::BACKGROUND_PTY_STOP, "无法确认整个受管进程树退出");
         assert!(manager.stop_all().is_err());
         backend.send_event(Err(DaemonPtyStreamError::new(
             DaemonPtyStreamErrorKind::Protocol,
@@ -3981,16 +3974,17 @@ mod tests {
         unknown_store.replace(0, vec![item]).unwrap();
         let unknown_backend = FakeBackend::new(Vec::new());
         let unknown_sessions = DaemonPtySessions::with_backend(unknown_backend.clone());
-        unknown_sessions.configure_checkpoint(unknown_store.clone()).unwrap();
-        unknown_sessions.reattach(&unknown_store, |_| Ok(launch_path())).unwrap();
+        unknown_sessions
+            .configure_checkpoint(unknown_store.clone())
+            .unwrap();
+        unknown_sessions
+            .reattach(&unknown_store, |_| Ok(launch_path()))
+            .unwrap();
         let unknown_manager = super::super::SessionManager {
             daemon_pty: unknown_sessions.clone(),
             ..Default::default()
         };
-        unknown_backend.fail_next_rpc(
-            protocol::BACKGROUND_PTY_STOP,
-            "后台 PTY 会话不存在",
-        );
+        unknown_backend.fail_next_rpc(protocol::BACKGROUND_PTY_STOP, "后台 PTY 会话不存在");
         let error = unknown_manager.stop_all().unwrap_err();
         assert!(error.contains("无法安全结束所有终端"), "{error}");
         assert!(error.contains("后台 PTY 会话不存在"), "{error}");
