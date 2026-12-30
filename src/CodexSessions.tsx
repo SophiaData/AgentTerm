@@ -46,6 +46,17 @@ type TurnVerification = {
   status: keyof typeof turnLabels;
 };
 
+function isVerifiableTurnStatus(
+  status: TurnVerification["status"],
+): status is Exclude<TurnVerification["status"], "unverified"> {
+  return (
+    status === "running" ||
+    status === "completed" ||
+    status === "failed" ||
+    status === "interrupted"
+  );
+}
+
 function withoutKey<T>(values: Record<string, T>, key: string) {
   if (!(key in values)) return values;
   const next: Record<string, T> = {};
@@ -290,8 +301,15 @@ export default function CodexSessions({
         }));
         return;
       }
-      acknowledgeRestoredVerification(projectPath, record);
-      setVerificationResults((current) => ({ ...current, [turnKey]: result }));
+      const verified = isVerifiableTurnStatus(result.status);
+      if (verified) acknowledgeRestoredVerification(projectPath, record);
+      setVerificationResults((current) => ({
+        ...current,
+        [turnKey]: {
+          ...result,
+          status: verified ? result.status : "unverified",
+        },
+      }));
     } catch (error) {
       if (requestRef.current !== request) return;
       if (
@@ -474,7 +492,7 @@ export default function CodexSessions({
             只读查询不会重发指令或启动新会话；原轮次完成不代表指令已执行或任务已交付。
           </p>
           <p className="workspace-history-note">
-            恢复后标记「发送结果待核实」的记录，需手动只读核对成功或移除后才能再次提交。
+            恢复后标记「发送结果待核实」的记录，需手动只读核对得到明确状态或移除后才能再次提交。
           </p>
           <p className="workspace-history-note">
             移除记录只更新本地核对列表，不会中断或改变 Codex 原轮次。

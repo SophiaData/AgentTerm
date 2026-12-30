@@ -300,10 +300,7 @@ function setProjectVerificationState(
         records: persisted,
       };
       if (persistedPending.length > 0) stored.pending = persistedPending;
-      localStorage.setItem(
-        storageKey,
-        JSON.stringify(stored),
-      );
+      localStorage.setItem(storageKey, JSON.stringify(stored));
       const overflow =
         uniqueVerificationRecords([...nextState.records, ...pending]).length >
         VERIFICATION_RECORDS_LIMIT;
