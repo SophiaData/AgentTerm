@@ -232,25 +232,23 @@ describe("PlaybookWorkspace", () => {
         ],
       },
     ];
-    invoke.mockImplementation(
-      async (command: string) => {
-        if (command === "playbook_list") return stored;
-        if (command === "scheduled_tasks_snapshot") return [[], null];
-        if (command === "playbook_update") {
-          const updated = {
-            ...stored[0],
-            revision: 3,
-            versions: [
-              ...stored[0].versions,
-              version(3, 3, "第三版", "第三版模板 {{project}}"),
-            ],
-          };
-          stored = [updated];
-          return updated;
-        }
-        throw new Error(`unexpected command: ${command}`);
-      },
-    );
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "playbook_list") return stored;
+      if (command === "scheduled_tasks_snapshot") return [[], null];
+      if (command === "playbook_update") {
+        const updated = {
+          ...stored[0],
+          revision: 3,
+          versions: [
+            ...stored[0].versions,
+            version(3, 3, "第三版", "第三版模板 {{project}}"),
+          ],
+        };
+        stored = [updated];
+        return updated;
+      }
+      throw new Error(`unexpected command: ${command}`);
+    });
     const user = userEvent.setup();
     render(<PlaybookWorkspace projects={[project]} />);
 
