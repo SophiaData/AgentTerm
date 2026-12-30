@@ -1,10 +1,10 @@
 # Playbook 版本选择测试时序修复（任务 69）
 
-- 状态：测试时序修复与文档已完成并本地提交；尚未创建 PR，待主线程通知 `main` 含 #246 后同步、建独立 PR、推送并跟踪 GitHub Actions，不自行合并。
+- 状态：测试时序修复与文档已完成，分支已同步含 #246 的最新 `origin/main`；待创建独立 PR、推送并跟踪 GitHub Actions，不自行合并。
 - 负责人：执行代理负责本工作树开发与文档；主会话负责合并顺序和审核决策。
-- 分支与基线：`feat/task69-playbook-version-race-20261230`，基线 `origin/main` `716e0641cf55f9afefcffff2cb84ffb10193db56`，独立工作树 `E:/AgentTerm-task69-playbook-version-race-20261230-codex`。
+- 分支与基线：`feat/task69-playbook-version-race-20261230`，初始基线 `716e0641cf55f9afefcffff2cb84ffb10193db56`，已同步最新 `origin/main` `4e05ab7cbfcf5cff54850605b5bcef8e357c2131`（含已合入的 PR #246），独立工作树 `E:/AgentTerm-task69-playbook-version-race-20261230-codex`。
 - 修改范围：`src/playbooks/PlaybookWorkspace.dom.test.tsx`、`docs/testing.md`、`docs/tasks.md`、`docs/task-log/2026-12.md`、本交接。
-- 修改前备份：`backups/task69-playbook-version-race-20261230/`，不提交。
+- 修改前备份：`backups/task69-playbook-version-race-20261230/`（含同步主线前备份 `merge-4e05ab7/`），不提交。
 - 共享资源：不改任务 62 或其他工作树、全局配置、真实凭据、生产数据；macOS 保持暂停。
 - 验证方式：本机不运行测试、构建、lint、格式、检查、安装或打包（包括 `git diff --check`）；本轮仅本地提交，后续完整验证只走独立 PR 的 GitHub Actions。
 
@@ -17,4 +17,6 @@
 ## 回归与待验证
 
 - `src/playbooks/PlaybookWorkspace.dom.test.tsx`：等待 v1 option 可交互后再选择旧版本，完成编辑并校验 `playbook_update` 请求与新版本展示。
-- 本机未运行任何验证命令；本轮仅本地提交。待主线程通知 `main` 含 #246 后同步主线、创建独立 PR，并跟踪 GitHub Actions 到成功或真实失败。
+- 主线同步：`origin/main` `4e05ab7cbfcf5cff54850605b5bcef8e357c2131` 已合入 PR #246，任务 69 分支已合并该主线，保留任务 69 测试改动与主线任务 62 文档；合并没有冲突。
+- 验证边界：本机未运行测试、构建、lint、格式、检查、安装或打包（含 `git diff --check`）；完整验证仅由独立 PR 的 GitHub Actions 完成，macOS 按既有策略保持暂停。
+- 后续状态：创建独立 PR、推送本分支并跟踪同一精确 head 的 GitHub Actions 到成功或真实失败，不自行合并。

@@ -3,7 +3,7 @@
 ## 2026-12-30 · Playbook 版本选择测试时序修复（任务 69，本地提交待 PR）
 
 - `PlaybookWorkspace.dom.test.tsx` 的旧版本编辑回归改为先等待异步加载后的 `版本` select 中 `v1 · r1 · 旧版` option 实际挂载，并确认 select 与 option 均未禁用后再选择；通过 option 元素交互，不使用固定 sleep，也不修改产品状态。
-- 该用例继续覆盖编辑旧版本、保留参数说明、以当前 aggregate revision 提交 `playbook_update` 并追加第三版。本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证待后续独立 PR 的 GitHub Actions，macOS 保持暂停。
+- 该用例继续覆盖编辑旧版本、保留参数说明、以当前 aggregate revision 提交 `playbook_update` 并追加第三版。分支已同步含 PR #246 的最新 `main` `4e05ab7cbfcf5cff54850605b5bcef8e357c2131`；本机未运行测试、构建、lint、格式、检查、安装或打包（含 `git diff --check`），完整验证仅交由独立 PR 的 GitHub Actions，macOS 保持暂停。
 
 ## 2026-12-30 · 本地版本化 Playbook 与定时任务来源绑定（任务 67，Project quality 通过）
 
