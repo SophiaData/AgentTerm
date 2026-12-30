@@ -234,7 +234,10 @@ fn playbook_ui_creation_requires_a_binding_and_forces_safe_defaults() {
     assert!(!saved.approval_pending);
     assert_eq!(saved.source_session_id, None);
     assert_eq!(
-        saved.playbook.as_ref().map(|binding| binding.playbook_id.as_str()),
+        saved
+            .playbook
+            .as_ref()
+            .map(|binding| binding.playbook_id.as_str()),
         Some(playbook.id.as_str())
     );
     let _ = fs::remove_file(task_path);

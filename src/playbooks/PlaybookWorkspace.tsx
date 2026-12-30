@@ -715,7 +715,12 @@ export default function PlaybookWorkspace({
             ))}
           </div>
           <p className="autopilot-safety-note">
-            {"Playbook 不提供凭据字段，并拒绝文本中的明显凭据样式（如 Bearer、password= 和常见令牌前缀），这不等于能识别所有凭据。它只保存本地模板与文本参数定义，不会执行脚本或自动授予工具、数据、网络和审批权限。"}
+            Playbook 不提供凭据字段，并拒绝文本中的明显凭据样式（如{" "}
+            Bearer、password= 和常见令牌前缀）；这不等于能识别所有凭据。
+          </p>
+          <p className="autopilot-safety-note">
+            Playbook 只保存本地模板与文本参数定义，不会执行脚本{" "}
+            或自动授予工具、数据、网络和审批权限。
           </p>
           <button
             type="button"
