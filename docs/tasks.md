@@ -35,7 +35,7 @@
 - 没有可靠工时基线，不承诺完成日期；每轮按 GitHub Actions 精确 head 和主线结果更新本页。
 - 任务 69 的 [PR #252](https://github.com/SophiaData/AgentTerm/pull/252)（Playbook 版本选择测试时序修复）已合入 `main`（最终 head `d72f971c58f713fccac5d46d5c08d9cf45e77d32`，merge `fb7a58b53c60edaa1dce48a039360828dada736e`，Project quality `52803093440` 通过）；该项只修复测试异步时序，不改变产品能力。
 
-## 当前任务记录（49–70）
+## 当前任务记录（49–72）
 
 以下保留当前台账编号记录；任务 1–48 与 2026-12-04 旧状态已迁入 [历史归档](context/history/task-status-snapshot-before-20261230.md)。
 
@@ -84,3 +84,7 @@
 <!-- 任务 71 保持独立编号。 -->
 
 71. **Daemon 后台 PTY 契约扩展（待创建独立 PR）**。在默认关闭的后台 PTY 服务上增加可选客户端 `sessionId`、持久 `pty/blockInput`、仅限 `Exited` 的 `pty/forget`，以及 WebSocket 独占的 `pty/subscribe`/`pty/unsubscribe` 和 `pty/output`/`pty/exit` 事件。订阅返回 128 KiB 有界回放、偏移区间和 reset 标志，输出按最多 8 KiB 原始字节块和连续偏移发送，保留跨事件 UTF-8 字节；每会话 8 个订阅、每连接 16 个订阅，每订阅最多缓存 256 KiB 原始输出，连续小分块合并为一个有界缓冲并在消费时切分，超预算或偏移缺口时明确溢出并以 WebSocket `1013` 失败关闭。退出事件在全部输出后发送一次，断连取消连接自有订阅；默认关闭和桌面默认 PTY、Scheduler、ACP、远程/移动权限边界保持不变。验证由独立 PR 的 GitHub Actions 完成。
+
+<!-- 任务 72 保持独立编号。 -->
+
+72. **ACP 审批策略影子模式基础（待 PR）**。新增默认关闭的本地 ACP 审批策略影子存储，按 schema 1、revision、逐条 SHA-256、锁、1 MiB 上限和压缩归档保存策略与最近 64 条审计；损坏、篡改、过期 revision、未知字段和非普通文件均失败关闭。策略只接受只读工具、单次允许和项目内单文件范围，项目路径保存 canonical 稳定值，目标范围逐段拒绝符号链接与 Windows 重解析点/junction，普通真实文件必须位于项目目录内。权限观察只取项目、CLI 会话、单调权限代次、请求 ID、`tool_call_id` 与结构化选项类型，不读取标题、描述、选项文案、终端输出或 `rawInput` 推断范围。当前请求缺少可信 tool kind 与目标范围，匹配统一失败关闭；`record_shadow` 不持有 `AcpWriter`，任何命中都不自动批准或拒绝，`autoResponseSent` 固定为 `false`。桌面权限栏只读展示默认关闭、缺少可信范围、策略数量、revision、对应审计和 `autoResponseSent=false`，不增加自动响应入口或移动/远程命令。本机未运行测试、构建、lint、格式、检查、安装或打包，完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。见[任务 72 交接](handoffs/task-72.md)。

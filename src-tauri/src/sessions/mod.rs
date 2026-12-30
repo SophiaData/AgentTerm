@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::projects::ProjectStore;
 use crate::schedule_mcp::ScheduleMcp;
@@ -975,6 +975,8 @@ impl SessionManager {
             let emit_id = session_id.to_string();
             let approval_state = self.clone();
             let approval_app = app.clone();
+            let policy_store = app.state::<crate::acp::AcpPolicyStore>().inner().clone();
+            let policy_session_id = session_id.to_string();
             let bind_id = session_id.to_string();
             let acp_sessions_bind = Arc::clone(&self.acp_sessions);
             let history_bind = Arc::clone(&self.history);
@@ -1048,6 +1050,15 @@ impl SessionManager {
                         {
                             eprintln!(
                                 "AgentTerm could not bind CLI session id for {bind_id}: {error}"
+                            );
+                        }
+                    }),
+                    on_permission: Box::new(move |observation| {
+                        if let Err(error) =
+                            policy_store.record_shadow(&policy_session_id, observation)
+                        {
+                            eprintln!(
+                                "AgentTerm could not record ACP policy shadow audit for {policy_session_id}: {error}"
                             );
                         }
                     }),
@@ -3590,6 +3601,7 @@ mod tests {
                                 .record_cli_session("acp-registration", &cli_id)
                                 .unwrap();
                         }),
+                        on_permission: Box::new(|_| {}),
                         on_exit: Box::new(move |reason, _, bytes| {
                             assert!(
                                 sessions_exit
@@ -4750,6 +4762,7 @@ mod tests {
             crate::acp::AcpHooks {
                 on_emit: Box::new(|_| {}),
                 on_cli_session: Box::new(|_| {}),
+                on_permission: Box::new(|_| {}),
                 on_exit: Box::new(|_, _, _| {}),
             },
         )

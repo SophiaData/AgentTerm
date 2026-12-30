@@ -13,8 +13,9 @@ pub(crate) struct AcpState {
     pub(super) pending_config_requests: HashSet<u64>,
     pub(super) active_stream: Option<(String, Option<String>)>,
     pub(super) pending_permission_raw_id: Option<(String, Value)>,
-    pub(super) queued_permissions: VecDeque<(AcpPermissionRequest, Value)>,
+    pub(super) queued_permissions: VecDeque<(AcpPermissionRequest, Value, u64)>,
     pub(super) permission_generation: u64,
+    next_permission_generation: u64,
     next_message_seq: u64,
     active_stream_chars: usize,
     pub(super) total_output_bytes: u64,
@@ -58,6 +59,7 @@ impl AcpState {
             pending_permission_raw_id: None,
             queued_permissions: VecDeque::new(),
             permission_generation: 0,
+            next_permission_generation: 0,
             next_message_seq: 0,
             active_stream_chars: 0,
             total_output_bytes: 0,
@@ -83,6 +85,12 @@ impl AcpState {
 
     pub(super) fn bump(&mut self) {
         self.snapshot.version = self.snapshot.version.saturating_add(1);
+    }
+
+    pub(super) fn allocate_permission_generation(&mut self) -> Option<u64> {
+        let generation = self.next_permission_generation.checked_add(1)?;
+        self.next_permission_generation = generation;
+        Some(generation)
     }
 
     fn record_timeline(&mut self, kind: &str, id: &str) {
@@ -435,8 +443,8 @@ impl AcpState {
             "jsonrpc": "2.0", "id": raw_id,
             "result": { "outcome": outcome }
         }))?;
-        if let Some((next, raw_id)) = self.queued_permissions.pop_front() {
-            self.permission_generation = self.permission_generation.saturating_add(1);
+        if let Some((next, raw_id, generation)) = self.queued_permissions.pop_front() {
+            self.permission_generation = generation;
             self.pending_permission_raw_id = Some((next.request_id.clone(), raw_id));
             self.snapshot.pending_permission = Some(next);
         } else {
@@ -455,7 +463,7 @@ impl AcpState {
         cancelled.extend(
             self.queued_permissions
                 .drain(..)
-                .map(|(_, id)| permission_cancelled(id)),
+                .map(|(_, id, _)| permission_cancelled(id)),
         );
         self.snapshot.pending_permission = None;
         cancelled

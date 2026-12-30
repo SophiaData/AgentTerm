@@ -2,6 +2,14 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
+## 未发布：ACP 审批策略影子模式基础（任务 72，待主审）
+
+- 新增本地 ACP 审批策略影子存储，默认关闭，按 schema 1、revision、逐条 SHA-256 摘要、锁和压缩归档保存策略与最近 64 条影子审计。过期 revision、损坏或篡改日志、非普通文件及未知字段均失败关闭，不覆盖原文件。
+- 影子策略只接受 `read`、`allow_once` 和项目内单文件范围。项目路径保存去 verbatim 后的 canonical 稳定路径，目标范围逐段拒绝符号链接与 Windows 重解析点/junction，普通真实文件必须位于项目目录内。每次权限观察只使用项目、CLI 会话、单调递增的权限代次、请求 ID、`tool_call_id` 和结构化选项类型，不读取标题、描述、选项文案、终端输出或 `rawInput` 来推断权限范围。
+- 当前 ACP 权限请求缺少可信的结构化 tool kind 与目标范围，因此真实请求一律失败关闭。即使测试注入完整结构化事实，匹配结果也只是 `wouldAllowOnceShadowOnly` 审计，`record_shadow` 不持有 `AcpWriter`，不会发送自动批准或拒绝，`autoResponseSent` 固定为 `false`。
+- 桌面临时暴露只读影子状态，显示默认关闭、当前请求缺少可信范围、策略数量、revision、对应影子审计与 `autoResponseSent=false`。本机 Tauri 命令只提供 snapshot、开关、增加和移除策略，不加入 daemon、移动端或远程白名单，界面不提供策略开关或自动响应入口。
+- 回归覆盖默认关闭、revision 冲突、损坏与篡改、永久选项、缺失选项标识、重复单次允许、缺少可信范围、多策略歧义、匹配仅影子、展示文本与 `rawInput` 隔离、排队清空后代次不复用，以及前端不触发任何自动响应命令。本机未运行测试、构建、lint、格式、检查、安装或打包，完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。
+
 ## 未发布：Daemon 后台 PTY 契约扩展（任务 71，待主审）
 
 - `pty/start` 支持可选的客户端 `sessionId`，非法或重复 ID 在淘汰和启动前明确拒绝；`pty/blockInput` 持久封锁写入，`pty/forget` 只移除已退出会话并释放容量。

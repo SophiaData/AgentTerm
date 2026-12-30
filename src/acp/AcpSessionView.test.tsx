@@ -9,7 +9,11 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import AcpSessionView from "./AcpSessionView";
-import type { AcpPermissionOption, AcpSnapshot } from "./types";
+import type {
+  AcpPermissionOption,
+  AcpPolicyShadowSnapshot,
+  AcpSnapshot,
+} from "./types";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -1048,5 +1052,76 @@ describe("AcpSessionView", () => {
         optionId: "allow-once",
       }),
     );
+  });
+
+  it("shows default-off fail-closed policy shadow state without sending an automatic response", async () => {
+    const snapshot = permissionSnapshot([
+      { optionId: "allow-once", name: "允许一次", kind: "allow_once" },
+      { optionId: "reject-once", name: "拒绝", kind: "reject_once" },
+    ]);
+    const policySnapshot: AcpPolicyShadowSnapshot = {
+      revision: 3,
+      shadowEnabled: false,
+      policies: [
+        {
+          policyId: "policy-1",
+          policyRevision: 1,
+          projectPath: baseProps.session.projectPath,
+          sessionId: baseProps.session.id,
+          cliSessionId: "sess_permission",
+          toolKind: "read",
+          targetScope: {
+            kind: "singleProjectFile",
+            relativePath: "src/main.rs",
+          },
+          optionKind: "allow_once",
+          fingerprint: "a".repeat(64),
+        },
+      ],
+      audits: [
+        {
+          auditId: "audit-1",
+          evaluatedAtMs: 1_800_000_000_000,
+          policyRevision: 3,
+          sessionId: baseProps.session.id,
+          projectPath: baseProps.session.projectPath,
+          cliSessionId: "sess_permission",
+          permissionGeneration: 1,
+          requestId: "perm-1",
+          toolCallId: null,
+          requestFingerprint: "b".repeat(64),
+          decision: { kind: "shadowDisabled" },
+          autoResponseSent: false,
+          fingerprint: "c".repeat(64),
+        },
+      ],
+      automaticResponseSupported: false,
+      trustedScopeAvailable: false,
+    };
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "acp_snapshot") return snapshot;
+      if (command === "acp_policy_shadow_snapshot") return policySnapshot;
+      return undefined;
+    });
+
+    render(<AcpSessionView {...baseProps} />);
+    const region = await screen.findByRole("region", { name: "权限确认" });
+    await waitFor(() => {
+      expect(region.textContent).toContain(
+        "默认关闭，当前不会发送任何自动批准或拒绝。",
+      );
+      expect(region.textContent).toContain(
+        "当前 ACP 请求缺少可信结构化范围，匹配统一失败关闭。",
+      );
+      expect(region.textContent).toContain("策略 1 条 · revision 3");
+      expect(region.textContent).toContain("最新对应影子审计：影子模式关闭");
+      expect(region.textContent).toContain("autoResponseSent=false");
+    });
+    const automaticResponses = mocks.invoke.mock.calls.filter(
+      ([command]) =>
+        command === "acp_respond_permission" ||
+        command === "acp_respond_permission_action",
+    );
+    expect(automaticResponses).toHaveLength(0);
   });
 });
