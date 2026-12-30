@@ -3387,15 +3387,12 @@ mod tests {
         })));
         wait_until_for(burst_timeout, || sink.exits().len() == 1);
         wait_until_for(burst_timeout, || {
-            store
-                .snapshot()
-                .ok()
-                .is_some_and(|(_, saved)| {
-                    saved.first().is_some_and(|item| {
-                        item.lifecycle_state == DaemonCheckpointLifecycle::Exited
-                            && item.output_offset == EVENTS
-                    })
+            store.snapshot().ok().is_some_and(|(_, saved)| {
+                saved.first().is_some_and(|item| {
+                    item.lifecycle_state == DaemonCheckpointLifecycle::Exited
+                        && item.output_offset == EVENTS
                 })
+            })
         });
         let (_, saved) = store.snapshot().unwrap();
         assert_eq!(saved[0].lifecycle_state, DaemonCheckpointLifecycle::Exited);
