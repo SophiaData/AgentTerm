@@ -145,11 +145,11 @@ impl BackgroundPtyService {
         let cwd = validate_cwd(&request.cwd)?;
 
         {
-            let mut sessions = self
+            let sessions = self
                 .sessions
                 .lock()
                 .map_err(|_| BackgroundPtyError::internal("后台 PTY 会话表暂时不可用"))?;
-            evict_oldest_exited_if_full(&mut sessions)?;
+            ensure_capacity_available(&sessions)?;
         }
         let session_id = self.next_session_id()?;
 
@@ -509,14 +509,22 @@ impl BackgroundPtyService {
     }
 }
 
-fn evict_oldest_exited_if_full(
-    sessions: &mut HashMap<String, Arc<ManagedPtySession>>,
+fn ensure_capacity_available(
+    sessions: &HashMap<String, Arc<ManagedPtySession>>,
 ) -> Result<(), BackgroundPtyError> {
-    if sessions.len() < MAX_SESSIONS {
+    if sessions.len() < MAX_SESSIONS || oldest_exited_session_id(sessions).is_some() {
         return Ok(());
     }
+    Err(BackgroundPtyError::conflict(
+        "LIMIT_EXCEEDED",
+        format!("后台 PTY 会话最多 {MAX_SESSIONS} 个"),
+    ))
+}
 
-    let oldest_exited = sessions
+fn oldest_exited_session_id(
+    sessions: &HashMap<String, Arc<ManagedPtySession>>,
+) -> Option<String> {
+    sessions
         .iter()
         .filter_map(|(session_id, session)| {
             let state = session.state.lock().ok()?;
@@ -526,9 +534,17 @@ fn evict_oldest_exited_if_full(
                 None
             }
         })
-        .min();
+        .min()
+        .map(|(_, session_id)| session_id)
+}
 
-    let Some((_, session_id)) = oldest_exited else {
+fn evict_oldest_exited_if_full(
+    sessions: &mut HashMap<String, Arc<ManagedPtySession>>,
+) -> Result<(), BackgroundPtyError> {
+    if sessions.len() < MAX_SESSIONS {
+        return Ok(());
+    }
+    let Some(session_id) = oldest_exited_session_id(sessions) else {
         return Err(BackgroundPtyError::conflict(
             "LIMIT_EXCEEDED",
             format!("后台 PTY 会话最多 {MAX_SESSIONS} 个"),
@@ -1557,6 +1573,46 @@ mod tests {
         for id in ids {
             assert!(service.snapshot(&id).is_ok(), "{id} must be retained");
         }
+    }
+
+    #[test]
+    fn failed_start_retains_evictable_exited_session() {
+        let service = BackgroundPtyService::new();
+        {
+            let mut sessions = service.sessions.lock().unwrap();
+            sessions.insert(
+                "pty-retained-exited".into(),
+                synthetic_session("pty-retained-exited", 1, BackgroundPtyState::Exited),
+            );
+            for index in 0..(MAX_SESSIONS - 1) {
+                let id = format!("pty-running-{index:02}");
+                sessions.insert(
+                    id.clone(),
+                    synthetic_session(&id, 100 + index as u64, BackgroundPtyState::Running),
+                );
+            }
+        }
+        assert_eq!(service.sessions.lock().unwrap().len(), MAX_SESSIONS);
+
+        let cwd_path = std::env::current_dir().unwrap();
+        let cwd = cwd_path.to_string_lossy().into_owned();
+        let program = cwd_path
+            .join("agentterm-missing-capacity-test-program")
+            .to_string_lossy()
+            .into_owned();
+        let error = service
+            .start(StartRequest {
+                program,
+                args: Vec::new(),
+                cwd,
+                rows: 24,
+                cols: 80,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "INTERNAL");
+        assert!(error.message.contains("无法启动受管 PTY 进程"));
+        assert!(service.snapshot("pty-retained-exited").is_ok());
+        assert_eq!(service.list().unwrap().len(), MAX_SESSIONS);
     }
 
     #[test]

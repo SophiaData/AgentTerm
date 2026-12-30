@@ -13,7 +13,7 @@
 1. `agenttermd` 新增内存态 `BackgroundPtyService`。默认关闭；只有 `AGENTTERM_BACKGROUND_PTY=1`/`true` 才发布 `pty/direct` 能力，空值、`0`、`false` 保持关闭，非法值令 daemon 启动失败。`/healthz`、`/capabilities` 和 RPC `capabilities` 使用同一动态能力集合。
 2. 新增 `pty/start`、`pty/list`、`pty/snapshot`、`pty/attach`、`pty/input`、`pty/resize`、`pty/stop`。JSON-RPC 参数使用 camelCase 并拒绝未知字段；输出通过 base64 字段传输，保留任意 PTY 字节而不按 UTF-8 截断。
 3. daemon 独占每个受管 PTY master、子进程和整树终止句柄：Windows 使用禁止逃逸的 Job Object，Unix 使用独立进程组。服务只列出自己创建的会话；`session/register` 和真实外部进程不进入 `pty/list`。
-4. 最多保存 16 个后台会话。容量满时，`pty/start` 在会话表锁内按 `created_at_ms`/`session_id` 稳定淘汰最早的 `Exited` 会话，`Running` 与 `StopFailed` 不淘汰。淘汰先于创建受管进程和重复 ID 插入校验，没有可淘汰会话时返回 `LIMIT_EXCEEDED`。被淘汰会话从内存表移除，其旧快照返回 `NOT_FOUND`。启动请求串行预留容量，避免并发启动绕过上限。每会话只保留最近 128 KiB 输出。`offset` 是累计输出字节且单调递增，`replayStartOffset` 与 `replayBytes` 描述当前窗口。`pty/snapshot` 返回当前窗口，`pty/attach` 带 `afterOffset` 时在窗口内返回其后字节，落在窗口之前要求 reset 并返回当前窗口，超过当前偏移返回 `OFFSET_OUT_OF_RANGE`。
+4. 最多保存 16 个后台会话。容量满时，初始检查只确认是否存在可淘汰的 `Exited` 会话，不修改会话表。受管进程与 reader/writer 准备成功后，`pty/start` 才在最终插入的同一会话表锁内按 `created_at_ms`/`session_id` 稳定淘汰最早的 `Exited` 会话，再执行重复 ID 插入校验。启动失败保留原会话，`Running` 与 `StopFailed` 不淘汰，没有可淘汰会话时返回 `LIMIT_EXCEEDED`。被淘汰会话从内存表移除，其旧快照返回 `NOT_FOUND`。`start_gate` 串行化启动请求，避免并发启动绕过上限或进行无谓启动。每会话只保留最近 128 KiB 输出。`offset` 是累计输出字节且单调递增，`replayStartOffset` 与 `replayBytes` 描述当前窗口。`pty/snapshot` 返回当前窗口，`pty/attach` 带 `afterOffset` 时在窗口内返回其后字节，落在窗口之前要求 reset 并返回当前窗口，超过当前偏移返回 `OFFSET_OUT_OF_RANGE`。
 5. 每个会话只允许一个在途输入请求；单请求上限 16 KiB，按 4 KiB 分块写入，写队列预留上限 1 MiB，总超时 5 秒。超时、写入未结束、刷新失败、通道断开或部分失败后，输入对该会话持续封锁，后续返回 `INPUT_BLOCKED`/`INPUT_TIMEOUT`，不会自动重试原输入。
 6. 显式停止先封锁输入并确认整棵受管进程树退出：Windows 查询 Job 活动进程计数，Unix 检查进程组存活，确认时限 10 秒。成功转为 `exited` 并记录停止原因；无法确认返回 `STOP_UNCONFIRMED`，保留 `stopFailed` 会话与错误，并禁止重复停止、输入和缩放，快照仍可读。自然退出也只在根和全部受管子进程退出后转为 `exited`。
 7. 会话、输出和进程控制只在 daemon 内存中存在。daemon 重启后，既有 `session/list` 对持久化 `Running` 元数据的兼容显示不变，但 `pty/list` 为空且旧 `pty/*` 会话返回 `NOT_FOUND`，不会把元数据恢复成活进程。
@@ -27,7 +27,7 @@
 
 ## 回归范围
 
-- `crates/agenttermd/src/background_pty.rs`：回放裁剪与单调偏移、窗口内/缺口/越界 `attach`、4 KiB 输入分块、16 KiB 上限、超时后持续封锁、单在途输入闸门、失败停止保留及禁止重复操作。容量满时第 17 次启动淘汰最早 `Exited` 会话，旧快照返回 `NOT_FOUND`，`Running` 与 `StopFailed` 不淘汰。
+- `crates/agenttermd/src/background_pty.rs`：回放裁剪与单调偏移、窗口内/缺口/越界 `attach`、4 KiB 输入分块、16 KiB 上限、超时后持续封锁、单在途输入闸门、失败停止保留及禁止重复操作。容量满时第 17 次启动淘汰最早 `Exited` 会话，旧快照返回 `NOT_FOUND`，`Running` 与 `StopFailed` 不淘汰，spawn 失败时原可淘汰会话仍保留。
 - `crates/agenttermd/src/rpc/tests.rs`：默认关闭隐藏能力且 `pty/*` 返回 `METHOD_NOT_FOUND`；启用后发布完整能力并允许空列表调用。
 - `crates/agenttermd/tests/daemon_process_e2e.rs`：默认关闭、环境启用、健康/能力一致、无令牌/错令牌 401、移动配对 403；外部 `session/register` 与进程不进入后台列表；以测试二进制内原生 helper 驱动 PTY 并应答 ConPTY 查询，覆盖输入、回显、缩放、150000 字节突发后的 128 KiB 回放、精确续读、根及后代停止确认；重复停止/输入/缩放拒绝；重启后持久化 `Running` 元数据仍可见但不会复活为存活 PTY。
 

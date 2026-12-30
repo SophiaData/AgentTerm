@@ -3,7 +3,7 @@
 ## 2026-12-30 · Daemon 后台直接 PTY 第一阶段（任务 70，PR #251）
 
 - `background_pty` 单元回归覆盖：128 KiB 回放裁剪仍保持单调字节偏移与 `replayStartOffset`/`replayBytes` 一致；`attach` 在窗口内返回尾部、缺口要求 reset、越界偏移拒绝；单次输入按 4 KiB 分块且总字节一致；输入超时后持续封锁并验证单在途闸门；16 KiB 输入上限；停止失败保留会话并禁止重复停止、输入和缩放。
-- 容量回归覆盖会话表已满时，第 17 次启动按 `created_at_ms`/`session_id` 稳定淘汰最早的 `Exited` 会话，旧快照返回 `NOT_FOUND`，`Running` 与 `StopFailed` 均不会被淘汰，二者占满时返回 `LIMIT_EXCEEDED`。
+- 容量回归覆盖会话表已满时，第 17 次启动按 `created_at_ms`/`session_id` 稳定淘汰最早的 `Exited` 会话，旧快照返回 `NOT_FOUND`，`Running` 与 `StopFailed` 均不会被淘汰，二者占满时返回 `LIMIT_EXCEEDED`。程序 spawn 失败时，原可淘汰 `Exited` 会话仍保留并可读取快照。
 - RPC 回归确认默认关闭时不发布 `pty/direct` 与 `pty/*`，调用返回 `METHOD_NOT_FOUND`；显式启用后能力列表发布完整 7 个方法，空列表调用成功，未知字段和非法参数由既有关闭式 JSON-RPC 校验拒绝。
 - 真实子进程 E2E 先验证默认关闭、环境变量启用后 `/healthz`/`/capabilities`/RPC 能力一致、无令牌与错误令牌返回 401、移动配对返回 403。随后以 `session/register` 和独立进程核对外部终端会话不会进入 `pty/list`。
 - E2E 以测试二进制内的原生 helper 启动根进程与后代，并在测试客户端应答 Windows ConPTY 的 `ESC[6n`/`ESC[c`/`ESC[>c` 终端查询，覆盖真实输入回显、缩放、150000 字节突发后的 128 KiB 有界回放、单调偏移、`pty/attach` 缺口 reset 与精确偏移续读；显式停止后分别确认根进程和后代均退出，重复停止、输入、缩放均被拒绝。
