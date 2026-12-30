@@ -54,8 +54,30 @@ pub fn release_completed_task(
     task_id: String,
     generation: u64,
     expected_revision: u64,
+    expected_document_revision: u64,
 ) -> Result<WorkbenchView, String> {
-    state.release_completed(&task_id, generation, expected_revision)
+    state.release_completed(
+        &task_id,
+        generation,
+        expected_revision,
+        expected_document_revision,
+    )
+}
+
+#[tauri::command(async)]
+pub fn manual_end_task(
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    expected_document_revision: u64,
+) -> Result<WorkbenchView, String> {
+    state.manual_end(
+        &task_id,
+        generation,
+        expected_revision,
+        expected_document_revision,
+    )
 }
 
 #[tauri::command(async)]

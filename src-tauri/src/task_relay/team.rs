@@ -115,75 +115,7 @@ pub(super) fn team_next_step(
     document: &Document,
     reply: Option<&str>,
 ) -> Result<String, RelayError> {
-    let latest = document
-        .events
-        .iter()
-        .filter(|event| event.team.is_some())
-        .max_by_key(|event| event.sequence);
-    let Some(latest) = latest else {
-        if reply.is_some() || !document.events.is_empty() {
-            return Err(RelayError::InvalidPlan);
-        }
-        return Ok("planner".into());
-    };
-    if document.events.iter().any(|event| event.team.is_none()) {
-        return Err(RelayError::InvalidPlan);
-    }
-    let replies = document
-        .events
-        .iter()
-        .filter(|event| event.team.as_ref().is_some_and(|team| team.reply.is_some()))
-        .count();
-    if reply.is_some() && replies >= 4 {
-        return Err(RelayError::InvalidPlan);
-    }
-    match latest.state {
-        AttemptState::Blocked => {
-            if reply.is_none() {
-                return Err(RelayError::InvalidPlan);
-            }
-            Ok(latest.step_id.clone())
-        }
-        AttemptState::Reported => {
-            // A user reply answers the latest blocked attempt only. It must not
-            // be carried into the next step as an unprompted Q&A round.
-            if reply.is_some() {
-                return Err(RelayError::InvalidPlan);
-            }
-            if latest.step_id == "planner" {
-                let count = latest
-                    .team
-                    .as_ref()
-                    .map_or(0, |team| team.assignments.len());
-                if count == 0 {
-                    return Err(RelayError::InvalidPlan);
-                }
-                return Ok("agent-1".into());
-            }
-            if let Some(index) = latest
-                .step_id
-                .strip_prefix("agent-")
-                .and_then(|value| value.parse::<usize>().ok())
-            {
-                let count = document
-                    .events
-                    .iter()
-                    .find(|event| {
-                        event.step_id == "planner" && event.state == AttemptState::Reported
-                    })
-                    .and_then(|event| event.team.as_ref())
-                    .map_or(0, |team| team.assignments.len());
-                if index < count {
-                    return Ok(format!("agent-{}", index + 1));
-                }
-                return Ok("team-reviewer".into());
-            }
-            Err(RelayError::InvalidPlan)
-        }
-        AttemptState::Failed | AttemptState::Unknown | AttemptState::Running => {
-            Err(RelayError::InvalidPlan)
-        }
-    }
+    crate::task_document::team_next_step(document, reply).map_err(|_| RelayError::InvalidPlan)
 }
 
 pub(crate) fn team_next_step_for_command(
@@ -231,6 +163,11 @@ pub(super) fn run_team_with_binary(
     loop {
         let document = store.snapshot().map_err(RelayError::Document)?;
         let step = team_next_step(&document, reply.as_deref())?;
+        if step == "team-reviewer" && !store.artifacts_verified(&document) {
+            return Err(RelayError::Document(
+                "任务产物与登记哈希不一致，不能启动最终审查".into(),
+            ));
+        }
         current = phase(
             ledger,
             ticket,
@@ -243,12 +180,24 @@ pub(super) fn run_team_with_binary(
         )?;
         let role = team_role_number(&step).ok_or(RelayError::InvalidPlan)?;
         let dispatch = format!("{}:{}:{}", ticket.generation, current.revision, role);
-        let prompt =
-            crate::task_team::prompt(ticket, &document, &step, &dispatch, reply.as_deref())?;
         let event_sequence = current
             .revision
             .checked_mul(2)
             .ok_or(RelayError::InvalidPlan)?;
+        let prompt =
+            crate::task_team::prompt(ticket, &document, &step, &dispatch, reply.as_deref())?;
+        let input_sha256 = if step == "team-reviewer" {
+            Some(
+                crate::task_document::team_review_input_sha256(
+                    &document,
+                    event_sequence,
+                    reply.as_deref(),
+                )
+                .map_err(RelayError::Document)?,
+            )
+        } else {
+            None
+        };
         let start_event = AttemptEvent {
             id: format!("{dispatch}:start"),
             sequence: event_sequence,
@@ -262,6 +211,7 @@ pub(super) fn run_team_with_binary(
                 assignments: Vec::new(),
                 reply: reply.clone(),
                 session_hash: None,
+                input_sha256,
             }),
         };
         if let Err(error) = store.record(start_event) {
@@ -315,7 +265,7 @@ pub(super) fn run_team_with_binary(
                 return Ok(());
             }
         };
-        let state = match status {
+        let mut state = match status {
             ReportStatus::Blocked => AttemptState::Blocked,
             ReportStatus::Fail => AttemptState::Failed,
             ReportStatus::Ready | ReportStatus::Pass => AttemptState::Reported,
@@ -341,15 +291,43 @@ pub(super) fn run_team_with_binary(
                 },
                 reply: None,
                 session_hash: Some(session_hash),
+                input_sha256: None,
             }),
         };
-        store.record(result_event).map_err(RelayError::Document)?;
+        let mut rejected_review = false;
+        if step == "team-reviewer" && status == ReportStatus::Pass {
+            let rejected = AttemptEvent {
+                id: result_event.id.clone(),
+                sequence: result_event.sequence,
+                attempt_id: result_event.attempt_id.clone(),
+                step_id: result_event.step_id.clone(),
+                state: AttemptState::Unknown,
+                summary: "最终审查期间任务输入或产物已变化，结果待核实".into(),
+                process_identity: None,
+                stop: Some(StopEvidence {
+                    requested: false,
+                    confirmed: true,
+                    reason: "进程已退出；审查输入变化，结果未采用".into(),
+                }),
+                team: Some(Default::default()),
+            };
+            let (_, accepted) = store
+                .record_team_review_result(result_event, rejected, event_sequence)
+                .map_err(RelayError::Document)?;
+            if !accepted {
+                state = AttemptState::Unknown;
+                rejected_review = true;
+            }
+        } else {
+            store.record(result_event).map_err(RelayError::Document)?;
+        }
         reply = None;
         let latest = ledger.snapshot().map_err(ledger_error)?;
-        if latest
-            .active
-            .as_ref()
-            .is_some_and(|task| task.phase == Phase::Pausing)
+        if rejected_review
+            || latest
+                .active
+                .as_ref()
+                .is_some_and(|task| task.phase == Phase::Pausing)
         {
             let _ = phase(ledger, ticket, &latest, Phase::RecoveryRequired)?;
             return Ok(());

@@ -90,6 +90,7 @@ function blockedTeamView(): WorkbenchView {
       artifacts: [],
       sessionLink: { ...linkedSession },
     },
+    allProcessesExited: true,
   };
 }
 
@@ -127,12 +128,12 @@ describe("taskCardModel", () => {
   });
 
   it("keeps recovery-required reservations read-only until attempts are verified", () => {
-    const view = reservationView();
-    view.ledger.active!.phase = "recoveredReserved";
-    view.ledger.active!.recoveryRequired = true;
+    const untouched = reservationView();
+    untouched.ledger.active!.phase = "recoveredReserved";
+    untouched.ledger.active!.recoveryRequired = true;
     const waiting = taskCardModel(
       {
-        ...view,
+        ...untouched,
         recovery: {
           attempts: [
             {
@@ -151,9 +152,13 @@ describe("taskCardModel", () => {
     expect(waiting!.reserved).toBe(true);
     expect(waiting!.canRecover).toBe(true);
     expect(waiting!.canManuallyCompleteRecovery).toBe(false);
+
+    const withEvents = blockedTeamView();
+    withEvents.ledger.active!.phase = "recoveredReserved";
+    withEvents.ledger.active!.recoveryRequired = true;
     const verified = taskCardModel(
       {
-        ...view,
+        ...withEvents,
         recovery: {
           attempts: [
             {
@@ -168,6 +173,7 @@ describe("taskCardModel", () => {
       },
       null,
     );
+    expect(verified!.canRecover).toBe(false);
     expect(verified!.canManuallyCompleteRecovery).toBe(true);
   });
 
@@ -195,8 +201,81 @@ describe("taskCardModel", () => {
     expect(model.teamAttention).toBe(true);
     expect(model.canTeamDispatch).toBe(false);
     expect(model.canContinueTeam).toBe(false);
-    expect(model.manualEndRequired).toBe(true);
+    expect(model.canManuallyEndTask).toBe(true);
     expect(model.teamLive).toBe(false);
+  });
+
+  it("separates evidence-backed completion from manual release and unresolved receipts", () => {
+    const waiting = blockedTeamView();
+    waiting.evidenceValid = true;
+    expect(taskCardModel(waiting, { ...linkedSession })!.canCompleteTask).toBe(
+      true,
+    );
+
+    const notExited = blockedTeamView();
+    notExited.evidenceValid = true;
+    notExited.allProcessesExited = false;
+    const notExitedModel = taskCardModel(notExited, { ...linkedSession })!;
+    expect(notExitedModel.canCompleteTask).toBe(false);
+    expect(notExitedModel.canManuallyEndTask).toBe(false);
+
+    const withoutEvents = reservationView();
+    withoutEvents.ledger.active!.phase = "waitingInput";
+    withoutEvents.evidenceValid = true;
+    withoutEvents.allProcessesExited = true;
+    expect(
+      taskCardModel(withoutEvents, { ...linkedSession })!.canCompleteTask,
+    ).toBe(false);
+
+    const recovered = blockedTeamView();
+    recovered.ledger.active!.phase = "recoveredReserved";
+    recovered.evidenceValid = true;
+    const recoveredModel = taskCardModel(recovered, {
+      ...linkedSession,
+    })!;
+    expect(recoveredModel.canCompleteTask).toBe(false);
+    expect(recoveredModel.canManuallyEndTask).toBe(true);
+
+    const pending = blockedTeamView();
+    pending.document!.externalReceipts = [
+      {
+        receiptId: "receipt-1",
+        operationKind: "teambition_create",
+        externalSystem: "teambition",
+        externalObject: "task-1",
+        action: "create",
+        authorizationId: "auth-1",
+        idempotencyKey: "request-1",
+        status: "UNKNOWN",
+        detail: "结果待核实",
+        artifactBindingSha256: "a".repeat(64),
+        recordedAtMs: 1,
+        awaitingResult: true,
+      },
+    ];
+    const pendingModel = taskCardModel(pending, { ...linkedSession })!;
+    expect(pendingModel.pendingExternalReceipt).toBe(true);
+    expect(pendingModel.canCompleteTask).toBe(false);
+    expect(pendingModel.canManuallyEndTask).toBe(false);
+
+    const uncertain = blockedTeamView();
+    uncertain.ledger.active!.phase = "recoveryRequired";
+    uncertain.ledger.active!.recoveryRequired = true;
+    uncertain.recovery = {
+      attempts: [
+        {
+          attemptId: "1:3:2",
+          stepId: "planner",
+          observation: "launchUncertain",
+          safeToResume: false,
+        },
+      ],
+      allExited: false,
+    };
+    expect(
+      taskCardModel(uncertain, { ...linkedSession })!
+        .canManuallyCompleteRecovery,
+    ).toBe(false);
   });
 
   it("blocks the reply when the bound session is not the linked one", () => {
