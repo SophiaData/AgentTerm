@@ -1483,10 +1483,15 @@ fn pty_fixture_program() -> String {
 }
 
 fn pty_fixture_args() -> Vec<String> {
-    ["--ignored", "--exact", "background_pty_fixture_root", "--nocapture"]
-        .into_iter()
-        .map(str::to_owned)
-        .collect()
+    [
+        "--ignored",
+        "--exact",
+        "background_pty_fixture_root",
+        "--nocapture",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
 }
 
 fn pty_rpc_body(method: &str) -> String {
@@ -1775,11 +1780,8 @@ fn background_pty_fixture_root() {
     let pid_file = std::env::var("AGENTTERM_PTY_FIXTURE_PID_FILE")
         .expect("PTY fixture pid file environment variable");
     let mut child = spawn_ignored_helper("background_pty_fixture_leaf");
-    fs::write(
-        &pid_file,
-        format!("{} {}", std::process::id(), child.id()),
-    )
-    .expect("write PTY fixture process IDs");
+    fs::write(&pid_file, format!("{} {}", std::process::id(), child.id()))
+        .expect("write PTY fixture process IDs");
 
     let stdout = io::stdout();
     let mut output = stdout.lock();
