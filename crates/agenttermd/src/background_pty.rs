@@ -441,7 +441,9 @@ impl BackgroundPtyService {
             overflowed: Arc::clone(&overflowed),
             wake,
         }));
-        output.subscribers.insert(subscription_id.clone(), Arc::clone(&subscriber));
+        output
+            .subscribers
+            .insert(subscription_id.clone(), Arc::clone(&subscriber));
         Ok(BackgroundPtyStream {
             response: BackgroundPtySubscription {
                 subscription_id,
@@ -1000,16 +1002,16 @@ impl OutputBuffer {
                 failed.push(subscription_id.clone());
                 continue;
             }
-            if subscriber.pending.len().saturating_add(chunk.len())
-                > MAX_SUBSCRIBER_BUFFER_BYTES
-            {
+            if subscriber.pending.len().saturating_add(chunk.len()) > MAX_SUBSCRIBER_BUFFER_BYTES {
                 subscriber.overflowed.store(true, Ordering::SeqCst);
                 subscriber.wake.notify();
                 failed.push(subscription_id.clone());
                 continue;
             }
             if subscriber.pending.capacity() == 0 {
-                subscriber.pending.reserve_exact(MAX_SUBSCRIBER_BUFFER_BYTES);
+                subscriber
+                    .pending
+                    .reserve_exact(MAX_SUBSCRIBER_BUFFER_BYTES);
             }
             subscriber.pending.extend_from_slice(chunk);
             subscriber.next_offset = end_offset;
@@ -2281,7 +2283,10 @@ mod tests {
         assert!(!stream.overflowed.load(Ordering::SeqCst));
         let (events, done) = drain_stream_events(&stream);
         assert!(!done);
-        assert_eq!(events.len(), MAX_SUBSCRIBER_BUFFER_BYTES / MAX_STREAM_CHUNK_BYTES);
+        assert_eq!(
+            events.len(),
+            MAX_SUBSCRIBER_BUFFER_BYTES / MAX_STREAM_CHUNK_BYTES
+        );
         let mut assembled = Vec::new();
         let mut next_offset = 0u64;
         for event in events {
@@ -2305,11 +2310,7 @@ mod tests {
                 .unwrap()
                 .append("pty-overflow", &chunk);
         }
-        session
-            .output
-            .lock()
-            .unwrap()
-            .append("pty-overflow", b"y");
+        session.output.lock().unwrap().append("pty-overflow", b"y");
         assert!(stream.overflowed.load(Ordering::SeqCst));
         assert!(session.output.lock().unwrap().subscribers.is_empty());
 
