@@ -611,9 +611,7 @@ describe("task history", () => {
     expect(screen.getByText("绑定检查器")).toBeTruthy();
     expect(screen.getAllByText("evidence-gate-v1").length).toBeGreaterThan(0);
     expect(screen.getAllByText("交付报告").length).toBeGreaterThan(0);
-    expect(
-      screen.getByText(/仅展示本地人工决定及其当时绑定/),
-    ).toBeTruthy();
+    expect(screen.getByText(/仅展示本地人工决定及其当时绑定/)).toBeTruthy();
     expect(screen.queryByText("已交付")).toBeNull();
     expect(screen.queryByText(/Teambition 已同步/)).toBeNull();
   });
@@ -650,12 +648,8 @@ describe("task history", () => {
     await waitFor(() => expect(screen.getByText("人工结束")).toBeTruthy());
     expect(screen.getByText("当前产物已失效")).toBeTruthy();
     expect(screen.getByText("当前独立证据已失效")).toBeTruthy();
-    expect(screen.getAllByText("仅人工结束 · 不代表通过").length).toBeGreaterThan(
-      0,
-    );
-    expect(
-      screen.getByText(/仅记录本地人工结束，不代表验收通过/),
-    ).toBeTruthy();
+    expect(screen.getAllByText("仅人工结束 · 不代表通过").length).toBeGreaterThan(0);
+    expect(screen.getByText(/仅记录本地人工结束，不代表验收通过/)).toBeTruthy();
     expect(screen.queryByText("人工已确认本地验收")).toBeNull();
   });
 });

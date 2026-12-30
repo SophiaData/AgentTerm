@@ -550,14 +550,10 @@ export default function TaskHistory({
                                     </dd>
                                   </dl>
                                 ) : (
-                                  <p className="tool-detail">
-                                    该决定没有可回看的证据快照。
-                                  </p>
+                                  <p className="tool-detail">该决定没有可回看的证据快照。</p>
                                 )}
                                 {decision.artifacts.length === 0 ? (
-                                  <p className="tool-detail">
-                                    确认完成时未登记产物版本。
-                                  </p>
+                                  <p className="tool-detail">确认完成时未登记产物版本。</p>
                                 ) : (
                                   <ul className="task-artifacts">
                                     {decision.artifacts.map((artifact) => (

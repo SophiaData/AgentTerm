@@ -2,7 +2,7 @@
 
 - 状态：实现、审查修复、回归用例和文档已完成；尚未创建 PR，未运行本地验证。
 - 负责人：DeepSeek Flash 为执行者；主代理负责代码审核、合并决策和 PR 安排。
-- 分支与基线：`feat/task61-manual-decisions-20261230`，基线 `main` `f17524b04f07704734d4c942c252a8cb6edfc51a`（已包含 PR #240、#241）。
+- 分支与基线：`feat/task61-manual-decisions-20261230`，基线 `main` `0f729d8dbfdb5b5904756e3560858ade9bb18434`（已包含 PR #240、#241、#242，保留任务 60 文档与任务 59 占位说明）。
 - 工作树：独立 `E:\AgentTerm-task61-manual-decisions-20261230-codex`；未修改任务 60 或其他工作树。
 - 修改前备份：工作树 `backups/` 按原相对路径保存；`backups/` 不提交。
 - 共享资源：不操作其他项目、全局配置、真实账号、会话、日志、Cookie、Token、数据工具、真实数据或外部系统。
