@@ -1460,42 +1460,28 @@ mod tests {
         let claimed = ledger.claim("task-1", "project-1", "old").unwrap();
         let checked = std::cell::Cell::new(false);
         let failed = ledger
-            .recover_with_checked(
-                "new",
-                "task-1",
-                1,
-                claimed.revision,
-                true,
-                |active| {
-                    checked.set(true);
-                    assert_eq!(active.owner_id, "old");
-                    assert!(matches!(
-                        ledger.snapshot(),
-                        Err(LedgerError::LockUnavailable)
-                    ));
-                    Err(LedgerError::DocumentGate)
-                },
-            )
+            .recover_with_checked("new", "task-1", 1, claimed.revision, true, |active| {
+                checked.set(true);
+                assert_eq!(active.owner_id, "old");
+                assert!(matches!(
+                    ledger.snapshot(),
+                    Err(LedgerError::LockUnavailable)
+                ));
+                Err(LedgerError::DocumentGate)
+            })
             .unwrap_err();
         assert!(matches!(failed, LedgerError::DocumentGate));
         assert!(checked.get());
         assert_eq!(ledger.snapshot().unwrap(), claimed);
 
         let released = ledger
-            .recover_with_checked(
-                "new",
-                "task-1",
-                1,
-                claimed.revision,
-                true,
-                |_| {
-                    assert!(matches!(
-                        ledger.snapshot(),
-                        Err(LedgerError::LockUnavailable)
-                    ));
-                    Ok(())
-                },
-            )
+            .recover_with_checked("new", "task-1", 1, claimed.revision, true, |_| {
+                assert!(matches!(
+                    ledger.snapshot(),
+                    Err(LedgerError::LockUnavailable)
+                ));
+                Ok(())
+            })
             .unwrap();
         assert!(released.active.is_none());
         assert_eq!(released.revision, claimed.revision + 1);
