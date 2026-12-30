@@ -938,7 +938,9 @@ fn validate_program(program: &str) -> Result<String, BackgroundPtyError> {
             "program 不能包含 NUL 字节且最多 {MAX_PROGRAM_BYTES} 字节"
         )));
     }
-    Ok(program.to_string())
+    Ok(strip_windows_verbatim(PathBuf::from(program))
+        .to_string_lossy()
+        .into_owned())
 }
 
 fn validate_arguments(args: &[String]) -> Result<Vec<String>, BackgroundPtyError> {

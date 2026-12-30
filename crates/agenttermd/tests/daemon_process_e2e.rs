@@ -1465,14 +1465,19 @@ fn process_exists(pid: u32) -> bool {
     }
 }
 
-fn spawn_ignored_helper(name: &str) -> Child {
-    Command::new(std::env::current_exe().expect("current test executable"))
-        .args(["--ignored", "--exact", name])
+fn spawn_test_helper(name: &str, extra_env: &[(&str, &str)]) -> Child {
+    let mut command = Command::new(std::env::current_exe().expect("current test executable"));
+    command
+        .args(["--exact", name, "--nocapture"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    command
         .spawn()
-        .unwrap_or_else(|error| panic!("spawn ignored helper {name}: {error}"))
+        .unwrap_or_else(|error| panic!("spawn test helper {name}: {error}"))
 }
 
 fn pty_fixture_program() -> String {
@@ -1483,15 +1488,18 @@ fn pty_fixture_program() -> String {
 }
 
 fn pty_fixture_args() -> Vec<String> {
-    [
-        "--ignored",
-        "--exact",
-        "background_pty_fixture_root",
-        "--nocapture",
-    ]
+    ["--exact", "background_pty_fixture_root", "--nocapture"]
     .into_iter()
     .map(str::to_owned)
     .collect()
+}
+
+fn read_pty_pids(path: &Path) -> Option<(u32, u32)> {
+    let text = fs::read_to_string(path).ok()?;
+    let mut parts = text.split_whitespace();
+    let root = parts.next()?.parse::<u32>().ok()?;
+    let child = parts.next()?.parse::<u32>().ok()?;
+    Some((root, child))
 }
 
 fn pty_rpc_body(method: &str) -> String {
@@ -1580,6 +1588,7 @@ fn background_pty_owns_tree_replay_input_stop_confirmation_and_restart_liveness(
 
     let mut daemon = harness.start_daemon_with_env(&[
         ("AGENTTERM_BACKGROUND_PTY", "1"),
+        ("AGENTTERM_PTY_FIXTURE_ROOT", "1"),
         ("AGENTTERM_PTY_FIXTURE_PID_FILE", &pid_file_text),
     ]);
     let client = daemon.client();
@@ -1589,7 +1598,10 @@ fn background_pty_owns_tree_replay_input_stop_confirmation_and_restart_liveness(
         "session/register",
         json!({"id": external_id, "toolId": "external", "title": "external"}),
     );
-    let mut external = spawn_ignored_helper("background_pty_fixture_leaf");
+    let mut external = spawn_test_helper(
+        "background_pty_fixture_leaf",
+        &[("AGENTTERM_PTY_FIXTURE_LEAF", "1")],
+    );
     let external_pid = external.id();
     let started = client.ok(
         protocol::BACKGROUND_PTY_START,
@@ -1616,13 +1628,23 @@ fn background_pty_owns_tree_replay_input_stop_confirmation_and_restart_liveness(
             && item["pid"].as_u64() != Some(u64::from(external_pid))
     }));
 
-    let (root_pid, child_pid) = wait_until("PTY fixture process IDs", WAIT_TIMEOUT, || {
-        let text = fs::read_to_string(&pid_file).ok()?;
-        let mut parts = text.split_whitespace();
-        let root = parts.next()?.parse::<u32>().ok()?;
-        let child = parts.next()?.parse::<u32>().ok()?;
-        Some((root, child))
-    });
+    let pid_deadline = Instant::now() + WAIT_TIMEOUT;
+    let (root_pid, child_pid) = loop {
+        if let Some(ids) = read_pty_pids(&pid_file) {
+            break ids;
+        }
+        if Instant::now() >= pid_deadline {
+            let snapshot = client.ok(
+                protocol::BACKGROUND_PTY_SNAPSHOT,
+                json!({"sessionId": session_id}),
+            );
+            let output = String::from_utf8_lossy(&decode_base64(&snapshot)).into_owned();
+            panic!(
+                "timed out after {WAIT_TIMEOUT:?} waiting for PTY fixture process IDs: snapshot={snapshot}, output={output:?}"
+            );
+        }
+        thread::sleep(Duration::from_millis(25));
+    };
     wait_until("PTY output ready marker", WAIT_TIMEOUT, || {
         let snapshot = client.ok(
             protocol::BACKGROUND_PTY_SNAPSHOT,
@@ -1769,17 +1791,24 @@ fn background_pty_owns_tree_replay_input_stop_confirmation_and_restart_liveness(
 }
 
 #[test]
-#[ignore = "spawned by background_pty_owns_tree_replay_input_stop_confirmation_and_restart_liveness"]
 fn background_pty_fixture_leaf() {
+    if std::env::var_os("AGENTTERM_PTY_FIXTURE_LEAF").is_none() {
+        return;
+    }
     thread::sleep(Duration::from_secs(60));
 }
 
 #[test]
-#[ignore = "spawned by background_pty_owns_tree_replay_input_stop_confirmation_and_restart_liveness"]
 fn background_pty_fixture_root() {
+    if std::env::var_os("AGENTTERM_PTY_FIXTURE_ROOT").is_none() {
+        return;
+    }
     let pid_file = std::env::var("AGENTTERM_PTY_FIXTURE_PID_FILE")
         .expect("PTY fixture pid file environment variable");
-    let mut child = spawn_ignored_helper("background_pty_fixture_leaf");
+    let mut child = spawn_test_helper(
+        "background_pty_fixture_leaf",
+        &[("AGENTTERM_PTY_FIXTURE_LEAF", "1")],
+    );
     fs::write(&pid_file, format!("{} {}", std::process::id(), child.id()))
         .expect("write PTY fixture process IDs");
 
