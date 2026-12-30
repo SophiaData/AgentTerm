@@ -1767,17 +1767,22 @@ mod tests {
         fs::copy(original.path_for_test(), renamed.path_for_test()).unwrap();
 
         let candidates = history_candidates(&directory).unwrap();
-        let mut readable = 0;
+        assert_eq!(candidates.len(), 4);
+        let mut identities = Vec::new();
         let mut unreadable = 0;
         for candidate in &candidates {
-            if candidate.read().is_ok() {
-                readable += 1;
-            } else {
-                unreadable += 1;
+            match candidate.read() {
+                Ok(document) => {
+                    identities.push((document.plan.task_id, document.plan.generation));
+                }
+                Err(_) => unreadable += 1,
             }
         }
-        assert_eq!(candidates.len(), 3);
-        assert_eq!(readable, 1);
+        identities.sort();
+        assert_eq!(
+            identities,
+            vec![("good-task".to_string(), 1), ("task-a".to_string(), 1)]
+        );
         assert_eq!(unreadable, 2);
         assert_eq!(
             fs::read_to_string(damaged.path_for_test()).unwrap(),
@@ -1815,7 +1820,7 @@ mod tests {
         let store = DocumentStore::at(&directory, "legacy-task", 1).unwrap();
         let plan = history_plan(&directory, "legacy-task", 1);
         let plan_json = serde_json::to_string(&plan).unwrap();
-        let legacy_event = "{\"id\":\"1:2:0:start\",\"sequence\":4,\"attemptId\":\"1:2:0\",\"stepId\":\"worker\",\"state\":\"running\",\"summary\":\"旧记录缺少团队字段\"}";
+        let legacy_event = "{\"id\":\"1:2:0:start\",\"sequence\":4,\"attemptId\":\"1:2:0\",\"stepId\":\"worker\",\"state\":\"running\",\"summary\":\"旧记录缺少团队字段\",\"processIdentity\":null,\"stop\":null}";
         let legacy_document = format!(
             "{{\"revision\":2,\"plan\":{plan_json},\"events\":[{legacy_event}],\"artifacts\":[],\"sessionLink\":null}}"
         );

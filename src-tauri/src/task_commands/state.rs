@@ -240,7 +240,8 @@ impl TaskLedgerState {
         let mut page = Vec::new();
         let mut unreadable_count = 0;
         let mut index = start;
-        while index < candidates.len() && page.len() < limit {
+        let end = start.saturating_add(limit).min(candidates.len());
+        while index < end {
             let candidate = &candidates[index];
             index += 1;
             let Ok(document) = candidate.read() else {

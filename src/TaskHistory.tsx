@@ -93,7 +93,14 @@ export default function TaskHistory({
   const loadList = useCallback(
     async (cursor: TaskHistoryCursor | null, append: boolean) => {
       const request = listOrder.current.next();
-      if (!append) clearSelection();
+      if (!append) {
+        clearSelection();
+        setItems([]);
+        setNextCursor(null);
+        setTotal(0);
+        setUnreadableCount(0);
+        setLoaded(false);
+      }
       setListLoading(true);
       setListError(null);
       try {

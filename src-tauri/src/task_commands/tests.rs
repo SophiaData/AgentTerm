@@ -238,6 +238,59 @@ fn history_page_skips_corrupt_and_mismatched_logs_and_counts_them() {
 }
 
 #[test]
+fn history_page_limits_by_candidates_when_a_page_is_only_unreadable() {
+    let (workdir, state, _projects, project) = configured();
+    let output = workdir.0.to_string_lossy().into_owned();
+    let good = state.document_store("good-task", 1).unwrap();
+    good.create(history_plan(&project, &output, "good-task", 1))
+        .unwrap();
+    let newest = state.document_store("newest-broken", 1).unwrap();
+    newest
+        .create(history_plan(&project, &output, "newest-broken", 1))
+        .unwrap();
+    std::fs::write(newest.path_for_test(), b"newest broken log").unwrap();
+    let middle = state.document_store("middle-broken", 1).unwrap();
+    middle
+        .create(history_plan(&project, &output, "middle-broken", 1))
+        .unwrap();
+    std::fs::write(middle.path_for_test(), b"middle broken log").unwrap();
+    let set_modified = |path: &std::path::Path, millis: u64| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new().set_modified(
+                    std::time::UNIX_EPOCH + std::time::Duration::from_millis(millis),
+                ),
+            )
+            .unwrap();
+    };
+    set_modified(&good.path_for_test(), 1_000);
+    set_modified(&middle.path_for_test(), 2_000);
+    set_modified(&newest.path_for_test(), 3_000);
+
+    let first = state.history_page(None, Some(1)).unwrap();
+    assert_eq!(first.total, 3);
+    assert!(first.items.is_empty());
+    assert_eq!(first.unreadable_count, 1);
+    let cursor = first.next_cursor.clone().unwrap();
+
+    let second = state.history_page(Some(cursor), Some(1)).unwrap();
+    assert_eq!(second.total, 3);
+    assert!(second.items.is_empty());
+    assert_eq!(second.unreadable_count, 1);
+    let cursor = second.next_cursor.clone().unwrap();
+
+    let third = state.history_page(Some(cursor), Some(1)).unwrap();
+    assert_eq!(third.total, 3);
+    assert_eq!(third.unreadable_count, 0);
+    assert_eq!(third.items.len(), 1);
+    assert_eq!(third.items[0].task_id, "good-task");
+    assert!(third.next_cursor.is_none());
+}
+
+#[test]
 fn history_detail_uses_existing_evidence_checker_and_readonly_preview() {
     let (workdir, state, _projects, project) = configured();
     let output = workdir.0.to_string_lossy().into_owned();

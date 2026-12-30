@@ -307,7 +307,7 @@ describe("task history", () => {
     expect(previewButton.hasAttribute("disabled")).toBe(true);
   });
 
-  it("clears old detail and preview error when refreshing history", async () => {
+  it("clears old list, detail and preview error when refreshing history", async () => {
     invoke.mockResolvedValueOnce({
       items: [item("task-a", 2, { goal: "待刷新任务" })],
       total: 1,
@@ -342,6 +342,12 @@ describe("task history", () => {
     await waitFor(() =>
       expect(screen.queryByText("旧预览失败")).toBeNull(),
     );
+    expect(screen.queryByText("待刷新任务")).toBeNull();
+    expect(
+      screen.queryByRole("button", {
+        name: "查看任务 task-a 第 2 代历史",
+      }),
+    ).toBeNull();
     expect(screen.queryByText("只读详情")).toBeNull();
     expect(screen.queryByText("旧报告")).toBeNull();
     refresh.resolve({
