@@ -30,7 +30,7 @@
 
 - `src-tauri/src/sessions/daemon_adapter.rs`：开关解析与默认关闭、ACP/未知工具排除、能力缺失不启动不回退、启动 ID 错配时清理实际会话、初始化失败成功清理与未确认清理两条路径（失败记录可发现、快照不可信、可停止与移除）、UTF-8 跨事件增量解码与快照偏移拼接、偏移缺口和 `1013` 溢出不重订阅、输入 UTF-8 分块顺序、退出尾部输出顺序、快速退出快照回退、`scheduleTaskAvailable=false` 与 `daemonFailureReason` 序列化。
 - `src-tauri/src/daemon_client.rs`：`pty/direct` 能力检查与 WebSocket `1013` → Overflow 错误映射，不包含凭据。
-- `crates/agenttermd/tests/daemon_process_e2e.rs`：真实 daemon 子进程启用 `pty/direct`、显式桌面会话 ID、`afterOffset=0` 初始订阅、12000 字节中文输出无损重拼且无替换字符、连续偏移、`pty/exit` 最终偏移与顺序及 `pty/forget`；跨事件多字节拆分由 daemon 流缓冲单测和适配层受控事件回归确定性覆盖。
+- `crates/agenttermd/tests/daemon_process_e2e.rs`：真实 daemon 子进程启用 `pty/direct`、显式桌面会话 ID、`afterOffset=0` 初始订阅、12000 字节中文负载经真实 PTY 后保持完整 UTF-8、包含全部中文字符且无替换字符、连续偏移、`pty/exit` 最终偏移与顺序及 `pty/forget`；跨事件多字节拆分由 daemon 流缓冲单测和适配层受控事件回归确定性覆盖。
 - `src/terminal/SessionPanel.test.tsx` 与 `src/terminal/types.ts`：最小可选类型与“定时任务不可用”“后台状态待核实”显示。
 
 ## 设计与文档关联

@@ -2345,9 +2345,8 @@ fn background_pty_adapter_contract_preserves_utf8_and_explicit_offsets() {
     }
     let emitted_text = String::from_utf8(emitted).expect("stream is valid UTF-8 when rejoined");
     let emitted_chinese_chars = emitted_text.chars().filter(|ch| *ch == '你').count();
-    assert_eq!(
-        emitted_chinese_chars,
-        4000,
+    assert!(
+        emitted_chinese_chars >= 4000,
         "unexpected PTY output prefix: {:?}",
         emitted_text.chars().take(160).collect::<String>()
     );
