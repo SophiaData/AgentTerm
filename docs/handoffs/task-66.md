@@ -1,6 +1,6 @@
 # 普通手动会话之间的草稿交接（任务 66）
 
-- 状态：实现、定向回归与文档完成；[PR #249](https://github.com/SophiaData/AgentTerm/pull/249) 的 `Project quality` 已通过，待主代理精确 head 审查，本任务不自行合并。
+- 状态：实现、定向回归、同步 `main` 与文档完成；[PR #249](https://github.com/SophiaData/AgentTerm/pull/249) 当前合并提交的 `Project quality` 已通过，待主代理按最终 head 审查，本任务不自行合并。
 - 负责人：任务 66 执行者实现与自检；主代理负责范围确认、审查和合并决策。
 - 分支与基线：`feat/task66-manual-session-handoff-20261230`，基线 `origin/main` `42055d8`；独立工作树 `E:/AgentTerm-task66-manual-session-handoff-20261230-codex`。
 - 修改前备份：`backups/task66-manual-session-handoff-20261230/`，不提交。
@@ -31,5 +31,6 @@
 ## 验证结果
 
 - PR 源码提交 `c9803fa0369e7cd09e06eead766558c268531a73` 的 [Project quality `52746977525`](https://github.com/SophiaData/AgentTerm/actions/runs/52746977525) 通过：`changes`、`frontend`、`rust-windows` 成功，macOS 按策略跳过。
+- 同步任务 65 合入后的 `main` 的合并提交 `db717e6819edce912fab65cd6b418861ac2b5b01` 的 [Project quality `52759413811`](https://github.com/SophiaData/AgentTerm/actions/runs/52759413811) 通过：`changes`、`frontend`、`rust-windows` 成功，macOS 按策略跳过。
 - 前端完成 Prettier、ESLint、TypeScript、Vitest 与构建验收：70 个测试文件、791 项测试通过；Rust workspace 回归通过（`agentterm_lib` 520 passed / 7 ignored，其余 workspace 套件均无失败），既有真实 CLI、HTTPS、远程工作流和前端验收步骤通过。
-- 回填上述结果后的文档提交将重新触发最终 head 的 `Project quality`；本任务不自行合并，等待主代理按精确 head 审查。
+- 回填上述结果后的最终文档提交将再次触发 `Project quality`；本任务不自行合并，等待主代理按精确 head 审查。

@@ -2,12 +2,12 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
-## 未发布：普通手动会话之间安全放入草稿（任务 66，PR #249）
+## 未发布：普通手动会话之间安全放入草稿（任务 66，PR #249 待主审）
 
 - 会话栏新增「交接」入口：来源会话必须正在运行且连接就绪，目标限定为同项目或同工作树内已打开、正在运行、状态明确、连接就绪的 ACP 会话，并支持 ACP 对话与原始协议输入区的受控草稿。来源与目标相同、跨项目/工作树、退出、状态未知、尚未就绪、正在结束或目标不是 ACP 时均拒绝。
 - 对话框要求用户显式选择目标并填写说明，提供最终文字与 UTF-8 字节数预览；确认后切换焦点并把预览追加到目标已有草稿末尾，不覆盖草稿、不调用发送命令、不新建会话，也不使用既有 Worktree Handoff RPC 或写者租约。
 - 交接内容只包含来源/目标名称、工具名、用户说明和人工核对提示，不包含本地绝对路径、终端输出、凭据或原生上下文，也不表示来源任务已完成。目标随后退出、状态变化、关闭确认、离开会话空间或尚未聚焦时，待放入请求会失败关闭并提示未写入。
-- 补齐 `manualHandoff`、对话框、ACP Chat/Raw、会话面板、连接状态与 `App` 集成回归；本机未运行测试、构建、lint、格式、检查、安装或打包，源码提交 `c9803fa` 的 [Project quality `52746977525`](https://github.com/SophiaData/AgentTerm/actions/runs/52746977525) 与文档回填提交 `bcc85e6` 的 [Project quality `52748477107`](https://github.com/SophiaData/AgentTerm/actions/runs/52748477107) 均通过（前端 70 文件/791 测试、Rust 与既有 CLI/HTTPS 验收通过，macOS 跳过）；同步最新 `main` 后的最终 head 由 PR 当前 Project quality 复核，等待主代理审查。
+- 补齐 `manualHandoff`、对话框、ACP Chat/Raw、会话面板、连接状态与 `App` 集成回归；本机未运行测试、构建、lint、格式、检查、安装或打包，源码提交 `c9803fa` 的 [Project quality `52746977525`](https://github.com/SophiaData/AgentTerm/actions/runs/52746977525) 与文档回填提交 `bcc85e6` 的 [Project quality `52748477107`](https://github.com/SophiaData/AgentTerm/actions/runs/52748477107) 均通过（前端 70 文件/791 测试、Rust 与既有 CLI/HTTPS 验收通过，macOS 跳过）；同步任务 65 合入后的 `main` 的合并提交 `db717e6819edce912fab65cd6b418861ac2b5b01` 的 [Project quality `52759413811`](https://github.com/SophiaData/AgentTerm/actions/runs/52759413811) 同样通过，等待主代理按最终 head 审查。
 
 ## 未发布：手动新建会话的本次模型选择（任务 65，PR #248 已合入）
 

@@ -7,13 +7,13 @@
 - Rust 回归覆盖 `normalize_model_override` 与 `build_tool_launch_args`：Claude Code / Codex 新建会话的 `--model` 作为独立 argv 放在既有权限参数之后、MCP bridge 参数之前；默认参数与旧路径不变；历史接续（含合法 CLI 会话 ID）、Agy/DSH 及空白、超长、选项样式、控制字符与 Windows cmd 元字符的拒绝；项目登记校验保留，模型校验先于会话预占和 MCP 权限颁发。
 - PR #248 的实现 head `a936f14848e742858a98b82c4d39cca3162d068e` 与文档回填 head `85495b770e0b8ff95a709c400c6883e9c15589d6` 的 Project quality 均通过：`changes`、`frontend` 与 `rust-windows` 成功，`quality (macos-latest)` 按暂停策略跳过（实现 head 运行 `52745064342`，文档回填 head 运行 `52746470157`）；PR #248 已合入 `main`（`cb1ee5d2bfeb340b0e2f440695c49f4440aad904`）。本机未运行测试、构建、lint、格式、检查、安装或打包；macOS 保持暂停。全部测试使用合成项目、模型 ID 与参数，不访问真实 CLI 登录、网络模型列表或业务数据。
 
-## 2026-12-30 · 普通手动会话草稿交接（任务 66，PR #249 同步 main 后待最终验证）
+## 2026-12-30 · 普通手动会话草稿交接（任务 66，PR #249 待主审）
 
 - 纯函数与对话框回归覆盖：Windows verbatim/大小写规范化与 POSIX 区分、来源/目标等待或关闭状态拒绝、跨项目/工作树与同会话拒绝、目标仅限 ACP、UTF-8 32 KiB 上限、空白说明、已有草稿不覆盖追加，以及预览不含本地绝对路径、终端输出、凭据或原生上下文。
 - 对话框回归覆盖：只列同项目或同工作树会话；用户必须显式选择一个就绪 ACP 目标并填写说明；未就绪、退出、非 ACP 目标禁用并显示原因；跨项目目标不出现；实时预览和确认传值；空白说明禁用；目标退出后已选目标与确认立即失效；Escape 取消。
 - ACP 输入区回归覆盖：对话 Composer 与 Raw 输入区都保留已有草稿并追加交接文字，一次请求只完成一次；连接中等待就绪，目标不匹配、项目不一致或 `validate()` 失败时以 `false` 完成；不调用 `onSendPrompt`、`acp_send_prompt` 或 `worktree_handoff`。Raw 输入区在 ACP 轮次忙时仍可编辑草稿，但发送保持禁用。
 - 会话与集成回归覆盖：`ActiveSession.connectionPhase` 记录 connecting/ready/error/exited；会话面板提供「交接任务」并遵循禁用态；`App` 明确选择同项目 ACP 目标、预览、确认后只切换目标并传递待放入请求，收到 `complete(true)` 后提示已放入；离开会话空间时取消待放入请求；目标退出后对话框立即禁用确认；不调用 `startHandoff`、`acp_send_prompt` 或 `worktree_handoff`。
-- PR #249 源码提交 `c9803fa` 的 [Project quality `52746977525`](https://github.com/SophiaData/AgentTerm/actions/runs/52746977525) 与文档回填提交 `bcc85e6` 的 [Project quality `52748477107`](https://github.com/SophiaData/AgentTerm/actions/runs/52748477107) 均通过：前端 70 个文件、791 项测试通过，Rust workspace 与既有真实 CLI/HTTPS 验收通过，`quality (macos-latest)` 按暂停策略跳过。本机未运行测试、构建、lint、格式、检查、安装或打包；测试只使用合成会话与草稿，不读取真实登录、终端输出、凭据、外部系统或其他工作树。同步任务 65 后的最终 head 由 PR 当前 Project quality 复核。
+- PR #249 源码提交 `c9803fa` 的 [Project quality `52746977525`](https://github.com/SophiaData/AgentTerm/actions/runs/52746977525)、文档回填提交 `bcc85e6` 的 [Project quality `52748477107`](https://github.com/SophiaData/AgentTerm/actions/runs/52748477107) 与同步 `main` 的合并提交 `db717e6819edce912fab65cd6b418861ac2b5b01` 的 [Project quality `52759413811`](https://github.com/SophiaData/AgentTerm/actions/runs/52759413811) 均通过：前端 70 个文件、791 项测试通过，Rust workspace 与既有真实 CLI/HTTPS 验收通过，`quality (macos-latest)` 按暂停策略跳过。本机未运行测试、构建、lint、格式、检查、安装或打包；测试只使用合成会话与草稿，不读取真实登录、终端输出、凭据、外部系统或其他工作树。最终文档回填提交的 Project quality 由 PR #249 当前 head 复核，主审仍待完成。
 
 ## 2026-12-30 · 移动审批真实浏览器交互验收（任务 64，PR #247 已合入）
 
