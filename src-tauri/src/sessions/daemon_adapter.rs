@@ -3078,6 +3078,10 @@ mod tests {
         wait_until_for(Duration::from_secs(2), condition);
     }
 
+    fn checkpoint_writer_running(sessions: &DaemonPtySessions) -> bool {
+        sessions.checkpoint_generation.load(Ordering::Acquire) & CHECKPOINT_WRITER_RUNNING != 0
+    }
+
     fn wait_until_for(timeout: Duration, mut condition: impl FnMut() -> bool) {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
@@ -3333,6 +3337,7 @@ mod tests {
 
         const EVENTS: u64 = 64;
         let burst_timeout = Duration::from_secs(10);
+        let persist_guard = sessions.checkpoint_persist_guard.lock().unwrap();
         for offset in 0..EVENTS {
             backend.send_event(Ok(Some(output_event(
                 "session-burst-checkpoint",
@@ -3343,21 +3348,25 @@ mod tests {
         }
         wait_until_for(burst_timeout, || sink.outputs().len() == EVENTS as usize);
         wait_until_for(burst_timeout, || {
-            store
+            let generation = sessions.checkpoint_generation.load(Ordering::Acquire);
+            (generation & !CHECKPOINT_WRITER_RUNNING) == EVENTS
+        });
+        assert!(checkpoint_writer_running(&sessions));
+        drop(persist_guard);
+        wait_until_for(burst_timeout, || {
+            let persisted = store
                 .snapshot()
                 .ok()
                 .and_then(|(_, saved)| saved.first().map(|item| item.output_offset))
-                == Some(EVENTS)
-        });
-        wait_until_for(burst_timeout, || {
-            sessions.checkpoint_generation.load(Ordering::Acquire) & CHECKPOINT_WRITER_RUNNING == 0
+                == Some(EVENTS);
+            !checkpoint_writer_running(&sessions) && persisted
         });
         let (revision_after_burst, saved) = store.snapshot().unwrap();
         let coalesced_writes = revision_after_burst.saturating_sub(revision_before);
         assert!(coalesced_writes > 0);
         assert!(
             coalesced_writes < EVENTS / 4,
-            "64 个突发输出应合并写盘，实际写入 {coalesced_writes} 次"
+            "64 个突发输出应由同一个 writer 合并写盘，实际写入 {coalesced_writes} 次"
         );
         assert_eq!(saved[0].output_offset, EVENTS);
         assert_eq!(backend.subscribe_count(), 1);
@@ -3378,12 +3387,15 @@ mod tests {
         })));
         wait_until_for(burst_timeout, || sink.exits().len() == 1);
         wait_until_for(burst_timeout, || {
-            store.snapshot().ok().is_some_and(|(_, saved)| {
-                saved.first().is_some_and(|item| {
-                    item.lifecycle_state == DaemonCheckpointLifecycle::Exited
-                        && item.output_offset == EVENTS
+            store
+                .snapshot()
+                .ok()
+                .is_some_and(|(_, saved)| {
+                    saved.first().is_some_and(|item| {
+                        item.lifecycle_state == DaemonCheckpointLifecycle::Exited
+                            && item.output_offset == EVENTS
+                    })
                 })
-            })
         });
         let (_, saved) = store.snapshot().unwrap();
         assert_eq!(saved[0].lifecycle_state, DaemonCheckpointLifecycle::Exited);
