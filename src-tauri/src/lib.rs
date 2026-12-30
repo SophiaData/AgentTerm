@@ -119,6 +119,7 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(projects::ProjectStore::default())
         .manage(sessions::SessionManager::default())
+        .manage(acp::AcpPolicyStore::default())
         .manage(resource_usage::ResourceSampler::default())
         .manage(task_commands::TaskLedgerState::default())
         .manage(scheduled_tasks::Scheduler::default())
@@ -158,6 +159,10 @@ pub fn run() {
             acp::acp_respond_permission_action,
             acp::acp_set_config_option,
             acp::acp_search_project_files,
+            acp::acp_policy_shadow_snapshot,
+            acp::acp_policy_shadow_set_enabled,
+            acp::acp_policy_shadow_add_policy,
+            acp::acp_policy_shadow_remove_policy,
             daemon_client::daemon_status,
             daemon_client::daemon_start,
             daemon_client::daemon_stop,
@@ -328,6 +333,9 @@ pub fn run() {
                 .map_err(std::io::Error::other)?;
             app.state::<sessions::SessionManager>()
                 .configure_history(directory.join("agentterm-session-history.json"))
+                .map_err(std::io::Error::other)?;
+            app.state::<acp::AcpPolicyStore>()
+                .configure(directory.join("agentterm-acp-policy-shadow.json"))
                 .map_err(std::io::Error::other)?;
             app.state::<scheduled_tasks::Scheduler>()
                 .configure(directory.join("agentterm-scheduled-tasks.json"))

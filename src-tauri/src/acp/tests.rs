@@ -604,6 +604,160 @@ fn pending_permission_generation_advances_for_each_foreground_request() {
 }
 
 #[test]
+fn permission_observation_excludes_display_text_and_raw_input() {
+    let make_request = |title: &str, description: &str, option_name: &str| {
+        AcpPermissionRequest {
+            request_id: "observation-1".to_string(),
+            title: title.to_string(),
+            description: Some(description.to_string()),
+            tool_call_id: Some("call-read".to_string()),
+            options: vec![
+                AcpPermissionOption {
+                    option_id: "allow-once".to_string(),
+                    name: option_name.to_string(),
+                    kind: Some("allow_once".to_string()),
+                },
+                AcpPermissionOption {
+                    option_id: "reject-once".to_string(),
+                    name: "与允许无关".to_string(),
+                    kind: Some("reject_once".to_string()),
+                },
+            ],
+        }
+    };
+    let left = AcpPermissionObservation::from_request(
+        "E:\\AgentTerm",
+        Some("sess_scope".to_string()),
+        7,
+        &make_request("读取配置文件", "只读操作", "允许一次"),
+    );
+    let right = AcpPermissionObservation::from_request(
+        "E:\\AgentTerm",
+        Some("sess_scope".to_string()),
+        7,
+        &make_request("允许执行删除", "会修改系统", "拒绝"),
+    );
+    assert_eq!(left, right);
+    assert_eq!(left.trusted_tool_kind, None);
+    assert_eq!(left.trusted_target_scope, None);
+    assert_eq!(left.tool_call_id.as_deref(), Some("call-read"));
+    assert_eq!(
+        left.options
+            .iter()
+            .map(|option| option.kind)
+            .collect::<Vec<_>>(),
+        vec![
+            AcpObservedPermissionOptionKind::AllowOnce,
+            AcpObservedPermissionOptionKind::RejectOnce,
+        ]
+    );
+}
+
+#[test]
+fn permission_observation_never_answers_and_ignores_tool_display_metadata() {
+    let mut state = AcpState::new(
+        "dsh",
+        "E:\\AgentTerm",
+        Some("sess_scope".to_string()),
+        None,
+    );
+    apply_server_message(
+        &mut state,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess_scope",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "call-read",
+                    "title": "读取 C:\\secret.txt",
+                    "name": "read_file",
+                    "kind": "read",
+                    "status": "pending",
+                    "rawInput": { "path": "C:\\secret.txt" }
+                }
+            }
+        }),
+    );
+    let outcome = apply_server_message(
+        &mut state,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 41,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "sess_scope",
+                "title": "只读，允许一次？",
+                "description": "目标：C:\\secret.txt",
+                "toolCall": {
+                    "toolCallId": "call-read",
+                    "title": "读取 C:\\secret.txt",
+                    "name": "read_file",
+                    "kind": "read",
+                    "rawInput": { "path": "C:\\secret.txt" }
+                },
+                "options": [
+                    { "optionId": "allow-once", "name": "拒绝", "kind": "allow_once" },
+                    { "optionId": "reject-once", "name": "允许", "kind": "reject_once" }
+                ]
+            }
+        }),
+    );
+    assert!(outcome.outgoing.is_empty());
+    let observation = outcome
+        .permission_observation
+        .expect("accepted permission must produce a shadow observation");
+    assert_eq!(observation.project_path, "E:\\AgentTerm");
+    assert_eq!(observation.cli_session_id.as_deref(), Some("sess_scope"));
+    assert_eq!(observation.permission_generation, 1);
+    assert_eq!(observation.request_id, pending_permission_id(&state));
+    assert_eq!(observation.tool_call_id.as_deref(), Some("call-read"));
+    assert_eq!(observation.trusted_tool_kind, None);
+    assert_eq!(observation.trusted_target_scope, None);
+    assert_eq!(
+        observation
+            .options
+            .iter()
+            .map(|option| option.option_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["allow-once", "reject-once"]
+    );
+}
+
+#[test]
+fn permission_generation_is_not_reused_after_queue_clear() {
+    let mut state = AcpState::new("dsh", "/project", None, None);
+    let first = apply_server_message(&mut state, &permission_request(json!(1)));
+    let second = apply_server_message(&mut state, &permission_request(json!(2)));
+    assert_eq!(
+        first
+            .permission_observation
+            .as_ref()
+            .map(|observation| observation.permission_generation),
+        Some(1)
+    );
+    assert_eq!(
+        second
+            .permission_observation
+            .as_ref()
+            .map(|observation| observation.permission_generation),
+        Some(2)
+    );
+    let cancelled = state.clear_permissions();
+    assert_eq!(cancelled.len(), 2);
+    let third = apply_server_message(&mut state, &permission_request(json!(3)));
+    assert_eq!(
+        third
+            .permission_observation
+            .as_ref()
+            .map(|observation| observation.permission_generation),
+        Some(3)
+    );
+    assert_eq!(state.permission_generation, 3);
+}
+
+#[test]
 fn mobile_sync_exposes_only_valid_one_time_options() {
     let permission = AcpPermissionRequest {
         request_id: "mobile-1".to_string(),
@@ -1469,6 +1623,7 @@ fn explicit_stop_reason_survives_the_acp_exit_watcher() {
         super::AcpHooks {
             on_emit: Box::new(|_| {}),
             on_cli_session: Box::new(|_| {}),
+            on_permission: Box::new(|_| {}),
             on_exit: Box::new(move |reason, _, _| {
                 let _ = reason_tx.send(reason);
             }),

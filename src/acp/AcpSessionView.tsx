@@ -19,10 +19,13 @@ import AcpRichText, {
   extractToolDiff,
 } from "./AcpRichText";
 import type {
+  AcpApprovalShadowDecision,
+  AcpApprovalShadowFailureReason,
   AcpImageAttachment,
   AcpMessage,
   AcpPermissionAction,
   AcpPermissionOption,
+  AcpPolicyShadowSnapshot,
   AcpSnapshot,
   AcpToolCall,
   AcpUsage,
@@ -100,6 +103,29 @@ function permissionScopeLabel(kind: StandardPermissionKind): string {
   if (kind === "reject_once") return "单次拒绝";
   if (kind === "allow_always") return "持续允许（范围由 CLI 管理）";
   return "持续拒绝（范围由 CLI 管理）";
+}
+
+const SHADOW_FAILURE_REASON_LABELS: Record<
+  AcpApprovalShadowFailureReason,
+  string
+> = {
+  missingOptionIdentities: "缺少权限选项标识",
+  invalidOptionIdentities: "权限选项标识无效或重复",
+  unsupportedOptionKind: "存在不支持的选项类型",
+  permanentOptionPresent: "存在长期授权选项",
+  noAllowOnceOption: "没有单次允许选项",
+  ambiguousAllowOnce: "单次允许选项不唯一",
+  missingTrustedStructuredScope: "缺少可信结构化范围",
+  noMatchingPolicy: "没有匹配策略",
+  ambiguousPolicies: "匹配到多条策略",
+};
+
+function shadowDecisionLabel(decision: AcpApprovalShadowDecision): string {
+  if (decision.kind === "shadowDisabled") return "影子模式关闭";
+  if (decision.kind === "failedClosed") {
+    return `失败关闭（${SHADOW_FAILURE_REASON_LABELS[decision.reason]}）`;
+  }
+  return `仅影子命中（${decision.policyId}）`;
 }
 
 function toolStatusLabel(status: string): string {
@@ -484,6 +510,9 @@ export default function AcpSessionView({
   >({});
   const [actionError, setActionError] = useState<string | null>(null);
   const [respondingPerm, setRespondingPerm] = useState(false);
+  const [policySnapshot, setPolicySnapshot] =
+    useState<AcpPolicyShadowSnapshot | null>(null);
+  const [policyError, setPolicyError] = useState<string | null>(null);
   const [atBottom, setAtBottom] = useState(true);
   const [viewport, setViewport] = useState({ scrollTop: 0, height: 0 });
   const sessionIdRef = useRef(session.id);
@@ -558,6 +587,8 @@ export default function AcpSessionView({
     setPendingConfigValues({});
     setSnapshot(initialSnapshot());
     setActionError(null);
+    setPolicySnapshot(null);
+    setPolicyError(null);
     current.current.onConnection(session.id, "connecting", null);
 
     const applySnapshot = (next: AcpSnapshot, fromLiveEvent: boolean) => {
@@ -654,6 +685,31 @@ export default function AcpSessionView({
       unlistenExit?.();
     };
   }, [session.id]);
+
+  const pendingPermissionRequestId =
+    snapshot.pendingPermission?.requestId ?? null;
+  useEffect(() => {
+    if (!pendingPermissionRequestId) return;
+    let disposed = false;
+    setPolicySnapshot(null);
+    setPolicyError(null);
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) =>
+        invoke<AcpPolicyShadowSnapshot>("acp_policy_shadow_snapshot"),
+      )
+      .then((next) => {
+        if (!disposed && next) setPolicySnapshot(next);
+      })
+      .catch((error: unknown) => {
+        if (disposed) return;
+        setPolicyError(
+          error instanceof Error ? error.message : String(error ?? "读取失败"),
+        );
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [pendingPermissionRequestId]);
 
   const cancelAt =
     running && snapshot.busy && snapshot.phase === "ready"
@@ -1121,6 +1177,28 @@ export default function AcpSessionView({
   const pendingPermissionIdsValid = pendingPermission
     ? permissionOptionIdsAreValidAndUnique(pendingPermission.options)
     : false;
+  const matchingShadowAudit =
+    pendingPermission && policySnapshot
+      ? ([...policySnapshot.audits]
+          .reverse()
+          .find(
+            (audit) =>
+              audit.sessionId === session.id &&
+              audit.requestId === pendingPermission.requestId,
+          ) ?? null)
+      : null;
+  const policySummary = policySnapshot
+    ? `策略 ${policySnapshot.policies.length} 条 · revision ${policySnapshot.revision} · 自动响应能力：${
+        policySnapshot.automaticResponseSupported ? "可用" : "不支持"
+      } · 可信范围：${policySnapshot.trustedScopeAvailable ? "可用" : "不可用"}`
+    : null;
+  const shadowAuditSummary = matchingShadowAudit
+    ? `最新对应影子审计：${shadowDecisionLabel(
+        matchingShadowAudit.decision,
+      )} · autoResponseSent=${
+        matchingShadowAudit.autoResponseSent ? "true" : "false"
+      }`
+    : "最新对应影子审计：尚未记录 · autoResponseSent=false";
 
   const configControls = snapshot.configOptions?.length ? (
     <div className="acp-config-pills" role="group" aria-label="ACP 会话配置">
@@ -1410,6 +1488,35 @@ export default function AcpSessionView({
             {!pendingPermissionIdsValid ? (
               <p>权限选项编号缺失或重复，已禁用单项选择，请取消本次请求。</p>
             ) : null}
+            <div
+              className="acp-policy-shadow"
+              role="status"
+              aria-label="审批策略影子状态"
+            >
+              <span className="acp-policy-shadow-title">审批策略影子模式</span>
+              {policySnapshot ? (
+                <>
+                  <span>
+                    {policySnapshot.shadowEnabled
+                      ? "影子模式已开启，当前不会发送任何自动批准或拒绝。"
+                      : "默认关闭，当前不会发送任何自动批准或拒绝。"}
+                  </span>
+                  <span>
+                    {policySnapshot.trustedScopeAvailable
+                      ? "当前 ACP 请求具备可信结构化范围，仅用于影子评估。"
+                      : "当前 ACP 请求缺少可信结构化范围，匹配统一失败关闭。"}
+                  </span>
+                  <span>{policySummary}</span>
+                  <span>{shadowAuditSummary}</span>
+                </>
+              ) : policyError ? (
+                <span>
+                  审批策略影子状态读取失败：{policyError}。当前不会发送任何自动批准或拒绝，请人工确认。
+                </span>
+              ) : (
+                <span>正在读取审批策略影子状态…</span>
+              )}
+            </div>
           </div>
           <div className="acp-permission-actions">
             {pendingPermission.options.map((option, index) => {

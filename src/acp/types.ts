@@ -58,6 +58,74 @@ export type AcpPermissionRequest = {
   options: AcpPermissionOption[];
 };
 
+export type AcpApprovalToolKind = "read";
+
+export type AcpApprovalOptionKind = "allow_once";
+
+export type AcpApprovalTargetScopeKind = "singleProjectFile";
+
+export type AcpApprovalTargetScope = {
+  kind: AcpApprovalTargetScopeKind;
+  relativePath: string;
+};
+
+export type AcpApprovalPolicy = {
+  policyId: string;
+  policyRevision: number;
+  projectPath: string;
+  sessionId: string;
+  cliSessionId: string;
+  toolKind: AcpApprovalToolKind;
+  targetScope: AcpApprovalTargetScope;
+  optionKind: AcpApprovalOptionKind;
+  fingerprint: string;
+};
+
+export type AcpApprovalShadowFailureReason =
+  | "missingOptionIdentities"
+  | "invalidOptionIdentities"
+  | "unsupportedOptionKind"
+  | "permanentOptionPresent"
+  | "noAllowOnceOption"
+  | "ambiguousAllowOnce"
+  | "missingTrustedStructuredScope"
+  | "noMatchingPolicy"
+  | "ambiguousPolicies";
+
+export type AcpApprovalShadowDecision =
+  | { kind: "shadowDisabled" }
+  | { kind: "failedClosed"; reason: AcpApprovalShadowFailureReason }
+  | {
+      kind: "wouldAllowOnceShadowOnly";
+      policyId: string;
+      policyFingerprint: string;
+    };
+
+export type AcpApprovalShadowAudit = {
+  auditId: string;
+  evaluatedAtMs: number;
+  policyRevision: number;
+  sessionId: string;
+  projectPath: string;
+  cliSessionId: string | null;
+  permissionGeneration: number;
+  requestId: string;
+  toolCallId: string | null;
+  requestFingerprint: string;
+  decision: AcpApprovalShadowDecision;
+  autoResponseSent: boolean;
+  fingerprint: string;
+};
+
+export type AcpPolicyShadowSnapshot = {
+  revision: number;
+  shadowEnabled: boolean;
+  policies: AcpApprovalPolicy[];
+  audits: AcpApprovalShadowAudit[];
+  automaticResponseSupported: boolean;
+  trustedScopeAvailable: boolean;
+};
+
 export type AcpCommandSpec = {
   name: string;
   description: string;

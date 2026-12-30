@@ -46,6 +46,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub struct AcpHooks {
     pub on_emit: Box<dyn Fn(&AcpSnapshot) + Send + Sync>,
     pub on_cli_session: Box<dyn Fn(String) + Send + Sync>,
+    pub on_permission: Box<dyn Fn(&AcpPermissionObservation) + Send + Sync>,
     pub on_exit: Box<dyn Fn(String, Option<AcpSnapshot>, u64) + Send + Sync>,
 }
 
@@ -282,6 +283,9 @@ pub(crate) fn spawn_acp_with_command(
                 apply_server_message(&mut guard, &value)
             };
             send_replies(&reader_writer, &reader_state, &mut outcome);
+            if let Some(observation) = outcome.permission_observation.as_ref() {
+                (hooks.on_permission)(observation);
+            }
             if let Some(cli_id) = outcome.bound_cli_session {
                 (hooks.on_cli_session)(cli_id);
             }

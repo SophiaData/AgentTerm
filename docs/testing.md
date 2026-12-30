@@ -1,5 +1,12 @@
 # Testing policy
 
+## 2026-12-30 · ACP 审批策略影子模式基础（任务 72，待 PR 验证）
+
+- Rust 影子策略回归覆盖默认关闭、revision 冲突不写入、损坏或篡改日志失败关闭、永久选项、缺失或无效选项标识、缺少可信结构化范围、单次允许歧义、多策略歧义，以及测试注入完整结构化事实时仅产生 `wouldAllowOnceShadowOnly` 审计。
+- ACP 契约回归验证 `session/request_permission` 的观察字段只来自结构化请求事实，标题、描述、选项文案、工具调用的 `kind`/`name` 与 `rawInput` 不改变观察范围，被接受的权限请求不产生自动 outgoing 响应；排队请求在清空后再次到达时，权限代次继续递增而不复用。
+- 策略存储回归验证每条审计都保持 `autoResponseSent=false`，`record_shadow` 没有写回参数，损坏日志、已存在的空日志、摘要不匹配与 revision 校验均在本地临时文件上失败关闭。前端回归验证权限栏显示默认关闭、缺少可信范围、策略数量、revision、对应影子审计与 `autoResponseSent=false`，并且不会调用 `acp_respond_permission` 或 `acp_respond_permission_action`。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包（含 `git diff --check`）。完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。测试只使用临时文件、合成权限请求和合成前端快照，不读取真实凭据、终端输出或生产数据。
+
 ## 2026-12-30 · Daemon 后台直接 PTY 第一阶段（任务 70，PR #251）
 
 - `background_pty` 单元回归覆盖：128 KiB 回放裁剪仍保持单调字节偏移与 `replayStartOffset`/`replayBytes` 一致；`attach` 在窗口内返回尾部、缺口要求 reset、越界偏移拒绝；单次输入按 4 KiB 分块且总字节一致；输入超时后持续封锁并验证单在途闸门；16 KiB 输入上限；停止失败保留会话并禁止重复停止、输入和缩放。

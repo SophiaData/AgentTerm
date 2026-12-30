@@ -35,7 +35,7 @@
 - 没有可靠工时基线，不承诺完成日期；每轮按 GitHub Actions 精确 head 和主线结果更新本页。
 - 任务 69 的 [PR #252](https://github.com/SophiaData/AgentTerm/pull/252)（Playbook 版本选择测试时序修复）已合入 `main`（最终 head `d72f971c58f713fccac5d46d5c08d9cf45e77d32`，merge `fb7a58b53c60edaa1dce48a039360828dada736e`，Project quality `52803093440` 通过）；该项只修复测试异步时序，不改变产品能力。
 
-## 当前任务记录（49–70）
+## 当前任务记录（49–72）
 
 以下保留当前台账编号记录；任务 1–48 与 2026-12-04 旧状态已迁入 [历史归档](context/history/task-status-snapshot-before-20261230.md)。
 
@@ -80,3 +80,7 @@
 <!-- 任务 70 保持独立编号。 -->
 
 70. **Daemon 后台直接 PTY 第一阶段（[PR #251](https://github.com/SophiaData/AgentTerm/pull/251) 待主审）**。`agenttermd` 新增默认关闭的内存后台 PTY 服务，只有 `AGENTTERM_BACKGROUND_PTY=1`/`true` 才由本机回环管理员令牌发布 `pty/direct` 和 `pty/*` 能力；移动、远程和外部 `session/register` 进程均不进入。最多保存 16 个内存会话，容量满时先确认存在可淘汰的 `Exited` 会话，受管进程与 reader/writer 准备成功后才按创建时间和会话 ID 稳定淘汰最早的一个，启动失败保留原会话，`Running` 与 `StopFailed` 不淘汰。每会话保存最近 128 KiB 回放与单调字节偏移，支持精确续读、缺口 reset 和越界拒绝；输入只有单在途请求，受 16 KiB 单请求、4 KiB 分块、1 MiB 积压和 5 秒时限约束，超时或部分失败后持续封锁。显式停止确认 Windows Job/Unix 进程组整棵树退出，失败保留 `stopFailed` 会话并禁止重复停止、输入和缩放；daemon 重启不会把持久化 `Running` 元数据恢复成活进程。该切片不切换桌面默认 PTY、不迁移 ACP 权限语义、不扩大远程/移动白名单、不接管外部终端，也不宣称完整 Phase 2b 跨端接管完成。基础实现 head `4de44fce6261bba56a1f6d5072945da0a1aa5b7a` 与最终代码 head `949b16ad760fc7a0d48faf1038b0a9acdfd90092` 的 Project quality `52803470430`、`52808072539` 均通过（`changes`、`frontend`、`rust-windows` 成功，最终代码 head 的 `rust-windows` 用时 8 分 39 秒，macOS 跳过），文档回填提交后的精确 head 等待新的 PR CI 与主审，见[任务 70 交接](handoffs/task-70.md)。
+
+<!-- 任务 72 保持独立编号。 -->
+
+72. **ACP 审批策略影子模式基础（待 PR）**。新增默认关闭的本地 ACP 审批策略影子存储，按 schema 1、revision、逐条 SHA-256、锁、1 MiB 上限和压缩归档保存策略与最近 64 条审计；损坏、篡改、过期 revision、未知字段和非普通文件均失败关闭。策略只接受只读工具、单次允许和项目内单文件范围，目标文件必须解析到项目内真实文件。权限观察只取项目、CLI 会话、单调权限代次、请求 ID、`tool_call_id` 与结构化选项类型，不读取标题、描述、选项文案、终端输出或 `rawInput` 推断范围。当前请求缺少可信 tool kind 与目标范围，匹配统一失败关闭；`record_shadow` 不持有 `AcpWriter`，任何命中都不自动批准或拒绝，`autoResponseSent` 固定为 `false`。桌面权限栏只读展示默认关闭、缺少可信范围、策略数量、revision、对应审计和 `autoResponseSent=false`，不增加自动响应入口或移动/远程命令。本机未运行测试、构建、lint、格式、检查、安装或打包，完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。见[任务 72 交接](handoffs/task-72.md)。

@@ -34,6 +34,7 @@ static MOBILE_APPROVAL_POLLERS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new
 
 mod commands;
 mod model;
+mod policy;
 mod process;
 mod protocol;
 mod search;
@@ -46,6 +47,7 @@ mod tests;
 
 pub use commands::*;
 pub use model::*;
+pub use policy::*;
 pub(crate) use process::*;
 pub(crate) use protocol::*;
 pub(crate) use search::search_project_files_in_dir;
