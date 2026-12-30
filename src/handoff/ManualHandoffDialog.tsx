@@ -65,11 +65,11 @@ export default function ManualHandoffDialog({
     : null;
   const canConfirm = Boolean(
     !sourceError &&
-      selected &&
-      !selectedError &&
-      !previewError &&
-      !noteError &&
-      preview,
+    selected &&
+    !selectedError &&
+    !previewError &&
+    !noteError &&
+    preview,
   );
 
   useEffect(() => {
