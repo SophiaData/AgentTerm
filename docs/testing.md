@@ -1,5 +1,14 @@
 # Testing policy
 
+## 2026-12-30 · Daemon 后台直接 PTY 第一阶段（任务 70，GitHub Actions 待验证）
+
+- `background_pty` 单元回归覆盖：128 KiB 回放裁剪仍保持单调字节偏移与 `replayStartOffset`/`replayBytes` 一致；`attach` 在窗口内返回尾部、缺口要求 reset、越界偏移拒绝；单次输入按 4 KiB 分块且总字节一致；输入超时后持续封锁并验证单在途闸门；16 KiB 输入上限；停止失败保留会话并禁止重复停止、输入和缩放。
+- RPC 回归确认默认关闭时不发布 `pty/direct` 与 `pty/*`，调用返回 `METHOD_NOT_FOUND`；显式启用后能力列表发布完整 7 个方法，空列表调用成功，未知字段和非法参数由既有关闭式 JSON-RPC 校验拒绝。
+- 真实子进程 E2E 先验证默认关闭、环境变量启用后 `/healthz`/`/capabilities`/RPC 能力一致、无令牌与错误令牌返回 401、移动配对返回 403。随后以 `session/register` 和独立进程核对外部终端会话不会进入 `pty/list`。
+- E2E 以合成 Python PTY 启动根进程与后代，覆盖真实输入回显、缩放、150000 字节突发后的 128 KiB 有界回放、单调偏移、`pty/attach` 缺口 reset 与精确偏移续读；显式停止后分别确认根进程和后代均退出，重复停止、输入、缩放均被拒绝。
+- 重启 E2E 确认 daemon 重启后，既有 `session/list` 仍可见持久化 `Running` 元数据，但 `pty/list` 为空且原 `pty/*` 会话返回 `NOT_FOUND`，不会把旧元数据恢复成存活 PTY。
+- 验证只走 GitHub Actions，macOS 按项目当前安排暂停；本机未运行测试、构建、lint、格式、检查、安装或打包（含 `git diff --check`）。测试只使用临时目录、合成 Python 进程与回环端口，不读取真实 CLI 登录、模型、凭据、生产数据或其他工作树。当前 CI 结果待运行后回填。
+
 ## 2026-12-30 · 本地版本化 Playbook 与定时任务来源绑定（任务 67，Project quality 通过）
 
 - Rust 回归覆盖首版创建、编辑只追加不可变新版本、旧版本逐字段保持不变、过期 revision 拒绝且不写入新版本、非法 ID/精确版本/revision、参数数量/名称/类型/最大长度/缺失与多余参数、模板未闭合/嵌套/未知或未使用引用、展开后总长度、控制字符与隐藏/双向控制字符，以及名称、说明、模板、参数显示名、参数说明和值中的明显凭据样式拒绝。

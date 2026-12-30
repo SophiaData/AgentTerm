@@ -1,4 +1,5 @@
 mod approval_gate;
+pub mod background_pty;
 mod daemon;
 mod lock;
 

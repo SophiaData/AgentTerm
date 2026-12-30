@@ -339,6 +339,14 @@ impl Harness {
     }
 
     fn start_daemon(&self) -> DaemonHandle {
+        self.start_daemon_with_env(&[])
+    }
+
+    fn start_daemon_with_background_pty(&self) -> DaemonHandle {
+        self.start_daemon_with_env(&[("AGENTTERM_BACKGROUND_PTY", "1")])
+    }
+
+    fn start_daemon_with_env(&self, extra_env: &[(&str, &str)]) -> DaemonHandle {
         let runtime = self.data_dir.join("daemon");
         fs::create_dir_all(&runtime).expect("create daemon runtime dir");
         let endpoint_path = runtime.join("endpoint");
@@ -353,13 +361,18 @@ impl Harness {
         let log = fs::File::create(&log_path).expect("create daemon log");
         let log_for_child = log.try_clone().expect("clone daemon log handle");
         drop(log);
-        let mut child = Command::new(env!("CARGO_BIN_EXE_agenttermd"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_agenttermd"));
+        command
             .arg("--port")
             .arg("0")
             .env("AGENTTERM_DAEMON_DATA_DIR", &self.data_dir)
             .env("AGENTTERM_MAX_CONCURRENT_WORKERS", "1")
             .env("AGENTTERM_CODER_BIN", &self.sleeper)
-            .env("AGENTTERM_CODER_ARGS_JSON", "[]")
+            .env("AGENTTERM_CODER_ARGS_JSON", "[]");
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::from(log_for_child))
@@ -1409,4 +1422,358 @@ fn try_http_raw_with_timeout_stops_a_trickling_loopback_response() {
         elapsed < Duration::from_secs(2),
         "the whole request must honour one deadline, took {elapsed:?}"
     );
+}
+
+fn json_features_contain(value: &Value, expected: &str) -> bool {
+    value["features"]
+        .as_array()
+        .is_some_and(|features| features.iter().any(|item| item.as_str() == Some(expected)))
+}
+
+fn python_program() -> &'static str {
+    if cfg!(windows) { "python" } else { "python3" }
+}
+
+fn decode_base64(value: &Value) -> Vec<u8> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD
+        .decode(
+            value["outputBase64"]
+                .as_str()
+                .expect("PTY snapshot outputBase64"),
+        )
+        .expect("valid base64 PTY output")
+}
+
+fn process_exists(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut exit_code = 0;
+            let ok = GetExitCodeProcess(handle, &mut exit_code);
+            CloseHandle(handle);
+            ok != 0 && exit_code == STILL_ACTIVE as u32
+        }
+    }
+    #[cfg(unix)]
+    {
+        unsafe { libc::kill(pid as i32, 0) == 0 }
+    }
+}
+
+fn pty_rpc_body(method: &str) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": format!("pty-auth-{method}"),
+        "method": method,
+        "params": {},
+    })
+    .to_string()
+}
+
+#[test]
+fn background_pty_is_opt_in_and_only_the_local_admin_token_can_call_it() {
+    let harness = Harness::new("background-pty-auth");
+    let mut daemon = harness.start_daemon();
+    let client = daemon.client();
+    let capabilities = client.ok("capabilities", json!({}));
+    assert!(!json_features_contain(
+        &capabilities,
+        protocol::FEATURE_BACKGROUND_PTY
+    ));
+    let disabled = client.error(protocol::BACKGROUND_PTY_LIST, json!({}));
+    assert_eq!(disabled["code"], "METHOD_NOT_FOUND");
+    daemon.stop();
+
+    let mut daemon = harness.start_daemon_with_background_pty();
+    let client = daemon.client();
+    let capabilities = client.ok("capabilities", json!({}));
+    for expected in [
+        protocol::FEATURE_BACKGROUND_PTY,
+        protocol::BACKGROUND_PTY_START,
+        protocol::BACKGROUND_PTY_LIST,
+        protocol::BACKGROUND_PTY_SNAPSHOT,
+        protocol::BACKGROUND_PTY_ATTACH,
+        protocol::BACKGROUND_PTY_INPUT,
+        protocol::BACKGROUND_PTY_RESIZE,
+        protocol::BACKGROUND_PTY_STOP,
+    ] {
+        assert!(
+            json_features_contain(&capabilities, expected),
+            "enabled daemon capabilities must advertise {expected}: {capabilities}"
+        );
+    }
+    let health = http_raw(
+        daemon.port,
+        "GET",
+        "/healthz",
+        Some(&daemon.token),
+        None,
+    );
+    assert_eq!(health.status, 200, "{}", health.body);
+    let health: Value = serde_json::from_str(&health.body).unwrap();
+    assert_eq!(health["features"], capabilities["features"]);
+    let caps_reply = http_raw(
+        daemon.port,
+        "GET",
+        "/capabilities",
+        Some(&daemon.token),
+        None,
+    );
+    assert_eq!(caps_reply.status, 200, "{}", caps_reply.body);
+    let caps_reply: Value = serde_json::from_str(&caps_reply.body).unwrap();
+    assert_eq!(caps_reply["features"], capabilities["features"]);
+
+    let body = pty_rpc_body(protocol::BACKGROUND_PTY_LIST);
+    for token in [None, Some("not-the-admin-token")] {
+        let reply = http_raw(daemon.port, "POST", "/rpc", token, Some(&body));
+        assert_eq!(reply.status, 401, "{}", reply.body);
+    }
+    let mobile_token = client
+        .ok("mobile/pairingCreate", json!({}))
+        .as_str()
+        .expect("mobile pairing token")
+        .to_owned();
+    let mobile = http_raw(
+        daemon.port,
+        "POST",
+        "/rpc",
+        Some(&mobile_token),
+        Some(&body),
+    );
+    assert_eq!(mobile.status, 403, "{}", mobile.body);
+    daemon.stop();
+}
+
+#[test]
+fn background_pty_owns_tree_replay_input_stop_confirmation_and_restart_liveness() {
+    let harness = Harness::new("background-pty-service");
+    let fixture = harness.root.join("pty_fixture.py");
+    fs::write(
+        &fixture,
+        r#"import os
+import subprocess
+import sys
+import time
+
+pid_file = sys.argv[1]
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+with open(pid_file, "w", encoding="utf-8") as handle:
+    handle.write(f"{os.getpid()} {child.pid}")
+print("PTY_READY", flush=True)
+while True:
+    line = sys.stdin.buffer.readline()
+    if not line:
+        time.sleep(0.05)
+        continue
+    command = line.strip().decode("utf-8", "replace")
+    if command == "quit":
+        break
+    if command == "burst":
+        sys.stdout.write("A" * 150000)
+        sys.stdout.flush()
+        print("BURST_DONE", flush=True)
+    else:
+        print("ECHO:" + command, flush=True)
+"#,
+    )
+    .expect("write PTY fixture");
+    let pid_file = harness.root.join("pty-pids.txt");
+
+    let mut daemon = harness.start_daemon_with_background_pty();
+    let client = daemon.client();
+
+    let external_id = "external-terminal-process";
+    client.ok(
+        "session/register",
+        json!({"id": external_id, "toolId": "external", "title": "external"}),
+    );
+    let mut external = Command::new(python_program())
+        .args(["-c", "import time; time.sleep(60)"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn external terminal process");
+    let external_pid = external.id();
+    let started = client.ok(
+        protocol::BACKGROUND_PTY_START,
+        json!({
+            "program": python_program(),
+            "args": [
+                fixture.to_string_lossy().to_string(),
+                pid_file.to_string_lossy().to_string(),
+            ],
+            "cwd": harness.project_id(),
+            "rows": 24,
+            "cols": 80,
+        }),
+    );
+    let session_id = started["sessionId"]
+        .as_str()
+        .expect("background sessionId")
+        .to_owned();
+    let listed = client.ok(protocol::BACKGROUND_PTY_LIST, json!({}));
+    let listed = listed.as_array().expect("session list");
+    let _ = external.kill();
+    let _ = external.wait();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["sessionId"].as_str(), Some(session_id.as_str()));
+    assert!(
+        listed.iter().all(|item| {
+            item["sessionId"].as_str() != Some(external_id)
+                && item["pid"].as_u64() != Some(u64::from(external_pid))
+        })
+    );
+
+    let (root_pid, child_pid) = wait_until("PTY fixture process IDs", WAIT_TIMEOUT, || {
+        let text = fs::read_to_string(&pid_file).ok()?;
+        let mut parts = text.split_whitespace();
+        let root = parts.next()?.parse::<u32>().ok()?;
+        let child = parts.next()?.parse::<u32>().ok()?;
+        Some((root, child))
+    });
+    wait_until("PTY output ready marker", WAIT_TIMEOUT, || {
+        let snapshot =
+            client.ok(protocol::BACKGROUND_PTY_SNAPSHOT, json!({"sessionId": session_id}));
+        let text = String::from_utf8_lossy(&decode_base64(&snapshot)).into_owned();
+        text.contains("PTY_READY").then_some(())
+    });
+
+    let input = client.ok(
+        protocol::BACKGROUND_PTY_INPUT,
+        json!({"sessionId": session_id, "data": "hello\r"}),
+    );
+    assert_eq!(input["bytesWritten"], 6);
+    wait_until("PTY input echo", WAIT_TIMEOUT, || {
+        let snapshot =
+            client.ok(protocol::BACKGROUND_PTY_SNAPSHOT, json!({"sessionId": session_id}));
+        let text = String::from_utf8_lossy(&decode_base64(&snapshot)).into_owned();
+        text.contains("ECHO:hello").then_some(())
+    });
+
+    let resized = client.ok(
+        protocol::BACKGROUND_PTY_RESIZE,
+        json!({"sessionId": session_id, "rows": 40, "cols": 120}),
+    );
+    assert_eq!(resized["rows"], 40);
+    assert_eq!(resized["cols"], 120);
+
+    client.ok(
+        protocol::BACKGROUND_PTY_INPUT,
+        json!({"sessionId": session_id, "data": "burst\r"}),
+    );
+    let burst = wait_until("bounded PTY replay after burst", WAIT_TIMEOUT, || {
+        let snapshot =
+            client.ok(protocol::BACKGROUND_PTY_SNAPSHOT, json!({"sessionId": session_id}));
+        let offset = snapshot["session"]["offset"].as_u64()?;
+        let text = String::from_utf8_lossy(&decode_base64(&snapshot)).into_owned();
+        (offset > agenttermd::background_pty::MAX_REPLAY_BYTES as u64
+            && text.contains("BURST_DONE"))
+        .then_some(snapshot)
+    });
+    let replay_bytes = burst["session"]["replayBytes"].as_u64().unwrap();
+    let replay_start = burst["session"]["replayStartOffset"].as_u64().unwrap();
+    let offset = burst["session"]["offset"].as_u64().unwrap();
+    assert_eq!(replay_bytes, agenttermd::background_pty::MAX_REPLAY_BYTES as u64);
+    assert_eq!(replay_start + replay_bytes, offset);
+    assert_eq!(decode_base64(&burst).len() as u64, replay_bytes);
+
+    let gap = client.ok(
+        protocol::BACKGROUND_PTY_ATTACH,
+        json!({"sessionId": session_id, "afterOffset": replay_start.saturating_sub(1)}),
+    );
+    assert_eq!(gap["resetRequired"], true);
+    let stable =
+        client.ok(protocol::BACKGROUND_PTY_SNAPSHOT, json!({"sessionId": session_id}));
+    let attached = client.ok(
+        protocol::BACKGROUND_PTY_ATTACH,
+        json!({"sessionId": session_id, "afterOffset": stable["session"]["offset"]}),
+    );
+    assert_eq!(attached["resetRequired"], false);
+    assert_eq!(attached["requestedOffset"], stable["session"]["offset"]);
+
+    let stopped = client.ok(
+        protocol::BACKGROUND_PTY_STOP,
+        json!({"sessionId": session_id}),
+    );
+    assert_eq!(stopped["state"], "exited");
+    assert_eq!(stopped["exitReason"], "stopped");
+    assert_eq!(stopped["inputBlocked"], true);
+    wait_until("managed PTY root exit", WAIT_TIMEOUT, || {
+        (!process_exists(root_pid)).then_some(())
+    });
+    wait_until("managed PTY descendant exit", WAIT_TIMEOUT, || {
+        (!process_exists(child_pid)).then_some(())
+    });
+    assert_eq!(
+        client
+            .error(
+                protocol::BACKGROUND_PTY_STOP,
+                json!({"sessionId": session_id}),
+            )["code"],
+        "SESSION_EXITED"
+    );
+    assert_eq!(
+        client
+            .error(
+                protocol::BACKGROUND_PTY_INPUT,
+                json!({"sessionId": session_id, "data": "late"}),
+            )["code"],
+        "SESSION_EXITED"
+    );
+    assert_eq!(
+        client
+            .error(
+                protocol::BACKGROUND_PTY_RESIZE,
+                json!({"sessionId": session_id, "rows": 20, "cols": 80}),
+            )["code"],
+        "SESSION_EXITED"
+    );
+    let exited_snapshot =
+        client.ok(protocol::BACKGROUND_PTY_SNAPSHOT, json!({"sessionId": session_id}));
+    assert_eq!(exited_snapshot["session"]["state"], "exited");
+    assert!(exited_snapshot["session"]["offset"].as_u64().unwrap() >= offset);
+
+    let state_path = harness.data_dir.join("daemon/control-state.json");
+    wait_until("persisted legacy Running metadata", WAIT_TIMEOUT, || {
+        fs::read_to_string(&state_path)
+            .ok()
+            .is_some_and(|text| text.contains(external_id))
+            .then_some(())
+    });
+    daemon.stop();
+    let mut restarted = harness.start_daemon_with_background_pty();
+    let restarted_client = restarted.client();
+    let legacy_sessions = restarted_client.ok("session/list", json!({}));
+    assert!(
+        legacy_sessions
+            .as_array()
+            .is_some_and(|sessions| sessions
+                .iter()
+                .any(|session| session["id"].as_str() == Some(external_id))),
+        "legacy persisted Running metadata remains visible on the old metadata surface"
+    );
+    let restarted_list = restarted_client.ok(protocol::BACKGROUND_PTY_LIST, json!({}));
+    assert_eq!(
+        restarted_list.as_array().map(Vec::len),
+        Some(0),
+        "restart must not turn persisted Running metadata into a live PTY"
+    );
+    assert_eq!(
+        restarted_client.error(
+            protocol::BACKGROUND_PTY_SNAPSHOT,
+            json!({"sessionId": session_id}),
+        )["code"],
+        "NOT_FOUND"
+    );
+    restarted.stop();
 }

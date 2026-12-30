@@ -64,6 +64,10 @@ pub struct ControlState {
     pub remote_enabled: bool,
     #[serde(skip)]
     pub mobile_endpoint: Option<String>,
+    /// Opt-in daemon-managed direct PTY service. It is intentionally
+    /// in-memory only and never persisted with control metadata.
+    #[serde(skip)]
+    pub(crate) background_pty: Option<Arc<crate::background_pty::BackgroundPtyService>>,
     pub revision: u64,
     pub stopping: bool,
 }
@@ -157,6 +161,7 @@ impl Deref for BoardService {
 }
 
 mod board;
+mod background_pty;
 mod control;
 mod dispatch;
 pub(crate) mod remote;
