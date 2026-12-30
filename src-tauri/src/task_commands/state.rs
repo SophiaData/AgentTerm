@@ -10,8 +10,8 @@ use crate::projects::ProjectStore;
 use crate::task_dispatch::DispatchRuntime;
 use crate::task_document::{
     ArtifactPreview, DiagnosticReportInput, DiagnosticReportView, Document, DocumentStore,
-    ExternalReceipt, ManualDecisionKind, ManualReleaseDecision, Step, TaskPlan,
-    TaskSourceIdentity, validate_manual_reconciliation_input,
+    ExternalReceipt, ManualDecisionKind, ManualReleaseDecision, Step, TaskPlan, TaskSourceIdentity,
+    validate_manual_reconciliation_input,
 };
 use crate::task_ledger::{
     ActiveTask, Ledger, LedgerError, Phase, QueueSnapshot, Snapshot, owner_has_exited,
@@ -396,14 +396,12 @@ impl TaskLedgerState {
             .map(|decision| {
                 let state = match decision.kind {
                     ManualDecisionKind::ManualEnd => TaskHistoryManualDecisionState::ManualEndOnly,
-                    ManualDecisionKind::ManualCompletion => {
-                        manual_completion_decision_state(
-                            &document,
-                            decision,
-                            artifacts_verified,
-                            evidence_verified,
-                        )
-                    }
+                    ManualDecisionKind::ManualCompletion => manual_completion_decision_state(
+                        &document,
+                        decision,
+                        artifacts_verified,
+                        evidence_verified,
+                    ),
                 };
                 let artifacts = decision
                     .artifact_binding

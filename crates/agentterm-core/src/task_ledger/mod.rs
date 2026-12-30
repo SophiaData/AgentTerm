@@ -834,7 +834,11 @@ impl Ledger {
             generation,
             expected_revision,
             verify,
-            |_, _| Err(LedgerError::Io(std::io::Error::other("injected ledger append failure"))),
+            |_, _| {
+                Err(LedgerError::Io(std::io::Error::other(
+                    "injected ledger append failure",
+                )))
+            },
         )
     }
 

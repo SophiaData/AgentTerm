@@ -863,7 +863,9 @@ impl DocumentStore {
             return Err("任务文档版本已变化，请重新核对后再确认".into());
         }
         if kind == ManualDecisionKind::ManualCompletion && document.manual_decisions.len() >= 31 {
-            return Err("人工完成决定最多记录31条，需为人工结束预留最后一条，请先归档旧任务文档".into());
+            return Err(
+                "人工完成决定最多记录31条，需为人工结束预留最后一条，请先归档旧任务文档".into(),
+            );
         }
         if document.manual_decisions.len() >= 32 {
             return Err("人工决定记录数量达到上限32，请先归档旧任务文档".into());
@@ -2840,7 +2842,10 @@ mod tests {
             version: 1,
             label: "later".into(),
         });
-        write_document_records(&store.path, &[before.clone(), after.clone(), appended.clone()]);
+        write_document_records(
+            &store.path,
+            &[before.clone(), after.clone(), appended.clone()],
+        );
         assert_eq!(store.snapshot().unwrap(), appended);
         assert!(!appended.manual_decisions[0].artifact_binding_matches(&appended));
         assert_eq!(
@@ -2940,7 +2945,9 @@ mod tests {
         let target = RECORD_LIMIT - 4096;
         let mut revision = 2_u64;
         loop {
-            let current_len = encoded_record_with_limit(&document, RECORD_LIMIT).unwrap().len();
+            let current_len = encoded_record_with_limit(&document, RECORD_LIMIT)
+                .unwrap()
+                .len();
             let remaining = target.saturating_sub(current_len);
             if remaining < 512 {
                 break;

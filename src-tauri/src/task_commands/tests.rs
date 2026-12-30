@@ -10,8 +10,7 @@ use crate::task_document::{
     AttemptEvent, AttemptState, AuthorizationRecord, DiagnosticReportInput, Document,
     DocumentStore, EVIDENCE_CHECKER_VERSION, ExternalReceipt, MANUAL_VERIFIED_FAILED,
     MANUAL_VERIFIED_SUCCEEDED, ManualDecisionKind, ProcessIdentity, SessionLink, Step,
-    StopEvidence,
-    TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan, TeamRecord,
+    StopEvidence, TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan, TeamRecord,
 };
 use crate::task_ledger::{ActiveTask, Phase, Snapshot};
 use crate::task_relay::Cli;
@@ -1184,20 +1183,14 @@ fn history_manual_completion_stays_readonly_and_marks_invalidated_artifacts() {
     assert_eq!(decision.task_id, task_id);
     assert_eq!(decision.generation, 1);
     assert_eq!(decision.project_id, project);
-    assert_eq!(
-        decision.document_revision,
-        before_release.revision
-    );
+    assert_eq!(decision.document_revision, before_release.revision);
     assert_eq!(decision.ledger_revision, waiting.revision);
     assert_eq!(decision.evidence, before_release.evidence);
     assert_eq!(decision.artifacts.len(), 1);
     assert_eq!(decision.artifacts[0].label, "交付报告");
     assert_eq!(decision.artifacts[0].sha256, recorded.artifacts[0].sha256);
 
-    assert_eq!(
-        std::fs::read(&ledger_path).unwrap(),
-        ledger_before
-    );
+    assert_eq!(std::fs::read(&ledger_path).unwrap(), ledger_before);
     assert_eq!(
         std::fs::read(store.path_for_test()).unwrap(),
         document_before
@@ -1216,10 +1209,7 @@ fn history_manual_completion_stays_readonly_and_marks_invalidated_artifacts() {
         evidence_invalidated.manual_decisions[0].state,
         TaskHistoryManualDecisionState::EvidenceInvalidated
     );
-    assert_eq!(
-        std::fs::read(&ledger_path).unwrap(),
-        ledger_before
-    );
+    assert_eq!(std::fs::read(&ledger_path).unwrap(), ledger_before);
     assert_eq!(
         std::fs::read(store.path_for_test()).unwrap(),
         document_after_evidence
@@ -1236,10 +1226,7 @@ fn history_manual_completion_stays_readonly_and_marks_invalidated_artifacts() {
         invalidated.manual_decisions[0].state,
         TaskHistoryManualDecisionState::ArtifactsInvalidated
     );
-    assert_eq!(
-        std::fs::read(&ledger_path).unwrap(),
-        ledger_before
-    );
+    assert_eq!(std::fs::read(&ledger_path).unwrap(), ledger_before);
     assert_eq!(
         std::fs::read(store.path_for_test()).unwrap(),
         document_after_evidence
@@ -1271,7 +1258,10 @@ fn history_manual_end_is_not_acceptance_and_has_no_evidence_binding() {
     assert_eq!(detail.manual_decisions.len(), 1);
     let decision = &detail.manual_decisions[0];
     assert_eq!(decision.kind, ManualDecisionKind::ManualEnd);
-    assert_eq!(decision.state, TaskHistoryManualDecisionState::ManualEndOnly);
+    assert_eq!(
+        decision.state,
+        TaskHistoryManualDecisionState::ManualEndOnly
+    );
     assert!(decision.evidence.is_none());
     assert!(decision.artifacts.is_empty());
     assert_eq!(detail.evidence_state, TaskHistoryEvidenceState::NotRecorded);
@@ -1311,12 +1301,7 @@ fn manual_release_retries_reuse_decision_for_old_and_new_document_revisions() {
             before.revision
         };
         let released = state
-            .release_completed(
-                &task_id,
-                1,
-                waiting.revision,
-                expected_document_revision,
-            )
+            .release_completed(&task_id, 1, waiting.revision, expected_document_revision)
             .unwrap();
         assert!(released.ledger.active.is_none());
         assert_eq!(store.snapshot().unwrap(), written);
@@ -3924,8 +3909,14 @@ fn recovered_reserved_second_restart_keeps_resume_and_manual_end_available() {
         if manual {
             assert_eq!(after.revision, document.revision + 1);
             assert_eq!(after.manual_decisions.len(), 1);
-            assert_eq!(after.manual_decisions[0].kind, ManualDecisionKind::ManualEnd);
-            assert_eq!(after.manual_decisions[0].document_revision, document.revision);
+            assert_eq!(
+                after.manual_decisions[0].kind,
+                ManualDecisionKind::ManualEnd
+            );
+            assert_eq!(
+                after.manual_decisions[0].document_revision,
+                document.revision
+            );
         } else {
             assert_eq!(after, document);
         }

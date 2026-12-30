@@ -648,7 +648,9 @@ describe("task history", () => {
     await waitFor(() => expect(screen.getByText("人工结束")).toBeTruthy());
     expect(screen.getByText("当前产物已失效")).toBeTruthy();
     expect(screen.getByText("当前独立证据已失效")).toBeTruthy();
-    expect(screen.getAllByText("仅人工结束 · 不代表通过").length).toBeGreaterThan(0);
+    expect(
+      screen.getAllByText("仅人工结束 · 不代表通过").length,
+    ).toBeGreaterThan(0);
     expect(screen.getByText(/仅记录本地人工结束，不代表验收通过/)).toBeTruthy();
     expect(screen.queryByText("人工已确认本地验收")).toBeNull();
   });
