@@ -55,13 +55,21 @@ export default function ManualHandoffDialog({
     ({ session }) => session.info.id === selectedTargetId,
   );
   const selectedError = selected?.error ?? null;
+  const noteError = note.trim() ? null : "请填写交接说明";
   const preview =
     selected && !selectedError
       ? buildManualHandoffText(source, selected.session, note)
       : "";
-  const previewError = preview ? manualHandoffTextError(preview) : null;
+  const previewError = preview
+    ? (manualHandoffTextError(preview) ?? noteError)
+    : null;
   const canConfirm = Boolean(
-    !sourceError && selected && !selectedError && !previewError && preview,
+    !sourceError &&
+      selected &&
+      !selectedError &&
+      !previewError &&
+      !noteError &&
+      preview,
   );
 
   useEffect(() => {
