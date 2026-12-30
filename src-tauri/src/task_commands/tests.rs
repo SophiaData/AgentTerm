@@ -265,9 +265,9 @@ fn history_page_limits_by_candidates_when_a_page_is_only_unreadable() {
             )
             .unwrap();
     };
-    set_modified(&good.path_for_test(), 1_000);
-    set_modified(&middle.path_for_test(), 2_000);
-    set_modified(&newest.path_for_test(), 3_000);
+    set_modified(good.path_for_test(), 1_000);
+    set_modified(middle.path_for_test(), 2_000);
+    set_modified(newest.path_for_test(), 3_000);
 
     let first = state.history_page(None, Some(1)).unwrap();
     assert_eq!(first.total, 3);

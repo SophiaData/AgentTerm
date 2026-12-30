@@ -1,6 +1,6 @@
 # 主任务历史列表与只读回看（任务 51）
 
-- 状态：进行中。实现与交付文档已整理；独立 PR 创建与 GitHub Actions 验证尚未完成，未通过前不标记完成。
+- 状态：进行中。#234 已创建（https://github.com/SophiaData/AgentTerm/pull/234），GitHub Actions 验证进行中，未通过前不标记完成。
 - 负责人：DeepSeek Flash 为执行者；主会话负责规划、只读审查、GitHub Actions 跟踪与后续集成。
 - 分支与基线：`feat/task51-history-20261230`，基线 `main` `83c5247f136eacadcc06c30bb075e909fe0fd439`。
 - 修改范围：`src-tauri/src/task_document/mod.rs`、`src-tauri/src/task_commands/model.rs`、`src-tauri/src/task_commands/state.rs`、`src-tauri/src/task_commands/commands.rs`、`src-tauri/src/task_commands/tests.rs`、`src-tauri/src/lib.rs`、`src/workbenchState.ts`、`src/TaskWorkbench.tsx`、`src/TaskHistory.tsx`、`src/TaskHistory.test.tsx`、`src/styles.css`，以及项目文档。
@@ -21,4 +21,4 @@
 
 - 后端：规范名称与元数据扫描、稳定游标分页、同 ID 不同代、账本字节不变、混合坏文件与身份不符项、符号链接、锁/归档过滤、旧可选字段、证据检查器、产物变化与只读预览。
 - 前端：延迟加载、分页追加、不可读数量、当前账本三项精确匹配、计划/事件/产物/证据展示、只读预览、旧详情迟到响应丢弃和旧可选字段。
-- 本机未运行任何验证命令；PR 创建后的 GitHub Actions 结果与最终提交号由主会话回填。
+- 本机未运行任何验证命令；GitHub Actions 验证进行中，结果与最终提交号由主会话回填。

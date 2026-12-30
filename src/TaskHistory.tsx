@@ -220,6 +220,8 @@ export default function TaskHistory({
       )
     : [];
   const artifacts = detailDocument?.artifacts ?? [];
+  const unreadableOnlyPage =
+    loaded && items.length === 0 && unreadableCount > 0;
 
   return (
     <section className="task-history" aria-labelledby="task-history-title">
@@ -280,15 +282,20 @@ export default function TaskHistory({
               </button>
             </section>
           ) : null}
-          {loaded && items.length === 0 && !listError ? (
+          {loaded && total === 0 && !listError ? (
             <p className="history-empty">当前没有可回看的任务文档日志。</p>
           ) : null}
-          {items.length > 0 ? (
+          {loaded && total > 0 ? (
             <p className="history-summary">
               按更新时间倒序 · 目录候选 {total} 条
               {unreadableCount > 0
-                ? ` · 本次跳过 ${unreadableCount} 个不可读项`
+                ? ` · 累计跳过 ${unreadableCount} 个不可读项`
                 : ""}
+            </p>
+          ) : null}
+          {unreadableOnlyPage && !listError ? (
+            <p className="history-empty">
+              当前页只有不可读记录，可继续加载后续历史。
             </p>
           ) : null}
           {items.length > 0 ? (

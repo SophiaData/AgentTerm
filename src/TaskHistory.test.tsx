@@ -158,7 +158,7 @@ describe("task history", () => {
     });
     expect(screen.getAllByText("当前账本任务")).toHaveLength(1);
     expect(screen.getByText("末次状态 执行意图已登记")).toBeTruthy();
-    expect(screen.getByText(/本次跳过 1 个不可读项/)).toBeTruthy();
+    expect(screen.getByText(/累计跳过 1 个不可读项/)).toBeTruthy();
     expect(
       screen.getByRole("button", {
         name: "查看任务 task-a 第 1 代历史",
@@ -174,7 +174,64 @@ describe("task history", () => {
       limit: 20,
     });
     expect(screen.queryByRole("button", { name: "加载更多" })).toBeNull();
-    expect(screen.getByText(/本次跳过 3 个不可读项/)).toBeTruthy();
+    expect(screen.getByText(/累计跳过 3 个不可读项/)).toBeTruthy();
+  });
+
+  it("shows the empty directory message only when there are no candidates", async () => {
+    invoke.mockResolvedValueOnce({ items: [], total: 0, unreadableCount: 0 });
+    render(<TaskHistory />);
+    fireEvent.click(screen.getByRole("button", { name: "查看历史" }));
+    await waitFor(() =>
+      expect(
+        screen.getByText("当前没有可回看的任务文档日志。"),
+      ).toBeTruthy(),
+    );
+    expect(screen.queryByText(/累计跳过/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "加载更多" })).toBeNull();
+  });
+
+  it("shows unreadable-only pages separately and loads later records", async () => {
+    const first: TaskHistoryPage = {
+      items: [],
+      nextCursor: {
+        modifiedAtMs: 1_699_999_999_000,
+        fileName: "agentterm-task-cursor-bad.log",
+      },
+      total: 3,
+      unreadableCount: 1,
+    };
+    const second: TaskHistoryPage = {
+      items: [item("task-a", 1, { goal: "后续任务" })],
+      total: 3,
+      unreadableCount: 1,
+    };
+    invoke.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    render(<TaskHistory />);
+    fireEvent.click(screen.getByRole("button", { name: "查看历史" }));
+    await waitFor(() =>
+      expect(
+        screen.getByText("当前页只有不可读记录，可继续加载后续历史。"),
+      ).toBeTruthy(),
+    );
+    expect(screen.queryByText("当前没有可回看的任务文档日志。")).toBeNull();
+    expect(
+      screen.getByText(/目录候选 3 条 · 累计跳过 1 个不可读项/),
+    ).toBeTruthy();
+    const loadMore = screen.getByRole("button", { name: "加载更多" });
+    expect(loadMore.hasAttribute("disabled")).toBe(false);
+
+    fireEvent.click(loadMore);
+    await waitFor(() => expect(screen.getByText("后续任务")).toBeTruthy());
+    expect(invoke).toHaveBeenNthCalledWith(2, "task_history_list", {
+      cursor: first.nextCursor,
+      limit: 20,
+    });
+    expect(
+      screen.getByText(/目录候选 3 条 · 累计跳过 2 个不可读项/),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText("当前页只有不可读记录，可继续加载后续历史。"),
+    ).toBeNull();
   });
 
   it("renders verifiable detail and readonly preview while ignoring a late old detail", async () => {
@@ -238,7 +295,9 @@ describe("task history", () => {
       await oldDetail;
     });
     expect(screen.queryByText("过期旧详情")).toBeNull();
-    expect(screen.getByText("历史任务 B")).toBeTruthy();
+    expect(
+      screen.getByRole("heading", { name: "历史任务 B" }),
+    ).toBeTruthy();
 
     invoke.mockResolvedValueOnce({
       id: "artifact-1",
@@ -394,7 +453,11 @@ describe("task history", () => {
         name: "查看任务 task-a 第 1 代历史",
       }),
     );
-    await waitFor(() => expect(screen.getByText("任务 A 详情")).toBeTruthy());
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "任务 A 详情" }),
+      ).toBeTruthy(),
+    );
     const latePreview = deferred<Preview>();
     invoke.mockImplementationOnce(() => latePreview.promise);
     const reportA = screen
@@ -411,7 +474,11 @@ describe("task history", () => {
         name: "查看任务 task-a 第 2 代历史",
       }),
     );
-    await waitFor(() => expect(screen.getByText("任务 B 详情")).toBeTruthy());
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "任务 B 详情" }),
+      ).toBeTruthy(),
+    );
     await act(async () => {
       latePreview.resolve({
         id: "artifact-1",
@@ -420,7 +487,9 @@ describe("task history", () => {
       });
       await latePreview.promise;
     });
-    expect(screen.getByText("任务 B 详情")).toBeTruthy();
+    expect(
+      screen.getByRole("heading", { name: "任务 B 详情" }),
+    ).toBeTruthy();
     expect(screen.queryByText("过期预览")).toBeNull();
   });
 });
