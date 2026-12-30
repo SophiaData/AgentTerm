@@ -1,5 +1,12 @@
 # Testing policy
 
+## 2026-12-30 · 移动审批入口失效处理与防重放（任务 63，待 GitHub Actions）
+
+- `MobileApprovalView` 组件回归覆盖允许提交后的列表刷新、连接未知时隐藏旧选项与停止自动刷新、失败后只允许手动核对且不泄露原始错误。
+- 新增 `MobileApp` 与浏览器 `createDaemonTransport` 的 jsdom 集成回归，使用模拟 `fetch` 验证地址片段中的 HTTPS origin、`/rpc` 路由、Bearer 与 JSON-RPC 请求、允许/拒绝均携带原始非零 revision、重复点击只提交一次、HTTP 401 与 `paired=false`、未决响应、畸形 `Approval` 回执、自动轮询停止以及手动重试只刷新而不重发，同时验证 Tauri `daemon_rpc` 正常路径。
+- 响应契约直接对照 daemon `acp/permissionRespond`：成功为 `kind=Approval`，值包含匹配的 `requestId`、`sessionId`、`optionId` 与非零 `revision`；结构、身份或 revision 不符时失败关闭。测试仅使用合成地址、Token、页面与回执，不读取真实凭据。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。
+
 ## 2026-12-30 · Windows 安装态 Teambition 排障报告验收（任务 60，进行中）
 
 - 复用现有 `windows-data-workbench` 与任务58已合入实现，不新增打包作业、产品测试后门或真实网络/账号。建模登记成功 UI 反馈出现后才进入报告步骤；多行限制/待核实输入比较兼容 UIA 的 CRLF/LF，并严格保持两行内容与顺序。
