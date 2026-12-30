@@ -30,5 +30,5 @@
 - 初始提交 `8af751de56ee6e58c6fc2afb0112817d509bd676` 的 `Project quality`（run `52700754949`）仅因 Prettier 与 `cargo fmt --check` 格式问题失败；远端格式补丁已应用到当前工作树，待连同本轮审查回归提交并推送。
 - 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证只走 GitHub Actions 的 `Project quality`，macOS 保持暂停。
 - 推送后持续跟踪新 head 的 `Project quality`，如有失败继续修复；最终 head 的 Windows 安装版 `Build packages → windows-data-workbench` 由主代理另行安排。
-- 任务 57 先合入 `main` 时，由主代理通知本分支同步最新主线、解决冲突并更新任务 57 已合并状态。
+- 任务 57 先合入 `main` 时，由主代理通知本分支同步最新主线、解决冲突并更新任务 57 已合并状态；`docs/tasks.md` 当前用 HTML 注释分隔以保留任务 58 编号，同步任务 57 后移除该注释并合并为连续列表。
 - 只有主代理明确批准精确 head 后才可合并 PR #241；合并后继续核实 `main` 的 CI 状态。

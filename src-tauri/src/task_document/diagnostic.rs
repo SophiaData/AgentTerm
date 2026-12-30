@@ -580,7 +580,10 @@ fn native_query_root_id<'a>(
         let registration = registrations
             .iter()
             .find(|registration| registration.artifact_id == current)?;
-        match (registration.origin, registration.parent_artifact_id.as_deref()) {
+        match (
+            registration.origin,
+            registration.parent_artifact_id.as_deref(),
+        ) {
             (ReadonlyQueryEvidenceOrigin::Query, None) => return Some(current),
             (ReadonlyQueryEvidenceOrigin::Refresh, Some(parent_id)) => current = parent_id,
             _ => return None,
@@ -1215,11 +1218,7 @@ mod tests {
         let mut second = evidence("RUNNING");
         second.error = Some("第二次轮询仍在运行".into());
         let (next, changed) = store
-            .record_query_evidence_without_notification(
-                document.revision,
-                &second,
-                Some(&first_id),
-            )
+            .record_query_evidence_without_notification(document.revision, &second, Some(&first_id))
             .unwrap();
         assert!(changed);
         document = next;
@@ -1331,9 +1330,7 @@ mod tests {
         let refreshed_id = after
             .artifacts
             .iter()
-            .find(|artifact| {
-                artifact.id != legacy_id && artifact.relative_path.ends_with(".json")
-            })
+            .find(|artifact| artifact.id != legacy_id && artifact.relative_path.ends_with(".json"))
             .unwrap()
             .id
             .clone();
