@@ -1468,7 +1468,7 @@ fn process_exists(pid: u32) -> bool {
 fn spawn_test_helper(name: &str, extra_env: &[(&str, &str)]) -> Child {
     let mut command = Command::new(std::env::current_exe().expect("current test executable"));
     command
-        .args(["--exact", name, "--nocapture"])
+        .args(["--exact", name, "--nocapture", "--quiet"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -1488,7 +1488,7 @@ fn pty_fixture_program() -> String {
 }
 
 fn pty_fixture_args() -> Vec<String> {
-    ["--exact", "background_pty_fixture_root", "--nocapture"]
+    ["--exact", "background_pty_fixture_root", "--nocapture", "--quiet"]
         .into_iter()
         .map(str::to_owned)
         .collect()
@@ -1500,6 +1500,29 @@ fn read_pty_pids(path: &Path) -> Option<(u32, u32)> {
     let root = parts.next()?.parse::<u32>().ok()?;
     let child = parts.next()?.parse::<u32>().ok()?;
     Some((root, child))
+}
+
+fn answer_pty_terminal_queries(client: &Client, session_id: &str, answered: &mut [bool; 3]) {
+    let snapshot = client.ok(
+        protocol::BACKGROUND_PTY_SNAPSHOT,
+        json!({"sessionId": session_id}),
+    );
+    let bytes = decode_base64(&snapshot);
+    let queries: [(&[u8], &str); 3] = [
+        (b"\x1b[6n".as_slice(), "\x1b[1;1R"),
+        (b"\x1b[c".as_slice(), "\x1b[?1;2c"),
+        (b"\x1b[>c".as_slice(), "\x1b[>0;0;0c"),
+    ];
+    for index in 0..queries.len() {
+        let (query, response) = queries[index];
+        if !answered[index] && bytes.windows(query.len()).any(|window| window == query) {
+            client.ok(
+                protocol::BACKGROUND_PTY_INPUT,
+                json!({"sessionId": session_id, "data": response}),
+            );
+            answered[index] = true;
+        }
+    }
 }
 
 fn pty_rpc_body(method: &str) -> String {
@@ -1629,10 +1652,12 @@ fn background_pty_owns_tree_replay_input_stop_confirmation_and_restart_liveness(
     }));
 
     let pid_deadline = Instant::now() + WAIT_TIMEOUT;
+    let mut terminal_queries_answered = [false; 3];
     let (root_pid, child_pid) = loop {
         if let Some(ids) = read_pty_pids(&pid_file) {
             break ids;
         }
+        answer_pty_terminal_queries(&client, &session_id, &mut terminal_queries_answered);
         if Instant::now() >= pid_deadline {
             let snapshot = client.ok(
                 protocol::BACKGROUND_PTY_SNAPSHOT,
@@ -1646,6 +1671,7 @@ fn background_pty_owns_tree_replay_input_stop_confirmation_and_restart_liveness(
         thread::sleep(Duration::from_millis(25));
     };
     wait_until("PTY output ready marker", WAIT_TIMEOUT, || {
+        answer_pty_terminal_queries(&client, &session_id, &mut terminal_queries_answered);
         let snapshot = client.ok(
             protocol::BACKGROUND_PTY_SNAPSHOT,
             json!({"sessionId": session_id}),
@@ -1660,6 +1686,7 @@ fn background_pty_owns_tree_replay_input_stop_confirmation_and_restart_liveness(
     );
     assert_eq!(input["bytesWritten"], 6);
     wait_until("PTY input echo", WAIT_TIMEOUT, || {
+        answer_pty_terminal_queries(&client, &session_id, &mut terminal_queries_answered);
         let snapshot = client.ok(
             protocol::BACKGROUND_PTY_SNAPSHOT,
             json!({"sessionId": session_id}),
@@ -1680,6 +1707,7 @@ fn background_pty_owns_tree_replay_input_stop_confirmation_and_restart_liveness(
         json!({"sessionId": session_id, "data": "burst\r"}),
     );
     let burst = wait_until("bounded PTY replay after burst", WAIT_TIMEOUT, || {
+        answer_pty_terminal_queries(&client, &session_id, &mut terminal_queries_answered);
         let snapshot = client.ok(
             protocol::BACKGROUND_PTY_SNAPSHOT,
             json!({"sessionId": session_id}),
