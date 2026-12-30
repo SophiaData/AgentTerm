@@ -620,7 +620,7 @@ function Test-DataWorkbench($window) {
   Invoke-DataButton $window '关闭文件预览'
   Invoke-DataButton $window '自动拆解并派发'
   Wait-TextContaining $window '后端诊断材料门禁未通过' 180
-  [void] (Wait-Button $window '提交回复并重试当前步骤' 30)
+  Wait-Text $window '回复当前步骤' 30
   Wait-TextContaining $window '最新尝试等待你的补充' 20
   Write-Output "Windows $CliTool automatic team was dispatched with the pending report and the CLI misreport was blocked by the backend"
 
