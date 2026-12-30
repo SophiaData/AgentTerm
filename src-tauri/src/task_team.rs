@@ -705,7 +705,7 @@ fn diagnostic_history_item(report: &ReviewerDiagnosticReport) -> DiagnosticHisto
     }
 }
 
-fn reviewer_diagnostics(input: ReviewerDiagnosticInput) -> ReviewerDiagnostics {
+fn reviewer_diagnostics(input: ReviewerDiagnosticInput) -> (ReviewerDiagnostics, bool) {
     let (latest_report, latest_fields_truncated) = match input.reports.last() {
         Some(report) => {
             let (item, truncated) = diagnostic_report_item(report);
@@ -731,10 +731,12 @@ fn reviewer_diagnostics(input: ReviewerDiagnosticInput) -> ReviewerDiagnostics {
         previous_reports,
         backend_gate: DiagnosticBackendGate { can_pass, blockers },
     };
+    let mut reviewer_material_truncated = false;
     if latest_fields_truncated {
+        reviewer_material_truncated = true;
         mark_reviewer_material_truncated(&mut review);
     }
-    review
+    (review, reviewer_material_truncated)
 }
 
 fn sanitize_reviewer_materials(materials: &mut Materials) {
@@ -1042,16 +1044,17 @@ pub(crate) fn prompt_result(
         });
     }
 
-    let diagnostic_review = if role == StepRole::Reviewer {
+    let (diagnostic_review, mut reviewer_material_truncated) = if role == StepRole::Reviewer {
         let input = crate::task_document::reviewer_diagnostic_input(document)
             .map_err(RelayError::Document)?;
         if input.required {
-            Some(reviewer_diagnostics(input))
+            let (review, truncated) = reviewer_diagnostics(input);
+            (Some(review), truncated)
         } else {
-            None
+            (None, false)
         }
     } else {
-        None
+        (None, false)
     };
     let mut materials = Materials {
         goal: document.plan.goal.clone(),
@@ -1091,15 +1094,10 @@ pub(crate) fn prompt_result(
     }
     let contract_json = example_report(ticket, step_id, role, dispatch)?;
     let mut output = render_prompt(&materials, role, &contract_json)?;
-    let mut reviewer_material_truncated =
-        materials.diagnostic_review.as_ref().is_some_and(|review| {
-            review
-                .backend_gate
-                .blockers
-                .iter()
-                .any(|blocker| blocker.contains("32 KiB"))
-        });
-    if output.len() > PROMPT_LIMIT && role == StepRole::Reviewer {
+    if output.len() > PROMPT_LIMIT && role != StepRole::Reviewer {
+        return Err(RelayError::InvalidPlan);
+    }
+    if output.len() > PROMPT_LIMIT {
         if materials.diagnostic_review.is_some() {
             for level in 1..=5 {
                 if shrink_reviewer_diagnostics(&mut materials, level) {
@@ -2017,7 +2015,7 @@ mod tests {
             )
             .unwrap();
         let success_id = with_success.readonly_query_evidence[1].artifact_id.clone();
-        let conclusion = r"C:\a ".repeat(300);
+        let conclusion = (0..300).map(|_| r"C:\a").collect::<Vec<_>>().join("\n");
         assert!(conclusion.len() <= 4096);
         let _ = write_report(
             &store,
