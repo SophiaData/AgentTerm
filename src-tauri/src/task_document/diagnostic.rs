@@ -1,0 +1,1320 @@
+//! Native provenance for read-only query evidence and bounded diagnostic report delivery.
+
+use super::{
+    Artifact, DiagnosticReportRecord, Document, DocumentStore, FILE_LIMIT,
+    ReadonlyQueryEvidenceOrigin, ReadonlyQueryEvidenceRegistration, TaskSourceIdentity, hash,
+    io_error, artifact_bytes, append_or_compact, read, regular, safe_relative, text,
+    validate_document, validate_roots,
+};
+use crate::data_mcp::{
+    EVIDENCE_PREFIX, QueryEvidence, evidence_json, evidence_markdown, parse_query_evidence,
+};
+use crate::journal;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::io::ErrorKind;
+
+const MAX_REPORT_EVIDENCE: usize = 16;
+const MAX_CONCLUSION_BYTES: usize = 4096;
+const MAX_LIST_ITEMS: usize = 16;
+const MAX_LIST_ITEM_BYTES: usize = 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DiagnosticReportInput {
+    pub evidence_artifact_ids: Vec<String>,
+    pub conclusion: String,
+    pub limitations: Vec<String>,
+    pub pending_items: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticSourceIdentityView {
+    pub board_task_id: String,
+    pub source_system: String,
+    pub source_organization_id: String,
+    pub source_project_id: String,
+    pub source_task_id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticArtifactView {
+    pub artifact_id: String,
+    pub relative_path: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub version: u64,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticEvidenceClue {
+    pub evidence_artifact_id: String,
+    pub relative_path: String,
+    pub version: u64,
+    pub sha256: String,
+    pub status: String,
+    pub total_rows: Option<u64>,
+    pub total_chars: Option<u64>,
+    pub result_sha256: Option<String>,
+    pub error: Option<String>,
+    pub source_verified: bool,
+    pub source_origin: Option<ReadonlyQueryEvidenceOrigin>,
+    pub parent_artifact_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticEvidenceGroup {
+    pub queried_at: String,
+    pub engine: String,
+    pub scope: String,
+    pub sql_sha256: String,
+    pub job_code: String,
+    pub status: String,
+    pub verified: bool,
+    pub source_verified: bool,
+    pub total_rows: Option<u64>,
+    pub total_chars: Option<u64>,
+    pub result_sha256: Option<String>,
+    pub error: Option<String>,
+    pub clues: Vec<DiagnosticEvidenceClue>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticReportView {
+    pub task_id: String,
+    pub generation: u64,
+    pub project_id: String,
+    pub goal: String,
+    pub scope: String,
+    pub output_dir: String,
+    pub source: Option<DiagnosticSourceIdentityView>,
+    pub report_artifact: DiagnosticArtifactView,
+    pub conclusion: String,
+    pub limitations: Vec<String>,
+    pub pending_items: Vec<String>,
+    pub pending_review: bool,
+    pub evidence_groups: Vec<DiagnosticEvidenceGroup>,
+}
+
+fn valid_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+fn validate_text_list(items: &[String], label: &str) -> Result<(), String> {
+    if items.len() > MAX_LIST_ITEMS {
+        return Err(format!("{label}最多允许{MAX_LIST_ITEMS}项"));
+    }
+    for item in items {
+        if !text(item, MAX_LIST_ITEM_BYTES) {
+            return Err(format!(
+                "{label}每项必须非空、不超过{MAX_LIST_ITEM_BYTES}字节且不含禁止控制字符"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_report_input(input: &DiagnosticReportInput) -> Result<(), String> {
+    if input.evidence_artifact_ids.is_empty()
+        || input.evidence_artifact_ids.len() > MAX_REPORT_EVIDENCE
+    {
+        return Err(format!(
+            "请选择1至{MAX_REPORT_EVIDENCE}条查询证据"
+        ));
+    }
+    let mut seen = HashSet::new();
+    for artifact_id in &input.evidence_artifact_ids {
+        if !valid_sha256(artifact_id) || !seen.insert(artifact_id.as_str()) {
+            return Err("查询证据 ID 无效或重复".into());
+        }
+    }
+    if !text(&input.conclusion, MAX_CONCLUSION_BYTES) {
+        return Err(format!(
+            "人工排查结论必须非空、不超过{MAX_CONCLUSION_BYTES}字节且不含禁止控制字符"
+        ));
+    }
+    validate_text_list(&input.limitations, "限制")?;
+    validate_text_list(&input.pending_items, "待核实事项")?;
+    Ok(())
+}
+
+fn source_identity_view(source: &TaskSourceIdentity) -> DiagnosticSourceIdentityView {
+    DiagnosticSourceIdentityView {
+        board_task_id: source.board_task_id.clone(),
+        source_system: source.source_system.clone(),
+        source_organization_id: source.source_organization_id.clone(),
+        source_project_id: source.source_project_id.clone(),
+        source_task_id: source.source_task_id.clone(),
+        title: source.title.clone(),
+    }
+}
+
+fn artifact_view(artifact: &Artifact) -> DiagnosticArtifactView {
+    DiagnosticArtifactView {
+        artifact_id: artifact.id.clone(),
+        relative_path: artifact.relative_path.clone(),
+        sha256: artifact.sha256.clone(),
+        bytes: artifact.bytes,
+        version: artifact.version,
+        label: artifact.label.clone(),
+    }
+}
+
+fn normalized_evidence_ids(
+    document: &Document,
+    evidence_artifact_ids: &[String],
+) -> Result<Vec<String>, String> {
+    if evidence_artifact_ids.is_empty() || evidence_artifact_ids.len() > MAX_REPORT_EVIDENCE {
+        return Err(format!(
+            "请选择1至{MAX_REPORT_EVIDENCE}条查询证据"
+        ));
+    }
+    let mut seen = HashSet::new();
+    let mut normalized = Vec::with_capacity(evidence_artifact_ids.len());
+    for artifact_id in evidence_artifact_ids {
+        if !valid_sha256(artifact_id) || !seen.insert(artifact_id.as_str()) {
+            return Err("查询证据 ID 无效或重复".into());
+        }
+        if !document
+            .artifacts
+            .iter()
+            .any(|artifact| artifact.id == *artifact_id)
+        {
+            return Err("查询证据不属于当前任务".into());
+        }
+        normalized.push(artifact_id.clone());
+    }
+    normalized.sort();
+    Ok(normalized)
+}
+
+/// Shared factual derivation for diagnostic reports and the future independent
+/// reviewer role. It verifies registered artifact versions, actual file hashes,
+/// canonical JSON file names, strict fields, and merges the same query by time,
+/// scope, SQL hash, and job code while keeping every verification clue.
+pub fn derive_diagnostic_evidence_groups(
+    document: &Document,
+    evidence_artifact_ids: &[String],
+) -> Result<Vec<DiagnosticEvidenceGroup>, String> {
+    let normalized_ids = normalized_evidence_ids(document, evidence_artifact_ids)?;
+    let selected: HashSet<&str> = normalized_ids.iter().map(String::as_str).collect();
+    let registrations: HashMap<&str, &ReadonlyQueryEvidenceRegistration> = document
+        .readonly_query_evidence
+        .iter()
+        .map(|registration| (registration.artifact_id.as_str(), registration))
+        .collect();
+    let mut clues = Vec::with_capacity(normalized_ids.len());
+    for artifact in &document.artifacts {
+        if !selected.contains(artifact.id.as_str()) {
+            continue;
+        }
+        let expected_path = format!("agentterm-readonly-query-{}.json", artifact.sha256);
+        if artifact.relative_path != expected_path {
+            return Err("证据不是规范命名的只读查询 JSON 产物".into());
+        }
+        let (_, bytes) = artifact_bytes(&document.plan, &artifact.relative_path)?;
+        if hash(&bytes) != artifact.sha256 {
+            return Err("查询证据文件已变化，当前登记版本已失效".into());
+        }
+        let content = String::from_utf8(bytes).map_err(io_error)?;
+        let evidence = parse_query_evidence(&artifact.relative_path, &content)
+            .map_err(|error| format!("查询证据无效：{error}"))?;
+        let registration = registrations.get(artifact.id.as_str()).copied();
+        if let Some(registration) = registration {
+            if registration.job_code != evidence.job_code.as_deref().unwrap_or_default() {
+                return Err("原生查询来源登记与证据作业号不一致".into());
+            }
+        }
+        let clue = DiagnosticEvidenceClue {
+            evidence_artifact_id: artifact.id.clone(),
+            relative_path: artifact.relative_path.clone(),
+            version: artifact.version,
+            sha256: artifact.sha256.clone(),
+            status: evidence.status.clone(),
+            total_rows: evidence.total_rows,
+            total_chars: evidence.total_chars,
+            result_sha256: evidence.result_sha256.clone(),
+            error: evidence.error.clone(),
+            source_verified: registration.is_some(),
+            source_origin: registration.map(|item| item.origin),
+            parent_artifact_id: registration.and_then(|item| item.parent_artifact_id.clone()),
+        };
+        clues.push((evidence, clue));
+    }
+    if clues.len() != normalized_ids.len() {
+        return Err("查询证据不属于当前任务或登记版本不完整".into());
+    }
+    let mut groups: BTreeMap<(String, String, String, String), Vec<DiagnosticEvidenceClue>> =
+        BTreeMap::new();
+    for (evidence, clue) in clues {
+        let job_code = evidence
+            .job_code
+            .clone()
+            .ok_or_else(|| "查询证据缺少有效作业号".to_string())?;
+        groups
+            .entry((
+                evidence.queried_at,
+                evidence.scope,
+                evidence.sql_sha256,
+                job_code,
+            ))
+            .or_default()
+            .push(clue);
+    }
+    let mut result = Vec::with_capacity(groups.len());
+    for ((queried_at, scope, sql_sha256, job_code), group_clues) in groups {
+        let successes: Vec<&DiagnosticEvidenceClue> = group_clues
+            .iter()
+            .filter(|clue| clue.status == "SUCCESS")
+            .collect();
+        let representative = if successes.is_empty() {
+            group_clues
+                .last()
+                .ok_or_else(|| "查询证据分组为空".to_string())?
+        } else {
+            let first = successes[0];
+            if successes.iter().any(|clue| {
+                clue.total_rows != first.total_rows
+                    || clue.total_chars != first.total_chars
+                    || clue.result_sha256 != first.result_sha256
+            }) {
+                return Err("同一查询的成功证据字段冲突，拒绝合并".into());
+            }
+            successes
+                .iter()
+                .rev()
+                .find(|clue| clue.source_verified)
+                .copied()
+                .unwrap_or_else(|| successes.last().copied().unwrap_or(first))
+        };
+        let status = representative.status.clone();
+        let source_verified = representative.source_verified;
+        let total_rows = representative.total_rows;
+        let total_chars = representative.total_chars;
+        let result_sha256 = representative.result_sha256.clone();
+        let error = representative.error.clone();
+        result.push(DiagnosticEvidenceGroup {
+            queried_at,
+            engine: "maxcompute".into(),
+            scope,
+            sql_sha256,
+            job_code,
+            verified: status == "SUCCESS" && source_verified,
+            status,
+            source_verified,
+            total_rows,
+            total_chars,
+            result_sha256,
+            error,
+            clues: group_clues,
+        });
+    }
+    Ok(result)
+}
+
+fn quote_block(value: &str) -> String {
+    let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
+    normalized
+        .lines()
+        .map(|line| {
+            if line.is_empty() {
+                ">".to_string()
+            } else {
+                format!("> {line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn inline_text(value: &str) -> String {
+    value
+        .replace('\r', " ")
+        .replace('\n', " ")
+        .replace('\t', " ")
+        .trim()
+        .to_string()
+}
+
+fn push_quoted_list(output: &mut String, items: &[String], empty_text: &str) {
+    if items.is_empty() {
+        output.push_str(empty_text);
+        output.push('\n');
+        return;
+    }
+    for (index, item) in items.iter().enumerate() {
+        output.push_str(&format!("{}. 人工记录：\n", index + 1));
+        let normalized = item.replace("\r\n", "\n").replace('\r', "\n");
+        for line in normalized.lines() {
+            if line.is_empty() {
+                output.push_str("   >\n");
+            } else {
+                output.push_str(&format!("   > {line}\n"));
+            }
+        }
+    }
+}
+
+fn verification_label(group: &DiagnosticEvidenceGroup) -> &'static str {
+    if group.verified {
+        "已核实（原生查询来源、SUCCESS 且行数/字符数/结果哈希完整）"
+    } else if group.status == "SUCCESS" {
+        "未核实（缺少原生查询来源登记，可能为旧证据或手工登记）"
+    } else {
+        "未核实（查询尚未成功，不能描述为核实结论）"
+    }
+}
+
+fn clue_source_label(clue: &DiagnosticEvidenceClue) -> &'static str {
+    match (clue.source_verified, clue.source_origin) {
+        (true, Some(ReadonlyQueryEvidenceOrigin::Query)) => "原生查询创建",
+        (true, Some(ReadonlyQueryEvidenceOrigin::Refresh)) => "原生查询续查",
+        _ => "来源未核实（旧证据或手工登记）",
+    }
+}
+
+fn report_markdown(
+    document: &Document,
+    record: &DiagnosticReportRecord,
+    groups: &[DiagnosticEvidenceGroup],
+) -> String {
+    let mut output = String::new();
+    output.push_str("# 只读异常排查报告\n\n");
+    output.push_str(&format!("- 任务 ID：`{}`\n", document.plan.task_id));
+    output.push_str(&format!("- 代次：{}\n", document.plan.generation));
+    output.push_str(&format!(
+        "- 本地目标：{}\n",
+        inline_text(&document.plan.goal)
+    ));
+    output.push_str(&format!(
+        "- 本地工作范围：{}\n",
+        inline_text(&document.plan.scope)
+    ));
+    output.push_str(&format!(
+        "- 交付目录：{}\n",
+        inline_text(&document.plan.output_dir)
+    ));
+    output.push_str("- 报告固定标记：待复核（人工判断与查询事实分开）\n\n");
+
+    output.push_str("## 来源任务身份\n\n");
+    if let Some(source) = &document.source {
+        output.push_str(&format!("- 看板任务：`{}`\n", source.board_task_id));
+        output.push_str(&format!("- 来源系统：{}\n", source.source_system));
+        output.push_str(&format!(
+            "- 结构化来源身份：`{}/{}/{}`\n",
+            source.source_organization_id, source.source_project_id, source.source_task_id
+        ));
+        output.push_str(&format!("- 原标题：{}\n", inline_text(&source.title)));
+        output.push_str("- 来源原文：未复制到本报告\n\n");
+    } else {
+        output.push_str("- 无外部来源任务身份\n\n");
+    }
+
+    output.push_str("## 人工排查结论（非系统核实结论）\n\n");
+    output.push_str(&quote_block(&record.conclusion));
+    output.push_str("\n\n- 性质：人工判断，不代表系统核实、独立验收、任务完成或外部回写。\n\n");
+
+    output.push_str("## 限制\n\n");
+    push_quoted_list(&mut output, &record.limitations, "- 未填写人工限制。");
+    output.push('\n');
+    output.push_str("## 待核实事项\n\n");
+    push_quoted_list(&mut output, &record.pending_items, "- 未填写人工待核实事项。");
+    output.push('\n');
+    output.push_str("## 待复核标记\n\n");
+    output.push_str("- 待复核：是（后端固定派生，不能通过表单设为已复核）\n\n");
+
+    output.push_str("## 查询事实\n\n");
+    for (index, group) in groups.iter().enumerate() {
+        output.push_str(&format!("### 查询组 {}\n\n", index + 1));
+        output.push_str(&format!("- 查询时间：{}\n", group.queried_at));
+        output.push_str(&format!("- 数据引擎：{}\n", group.engine));
+        output.push_str(&format!("- 查询范围：{}\n", group.scope));
+        output.push_str(&format!("- SQL SHA-256：`{}`\n", group.sql_sha256));
+        output.push_str(&format!("- 作业号：`{}`\n", group.job_code));
+        output.push_str(&format!("- 合并状态：{}\n", group.status));
+        output.push_str(&format!("- 核实状态：{}\n", verification_label(group)));
+        output.push_str(&format!(
+            "- 结果行数：{}\n",
+            group
+                .total_rows
+                .map_or_else(|| "未返回".to_string(), |value| value.to_string())
+        ));
+        output.push_str(&format!(
+            "- 结果字符数：{}\n",
+            group
+                .total_chars
+                .map_or_else(|| "未返回".to_string(), |value| value.to_string())
+        ));
+        output.push_str(&format!(
+            "- 结果 SHA-256：{}\n",
+            group
+                .result_sha256
+                .as_deref()
+                .map_or_else(|| "未返回".to_string(), |value| format!("`{value}`"))
+        ));
+        output.push_str(&format!(
+            "- 错误：{}\n",
+            group
+                .error
+                .as_deref()
+                .map_or_else(|| "无".to_string(), inline_text)
+        ));
+        output.push_str("- 查证线索：\n");
+        for clue in &group.clues {
+            output.push_str(&format!(
+                "  - 证据 `{}` · `{}` · v{} · SHA-256 `{}` · 状态 `{}` · {}\n",
+                clue.evidence_artifact_id,
+                clue.relative_path,
+                clue.version,
+                clue.sha256,
+                clue.status,
+                clue_source_label(clue)
+            ));
+        }
+        output.push('\n');
+    }
+    output.push_str("## 执行边界\n\n");
+    output.push_str("- 本报告不会自动完成任务、解锁占用、回写外部系统或重发查询。\n");
+    output
+}
+
+fn install_exact_file(
+    root: &std::path::Path,
+    relative_path: &str,
+    content: &[u8],
+) -> Result<(), String> {
+    if !safe_relative(relative_path) || relative_path.contains('/') {
+        return Err("产物路径必须是交付目录内的规范文件名".into());
+    }
+    if content.len() as u64 > FILE_LIMIT {
+        return Err("产物必须不超过 1 MiB".into());
+    }
+    let path = root.join(relative_path);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) => {
+            if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+                return Err("目标路径不是普通文件，拒绝使用链接或特殊文件".into());
+            }
+            if metadata.len() > FILE_LIMIT {
+                return Err("同名文件超过 1 MiB，拒绝覆盖".into());
+            }
+            let existing = fs::read(&path).map_err(io_error)?;
+            if existing != content {
+                return Err("同名文件已经存在且内容不同，拒绝覆盖".into());
+            }
+            return Ok(());
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(io_error(error)),
+    }
+    match journal::install_new(&path, content) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            regular(&path)?;
+            let existing = fs::read(&path).map_err(io_error)?;
+            if existing == content {
+                Ok(())
+            } else {
+                Err("同名文件已经存在且内容不同，拒绝覆盖".into())
+            }
+        }
+        Err(error) => Err(io_error(error)),
+    }
+}
+
+fn next_artifact(
+    document: &Document,
+    relative_path: &str,
+    label: &str,
+    content: &[u8],
+) -> Artifact {
+    let sha256 = hash(content);
+    let version = document
+        .artifacts
+        .iter()
+        .filter(|artifact| artifact.relative_path == relative_path)
+        .map(|artifact| artifact.version)
+        .max()
+        .unwrap_or(0)
+        + 1;
+    Artifact {
+        id: hash(format!("{relative_path}\0{sha256}").as_bytes()),
+        relative_path: relative_path.into(),
+        sha256,
+        bytes: content.len() as u64,
+        version,
+        label: label.into(),
+    }
+}
+
+fn verify_registered_artifact(
+    document: &Document,
+    artifact: &Artifact,
+) -> Result<Vec<u8>, String> {
+    let (_, bytes) = artifact_bytes(&document.plan, &artifact.relative_path)?;
+    if hash(&bytes) != artifact.sha256 {
+        return Err("产物文件已变化，当前登记版本失效".into());
+    }
+    Ok(bytes)
+}
+
+impl DocumentStore {
+    fn write_query_evidence_without_notification(
+        &self,
+        expected_revision: Option<u64>,
+        expected_identity: Option<(&str, u64, &str)>,
+        evidence: &QueryEvidence,
+        parent_artifact_id: Option<&str>,
+        register_source: bool,
+    ) -> Result<(Document, bool), String> {
+        let json_content = evidence_json(evidence)?;
+        let content_digest = hash(json_content.as_bytes());
+        let json_path = format!("{EVIDENCE_PREFIX}{content_digest}.json");
+        let parsed = parse_query_evidence(&json_path, &json_content)?;
+        let job_code = parsed
+            .job_code
+            .clone()
+            .ok_or_else(|| "查询证据缺少有效作业号".to_string())?;
+        let markdown_content = evidence_markdown(evidence);
+        let markdown_path = format!("{EVIDENCE_PREFIX}{content_digest}.md");
+        let json_bytes = json_content.as_bytes();
+        let markdown_bytes = markdown_content.as_bytes();
+        let json_sha256 = hash(json_bytes);
+        let json_id = hash(format!("{json_path}\0{json_sha256}").as_bytes());
+
+        let _guard = self.lock(false)?;
+        let mut file = self.open()?;
+        let document = read(&mut file)?;
+        if let Some(expected_revision) = expected_revision {
+            if document.revision != expected_revision {
+                return Err("任务文档已变化，请刷新后再登记查询证据".into());
+            }
+        }
+        if let Some((task_id, generation, project_id)) = expected_identity {
+            if document.plan.task_id != task_id
+                || document.plan.generation != generation
+                || document.plan.project_id != project_id
+            {
+                return Err("任务计划与当前账本不匹配，不能登记查询证据".into());
+            }
+        }
+        let mut parent_key = None;
+        if let Some(parent_id) = parent_artifact_id {
+            let parent_artifact = document
+                .artifacts
+                .iter()
+                .find(|artifact| artifact.id == parent_id)
+                .ok_or_else(|| "续查的原查询证据不存在或不属于当前任务".to_string())?;
+            if register_source {
+                let parent_registration = document
+                    .readonly_query_evidence
+                    .iter()
+                    .find(|registration| registration.artifact_id == parent_id)
+                    .ok_or_else(|| "原查询证据没有原生来源登记，不能追认来源".to_string())?;
+                if parent_registration.job_code != job_code {
+                    return Err("续查证据的作业号与原查询不一致".into());
+                }
+            }
+            let parent_bytes = verify_registered_artifact(&document, parent_artifact)?;
+            let parent_content = String::from_utf8(parent_bytes).map_err(io_error)?;
+            let parent_evidence =
+                parse_query_evidence(&parent_artifact.relative_path, &parent_content)
+                    .map_err(|error| format!("原查询证据无效：{error}"))?;
+            if !matches!(parent_evidence.status.as_str(), "RUNNING" | "ERROR")
+                || parent_evidence.job_code.as_deref() != Some(job_code.as_str())
+                || parent_evidence.queried_at != parsed.queried_at
+                || parent_evidence.scope != parsed.scope
+                || parent_evidence.sql_sha256 != parsed.sql_sha256
+            {
+                return Err("只有同一查询的运行中或异常原生证据可以续查".into());
+            }
+            parent_key = Some(parent_id);
+        }
+
+        let existing_json = document
+            .artifacts
+            .iter()
+            .find(|artifact| artifact.id == json_id);
+        if let Some(existing_json) = existing_json {
+            let registration = document
+                .readonly_query_evidence
+                .iter()
+                .find(|registration| registration.artifact_id == json_id);
+            if !register_source {
+                verify_registered_artifact(&document, existing_json)?;
+                return Ok((document, false));
+            }
+            if let Some(parent_id) = parent_key {
+                if json_id == parent_id {
+                    verify_registered_artifact(&document, existing_json)?;
+                    return Ok((document, false));
+                }
+                if registration.is_some_and(|item| {
+                    item.origin == ReadonlyQueryEvidenceOrigin::Refresh
+                        && item.parent_artifact_id.as_deref() == Some(parent_id)
+                        && item.job_code == job_code
+                }) {
+                    verify_registered_artifact(&document, existing_json)?;
+                    return Ok((document, false));
+                }
+                return Err("该查询证据已有其他来源或续查链路，拒绝覆盖".into());
+            }
+            if registration.is_some_and(|item| {
+                item.origin == ReadonlyQueryEvidenceOrigin::Query
+                    && item.parent_artifact_id.is_none()
+                    && item.job_code == job_code
+            }) {
+                verify_registered_artifact(&document, existing_json)?;
+                return Ok((document, false));
+            }
+            if registration.is_some() {
+                return Err("该查询证据已有不同的原生来源登记".into());
+            }
+            return Err("该查询证据 JSON 已由普通产物登记，不能追认原生查询来源".into());
+        }
+
+        let existing_markdown = document
+            .artifacts
+            .iter()
+            .find(|artifact| artifact.relative_path == markdown_path && artifact.sha256 == hash(markdown_bytes));
+        if let Some(existing_markdown) = existing_markdown {
+            verify_registered_artifact(&document, existing_markdown)?;
+        }
+        let new_artifact_count = usize::from(existing_markdown.is_none()) + 1;
+        if document.artifacts.len() + new_artifact_count > 32 {
+            return Err("产物版本数量达到上限32".into());
+        }
+        let root = validate_roots(&document.plan)?;
+        let mut candidate = document.clone();
+        if existing_markdown.is_none() {
+            candidate
+                .artifacts
+                .push(next_artifact(&document, &markdown_path, "只读数据查询证据", markdown_bytes));
+        }
+        candidate
+            .artifacts
+            .push(next_artifact(&document, &json_path, "只读数据查询证据 JSON", json_bytes));
+        if register_source {
+            candidate
+                .readonly_query_evidence
+                .push(ReadonlyQueryEvidenceRegistration {
+                    artifact_id: json_id,
+                    origin: if parent_key.is_some() {
+                        ReadonlyQueryEvidenceOrigin::Refresh
+                    } else {
+                        ReadonlyQueryEvidenceOrigin::Query
+                    },
+                    parent_artifact_id: parent_key.map(str::to_owned),
+                    job_code,
+                });
+        }
+        candidate.revision = candidate.revision.checked_add(1).ok_or_else(|| "任务文档版本溢出".to_string())?;
+        validate_document(&candidate)?;
+        if existing_markdown.is_none() {
+            install_exact_file(&root, &markdown_path, markdown_bytes)?;
+        }
+        install_exact_file(&root, &json_path, json_bytes)?;
+        drop(file);
+        append_or_compact(&self.path, &candidate)?;
+        Ok((candidate, true))
+    }
+
+    pub(crate) fn record_query_evidence_without_notification(
+        &self,
+        expected_revision: u64,
+        evidence: &QueryEvidence,
+        parent_artifact_id: Option<&str>,
+    ) -> Result<(Document, bool), String> {
+        self.write_query_evidence_without_notification(
+            Some(expected_revision),
+            None,
+            evidence,
+            parent_artifact_id,
+            true,
+        )
+    }
+
+    pub(crate) fn append_query_evidence_without_notification(
+        &self,
+        task_id: &str,
+        generation: u64,
+        project_id: &str,
+        evidence: &QueryEvidence,
+        parent_artifact_id: Option<&str>,
+    ) -> Result<(Document, bool), String> {
+        self.write_query_evidence_without_notification(
+            None,
+            Some((task_id, generation, project_id)),
+            evidence,
+            parent_artifact_id,
+            true,
+        )
+    }
+
+    pub(crate) fn append_unregistered_query_evidence_without_notification(
+        &self,
+        task_id: &str,
+        generation: u64,
+        project_id: &str,
+        evidence: &QueryEvidence,
+        parent_artifact_id: &str,
+    ) -> Result<(Document, bool), String> {
+        self.write_query_evidence_without_notification(
+            None,
+            Some((task_id, generation, project_id)),
+            evidence,
+            Some(parent_artifact_id),
+            false,
+        )
+    }
+
+    pub fn record_query_evidence(
+        &self,
+        expected_revision: u64,
+        evidence: &QueryEvidence,
+        parent_artifact_id: Option<&str>,
+    ) -> Result<Document, String> {
+        let (document, changed) =
+            self.record_query_evidence_without_notification(expected_revision, evidence, parent_artifact_id)?;
+        if changed {
+            self.notify_change();
+        }
+        Ok(document)
+    }
+
+    pub(crate) fn write_diagnostic_report_without_notification(
+        &self,
+        expected_revision: u64,
+        task_id: &str,
+        generation: u64,
+        project_id: &str,
+        input: &DiagnosticReportInput,
+    ) -> Result<(Document, bool), String> {
+        validate_report_input(input)?;
+        let _guard = self.lock(false)?;
+        let mut file = self.open()?;
+        let document = read(&mut file)?;
+        if document.revision != expected_revision {
+            return Err("任务文档已变化，请刷新后再生成排障报告".into());
+        }
+        if document.plan.task_id != task_id
+            || document.plan.generation != generation
+            || document.plan.project_id != project_id
+        {
+            return Err("任务计划与当前账本不匹配，不能生成排障报告".into());
+        }
+        let evidence_ids = normalized_evidence_ids(&document, &input.evidence_artifact_ids)?;
+        let groups = derive_diagnostic_evidence_groups(&document, &evidence_ids)?;
+        let mut record = DiagnosticReportRecord {
+            artifact_id: String::new(),
+            evidence_artifact_ids: evidence_ids.clone(),
+            conclusion: input.conclusion.clone(),
+            limitations: input.limitations.clone(),
+            pending_items: input.pending_items.clone(),
+            pending_review: true,
+        };
+        let draft_markdown = report_markdown(&document, &record, &groups);
+        let digest = hash(draft_markdown.as_bytes());
+        let relative_path = format!("agentterm-diagnostic-report-{digest}.md");
+        let artifact = next_artifact(
+            &document,
+            &relative_path,
+            "统一排障报告",
+            draft_markdown.as_bytes(),
+        );
+        record.artifact_id = artifact.id.clone();
+
+        if let Some(existing) = document
+            .diagnostic_reports
+            .iter()
+            .find(|existing| existing.artifact_id == artifact.id)
+        {
+            if existing != &record {
+                return Err("同一报告文件对应不同的报告记录，拒绝覆盖".into());
+            }
+            let report_artifact = document
+                .artifacts
+                .iter()
+                .find(|item| item.id == artifact.id)
+                .ok_or_else(|| "报告产物登记缺失".to_string())?;
+            let existing_bytes = verify_registered_artifact(&document, report_artifact)?;
+            if existing_bytes != draft_markdown.as_bytes() {
+                return Err("报告文件内容已变化，拒绝幂等覆盖".into());
+            }
+            return Ok((document, false));
+        }
+        if document
+            .artifacts
+            .iter()
+            .any(|item| item.id == artifact.id)
+        {
+            return Err("同名报告文件已由普通产物登记，不能追认排障报告记录".into());
+        }
+        if document.artifacts.len() >= 32 {
+            return Err("产物版本数量达到上限32".into());
+        }
+        let root = validate_roots(&document.plan)?;
+        let mut candidate = document.clone();
+        candidate.artifacts.push(artifact);
+        candidate.diagnostic_reports.push(record);
+        candidate.revision = candidate
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| "任务文档版本溢出".to_string())?;
+        validate_document(&candidate)?;
+        install_exact_file(&root, &relative_path, draft_markdown.as_bytes())?;
+        drop(file);
+        append_or_compact(&self.path, &candidate)?;
+        Ok((candidate, true))
+    }
+
+    pub fn read_diagnostic_report(
+        &self,
+        expected_revision: u64,
+        task_id: &str,
+        generation: u64,
+        artifact_id: &str,
+    ) -> Result<DiagnosticReportView, String> {
+        let _guard = self.lock(false)?;
+        let mut file = self.open()?;
+        let document = read(&mut file)?;
+        if document.revision != expected_revision {
+            return Err("任务文档版本已变化，请重新读取排障报告".into());
+        }
+        if document.plan.task_id != task_id || document.plan.generation != generation {
+            return Err("任务身份与报告所属任务不一致".into());
+        }
+        let record = document
+            .diagnostic_reports
+            .iter()
+            .find(|record| record.artifact_id == artifact_id)
+            .cloned()
+            .ok_or_else(|| "排障报告不存在或不属于当前任务".to_string())?;
+        let report_artifact = document
+            .artifacts
+            .iter()
+            .find(|artifact| artifact.id == artifact_id)
+            .ok_or_else(|| "排障报告产物登记缺失".to_string())?;
+        let groups = derive_diagnostic_evidence_groups(&document, &record.evidence_artifact_ids)?;
+        let expected_markdown = report_markdown(&document, &record, &groups);
+        let actual = verify_registered_artifact(&document, report_artifact)?;
+        if actual != expected_markdown.as_bytes() {
+            return Err("排障报告文件已变化或引用的证据已失效，请重新生成".into());
+        }
+        Ok(DiagnosticReportView {
+            task_id: document.plan.task_id.clone(),
+            generation: document.plan.generation,
+            project_id: document.plan.project_id.clone(),
+            goal: document.plan.goal.clone(),
+            scope: document.plan.scope.clone(),
+            output_dir: document.plan.output_dir.clone(),
+            source: document.source.as_ref().map(source_identity_view),
+            report_artifact: artifact_view(report_artifact),
+            conclusion: record.conclusion,
+            limitations: record.limitations,
+            pending_items: record.pending_items,
+            pending_review: true,
+            evidence_groups: groups,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::task_document::{Step, TaskPlan};
+    use super::super::tests::history_directory;
+
+    fn plan(directory: &std::path::Path, task_id: &str) -> TaskPlan {
+        TaskPlan {
+            task_id: task_id.into(),
+            generation: 1,
+            project_id: directory.to_string_lossy().into_owned(),
+            goal: "核对查询证据".into(),
+            owner: "owner".into(),
+            scope: "只读本地查询结果".into(),
+            output_dir: directory.to_string_lossy().into_owned(),
+            steps: vec![Step {
+                id: "worker".into(),
+                title: "执行".into(),
+                assignee: "执行 Agent".into(),
+            }],
+        }
+    }
+
+    fn evidence(status: &str) -> QueryEvidence {
+        let success = status == "SUCCESS";
+        QueryEvidence {
+            queried_at: "2026-12-30T08:00:00Z".into(),
+            engine: "maxcompute".into(),
+            scope: "dwd.table dt=20261230".into(),
+            sql_sha256: "a".repeat(64),
+            job_code: Some("job-1".into()),
+            status: status.into(),
+            total_rows: success.then_some(3),
+            total_chars: success.then_some(120),
+            result_sha256: success.then(|| "b".repeat(64)),
+            error: (status != "SUCCESS" && status != "RUNNING").then(|| "查询失败".into()),
+        }
+    }
+
+    fn evidence_path(evidence: &QueryEvidence) -> String {
+        let content = evidence_json(evidence).unwrap();
+        format!(
+            "agentterm-readonly-query-{}.json",
+            hash(content.as_bytes())
+        )
+    }
+
+    #[test]
+    fn report_input_cannot_override_pending_review() {
+        let raw = r#"{
+            "evidenceArtifactIds": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+            "conclusion": "人工结论",
+            "limitations": [],
+            "pendingItems": [],
+            "pendingReview": false
+        }"#;
+        assert!(serde_json::from_str::<DiagnosticReportInput>(raw).is_err());
+    }
+
+    #[test]
+    fn strict_query_evidence_rejects_incomplete_success_and_name_mismatch() {
+        let complete = evidence("SUCCESS");
+        let content = evidence_json(&complete).unwrap();
+        let path = format!(
+            "agentterm-readonly-query-{}.json",
+            hash(content.as_bytes())
+        );
+        assert_eq!(parse_query_evidence(&path, &content).unwrap(), complete);
+
+        let mut missing = serde_json::from_str::<serde_json::Value>(&content).unwrap();
+        missing["totalRows"] = serde_json::Value::Null;
+        let missing_content = serde_json::to_string_pretty(&missing).unwrap();
+        let missing_path = format!(
+            "agentterm-readonly-query-{}.json",
+            hash(missing_content.as_bytes())
+        );
+        assert!(parse_query_evidence(&missing_path, &missing_content).is_err());
+
+        assert!(parse_query_evidence("other.json", &content).is_err());
+
+        let mut uppercase = complete.clone();
+        uppercase.sql_sha256 = "A".repeat(64);
+        let uppercase_content = evidence_json(&uppercase).unwrap();
+        let uppercase_path = format!(
+            "agentterm-readonly-query-{}.json",
+            hash(uppercase_content.as_bytes())
+        );
+        let normalized = parse_query_evidence(&uppercase_path, &uppercase_content).unwrap();
+        assert_eq!(normalized.sql_sha256, "a".repeat(64));
+
+        let mut invalid_hash = complete.clone();
+        invalid_hash.result_sha256 = Some("xyz".into());
+        let invalid_hash_content = evidence_json(&invalid_hash).unwrap();
+        let invalid_hash_path = format!(
+            "agentterm-readonly-query-{}.json",
+            hash(invalid_hash_content.as_bytes())
+        );
+        assert!(parse_query_evidence(&invalid_hash_path, &invalid_hash_content).is_err());
+
+        let mut extra = serde_json::from_str::<serde_json::Value>(&content).unwrap();
+        extra["unexpected"] = serde_json::Value::Bool(true);
+        let extra_content = serde_json::to_string_pretty(&extra).unwrap();
+        let extra_path = format!(
+            "agentterm-readonly-query-{}.json",
+            hash(extra_content.as_bytes())
+        );
+        assert!(parse_query_evidence(&extra_path, &extra_content).is_err());
+    }
+
+    #[test]
+    fn merges_running_to_success_and_keeps_all_native_verification_clues() {
+        let directory = history_directory();
+        let store =
+            DocumentStore::at(&directory, "task-merge", 1).expect("create diagnostic store");
+        let (document, _) = store
+            .create_without_notification(plan(&directory, "task-merge"))
+            .unwrap();
+        let running = evidence("RUNNING");
+        let (document, changed) = store
+            .record_query_evidence_without_notification(document.revision, &running, None)
+            .unwrap();
+        assert!(changed);
+        let running_id = document.readonly_query_evidence[0].artifact_id.clone();
+        let success = evidence("SUCCESS");
+        let (document, changed) = store
+            .record_query_evidence_without_notification(
+                document.revision,
+                &success,
+                Some(&running_id),
+            )
+            .unwrap();
+        assert!(changed);
+        assert_eq!(document.artifacts.len(), 4);
+        assert_eq!(document.readonly_query_evidence.len(), 2);
+        let success_id = document.readonly_query_evidence[1].artifact_id.clone();
+        let groups =
+            derive_diagnostic_evidence_groups(&document, &[success_id, running_id]).unwrap();
+        assert_eq!(groups.len(), 1);
+        let group = &groups[0];
+        assert_eq!(group.status, "SUCCESS");
+        assert!(group.verified);
+        assert!(group.source_verified);
+        assert_eq!(group.total_rows, Some(3));
+        assert_eq!(group.clues.len(), 2);
+        assert_eq!(group.clues[0].status, "RUNNING");
+        assert_eq!(group.clues[0].source_origin, Some(ReadonlyQueryEvidenceOrigin::Query));
+        assert_eq!(group.clues[1].status, "SUCCESS");
+        assert_eq!(
+            group.clues[1].source_origin,
+            Some(ReadonlyQueryEvidenceOrigin::Refresh)
+        );
+        assert_eq!(
+            group.clues[1].parent_artifact_id.as_deref(),
+            Some(running_id.as_str())
+        );
+
+        let success_artifact = document
+            .artifacts
+            .iter()
+            .find(|artifact| artifact.id == success_id)
+            .unwrap();
+        fs::write(directory.join(&success_artifact.relative_path), "tampered").unwrap();
+        assert!(derive_diagnostic_evidence_groups(&document, &[success_id]).is_err());
+    }
+
+    #[test]
+    fn legacy_or_manual_json_is_reported_unverified_and_cannot_be_washed_by_refresh() {
+        let directory = history_directory();
+        let store =
+            DocumentStore::at(&directory, "task-legacy", 1).expect("create diagnostic store");
+        store
+            .create_without_notification(plan(&directory, "task-legacy"))
+            .unwrap();
+        let running = evidence("RUNNING");
+        let json = evidence_json(&running).unwrap();
+        let path = evidence_path(&running);
+        let document = store
+            .write_text_artifact(&path, "手工同名的 JSON", &json)
+            .unwrap();
+        let artifact_id = document.artifacts[0].id.clone();
+        let preview = store.preview(&artifact_id).unwrap();
+        assert!(preview.can_refresh_query);
+        let groups =
+            derive_diagnostic_evidence_groups(&document, std::slice::from_ref(&artifact_id))
+                .unwrap();
+        assert_eq!(groups.len(), 1);
+        assert!(!groups[0].verified);
+        assert!(!groups[0].source_verified);
+        assert!(groups[0].clues[0].source_origin.is_none());
+        assert!(
+            store
+                .record_query_evidence_without_notification(
+                    document.revision,
+                    &evidence("SUCCESS"),
+                    Some(&artifact_id),
+                )
+                .is_err()
+        );
+        let (after_legacy_poll, changed) = store
+            .append_unregistered_query_evidence_without_notification(
+                "task-legacy",
+                1,
+                &document.plan.project_id,
+                &evidence("SUCCESS"),
+                &artifact_id,
+            )
+            .unwrap();
+        assert!(changed);
+        assert!(after_legacy_poll.readonly_query_evidence.is_empty());
+        let refreshed_id = after_legacy_poll
+            .artifacts
+            .iter()
+            .find(|artifact| artifact.id != artifact_id && artifact.relative_path.ends_with(".json"))
+            .unwrap()
+            .id
+            .clone();
+        let groups = derive_diagnostic_evidence_groups(
+            &after_legacy_poll,
+            &[artifact_id.clone(), refreshed_id],
+        )
+        .unwrap();
+        assert_eq!(groups.len(), 1);
+        assert!(!groups[0].verified);
+        assert!(!groups[0].source_verified);
+        assert!(groups[0].clues.iter().all(|clue| !clue.source_verified));
+    }
+
+    #[test]
+    fn report_generation_is_atomic_idempotent_bounded_and_fails_closed_on_invalid_inputs() {
+        let directory = history_directory();
+        let store =
+            DocumentStore::at(&directory, "task-report", 1).expect("create diagnostic store");
+        let (mut document, _) = store
+            .create_without_notification(plan(&directory, "task-report"))
+            .unwrap();
+        let running = evidence("RUNNING");
+        let (next, changed) = store
+            .record_query_evidence_without_notification(document.revision, &running, None)
+            .unwrap();
+        assert!(changed);
+        document = next;
+        let running_id = document.readonly_query_evidence[0].artifact_id.clone();
+        let success = evidence("SUCCESS");
+        let (next, changed) = store
+            .record_query_evidence_without_notification(
+                document.revision,
+                &success,
+                Some(&running_id),
+            )
+            .unwrap();
+        assert!(changed);
+        document = next;
+        let success_id = document.readonly_query_evidence[1].artifact_id.clone();
+        let input = DiagnosticReportInput {
+            evidence_artifact_ids: vec![running_id.clone(), success_id.clone()],
+            conclusion: "查询结果为 3 行，但业务影响仍需人工确认".into(),
+            limitations: vec!["未核对下游派生表".into()],
+            pending_items: vec!["复核业务口径".into()],
+        };
+        let groups = derive_diagnostic_evidence_groups(&document, &input.evidence_artifact_ids).unwrap();
+        let draft_record = DiagnosticReportRecord {
+            artifact_id: String::new(),
+            evidence_artifact_ids: {
+                let mut ids = input.evidence_artifact_ids.clone();
+                ids.sort();
+                ids
+            },
+            conclusion: input.conclusion.clone(),
+            limitations: input.limitations.clone(),
+            pending_items: input.pending_items.clone(),
+            pending_review: true,
+        };
+        let markdown = report_markdown(&document, &draft_record, &groups);
+        assert!(markdown.contains("待复核：是"));
+        let report_path = format!(
+            "agentterm-diagnostic-report-{}.md",
+            hash(markdown.as_bytes())
+        );
+        // Simulate a crash leaving only an identical report file behind: a
+        // bounded retry reuses it without clobbering user content.
+        fs::write(directory.join(&report_path), &markdown).unwrap();
+        let (generated, changed) = store
+            .write_diagnostic_report_without_notification(
+                document.revision,
+                "task-report",
+                1,
+                &document.plan.project_id,
+                &input,
+            )
+            .unwrap();
+        assert!(changed);
+        assert_eq!(generated.diagnostic_reports.len(), 1);
+        assert!(generated.diagnostic_reports[0].pending_review);
+        assert!(generated.diagnostic_reports[0].conclusion.contains("人工确认"));
+        let report_id = generated.diagnostic_reports[0].artifact_id.clone();
+        assert_eq!(
+            fs::read(directory.join(&report_path)).unwrap(),
+            markdown.as_bytes()
+        );
+        let report = store
+            .read_diagnostic_report(generated.revision, "task-report", 1, &report_id)
+            .unwrap();
+        assert!(report.pending_review);
+        assert_eq!(report.evidence_groups.len(), 1);
+        assert!(report.evidence_groups[0].verified);
+
+        let (same, changed) = store
+            .write_diagnostic_report_without_notification(
+                generated.revision,
+                "task-report",
+                1,
+                &generated.plan.project_id,
+                &input,
+            )
+            .unwrap();
+        assert!(!changed);
+        assert_eq!(same.revision, generated.revision);
+        assert!(store
+            .read_diagnostic_report(generated.revision - 1, "task-report", 1, &report_id)
+            .is_err());
+        assert!(store
+            .write_diagnostic_report_without_notification(
+                generated.revision,
+                "other-task",
+                1,
+                &generated.plan.project_id,
+                &input,
+            )
+            .is_err());
+
+        let mut invalid = input.clone();
+        invalid.evidence_artifact_ids.push("not-a-hash".into());
+        assert!(store
+            .write_diagnostic_report_without_notification(
+                generated.revision,
+                "task-report",
+                1,
+                &generated.plan.project_id,
+                &invalid,
+            )
+            .is_err());
+
+        let report_artifact = generated
+            .artifacts
+            .iter()
+            .find(|artifact| artifact.id == report_id)
+            .unwrap();
+        fs::write(
+            directory.join(&report_artifact.relative_path),
+            "# 被改写",
+        )
+        .unwrap();
+        assert!(store
+            .read_diagnostic_report(generated.revision, "task-report", 1, &report_id)
+            .is_err());
+    }
+
+    #[test]
+    fn evidence_budget_is_checked_before_installing_orphan_files() {
+        let directory = history_directory();
+        let store =
+            DocumentStore::at(&directory, "task-limit", 1).expect("create diagnostic store");
+        let (mut document, _) = store
+            .create_without_notification(plan(&directory, "task-limit"))
+            .unwrap();
+        for index in 0..32 {
+            document = store
+                .write_text_artifact(&format!("note-{index}.txt"), "说明", "内容")
+                .unwrap();
+            assert_eq!(document.artifacts.len(), index + 1);
+        }
+        let running = evidence("RUNNING");
+        let json_path = evidence_path(&running);
+        let markdown_path = format!(
+            "agentterm-readonly-query-{}.md",
+            hash(evidence_json(&running).unwrap().as_bytes())
+        );
+        let result = store.record_query_evidence_without_notification(
+            document.revision,
+            &running,
+            None,
+        );
+        assert!(result.is_err());
+        assert!(!directory.join(json_path).exists());
+        assert!(!directory.join(markdown_path).exists());
+        assert_eq!(store.snapshot().unwrap().revision, document.revision);
+    }
+}

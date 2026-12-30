@@ -632,6 +632,8 @@ mod tests {
             session_link_history: Vec::new(),
             authorizations: Vec::new(),
             external_receipts: Vec::new(),
+            readonly_query_evidence: Vec::new(),
+            diagnostic_reports: Vec::new(),
         }
     }
 

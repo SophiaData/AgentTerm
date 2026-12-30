@@ -481,6 +481,24 @@ export default function TaskWorkbench({
           { ...ticket(), artifactId },
           "已按原作业号核对结果，请查看任务产物。",
         ),
+      onGenerateDiagnosticReport: (input: {
+        evidenceArtifactIds: string[];
+        conclusion: string;
+        limitations: string[];
+        pendingItems: string[];
+      }) => {
+        const expectedDocumentRevision = view?.document?.revision;
+        if (expectedDocumentRevision == null) return;
+        void act(
+          "generate_diagnostic_report",
+          {
+            ...ticket(),
+            expectedDocumentRevision,
+            input,
+          },
+          "排障报告已生成并登记为任务产物，固定标记为待复核。",
+        );
+      },
       onRecordAuthorization: (input: Record<string, unknown>) =>
         void act(
           "record_task_authorization",

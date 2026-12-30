@@ -8,8 +8,8 @@ use super::{
 use crate::projects::ProjectStore;
 use crate::task_dispatch::DispatchRuntime;
 use crate::task_document::{
-    ArtifactPreview, DocumentStore, ExternalReceipt, Step, TaskPlan, TaskSourceIdentity,
-    validate_manual_reconciliation_input,
+    ArtifactPreview, DiagnosticReportInput, DiagnosticReportView, DocumentStore, ExternalReceipt,
+    Step, TaskPlan, TaskSourceIdentity, validate_manual_reconciliation_input,
 };
 use crate::task_ledger::{
     ActiveTask, Ledger, LedgerError, Phase, QueueSnapshot, Snapshot, owner_has_exited,
@@ -1070,6 +1070,166 @@ impl TaskLedgerState {
         drop(runtime);
         self.notify_workbench_change_if(changed);
         self.workbench()
+    }
+
+    pub(super) fn generate_diagnostic_report(
+        &self,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        expected_document_revision: u64,
+        input: &DiagnosticReportInput,
+    ) -> Result<WorkbenchView, String> {
+        let store = self.document_store(task_id, generation)?;
+        let runtime = self
+            .runtime
+            .active
+            .lock()
+            .map_err(|_| "受控派发状态不可用".to_string())?;
+        if runtime.is_some() {
+            return Err("受控执行正在运行或收尾，暂不能生成排障报告".into());
+        }
+        let mut failure = None;
+        let changed = match self.ledger_without_notification()?.with_owned_active_task(
+            &self.owner_id,
+            task_id,
+            generation,
+            expected_revision,
+            |active| {
+                match store.write_diagnostic_report_without_notification(
+                    expected_document_revision,
+                    task_id,
+                    generation,
+                    &active.project_id,
+                    input,
+                ) {
+                    Ok((_, changed)) => Ok(changed),
+                    Err(message) => {
+                        failure = Some(message);
+                        Err(LedgerError::DocumentGate)
+                    }
+                }
+            },
+        ) {
+            Ok(changed) => changed,
+            Err(error) => return Err(failure.unwrap_or_else(|| error.to_string())),
+        };
+        drop(runtime);
+        self.notify_workbench_change_if(changed);
+        self.workbench()
+    }
+
+    pub(super) fn store_readonly_query_evidence(
+        &self,
+        task_id: &str,
+        generation: u64,
+        evidence: &crate::data_mcp::QueryEvidence,
+        parent_artifact_id: Option<&str>,
+        register_source: bool,
+    ) -> Result<bool, String> {
+        let store = self.document_store(task_id, generation)?;
+        let runtime = self
+            .runtime
+            .active
+            .lock()
+            .map_err(|_| "受控派发状态不可用".to_string())?;
+        let ledger = self.ledger_without_notification()?;
+        let mut changed = None;
+        for _ in 0..3 {
+            let snapshot = ledger.snapshot().map_err(|error| error.to_string())?;
+            let active = snapshot
+                .active
+                .as_ref()
+                .ok_or_else(|| "没有当前主任务".to_string())?;
+            if active.task_id != task_id || snapshot.generation != generation {
+                return Err("任务代次或版本已变化，未能登记查询证据".into());
+            }
+            let expected_revision = snapshot.revision;
+            let mut failure = None;
+            match ledger.with_owned_active_task(
+                &self.owner_id,
+                task_id,
+                generation,
+                expected_revision,
+                |active| {
+                    let outcome = if register_source {
+                        store
+                            .append_query_evidence_without_notification(
+                                task_id,
+                                generation,
+                                &active.project_id,
+                                evidence,
+                                parent_artifact_id,
+                            )
+                            .map(|(_, changed)| changed)
+                    } else {
+                        match parent_artifact_id {
+                            Some(parent_artifact_id) => store
+                                .append_unregistered_query_evidence_without_notification(
+                                    task_id,
+                                    generation,
+                                    &active.project_id,
+                                    evidence,
+                                    parent_artifact_id,
+                                )
+                                .map(|(_, changed)| changed),
+                            None => Err("旧证据续查缺少原证据标识".into()),
+                        }
+                    };
+                    match outcome {
+                        Ok(changed) => Ok(changed),
+                        Err(message) => {
+                            failure = Some(message);
+                            Err(LedgerError::DocumentGate)
+                        }
+                    }
+                },
+            ) {
+                Ok(value) => {
+                    changed = Some(value);
+                    break;
+                }
+                Err(LedgerError::Stale) => continue,
+                Err(error) => return Err(failure.unwrap_or_else(|| error.to_string())),
+            }
+        }
+        let Some(changed) = changed else {
+            return Err("任务账本持续变化，未能安全登记查询证据".into());
+        };
+        drop(runtime);
+        self.notify_workbench_change_if(changed);
+        Ok(changed)
+    }
+
+    pub(super) fn read_diagnostic_report(
+        &self,
+        task_id: &str,
+        generation: u64,
+        expected_document_revision: u64,
+        artifact_id: &str,
+    ) -> Result<DiagnosticReportView, String> {
+        let snapshot = self
+            .ledger_without_notification()?
+            .snapshot()
+            .map_err(|error| error.to_string())?;
+        let active = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?;
+        if active.task_id != task_id || snapshot.generation != generation {
+            return Err("任务代次或版本已变化，请刷新".into());
+        }
+        let store = self.document_store(task_id, generation)?;
+        let report = store.read_diagnostic_report(
+            expected_document_revision,
+            task_id,
+            generation,
+            artifact_id,
+        )?;
+        if report.project_id != active.project_id {
+            return Err("任务计划与当前账本不匹配，拒绝读取报告".into());
+        }
+        Ok(report)
     }
 
     pub(super) fn reconcile_external_receipt(

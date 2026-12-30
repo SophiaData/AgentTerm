@@ -88,6 +88,20 @@ export type Artifact = {
   version: number;
   label: string;
 };
+export type ReadonlyQueryEvidenceRegistration = {
+  artifactId: string;
+  origin: "query" | "refresh";
+  parentArtifactId?: string | null;
+  jobCode: string;
+};
+export type DiagnosticReportRecord = {
+  artifactId: string;
+  evidenceArtifactIds: string[];
+  conclusion: string;
+  limitations: string[];
+  pendingItems: string[];
+  pendingReview: true;
+};
 export type EvidenceGate = {
   checkerVersion: string;
   planSha256: string;
@@ -156,6 +170,8 @@ export type TaskDocument = {
   sessionLinkHistory?: SessionLink[];
   authorizations?: AuthorizationRecord[];
   externalReceipts?: ExternalReceipt[];
+  readonlyQueryEvidence?: ReadonlyQueryEvidenceRegistration[];
+  diagnosticReports?: DiagnosticReportRecord[];
 };
 export type SessionLink = {
   id: string;

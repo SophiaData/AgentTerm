@@ -35,6 +35,13 @@ type TaskConfirmation = {
   documentRevision: number | null;
 };
 
+function reportLines(value: string): string[] {
+  return value
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
 export function TaskCardView({
   view,
   busy,
@@ -44,6 +51,7 @@ export function TaskCardView({
   onCreateDataPack,
   onRunReadonlyQuery,
   onRefreshReadonlyQuery,
+  onGenerateDiagnosticReport,
   onRecordAuthorization,
   onExecuteExternalOperation,
   onReconcileExternalReceipt,
@@ -78,6 +86,12 @@ export function TaskCardView({
     sql: string;
   }) => void;
   onRefreshReadonlyQuery?: (artifactId: string) => void;
+  onGenerateDiagnosticReport?: (input: {
+    evidenceArtifactIds: string[];
+    conclusion: string;
+    limitations: string[];
+    pendingItems: string[];
+  }) => void;
   onRecordAuthorization?: (input: Record<string, unknown>) => void;
   onExecuteExternalOperation?: (input: Record<string, unknown>) => void;
   onReconcileExternalReceipt?: (
@@ -111,6 +125,10 @@ export function TaskCardView({
   );
   const [readonlyScope, setReadonlyScope] = useState("");
   const [readonlySql, setReadonlySql] = useState("");
+  const [reportEvidenceIds, setReportEvidenceIds] = useState<string[]>([]);
+  const [reportConclusion, setReportConclusion] = useState("");
+  const [reportLimitations, setReportLimitations] = useState("");
+  const [reportPendingItems, setReportPendingItems] = useState("");
   const [authorization, setAuthorization] = useState({
     authorizationId: "",
     idempotencyKey: "",
@@ -171,6 +189,12 @@ export function TaskCardView({
   const identity = view.ledger.active
     ? `${view.ledger.active.taskId}:${view.ledger.generation}`
     : "idle";
+  useEffect(() => {
+    setReportEvidenceIds([]);
+    setReportConclusion("");
+    setReportLimitations("");
+    setReportPendingItems("");
+  }, [identity, view.ledger.revision, documentRevision]);
   if (!model) return null;
   const {
     active,
@@ -212,6 +236,16 @@ export function TaskCardView({
     teamSteps,
   } = model;
   const teamCli = teamCliLabel(sessionLink?.toolId ?? currentSession?.toolId);
+  const reportEvidenceCandidates = (document?.artifacts ?? []).filter((artifact) =>
+    /^agentterm-readonly-query-[0-9a-f]{64}\.json$/.test(artifact.relativePath),
+  );
+  const trustedQueryEvidenceIds = new Set(
+    (document?.readonlyQueryEvidence ?? []).map(
+      (registration) => registration.artifactId,
+    ),
+  );
+  const reportBlocked =
+    busy || view.dispatchActive === true || active.recoveryRequired;
   return (
     <article className="task-card">
       <div className="task-heading">
@@ -977,6 +1011,110 @@ export function TaskCardView({
                 ) : null}
               </div>
             ) : null}
+            {editable && onGenerateDiagnosticReport && document ? (
+              <details className="artifact-add">
+                <summary>生成排障报告</summary>
+                <div className="artifact-form">
+                  <p className="tool-detail">
+                    从当前任务已登记且文件未变化的查询证据生成统一
+                    Markdown。人工结论与查询事实分开呈现，报告固定标记为待复核，不会完成任务、解锁或重发查询。
+                  </p>
+                  <fieldset disabled={reportBlocked}>
+                    <legend>选择查询证据</legend>
+                    {reportEvidenceCandidates.length === 0 ? (
+                      <p className="tool-detail">
+                        当前任务还没有已登记的只读查询 JSON 证据。
+                      </p>
+                    ) : (
+                      reportEvidenceCandidates.map((artifact) => (
+                        <label
+                          className="report-evidence-option"
+                          key={artifact.id}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={reportEvidenceIds.includes(artifact.id)}
+                            onChange={(event) =>
+                              setReportEvidenceIds((current) =>
+                                event.target.checked
+                                  ? [...current, artifact.id]
+                                  : current.filter(
+                                      (artifactId) => artifactId !== artifact.id,
+                                    ),
+                              )
+                            }
+                          />
+                          <span>
+                            {artifact.label} · v{artifact.version}
+                          </span>
+                          <small>
+                            {artifact.relativePath} ·{" "}
+                            {trustedQueryEvidenceIds.has(artifact.id)
+                              ? "原生查询来源"
+                              : "来源未核实（旧证据或手工登记）"}
+                          </small>
+                        </label>
+                      ))
+                    )}
+                  </fieldset>
+                  <label>
+                    人工排查结论
+                    <textarea
+                      value={reportConclusion}
+                      onChange={(event) =>
+                        setReportConclusion(event.target.value)
+                      }
+                      placeholder="填写基于当前证据的人工判断，并说明适用范围"
+                      rows={3}
+                      disabled={reportBlocked}
+                    />
+                  </label>
+                  <label>
+                    限制（每行一项）
+                    <textarea
+                      value={reportLimitations}
+                      onChange={(event) =>
+                        setReportLimitations(event.target.value)
+                      }
+                      placeholder="例如：未覆盖某分区、未执行真实业务样本"
+                      rows={2}
+                      disabled={reportBlocked}
+                    />
+                  </label>
+                  <label>
+                    待核实事项（每行一项）
+                    <textarea
+                      value={reportPendingItems}
+                      onChange={(event) =>
+                        setReportPendingItems(event.target.value)
+                      }
+                      placeholder="例如：需复核某个聚合口径"
+                      rows={2}
+                      disabled={reportBlocked}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="primary-button"
+                    disabled={
+                      reportBlocked ||
+                      reportEvidenceIds.length === 0 ||
+                      !reportConclusion.trim()
+                    }
+                    onClick={() =>
+                      onGenerateDiagnosticReport({
+                        evidenceArtifactIds: reportEvidenceIds,
+                        conclusion: reportConclusion.trim(),
+                        limitations: reportLines(reportLimitations),
+                        pendingItems: reportLines(reportPendingItems),
+                      })
+                    }
+                  >
+                    生成并登记排障报告
+                  </button>
+                </div>
+              </details>
+            ) : null}
             {editable && onRecordAuthorization ? (
               <details className="artifact-add">
                 <summary>登记具体对象授权</summary>
@@ -1163,14 +1301,21 @@ export function TaskCardView({
                   {editable &&
                   preview.canRefreshQuery &&
                   onRefreshReadonlyQuery ? (
-                    <button
-                      type="button"
-                      className="ghost-button"
-                      disabled={busy}
-                      onClick={() => onRefreshReadonlyQuery(preview.id)}
-                    >
-                      刷新查询结果
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="ghost-button"
+                        disabled={busy}
+                        onClick={() => onRefreshReadonlyQuery(preview.id)}
+                      >
+                        刷新查询结果
+                      </button>
+                      {!trustedQueryEvidenceIds.has(preview.id) ? (
+                        <p className="tool-detail">
+                          旧版或手工登记证据仅按原作业号显式核实，续查结果仍标记为来源未核实，不会追认为原生查询来源。
+                        </p>
+                      ) : null}
+                    </>
                   ) : null}
                   {onClosePreview ? (
                     <button

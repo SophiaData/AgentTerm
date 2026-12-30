@@ -7,10 +7,10 @@ use crate::projects::ProjectStore;
 use crate::sessions::SessionInfo;
 use crate::task_dispatch::{ActiveDispatch, validate_controlled_dispatch};
 use crate::task_document::{
-    AttemptEvent, AttemptState, AuthorizationRecord, Document, DocumentStore,
-    EVIDENCE_CHECKER_VERSION, ExternalReceipt, MANUAL_VERIFIED_FAILED, MANUAL_VERIFIED_SUCCEEDED,
-    ProcessIdentity, SessionLink, Step, StopEvidence, TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan,
-    TeamRecord,
+    AttemptEvent, AttemptState, AuthorizationRecord, DiagnosticReportInput, Document,
+    DocumentStore, EVIDENCE_CHECKER_VERSION, ExternalReceipt, MANUAL_VERIFIED_FAILED,
+    MANUAL_VERIFIED_SUCCEEDED, ProcessIdentity, SessionLink, Step, StopEvidence,
+    TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan, TeamRecord,
 };
 use crate::task_ledger::{ActiveTask, Phase, Snapshot};
 use crate::task_relay::Cli;
@@ -98,6 +98,27 @@ fn configured() -> (WorkbenchFixture, TaskLedgerState, ProjectStore, String) {
     let project = projects.add(&root.to_string_lossy()).unwrap();
     (WorkbenchFixture(directory), state, projects, project.id)
 }
+
+fn diagnostic_evidence(status: &str, total_rows: Option<u64>) -> crate::data_mcp::QueryEvidence {
+    let content = format!(
+        r#"{{"queriedAt":"2026-12-30T09:00:00Z","engine":"maxcompute","scope":"dwd.orders dt=20261230","sqlSha256":"{}","jobCode":"job-command-1","status":"{status}","totalRows":{rows},"totalChars":{chars},"resultSha256":{digest},"error":{error}}}"#,
+        "a".repeat(64),
+        rows = total_rows.map_or("null".into(), |value| value.to_string()),
+        chars = total_rows.map_or("null".into(), |_| "120".to_string()),
+        digest = if total_rows.is_some() {
+            format!("\"{}\"", "b".repeat(64))
+        } else {
+            "null".into()
+        },
+        error = if status == "RUNNING" || status == "SUCCESS" {
+            "null"
+        } else {
+            "\"查询失败\""
+        }
+    );
+    serde_json::from_str(&content).unwrap()
+}
+
 fn input(project: String) -> PlanInput {
     PlanInput {
         project_id: project,
@@ -182,6 +203,191 @@ fn create_task_saves_plan_and_refuses_another_task() {
         state.workbench().unwrap().document.unwrap(),
         view.document.unwrap()
     );
+}
+
+#[test]
+fn diagnostic_report_checks_owner_revisions_busy_state_and_supports_readonly_review() {
+    let (_fixture, state, projects, project) = configured();
+    let workbench = state.create_task(&projects, input(project)).unwrap();
+    let task_id = workbench.ledger.active.as_ref().unwrap().task_id.clone();
+    let store = state.document_store(&task_id, 1).unwrap();
+    let initial = store.snapshot().unwrap();
+    let running = store
+        .record_query_evidence(initial.revision, &diagnostic_evidence("RUNNING", None), None)
+        .unwrap();
+    let running_id = running.readonly_query_evidence[0].artifact_id.clone();
+    let completed = store
+        .record_query_evidence(
+            running.revision,
+            &diagnostic_evidence("SUCCESS", Some(3)),
+            Some(&running_id),
+        )
+        .unwrap();
+    let success_id = completed.readonly_query_evidence[1].artifact_id.clone();
+    let request = DiagnosticReportInput {
+        evidence_artifact_ids: vec![running_id.clone(), success_id],
+        conclusion: "仅依据当前查询事实的人工判断".into(),
+        limitations: vec!["未覆盖其它分区".into()],
+        pending_items: vec!["复核结算口径".into()],
+    };
+
+    *state.runtime.lock_active() = Some(ActiveDispatch {
+        token: 7,
+        task_id: task_id.clone(),
+        generation: 1,
+        control: crate::task_process::ProcessControl::new(),
+    });
+    assert!(
+        state
+            .generate_diagnostic_report(
+                &task_id,
+                1,
+                1,
+                completed.revision,
+                &request,
+            )
+            .unwrap_err()
+            .contains("受控执行")
+    );
+    assert_eq!(store.snapshot().unwrap().revision, completed.revision);
+    *state.runtime.lock_active() = None;
+
+    assert!(
+        state
+            .generate_diagnostic_report(
+                &task_id,
+                1,
+                0,
+                completed.revision,
+                &request,
+            )
+            .is_err()
+    );
+    assert!(
+        state
+            .generate_diagnostic_report(
+                &task_id,
+                1,
+                1,
+                completed.revision - 1,
+                &request,
+            )
+            .is_err()
+    );
+
+    // A second backend opening the same ledger cannot claim this owner.
+    let second = TaskLedgerState::default();
+    let ledger_path = _fixture.0.join("ledger.log");
+    // `configured()` stores the ledger directly in its fixture directory.
+    assert!(second.configure(ledger_path).is_ok());
+    assert!(
+        second
+            .generate_diagnostic_report(
+                &task_id,
+                1,
+                1,
+                completed.revision,
+                &request,
+            )
+            .is_err()
+    );
+
+    let generated = state
+        .generate_diagnostic_report(
+            &task_id,
+            1,
+            1,
+            completed.revision,
+            &request,
+        )
+        .unwrap();
+    let document = generated.document.as_ref().unwrap();
+    assert_eq!(document.diagnostic_reports.len(), 1);
+    assert!(document.diagnostic_reports[0].pending_review);
+    let report_id = document.diagnostic_reports[0].artifact_id.clone();
+    let repeat = state
+        .generate_diagnostic_report(
+            &task_id,
+            1,
+            1,
+            document.revision,
+            &request,
+        )
+        .unwrap();
+    assert_eq!(repeat.document.as_ref().unwrap().revision, document.revision);
+    assert_eq!(repeat.document.as_ref().unwrap().diagnostic_reports.len(), 1);
+
+    let report = second
+        .read_diagnostic_report(&task_id, 1, document.revision, &report_id)
+        .unwrap();
+    assert!(report.pending_review);
+    assert_eq!(report.evidence_groups.len(), 1);
+    assert!(report.evidence_groups[0].verified);
+    assert_eq!(report.evidence_groups[0].clues.len(), 2);
+    assert!(
+        state
+            .read_diagnostic_report(
+                &task_id,
+                1,
+                document.revision - 1,
+                &report_id,
+            )
+            .is_err()
+    );
+
+    let evidence_artifact = document
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.id == document.diagnostic_reports[0].evidence_artifact_ids[1])
+        .unwrap();
+    let root = std::path::PathBuf::from(&document.plan.output_dir);
+    std::fs::write(root.join(&evidence_artifact.relative_path), "{}").unwrap();
+    assert!(
+        second
+            .read_diagnostic_report(&task_id, 1, document.revision, &report_id)
+            .is_err()
+    );
+}
+
+#[test]
+fn ordinary_document_change_does_not_drop_query_evidence_job_code() {
+    let (_fixture, state, projects, project) = configured();
+    let workbench = state.create_task(&projects, input(project)).unwrap();
+    let task_id = workbench.ledger.active.as_ref().unwrap().task_id.clone();
+    let store = state.document_store(&task_id, 1).unwrap();
+    store
+        .write_text_artifact("ordinary-note.txt", "普通说明", "并行编辑")
+        .unwrap();
+    let changed_document = store.snapshot().unwrap();
+    assert!(changed_document.revision > 1);
+
+    let evidence = diagnostic_evidence("SUCCESS", Some(3));
+    let changed = state
+        .store_readonly_query_evidence(&task_id, 1, &evidence, None, true)
+        .unwrap();
+    assert!(changed);
+    let after = store.snapshot().unwrap();
+    assert!(after.revision > changed_document.revision);
+    assert!(after.readonly_query_evidence.iter().any(|registration| {
+        registration.origin == crate::task_document::ReadonlyQueryEvidenceOrigin::Query
+    }));
+    assert!(after.artifacts.iter().any(|artifact| {
+        artifact.relative_path.starts_with("agentterm-readonly-query-")
+            && artifact.relative_path.ends_with(".json")
+    }));
+
+    let second = TaskLedgerState::default();
+    assert!(second.configure(_fixture.0.join("ledger.log")).is_ok());
+    let stale_ledger = second
+        .store_readonly_query_evidence(&task_id, 1, &evidence, None, true)
+        .unwrap_err();
+    let message = super::commands::query_evidence_registration_failure(
+        "job-command-1",
+        &stale_ledger,
+    );
+    assert!(message.contains("job-command-1"), "{message}");
+    assert!(message.contains("禁止重放"), "{message}");
+    assert!(!message.contains("Bearer"), "{message}");
 }
 
 #[test]
@@ -2093,6 +2299,8 @@ fn controlled_dispatch_fixture(link: Option<SessionLink>) -> (Snapshot, Document
             session_link_history: Vec::new(),
             authorizations: Vec::new(),
             external_receipts: Vec::new(),
+            readonly_query_evidence: Vec::new(),
+            diagnostic_reports: Vec::new(),
         },
         SessionInfo {
             id: "session-controlled".into(),

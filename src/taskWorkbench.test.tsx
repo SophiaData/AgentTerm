@@ -255,6 +255,121 @@ describe("task workbench", () => {
     fireEvent.click(screen.getByRole("button", { name: "刷新查询结果" }));
     expect(onRefreshReadonlyQuery).toHaveBeenCalledTimes(1);
     expect(onRefreshReadonlyQuery).toHaveBeenCalledWith("artifact-1");
+    expect(
+      screen.getByText(/续查结果仍标记为来源未核实/),
+    ).toBeTruthy();
+  });
+
+  it("generates a diagnostic report from the normal task card entry", async () => {
+    const onGenerateDiagnosticReport = vi.fn();
+    const current = view();
+    const evidenceId = "a".repeat(64);
+    current.document!.artifacts = [
+      {
+        id: evidenceId,
+        relativePath: `agentterm-readonly-query-${"b".repeat(64)}.json`,
+        sha256: "b".repeat(64),
+        bytes: 200,
+        version: 1,
+        label: "只读数据查询证据 JSON",
+      },
+    ];
+    current.document!.readonlyQueryEvidence = [
+      {
+        artifactId: evidenceId,
+        origin: "query",
+        jobCode: "job-1",
+      },
+    ];
+    const { rerender } = render(
+      <TaskCard
+        {...callbacks}
+        busy={false}
+        view={current}
+        onGenerateDiagnosticReport={onGenerateDiagnosticReport}
+      />,
+    );
+    fireEvent.click(screen.getByText("生成排障报告"));
+    expect(screen.getByText(/原生查询来源/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.change(screen.getByLabelText("人工排查结论"), {
+      target: { value: "仅依据当前查询事实判断" },
+    });
+    fireEvent.change(screen.getByLabelText("限制（每行一项）"), {
+      target: { value: "未覆盖其它分区\n未执行真实样本" },
+    });
+    fireEvent.change(screen.getByLabelText("待核实事项（每行一项）"), {
+      target: { value: "补查结算口径" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "生成并登记排障报告" }),
+    );
+    expect(onGenerateDiagnosticReport).toHaveBeenCalledWith({
+      evidenceArtifactIds: [evidenceId],
+      conclusion: "仅依据当前查询事实判断",
+      limitations: ["未覆盖其它分区", "未执行真实样本"],
+      pendingItems: ["补查结算口径"],
+    });
+
+    const busyView = view();
+    busyView.dispatchActive = true;
+    rerender(
+      <TaskCard
+        {...callbacks}
+        busy={false}
+        view={busyView}
+        onGenerateDiagnosticReport={onGenerateDiagnosticReport}
+      />,
+    );
+    fireEvent.click(screen.getByText("生成排障报告"));
+    expect(
+      (screen.getByLabelText("人工排查结论") as HTMLTextAreaElement).disabled,
+    ).toBe(true);
+  });
+
+  it("clears report drafts when the task or document revision changes", () => {
+    const current = view();
+    const evidenceId = "c".repeat(64);
+    current.document!.artifacts = [
+      {
+        id: evidenceId,
+        relativePath: `agentterm-readonly-query-${"d".repeat(64)}.json`,
+        sha256: "d".repeat(64),
+        bytes: 200,
+        version: 1,
+        label: "旧证据 JSON",
+      },
+    ];
+    const { rerender } = render(
+      <TaskCard
+        {...callbacks}
+        busy={false}
+        view={current}
+        onGenerateDiagnosticReport={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByText("生成排障报告"));
+    expect(screen.getByText(/来源未核实/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.change(screen.getByLabelText("人工排查结论"), {
+      target: { value: "旧结论" },
+    });
+    const changed = view();
+    changed.document!.revision = 5;
+    rerender(
+      <TaskCard
+        {...callbacks}
+        busy={false}
+        view={changed}
+        onGenerateDiagnosticReport={() => {}}
+      />,
+    );
+    expect(
+      (screen.getByLabelText("人工排查结论") as HTMLTextAreaElement).value,
+    ).toBe("");
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(
+      false,
+    );
   });
 
   it("renders a separate FIFO queue slice without bypass actions", () => {
@@ -2722,6 +2837,63 @@ describe("task workbench", () => {
         expect.anything(),
       );
       expect(invoke).toHaveBeenCalledTimes(3);
+    } finally {
+      cleanup();
+      invoke.mockReset();
+    }
+  });
+  it("submits a diagnostic report with both revisions and current evidence", async () => {
+    const initial = view();
+    const evidenceId = "e".repeat(64);
+    initial.document!.artifacts = [
+      {
+        id: evidenceId,
+        relativePath: `agentterm-readonly-query-${"f".repeat(64)}.json`,
+        sha256: "f".repeat(64),
+        bytes: 200,
+        version: 1,
+        label: "只读数据查询证据 JSON",
+      },
+    ];
+    initial.document!.readonlyQueryEvidence = [
+      { artifactId: evidenceId, origin: "query", jobCode: "job-1" },
+    ];
+    invoke.mockResolvedValue(initial);
+    try {
+      await act(async () => {
+        render(workbenchElement());
+      });
+      await waitFor(() =>
+        expect(screen.getByText("生成排障报告")).toBeTruthy(),
+      );
+      fireEvent.click(screen.getByText("生成排障报告"));
+      fireEvent.click(screen.getByRole("checkbox"));
+      fireEvent.change(screen.getByLabelText("人工排查结论"), {
+        target: { value: "基于查询事实的人工判断" },
+      });
+      fireEvent.change(screen.getByLabelText("限制（每行一项）"), {
+        target: { value: "未核对下游表" },
+      });
+      fireEvent.change(screen.getByLabelText("待核实事项（每行一项）"), {
+        target: { value: "核实业务口径" },
+      });
+      fireEvent.click(
+        screen.getByRole("button", { name: "生成并登记排障报告" }),
+      );
+      await waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith("generate_diagnostic_report", {
+          taskId: "task-1",
+          generation: 1,
+          expectedRevision: 5,
+          expectedDocumentRevision: 4,
+          input: {
+            evidenceArtifactIds: [evidenceId],
+            conclusion: "基于查询事实的人工判断",
+            limitations: ["未核对下游表"],
+            pendingItems: ["核实业务口径"],
+          },
+        }),
+      );
     } finally {
       cleanup();
       invoke.mockReset();
