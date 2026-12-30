@@ -264,7 +264,7 @@ impl BackgroundPtyService {
                         "LIMIT_EXCEEDED",
                         "后台 PTY 会话标识冲突，请重试",
                     )),
-                }
+                },
             }
         };
         if let Some(error) = insertion_error {
@@ -521,9 +521,7 @@ fn ensure_capacity_available(
     ))
 }
 
-fn oldest_exited_session_id(
-    sessions: &HashMap<String, Arc<ManagedPtySession>>,
-) -> Option<String> {
+fn oldest_exited_session_id(sessions: &HashMap<String, Arc<ManagedPtySession>>) -> Option<String> {
     sessions
         .iter()
         .filter_map(|(session_id, session)| {
@@ -1534,7 +1532,11 @@ mod tests {
         assert!(service.snapshot("pty-stop-failed").is_ok());
         let listed = service.list().unwrap();
         assert_eq!(listed.len(), MAX_SESSIONS);
-        assert!(listed.iter().any(|session| session.session_id == started.session_id));
+        assert!(
+            listed
+                .iter()
+                .any(|session| session.session_id == started.session_id)
+        );
     }
 
     #[test]
