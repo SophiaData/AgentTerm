@@ -1,6 +1,6 @@
 # 统一只读排障报告（任务 58）
 
-- 状态：PR #241 已创建；已完成本轮审查修复与格式修复，待推送新 head、GitHub Actions 验证与主代理复审；合并需主代理明确批准精确 head。
+- 状态：PR #241 已创建并已同步任务 57 合入后的 `main`；`71ba0008` 的 Project quality 已通过，最终文档 head 的 Project quality 与仅 Windows Build packages 待验证；合并需主代理明确批准精确 head。
 - 负责人：DeepSeek Flash 为执行者；主会话负责规划复核、只读审查、CI 跟踪、冲突处理和合并决策。
 - 分支、PR 与基线：`feat/task58-diagnostic-report-20261230`，PR [#241](https://github.com/SophiaData/AgentTerm/pull/241)，已同步 `origin/main` `7e2c1be1f3de3619640b0896d589daf8efe6e7ed`（任务 56 PR #239 与任务 57 PR #240 均已合入）。
 - 修改范围：任务文档可选查询来源与报告记录、严格查询证据解析、原生查询落盘安全追加、单文档锁报告原子生成、只读报告核验命令、任务卡与工作台前端入口、Rust/前端回归，以及 README、CHANGELOG、架构、测试、任务台账、任务日志和本交接。
@@ -27,8 +27,9 @@
 
 ## 验证状态与下一步
 
-- 初始提交 `8af751de56ee6e58c6fc2afb0112817d509bd676` 的 `Project quality`（run `52700754949`）仅因 Prettier 与 `cargo fmt --check` 格式问题失败；远端格式补丁已应用到当前工作树，待连同本轮审查回归提交并推送。
-- 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证只走 GitHub Actions 的 `Project quality`，macOS 保持暂停。
-- 推送后持续跟踪新 head 的 `Project quality`，如有失败继续修复；最终 head 的 Windows 安装版 `Build packages → windows-data-workbench` 由主代理另行安排。
+- 初始提交及后续修复已解决 Prettier、rustfmt、前端测试类型与元素定位、Rust clippy、测试借用与诊断测试计划契约问题。
+- `71ba0008f45d86d0b0d270cd7afa227442155694` 的 Project quality `52705353261` 已通过（`changes`、`frontend`、`rust-windows` 成功，macOS 跳过）。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证只走 GitHub Actions 的 `Project quality` 与仅 Windows 的 `Build packages`（`platform=windows`、`include_tui=false`、`publish_npm=false`、`publish_prerelease=false`），macOS 保持暂停。
+- 最终文档 head 继续跟踪 Project quality 与仅 Windows 的 Build packages `windows-data-workbench`，失败则继续修复。
 - 已同步任务 57 合并后的 `main`，保留 #240 的桌面验收脚本与文档，移除 `docs/tasks.md` 的临时编号注释，并将任务 56/57 更新为已合入状态。
 - 只有主代理明确批准精确 head 后才可合并 PR #241；合并后继续核实 `main` 的 CI 状态。
