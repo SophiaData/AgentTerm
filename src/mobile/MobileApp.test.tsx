@@ -12,9 +12,10 @@ import MobileApp from "./MobileApp";
 import type { MobileApproval } from "./MobileApprovalView";
 
 const { invokeMock } = vi.hoisted(() => ({
-  invokeMock: vi.fn<
-    (command: string, args?: Record<string, unknown>) => Promise<unknown>
-  >(),
+  invokeMock:
+    vi.fn<
+      (command: string, args?: Record<string, unknown>) => Promise<unknown>
+    >(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
@@ -429,8 +430,8 @@ describe("MobileApp browser integration", () => {
   });
 
   it("keeps the Tauri daemon_rpc path without browser fetch", async () => {
-    (window as Window & { __TAURI_INTERNALS__?: unknown })
-      .__TAURI_INTERNALS__ = {};
+    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ =
+      {};
     const fetchMock = vi.fn<typeof fetch>();
     vi.stubGlobal("fetch", fetchMock);
     invokeMock.mockImplementation(async (command, args) => {

@@ -116,11 +116,7 @@ function matchesApprovalReceipt(
   approval: MobileApproval,
   optionId: string | null,
 ): boolean {
-  if (
-    !isRecord(value) ||
-    value.kind !== "Approval" ||
-    !isRecord(value.value)
-  ) {
+  if (!isRecord(value) || value.kind !== "Approval" || !isRecord(value.value)) {
     return false;
   }
   const receipt = value.value;
