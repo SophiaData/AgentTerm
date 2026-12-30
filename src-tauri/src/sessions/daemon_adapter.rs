@@ -1712,11 +1712,10 @@ impl DaemonPtySessions {
                     return Ok(());
                 }
                 if let Err(error) = wait_for_subscription_finish(&session) {
-                    let should_persist = session
-                        .shared
-                        .state
-                        .lock()
-                        .is_ok_and(|state| matches!(&state.local_status, LocalStatus::Failed(_)));
+                    let should_persist =
+                        session.shared.state.lock().is_ok_and(|state| {
+                            matches!(&state.local_status, LocalStatus::Failed(_))
+                        });
                     if should_persist {
                         if let Err(persist_error) = self.persist_checkpoint() {
                             eprintln!(
@@ -2223,7 +2222,9 @@ fn wait_for_subscription_finish(session: &DaemonSession) -> Result<(), String> {
         Ok(mut slot) => slot.take(),
         Err(poisoned) => poisoned.into_inner().take(),
     };
-    if let Some(handle) = handle && handle.join().is_err() {
+    if let Some(handle) = handle
+        && handle.join().is_err()
+    {
         if let Ok(mut state) = session.shared.state.lock()
             && matches!(&state.local_status, LocalStatus::Running)
         {
@@ -3450,7 +3451,10 @@ mod tests {
         stop_thread.join().unwrap();
         assert_eq!(sink.exits().len(), 1);
         let (_, saved) = store.snapshot().unwrap();
-        assert_eq!(saved[0].lifecycle_state, DaemonCheckpointLifecycle::StopFailed);
+        assert_eq!(
+            saved[0].lifecycle_state,
+            DaemonCheckpointLifecycle::StopFailed
+        );
         assert_ne!(saved[0].lifecycle_state, DaemonCheckpointLifecycle::Exited);
         assert!(saved[0].error_summary.is_some());
     }
