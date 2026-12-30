@@ -4,7 +4,7 @@ use super::{
     TaskHistoryEvidenceState, TaskLedgerState,
 };
 use crate::projects::ProjectStore;
-use crate::sessions::SessionInfo;
+use crate::sessions::{SessionInfo, SessionManager};
 use crate::task_dispatch::{ActiveDispatch, validate_controlled_dispatch};
 use crate::task_document::{
     AttemptEvent, AttemptState, AuthorizationRecord, DiagnosticReportInput, Document,
@@ -13,7 +13,7 @@ use crate::task_document::{
     TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan, TeamRecord,
 };
 use crate::task_ledger::{ActiveTask, Phase, Snapshot};
-use crate::task_relay::Cli;
+use crate::task_relay::{Cli, Plan as RelayPlan, Ticket};
 use agentterm_core::automation::{
     ManagedCli, ParallelWorkflowAssignment, ParallelWorkflowDispatch, WorkflowBudgets,
     WorkflowDispatch,
@@ -2475,6 +2475,98 @@ fn controlled_dispatch_rejects_stale_revision_cross_project_and_unsupported_tool
         .unwrap_err()
         .contains("暂不支持")
     );
+}
+
+#[test]
+fn controlled_dispatch_precheck_and_activation_reject_diagnostic_documents() {
+    let (_workdir, state, projects, project) = configured();
+    let created = state.create_task(&projects, input(project.clone())).unwrap();
+    let task_id = created.ledger.active.unwrap().task_id;
+    let ledger_revision = created.ledger.revision;
+    let store = state.document_store(&task_id, 1).unwrap();
+    let before = store.snapshot().unwrap();
+    let (with_query, changed) = store
+        .record_query_evidence_without_notification(
+            before.revision,
+            &diagnostic_evidence("RUNNING", None),
+            None,
+        )
+        .unwrap();
+    assert!(changed);
+
+    let runtime = state.runtime.lock_active();
+    let sessions = SessionManager::default();
+    let precheck = state
+        .prepare_controlled_dispatch_holding_runtime(
+            &runtime,
+            &sessions,
+            &task_id,
+            1,
+            ledger_revision,
+            "missing-session",
+        )
+        .unwrap_err();
+    assert!(precheck.contains("自动拆解并派发"), "{precheck}");
+    drop(runtime);
+
+    let ticket = Ticket {
+        task_id: task_id.clone(),
+        owner_id: state.owner_id.clone(),
+        generation: 1,
+        revision: ledger_revision,
+    };
+    let plan = RelayPlan {
+        project_dir: std::path::PathBuf::from(&project)
+            .canonicalize()
+            .unwrap(),
+        goal: with_query.plan.goal.clone(),
+        worker: Cli::Claude,
+        reviewer: Cli::Claude,
+        timeout: std::time::Duration::from_secs(5),
+    };
+    let runtime = state.runtime.lock_active();
+    let activation = state
+        .start_controlled_dispatch_holding_runtime(runtime, ticket, plan, store)
+        .unwrap_err();
+    assert!(activation.contains("自动拆解并派发"), "{activation}");
+    assert!(state.runtime.lock_active().is_none());
+}
+
+#[test]
+fn legacy_evidence_with_added_diagnostics_cannot_complete_but_can_be_ended_manually() {
+    let (_workdir, state, projects, project) = configured();
+    let created = state.create_task(&projects, input(project)).unwrap();
+    let task_id = created.ledger.active.unwrap().task_id;
+    let store = state.document_store(&task_id, 1).unwrap();
+    let legacy = record_legacy_complete(&store);
+    let (with_query, changed) = store
+        .record_query_evidence_without_notification(
+            legacy.revision,
+            &diagnostic_evidence("RUNNING", None),
+            None,
+        )
+        .unwrap();
+    assert!(changed);
+    assert!(!store.evidence_valid_for_document(&with_query));
+    assert!(store
+        .record_evidence(EVIDENCE_CHECKER_VERSION, true, true)
+        .is_err());
+
+    let waiting = state
+        .ledger()
+        .unwrap()
+        .set_phase(&state.owner_id, &task_id, 1, 1, Phase::WaitingInput)
+        .unwrap();
+    let before_document = store.snapshot().unwrap();
+    let rejected = state
+        .release_completed(&task_id, 1, waiting.revision, before_document.revision)
+        .unwrap_err();
+    assert!(rejected.contains("独立证据"), "{rejected}");
+
+    let ended = state
+        .manual_end(&task_id, 1, waiting.revision, before_document.revision)
+        .unwrap();
+    assert!(ended.ledger.active.is_none());
 }
 
 #[test]

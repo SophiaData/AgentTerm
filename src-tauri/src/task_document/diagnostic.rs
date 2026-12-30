@@ -158,6 +158,15 @@ fn canonical_query_evidence_path(relative_path: &str) -> bool {
         .is_some_and(valid_sha256)
 }
 
+pub(crate) fn document_involves_diagnostics(document: &Document) -> bool {
+    !document.diagnostic_reports.is_empty()
+        || !document.readonly_query_evidence.is_empty()
+        || document
+            .artifacts
+            .iter()
+            .any(|artifact| canonical_query_evidence_path(&artifact.relative_path))
+}
+
 fn short_sql_sha256(value: &str) -> &str {
     value.get(..12).unwrap_or(value)
 }
@@ -947,12 +956,7 @@ pub(crate) fn reviewer_diagnostic_input(
     document: &Document,
 ) -> Result<ReviewerDiagnosticInput, String> {
     let has_reports = !document.diagnostic_reports.is_empty();
-    let has_queries = !document.readonly_query_evidence.is_empty()
-        || document
-            .artifacts
-            .iter()
-            .any(|artifact| canonical_query_evidence_path(&artifact.relative_path));
-    let required = has_reports || has_queries;
+    let required = document_involves_diagnostics(document);
     if !required {
         return Ok(ReviewerDiagnosticInput {
             required: false,

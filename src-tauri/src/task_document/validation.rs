@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use super::diagnostic::document_involves_diagnostics;
 use super::{
     Artifact, Assignment, AttemptEvent, AttemptState, AuthorizationRecord, DiagnosticReportRecord,
     Document, EVIDENCE_CHECKER_VERSION, ExternalReceipt, FILE_LIMIT, MANUAL_VERIFIED_FAILED,
@@ -272,6 +273,11 @@ fn validate_diagnostic_report_record(
 }
 
 pub(super) fn evidence_valid_document(document: &Document, checker_version: &str) -> bool {
+    if checker_version == EVIDENCE_CHECKER_VERSION
+        && document_involves_diagnostics(document)
+    {
+        return false;
+    }
     let Some(evidence) = &document.evidence else {
         return false;
     };

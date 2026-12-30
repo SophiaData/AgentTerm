@@ -1439,6 +1439,49 @@ describe("task workbench", () => {
     recovering.ledger.active!.recoveryRequired = true;
     expect(render(recovering)).not.toContain("自动拆解并派发");
   });
+  it("routes diagnostic documents to team dispatch instead of legacy controlled execution", () => {
+    const current = linkedReserved();
+    current.document!.readonlyQueryEvidence = [
+      {
+        artifactId: "a".repeat(64),
+        origin: "query",
+        jobCode: "job-1",
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <TaskCard
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        currentSession={linkedSession}
+      />,
+    );
+    expect(html).toContain("自动拆解并派发");
+    expect(html).not.toContain("开始受控执行");
+    expect(html).toContain("已登记排障报告或查询证据");
+
+    const manual = linkedReserved();
+    manual.document!.artifacts.push({
+      id: "b".repeat(64),
+      relativePath: `agentterm-readonly-query-${"c".repeat(64)}.json`,
+      sha256: "d".repeat(64),
+      bytes: 12,
+      version: 1,
+      label: "手工查询证据",
+    });
+    const manualHtml = renderToStaticMarkup(
+      <TaskCard
+        view={manual}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        currentSession={linkedSession}
+      />,
+    );
+    expect(manualHtml).toContain("自动拆解并派发");
+    expect(manualHtml).not.toContain("开始受控执行");
+  });
   it("submits Codex team decomposition with reply null only after the explicit button click", async () => {
     const codex = {
       ...linkedSession,

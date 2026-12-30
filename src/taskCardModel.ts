@@ -1,5 +1,6 @@
 import type { SessionInfo } from "./terminal/types";
 import {
+  documentInvolvesDiagnostics,
   hasTeamEvents,
   hasUnresolvedExternalReceipt,
   isReservation,
@@ -31,6 +32,7 @@ export function taskCardModel(
   const reserved = isReservation(active.phase);
   const recovery = view.recovery;
   const pendingExternalReceipt = hasUnresolvedExternalReceipt(document);
+  const diagnosticWorkflowRequired = documentInvolvesDiagnostics(document);
   const dispatchActive = view.dispatchActive === true;
   const hasExecutionEvents = allEvents.length > 0;
   const cancelReservationBlocker =
@@ -106,6 +108,7 @@ export function taskCardModel(
     !active.recoveryRequired &&
     !view.dispatchActive &&
     !hasTeamEvents(document.events) &&
+    !diagnosticWorkflowRequired &&
     !pendingExternalReceipt &&
     !!sessionLink &&
     !!currentSession &&
@@ -201,6 +204,7 @@ export function taskCardModel(
     sessionLink,
     canAssociateSession,
     canDispatch,
+    diagnosticWorkflowRequired,
     canReassociate,
     canStop,
     attempts,

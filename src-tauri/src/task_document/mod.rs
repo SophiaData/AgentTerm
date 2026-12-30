@@ -33,7 +33,8 @@ pub(crate) use validation::{
     validate_assignments,
 };
 pub(crate) use diagnostic::{
-    ReviewerDiagnosticInput, ReviewerDiagnosticReport, reviewer_diagnostic_input,
+    ReviewerDiagnosticInput, ReviewerDiagnosticReport, document_involves_diagnostics,
+    reviewer_diagnostic_input,
 };
 
 const HEADER: &str = "AGENTTERM_TASK_DOCUMENT\t1\n";
@@ -1036,6 +1037,14 @@ impl DocumentStore {
         reviewer_passed: bool,
     ) -> Result<Document, String> {
         self.update(|document| {
+            if checker_version == EVIDENCE_CHECKER_VERSION
+                && document_involves_diagnostics(document)
+            {
+                return Err(
+                    "任务已登记排障报告或查询证据，旧式受控执行证据不能作为通过依据；请使用“自动拆解并派发”完成最终审查"
+                        .into(),
+                );
+            }
             document.evidence = Some(evidence_gate(
                 document,
                 checker_version,

@@ -382,6 +382,27 @@ export function hasUnresolvedExternalReceipt(
 ): boolean {
   return (document?.externalReceipts ?? []).some(isExternalReceiptUnresolved);
 }
+
+export function documentInvolvesDiagnostics(
+  document:
+    | Pick<
+        TaskDocument,
+        "artifacts" | "diagnosticReports" | "readonlyQueryEvidence"
+      >
+    | null
+    | undefined,
+): boolean {
+  return (
+    (document?.diagnosticReports?.length ?? 0) > 0 ||
+    (document?.readonlyQueryEvidence?.length ?? 0) > 0 ||
+    (document?.artifacts ?? []).some((artifact) =>
+      /^agentterm-readonly-query-[0-9a-f]{64}\.json$/.test(
+        artifact.relativePath,
+      ),
+    )
+  );
+}
+
 export const attemptLabels: Record<AttemptEvent["state"], string> = {
   running: "执行意图已登记",
   reported: "结果已提交",
