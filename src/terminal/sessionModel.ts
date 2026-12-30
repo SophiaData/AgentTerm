@@ -1,26 +1,6 @@
 export const SESSION_MODEL_MAX_CHARS = 128;
 
-const FORBIDDEN_MODEL_CHARS = new Set([
-  "&",
-  "|",
-  "<",
-  ">",
-  "^",
-  "%",
-  "!",
-  '"',
-  "(",
-  ")",
-  ";",
-  ",",
-  "=",
-  "`",
-  "$",
-  "'",
-  "\\",
-  "*",
-  "?",
-]);
+const FORBIDDEN_MODEL_CHARS = new Set(`&|<>^%!"();,=\`$'\\*?`);
 
 export type SessionModelValidation =
   | { ok: true; model: string | null }
