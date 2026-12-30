@@ -1,8 +1,8 @@
 # Windows 安装态 Claude Code 与 Codex 自动团队验收（任务 62）
 
-- 状态：脚本、工作流和文档已完成，已同步最新 `main`；独立 PR 待创建，完整验证待 GitHub Actions。
+- 状态：脚本、工作流和文档已完成，独立 PR [#246](https://github.com/SophiaData/AgentTerm/pull/246) 已创建；已同步最新 `main`，完整验证待 GitHub Actions。
 - 负责人：DeepSeek Flash 为执行者；主代理负责审核、PR 安排和合并决策。
-- 分支与基线：`feat/task62-windows-team-e2e-20261230`，基线 `main` `d9b8b118f90e620ee98e608cd34431afca9ce66a`（包含任务 59 / PR #243 与任务 61 / PR #244）。
+- 分支与基线：`feat/task62-windows-team-e2e-20261230`，基线 `main` `18035f29a888211c7aae70f79c392785db7bbe2f`（包含任务 59 / PR #243、任务 61 / PR #244 与任务 63 / PR #245）。
 - 工作树：独立 `E:\AgentTerm-task62-windows-team-e2e-20261230-codex`。
 - 修改前备份：`backups/task62-before/`，`backups/` 不提交。
 - 修改范围：`.github/workflows/packages.yml`、`scripts/check-native-codex.py`、`scripts/check-native-file-reference.ps1` 与任务 62 文档；不修改生产代码。
@@ -21,4 +21,7 @@
 ## 验证状态
 
 - 本机未运行测试、构建、lint、格式、检查、安装或打包。
-- 独立 PR 创建后运行 Project quality 与仅 Windows 的 `Build packages`（`platform=windows`、`include_tui=false`、`publish_npm=false`、`publish_prerelease=false`），结果待回填；macOS 保持暂停。
+- Project quality 在 `e2874860de6a3fa90e691749a500c0db11caaaab` 上的 attempt 2 已通过，其中 `changes`、`frontend`、`rust-windows` 成功，首轮唯一失败为既有 Windows Job 超时用例且重跑通过；同步最新 `main` 后需对最终 head 再跑。
+- 首次 Build packages 已进入 `windows-data-workbench`，Claude 场景完成来源、查询、建模、待核实报告和自动团队规划/分工/最终审查回报，首轮 reviewer 被后端正确强制阻塞；随后脚本误等禁用的空回复提交按钮。已改为等待“回复当前步骤”表单，修复提交为 `e287486`。
+- 修复后的 Build packages attempt 1、2 均未进入任务 62 作业：先因既有桌面退出清理断言 `Windows desktop process tree survived normal exit` 失败，重跑后在既有参考验收的 `Missing model receipt for session-a-continued` 超时，均与本分支代码无关；待同步最新 `main` 后重新触发完整 Windows 链路。
+- PR 创建后运行 Project quality 与仅 Windows 的 `Build packages`（`platform=windows`、`include_tui=false`、`publish_npm=false`、`publish_prerelease=false`），最终结果待回填；macOS 保持暂停。

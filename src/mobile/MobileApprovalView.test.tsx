@@ -45,6 +45,7 @@ describe("MobileApprovalView", () => {
       expect(respondApproval).toHaveBeenCalledWith(approval, "allow"),
     );
     await waitFor(() => expect(screen.queryByText(approval.prompt)).toBeNull());
+    expect(screen.getByText("审批已提交，待处理列表已刷新。")).toBeTruthy();
     expect(readStatus).toHaveBeenCalledTimes(2);
   });
 
@@ -76,12 +77,18 @@ describe("MobileApprovalView", () => {
     expect((await screen.findByRole("alert")).textContent).toContain(
       "连接状态未知",
     );
+    expect(screen.getByRole("alert").textContent).not.toContain(
+      "connection lost",
+    );
     expect(screen.queryByLabelText("连接状态")).toBeNull();
     expect(screen.queryByRole("button", { name: "允许" })).toBeNull();
     onChange();
     expect(readStatus).toHaveBeenCalledTimes(2);
-    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    fireEvent.click(screen.getByRole("button", { name: "核对连接" }));
     expect(await screen.findByText(approval.prompt)).toBeTruthy();
+    expect(readStatus).toHaveBeenCalledTimes(3);
+    onChange();
+    await Promise.resolve();
     expect(readStatus).toHaveBeenCalledTimes(3);
   });
 
@@ -102,11 +109,17 @@ describe("MobileApprovalView", () => {
       />,
     );
     fireEvent.click(await screen.findByRole("button", { name: "允许" }));
-    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "审批结果待核实",
+    );
+    expect(screen.getByRole("alert").textContent).not.toContain(
+      "connection lost",
+    );
     expect(screen.queryByRole("button", { name: "允许" })).toBeNull();
     notify();
+    await Promise.resolve();
     expect(listApprovals).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    fireEvent.click(screen.getByRole("button", { name: "核对连接" }));
     expect(await screen.findByRole("button", { name: "允许" })).toBeTruthy();
     expect(respondApproval).toHaveBeenCalledTimes(1);
   });
