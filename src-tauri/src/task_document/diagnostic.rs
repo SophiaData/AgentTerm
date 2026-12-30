@@ -556,10 +556,7 @@ fn collect_query_blockers(
                     .as_deref()
                     .unwrap_or(fact.artifact_id.as_str());
                 jobs.entry(job_code).or_default().push(*fact);
-                lineages
-                    .entry((job_code, root))
-                    .or_default()
-                    .push(*fact);
+                lineages.entry((job_code, root)).or_default().push(*fact);
             } else if fact.evidence.status == "REJECTED" {
                 let resolved = later_covered_native_success(
                     &ordered,
@@ -886,21 +883,21 @@ fn collect_query_blockers(
                 match fact.evidence.status.as_str() {
                     "SUCCESS" => {
                         if issue.native {
-                            if latest_groups
-                                .is_some_and(|groups| report_covers_fact(groups, fact))
+                            if latest_groups.is_some_and(|groups| report_covers_fact(groups, fact))
                             {
                                 continue;
                             }
                         } else {
-                            let resolved = issue_scope.zip(issue_sql).is_some_and(|(scope, sql)| {
-                                covered_native_success_after(
-                                    &ordered,
-                                    latest_groups,
-                                    Some(scope),
-                                    Some(sql),
-                                    fact.artifact_order,
-                                )
-                            });
+                            let resolved =
+                                issue_scope.zip(issue_sql).is_some_and(|(scope, sql)| {
+                                    covered_native_success_after(
+                                        &ordered,
+                                        latest_groups,
+                                        Some(scope),
+                                        Some(sql),
+                                        fact.artifact_order,
+                                    )
+                                });
                             if resolved {
                                 continue;
                             }
@@ -3098,10 +3095,12 @@ mod tests {
             )
             .unwrap();
         let forged_blocked = reviewer_diagnostic_input(&with_forged_report).unwrap();
-        assert!(forged_blocked
-            .blockers
-            .iter()
-            .any(|blocker| blocker.contains("job-running") && blocker.contains("续查")));
+        assert!(
+            forged_blocked
+                .blockers
+                .iter()
+                .any(|blocker| blocker.contains("job-running") && blocker.contains("续查"))
+        );
 
         let completed_running = query_evidence(
             "SUCCESS",
@@ -3241,10 +3240,12 @@ mod tests {
             .unwrap();
         let legacy_id = document.artifacts[0].id.clone();
         let blocked = reviewer_diagnostic_input(&document).unwrap();
-        assert!(blocked
-            .blockers
-            .iter()
-            .any(|blocker| blocker.contains("legacy-job") && blocker.contains("续查")));
+        assert!(
+            blocked
+                .blockers
+                .iter()
+                .any(|blocker| blocker.contains("legacy-job") && blocker.contains("续查"))
+        );
 
         let replacement = query_evidence(
             "SUCCESS",
@@ -3280,10 +3281,12 @@ mod tests {
             .unwrap();
         assert!(changed);
         let still_blocked = reviewer_diagnostic_input(&with_report).unwrap();
-        assert!(still_blocked
-            .blockers
-            .iter()
-            .any(|blocker| blocker.contains("legacy-job") && blocker.contains("按原作业号")));
+        assert!(
+            still_blocked
+                .blockers
+                .iter()
+                .any(|blocker| blocker.contains("legacy-job") && blocker.contains("按原作业号"))
+        );
 
         let forged_root = query_evidence(
             "SUCCESS",
@@ -3294,11 +3297,7 @@ mod tests {
             9,
         );
         let (with_forged_root, _) = store
-            .record_query_evidence_without_notification(
-                with_report.revision,
-                &forged_root,
-                None,
-            )
+            .record_query_evidence_without_notification(with_report.revision, &forged_root, None)
             .unwrap();
         let forged_root_id = with_forged_root
             .readonly_query_evidence
@@ -3322,10 +3321,12 @@ mod tests {
             )
             .unwrap();
         let forged_blocked = reviewer_diagnostic_input(&with_forged_report).unwrap();
-        assert!(forged_blocked
-            .blockers
-            .iter()
-            .any(|blocker| blocker.contains("legacy-job") && blocker.contains("续查")));
+        assert!(
+            forged_blocked
+                .blockers
+                .iter()
+                .any(|blocker| blocker.contains("legacy-job") && blocker.contains("续查"))
+        );
 
         let completed = query_evidence(
             "SUCCESS",
@@ -3357,10 +3358,12 @@ mod tests {
             .id
             .clone();
         assert_eq!(refresh_check.artifact_id, refresh_id);
-        assert!(with_refresh
-            .readonly_query_evidence
-            .iter()
-            .all(|registration| registration.artifact_id != refresh_id));
+        assert!(
+            with_refresh
+                .readonly_query_evidence
+                .iter()
+                .all(|registration| registration.artifact_id != refresh_id)
+        );
 
         let (retried, changed) = store
             .append_unregistered_query_evidence_without_notification(
@@ -3415,10 +3418,12 @@ mod tests {
             )
             .unwrap();
         let uncovered_native = reviewer_diagnostic_input(&with_native).unwrap();
-        assert!(uncovered_native
-            .blockers
-            .iter()
-            .any(|blocker| blocker.contains("尚未被最新排障报告覆盖")));
+        assert!(
+            uncovered_native
+                .blockers
+                .iter()
+                .any(|blocker| blocker.contains("尚未被最新排障报告覆盖"))
+        );
         let native_id = with_native
             .readonly_query_evidence
             .last()
@@ -3448,8 +3453,7 @@ mod tests {
     #[test]
     fn reviewer_gate_requires_controlled_refresh_chain_and_native_success_for_legacy_running() {
         let directory = history_directory();
-        let store =
-            DocumentStore::at(&directory, "task-review-unregistered-running", 1).unwrap();
+        let store = DocumentStore::at(&directory, "task-review-unregistered-running", 1).unwrap();
         let (mut document, _) = store
             .create_without_notification(plan(&directory, "task-review-unregistered-running"))
             .unwrap();
@@ -3502,10 +3506,12 @@ mod tests {
             )
             .unwrap();
         let blocked = reviewer_diagnostic_input(&with_other_report).unwrap();
-        assert!(blocked
-            .blockers
-            .iter()
-            .any(|blocker| blocker.contains("manual-job") && blocker.contains("按原作业号")));
+        assert!(
+            blocked
+                .blockers
+                .iter()
+                .any(|blocker| blocker.contains("manual-job") && blocker.contains("按原作业号"))
+        );
 
         let manual_same_job = query_evidence(
             "SUCCESS",
@@ -3522,12 +3528,7 @@ mod tests {
                 &evidence_json(&manual_same_job).unwrap(),
             )
             .unwrap();
-        let manual_success_id = with_manual_success
-            .artifacts
-            .last()
-            .unwrap()
-            .id
-            .clone();
+        let manual_success_id = with_manual_success.artifacts.last().unwrap().id.clone();
         let manual_success_report = DiagnosticReportInput {
             evidence_artifact_ids: vec![manual_success_id],
             conclusion: "手工同作业成功不能证明原作业终态".into(),
@@ -3544,10 +3545,12 @@ mod tests {
             )
             .unwrap();
         let manual_blocked = reviewer_diagnostic_input(&with_manual_report).unwrap();
-        assert!(manual_blocked
-            .blockers
-            .iter()
-            .any(|blocker| blocker.contains("manual-job") && blocker.contains("尚无可核实")));
+        assert!(
+            manual_blocked
+                .blockers
+                .iter()
+                .any(|blocker| blocker.contains("manual-job") && blocker.contains("尚无可核实"))
+        );
 
         let mut still_running = query_evidence(
             "RUNNING",

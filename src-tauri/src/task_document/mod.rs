@@ -3552,11 +3552,7 @@ mod tests {
             error: None,
         };
         let (with_query, changed) = store
-            .record_query_evidence_without_notification(
-                legacy_team_pass.revision,
-                &running,
-                None,
-            )
+            .record_query_evidence_without_notification(legacy_team_pass.revision, &running, None)
             .unwrap();
         assert!(changed);
         assert!(document_involves_diagnostics(&with_query));

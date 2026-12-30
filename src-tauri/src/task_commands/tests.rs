@@ -2640,7 +2640,9 @@ fn legacy_team_pass_with_added_diagnostics_requires_review_but_can_be_ended_manu
         )
         .unwrap();
     assert!(changed);
-    assert!(crate::task_document::document_involves_diagnostics(&with_query));
+    assert!(crate::task_document::document_involves_diagnostics(
+        &with_query
+    ));
     assert!(!store.evidence_valid_for_document(&with_query));
 
     let waiting = state

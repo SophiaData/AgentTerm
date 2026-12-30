@@ -1091,10 +1091,8 @@ pub(crate) fn prompt_result(
     }
     let contract_json = example_report(ticket, step_id, role, dispatch)?;
     let mut output = render_prompt(&materials, role, &contract_json)?;
-    let mut reviewer_material_truncated = materials
-        .diagnostic_review
-        .as_ref()
-        .is_some_and(|review| {
+    let mut reviewer_material_truncated =
+        materials.diagnostic_review.as_ref().is_some_and(|review| {
             review
                 .backend_gate
                 .blockers
@@ -2040,11 +2038,13 @@ mod tests {
         assert!(rendered_conclusion.contains("[REDACTED_PATH]"));
         let gate = &data["diagnosticReview"]["backendGate"];
         assert_eq!(gate["canPass"], json!(false));
-        assert!(gate["blockers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|blocker| blocker.as_str().unwrap().contains("32 KiB")));
+        assert!(
+            gate["blockers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|blocker| blocker.as_str().unwrap().contains("32 KiB"))
+        );
     }
 
     #[test]

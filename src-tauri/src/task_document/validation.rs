@@ -267,9 +267,7 @@ fn validate_query_refresh_check(
             .iter()
             .find(|artifact| artifact.id == *artifact_id)
             .ok_or_else(invalid)?;
-        if artifact.relative_path
-            != format!("agentterm-readonly-query-{}.json", artifact.sha256)
-        {
+        if artifact.relative_path != format!("agentterm-readonly-query-{}.json", artifact.sha256) {
             return Err(invalid());
         }
     }
