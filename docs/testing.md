@@ -1,11 +1,12 @@
 # Testing policy
 
-## 2026-12-30 · Windows 安装态 Teambition 只读数据任务验收（任务 57，进行中）
+## 2026-12-30 · Windows 安装态 Teambition 只读数据任务验收（任务 57，PR #240 已通过验收）
 
 - 复用既有 `windows-data-workbench` 与 NSIS 安装态应用，不新增打包作业；Python fixture 在 `RUNNER_TEMP` 内用 runner 自带 C# 编译器生成原生 `teambition-cli.exe`，仅通过 `PATH` 注入，只接受 `project query` 和 `project task-query` 两个固定读动作，并断言调用次数与完整参数。
 - 原生 UIA 先走既有普通计划入口保存后取消，再通过看板导入合成 Teambition 来源任务，选择本地项目和来源任务，核对项目锁定、`org/project/task` 来源身份、原标题与原文、默认负责人和交付目录；修改本地目标与范围后确认原文未进入范围，勾选前断言预留按钮禁用且账本无写入。
 - 显式确认并预留后，沿用一次网关提交、12 次轮询保留 `RUNNING` 证据和原作业号续查取得 `SUCCESS`，再生成六份建模草稿。退出后只读解析任务账本与任务文档，断言来源专用任务 ID 推导一致、普通计划文档保留、同一来源任务文档同时登记两份 JSON/Markdown 查询证据和六份建模产物且哈希匹配；不访问真实 Teambition、账号、凭据或业务数据。
 - 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR、PR 质量门和仅 Windows 的 `Build packages` 手动派发，macOS 保持暂停。
+- 验证结果：PR head `268f170bd458fc2abfbc0185452c5a526430ac99` 的 Project quality `52698612407` 通过（`changes`、`frontend`、`rust-windows` 成功，macOS 跳过）；仅 Windows 的 Build packages `52698625349` 通过，`windows-data-workbench` 日志确认新增 fixture、UIA 与任务文档断言通过，`tui`、`publish-npm`、`publish-prerelease` 按参数跳过。
 
 ## 2026-12-30 · Teambition 来源看板任务进入工作台排障计划（任务 56，PR #239 已合入）
 

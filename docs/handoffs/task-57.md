@@ -1,6 +1,6 @@
 # Windows 安装态 Teambition 只读数据任务验收（任务 57）
 
-- 状态：代码与验收文档已整理；独立 PR 待创建，等待 PR 质量门和仅 Windows 的 `Build packages` 验收。
+- 状态：独立 [PR #240](https://github.com/SophiaData/AgentTerm/pull/240) 已创建；PR 质量门和仅 Windows 的 `Build packages` 已通过，待主审合并。
 - 负责人：DeepSeek Flash 为执行者；主代理负责规划、代码审核和合并决策。
 - 分支与基线：`feat/task57-windows-teambition-20261230`，基线 `main` `1ca84a782436ebeb767443f647b923d428f87258`（PR #239 合并提交）。
 - 修改范围：`scripts/check-native-codex.py`、`scripts/check-native-file-reference.ps1` 与任务 57 协作文档；不改生产代码、不改工作流作业结构。
@@ -17,5 +17,7 @@
 
 ## 验证状态
 
-- 本机未运行测试、构建、lint、格式、检查、安装或打包；独立 PR、PR 质量门、仅 Windows 的 `Build packages` 与最终 head 结果待回填。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包。
+- 代码 head `268f170bd458fc2abfbc0185452c5a526430ac99` 的 PR 质量门 `52698612407` 通过（`changes`、`frontend`、`rust-windows` 成功，macOS 跳过）；仅 Windows、关闭 TUI/npm/prerelease 的 `Build packages` `52698625349` 通过，其中 `windows-data-workbench` 日志确认普通计划入口、来源导入与显式确认、单次查询与续查、同一任务文档两份证据与六份建模产物断言全部通过，`publish-npm` 与 `publish-prerelease` 跳过。
+- 文档回填会形成 PR 新 head，最终文档 head 的 PR 质量门与 Windows `Build packages` 另行按同一参数复核，macOS 保持暂停。
 - 验收使用合成 Teambition 响应、合成建模字段和本地回环网关，不访问真实 Teambition、业务数据、真实账号或凭据，不包含 macOS 真机、签名或公证证据。

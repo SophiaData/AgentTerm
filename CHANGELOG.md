@@ -2,12 +2,13 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
-## 未发布：Windows 安装态 Teambition 只读数据任务验收（任务 57，进行中）
+## 未发布：Windows 安装态 Teambition 只读数据任务验收（任务 57，PR #240 已通过验收）
 
 - Windows NSIS 安装态的既有 `windows-data-workbench` 作业增加原生 UIA 路径：从 Teambition 导入合成来源任务，选择本地项目和来源任务，核对来源身份、标题与原文，并在显式勾选人工确认前核对预留按钮禁用和任务账本不变。
 - 来源任务使用循环临时目录内由 C# 编译器生成的原生 `teambition-cli.exe`，通过 `PATH` 注入，只接受 `project query` 与 `project task-query` 两个固定只读动作并记录精确参数；不访问真实 Teambition、账号、Cookie、Token 或业务数据。
 - 预留后在同一任务文档下完成一次隔离 MaxCompute 查询与按原作业号续查，保存两份 `RUNNING` / `SUCCESS` JSON 与 Markdown 证据，并生成六份建模草稿；断言核对来源专用任务 ID、原文未进入计划目标或范围、两组成对证据和六份产物哈希。保留原有人工计划入口并通过取消该预留复核普通路径。
 - 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR 的 GitHub Actions 与 Windows `Build packages` 手动派发，macOS 保持暂停。
+- 验证结果：PR head `268f170bd458fc2abfbc0185452c5a526430ac99` 的 Project quality `52698612407` 通过（`changes`、`frontend`、`rust-windows` 成功，macOS 跳过）；仅 Windows 的 Build packages `52698625349` 通过，`windows-data-workbench` 日志确认普通计划入口、来源导入与显式确认、单次查询与续查、同一任务文档两份证据与六份建模产物全部通过，`tui`、`publish-npm`、`publish-prerelease` 按参数跳过。
 
 ## 未发布：Teambition 来源看板任务进入工作台排障计划（任务 56，PR #239 已合入）
 
