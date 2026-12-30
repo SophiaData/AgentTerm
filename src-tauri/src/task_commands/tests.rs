@@ -1,7 +1,7 @@
 use super::{
     ExternalOperationContext, ExternalOperationInput, ExternalReceiptInput,
     ExternalReceiptReconciliationInput, PlanInput, TaskHistoryArtifactState,
-    TaskHistoryEvidenceState, TaskLedgerState,
+    TaskHistoryEvidenceState, TaskHistoryManualDecisionState, TaskLedgerState,
 };
 use crate::projects::ProjectStore;
 use crate::sessions::{SessionInfo, SessionManager};
@@ -9,8 +9,8 @@ use crate::task_dispatch::{ActiveDispatch, validate_controlled_dispatch};
 use crate::task_document::{
     AttemptEvent, AttemptState, AuthorizationRecord, DiagnosticReportInput, Document,
     DocumentStore, EVIDENCE_CHECKER_VERSION, ExternalReceipt, MANUAL_VERIFIED_FAILED,
-    MANUAL_VERIFIED_SUCCEEDED, ProcessIdentity, SessionLink, Step, StopEvidence,
-    TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan, TeamRecord,
+    MANUAL_VERIFIED_SUCCEEDED, ManualDecisionKind, ProcessIdentity, SessionLink, Step,
+    StopEvidence, TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan, TeamRecord,
 };
 use crate::task_ledger::{ActiveTask, Phase, Snapshot};
 use crate::task_relay::{Cli, Plan as RelayPlan, Ticket};
@@ -1172,6 +1172,11 @@ fn history_detail_uses_existing_evidence_checker_and_readonly_preview() {
         detail.artifacts[0].state,
         TaskHistoryArtifactState::Verified
     );
+    assert_eq!(
+        detail.manual_decision_state,
+        TaskHistoryManualDecisionState::NotRecorded
+    );
+    assert!(detail.manual_decisions.is_empty());
     let preview = state
         .history_preview("history-detail", 1, &artifact_id)
         .unwrap();
@@ -1192,6 +1197,236 @@ fn history_detail_uses_existing_evidence_checker_and_readonly_preview() {
     );
     assert_eq!(std::fs::read(&ledger_path).unwrap(), ledger_before);
 }
+
+#[test]
+fn history_manual_completion_stays_readonly_and_marks_invalidated_artifacts() {
+    let (_workdir, state, projects, project) = configured();
+    let created = state
+        .create_task(&projects, input(project.clone()))
+        .unwrap();
+    let task_id = created.ledger.active.unwrap().task_id;
+    let store = state.document_store(&task_id, 1).unwrap();
+    let name = format!("{task_id}-history-report.md");
+    store
+        .write_text_artifact(&name, "交付报告", "人工确认时的报告")
+        .unwrap();
+    let before_release = complete_team_document(&store, 1, Some(exited_process_identity()));
+    let waiting = state
+        .ledger()
+        .unwrap()
+        .set_phase(&state.owner_id, &task_id, 1, 1, Phase::WaitingInput)
+        .unwrap();
+    state
+        .release_completed(&task_id, 1, waiting.revision, before_release.revision)
+        .unwrap();
+    let recorded = store.snapshot().unwrap();
+    let ledger_path = state.path.lock().unwrap().clone().unwrap();
+    let ledger_before = std::fs::read(&ledger_path).unwrap();
+    let document_before = std::fs::read(store.path_for_test()).unwrap();
+
+    let detail = state.history_detail(&task_id, 1).unwrap();
+    assert_eq!(
+        detail.manual_decision_state,
+        TaskHistoryManualDecisionState::ManualCompletionVerified
+    );
+    assert_eq!(detail.manual_decisions.len(), 1);
+    let decision = &detail.manual_decisions[0];
+    assert_eq!(decision.kind, ManualDecisionKind::ManualCompletion);
+    assert_eq!(decision.task_id, task_id);
+    assert_eq!(decision.generation, 1);
+    assert_eq!(decision.project_id, project);
+    assert_eq!(decision.document_revision, before_release.revision);
+    assert_eq!(decision.ledger_revision, waiting.revision);
+    assert_eq!(decision.evidence, before_release.evidence);
+    assert_eq!(decision.artifacts.len(), 1);
+    assert_eq!(decision.artifacts[0].label, "交付报告");
+    assert_eq!(decision.artifacts[0].sha256, recorded.artifacts[0].sha256);
+
+    assert_eq!(std::fs::read(&ledger_path).unwrap(), ledger_before);
+    assert_eq!(
+        std::fs::read(store.path_for_test()).unwrap(),
+        document_before
+    );
+
+    store
+        .record_evidence("manual-history-invalidated", true, true)
+        .unwrap();
+    let document_after_evidence = std::fs::read(store.path_for_test()).unwrap();
+    let evidence_invalidated = state.history_detail(&task_id, 1).unwrap();
+    assert_eq!(
+        evidence_invalidated.manual_decision_state,
+        TaskHistoryManualDecisionState::EvidenceInvalidated
+    );
+    assert_eq!(
+        evidence_invalidated.manual_decisions[0].state,
+        TaskHistoryManualDecisionState::EvidenceInvalidated
+    );
+    assert_eq!(std::fs::read(&ledger_path).unwrap(), ledger_before);
+    assert_eq!(
+        std::fs::read(store.path_for_test()).unwrap(),
+        document_after_evidence
+    );
+
+    let report_path = std::path::PathBuf::from(&recorded.plan.output_dir).join(&name);
+    std::fs::write(report_path, "确认后报告发生变化").unwrap();
+    let invalidated = state.history_detail(&task_id, 1).unwrap();
+    assert_eq!(
+        invalidated.manual_decision_state,
+        TaskHistoryManualDecisionState::ArtifactsInvalidated
+    );
+    assert_eq!(
+        invalidated.manual_decisions[0].state,
+        TaskHistoryManualDecisionState::ArtifactsInvalidated
+    );
+    assert_eq!(std::fs::read(&ledger_path).unwrap(), ledger_before);
+    assert_eq!(
+        std::fs::read(store.path_for_test()).unwrap(),
+        document_after_evidence
+    );
+}
+
+#[test]
+fn history_manual_end_is_not_acceptance_and_has_no_evidence_binding() {
+    let (_workdir, state, projects, project) = configured();
+    let created = state.create_task(&projects, input(project)).unwrap();
+    let task_id = created.ledger.active.unwrap().task_id;
+    let store = state.document_store(&task_id, 1).unwrap();
+    blocked_team_document(&store, 1, AttemptState::Blocked);
+    let waiting = state
+        .ledger()
+        .unwrap()
+        .set_phase(&state.owner_id, &task_id, 1, 1, Phase::WaitingInput)
+        .unwrap();
+    let before = store.snapshot().unwrap();
+    state
+        .manual_end(&task_id, 1, waiting.revision, before.revision)
+        .unwrap();
+
+    let detail = state.history_detail(&task_id, 1).unwrap();
+    assert_eq!(
+        detail.manual_decision_state,
+        TaskHistoryManualDecisionState::ManualEndOnly
+    );
+    assert_eq!(detail.manual_decisions.len(), 1);
+    let decision = &detail.manual_decisions[0];
+    assert_eq!(decision.kind, ManualDecisionKind::ManualEnd);
+    assert_eq!(
+        decision.state,
+        TaskHistoryManualDecisionState::ManualEndOnly
+    );
+    assert!(decision.evidence.is_none());
+    assert!(decision.artifacts.is_empty());
+    assert_eq!(detail.evidence_state, TaskHistoryEvidenceState::NotRecorded);
+}
+
+#[test]
+fn manual_release_retries_reuse_decision_for_old_and_new_document_revisions() {
+    for refreshed in [false, true] {
+        let (_workdir, state, projects, project) = configured();
+        let created = state
+            .create_task(&projects, input(project.clone()))
+            .unwrap();
+        let task_id = created.ledger.active.unwrap().task_id;
+        let store = state.document_store(&task_id, 1).unwrap();
+        complete_team_document(&store, 1, Some(exited_process_identity()));
+        let waiting = state
+            .ledger()
+            .unwrap()
+            .set_phase(&state.owner_id, &task_id, 1, 1, Phase::WaitingInput)
+            .unwrap();
+        let before = store.snapshot().unwrap();
+        state.fail_next_release_append_for_test();
+        let error = state
+            .release_completed(&task_id, 1, waiting.revision, before.revision)
+            .unwrap_err();
+        assert!(error.contains("人工决定已写入任务文档"), "{error}");
+        assert!(error.contains("重试会复用"), "{error}");
+        assert_eq!(state.ledger().unwrap().snapshot().unwrap(), waiting);
+        let written = store.snapshot().unwrap();
+        assert_eq!(written.revision, before.revision + 1);
+        assert_eq!(written.manual_decisions.len(), 1);
+        assert!(store.evidence_valid_for_document(&written));
+
+        let expected_document_revision = if refreshed {
+            written.revision
+        } else {
+            before.revision
+        };
+        let released = state
+            .release_completed(&task_id, 1, waiting.revision, expected_document_revision)
+            .unwrap();
+        assert!(released.ledger.active.is_none());
+        assert_eq!(store.snapshot().unwrap(), written);
+    }
+}
+
+#[test]
+fn release_retries_after_document_lock_contention_without_duplicate_decision() {
+    let (_workdir, state, projects, project) = configured();
+    let created = state
+        .create_task(&projects, input(project.clone()))
+        .unwrap();
+    let task_id = created.ledger.active.unwrap().task_id;
+    let store = state.document_store(&task_id, 1).unwrap();
+    complete_team_document(&store, 1, Some(exited_process_identity()));
+    let waiting = state
+        .ledger()
+        .unwrap()
+        .set_phase(&state.owner_id, &task_id, 1, 1, Phase::WaitingInput)
+        .unwrap();
+    let before = store.snapshot().unwrap();
+    let guard = store.lock_for_release().unwrap();
+    let error = state
+        .release_completed(&task_id, 1, waiting.revision, before.revision)
+        .unwrap_err();
+    assert!(error.contains("任务文档无法锁定"), "{error}");
+    assert_eq!(state.ledger().unwrap().snapshot().unwrap(), waiting);
+    drop(guard);
+    assert_eq!(store.snapshot().unwrap(), before);
+
+    let released = state
+        .release_completed(&task_id, 1, waiting.revision, before.revision)
+        .unwrap();
+    assert!(released.ledger.active.is_none());
+    let recorded = store.snapshot().unwrap();
+    assert_eq!(recorded.manual_decisions.len(), 1);
+}
+
+#[test]
+fn manual_end_retries_after_ledger_lock_contention_without_decision() {
+    let (_workdir, state, projects, project) = configured();
+    let created = state.create_task(&projects, input(project)).unwrap();
+    let task_id = created.ledger.active.unwrap().task_id;
+    let store = state.document_store(&task_id, 1).unwrap();
+    blocked_team_document(&store, 1, AttemptState::Blocked);
+    let waiting = state
+        .ledger()
+        .unwrap()
+        .set_phase(&state.owner_id, &task_id, 1, 1, Phase::WaitingInput)
+        .unwrap();
+    let before = store.snapshot().unwrap();
+    let ledger_path = state.path.lock().unwrap().clone().unwrap();
+    let ledger_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(ledger_path)
+        .unwrap();
+    ledger_file.try_lock().unwrap();
+    let error = state
+        .manual_end(&task_id, 1, waiting.revision, before.revision)
+        .unwrap_err();
+    assert!(error.contains("账本正在被另一操作占用"), "{error}");
+    assert_eq!(store.snapshot().unwrap(), before);
+    drop(ledger_file);
+    assert_eq!(state.ledger().unwrap().snapshot().unwrap(), waiting);
+
+    let ended = state
+        .manual_end(&task_id, 1, waiting.revision, before.revision)
+        .unwrap();
+    assert!(ended.ledger.active.is_none());
+    assert_eq!(store.snapshot().unwrap().manual_decisions.len(), 1);
+}
+
 #[test]
 fn external_turn_send_requires_a_free_dispatch_slot() {
     let (_workdir, state, projects, project) = configured();
@@ -2323,6 +2558,7 @@ fn controlled_dispatch_fixture(link: Option<SessionLink>) -> (Snapshot, Document
             readonly_query_evidence: Vec::new(),
             readonly_query_refresh_checks: Vec::new(),
             diagnostic_reports: Vec::new(),
+            manual_decisions: Vec::new(),
         },
         SessionInfo {
             id: "session-controlled".into(),
@@ -2663,7 +2899,7 @@ fn legacy_team_pass_with_added_diagnostics_requires_review_but_can_be_ended_manu
 }
 
 #[test]
-fn release_completed_accepts_valid_team_evidence_and_preserves_document() {
+fn release_completed_accepts_valid_team_evidence_and_records_manual_decision() {
     let (_workdir, state, projects, project) = configured();
     let created = state.create_task(&projects, input(project)).unwrap();
     let task_id = created.ledger.active.unwrap().task_id;
@@ -2699,7 +2935,19 @@ fn release_completed_accepts_valid_team_evidence_and_preserves_document() {
         .release_completed(&task_id, 1, waiting.revision, before_document.revision)
         .unwrap();
     assert!(released.ledger.active.is_none());
-    assert_eq!(store.snapshot().unwrap(), before_document);
+    let recorded = store.snapshot().unwrap();
+    assert_eq!(recorded.revision, before_document.revision + 1);
+    assert_eq!(recorded.evidence, before_document.evidence);
+    assert_eq!(recorded.events, before_document.events);
+    assert_eq!(recorded.artifacts, before_document.artifacts);
+    assert_eq!(recorded.manual_decisions.len(), 1);
+    let decision = &recorded.manual_decisions[0];
+    assert_eq!(decision.kind, ManualDecisionKind::ManualCompletion);
+    assert_eq!(decision.document_revision, before_document.revision);
+    assert_eq!(decision.ledger_revision, waiting.revision);
+    assert_eq!(decision.evidence, before_document.evidence);
+    assert!(decision.artifact_binding_matches(&recorded));
+    assert!(store.evidence_valid_for_document(&recorded));
 }
 
 #[test]
@@ -2726,7 +2974,16 @@ fn release_completed_accepts_valid_legacy_two_role_evidence() {
         .release_completed(&task_id, 1, waiting.revision, before_document.revision)
         .unwrap();
     assert!(released.ledger.active.is_none());
-    assert_eq!(store.snapshot().unwrap(), before_document);
+    let recorded = store.snapshot().unwrap();
+    assert_eq!(recorded.revision, before_document.revision + 1);
+    assert_eq!(recorded.evidence, before_document.evidence);
+    assert_eq!(recorded.manual_decisions.len(), 1);
+    let decision = &recorded.manual_decisions[0];
+    assert_eq!(decision.kind, ManualDecisionKind::ManualCompletion);
+    assert_eq!(decision.document_revision, before_document.revision);
+    assert_eq!(decision.ledger_revision, waiting.revision);
+    assert_eq!(decision.evidence, before_document.evidence);
+    assert!(store.evidence_valid_for_document(&recorded));
 }
 
 #[test]
@@ -2747,7 +3004,17 @@ fn manual_end_accepts_blocked_and_failed_waiting_tasks_without_evidence() {
             .manual_end(&task_id, 1, waiting.revision, before_document.revision)
             .unwrap();
         assert!(ended.ledger.active.is_none());
-        assert_eq!(store.snapshot().unwrap(), before_document);
+        let recorded = store.snapshot().unwrap();
+        assert_eq!(recorded.revision, before_document.revision + 1);
+        assert_eq!(recorded.events, before_document.events);
+        assert_eq!(recorded.artifacts, before_document.artifacts);
+        assert_eq!(recorded.manual_decisions.len(), 1);
+        let decision = &recorded.manual_decisions[0];
+        assert_eq!(decision.kind, ManualDecisionKind::ManualEnd);
+        assert_eq!(decision.document_revision, before_document.revision);
+        assert_eq!(decision.ledger_revision, waiting.revision);
+        assert!(decision.evidence.is_none());
+        assert!(decision.artifact_binding.is_none());
     }
 }
 
@@ -2782,7 +3049,21 @@ fn manual_end_accepts_recovered_reserved_task_without_evidence() {
         .manual_end(&task_id, 1, view.ledger.revision, document.revision)
         .unwrap();
     assert!(ended.ledger.active.is_none());
-    assert_eq!(store.snapshot().unwrap(), document);
+    let recorded = store.snapshot().unwrap();
+    assert_eq!(recorded.revision, document.revision + 1);
+    assert_eq!(recorded.manual_decisions.len(), 1);
+    assert_eq!(
+        recorded.manual_decisions[0].kind,
+        ManualDecisionKind::ManualEnd
+    );
+    assert_eq!(
+        recorded.manual_decisions[0].document_revision,
+        document.revision
+    );
+    assert_eq!(
+        recorded.manual_decisions[0].ledger_revision,
+        view.ledger.revision
+    );
 }
 
 #[test]
@@ -3809,7 +4090,21 @@ fn recovered_reserved_second_restart_keeps_resume_and_manual_end_available() {
             assert_eq!(resumed.ledger.revision, revision + 1);
             assert!(!resumed.ledger.active.unwrap().recovery_required);
         }
-        assert_eq!(store.snapshot().unwrap(), document);
+        let after = store.snapshot().unwrap();
+        if manual {
+            assert_eq!(after.revision, document.revision + 1);
+            assert_eq!(after.manual_decisions.len(), 1);
+            assert_eq!(
+                after.manual_decisions[0].kind,
+                ManualDecisionKind::ManualEnd
+            );
+            assert_eq!(
+                after.manual_decisions[0].document_revision,
+                document.revision
+            );
+        } else {
+            assert_eq!(after, document);
+        }
     }
 }
 

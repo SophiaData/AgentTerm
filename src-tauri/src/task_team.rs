@@ -1353,6 +1353,7 @@ mod tests {
             readonly_query_evidence: Vec::new(),
             readonly_query_refresh_checks: Vec::new(),
             diagnostic_reports: Vec::new(),
+            manual_decisions: Vec::new(),
         }
     }
 

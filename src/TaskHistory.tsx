@@ -6,6 +6,7 @@ import {
   historyEvidenceLabels,
   historyItemKey,
   historyLatestStateLabel,
+  historyManualDecisionLabels,
   isCurrentHistoryItem,
   requestOrder,
   type CurrentHistoryIdentity,
@@ -220,6 +221,8 @@ export default function TaskHistory({
       )
     : [];
   const artifacts = detailDocument?.artifacts ?? [];
+  const manualDecisions = detail?.manualDecisions ?? [];
+  const manualDecisionState = detail?.manualDecisionState ?? "notRecorded";
   const unreadableOnlyPage =
     loaded && items.length === 0 && unreadableCount > 0;
   const unreadableOnlyMessage = nextCursor
@@ -475,6 +478,120 @@ export default function TaskHistory({
                       </p>
                     </section>
                   ) : null}
+                  <section
+                    className="task-section"
+                    aria-labelledby="history-manual-decisions-title"
+                  >
+                    <div className="section-heading">
+                      <h3 id="history-manual-decisions-title">人工决定</h3>
+                      <span className="badge">
+                        {historyManualDecisionLabels[manualDecisionState] ??
+                          "无人工记录"}
+                      </span>
+                    </div>
+                    <p className="tool-detail">
+                      仅展示本地人工决定及其当时绑定；不代表任务占用已释放，也不代表
+                      Teambition 等外部状态。
+                    </p>
+                    {manualDecisions.length === 0 ? (
+                      <p className="tool-detail">
+                        任务文档未记录人工决定；不根据证据、事件或产物推断完成或取消。
+                      </p>
+                    ) : (
+                      <ol className="history-events">
+                        {manualDecisions.map((decision) => (
+                          <li key={decision.decisionId}>
+                            <div className="history-event-heading">
+                              <span className="badge">
+                                {decision.kind === "manualCompletion"
+                                  ? "人工确认完成"
+                                  : "人工结束"}
+                              </span>
+                              <span className="badge">
+                                {historyManualDecisionLabels[decision.state] ??
+                                  "状态待核实"}
+                              </span>
+                              <small>
+                                {formatTimestamp(decision.decidedAtMs)}
+                              </small>
+                            </div>
+                            <p>
+                              任务 {decision.taskId} · 第 {decision.generation}{" "}
+                              代
+                            </p>
+                            <p className="task-path">
+                              {displayPath(decision.projectId)}
+                            </p>
+                            <small>
+                              {`文档 r${decision.documentRevision} · 账本 r${decision.ledgerRevision} · 决定 ${decision.decisionId}`}
+                            </small>
+                            {decision.kind === "manualCompletion" ? (
+                              <>
+                                {decision.evidence ? (
+                                  <dl className="task-facts">
+                                    <dt>绑定检查器</dt>
+                                    <dd>{decision.evidence.checkerVersion}</dd>
+                                    <dt>证据生成时间</dt>
+                                    <dd>
+                                      {formatTimestamp(
+                                        decision.evidence.generatedAtMs,
+                                      )}
+                                    </dd>
+                                    <dt>计划摘要</dt>
+                                    <dd className="task-id">
+                                      {decision.evidence.planSha256}
+                                    </dd>
+                                    <dt>事件摘要</dt>
+                                    <dd className="task-id">
+                                      {decision.evidence.attemptSha256}
+                                    </dd>
+                                    <dt>产物摘要</dt>
+                                    <dd className="task-id">
+                                      {decision.evidence.artifactSha256}
+                                    </dd>
+                                  </dl>
+                                ) : (
+                                  <p className="tool-detail">
+                                    该决定没有可回看的证据快照。
+                                  </p>
+                                )}
+                                {decision.artifacts.length === 0 ? (
+                                  <p className="tool-detail">
+                                    确认完成时未登记产物版本。
+                                  </p>
+                                ) : (
+                                  <ul className="task-artifacts">
+                                    {decision.artifacts.map((artifact) => (
+                                      <li key={artifact.artifactId}>
+                                        <div className="artifact-topline">
+                                          <div>
+                                            <strong>{artifact.label}</strong>
+                                            <span className="badge">
+                                              v{artifact.version}
+                                            </span>
+                                          </div>
+                                        </div>
+                                        <p className="task-path">
+                                          {artifact.relativePath}
+                                        </p>
+                                        <p className="task-id">
+                                          {artifact.sha256}
+                                        </p>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                )}
+                              </>
+                            ) : (
+                              <p className="tool-detail">
+                                仅记录本地人工结束，不代表验收通过；未绑定通过证据。
+                              </p>
+                            )}
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </section>
                   <section
                     className="task-section"
                     aria-labelledby="history-events-title"
