@@ -1465,7 +1465,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_jsonl_accepts_complete_turn_and_rejects_incomplete_or_out_of_order_events() {
+    fn codex_jsonl_accepts_complete_turn_and_rejects_incomplete_malformed_or_out_of_order_events() {
         let report = report("agent-1", "3:9:3", "ready", "回报").to_string();
         let valid = codex_envelope(&report, "codex-session");
         let parsed = parse(Cli::Codex, &valid, &ticket(), "agent-1", "3:9:3").unwrap();
@@ -1474,6 +1474,14 @@ mod tests {
 
         let lines: Vec<&str> = std::str::from_utf8(&valid).unwrap().lines().collect();
         assert_eq!(lines.len(), 4);
+        let mut half_line = lines[..3].to_vec();
+        half_line.push(&lines[3][..lines[3].len() - 1]);
+        half_line.push(lines[3]);
+        let half_line = half_line.join("\n");
+        let mut invalid_json = lines[..3].to_vec();
+        invalid_json.push("{");
+        invalid_json.push(lines[3]);
+        let invalid_json = invalid_json.join("\n");
         let invalid = [
             lines[..3].join("\n"),
             lines[..1]
@@ -1482,6 +1490,8 @@ mod tests {
                 .copied()
                 .collect::<Vec<_>>()
                 .join("\n"),
+            half_line,
+            invalid_json,
             format!(
                 "{}\n{{\"type\":\"turn.started\"}}",
                 std::str::from_utf8(&valid).unwrap()

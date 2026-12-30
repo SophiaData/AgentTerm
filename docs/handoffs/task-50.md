@@ -11,7 +11,7 @@
 ## 验收边界
 
 1. 自动拆解、补充回复、恢复后继续和团队接力接受已关联、同项目且仍运行的 Claude Code 或 Codex 会话；`codex` 与旧别名 `codex-cli` 均解析为 Codex。Agy、会话不匹配、跨项目、旧 revision、旧式派发冲突和其他既有受控边界继续拒绝。
-2. 团队接力使用已校验的 CLI 选择，不再固定 Claude Code；Codex 回报复用 JSONL 完整轮次校验，线程启动、轮次开始、完成事件和顺序异常均进入未核实。
+2. 团队接力使用已校验的 CLI 选择，不再固定 Claude Code；Codex 回报复用 JSONL 完整轮次校验，半行事件、非法 JSON、线程启动/轮次开始/完成事件缺失或顺序异常均进入未核实。
 3. 团队每个角色使用全新只读会话，参数保持只读沙箱、关闭 Web 搜索、禁用子代理、JSON 输出并从标准输入读取提示。原始会话标识只以 SHA-256 哈希留档，不写入任务记录。
 4. 前端按所选 CLI 显示费用与任务说明；等待补充、恢复后继续和自动拆解使用同一会话绑定门禁。最终审查只进入等待人工处理，不把回报或审查当成审批通过或任务完成。
 5. 回归只使用隔离假 CLI，不调用真实 CLI、真实账号、Cookie、Token、线上模型或远程服务。
@@ -21,3 +21,4 @@
 - 已完成：源码、回归与 README、CHANGELOG、任务台账、测试记录和本交接。
 - 验证：源码提交 `26221f1` 的 [Project quality 52648893589](https://github.com/SophiaData/AgentTerm/actions/runs/52648893589) 中 `changes`、`frontend`、`rust-windows` 全部启用项成功，macOS 按配置跳过；本机未运行测试、构建、lint、格式、检查、安装或打包。
 - 下一步：等待主会话只读复审与合并；当前切片不自动合并，macOS 继续暂停。
+- 复审补齐：同步权威架构与 PRD 的 Claude Code/Codex 团队流程边界，并在 `task_team.rs` 增加半行与非法 JSON 事件回归；最新文档和测试提交等待本 PR GitHub Actions 验证。
