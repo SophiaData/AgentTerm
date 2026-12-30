@@ -172,3 +172,5 @@ macOS 测试保持暂停。
 <!-- 任务 63 保持独立编号。 -->
 
 63. **移动审批真实页面入口失效处理与防重放（独立 PR 进行中）**。浏览器移动页只从配对链接片段读取 HTTPS origin 与凭据，严格校验 `mobile/status`、`acp/permissionList` 和 `acp/permissionRespond` 的 JSON-RPC 结构，同时含 `result` 与 `error` 的信封按畸形响应处理，使审批保持结果待核实而非明确拒绝；HTTP 401、`PAIRING_REQUIRED` 或 `paired=false` 显示配对不可用并提示在桌面重新生成链接，不断言唯一原因。任何错误都清空旧选项并停止自动请求，只保留手动核对或新链接；允许/拒绝各提交一次并携带原始非零 `expectedRevision`，发送后失联、畸形响应或刷新失败显示结果待核实且不自动重发。成功仅在 `Approval` 回执匹配请求、会话、选项与非零 revision 且列表刷新后提示“审批已提交”，不声称业务动作完成；回执 revision 由后端生成，只要求正整数，不与请求 `expectedRevision` 强比相等。界面和日志不泄露令牌、链接或原始错误，Tauri 保留 `daemon_rpc` 正常路径，不增加远程管理能力。见[任务 63 交接](handoffs/task-63.md)。
+
+64. **移动审批真实浏览器交互验收（独立 PR 进行中）**。在现有 Windows `Project quality` 的真实 `agenttermd` HTTPS 与打包移动页面上，使用 `RUNNER_TEMP` 中独立安装的 `playwright@1.66.1` 无头 Chromium 和 `390×844` 移动视口做 DOM 交互验收。覆盖待处理列表呈现、允许同步双击只提交一次、拒绝 `optionId: null`、原始 `expectedRevision` 与真实后端请求/回执/列表/状态一致；桌面撤销配对后旧选项失效并停止自动请求，手动核对只刷新且不提交；用 `route.fetch()` 后中断浏览器响应的方式核对“结果待核实”且不自动重发。管理员令牌经 stdin 传入，页面与错误输出不包含令牌、配对链接或 `Bearer` 授权头，不访问真实凭据、设备或生产数据；默认 HTTPS 与 `--bundled` 检查保持。见[任务 64 交接](handoffs/task-64.md)。

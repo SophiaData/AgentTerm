@@ -145,10 +145,18 @@ jobs:
 
       - name: Verify HTTPS pairing, approval and remote workflow
         shell: bash
-        timeout-minutes: 6
+        timeout-minutes: 10
         run: |
+          set -euo pipefail
           cargo build --locked -p agenttermd --bin agenttermd
-          python scripts/check-mobile-https.py target/debug/agenttermd.exe dist
+          probe=$(mktemp -d "$RUNNER_TEMP/agentterm-mobile-browser.XXXXXX")
+          npm install --prefix "$probe" --no-audit --no-fund --save-exact playwright@1.66.1
+          node "$probe/node_modules/playwright/cli.js" install chromium
+          browser_probe="$probe"
+          if command -v cygpath >/dev/null 2>&1; then
+            browser_probe="$(cygpath -w "$probe")"
+          fi
+          python scripts/check-mobile-https.py target/debug/agenttermd.exe dist --browser "$browser_probe"
 
       - name: Upload frontend for interaction acceptance
         # actions/upload-artifact v4
