@@ -745,7 +745,7 @@ fn collect_query_blockers(
             });
             if !superseded {
                 blockers.insert(query_issue_blocker(
-                    "存在来源未核实的",
+                    "来源尚未核实的",
                     unverified_success
                         .evidence
                         .job_code
@@ -2666,7 +2666,7 @@ mod tests {
         document = next;
         let unrelated_id = document.readonly_query_evidence[1].artifact_id.clone();
         let partial_input = DiagnosticReportInput {
-            evidence_artifact_ids: vec![unrelated_id],
+            evidence_artifact_ids: vec![unrelated_id.clone()],
             conclusion: "仅完成另一范围的查询".into(),
             limitations: Vec::new(),
             pending_items: Vec::new(),
@@ -2707,7 +2707,7 @@ mod tests {
             .artifact_id
             .clone();
         let replacement_input = DiagnosticReportInput {
-            evidence_artifact_ids: vec![retried_id],
+            evidence_artifact_ids: vec![retried_id, unrelated_id],
             conclusion: "失败查询已按同范围同 SQL 重跑成功".into(),
             limitations: Vec::new(),
             pending_items: Vec::new(),
@@ -3117,7 +3117,12 @@ mod tests {
                 Some(&running_id),
             )
             .unwrap();
-        let completed_id = next.readonly_query_evidence[2].artifact_id.clone();
+        let completed_id = next
+            .readonly_query_evidence
+            .last()
+            .unwrap()
+            .artifact_id
+            .clone();
         let complete = DiagnosticReportInput {
             evidence_artifact_ids: vec![completed_id, other_id],
             conclusion: "原作业已按作业号取得终态".into(),

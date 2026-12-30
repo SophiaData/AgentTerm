@@ -95,7 +95,7 @@ fn configured() -> (WorkbenchFixture, TaskLedgerState, ProjectStore, String) {
     state.configure(directory.join("ledger.log")).unwrap();
     state.ledger().unwrap().initialize().unwrap();
     let projects = ProjectStore::default();
-    let project = projects.add(&root.to_string_lossy()).unwrap();
+    let project = projects.add(&directory.to_string_lossy()).unwrap();
     (WorkbenchFixture(directory), state, projects, project.id)
 }
 
