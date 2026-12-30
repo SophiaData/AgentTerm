@@ -289,9 +289,7 @@ impl BackgroundPtyService {
                 Ok(sessions) => sessions,
                 Err(_) => {
                     session.force_shutdown();
-                    return Err(BackgroundPtyError::internal(
-                        "后台 PTY 会话表暂时不可用",
-                    ));
+                    return Err(BackgroundPtyError::internal("后台 PTY 会话表暂时不可用"));
                 }
             };
             if sessions.contains_key(&session_id) {
@@ -311,7 +309,7 @@ impl BackgroundPtyService {
                             "SESSION_EXISTS",
                             "后台 PTY 会话标识已存在",
                         )),
-                    }
+                    },
                 }
             }
         };
@@ -498,7 +496,10 @@ impl BackgroundPtyService {
         self.session_view(&session)
     }
 
-    pub fn block_input(&self, session_id: &str) -> Result<BackgroundPtySession, BackgroundPtyError> {
+    pub fn block_input(
+        &self,
+        session_id: &str,
+    ) -> Result<BackgroundPtySession, BackgroundPtyError> {
         let session = self.session(session_id)?;
         session.writer.block();
         self.session_view(&session)
@@ -1075,9 +1076,7 @@ fn spawn_watcher(session: &Arc<ManagedPtySession>) -> Result<(), BackgroundPtyEr
                         let Ok(mut state) = session.state.lock() else {
                             break;
                         };
-                        if state.status == BackgroundPtyState::Running
-                            && !state.stop_in_progress
-                        {
+                        if state.status == BackgroundPtyState::Running && !state.stop_in_progress {
                             state.status = BackgroundPtyState::Exited;
                             state.exit_code = Some(exit_code);
                             state.exit_reason = Some("exited".into());
@@ -1983,10 +1982,19 @@ mod tests {
         assert!(blocked.input_blocked);
         assert!(service.list().unwrap()[0].input_blocked);
         assert_eq!(
-            service.input("pty-blocked", "after-block").unwrap_err().code,
+            service
+                .input("pty-blocked", "after-block")
+                .unwrap_err()
+                .code,
             "INPUT_BLOCKED"
         );
-        assert!(service.snapshot("pty-blocked").unwrap().session.input_blocked);
+        assert!(
+            service
+                .snapshot("pty-blocked")
+                .unwrap()
+                .session
+                .input_blocked
+        );
         assert!(service.block_input("pty-blocked").unwrap().input_blocked);
     }
 
@@ -2032,10 +2040,7 @@ mod tests {
             "NOT_FOUND"
         );
         assert_eq!(service.sessions.lock().unwrap().len(), MAX_SESSIONS - 1);
-        assert_eq!(
-            service.forget("pty-exited").unwrap_err().code,
-            "NOT_FOUND"
-        );
+        assert_eq!(service.forget("pty-exited").unwrap_err().code, "NOT_FOUND");
 
         let program = std::env::current_exe()
             .unwrap()
@@ -2148,11 +2153,9 @@ mod tests {
                 let start_offset = event.params["startOffset"].as_u64().unwrap();
                 let end_offset = event.params["endOffset"].as_u64().unwrap();
                 assert_eq!(start_offset, next_offset);
-                let bytes = base64::Engine::decode(
-                    &BASE64,
-                    event.params["outputBase64"].as_str().unwrap(),
-                )
-                .unwrap();
+                let bytes =
+                    base64::Engine::decode(&BASE64, event.params["outputBase64"].as_str().unwrap())
+                        .unwrap();
                 assert_eq!(bytes.len() as u64, end_offset - start_offset);
                 assert!(bytes.len() <= MAX_STREAM_CHUNK_BYTES);
                 largest_event_bytes = largest_event_bytes.max(bytes.len());
@@ -2167,14 +2170,7 @@ mod tests {
         assert_eq!(next_offset, payload.len() as u64);
         assert!(largest_event_bytes <= MAX_STREAM_CHUNK_BYTES);
         assert!(!stream.overflowed.load(Ordering::SeqCst));
-        assert!(
-            session
-                .output
-                .lock()
-                .unwrap()
-                .replay_start_offset()
-                > 0
-        );
+        assert!(session.output.lock().unwrap().replay_start_offset() > 0);
         assert!(matches!(
             stream.receiver.try_recv(),
             Err(mpsc::TryRecvError::Empty)
@@ -2191,10 +2187,7 @@ mod tests {
             .unwrap()
             .insert("pty-overflow".into(), Arc::clone(&session));
         let stream = service.subscribe("pty-overflow", Some(0)).unwrap();
-        let payload = vec![
-            b'x';
-            (MAX_SUBSCRIBER_QUEUE_EVENTS + 1) * MAX_STREAM_CHUNK_BYTES
-        ];
+        let payload = vec![b'x'; (MAX_SUBSCRIBER_QUEUE_EVENTS + 1) * MAX_STREAM_CHUNK_BYTES];
         session
             .output
             .lock()
@@ -2215,10 +2208,7 @@ mod tests {
             .subscribe("pty-overflow", Some(payload.len() as u64))
             .unwrap();
         assert!(!replacement.response.reset_required);
-        assert_eq!(
-            replacement.response.output_end_offset,
-            payload.len() as u64
-        );
+        assert_eq!(replacement.response.output_end_offset, payload.len() as u64);
     }
 
     #[test]

@@ -1981,11 +1981,7 @@ fn background_pty_client_ids_block_input_forget_and_ordered_streaming() {
 
     let mut terminal_queries_answered = [false; 3];
     wait_until("PTY stream fixture ready", WAIT_TIMEOUT, || {
-        answer_pty_terminal_queries(
-            &client,
-            explicit_id,
-            &mut terminal_queries_answered,
-        );
+        answer_pty_terminal_queries(&client, explicit_id, &mut terminal_queries_answered);
         let snapshot = client.ok(
             protocol::BACKGROUND_PTY_SNAPSHOT,
             json!({"sessionId": explicit_id}),
@@ -2082,14 +2078,9 @@ fn background_pty_client_ids_block_input_forget_and_ordered_streaming() {
     let mut saw_burst_done = false;
     while !saw_burst_done {
         let message = read_ws_message(&mut ws, "PTY burst output event");
-        if message.get("method").and_then(Value::as_str) == Some(protocol::BACKGROUND_PTY_OUTPUT)
-        {
-            let bytes = decode_pty_output_event(
-                &message,
-                explicit_id,
-                &subscription_id,
-                &mut next_offset,
-            );
+        if message.get("method").and_then(Value::as_str) == Some(protocol::BACKGROUND_PTY_OUTPUT) {
+            let bytes =
+                decode_pty_output_event(&message, explicit_id, &subscription_id, &mut next_offset);
             answer_pty_terminal_queries_in_bytes(
                 &client,
                 explicit_id,

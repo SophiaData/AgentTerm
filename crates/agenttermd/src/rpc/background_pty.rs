@@ -242,7 +242,11 @@ pub(super) fn handle(
         protocol::BACKGROUND_PTY_SUBSCRIBE | protocol::BACKGROUND_PTY_UNSUBSCRIBE
     ) {
         let streams = streams.ok_or_else(|| {
-            protocol::error("INVALID_REQUEST", format!("{method} 仅支持 WebSocket"), false)
+            protocol::error(
+                "INVALID_REQUEST",
+                format!("{method} 仅支持 WebSocket"),
+                false,
+            )
         })?;
         return streams.handle(method, params, service);
     }
