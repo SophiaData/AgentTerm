@@ -14,9 +14,67 @@ import urllib.error
 import urllib.request
 
 
+def redact_browser_output(detail, admin_token):
+    text = detail.replace(admin_token, "[redacted]")
+    text = re.sub(
+        r"https?://[^\s\"'`]+[?&]mobile=1#[^\s\"'`]*",
+        "[redacted-pairing-link]",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r"#endpoint=[^\s\"'`]*",
+        "#[redacted-pairing-link]",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r"Bearer\s+[^\s\"'`]+",
+        "Bearer [redacted]",
+        text,
+        flags=re.IGNORECASE,
+    )
+    return re.sub(
+        r"([?&#]token=)[^&\s\"'`]+",
+        r"\1[redacted]",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+
+def run_browser_acceptance(admin_endpoint, admin_token, probe):
+    script = Path(__file__).with_name("check-mobile-browser.mjs")
+    configuration = json.dumps({
+        "adminEndpoint": admin_endpoint,
+        "adminToken": admin_token,
+    })
+    result = subprocess.run(
+        ["node", str(script), str(probe)],
+        input=configuration,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=180,
+        check=False,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        detail = redact_browser_output(detail, admin_token)
+        raise AssertionError(
+            "mobile browser acceptance failed: " + detail[-2000:]
+        )
+    print(result.stdout.strip())
+
+
 def main():
     binary = Path(sys.argv[1]).resolve(strict=True)
     assets = Path(sys.argv[2]).resolve(strict=True)
+    options = sys.argv[3:]
+    browser_probe = None
+    if "--browser" in options:
+        position = options.index("--browser")
+        if position + 1 >= len(options):
+            raise SystemExit("--browser requires a Playwright probe directory")
+        browser_probe = Path(options[position + 1]).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="agentterm-mobile-") as directory:
         root = Path(directory)
         ca_certificate = root / "ca-cert.pem"
@@ -97,7 +155,7 @@ def main():
             "AGENTTERM_REMOTE_KEY": str(private_key),
             "AGENTTERM_REMOTE_CA": str(ca_certificate),
         })
-        if "--bundled" in sys.argv[3:]:
+        if "--bundled" in options:
             environment.pop("AGENTTERM_MOBILE_ASSETS", None)
         else:
             environment["AGENTTERM_MOBILE_ASSETS"] = str(assets)
@@ -300,6 +358,8 @@ def main():
             status, _ = rpc(secure_endpoint, pair, "mobile/status", tls=context)
             assert status == 401
             print("Mobile HTTPS: verified TLS, bundled page, scoped approval, receipt and revocation")
+            if browser_probe is not None:
+                run_browser_acceptance(local_endpoint, admin, browser_probe)
         finally:
             if controller is not None and controller.poll() is None:
                 try:
