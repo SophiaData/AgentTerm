@@ -15,7 +15,9 @@ Windows 首次运行时可能出现 SmartScreen 提示。
 [PR #248](https://github.com/SophiaData/AgentTerm/pull/248) 合入 `main`（merge `cb1ee5d2bfeb340b0e2f440695c49f4440aad904`，主线
 [Project quality 52758745392](https://github.com/SophiaData/AgentTerm/actions/runs/52758745392) 通过）；任务 66 的手动会话草稿交接已通过
 [PR #249](https://github.com/SophiaData/AgentTerm/pull/249) 合入 `main`（merge `73c39eb8ce7e796d332d04c868502f849670cffd`，主线
-[Project quality 52762415400](https://github.com/SophiaData/AgentTerm/actions/runs/52762415400) 通过）。macOS 验证按当前项目安排暂停。
+[Project quality 52762415400](https://github.com/SophiaData/AgentTerm/actions/runs/52762415400) 通过）；任务 62 的 Windows 安装态
+Claude Code 与 Codex 自动团队验收已通过 [PR #246](https://github.com/SophiaData/AgentTerm/pull/246) 合入 `main`（最终 head `002afa0a214058feefccd4a3d4e834b91030ce3c`，merge `4e05ab7cbfcf5cff54850605b5bcef8e357c2131`，Project quality `52795011976` 与仅 Windows 完整 Build packages `52795071996` 通过）。
+macOS 验证按当前项目安排暂停。
 
 [下载最新测试版](https://github.com/SophiaData/AgentTerm/releases) ·
 [查看当前开发状态](docs/tasks.md) ·
@@ -79,7 +81,7 @@ Windows 安装版会在手动 CLI 异常退出后保留「结果待核实」记�
 
 Windows NSIS 安装态数据任务验收已覆盖 Teambition 来源导入、选择本地项目与来源任务、显式确认预留、一次 MaxCompute 只读查询与续查、六份本地建模草稿的完整路径。来源通过临时 `PATH` 中的合成 `teambition-cli.exe` 提供，原生 UIA 核对来源身份与原文不进入本地范围，并确认人工勾选前不会写入预留；查询使用隔离的本地网关。该验收不访问真实 Teambition、账号、凭据或业务数据。
 
-Windows NSIS 安装态自动团队验收还会在隔离回环模型下分别启动官方 Claude Code 2.1.358 与 Codex 0.180.0 会话。任务先生成包含待核实事项的排障报告，回环 CLI 在最终审查时故意误报 `pass`，后端仍按诊断材料门禁记录为可重试 `blocked`；经正常入口生成待核实为空的新报告并提交回复后，只重试 `team-reviewer`，通过后任务继续保持 `waitingInput` 占用。人工确认完成后，任务历史显示人工确认完成、人工已确认本地验收和证据已核验，并保留当时绑定的证据与完整产物前缀摘要。该验收只使用合成 Teambition 来源、回环模型、隔离本地网关和临时目录，不访问真实账号、凭据或业务数据，也不包含 macOS 真机验收。
+Windows NSIS 安装态自动团队验收还会在隔离回环模型下分别启动官方 Claude Code 2.1.358 与 Codex 0.180.0 会话。任务先生成包含待核实事项的排障报告，回环 CLI 在最终审查时故意误报 `pass`，后端仍按诊断材料门禁记录为可重试 `blocked`；经正常入口生成待核实为空的新报告并提交回复后，只重试 `team-reviewer`，通过后任务继续保持 `waitingInput` 占用。人工确认完成后，任务历史显示人工确认完成、人工已确认本地验收和证据已核验，并保留当时绑定的证据与完整产物前缀摘要。最终 head `002afa0a214058feefccd4a3d4e834b91030ce3c` 的 Project quality `52795011976` 与仅 Windows 的完整 Build packages `52795071996` 均通过，并已随 [PR #246](https://github.com/SophiaData/AgentTerm/pull/246) 合入 `main`（`4e05ab7cbfcf5cff54850605b5bcef8e357c2131`）。该验收只使用合成 Teambition 来源、回环模型、隔离本地网关和临时目录，不访问真实账号、凭据或业务数据，也不包含 macOS 真机验收。
 
 ## 安装
 

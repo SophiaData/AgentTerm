@@ -1,5 +1,16 @@
 # Testing policy
 
+## 2026-12-30 · Windows 安装态自动团队与可回看证据验收（任务 62，PR #246 已合入）
+
+- 复用 `windows-data-workbench` 与仅 Windows 的 `Build packages`，在 GitHub hosted Windows runner 临时安装并校验官方 Claude Code 2.1.358 与 Codex 0.180.0；不新增打包作业、不发布 npm、不恢复 macOS。
+- 对两款官方 CLI 分别执行安装态 UIA 流程：保留普通计划、Teambition 来源、查询续查、建模、首份含两条待核实事项的排障报告；关联当前会话后触发自动拆解并派发，隔离回环 fixture 按真实 `materials` / `response_contract` 协议回报，在首轮 `backendGate.canPass=false` 时故意返回 `pass`，等待后端强制显示“后端诊断材料门禁未通过”。
+- 阻塞态通过任务卡正常入口生成待核实为空的新报告并提交回复，验证只出现 `planner → agent-1 → team-reviewer → team-reviewer` 四次团队 CLI 调用；首轮 `pendingCount=2`、`canPass=false`、`latestReportIndex=0`，重试轮 `pendingCount=0`、`blockerCount=0`、`latestReportIndex=1`、`historyCount=1`、`qaCount=1`、新派发 ID。
+- 退出后只读解析任务文档与账本：两份固定 `pendingReview` 报告和十二份产物真实哈希一致，新报告完整替代旧待核实事项；事件链为 planner/agent 回报、首轮 reviewer 被后端写成 `blocked`、只重试 reviewer 后回报 `pass`；四个会话哈希互不相同，两次 reviewer 输入摘要不同，最终证据为 `team-evidence-v1`，流程结束仍为 `waitingInput`。
+- 人工确认后核对账本最后一条为 idle 且仅释放一次，人工完成决定绑定精确任务/代次/项目、文档 revision、等待账本 revision、当前证据、完整产物 ID 序列与 `serde_json::to_vec` 等价格式摘要，并重新计算 `decisionId`；历史界面显示人工决定、人工确认完成、人工已确认本地验收与证据已核验。测试仅使用合成数据与本地回环服务，不访问真实账号、凭据、线上模型或业务数据。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证由独立 PR 的 Project quality 与仅 Windows `Build packages` 完成，macOS 保持暂停。
+- Windows 数据工作台的“自动拆解并派发”关键按钮须等待布局稳定后以真实坐标单击一次；实测 UIA `InvokePattern` 可能返回成功却未触发 WebView `onClick`，不可据此判定后端派发结果，也不得在无反馈时补点重放。
+- 最终结果：PR #246 最终 head `002afa0a214058feefccd4a3d4e834b91030ce3c` 的 [Project quality `52795011976`](https://github.com/SophiaData/AgentTerm/actions/runs/52795011976) 成功（`changes`、`frontend`、`rust-windows` 成功，`quality (macos-latest)` 按暂停策略跳过）；仅 Windows 的完整 [Build packages `52795071996`](https://github.com/SophiaData/AgentTerm/actions/runs/52795071996) 成功，`desktop (windows-latest)`、`windows-codex-reference`、`windows-data-workbench` 全部通过，TUI、发布与 macOS 作业按当前配置跳过；[PR #246](https://github.com/SophiaData/AgentTerm/pull/246) 已合入 `main`（`4e05ab7cbfcf5cff54850605b5bcef8e357c2131`）。
+
 ## 2026-12-30 · 本地版本化 Playbook 与定时任务来源绑定（任务 67，PR #250 已合入）
 
 - Rust 回归覆盖首版创建、编辑只追加不可变新版本、旧版本逐字段保持不变、过期 revision 拒绝且不写入新版本、非法 ID/精确版本/revision、参数数量/名称/类型/最大长度/缺失与多余参数、模板未闭合/嵌套/未知或未使用引用、展开后总长度、控制字符与隐藏/双向控制字符，以及名称、说明、模板、参数显示名、参数说明和值中的明显凭据样式拒绝。
@@ -39,16 +50,6 @@
 - 新增 `MobileApp` 与浏览器 `createDaemonTransport` 的 jsdom 集成回归，使用模拟 `fetch` 验证地址片段中的 HTTPS origin、`/rpc` 路由、Bearer 与 JSON-RPC 请求、允许/拒绝均携带原始非零 revision、重复点击只提交一次、HTTP 401 与 `paired=false`、未决响应、畸形 `Approval` 回执、同时包含 `result` 与 `error` 的畸形信封、自动轮询停止以及手动重试只刷新而不重发，同时验证 Tauri `daemon_rpc` 正常路径。
 - 响应契约直接对照 daemon `acp/permissionRespond`：成功为 `kind=Approval`，值包含匹配的 `requestId`、`sessionId`、`optionId` 与非零 `revision`；同时含 `result` 与 `error` 的信封失败关闭，审批路径保持结果待核实而非明确拒绝。真实后端移动 RPC 回归验证回执字段与请求一致、revision 为正整数且由后端独立生成，不与请求 `expectedRevision` 比较相等。测试仅使用合成地址、Token、页面与回执，不读取真实凭据。
 - 本机未运行测试、构建、lint、格式、检查、安装或打包；[PR #245](https://github.com/SophiaData/AgentTerm/pull/245) 最终 head `b750c6e521bfbbc8528c0ab3631f137a1f6e14ee` 的检查通过并已合入 `main`（`18035f29a888211c7aae70f79c392785db7bbe2f`），主线 [Project quality 52736166454](https://github.com/SophiaData/AgentTerm/actions/runs/52736166454) 通过，macOS 保持暂停。
-
-## 2026-12-30 · Windows 安装态自动团队与可回看证据验收（任务 62，待验证）
-
-- 复用 `windows-data-workbench` 与仅 Windows 的 `Build packages`，在 GitHub hosted Windows runner 临时安装并校验官方 Claude Code 2.1.358 与 Codex 0.180.0；不新增打包作业、不发布 npm、不恢复 macOS。
-- 对两款官方 CLI 分别执行安装态 UIA 流程：保留普通计划、Teambition 来源、查询续查、建模、首份含两条待核实事项的排障报告；关联当前会话后触发自动拆解并派发，隔离回环 fixture 按真实 `materials` / `response_contract` 协议回报，在首轮 `backendGate.canPass=false` 时故意返回 `pass`，等待后端强制显示“后端诊断材料门禁未通过”。
-- 阻塞态通过任务卡正常入口生成待核实为空的新报告并提交回复，验证只出现 `planner → agent-1 → team-reviewer → team-reviewer` 四次团队 CLI 调用；首轮 `pendingCount=2`、`canPass=false`、`latestReportIndex=0`，重试轮 `pendingCount=0`、`blockerCount=0`、`latestReportIndex=1`、`historyCount=1`、`qaCount=1`、新派发 ID。
-- 退出后只读解析任务文档与账本：两份固定 `pendingReview` 报告和十二份产物真实哈希一致，新报告完整替代旧待核实事项；事件链为 planner/agent 回报、首轮 reviewer 被后端写成 `blocked`、只重试 reviewer 后回报 `pass`；四个会话哈希互不相同，两次 reviewer 输入摘要不同，最终证据为 `team-evidence-v1`，流程结束仍为 `waitingInput`。
-- 人工确认后核对账本最后一条为 idle 且仅释放一次，人工完成决定绑定精确任务/代次/项目、文档 revision、等待账本 revision、当前证据、完整产物 ID 序列与 `serde_json::to_vec` 等价格式摘要，并重新计算 `decisionId`；历史界面显示人工决定、人工确认完成、人工已确认本地验收与证据已核验。测试仅使用合成数据与本地回环服务，不访问真实账号、凭据、线上模型或业务数据。
-- 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证由独立 PR 的 GitHub Actions 与仅 Windows `Build packages` 完成。
-- Windows 数据工作台的“自动拆解并派发”关键按钮须等待布局稳定后以真实坐标单击一次；实测 UIA `InvokePattern` 可能返回成功却未触发 WebView `onClick`，不可据此判定后端派发结果，也不得在无反馈时补点重放。
 
 ## 2026-12-30 · 人工确认完成与人工结束的可回看证据（任务 61，PR #244 已合入）
 

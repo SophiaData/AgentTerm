@@ -2,6 +2,14 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
+## 未发布：Windows 安装态自动团队与可回看证据验收（任务 62，PR #246 已合入）
+
+- 复用现有 `windows-data-workbench` 安装态作业，在临时目录安装并校验官方 `@anthropic-ai/claude-code@2.1.358` 与 `@openai/codex@0.180.0`，通过独立环境变量注入隔离 CLI 路径；不新增打包作业、不发布 npm，macOS 保持暂停。
+- 同一安装态页面依次使用两款官方 CLI 会话：先保留普通计划、Teambition 来源、只读查询续查、建模和首份待核实报告流程，再关联当前会话并触发自动拆解与派发。隔离回环模型按真实团队协议回报，最终审查在待核实报告上故意误报 `pass`，验证后端强制记录为 `blocked`。
+- 通过正常任务卡表单生成待核实为空的新报告并回复，断言仅重试 `team-reviewer`，核对新的输入摘要、四个互不相同的会话哈希、独立 `team-evidence-v1` 证据以及任务仍停留在 `waitingInput` 占用；人工确认释放后，历史详情显示人工确认完成、人工已确认本地验收和证据已核验。
+- 退出后只读校验两份排障报告、十二份产物、团队事件链、CLI 误报被阻塞后的后端文案、新报告完整替代旧待核实事项、人工完成决定的精确身份/证据/账本版本和完整产物前缀摘要。测试只使用合成数据与回环服务，不访问真实账号、凭据、线上模型或业务数据；本机未运行测试、构建、lint、格式、检查、安装或打包；验证由独立 PR 的 GitHub Actions 完成，macOS 保持暂停。
+- 最终结果：PR #246 最终 head `002afa0a214058feefccd4a3d4e834b91030ce3c` 的 [Project quality `52795011976`](https://github.com/SophiaData/AgentTerm/actions/runs/52795011976) 成功（`changes`、`frontend`、`rust-windows` 通过，macOS 跳过）；仅 Windows 的完整 [Build packages `52795071996`](https://github.com/SophiaData/AgentTerm/actions/runs/52795071996) 成功，`desktop (windows-latest)`、`windows-codex-reference`、`windows-data-workbench` 全部通过，TUI 与发布作业跳过；[PR #246](https://github.com/SophiaData/AgentTerm/pull/246) 已合入 `main`（`4e05ab7cbfcf5cff54850605b5bcef8e357c2131`）。
+
 ## 未发布：本地版本化 Playbook 与定时任务来源绑定（任务 67，PR #250 已合入）
 
 - 自动化空间新增可展开的 Playbook 工作台：可保存、选择精确版本、按参数填写并查看后端展开预览，也可基于当前版本创建定时任务。Playbook 只接受有界文本参数，模板使用 `{{name}}` 字面量占位符，不执行表达式、脚本或 shell，不提供凭据字段，并拒绝常见明显凭据样式（不保证识别所有凭据）。界面直建入口只接受精确 Playbook 绑定，后端强制默认停用，普通自由文本任务仍只能经 Agent 待确认入口创建。
@@ -40,13 +48,6 @@
 - 增加 `MobileApp` 与真实浏览器 `fetch` 的 jsdom 集成回归，覆盖地址片段来源、请求头与 `/rpc` 路由、允许/拒绝、配对失效、未决、畸形回执、手动重试只刷新以及 Tauri `daemon_rpc` 路径；全程使用合成地址、Token 与响应。
 - 本机未运行测试、构建、lint、格式、检查、安装或打包；验证由独立 PR 的 GitHub Actions 完成，结果见下，macOS 保持暂停。
 - 最终结果：[PR #245](https://github.com/SophiaData/AgentTerm/pull/245) 最终 head `b750c6e521bfbbc8528c0ab3631f137a1f6e14ee` 的检查通过并已合入 `main`（`18035f29a888211c7aae70f79c392785db7bbe2f`），主线 [Project quality 52736166454](https://github.com/SophiaData/AgentTerm/actions/runs/52736166454) 通过，macOS 保持暂停。
-
-## 未发布：Windows 安装态自动团队与可回看证据验收（任务 62，待验证）
-
-- 复用现有 `windows-data-workbench` 安装态作业，在临时目录安装并校验官方 `@anthropic-ai/claude-code@2.1.358` 与 `@openai/codex@0.180.0`，通过独立环境变量注入隔离 CLI 路径；不新增打包作业、不发布 npm，macOS 保持暂停。
-- 同一安装态页面依次使用两款官方 CLI 会话：先保留普通计划、Teambition 来源、只读查询续查、建模和首份待核实报告流程，再关联当前会话并触发自动拆解与派发。隔离回环模型按真实团队协议回报，最终审查在待核实报告上故意误报 `pass`，验证后端强制记录为 `blocked`。
-- 通过正常任务卡表单生成待核实为空的新报告并回复，断言仅重试 `team-reviewer`，核对新的输入摘要、四个互不相同的会话哈希、独立 `team-evidence-v1` 证据以及任务仍停留在 `waitingInput` 占用；人工确认释放后，历史详情显示人工确认完成、人工已确认本地验收和证据已核验。
-- 退出后只读校验两份排障报告、十二份产物、团队事件链、CLI 误报被阻塞后的后端文案、新报告完整替代旧待核实事项、人工完成决定的精确身份/证据/账本版本和完整产物前缀摘要。测试只使用合成数据与回环服务，不访问真实账号、凭据、线上模型或业务数据；完整验证交由独立 PR 的 GitHub Actions。
 
 ## 未发布：人工确认完成与人工结束的可回看证据（任务 61，PR #244 已合入）
 

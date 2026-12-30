@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件是 2026-12-30 的项目级 NOW 入口。平台能力、已验证范围、限制和开放缺口只按本页下方 12-30 事实更新；单个任务细节以对应 handoff 为准。
-> 截至 2026-12-30，Windows x64 为可用测试版，macOS arm64 仍为构建预览且测试暂停。任务 65 的 [PR #248](https://github.com/SophiaData/AgentTerm/pull/248) 已合入 `main`（`cb1ee5d2bfeb340b0e2f440695c49f4440aad904`，主线 Project quality `52758745392` 通过）；任务 66 的 [PR #249](https://github.com/SophiaData/AgentTerm/pull/249) 已合入 `main`（最终 head `907017b092892db26f0462d8b42640bcb50be61c`，merge `73c39eb8ce7e796d332d04c868502f849670cffd`，主线 Project quality `52762415400` 通过）。任务 67 的 [PR #250](https://github.com/SophiaData/AgentTerm/pull/250) 已合入 `main`（最终 head `1586f28409d0b9d24150c813fbc30af24e1ded52`，merge `716e0641cf55f9afefcffff2cb84ffb10193db56`，主线 Project quality `52772695264` 通过）；任务 62 的 [PR #246](https://github.com/SophiaData/AgentTerm/pull/246) 目前仍为开放 PR，待合入。
+> 截至 2026-12-30，Windows x64 为可用测试版，macOS arm64 仍为构建预览且测试暂停。任务 65 的 [PR #248](https://github.com/SophiaData/AgentTerm/pull/248) 已合入 `main`（`cb1ee5d2bfeb340b0e2f440695c49f4440aad904`，主线 Project quality `52758745392` 通过）；任务 66 的 [PR #249](https://github.com/SophiaData/AgentTerm/pull/249) 已合入 `main`（最终 head `907017b092892db26f0462d8b42640bcb50be61c`，merge `73c39eb8ce7e796d332d04c868502f849670cffd`，主线 Project quality `52762415400` 通过）。任务 67 的 [PR #250](https://github.com/SophiaData/AgentTerm/pull/250) 已合入 `main`（最终 head `1586f28409d0b9d24150c813fbc30af24e1ded52`，merge `716e0641cf55f9afefcffff2cb84ffb10193db56`，主线 Project quality `52772695264` 通过）；任务 62 的 [PR #246](https://github.com/SophiaData/AgentTerm/pull/246) 已合入 `main`（最终 head `002afa0a214058feefccd4a3d4e834b91030ce3c`，merge `4e05ab7cbfcf5cff54850605b5bcef8e357c2131`；Project quality `52795011976` 与仅 Windows 的完整 Build packages `52795071996` 通过）。
 > Hologres 是可选数据源通道，因数据库级只读硬门未满足而保持关闭，不构成 AgentTerm 核心交付或开发开工阻塞。2026-12-04 状态入口、任务 1–48 开发流水与 12-28 总目标旧快照已迁入 [历史归档](context/history/task-status-snapshot-before-20261230.md)，历史索引见 [历史目录](context/history/README.md)。
 
 ## 当前能力表（2026-12-30）
@@ -17,12 +17,12 @@
 | 主任务账本与持久队列 | 已支持                        | 单主任务占用、待核实恢复、人工完成/人工结束、任务历史、人工决定与外部回执核实；SQLite FIFO 持久队列、取消、数据库重开恢复、队首显式派发和单主任务容量约束已合入。                                                      |
 | 工作流、并行组与恢复 | 已支持                        | SQLite 工作流图、并行组、Worktree 写者租约、暂停/恢复前缀校验、状态未知失败关闭和单 WS 重放恢复；跨项目同时最多一个主任务。                                                                                            |
 | 数据任务与排障交付   | 已支持（MaxCompute）          | Teambition 只读来源导入与来源身份、MaxCompute 只读查询和同作业续查、六份建模草稿、统一排障报告、最终审查证据门禁与证据失效重检已合入；Hologres 通道仍关闭。                                                            |
-| 自动团队             | 已支持（Claude Code / Codex） | 任务绑定同项目运行中会话后可按所选 CLI 自动拆解、处理补充回复、1–4 个有序分工与最终审查；角色使用全新只读会话，未知或损坏回报失败关闭。                                                                                |
+| 自动团队             | 已支持（Claude Code / Codex） | 任务绑定同项目运行中会话后可按所选 CLI 自动拆解、补充回复、有序分工与最终审查；角色用只读会话，未知或损坏失败关闭。任务 62 的 Windows 安装态已用官方 Claude Code/Codex 验证误报阻塞、补证重试、人工确认和历史回看。    |
 | 移动审批             | 已支持（本机配对 HTTPS）      | 桌面生成配对链接，移动页只从地址片段读取连接信息；允许/拒绝按原始非零 revision 单次提交，失联或畸形回执保留待核实且不自动重发。真实打包页已用 390×844 无头 Chromium 验收；真实手机设备未验证。                         |
 
 ## 当前已验证与未验证边界（2026-12-30）
 
-- Windows 安装态已验证：真实 CLI 隔离回环、审批/拒绝、重启续接、跨会话隔离、长时活跃任务核实、来源导入、MaxCompute 查询/续查、建模草稿、排障报告和移动审批页面均由 GitHub Actions 执行；这些证据不等同于真实在线模型、真实账号或真实业务数据验收。
+- Windows 安装态已验证：真实 CLI 隔离回环、审批/拒绝、重启续接、跨会话隔离、长时活跃任务核实、来源导入、MaxCompute 查询/续查、建模草稿、排障报告、自动团队的诊断误报阻塞与补证重试及人工完成回看、移动审批页面均由 GitHub Actions 执行；这些证据不等同于真实在线模型、真实账号或真实业务数据验收。
 - 真实 CLI 验证使用隔离配置和本地回环模型；真实在线模型/账号结果如后续取得则补脱敏证据，不作为继续开发前置。
 - 当前受控只读查询开放 MaxCompute。Hologres 是可选数据源通道，因缺少数据库级只读事务或可验证只读身份而保持关闭；其关闭不阻塞 AgentTerm 其他能力和开发。实际业务数据、外部业务回执/写入和实际移动设备仍待按各自范围验收。
 - macOS arm64 测试保持暂停，签名、公证和原生真机交互未完成。完整应用进程退出后不能恢复已消失 PTY，外部 Windows Terminal 中既有会话接管仍未开放。
@@ -30,7 +30,7 @@
 
 ## 当前下一步与开放缺口
 
-- 当前开放任务是合并并验收任务 62 的 [PR #246](https://github.com/SophiaData/AgentTerm/pull/246)（Windows 安装态自动团队与可回看证据）；在合入 `main` 前不作为当前主线能力。
+- 任务 62 的 [PR #246](https://github.com/SophiaData/AgentTerm/pull/246)（Windows 安装态自动团队与可回看证据）已完成验收并合入 `main`（`4e05ab7cbfcf5cff54850605b5bcef8e357c2131`）；后续任务按下方开放缺口独立拆分。
 - 产品开放缺口包括真实业务系统写入与外部业务回执、实际移动设备、macOS arm64 真机、签名/公证及正式安装验收。Hologres 仅在独立 `data-mcp` 任务补齐数据库级只读负例后作为可选通道恢复；真实在线模型/账号不作为继续开发门槛。
 - 没有可靠工时基线，不承诺完成日期；每轮按 GitHub Actions 精确 head 和主线结果更新本页。
 
@@ -55,7 +55,7 @@
 
 61. **人工确认完成与人工结束的可回看证据（[PR #244](https://github.com/SophiaData/AgentTerm/pull/244) 已合入）**。确认完成与人工结束在现有账本锁和文档锁内先追加可选、有界、只追加的 `manual_decisions`，再提交账本释放；完成决定绑定当时通过的独立证据、完整产物前缀的 ID/长度/哈希摘要和精确任务、代次、项目、文档与账本 revision 及后端时间，人工结束不携带通过证据。首次追加严格绑定上一条 revision 与完整快照，不得同批修改其他字段；重放与压实后独立校验顺序、允许的证据 checker 版本与通过标志、计划和产物前缀摘要、绑定摘要和产物前缀。普通记录与人工完成保持 512 KiB 上限，只有末尾一条对应人工结束新增的扩展记录可放宽至 512 KiB 加 16 KiB；决定最多 32 条，人工完成最多写到 31 条，第 32 条留给人工结束。旧参数与刷新后的新文档 revision 重试先复用同一决定，达到上限或扩展容量时也不阻塞复用；决定写入成功而账本追加失败时保留占用并明确提示实际文档版本与下一步，锁竞争失败无副作用。历史投影从只追加文档还原产物，一次文件核验复用于全部决定；决定字段不参与旧证据摘要，旧文档缺省字段保持哈希兼容，日志压实继续保留。历史详情只读展示人工决定及当时绑定，区分无人工记录、人工已确认本地验收、仅人工结束、当前产物已失效和当前独立证据已失效，不承诺占用释放或外部系统状态，不修改报告 `pendingReview` 或既有占用与验收约束。最终结果：PR #244 已合入 `main`（`ee1cd9631deee5459b3b9f0b6104e20d958b202c`），主线 [Project quality 52726899811](https://github.com/SophiaData/AgentTerm/actions/runs/52726899811) 通过，macOS 保持暂停。见[任务 61 交接](handoffs/task-61.md)。
 
-62. **Windows 安装态 Claude Code 与 Codex 自动团队验收（独立 PR 进行中）**。复用 `windows-data-workbench`，在临时目录安装并校验官方 Claude Code 2.1.358 与 Codex 0.180.0，分别建立隔离 `HOME`、配置目录、回环模型地址和 `PATH`，不新增打包作业、不发布 npm、不恢复 macOS。对两款官方 CLI 均执行既有普通计划、Teambition 来源、只读查询续查、建模和首份待核实报告流程，再关联当前会话、自动拆解并派发；隔离回环模型按真实团队协议回报，最终审查在待核实报告上故意误报 `pass`，由后端强制记录为可重试 `blocked`。通过正常表单生成待核实为空的新报告并回复后，只重试 `team-reviewer`，核对新输入摘要、四个独立会话哈希与 `team-evidence-v1`，并确认任务保持 `waitingInput`。人工显式确认完成后，历史详情显示人工决定、人工确认完成、人工已确认本地验收和证据已核验；退出后解析账本与文档，校验两份报告、十二份产物、完整团队事件链、人工完成决定的精确身份/证据/账本 revision 与完整产物前缀摘要，并重新计算决定 ID。测试只使用合成数据与回环服务，不访问真实账号、凭据、线上模型或业务数据。见[任务 62 交接](handoffs/task-62.md)。
+62. **Windows 安装态 Claude Code 与 Codex 自动团队验收（[PR #246](https://github.com/SophiaData/AgentTerm/pull/246) 已合入）**。复用 `windows-data-workbench`，在临时目录安装并校验官方 Claude Code 2.1.358 与 Codex 0.180.0，分别建立隔离 `HOME`、配置目录、回环模型地址和 `PATH`，不新增打包作业、不发布 npm、不恢复 macOS。对两款官方 CLI 均执行既有普通计划、Teambition 来源、只读查询续查、建模和首份待核实报告流程，再关联当前会话、自动拆解并派发；隔离回环模型按真实团队协议回报，最终审查在待核实报告上故意误报 `pass`，由后端强制记录为可重试 `blocked`。通过正常表单生成待核实为空的新报告并回复后，只重试 `team-reviewer`，核对新输入摘要、四个独立会话哈希与 `team-evidence-v1`，并确认任务保持 `waitingInput`。人工显式确认完成后，历史详情显示人工决定、人工确认完成、人工已确认本地验收和证据已核验；退出后解析账本与文档，校验两份报告、十二份产物、完整团队事件链、人工完成决定的精确身份/证据/账本 revision 与完整产物前缀摘要，并重新计算决定 ID。测试只使用合成数据与回环服务，不访问真实账号、凭据、线上模型或业务数据。最终结果：PR #246 最终 head `002afa0a214058feefccd4a3d4e834b91030ce3c` 的 Project quality `52795011976` 与仅 Windows 的完整 Build packages `52795071996` 通过（`desktop (windows-latest)`、`windows-codex-reference`、`windows-data-workbench` 全绿），PR 已合入 `main`（`4e05ab7cbfcf5cff54850605b5bcef8e357c2131`），macOS 保持暂停。见[任务 62 交接](handoffs/task-62.md)。
 
 <!-- 任务 63 保持独立编号。 -->
 
