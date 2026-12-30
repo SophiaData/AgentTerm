@@ -1,4 +1,12 @@
-param([switch] $DataOnly, [switch] $MinWindowOnly, [switch] $CodexOnly, [switch] $CodexApprovalOnly, [switch] $CodexRecoveryOnly)
+param(
+  [switch] $DataOnly,
+  [switch] $MinWindowOnly,
+  [switch] $CodexOnly,
+  [switch] $CodexApprovalOnly,
+  [switch] $CodexRecoveryOnly,
+  [ValidateSet('claude', 'codex')]
+  [string] $CliTool = 'claude'
+)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
@@ -170,19 +178,39 @@ function Invoke-DataButton($window, [string] $name) {
   throw "Data workbench button did not become invokable: $name"
 }
 
-function Set-FormText($window, [string] $name, [string] $value) {
-  $type = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
-  $deadline = (Get-Date).AddSeconds(20)
-  do {
-    $edits = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
-    $field = $edits | Where-Object { $_.Current.IsEnabled -and $_.Current.Name.Trim() -eq $name } | Select-Object -First 1
-    if ($field) { break }
+function Click-DataButtonOnce($window, [string] $name) {
+  $button = Wait-Button $window $name 30
+  if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
+    [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
     Start-Sleep -Milliseconds 250
-  } while ((Get-Date) -lt $deadline)
-  if (-not $field) {
-    Write-Output ('UIA edit names: ' + (($edits | ForEach-Object { $_.Current.Name }) -join ' | '))
-    throw "Form field not found: $name"
   }
+  $scroll = $null
+  if ($button.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
+    $scroll.ScrollIntoView()
+  }
+  Start-Sleep -Milliseconds 500
+  $deadline = (Get-Date).AddSeconds(15)
+  do {
+    if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
+      [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+      Start-Sleep -Milliseconds 200
+    }
+    $button = Find-Button $window $name $false
+    if ($button -and -not $button.Current.IsOffscreen) {
+      $point = New-Object System.Windows.Point
+      if ($button.TryGetClickablePoint([ref]$point) -and
+          [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
+        Write-Output "Windows data workbench invoked: $name"
+        return
+      }
+    }
+    Start-Sleep -Milliseconds 200
+  } while ((Get-Date) -lt $deadline)
+  throw "Data workbench button could not be clicked after layout settled: $name"
+}
+
+function Set-FormText($window, [string] $name, [string] $value) {
+  $field = Find-FormField $window $name
   $pattern = $null
   if (-not $field.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) { throw "Form field cannot accept text: $name" }
   $scroll = $null
@@ -207,9 +235,13 @@ function Set-FormText($window, [string] $name, [string] $value) {
       throw "Form field did not retain focus: $name. Focused: $($focused.Current.ControlType.ProgrammaticName) $($focused.Current.Name)"
     }
   } while ($true)
-  [System.Windows.Forms.Clipboard]::SetText($value)
   [System.Windows.Forms.SendKeys]::SendWait('^a')
-  [System.Windows.Forms.SendKeys]::SendWait('^v')
+  if ($value) {
+    [System.Windows.Forms.Clipboard]::SetText($value)
+    [System.Windows.Forms.SendKeys]::SendWait('^v')
+  } else {
+    [System.Windows.Forms.SendKeys]::SendWait('{BACKSPACE}')
+  }
   $deadline = (Get-Date).AddSeconds(5)
   while ($pattern.Current.Value.Replace("`r`n", "`n") -ne $value.Replace("`r`n", "`n")) {
     if ((Get-Date) -ge $deadline) { throw "Form field did not accept the pasted value: $name" }
@@ -218,9 +250,9 @@ function Set-FormText($window, [string] $name, [string] $value) {
   Write-Output "Windows data workbench filled: $name"
 }
 
-function Find-FormField($window, [string] $name) {
+function Find-FormField($window, [string] $name, [int] $seconds = 20) {
   $type = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
-  $deadline = (Get-Date).AddSeconds(20)
+  $deadline = (Get-Date).AddSeconds($seconds)
   do {
     $edits = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
     $field = $edits | Where-Object { $_.Current.IsEnabled -and $_.Current.Name.Trim() -eq $name } | Select-Object -First 1
@@ -421,19 +453,25 @@ function Set-ReportEvidenceCheckboxes($window) {
       throw 'Query evidence checkbox state was unavailable'
     }
     if ($toggle.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) { continue }
-    $scroll = $null
-    if ($box.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
-      $scroll.ScrollIntoView()
-    }
-    if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
-      [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
-      Start-Sleep -Milliseconds 200
-    }
-    $point = New-Object System.Windows.Point
-    if (-not $box.TryGetClickablePoint([ref]$point) -or
-        -not [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
-      throw 'Cannot click a query evidence checkbox for the diagnostic report'
-    }
+    $clickDeadline = (Get-Date).AddSeconds(10)
+    do {
+      $scroll = $null
+      if ($box.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
+        $scroll.ScrollIntoView()
+      }
+      if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
+        [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+      }
+      Start-Sleep -Milliseconds 150
+      $point = New-Object System.Windows.Point
+      if ($box.TryGetClickablePoint([ref]$point) -and
+          [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
+        break
+      }
+      if ((Get-Date) -ge $clickDeadline) {
+        throw 'Cannot click a query evidence checkbox for the diagnostic report'
+      }
+    } while ($true)
     $boxDeadline = (Get-Date).AddSeconds(10)
     while ($toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) {
       if ((Get-Date) -ge $boxDeadline) { throw 'Query evidence checkbox did not become checked' }
@@ -442,7 +480,22 @@ function Set-ReportEvidenceCheckboxes($window) {
   }
 }
 
+function Ensure-ReportFormOpen($window) {
+  try {
+    [void] (Find-FormField $window '人工排查结论' 1)
+    return
+  } catch {
+    # The form may be collapsed after the task document changes.
+  }
+  Invoke-DataButton $window '生成排障报告'
+  [void] (Find-FormField $window '人工排查结论' 20)
+}
+
 function Test-DataWorkbench($window) {
+  $cliLauncher = if ($CliTool -eq 'codex') { 'Codex' } else { 'Claude Code' }
+  Invoke-Button (Wait-Button $window $cliLauncher 45 $true)
+  [void] (Wait-SessionTabs $window 1)
+  Write-Output "Windows team acceptance launched official $cliLauncher session"
   if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
     [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
     Start-Sleep -Milliseconds 250
@@ -530,6 +583,9 @@ function Test-DataWorkbench($window) {
   Invoke-DataButton $window '确认并预留排障计划'
   Wait-Text $window '已按来源任务预留本地排障计划；尚未派发、未写回看板。' 45
   [void] (Wait-Button $window '生成只读排障草稿' 30)
+  Invoke-DataButton $window '关联当前会话'
+  Wait-TextContaining $window '当前 CLI 会话已关联到任务记录。' 20
+  Wait-TextContaining $window '已关联 CLI 会话' 20
   Write-Output 'Windows Teambition source was imported, reviewed, explicitly confirmed, and reserved as one local task'
 
   Set-FormText $window '查询范围' 'Constant expression'
@@ -575,7 +631,7 @@ function Test-DataWorkbench($window) {
   }
 
   $ledgerBeforeReport = (Get-Item -LiteralPath $ledgerPath).Length
-  Invoke-DataButton $window '生成排障报告'
+  Ensure-ReportFormOpen $window
   Set-ReportEvidenceCheckboxes $window
   Set-FormText $window '人工排查结论' 'Synthetic manual conclusion based on the retained evidence'
   Set-FormText $window '限制（每行一项）' "Synthetic limit one`nSynthetic limit two"
@@ -597,6 +653,78 @@ function Test-DataWorkbench($window) {
   Wait-TextContaining $window '原生查询续查' 20
   Wait-TextContaining $window '来源原文：未复制到本报告' 20
   Write-Output 'Windows Teambition diagnostic report was generated once, previewed from its artifact, and remained pending review on the same active task'
+
+  Invoke-DataButton $window '关闭文件预览'
+  Click-DataButtonOnce $window '自动拆解并派发'
+  $dispatchDeadline = (Get-Date).AddSeconds(20)
+  $dispatchAccepted = $false
+  do {
+    $elements = $window.FindAll(
+      [System.Windows.Automation.TreeScope]::Descendants,
+      [System.Windows.Automation.Condition]::TrueCondition
+    )
+    $names = @($elements | ForEach-Object { $_.Current.Name } | Where-Object { $_ })
+    $accepted = $names | Where-Object { $_.Contains('自动拆解请求已提交，仅表示已受理') } | Select-Object -First 1
+    if ($accepted) {
+      Write-Output "Windows data workbench dispatch feedback: $accepted"
+      $dispatchAccepted = $true
+      break
+    }
+    if ($names | Where-Object { $_.Contains('这次操作未能确认成功') }) {
+      $feedback = @($names | Where-Object {
+        $_ -match '这次操作未能确认成功|当前|请先|不能|无法|失败|会话|计划|团队|派发'
+      } | Select-Object -Unique -Last 20)
+      Write-Output ('Windows data workbench dispatch error: ' + ($feedback -join ' | '))
+      throw 'Data workbench rejected automatic team dispatch'
+    }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $dispatchDeadline)
+  if (-not $dispatchAccepted) {
+    $feedback = @($names | Where-Object {
+      $_ -match '自动拆解|团队|派发|当前任务|请先|不能|无法|失败'
+    } | Select-Object -Unique -Last 20)
+    Write-Output ('Windows data workbench dispatch feedback timeout: ' + ($feedback -join ' | '))
+    throw 'Data workbench did not report automatic team dispatch acceptance or an error'
+  }
+  Wait-TextContaining $window '后端诊断材料门禁未通过' 180
+  Wait-Text $window '回复当前步骤' 30
+  Wait-TextContaining $window '最新尝试等待你的补充' 20
+  Write-Output "Windows $CliTool automatic team was dispatched with the pending report and the CLI misreport was blocked by the backend"
+
+  Ensure-ReportFormOpen $window
+  Set-ReportEvidenceCheckboxes $window
+  Set-FormText $window '人工排查结论' 'Synthetic completed conclusion after closing pending items'
+  Set-FormText $window '限制（每行一项）' "Synthetic completed limit one`nSynthetic completed limit two"
+  Set-FormText $window '待核实事项（每行一项）' ''
+  Invoke-DataButton $window '生成并登记排障报告'
+  Wait-Text $window '排障报告已生成并登记为任务产物，固定标记为待复核。' 45
+  Write-Output "Windows $CliTool generated a replacement diagnostic report with no pending items"
+
+  Set-FormText $window '你的回复' '已生成待核实为空的最新排障报告，请仅重试最终审查。'
+  Invoke-DataButton $window '提交回复并重试当前步骤'
+  [void] (Wait-Button $window '确认完成并释放任务' 180)
+  Wait-TextContaining $window '最终审查已回报，等待人工核对' 30
+  $ledgerTail = [string] (Get-Content -LiteralPath $ledgerPath -Tail 1)
+  $ledgerTailFields = $ledgerTail -split "`t"
+  if ($ledgerTailFields.Count -lt 3 -or $ledgerTailFields[2] -ne 'waitingInput') {
+    throw "Final review did not keep the task occupied in waitingInput: $($ledgerTailFields[2])"
+  }
+  Write-Output "Windows $CliTool retried only the independent final reviewer and kept the task occupied"
+
+  Invoke-DataButton $window '确认完成并释放任务'
+  Wait-Text $window '确认任务已完成并释放占用？' 20
+  Invoke-DataButton $window '确认完成并释放'
+  Wait-Text $window '任务已确认完成并释放，可以安排下一项任务。' 30
+  Write-Output "Windows $CliTool recorded manual completion and released the task"
+
+  Invoke-DataButton $window '查看历史'
+  $historyButton = Wait-Button $window '查看任务 teambition-plan:' 30 $true
+  Invoke-Button $historyButton
+  Wait-Text $window '人工决定' 30
+  Wait-Text $window '人工已确认本地验收' 30
+  Wait-TextContaining $window '人工确认完成' 20
+  Wait-Text $window '证据已核验' 30
+  Write-Output "Windows $CliTool task history exposed the recorded manual completion and verified evidence"
 }
 
 function Assert-TerminalFocus($desktop) {
@@ -1200,12 +1328,7 @@ function Test-MinimumWindow($desktop) {
 $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
 try {
   $window = Wait-DesktopWindow $desktop
-  if ($DataOnly) {
-    Test-DataWorkbench $window
-    Close-Desktop $desktop
-    return
-  }
-  $launcher = if ($CodexOnly -or $CodexApprovalOnly -or $CodexRecoveryOnly) { 'Codex' } else { 'Claude Code' }
+  $launcher = if ($CodexOnly -or $CodexApprovalOnly -or $CodexRecoveryOnly -or ($DataOnly -and $CliTool -eq 'codex')) { 'Codex' } else { 'Claude Code' }
   try {
     [void] (Wait-Button $window $launcher 45 $true)
   } catch {
@@ -1221,6 +1344,11 @@ try {
     $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
     $window = Wait-DesktopWindow $desktop
     [void] (Wait-Button $window $launcher 45 $true)
+  }
+  if ($DataOnly) {
+    Test-DataWorkbench $window
+    Close-Desktop $desktop
+    return
   }
   if (-not ($CodexOnly -or $CodexApprovalOnly -or $CodexRecoveryOnly)) {
     Test-MinimumWindow $desktop
