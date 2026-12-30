@@ -1,5 +1,12 @@
 # Testing policy
 
+## 2026-12-30 · 移动审批入口失效处理与防重放（任务 63，待 GitHub Actions）
+
+- `MobileApprovalView` 组件回归覆盖允许提交后的列表刷新、连接未知时隐藏旧选项与停止自动刷新、失败后只允许手动核对且不泄露原始错误。
+- 新增 `MobileApp` 与浏览器 `createDaemonTransport` 的 jsdom 集成回归，使用模拟 `fetch` 验证地址片段中的 HTTPS origin、`/rpc` 路由、Bearer 与 JSON-RPC 请求、允许/拒绝均携带原始非零 revision、重复点击只提交一次、HTTP 401 与 `paired=false`、未决响应、畸形 `Approval` 回执、同时包含 `result` 与 `error` 的畸形信封、自动轮询停止以及手动重试只刷新而不重发，同时验证 Tauri `daemon_rpc` 正常路径。
+- 响应契约直接对照 daemon `acp/permissionRespond`：成功为 `kind=Approval`，值包含匹配的 `requestId`、`sessionId`、`optionId` 与非零 `revision`；同时含 `result` 与 `error` 的信封失败关闭，审批路径保持结果待核实而非明确拒绝。真实后端移动 RPC 回归验证回执字段与请求一致、revision 为正整数且由后端独立生成，不与请求 `expectedRevision` 比较相等。测试仅使用合成地址、Token、页面与回执，不读取真实凭据。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。
+
 ## 2026-12-30 · 人工确认完成与人工结束的可回看证据（任务 61，待验证）
 
 - 文档回归覆盖人工完成决定绑定证据与全部产物前缀的紧凑 ID/长度/哈希摘要、历史投影从只追加产物还原、人工结束不绑定通过证据、决定字段不参与旧证据摘要且记录后证据仍有效、旧文档缺省字段兼容、32 条上限与日志压实后继续保留。

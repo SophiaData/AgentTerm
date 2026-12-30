@@ -1,5 +1,7 @@
 import { useState } from "react";
-import MobileApprovalView from "./MobileApprovalView";
+import MobileApprovalView, {
+  controlPlaneErrorMessage,
+} from "./MobileApprovalView";
 import { createDaemonTransport } from "./daemonTransport";
 
 export default function MobileApp() {
@@ -7,7 +9,7 @@ export default function MobileApp() {
     try {
       return { transport: createDaemonTransport(), error: null };
     } catch (reason) {
-      return { transport: null, error: String(reason) };
+      return { transport: null, error: controlPlaneErrorMessage(reason) };
     }
   });
   if (!connection.transport) {
