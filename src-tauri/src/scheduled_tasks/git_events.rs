@@ -72,6 +72,7 @@ pub(super) fn event_intent(task: &ScheduledTask, slot: u64) -> ScheduledRun {
             task.git_head.as_deref().unwrap_or_default(),
             autopilot_idempotency_key(&task.id, slot)
         ),
+        playbook: None,
     }
 }
 

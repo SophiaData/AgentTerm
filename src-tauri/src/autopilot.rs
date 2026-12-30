@@ -233,6 +233,7 @@ fn make_draft(draft: AutopilotRuleDraft) -> Result<ScheduledTaskDraft, String> {
         tool_id: crate::scheduled_tasks::AUTOPILOT_TOOL_ID.into(),
         model: None,
         prompt: serde_json::to_string(&payload).map_err(|error| error.to_string())?,
+        playbook: None,
         schedule: draft.schedule,
         timeout_minutes: (payload.max_wall_secs / 60).clamp(1, 180),
         enabled: draft.enabled,
@@ -445,6 +446,7 @@ mod tests {
             tool_id: tool_id.into(),
             model: None,
             prompt: prompt.into(),
+            playbook: None,
             interval_minutes: 30,
             schedule: Some(ScheduleSpec::Interval { minutes: 30 }),
             timeout_minutes: 30,
@@ -507,6 +509,7 @@ mod tests {
             output:
                 "Autopilot 已派发 workflow.dispatch，idempotencyKey=autopilot:task-1:1700000000000"
                     .into(),
+            playbook: None,
         });
         let rule = to_rule(task).unwrap();
         assert_eq!(rule.id, "task-1");
@@ -1196,6 +1199,7 @@ mod tests {
             exit_code: Some(0),
             output: "Autopilot 已派发 workflow.dispatch，run=run-42，idempotencyKey=autopilot:task-1:1700000000000"
                 .into(),
+            playbook: None,
         });
         let rule = to_rule(task).unwrap();
         assert_eq!(rule.task_id.as_deref(), Some("task-9"));

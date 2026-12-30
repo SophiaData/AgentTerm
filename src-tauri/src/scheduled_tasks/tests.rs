@@ -1,7 +1,9 @@
-use super::{ScheduleSpec, ScheduledTaskDraft, Scheduler};
+use super::playbooks::{PlaybookParameter, PlaybookParameterKind};
+use super::{PlaybookDraft, PlaybookTaskBindingDraft, ScheduleSpec, ScheduledTaskDraft, Scheduler};
 use chrono::{TimeZone, Timelike};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -149,12 +151,97 @@ fn draft(prompt: &str) -> ScheduledTaskDraft {
         tool_id: "codex".into(),
         model: Some("gpt-5".into()),
         prompt: prompt.into(),
+        playbook: None,
         schedule: ScheduleSpec::Interval { minutes: 60 },
         timeout_minutes: 20,
         enabled: true,
         approval_pending: false,
         source_session_id: None,
     }
+}
+
+fn playbook_parameter(name: &str, max_length: u32) -> PlaybookParameter {
+    PlaybookParameter {
+        name: name.into(),
+        label: name.into(),
+        description: String::new(),
+        kind: PlaybookParameterKind::Text,
+        max_length,
+    }
+}
+
+fn playbook_draft(name: &str, template: &str) -> PlaybookDraft {
+    PlaybookDraft {
+        name: name.into(),
+        description: "可复用测试模板".into(),
+        template: template.into(),
+        parameters: vec![playbook_parameter("project", 64)],
+    }
+}
+
+fn playbook_scheduler(tag: &str) -> (Scheduler, std::path::PathBuf, std::path::PathBuf) {
+    let task_path = std::env::temp_dir().join(format!(
+        "agentterm-playbook-task-{tag}-{}-{}.json",
+        std::process::id(),
+        super::now_ms()
+    ));
+    let playbook_path = std::env::temp_dir().join(format!(
+        "agentterm-playbook-store-{tag}-{}-{}.json",
+        std::process::id(),
+        super::now_ms()
+    ));
+    let scheduler = Scheduler::default();
+    scheduler.configure(task_path.clone()).unwrap();
+    scheduler
+        .configure_playbooks(playbook_path.clone())
+        .unwrap();
+    (scheduler, task_path, playbook_path)
+}
+
+fn binding_for(expansion: &super::PlaybookExpansion) -> PlaybookTaskBindingDraft {
+    PlaybookTaskBindingDraft {
+        playbook_id: expansion.playbook_id.clone(),
+        version: expansion.version,
+        revision: expansion.revision,
+        parameters: expansion.parameters.clone(),
+    }
+}
+
+#[test]
+fn playbook_ui_creation_requires_a_binding_and_forces_safe_defaults() {
+    let (scheduler, task_path, playbook_path) = playbook_scheduler("ui-create");
+    let free_text = scheduler
+        .create_scheduled_task_ui(draft("自由文本任务"))
+        .unwrap_err();
+    assert!(free_text.contains("绑定精确 Playbook 版本"));
+    assert!(scheduler.list().unwrap().is_empty());
+
+    let playbook = scheduler
+        .create_playbook(playbook_draft("界面直建", "汇总 {{project}}"))
+        .unwrap();
+    let parameters = BTreeMap::from([("project".to_string(), "AgentTerm".to_string())]);
+    let expansion = scheduler
+        .preview_playbook(&playbook.id, 1, 1, &parameters)
+        .unwrap();
+    let mut request = draft(&expansion.prompt);
+    request.playbook = Some(binding_for(&expansion));
+    request.enabled = true;
+    request.approval_pending = true;
+    request.source_session_id = Some("renderer-supplied-session".into());
+
+    let saved = scheduler.create_scheduled_task_ui(request).unwrap();
+    assert!(!saved.enabled);
+    assert!(!saved.approval_pending);
+    assert_eq!(saved.source_session_id, None);
+    assert_eq!(
+        saved
+            .playbook
+            .as_ref()
+            .map(|binding| binding.playbook_id.as_str()),
+        Some(playbook.id.as_str())
+    );
+    let _ = fs::remove_file(task_path);
+    let _ = fs::remove_file(playbook_path);
 }
 
 #[test]
@@ -181,6 +268,537 @@ fn saves_updates_and_reloads_without_losing_runs() {
     reloaded.configure(path.clone()).unwrap();
     assert_eq!(reloaded.list().unwrap()[0].prompt, "检查失败任务");
     let _ = fs::remove_file(path);
+}
+
+#[test]
+fn playbook_versions_are_immutable_and_editing_creates_new_version() {
+    let (scheduler, task_path, playbook_path) = playbook_scheduler("immutable");
+    let first = scheduler
+        .create_playbook(playbook_draft("每日汇总", "汇总 {{project}}"))
+        .unwrap();
+    let original = first.versions[0].clone();
+    let updated = scheduler
+        .update_playbook(
+            &first.id,
+            1,
+            PlaybookDraft {
+                name: "每日详细汇总".into(),
+                template: "详细汇总 {{project}}".into(),
+                ..playbook_draft("每日汇总", "汇总 {{project}}")
+            },
+        )
+        .unwrap();
+
+    assert_eq!(updated.revision, 2);
+    assert_eq!(updated.versions.len(), 2);
+    assert_eq!(updated.versions[0], original);
+    assert_eq!(updated.versions[1].version, 2);
+    assert_eq!(updated.versions[1].revision, 2);
+    assert_eq!(updated.versions[1].template, "详细汇总 {{project}}");
+
+    let reloaded = Scheduler::default();
+    reloaded.configure(task_path.clone()).unwrap();
+    reloaded.configure_playbooks(playbook_path.clone()).unwrap();
+    let stored = reloaded.list_playbooks().unwrap().remove(0);
+    assert_eq!(stored, updated);
+    let _ = fs::remove_file(task_path);
+    let _ = fs::remove_file(playbook_path);
+}
+
+#[test]
+fn playbook_update_rejects_stale_revision_without_writing() {
+    let (scheduler, task_path, playbook_path) = playbook_scheduler("revision");
+    let first = scheduler
+        .create_playbook(playbook_draft("每日汇总", "汇总 {{project}}"))
+        .unwrap();
+    scheduler
+        .update_playbook(
+            &first.id,
+            1,
+            playbook_draft("每日汇总 v2", "汇总 v2 {{project}}"),
+        )
+        .unwrap();
+    let error = scheduler
+        .update_playbook(
+            &first.id,
+            1,
+            playbook_draft("过期版本", "不应写入 {{project}}"),
+        )
+        .unwrap_err();
+    assert!(error.contains("revision 已过期"));
+    assert_eq!(scheduler.list_playbooks().unwrap()[0].versions.len(), 2);
+    let _ = fs::remove_file(task_path);
+    let _ = fs::remove_file(playbook_path);
+}
+
+#[test]
+fn playbook_preview_validates_exact_revision_parameters_and_lengths() {
+    let (scheduler, task_path, playbook_path) = playbook_scheduler("preview");
+    let draft = PlaybookDraft {
+        name: "项目汇总".into(),
+        description: "测试精确版本".into(),
+        template: "为 {{project}} 汇总 {{focus}}".into(),
+        parameters: vec![
+            playbook_parameter("project", 64),
+            playbook_parameter("focus", 32),
+        ],
+    };
+    let playbook = scheduler.create_playbook(draft).unwrap();
+    let parameters = BTreeMap::from([
+        ("project".to_string(), "数据仓库".to_string()),
+        ("focus".to_string(), "发布状态".to_string()),
+    ]);
+    let expansion = scheduler
+        .preview_playbook(&playbook.id, 1, 1, &parameters)
+        .unwrap();
+    assert_eq!(expansion.prompt, "为 数据仓库 汇总 发布状态");
+    assert_eq!(expansion.parameters_sha256.len(), 64);
+    assert_eq!(expansion.prompt_sha256.len(), 64);
+
+    assert!(
+        scheduler
+            .preview_playbook(&playbook.id, 1, 2, &parameters)
+            .unwrap_err()
+            .contains("revision")
+    );
+    assert!(
+        scheduler
+            .preview_playbook(&playbook.id, 99, 1, &parameters)
+            .unwrap_err()
+            .contains("精确版本不存在")
+    );
+    assert!(
+        scheduler
+            .preview_playbook("bad id", 1, 1, &parameters)
+            .is_err()
+    );
+
+    let mut extra = parameters.clone();
+    extra.insert("extra".into(), "多余".into());
+    assert!(
+        scheduler
+            .preview_playbook(&playbook.id, 1, 1, &extra)
+            .unwrap_err()
+            .contains("需要且仅需要")
+    );
+    let mut missing = parameters.clone();
+    missing.remove("focus");
+    assert!(
+        scheduler
+            .preview_playbook(&playbook.id, 1, 1, &missing)
+            .is_err()
+    );
+    let mut too_long = parameters.clone();
+    too_long.insert("project".into(), "x".repeat(65));
+    assert!(
+        scheduler
+            .preview_playbook(&playbook.id, 1, 1, &too_long)
+            .unwrap_err()
+            .contains("超过 64")
+    );
+    let mut hidden = parameters.clone();
+    hidden.insert("focus".into(), "发布\u{200b}状态".into());
+    assert!(
+        scheduler
+            .preview_playbook(&playbook.id, 1, 1, &hidden)
+            .unwrap_err()
+            .contains("隐藏")
+    );
+
+    let invalid_type = serde_json::json!({
+        "name": "非法类型",
+        "description": "",
+        "template": "执行 {{project}}",
+        "parameters": [{
+            "name": "project",
+            "label": "项目",
+            "description": "",
+            "kind": "number",
+            "maxLength": 20
+        }]
+    });
+    assert!(serde_json::from_value::<PlaybookDraft>(invalid_type).is_err());
+
+    let long_template = format!("{} {{{{project}}}}", "字".repeat(1_900));
+    let mut long_draft = playbook_draft("长模板", &long_template);
+    long_draft.parameters[0].max_length = 200;
+    let long_playbook = scheduler.create_playbook(long_draft).unwrap();
+    let long_parameters = BTreeMap::from([("project".to_string(), "字".repeat(200))]);
+    assert!(
+        scheduler
+            .preview_playbook(&long_playbook.id, 1, 1, &long_parameters)
+            .unwrap_err()
+            .contains("展开后的指令超过")
+    );
+    let _ = fs::remove_file(task_path);
+    let _ = fs::remove_file(playbook_path);
+}
+
+#[test]
+fn playbook_template_validation_rejects_invalid_references_and_definitions() {
+    let base = || playbook_draft("模板检查", "执行 {{project}}");
+
+    let mut unknown = base();
+    unknown.template = "执行 {{missing}}".into();
+    assert!(
+        super::normalize_playbook_draft(&unknown)
+            .unwrap_err()
+            .contains("未声明参数")
+    );
+
+    let mut unused = base();
+    unused.template = "没有占位符".into();
+    assert!(
+        super::normalize_playbook_draft(&unused)
+            .unwrap_err()
+            .contains("未在模板中引用")
+    );
+
+    for template in ["执行 {{project", "执行 project}}", "执行 {{project}}{{"] {
+        let mut incomplete = base();
+        incomplete.template = template.into();
+        assert!(super::normalize_playbook_draft(&incomplete).is_err());
+    }
+
+    let mut hidden = base();
+    hidden.template = "执行\u{202e}{{project}}".into();
+    assert!(super::normalize_playbook_draft(&hidden).is_err());
+
+    let mut bad_name = base();
+    bad_name.parameters[0].name = "bad-name".into();
+    bad_name.template = "执行 {{bad-name}}".into();
+    assert!(super::normalize_playbook_draft(&bad_name).is_err());
+
+    let mut credential = base();
+    credential.parameters[0].name = "apiKey".into();
+    credential.template = "执行 {{apiKey}}".into();
+    assert!(
+        super::normalize_playbook_draft(&credential)
+            .unwrap_err()
+            .contains("凭据")
+    );
+
+    let mut credential_name = base();
+    credential_name.name = "Bearer test-value".into();
+    assert!(
+        super::normalize_playbook_draft(&credential_name)
+            .unwrap_err()
+            .contains("凭据")
+    );
+
+    let mut credential_description = base();
+    credential_description.description = "password=test-value".into();
+    assert!(
+        super::normalize_playbook_draft(&credential_description)
+            .unwrap_err()
+            .contains("凭据")
+    );
+
+    let mut credential_label = base();
+    credential_label.parameters[0].label = "apikey=test-value".into();
+    assert!(
+        super::normalize_playbook_draft(&credential_label)
+            .unwrap_err()
+            .contains("凭据")
+    );
+
+    let mut credential_parameter_description = base();
+    credential_parameter_description.parameters[0].description = "github_pat_test-value".into();
+    assert!(
+        super::normalize_playbook_draft(&credential_parameter_description)
+            .unwrap_err()
+            .contains("凭据")
+    );
+
+    let mut zero_length = base();
+    zero_length.parameters[0].max_length = 0;
+    assert!(super::normalize_playbook_draft(&zero_length).is_err());
+
+    let mut too_long = base();
+    too_long.parameters[0].max_length = 201;
+    assert!(super::normalize_playbook_draft(&too_long).is_err());
+
+    let mut too_many = base();
+    too_many.parameters = (0..9)
+        .map(|index| playbook_parameter(&format!("value{index}"), 20))
+        .collect();
+    assert!(
+        super::normalize_playbook_draft(&too_many)
+            .unwrap_err()
+            .contains("最多声明")
+    );
+
+    let mut oversized = base();
+    oversized.template = format!("{} {{{{project}}}}", "字".repeat(2_000));
+    assert!(super::normalize_playbook_draft(&oversized).is_err());
+}
+
+#[test]
+fn playbook_rendering_treats_parameter_text_as_literal() {
+    let (scheduler, task_path, playbook_path) = playbook_scheduler("literal");
+    let draft = PlaybookDraft {
+        name: "字面量检查".into(),
+        description: String::new(),
+        template: "执行 {{action}}；不要再次展开 {{literal}}".into(),
+        parameters: vec![
+            playbook_parameter("action", 120),
+            playbook_parameter("literal", 40),
+        ],
+    };
+    let playbook = scheduler.create_playbook(draft).unwrap();
+    let parameters = BTreeMap::from([
+        (
+            "action".to_string(),
+            "$(touch pwned); `whoami`; {{literal}}; ${HOME}".to_string(),
+        ),
+        ("literal".to_string(), "value".to_string()),
+    ]);
+    let expansion = scheduler
+        .preview_playbook(&playbook.id, 1, 1, &parameters)
+        .unwrap();
+    assert_eq!(
+        expansion.prompt,
+        "执行 $(touch pwned); `whoami`; {{literal}}; ${HOME}；不要再次展开 value"
+    );
+    let _ = fs::remove_file(task_path);
+    let _ = fs::remove_file(playbook_path);
+}
+
+#[test]
+fn playbook_bound_schedule_saves_exact_source_and_run_provenance() {
+    let (scheduler, task_path, playbook_path) = playbook_scheduler("schedule-source");
+    let playbook = scheduler
+        .create_playbook(playbook_draft("发布汇总", "汇总 {{project}} 的发布状态"))
+        .unwrap();
+    let parameters = BTreeMap::from([("project".to_string(), "AgentTerm".to_string())]);
+    let expansion = scheduler
+        .preview_playbook(&playbook.id, 1, 1, &parameters)
+        .unwrap();
+    let mut task_draft = draft(&expansion.prompt);
+    task_draft.model = None;
+    task_draft.enabled = false;
+    task_draft.approval_pending = true;
+    task_draft.playbook = Some(binding_for(&expansion));
+    let saved = scheduler.save(task_draft).unwrap();
+
+    assert_eq!(saved.prompt, expansion.prompt);
+    assert!(saved.approval_pending);
+    assert!(!saved.enabled);
+    let stored_binding = saved.playbook.as_ref().unwrap();
+    assert_eq!(stored_binding.playbook_id, playbook.id);
+    assert_eq!(stored_binding.version, 1);
+    assert_eq!(stored_binding.revision, 1);
+    assert_eq!(stored_binding.parameters, parameters);
+    assert_eq!(
+        stored_binding.parameters_sha256,
+        expansion.parameters_sha256
+    );
+    assert_eq!(stored_binding.template_sha256, expansion.template_sha256);
+    assert_eq!(stored_binding.prompt_sha256, expansion.prompt_sha256);
+
+    let mut executable = saved.clone();
+    executable.tool_id = "unsupported-for-provenance-test".into();
+    let run = super::execute_task_with_cancel(
+        &executable,
+        &std::sync::atomic::AtomicBool::new(false),
+        super::now_ms(),
+        None,
+    );
+    assert_eq!(run.status, "失败");
+    let expected_source = run.playbook.clone().unwrap();
+    assert_eq!(expected_source.playbook_id, playbook.id);
+    assert_eq!(expected_source.version, 1);
+    assert_eq!(expected_source.revision, 1);
+    assert_eq!(expected_source.parameters, parameters);
+    assert_eq!(expected_source.prompt, expansion.prompt);
+    assert_eq!(expected_source.prompt_sha256, expansion.prompt_sha256);
+    scheduler.complete_run(&saved.id, run, false, None);
+
+    let reloaded = Scheduler::default();
+    reloaded.configure(task_path.clone()).unwrap();
+    reloaded.configure_playbooks(playbook_path.clone()).unwrap();
+    let stored = reloaded
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|task| task.id == saved.id)
+        .unwrap();
+    assert_eq!(stored.runs[0].playbook.as_ref(), Some(&expected_source));
+    let _ = fs::remove_file(task_path);
+    let _ = fs::remove_file(playbook_path);
+}
+
+#[test]
+fn playbook_backend_recomputes_expansion_and_rejects_tampered_preview() {
+    let (scheduler, task_path, playbook_path) = playbook_scheduler("authority");
+    let playbook = scheduler
+        .create_playbook(playbook_draft("权威展开", "汇总 {{project}}"))
+        .unwrap();
+    let parameters = BTreeMap::from([("project".to_string(), "数仓".to_string())]);
+    let expansion = scheduler
+        .preview_playbook(&playbook.id, 1, 1, &parameters)
+        .unwrap();
+
+    let mut tampered = draft("前端伪造的提示词");
+    tampered.playbook = Some(binding_for(&expansion));
+    let error = scheduler.save(tampered).unwrap_err();
+    assert!(error.contains("展开预览已过期"));
+
+    let mut omitted = draft("");
+    omitted.playbook = Some(binding_for(&expansion));
+    let saved = scheduler.save(omitted).unwrap();
+    assert_eq!(saved.prompt, expansion.prompt);
+    let _ = fs::remove_file(task_path);
+    let _ = fs::remove_file(playbook_path);
+}
+
+#[test]
+fn new_playbook_version_does_not_change_existing_schedule_or_run() {
+    let (scheduler, task_path, playbook_path) = playbook_scheduler("future-version");
+    let playbook = scheduler
+        .create_playbook(playbook_draft("版本隔离", "旧版 {{project}}"))
+        .unwrap();
+    let parameters = BTreeMap::from([("project".to_string(), "数仓".to_string())]);
+    let old_expansion = scheduler
+        .preview_playbook(&playbook.id, 1, 1, &parameters)
+        .unwrap();
+    let mut task_draft = draft(&old_expansion.prompt);
+    task_draft.playbook = Some(binding_for(&old_expansion));
+    let saved = scheduler.save(task_draft).unwrap();
+
+    let updated = scheduler
+        .update_playbook(
+            &playbook.id,
+            1,
+            playbook_draft("版本隔离 v2", "新版 {{project}}"),
+        )
+        .unwrap();
+    let new_expansion = scheduler
+        .preview_playbook(&updated.id, 2, 2, &parameters)
+        .unwrap();
+    assert_eq!(new_expansion.prompt, "新版 数仓");
+
+    let reloaded = Scheduler::default();
+    reloaded.configure(task_path.clone()).unwrap();
+    reloaded.configure_playbooks(playbook_path.clone()).unwrap();
+    let stored = reloaded
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|task| task.id == saved.id)
+        .unwrap();
+    assert_eq!(stored.prompt, old_expansion.prompt);
+    assert_eq!(stored.playbook.as_ref().unwrap().version, 1);
+    assert_eq!(stored.playbook.as_ref().unwrap().revision, 1);
+
+    let mut executable = stored.clone();
+    executable.tool_id = "unsupported-after-upgrade".into();
+    let run = super::execute_task_with_cancel(
+        &executable,
+        &std::sync::atomic::AtomicBool::new(false),
+        super::now_ms(),
+        None,
+    );
+    let source = run.playbook.as_ref().unwrap();
+    assert_eq!(source.version, 1);
+    assert_eq!(source.revision, 1);
+    assert_eq!(source.prompt, old_expansion.prompt);
+    let _ = fs::remove_file(task_path);
+    let _ = fs::remove_file(playbook_path);
+}
+
+#[test]
+fn playbook_binding_never_escalates_tool_permissions_or_approval() {
+    let (scheduler, task_path, playbook_path) = playbook_scheduler("permissions");
+    let playbook = scheduler
+        .create_playbook(playbook_draft("权限隔离", "检查 {{project}}"))
+        .unwrap();
+    let parameters = BTreeMap::from([("project".to_string(), "AgentTerm".to_string())]);
+    let expansion = scheduler
+        .preview_playbook(&playbook.id, 1, 1, &parameters)
+        .unwrap();
+    let mut task_draft = draft(&expansion.prompt);
+    task_draft.tool_id = "claude".into();
+    task_draft.enabled = false;
+    task_draft.approval_pending = true;
+    task_draft.playbook = Some(binding_for(&expansion));
+    let saved = scheduler.save(task_draft).unwrap();
+    assert_eq!(saved.tool_id, "claude");
+    assert!(!saved.enabled);
+    assert!(saved.approval_pending);
+    assert!(saved.playbook.is_some());
+
+    let suffix = if cfg!(windows) { ".exe" } else { "" };
+    let args = super::command_for_tool(Path::new(&format!("claude{suffix}")), "claude", None)
+        .unwrap()
+        .1;
+    assert!(args.iter().any(|arg| arg == "--print"));
+    assert!(!args.iter().any(|arg| {
+        arg.contains("permission") || arg.contains("sandbox") || arg.contains("dangerously")
+    }));
+
+    let mut autopilot = draft("{}");
+    autopilot.tool_id = "autopilot".into();
+    autopilot.enabled = false;
+    autopilot.playbook = Some(binding_for(&expansion));
+    assert!(
+        scheduler
+            .save(autopilot)
+            .unwrap_err()
+            .contains("Autopilot 规则不支持绑定 Playbook")
+    );
+    let _ = fs::remove_file(task_path);
+    let _ = fs::remove_file(playbook_path);
+}
+
+#[test]
+fn legacy_run_json_without_playbook_fields_remains_readable() {
+    let task: super::ScheduledTask = serde_json::from_value(serde_json::json!({
+        "id": "legacy-task",
+        "name": "旧任务",
+        "projectPath": "E:\\AgentTerm",
+        "toolId": "codex",
+        "model": null,
+        "prompt": "旧提示词",
+        "intervalMinutes": 60,
+        "timeoutMinutes": 20,
+        "enabled": true,
+        "nextRunAtMs": 1,
+        "runs": [{
+            "startedAtMs": 1,
+            "finishedAtMs": 2,
+            "status": "成功",
+            "exitCode": 0,
+            "output": "old run"
+        }]
+    }))
+    .unwrap();
+    assert!(task.playbook.is_none());
+    assert!(task.runs[0].playbook.is_none());
+}
+
+#[test]
+fn tampered_playbook_store_fails_closed() {
+    let (scheduler, task_path, playbook_path) = playbook_scheduler("tamper");
+    scheduler
+        .create_playbook(playbook_draft("完整性", "检查 {{project}}"))
+        .unwrap();
+    let text = fs::read_to_string(&playbook_path).unwrap();
+    let mut record: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
+    record["sha256"] = serde_json::json!("0".repeat(64));
+    fs::write(&playbook_path, format!("{record}\n")).unwrap();
+
+    let reloaded = Scheduler::default();
+    reloaded.configure(task_path.clone()).unwrap();
+    reloaded.configure_playbooks(playbook_path.clone()).unwrap();
+    assert!(
+        reloaded
+            .list_playbooks()
+            .unwrap_err()
+            .contains("Playbook 存储校验失败")
+    );
+    let _ = fs::remove_file(task_path);
+    let _ = fs::remove_file(playbook_path);
 }
 
 #[derive(Clone, Serialize)]
@@ -387,6 +1005,7 @@ fn tick_runs_one_due_task_and_advances_its_next_schedule() {
                 status: "成功".into(),
                 exit_code: Some(0),
                 output: "ok".into(),
+                playbook: None,
             }
         })
         .unwrap();
@@ -459,6 +1078,7 @@ fn scheduler_change_notifier_fires_for_journal_mutations_and_ticks() {
             status: "成功".into(),
             exit_code: Some(0),
             output: "ok".into(),
+            playbook: None,
         })
         .unwrap();
     assert!(
@@ -498,6 +1118,7 @@ fn append_compaction_keeps_scheduled_storage_usable() {
             status: "成功".into(),
             exit_code: Some(0),
             output: "x".repeat(super::OUTPUT_LIMIT),
+            playbook: None,
         })
         .collect();
     for _ in 0..20 {
@@ -536,6 +1157,7 @@ fn compaction_reduces_oldest_run_outputs_to_the_effective_snapshot_limit() {
                     status: "成功".into(),
                     exit_code: Some(0),
                     output: "x".repeat(super::OUTPUT_LIMIT),
+                    playbook: None,
                 })
                 .collect();
             task
@@ -644,6 +1266,7 @@ fn cancelling_reports_and_clears_the_running_task() {
             status: "任务已被停止".into(),
             exit_code: None,
             output: String::new(),
+            playbook: None,
         },
         false,
         None,
@@ -680,6 +1303,7 @@ fn a_paused_draft_reports_the_slot_it_would_run_at() {
             tool_id: draft.tool_id.clone(),
             model: draft.model.clone(),
             prompt: draft.prompt.clone(),
+            playbook: None,
             schedule: draft.schedule.clone(),
             timeout_minutes: draft.timeout_minutes,
             enabled: false,
@@ -963,6 +1587,7 @@ fn git_head_events_bind_the_project_and_survive_scheduler_restart() {
                 status: "失败".into(),
                 exit_code: None,
                 output: "fixture failed".into(),
+                playbook: None,
             }
         })
         .unwrap();

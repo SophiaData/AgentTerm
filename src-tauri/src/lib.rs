@@ -245,6 +245,11 @@ pub fn run() {
             autopilot::autopilot_dry_run,
             task_commands::request_stop_controlled_task,
             task_commands::preview_task_artifact,
+            scheduled_tasks::playbook_list,
+            scheduled_tasks::playbook_create,
+            scheduled_tasks::playbook_update,
+            scheduled_tasks::playbook_preview,
+            scheduled_tasks::create_scheduled_task,
             scheduled_tasks::list_scheduled_tasks,
             scheduled_tasks::scheduled_tasks_snapshot,
             scheduled_tasks::set_scheduled_task_enabled,
@@ -326,6 +331,9 @@ pub fn run() {
                 .map_err(std::io::Error::other)?;
             app.state::<scheduled_tasks::Scheduler>()
                 .configure(directory.join("agentterm-scheduled-tasks.json"))
+                .map_err(std::io::Error::other)?;
+            app.state::<scheduled_tasks::Scheduler>()
+                .configure_playbooks(directory.join("agentterm-playbooks.json"))
                 .map_err(std::io::Error::other)?;
             app.state::<scheduled_tasks::Scheduler>()
                 .attach_projects(app.state::<projects::ProjectStore>().inner().handle())

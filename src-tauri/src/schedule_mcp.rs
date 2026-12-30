@@ -1,6 +1,6 @@
 use crate::scheduled_tasks::{
-    MAX_TIMEOUT_MINUTES, MIN_TIMEOUT_MINUTES, ScheduleSpec, ScheduledTaskDraft, Scheduler,
-    TEXT_LIMIT,
+    MAX_TIMEOUT_MINUTES, MIN_TIMEOUT_MINUTES, PlaybookTaskBindingDraft, ScheduleSpec,
+    ScheduledTaskDraft, Scheduler, TEXT_LIMIT,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -479,7 +479,7 @@ fn process_request(
                 "name": "agentterm-scheduler",
                 "version": env!("CARGO_PKG_VERSION")
             },
-            "instructions": "AgentTerm 已提供持久定时任务工具。用户要求定时执行时，调用 schedule_task。频率或时间不明确时先向用户确认，不要把“每天”自行改成每小时。任务创建后保持待确认，必须由用户在 AgentTerm 面板启用。prompt 只写到点后要执行的工作，不要重复“每天几点”等排期描述。项目、CLI 和来源会话由当前 AgentTerm 会话自动绑定。"
+            "instructions": "AgentTerm 已提供持久定时任务工具。用户要求定时执行时，调用 schedule_task。频率或时间不明确时先向用户确认，不要把“每天”自行改成每小时。任务创建后保持待确认，必须由用户在 AgentTerm 面板启用。prompt 只写到点后要执行的工作，不要重复“每天几点”等排期描述；如用户明确选择 Playbook，可改传精确的 playbookId、version、revision 与有界文本参数，由后端展开，不能自行改写版本或参数摘要。项目、CLI 和来源会话由当前 AgentTerm 会话自动绑定。"
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tool_definitions()})),
@@ -528,7 +528,21 @@ fn create_schedule(
     let object = arguments
         .as_object()
         .ok_or_else(|| "schedule_task 参数必须是对象".to_string())?;
-    let prompt = required_string(object, "prompt")?;
+    let playbook = object
+        .get("playbook")
+        .cloned()
+        .map(serde_json::from_value::<PlaybookTaskBindingDraft>)
+        .transpose()
+        .map_err(|error| format!("playbook 格式无效：{error}"))?;
+    let prompt = if playbook.is_some() {
+        match object.get("prompt") {
+            Some(Value::String(value)) => value.clone(),
+            Some(_) => return Err("prompt 必须是字符串".into()),
+            None => String::new(),
+        }
+    } else {
+        required_string(object, "prompt")?
+    };
     let schedule: ScheduleSpec = serde_json::from_value(
         object
             .get("schedule")
@@ -560,6 +574,7 @@ fn create_schedule(
         tool_id: context.tool_id.clone(),
         model,
         prompt,
+        playbook,
         schedule,
         timeout_minutes,
         enabled: false,
@@ -879,6 +894,22 @@ fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "name": {"type": "string", "description": "Short human-readable task name."},
                     "prompt": {"type": "string", "description": "Complete work instruction for the selected CLI at execution time. Omit scheduling phrases such as '每天九点'.", "maxLength": TEXT_LIMIT},
+                    "playbook": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "description": "Bind one exact immutable local Playbook version instead of supplying a free-form prompt.",
+                        "properties": {
+                            "playbookId": {"type": "string", "minLength": 1, "maxLength": 64},
+                            "version": {"type": "integer", "minimum": 1},
+                            "revision": {"type": "integer", "minimum": 1},
+                            "parameters": {
+                                "type": "object",
+                                "maxProperties": 8,
+                                "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 200}
+                            }
+                        },
+                        "required": ["playbookId", "version", "revision", "parameters"]
+                    },
                     "schedule": {
                         "oneOf": [
                             {
@@ -905,7 +936,11 @@ fn tool_definitions() -> Vec<Value> {
                     "model": {"type": "string", "description": "Optional CLI model override. Omit to use the CLI default."},
                     "timeoutMinutes": {"type": "integer", "minimum": MIN_TIMEOUT_MINUTES, "maximum": MAX_TIMEOUT_MINUTES, "default": 20}
                 },
-                "required": ["prompt", "schedule"]
+                "required": ["schedule"],
+                "anyOf": [
+                    {"required": ["prompt"]},
+                    {"required": ["playbook"]}
+                ]
             }
         }),
         json!({
@@ -1081,7 +1116,8 @@ mod tests {
         AgentContext, McpState, ScheduleMcp, SessionBridge, create_schedule, list_schedules,
         process_request,
     };
-    use crate::scheduled_tasks::{ScheduleSpec, ScheduledTaskDraft, Scheduler};
+    use crate::scheduled_tasks::playbooks::{PlaybookParameter, PlaybookParameterKind};
+    use crate::scheduled_tasks::{PlaybookDraft, ScheduleSpec, ScheduledTaskDraft, Scheduler};
     use serde_json::{Value, json};
     use std::collections::HashMap;
     use std::path::PathBuf;
@@ -1165,6 +1201,66 @@ mod tests {
     }
 
     #[test]
+    fn mcp_schedule_task_binds_an_exact_playbook_without_free_form_prompt() {
+        let suffix = super::random_token();
+        let task_path = std::env::temp_dir().join(format!(
+            "agentterm-agent-playbook-task-{}-{suffix}.json",
+            std::process::id()
+        ));
+        let playbook_path = std::env::temp_dir().join(format!(
+            "agentterm-agent-playbook-store-{}-{suffix}.json",
+            std::process::id()
+        ));
+        let scheduler = Scheduler::default();
+        scheduler.configure(task_path.clone()).unwrap();
+        scheduler
+            .configure_playbooks(playbook_path.clone())
+            .unwrap();
+        let playbook = scheduler
+            .create_playbook(PlaybookDraft {
+                name: "Agent Playbook".into(),
+                description: String::new(),
+                template: "汇总 {{project}}".into(),
+                parameters: vec![PlaybookParameter {
+                    name: "project".into(),
+                    label: "项目".into(),
+                    description: String::new(),
+                    kind: PlaybookParameterKind::Text,
+                    max_length: 64,
+                }],
+            })
+            .unwrap();
+        let context = AgentContext {
+            session_id: "session-playbook".into(),
+            project_path: std::env::current_dir().unwrap().display().to_string(),
+            tool_id: "codex".into(),
+            model: None,
+        };
+        let (_, task) = create_schedule(
+            &scheduler,
+            &context,
+            &json!({
+                "name": "Playbook 汇总",
+                "playbook": {
+                    "playbookId": playbook.id.clone(),
+                    "version": 1,
+                    "revision": 1,
+                    "parameters": {"project": "数仓"}
+                },
+                "schedule": {"kind": "interval", "minutes": 60}
+            }),
+        )
+        .unwrap();
+        assert_eq!(task["prompt"], "汇总 数仓");
+        assert_eq!(task["playbook"]["playbookId"], playbook.id);
+        assert_eq!(task["playbook"]["version"], 1);
+        assert_eq!(task["playbook"]["revision"], 1);
+        assert_eq!(task["approvalPending"], true);
+        let _ = std::fs::remove_file(task_path);
+        let _ = std::fs::remove_file(playbook_path);
+    }
+
+    #[test]
     fn mcp_schedule_list_never_exposes_autopilot_rules() {
         let path = std::env::temp_dir().join(format!(
             "agentterm-agent-autopilot-list-{}-{}.json",
@@ -1203,6 +1299,7 @@ mod tests {
                     "concurrencyLimit": 1
                 })
                 .to_string(),
+                playbook: None,
                 schedule: ScheduleSpec::Interval { minutes: 30 },
                 timeout_minutes: 30,
                 enabled: true,
