@@ -1441,11 +1441,11 @@ mod tests {
             .unwrap();
         assert_eq!(value, 7);
         assert!(receiver.try_recv().is_err());
-        assert!(ledger
-            .with_owned_active_task("other", "task-1", 1, claimed.revision, |_| {
-                Ok(())
-            })
-            .is_err());
+        assert!(
+            ledger
+                .with_owned_active_task("other", "task-1", 1, claimed.revision, |_| { Ok(()) })
+                .is_err()
+        );
         assert!(receiver.try_recv().is_err());
     }
 

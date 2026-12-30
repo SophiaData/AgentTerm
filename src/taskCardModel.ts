@@ -65,16 +65,15 @@ export function taskCardModel(
   const recoveryAllExited =
     !!recovery?.attempts.length &&
     recovery.attempts.every((attempt) => attempt.observation === "exited");
-  const recoveryResumeBlocker =
-    recoveryResumePath
-      ? pendingExternalReceipt
-        ? reserved
-          ? "存在未决外部回执，需先核实外部结果，不能接回或释放预留。"
-          : "存在未决外部回执，需先核实外部结果，暂时不能接回任务。"
-        : dispatchActive
-          ? "受控执行仍在运行或收尾，暂时不能接回任务。"
-          : null
-      : null;
+  const recoveryResumeBlocker = recoveryResumePath
+    ? pendingExternalReceipt
+      ? reserved
+        ? "存在未决外部回执，需先核实外部结果，不能接回或释放预留。"
+        : "存在未决外部回执，需先核实外部结果，暂时不能接回任务。"
+      : dispatchActive
+        ? "受控执行仍在运行或收尾，暂时不能接回任务。"
+        : null
+    : null;
   const canResumeAfterRecovery =
     recoveryResumePath &&
     recoveryAllExited &&

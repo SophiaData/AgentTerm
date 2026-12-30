@@ -844,9 +844,7 @@ describe("task workbench", () => {
     expect(html).toContain(
       "任务已有派发或执行记录，占用继续保留，不能按未派发恢复或释放。",
     );
-    expect(html).toMatch(
-      /<button[^>]*disabled[^>]*>核实并接回任务<\/button>/,
-    );
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>核实并接回任务<\/button>/);
     expect(html).toMatch(/<button[^>]*disabled[^>]*>结束本次安排<\/button>/);
   });
   it("shows process evidence before offering a dispatched-task recovery", () => {
@@ -1026,12 +1024,7 @@ describe("task workbench", () => {
       allExited: true,
     };
     const resumeHtml = renderToStaticMarkup(
-      <TaskCard
-        view={dispatched}
-        busy={false}
-        preview={null}
-        {...callbacks}
-      />,
+      <TaskCard view={dispatched} busy={false} preview={null} {...callbacks} />,
     );
     expect(resumeHtml).toMatch(
       /<button[^>]*disabled[^>]*>核实并接回任务<\/button>/,
@@ -1078,9 +1071,7 @@ describe("task workbench", () => {
       /<button[^>]*disabled[^>]*>核实并接回任务<\/button>/,
     );
     expect(runningHtml).not.toContain("人工核实并结束任务");
-    expect(runningHtml).toContain(
-      "受控执行仍在运行或收尾，暂时不能接回任务。",
-    );
+    expect(runningHtml).toContain("受控执行仍在运行或收尾，暂时不能接回任务。");
   });
   it("offers manual end for a recovered team task after execution records exist", () => {
     const current = view();

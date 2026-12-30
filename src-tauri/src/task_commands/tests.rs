@@ -6,8 +6,8 @@ use crate::projects::ProjectStore;
 use crate::sessions::SessionInfo;
 use crate::task_dispatch::{ActiveDispatch, validate_controlled_dispatch};
 use crate::task_document::{
-    AttemptEvent, AttemptState, AuthorizationRecord, Document, DocumentStore, ExternalReceipt,
-    EVIDENCE_CHECKER_VERSION, ProcessIdentity, SessionLink, Step, StopEvidence,
+    AttemptEvent, AttemptState, AuthorizationRecord, Document, DocumentStore,
+    EVIDENCE_CHECKER_VERSION, ExternalReceipt, ProcessIdentity, SessionLink, Step, StopEvidence,
     TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan, TeamRecord,
 };
 use crate::task_ledger::{ActiveTask, Phase, Snapshot};
@@ -2033,7 +2033,14 @@ fn external_operation_setup(
     projects: &ProjectStore,
     project: String,
     expires_at_ms: Option<u64>,
-) -> (String, DocumentStore, ExternalOperationInput, u64, String, u64) {
+) -> (
+    String,
+    DocumentStore,
+    ExternalOperationInput,
+    u64,
+    String,
+    u64,
+) {
     let created = state.create_task(projects, input(project)).unwrap();
     let ledger_revision = created.ledger.revision;
     let task_id = created.ledger.active.unwrap().task_id;
@@ -2078,7 +2085,9 @@ fn external_operation_cannot_run_after_reservation_was_cancelled() {
         external_operation_setup(&state, &projects, project, None);
     let (changes, _wake) = state.take_workbench_change_receiver().unwrap();
     let _ = changes.try_recv();
-    state.cancel_reservation(&task_id, 1, ledger_revision).unwrap();
+    state
+        .cancel_reservation(&task_id, 1, ledger_revision)
+        .unwrap();
     assert!(changes.try_recv().is_ok());
     let before = store.snapshot().unwrap();
     let executed = std::cell::Cell::new(false);
@@ -2160,7 +2169,13 @@ fn external_operation_intent_blocks_cancel_and_recovery_until_receipt_resolves()
     assert!(changes.try_recv().is_err());
     assert_eq!(view.ledger.active.as_ref().unwrap().task_id, task_id);
     let completed = store.snapshot().unwrap();
-    assert!(completed.external_receipts.last().unwrap().verified_execution);
+    assert!(
+        completed
+            .external_receipts
+            .last()
+            .unwrap()
+            .verified_execution
+    );
     let released = new
         .recover(&projects, &task_id, 1, ledger_revision, true)
         .unwrap();
@@ -2448,9 +2463,7 @@ fn external_operation_duplicate_and_expired_requests_do_not_execute() {
         .run_external_operation(
             operation_context(&task_id, ledger_revision, document_revision, &binding),
             conflict,
-            || -> crate::teambition::ExternalExecution {
-                panic!("冲突请求不得执行")
-            },
+            || -> crate::teambition::ExternalExecution { panic!("冲突请求不得执行") },
         )
         .unwrap_err();
     assert!(error.contains("幂等键"), "{error}");
@@ -2492,17 +2505,11 @@ fn external_operation_lock_contention_fails_without_side_effect() {
     let holder = std::thread::spawn(move || {
         let ledger = crate::task_ledger::Ledger::at(&ledger_path).unwrap();
         ledger
-            .with_owned_active_task(
-                &owner_id,
-                &holder_task,
-                1,
-                ledger_revision,
-                |_| {
-                    entered_tx.send(()).unwrap();
-                    release_rx.recv().unwrap();
-                    Ok(())
-                },
-            )
+            .with_owned_active_task(&owner_id, &holder_task, 1, ledger_revision, |_| {
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(())
+            })
             .unwrap();
     });
     entered_rx.recv().unwrap();
@@ -2649,10 +2656,7 @@ fn release_and_resume_after_recovery_reject_active_dispatch_without_mutation() {
     ] {
         assert!(error.contains("受控执行仍在运行"), "{error}");
     }
-    assert_eq!(
-        state.ledger().unwrap().snapshot().unwrap(),
-        recovery
-    );
+    assert_eq!(state.ledger().unwrap().snapshot().unwrap(), recovery);
     assert_eq!(store.snapshot().unwrap(), document);
     *state.runtime.lock_active() = None;
 }
@@ -2667,12 +2671,7 @@ fn manual_external_receipt_runs_under_lock_and_rejects_stale_or_cancelled_tasks(
     let _ = changes.try_recv();
     let stale_error = state
         .record_external_receipt(
-            operation_context(
-                &task_id,
-                ledger_revision,
-                document_revision - 1,
-                &binding,
-            ),
+            operation_context(&task_id, ledger_revision, document_revision - 1, &binding),
             external_receipt_input(artifact_id.clone(), "manual-key-1", "SUCCEEDED"),
         )
         .unwrap_err();

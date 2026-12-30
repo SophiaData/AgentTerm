@@ -296,7 +296,7 @@ export function TaskCardView({
               <p>
                 这是一次受管执行的待核实状态。系统会读取已记录的进程身份；只在全部旧尝试确认退出后，才允许接回任务。
               </p>
-              {recoveryResumeBlocker ?? reservationRecoveryBlocker ? (
+              {(recoveryResumeBlocker ?? reservationRecoveryBlocker) ? (
                 <p className="recovery-empty">
                   {recoveryResumeBlocker ?? reservationRecoveryBlocker}
                 </p>

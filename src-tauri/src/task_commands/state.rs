@@ -553,7 +553,8 @@ impl TaskLedgerState {
         } else {
             revision
         };
-        if let Err(error) = ledger.resume_after_recovery(&self.owner_id, task_id, generation, revision)
+        if let Err(error) =
+            ledger.resume_after_recovery(&self.owner_id, task_id, generation, revision)
         {
             drop(runtime);
             self.notify_workbench_change_if(changed);
@@ -636,26 +637,28 @@ impl TaskLedgerState {
             return Err("受控执行仍在运行，不能释放任务占用".into());
         }
         let mut failure = None;
-        let released = self.ledger_without_notification()?.release_completed_or_recovered_checked(
-            &self.owner_id,
-            task_id,
-            generation,
-            revision,
-            |active| match verify_release_document(
-                &store,
-                active,
+        let released = self
+            .ledger_without_notification()?
+            .release_completed_or_recovered_checked(
+                &self.owner_id,
                 task_id,
                 generation,
-                expected_document_revision,
-                manual,
-            ) {
-                Ok(()) => Ok(()),
-                Err(message) => {
-                    failure = Some(message);
-                    Err(LedgerError::DocumentGate)
-                }
-            },
-        );
+                revision,
+                |active| match verify_release_document(
+                    &store,
+                    active,
+                    task_id,
+                    generation,
+                    expected_document_revision,
+                    manual,
+                ) {
+                    Ok(()) => Ok(()),
+                    Err(message) => {
+                        failure = Some(message);
+                        Err(LedgerError::DocumentGate)
+                    }
+                },
+            );
         if let Err(error) = released {
             return Err(failure.unwrap_or_else(|| error.to_string()));
         }
@@ -810,21 +813,23 @@ impl TaskLedgerState {
         }
         let store = self.document_store(task_id, generation)?;
         let mut failure = None;
-        let snapshot = match self.ledger_without_notification()?.cancel_reservation_checked(
-            &self.owner_id,
-            task_id,
-            generation,
-            expected_revision,
-            |active| {
-                match verify_undispatched_reservation_document(&store, active, task_id, generation) {
+        let snapshot = match self
+            .ledger_without_notification()?
+            .cancel_reservation_checked(
+                &self.owner_id,
+                task_id,
+                generation,
+                expected_revision,
+                |active| match verify_undispatched_reservation_document(
+                    &store, active, task_id, generation,
+                ) {
                     Ok(()) => Ok(()),
                     Err(message) => {
                         failure = Some(message);
                         Err(LedgerError::DocumentGate)
                     }
-                }
-            },
-        ) {
+                },
+            ) {
             Ok(snapshot) => snapshot,
             Err(error) => return Err(failure.unwrap_or_else(|| error.to_string())),
         };
@@ -857,13 +862,11 @@ impl TaskLedgerState {
             context.task_id,
             context.generation,
             context.expected_revision,
-            |active| {
-                match reserve_external_intent(&store, active, &context, &input, now_millis()) {
-                    Ok(value) => Ok(value),
-                    Err(message) => {
-                        failure = Some(message);
-                        Err(LedgerError::DocumentGate)
-                    }
+            |active| match reserve_external_intent(&store, active, &context, &input, now_millis()) {
+                Ok(value) => Ok(value),
+                Err(message) => {
+                    failure = Some(message);
+                    Err(LedgerError::DocumentGate)
                 }
             },
         );
@@ -902,13 +905,11 @@ impl TaskLedgerState {
             context.task_id,
             context.generation,
             context.expected_revision,
-            |active| {
-                match store_external_receipt(&store, active, &context, &input, now_millis()) {
-                    Ok(changed) => Ok(changed),
-                    Err(message) => {
-                        failure = Some(message);
-                        Err(LedgerError::DocumentGate)
-                    }
+            |active| match store_external_receipt(&store, active, &context, &input, now_millis()) {
+                Ok(changed) => Ok(changed),
+                Err(message) => {
+                    failure = Some(message);
+                    Err(LedgerError::DocumentGate)
                 }
             },
         ) {
@@ -971,13 +972,13 @@ impl TaskLedgerState {
             generation,
             revision,
             release,
-            |active| {
-                match verify_undispatched_reservation_document(&store, active, task_id, generation) {
-                    Ok(()) => Ok(()),
-                    Err(message) => {
-                        failure = Some(message);
-                        Err(LedgerError::DocumentGate)
-                    }
+            |active| match verify_undispatched_reservation_document(
+                &store, active, task_id, generation,
+            ) {
+                Ok(()) => Ok(()),
+                Err(message) => {
+                    failure = Some(message);
+                    Err(LedgerError::DocumentGate)
                 }
             },
         );
@@ -1076,10 +1077,7 @@ fn reserve_external_intent(
     let (_, changed) = store
         .reserve_external_receipt_without_notification(context.document_revision, pending.clone())
         .map_err(|error| format!("登记外部操作意图失败，未执行外部操作：{error}"))?;
-    Ok((
-        ExternalIntentOutcome::Reserved(Box::new(pending)),
-        changed,
-    ))
+    Ok((ExternalIntentOutcome::Reserved(Box::new(pending)), changed))
 }
 
 fn store_external_receipt(
