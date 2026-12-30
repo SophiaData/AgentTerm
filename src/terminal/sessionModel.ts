@@ -1,6 +1,6 @@
 export const SESSION_MODEL_MAX_CHARS = 128;
 
-const FORBIDDEN_MODEL_CHARS = new Set(`&|<>^%!"();,=\`$'\\*?`);
+const FORBIDDEN_MODEL_CHARS = "&|<>^%!\"();,=`$'\\*?";
 
 export type SessionModelValidation =
   | { ok: true; model: string | null }
@@ -29,7 +29,7 @@ export function normalizeSessionModel(raw: string): SessionModelValidation {
     return { ok: false, error: "模型 ID 不能包含空白或控制字符" };
   }
   for (const ch of value) {
-    if (FORBIDDEN_MODEL_CHARS.has(ch)) {
+    if (FORBIDDEN_MODEL_CHARS.includes(ch)) {
       return { ok: false, error: "模型 ID 不能包含命令行特殊字符" };
     }
   }
