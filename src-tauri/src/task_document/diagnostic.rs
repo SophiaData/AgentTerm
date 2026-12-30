@@ -3454,7 +3454,7 @@ mod tests {
     fn reviewer_gate_requires_controlled_refresh_chain_and_native_success_for_legacy_running() {
         let directory = history_directory();
         let store = DocumentStore::at(&directory, "task-review-unregistered-running", 1).unwrap();
-        let (mut document, _) = store
+        store
             .create_without_notification(plan(&directory, "task-review-unregistered-running"))
             .unwrap();
         let running = query_evidence(
@@ -3465,7 +3465,7 @@ mod tests {
             "manual-job",
             0,
         );
-        document = store
+        let document = store
             .write_text_artifact(
                 &evidence_path(&running),
                 "手工运行中证据",
