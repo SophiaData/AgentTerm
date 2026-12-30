@@ -19,6 +19,7 @@ import AcpRichText, {
   extractToolDiff,
 } from "./AcpRichText";
 import type {
+  AcpApprovalShadowAudit,
   AcpApprovalShadowDecision,
   AcpApprovalShadowFailureReason,
   AcpImageAttachment,
@@ -126,6 +127,41 @@ function shadowDecisionLabel(decision: AcpApprovalShadowDecision): string {
     return `失败关闭（${SHADOW_FAILURE_REASON_LABELS[decision.reason]}）`;
   }
   return `仅影子命中（${decision.policyId}）`;
+}
+
+function policySummaryText(snapshot: AcpPolicyShadowSnapshot): string {
+  const autoResponse = snapshot.automaticResponseSupported ? "可用" : "不支持";
+  const trustedScope = snapshot.trustedScopeAvailable ? "可用" : "不可用";
+  return [
+    `策略 ${snapshot.policies.length} 条`,
+    `revision ${snapshot.revision}`,
+    `自动响应能力：${autoResponse}`,
+    `可信范围：${trustedScope}`,
+  ].join(" · ");
+}
+
+function shadowAuditSummaryText(audit: AcpApprovalShadowAudit | null): string {
+  if (!audit) return "最新对应影子审计：尚未记录 · autoResponseSent=false";
+  const autoResponseSent = audit.autoResponseSent ? "true" : "false";
+  return [
+    `最新对应影子审计：${shadowDecisionLabel(audit.decision)}`,
+    `autoResponseSent=${autoResponseSent}`,
+  ].join(" · ");
+}
+
+function latestShadowAudit(
+  snapshot: AcpPolicyShadowSnapshot | null,
+  sessionId: string,
+  requestId: string | null,
+): AcpApprovalShadowAudit | null {
+  if (!snapshot || !requestId) return null;
+  for (let index = snapshot.audits.length - 1; index >= 0; index -= 1) {
+    const audit = snapshot.audits[index];
+    if (audit.sessionId === sessionId && audit.requestId === requestId) {
+      return audit;
+    }
+  }
+  return null;
 }
 
 function toolStatusLabel(status: string): string {
@@ -693,19 +729,19 @@ export default function AcpSessionView({
     let disposed = false;
     setPolicySnapshot(null);
     setPolicyError(null);
-    void import("@tauri-apps/api/core")
-      .then(({ invoke }) =>
-        invoke<AcpPolicyShadowSnapshot>("acp_policy_shadow_snapshot"),
-      )
-      .then((next) => {
-        if (!disposed && next) setPolicySnapshot(next);
-      })
-      .catch((error: unknown) => {
+    void import("@tauri-apps/api/core").then(async ({ invoke }) => {
+      try {
+        const next = await invoke<AcpPolicyShadowSnapshot>(
+          "acp_policy_shadow_snapshot",
+        );
+        if (!disposed) setPolicySnapshot(next);
+      } catch (error: unknown) {
         if (disposed) return;
         setPolicyError(
           error instanceof Error ? error.message : String(error ?? "读取失败"),
         );
-      });
+      }
+    });
     return () => {
       disposed = true;
     };
@@ -1177,28 +1213,15 @@ export default function AcpSessionView({
   const pendingPermissionIdsValid = pendingPermission
     ? permissionOptionIdsAreValidAndUnique(pendingPermission.options)
     : false;
-  const matchingShadowAudit =
-    pendingPermission && policySnapshot
-      ? ([...policySnapshot.audits]
-          .reverse()
-          .find(
-            (audit) =>
-              audit.sessionId === session.id &&
-              audit.requestId === pendingPermission.requestId,
-          ) ?? null)
-      : null;
+  const matchingShadowAudit = latestShadowAudit(
+    policySnapshot,
+    session.id,
+    pendingPermissionRequestId,
+  );
   const policySummary = policySnapshot
-    ? `策略 ${policySnapshot.policies.length} 条 · revision ${policySnapshot.revision} · 自动响应能力：${
-        policySnapshot.automaticResponseSupported ? "可用" : "不支持"
-      } · 可信范围：${policySnapshot.trustedScopeAvailable ? "可用" : "不可用"}`
+    ? policySummaryText(policySnapshot)
     : null;
-  const shadowAuditSummary = matchingShadowAudit
-    ? `最新对应影子审计：${shadowDecisionLabel(
-        matchingShadowAudit.decision,
-      )} · autoResponseSent=${
-        matchingShadowAudit.autoResponseSent ? "true" : "false"
-      }`
-    : "最新对应影子审计：尚未记录 · autoResponseSent=false";
+  const shadowAuditSummary = shadowAuditSummaryText(matchingShadowAudit);
 
   const configControls = snapshot.configOptions?.length ? (
     <div className="acp-config-pills" role="group" aria-label="ACP 会话配置">
