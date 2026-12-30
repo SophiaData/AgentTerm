@@ -1539,7 +1539,7 @@ fn reviewer_diagnostic_blocked_event(
 fn diagnostic_review_blocker_summary(blockers: &[String]) -> String {
     const LIMIT: usize = 2048;
     let prefix = "后端诊断材料门禁未通过，不能记为通过：";
-    let suffix = "。请刷新或重跑未完成查询，生成包含当前相关证据且待核实为空的新排障报告，再回复当前最终审查重试。";
+    let suffix = "。请按阻塞原因续查原作业、核对原回执或补证，生成包含当前相关证据且待核实为空的新排障报告，再回复当前最终审查重试。";
     let mut middle = String::new();
     for blocker in blockers {
         let blocker = agentterm_core::automation::redact_sensitive_text(blocker);

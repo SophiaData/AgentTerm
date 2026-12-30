@@ -1462,6 +1462,113 @@ fn team_reviewer_pass_is_forced_blocked_then_retried_after_report_backfill() {
 }
 
 #[test]
+fn reviewer_prompt_failure_after_dispatch_returns_waiting_input_without_a_running_start() {
+    let (ledger, ticket, plan, _) = fixture();
+    let store = team_store(&ticket, &plan);
+    let task_id = ticket.task_id.clone();
+    let generation = ticket.generation;
+    let assignments = team_plan_assignments();
+    let running = QueryEvidence {
+        queried_at: "2026-12-30T08:00:00Z".into(),
+        engine: "maxcompute".into(),
+        scope: "dwd.table dt=20261230".into(),
+        sql_sha256: "a".repeat(64),
+        job_code: Some("diag-job".into()),
+        status: "RUNNING".into(),
+        total_rows: None,
+        total_chars: None,
+        result_sha256: None,
+        error: None,
+    };
+    let initial = store.snapshot().unwrap();
+    let (with_query, _) = store
+        .record_query_evidence_without_notification(initial.revision, &running, None)
+        .unwrap();
+    let running_id = with_query.readonly_query_evidence[0].artifact_id.clone();
+    let (with_report, _) = store
+        .write_diagnostic_report_without_notification(
+            with_query.revision,
+            &task_id,
+            generation,
+            &with_query.plan.project_id,
+            &DiagnosticReportInput {
+                evidence_artifact_ids: vec![running_id],
+                conclusion: "查询仍在运行".into(),
+                limitations: Vec::new(),
+                pending_items: vec!["等待原作业终态".into()],
+            },
+        )
+        .unwrap();
+    let report_id = with_report.diagnostic_reports[0].artifact_id.clone();
+    let report_artifact = with_report
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.id == report_id)
+        .unwrap();
+    std::fs::write(
+        std::path::PathBuf::from(&with_report.plan.output_dir)
+            .join(&report_artifact.relative_path),
+        "tampered",
+    )
+    .unwrap();
+
+    let calls = std::cell::Cell::new(0_u32);
+    let result = run_team_with_binary(
+        &ledger,
+        &ticket,
+        &plan,
+        &store,
+        PathBuf::from("claude.exe"),
+        None,
+        |_spec, _timeout, event_id| {
+            calls.set(calls.get() + 1);
+            let role = event_id.split(':').nth(2).unwrap();
+            let (step, status, summary, items) = match role {
+                "2" => (
+                    "planner",
+                    "ready",
+                    "形成两项有序规划",
+                    Some(assignments.clone()),
+                ),
+                "3" => ("agent-1", "ready", "第一项已完成", None),
+                "4" => ("agent-2", "ready", "第二项已完成", None),
+                other => panic!("prompt failure must not start reviewer role {other}"),
+            };
+            Ok(team_wire(
+                &task_id,
+                generation,
+                event_id,
+                step,
+                status,
+                summary,
+                items,
+                &format!("prompt-failure-{event_id}"),
+            ))
+        },
+    );
+    match result.unwrap_err() {
+        RelayError::Document(message) => {
+            assert!(message.contains("产物文件已变化"), "{message}");
+        }
+        other => panic!("unexpected reviewer failure: {other:?}"),
+    }
+    assert_eq!(calls.get(), 3);
+    assert_eq!(
+        ledger.snapshot().unwrap().active.unwrap().phase,
+        Phase::WaitingInput
+    );
+    let document = store.snapshot().unwrap();
+    assert_eq!(document.events.len(), 6);
+    assert!(document
+        .events
+        .iter()
+        .all(|event| event.step_id != "team-reviewer"));
+    let last = document.events.last().unwrap();
+    assert_eq!(last.step_id, "agent-2");
+    assert_eq!(last.state, AttemptState::Reported);
+}
+
+#[test]
 fn codex_team_flow_uses_read_only_protocol_and_fresh_sessions() {
     let (ledger, ticket, mut plan, _) = fixture();
     plan.worker = Cli::Codex;
