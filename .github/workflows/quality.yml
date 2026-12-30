@@ -71,9 +71,6 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Probe Prettier output
-        run: pnpm exec prettier src/terminal/sessionModel.ts
-
       - name: Run frontend and contract checks
         run: pnpm check:frontend
 

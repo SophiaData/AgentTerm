@@ -3,8 +3,7 @@ export const SESSION_MODEL_MAX_CHARS = 128;
 const FORBIDDEN_MODEL_CHARS = "&|<>^%!\"();,=`$'\\*?";
 
 export type SessionModelValidation =
-  | { ok: true; model: string | null }
-  | { ok: false; error: string };
+  { ok: true; model: string | null } | { ok: false; error: string };
 
 export function supportsSessionModel(toolId: string): boolean {
   return toolId === "claude" || toolId === "codex";
