@@ -1489,9 +1489,9 @@ fn pty_fixture_program() -> String {
 
 fn pty_fixture_args() -> Vec<String> {
     ["--exact", "background_pty_fixture_root", "--nocapture"]
-    .into_iter()
-    .map(str::to_owned)
-    .collect()
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
 }
 
 fn read_pty_pids(path: &Path) -> Option<(u32, u32)> {
