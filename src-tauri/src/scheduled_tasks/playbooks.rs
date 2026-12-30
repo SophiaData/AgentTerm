@@ -718,7 +718,7 @@ fn contains_embedded_credentials(value: &str) -> bool {
     }
     ["ghp_", "github_pat_", "sk-", "xoxb-", "xoxp-", "akia"]
         .iter()
-        .any(|prefix| has_token_prefix(&lower, *prefix))
+        .any(|prefix| has_token_prefix(&lower, prefix))
 }
 
 fn has_token_prefix(value: &str, prefix: &str) -> bool {

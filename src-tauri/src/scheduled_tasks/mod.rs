@@ -929,13 +929,14 @@ pub(crate) use autopilot_dispatch::*;
 use git_events::{GIT_HEAD_EVENT, event_intent, lookup_event_run, valid_head};
 pub(crate) use git_events::{is_head_rule, registered_head};
 pub(crate) use playbooks::{
-    PLAYBOOK_VERSION_LIMIT, find_playbook_version, new_playbook_id, normalize_playbook_draft,
-    read_playbook_store, render_playbook, run_playbook_source, task_binding_from_expansion,
-    validate_playbooks, validate_run_playbook, validate_task_playbook, write_playbook_store,
+    PLAYBOOK_VERSION_LIMIT, PlaybookParameter, PlaybookParameterKind, find_playbook_version,
+    new_playbook_id, normalize_playbook_draft, read_playbook_store, render_playbook,
+    run_playbook_source, task_binding_from_expansion, validate_playbooks, validate_run_playbook,
+    validate_task_playbook, write_playbook_store,
 };
 pub use playbooks::{
-    Playbook, PlaybookDraft, PlaybookExpansion, PlaybookParameter, PlaybookParameterKind,
-    PlaybookTaskBindingDraft, PlaybookVersion, ScheduledRunPlaybook, ScheduledTaskPlaybook,
+    Playbook, PlaybookDraft, PlaybookExpansion, PlaybookTaskBindingDraft, PlaybookVersion,
+    ScheduledRunPlaybook, ScheduledTaskPlaybook,
 };
 pub(crate) use schedule::*;
 pub(crate) use storage::*;

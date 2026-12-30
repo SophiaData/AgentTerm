@@ -84,9 +84,7 @@ describe("PlaybookWorkspace", () => {
           createdBook = {
             id: "pb-test-1",
             revision: 1,
-            versions: [
-              version(1, 1, "每日汇总", "汇总 {{project}} 的发布状态"),
-            ],
+            versions: [version(1, 1, "每日汇总", "汇总 {{project}} 的发布状态")],
           };
           stored.push(createdBook);
           return createdBook;
@@ -174,9 +172,7 @@ describe("PlaybookWorkspace", () => {
       }),
     );
 
-    const parameterInput = await screen.findByLabelText(
-      /项目（project，最多 64 字符）/,
-    );
+    const parameterInput = await screen.findByLabelText(/项目（project，最多 64 字符）/);
     await user.type(parameterInput, "数据仓库");
     await user.click(screen.getByRole("button", { name: "展开并预览" }));
     expect(
@@ -189,9 +185,7 @@ describe("PlaybookWorkspace", () => {
       parameters: { project: "数据仓库" },
     });
 
-    await user.click(
-      screen.getByRole("button", { name: "创建 Playbook 定时任务" }),
-    );
+    await user.click(screen.getByRole("button", { name: "创建 Playbook 定时任务" }));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith(
         "create_scheduled_task",
@@ -256,9 +250,7 @@ describe("PlaybookWorkspace", () => {
     render(<PlaybookWorkspace projects={[project]} />);
 
     await user.selectOptions(await screen.findByLabelText("版本"), "1");
-    await user.click(
-      screen.getByRole("button", { name: "编辑并保存为新版本" }),
-    );
+    await user.click(screen.getByRole("button", { name: "编辑并保存为新版本" }));
     fireEvent.change(screen.getByLabelText(/模板文本/), {
       target: { value: "第三版模板 {{project}}" },
     });

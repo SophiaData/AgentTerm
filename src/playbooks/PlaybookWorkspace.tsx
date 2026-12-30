@@ -146,9 +146,7 @@ function RunSource({
 }: {
   source: NonNullable<ScheduledTask["runs"][number]["playbook"]>;
 }) {
-  return (
-    <PlaybookParameterSource binding={source} prompt={source.prompt} />
-  );
+  return <PlaybookParameterSource binding={source} prompt={source.prompt} />;
 }
 
 export default function PlaybookWorkspace({
@@ -397,17 +395,9 @@ export default function PlaybookWorkspace({
       setMode(null);
       await load("Playbook 已保存，但刷新列表失败：");
       if (onNotice) {
-        onNotice(
-          mode === "edit"
-            ? "已追加为新的不可变 Playbook 版本"
-            : "Playbook 已保存",
-        );
+        onNotice(mode === "edit" ? "已追加为新的不可变 Playbook 版本" : "Playbook 已保存");
       } else {
-        setFeedback(
-          mode === "edit"
-            ? "已追加为新的不可变 Playbook 版本"
-            : "Playbook 已保存",
-        );
+        setFeedback(mode === "edit" ? "已追加为新的不可变 Playbook 版本" : "Playbook 已保存");
       }
     } catch (cause) {
       setError(errorText(cause));
@@ -564,10 +554,14 @@ export default function PlaybookWorkspace({
       </div>
 
       {error ? (
-        <div className="at-inline-error" role="alert">{error}</div>
+        <div className="at-inline-error" role="alert">
+          {error}
+        </div>
       ) : null}
       {feedback ? (
-        <div className="at-inline-feedback" role="status">{feedback}</div>
+        <div className="at-inline-feedback" role="status">
+          {feedback}
+        </div>
       ) : null}
       {loading ? <p className="playbook-muted">正在读取本地 Playbook…</p> : null}
 
@@ -1007,7 +1001,9 @@ export default function PlaybookWorkspace({
                         <details key={`${task.id}-${run.startedAtMs}-${index}`}>
                           <summary>
                             {run.status} ·{" "}
-                            {new Date(run.finishedAtMs).toLocaleString("zh-CN")}
+                            {new Date(
+                              run.finishedAtMs,
+                            ).toLocaleString("zh-CN")}
                           </summary>
                           {run.playbook ? (
                             <RunSource source={run.playbook} />
@@ -1027,9 +1023,7 @@ export default function PlaybookWorkspace({
               ))}
           </ul>
         ) : (
-          <p className="playbook-muted">
-            还没有绑定 Playbook 的定时任务；展开当前版本后可创建。
-          </p>
+          <p className="playbook-muted">还没有绑定 Playbook 的定时任务；展开当前版本后可创建。</p>
         )}
       </section>
     </section>
